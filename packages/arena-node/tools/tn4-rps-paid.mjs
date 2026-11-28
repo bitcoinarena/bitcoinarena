@@ -57,6 +57,7 @@ import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { worldIsShared } from '../../arena-protocol/src/seed.js';
 import { sharedWorldOf } from '../../arena-protocol/src/known-game.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
+import { ENTRY_PROOF_HEADER, entryProofDigest } from '../../arena-protocol/src/entry-proof.js';   // kanban #3921
 
 import { worldSeedFor, settlementBy } from '../../arena-client/src/join.js';
 import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
@@ -207,7 +208,9 @@ async function paidEntry(c, rid, roundHex, move, who) {
       // never reached it; the seats that took it hand it on (entry-relay.js), and the run reads whether the skipped seat holds it
       if (who === 'P2' && env.SKIP_ENTRY && n.includes(env.SKIP_ENTRY)) return { node: n, skipped: true };
       const h = await fetch(`${n}/handout`, { method: 'POST', body: encodeHandout(dealt.handout) });
-      const en = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry) });
+      const en = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry),
+      // THE ENTRY PROOF (kanban #3824, at version 40 since #3921): the session key signs the entry id; a round below 40 ignores the header
+      headers: { [ENTRY_PROOF_HEADER]: toHex(ed25519.sign(entryProofDigest(entryId(entry)), session)) } });
       const enWhy = (await en.text()).trim().slice(0, 140);
       // ASKED AGAIN UNTIL THE SEAT SEES THE LOCK, as the page's market.js asks (2026.1.9.11 release check: the RPS run handed
       // its lock 2 s after the lock tx and all 7 signer nodes said "the federation holds no lock"; Next Block's 7 s later passed)
