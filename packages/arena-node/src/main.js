@@ -55,6 +55,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { resolve as resolvePath } from 'node:path';
 import { hostsFromEnv, hostsReader } from './hosts.js';
 import { statSync, readFileSync, existsSync, writeFileSync, rmSync, renameSync } from 'node:fs';
+import { oprfKeyPair } from '../../arena-client/src/sync-crypto.js';   // kanban #3994
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
 import { fromHex } from '../../arena-protocol/src/hash.js';
@@ -191,7 +192,19 @@ const operatorFiles = {
   writePairing: (uri) => writeFileSync(`${path}.operator-pairing`, uri + '\n', { mode: 0o600 }),
   endpoint: (process.env[`ARENA_WSS_${port}`] || `http://${host}:${port}`).replace(/^ws(s?):/, 'http$1:'),
 };
-const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
+// THE SYNC SERVICE'S OPRF KEY (kanban #3994, spec §24C.1): a seed of its own in <store>.sync-key (0600), never in the store - a stolen
+// database without it opens no record. Made once at the first start; ARENA_SYNC=0 runs no sync service (the node still lists the others).
+const syncOption = (() => {
+  if (process.env.ARENA_SYNC === '0') return null;
+  const keyFile = process.env.ARENA_SYNC_KEY_FILE || `${path}.sync-key`;
+  try {
+    if (!existsSync(keyFile)) writeFileSync(keyFile, Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString('hex') + '\n', { mode: 0o600, flag: 'wx' });
+    const seed = String(readFileSync(keyFile, 'utf8')).trim();
+    if (!/^[0-9a-f]{64}$/.test(seed)) throw new Error(`${keyFile} is not 32 bytes hex`);
+    return { oprf: oprfKeyPair({ seed: new Uint8Array(Buffer.from(seed, 'hex')) }) };
+  } catch (e) { console.error(`[sync] no sync service: ${e.message}`); return null; }
+})();
+const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
 if (ln.given) options.lightning = ln.lightning;
 if (process.env.ARENA_CLOSE_AT_END === '1') options.closeAtEnd = true;
 // THE COMMITTEE'S PRICE FEED (§11): read BTC/USD every 5 s and lead / sign the attested price samples
