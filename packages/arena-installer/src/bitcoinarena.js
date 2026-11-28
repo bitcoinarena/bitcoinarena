@@ -48,6 +48,9 @@ export const HELP = (name) => `${name}: your Bitcoin Arena node on this machine
   ${name} nodes [--json]            every Bitcoin Arena node on this machine: running or not, version, port, home
   ${name} add-nodes <n> [--ram]     set up <n> more nodes on this machine (testnet4), each with its own setup page
   ${name} sign-in-all               every node's owner page signed in, in this browser, at once; their links
+  ${name} fallback [warp | tor | relay | auto | off]
+                                    a peer this node cannot reach directly: other nodes relay it (relay, the default); warp / tor
+                                    add a local Cloudflare WARP proxy (proxy mode only, never the full tunnel) or Tor after them
   ${name} version
 
   Add --verbose (or -v) to any of them to see each step as it runs: which file, service, port or address it checks, what
@@ -228,6 +231,38 @@ export async function main(args, { home, name = 'bitcoinarena', io = { out: (l) 
         io.out(`${b} unset. Takes effect at the next start: ${name} restart node`); return 0;
       }
       io.err(`${name} config [get <key> | set <key> <value> | unset <key> | file]`); return 2;
+    }
+    // A FALLBACK EGRESS (kanban #3934): WARP in proxy mode or Tor set up, and arena.conf fallback_proxies pointed at it
+    case 'fallback': {
+      const n = nodeOf(home);
+      const fe = await import('./fallback-egress.js');
+      const conf = n.conf.present ? parseConf(readFileSync(n.conf.file, 'utf8')).values : {};
+      const write = (value) => {
+        if (!n.conf.present) { io.err(`${n.conf.file} does not exist`); return 1; }
+        writeFileSync(n.conf.file, setInConf(readFileSync(n.conf.file, 'utf8'), 'fallback_proxies', value), { mode: 0o600 });
+        io.out(`fallback_proxies=${value}`); io.out(`Takes effect at the next start: ${name} restart node`); return 0;
+      };
+      if (!a || a === 'status') {
+        const st = await (deps.fallbackStatus || fe.fallbackStatus)({ conf });
+        io.out(`fallback_proxies=${st.set}`);
+        io.out(st.found.length ? `Answering here: ${st.found.join(', ')}` : `No WARP proxy or Tor answers here. Set one up: ${name} fallback warp | tor`);
+        return 0;
+      }
+      if (a === 'auto' || a === 'off' || a === 'relay') return write(a);
+      if (a === 'warp') {
+        const r = await (deps.setUpWarp || fe.setUpWarp)({ port: Number(b) || 40000, say: (l) => io.out(l) });
+        if (!r.ok) { io.err(r.why); return 1; }
+        return write(`relay,${r.proxy}`);
+      }
+      if (a === 'tor') {
+        const { installProgram } = await import('./service.js');
+        const which = (x) => new Promise((ok) => execFile('which', [x], (e, out) => ok(e ? null : String(out).trim() || null)));
+        const st = n.state || {};
+        const r = await (deps.setUpTor || fe.setUpTor)({ home, state: st, release: (st.release || {}).path || null, which, installProgram, say: (l) => io.out(l) });
+        if (!r.ok) { io.err(r.why); return 1; }
+        return write(`relay,${r.proxy}`);
+      }
+      io.err(`${name} fallback [warp [port] | tor | relay | auto | off]`); return 2;
     }
     case 'update': {
       // NOW: the newest signed release fetched, checked and the node moved to it - whatever auto_update says

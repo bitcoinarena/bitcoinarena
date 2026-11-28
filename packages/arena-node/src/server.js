@@ -16,6 +16,9 @@
 // One process, one player, no verification. There is no bond here, no quota
 // and no committee; those are M2.1 steps 4 and later, and each is refused
 // rather than half-built.
+import { peerWsAgent, peerDialer } from './dial-guard.js';   // kanban #3934: a peer not reached directly, through a fallback egress
+import { createEgressRelay } from './egress-relay.js';   // kanban #3934
+import { RELAY_PATH } from './peer-dial.js';   // kanban #3934
 import { identityBoundDigest as boundIdentityDigest, identityHostKey as boundIdentityHost } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
 import { seasonRoundStands } from './season-stands.js';
 import { gzipSync } from 'node:zlib';
@@ -268,7 +271,8 @@ export const OFFER_ANSWER_MOST = 64 * 1024;
 /** One receipt offered to one round peer over its play socket (kanban #3690: out of offerReceipt so a test can dial it). */
 export function offerReceiptTo(peer, receiptBytes, { timeoutMs = 3000 } = {}) {
   try {
-    const ws = new WsClient(`${String(peer).replace(/\/+$/, '').replace(/^http/, 'ws')}/play`, { maxPayload: OFFER_ANSWER_MOST });
+    const wsUrl = `${String(peer).replace(/\/+$/, '').replace(/^http/, 'ws')}/play`;
+    const ws = new WsClient(wsUrl, { maxPayload: OFFER_ANSWER_MOST, agent: peerWsAgent(wsUrl) });   // kanban #3934
     ws.binaryType = 'arraybuffer';
     const done = () => { try { ws.close(); } catch { /* gone */ } };
     const t = setTimeout(() => { try { ws.terminate(); } catch { /* gone */ } }, timeoutMs);
@@ -11030,6 +11034,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               ...(reachSelf && reachSelf.view().warning ? [reachSelf.view().warning] : []),   // kanban #3932: the network cannot reach this node
               ...perGame.warnings],   // kanban #3935: a game with many rounds this node is left out of
             address, reach: reachSelf ? reachSelf.view() : null, draws, explained, games: perGame.games,
+            // kanban #3934: the peers this node reaches only through a fallback (relay nodes, WARP / Tor), and the proxies it found
+            egress: (() => { try { return peerDialer().status(); } catch { return null; } })(),
             ...(() => { try { const st = process.env.ARENA_HOME ? JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')) : null;
               return st ? { steppedOut: st.serving === false, steppedOutBy: st.serving === false ? st.servingBy || null : null, autoStepOut: process.env.ARENA_AUTO_STEP_OUT === '1' } : {}; } catch { return {}; } })() });
 
@@ -17247,6 +17253,33 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   if (p2pTunnels && svcSettings.atBoot('p2p-tunnel')) ownToggles['p2p-tunnel'].start();
   if (guardianControl) ownToggles.guardian = { has: guardianControl.has, why: 'this node runs no guardian', running: guardianControl.running, start: guardianControl.start, stop: guardianControl.stop };
+  // RELAY NODES FOR A PEER THIS NODE CANNOT DIAL, AND THIS NODE AS ONE (kanban #3934, egress-relay.js, peer-dial.js): the census's endpoints
+  // as host:port, read at most once a minute. The dialer's relays for a target: the census nodes of an operator other than this node's and the
+  // target's, reached directly; the door carries only to a census node's endpoint.
+  let relayView = { atMs: 0, entries: [] }, relayReading = null;
+  const ownHex = toHex(round.pubkey);
+  const readRelayView = () => relayReading || (relayReading = censusForAddresses().then((list) => {
+    const entries = [];
+    for (const e of list || []) {
+      try { const key = Buffer.from(e.pubkey).toString('hex'); const url = String(addressBook.endpointOf(e) || (e.advert && e.advert.endpoint) || '').replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
+        const x = new URL(url); if (x.protocol !== 'https:') continue;
+        entries.push({ key, operator: String((e.advert && e.advert.operatorId) || key), host: x.hostname.toLowerCase(), port: Number(x.port) || 443, url: x.origin }); } catch { /* no endpoint */ }
+    }
+    relayView = { atMs: Date.now(), entries };
+  }).catch(() => {}).finally(() => { relayReading = null; }));
+  const freshRelayView = async () => { if (Date.now() - relayView.atMs > 60000) await readRelayView(); return relayView; };
+  const relayTimer = setInterval(() => { readRelayView(); }, 60000); relayTimer.unref();
+  setTimeout(() => { readRelayView(); }, 5000).unref();
+  peerDialer().setRelays((host, port) => {
+    const all = relayView.entries;
+    const me = all.find((e) => e.key === ownHex);
+    const target = all.find((e) => e.host === host && e.port === port);
+    if (!target) return [];   // only a census node's endpoint is carried by a relay
+    return all.filter((e) => e.key !== ownHex && e.key !== target.key && e.operator !== target.operator && (!me || e.operator !== me.operator)
+      && peerDialer().pathOf(e.host, e.port) === 'direct').map((e) => e.url);
+  });
+  const egressRelay = createEgressRelay({ heldTarget: async (host, port) => (await freshRelayView()).entries.some((e) => e.host === host && e.port === port && e.key !== ownHex),
+    dial: ({ host, port }) => peerDialer().dial({ host, port, tls: false, noRelay: true }), askerOf: presenceSource, log: (l) => console.log(l) });
   http.on('upgrade', (req, socket, head) => {
     // AN UPGRADED SOCKET HAS NO ERROR LISTENER OF NODE'S (kanban #1252, measured 2026-11-07 on the second host's fed B seats: "throw er; // Unhandled 'error' event
     // ... read ECONNRESET ... on Socket instance" ended the node, once at seat 3's audit15 start and 8 times on seats 5-7 before): a peer's reset on one, before a
@@ -17257,6 +17290,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let at;
     try { at = new URL(req.url, 'http://node').pathname; } catch { try { socket.destroy(); } catch { /* gone */ } return; }
     if (at === '/play') { wss.handleUpgrade(req, socket, head, (ws) => { wsMessages.watch(ws, socket); wss.emit('connection', ws, req); }); return; }
+    if (at === RELAY_PATH) { egressRelay.handle(req, socket, head, p2pWss).catch(() => { try { socket.destroy(); } catch { /* gone */ } }); return; }   // kanban #3934
     const p2pOf = at === P2P_TUNNEL_PATHS.guardian ? guardian : at === P2P_TUNNEL_PATHS.next ? guardianNext : null;
     if (p2pOf && p2pOf.p2pPort) { p2pWss.handleUpgrade(req, socket, head, (ws) => { wsMessages.watch(ws, socket); carryP2p(ws, p2pOf.p2pPort); }); return; }
     // A PEER GUARDIAN'S API, carried to its node's current endpoint (kanban #577, p2p-tunnel.js GUARDIAN_API_RELAY_PATH): only for a

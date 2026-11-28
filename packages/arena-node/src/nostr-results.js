@@ -20,6 +20,7 @@
 // is published once (the nostr_results row), to every relay in ARENA_NOSTR_PUBLISH, retried with backoff, at most `perMinute`
 // events a minute, and given up after `maxAttempts`. The event is built ONCE and kept: /nostr-results serves those exact bytes,
 // published or not, so a client can check the id and the signature against the node's key.
+import { peerWsAgent } from './dial-guard.js';   // kanban #3934
 import WebSocket from 'ws';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { eventId } from './nostr-relay.js';
@@ -140,7 +141,7 @@ export function acceptedNotInWalk(db, table, limit = 50) {
  */
 export const RELAY_FRAME_MAX = 64 * 1024;
 /** Send `events` to one relay and gather its OK for each: Map id -> { ok, why }; an id with no answer in time is left out. */
-export async function sendToRelay(url, events, { connect = (u) => new WebSocket(u, { maxPayload: RELAY_FRAME_MAX }), timeoutMs = 10000 } = {}) {
+export async function sendToRelay(url, events, { connect = (u) => new WebSocket(u, { maxPayload: RELAY_FRAME_MAX, agent: peerWsAgent(u) }) /* kanban #3934 */, timeoutMs = 10000 } = {}) {
   const answers = new Map();
   if (!events.length) return answers;
   let ws;

@@ -16,6 +16,7 @@
 import { lookup as dnsLookup } from 'node:dns';
 import { internalAddress } from './public-fetch.js';
 import { localHostName } from '../../arena-client/src/node-discovery.js';
+import { createPeerDialer, dialerAgent, parseFallbackProxies } from './peer-dial.js';   // kanban #3934
 
 let localOkFn = () => process.env.ARENA_LOCAL_SEATS === '1';
 /** The node's own "local seats" rule (server.js passes the address book's): while it says true, no resolved address is refused. */
@@ -58,8 +59,24 @@ export function guardedLookup(hostname, options, callback) {
   });
 }
 
-/** The connect options every Agent of this process takes (fetch-routes.js keepAliveDispatcher adds them to its own). */
-export const dialConnect = () => ({ lookup: guardedLookup });
+// AND A PEER NOT REACHED DIRECTLY IS DIALED THROUGH A FALLBACK EGRESS (kanban #3934, peer-dial.js): the process's one dialer - direct with
+// the guarded lookup above, then WARP or Tor on a failure at connect. arena.conf fallback_proxies (ARENA_FALLBACK_PROXIES) off: the connect
+// options as before #3934, Node's own connector with the guarded lookup.
+let dialerKept = null;
+/** The process's peer dialer (created on first use from the environment). */
+export function peerDialer() {
+  return dialerKept || (dialerKept = createPeerDialer({ lookup: guardedLookup, operator: () => operatorKept || (operatorKept = operatorHosts()) }));
+}
+const fallbackOff = () => parseFallbackProxies(process.env.ARENA_FALLBACK_PROXIES).off;
+/** The connect option every Agent of this process takes (fetch-routes.js keepAliveDispatcher adds it to its own): the dialer's connector. */
+export const dialConnect = () => (fallbackOff() ? { lookup: guardedLookup } : peerDialer().connect);
+/** The agent a `ws` package dial takes (new WebSocket(url, { agent: peerWsAgent(url) })): its connection made by the same dialer. */
+const wsAgents = {};
+export function peerWsAgent(url) {
+  if (fallbackOff()) return undefined;
+  const secure = /^(wss|https):/i.test(String(url));
+  return wsAgents[secure] || (wsAgents[secure] = dialerAgent(peerDialer(), secure));
+}
 
 // INSTALLED ONCE, AS THE PROCESS'S OWN DISPATCHER: Node's fetch and WebSocket read it at every call. Reading globalThis.WebSocket loads
 // Node's undici and makes its Agent, whose class makes ours (no undici package is shipped).
