@@ -80,7 +80,9 @@ export async function changeRolesOnNode({ home, release, roles, custody, post = 
  * endpoint, payout key, guardian endpoint and seats, emergency key and hosted games as the state says, `roles` and `hostedGames` as
  * asked, a new timestamp; paid from the node's own wallet. Answers { ok, update } (buildAdvertUpdate's) or { ok: false, why }.
  */
-async function advertUpdateOf({ st, s, release, roles, hostedGames = s.hostedGames, guardianOf = null, nowMs = Date.now(), chainKit }) {
+// STEPPED OUT STAYS STEPPED OUT (kanban #3932): every update names serving as state.json says (`serving` false after a step-out), so a roles,
+// games or address update never brings a stepped-out node back by the way; setServing below is the one that changes it
+async function advertUpdateOf({ st, s, release, roles, hostedGames = s.hostedGames, guardianOf = null, nowMs = Date.now(), chainKit, serving = s.serving !== false }) {
   const seedHex = st.readSecret('seed.hex');
   if (!seedHex) return { ok: false, why: 'the wallet seed is not in this node\'s home' };
   const seed = fromHex(seedHex);
@@ -100,6 +102,7 @@ async function advertUpdateOf({ st, s, release, roles, hostedGames = s.hostedGam
   const advert = advertFor({ hostedGames, nodeKey: schnorr.getPublicKey(nodeSecret), operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles, endpoint: s.reach.url,
     payoutPubkey: payoutKeyOf(seed), maturity: s.bond.maturity, softwareHash, guardianEndpoint: (guardianSetupOf(s, { release }) || {}).endpoint || null, nowMs,
     emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null, guardianOf: seats });
+  if (serving === false) advert.serving = false;
   const w = walletOf(seed);
   const { tip, coins } = await chainKit.coinsOf(s.chain, w.spk);
   let u;
@@ -236,4 +239,42 @@ export async function advertFeeCheck({ home, release, chainKit = { coinsOf, broa
   const send = need > have ? need - have : 0n;
   return { ok: true, enough: false, haveSats: String(have), needSats: String(need), sendSats: String(send), deposit,
     why: `the node wallet holds ${have} sat, the advertisement update needs ${need} sat: send at least ${send} sat to ${deposit}` };
+}
+
+/**
+ * STEP OUT UNTIL FIXED, AND BACK (kanban #3932, spec ruling 2026-11-28 on the card, §5A.3 ruled 2026-09-28): the existing advertisement update
+ * with serving = false - the node leaves the census from its next step (not drawn, not absent, bond untouched) - and serving = true to come
+ * back, each one transaction paid from the node wallet. `by` 'owner' | 'auto' (arena.conf auto_step_out). Without `post` only the plan:
+ * { ok, plan: { serving, feeSats, haveSats } }; posted: { ok, plan, update: { txid } }; the same state already: { ok, unchanged }.
+ */
+export async function setServing({ home, release, serving, by = 'owner', post = false, chainKit = { coinsOf, broadcast, seen: txSeen }, state = null, nowMs = Date.now() }) {
+  if (typeof serving !== 'boolean') return { ok: false, why: 'serving is true or false' };
+  const st = state || nodeState(home);
+  await resumeOpen(st, { chainKit });   // kanban #1165
+  const s = st.read();
+  if (!s.bond || !s.bond.txid) return { ok: false, why: 'no bond yet: a node without a bond is in no census to step out of' };
+  if (!s.reach || !s.reach.url) return { ok: false, why: 'this node names no public address yet' };
+  if ((s.serving !== false) === serving) return { ok: true, unchanged: true, serving };
+  let have = 0n;
+  const counted = { ...chainKit, coinsOf: async (...a) => { const r = await chainKit.coinsOf(...a); have = (r.coins || []).reduce((n, c) => n + BigInt(c.sats), 0n); return r; } };
+  const planOf = (u) => ({ serving, feeSats: String(u.fees.funding + u.fees.update), haveSats: String(have) });
+  if (!post) {
+    const built = await advertUpdateOf({ st, s, release, roles: s.roles || [], nowMs, chainKit: counted, serving });
+    return built.ok ? { ok: true, plan: planOf(built.update) } : built;
+  }
+  const changes = Array.isArray(s.servingLog) ? s.servingLog : [];
+  const r = await onchainAction({ state: st, kind: 'serving', key: JSON.stringify({ serving, n: changes.length, bond: s.bond.txid }), chainKit: counted,
+    build: async (s2) => {
+      if (!s2.bond || s2.bond.txid !== s.bond.txid) return { ok: false, why: 'the bond changed meanwhile: ask again' };
+      const built = await advertUpdateOf({ st, s: s2, release, roles: s2.roles || [], nowMs, chainKit: counted, serving });
+      if (!built.ok) return built;
+      const u = built.update;
+      const log = [...(Array.isArray(s2.servingLog) ? s2.servingLog : []), { serving, by, txid: u.update.txid, atMs: nowMs }].slice(-20);
+      return { ok: true, tip: built.tip, txs: [{ name: 'funding', hex: u.funding.hex }, { name: 'update', hex: u.update.hex }],
+        ops: [{ op: 'set', key: 'serving', value: serving }, { op: 'set', key: 'servingBy', value: by }, { op: 'set', key: 'servingLog', value: log }],
+        result: { plan: planOf(u), txid: u.update.txid } };
+    } });
+  if (!r.ok) return r;
+  if (r.already) return { ok: true, unchanged: true, serving };
+  return { ok: true, plan: r.result.plan, update: { txid: r.result.txid } };
 }
