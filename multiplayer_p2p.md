@@ -1806,9 +1806,43 @@ stepping out is not punished for the absence itself - it earns no fee share
 (§22A) and yields its seat to the reserve (§5A.7) - but it wastes the reserve,
 so the reference node warns its operator when it has missed three seatings in
 a row and offers the `serving = false` update.
-From protocol 22 a node that stops answering for a whole day is also taken
+From protocol 22 (on the 2.0 line these rules are version 40, §27A.5) a node that stops answering for a whole day is also taken
 out of the census by the rule below, without its operator; the warning stays,
 because a node stepped out by its own update costs no reserve at all.
+
+**A node that cannot be reached from outside (RULED, spec 2026-11-28,
+kanban #3932).** A reach probe is one seat's own look; it is never evidence
+a draw may use. The draw excludes by the evidence that already exists: the
+signed absence proof below, by which every seat leaves the node out of the
+next census, and a PRESENT brings it back. Three things are added:
+
+- **A seat's SEEN.** A node that cannot be reached from outside can still
+  send a PRESENT. A seated node names another node in its SEEN only if it
+  also reached that node: it dials the node's advertised (or announced,
+  §25.3) endpoint and gets `GET /identity` signed for its nonce, within the
+  seating window. A PRESENT from a node the seat cannot dial is not seen.
+  This is each seat's own statement, as SEEN always was; no byte or format
+  changes, so it needs no version of its own and applies with the presence
+  rule. A dial through a relay or a local proxy counts (kanban #3934): the
+  rule asks whether the node answers from outside its own network under its
+  key, not whether this one seat has a direct route to it.
+- **Stepping out is offered, not silent.** It is the `serving = false`
+  update above - a transaction with the node's own fee, and a second one to
+  come back. On repeated outside failures the owner page shows the warning
+  with the fix steps and one button, "Step out until fixed (one transaction,
+  fee about N sat)". An operator may switch on automatic stepping out
+  (`auto_step_out`, default off): the node publishes `serving = false` only
+  when at least 3 census peers of at least 2 operators have failed to reach
+  it without a break for 6 hours while its own outbound and chain access
+  work, and publishes `serving = true` when the probes have passed for 1
+  hour; at most one step out and one return in 24 hours, and never without
+  coins for both fees.
+- **What an unreachable node is held to.** Stepped out: it is not in the
+  census - not drawn, not absent, no reserve wasted, bond untouched. Not
+  stepped out: it earns nothing and yields its seat to the reserve; from the
+  presence rule's version it is left out as absent after a day; in neither
+  case is it slashed or held for more. On rounds of versions 27..39 there is
+  no absence rule, so there the step-out and the warning are all there is.
 
 **Absent from its seatings - only nodes seen in the last 24 h are drawn
 (protocol 22; RULED 2026-10-27, kanban #727).** Measured on testnet4
@@ -3672,7 +3706,8 @@ Given `census_height`, every participant runs the same five steps:
             Unretrievable body -> excluded (identically for everyone: the
             hash is public, the content is missing for all).
 
-3. FILTER   apply 5A.3. Objective criteria only. From protocol 22 also
+3. FILTER   apply 5A.3. Objective criteria only. From protocol 22 (on the
+            2.0 line these rules are version 40, §27A.5) also
             the absent nodes of the posting node's claim (5A.3), each with
             3 seating certificates proving it absent, checked by every
             seat and by the client.
@@ -4157,6 +4192,23 @@ the confirmed publication's own fee, read from the chain (reference `fee_cap`:
 10,000 sat). Only the first confirmed publication is reimbursed; duplicates
 are the duplicating node's loss, which is what keeps nodes from all
 publishing at once.
+
+**A late settlement never pays the publisher (RULED, spec 2026-11-28,
+kanban #3882).** The series publisher's fee back is paid by the round's own
+settlement of round 0 and by nothing else. A late loser's second settlement
+is built without the publisher: its fee lock's nodes' part goes whole to
+the sitting seats' pools, as for any round that is not round 0, and a late
+settlement that names a publisher is not one a seat signs (the builder
+drops it, and the check refuses it when late - one rule in both places).
+"The round's own settlement" is the one settlement of the round's accepted
+table: a rebuilt settlement that replaces it (another txid for the same
+table, a fallback claim of the same table) still names the publisher - it
+is the same payment, made once on chain; a second settlement beside it does
+not. If round 0's own settlement pays no fee at all (no counted entry), the
+fee back is not owed from a late one either. Gated by the round's protocol
+version - rounds whose contract names the next version or later; a late
+settlement of an earlier round is built and co-signed as before. 1.9 and
+2.0 alike.
 
 **Continuity.** Because the times are fixed, **72 h of rounds are fixed
 ahead**: series `k`'s census and `committee_time` fall at
@@ -5068,6 +5120,25 @@ EntryReceipt {
 Order inside the entry window is economically irrelevant; no global ordering
 is required.
 
+**An entry proves its session key at the door (RULED, spec 2026-11-28,
+kanban #3824; signature scheme as corrected the same day).** An entry
+travels with an **entry proof**: a 64-byte Ed25519 signature by the entry's
+session key over `tagged_hash("ARENA/v1/EntryProof", entry_id)`. `POST
+/entry` carries it, the seat-to-seat relay carries it unchanged, and a seat
+stores it with the entry. A seat refuses an entry without a valid proof
+(400) before any other check; it is never taken, never relayed, and never
+holds a session key. With that, only the owner of the session key can make
+an entry that names it, so a copy is refused at every seat and the
+one-entry-per-session-key rule (#1479, #1597) stays exactly as ruled. The
+proof is an envelope beside the Entry Contract, not signed bytes of the
+entry: the entry id, the commitment and every signed result are unchanged.
+No player-key signature is added; the session key is the one the run's
+marks are signed with anyway. It applies to every round, free and paid, of
+every game. Gated by the round's protocol version (the next one, or later):
+a round naming it requires the proof at `/entry` and in the relay; a round
+of an earlier version is taken and relayed as today. The page bundle that
+sends the proof ships before any seat requires it.
+
 ---
 
 # 10. Time and checkpoints
@@ -5198,6 +5269,38 @@ PriceTape(5)     { tick, tapes[>= 5 of distinct committee keys] }      price[i] 
   refuses a proposed-and-countersigned price (kinds 0 and 1); a round below 5
   refuses readings and keeps the attested sample above **unchanged**, byte for
   byte. The scheme is chosen by the round's version, never the seat's.
+
+**One certified sample per tick (RULED, spec 2026-11-28, kanban #3864).**
+The player never chooses the price; picking 5 of 7 readings is a choice,
+and in a shared world two players of one round then play different tapes.
+The price of a tick is fixed once by the committee: a certified sample,
+built the way the seats agree an order batch (§0A.7b.5).
+
+- For tick `t` the leader is the seat at rank `(t / sample interval) mod n`
+  in the committee order. At serve time (`SERVE_AFTER_MS`) it builds the
+  sample from **all** readings of `t` it holds - never fewer than the
+  threshold - sorted by key, and signs `H(round_id, t, the readings' ids)`.
+- Another seat countersigns only if (1) every reading verifies under a
+  committee key, once per key, (2) the set contains every reading of `t`
+  this seat itself holds, and (3) it has signed no other sample for `t`.
+  Leader + countersignatures = the round's signature threshold (5 of 7).
+  The price is the lower-middle median of exactly that set.
+- No leader's choice: a reading that reached the seats cannot be dropped,
+  because the seats holding it refuse to countersign a set without it. A
+  leader that does not serve within the wait the order batches use is
+  passed over: the next rank builds it. A seat that signs two samples for
+  one tick has equivocated (slashable like two lock-set views, same proof
+  shape).
+- A batch carries the certified sample (its readings and the threshold
+  signatures) as a new sample kind; a tape is the sequence of the ticks'
+  certified samples. For a round of the new version the certificate
+  verifies, the stated price is the median of the certified set, and a
+  kind-2 / kind-3 player-assembled sample is refused. One tick, one price,
+  for every player and every seat; the replay uses the same.
+- Gate: the next protocol version (by the round's version, never the
+  seat's). Rounds of protocol 5 up to the current one keep the rule above (a
+  median of any threshold-sized subset stands); nothing already played
+  moves, and no objection lies against such a run on this ground.
 
 ---
 
@@ -5744,8 +5847,25 @@ verify seat of seven: 11.6 sat, against 12.9 without auditors).
     transcript_hash                         // the canonical transcript the objection replayed
     bond_txid, bond_vout                    // the bond the auditor's own advertisement names
   }
-  || AUDIT (188; 220 with its tick hash from protocol 28 - `slash.js` still takes only 188, kanban #3905) || its signature (64) || n (u16) || n x (entry_id, run_id)   // the rows its results_hash is over
+  || audit_len (u16, big endian) || AUDIT (audit_len bytes) || its signature (64) || n (u16) || n x (entry_id, run_id)   // the rows its results_hash is over
   ```
+
+  **The AUDIT's length in the published evidence (RULED, spec 2026-11-28,
+  kanban #3911; closes the question of #3905).** `audit_len` is exactly 188
+  or 220; anything else is refused. Old and new in one stream: the byte at
+  offset 263 tells them apart. An old record has the AUDIT's type byte there
+  (`TYPE_AUDIT` 0x36, never 0x00): the AUDIT is 188 bytes, as before. A new
+  record has 0x00 there (the high byte of 188 or 220): read the length. So
+  `GET /audit-slash-proofs` is cut record by record without knowing any
+  round, and stored old proofs stay readable. Writers on 2.0 always write the
+  length form. The proof id does not move: it is over the 263-byte body,
+  which is unchanged (same type byte 0x37, same fields), so what a slashing
+  transaction commits to (5A.3B step 4) is as before. The judge still decides
+  which length is right for the round: for a round of protocol 28 or later
+  (`AUDIT_TICK_VERSION`) only a 220-byte AUDIT stands (`auditStands`), below
+  28 only 188; a record whose `audit_len` does not fit its round's protocol
+  is refused, and `auditId` must be the id of exactly the AUDIT bytes
+  carried. 2.0 only (1.9 files no AUDIT slash); no protocol version.
 
   The objection that held travels as for a result contradicted by replay: the seat's `GET /objection-bundle` for (round, entry). The
   check (`slashHoldsOnAudit`), every step a comparison or a signature, the replay verdict handed in: the `AUDIT` is the one named, by
@@ -6566,6 +6686,39 @@ contract whose safe route is +EV. Clients SHOULD warn before entry when
 `r ≥ 0.95`, when `K > 0.5 · qualifier_count`, or when the declared score
 function is not exposure-multiplicative.
 
+## 18A.8 Who may take a leaderboard place
+
+*(Rules 1-4 and the 10 x cap: ruling of 2026-11-16, kanban #2841. Rule 5 as
+amended: RULED, spec 2026-11-28, kanban #3850.)* A place - the leaderboard
+payout's - goes only to an identity that meets all of:
+
+1. a proven identity (every entry names a round key that is not the player);
+2. older than the week: its first counted paid round lies before the window
+   starts;
+3. at least `PLACE_MIN_OPPONENTS` (3) distinct opponents in the window, each
+   of them older than the week too;
+4. ranked by the P&L of the window's rounds whose every opponent is older
+   than the week (a round with no opponent counts for nothing);
+5. a place pays at most the entry fees paid in its counted rounds - the
+   candidate's own fee plus its older opponents' fees in the window's rounds
+   that count for its P&L (rule 4) - and never more than `PLACE_FEE_CAP_X`
+   (10) times the candidate's own fees in the window:
+   `capMsat = min(10 x own fees, own + opponents' fees in the counted
+   rounds)`. The rest of the place stays in the reserves. Fees are read as
+   `PLACE_FEE_BPS` (10 %) of each paid entry's stake.
+
+Why rule 5 is the one that closes a closed ring of self-aged identities:
+sock identities cannot be told from real ones by who they played; what
+every seat can compute is money, and a ring profits only while a place pays
+more than the ring paid in. A ring's place is capped at what its members
+paid in fees for those rounds, so it gets back at most its own window fees
+and never the week it spent ageing. The weekly season-top badge keeps rules
+1-4 (it pays nothing, so the cap does not apply to it). From when: by
+window, not by build - the first week window that starts after every seat
+runs the rule; one constant per network names that window start, and a
+window that started before it is computed and co-signed with the 10 x cap
+alone. 1.9 and 2.0 the same.
+
 ---
 
 # 19. No house
@@ -6859,6 +7012,30 @@ entry.
   locked and then failed has given its donation. A share is never
   redirected to the remaining recipients. (Under an LNURL set, an
   unreachable LNURL was a failed payment and nothing more.)
+- **A donation share is sent only on an invoice the address itself proves
+  it issued (RULED, spec 2026-11-28, kanban #3828).** Unproven, the share is
+  planned HELD. The proof (LUD-21): the address's own pay callback must
+  return a `verify` URL with the invoice; the URL is https on the same host
+  as the address's domain (the host the LNURL-pay endpoint was read from -
+  no other host, no redirect to one). A checking seat fetches that URL
+  itself and requires: status OK, a `pr` equal byte for byte to the plan's
+  invoice, and the plan's payment hash in it. Signed by the right node key
+  is no longer enough: on a shared node every account has that key.
+  `sendPlanStands` for a donation send is all of the earlier checks (amount,
+  description hash, gateway, expiry, payee) and this proof, checked by every
+  seat for itself before it signs; a seat that cannot fetch the proof does
+  not sign that plan. A lower `planKey` replaces a kept plan only when it
+  passed the same check at this seat; a plan that fails it is never kept.
+  HELD: when the address offers no verify URL, or no plan with a proven
+  invoice reaches the signatures by the end of the plan window, the
+  settlement plans that donation share HELD - not paid to anyone else, not
+  redistributed, not sent on an unproven invoice. It is sent later by the
+  existing resend path once a proven plan stands; the other shares of the
+  settlement are not delayed by it. Scope: donation sends to a Lightning
+  address (the 25 % of a walk-away remainder and every other send to the
+  donation set's addresses); winnings sends are not changed by this ruling.
+  Gated: rounds whose contract names the next protocol version or later;
+  earlier rounds are planned and signed as before.
 - Rounding: compute in millisatoshis, floor each share, and give the
   remainder to the first recipient in the set as published. Deterministic,
   and the amounts are too small for anything cleverer to be worth its
@@ -9079,6 +9256,380 @@ Backup is the whole phrase: every word, in order, typed back and checked
 
 ---
 
+# 24C. The portable wallet: name + PIN, sync servers, the login page *(RULED, spec 2026-11-28, kanban #3930; owner's decisions of that day)*
+
+> The player picks a node each time; his wallet works on any of them and
+> without the developers. He signs in with a name and a PIN, on a login page
+> that no node serves; nobody but him can spend.
+
+## 24C.1 The sync service
+
+The wallet seed is encrypted with a random key K; K is split so that a
+threshold of sync servers of different operators must each release a share,
+and each releases it only to the right PIN, through an oblivious function,
+so no server ever sees the PIN. The points that make it sound:
+
+- **The rate limit is bound into the oblivious function.** RFC 9497 POPRF,
+  ristretto255-SHA512 (mode 0x02), info = "ARENA/v1/SyncPin" || id, private
+  input = the PIN's UTF-8 bytes: the server's key is tweaked by exactly the
+  lookup id it counts. With a plain OPRF a client could name another id and
+  blind the victim's input.
+- **A try is forgiven only by a proof.** A server cannot tell a wrong PIN by
+  itself. Every evaluation counts as a try, and the try is forgiven only
+  when the client then proves the right PIN (a signature by a key derived
+  from the OPRF output, checked against the record's auth key). The share is
+  handed out only after that proof - never to a guesser.
+- **Writes need authority.** A record carries `auth_pub` (Ed25519, derived
+  from the PIN path) and `owner_pub` (x-only, derived from the wallet seed);
+  a replacement is taken only with a higher version and a signature by the
+  stored auth key or the owner key. Create is first come; a taken id answers
+  409.
+- **A lock does not destroy.** 10 wrong tries lock the record (no
+  evaluation, data kept); only SYNC_UNLOCK signed by the owner key opens it
+  again. Before the lock, tries 6..10 are spaced 1 min, 5 min, 30 min, 2 h,
+  12 h. The sign-in name is private, never the display name, and the page
+  says so.
+- **Which servers.** Not derived from the name. At create the wallet draws
+  them at random, weighted by bond, with three different `operator_id`s and
+  three different hosts, and writes the set into the encrypted blob. To sign
+  in it asks every sync server of the census for its lookup id and uses
+  those that hold the newest version. An attacker holding share f of the
+  bonded sync capital holds 2 of a player's 3 servers with probability about
+  3 f^2 (f = 10 %: 2.8 %) and can then try PINs offline. So threshold and
+  count are fields (default 2 of 3, allowed up to 3 of 5), the PIN is at
+  least 6 digits and a longer password is offered, and the 24 words stay the
+  path that trusts nobody.
+- The blob holds the seed and the server set, never e-cash notes (notes come
+  from the federation by seed, so an old backup can never double-spend). A
+  wallet that finds fewer than all its servers re-shares with a new key to a
+  full set at the next sign-in.
+
+**Who is a sync server.** No new role byte in the bonded advertisement for
+2.0. A sync server is a census node with bond >= `bond_min`, in the census
+for at least 1008 blocks, that holds a valid signed SYNC_ANNOUNCE not older
+than 7 days. Seats carry and list announcements as they do address
+announcements. The role name `sync` (index 5) is reserved for the
+advertisement once no census node is below version 40.
+
+**Wire format** (binary, big endian; doors carry hex in JSON):
+
+```text
+lookup id (32)  = tagged_hash("ARENA/v1/SyncLookup", server_node_pubkey || name)
+                  name = NFKC, lower case, 3..32 of [a-z0-9._-]
+
+SYNC_ANNOUNCE, type 0x54:
+  type | version u16 | node (32) | oprf_pub (32, ristretto255) |
+  max_record u16 | at_ms u64 |
+  sig (64, BIP340 by the node key over
+       tagged_hash("ARENA/v1/SyncAnnounce", all before))
+
+SYNC_RECORD, type 0x55 (at most 1280 bytes):
+  type | version u16 | id (32) | rev u64 | threshold u8 | count u8 |
+  index u8 (1..count) | auth_pub (32, Ed25519) | owner_pub (32, x-only) |
+  enc_share (60: nonce 12, 32, tag 16) |
+  blob_len u16 | blob (nonce 12, ciphertext <= 1024, tag 16) |
+  signer u8 (0 auth key, 1 owner key) |
+  sig (64) over tagged_hash("ARENA/v1/SyncRecord", all before)
+
+SYNC_UNLOCK, type 0x56:
+  type | version u16 | id (32) | at_ms u64 |
+  sig (64, BIP340 by the owner key, tag "ARENA/v1/SyncUnlock")
+
+SYNC_FORGET, type 0x57:
+  same shape, signer byte + sig by auth or owner key,
+  tag "ARENA/v1/SyncForget"; the server drops the record
+```
+
+Keys: out = POPRF Finalize (64). share_key = HKDF-SHA256(out, salt id, info
+"ARENA/v1/SyncShareKey") -> AES-256-GCM over the share, AAD id || rev. auth
+seed = HKDF(out, salt id, info "ARENA/v1/SyncAuth") -> Ed25519. owner key =
+the wallet seed's child under "ARENA/v1/SyncOwner". K = 32 random bytes,
+Shamir over GF(2^8) (polynomial 0x11b), x = index. blob = AES-256-GCM under
+K, AAD "ARENA/v1/SyncBlob" || rev, plaintext JSON `{ v: 1, seed, set: [node
+keys], created }`.
+
+Doors: `GET /sync/info` at the node and `GET /sync-servers` at every seat
+(newest valid announcement per census node). `GET /sync/record?id=` ->
+`{ exists, rev, threshold, count, locked }` (no secret). `POST /sync/eval
+{ id, blinded (32) }` -> `{ evaluated (32), proof (64), nonce (16),
+tries_left }` - counts one try. `POST /sync/open { id, nonce, sig }`
+(Ed25519 by the auth key over tagged_hash("ARENA/v1/SyncOpen", id || nonce))
+within 60 s -> the SYNC_RECORD, and the tries are reset. `PUT /sync/record`
+(SYNC_RECORD) -> 201 new, 200 replaced. `POST /sync/unlock`, `POST
+/sync/forget`. Answers: 404 unknown id, 409 taken or rev not higher, 423
+locked, 429 wait (retry-after), 413 too large, 400 bad signature.
+
+Server duties: the records and a try counter per id; no name, no e-mail, no
+account; address logs at most 24 h; a record is kept at least two years
+after its last write or open; evaluation also limited per address so one
+caller cannot burn many names.
+
+## 24C.2 The signed hash list of the page
+
+A page cannot prove itself. The check is a signed list, compared
+continuously by the nodes.
+
+- **The list.** One file per release, `PAGE-SHA256SUMS`, plain text: line 1
+  "arena-page-hashes/1"; line 2 "csp <the exact Content-Security-Policy
+  header the bundle is served with>"; then one line per file of the frontend
+  bundle, sorted by path: "<sha256 hex>  <size>  <path>". The **bundle id**
+  is the SHA-256 of the file's bytes. It is itself a line of the release's
+  `SHA256SUMS`, which the publisher's threshold signs (§27A.10): no new
+  signature, no new key. The bundle is built by one documented command from
+  the release's source tag and gives the same list on any machine; a release
+  whose bundle does not rebuild to its list is not a release. No operator
+  bytes are in a listed file: what differs per node (operator name,
+  `operator_id`, payout key) is one unlisted data file, `/app-config.json`,
+  read as data and never run. A page loads no file that is not in the list.
+- **Where it is published.** With the release, beside `SHA256SUMS` and its
+  signatures: at the publisher's sources, in the source repository's
+  release, and at every node for the release it runs: `GET
+  /release/page-hashes`, `GET /release/sums` and `/release/sums.sigs`. A
+  node's address alone is enough to check that node. A node serves the
+  bundle's files at `/app/<bundle id>/<path>` with "cache-control:
+  no-transform", and `GET /release/running` names the bundle id.
+- **The check, by anyone:** read `/release/running`; verify `sums.sigs`
+  against a publisher key set you trust; find `PAGE-SHA256SUMS`'s hash in
+  the sums; fetch every listed path under `/app/<bundle id>/` and compare
+  size, SHA-256 and the csp header. The tool `arena-verify-node <address>`
+  in every release does exactly this.
+- **The check, continuously, by the nodes.** Every node checks every other
+  census node: the entry document and three files chosen at random at a
+  random moment in every 6 hours, and the whole bundle once a day - fetched
+  as a browser would. It signs what it found:
+
+  ```text
+  PAGE_CHECK, type 0x58:
+    type | version u16 | subject node (32) | checker node (32) |
+    bundle id (32) |
+    result u8 (0 match, 1 mismatch, 2 no answer,
+               3 release not signed by a publisher the checker trusts) |
+    path hash (32) | body hash seen (32) | at_ms u64 |
+    sig (64, BIP340 by the checker, tag "ARENA/v1/PageCheck")
+  ```
+
+  It serves its checks at `GET /page-checks?node=<subject>` and hands every
+  mismatch to the seats, who carry it like an address announcement. A
+  mismatch is **proven** when the subject's own signed serving header
+  (§25B.7, also on `/app/`) covers the wrong body: a portable proof,
+  slashable as ruled there. Without that header it is the checker's word,
+  and counts by how many say it.
+- **What a node list shows,** per node, from the PAGE_CHECKs it verified:
+  "page matches release <version> of <publisher>" when at least 3 checkers
+  of at least 2 operators reported a match in the last 24 h and nobody a
+  mismatch; "page does not match its release" at once on a proven mismatch,
+  or when at least 3 checkers of at least 2 operators reported a mismatch in
+  the last 24 h - the node stays listed, apart, under that heading, and
+  opening it first shows the warning with the evidence; it returns to
+  "matches" after 24 h of matches from 3 checkers with no new mismatch, and
+  the mismatch stays in its history for 30 days; "not checked yet", "no
+  answer", or "release of a publisher not in your list".
+- **What a node does.** About itself: it asks three peers for a check at
+  start and after every update (`POST /page-check-request`); it checks its
+  own served files against the list every hour (a tunnel or proxy that
+  rewrites pages is the usual honest cause, and the owner page names the
+  file); a peer's mismatch about it is a warning on the owner page with the
+  path, the two hashes and the fix. About another node: publish the check,
+  hand a mismatch to the seats, file the proof if it is a proven one. An
+  unproven mismatch never slashes and never changes a draw: it is not
+  consensus evidence.
+- The known limit, said to the player: peers cannot catch a page served
+  differently to one targeted player. A wallet extension that makes the
+  browser enforce the signed release stays an optional, stronger protection.
+
+## 24C.3 The login page: checker and inverted verifier
+
+**The verify page** is one self-contained file, `verify.html` - no file
+loaded from anywhere, its own Content-Security-Policy (default-src 'none';
+connect-src https: wss:; script and style inline by hash). It is a line of
+`PAGE-SHA256SUMS` and so of the signed release. Anyone hosts it. What that
+means is said on the page itself: "You trust the place you got this page
+from, once. A content address (IPFS) or a local copy whose SHA-256 you
+checked trusts nobody." It never updates itself; it keeps the player's
+publisher list (§27A.10, the same first-run question).
+
+**(A) The checker - finds mistakes, proves nothing.** A node's page embeds
+`verify.html#check` in a frame (which copy is the operator's choice, named
+in `/app-config.json`) and sends it one message; the checker fetches
+`/release/sums`, `/release/sums.sigs` and `/release/page-hashes` from the
+node the message names, verifies the publisher's threshold signatures,
+hashes the bytes it was sent, and answers.
+
+```text
+in  (postMessage, JSON, at most 64 MiB in all):
+  { "t": "arena-check/1", "node": "<address>",
+    "running": { version, publisher, sums, bundle },
+    "files": [ { "path": "<path>", "bytes": "<base64>" } ] }
+out:
+  { "t": "arena-check-result/1",
+    "result": "match" | "outdated" | "unknown-release" |
+              "foreign-publisher" | "mismatch",
+    "release": { version, publisher id, name },
+    "newest": "<version or null>",
+    "files": [ { path, expected, got } ] }
+```
+
+It always shows, in its own frame, this sentence and no claim beyond it:
+"This checked the code this page sent. It finds mistakes - an outdated or
+broken page, another publisher's build. It cannot detect an operator who
+wants to deceive you. To sign in, use Verify & sign in." It is used by the
+owner page and the node's self-check; nothing a player's safety rests on.
+
+**(B) The inverted verifier - the only place a name and PIN are typed.**
+
+1. The player opens `verify.html` and picks a node: from the node list the
+   page reads itself (census and PAGE_CHECK states, §24C.2), or by address.
+2. The page fetches from that node, itself: `/release/running`,
+   `/release/sums`, `/release/sums.sigs`, `/release/page-hashes`. It requires
+   the threshold signatures of one publisher in the player's list, and
+   `PAGE-SHA256SUMS`'s hash in the sums; then every listed file from
+   `/app/<bundle id>/<path>` (no credentials, no cache), each checked for
+   size and SHA-256. A file already verified under the same hash is not
+   fetched again. (With the login page on IPFS, §24C.4, this is the check of
+   the node; the app itself is loaded from the page's own directory.)
+3. Any failure stops here: the page names the file and the two hashes,
+   takes no name and no PIN, offers "choose another node", and hands a
+   signed wrong answer (the §25B.7 header) to the seats as proof.
+4. It shows the result in its own bar, outside the frame, for as long as the
+   node's app runs: node address, `operator_id`, release version, publisher
+   name and id (16 hex), "n files verified", the time.
+5. It takes name + PIN in its own fields, runs the sync protocol of §24C.1
+   itself, and obtains the seed. The 24 words are typed here too, never
+   elsewhere.
+6. It runs the verified bytes - and only them - in a frame:
+   sandbox="allow-scripts" and nothing else, so the frame has an origin of
+   its own (no storage, no access to the page's fields or bar, no navigation
+   of the tab). The frame gets no URL of the node to load code from: the
+   page hands it the verified bytes; its policy allows code only from those
+   bytes and network calls only as data (https:, wss: to nodes and seats).
+7. Frame interface (postMessage, JSON, "t" names the message; the page
+   answers only its own frame), `arena-frame/1`: "boot" `{ files: { path:
+   { type, bytes } }, config: <the node's /app-config.json, as data>,
+   wallet: { seed } }`; "store-get" `{ key }` / "store-put" `{ key, value }`
+   / "store-del" `{ key }` - the wallet's data, kept at the page's origin,
+   encrypted under a key from the seed, one namespace per wallet;
+   "open-round" `{ hoster, handoff }` - the page shows the operated-by /
+   hosted-by notice (§25B.1) itself and navigates the tab to the hoster's
+   address, the return address being the page; "sign-out". Nothing else
+   crosses.
+8. A node's own page, opened directly, has no name, PIN or word field at
+   all. It shows what it is, its checker result (A), its address to copy,
+   and one sentence: "Sign in only on your verify page. No node ever asks
+   for your name, PIN or words."
+9. The operator still earns what a site that brings a player earns: the
+   payout key in `/app-config.json` is data the verified app names as
+   `frontend_pk` (§0A.8; the publisher's own site names none).
+
+What (B) gives: it removes the node's operator from what the player must
+trust for the PIN and the wallet - a tampered node page is never run - and
+moves that trust to the copy of the login page the player opened, which is
+the same for every node and can be held by content address or as a checked
+local file.
+
+## 24C.4 The login page is on IPFS; every release carries the signed pointer
+
+The login is never on a node's page. The login page and the frontend bundle
+are hosted on IPFS; the player has one address; he picks his node there and
+is forwarded to the node for the round.
+
+- **What is on IPFS:** one directory per release - `verify.html` and the
+  whole frontend bundle of `PAGE-SHA256SUMS`. Its address is the directory's
+  CID (CIDv1, base32). The login page runs the app from its own directory; a
+  node supplies data only (`/app-config.json`, its lists, its doors) and no
+  code for login, wallet or lobby. Fetching a node's own files and comparing
+  them (§24C.2) decides what the node list says about a node; it is not how
+  the app is loaded.
+- **The signed pointer:** a file `PAGE-POINTER` in every release: line 1
+  "arena-page-pointer/1", then "publisher <id>", "version <release
+  version>", "seq <n, one higher with every release>", "cid <the directory's
+  CID>", "bundle <bundle id>". It is a line of the release's `SHA256SUMS`,
+  so the publisher's threshold signatures cover it. There is no other
+  pointer: no IPNS key, no DNS record and no name is an authority - a single
+  key or a registrar could then move every player. Such names may exist as
+  conveniences; the page never believes them.
+- **Where the pointer is found:** with the release at the publisher's
+  sources and at every node: `GET /release/pointer?publisher=<id>`, with
+  `/release/sums` and `/release/sums.sigs` for it.
+- **How a player stays on one address:** the address is the page he opened,
+  of whatever release. At start the page asks at least three census nodes
+  (and the publisher's sources, if reachable) for the newest pointer of its
+  own publisher, takes one only with the threshold signatures of that
+  publisher's current key set and a higher seq than its own, shows one line
+  - "A newer version signed by <publisher> is available: <version>" - and
+  goes on to the new directory after 3 seconds unless the player says
+  "stay". Never to a lower seq, never to another publisher's pointer, never
+  on an unsigned hint.
+- **The form of the address:** `ipfs://<cid>/verify.html` in a browser that
+  speaks IPFS; otherwise a gateway that gives each CID its own origin
+  (`https://<cid>.ipfs.<gateway>/verify.html`). On a path-style gateway (one
+  origin for all content) the page refuses to take a name or PIN and says
+  why. The origin changes with every release; the wallet comes back by name
+  + PIN (§24C.1).
+- **Who holds the files:** anyone may pin a release's directory; publishers
+  do. Every node holds the directory of the release it runs and answers
+  block requests for it (`GET /ipfs/<cid>/<path>`, plain bytes, checkable
+  against the CID). A node's address is never the place a player opens the
+  page: served from there it would be the node's page.
+- **What a node can still do:** nothing to login, wallet, lobby, stake,
+  result or payout - that code is not its, the keys are not there, results
+  need 5 of 7 signatures the page checks itself. It serves the game of a
+  round it hosts at its own address (§25B): there it can spoil one entry's
+  play, provably, at the price of its bond (§25B.7).
+- **What the player still trusts:** the place the page came from, once.
+  Through an ordinary public gateway that is the gateway's operator (the
+  browser does not check the CID); with an IPFS-speaking browser or a
+  verifying gateway, nobody. The page shows its release, publisher and CID
+  so they can be compared with the signed pointer anywhere.
+- After a round the player returns to the address his handoff named - his
+  own login page - never to a link the node chose.
+
+## 24C.5 The main place is a static host; IPFS and a local file beside it
+
+*(RULED, spec 2026-11-28, kanban #3930, comment 11982; amends §24C.4 only in
+where the page is opened and what the pointer names.)*
+
+- **The main place:** a static site (GitHub Pages) of an organisation
+  account that holds this one page and nothing else - every page of one
+  account shares one origin in a browser, so nothing else may live there. It
+  serves, at one fixed address, the directory of the newest release -
+  `verify.html` and the frontend bundle - byte for byte as `PAGE-SHA256SUMS`
+  lists it. The address does not change with a release, so the wallet's
+  local data stays and no forwarding is needed there.
+- **Published only from a signed release:** the site's content is produced
+  from the release's files after their 2-of-3 signatures were checked, by a
+  public, repeatable step anyone can run and compare; a change to the site
+  needs two maintainers. This is discipline of the account: whoever controls
+  the account controls what the page serves. The 2-of-3 does not bind the
+  host. What binds it is that everybody can see a difference.
+- **The nodes watch the place:** every node fetches the main place's files
+  as it fetches a node's page (§24C.2): the entry file and three random
+  files in every 6 hours, the whole directory daily, compared with the
+  `PAGE-SHA256SUMS` of the newest signed pointer of that publisher. It signs
+  a `PAGE_CHECK` whose subject field holds the SHA-256 of the place's
+  address instead of a node key. A mismatch is shown in every node list at
+  the top ("the login page at <address> does not match release <version>"),
+  on every owner page, and by the login page copies opened elsewhere (IPFS,
+  local), which ask three nodes at start. A place that serves an older
+  signed release for more than 24 h after a newer pointer is "outdated", not
+  "mismatch".
+- **The pointer names the places:** `PAGE-POINTER` gains lines "place <https
+  address>" (one or more, the first is the main place) beside "cid
+  <directory CID>", all under the release's signatures as before. A place is
+  where a release may be opened; it is never an authority - the hashes are.
+- **The other places:** the same directory on IPFS (§24C.4) and as a local
+  file. They exist for the day the main place is blocked, taken over or not
+  trusted. A login page opened anywhere checks itself against the pointer as
+  far as a page can and shows its release, publisher and where it runs.
+- **Another publisher, or any operator,** may host the same directory at a
+  place of their own; it is the same bytes and is watched the same way if a
+  signed pointer of a trusted publisher names the place.
+- **What the player trusts,** said on the page: at the main place - the host
+  and the account that publishes there, watched by every node; on IPFS
+  through an ordinary gateway - the gateway; with an IPFS-speaking browser,
+  a verifying gateway or a checked local file - nobody.
+
+---
+
 # 25. Lobby and discovery
 
 Finding a ROUND is not authoritative: project website, community sites, a
@@ -9272,13 +9823,37 @@ No transaction, no fee, no confirmations: the census entry stays the node's
 identity and its bond, and only where to find it moves. An announcement dated
 more than 10 minutes ahead is refused.
 
+**Reaching a peer that cannot be dialled directly (RULED, spec 2026-11-28,
+kanban #3934).** A node dials a peer directly first; when the connection
+itself fails it goes through one or two other census nodes as relays, and
+then through an operator's own proxy if one is set up. This is node-local
+transport: it needs no shared rule and no protocol version, because what
+crosses a relay is TLS the relay cannot read and every answer is still
+signed by the node it came from. Serving the relay door is the reference
+node's default and not an obligation: an operator may switch it off without
+any consequence; it is not a role, it is not advertised, and nobody is
+drawn, benched or held absent for serving or not serving it. Each node sets
+its own limits and may refuse any relay request; a caller treats a refused
+or throttled relay like a failed path and tries the next. Two things are
+not the node's to loosen: a relay carries only to the https endpoint of a
+census node (advertisement or signed address announcement) through the dial
+guard - never to any other host, never a player's traffic, never an open
+proxy - and it never ends, reads or alters the TLS inside. Relaying counts
+for nothing: no fee, no reputation, no weight in any draw, no standing; and
+"reached through a relay" is the caller's own knowledge, never evidence in
+a claim. Relays of other operators are taken first (`operator_id` of the
+advertisement), chosen at random; `operator_id` is self-declared, so this
+is a preference, not a security property. Before mainnet the relay answers
+only a caller that proves a bonded census key (a signed nonce and time in
+the request), and its per-asker limits are per key.
+
 ---
 
 # 25A. The live site: nothing static, nothing on one machine *(SPEC 2026-11-28, owner's requirement for 2.0; not built)*
 
 > **Everything a player needs to find a game, enter a round and be paid works
-> without the developers and without any one machine.** The site is one
-> frontend among any number; it holds no list a node does not serve, and a
+> without the developers and without any one machine.** The frontend is the
+> player's login page (§24C); it holds no list a node does not serve, and a
 > round exists because nodes posted it. This section removes what was still
 > static or single-machine on 2026-11-28 (audit of that day): the compiled
 > known-good table, the game client files on the site, the bootstrap file
@@ -9301,9 +9876,11 @@ more than 10 minutes ahead is refused.
    relays, release channel and bootstrap hints each name several independent
    sources and fall through on failure; a node operator's own Bitcoin node is
    always a valid chain source.
-4. **The frontend is replaceable.** The site is a static bundle with no
-   server side. Every node serves the same bundle (§25A.7), so a player whose
-   usual site is gone opens any node's copy and plays.
+4. **The frontend is the player's own login page, and it is replaceable.**
+   It is static software with no server side: the IPFS directory of a
+   release signed by a publisher he trusts (§24C). Every node holds that
+   directory for the release it runs and answers block requests for it
+   (§25A.7), so the page stays reachable with every developer machine gone.
 5. **The developer disappearance test (§32) is the acceptance test:** with
    every developer machine and every developer domain switched off, a player
    holding a node's address can list games, enter a paying round, play it,
@@ -9420,16 +9997,20 @@ The installer's chain bridge, chain test and faucet addresses become lists
 of this table; one address of the developers may be in a list and may never
 be the only entry.
 
-## 25A.7 The frontend bundle is served by every node
+## 25A.7 The frontend is the player's login page; every node holds its files
 
-- Every node serves the reference frontend at `GET /app/` (the bundle's
-  files, content-addressed), taken with a release and checked against the
-  release's signed file list. A node may serve another frontend beside it.
-- A frontend is **an origin that holds the player's seed** (§24). It is paid
-  by `frontend_pk` (§0A.8) and nothing else; a node serving `/app/` names its
-  own payout key there.
-- The developers' site is the reference frontend at a well-known name. It
-  has no rights a copy lacks.
+- The frontend is the player's own login page: the directory of a release
+  signed by a publisher he trusts, opened at the main place, on IPFS or as a
+  local file (§24C.4, §24C.5). It is not a node's page, and it is static
+  software, not a service of the developers.
+- Every node holds that directory for the release it runs and answers block
+  requests for it; it also serves the bundle's files at `/app/<bundle id>/`
+  for the checks of §24C.2. A node's address is never where the page is
+  opened.
+- A frontend is paid by `frontend_pk` (§0A.8) and nothing else: the payout
+  key of the node the player picked, read as data from that node's
+  `/app-config.json` (§24C.3). bitcoinarena.io takes no website share and
+  never names itself as `frontend_pk` (kanban #3928).
 
 ## 25A.8 What stays with a frontend, and what is not the network's
 
@@ -9459,10 +10040,10 @@ be the only entry.
     shape this game adds: the entry window is the whole UTC day, each entry's
     run has its own fixed length from its join tick, and the round closes and
     is signed at the day's end;
-  - **money through the round:** an entry stakes from the wallet at the
-    frontend and is paid by the round's settlement like every other game. The
-    service's invoices, its payouts to Lightning addresses and the
-    `ARENA_OPR.pay` / `signHttpAuth` bridge end;
+  - **a free game with a leaderboard, no daily prize** (owner 2026-11-28,
+    kanban #3927): entries are free (stake 0); nothing is paid out. The
+    service's invoices, its payouts and the `ARENA_OPR.pay` / `signHttpAuth`
+    bridge end;
   - **the bot score** is a rule of the core, replayed, or it is not a rule;
   - the notice of §25B.1 applies to it as to every round.
   Until the port is live it is shown apart and labelled as run by its
@@ -9491,7 +10072,9 @@ each game settled and paid out, one new node installed and drawn.
 # 25B. Rounds are hosted by their nodes *(SPEC 2026-11-28, owner's requirement for 2.0; not built)*
 
 > **A round's game is served to the player by a node of that round, at that
-> node's own name, by a real navigation of the browser.** The frontend keeps
+> node's own name, by a real navigation of the browser.** The frontend is
+> the player's login page (§24C): static software he opened from a place he
+> chose; it is not a site of the developers and not a node's page. It keeps
 > the lobby and everything about money; it does not serve, frame or proxy a
 > round. Before every round the player is told who operates and who hosts
 > it. The purpose is that anyone - a player, an operator, a regulator - can
@@ -9505,7 +10088,7 @@ each game settled and paid out, one new node installed and drawn.
 - **Hosted by:** the one node of that committee that serves the game client
   to this player, at its own public address.
 
-The notice, shown by the frontend on its own page for at least 2 seconds
+The notice, shown by the login page on its own page for at least 2 seconds
 before it navigates (and skippable after that), and again as a line on the
 result page:
 
@@ -9622,7 +10205,7 @@ and hosted by node 91bc07d2 at quiet-river-4821.trycloudflare.com.
   §24A and is granted in the lobby, before the navigation. A game can never
   pay an invoice or sign as the player's identity without that page.
 - **The way back.** At the round's end, or when the player leaves, the game
-  navigates to the frontend's return address with the round id. The frontend
+  navigates to the login page the handoff named, with the round id. The frontend
   reads the result from the committee's signed records - never from anything
   the hoster or the game says.
 - **The frontend says where the player is going and what is never asked
@@ -9642,7 +10225,7 @@ and hosted by node 91bc07d2 at quiet-river-4821.trycloudflare.com.
 - **If the navigation itself fails** (the name does not resolve, the page
   does not load): the frontend kept, before navigating, that the player is in
   this round and at which rank. When the player comes back to it - by the
-  browser's back button, or by opening the site - it sends them to the next
+  browser's back button, or by opening the login page - it sends them to the next
   rank at once, without a question, and says "Hoster <id> did not answer;
   now hosted by <id>".
 - **If the hoster fails during the round:** the game client already sends
@@ -9653,7 +10236,7 @@ and hosted by node 91bc07d2 at quiet-river-4821.trycloudflare.com.
   node serves the same bytes and the run resumes from the transcript the
   seats hold (`GET /transcript`), on the round clock (§5A.5).
 - **Never back to the frontend's servers.** If no node of the committee
-  hosts, the round is not played through the site: the entry meets its start
+  hosts, the round is not played through anyone else: the entry meets its start
   deadline or it does not (§15, §16), and the outage rules decide. The
   frontend shows that plainly.
 - Time spent finding a hoster is the player's run time on the round clock;
@@ -9688,7 +10271,11 @@ and hosted by node 91bc07d2 at quiet-river-4821.trycloudflare.com.
   4. **the right bytes:** the client of one game the node advertises, chosen
      by the prober, hashes to the manifest's `clients[]`, and three of its
      assets hash to their names.
-  A prober that itself has no standing does not count. The numbers are code
+  A prober that itself has no standing does not count. The bandwidth step is
+  measured on a direct connection only (through a relay it would measure the
+  relay, kanban #3934): a prober that cannot dial the node directly does not
+  count for that node that day, neither as a pass nor as a fail; the
+  identity and the right-bytes steps may use any path. The numbers are code
   constants (`HOSTING_PROBE_BYTES`, `HOSTING_MIN_MBPS`, `HOSTING_TTFB_MS`,
   `HOSTING_PROBERS`, `HOSTING_PASSES`), changed like any other (§27A).
 - **A hoster that fails in a round** is reported by the round itself: each
@@ -9790,7 +10377,7 @@ accountable instead.
 7. Operations: every testnet4 node with a reach of its own and a passing
    test.
 
-**Accepted when,** on testnet4: a round of each game is entered on the site,
+**Accepted when,** on testnet4: a round of each game is entered on the login page,
 played at a node's own public address and returned; the address bar shows
 that node's address for the whole run; with rank 1 switched off before the
 navigation the player is sent to rank 2 within 3 s; with rank 1 switched off
@@ -10236,6 +10823,43 @@ supports simply finds no committee and never starts.
 
 This is slower and less tidy than a vote. It is also the only version that
 does not require someone to be in charge.
+
+**One version number, one rule set (RULED, spec 2026-11-28, kanban #3921;
+the owner's requirement is a mixed network of 1.9 and 2.0 nodes, #3918).** A
+protocol version number means one rule set, on every build. A round of
+version `v` is run, signed, seated, certified and answered byte for byte the
+same by every seat that speaks `v`.
+
+- **Numbers.** 27..36 are the 1.9 line's and mean exactly what 1.9 does at
+  each; 37..39 stay reserved for the 1.9 line (rules it ships get the same
+  number and the same meaning on 2.0). The 2.0-only rules start at **40**.
+- **Version 40** = everything 1.9 has at its highest number, plus all the
+  rules 2.0 gated at 22, 23, 24, 25 and 26 (presence and the signed seating,
+  auditors, settlement ack, re-run settles, no-quorum re-run, custody
+  gateway, source hosts, founding pressure, census key, stall) and the Arena
+  lock (still also behind `NAMED_CLAIM_HEIGHT`). One number for the whole
+  set. Later versions are 41+ and include 40.
+- **Gates in 2.0.** Every ">= 22" .. ">= 26" check becomes "`v` in 22..26
+  (the 2.0 devnet and test rounds already written, read as they were) or
+  `v >= 40`"; for the Arena lock "`v >= 40`" only. For `v` in 27..39 none of
+  them is on: no seen / justification fields in a SEATING, no signed-seating
+  id, no auditors, no settlement ack, the stock lock - the 1.9 bytes, so a
+  1.9 page reads a 2.0 seat's seating certificate and a mixed committee
+  signs one message.
+- **Who speaks what.** A node's advertisement names the versions it
+  supports. A round of version `v` is drawn only among census nodes that
+  list `v` - the same kind of filter as "hosts the game" - so a 1.9 node is
+  not drawn for a version 40 round and is never held to a rule it does not
+  run (no absence, stall or bench under a 40 rule against a node that does
+  not list 40).
+- **When 40 is written.** A creator or the duty poster writes version 40 or
+  above only when the nodes listing it, at the round's census height, still
+  meet the census minimum for every role **and** hold at least 80 % of the
+  census's bonded capital; otherwise it writes the highest version that
+  does. Nothing switches on a date.
+- **Network-level 2.0 functions** that are not a round's (census key,
+  founding pressure, heartbeats) keep their own heights and run among the
+  nodes that list 40; they place no duty on a node that does not.
 
 **Where it stops.** The moment a change alters what a transcript *is* - the
 core, the simulation, a new unit, a new message the committee must agree the
@@ -11067,6 +11691,22 @@ a 100 sat entry pays nodes 4,000, protocol devs 2,000, game devs 2,000, reserves
       terms is checked only against a version selling on them.
     - Once kept, every output has been checked with the federation. The reserve output is then kept as a reserve row (the
       purchase id in the entry's place, `item` = "game · item id"), so `GET /reserves` counts it.
+    - **The served root counts only drawn committees (RULED, spec 2026-11-28, kanban #3867).** The nodes' share of a purchase
+      goes to the served nodes of the 24 h window; that list comes out the same on the page and on every seat. A round of the
+      window is credited only if (1) its committee equals the committee drawn for it from its census and beacon (the client's
+      and the seat's draw: same function, same inputs), (2) signers >= the round's threshold of that committee and all in
+      it, (3) the bonded filter as before. A round whose draw the reader cannot verify is not credited - it is never
+      credited "undrawn". Neither "committee size >= slots and signers >= threshold" nor "listed by several seats with the
+      same committee" is the rule: both are cheap to meet. The page's draw is per census and beacon, not per round: a
+      series' rounds share one census root and one beacon, and a table's rounds use the anchor round; the page loads each
+      census and its beacon header once, caches by census root, and draws each round in memory. A seat may hand the page
+      the round's census root and beacon reference with `/served`; the page checks them against its own headers and never
+      takes a committee on a seat's word. A purchase made under the rule says so (the served root is marked drawn by the
+      purchase's protocol version, the next one); a seat keeps such a purchase only when its own drawn merge gives the same
+      root - no fallback. A purchase of an earlier version is kept as before (undrawn fallback) only until a named cutoff
+      height per network, set after the page bundle with the draw is live; from that height a seat refuses an undrawn
+      root. Order: page first, then seats, then the cutoff; nothing already paid is refused. The funding signal's ACTIVE
+      count and every other reader of served rounds use the same drawn merge.
     - The page pays nothing before five of the game's nodes name the federation's reserve key. Its share choices and prices
       follow the terms of the version the shop sells from.
   - A round is published at version 11 only for a federation whose reserve key is made.
@@ -11308,6 +11948,92 @@ with PIP. Users can sign in with their ingame key and their custom name or their
   Bitcoin Arena (its games, protocol, tools or players, not only the protocol). They are kept in the proposal's one signed
   `purpose` (at most 4,000 characters) as the title line, the content, and a last section `## How it improves Bitcoin Arena`. The
   forum renders the Markdown safely: no HTML a writer types reaches the page.
+
+## 27A.10 Release publishers and how rules activate *(RULED, spec 2026-11-28, kanban #3929)*
+
+A publisher offers software; an operator decides whose software runs on his
+node; the nodes together decide which rules apply.
+
+**A publisher is a key set, nothing else:** 2..16 distinct keys and a
+threshold >= 2. Its id is 32 bytes: SHA-256("arena-release-publisher/1" ||
+the canonical bytes of its first key set, seq 0). A rotation
+(`KEYSET-<seq>.json`, signed by the threshold of the current set) keeps the
+id; a node never takes a lower seq. A name is a label the operator sees and
+may change - it identifies nobody; two publishers with the same name have
+different ids, and the owner page always shows the id's first 16 hex beside
+the name.
+
+**The trust list,** one file per node, `<home>/release-publishers.json`
+(path in `arena.conf`, edited from the owner page):
+
+```text
+{ "format": "arena-release-publishers/1",
+  "follow": "<publisher id or null>",
+  "auto_update": true | false,
+  "publishers": [ { "id": "<64 hex>", "name": "<label>",
+                    "genesis": { "threshold": n, "keys": ["<hex>", ...] },
+                    "keyset":  { "seq": n, "threshold": n, "keys": [...] },
+                    "sources": ["https://.../latest.json", ...],
+                    "added_ms": n } ] }
+```
+
+- `genesis` is what the id is the hash of (checked at every start);
+  `keyset` is the newest set the node has verified from it.
+- A publisher is added from one string an operator can copy:
+  `arena-publisher:<base64url of { name, genesis, sources }>`. The owner
+  page shows the id it hashes to before it is added.
+- `follow` names the one publisher whose releases the node installs by
+  itself. The others in the list are trusted for a release the operator
+  installs by hand. `auto_update` false, or `follow` null, means the node
+  never installs by itself.
+
+**When a release is taken:** only when at least threshold distinct keys of
+**one** listed publisher's current key set signed its `SHA256SUMS`.
+Signatures of different publishers never add up. `latest.json` is an offer,
+not an authority. Automatic: only the followed publisher's, only a higher
+version than the one running, never a downgrade. No delay window. A stolen
+key is answered by a rotation; a node that has seen seq `n` refuses
+everything signed only under a lower seq. Where a release comes from does
+not matter (the publisher's site, the source repository, another node's
+`GET /release/latest.json`, §25A.6): the signatures decide. Removing a
+publisher takes effect at once and leaves the running software alone.
+
+**The installer's question** is asked on every first install, with neither
+answer preselected: "Trust <name> (<id 16 hex>) as a release publisher and
+take its updates automatically?" Yes: that publisher is added and followed,
+`auto_update` true. No: the list is empty, `auto_update` false, and the
+installer says so in one sentence ("This node will not update by itself
+until you add a publisher"). Headless: `--trust-publisher <string or id>` or
+`--no-publisher` is required; with neither, the install goes on as "no" and
+prints that sentence. The installer's own built-in key set only fills in
+the question; it is never trusted silently. An update keeps the stored
+answer. A node from before this rule keeps updating as it did and is asked
+once on the owner page.
+
+**What a node says about itself:** `GET /release/running` ->
+`{ version, publisher id, sums hash }` (and the bundle id, §24C). It is the
+node's own word, like `operator_id`.
+
+**How versions activate** - rules are the nodes', not a publisher's:
+
+1. A release only makes a node **able** to run a protocol version. The node
+   says so in its bonded advertisement, and the operator can hold that back:
+   `advertise_up_to=<version>` in `arena.conf` (default: all the software
+   supports). Running new software is not a yes to its rules.
+2. A version is written into new rounds only when the census nodes listing
+   it meet the census minimum of every role and hold at least 80 % of the
+   bonded capital; a round is drawn only among nodes listing its version
+   (§27A.5). No date, no publisher's switch.
+3. Game configs change by the ballot of the bonded nodes (§27A.7).
+4. From 2.0 on, no release may switch a network rule on by a height, a date
+   or a flag compiled into it. Every new rule sits behind a protocol version
+   (activated by 2) or a ballot (3). The heights already named in the code
+   stay as history; no new one is added. A release that carries one is not a
+   release of this network's rules, whoever signed it.
+5. Two publishers may ship different rule sets under one version number only
+   by mistake or attack: a number means one rule set (§27A.5). Seats then
+   sign different bytes and the round does not reach its threshold - it
+   voids and refunds; nobody is paid on a split.
 
 # 28. Failure matrix
 
