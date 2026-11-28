@@ -308,3 +308,28 @@ export async function testWithNewTunnels({ url, identity, fetcher = fetch, newTu
   }
   return { reachTest, url };
 }
+
+/**
+ * ANSWERED FROM OUTSIDE, NOT ONLY FROM HERE (kanban #3932, the owner 2026-11-28: an outside node installed on a Tailscale Funnel name passed
+ * the install - this machine resolves its own *.ts.net name inside the tailnet - and timed out for everyone else, so it was never drawn).
+ * After testPublicUrl, live seats (`seats`, the site's list: reachSeats) are asked GET /reach-probe?node=<identity>&url=<url>
+ * (arena-node address-check.js outsideCheck): each dials the address itself. Tried `tries` times `waitMs` apart (a new name can take minutes
+ * to resolve everywhere). Answers { ok, why?, fix?, check } - not ok when a seat could not reach it and none could; ok with `unchecked` when
+ * no seat could check at all (seats down or too old to take an address), so a seat outage does not stop every install.
+ */
+export async function outsideReachTest({ url, identity, mode = null, seats = null, fetcher = fetch, tries = 6, waitMs = 30000, log = () => {} }) {
+  const { outsideCheck, fixSteps } = await import('../../arena-node/src/address-check.js');
+  const list = (seats || await reachSeats({ fetcher })).map((u) => [Math.random(), u]).sort((a, b) => a[0] - b[0]).map((x) => x[1]).slice(0, 3);
+  let c = null;
+  for (let i = 0; i < tries; i++) {
+    c = await outsideCheck({ url, node: identity, seats: list, fetchFn: fetcher, need: Math.min(2, list.length) });
+    if (c.ok) return { ok: true, check: c };
+    if (c.why && !c.asked) break;   // an address no node may have: no seat is asked, no use trying again
+    log(`[service] outside check ${i + 1} of ${tries}: ${c.why}`);
+    if (i < tries - 1) await new Promise((ok) => setTimeout(ok, waitMs));
+  }
+  if (c && c.asked && !c.failed && !c.reached) return { ok: true, unchecked: true, why: c.why, check: c };
+  if (c && c.reached > 0 && !c.failed) return { ok: true, check: c };
+  const fix = fixSteps({ url, mode });
+  return { ok: false, check: c, fix, why: `${(c && c.why) || `${url} was not reached from outside`}. Fix (${fix.title}): ${fix.steps.join(' ')} Then run the installer again.` };
+}

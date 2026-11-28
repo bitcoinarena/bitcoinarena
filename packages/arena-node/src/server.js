@@ -47,6 +47,8 @@ import { createReachCheck, askerAddress } from './reach-check.js';
 import { createReachProbe } from './reach-probe.js';   // kanban #3798
 import { ownBondOf, ownBondsOf, outputOfEntry, ownOutputsOnChain, lockAt, withdrawSpend, withdrawToSign, withdrawWithOwnerSignature } from './bond-withdraw.js';
 import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
+import { createReachSelf } from './reach-self.js';   // kanban #3932
+import { stepDecision } from './auto-step-out.js';   // kanban #3932
 import { addressRefusal, guardianEndpointRefusal } from './address-rules.js';   // kanban #3887
 import { latestReleaseReader } from './release-latest.js';
 import { createGatewayWatch } from './gateway-watch.js';
@@ -74,7 +76,7 @@ import { missedInARow, seatingWarning, oncePerSeating } from './seatings.js';
 import { createUptime } from './uptime.js';
 import { devClientSnapshot } from './dev-client.js';
 import { attributeDonations, devEarnings, donationParts, donationsPage } from './dev-clients.js';
-import { nodeStanding, endpointWarning } from './node-standing.js';
+import { nodeStanding, endpointWarning, standingExplained } from './node-standing.js';   // kanban #3932: standingExplained
 import { bondMinInForce, bondMinWarning, medianHistory, NOTICE_BLOCKS } from '../../arena-protocol/src/bond-min-notice.js';
 import { creatorSignatureStands, seriesCreatorStands } from '../../arena-protocol/src/creator.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
@@ -1514,6 +1516,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let addressCensus = null;
   const seatsLocalOk = () => process.env.ARENA_LOCAL_SEATS === '1' || !chain || chain === 'bitcoin-regtest';
   let lastAnnounce = null, reachView = null;   // kanban #3565: the owner page's view of how the network learns this node's address
+  let reachSelf = null;   // kanban #3932: other census nodes asked now and then whether they reach this node (reach-self.js)
   const addressBook = createAddressBook({ db, verify: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } },
     isCensusNode: (hex) => (addressCensus ? addressCensus.has(String(hex)) : null), censusKeys: () => addressCensus, ownKey: (() => { try { return toHex(round.pubkey); } catch { return null; } })(),
     // kanban #2856: a peer on a loopback / private address only where this node runs local seats - no public chain (a regtest chain, a node with
@@ -4410,6 +4413,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (emergencyFirstPull.unref) emergencyFirstPull.unref();
   const holdsOfRound = (rid, contract) => roster.slashHoldsFor(rid, { posted: contract });
   const seating = (seatingOn ?? process.env.ARENA_SEATING === '1') ? seatingAgent({ round, roster, endpointOf: addressBook.endpointOf,
+    // kanban #3932 (spec ruling 2026-11-28 point 2): a node is named in this seat's SEEN only if it signed this seat's nonce at its endpoint
+    // in the seating window; ARENA_SEEN_REACH=0 turns it off (a harness whose peers answer no /identity)
+    proveReach: process.env.ARENA_SEEN_REACH === '0' ? null : (at, node) => provesNodeKey(at, node, { ms: 8000 }),
     // kanban #738: the forced overloaded seat, regtest rounds only (seating-agent.js)
     testHoldPresents: Number(process.env.ARENA_TEST_SEATING_HOLD) || null,
     // a table's round 0 this seat never wrote, built from the series it holds (kanban #604); `writers` is set further down
@@ -10932,7 +10938,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             let census; try { census = roster.censusFor(new Uint8Array(r.round_id)); } catch { continue; }
             if (!census || !census.ok) continue;
             const pick = (e) => ({ pubkey: toHex(e.pubkey), bondSats: e.bondSats });
-            rows.push({ atMs: Number(c.committeeTimeMs), bondMinSats: c.bondMinSats, entries: (census.entries || []).map(pick),
+            // kanban #3932: drawn for it (game or settlement), when its draw is known here
+            let drawn = null;
+            try { const has = (k) => { const x = roster.committeeFor(new Uint8Array(r.round_id), k); return x && x.ok ? (x.drawn || x.committee || []).some((m) => toHex(m.pubkey) === me) : null; };
+              const g = has('game'), st = has('settlement'); drawn = g === null && st === null ? null : !!(g || st); } catch { drawn = null; }
+            rows.push({ atMs: Number(c.committeeTimeMs), bondMinSats: c.bondMinSats, drawn, entries: (census.entries || []).map(pick),
               excluded: (census.excluded || []).filter((e) => e.pubkey && e.bondSats !== undefined).map(pick),
               censusHeight: Number(c.censusHeight), full: census.entries || [], network: networkOf(c.networkId) });
           }
@@ -10948,6 +10958,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           }
           rows.sort((a, b) => b.atMs - a.atMs);
           const standing = nodeStanding({ me, rounds: rows });
+          // kanban #3932: the draws this node got over the rounds it qualified for, and both counts explained
+          const inCensus = rows.filter((x) => x.drawn !== null && x.drawn !== undefined && (x.entries || []).some((e) => e.pubkey === me));
+          const draws = { drawn: inCensus.filter((x) => x.drawn).length, of: inCensus.length };
+          const explained = standingExplained({ bracketsServed: standing.bracketsServed, draws, reach: reachSelf ? reachSelf.view() : null });
           // BOND_MIN WITH NOTICE (§27A.3): the bond-weighted medians of the censuses this seat holds, one per census height;
           // the floor in force at the newest, a rise pending and its date, and - for this node, when the rise passes its bond - the
           // escalation (T-30d, T-14d, T-3d, T+0)
@@ -10970,7 +10984,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               ...(() => { if (!censusKey) return []; const f = ownBondNow(), w = censusKeyDeadWarning(censusKey.scan.dead(), f ? (f.all ? f.all.outputs : [f.bond]) : []); return w ? [w] : []; })(),
               // A SLASH STARTED ON THIS NODE'S BOND (5A.3B): the money is in a hold output, and it still counts until something ends that
               ...(await ownHoldsNow(ownBondNow())).map((h) => ({ kind: 'slash started', urgent: true, says: h.known ? `A slash was started on your bond of ${h.sats} sat at block ${h.startHeight}. It still counts. The census key can take it from block ${h.fallbackOpensAt}; your return opens later, at block ${h.returnOpensAt}.`
-                : `A slash was started on your bond of ${h.sats} sat at block ${h.startHeight}, into a hold output this node did not sign for.` }))], address });
+                : `A slash was started on your bond of ${h.sats} sat at block ${h.startHeight}, into a hold output this node did not sign for.` })),
+              ...(reachSelf && reachSelf.view().warning ? [reachSelf.view().warning] : [])],   // kanban #3932: the network cannot reach this node
+            address, reach: reachSelf ? reachSelf.view() : null, draws, explained,
+            ...(() => { try { const st = process.env.ARENA_HOME ? JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')) : null;
+              return st ? { steppedOut: st.serving === false, steppedOutBy: st.serving === false ? st.servingBy || null : null, autoStepOut: process.env.ARENA_AUTO_STEP_OUT === '1' } : {}; } catch { return {}; } })() });
+
         }
         // THE STORE'S VIEW OF THIS SEAT (step 5): what it hosts and what is installed, waiting for its next start
         // THE GAME DEVELOPERS' OVERVIEW (kanban #582, 2026-10-22: "Dann gibt es eine Übersicht ähnlich des protocol devs mit allen
@@ -11483,6 +11502,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             }
             return answer(200, { ok: true, plan: r.plan || null, already: !!r.already, bond: r.bond || null, restarting: !!r.bond });
           } catch (e) { return answer(500, { ok: false, why: `the key could not be moved: ${e.message}` }); }
+        }
+        // STEP OUT UNTIL FIXED, AND BACK (kanban #3932, the red banner's button): the serving = false / true advertisement update from the
+        // node wallet (arena-installer change-roles.js setServing); without post the plan with its fee. An installed node only.
+        if (url.pathname === '/owner/serving') {
+          const a = owner.authorize(body, 'serving');
+          if (!a.ok) return answer(a.status || 401, a);
+          if (!process.env.ARENA_HOME) return answer(501, { ok: false, why: 'this node was not installed by the installer: step out with ARENA_ADVERT_SERVING=false node tools/testnet4-advert-update.mjs --publish' });
+          try {
+            const { setServing } = await import('../../arena-installer/src/change-roles.js');
+            const args = body.args || {};
+            const r = await setServing({ home: process.env.ARENA_HOME, release: fileURLToPath(new URL('../../../', import.meta.url)), serving: args.serving, by: 'owner', post: args.post === true });
+            if (!r.ok) return answer(400, r);
+            if (r.update) console.log(`[address] serving = ${args.serving} posted by the owner: update ${r.update.txid}`);
+            return answer(200, { ok: true, plan: r.plan || null, update: r.update || null, unchanged: !!r.unchanged });
+          } catch (e) { return answer(500, { ok: false, why: `the step out could not be made: ${e.message}` }); }
         }
         if (url.pathname === '/owner/roles') {
           const a = owner.authorize(body, 'roles');
@@ -13000,7 +13034,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return res.end(JSON.stringify(r.body));
       }
       if (req.method === 'GET' && url.pathname === '/reach-probe') {
-        const r = await reachProbe(req, url.searchParams.get('node'));
+        const r = await reachProbe(req, url.searchParams.get('node'), url.searchParams.get('url'));   // kanban #3932: &url= one address
         res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         return res.end(JSON.stringify(r.body));
       }
@@ -17092,6 +17126,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     pullTimer.unref();
     setTimeout(() => { if (!announceTimer) censusForAddresses().then(async (l) => { await pullAddresses(l); await followReachNow(l); }).catch(() => {}); }, Number(process.env.ARENA_ADDRESS_PULL_FIRST_MS || 60000)).unref();
   }
+  // CAN THE NETWORK REACH THIS NODE, ASKED OF THE NETWORK (kanban #3932, reach-self.js): about every 10 min, jittered, three other census nodes
+  // probe this node's public address; two checks in a row that none reached it -> the warning on /owner/standing and a log line. Not where
+  // seats are local (the harnesses, regtest: no public address to check) unless ARENA_SELF_REACH=1; ARENA_SELF_REACH=0 stops it
+  if (publicEndpoint && process.env.ARENA_SELF_REACH !== '0' && (!seatsLocalOk() || process.env.ARENA_SELF_REACH === '1')) {
+    // AUTO STEP OUT (kanban #3932 ruling point 3, auto-step-out.js): only with arena.conf auto_step_out=1 on an installed node
+    const autoStep = process.env.ARENA_AUTO_STEP_OUT === '1' && process.env.ARENA_HOME ? async (view) => {
+      const home = process.env.ARENA_HOME, release = fileURLToPath(new URL('../../../', import.meta.url));
+      let st = {}; try { st = JSON.parse(readFileSync(joinPath(home, 'state.json'), 'utf8')); } catch { return; }
+      const serving = st.serving !== false;
+      if (serving ? view.failingSinceMs === null : view.passingSinceMs === null) return;
+      let chainOk = false; try { chainOk = Number.isInteger(Number(await chainTip())); } catch { chainOk = false; }
+      const { setServing } = await import('../../arena-installer/src/change-roles.js');
+      const plan = await setServing({ home, release, serving: !serving, by: 'auto' }).catch((e) => ({ ok: false, why: e.message }));
+      const d = stepDecision({ reach: view, serving, by: st.servingBy || null, log: st.servingLog || [], chainOk, nowMs: Date.now(),
+        haveSats: plan.ok && plan.plan ? BigInt(plan.plan.haveSats) : 0n, feeSats: plan.ok && plan.plan ? BigInt(plan.plan.feeSats) : null });
+      if (!d.act) return;
+      const r = await setServing({ home, release, serving: d.act === 'back', by: 'auto', post: true }).catch((e) => ({ ok: false, why: e.message }));
+      console.log(`[address] auto_step_out: ${d.act === 'out' ? 'serving = false' : 'serving = true'} (${d.why}): ${r.ok && r.update ? `update ${r.update.txid}` : r.why || 'unchanged'}`);
+    } : null;
+    reachSelf = createReachSelf({ ownKey: toHex(round.pubkey), endpointOf: () => publicEndpoint, entriesOf: censusForAddresses,
+      onCheck: autoStep ? (v) => { autoStep(v).catch((e) => console.log(`[address] auto_step_out: ${e.message}`)); } : null,
+      mode: () => { try { return process.env.ARENA_HOME ? (JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')).reach || {}).mode || null : null; } catch { return null; } },
+      ...(process.env.ARENA_SELF_REACH_MS ? { everyMs: Number(process.env.ARENA_SELF_REACH_MS), firstMs: Number(process.env.ARENA_SELF_REACH_MS), jitterMs: 0 } : {}) });
+    reachSelf.start();
+  }
   // kanban #3565: and once a minute after start whatever the announcements do - a switch's restart is followed through within a minute or two
   if (process.env.ARENA_HOME) setTimeout(() => { censusForAddresses().then(followReachNow).catch(() => {}); }, Number(process.env.ARENA_ADDRESS_PULL_FIRST_MS || 60000)).unref();
   const p2pTunnels = (guardian || guardianNext) && process.env.ARENA_P2P_TUNNEL !== '0' ? createP2pTunnels({ ownKey: round.pubkey, say: (m) => console.log(m) }) : null;
@@ -17764,6 +17823,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (p2pTunnelTimer) clearInterval(p2pTunnelTimer);
         if (announceTimer) clearInterval(announceTimer);
         if (pullTimer) clearInterval(pullTimer);
+        if (reachSelf) reachSelf.stop();
         if (p2pTunnels) p2pTunnels.close();
         for (const c of p2pWss.clients) c.terminate();
         wss.close();

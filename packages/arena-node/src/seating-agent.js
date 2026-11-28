@@ -102,7 +102,10 @@ function leavesFor(rank, p, q) {
 const joinBytes = (list) => { const out = new Uint8Array(list.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of list) { out.set(x, at); at += x.length; } return out; };
 
 export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, nowMs = () => Date.now(), log = () => {}, windowOf = () => null,
-  onSeated = () => {}, leftNode = () => false, contractOf = () => null, leftOutOf = () => [], testHoldPresents = null, endpointOf = null, holdsOf = null, servesRound = () => true }) {
+  onSeated = () => {}, leftNode = () => false, contractOf = () => null, leftOutOf = () => [], testHoldPresents = null, endpointOf = null, holdsOf = null, servesRound = () => true, proveReach = null }) {
+  // `proveReach(endpoint, nodeHex)` (kanban #3932, spec ruling 2026-11-28 point 2): does the node at its advertised (or announced) endpoint
+  // sign a fresh nonce (GET /identity?nonce=, server.js provesNodeKey)? Given, a node is named in this seat's SEEN only if it was reached so
+  // within the seating window - a PRESENT from a node the seat cannot dial is not seen. Not given: SEEN as before (the unit harnesses).
   // `servesRound(contract)` (kanban #2780, ruling #2781 (c)): whether this node can serve the round - a node that hosts a price game but runs
   // no price feed signs no PRESENT for its rounds, so the seating passes it over and a reserve takes the place, as for any absent node
   // `holdsOf(rid, contract)`: what the round asks of its seated nodes' template-3 bonds, { ok, plan } as slash-presig.js roundPresigPlan answers (kanban #972). None given asks nothing
@@ -683,8 +686,40 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       return { ok: false, why: `test switch: this seat holds ${testHoldPresents} PRESENTs before the close (ARENA_TEST_SEATING_HOLD)` };
     // with when it arrived (kanban #1248): a late one is kept for the record, and presence-book counts it as seen only before the close
     db.prepare('INSERT OR IGNORE INTO seat_presents (round_id, role, node, bytes, received_ms) VALUES (?, ?, ?, ?, ?)').run(roundId, role, toHex(nodePubkey), bytes, Number(nowMs()));
+    reachLater(roundId, toHex(nodePubkey), c.drawn.find((e) => toHex(e.pubkey) === toHex(nodePubkey)) || null, t);   // kanban #3932
     return { ok: true };
   }
+  // SEEN ONLY WHAT THIS SEAT REACHED (kanban #3932, spec ruling 2026-11-28 point 2): each node whose PRESENT is taken is dialled once at
+  // its endpoint (its census entry, the address book's newest announcement first - endpointOf) and asked to sign a nonce; the time it
+  // last proved its key is kept. A failed dial is tried again REACH_RETRY_MS later at the earliest; a success in a seating's window
+  // serves every seating whose window it falls in. Each seat's own statement, as SEEN always was: no byte or format changes.
+  const REACH_RETRY_MS = 30000;
+  const reachedAt = new Map(), reachTried = new Map(), reachBusy = new Set();
+  // the seating window: from the round's committee time (its draw) to its seating close; a contract without one, the 10 min before the close
+  const windowOpenOf = (t) => {
+    if (!t || t.close === undefined || t.close === null) return null;
+    const ct = t.contract && t.contract.committeeTimeMs !== undefined ? Number(t.contract.committeeTimeMs) : NaN;
+    return Number.isFinite(ct) && ct < Number(t.close) ? ct : Number(t.close) - 600000;
+  };
+  function reachLater(rid, node, entry, t) {
+    if (!proveReach || node === me) return;
+    const open = windowOpenOf(t), now = Number(nowMs());
+    if (open !== null && (reachedAt.get(node) || -Infinity) >= open) return;
+    if (reachBusy.has(node) || now - (reachTried.get(node) || -Infinity) < REACH_RETRY_MS) return;
+    let e = entry;
+    if (!e) { try { const cn = roster.censusFor(rid); e = cn && cn.ok ? [...(cn.entries || []), ...(cn.excluded || [])].find((x) => x && x.pubkey && toHex(x.pubkey) === node && x.advert) || null : null; } catch { e = null; } }
+    const at = e ? endpointsOf([e], null, endpointOf)[0] : null;
+    if (!at) return;
+    reachBusy.add(node); reachTried.set(node, now);
+    Promise.resolve().then(() => proveReach(at, node)).then((ok) => { if (ok) reachedAt.set(node, Number(nowMs())); }, () => {})
+      .finally(() => { reachBusy.delete(node); if (reachedAt.size > 20000) reachedAt.delete(reachedAt.keys().next().value); if (reachTried.size > 20000) reachTried.delete(reachTried.keys().next().value); });
+  }
+  /** The nodes of `held` this seat may name in its SEEN of the seating `t` closes: itself, and each it reached within the window. */
+  const seenOfHeld = (held, t) => {
+    if (!proveReach) return held;
+    const open = windowOpenOf(t);
+    return held.filter((k) => k === me || (open === null ? reachedAt.has(k) : (reachedAt.get(k) || -Infinity) >= open));
+  };
   const presentsOf = (rid) => db.prepare('SELECT role, node, bytes FROM seat_presents WHERE round_id = ?').all(rid)
     .map((r) => ({ role: r.role, node: r.node, present: toHex(new Uint8Array(r.bytes)) }));
   const leftOutHex = (rid) => { try { return (leftOutOf(rid) || []).map((k) => String(k).toLowerCase()); } catch { return []; } };
@@ -1225,7 +1260,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // A 22 ROUND: WHO WAS PRESENT, signed with it (kanban #727) - every PRESENT held at the close (the table takes none after it, but
     // at a seat whose first seating can never stand, kanban #738), and the round's census's absent
     if (seatingListsPresent(w.t.contract)) {
-      const present = [...new Set(held)].sort(), leftOut = [...new Set(leftOutHex(w.t.rid))].sort();
+      const present = [...new Set(seenOfHeld(held, starts.get(w.ridHex) || w.t))].sort(), leftOut = [...new Set(leftOutHex(w.t.rid))].sort();   // kanban #3932: only the reached
       const seenSig = signSeen({ roundId: w.t.rid, role: w.role, seating: fromHex(id), present, leftOut }, sign);
       db.prepare('INSERT OR IGNORE INTO seat_seen (round_id, role, seating, node, present, left_out, signature) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(w.t.rid, w.role, id, me, JSON.stringify(present), JSON.stringify(leftOut), seenSig);
