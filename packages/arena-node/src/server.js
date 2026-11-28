@@ -14401,7 +14401,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const after = url.searchParams.get('after');
           if (after !== null && !/^[0-9]{1,15}$/.test(after)) return text(res, 400, 'GET /book-certificates?round=<id>[&after=<batch>]');
           const k = after === null ? null : Number(after);
-          got = { certificates: orderBook.certificates(rid, k), pending: orderBook.pending(rid).filter((x) => k === null || x > k).map(String) };
+          // kanban #3960: a reader that asks `page=1` is answered one page (BOOK_PAGE_BYTES) with `more` when some are left
+          const page = url.searchParams.get('page') === '1' ? orderBook.certificatesPage(rid, k) : null;
+          got = { certificates: page ? page.certificates : orderBook.certificates(rid, k), ...(page ? { more: page.more } : {}),
+            pending: orderBook.pending(rid).filter((x) => k === null || x > k).map(String) };
         } else { got = orderBook.cleared(rid); if (!got.ok) return text(res, got.status || 409, got.why); }
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got, (key, v) => (typeof v === 'bigint' ? String(v) : v)));
