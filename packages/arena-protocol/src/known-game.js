@@ -13,62 +13,75 @@
 // F2's second clause rests on it (FEDERATION.md): the player's key is theirs only if the code that decides the round is
 // code they can know.
 import { toHex, taggedHash } from './hash.js';
-import { KNOWN_GOOD_GAMES } from './known-games.js';
+import { heldGame, listingOf } from './game-registry.js';
+import { LEGACY_GAME_FACTS } from './legacy-game-facts.js';
 import { speaksVersion, TAG } from './constants.js';
 import { protocolVersionName } from './protocol-version.js';
 
+// FROM 2.0 (§25A.2, kanban #3967) NO COMPILED TABLE: a game is the signed manifest a node served (game-registry.js holds it once its
+// developer's signature stood), LISTED when the verified census shows it hosted by enough nodes and capital (game-listing.js), and an
+// UNLISTED one takes a stake only after the player's explicit confirmation (§0A.6) - every game type, not only a market. A game whose
+// manifest no node served is refused: nothing says what decides it.
 const isGameBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
+const kgEntry = (gameId) => (isGameBytes32(gameId) ? heldGame(gameId) : null);
 
-/** The configs (hex) the round's game shares one world under, as this client knows the game - none for a game it does not. */
+/** The configs (hex) the round's game shares one world under - a fact of its game id (legacy-game-facts.js), none for any other game. */
 export function sharedWorldOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  return game && Array.isArray(game.sharedWorld) ? [...game.sharedWorld] : [];
+  const f = isGameBytes32(gameId) ? LEGACY_GAME_FACTS[toHex(gameId)] : null;
+  return f && Array.isArray(f.sharedWorld) ? [...f.sharedWorld] : [];
 }
 
-/** The id of the game dev's donation set its manifest names (§0A.8), as this client knows the game - or null. */
+/** The id of the game dev's donation set its manifest names (§0A.8), as the manifest this page holds says - or null. */
 export function gameDonationSetIdOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  const game = kgEntry(gameId);
   return game && typeof game.gameDonationSetId === 'string' ? game.gameDonationSetId : null;
 }
 
 /**
- * THE MARKET THIS CLIENT PINS FOR A GAME (§0A.7a): an attested game's outcomes, attestor keys (hex),
- * threshold, developer key and the networks it is pinned for - or null for a game it does not pin, or one that is not attested.
+ * THE MARKET A HELD MANIFEST NAMES (§0A.7a): an attested game's outcomes, attestor keys (hex), threshold and developer key, `known` when
+ * the census lists it - or null for a game whose manifest this page does not hold, or one that is not attested.
  */
 export function marketOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  return game && game.attested ? { gameId: toHex(gameId), name: game.name, known: true, ...game.attested } : null;
+  const game = kgEntry(gameId);
+  return game && game.attested ? { gameId: toHex(gameId), name: game.name, known: listingOf(gameId).listed === true, ...game.attested } : null;
 }
 
 const isZero32 = (b) => isGameBytes32(b) && b.every((x) => x === 0);
 
-// `networkId`: the round's network - a pinned market is good only on the networks it is pinned for. `confirmed`: game ids
-// (hex) of ATTESTED games the player confirmed a second time on this page (§0A.6) - an unpinned market is let through only
-// then, and only with no core and no config (there is nothing of it to run).
-export function gameIsKnownGood(gameId, simCoreHash, configHash, { networkId = null, confirmed = null, protocolVersion } = {}) {
+// `confirmed`: game ids (hex) the player confirmed a second time on this page (§0A.6) - an unlisted game is let through only then.
+// `networkId` is no longer read: the census that lists a game is its network's.
+export function gameIsKnownGood(gameId, simCoreHash, configHash, { confirmed = null, protocolVersion, listing = null } = {}) {
   if (!isGameBytes32(gameId)) return { ok: false, why: 'that round names no 32-byte game, so nothing says which game decides it' };
-  const game = KNOWN_GOOD_GAMES[toHex(gameId)];
-  // THE VERSION THE GAME REQUIRES (manifest.js REQUIRED_VERSION_MARKER): this build must speak it, and the
-  // round must run it or a later one. A pinned game that requires none passes as before.
-  if (game && game.requiredProtocolVersion) {
+  const game = heldGame(gameId);
+  // A MARKET THE PLAYER CONFIRMED WHOSE MANIFEST ONLY ITS SEAT SERVED (market.js marketForRound): let through as before, with nothing to run
+  if (!game && confirmed && confirmed.has && confirmed.has(toHex(gameId))) {
+    if (!isZero32(simCoreHash) || (configHash !== undefined && !isZero32(configHash)))
+      return { ok: false, why: 'that round names a core or a config, and its game is a market: a market has nothing to run (§0A.7a)' };
+    return { ok: true, game: 'an unlisted market the player confirmed', confirmed: true };
+  }
+  if (!game)
+    return { ok: false, why: `that round plays game ${toHex(gameId).slice(0, 16)}..., whose signed manifest no node served this page: `
+      + 'nothing says what decides it, so a paying round on it is refused (§5, §25A.2)' };
+  // THE VERSION THE GAME REQUIRES (manifest.js REQUIRED_VERSION_MARKER): this build must speak it, and the round must run it or a later one
+  if (game.requiredProtocolVersion) {
     if (!speaksVersion(game.requiredProtocolVersion))
       return { ok: false, why: `${game.name} requires protocol version ${protocolVersionName(game.requiredProtocolVersion)}, which this client does not speak: update the page` };
     if (!(Number.isInteger(protocolVersion) && protocolVersion >= game.requiredProtocolVersion))
       return { ok: false, why: `${game.name} requires protocol version ${protocolVersionName(game.requiredProtocolVersion)}; that round runs ${Number.isInteger(protocolVersion) ? protocolVersionName(protocolVersion) : 'none'}` };
   }
-  // A MARKET (§0A.7a): no core, no config; pinned for this network, or confirmed twice by the player
-  if ((game && game.attested) || (!game && confirmed && confirmed.has && confirmed.has(toHex(gameId)))) {
+  // LISTED, OR CONFIRMED BY THE PLAYER (§25A.2, §0A.6)
+  const listed = (listing || listingOf(gameId)).listed === true;
+  const confirmedHere = !!(confirmed && confirmed.has && confirmed.has(toHex(gameId)));
+  if (!listed && !confirmedHere)
+    return { ok: false, unlisted: true, why: `${game.name} (${toHex(gameId).slice(0, 16)}..., developer key ${game.devKey.slice(0, 16)}...) is not listed by the census: `
+      + 'it takes a stake only after you confirm it (§0A.6)' };
+  const how = listed ? {} : { confirmed: true };
+  // A MARKET (§0A.7a): no core, no config
+  if (game.attested) {
     if (!isZero32(simCoreHash) || (configHash !== undefined && !isZero32(configHash)))
       return { ok: false, why: 'that round names a core or a config, and its game is a market: a market has nothing to run (§0A.7a)' };
-    if (!game) return { ok: true, game: 'an unpinned market the player confirmed', confirmed: true };
-    const nets = game.attested.networks || [];
-    if (nets.length && !(networkId instanceof Uint8Array && nets.includes(toHex(networkId))))
-      return { ok: false, why: `market ${game.name} is pinned only for network${nets.length === 1 ? '' : 's'} ${nets.map((n) => n.slice(0, 16)).join(', ')}: refused on this one` };
-    return { ok: true, game: game.name, market: true };
+    return { ok: true, game: game.name, market: true, ...how };
   }
-  if (!game)
-    return { ok: false, why: `that round plays game ${toHex(gameId).slice(0, 16)}..., which is not on this client's known-good list `
-      + 'of games: a paying round on an unknown game is refused (§5, §0A.6)' };
   if (!isGameBytes32(simCoreHash))
     return { ok: false, why: 'that round names no 32-byte core hash, so nothing says which simulation decides it' };
   const hex = toHex(simCoreHash);
@@ -76,45 +89,36 @@ export function gameIsKnownGood(gameId, simCoreHash, configHash, { networkId = n
   if (!configs)
     return { ok: false, why: `that round runs core ${hex.slice(0, 16)}..., which ${game.name}'s manifest does not list: `
       + 'a paying round on an unknown core is refused (§5)' };
-  // AND THE CONFIG IT RUNS, when the caller names one (as coreIsKnownGood had it before games: a round always carries one)
-  if (configHash === undefined) return { ok: true, game: game.name };
+  if (configHash === undefined) return { ok: true, game: game.name, ...how };
   if (!isGameBytes32(configHash))
     return { ok: false, why: 'that round names no 32-byte config hash, so nothing says which rules decide it' };
   if (!configs.includes(toHex(configHash)))
     return { ok: false, why: `that round runs core ${hex.slice(0, 16)}... under config ${toHex(configHash).slice(0, 16)}..., which is `
       + `not a config ${game.name} lists for that core: refused, as an unknown core is (§5, §27A.6)` };
-  return { ok: true, game: game.name };
+  return { ok: true, game: game.name, ...how };
 }
 
 /**
- * THE NODE FEE AND DONATION A PINNED GAME CHARGES: a market's own (its manifest's terms), else the market default
- * 0.5 % + 0.5 % (2026-10-09), else a game's network 5 % and the player's donation choice (null). null for a game this
- * client does not pin - the caller then knows its rate another way (an unpinned market the player confirmed: its manifest).
+ * THE NODE FEE AND DONATION A HELD GAME CHARGES: a market's own (its manifest's terms), else the market default 0.5 % + 0.5 %
+ * (2026-10-09), else a game's network 5 % and the player's donation choice (null). null for a game whose manifest is not held.
  */
 export function feeOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  const game = kgEntry(gameId);
   if (!game) return null;
-  if (game.fee) return { nodeBps: game.fee.nodeBps, donationBps: game.fee.donationBps, reserveBps: game.fee.reserveBps || 0 };   // the reserve inside the donation
+  if (game.fee) return { nodeBps: game.fee.nodeBps, donationBps: game.fee.donationBps, reserveBps: game.fee.reserveBps || 0 };
   return game.attested ? { nodeBps: 50, donationBps: 50 } : { nodeBps: 500, donationBps: null };
 }
 
-/**
- * A PINNED MARKET'S TERMS: its resolution delay and void deadline as the generator wrote them (decimal ms), the
- * ones its rounds' lock span is checked by on the page (lock-expiry.js); null for a game, or a market pinned without terms.
- */
+/** A HELD MARKET'S TERMS: its resolution delay and void deadline (BigInt ms); null for a game, or a market without terms. */
 export function termsOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  const game = kgEntry(gameId);
   if (!game || !game.terms) return null;
   return { resolveAfterCloseMs: BigInt(game.terms.resolveAfterCloseMs), deadlineAfterResolveMs: BigInt(game.terms.deadlineAfterResolveMs) };
 }
 
-/**
- * A PINNED MARKET'S ROUND PERIOD (kanban #1852, #1515): the grid its rounds run on, as its manifest's round_period says it - 0n for a
- * market on no grid. The page checks a period market's outcome was observed at its round's own window end (attested.js marketWindowOf),
- * as the seats do: an attestation of another window is not this round's outcome.
- */
+/** A HELD MARKET'S ROUND PERIOD (kanban #1852, #1515): its manifest's round_period - 0n for a market on no grid, or a game not held. */
 export function periodOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  const game = kgEntry(gameId);
   return game && game.attested && game.periodMs ? BigInt(game.periodMs) : 0n;
 }
 
@@ -129,7 +133,7 @@ export function periodOfKnownGame(gameId) {
 export function tableAnchorOf(contract) {
   if (!contract || !(contract.seriesId instanceof Uint8Array) || !Number.isInteger(contract.roundIndex)) return null;
   if (!(Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= 2)) return null;
-  const known = KNOWN_GOOD_GAMES[toHex(contract.gameId)];
+  const known = contract.gameId instanceof Uint8Array ? LEGACY_GAME_FACTS[toHex(contract.gameId)] : null;
   if (!known || known.seatsPerTable !== true) return null;
   const body = new Uint8Array(36); body.set(contract.seriesId, 0);      // round 0's id: H(series_id || 0), as contracts.js roundId
   return { anchorId: taggedHash(TAG.seriesRound, body), first: contract.roundIndex === 0 };

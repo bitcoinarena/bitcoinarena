@@ -8,6 +8,7 @@
 // redeemed, its note written, and from then on lookOwed reads the stake 'collected' and the round final: the fee lock is never asked again,
 // not by forfeit and not by the player's key after its expiry (only the "no seat names a lock" branch refunds a kept fee lock).
 // The invariant: a lock this tab made that the federation still holds past its expiry is never read final with nothing owed.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';

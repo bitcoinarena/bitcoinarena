@@ -6,6 +6,7 @@
 // while the relock is handed on leaves an intent that names tx1, so the next PLAY never asks the operation log (it does so only for an intent
 // with no txid), copies tx1 (which holds nothing) aside and locks the stake a second time. The relock's stake, accepted by the guardians, sits
 // under the player's refund key named in no record, no orphan copy - never refunded, and the player paid twice.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';

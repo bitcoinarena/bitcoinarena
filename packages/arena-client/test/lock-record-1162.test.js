@@ -6,6 +6,7 @@
 // the lock was named in lived only in memory. Each test below drives the page's own sequence (index.html: lockStake, then - on a
 // source without `keep` - saveLock; on a reload savedLock -> keptLockUse, a 'check' read in the federation) and asserts what must
 // hold. On the old source each fails: the measure is the FACTS line each prints.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';

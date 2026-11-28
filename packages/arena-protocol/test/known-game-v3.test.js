@@ -4,6 +4,7 @@
 // rounds the page chose v3, did not find it among the known-good games, and took Tick Tock for a game with its own HTML client -
 // "Tick Tock, Next Block cannot be loaded: games/nextblock/index.html hashes to ..., which nextblock's manifest does not name";
 // and an entry for a v3 round named a world secret, which the seats refused ("this round shares one world among its players").
+import '../../arena-client/test/held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KNOWN_GOOD_GAMES } from '../src/known-games.js';

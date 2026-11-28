@@ -2,6 +2,7 @@
 // kanban #3928 (the owner 2026-11-28: "Bei der Webseite wird bitcoinarena.io ausgeschlossen"): the page never names the site's own payout
 // key as an entry's frontend_pk. An entry made on bitcoinarena.io without a referral link names no website; one brought by a ?ref= link
 // names that referrer; a player's own link in their own wallet names none. The page's pageFrontendPk is run as the page holds it.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

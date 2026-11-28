@@ -5,6 +5,7 @@
 // "netMsat" from the same seat's `table`, unchecked. One seat (of the round's 7, the page keeps the first answer that holds the
 // player's row) serves the real, verified attestation of outcome 0 beside a table built for outcome 1: the player who picked 1 and
 // lost reads "'above 100k' (2 of 3 attestors, verified) · you won 900 sats".
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sign as edSign } from 'node:crypto';
