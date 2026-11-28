@@ -648,10 +648,14 @@ export class Roster {
     // floor, per output or on sums) and `census_confirmations` (the depth rule). Keyed without them, the first round a seat
     // asked at a census height fixed the census of every other round there: a higher bracket's valid round was refused
     // ("the chain gives ...") and a round naming the lower floor's root was served with bonds under its own floor - two
-    // seats on one chain, two verdicts, by arrival order. A series id hashes its whole template, both fields with it.
-    const whose = contract.seriesId instanceof Uint8Array ? `series:${toHex(contract.seriesId)}`
-      : `census:${contract.networkId instanceof Uint8Array ? toHex(contract.networkId) : ''}:${contract.protocolVersion ?? ''}`
-        + `:${contract.bondMinSats ?? ''}:${contract.censusConfirmations ?? ''}`;
+    // seats on one chain, two verdicts, by arrival order.
+    // AND A SERIES ROUND'S BY THEM TOO (kanban #3964, audit census a9-3-1): "a series id hashes its whole template" holds only for a round
+    // the seat holds. A POSTED contract (drawnOfServed, one peer's GET /served) naming a held series' id and an index not held passes
+    // roundIdOf with any bond_min, and kept under `series:<id>` alone its census became every held round's of that series. The series
+    // key now carries every field deriveCensus reads, so a contract naming another floor or depth is another key.
+    const reads = `${contract.networkId instanceof Uint8Array ? toHex(contract.networkId) : ''}:${contract.protocolVersion ?? ''}`
+      + `:${contract.bondMinSats ?? ''}:${contract.censusConfirmations ?? ''}`;
+    const whose = contract.seriesId instanceof Uint8Array ? `series:${toHex(contract.seriesId)}:${reads}` : `census:${reads}`;
     // AND THE KEYS IT READS (kanban #1041 answer 4): a census kept before a key's anchor was read would hold its bonds out, so a key at or below this height is another census.
     // None is the empty name, and a network with no census key keeps every name it had.
     const standingKeys = this.standingKeys ? this.standingKeys() : null;
@@ -664,7 +668,8 @@ export class Roster {
     const memKey = atBlock && atBlock.header instanceof Uint8Array ? `${kept}@${hashOfBlock(atBlock)}` : null;
     const had = !memKey ? null : this.censuses.get(memKey) || (asCommitted ? this.censuses.get(memKey.replace(/:committed@/, ':round@')) : null);
     if (had) {
-      if (asRoundsOwn && !(contract.seriesId instanceof Uint8Array)) {
+      // kanban #3964: a series round's own root is checked on a memory hit too, as every other round's is
+      if (asRoundsOwn) {
         if (!(contract.censusRoot instanceof Uint8Array) || contract.censusRoot.length !== 32)
           return { ok: false, why: 'that round names no census root to check against the chain' };
         // A 22 ROUND WHOSE ROOT LEAVES OUT ITS ABSENT (kanban #727) is not another round's census: it is derived below, with its claim
