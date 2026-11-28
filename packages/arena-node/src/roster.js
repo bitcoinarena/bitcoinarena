@@ -557,10 +557,14 @@ export class Roster {
     // floor, per output or on sums) and `census_confirmations` (the depth rule). Keyed without them, the first round a seat
     // asked at a census height fixed the census of every other round there: a higher bracket's valid round was refused
     // ("the chain gives ...") and a round naming the lower floor's root was served with bonds under its own floor - two
-    // seats on one chain, two verdicts, by arrival order. A series id hashes its whole template, both fields with it.
-    const whose = contract.seriesId instanceof Uint8Array ? `series:${toHex(contract.seriesId)}`
-      : `census:${contract.networkId instanceof Uint8Array ? toHex(contract.networkId) : ''}:${contract.protocolVersion ?? ''}`
-        + `:${contract.bondMinSats ?? ''}:${contract.censusConfirmations ?? ''}`;
+    // seats on one chain, two verdicts, by arrival order.
+    // AND A SERIES ROUND'S BY THEM TOO (kanban #3964, audit census a9-3-1): "a series id hashes its whole template" holds only for a round
+    // the seat holds. A POSTED contract (drawnOfServed, one peer's GET /served) naming a held series' id and an index not held passes
+    // roundIdOf with any bond_min, and kept under `series:<id>` alone its census became every held round's of that series. The series
+    // key now carries every field deriveCensus reads, so a contract naming another floor or depth is another key.
+    const reads = `${contract.networkId instanceof Uint8Array ? toHex(contract.networkId) : ''}:${contract.protocolVersion ?? ''}`
+      + `:${contract.bondMinSats ?? ''}:${contract.censusConfirmations ?? ''}`;
+    const whose = contract.seriesId instanceof Uint8Array ? `series:${toHex(contract.seriesId)}:${reads}` : `census:${reads}`;
     const kept = `${whose}:${view.firstHeight}:${contract.censusHeight}:${asRoundsOwn ? 'round' : 'height'}`;
     // KEPT IN MEMORY UNDER THE BLOCK AT THE CENSUS HEIGHT (kanban #1373, audit 2 #1204 FED-B2): as the store's key (#786) - after a reorg below the census
     // height the old branch's census is another key, never served; with no such block in the view nothing is read from memory
@@ -568,7 +572,8 @@ export class Roster {
     const memKey = atBlock && atBlock.header instanceof Uint8Array ? `${kept}@${hashOfBlock(atBlock)}` : null;
     const had = memKey ? this.censuses.get(memKey) : null;
     if (had) {
-      if (asRoundsOwn && !(contract.seriesId instanceof Uint8Array)) {
+      // kanban #3964: a series round's own root is checked on a memory hit too, as every other round's is
+      if (asRoundsOwn) {
         if (!(contract.censusRoot instanceof Uint8Array) || contract.censusRoot.length !== 32)
           return { ok: false, why: 'that round names no census root to check against the chain' };
         if (!had.root.every((b, i) => b === contract.censusRoot[i]))
