@@ -32,7 +32,7 @@ import * as reachKit from './reach.js';
 import { DatabaseSync } from 'node:sqlite';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen } from './wallet.js';
 import { onchainAction, resumeOpen } from './onchain-action.js';
-import { buildBond, buildAdvertUpdate, buildSend, advertFor, lockOf, BOND_MIN_SATS, EMERGENCY_IN_ADVERT } from './bond.js';
+import { buildBond, buildAdvertUpdate, buildSend, advertFor, lockOf, BOND_MIN_SATS, EMERGENCY_IN_ADVERT, ADVERT_RESERVE_SATS } from './bond.js';
 import { installMinimum } from './install-minimum.js';
 import { writeLaunchers, installUpdater, writeCommand } from './launchers.js';
 import { setUpOwnLnd, lndReady } from './lnd-setup.js';
@@ -99,11 +99,12 @@ const laterCustody = (s) => Boolean(s.custodyLater && s.bond && s.bond.txid && (
 // THE BOND PART is the installer's minimum (install-minimum.js, §23A.3a): the network's bond target the seats said at the bond step,
 // kept in the state as `bondMinimum`, else the floor
 export const bondMinimumOf = (s) => Math.max(Number(BOND_MIN_SATS), Number((s && s.bondMinimum && s.bondMinimum.sats) || 0));
+// kanban #3936: `updates` the fee reserve the bond leaves in the node wallet (bond.js ADVERT_RESERVE_SATS) - buildBond refuses a bond that leaves less
 export function depositParts(s, pegInSats) {
   const custody = (s.roles || []).includes('custody');
   const pegIn = Math.max(0, Math.floor(Number(pegInSats) || 0));
   const parts = laterCustody(s) ? { custodyUpdate: CUSTODY_UPDATE_RESERVE_SATS, advertUpdate: CUSTODY_UPDATE_RESERVE_SATS, pegIn, outside: OUTSIDE_RESERVE_SATS, ring: RING_RESERVE_SATS }
-    : { bond: bondMinimumOf(s), fees: 2000, ...(custody ? { advertUpdate: CUSTODY_UPDATE_RESERVE_SATS, pegIn, outside: OUTSIDE_RESERVE_SATS, ring: RING_RESERVE_SATS } : {}) };
+    : { bond: bondMinimumOf(s), fees: 2000, updates: Number(ADVERT_RESERVE_SATS), ...(custody ? { advertUpdate: CUSTODY_UPDATE_RESERVE_SATS, pegIn, outside: OUTSIDE_RESERVE_SATS, ring: RING_RESERVE_SATS } : {}) };
   if ((s.roles || []).includes('liquidity')) { parts.liquidity = Number(LIQUIDITY_TERMS.testnet4.depositSats); parts.fees = parts.fees || 2000; }
   return parts;
 }
