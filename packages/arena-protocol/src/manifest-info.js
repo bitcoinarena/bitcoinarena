@@ -7,7 +7,9 @@
 // its `info` alone." So:
 //     title         1..64 characters, what the tile says (game_name stays the game's machine name)
 //     icon          the 32-byte hash of one of the manifest's clients (the file its hoster serves), or 32 zero bytes: none
-//     category      0..32 of a-z, 0-9 and "-" (empty: none); a label, never a rule
+//     category      0..32 of a-z, 0-9 and "-" (empty: none); a label, never a rule. The page groups by a fixed short list, CATEGORIES:
+//                   "arcade", "table", "market", "other" - a word outside it (or none) reads as "other" (categoryOf; spec ruling, card
+//                   comment 12016)
 //     orientation   ANY 0, LANDSCAPE 1, PORTRAIT 2
 //     olderSelectable  whether a player may still pick an older version of the game (false: the newest only, as the page does now)
 //     liveCount     how a tile's live numbers are summed: VERSION 0 (this version's rounds only), GAME 1 (every version of the game -
@@ -16,13 +18,22 @@
 //
 // THE DUTY TEMPLATE (marker 0x0D): "A game's round shapes are in its manifest ... a manifest without it gets no duty rounds", each shape
 //     kind          SERIES 1 (a replayed game's rounds back to back), TABLE_GRID 2 (a head-to-head game's tables), MARKET_PERIOD 3 (an
-//                   attested game's rounds, one each period) - the kind is the game's result type's, never another's
-//     roundMs       a round's length (a series or market: its period; a grid: one table's slot), 1 s .. 1 day
-//     entryMs       how long its entry is open, 1 s .. roundMs
+//                   attested game's rounds, one each period), DAY 4 (a replayed game's day round, #3986: one round per UTC day, each entry
+//                   one attempt with its own run clock) - the kind is the game's result type's, never another's
+//     roundMs       a round's length (a series or market: its period; a grid: one table's slot; a day: 86,400 s), 1 s .. 1 day
+//     entryMs       how long after the round's start its entry is still taken (the duty days' entryAfterStartMs: Next Block 45 s, RPS
+//                   80 s, Up or Down 0), 0 .. roundMs; a grid's tables overlap, so a table's entry may run to 1 day; a day round's is the day
 //     lateJoinMs    0 or 45 s (§25A.4: "late join 0 or 45 s")
 //     players       a table's players (TABLE_GRID: 2 .. H2H_PLAYERS_MAX, and the manifest's own `players`); 0 for the other kinds
 //     stakesSat     the stakes offered, 1..4, ascending, each once, each a bracket of §5A.10's table: 0 (free), 10, 100, 1,000 sat
 //     perDay        how many a day, 1 .. 1440 (a series or market: no more than a day holds back to back)
+//     and a DAY shape only (#3986 point 12), after the shape's other fields:
+//     runTicks      one run's length in protocol ticks from the entry's own join tick, 1 .. the manifest's runTicksMax (Orange Pill Run 10,800)
+//     attempts      how many entries (attempts) a player may hold in one day round, 1 .. DAY_ATTEMPTS_MAX (Orange Pill Run 5)
+//     entryOpenAfterS  entries are taken from start + this, 0 .. 3,599 s (#3986: 600; no attested level by start + 3,600 s is VOID)
+//     levelValueId  the 32-byte id of the attested value the level is built from (§0A.7e), never zero
+//     A day round is free and one a day: stakes [0], perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
+//     #3986 point 6).
 // The poster writes exactly these (step #3970); network-wide values (slots, threshold, bond minimum, protocol version) are never here.
 //
 // BOTH ARE 2.0's (kanban #3921): a manifest naming either requires protocol version 40 (TWO_ZERO_VERSION) or later, so its rounds are 2.0
@@ -37,9 +48,15 @@ export const INFO_TITLE_MAX = 64;
 export const INFO_CATEGORY_MAX = 32;
 export const ORIENTATION = Object.freeze({ ANY: 0, LANDSCAPE: 1, PORTRAIT: 2 });
 export const LIVE_COUNT = Object.freeze({ VERSION: 0, GAME: 1 });
-export const DUTY_KIND = Object.freeze({ SERIES: 1, TABLE_GRID: 2, MARKET_PERIOD: 3 });
+export const DUTY_KIND = Object.freeze({ SERIES: 1, TABLE_GRID: 2, MARKET_PERIOD: 3, DAY: 4 });
 /** The result type each kind belongs to (manifest.js RESULT_TYPE: REPLAY 1, ATTESTED 2, HEAD_TO_HEAD 3). */
-const DUTY_KIND_RESULT = Object.freeze({ [DUTY_KIND.SERIES]: 1, [DUTY_KIND.TABLE_GRID]: 3, [DUTY_KIND.MARKET_PERIOD]: 2 });
+const DUTY_KIND_RESULT = Object.freeze({ [DUTY_KIND.SERIES]: 1, [DUTY_KIND.TABLE_GRID]: 3, [DUTY_KIND.MARKET_PERIOD]: 2, [DUTY_KIND.DAY]: 1 });
+/** The page's categories (card comment 12016): lower case, in the signed info; any other word reads as "other". */
+export const CATEGORIES = Object.freeze(['arcade', 'table', 'market', 'other']);
+export const categoryOf = (info) => (info && CATEGORIES.includes(info.category) ? info.category : 'other');
+export const DAY_ATTEMPTS_MAX = 32;
+export const DAY_ENTRY_OPEN_MAX_S = 3599;
+const DAY_FIELDS = ['runTicks', 'attempts', 'entryOpenAfterS', 'levelValueId'];
 export const DUTY_SHAPES_MAX = 8;
 export const DUTY_STAKES_MAX = 4;
 /** §5A.10's brackets, in sat: play money, then the table's three fixed rows. */
@@ -80,7 +97,11 @@ export function dutyFits(duty, m) {
     if (!infoNameOf(s.kind, DUTY_KIND)) return { ok: false, why: `${at}: kind ${s.kind} is not one of SERIES 1, TABLE_GRID 2, MARKET_PERIOD 3` };
     if (!m || DUTY_KIND_RESULT[s.kind] !== m.resultType) return { ok: false, why: `${at}: a ${infoNameOf(s.kind, DUTY_KIND)} is not a shape of this game's result type ${m && m.resultType}` };
     if (typeof s.roundMs !== 'bigint' || s.roundMs < 1000n || s.roundMs > INFO_DAY_MS) return { ok: false, why: `${at}: a round is 1 s to 1 day long (a BigInt of ms)` };
-    if (typeof s.entryMs !== 'bigint' || s.entryMs < 1000n || s.entryMs > s.roundMs) return { ok: false, why: `${at}: the entry is open 1 s to the round's length (a BigInt of ms)` };
+    const entryMax = s.kind === DUTY_KIND.TABLE_GRID ? INFO_DAY_MS : s.roundMs;
+    if (typeof s.entryMs !== 'bigint' || s.entryMs < 0n || s.entryMs > entryMax)
+      return { ok: false, why: `${at}: the entry is taken 0 ms to ${s.kind === DUTY_KIND.TABLE_GRID ? 'a day' : 'the round\'s length'} after its start (a BigInt of ms)` };
+    if (s.kind === DUTY_KIND.DAY) { const d = dayFits(s, m, at); if (!d.ok) return d; }
+    else if (DAY_FIELDS.some((k) => s[k] !== undefined)) return { ok: false, why: `${at}: only a day round names ${DAY_FIELDS.join(', ')}` };
     if (!DUTY_LATE_JOIN_MS.includes(s.lateJoinMs)) return { ok: false, why: `${at}: late join is 0 or 45000 ms` };
     if (s.kind === DUTY_KIND.TABLE_GRID) {
       if (!Number.isInteger(s.players) || s.players !== m.players) return { ok: false, why: `${at}: a table seats the game's ${m.players} players` };
@@ -100,6 +121,21 @@ export function dutyFits(duty, m) {
   return v ? { ok: false, why: v } : { ok: true };
 }
 
+/** A day round's own rules (#3986): the day, free, once a day, its run within the game's, its attempts and its level named. */
+function dayFits(s, m, at) {
+  if (s.roundMs !== INFO_DAY_MS || s.entryMs !== INFO_DAY_MS) return { ok: false, why: `${at}: a day round is the UTC day, 86,400,000 ms, its entry the whole day` };
+  if (s.lateJoinMs !== 0) return { ok: false, why: `${at}: a day round has no late join (each entry's run has its own clock)` };
+  if (!(Array.isArray(s.stakesSat) && s.stakesSat.length === 1 && s.stakesSat[0] === 0n)) return { ok: false, why: `${at}: a day round is free: stakes [0]` };
+  if (s.perDay !== 1) return { ok: false, why: `${at}: one day round a day` };
+  if (!Number.isInteger(s.runTicks) || s.runTicks < 1 || !(m && Number.isInteger(m.runTicksMax) && s.runTicks <= m.runTicksMax))
+    return { ok: false, why: `${at}: a run is 1 to the game's ${m && m.runTicksMax} ticks` };
+  if (!Number.isInteger(s.attempts) || s.attempts < 1 || s.attempts > DAY_ATTEMPTS_MAX) return { ok: false, why: `${at}: 1 to ${DAY_ATTEMPTS_MAX} attempts a day` };
+  if (!Number.isInteger(s.entryOpenAfterS) || s.entryOpenAfterS < 0 || s.entryOpenAfterS > DAY_ENTRY_OPEN_MAX_S)
+    return { ok: false, why: `${at}: entries open 0 to ${DAY_ENTRY_OPEN_MAX_S} s after the day starts (a day without its level by 3,600 s is void)` };
+  if (!infoIs32(s.levelValueId) || s.levelValueId.every((x) => x === 0)) return { ok: false, why: `${at}: a day round names its level's attested value by a 32-byte id` };
+  return { ok: true };
+}
+
 export function writeInfo(w, info) {
   w.u8(INFO_MARKER); w.str(info.title); w.bytes32(info.icon); w.str(info.category);
   w.u8(info.orientation); w.u8(info.olderSelectable ? 1 : 0); w.u8(info.liveCount);
@@ -117,15 +153,21 @@ export function readInfo(r) {
 export function writeDuty(w, duty) {
   w.u8(DUTY_MARKER);
   w.vec(duty, (s, ww) => { ww.u8(s.kind); ww.u64(s.roundMs); ww.u64(s.entryMs); ww.u32(s.lateJoinMs); ww.u8(s.players);
-    ww.vec(s.stakesSat, (k, w3) => w3.u64(k)); ww.u16(s.perDay); });
+    ww.vec(s.stakesSat, (k, w3) => w3.u64(k)); ww.u16(s.perDay);
+    if (s.kind === DUTY_KIND.DAY) { ww.u32(s.runTicks); ww.u8(s.attempts); ww.u32(s.entryOpenAfterS); ww.bytes32(s.levelValueId); } });
 }
 export function readDuty(r) {
-  return r.vec((rr) => ({ kind: rr.u8(), roundMs: rr.u64(), entryMs: rr.u64(), lateJoinMs: rr.u32(), players: rr.u8(),
-    stakesSat: rr.vec((r3) => r3.u64()), perDay: rr.u16() }));
+  return r.vec((rr) => {
+    const s = { kind: rr.u8(), roundMs: rr.u64(), entryMs: rr.u64(), lateJoinMs: rr.u32(), players: rr.u8(), stakesSat: rr.vec((r3) => r3.u64()), perDay: rr.u16() };
+    if (s.kind === DUTY_KIND.DAY) Object.assign(s, { runTicks: rr.u32(), attempts: rr.u8(), entryOpenAfterS: rr.u32(), levelValueId: rr.bytes32() });
+    return s;
+  });
 }
 
 /** The info and duty template as JSON carries them (hex, decimal strings), or null for a manifest without them. */
 export const infoJson = (info) => (info ? { title: info.title, icon: [...info.icon].map((x) => x.toString(16).padStart(2, '0')).join(''), category: info.category,
   orientation: infoNameOf(info.orientation, ORIENTATION), olderSelectable: info.olderSelectable, liveCount: infoNameOf(info.liveCount, LIVE_COUNT) } : null);
 export const dutyJson = (duty) => (duty ? duty.map((s) => ({ kind: infoNameOf(s.kind, DUTY_KIND), roundMs: String(s.roundMs), entryMs: String(s.entryMs),
-  lateJoinMs: s.lateJoinMs, players: s.players, stakesSat: s.stakesSat.map(String), perDay: s.perDay })) : null);
+  lateJoinMs: s.lateJoinMs, players: s.players, stakesSat: s.stakesSat.map(String), perDay: s.perDay,
+  ...(s.kind === DUTY_KIND.DAY ? { runTicks: s.runTicks, attempts: s.attempts, entryOpenAfterS: s.entryOpenAfterS,
+    levelValueId: [...s.levelValueId].map((x) => x.toString(16).padStart(2, '0')).join('') } : {}) })) : null);
