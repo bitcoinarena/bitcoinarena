@@ -42,7 +42,7 @@ test('custody settings: founding, the release\'s fedimintd and fedimint-cli, the
 
 test('the bond advertises a custody node guardian-capable at its endpoint; any other node not', () => {
   const seed = new Uint8Array(32).fill(8);
-  const base = { wallet: walletOf(seed), nodeSecret: new Uint8Array(32).fill(9), coins: [{ txid: '44'.repeat(32), vout: 0, sats: 60000 }], tip: 156900,
+  const base = { wallet: walletOf(seed), nodeSecret: new Uint8Array(32).fill(9), coins: [{ txid: '44'.repeat(32), vout: 0, sats: 75000 }], tip: 156900,
     operatorId: 'op-c', roles: ['verify', 'custody'], endpoint: 'https://node.example.com', payoutPubkey: payoutKeyOf(seed) };
   const a = advertInTransaction(fromHex(buildBond({ ...base, guardianEndpoint: 'wss://node.example.com/guardian' }).bond.hex));
   assert.deepEqual([a.guardianCapable, a.guardianEndpoint], [true, 'wss://node.example.com/guardian']);

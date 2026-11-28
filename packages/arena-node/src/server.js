@@ -67,7 +67,7 @@ import { createUptime } from './uptime.js';
 import { devClientSnapshot } from './dev-client.js';
 import { attributeDonations, devEarnings, donationParts, donationsPage } from './dev-clients.js';
 import { nodeStanding, endpointWarning } from './node-standing.js';
-import { gameStanding } from './game-standing.js';
+import { gameStanding, unpaidWarning } from './game-standing.js';
 import { bondMinInForce, bondMinWarning, medianHistory, NOTICE_BLOCKS } from '../../arena-protocol/src/bond-min-notice.js';
 import { creatorSignatureStands, seriesCreatorStands } from '../../arena-protocol/src/creator.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
@@ -9455,13 +9455,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             }
             perGame = gameStanding({ served: [...hosted.values()], entry, speaks: [...SUPPORTED_PROTOCOL_VERSIONS], live: await networkLiveRounds(), apps });
           } catch (e) { perGame = { games: [], warnings: [], why: e.message }; }
+          let unpaid = null;
+          try { if (process.env.ARENA_HOME) unpaid = unpaidWarning(JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')).advertUnpaid, perGame.games); } catch { unpaid = null; }
           return answer(200, { ...standing, bondMin: { inForce: floor.inForce === null ? null : String(floor.inForce), noticeBlocks: notice, censuses: history.length,
             pending: floor.pending ? { value: String(floor.pending.value), crossedAt: floor.pending.crossedAt, effectiveAt: floor.pending.effectiveAt } : null },
             warnings: [...standing.warnings, ...(warn ? [{ kind: `bond_min rise (${warn.step})`, urgent: warn.urgent, says: warn.says }] : []),
               ...(() => { if (address.announced && !endpointWarning({ advertised: address.announced, serving: address.serving })) return []; const w = endpointWarning(address); return w ? [w] : []; })(),
               ...(reachSelf && reachSelf.view().warning ? [reachSelf.view().warning] : []),   // kanban #3932: the network cannot reach this node
+              ...(unpaid ? [unpaid.warning] : []),   // kanban #3936: an advertisement update the node wallet cannot pay, first of the games' warnings
               ...perGame.warnings],   // kanban #3935: a game with many rounds this node is left out of
-            address, reach: reachSelf ? reachSelf.view() : null, draws, explained, games: perGame.games,
+            address, reach: reachSelf ? reachSelf.view() : null, draws, explained, games: perGame.games, advertUnpaid: unpaid ? unpaid.warning : null,
             ...(() => { try { const st = process.env.ARENA_HOME ? JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')) : null;
               return st ? { steppedOut: st.serving === false, steppedOutBy: st.serving === false ? st.servingBy || null : null, autoStepOut: process.env.ARENA_AUTO_STEP_OUT === '1' } : {}; } catch { return {}; } })() });
         }

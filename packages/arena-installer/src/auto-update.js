@@ -242,13 +242,17 @@ export async function refreshGamesNow({ home, refresh = null, lock = takeUpdateL
   } finally { held.release(); }
 }
 
+/** kanban #3936: how often an advertisement update the node wallet could not pay is tried again (funds may arrive at any time). */
+export const UNPAID_RETRY_MS = 5 * 60_000;
+const isUnpaid = (why) => /the wallet holds (\d+ sat: an advertisement update needs at least|no coins for the advertisement update)/.test(String(why || ''));
+
 /**
  * The service: a check now (after `firstMs`) and every `everyMs`; after an update it ends with `exitAfterUpdate` (75) so its service
  * starts it again from the new release. `sleep` and `exit` injectable for the tests.
  */
 export async function runAutoUpdate({ home, latest, everyMs = 30 * 60_000, firstMs = 10 * 60_000, log = (l) => console.log(`${new Date().toISOString()} ${l}`),
   sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), exit = (code) => process.exit(code), once = checkOnce, rounds = Infinity, trace = QUIET,
-  interactive = (o) => moveAgentsInteractive({ ...o, sh: run }), resume = resumeUnderLock, games = refreshGamesNow }) {
+  interactive = (o) => moveAgentsInteractive({ ...o, sh: run }), resume = resumeUnderLock, games = refreshGamesNow, unpaidRetryMs = UNPAID_RETRY_MS }) {
   log(`auto update: on for ${home}; first check in ${Math.round(firstMs / 60000)} min, then every ${Math.round(everyMs / 60000)} min`);
   // THE AGENTS AN OLDER UPDATER WROTE (kanban #1128): this service starts from the new release after every update, so the new release moves
   // this node's agents to Interactive itself, once (launchd-interactive.js; macOS only) - not at the update after
@@ -273,6 +277,15 @@ export async function runAutoUpdate({ home, latest, everyMs = 30 * 60_000, first
       const said = !g || g.unchanged ? null : g.update ? `advertisement: the games update was sent (${g.plan ? `${g.plan.before} -> ${g.plan.after} games, ` : ''}${g.update.txid})` : g.ok ? null : `advertisement: the games were not updated: ${g.why}`;
       if (said && said !== lastGames) log(said);
       lastGames = said;
+      // AN UPDATE THE WALLET CANNOT PAY IS TRIED AGAIN EVERY FEW MINUTES (kanban #3936): funds sent to the node wallet are used within
+      // `unpaidRetryMs`, not at the next 30-min check; the full release check keeps its own pace
+      let waited = 0;
+      while (g && !g.ok && isUnpaid(g.why) && unpaidRetryMs > 0 && waited + unpaidRetryMs < everyMs) {
+        await sleep(unpaidRetryMs); waited += unpaidRetryMs;
+        try { g = await games({ home }); } catch (e) { g = { ok: false, why: e.message }; }
+        if (g && g.update) { const sent = `advertisement: the games update was sent once the wallet was funded (${g.update.txid})`; log(sent); lastGames = sent; }
+      }
+      if (waited) { await sleep(everyMs - waited); continue; }
     }
     await sleep(everyMs);
   }
