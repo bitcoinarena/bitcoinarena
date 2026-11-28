@@ -1,0 +1,22 @@
+{
+ "arena-protocol/src/absence.js:DEPARTURE_ANCHOR_HEIGHT": "Object.freeze({ regtest: 0, testnet4: 161600, mainnet: 0 })",
+ "arena-protocol/src/arena-lock.js:NAMED_CLAIM_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, devnet: 0 })",
+ "arena-protocol/src/ballot.js:BALLOT_DEPTH_HEIGHT": "Object.freeze({ mainnet: 0, regtest: 0, testnet4: Number.POSITIVE_INFINITY })",
+ "arena-protocol/src/ballot.js:BALLOT_BIND_HEIGHT": "Object.freeze({ regtest: 0, testnet4: 161400, mainnet: 0 })",
+ "arena-protocol/src/ballot.js:BALLOT_KEY_HEIGHT": "Object.freeze({ regtest: 0, testnet4: 162000, mainnet: 0 })",
+ "arena-protocol/src/chain.js:TESTNET4_ANCHOR_HEIGHT": "154000",
+ "arena-protocol/src/constants.js:ABANDONED_SLASH_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: 157492, regtest: 0, devnet: 0 })",
+ "arena-protocol/src/constants.js:CHAIN_CENSUS_SUM_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, devnet: 0 })",
+ "arena-protocol/src/constants.js:STALL_SETTLEMENT_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, devnet: 0 })",
+ "arena-protocol/src/constants.js:SETTLEMENT_ASK_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, devnet: 0 })",
+ "arena-protocol/src/federation-record.js:CAPACITY_BAND_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: null, devnet: null })",
+ "arena-protocol/src/federation-record.js:BOND_LOCK_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: null, devnet: null })",
+ "arena-protocol/src/fee-signal-chain.js:FEE_SIGNAL_CHAIN_HEIGHT": "Object.freeze({ regtest: 0, testnet4: null, mainnet: 0 })",
+ "arena-protocol/src/genesis.js:TESTNET4_CENSUS_KEY_FIRST_HEIGHT": "160128",
+ "arena-protocol/src/genesis.js:CENSUS_KEY_FIRST_HEIGHT": "Object.freeze({ testnet4: TESTNET4_CENSUS_KEY_FIRST_HEIGHT, regtest: 0 })",
+ "arena-protocol/src/guardian-founding.js:FOUNDING_PRESSURE_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: null, })",
+ "arena-protocol/src/old-series.js:OLD_TESTNET4_SERIES_BOND_HEIGHT": "154300",
+ "arena-protocol/src/place-eligibility.js:PLACE_COUNTED_FEES_FROM_MS": "Object.freeze({ regtest: null, testnet4: null, mainnet: null, bitcoin: null })",
+ "arena-protocol/src/stall.js:STALL_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, })",
+ "arena-node/src/bounty-season.js:NODE_BOT_EXCLUDED_FROM_MS": "1794812798412"
+}

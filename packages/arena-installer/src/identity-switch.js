@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen } from './wallet.js';
-import { buildBond, buildAdvertUpdate, advertFor, lockOf, censusKeyOfNode, bondNetworkOf, EMERGENCY_IN_ADVERT } from './bond.js';
+import { buildBond, buildAdvertUpdate, advertFor, lockOf, censusKeyOfNode, bondNetworkOf, EMERGENCY_IN_ADVERT, advertiseUpToOf } from './bond.js';
 import { emergencyOf, nodeKeyOf } from './seed.js';
 import { nodeState, bondsOf } from './state.js';
 import { fromHex, toHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -77,7 +77,7 @@ export async function switchToSeedKey({ home, release, post = false, chainKit = 
     const censusKey = await censusKeyOfNode(s);
     let built;
     try {
-      built = buildBond({ network: bondNetworkOf(s), hostedGames: s.hostedGames, hostGroup: s.hostGroup, wallet: w, nodeSecret: next, coins, tip, bondSats, operatorId: `op-${s.owner.pubkey.slice(0, 12)}`,
+      built = buildBond({ advertiseUpTo: advertiseUpToOf(st.home), network: bondNetworkOf(s), hostedGames: s.hostedGames, hostGroup: s.hostGroup, wallet: w, nodeSecret: next, coins, tip, bondSats, operatorId: `op-${s.owner.pubkey.slice(0, 12)}`,
         roles: s.roles, endpoint: s.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash, nowMs, censusKey,
         emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });
     } catch (e) { return { ok: false, why: `${e.message} - the new bond needs ${bondSats} sat plus fees in the node's wallet (${w.address})` }; }
@@ -85,7 +85,7 @@ export async function switchToSeedKey({ home, release, post = false, chainKit = 
     const stepOuts = [];
     let coin = built.changeSats > 0n ? { txid: built.bond.txid, vout: 3, sats: built.changeSats } : null;
     for (const b of outputs) {
-      const advert = { ...advertFor({ hostGroup: s.hostGroup, hostedGames: s.hostedGames, nodeKey: schnorr.getPublicKey(now), operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles: s.roles,
+      const advert = { ...advertFor({ advertiseUpTo: advertiseUpToOf(st.home), hostGroup: s.hostGroup, hostedGames: s.hostedGames, nodeKey: schnorr.getPublicKey(now), operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles: s.roles,
         endpoint: s.reach.url, payoutPubkey: payoutKeyOf(seed), maturity: b.maturity, softwareHash, nowMs,
         emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null }), serving: false };
       let u;

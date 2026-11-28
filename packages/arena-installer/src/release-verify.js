@@ -105,9 +105,11 @@ export function keysetChange(current, change) {
  * `changes` (parsed, any order) that follows it. A change that does not follow or is not signed by the set before it stops the chain
  * there (the set reached so far stands). Answers { keyset, applied, why }.
  */
-export function resolveKeyset(changes = [], trusted = null) {
-  const kept = validKeyset(trusted);
-  let set = kept && kept.seq > PINNED_KEYSET.seq ? kept : validKeyset(PINNED_KEYSET);
+export function resolveKeyset(changes = [], trusted = null, base = PINNED_KEYSET) {
+  // kanban #3929: `base` is a publisher's first set (release-publishers.js); the pinned Bitcoin Arena set by default
+  const kept = validKeyset(trusted), first = validKeyset(base);
+  if (!first) return { keyset: null, applied: 0, why: 'the publisher\'s first key set is not valid' };
+  let set = kept && kept.seq > first.seq ? kept : first;
   const bySeq = new Map((changes || []).filter((c) => c && Number.isSafeInteger(c.seq)).map((c) => [c.seq, c]));
   let applied = 0, why = null;
   for (;;) {

@@ -38,7 +38,10 @@ export const CONF_KEYS = Object.freeze([
   ['guardian_endpoint', 'custody: the guardian\'s public websocket (<public_url>/guardian)'],
   ['liquidity_claim_file', 'liquidity: the provider\'s claim'],
   ['liquidity_provider_url', 'liquidity: the provider service\'s local address'],
-  ['auto_update', '1 (default): the node updates itself to a newer signed release; 0: only by hand (bitcoinarena update)'],
+  ['auto_update', '1 (default): the node updates itself to a newer release of the publisher it follows (release-publishers.json); 0: only by hand (bitcoinarena update)'],
+  // kanban #3929 (spec §27A.10): whose releases this node takes, and how far it says it can go
+  ['release_publishers', 'the trusted release publishers list (default <home>/release-publishers.json): each a key set, one followed for automatic updates; edited on the owner page'],
+  ['advertise_up_to', 'the highest protocol version the node lists in its advertisement (default: every version the software speaks); running new software is not a yes to its rules'],
   ['latest_url', 'a test update channel: a signed latest.json on https://testnet.bitcoinarena.io/ (empty: the production release)'],
   // kanban #693, 2026-10-26: "add a --debug and --verbose flag that shows more info on what its doing, what is going wrong etc"
   ['log_level', 'how much the node\'s services log: info (default), verbose (each step), debug (and the insides); from their next start'],

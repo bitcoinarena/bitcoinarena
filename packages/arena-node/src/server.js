@@ -336,7 +336,8 @@ import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bond
 import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf, backupOpensAtMs } from '../../arena-protocol/src/attested.js';
 import { verifyEd25519 } from './ed25519.js';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync } from 'node:fs';
-import { join as joinPath } from 'node:path';
+import { join as joinPath, dirname as dirnamePath, basename as basenamePath } from 'node:path';
+import { parseConf } from './arena-conf.js';   // kanban #3929: the installer home's arena.conf (release_publishers)
 import { fileURLToPath } from 'node:url';
 import { readTranscript } from './transcript-read.js';
 import { SIGNED_RERUN_BYTES, rerunResultId, decodeRerunResult, splitSignedRerun, encodeRerunResult, joinSignedRerun } from '../../arena-protocol/src/rerun.js';
@@ -6289,15 +6290,27 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THIS NODE'S BOND in the newest census this seat holds (bond-withdraw.js): { bond, network } or null
   // THE NEWEST RELEASE (release-latest.js): checked with the installer's release key when this node runs from a release (a seat
   // tree without the installer has no verifier and offers none)
+  // WHOSE OFFER (kanban #3929, spec §27A.10): the publisher this node follows (its release-publishers.json in ARENA_HOME), checked with that
+  // publisher's current keys; Bitcoin Arena's on a node without the list; none when it follows nobody
   let latestRelease = givenLatestRelease;
+  const latestReaders = new Map();
   const latestReleaseFor = async (own) => {
-    if (!latestRelease) {
-      let verify = null;
-      try { ({ sumsSigned: verify } = await import('../../arena-installer/src/release-verify.js')); } catch { verify = null; }
-      latestRelease = latestReleaseReader({ verify });
-    }
-    return latestRelease.read(own);
+    if (latestRelease) return latestRelease.read(own);
+    let verify = null, pubs = null;
+    try { ({ sumsSigned: verify } = await import('../../arena-installer/src/release-verify.js')); pubs = await import('../../arena-installer/src/release-publishers.js'); } catch { verify = null; pubs = null; }
+    if (!verify || !pubs) { latestRelease = latestReleaseReader({ verify }); return latestRelease.read(own); }
+    const tr = publishersHere(pubs);
+    const f = pubs.followed(tr.trust);
+    if (!f) return { checkedMs: Date.now(), latest: null, newer: false, why: `this node follows no release publisher. ${pubs.NO_PUBLISHER_SENTENCE}` };
+    const url = f.id === pubs.BITCOIN_ARENA_ID ? undefined : (f.sources[0] || '');
+    const key = `${f.id}:${f.keyset.seq}:${url ?? ''}`;
+    if (!latestReaders.has(key)) latestReaders.set(key, latestReleaseReader({ ...(url === undefined ? {} : { url }), verify: (b, sg) => verify(b, sg, null, pubs.offerKeyset(f)) }));
+    const r = await latestReaders.get(key).read(own);
+    return { ...r, publisher: { id: f.id, name: f.name } };
   };
+  // THIS NODE'S RELEASE PUBLISHERS (kanban #3929): the installer's home (ARENA_HOME) and its arena.conf; a seat without one has no list
+  const confHere = () => { try { return process.env.ARENA_HOME ? parseConf(readFileSync(joinPath(process.env.ARENA_HOME, 'arena.conf'), 'utf8')).values : {}; } catch { return {}; } };
+  const publishersHere = (pubs) => (process.env.ARENA_HOME ? pubs.readTrust(process.env.ARENA_HOME, confHere()) : { exists: false, path: null, trust: pubs.legacyTrust(null), why: [] });
   // THIS SEAT'S OWN WORD ON A PROOF (5A.3B, kanban #1065, proof-judge.js): the complete proof holds the round's contract, so a seat that does not hold the round reads it from the bytes, and the rest from its own chain
   const roundOf = (contract, rid) => (round.get(rid) ? {} : { posted: contract });
   const fedOfInvite = (invite) => { try { return invite ? readInvite(invite).federationId : null; } catch { return null; } };
@@ -10487,6 +10500,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         return res.end(JSON.stringify(said));
       }
+      // WHAT THIS NODE RUNS, IN ITS OWN WORD (kanban #3929, spec §27A.10): { version, publisher, sums } - the publisher whose keys the
+      // installed release was checked with and the SHA-256 of its SHA256SUMS (releases/.publisher-<release>, written by the update that
+      // installed it); null for both on a release the node did not install by a checked update (the first install, a checkout). Like
+      // operator_id it is the node's own word. `bundle`: the frontend bundle id once §24C.2 serves one (null until then).
+      if (req.method === 'GET' && url.pathname === '/release/running') {
+        const r = releaseHere();
+        let mark = { publisher: null, sums: null };
+        try {
+          const pubs = await import('../../arena-installer/src/release-publishers.js');
+          const rootDir = fileURLToPath(new URL('../../../', import.meta.url)).replace(/[\\/]+$/, '');
+          mark = pubs.readPublisherMark(dirnamePath(rootDir), basenamePath(rootDir));
+        } catch { /* a seat tree without the installer */ }
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify({ node: toHex(round.pubkey), version: r.version, commit: r.commit, publisher: mark.publisher, sums: mark.sums, bundle: null }));
+      }
       // MAY THIS GUARDIAN TAKE RELEASE ?version= NOW (kanban #1093 part 3): its updater asks before it fetches. Its federation's guardians are the
       // ones the census names (reserveGuardians); each fellow's GET /release says what it runs; update-stage.js decides: at most f on trial.
       if (req.method === 'GET' && url.pathname === '/update-stage') {
@@ -10882,6 +10910,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           return answer(200, { node: toHex(round.pubkey), version, commit, latest,
             protocols: SUPPORTED_PROTOCOL_VERSIONS, machine: machineOf({ chain }), update: 'bitcoinarena-install --update <new release> on this machine (checked, backed up, rolled back if it fails)' });
         }
+        // THE RELEASE PUBLISHERS THIS NODE TRUSTS (kanban #3929, spec §27A.10): its list, the one it follows, whether it installs by itself; a
+        // node from before the list is asked once (ask: true). ?parse=<arena-publisher:...> answers the id a string hashes to, before it is added.
+        if (req.method === 'GET' && url.pathname === '/owner/publishers') {
+          let pubs; try { pubs = await import('../../arena-installer/src/release-publishers.js'); } catch { return answer(404, { ok: false, why: 'this seat runs without the installer: it keeps no publisher list' }); }
+          if (url.searchParams.has('parse')) { const r = pubs.parsePublisherString(url.searchParams.get('parse')); return answer(r.ok ? 200 : 400, r.ok ? { ok: true, ...r.publisher, short: pubs.shortId(r.publisher.id) } : r); }
+          if (!process.env.ARENA_HOME) return answer(404, { ok: false, why: 'this seat has no installer home (ARENA_HOME): it keeps no publisher list' });
+          return answer(200, { ok: true, ...pubs.trustView(publishersHere(pubs)) });
+        }
         // OLD BONDS AFTER A KEY SWITCH (kanban #650: "b but optional"): a node that moved to the key its 24 words give left its bonds under
         // the old key, kept in the store's identity_old and named in the installer's state (oldBonds). Each with its lock, and whether this
         // node still holds the key that takes it back.
@@ -11164,6 +11200,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let body;
         try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return answer(400, { ok: false, why: 'an owner request is JSON' }); }
         if (url.pathname === '/owner/claim') { const r = owner.claim(body); return answer(r.ok ? 200 : r.status, r); }
+        // THE PUBLISHER LIST CHANGED (kanban #3929): signed by the owner, args.op one change (release-publishers.js changeTrust: add, remove,
+        // follow, auto_update, name, answer). Takes effect at once - the updater reads the file at every check - and leaves the running
+        // software alone. A node from before the list gets its file with its first change (its answer to the question asked once).
+        if (url.pathname === '/owner/publishers') {
+          const a = owner.authorize(body, 'publishers');
+          if (!a.ok) return answer(a.status || 401, a);
+          let pubs; try { pubs = await import('../../arena-installer/src/release-publishers.js'); } catch { return answer(404, { ok: false, why: 'this seat runs without the installer: it keeps no publisher list' }); }
+          if (!process.env.ARENA_HOME) return answer(404, { ok: false, why: 'this seat has no installer home (ARENA_HOME): it keeps no publisher list' });
+          const now = publishersHere(pubs);
+          const r = pubs.changeTrust(now.trust, (body.args || {}).op, Date.now());   // a node from before the list: its Bitcoin Arena set as kept
+          if (!r.ok) return answer(400, r);
+          try { pubs.writeTrust(now.path, r.trust); } catch (e) { return answer(500, { ok: false, why: `the list could not be written: ${e.message}` }); }
+          console.log(`[owner] release publishers: ${JSON.stringify(Object.keys((body.args || {}).op || {}))} -> follows ${r.trust.follow ? pubs.shortId(r.trust.follow) : 'nobody'}, auto_update ${r.trust.auto_update}, ${r.trust.publishers.length} publisher(s)`);
+          return answer(200, { ok: true, ...pubs.trustView(publishersHere(pubs)) });
+        }
         // THE OPERATOR UI'S TOKENS (§27A.7.7): minted, listed and revoked by the owner's signature only
         if (url.pathname === '/owner/operator/mint' || url.pathname === '/owner/operator/revoke' || url.pathname === '/owner/operator/list') {
           if (!operatorTokens) return answer(404, { ok: false, why: 'this node runs without operator tokens' });

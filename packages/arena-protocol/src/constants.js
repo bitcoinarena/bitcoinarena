@@ -28,6 +28,20 @@ export const PROTOCOL_VERSION = 1;
 export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
 // 40 runs it too (cumulative), until market_kind (#1425) fixes the kind in the round contract. Written only once every seat lists it.
+
+/**
+ * THE VERSIONS A NODE LISTS IN ITS ADVERTISEMENT (kanban #3929, spec §27A.10 point 1): a release only makes a node ABLE to run a version; the
+ * operator can hold that back with arena.conf advertise_up_to=<version> (default: all the software speaks). Running new software is not a yes
+ * to its rules: a round is drawn only among nodes listing its version, and 40 is written only on 80 % of the capital listing it (#3921).
+ * `upTo` empty, missing or not a whole number: every supported version. Below every version: the lowest one, so the node still serves.
+ */
+export function advertisedVersions(upTo, supported = SUPPORTED_PROTOCOL_VERSIONS) {
+  const raw = upTo === undefined || upTo === null ? '' : String(upTo).trim();
+  const n = Number(raw);
+  if (!raw || !Number.isInteger(n) || n < 1) return [...supported];
+  const out = supported.filter((v) => v <= n);
+  return out.length ? out : [Math.min(...supported)];
+}
 // 37 (kanban #3824 and the other rulings of 2026-11-28): the entry proof at the door (entry-proof.js ENTRY_PROOF_VERSION). Gated on the round's own
 // version; round creators write 37 only once the page and every seat list it.
 // 34, 35, 36 (kanban #3897, the 2.0 release): 34 the signed draw (#3743), the genesis run (#3762) and the bound identity proof (#3800); 35 pool first
