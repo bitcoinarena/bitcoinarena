@@ -429,8 +429,13 @@ export class OrderBook {
       if (!held && waiting >= MAX_UNBATCHED_SELLS) return refuse(`that order has ${waiting} sells waiting for a batch at this seat: at most ${MAX_UNBATCHED_SELLS}`, 429);
       const b = this.#sellBacked(roundIdBytes, c); if (!b.ok) return b;   // kanban #1547: and its entry holds an unsold share of that outcome
     }
+    // ONLY THE FIELDS IT IS (kanban #3938, audit entry a9-1-1): the whole body was kept, so two validly signed sells carrying ~4.5 MiB in an
+    // extra field each pushed every seat's GET /batch-proposal (and a leader's record) past the 8 MiB a peer reads - the market's batches
+    // never certified. A cancel is kept as { entry, signature }, a sell as its six signed-over fields; nothing else is stored or served
+    const kept = kind === 'cancel' ? { entry: body.entry, signature: body.signature }
+      : { entry: body.entry, outcome: body.outcome, price: body.price, sharesMsat: body.sharesMsat, nonce: body.nonce, signature: body.signature };
     const fresh = this.db.prepare('INSERT OR IGNORE INTO market_book_events (event_id, round_id, kind, entry_id, body, received_ms, batch) VALUES (?, ?, ?, ?, ?, ?, NULL)')
-      .run(c.id, Buffer.from(roundIdBytes), kind, String(body.entry), JSON.stringify(body), this.now()).changes === 1;
+      .run(c.id, Buffer.from(roundIdBytes), kind, String(body.entry), JSON.stringify(kept), this.now()).changes === 1;
     return { ok: true, id: c.id, fresh };
   }
 
