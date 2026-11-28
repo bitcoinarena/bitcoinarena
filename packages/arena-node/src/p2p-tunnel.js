@@ -17,6 +17,7 @@
 // Nothing is trusted on the way: fedimint's P2P is mutually TLS-authenticated with the keys of the ceremony, so a tunnel
 // that reached the wrong node would only fail the handshake. Several nodes on one machine (the test host tests) share the
 // listeners - a port another seat there already serves is left to it.
+import { peerWsAgent } from './dial-guard.js';   // kanban #3934
 import { createServer, connect as netConnect } from 'node:net';
 import { createHash } from 'node:crypto';
 import { WebSocket, createWebSocketStream } from 'ws';
@@ -135,7 +136,7 @@ const SHARED_HELD = relayHeldBudget();
 /** The unfinished messages of every relay's dialled socket (kanban #3188): one census node (its root) at most half. */
 export const relayUpBudget = (total = RELAY_UP_BUDGET) => messageBudget({ total, perAddress: Math.floor(total / 2), reserve: Math.max(1024 * 1024, Math.floor(total / 8)), messageMs: RELAY_OPEN_MS });
 const UP_MESSAGES = relayUpBudget();
-const relayDial = (url) => new WebSocket(url, { maxPayload: RELAY_UP_MESSAGE_MOST, handshakeTimeout: RELAY_OPEN_MS });
+const relayDial = (url) => new WebSocket(url, { maxPayload: RELAY_UP_MESSAGE_MOST, handshakeTimeout: RELAY_OPEN_MS, agent: peerWsAgent(url) });   // kanban #3934
 const addTo = (m, k, n) => { const v = (m.get(k) || 0) + n; if (v > 0) m.set(k, v); else m.delete(k); };
 export function carryApi(ws, root, { openWs = relayDial, keepAliveMs = P2P_KEEPALIVE_MS, path = '/guardian',
   openMs = RELAY_OPEN_MS, heldBytes = RELAY_HELD_BYTES, heldMessages = RELAY_HELD_MESSAGES, budget = SHARED_HELD, highWater = RELAY_HIGH_WATER,
@@ -209,7 +210,8 @@ export const tunnelRoot = (endpoint) => TUNNEL_HOSTS.reduce((u, [from, to]) => u
  * once in a while with the newest census entries - it opens a listener for a node that came in, points an open one at
  * a node's new endpoint, and closes one whose node left. `state()` what each port serves.
  */
-export function createP2pTunnels({ ownKey, host = '127.0.0.1', say = () => {}, openWs = (url) => new WebSocket(url, { maxPayload: 64 * 1024 * 1024, handshakeTimeout: RELAY_OPEN_MS }),   // kanban #3062: a dial has a deadline
+export function createP2pTunnels({ ownKey, host = '127.0.0.1', say = () => {}, openWs = (url) => new WebSocket(url, { maxPayload: 64 * 1024 * 1024, handshakeTimeout: RELAY_OPEN_MS, agent: peerWsAgent(url) }),   // kanban #3934
+     // kanban #3062: a dial has a deadline
   listen = createServer, keepAliveMs = P2P_KEEPALIVE_MS }) {
   const own = hexOf(ownKey);
   const ports = new Map();   // port -> { key, slot, root, server, state: 'listening' | 'shared' | 'opening', connections }
