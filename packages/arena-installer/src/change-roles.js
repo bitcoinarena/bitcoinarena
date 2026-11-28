@@ -15,11 +15,11 @@ import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen } from './wallet.js';
 import { onchainAction, resumeOpen } from './onchain-action.js';
-import { advertFor, advertRoles, buildAdvertUpdate, EMERGENCY_IN_ADVERT, NEXTBLOCK_GAME_ID, MARKER_SATS, ADVERT_RESERVE_SATS } from './bond.js';
+import { advertFor, advertRoles, buildAdvertUpdate, EMERGENCY_IN_ADVERT, NEXTBLOCK_GAME_ID, MARKER_SATS, ADVERT_RESERVE_SATS, advertiseUpToOf } from './bond.js';
 import { emergencyOf } from './seed.js';
 import { nodeState, guardianSetupOf } from './state.js';
 import { fromHex, toHex, sha256 } from '../../arena-protocol/src/hash.js';
-import { SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
+import { SUPPORTED_PROTOCOL_VERSIONS, advertisedVersions } from '../../arena-protocol/src/constants.js';
 
 export const ADVERT_ROLES = Object.freeze(['game', 'verify', 'settlement', 'relay', 'audit']);
 
@@ -101,7 +101,7 @@ async function advertUpdateOf({ st, s, release, roles, hostedGames = s.hostedGam
         if (g) seats = [{ federationId: fromHex(g.federationId), guardianKey: fromHex(g.guardianKey) }]; } catch { /* none to repeat */ }
     }
   }
-  const advert = advertFor({ hostedGames, hostGroup: s.hostGroup, nodeKey: schnorr.getPublicKey(nodeSecret), operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles, endpoint: s.reach.url,
+  const advert = advertFor({ advertiseUpTo: advertiseUpToOf(st.home), hostedGames, hostGroup: s.hostGroup, nodeKey: schnorr.getPublicKey(nodeSecret), operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles, endpoint: s.reach.url,
     payoutPubkey: payoutKeyOf(seed), maturity: s.bond.maturity, softwareHash, guardianEndpoint: (guardianSetupOf(s, { release }) || {}).endpoint || null, nowMs,
     ...(s.bond.censusKey ? { censusKey: fromHex(s.bond.censusKey) } : {}),
     emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null, guardianOf: seats });
@@ -149,7 +149,7 @@ export async function refreshHostedGames({ home, release, post = false, chainKit
   if (refused.length) now = [...new Set([...now, ...had])].sort();
   // AND THE NEWEST PROTOCOLS: an advertisement declares the protocol versions its release spoke when it was posted (state advertProtocols;
   // unknown for a node bonded before it was kept); a release that speaks more is declared with the same update
-  const protocols = [...SUPPORTED_PROTOCOL_VERSIONS];
+  const protocols = advertisedVersions(advertiseUpToOf(st.home), SUPPORTED_PROTOCOL_VERSIONS);   // kanban #3929: arena.conf advertise_up_to holds the newest back
   const protocolsHad = Array.isArray(s.advertProtocols) ? s.advertProtocols : null;
   const sameProtocols = !!protocolsHad && JSON.stringify(protocolsHad) === JSON.stringify(protocols);
   // THE AUDIT ROLE AT UPDATE (spec §13A.1, RULED 2026-10-27: "wer verify hatte vor einem Update bekommt automatisch die neue Rolle"): a node

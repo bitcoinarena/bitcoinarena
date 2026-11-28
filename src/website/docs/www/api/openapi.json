@@ -9148,6 +9148,64 @@
     "x-changes-state": true
    }
   },
+  "/owner/publishers": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "The trusted release publishers",
+    "description": "The release publishers this node trusts (kanban #3929, spec \u00a727A.10): each publisher's name with its id's first 16 hex, its key set (threshold of keys, key-set seq) and sources, which one is followed (its releases install by themselves) and whether auto update is on. ask is true on a node installed before the list: it updates from Bitcoin Arena as before until the owner answers. ?parse=<arena-publisher:...> answers the id a publisher string hashes to, before it is added.\n\nAccess: none\n\nReturns: 200 JSON {ok, path, exists, ask, follow, auto_update, installsByItself, sentence, publishers, bitcoinArena}\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_owner_publishers",
+    "parameters": [
+     {
+      "name": "parse",
+      "in": "query",
+      "required": false,
+      "description": "a publisher string (arena-publisher:...): its id, name, keys and sources, nothing changed",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{ok, ask, follow, auto_update, installsByItself, sentence, publishers: [{id, short, name, followed, threshold, keys, seq, sources, string}], bitcoinArena}; with ?parse: {ok, id, short, name, genesis, sources}.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "[signed] Change the trusted release publishers",
+    "description": "Change this node's release publishers (kanban #3929), signed by the owner (action 'publishers', args.op one of: {add: <arena-publisher:...>}, {remove: <id>}, {follow: <id or null>}, {auto_update: true|false}, {name: <id>, to: <label>}, {answer: true|false} - the update question of a node installed before the list). Takes effect at once and leaves the running software alone.\n\n**Needs the node owner: a request signed by the claimed owner key (BIP-340 JSON or a NIP-98 kind 27235 event).**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: owner\n\nReturns: 200 JSON the list as GET /owner/publishers answers it\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "post_owner_publishers",
+    "requestBody": {
+     "required": true,
+     "description": "a signed owner request: { action: 'publishers', args: { op } }",
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The list after the change; 400 with why for a change that is not possible (a follow outside the list, an unreadable string).",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/owner/reach": {
    "post": {
     "tags": [
@@ -11394,6 +11452,24 @@
     "responses": {
      "200": {
       "description": "{node, version, commit, startedAtMs, guardian, healthy}.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   }
+  },
+  "/release/running": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "What this node runs",
+    "description": "What this node runs, in its own word (spec \u00a727A.10, kanban #3929): the release version, the release publisher whose keys the installed release was checked with (64 hex, null when no checked update installed it), the SHA-256 of that release's SHA256SUMS, and the frontend bundle id (null until \u00a724C.2 serves one). Like operator_id it is the node's word, not a proof.\n\nAccess: none\n\nReturns: 200 JSON {node, version, commit, publisher, sums, bundle}\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_release_running",
+    "responses": {
+     "200": {
+      "description": "{node, version, commit, publisher (publisher id or null), sums (SHA-256 of SHA256SUMS or null), bundle (null)}.",
       "content": {
        "application/json": {}
       }

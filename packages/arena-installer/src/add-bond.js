@@ -8,7 +8,7 @@
 // maturity); with --yes / the confirm it is posted and recorded in the state's `bonds`.
 import { DatabaseSync } from 'node:sqlite';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen, txOut } from './wallet.js';
-import { buildBond, lockOf, censusKeyOfNode, bondNetworkOf, MARKER_SATS, EMERGENCY_IN_ADVERT } from './bond.js';
+import { buildBond, lockOf, censusKeyOfNode, bondNetworkOf, MARKER_SATS, EMERGENCY_IN_ADVERT, advertiseUpToOf } from './bond.js';
 import { bondsOf } from './state.js';
 
 /**
@@ -96,7 +96,7 @@ async function addBondPlan({ state, s, spent = [], add, chainKit, softwareHash, 
   const named = censusKey === undefined ? await censusKeyOfNode(s) : censusKey;
   let built;
   try {
-    built = buildBond({ network: bondNetworkOf(s), hostedGames: s.hostedGames, hostGroup: s.hostGroup, wallet: w, nodeSecret, coins, tip, bondSats: add, operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles: s.roles,
+    built = buildBond({ advertiseUpTo: advertiseUpToOf(state.home), network: bondNetworkOf(s), hostedGames: s.hostedGames, hostGroup: s.hostGroup, wallet: w, nodeSecret, coins, tip, bondSats: add, operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles: s.roles,
       endpoint: s.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash, feeRate, guardianEndpoint, nowMs, guardianOf, censusKey: named,
       emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });
   } catch (e) { return { ok: false, why: e.message }; }
@@ -188,7 +188,7 @@ export async function firstBond({ state, post = false, chainKit = { coinsOf, bro
     return { ok: true, plan: open ? { ...plan, sending: { kind: open.kind, txids: open.txs.map((t) => t.txid), why: open.why || null } } : plan };
   }
   let planned = null;
-  const { SUPPORTED_PROTOCOL_VERSIONS } = await import('../../arena-protocol/src/constants.js');
+  const { SUPPORTED_PROTOCOL_VERSIONS, advertisedVersions } = await import('../../arena-protocol/src/constants.js');
   // THE FIRST BOND IS AN ON-CHAIN ACTION OF ITS OWN KIND (kanban #1165), built only on a state with no bond (compare-and-set): the wizard's bond step posts the same kind ('first-bond')
   const r = await onchainAction({ state, kind: 'first-bond', chainKit,
     build: async (s2) => {
@@ -216,7 +216,7 @@ export async function firstBond({ state, post = false, chainKit = { coinsOf, bro
       }
       let built;
       try {
-        built = buildBond({ network: bondNetworkOf(s2), hostedGames, hostGroup: s2.hostGroup, wallet: w, nodeSecret, coins, tip, bondSats, operatorId: `op-${s2.owner.pubkey.slice(0, 12)}`, roles: s2.roles,
+        built = buildBond({ advertiseUpTo: advertiseUpToOf(state.home), network: bondNetworkOf(s2), hostedGames, hostGroup: s2.hostGroup, wallet: w, nodeSecret, coins, tip, bondSats, operatorId: `op-${s2.owner.pubkey.slice(0, 12)}`, roles: s2.roles,
           endpoint: s2.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash, feeRate, guardianEndpoint, nowMs, censusKey: censusKey === undefined ? await censusKeyOfNode(s2) : censusKey,
           emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });
       } catch (e) { return { ok: false, why: e.message, plan }; }
@@ -225,7 +225,7 @@ export async function firstBond({ state, post = false, chainKit = { coinsOf, bro
       // the wizard's mark('bond'): the step done, and what its advertisement declares (change-roles refreshHostedGames)
       return { ok: true, tip, txs: [{ name: 'funding', hex: built.funding.hex }, { name: 'bond', hex: built.bond.hex }, built.presigUpdate ? { name: 'presig', hex: built.presigUpdate.hex } : null],
         ops: [...(spent.length ? [{ op: 'drop-bonds', values: spent }] : []), { op: 'set', key: 'bond', value: bond },
-          ...(hostedGames !== s2.hostedGames ? [{ op: 'set', key: 'hostedGames', value: hostedGames }] : []), { op: 'set', key: 'advertProtocols', value: [...SUPPORTED_PROTOCOL_VERSIONS] }, { op: 'done', step: 'bond' }], result: { plan, bond } };
+          ...(hostedGames !== s2.hostedGames ? [{ op: 'set', key: 'hostedGames', value: hostedGames }] : []), { op: 'set', key: 'advertProtocols', value: advertisedVersions(advertiseUpToOf(state.home), SUPPORTED_PROTOCOL_VERSIONS) }, { op: 'done', step: 'bond' }], result: { plan, bond } };
     } });
   if (r.alreadyBond) return { ok: true, done: true, bond: r.alreadyBond };
   if (!r.ok) return r.plan || !planned ? r : { ...r, plan: planned };
