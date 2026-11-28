@@ -41,10 +41,7 @@ test('#3249 the admin routes answer what the panel reads', async () => {
     }
     assert.ok(runs.runs.some((a) => a.review === 'pending'));
     const l = (await get(`/admin/lists?round=${id}`)).json;
-    assert.equal(l.lists[0].kind, 'pot'); assert.equal(l.lists[0].state, 'waiting');
-    for (const k of ['round', 'kind', 'rows', 'sats', 'carrySats', 'state', 'by', 'atMs', 'madeMs', 'held']) assert.ok(k in l.lists[0], k);
-    for (const r of l.lists[0].rows) for (const k of ['player', 'name', 'xAccount', 'rank', 'place', 'score', 'timeS', 'sats', 'pct', 'bot']) assert.ok(k in r, k);
-    assert.ok(l.lists[0].held.every((h) => h.why && h.rank));
+    assert.deepEqual(l.lists, []);   // kanban #3927: no payout list any more; stored ones are still read here
     assert.ok(Array.isArray(l.approvals));
   } finally { srv.close(); }
 });

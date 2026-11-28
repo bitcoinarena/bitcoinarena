@@ -12,7 +12,8 @@ test("client/build.mjs writes one html with the whole game inlined", () => {
   const html = fs.readFileSync(out, "utf8");
   assert.doesNotMatch(html, /<script[^>]+src=/);
   assert.doesNotMatch(html, /^\s*(import|export)\s/m);
-  for (const s of ["function stepWorld", "function buildLevel", "function drawWorld", "window.OPR_DAY", "user-select: none", "touch-action", "Lightning address for prizes", "function saveLn", "/lnaddress"]) assert.ok(html.includes(s), s);
+  for (const s of ["function stepWorld", "function buildLevel", "function drawWorld", "window.OPR_DAY", "user-select: none", "touch-action"]) assert.ok(html.includes(s), s);
+  for (const s of ["Lightning address", "function saveLn", "/lnaddress", "2,500", "real sats", "bounty", "prize", "@bitcoinarena_io"]) assert.ok(!html.toLowerCase().includes(s.toLowerCase()), s);   // kanban #3927: no prize any more
   const js = html.match(/<script>\n([\s\S]*)<\/script>/)[1];
   assert.doesNotThrow(() => new Function(js));
 });

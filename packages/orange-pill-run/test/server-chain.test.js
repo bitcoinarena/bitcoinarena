@@ -84,14 +84,14 @@ test('#3256 a round whose post never confirms still ends at its end time; an ale
   assert.equal(w.opr.roundRow('2026-11-23').state, 'closed');
 });
 
-test('#3256 a test round: any start, 30 minutes, a past chart day; full path; no bounty list; marked test', async () => {
+test('#3256 a test round: any start, 30 minutes, a past chart day; full path; no payout list (#3927); marked test', async () => {
   const w = world({ start: '2026-11-22T10:00:00Z' });
   const bad = w.opr.testRound({ minutes: 30, chartDay: '2026-11-22' });
   assert.equal(bad.ok, false); assert.match(bad.why, /past, complete/);
   const made = w.opr.testRound({ startMs: at('2026-11-22T10:05:00Z'), minutes: 30, chartDay: '2026-11-21' });
   assert.equal(made.ok, true, made.why);
   const id = made.round.id;
-  assert.equal(made.round.test, true); assert.equal(made.round.bountySats, 0);
+  assert.equal(made.round.test, true); assert.equal('bountySats' in made.round, false);   // kanban #3927
   await openRound(w, id);
   assert.equal(decodeRoundPost(Buffer.from(w.chain.posts[0].hex, 'hex')).test, true);
   assert.equal(w.opr.publicRound(w.opr.roundRow(id)).phase, 'soon');
@@ -106,11 +106,9 @@ test('#3256 a test round: any start, 30 minutes, a past chart day; full path; no
   w.clock.set(at('2026-11-22T10:35:00Z')); await w.opr.tick();
   assert.equal(w.opr.roundRow(id).state, 'closed');
   w.clock.add(60 * MIN); await w.opr.tick();
-  const lists = w.opr.listsOf(id);
-  assert.deepEqual(lists.map((l) => l.kind), ['pot']);   // no real-sats bounty for a test round
-  assert.deepEqual(lists[0].rows.map((x) => [x.player, x.sats]), [[a.pk, 120], [b.pk, 80]]);
-  assert.equal(lists[0].state, 'waiting');
-  assert.equal(w.alerts.length, 1); assert.match(w.alerts[0], /test.*wait for sign-off/);
+  assert.equal(w.opr.roundRow(id).state, 'listed');
+  assert.deepEqual(w.opr.listsOf(id), []);   // kanban #3927: no payout list, a test round's pot included
+  assert.equal(w.alerts.length, 0, w.alerts.join('\n'));
 });
 
 test('#3256 one round open at a time: a test round refuses another, the daily day, and holds the daily round back', async () => {

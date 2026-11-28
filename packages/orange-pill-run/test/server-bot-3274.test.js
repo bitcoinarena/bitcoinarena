@@ -100,46 +100,6 @@ async function realRound() {
   return { opr, s2, link, r, play, clock: { add: (ms) => { t += ms; }, set: (ms) => { t = ms; } } };
 }
 
-test('#3274 near-identical inputs from two players flag the later one (#3580); a likely bot is held off the bounty list until its run is cleared', async () => {
-  const w = await realRound();
-  const a = keypair(), b = keypair(), c = keypair(), d = keypair();
-  for (const k of [a, b, c, d]) { w.link(k.pk); assert.equal((await w.opr.saveLnAddress(k.pk, `p${k.pk.slice(0, 6)}@walletofsatoshi.com`)).ok, true); }
-  const base = humanLike(L, 21);
-  // a copy a step off here and there (every third press one step later where the next press leaves room)
-  const copy = { v: base.v, presses: base.presses.map(([x, y], i, ps) => (i % 3 === 0 && (i + 1 === ps.length || ps[i + 1][0] > y + 1) && y + 1 <= sim.MAX_STEPS ? [x + 1, y + 1] : [x, y])) };
-  assert.equal(nearLogs(base, copy), true);
-  assert.equal(nearLogs(base, humanLike(L, 22)), false);
-  const ra = await w.play(a, base, humanClient(1));
-  const rb = await w.play(b, copy, humanClient(2));
-  const rc = await w.play(c, humanLike(L, 23), humanClient(3));
-  // the scripted player, in an automated browser
-  const cfg = { ...sim.BOT_CONFIGS[2] };
-  const botLog = sim.recordLog(L, (W) => sim.botInput(W, cfg)).log;
-  const rd = await w.play(d, botLog, { ua: 'Mozilla/5.0 HeadlessChrome', w: 800, h: 600, v: sim.GAME_VERSION, t: { src: { touch: 0, mouse: 0, pen: 0, key: 0 }, taps: 0, jit: null, blur: 0, hidden: 0, hiddenMs: 0, first: 16, wd: true, auto: ['headless'], dc: 'desktop', dpr: 1 } });
-  // the admin's runs view
-  const res = await adminRuns(w.opr, w.r.id);
-  const byId = new Map(res.runs.map((x) => [x.attempt, x]));
-  // #3580: the later near copy is flagged, the original it copies is not
-  assert.ok(byId.get(rb).bot.reasons.some((x) => /nearly the same inputs as 1 other player's run/.test(x)), JSON.stringify(byId.get(rb).bot));
-  assert.ok(!byId.get(ra).bot.reasons.some((x) => /nearly the same inputs/.test(x)), JSON.stringify(byId.get(ra).bot));
-  assert.ok(byId.get(rc).bot.score < 30, JSON.stringify(byId.get(rc).bot));
-  assert.equal(byId.get(rd).bot.score, 100);
-  assert.equal(byId.get(rd).bot.reasons.length, 3);
-  assert.equal(res.players[0].player, d.pk); assert.equal(res.players[0].bot.score, 100);
-  assert.equal(res.holdAbove, 70);
-  // the round ends: the bot (best score) is held, the bounty goes to the next player; the row names its likelihood
-  w.clock.set(w.r.end_ms); await w.opr.tick(); w.clock.add(61 * 60000); await w.opr.tick();
-  let bounty = w.opr.listsOf(w.r.id).find((l) => l.kind === 'bounty');
-  assert.ok(bounty.held.some((h) => h.player === d.pk && /bot likelihood 100 - held for review/.test(h.why) && h.bot.score === 100), JSON.stringify(bounty.held));
-  assert.notEqual(bounty.rows[0] && bounty.rows[0].player, d.pk);
-  assert.ok(bounty.rows.every((x) => x.bot && Number.isInteger(x.bot.score) && Array.isArray(x.bot.reasons)));
-  // cleared by the admin: back on the list (if it is the best placed)
-  const board = w.opr.boardOf(w.r.id);
-  assert.equal(w.opr.review({ attempt: board.find((x) => x.player === d.pk).attempt, action: 'clear', by: 'owner' }).ok, true);
-  bounty = w.opr.listsOf(w.r.id).find((l) => l.kind === 'bounty');
-  assert.ok(!bounty.held.some((h) => h.player === d.pk));
-});
-
 async function adminRuns(opr, round) {
   const res = await call(opr, 'GET', `/admin/runs?round=${round}`, { headers: { 'x-arena-admin': 'x' } });
   assert.equal(res.status, 200, JSON.stringify(res.json));

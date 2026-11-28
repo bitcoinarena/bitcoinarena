@@ -15,7 +15,9 @@
 //   botXHandles() -> Set of lower-case X handles on the bot list (FAUCET_BOT_X_HANDLES, read on every call)
 //   alert(text): the owner's alert hook (off unless configured)
 //   lnCheck(address) -> { ok, address } | { ok: false, why }: a player's Lightning address asked at its wallet (opr-lnaddress.mjs checkLnAddress)
-// NOTHING IS PAID HERE. The service writes payout lists and their approval records; paying stays a separate step.
+// NOTHING IS PAID HERE. NO PRIZE ANY MORE (kanban #3927, owner 2026-11-28: "Keine Bounties und Tagespreise mehr"): no payout list is written
+// for a round, none is approved, rejected or claimed, and GET /admin/payable names none - the lists already stored are only read (GET /admin/lists),
+// a waiting one stays unpaid. No Lightning address or X handle is taken (POST /lnaddress, /x, /claim answer 410); the board is the leaderboard only.
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { eventRefusal } from '../../arena-node/src/nostr-relay.js';
@@ -34,6 +36,7 @@ export function xHandleOf(text) {
 }
 export const X_CHECK_GAP_MS = 15000, X_CHECKS_PER_HOUR = 20, LN_CHECK_GAP_MS = 5000;
 export const X_HOUSE = 'bitcoinarena_io', X_HOUSE_URL = 'https://x.com/bitcoinarena_io';   // kanban #3534: the account a placed player follows
+const NO_PRIZE = { ok: false, code: 410, why: 'the Orange Pill Run has no prize any more - no payout, no Lightning address, no X link (kanban #3927)' };
 const houseX = () => new Set(String(process.env.OPR_HOUSE_X || 'bitcoinarena_io').split(',').map((x) => x.trim().replace(/^@/, '').toLowerCase()).filter(Boolean));   // kanban #3392
 const botListFromEnv = () => { try { const f = process.env.FAUCET_BOT_X_HANDLES; return new Set(f ? readFileSync(f, 'utf8').split('\n').map((l) => l.trim().replace(/^@/, '').toLowerCase()).filter((l) => l && !l.startsWith('#')) : []); } catch { return new Set(); } };
 
@@ -44,7 +47,7 @@ export const DEFAULTS = Object.freeze({
   // places only a key whose X link follows; followTop: how many of a round's best linked keys are asked again on X before its lists are made, and
   // every followEveryMs while a list waits (an unfollow before the payout loses the place)
   followSince: '2026-11-23T18:10:00Z', followTop: 10, followEveryMs: 30 * MIN_MS,
-  verifyGraceMs: 60 * MIN_MS, bountySats: 2500,   // the play bounty in real sats (owner 2026-11-22: 2,500 - 5,000 earlier that day, 10,000 before; it was 2,000) - every round reads it here, none stores its own
+  verifyGraceMs: 60 * MIN_MS,   // kanban #3927: no play bounty any more (it was 2,500 real sats a round)
   lnChecksPerMinAll: 60, xChecksPerMinAll: 15,   // kanban #3333, #3353: wallet asks and X lookups per minute of all keys of ONE caller address (ipKey)
   lnChecksPerMinNet: 600, xChecksPerMinNet: 150,   // kanban #3353: the whole service's backstop per minute; a key with a run in a round still listing is not held by it
   // kanban #3597: X lookups waiting or running at once - per caller address and for the whole service (the X client answers one per 3 s); and how
@@ -702,29 +705,7 @@ export function createOpr(o = {}) {
     if (q(`SELECT COUNT(*) AS n FROM ${tb} WHERE ip_key = ? AND at_ms > ?`).get(ck, t - MIN_MS).n >= perCaller) return true;
     return q(`SELECT COUNT(*) AS n FROM ${tb} WHERE at_ms > ?`).get(t - MIN_MS).n >= perNet && !hasStake(player, t);
   };
-  async function saveLnAddress(player, address, { ip = null } = {}) {
-    const s = lnAddressSyntax(address);
-    if (!s.ok) return { ok: false, code: 400, why: s.why };
-    const t = now();
-    const n = q('SELECT COUNT(*) AS n, MIN(at_ms) AS first FROM ln_checks WHERE player = ? AND at_ms > ?').get(player, t - 60 * MIN_MS);
-    if (n.n >= LN_CHECKS_PER_HOUR) return { ok: false, code: 429, why: `Too many checks - try again in ${Math.max(1, Math.ceil((n.first + 60 * MIN_MS - t) / MIN_MS))} min` };
-    // ALL KEYS TOGETHER (kanban #3333): keys are free, so the per-key limit alone does not bound the wallet asks; one every LN_CHECK_GAP_MS per key too
-    const last = q('SELECT MAX(at_ms) AS m FROM ln_checks WHERE player = ?').get(player).m;
-    if (last != null && t - last < LN_CHECK_GAP_MS) return { ok: false, code: 429, why: 'One check every few seconds - try again in a moment' };
-    const ck = checkKeyOf(player, ip);
-    if (checkCapped('ln_checks', player, ck, t, cfg.lnChecksPerMinAll, cfg.lnChecksPerMinNet)) return { ok: false, code: 429, why: 'Too many checks right now - try again in a minute' };
-    sideRun('INSERT INTO ln_checks (player, at_ms, ip_key) VALUES (?, ?, ?)', player, t, ck);
-    let c;
-    try { c = await lnCheck(s.address); } catch { c = { ok: false, why: 'That wallet did not answer' }; }
-    if (!c || !c.ok) { log(`ln address of ${player.slice(0, 8)} not kept: ${c && c.why}`); return { ok: false, code: 400, why: String((c && c.why) || 'That wallet did not answer').slice(0, 80) }; }
-    const at = now();
-    q(`INSERT INTO players (pubkey, ln_address, ln_address_ms, ln_since_ms, seen_ms) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (pubkey) DO UPDATE SET ln_address = excluded.ln_address, ln_address_ms = excluded.ln_address_ms, ln_since_ms = COALESCE(players.ln_since_ms, excluded.ln_since_ms)`)
-      .run(player, s.address, at, at, at);
-    log(`ln address of ${player.slice(0, 8)} kept (${s.domain})`);
-    refreshListsOf(player);
-    return { ok: true, lnAddress: s.address };
-  }
+  async function saveLnAddress() { return { ...NO_PRIZE }; }   // kanban #3927
   function boardOf(round) { return bestPerPlayer(runsOf(round)).map((b) => ({ ...b, name: nameOf(b.player) })); }
   // A ROUND'S BEST RUNS, BUILT ONCE PER STORE STATE (kanban #3581, audit opr a7-1-3): the unsigned GET /replay/<id> rebuilt the whole board per
   // request (boardOf: every scored run parsed, a players read per row) only to ask whether the run is a board row's best - ~41 ms at 1,000
@@ -858,59 +839,7 @@ export function createOpr(o = {}) {
   // an attempt (any state but expired, as firstRunOf counts) in a round still running (#3382)
   const playingNow = (pk, t) => !!q(`SELECT 1 FROM attempts a JOIN rounds r ON r.id = a.round WHERE a.player = ? AND a.state != 'expired'
     AND r.end_ms > ? AND r.state NOT IN ('closed', 'listed') LIMIT 1`).get(String(pk), t);
-  async function saveX(player, typed, { ip = null } = {}) {
-    const name = xHandleOf(typed);
-    if (!name) return { ok: false, code: 400, why: 'Not an X username' };
-    // OUR OWN ACCOUNTS ARE NO PLAYER'S X (kanban #3392, owner 2026-11-23: "@bitcoinarena_io ... das darf nicht sein, das ist ja unser Account"):
-    // the house handles (OPR_HOUSE_X, comma list; default bitcoinarena_io) are refused before any lookup
-    if (houseX().has(String(name).replace(/^@/, '').toLowerCase())) return { ok: false, code: 409, why: `@${String(name).replace(/^@/, '')} is the Bitcoin Arena account - use your own X account` };
-    if (!xLookup) return { ok: false, code: 503, why: 'X cannot be checked here' };
-    const t = now();
-    const last = q('SELECT MAX(at_ms) AS m, COUNT(*) AS n FROM x_checks WHERE player = ? AND at_ms > ?').get(player, t - 60 * MIN_MS);
-    if (last.m != null && t - last.m < X_CHECK_GAP_MS) return { ok: false, code: 429, why: `One check every ${X_CHECK_GAP_MS / 1000} seconds - try again in a moment` };
-    if (last.n >= X_CHECKS_PER_HOUR) return { ok: false, code: 429, why: 'Too many checks - try again in an hour' };
-    const ck = checkKeyOf(player, ip);
-    if (checkCapped('x_checks', player, ck, t, cfg.xChecksPerMinAll, cfg.xChecksPerMinNet)) return { ok: false, code: 429, why: 'Too many checks right now - try again in a minute' };
-    const busy = { ok: false, code: 429, why: 'X is being asked for others right now - try again in a few seconds' };
-    if (!xRoom(ck)) return busy;   // kanban #3597, #3735: a fair share of the lookups in flight
-    sideRun('INSERT INTO x_checks (player, at_ms, ip_key) VALUES (?, ?, ?)', player, t, ck);
-    let a;
-    try { a = await xLookup(name, ck); } catch (e) { a = { userId: null, why: String(e && e.message || e) }; }
-    if (a && a.evicted) return busy;   // kanban #3735: its waiting place went to a caller of an emptier network before X was asked
-    if (a && !a.userId && /no such X account/i.test(String(a.why || ''))) return { ok: false, code: 404, why: 'no such X account', username: name };
-    if (!a || !a.userId) { log(`x check for ${player.slice(0, 8)} not answered: ${a && a.why}`); return { ok: false, code: 503, why: 'X could not be checked right now - try again in a minute' }; }
-    const userId = String(a.userId), username = String(a.username || name).replace(/^@/, '');
-    const follows = a.member === true ? 1 : a.member === false ? 0 : null;   // kanban #3534: X's answer kept with the link (null: not read - kept as it was)
-    const answer = (extra = {}) => ({ ok: true, x: { username, follows: follows === null ? null : follows === 1 }, ...(follows === 0 ? { follow: `@${username} does not follow @${X_HOUSE} yet - follow, then press Check again`, followUrl: X_HOUSE_URL } : {}), ...extra });
-    const mine = xLinkOf(player);
-    if (mine && mine.user_id === userId) {
-      const t2 = now();
-      q('UPDATE x_links SET username = ?, checked_ms = ?, follows = COALESCE(?, follows), follows_ms = CASE WHEN ? IS NULL THEN follows_ms ELSE ? END, follows_why = COALESCE(?, follows_why) WHERE pubkey = ?')
-        .run(username, t2, follows, follows, t2, follows === null ? null : String(a.why || ''), player);
-      if (follows !== null && follows !== mine.follows) { log(`x @${username} of ${player.slice(0, 8)}: ${follows ? 'follows' : 'does not follow'} (#3534)`); refreshListsOf(player); }
-      return answer();
-    }
-    const held = q('SELECT * FROM x_links WHERE user_id = ?').get(userId);
-    const at = now();
-    if (held && held.pubkey !== player && playingNow(held.pubkey, at))
-      return { ok: false, code: 409, why: `@${username} already played today's round on another device - try again after the round ends`, username };
-    db.exec('BEGIN');
-    try {
-      if (held && held.pubkey !== player) {
-        q('INSERT INTO x_link_moves (user_id, username, from_pubkey, from_linked_ms, to_pubkey, at_ms, follows, follows_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(userId, held.username, held.pubkey, held.linked_ms, player, at, held.follows ?? null, held.follows_ms ?? null);   // kanban #3579
-        q('UPDATE x_links SET user_id = ?, checked_ms = ? WHERE pubkey = ?').run(`released-${at}-${userId}`, at, held.pubkey);
-        log(`x @${username} moved from ${held.pubkey.slice(0, 8)} to ${player.slice(0, 8)} (#3382)`);
-      }
-      q(`INSERT INTO x_links (pubkey, user_id, username, linked_ms, checked_ms, follows, follows_ms, follows_why) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (pubkey) DO UPDATE SET user_id = excluded.user_id, username = excluded.username, linked_ms = excluded.linked_ms, checked_ms = excluded.checked_ms,
-           follows = excluded.follows, follows_ms = excluded.follows_ms, follows_why = excluded.follows_why`).run(player, userId, username, at, at, follows, follows === null ? null : at, follows === null ? null : String(a.why || ''));
-      db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); if (/UNIQUE/i.test(e.message)) return { ok: false, code: 409, why: 'this X account is already used by another player', username }; throw e; }
-    log(`x @${username} linked to ${player.slice(0, 8)}${mine ? ` (was @${mine.username})` : ''}${follows === null ? '' : follows ? ', follows' : ', does not follow'}`);
-    refreshListsOf(player);
-    return answer();
-  }
+  async function saveX() { return { ...NO_PRIZE }; }   // kanban #3927
   /**
    * ASK X AGAIN WHETHER THESE LINKS FOLLOW (kanban #3534): each key's link looked up by its name; the answer counts only for the same account id
    * (a name given away and taken by someone else: does not follow). No answer from X keeps what was there. -> { asked, follows, not, unread, changed }
@@ -949,7 +878,7 @@ export function createOpr(o = {}) {
     const r = roundRow(round);
     const used = new Map(q('SELECT player, COUNT(*) AS n FROM attempts WHERE round = ? AND paid_ms IS NOT NULL GROUP BY player').all(round).map((x) => [x.player, x.n]));
     return keptBoard(round).board.map((b) => ({ rank: b.rank, name: b.name, key: rowKeyOf(b.player), player: b.player, score: b.total, timeS: b.timeS, attempts: used.get(b.player) || 0,
-      placed: xOf(b.player, r).placed, replay: `/replay/${b.attempt}` }));   // #3336: every row's best run is public, during the round too (owner 2026-11-22)
+      replay: `/replay/${b.attempt}` }));   // #3336: every row's best run is public, during the round too (owner 2026-11-22)
   }
 
   /**
@@ -979,57 +908,16 @@ export function createOpr(o = {}) {
   }
 
   // ---------- payout lists ----------
-  function buildLists(r) {
-    const board = boardOf(r.id);
-    const bots = botsOf(r.id);
-    const flagged = flagsOf(r.id, board, bots);
-    const botOf = (p) => { const b = bots.players.get(p); return b ? { score: b.score, reasons: b.top } : null; };
-    const rejected = (kind) => new Set(q('SELECT player FROM row_rejects WHERE round = ? AND kind = ?').all(r.id, kind).map((x) => x.player));
-    const make = (kind) => {
-      const rj = rejected(kind);
-      // A LIKELY BOT IS HELD (kanban #3274): above HOLD_ABOVE the row waits for review - the admin clears the run (POST /admin/review) to lift it.
-      // A SUSPICIOUSLY STRONG run too (kanban #3332); both are flagged, and a flagged run above the paid rows makes the list wait (opr-payout)
-      return payoutLists({ board, potSats: potOf(r), placedOf: (p) => xOf(p, r), bountySats: cfg.bountySats, test: !!r.test, lnOf: lnOf(r), botOf,
-        held: (p) => { const b = board.find((x) => x.player === p), f = flagged.get(p);
-          return rj.has(p) ? 'row rejected' : f && f.decision === 'pending' ? { why: f.kind === 'strong' ? `${f.why} - held for the owner's decision` : f.why, flag: f.kind }
-            : b && b.review === 'pending' ? 'under review' : null; } });
-    };
-    return { pot: isFree(r) ? null : make('pot').pot, bounty: make('bounty').bounty };   // a free round: the bounty list only (#3273)
-  }
-  function writeList(r, kind, list, t) {
-    if (!list) return;
-    const had = q('SELECT state FROM payout_lists WHERE round = ? AND kind = ?').get(r.id, kind);
-    if (had && had.state !== 'waiting') return;   // an approved or rejected list is never rewritten
-    const sats = list.rows.reduce((a, x) => a + x.sats, 0);
-    q(`INSERT INTO payout_lists (round, kind, rows, sats, carry_sats, state, made_ms, held, waiting) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?)
-       ON CONFLICT (round, kind) DO UPDATE SET rows = excluded.rows, sats = excluded.sats, carry_sats = excluded.carry_sats, made_ms = excluded.made_ms, held = excluded.held, waiting = excluded.waiting`)
-      .run(r.id, kind, JSON.stringify(list.rows), sats, list.carrySats || 0, t, JSON.stringify(list.held || []), list.waiting || null);
-  }
   /**
    * ONLY THE ROUNDS THIS KEY CAN CHANGE (kanban #3333, audit 2 #3330): an address or X save changes a waiting list only where the key has a scored run
    * (it is on that round's board). Every waiting list was rebuilt on every save before - ~0.5 s of blocked service per fresh key's request.
    */
-  function refreshListsOf(player) {
-    for (const x of q(`SELECT DISTINCT l.round FROM payout_lists l JOIN rounds r ON r.id = l.round WHERE l.state = 'waiting' AND r.state = 'listed'
-        AND EXISTS (SELECT 1 FROM attempts a WHERE a.round = l.round AND a.player = ? AND a.state = 'scored')`).all(String(player))) refreshLists(x.round);
-  }
-  function refreshLists(round) {
-    const r = roundRow(round);
-    if (!r || r.state !== 'listed') return;
-    claimCarries(r);
-    const l = buildLists(r), t = now();
-    writeList(r, 'pot', l.pot, t); writeList(r, 'bounty', l.bounty, t);
-  }
+  function refreshListsOf() { /* kanban #3927: no list is written any more */ }
+  function refreshLists() { /* kanban #3927: no list is written any more - a stored one stays as it is */ }
+  // kanban #3927: a closed round is listed (its board final) without a payout list
   function makeLists(r, t) {
-    claimCarries(r);
-    const l = buildLists(r);
-    writeList(r, 'pot', l.pot, t); writeList(r, 'bounty', l.bounty, t);
     q("UPDATE rounds SET state = 'listed', listed_ms = ? WHERE id = ? AND state = 'closed'").run(t, r.id);
-    const rows = (x) => (x ? x.rows.map((w) => `${w.place}. ${w.xAccount || w.player.slice(0, 8)} ${w.sats} sat`).join(', ') || 'nobody placed' : '');
-    const parts = [l.pot ? `pot ${l.pot.potSats} sat: ${rows(l.pot)}` : 'free round, no pot', l.bounty ? `bounty: ${rows(l.bounty)}` : null,
-      [l.pot, l.bounty].some((x) => x && x.waiting) ? `WAITING: ${(l.bounty && l.bounty.waiting) || l.pot.waiting}` : null].filter(Boolean);
-    alert(`Orange Pill Run ${r.id}${r.test ? ' (test)' : ''}: payout lists wait for sign-off - ${parts.join('; ')}`);
-    log(`round ${r.id}: payout lists written (waiting for sign-off)`);
+    log(`round ${r.id}: closed, board final (no prize, kanban #3927)`);
   }
   // THE VERSION A SIGN-OFF NAMES (kanban #3287): a hash of what the owner reviews - rows, held rows, sats, carry. A waiting list is rebuilt by
   // any player's POST /lnaddress, a review, a row reject, a late entry; an approve names the version it was shown and is refused for another
@@ -1048,34 +936,8 @@ export function createOpr(o = {}) {
     }
     return { committed, entries, why: committed > entries ? `the approved pot lists would commit ${committed} pot sats (paid or carried), more than the ${entries} sat of paid entries of their rounds` : null };
   }
-  function decideList({ round, kind, action, by, why = null, version = null } = {}) {
-    const l = q('SELECT * FROM payout_lists WHERE round = ? AND kind = ?').get(String(round), String(kind));
-    if (!l) return { ok: false, why: 'no such list' };
-    if (!['approve', 'reject'].includes(action)) return { ok: false, why: 'approve or reject' };
-    if (!by || !String(by).trim()) return { ok: false, why: 'who signs off (by)' };
-    if (l.state !== 'waiting') return { ok: false, why: `the list is ${l.state} already` };
-    if (action === 'approve' && l.waiting) return { ok: false, code: 409, why: l.waiting };   // kanban #3332: the flagged run is decided first
-    if (action === 'approve' && String(version || '') !== listVersion(l)) return { ok: false, code: 409, why: version ? 'the list changed since you opened it - reload it and review it again' : 'name the list version you reviewed (version)', version: listVersion(l) };
-    if (action === 'approve' && l.kind === 'pot') { const g = potLedger(l.round); if (g.why) { log(`payout list ${l.round}/pot not approved: ${g.why}`); return { ok: false, why: g.why }; } }
-    const t = now(), state = action === 'approve' ? 'approved' : 'rejected';
-    q('UPDATE payout_lists SET state = ?, by = ?, at_ms = ?, why = ? WHERE round = ? AND kind = ? AND state = \'waiting\'').run(state, String(by).slice(0, 80), t, why ? String(why).slice(0, 300) : null, l.round, l.kind);
-    q('INSERT INTO approvals (round, kind, action, by, at_ms, why, rows) VALUES (?, ?, ?, ?, ?, ?, ?)').run(l.round, l.kind, state, String(by).slice(0, 80), t, why ? String(why).slice(0, 300) : null, l.rows);
-    log(`payout list ${l.round}/${l.kind} ${state} by ${by}`);
-    if (state === 'approved' && l.kind === 'pot' && l.carry_sats > 0) {   // the carry is decided now: into the next round whose list is not final
-      const to = carryTarget(l.round);
-      if (to) { q("UPDATE payout_lists SET carry_to = ? WHERE round = ? AND kind = 'pot'").run(to, l.round); refreshLists(to); log(`round ${l.round}: carry ${l.carry_sats} sat into ${to}`); }
-    }
-    return { ok: true, list: listRow(q('SELECT * FROM payout_lists WHERE round = ? AND kind = ?').get(l.round, l.kind)) };
-  }
-  function rejectRow({ round, kind, player, why = null, by } = {}) {
-    const l = q('SELECT * FROM payout_lists WHERE round = ? AND kind = ?').get(String(round), String(kind));
-    if (!l || l.state !== 'waiting') return { ok: false, why: 'no waiting list' };
-    if (!by) return { ok: false, why: 'who decides (by)' };
-    q('INSERT OR REPLACE INTO row_rejects (round, kind, player, why, by, at_ms) VALUES (?, ?, ?, ?, ?, ?)').run(l.round, l.kind, String(player), why, String(by).slice(0, 80), now());
-    q('INSERT INTO approvals (round, kind, action, by, at_ms, why, rows) VALUES (?, ?, ?, ?, ?, ?, ?)').run(l.round, l.kind, `row-rejected ${String(player).slice(0, 64)}`, String(by).slice(0, 80), now(), why, null);
-    refreshLists(l.round);
-    return { ok: true, lists: listsOf(l.round) };
-  }
+  function decideList() { return { ...NO_PRIZE }; }   // kanban #3927: a stored list is neither approved nor rejected any more
+  function rejectRow() { return { ...NO_PRIZE }; }
   function disqualify({ round, player, why, by = 'admin' } = {}) {
     if (!roundRow(round)) return { ok: false, why: 'no such round' };
     if (!why || !String(why).trim()) return { ok: false, why: 'a disqualification needs a reason' };
@@ -1094,28 +956,8 @@ export function createOpr(o = {}) {
     return { ok: true };
   }
   /** What may be paid: approved lists only, each with its approval record (who, when). */
-  function payable() {
-    const g = potLedger();
-    if (g.why) throw new Error(g.why);
-    return q("SELECT * FROM payout_lists WHERE state = 'approved' ORDER BY at_ms").all().map(listRow)
-    .map((l) => ({ ...l, rows: l.rows.map((w) => (w.lnAddress ? w : { ...w, lnAddress: storedLn(w.player) })), approval: q("SELECT by, at_ms AS atMs FROM approvals WHERE round = ? AND kind = ? AND action = 'approved' ORDER BY n DESC LIMIT 1").get(l.round, l.kind) || null }))
-    .filter((l) => l.approval && l.approval.by);
-  }
-  function claimBounty(player, { round, lnAddress } = {}) {
-    const r = roundRow(round);
-    if (!r || r.test) return { ok: false, why: 'no bounty in that round' };
-    const l = q("SELECT * FROM payout_lists WHERE round = ? AND kind = 'bounty'").get(r.id);
-    const row = l && J(l.rows, [])[0];
-    if (!row || row.player !== player) return { ok: false, why: 'the bounty of that round is not yours' };
-    if (now() > r.end_ms + cfg.bountyClaimMs) return { ok: false, why: 'the bounty expired (7 days after the round)' };
-    // THE CLAIM CONFIRMS, IT ADDS NO ADDRESS (kanban #3250, owner 2026-11-22): the bounty went to a player with a valid address saved in time; the
-    // claim pays to that stored address (the default) - another one is first saved and checked at POST /lnaddress
-    const stored = storedLn(player);
-    if (!stored) return { ok: false, why: 'no Lightning address saved - save one first' };
-    if (lnAddress != null && String(lnAddress).trim() && String(lnAddress).trim().toLowerCase() !== stored) return { ok: false, why: 'that is not your saved Lightning address - save it first' };
-    q('INSERT OR REPLACE INTO bounty_claims (round, player, ln_address, at_ms) VALUES (?, ?, ?, ?)').run(r.id, player, stored, now());
-    return { ok: true, lnAddress: stored };
-  }
+  function payable() { return []; }   // kanban #3927: nothing is paid - no list, an approved one of before included
+  function claimBounty() { return { ...NO_PRIZE }; }
 
   // ---------- the level's ceiling (kanban #3332) ----------
   const ceilingJobs = new Map(), ceilingFailed = new Map();
@@ -1147,16 +989,6 @@ export function createOpr(o = {}) {
   }
   let ticking = false, followJob = null;
   const alertedDays = new Set(), followAsked = new Map();
-  // THE TICK NEVER WAITS ON X FOR LONG (kanban #3597): the list-time re-check runs as a job of its own; the tick waits for it followWaitMs (wall
-  // clock) at most, then writes the lists with the follows answers it has - the job goes on, and an answer it changes rebuilds the waiting list
-  function listRecheck(r) {
-    followAsked.set(r.id, now());
-    const job = recheckRound(r).then((res) => { followAsked.set(r.id, now()); if (res.changed.length) refreshLists(r.id); return res; })
-      .catch((e) => log(`follow re-check of ${r.id} failed: ${e.message}`));
-    if (!followJob) followJob = job.finally(() => { followJob = null; });
-    let timer;
-    return Promise.race([job, new Promise((ok) => { timer = setTimeout(ok, cfg.followWaitMs); })]).finally(() => clearTimeout(timer));
-  }
   async function tick() {
     if (ticking) return; ticking = true;
     try {
@@ -1180,15 +1012,7 @@ export function createOpr(o = {}) {
       for (const r of q("SELECT * FROM rounds WHERE ceiling IS NULL AND seed IS NOT NULL AND state IN ('posting', 'ready', 'closed', 'listed') AND end_ms > ? ORDER BY start_ms DESC LIMIT 3").all(now() - 8 * DAY_MS)) ensureCeiling(r);
       for (const r of q("SELECT * FROM rounds WHERE state = 'closed' AND end_ms + ? <= ?").all(cfg.verifyGraceMs, now())) {
         await ensureCeiling(r);
-        if (followRuleOn(r)) await listRecheck(r);   // kanban #3534: a fresh X answer for the list (#3597: waited for followWaitMs at most)
-        makeLists(roundRow(r.id), now());
-      }
-      // kanban #3534: while a list waits for sign-off its best keys are asked again every followEveryMs (in the background; an unfollow loses the place)
-      if (!followJob) for (const r of q("SELECT DISTINCT r.* FROM rounds r JOIN payout_lists l ON l.round = r.id WHERE r.state = 'listed' AND l.state = 'waiting'").all()) {
-        if (!followRuleOn(r) || now() - (followAsked.get(r.id) ?? -Infinity) < cfg.followEveryMs) continue;
-        followAsked.set(r.id, now());
-        followJob = recheckRound(r).then((res) => { if (res.changed.length) refreshLists(r.id); }).catch((e) => log(`follow re-check of ${r.id} failed: ${e.message}`)).finally(() => { followJob = null; });
-        break;
+        makeLists(roundRow(r.id), now());   // kanban #3927: no X re-check and no list - the round's board is final
       }
       sideRun('DELETE FROM auth_seen WHERE at_ms < ?', now() - 5 * MIN_MS);
       sideRun('DELETE FROM ln_checks WHERE at_ms < ?', now() - 60 * MIN_MS);
@@ -1214,11 +1038,10 @@ export function createOpr(o = {}) {
     if (!r) return null;
     const board = keptBoard(r.id).board, best = board[0];
     return { id: r.id, number: r.num, test: !!r.test, chartDay: r.chart_day, startMs: r.start_ms, endMs: r.end_ms, phase: phaseOf(r, t), lastCallMs: r.end_ms - cfg.lastCallMs,
-      entrySats: r.entry_sats, free: isFree(r), maxAttempts: r.max_attempts, split: [...SPLIT], potSats: potOf(r), bountySats: r.test ? 0 : cfg.bountySats,
+      entrySats: r.entry_sats, free: isFree(r), maxAttempts: r.max_attempts, split: [...SPLIT], potSats: potOf(r),
       gameVersion: r.game_version, levelHash: r.level_hash, players: board.length,
       post: { txid: r.post_txid, height: r.post_height, confirmed: r.state !== 'waiting' && r.state !== 'posting' && (!!r.post_height || !chain) },
-      best: best ? { score: best.total, timeS: best.timeS, name: best.name } : null,
-      promo: promoEndMs === null ? null : { firstDay: cfg.firstDay, endMs: promoEndMs } };
+      best: best ? { score: best.total, timeS: best.timeS, name: best.name } : null };
   }
 
   // ---------- HTTP ----------
@@ -1297,10 +1120,9 @@ export function createOpr(o = {}) {
         }
         if (req.method === 'GET' && path === '/admin/lists') return send(200, { ok: true, lists: listsOf(String(url.searchParams.get('round'))), approvals: q('SELECT * FROM approvals WHERE round = ? ORDER BY n').all(String(url.searchParams.get('round'))), claim: q('SELECT * FROM bounty_claims WHERE round = ?').get(String(url.searchParams.get('round'))) || null });
         if (req.method === 'GET' && path === '/admin/payable') { try { return send(200, { ok: true, lists: payable() }); } catch (e) { alert(`Orange Pill Run: payable refused - ${e.message}`); return send(409, { ok: false, why: e.message }); } }
+        if (req.method === 'POST' && (path === '/admin/list' || path === '/admin/row')) { const { code, ...r } = NO_PRIZE; return send(code, r); }   // kanban #3927
         if (req.method === 'POST' && path === '/admin/disqualify') { const r = disqualify({ ...body, by }); return send(r.ok ? 200 : 400, r); }
         if (req.method === 'POST' && path === '/admin/review') { const r = review({ ...body, by }); return send(r.ok ? 200 : 400, r); }
-        if (req.method === 'POST' && path === '/admin/list') { const { code, ...r } = decideList({ ...body, by }); return send(r.ok ? 200 : code || 400, r); }
-        if (req.method === 'POST' && path === '/admin/row') { const r = rejectRow({ ...body, by }); return send(r.ok ? 200 : 400, r); }
         if (req.method === 'POST' && path === '/admin/test-round') { const r = testRound({ ...body, by }); if (r.ok) tick().catch(() => {}); return send(r.ok ? 200 : 400, r); }
         // ANY RUN'S REPLAY FOR REVIEW (kanban #3533, owner 2026-11-23): GET /replay/<id> is public only for each board row's best run (#3336);
         // the admin watches every run whose log is stored - a weaker one, a refused one kept with its log, a disqualified player's, a test round's
@@ -1350,9 +1172,8 @@ export function createOpr(o = {}) {
       const me = who.pubkey;
       if (req.method === 'GET' && path === '/me') {
         const r = url.searchParams.get('round') ? roundRow(url.searchParams.get('round')) : currentRound();
-        const x = xOf(me, r);
         const mine = r ? q('SELECT * FROM attempts WHERE round = ? AND player = ? ORDER BY created_ms').all(r.id, me) : [];
-        return send(200, { ok: true, pubkey: me, name: nameOf(me), rowKey: rowKeyOf(me), lnAddress: storedLn(me), x: x.x ? { username: x.x.username, follows: x.x.follows } : null, placed: x.placed, placedWhy: x.placed ? null : x.why,
+        return send(200, { ok: true, pubkey: me, name: nameOf(me), rowKey: rowKeyOf(me),
           round: r ? r.id : null, used: r ? usedBy(r.id, me, now()) : 0, maxAttempts: r ? r.max_attempts : cfg.maxAttempts,
           attempts: mine.map((a) => ({ attempt: a.id, state: a.state === 'pending' || a.state === 'awaiting' ? 'pending-entry' : a.state === 'unpaid' ? 'entry-not-paid' : a.state,
             paid: a.paid_ms != null, why: a.why, score: J(a.score), startedMs: a.started_ms })) });
@@ -1365,12 +1186,10 @@ export function createOpr(o = {}) {
         q('INSERT INTO players (pubkey, name, seen_ms) VALUES (?, ?, ?) ON CONFLICT (pubkey) DO UPDATE SET name = excluded.name').run(me, n, now());
         return send(200, { ok: true, name: n });
       }
-      if (req.method === 'POST' && path === '/x') { const r = await saveX(me, body.x, { ip }); const { code, ...out } = r; return send(r.ok ? 200 : code || 400, out); }
-      if (req.method === 'POST' && path === '/lnaddress') { const r = await saveLnAddress(me, body.address, { ip }); const { code, ...out } = r; return send(r.ok ? 200 : code || 400, out); }
+      if (req.method === 'POST' && (path === '/x' || path === '/lnaddress' || path === '/claim')) { const { code, ...out } = NO_PRIZE; return send(code, out); }   // kanban #3927
       if (req.method === 'POST' && path === '/attempt') { const r = await startAttempt(me, { round: body.round, ip }); return send(r.ok ? 200 : 409, r); }
       if (req.method === 'POST' && path === '/attempt/check') { const r = await checkAttempt(me, body.attempt); return send(r.ok ? 200 : 404, r); }
       if (req.method === 'POST' && path === '/submit') { const r = await submitChecked(me, body, { ip }); return send(r.ok ? 200 : 409, r); }
-      if (req.method === 'POST' && path === '/claim') { const r = claimBounty(me, body); return send(r.ok ? 200 : 409, r); }
       return send(404, { ok: false, why: 'no such route' });
     } catch (e) { log(`request failed: ${e.stack || e.message}`); return send(500, { ok: false, why: 'the round service failed on that' }); }
   }
