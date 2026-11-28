@@ -7,6 +7,7 @@
 import React from 'react';
 import { Button } from '../design/components.jsx';
 import { SplitBar } from './GameDevsPanel.jsx';
+import { HostedGames } from './HostedGames.jsx';
 
 /** Each app once, its newest version, with the older ones under it. */
 export function newestApps(list) {
@@ -79,6 +80,9 @@ export class AppsPanel extends React.Component {
     const apps = newestApps(mine.hosted);
     return (
       <div>
+        {/* kanban #3935: every game, hosted or not, its share of the rounds and whether this node is drawn for it */}
+        <h3 className="sh">Games</h3>
+        <HostedGames api={this.props.api} initial={this.props.initialGames} />
         {apps.length ? <div className="app-grid">{apps.map((g) => this.card(g))}</div> : <p className="sub">No app on this node yet.</p>}
         <h3 className="sh">Updates</h3>
         <div className="settings-card">

@@ -94,14 +94,16 @@ export function withStakeLocks(text, locks) {
  * THE NEW RELEASE'S VERSIONS OF THE APPS THE NODE RUNS (kanban #1415, the owner 2026-11-10: Update of Tick Tock v7 failed on his node - 2026.1.9.26 ships
  * nextblock-v7.js, and his arena.conf, moved from the release it was installed with, named v1 to v6 only, so v7 was on disk and never loaded; the owner
  * page then offered it from the store, where a source-tree core can not pass): every registration `release` holds for an app whose folder apps= already
- * names is added after the ones listed. An app the owner left out stays out; a listed path is never taken away.
+ * names is added after the ones listed. A listed path is never taken away.
+ * AND AN APP NEW TO THE NODE (kanban #3935): `want` is what the node hosts in the new release (state.js appsSetting: every app but the ones the
+ * operator took out, apps.js chosenApps), so each of its registrations apps= does not list is added - an app the release brings is hosted
+ * after the update, an app the operator took out is not in `want` and stays out.
  */
 export function withNewAppVersions(text, release, want) {
   const lines = String(text).split('\n');
   const i = lines.findIndex((l) => /^apps=/.test(l)); if (i < 0) return text;
   const cr = lines[i].endsWith('\r') ? '\r' : '', have = lines[i].slice(5, cr ? -1 : undefined).split(',').filter(Boolean);
-  const dir = (f) => f.replace(/[\\/][^\\/]*$/, ''), dirs = new Set(have.map(dir));
-  const add = String(want || '').split(',').filter((f) => f && !have.includes(f) && dirs.has(dir(f)));
+  const add = [...new Set(String(want || '').split(',').filter((f) => f && !have.includes(f)))];
   if (!add.length) return text;
   lines[i] = 'apps=' + [...have, ...add].join(',') + cr;
   return lines.join('\n');
