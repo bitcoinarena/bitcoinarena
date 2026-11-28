@@ -6,7 +6,7 @@
 // (spec §23A.5a: shown on a press, made from the words, never kept), signing a game or market with the developer key, and the login (the
 // words shown, or signed out). The page draws each panel into its place (an element React leaves empty) and hands over the rest:
 // `needs` (the need() list, null while nothing has said yet), the node's facts, `onShowWords()`, `onForget()`, `emergencyCode`, `devKey`,
-// `signManifest(text)`.
+// `signManifest(text)`; `alerts` [{ title, says, address }] red banners over every section (kanban #3936).
 import React from 'react';
 import { NeedsPanel, ordered } from './NeedsPanel.jsx';
 import { CopyButton } from '../design/components.jsx';
@@ -52,6 +52,10 @@ export class OwnerArea extends React.Component {
           {p.publicLink ? <a href={p.publicLink} className="out" id="side-public" target="_blank" rel="noopener noreferrer">Node dashboard <span aria-hidden="true">↗</span></a> : null}</nav>
         <main>
           <Place id="setup-banner-place" className={null} />
+          {/* AN ADVERTISEMENT UPDATE THE NODE WALLET CANNOT PAY (kanban #3936): red over every section - the share of the rounds missed, the amount
+            and the address (GET /owner/standing advertUnpaid; the page reads it every 5 min) */}
+          {(p.alerts || []).map((a, i) => <div key={i} className="card alert-bad" role="alert"><p className="err"><b>{a.title}</b>: {a.says}</p>
+            {a.address ? <p className="mono">{a.address} <CopyButton text={a.address} label="Copy the node wallet address" /></p> : null}</div>)}
           {sec('overview', <><h2>Overview</h2>
             <Place id="setup-place" className={null} />
             <div className="card" id="needs">{p.needs ? <NeedsPanel items={p.needs} /> : <p className="sub">checking this node…</p>}</div>
