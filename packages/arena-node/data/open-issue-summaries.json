@@ -3322,5 +3322,113 @@
  "3914": {
   "text": "Settlement: seats keep re-reading unsettled rounds from an outside peer",
   "kind": "bug"
+ },
+ "3937": {
+  "text": "Node software: deal checks still redo full work for a held dealer and for repeats",
+  "kind": "bug"
+ },
+ "3938": {
+  "text": "Node software: padded sells can freeze a market book before orders certify",
+  "kind": "bug"
+ },
+ "3939": {
+  "text": "Federation: a made-up settle request rebuilds the whole round plan every time",
+  "kind": "bug"
+ },
+ "3940": {
+  "text": "Rock Paper Scissors game: one seat's player count can split players and leave no table",
+  "kind": "bug"
+ },
+ "3941": {
+  "text": "Node software: one slow seat can hold seating so rounds close unseated",
+  "kind": "bug"
+ },
+ "3942": {
+  "text": "Lightning payouts: one reporter's cancelled holds can stall everyone else's rewards",
+  "kind": "bug"
+ },
+ "3943": {
+  "text": "Other: a short door cache lets strangers rebuild an unchanged closed run each time",
+  "kind": "bug"
+ },
+ "3944": {
+  "text": "Node software: many small auto-updates of one game can make peers drop the listing",
+  "kind": "bug"
+ },
+ "3945": {
+  "text": "Settlement: the owed scan can be slowed by an oversized compressed seat answer",
+  "kind": "bug"
+ },
+ "3946": {
+  "text": "Website: forfeit and handout refusals are still read whole, past the size bound",
+  "kind": "bug"
+ },
+ "3947": {
+  "text": "Node software: a tiny served-window shift misses the cache and rechecks every held final",
+  "kind": "bug"
+ },
+ "3949": {
+  "text": "Reserves: newer payments can be missed and a reserve can read empty",
+  "kind": "bug"
+ },
+ "3950": {
+  "text": "Faucet and feedback: a few stranger networks can use up the day's screenshot allowance",
+  "kind": "bug"
+ },
+ "3951": {
+  "text": "Node software: a junk seating batch can force repeated signature checks each tick",
+  "kind": "bug"
+ },
+ "3952": {
+  "text": "Other: a relay can be slowed by many oversized requests at once",
+  "kind": "bug"
+ },
+ "3953": {
+  "text": "Other: a relay can be slowed by a huge idle subscription list on each event",
+  "kind": "bug"
+ },
+ "3954": {
+  "text": "Other: Orange Pill Run can be slowed by refused submits that still replay",
+  "kind": "bug"
+ },
+ "3955": {
+  "text": "Other: Orange Pill Run can miss a near-copy that only adds an early press",
+  "kind": "bug"
+ },
+ "3956": {
+  "text": "Node software: resending a first mark rechecks the whole chain and can stall a seat",
+  "kind": "bug"
+ },
+ "3957": {
+  "text": "Node software: a package of blank lines can stall the package check",
+  "kind": "bug"
+ },
+ "3958": {
+  "text": "Rock Paper Scissors game: a blank early result can hide a kept move and force a forfeit",
+  "kind": "bug"
+ },
+ "3959": {
+  "text": "Node software: price votes can count one box more than once and outweigh the seats",
+  "kind": "bug"
+ },
+ "3960": {
+  "text": "Settlement: a swollen certified book can keep a market from settling",
+  "kind": "bug"
+ },
+ "3961": {
+  "text": "Lightning payouts: a bad stake lock can keep a round off the payout",
+  "kind": "bug"
+ },
+ "3962": {
+  "text": "Faucet and feedback: screenshot re-uploads can grow without bound and slow the faucet",
+  "kind": "bug"
+ },
+ "3963": {
+  "text": "Lightning payouts: junk invoices can stall the player queue before any check",
+  "kind": "bug"
+ },
+ "3964": {
+  "text": "Committees and bonds: one seat can set the census for every round of a series",
+  "kind": "bug"
  }
 }
