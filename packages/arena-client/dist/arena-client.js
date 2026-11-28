@@ -752,7 +752,7 @@ const HEARTBEAT_THRESHOLD = 5;
  * developers' 4 % and the reserves' 2 % in the entry's FEE LOCK, beside the nodes' 4 % (fee 10 %, donation 0, no donation or reserve
  * output), and pays them at settlement for counted entries only - a refused, void or refunded entry gets them back with its stake. 21 is the
  * drawn attestors' label (#630) and 22-26 are taken on the 2.0 branches, so this is 27; versions are cumulative, keep them in step.
- * On 2.0 the same 27 also makes a round's locks Arena locks (arena-lock.js NAMED_CLAIM_VERSION): a 27 round of a game does both.
+ * The Arena lock is not 27's: it is 2.0's version 40 (arena-lock.js NAMED_CLAIM_VERSION, kanban #3921) - a 27 round locks stock LNv2 as on 1.9.
  */
 const GIFTS_IN_FEE_LOCK_VERSION = 27;
 /**
