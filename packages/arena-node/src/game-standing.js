@@ -89,3 +89,51 @@ export function unpaidWarning(unpaid, games = []) {
       + `its wallet holds ${Number(unpaid.haveSats || 0).toLocaleString('en-US')} sat and cannot pay ${what}${unpaid.needSats ? ` (${Number(unpaid.needSats).toLocaleString('en-US')} sat)` : ''}. `
       + 'The node tries again every 5 minutes and sends it as soon as the coins arrive; the census takes it about 6 blocks later.' } };
 }
+
+const sats = (x) => Number(x || 0).toLocaleString('en-US');
+const minsAgo = (ms, nowMs) => `${Math.max(0, Math.round((nowMs - ms) / 60000))} min ago`;
+
+/**
+ * THE NODE WALLET BEFORE AN UPDATE FAILS (kanban #3965): `funds` the refresher's advertFunds answer. Yellow below the fee reserve (about five
+ * advertisement updates, kanban #3936), red below the cost of one; nothing while an unpaid update already has the red banner (`unpaid`).
+ */
+export function advertFundsWarning(funds, unpaid = null) {
+  if (!funds || !funds.ok || funds.level === 'ok' || unpaid) return null;
+  const short = funds.level === 'short';
+  return { kind: short ? 'advertisement funds short' : 'advertisement funds low', urgent: short, level: short ? 'bad' : 'warn',
+    haveSats: funds.haveSats, oneSats: funds.oneSats, reserveSats: funds.reserveSats, sendSats: funds.sendSats, deposit: funds.deposit,
+    says: short
+      ? `Your node wallet holds ${sats(funds.haveSats)} sat, less than one advertisement update costs (${sats(funds.oneSats)} sat): the next update (new games, protocols or address) fails. Send ${sats(funds.sendSats)} sat to ${funds.deposit}.`
+      : `Your node wallet holds ${sats(funds.haveSats)} sat, below the fee reserve of ${sats(funds.reserveSats)} sat (about 5 advertisement updates). Send ${sats(funds.sendSats)} sat to ${funds.deposit} so the next updates are paid.` };
+}
+
+/**
+ * THE ADVERTISEMENT IS STALE (kanban #3965): it names fewer games or protocols than this node serves (`games` gameStanding's rows; `inCensus` this
+ * node's entry was found). With the reason - an unpaid update, an update sent and not yet in the census, the last refresh's error, no refresh
+ * yet - and the refresher's next time. `check` the refresher's view. Nothing when every hosted game is named and declared.
+ */
+export function advertStaleWarning({ games = [], inCensus = false, check = null, unpaid = null, nowMs = Date.now() }) {
+  if (!inCensus) return null;
+  const stale = (games || []).filter((g) => g.hosted && g.eligible !== true);
+  if (!stale.length) return null;
+  const last = check && check.last;
+  const sent = check && check.lastSent;
+  let reason;
+  if (unpaid) reason = 'the node wallet cannot pay the advertisement update (see the red warning above)';
+  else if (sent && sent.atMs && nowMs - sent.atMs < 3 * 3600_000) reason = `the update ${sent.txid} was sent ${minsAgo(sent.atMs, nowMs)}; the census takes it about 6 blocks later`;
+  else if (last && !last.ok) reason = `the last refresh (${minsAgo(last.atMs, nowMs)}) failed: ${last.why}`;
+  else if (!check || (!last && !check.running)) reason = 'the node is not refreshing its advertisement (its refresher is not running)';
+  else if (!last) reason = 'the node has not refreshed its advertisement since it started';
+  else reason = `the last refresh (${minsAgo(last.atMs, nowMs)}) found nothing to send; the census may not have taken the last update yet`;
+  const next = check && check.nextMs ? ` Next refresh in ${Math.max(0, Math.round((check.nextMs - nowMs) / 60000))} min.` : '';
+  const names = stale.map((g) => g.title || g.name);
+  return { kind: 'advertisement stale', urgent: true, level: 'bad', action: 'advert-refresh', games: stale.map((g) => g.name), reason,
+    says: `Your node's advertisement is stale: it does not name or declare ${names.length === 1 ? names[0] : `${names.length} games it serves (${names.join(', ')})`}, so their rounds leave this node out. Reason: ${reason}.${next}` };
+}
+
+/** THE AUTO-UPDATE SERVICE IS NOT RUNNING (kanban #3965): `u` the refresher's updaterState. Yellow; the advertisement is refreshed either way. */
+export function updaterWarning(u) {
+  if (!u || u.on !== true || u.running !== false) return null;
+  return { kind: 'auto update not running', urgent: false, level: 'warn',
+    says: `The auto-update service is ${u.installed === false ? 'not installed' : 'not running'}: this node is not moved to new releases. Its advertisement is still refreshed by the node itself. Start it under Services (or: bitcoinarena start updater).` };
+}
