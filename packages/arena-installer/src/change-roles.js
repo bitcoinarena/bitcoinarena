@@ -194,7 +194,7 @@ export const isUnpaid = (why) => /the wallet holds (\d+ sat: an advertisement up
  * naming a release's new games failed at every games check on an empty wallet, the node stayed out of ~90 % of the rounds, and only the
  * auto-update log said so). `why` an unpaid answer: state.advertUnpaid { kind, sinceMs, atMs, haveSats, needSats, sendSats, deposit, why,
  * plan } - what GET /owner/standing turns into the owner page's red banner, with the address and the amount. Any other answer of the same
- * kind (sent, unchanged, another reason) clears it; the games check every 30 min (auto-update.js) is the retry, and it runs every 5 min
+ * kind (sent, unchanged, another reason) clears it; the seat's games check every 30 min (advert-refresh.js, kanban #3965) is the retry, and it runs every 5 min
  * while this is set, so funds that arrive are used within minutes.
  */
 export async function noteUnpaid({ st, home = null, release = null, chainKit, why = null, kind, plan = null, nowMs = Date.now() }) {
@@ -281,6 +281,23 @@ export async function advertFeeCheck({ home, release, chainKit = { coinsOf, broa
   const send = need > have ? need - have : 0n;
   return { ok: true, enough: false, haveSats: String(have), needSats: String(need), sendSats: String(send), deposit,
     why: `the node wallet holds ${have} sat, the advertisement update needs ${need} sat: send at least ${send} sat to ${deposit}` };
+}
+
+/**
+ * THE NODE WALLET AGAINST THE FEE RESERVE, BEFORE AN UPDATE FAILS (kanban #3965, the owner on the card 2026-11-28: warn before it fails): the
+ * wallet's coins, what one advertisement update costs (advertFeeCheck: the marker output and both fees) and the reserve the bond leaves for
+ * about five of them (bond.js ADVERT_RESERVE_SATS, kanban #3936). `level` 'short' (less than one update: the next one fails), 'low' (below the
+ * reserve) or 'ok'; `sendSats` what brings it back to the reserve. Answers { ok, level, haveSats, oneSats, reserveSats, sendSats, deposit } or
+ * advertFeeCheck's { ok: false, why }.
+ */
+export async function advertFunds({ home, release, chainKit = { coinsOf, broadcast, seen: txSeen }, state = null, nowMs = Date.now() }) {
+  const f = await advertFeeCheck({ home, release, chainKit, state, nowMs });
+  if (!f.ok) return f;
+  const have = BigInt(f.haveSats);
+  const one = f.enough ? MARKER_SATS + BigInt(f.feeSats) : BigInt(f.needSats);
+  const reserve = ADVERT_RESERVE_SATS > one ? ADVERT_RESERVE_SATS : one;
+  const level = have < one ? 'short' : have < reserve ? 'low' : 'ok';
+  return { ok: true, level, haveSats: String(have), oneSats: String(one), reserveSats: String(reserve), sendSats: String(reserve > have ? reserve - have : 0n), deposit: f.deposit };
 }
 
 /**

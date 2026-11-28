@@ -268,10 +268,12 @@ const isUnpaid = (why) => /the wallet holds (\d+ sat: an advertisement update ne
 /**
  * The service: a check now (after `firstMs`) and every `everyMs`; after an update it ends with `exitAfterUpdate` (75) so its service
  * starts it again from the new release. `sleep` and `exit` injectable for the tests.
+ * THE GAMES REFRESH IS NOT HERE ANY MORE (kanban #3965): the seat itself runs it (advert-refresh.js), so a node with auto_update=0 or a stopped
+ * updater keeps its advertisement current too; `games` stays for a caller that asks for it (null: none).
  */
 export async function runAutoUpdate({ home, latest, everyMs = 30 * 60_000, firstMs = 10 * 60_000, log = (l) => console.log(`${new Date().toISOString()} ${l}`),
   sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), exit = (code) => process.exit(code), once = checkOnce, rounds = Infinity, trace = QUIET,
-  interactive = (o) => moveAgentsInteractive({ ...o, sh: run }), resume = resumeUnderLock, games = refreshGamesNow, unpaidRetryMs = UNPAID_RETRY_MS }) {
+  interactive = (o) => moveAgentsInteractive({ ...o, sh: run }), resume = resumeUnderLock, games = null, unpaidRetryMs = UNPAID_RETRY_MS }) {
   log(`auto update: on for ${home}; first check in ${Math.round(firstMs / 60000)} min, then every ${Math.round(everyMs / 60000)} min`);
   // THE AGENTS AN OLDER UPDATER WROTE (kanban #1128): this service starts from the new release after every update, so the new release moves
   // this node's agents to Interactive itself, once (launchd-interactive.js; macOS only) - not at the update after
