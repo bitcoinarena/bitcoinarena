@@ -62,6 +62,23 @@ export const HELP = (name) => `${name}: your Bitcoin Arena node on this machine
 const mark = (ok) => (ok === true ? '✓' : ok === false ? '✗' : '•');
 const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? s : s + ' '.repeat(n - s.length); };
 
+/**
+ * THE ADVERTISEMENT AND THE WALLET IN THE STATUS (kanban #3965): the seat's last refresh (state.json advertCheck, advert-refresh.js) and the node
+ * wallet against the fee reserve - yellow below it, red below one update, with the amount and the address.
+ */
+export function advertLines(a, nowMs = Date.now()) {
+  if (!a || !a.atMs) return [];
+  const ago = `${Math.max(0, Math.round((nowMs - a.atMs) / 60000))} min ago`;
+  const next = a.nextMs ? `; next in ${Math.max(0, Math.round((a.nextMs - nowMs) / 60000))} min` : '';
+  const what = a.sent ? `update sent (${a.sent})` : a.ok ? 'up to date' : `not updated: ${a.why}`;
+  const out = ['', `  ${mark(a.ok)} advertisement refreshed ${ago}: ${what}${next}`];
+  const f = a.funds;
+  const n = (x) => Number(x || 0).toLocaleString('en-US');
+  if (f && f.ok && f.level !== 'ok') out.push(`  ${f.level === 'short' ? '✗' : '!'} node wallet ${n(f.haveSats)} sat, ${f.level === 'short' ? `less than one advertisement update (${n(f.oneSats)} sat)` : `below the fee reserve of ${n(f.reserveSats)} sat`}: send ${n(f.sendSats)} sat to ${f.deposit}`);
+  if (a.updater && a.updater.on === true && a.updater.running === false) out.push('  ! the auto-update service is not running: no new releases (the advertisement is refreshed either way)');
+  return out;
+}
+
 /** The status table's lines. */
 export function statusLines(v, name = 'bitcoinarena') {
   const lines = [`Bitcoin Arena node ${v.version || '(version unknown)'}${v.instance ? `, instance ${v.instance}` : ''}`,
@@ -75,6 +92,7 @@ export function statusLines(v, name = 'bitcoinarena') {
   }
   const bad = v.services.filter((s) => s.running === false || (s.running && s.probe && !s.probe.ok)).length;
   lines.push('', bad ? `  ${bad} service(s) need attention: ${name} doctor` : '  All services run.');
+  lines.push(...advertLines(v.advert));
   return lines;
 }
 
