@@ -11,6 +11,7 @@
 import { toHex, fromHex } from './hash.js';
 import { decodeManifest, gameIdOf, isAttested } from './manifest.js';
 import { LEGACY_GAME_FACTS } from './legacy-game-facts.js';
+import { TWO_ZERO_VERSION } from './constants.js';
 import { gameListing } from './game-listing.js';
 
 const regHeld = new Map();
@@ -22,7 +23,9 @@ export function setListingCensus(fn) { regCensusSource = typeof fn === 'function
 /** The entry a manifest makes - the shape every reader of a game's facts takes (name, cores, configs, attested terms, fee, period). */
 export function entryOfManifest(m) {
   const id = toHex(gameIdOf(m));
-  const legacy = LEGACY_GAME_FACTS[id] || {};
+  // a 2.0 manifest (protocol 40 or later) states its round facts and is never looked up in the frozen legacy table (ruling 12031 on #3967)
+  const twoZero = Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION;
+  const legacy = twoZero ? (m.roundFacts ? { sharedWorld: m.roundFacts.sharedWorld.map(toHex), seatsPerTable: m.roundFacts.seatsPerTable > 0 } : {}) : (LEGACY_GAME_FACTS[id] || {});
   const e = { id, name: m.gameName, devKey: toHex(m.gameDevPubkey), manifest: m,
     cores: Object.fromEntries(m.cores.map((c) => [toHex(c.hash), c.configs.map(toHex)])),
     sharedWorld: [...(legacy.sharedWorld || [])], seatsPerTable: legacy.seatsPerTable === true,
