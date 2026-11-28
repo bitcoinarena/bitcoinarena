@@ -55,7 +55,7 @@ import { PROTOCOL_VERSION, speaksVersion, TYPE_GAME_MANIFEST, TAG, ROUND_PERIOD_
 import { protocolVersionName } from './protocol-version.js';
 import { itemsFit, writeItems, readItems, ITEMS_MARKER } from './items.js';
 import { infoFits, dutyFits, writeInfo, readInfo, writeDuty, readDuty, INFO_MARKER, DUTY_MARKER } from './manifest-info.js';
-export { INFO_MARKER, DUTY_MARKER, ORIENTATION, LIVE_COUNT, DUTY_KIND, DUTY_STAKE_BRACKETS_SAT, DUTY_LATE_JOIN_MS, infoFits, dutyFits, infoJson, dutyJson } from './manifest-info.js';
+export { INFO_MARKER, DUTY_MARKER, ORIENTATION, LIVE_COUNT, DUTY_KIND, DUTY_STAKE_BRACKETS_SAT, DUTY_LATE_JOIN_MS, CATEGORIES, categoryOf, infoFits, dutyFits, infoJson, dutyJson } from './manifest-info.js';
 import { EVENT_VERSION } from './contracts.js';
 import { payoutSharesFit } from './payout.js';
 import { CHECK_VERSION, CODE_MAX_BYTES, marketUrlProblem } from './market-check.js';
