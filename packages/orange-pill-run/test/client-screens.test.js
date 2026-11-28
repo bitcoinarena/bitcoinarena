@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { introModel, resultModel, entryLine, myBest, fmtLeft, lnSyntaxWhy, lnFieldModel } from "../client/src/screens.js";
+import { introModel, resultModel, entryLine, myBest, fmtLeft } from "../client/src/screens.js";
 import { makeApi } from "../client/src/api.js";
 import { createEntry, entryOf, attemptOf } from "../client/src/entry.js";
 import { RULES } from "../client/src/rules.js";
@@ -15,11 +15,10 @@ const me = (o = {}) => ({ ok: true, name: "bob", rowKey: "kb", used: 2, maxAttem
 const board = [{ rank: 1, name: "alice", key: "ka", score: 1234, timeS: 41.25 }, { rank: 4, name: "bob", key: "kb", score: 980, timeS: 44 }];
 const W = (o = {}) => ({ pubkey: "ab".repeat(32), balance: { sats: 3000 }, welcomeComing: false, ...o });
 
-test("#3251 the intro: one line, bounty, best, pot and split, attempts, own best and rank, time left, the Play label", () => {
+test("#3251 the intro: one line, best, pot and split, attempts, own best and rank, time left, the Play label", () => {
   const m = introModel({ round: round(), me: me(), board, wallet: W(), nowMs: T0 });
   assert.equal(m.line, "Run yesterday's Bitcoin chart. Tap to jump. Don't fall.");
-  assert.equal(m.bounty, null);   // the prize line says it (owner 2026-11-22)
-  assert.deepEqual(m.prize, { text: "🏆 Daily best score wins 2,500 real sats", small: "optional: X (follow @bitcoinarena_io) + Lightning address, after a run" });
+  assert.equal(m.bounty, undefined); assert.equal(m.prize, undefined); assert.equal(m.x, undefined);   // kanban #3927: no prize, no X, no Lightning address
   assert.equal(m.best, "1,234 in 41.3 s by alice");
   assert.equal(m.pot, "1,200 testnet sats · split 50 / 30 / 20");
   assert.equal(m.attempts, "Your attempts: 2 of 5");
@@ -57,7 +56,7 @@ test("#3251 no Arena around the game: practice only", () => {
   assert.equal(m.button.disabled, false);
 });
 
-test("#3251 the result: breakdown, rank after, beat best, attempts left, the X prompt; #3265 the entry line", () => {
+test("#3251 the result: breakdown, rank after, beat best, attempts left (#3927: no X prompt); #3265 the entry line", () => {
   const res = { finished: true, timeS: 40.5, total: 1100, clean: true, parts: { sats: 300, stomps: 50, goal: 500, time: 40, high: 50 } };
   const r = resultModel({ res, parTime: 60, entry: "paid", before: { total: 980 }, after: { total: 1100, rank: 2 }, me: me({ used: 3 }), max: 5 });
   assert.equal(r.title, "Flag reached in 40.5 s");
@@ -65,7 +64,7 @@ test("#3251 the result: breakdown, rank after, beat best, attempts left, the X p
   assert.equal(r.rank, "Rank 2 after this run");
   assert.equal(r.beat, "New best - you beat your 980");
   assert.equal(r.left, "Attempts left: 2 of 5");
-  assert.equal(r.xPrompt, "Add your X handle to be placed and win.");
+  assert.equal(r.xPrompt, undefined); assert.equal(r.prize, undefined); assert.equal(r.status, undefined);   // kanban #3927
   assert.equal(r.rows.at(-1)[1], "×1.5");
   assert.deepEqual(r.rows[3], ["Time bonus (20 per second under 60 s)", 40]);   // #3271 opr-2
   assert.equal(resultModel({ res, parTime: 38, timePerS: 2, entry: "paid", me: me() }).rows[3][0], "Time bonus (2 per second under 38 s)");
@@ -85,16 +84,17 @@ test("#3251 own best and rank from GET /me and the board; time left words", () =
 test("#3251 the rules carry the card's four sentences word for word", () => {
   const all = RULES.map((r) => r[1]).join("\n");
   for (const s of ["Humans only. Bots, scripts, automated or assisted play are excluded.",
-    "Any exploit or cheat disqualifies: changing the game or its data, more than one account, playing for someone else, abusing a bug instead of reporting it. Found a bug? Report it in the bug bounty.",
-    "We review the top runs. Every payout is checked and approved by us before it is sent. Our decision is final.",
-    "The play bounty is paid in real sats and can end or change at any time."]) assert.ok(all.includes(s), s);
+    "Any exploit or cheat disqualifies: changing the game or its data, more than one account, playing for someone else, abusing a bug instead of reporting it. Found a bug? Report it in the Arena's feedback.",
+    "We review the top runs and may remove a run or a player from the leaderboard. Our decision is final."]) assert.ok(all.includes(s), s);
+  assert.doesNotMatch(all, /2,500|real sats|bounty|payout|Lightning address|X handle|X account|prize/i);   // kanban #3927 (owner 2026-11-28): no daily prize
   assert.match(RULES.find((r) => r[0] === "Speed")[1], /Faster finishes score much more: 20 points for every second under/);   // #3271
   const speed = RULES.find((r) => r[0] === "Speed")[1];   // #3550 (owner 2026-11-23): x1.5 only for a run that reaches the flag; +3 s per death
   assert.ok(speed.includes("a run that reaches the flag without a hit scores ×1.5"), speed);
   assert.ok(!speed.includes("a run without a hit scores"), speed);
   assert.ok(speed.includes("Each death adds 3 s to your run time"), speed);
   assert.match(RULES.find((r) => r[0] === "Jump")[1], /short tap or click is a small hop; hold longer to jump higher.*click, Space or the Up arrow/);
-  for (const k of ["Round", "Level", "Free to play", "Attempts", "Score", "Speed", "Tie-break", "Jump", "Play bounty", "X account"]) assert.ok(RULES.some((r) => r[0] === k), k);
+  for (const k of ["Round", "Level", "Free to play", "Attempts", "Score", "Speed", "Tie-break", "Jump"]) assert.ok(RULES.some((r) => r[0] === k), k);
+  for (const k of ["Play bounty", "X account", "Real sats"]) assert.ok(!RULES.some((r) => r[0] === k), k);
 });
 
 test("#3550 the start hint says a short press hops and a long one jumps high; a mouse player reads click, Space or Up", async () => {
@@ -173,18 +173,6 @@ test("#3265 a failed payment is tried again, not given up on", async () => {
   assert.equal(f.pays(), 1);
 });
 
-test("#3270 the intro names the X account: not linked with the link, @handle ✓ once linked, nothing before /me or without the Arena", () => {
-  // #3251: both parts always, each with its state (owner 2026-11-22: "Mein X wird gar nicht angezeigt")
-  const st = (o) => { const x = introModel({ round: round(), me: me(o), board, wallet: W(), nowMs: T0 }).x; return [x.ok, x.text, x.link, x.ln, x.parts.map((p) => p.ok)]; };
-  // #3328: nothing saved is no error - no red "X not linked" / "no Lightning address"; the empty fields stand there instead
-  assert.deepEqual(st({}), [false, "", true, true, []]);
-  assert.deepEqual(st({ x: { username: "georgeprime" }, placed: true }), [false, "✓ X @georgeprime", false, true, [true]]);
-  assert.deepEqual(st({ x: { username: "satoshi" }, placed: false, lnAddress: "a@wos.com" }), [false, "X @satoshi not verified yet · ⚡ a@wos.com ✓", false, false, [false, true]]);
-  assert.deepEqual(st({ x: { username: "georgeprime" }, placed: true, lnAddress: "name@wallet.com" }), [true, "✓ X @georgeprime · ⚡ name@wallet.com ✓ - you can win", false, false, [true, true, true]]);
-  assert.equal(introModel({ round: round(), me: null, board, wallet: W(), nowMs: T0 }).x, null);
-  assert.equal(introModel({ round: null, me: null, board: [], wallet: null, nowMs: T0 }).x, undefined);
-});
-
 test("#3251 the intro says nothing about 'no round' until the first GET /round answered; the three short facts in one row", () => {
   const l = introModel({ round: null, me: null, board: [], wallet: W(), nowMs: T0, loading: true });
   assert.deepEqual(l.button, { label: "Play · free", disabled: true, why: "Loading the round …" });   // the game is free (#3273)
@@ -192,18 +180,6 @@ test("#3251 the intro says nothing about 'no round' until the first GET /round a
   const m = introModel({ round: round(), me: me(), board, wallet: W(), nowMs: T0, loading: true });   // a round already known: as always
   assert.equal(m.button.disabled, false);
   assert.deepEqual(m.facts.map((f) => [f[1], f[2]]), [["14 h 0 min", "f3"], ["2 of 5", "f3"], ["980 · #4", "f3"]]);
-});
-
-test("#3250 the Lightning address field: live syntax, the stored one shows ✓ saved, Save only for a new well-formed one; the rules line", () => {
-  for (const ok of ["alice@walletofsatoshi.com", "Alice@WalletOfSatoshi.com", "a.b-c_d+e@getalby.com"]) assert.equal(lnSyntaxWhy(ok), null, ok);
-  for (const bad of ["", "alice", "a@b", "a b@wos.com", "a@wos.com:443", "a@1.2.3.4"]) assert.equal(lnSyntaxWhy(bad), "Not a Lightning address", bad);
-  assert.equal(lnSyntaxWhy("a@box.local"), "That is not a public wallet");
-  assert.deepEqual(lnFieldModel("", null), { text: "", kind: "", canSave: false });
-  assert.deepEqual(lnFieldModel("me@wos.com", "me@wos.com"), { text: "✓ saved", kind: "ok", canSave: false });
-  assert.deepEqual(lnFieldModel(" Me@WOS.com ", "me@wos.com"), { text: "✓ saved", kind: "ok", canSave: false });
-  assert.deepEqual(lnFieldModel("me@", null), { text: "Not a Lightning address", kind: "bad", canSave: false });
-  assert.deepEqual(lnFieldModel("new@wos.com", "me@wos.com"), { text: "", kind: "", canSave: true });
-  assert.ok(RULES.find((r) => r[0] === "Play bounty")[1].includes("The play bounty goes to the best player with a valid Lightning address saved by one hour after the round."));
 });
 
 test("#3251 the counters count the run just made: GET /me's count, its listed runs, and the runs this tab opened", async () => {
@@ -216,7 +192,7 @@ test("#3251 the counters count the run just made: GET /me's count, its listed ru
   assert.equal(r.left, "Attempts left: 98 of 99");
   const i = introModel({ round: round({ maxAttempts: 99, test: true, bountySats: 0 }), me: me({ used: 0, attempts: [] }), board: [], wallet: W(), nowMs: T0, opened: ["a9"] });
   assert.equal(i.attempts, "Your attempts: 1 of 99");
-  assert.equal(i.bounty, "Test round · no play bounty");
+  assert.equal(i.bounty, undefined);   // kanban #3927
   assert.equal(i.board.empty, "No run yet - be the first");
 });
 
@@ -287,51 +263,28 @@ test("#3251 the entry is paid only when one federation can send it after the fee
   assert.deepEqual(seen[0], ["waiting-balance", "57 of 100 sats"]);
 });
 
-test("#3251 the daily prize: prominent on the intro (a test round shows it from Mon 23 Nov), and on the result with the rank", async () => {
-  const { prizeLine } = await import("../client/src/screens.js");
-  const before = Date.parse("2026-11-22T09:00:00Z");
-  const t = introModel({ round: round({ test: true, bountySats: 0, maxAttempts: 99 }), me: me(), board, wallet: W(), nowMs: before });
-  assert.equal(t.prize.text, "From 23 Nov: 🏆 Daily best score wins 2,500 real sats");
-  assert.equal(t.bounty, "Test round · no play bounty");
-  assert.equal(prizeLine(round({ test: true, bountySats: 0 }), T0).text, "🏆 Daily best score wins 2,500 real sats");
-  const res = { finished: true, timeS: 40.5, total: 1100, clean: true, parts: {} };
-  assert.equal(resultModel({ res, parTime: 60, entry: "paid", after: { total: 1100, rank: 3 }, me: me(), round: round(), nowMs: T0 }).prize, "Rank 3 · daily best wins 2,500 real sats");
-  assert.equal(resultModel({ res, parTime: 60, entry: "paid", after: { total: 1100, rank: 1 }, me: me(), round: round({ test: true, bountySats: 0 }), nowMs: before }).prize, "Rank 1 · daily best wins 2,500 real sats");
-  assert.equal(resultModel({ res, parTime: 60, entry: "paid", me: me() }).prize, undefined);
-});
-
-test("#3251 the result says plainly when a run cannot win the play bounty; the rules say it in one sentence", () => {
-  const res = { finished: true, timeS: 40.5, total: 1100, clean: true, parts: {} };
-  assert.equal(resultModel({ res, parTime: 60, entry: "paid", me: me({ lnAddress: "a@wos.com" }), round: round() }).notCounted, "⚡ a@wos.com ✓");
-  assert.equal(resultModel({ res, parTime: 60, entry: "paid", me: me({ x: { username: "s" }, placed: true, lnAddress: "a@wos.com" }), round: round() }).notCounted, undefined);
-  assert.ok(RULES.find((r) => r[0] === "Play bounty")[1].endsWith("No X account and no valid Lightning address: no play bounty."));
-});
-
 test("#3251 a small phone: the board can show the top 3 and the player's own row; the round badge is short", () => {
   const b = Array.from({ length: 8 }, (_, k) => ({ rank: k + 1, name: "p" + (k + 1), key: "k" + (k + 1), score: 900 - k, timeS: 40 }));
   const m = introModel({ round: round({ test: true, number: 3 }), me: me({ name: "p6", rowKey: "k6" }), board: b, wallet: W(), nowMs: T0, top: 3 });
   assert.deepEqual(m.board.rows.map((r) => r.name), ["p1", "p2", "p3"]); assert.equal(m.board.own.name, "p6");
-  assert.equal(m.tag, "TEST 3"); assert.equal(m.bounty, "Test round · no play bounty");
+  assert.equal(m.tag, "TEST 3"); assert.equal(m.bounty, undefined);
   assert.equal(introModel({ round: round({ number: 1 }), me: me(), board: b, wallet: W(), nowMs: T0 }).tag, "DAY 1");
 });
 
-test("#3251 the result on a phone: one facts row, the prize and the eligibility one line each", () => {
+test("#3251 the result on a phone: one facts row (#3927: no prize or eligibility line)", () => {
   const res = { finished: false, timeS: 180, total: 182, clean: false, parts: {} };
   const r = resultModel({ res, parTime: 60, entry: "paid", before: { total: 218 }, after: { total: 218, rank: 2 }, me: me({ used: 4 }), max: 99, round: round({ test: true, bountySats: 0 }), nowMs: Date.parse("2026-11-22T09:00:00Z") });
   assert.equal(r.facts, "Rank 2 · best 218 · 95 of 99 left");
-  assert.equal(r.prize, "Rank 2 · daily best wins 2,500 real sats");
-  assert.equal(r.notCounted, ""); assert.equal(r.linkX, true);   // #3328: no error-looking text, the fields ask
-  assert.equal(resultModel({ res, parTime: 60, entry: "paid", me: me({ used: 1 }), max: 5, round: round({ test: true, bountySats: 0 }), nowMs: Date.parse("2026-11-22T09:00:00Z") }).prize, "From 23 Nov: daily best wins 2,500 real sats");
+  assert.equal(r.prize, undefined); assert.equal(r.notCounted, undefined); assert.equal(r.linkX, undefined);   // kanban #3927: no prize line, no X
 });
 
-test("#3273 a free round: Play · free, no wallet, balance, faucet or pot; the prize line says free; the result has no entry line", () => {
+test("#3273 a free round: Play · free, no wallet, balance, faucet or pot; no prize line (#3927); the result has no entry line", () => {
   const free = round({ entrySats: 0, potSats: 0 });
   // an empty, new tab: no balance, no welcome - Play is on at once
   const m = introModel({ round: free, me: me(), board, wallet: { pubkey: "ab".repeat(32), balance: null, welcomeComing: false, canTopUp: true }, nowMs: T0 });
   assert.deepEqual(m.button, { label: "Play · free", disabled: false, why: "" });
   assert.equal(m.free, true); assert.equal(m.pot, null); assert.equal(m.topUp, undefined);
-  assert.deepEqual(m.prize, { text: "🏆 Free to play · daily best score wins 2,500 real sats", small: "optional: X (follow @bitcoinarena_io) + Lightning address, after a run" });
-  assert.equal(m.x.text, ""); assert.equal(m.x.link, true); assert.equal(m.x.ln, true);   // #3328: the two empty fields, no red line
+  assert.equal(m.prize, undefined); assert.equal(m.x, undefined);   // kanban #3927
   const low = introModel({ round: free, me: me(), board, wallet: W({ balance: { sats: 0, best: 0 } }), nowMs: T0 });
   assert.equal(low.button.disabled, false); assert.equal(low.topUp, undefined);
   assert.equal(introModel({ round: free, me: me({ used: 5 }), board, wallet: W(), nowMs: T0 }).button.why, "All 5 attempts of this round are used.");
@@ -342,6 +295,17 @@ test("#3273 a free round: Play · free, no wallet, balance, faucet or pot; the p
   assert.equal(r.rank, "Not on the board yet");
   const a = attemptOf({ ok: true, attempt: "x", token: "t", level: {}, state: "started", free: true, paid: true, sats: 0 });
   assert.equal(a.free, true); assert.equal(a.sats, 0); assert.equal(a.invoice, null); assert.equal(entryOf({ ok: true, state: "started", paid: true }), "paid");
-  assert.equal(RULES.find((x) => x[0] === "Free to play")[1], "Free to play. 5 attempts a day, your best counts. The best player with a linked X account that follows @bitcoinarena_io and a valid Lightning address wins 2,500 real sats.");
+  assert.equal(RULES.find((x) => x[0] === "Free to play")[1], "Free to play. 5 attempts a day, your best counts on the daily leaderboard.");
   assert.ok(!RULES.some((x) => /testnet sats|pot/i.test(x[1])), "no entry or pot in the rules");
+});
+
+// kanban #3927 (owner 2026-11-28: "Keine Bounties und Tagespreise mehr"): the prize line, the X and Lightning address fields and the bounty box are gone
+test("#3927 no prize, no X link and no Lightning address in the screens' models", async () => {
+  const S = await import("../client/src/screens.js");
+  for (const k of ["xLine", "bountyShort", "prizeLine", "promoLine", "PRIZE_SATS", "lnFieldModel", "lnSyntaxWhy", "xFieldModel", "xSaveAnswer", "xHandleOf", "needsFollow", "X_HOUSE", "FOLLOW_URL"]) assert.equal(S[k], undefined, k);
+  const m = introModel({ round: round({ entrySats: 0, potSats: 0 }), me: me({ x: { username: "s" }, placed: true, lnAddress: "a@wos.com" }), board, wallet: W(), nowMs: T0 });
+  for (const k of ["prize", "x", "bounty"]) assert.equal(m[k], undefined, k);
+  const r = resultModel({ res: { finished: true, timeS: 40.5, total: 1100, clean: true, parts: {} }, parTime: 60, entry: "free", after: { total: 1100, rank: 1 }, me: me(), max: 5, round: round(), nowMs: T0 });
+  for (const k of ["prize", "status", "linkX", "notCounted", "xPrompt"]) assert.equal(r[k], undefined, k);
+  assert.equal(r.facts, "Rank 1 · best 1,100 · 3 of 5 left");
 });
