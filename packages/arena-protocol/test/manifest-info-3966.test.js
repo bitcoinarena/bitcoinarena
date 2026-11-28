@@ -106,7 +106,7 @@ test('#3966: a duty template that does not fit is refused by name', () => {
   const S = DUTY[0], m = V2;
   const why = (s, mm = m) => dutyFits([s], mm).why || '';
   assert.match(dutyFits([], m).why, /1 to 8 shapes/);
-  assert.match(why({ ...S, kind: 4 }), /kind 4/);
+  assert.match(why({ ...S, kind: 5 }), /kind 5/);   // 4 is DAY since the #3966 ruling (comment 12016)
   assert.match(why({ ...S, kind: DUTY_KIND.TABLE_GRID }), /not a shape of this game's result type/);
   assert.match(why({ ...S, kind: DUTY_KIND.MARKET_PERIOD }), /not a shape of this game's result type/);
   assert.match(why({ ...S, roundMs: 999n }), /1 s to 1 day/);
