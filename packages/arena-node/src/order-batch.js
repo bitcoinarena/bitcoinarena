@@ -149,6 +149,13 @@ export const PROPOSAL_PENDING_MAX = 16;
 // seat's answer of 20,000 junk-signed certificates for one k held the reading seat's loop 19.1 s (one leaderSig verify each) and its
 // honest peers' answers timed out. What is left of a long honest list is read on the next pass (the cursor stays below it).
 export const SYNC_TAKE_MAX = 256;
+// ONE PEER'S /book-certificates ANSWER IS READ IN PAGES (kanban #3960, audit entry a9-3-1): the whole certified book in one body passed the
+// BODY_MOST a seat reads after ~2.5 min of one order's 1-msat sells (300 batches of 112: 9.4 MB), so every peer's first read of the round
+// threw, no read heard the threshold and the book never settled. A reader asks `page=1` and a seat that knows it answers at most
+// BOOK_PAGE_BYTES of certificates with `more: true` when it stopped early; the reader asks again after the page's last k, inside the same
+// timeout, while its cursor follows (a page it cannot take whole stops the read there: the next pass goes on from the cursor, as #2485).
+// A seat that does not know `page` answers the whole list as before.
+export const BOOK_PAGE_BYTES = Math.floor(BODY_MOST / 4);
 export const SYNC_TAKE_YIELD = 32;
 // A ROUND WHOSE SEATS DO NOT ANSWER IS NOT READ AGAIN EVERY SWEEP (kanban #3914, measured 2026-11-28: 275 market rounds at one seat with two dead
 // seats in their committee never heard a threshold, and every settle sweep - 60 s at most - asked every other seat of each again: ~11 MB/min from
@@ -1401,6 +1408,23 @@ export class OrderBook {
    * Every certified batch of the round with its certificate (GET /book-certificates), for a seat that missed one - with `after`, only
    * those numbered after it (the reader's cursor, kanban #740).
    */
+  /** One page of them (kanban #3960): from after `after`, until the stored rows pass `mostBytes` (at least one); `more` when some are left. */
+  certificatesPage(roundIdBytes, after = null, mostBytes = BOOK_PAGE_BYTES) {
+    const q = after === null
+      ? this.db.prepare('SELECT k, record, certificate FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL ORDER BY k').iterate(Buffer.from(roundIdBytes))
+      : this.db.prepare('SELECT k, record, certificate FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL AND k > ? ORDER BY k').iterate(Buffer.from(roundIdBytes), Number(after));
+    const certificates = [];
+    let bytes = 0, more = false;
+    for (const r of q) {
+      const size = String(r.record).length + String(r.certificate).length + 32;
+      if (certificates.length && bytes + size > mostBytes) { more = true; break; }
+      bytes += size;
+      certificates.push({ k: String(r.k), record: JSON.parse(r.record), sigs: JSON.parse(r.certificate) });
+    }
+    if (typeof q.return === 'function') q.return();
+    return { certificates, more };
+  }
+
   certificates(roundIdBytes, after = null) {
     const rows = after === null
       ? this.db.prepare('SELECT k, record, certificate FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL ORDER BY k').all(Buffer.from(roundIdBytes))
@@ -1526,22 +1550,30 @@ export class OrderBook {
     const enough = new Promise((resolve) => { reached = resolve; });
     const ask = async (base) => {
       if (this.#peerSkipped(base)) { state.unheard.push(`${base}: not asked (failed ${this.#peerFails.get(base).n} reads in a row)`); return; }
-      let body;
       const ac = typeof AbortController === 'function' ? new AbortController() : null;
       let timer = null;
       try {
         const late = new Promise((_, reject) => { timer = setTimeout(() => { if (ac) ac.abort(); reject(new Error(`no answer in ${this.syncTimeoutMs} ms`)); }, this.syncTimeoutMs); });
         late.catch(() => {});
         // ONLY THE BATCHES AFTER THE CURSOR (an older seat ignores `after` and lists them all; what is held here is skipped)
-        const after = cursors.get(base);
-        const r = await Promise.race([this.fetcher(`${base}/book-certificates?round=${rid}${after === undefined ? '' : `&after=${after}`}`, ac ? { signal: ac.signal } : undefined), late]);
-        if (!r.ok) throw new Error(`answered ${r.status}`);
-        body = await Promise.race([jsonUpTo(r, BODY_MOST), late]); // kanban #2458: capped
-        if (!body || !Array.isArray(body.certificates)) throw new Error('answered no list of certificates');
+        // IN PAGES (kanban #3960): each page after the last one's last k, while that seat says `more` and the cursor reached the page's end
+        let from = cursors.get(base);
+        for (let page = 0; ; page += 1) {
+          const r = await Promise.race([this.fetcher(`${base}/book-certificates?round=${rid}&page=1${from === undefined ? '' : `&after=${from}`}`, ac ? { signal: ac.signal } : undefined), late]);
+          if (!r.ok) throw new Error(`answered ${r.status}`);
+          const body = await Promise.race([jsonUpTo(r, BODY_MOST), late]); // kanban #2458: capped
+          if (!body || !Array.isArray(body.certificates)) throw new Error('answered no list of certificates');
+          if (page === 0) this.#peerAnswered(base, true);
+          const next = await this.#take(roundIdBytes, rid, base, body, held, state, cursors.get(base));
+          if (next !== undefined) cursors.set(base, next);
+          if (body.more !== true) break;
+          const ks = body.certificates.map((c) => (c && c.record ? String(c.record.k) : '')).filter((k) => /^[0-9]{1,15}$/.test(k)).map(Number);
+          const last = ks.length ? Math.max(...ks) : undefined;
+          // the rest of a long list waits for the next pass when this page did not move the cursor to its end (or did not move on at all)
+          if (last === undefined || (from !== undefined && last <= Number(from)) || cursors.get(base) !== last) { state.complete = false; break; }
+          from = last;
+        }
       } catch (e) { state.unheard.push(`${base}: ${e.message}`); this.#peerAnswered(base, false); return; } finally { clearTimeout(timer); }
-      this.#peerAnswered(base, true);
-      const next = await this.#take(roundIdBytes, rid, base, body, held, state, cursors.get(base));
-      if (next !== undefined) cursors.set(base, next);
       state.answered += 1;
       if (1 + state.answered >= m.needed) reached();
     };
