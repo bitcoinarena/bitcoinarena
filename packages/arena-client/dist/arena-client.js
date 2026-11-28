@@ -1270,6 +1270,15 @@ const TYPE_CENSUS_COMPLAINT = 0x3d;
  * TYPE_AUDIT).
  */
 const TYPE_SIGNED_INPUT_BATCH = 0x4e;
+/**
+ * AND ON THE WIRE OF /play, 1.9'S BYTE (kanban #3923, found by the #3918 mixed devnet): a 1.9 seat answered every batch of a 2.0 client "no frame
+ * of this protocol begins with 0x4e", so the run had no inputs and closed FORFEIT 0 - a 2.0 page could not play on a 1.9 seat, and a 1.9 page's
+ * 0x36 batches read as TYPE_AUDIT on a 2.0 seat. So a client sends a signed batch with 0x36 (joinSignedBatch), and a 2.0 seat's /play takes
+ * 0x36 and 0x4e alike: /play takes inputs only, never an AUDIT, and a frame's first byte is read there as a batch's. The signature signs the
+ * batch's id, never the type byte, so both frames carry the same signed batch. Inside a 2.0 seat the frame stays 0x4e (signedBatchFrame).
+ */
+// Not a TYPE_: the byte is TYPE_AUDIT's in 2.0's registry (frames.js), read as a batch only on /play.
+const SIGNED_INPUT_BATCH_WIRE_BYTE = 0x36;
 /** THE CERTIFIED LOCK SET OF A HEAD-TO-HEAD ROUND (protocol 28, kanban #2561, lock-set.js): the set, and the set with its seats' signatures.
  * 0x50 and 0x51 are used on neither line (1.9 ends at 0x36, 2.0 at 0x4e). */
 const TYPE_LOCK_SET = 0x50;
@@ -3587,13 +3596,23 @@ const SIGNED_BATCH_SIGNATURE_BYTES = 64;
 /** The largest signed batch a transport can be handed: the type byte, the largest batch, the signature. */
 const MAX_SIGNED_INPUT_BATCH_BYTES = 1 + MAX_INPUT_BATCH_BYTES + SIGNED_BATCH_SIGNATURE_BYTES;
 
-/** The wire frame: the type byte, the encoded batch, the 64 bytes that sign its id. */
+/** A frame of /play that is a signed batch: 1.9's wire byte or 2.0's own (kanban #3923). */
+const isSignedBatchFrame = (bytes) => !!bytes && (bytes[0] === TYPE_SIGNED_INPUT_BATCH || bytes[0] === SIGNED_INPUT_BATCH_WIRE_BYTE);
+/** A /play frame as a 2.0 seat reads it: a signed batch sent with 1.9's byte gets 2.0's (a copy); every other frame as it came (kanban #3923). */
+function signedBatchFrame(bytes) {
+  if (!bytes || bytes[0] !== SIGNED_INPUT_BATCH_WIRE_BYTE) return bytes;
+  const out = Uint8Array.from(bytes);
+  out[0] = TYPE_SIGNED_INPUT_BATCH;
+  return out;
+}
+
+/** The wire frame: the type byte (1.9's, so seats of both lines take it: kanban #3923), the encoded batch, the 64 bytes that sign its id. */
 function joinSignedBatch(batchBytes, signature) {
   if (!signature || signature.length !== SIGNED_BATCH_SIGNATURE_BYTES)
     throw new Error(`a signature is ${SIGNED_BATCH_SIGNATURE_BYTES} bytes, got ${signature ? signature.length : 0}`);
   if (!batchBytes || batchBytes[0] !== TYPE_INPUT_BATCH) throw new Error('only an input batch is signed as one');
   const out = new Uint8Array(1 + batchBytes.length + SIGNED_BATCH_SIGNATURE_BYTES);
-  out[0] = TYPE_SIGNED_INPUT_BATCH;
+  out[0] = SIGNED_INPUT_BATCH_WIRE_BYTE;
   out.set(batchBytes, 1);
   out.set(signature, 1 + batchBytes.length);
   return out;
@@ -3604,7 +3623,7 @@ function joinSignedBatch(batchBytes, signature) {
  * Nothing is verified here - that needs the session key, which lives in the entry the node stores.
  */
 function splitSignedBatch(bytes) {
-  if (!bytes || bytes[0] !== TYPE_SIGNED_INPUT_BATCH) throw new Error('not a signed input batch');
+  if (!isSignedBatchFrame(bytes)) throw new Error('not a signed input batch');
   if (bytes.length < 1 + BATCH_HEADER_BYTES + SIGNED_BATCH_SIGNATURE_BYTES) throw new Error('a signed input batch too short to hold a batch and its signature');
   const body = bytes.subarray(1, bytes.length - SIGNED_BATCH_SIGNATURE_BYTES);
   const signature = bytes.subarray(bytes.length - SIGNED_BATCH_SIGNATURE_BYTES);

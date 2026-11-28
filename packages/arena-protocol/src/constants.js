@@ -676,6 +676,15 @@ export const TYPE_CENSUS_COMPLAINT = 0x3d;
  * TYPE_AUDIT).
  */
 export const TYPE_SIGNED_INPUT_BATCH = 0x4e;
+/**
+ * AND ON THE WIRE OF /play, 1.9'S BYTE (kanban #3923, found by the #3918 mixed devnet): a 1.9 seat answered every batch of a 2.0 client "no frame
+ * of this protocol begins with 0x4e", so the run had no inputs and closed FORFEIT 0 - a 2.0 page could not play on a 1.9 seat, and a 1.9 page's
+ * 0x36 batches read as TYPE_AUDIT on a 2.0 seat. So a client sends a signed batch with 0x36 (joinSignedBatch), and a 2.0 seat's /play takes
+ * 0x36 and 0x4e alike: /play takes inputs only, never an AUDIT, and a frame's first byte is read there as a batch's. The signature signs the
+ * batch's id, never the type byte, so both frames carry the same signed batch. Inside a 2.0 seat the frame stays 0x4e (signedBatchFrame).
+ */
+// Not a TYPE_: the byte is TYPE_AUDIT's in 2.0's registry (frames.js), read as a batch only on /play.
+export const SIGNED_INPUT_BATCH_WIRE_BYTE = 0x36;
 /** THE CERTIFIED LOCK SET OF A HEAD-TO-HEAD ROUND (protocol 28, kanban #2561, lock-set.js): the set, and the set with its seats' signatures.
  * 0x50 and 0x51 are used on neither line (1.9 ends at 0x36, 2.0 at 0x4e). */
 export const TYPE_LOCK_SET = 0x50;
