@@ -50,6 +50,12 @@ export class StandingPanel extends React.Component {
             {w.update ? <p className="sub">Step out until it is fixed: <code>{w.update}</code></p> : null}
           </React.Fragment>))
           : <p className="sub ok">No warning: this node shows up when drawn, and its bond is above the safety margin.</p>}
+        {/* kanban #3934: peers this node cannot dial directly, reached through a fallback egress (WARP / Tor) */}
+        {st.egress && st.egress.viaFallback && st.egress.viaFallback.length ? <>
+          <p className="sub"><b>Reached only through a fallback</b>: this node could not connect to these peers directly and reaches them through {[...new Set(st.egress.viaFallback.map((x) => x.kind === 'warp' ? 'Cloudflare WARP' : x.kind === 'tor' ? 'Tor' : 'a SOCKS proxy'))].join(' and ')}. Direct is tried again every few minutes.</p>
+          <ul className="sub">{st.egress.viaFallback.map((x, i) => <li key={i}><code>{x.peer}</code> via {x.via}{x.directError ? ` (direct: ${x.directError})` : ''}</li>)}</ul>
+        </> : null}
+        {st.egress && st.egress.enabled === false ? <p className="sub">Fallback egress is off (arena.conf fallback_proxies=off): a peer not reached directly is not reached.</p> : null}
         {/* WHO POSTS THE DAY'S ROUNDS (kanban #702): this node when it is on duty, if its wallet can pay */}
         <RoundPosting api={this.props.api} initial={this.props.initialDuty} />
       </div>
