@@ -872,6 +872,12 @@ function outsideReachPanel() {
 // THE RELEASE THIS NODE RUNS, and a new one on the Overview while it is out
 function releasePanel() {
   mount('release', 'mountRelease', { api: { get: getJson }, onNewer: (v) => need('release', v ? 'warn' : null, `A new release is out: ${v || ''}.`, 'release') });
+  publishersPanel();
+}
+// WHOSE RELEASES THIS NODE TAKES (kanban #3929): the trusted publishers, the followed one; a node from before the list is asked once
+function publishersPanel() {
+  mount('publishers', 'mountPublishers', { api: { get: getJson }, act: (op) => post('/owner/publishers', signed('publishers', { op })),
+    onAsk: (open) => need('publishers', open ? 'warn' : null, 'Updates: answer whether this node trusts Bitcoin Arena as its release publisher.', 'release') });
 }
 // THE BOND AND ITS LOCK (2026-10-18): the bond, locked until its maturity block, withdrawn after it to an address the owner names
 // THE SETUP'S PROGRESS ON THE OVERVIEW (playtest 2026-10-25: the dashboard's Setup card "auch in der owners area")

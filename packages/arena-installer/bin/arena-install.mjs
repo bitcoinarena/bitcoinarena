@@ -10,6 +10,7 @@
 //     arena-install --rebond <sats> [--yes] [--home ~/.bitcoinarena]
 //     arena-install --join-federation <invite code> [--home ~/.bitcoinarena]
 //     arena-install --add-custody [--home ~/.bitcoinarena]
+//     arena-install [--trust-publisher <arena-publisher:... | id> | --no-publisher]   (the first install's update question, headless)
 //
 // --tunnel     open a Cloudflare quick tunnel (no account) and print its https link instead - by itself in a remote session (ssh, or
 //              Linux without a display: session.js)
@@ -17,8 +18,12 @@
 // --port       the wizard's local port (127.0.0.1 only)
 // --seat-port  the node's port for connections from outside (8470, ruling 7)
 // --home       where the node lives (ARENA_HOME; ~/.bitcoinarena by default, ~/.arena-node for a node installed before 2026.1.9.8)
-// --update     update this node to a downloaded release: SHA256SUMS, SHA256SUMS.sigs (2 of 3 keys) and SHA256SUMS.sig beside the asset are checked against the Arena
-//              release key, the asset unpacked into <home>/releases/, the node backed up, moved and checked - rolled back if it fails
+// --update     update this node to a downloaded release: SHA256SUMS, SHA256SUMS.sigs and SHA256SUMS.sig beside the asset are checked against the release
+//              publishers this node trusts (release-publishers.json: threshold keys of one publisher; Bitcoin Arena's 2 of 3 on a node from before
+//              the list), the asset unpacked into <home>/releases/, the node backed up, moved and checked - rolled back if it fails
+// --trust-publisher  the first install's question answered yes (kanban #3929): trust this publisher (its arena-publisher:... string, or Bitcoin
+//              Arena's id) and take its updates automatically. --no-publisher answers no: an empty list, auto update off. With neither, the
+//              setup page asks, neither answer preselected; an install finished without an answer goes on as no and says so
 // --add-bond   add <sats> to the bond as a second bond output beside the first, counted with it (the default way to raise a bond,
 //              add-bond.js). Without --yes it only shows the plan.
 // --rebond     a larger bond in one step, once the posted bond's lock has ended: that bond and the wallet's coins become a new bond
@@ -140,7 +145,8 @@ if (args.includes('--update-self')) {
 // AN UPDATE: checked, unpacked beside the running release, the node moved to it (update.js)
 if (args.includes('--update')) {
   const { updateNode } = await import('../src/update.js');
-  const { checkAsset, keptKeyset, keepKeyset } = await import('../src/release-verify.js');
+  const { readTrust, checkAssetTrusted, keepVerifiedKeyset, writePublisherMark, shortId } = await import('../src/release-publishers.js');
+  const { parseConf } = await import('../../arena-node/src/arena-conf.js');
   const { readFileSync, mkdirSync, existsSync, readdirSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');
   const asset = resolve(opt('--update', ''));
@@ -155,16 +161,22 @@ if (args.includes('--update')) {
   const { progressBar, within } = await import('../src/update-progress.js');
   const bar = progressBar({ tty: !!process.stdout.isTTY });
   bar.report({ pct: 0, step: 'Checking the signature' });
-  const c = checkAsset({ file: asset, sums, sig, sigs, keysets, trusted: keptKeyset(home) });
-  log.tag('update').verbose(`${asset}: SHA256SUMS and its signatures beside it against the Arena release keys: ${c.ok ? `ok (${c.keys.length} keys)` : c.why}`);
+  // BY HAND, ANY PUBLISHER THIS NODE TRUSTS (kanban #3929, spec §27A.10): threshold keys of one publisher in its list; a node without the
+  // list (from before it) trusts Bitcoin Arena's pinned set as before
+  let confValues = {};
+  try { confValues = parseConf(readFileSync(`${home}/arena.conf`, 'utf8')).values; } catch { confValues = {}; }
+  const tr = readTrust(home, confValues);
+  const c = checkAssetTrusted({ file: asset, sums, sig, sigs, keysets, trust: tr.trust });
+  log.tag('update').verbose(`${asset}: SHA256SUMS and its signatures beside it against the trusted publishers (${tr.exists ? tr.path : 'Bitcoin Arena\'s set: no list yet'}): ${c.ok ? `ok, ${c.publisher.name} (${shortId(c.publisher.id)}), ${c.keys.length} keys` : c.why}`);
   if (!c.ok) { bar.report({ failed: true, pct: 0, step: 'Checking the signature', why: c.why }); console.error(`Refused: ${c.why}`); process.exit(2); }
-  keepKeyset(home, c.keyset);
+  keepVerifiedKeyset(home, tr, { publisherId: c.publisher.id, keyset: c.keyset });
   const name = asset.split(/[\\/]/).pop().replace(/\.(tar\.gz|zip)$/, '');
   const dir = `${home}/releases`;
   mkdirSync(dir, { recursive: true });
   // the Windows asset is a .zip: Windows 10+ has tar (bsdtar), which reads zip too
   bar.report({ pct: 3, step: 'Unpacking', detail: name });
   if (!existsSync(`${dir}/${name}`)) execFileSync('tar', [asset.endsWith('.zip') ? '-xf' : '-xzf', asset, '-C', dir]);
+  writePublisherMark(dir, name, { publisher: c.publisher.id, sums });   // GET /release/running (kanban #3929)
   const s = state.read();
   // the auto update service for a node that has none yet
   const { installUpdater } = await import('../src/launchers.js');
@@ -316,8 +328,15 @@ if (args.includes('--add-custody')) {
   if (!apps.ok) { console.error(`The apps could not be downloaded: ${apps.why}\nCheck this computer's internet connection and start arena-install again.`); process.exit(1); }
 }
 
+// THE UPDATE QUESTION, HEADLESS (kanban #3929, spec §27A.10): --trust-publisher <string or id> or --no-publisher answer it before the page
+// does; neither given, the page asks. A wrong flag stops here.
+const { publisherFlag, NO_PUBLISHER_SENTENCE } = await import('../src/release-publishers.js');
+const publisherPreset = publisherFlag(args);
+if (!publisherPreset.ok) { console.error(publisherPreset.why); process.exit(2); }
+if (publisherPreset.given && !publisherPreset.yes) console.log(`--no-publisher: no release publisher trusted. ${NO_PUBLISHER_SENTENCE}`);
+
 let tunnel = null, server = null;
-const wizard = createWizard({ state, release, seatPort, bridgePort, cloudflared, log: (l) => console.log(l), trace: log,
+const wizard = createWizard({ state, release, seatPort, bridgePort, cloudflared, log: (l) => console.log(l), trace: log, publisherPreset,
   fundFrom: fromHome ? nodeState(resolve(fromHome)) : null,   // kanban #596: a further node's deposit paid from node 1's wallet
   onDone: () => {
   // the public address when the node has one (2026-10-18: "Always show the public address and not 127.0.0.1 when it's not localhost only")

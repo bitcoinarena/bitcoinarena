@@ -7,7 +7,7 @@
 // 402 sat, 302 vB at 768 sat), never broadcast.
 import { DatabaseSync } from 'node:sqlite';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen } from './wallet.js';
-import { buildBond, lockOf, censusKeyOfNode, bondNetworkOf, BOND_MIN_SATS } from './bond.js';
+import { buildBond, lockOf, censusKeyOfNode, bondNetworkOf, BOND_MIN_SATS, advertiseUpToOf } from './bond.js';
 import { ownerKeysOf } from './seed.js';
 import { fromHex } from '../../arena-protocol/src/hash.js';
 import { onchainAction, resumeOpen } from './onchain-action.js';
@@ -38,7 +38,7 @@ export async function rebond({ state, bondSats, post = false, chainKit = { coins
     const censusKey = await censusKeyOfNode(s);
     let built;
     try {
-      built = buildBond({ network: bondNetworkOf(s), hostedGames: s.hostedGames, hostGroup: s.hostGroup, wallet: w, nodeSecret, coins, tip, bondSats: want, operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles: s.roles,
+      built = buildBond({ advertiseUpTo: advertiseUpToOf(state.home), network: bondNetworkOf(s), hostedGames: s.hostedGames, hostGroup: s.hostGroup, wallet: w, nodeSecret, coins, tip, bondSats: want, operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles: s.roles,
         endpoint: s.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash, feeRate, guardianEndpoint, censusKey,
         // the owner key from the 24 words (kanban #1093 part 1): it names the new 2.0 bond's path A and signs an old 2.0 bond's
         ownerPubkey: ownerKeysOf(seed).pubkey, ownerSecret: ownerKeysOf(seed).secret,

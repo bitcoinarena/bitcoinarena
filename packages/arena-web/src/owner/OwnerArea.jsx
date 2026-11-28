@@ -98,7 +98,7 @@ export class OwnerArea extends React.Component {
             <div className="card" id="store"><h3>On this node</h3><Place id="installed" className={null} /><h3>Found on the network</h3><Place id="netfound" className={null} /></div>
             <h3 className="sh">Network</h3><div className="card" id="nets">
               <Place id="netmine" className={null} /></div></>)}
-          {sec('release', <><h2>Updates</h2><Place id="release" /></>)}
+          {sec('release', <><h2>Updates</h2><Place id="release" /><Place id="publishers" /></>)}
           {sec('money', <><h2>Donations</h2>
             <Place id="ballots-open" className={null} />
             <Place id="devs" className={null} />

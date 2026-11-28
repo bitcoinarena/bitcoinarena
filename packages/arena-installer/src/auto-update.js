@@ -17,7 +17,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync, renameSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync, execFile } from 'node:child_process';
-import { checkAsset, keptKeyset, keepKeyset } from './release-verify.js';
+import { keptKeyset } from './release-verify.js';
+import { readTrust, followsSomeone, followed, checkAssetTrusted, keepVerifiedKeyset, writePublisherMark, shortId, NO_PUBLISHER_SENTENCE } from './release-publishers.js';
 import { updateNode, resumeUpdate, readJournal, openJournal, takeUpdateLock, roomForUpdate, freeBytesAt } from './update.js';
 import { nodeOf } from './node-services.js';
 import { QUIET } from '../../arena-node/src/log-level.js';
@@ -72,7 +73,7 @@ export async function checkOnce({ progress = () => {}, ...o }) {
 }
 
 async function updateOnce({ home, latest, fetcher = fetch, platform = process.platform, arch = process.arch, apply = updateNode, force = false, log = () => {},
-  verifyAsset = checkAsset, trace: given = QUIET, say = () => {}, moved = () => {}, freeBytes = freeBytesAt,
+  verifyAsset = checkAssetTrusted, trace: given = QUIET, say = () => {}, moved = () => {}, freeBytes = freeBytesAt,
   unpack = (archive, dir) => execFileSync('tar', [archive.endsWith('.zip') ? '-xf' : '-xzf', archive, '-C', dir]) }) {
   // EACH STEP OF THE UPDATE SAID AT --verbose (kanban #693): what is read, fetched and checked, with its time; the decisions at --debug
   const trace = given.tag('update');
@@ -80,6 +81,14 @@ async function updateOnce({ home, latest, fetcher = fetch, platform = process.pl
   trace.verbose(`this node: ${home}, release ${node.release || '(none)'} (${node.version || 'no VERSION'}), seat port ${node.port || '-'}`);
   trace.debug(`auto_update in arena.conf: ${node.conf.values.auto_update ?? '(not set: on)'}${force ? '; this update was asked for by hand, so it runs either way' : ''}`);
   if (!force && !autoUpdateOn(node.conf.values)) return { ok: true, skipped: 'auto_update is off in arena.conf' };
+  // WHOSE RELEASES (kanban #3929, spec §27A.10): only the publisher this node follows, and only while its list says auto_update. A node
+  // without the list (from before it) follows Bitcoin Arena's pinned set as it did. By hand (`bitcoinarena update`) the followed one's offer too.
+  const tr = readTrust(home, node.conf.values);
+  for (const w of tr.why) trace.verbose(`release publishers: ${w}`);
+  const follows = followed(tr.trust);
+  trace.debug(`release publishers: ${tr.exists ? tr.path : 'no list (a node from before it): Bitcoin Arena\'s set'}; follows ${follows ? `${follows.name} (${shortId(follows.id)})` : 'nobody'}, auto_update ${tr.trust.auto_update}`);
+  if (!force && !followsSomeone(tr.trust)) return { ok: true, skipped: `this node follows no release publisher with auto_update on (${tr.path}): ${NO_PUBLISHER_SENTENCE}` };
+  if (force && !follows) return { ok: false, why: `this node follows no release publisher (${tr.path}): name one on the owner page, or install a release by hand with arena-install --update` };
   if (!node.version) return { ok: false, why: 'this node does not know the release it runs (no VERSION in its release)' };
   let t0 = performance.now();
   trace.verbose('reading the newest signed release (latest.json and its signature)');
@@ -180,10 +189,11 @@ async function updateOnce({ home, latest, fetcher = fetch, platform = process.pl
     try { keysets.push(JSON.parse((await get(String(k))).toString('utf8'))); } catch (e) { trace.verbose(`key-set change ${k} could not be read: ${e.message}`); }
   }
   writeFileSync(join(dir, 'SHA256SUMS'), sums); writeFileSync(join(dir, 'SHA256SUMS.sig'), sig); writeFileSync(join(dir, 'SHA256SUMS.sigs'), sigs);
-  const c = verifyAsset({ file, sums, sig, sigs, keysets, trusted: keptKeyset(home) });
-  trace.verbose(`SHA256SUMS and its signatures against the Arena release keys: ${c.ok ? `ok (${(c.keys || []).length} keys)` : `refused (${c.why})`}`);
+  // ONLY THE FOLLOWED PUBLISHER'S KEYS (kanban #3929): another trusted publisher's signatures never count for an automatic update
+  const c = verifyAsset({ file, sums, sig, sigs, keysets, trusted: keptKeyset(home), trust: tr.trust, only: follows.id });
+  trace.verbose(`SHA256SUMS and its signatures against ${follows.name} (${shortId(follows.id)})'s release keys: ${c.ok ? `ok (${(c.keys || []).length} keys)` : `refused (${c.why})`}`);
   if (!c.ok) return { ok: false, why: `refused: ${c.why}` };
-  if (c.keyset && keepKeyset(home, c.keyset)) trace.verbose(`the release key set is now set ${c.keyset.seq} (${c.keyset.threshold} of ${c.keyset.keys.length})`);
+  if (c.keyset && keepVerifiedKeyset(home, tr, { publisherId: (c.publisher && c.publisher.id) || follows.id, keyset: c.keyset })) trace.verbose(`${follows.name}'s release key set is now set ${c.keyset.seq} (${c.keyset.threshold} of ${c.keyset.keys.length})`);
   const base = name.replace(/\.(tar\.gz|zip)$/, '');
   const releases = join(home, 'releases');
   t0 = performance.now();
@@ -214,6 +224,7 @@ async function updateOnce({ home, latest, fetcher = fetch, platform = process.pl
     trace.verbose(`unpacked into ${newRelease} (${trace.since(t0)})`);
   } else trace.verbose(`${newRelease} is there already, whole (its mark names this archive): not unpacked again`);
   log(`${name} checked and unpacked: updating the node ${node.version} -> ${v}`);
+  writePublisherMark(releases, base, { publisher: (c.publisher && c.publisher.id) || follows.id, sums });   // GET /release/running (kanban #3929)
   // the auto update service comes with the update where the node has none yet (a node updated by `bitcoinarena update` keeps updating itself)
   const installUpdaterFn = async (o) => {
     const [{ installUpdater, updaterLauncherStale }, { installProgram }, { serviceFile }] = await Promise.all([import('./launchers.js'), import('./service.js'), import('./node-services.js')]);

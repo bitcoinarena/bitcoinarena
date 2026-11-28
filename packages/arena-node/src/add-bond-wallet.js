@@ -14,7 +14,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { recognizeBond } from '../../arena-protocol/src/chain.js';
-import { SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
+import { advertisedVersions } from '../../arena-protocol/src/constants.js';
 import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
 import { NO_CENSUS_KEY_READ, readsTemplate3Only } from '../../arena-protocol/src/genesis.js';
 import { bondSetFor } from './curve.js';
@@ -156,7 +156,10 @@ export async function addBondFromWallet({ cli, wallet, network = 'testnet4', sec
   // advertisement update (.advert-self.json, `waitFor`) is unconfirmed, as the roles door is
   if (waitFor && inMempool(cli, waitFor)) return { ok: false, why: `this node's own advertisement update ${String(waitFor).slice(0, 16)} is not confirmed yet: add to the bond once it is mined` };
   const newest = { ...inForce, advert: advertInForce(cli, rt, inForce, journal ? journal.last('roles') : null) };   // in force as the census reads it (kanban #1836), not bonds[0]
-  const versions = [...new Set([...(newest.advert.protocolVersions || []), ...SUPPORTED_PROTOCOL_VERSIONS])].sort((a, b) => a - b);
+  // kanban #3929: arena.conf advertise_up_to (ARENA_ADVERTISE_UP_TO in the seat) holds the newest back - none above it is listed
+  const allowed = new Set(advertisedVersions(process.env.ARENA_ADVERTISE_UP_TO));
+  const cap = Math.max(...allowed);
+  const versions = [...new Set([...(newest.advert.protocolVersions || []), ...allowed])].filter((v) => v <= cap).sort((a, b) => a - b);
   const bondAdvert = { ...newest.advert, protocolVersions: versions };
   const template = censusKey ? BOND_TEMPLATE_V3 : BOND_TEMPLATE_V2;
   // only its length matters here: postBond sets the same template, height and census key

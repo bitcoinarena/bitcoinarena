@@ -14701,5 +14701,86 @@
   "needsAuth": "none",
   "pathParams": [],
   "openapiPath": "/h2h-audits"
+ },
+ {
+  "method": "GET",
+  "path": "/release/running",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 JSON {node, version, commit, publisher, sums, bundle}",
+  "purpose": "What this node runs, in its own word (spec §27A.10, kanban #3929): the release version, the release publisher whose keys the installed release was checked with (64 hex, null when no checked update installed it), the SHA-256 of that release's SHA256SUMS, and the frontend bundle id (null until §24C.2 serves one). Like operator_id it is the node's word, not a proof.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "What this node runs",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{node, version, commit, publisher (publisher id or null), sums (SHA-256 of SHA256SUMS or null), bundle (null)}."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/owner/publishers",
+  "params": "query",
+  "auth": "none",
+  "returns": "200 JSON {ok, path, exists, ask, follow, auto_update, installsByItself, sentence, publishers, bitcoinArena}",
+  "purpose": "The release publishers this node trusts (kanban #3929, spec §27A.10): each publisher's name with its id's first 16 hex, its key set (threshold of keys, key-set seq) and sources, which one is followed (its releases install by themselves) and whether auto update is on. ask is true on a node installed before the list: it updates from Bitcoin Arena as before until the owner answers. ?parse=<arena-publisher:...> answers the id a publisher string hashes to, before it is added.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "The trusted release publishers",
+  "query": [
+   {
+    "name": "parse",
+    "in": "query",
+    "required": false,
+    "description": "a publisher string (arena-publisher:...): its id, name, keys and sources, nothing changed"
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok, ask, follow, auto_update, installsByItself, sentence, publishers: [{id, short, name, followed, threshold, keys, seq, sources, string}], bitcoinArena}; with ?parse: {ok, id, short, name, genesis, sources}."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/owner/publishers",
+  "params": "JSON body",
+  "auth": "owner",
+  "returns": "200 JSON the list as GET /owner/publishers answers it",
+  "purpose": "Change this node's release publishers (kanban #3929), signed by the owner (action 'publishers', args.op one of: {add: <arena-publisher:...>}, {remove: <id>}, {follow: <id or null>}, {auto_update: true|false}, {name: <id>, to: <label>}, {answer: true|false} - the update question of a node installed before the list). Takes effect at once and leaves the running software alone.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "Change the trusted release publishers",
+  "query": [],
+  "body": {
+   "description": "a signed owner request: { action: 'publishers', args: { op } }"
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The list after the change; 400 with why for a change that is not possible (a follow outside the list, an unreadable string)."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "owner",
+  "pathParams": []
  }
 ]
