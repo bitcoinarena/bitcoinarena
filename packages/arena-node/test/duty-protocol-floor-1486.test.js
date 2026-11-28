@@ -10,7 +10,7 @@ test('the floor is read per app, and only a version this build reads counts', ()
   assert.deepEqual(dutyProtocolFloor({ ARENA_DUTY_PROTOCOL_RPS: '27' }, 'rps'), { version: 27, why: null });
   assert.deepEqual(dutyProtocolFloor({ ARENA_DUTY_PROTOCOL_RPS: '27' }, 'nextblock'), { version: null, why: null });
   assert.deepEqual(dutyProtocolFloor({}, 'rps'), { version: null, why: null });
-  for (const bad of ['21', '29', '99', 'x', '27.5']) {   // 2.0 reads protocol 26, 1.9 did not: 29 is the unread one here
+  for (const bad of ['21', '38', '99', 'x', '27.5']) {   // 38 is no version this build reads (29 is spoken since 1.9; kanban #3921)
     const f = dutyProtocolFloor({ ARENA_DUTY_PROTOCOL_UPDOWN: bad }, 'updown');
     assert.equal(f.version, null, bad);
     assert.match(f.why, /not a protocol version this build reads/);
@@ -56,7 +56,7 @@ test('kanban #3921: the capital listing 40 - 60 % is short, 80 % is enough', () 
   assert.equal(capitalListing([], 40).ok, false);
 });
 
-test('kanban #3921: floor 40 with 60 % listing it posts the day's 33, with every node listing it posts 40', async () => {
+test("kanban #3921: floor 40 with 60 % listing it posts the day's own 33, with every node listing it posts 40", async () => {
   const sixty = [node(100, ONE9), node(100, ONE9), node(100, TWO0), node(100, TWO0), node(100, TWO0)];
   const all7 = [node(100, ONE9), node(100, ONE9), node(100, ONE9), node(100, ONE9), node(100, TWO0), node(100, TWO0), node(100, TWO0)];
   // drawable: at least 5 nodes listing v; the 1.9 nodes of this census speak up to 33 (an older 1.9 build)
