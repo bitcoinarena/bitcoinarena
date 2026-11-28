@@ -45,7 +45,7 @@
 // property `M2.1` step 2 needs and it costs nothing to have from the start.
 import { Writer, Reader } from './encode.js';
 import { taggedHash } from './hash.js';
-import { PROTOCOL_VERSION, speaksVersion, TYPE_INPUT_BATCH, TYPE_SIGNED_INPUT_BATCH, TAG } from './constants.js';
+import { PROTOCOL_VERSION, speaksVersion, TYPE_INPUT_BATCH, TYPE_SIGNED_INPUT_BATCH, SIGNED_INPUT_BATCH_WIRE_BYTE, TAG } from './constants.js';
 
 /** The prices a live tape carries: the core's SAMPLES. */
 export const TAPE_PRICES = 64;
@@ -247,13 +247,23 @@ export const SIGNED_BATCH_SIGNATURE_BYTES = 64;
 /** The largest signed batch a transport can be handed: the type byte, the largest batch, the signature. */
 export const MAX_SIGNED_INPUT_BATCH_BYTES = 1 + MAX_INPUT_BATCH_BYTES + SIGNED_BATCH_SIGNATURE_BYTES;
 
-/** The wire frame: the type byte, the encoded batch, the 64 bytes that sign its id. */
+/** A frame of /play that is a signed batch: 1.9's wire byte or 2.0's own (kanban #3923). */
+export const isSignedBatchFrame = (bytes) => !!bytes && (bytes[0] === TYPE_SIGNED_INPUT_BATCH || bytes[0] === SIGNED_INPUT_BATCH_WIRE_BYTE);
+/** A /play frame as a 2.0 seat reads it: a signed batch sent with 1.9's byte gets 2.0's (a copy); every other frame as it came (kanban #3923). */
+export function signedBatchFrame(bytes) {
+  if (!bytes || bytes[0] !== SIGNED_INPUT_BATCH_WIRE_BYTE) return bytes;
+  const out = Uint8Array.from(bytes);
+  out[0] = TYPE_SIGNED_INPUT_BATCH;
+  return out;
+}
+
+/** The wire frame: the type byte (1.9's, so seats of both lines take it: kanban #3923), the encoded batch, the 64 bytes that sign its id. */
 export function joinSignedBatch(batchBytes, signature) {
   if (!signature || signature.length !== SIGNED_BATCH_SIGNATURE_BYTES)
     throw new Error(`a signature is ${SIGNED_BATCH_SIGNATURE_BYTES} bytes, got ${signature ? signature.length : 0}`);
   if (!batchBytes || batchBytes[0] !== TYPE_INPUT_BATCH) throw new Error('only an input batch is signed as one');
   const out = new Uint8Array(1 + batchBytes.length + SIGNED_BATCH_SIGNATURE_BYTES);
-  out[0] = TYPE_SIGNED_INPUT_BATCH;
+  out[0] = SIGNED_INPUT_BATCH_WIRE_BYTE;
   out.set(batchBytes, 1);
   out.set(signature, 1 + batchBytes.length);
   return out;
@@ -264,7 +274,7 @@ export function joinSignedBatch(batchBytes, signature) {
  * Nothing is verified here - that needs the session key, which lives in the entry the node stores.
  */
 export function splitSignedBatch(bytes) {
-  if (!bytes || bytes[0] !== TYPE_SIGNED_INPUT_BATCH) throw new Error('not a signed input batch');
+  if (!isSignedBatchFrame(bytes)) throw new Error('not a signed input batch');
   if (bytes.length < 1 + BATCH_HEADER_BYTES + SIGNED_BATCH_SIGNATURE_BYTES) throw new Error('a signed input batch too short to hold a batch and its signature');
   const body = bytes.subarray(1, bytes.length - SIGNED_BATCH_SIGNATURE_BYTES);
   const signature = bytes.subarray(bytes.length - SIGNED_BATCH_SIGNATURE_BYTES);

@@ -13,6 +13,7 @@
 // on one seat's word.
 //
 // SAFE BEHAVIOUR asserted here: the honest peer ends up holding every tick the player signed (the peers carry the run).
+import { isSignedBatchFrame } from '../../arena-protocol/src/batch.js';   // kanban #3923: the client sends 1.9's byte
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
@@ -78,7 +79,7 @@ async function maliciousFront(a) {
       down.on('message', (data, isBinary) => {
         chain = chain.then(async () => {
           const bytes = new Uint8Array(data);
-          if (isBinary && front.lie && bytes[0] === TYPE_SIGNED_INPUT_BATCH) {
+          if (isBinary && front.lie && isSignedBatchFrame(bytes)) {
             const said = front.lie(bytes);
             if (said === null) return;          // the seat says nothing at all
             down.send(said, { binary: typeof said !== 'string' });

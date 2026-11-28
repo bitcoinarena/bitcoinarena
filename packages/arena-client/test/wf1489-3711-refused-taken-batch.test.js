@@ -6,6 +6,7 @@
 // Measured before: on a 3-seat committee where one peer took A and the other refused it, #carriedByPeers spliced A out and
 // the client signed a different batch on the same previousHash. The seat side is unchanged §13B (equivocation-fork (e)/(h)).
 // Rig from wf1489-3696-abandoned-batch.test.js, with three seats, each behind a front that records every batch frame.
+import { isSignedBatchFrame } from '../../arena-protocol/src/batch.js';   // kanban #3923: the client sends 1.9's byte
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
@@ -73,12 +74,12 @@ async function maliciousFront(a) {
       down.on('message', (data, isBinary) => {
         chain = chain.then(async () => {
           const bytes = new Uint8Array(data);
-          if (isBinary && front.lie && bytes[0] === TYPE_SIGNED_INPUT_BATCH) {
+          if (isBinary && front.lie && isSignedBatchFrame(bytes)) {
             const said = front.lie(bytes);
             if (said === null) return;          // the seat says nothing at all
             if (said !== undefined) { down.send(said, { binary: typeof said !== 'string' }); return; }   // undefined: passed through
           }
-          if (isBinary && front.before && bytes[0] === TYPE_SIGNED_INPUT_BATCH) await front.before(bytes);
+          if (isBinary && front.before && isSignedBatchFrame(bytes)) await front.before(bytes);
           const answer = await new Promise((ok) => { waiting.push(ok); up.send(data, { binary: isBinary }); });
           down.send(answer.data, { binary: answer.isBinary });
         }).catch(() => {});
