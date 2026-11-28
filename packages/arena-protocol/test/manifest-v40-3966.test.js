@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #3966, spec ruling in card comment 12016: the ruled values of the 2.0 manifest versions of Next Block, RPS and Up or Down
+// (tools/manifest-v40.mjs), the fixed category list, the entry lengths as today, and the day shape of #3986 in the format before signing.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
+import { encodeManifest, encodeManifestBody, decodeManifest, manifestBodyId, gameIdOf, manifestStands, RESULT_TYPE, PAYOUT_RULE, NO_PARENT,
+  ORIENTATION, LIVE_COUNT, DUTY_KIND, CATEGORIES, categoryOf, dutyFits, dutyJson } from '../src/manifest.js';
+import { TWO_ZERO_VERSION } from '../src/constants.js';
+import { toHex } from '../src/hash.js';
+import { RULED, shippedManifests, newestOf, nextBody } from '../../../tools/manifest-v40.mjs';
+
+const b32 = (n) => new Uint8Array(32).fill(n);
+const KEY = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 0x39)]), format: 'der', type: 'pkcs8' });
+const PUB = new Uint8Array(createPublicKey(KEY).export({ type: 'spki', format: 'der' }).subarray(-32));
+const verifyEd25519 = (sig, msg, key) => verify(null, Buffer.from(msg),
+  createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(key)]), format: 'der', type: 'spki' }), Buffer.from(sig));
+const signed = (body) => ({ ...body, signature: new Uint8Array(sign(null, Buffer.from(manifestBodyId(body)), KEY)) });
+
+// Orange Pill Run's shape as #3986 ruled it: 10,800 ticks, 5 attempts, entries from 600 s, the level an attested value
+const RUN = { gameName: 'run', gameDevPubkey: PUB, version: 1, parentManifestId: NO_PARENT, resultType: RESULT_TYPE.REPLAY,
+  cores: [{ hash: b32(1), configs: [b32(0x10)] }], runTicksMax: 10800, roundPeriodMs: 0n, payoutRule: PAYOUT_RULE.RANK_CURVE,
+  rankNumerator: 3, rankDenominator: 4, minScore: 5, clients: [b32(0xc1)], gameDonationSetId: b32(0xd0), requiredProtocolVersion: TWO_ZERO_VERSION };
+const DAY = { kind: DUTY_KIND.DAY, roundMs: 86400000n, entryMs: 86400000n, lateJoinMs: 0, players: 0, stakesSat: [0n], perDay: 1,
+  runTicks: 10800, attempts: 5, entryOpenAfterS: 600, levelValueId: b32(0x0e) };
+
+test('#3966 day shape: rides in the signed duty template after the shape\'s fields, reads back whole, and stands', () => {
+  const m = signed({ ...RUN, duty: [DAY] });
+  const wire = encodeManifest(m), back = decodeManifest(wire);
+  assert.deepEqual(back.duty, [DAY]);
+  assert.equal(toHex(encodeManifest(back)), toHex(wire));
+  assert.equal(manifestStands(back, { verify: verifyEd25519 }).ok, true);
+  // the vector: the day's own fields follow perDay - u32 run ticks, u8 attempts, u32 entry open, 32-byte level id - then version 40
+  const tail = toHex(encodeManifestBody({ ...RUN, duty: [DAY] }).subarray(encodeManifestBody({ ...RUN, requiredProtocolVersion: undefined }).length));
+  assert.equal(tail, '0d0001' + '04' + '0000000005265c00' + '0000000005265c00' + '00000000' + '00' + '000100000000000000000001'
+    + '00002a30' + '05' + '00000258' + '0e'.repeat(32) + '020028');
+  assert.deepEqual(dutyJson(back.duty)[0], { kind: 'DAY', roundMs: '86400000', entryMs: '86400000', lateJoinMs: 0, players: 0, stakesSat: ['0'], perDay: 1,
+    runTicks: 10800, attempts: 5, entryOpenAfterS: 600, levelValueId: '0e'.repeat(32) });
+  // a changed day field is another body
+  for (const edit of [{ runTicks: 10799 }, { attempts: 4 }, { entryOpenAfterS: 601 }, { levelValueId: b32(0x0f) }])
+    assert.equal(manifestStands({ ...m, duty: [{ ...DAY, ...edit }] }, { verify: verifyEd25519 }).ok, false, Object.keys(edit)[0]);
+});
+
+test('#3966 day shape: what does not fit a day round is refused by name', () => {
+  const why = (s, m = RUN) => dutyFits([s], m).why || '';
+  assert.match(why({ ...DAY, roundMs: 90000n, entryMs: 90000n }), /the UTC day/);
+  assert.match(why({ ...DAY, entryMs: 3600000n }), /the UTC day/);
+  assert.match(why({ ...DAY, lateJoinMs: 45000 }), /no late join/);
+  assert.match(why({ ...DAY, stakesSat: [0n, 100n] }), /free/);
+  assert.match(why({ ...DAY, stakesSat: [100n] }), /free/);
+  assert.match(why({ ...DAY, perDay: 2 }), /one day round a day/);
+  assert.match(why({ ...DAY, runTicks: 10801 }), /1 to the game's 10800 ticks/);
+  assert.match(why({ ...DAY, runTicks: 0 }), /1 to the game's/);
+  assert.match(why({ ...DAY, attempts: 0 }), /attempts a day/);
+  assert.match(why({ ...DAY, attempts: 33 }), /attempts a day/);
+  assert.match(why({ ...DAY, entryOpenAfterS: 3600 }), /void/);
+  assert.match(why({ ...DAY, levelValueId: b32(0) }), /32-byte id/);
+  assert.match(why({ ...DAY, levelValueId: undefined }), /32-byte id/);
+  assert.match(why({ ...DAY }, { ...RUN, resultType: RESULT_TYPE.ATTESTED }), /not a shape of this game's result type/);
+  // one encoding: a series names none of the day's fields
+  const series = { kind: DUTY_KIND.SERIES, roundMs: 90000n, entryMs: 45000n, lateJoinMs: 45000, players: 0, stakesSat: [0n, 100n], perDay: 960 };
+  assert.equal(dutyFits([series], RUN).ok, true);
+  assert.match(why({ ...series, attempts: 5 }), /only a day round names/);
+  assert.match(why({ ...DAY }, { ...RUN, requiredProtocolVersion: 39 }), /requires protocol version/);
+});
+
+test('#3966 category: the fixed list, anything else reads as "other"', () => {
+  assert.deepEqual([...CATEGORIES], ['arcade', 'table', 'market', 'other']);
+  for (const c of CATEGORIES) assert.equal(categoryOf({ category: c }), c);
+  for (const c of ['', 'puzzle', 'Arcade', 'markets']) assert.equal(categoryOf({ category: c }), 'other', c);
+  assert.equal(categoryOf(null), 'other');
+});
+
+test('#3966 entry length as today: taken 0 to the round\'s length after its start; a grid\'s table up to a day (tables overlap)', () => {
+  const h2h = { ...RUN, resultType: RESULT_TYPE.HEAD_TO_HEAD, runTicksMax: 0, minScore: 2, players: 2, moveCount: 3, revealWindowMs: 120000n, cores: [{ hash: b32(1), configs: [b32(0x10)] }] };
+  const grid = { kind: DUTY_KIND.TABLE_GRID, roundMs: 60000n, entryMs: 80000n, lateJoinMs: 0, players: 2, stakesSat: [0n, 100n], perDay: 1440 };
+  assert.equal(dutyFits([grid], h2h).ok, true, 'RPS: one table a minute, its entry 80 s as today');
+  assert.match(dutyFits([{ ...grid, entryMs: 86400001n }], h2h).why, /0 ms to a day/);
+  const series = { kind: DUTY_KIND.SERIES, roundMs: 90000n, entryMs: 0n, lateJoinMs: 0, players: 0, stakesSat: [0n], perDay: 960 };
+  assert.equal(dutyFits([series], RUN).ok, true, 'an entry that closes at the start');
+  assert.match(dutyFits([{ ...series, entryMs: 90001n }], RUN).why, /round's length/);
+  assert.match(dutyFits([{ ...series, entryMs: -1n }], RUN).why, /0 ms to the round's length/);
+});
+
+// THE RULED VERSIONS, built on each game's newest placed manifest (tools/fetch-apps.mjs) - skipped for an app not placed in this tree
+const RULING = {
+  nextblock: { title: 'Next Block', category: 'arcade', liveCount: LIVE_COUNT.GAME, kind: DUTY_KIND.SERIES, roundMs: 90000n, lateJoinMs: 45000, players: 0, stakes: [0n, 100n], perDay: 960 },
+  'rock-paper-scissors': { title: 'Rock Paper Scissors', category: 'table', liveCount: LIVE_COUNT.GAME, kind: DUTY_KIND.TABLE_GRID, roundMs: 60000n, lateJoinMs: 0, players: 2, stakes: [0n, 100n], perDay: 1440 },
+  'btc-updown-15m': { title: 'Up or Down', category: 'market', liveCount: LIVE_COUNT.VERSION, kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, lateJoinMs: 0, players: 0, stakes: [100n], perDay: 96 },
+};
+for (const [game, want] of Object.entries(RULING)) {
+  test(`#3966 ${game}: the next version carries exactly the ruled values (comment 12016), on its newest, at protocol 40`, async (t) => {
+    const all = await shippedManifests(game);
+    if (!all.length) { t.skip(`${game} is not placed in this tree`); return; }
+    const newest = newestOf(all), b = nextBody(newest, RULED[game]);
+    assert.equal(b.gameName, game); assert.equal(b.version, newest.version + 1);
+    assert.equal(toHex(b.parentManifestId), toHex(gameIdOf(newest)), 'its parent is the newest version');
+    assert.equal(toHex(b.gameDevPubkey), toHex(newest.gameDevPubkey), 'the same developer key');
+    assert.equal(b.requiredProtocolVersion, TWO_ZERO_VERSION);
+    assert.deepEqual(b.cores, newest.cores); assert.deepEqual(b.clients, newest.clients);
+    assert.deepEqual(b.info, { title: want.title, icon: new Uint8Array(32), category: want.category, orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: want.liveCount });
+    assert.equal(b.duty.length, 1, 'one shape');
+    const s = b.duty[0];
+    assert.deepEqual([s.kind, s.roundMs, s.lateJoinMs, s.players, s.stakesSat, s.perDay], [want.kind, want.roundMs, want.lateJoinMs, want.players, want.stakes, want.perDay]);
+    if (game === 'btc-updown-15m') assert.equal(s.roundMs, newest.roundPeriodMs, 'the market\'s period');
+    // the body reads back whole, and its encoding is the one the dev client will sign
+    const back = decodeManifest(encodeManifest({ ...b, signature: new Uint8Array(64) }));
+    assert.deepEqual(back.info, b.info); assert.deepEqual(back.duty, b.duty);
+    assert.equal(toHex(manifestBodyId(back)), toHex(manifestBodyId(b)));
+  });
+}
