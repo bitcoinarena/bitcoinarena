@@ -9,7 +9,7 @@ import { RoundPosting } from './RoundPosting.jsx';
 
 /** Each warning kind in the owner's words. */
 export const KIND = Object.freeze({ 'missed seatings': 'Missed draws', 'losing brackets': 'Bond below the minimum', 'near the floor': 'Bond at the minimum',
-  'falling share': 'Your share is shrinking', 'address changed': 'Address changed' });
+  'falling share': 'Your share is shrinking', 'address changed': 'Address changed', unreachable: 'Not reachable from outside' });
 const n = (x) => Number(x).toLocaleString('en-US');
 const pct = (x) => (typeof x === 'number' ? `${(x * 100).toFixed(1)} %` : '-');
 /** The seat's missed-draw warning first, then the standing's. */
@@ -37,12 +37,16 @@ export class StandingPanel extends React.Component {
         <div className="row"><span>Bond</span><b>{st.ownBondSats === null ? 'not in the census yet' : `${n(st.ownBondSats)} sat`}</b></div>
         <div className="row"><span>Your share of all bonds</span><b>{pct(st.ownWeight)}</b></div>
         <div className="row"><span>Recent rounds your bond qualified for</span><b>{st.bracketsServed.eligible} of {st.bracketsServed.of}</b></div>
+        {st.draws && st.draws.of ? <div className="row"><span>Of those, rounds the draw picked your node for</span><b>{st.draws.drawn} of {st.draws.of}</b></div> : null}
+        {/* kanban #3932: both counts in plain words */}
+        {st.explained ? <><p className="sub">{st.explained.brackets}</p><p className="sub">{st.explained.draws}</p></> : null}
         <div className="row"><span>Bond compared with the minimum most rounds ask</span><b>{typeof st.headroom === 'number' ? `${st.headroom.toFixed(2)}× of ${n(st.commonBondMinSats)} sat` : '-'}</b></div>
         {min && min.inForce !== null ? <div className="row"><span>Network minimum bond now</span><b>{n(min.inForce)} sat{min.pending
           ? ` · rising to ${n(min.pending.value)} sat at block ${min.pending.effectiveAt} if it holds (notice ${min.noticeBlocks} blocks)` : ''}</b></div> : null}
         {warns.length ? warns.map((w, i) => (
           <React.Fragment key={i}>
-            <p className={w.urgent ? 'err' : 'sub'}><b>{KIND[w.kind] || w.kind}</b>: {w.says}</p>
+            <p className={w.urgent ? 'err' : 'sub'}><b>{KIND[w.kind] || w.kind}</b>: {w.fix ? w.says.replace(/ Fix \(.*$/, '') : w.says}</p>
+            {w.fix ? <ol className="sub">{w.fix.steps.map((x, j) => <li key={j}>{x}</li>)}</ol> : null}
             {w.update ? <p className="sub">Step out until it is fixed: <code>{w.update}</code></p> : null}
           </React.Fragment>))
           : <p className="sub ok">No warning: this node shows up when drawn, and its bond is above the safety margin.</p>}
@@ -50,5 +54,53 @@ export class StandingPanel extends React.Component {
         <RoundPosting api={this.props.api} initial={this.props.initialDuty} />
       </div>
     );
+  }
+}
+
+/**
+ * NOT REACHABLE FROM OUTSIDE (kanban #3932, spec ruling 2026-11-28 point 3): the node's own check (GET /owner/standing reach) said the network
+ * cannot reach it - red, the fix steps for its kind of address, and one button: step out until fixed (the serving = false update, one
+ * transaction, its fee read first from POST /owner/serving without post). Stepped out: the button back. Nothing while it is reached.
+ */
+export class OutsideReach extends React.Component {
+  constructor(props) { super(props); this.state = { standing: null, plan: null, busy: false, said: null, error: null, ...(props.initial || {}) }; }
+  async componentDidMount() {
+    if (this.state.standing || !this.props.api) return;
+    try {
+      const standing = await this.props.api.get('/owner/standing');
+      this.setState({ standing });
+      const w = standing && standing.reach && standing.reach.warning;
+      if (this.props.onUnreachable) this.props.onUnreachable(!!w, standing);
+      if ((w && !standing.steppedOut) || standing.steppedOut) await this.plan(!standing.steppedOut ? false : true);
+    } catch (e) { this.setState({ error: e.message }); }
+  }
+  async plan(serving) {
+    if (!this.props.api.post || !this.props.api.signed) return;
+    let r; try { r = await this.props.api.post('/owner/serving', await this.props.api.signed('serving', { serving })); } catch (e) { r = { ok: false, why: e.message }; }
+    this.setState({ plan: r && r.ok ? r.plan : null, said: r && r.ok ? null : (r && r.why) || null });
+  }
+  async go(serving) {
+    this.setState({ busy: true });
+    let r; try { r = await this.props.api.post('/owner/serving', await this.props.api.signed('serving', { serving, post: true })); } catch (e) { r = { ok: false, why: e.message }; }
+    this.setState({ busy: false, said: r && r.ok ? (r.update ? `Sent: ${r.update.txid}. The census takes it in about 6 blocks.` : 'Nothing to change.') : (r && r.why) || 'not sent' });
+  }
+  render() {
+    const { standing: st, plan, busy, said } = this.state;
+    if (!st) return null;
+    const w = st.reach && st.reach.warning;
+    const fee = plan && plan.feeSats ? ` (one transaction, fee about ${Number(plan.feeSats).toLocaleString('en-US')} sat)` : ' (one transaction)';
+    if (st.steppedOut) return (
+      <div className="card"><p className="sub"><b>Stepped out</b>{st.steppedOutBy === 'auto' ? ' by the node (auto_step_out)' : ''}: not in the census, not drawn, not counted absent; the bond is untouched.</p>
+        <button disabled={busy} onClick={() => this.go(true)}>Serve again{fee}</button>{said ? <p className="sub">{said}</p> : null}</div>);
+    if (!w) return null;
+    return (
+      <div className="card bad">
+        <p className="err"><b>Your node cannot be reached from outside.</b> {w.says.replace(/ Fix \(.*$/, '')}</p>
+        <p className="sub">Fix ({w.fix.title}):</p>
+        <ol className="sub">{w.fix.steps.map((x, j) => <li key={j}>{x}</li>)}</ol>
+        <button disabled={busy} onClick={() => this.go(false)}>Step out until fixed{fee}</button>
+        {st.autoStepOut ? <p className="sub">auto_step_out is on: the node steps out by itself after 6 hours of failures from 3 peers.</p> : null}
+        {said ? <p className="sub">{said}</p> : null}
+      </div>);
   }
 }

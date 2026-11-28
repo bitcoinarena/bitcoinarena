@@ -9698,10 +9698,10 @@
  {
   "method": "GET",
   "path": "/reach-probe",
-  "params": "?node=<64 hex>",
+  "params": "?node=<64 hex>[&url=<https address>]",
   "auth": "none",
   "returns": "200 JSON {ok, node, census, announced, results:[{url, from, reached, ms, kind?, status?}]}; 400; 404; 429",
-  "purpose": "Can the network reach this node? The owner page's \"Check my node\" asks three seats. The seat dials only the addresses it holds for that node key (its census advert endpoints and the node's newest address announcement, each held to the peer address rules), asks GET /identity there and says per address whether that key answered, how long it took, and if not, why: dns, tls, timeout, refused, blocked, http (with the status), other-node, connect. It never says what the address sent. A node's answer is kept 30 s; at most 6 fresh checks a minute per address, 30 in all (kanban #3798).",
+  "purpose": "Can the network reach this node? The owner page's \"Check my node\" asks three seats. The seat dials only the addresses it holds for that node key (its census advert endpoints and the node's newest address announcement, each held to the peer address rules), asks GET /identity there and says per address whether that key answered, how long it took, and if not, why: dns, tls, timeout, refused, blocked, http (with the status), other-node, connect. It never says what the address sent. A node's answer is kept 30 s; at most 6 fresh checks a minute per address, 30 in all (kanban #3798). With &url= the seat dials that one address instead (kanban #3932: a node not in any census yet, its installer's outside check): only an address a node may have at all (https, a public name, port 443 or a Funnel port on *.ts.net), held to the same peer rules and limits.",
   "audience": "player/page",
   "line": 11206,
   "summary": "Visit a node at the addresses this seat holds for it",
@@ -9869,6 +9869,48 @@
   "audience": "operator/monitoring",
   "line": 9858,
   "summary": "Change the node's advertised roles",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "Owner-signed request {pubkey, action:\"liquidity/new-address\", args {}, atMs, sig} (BIP-340 over [node, action, args, atMs], within 2 min, once) or a Nostr kind 27235 event."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok:true, address:\"tb1p…\"}."
+   },
+   {
+    "status": "401",
+    "contentType": "application/json",
+    "description": "Not signed by the owner."
+   },
+   {
+    "status": "501",
+    "contentType": "application/json",
+    "description": "This node runs no liquidity provider service."
+   },
+   {
+    "status": "502",
+    "contentType": "application/json",
+    "description": "The provider service did not answer or failed."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "owner",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/owner/serving",
+  "params": "body JSON signed request, action \"serving\", args {serving: true|false, post}",
+  "auth": "owner's signed JSON request {pubkey, action, args, atMs, sig} (BIP-340 over [node, action, args, atMs], within 2 min, once) or a Nostr kind 27235 event; key must be the claimed owner",
+  "returns": "200 JSON {ok, plan{serving, feeSats, haveSats}, update{txid}|null, unchanged}; 400 {ok:false, why} (no bond, no address, the wallet too small); 401 not the owner; 501 not an installed node",
+  "purpose": "Step out until fixed, and back (kanban #3932): the advertisement update with serving = false (the node leaves the census from its next step: not drawn, not counted absent, bond untouched) or serving = true, one transaction from the node wallet. Without post only the plan with its fee. The owner page offers it on the red banner when other nodes cannot reach this node.",
+  "audience": "operator/monitoring",
+  "summary": "Step out of the census (serving = false) or back",
   "query": [],
   "body": {
    "contentType": "application/json",

@@ -12,7 +12,15 @@
 // guard (dial-guard.js: a name resolving to a private address fails). One fixed path, no redirect followed, at most 64 bytes read, and the
 // answer says only reached / kind / HTTP status / ms - never what the address sent. At most PROBE_PER_MINUTE fresh probes per asking address,
 // PROBE_ALL_PER_MINUTE in all; a node's answer is kept PROBE_KEEP_MS and shared by everyone asking meanwhile.
+//
+// AN ADDRESS NOT HELD YET (kanban #3932: a node newly installed is in no census and its announcement is refused until it is, so a seat holds
+// no address for its key - the installer could only test its tunnel from the machine itself, where a Tailscale name resolves inside the
+// tailnet and passes while nothing outside reaches it): `&url=<address>` names ONE address to dial for the key. Only an address a node may
+// have at all (address-rules.js addressRefusal: https, a public name, port 443 or a Funnel port on *.ts.net) and that passes the peer rule
+// and the dial guard - no port to scan, no private host. The same rate limits, the same answer (reached / kind / status / ms), kept per
+// key and address.
 import { canonicalAddress, askerAddress } from './reach-check.js';
+import { addressRefusal } from './address-rules.js';
 
 export const PROBE_TIMEOUT_MS = 8000;
 export const PROBE_PER_MINUTE = 6;
@@ -104,32 +112,38 @@ export async function probeOne(url, node, { fetchFn = fetch, timeoutMs = PROBE_T
 export function createReachProbe({ targetsOf, refusal = () => null, probe = probeOne, nowMs = () => Date.now(), env = process.env, region = seatRegion(env) } = {}) {
   const asks = new Map(), kept = new Map(), running = new Map();
   let all = [];
-  return async function reachProbe(req, nodeParam) {
+  return async function reachProbe(req, nodeParam, urlParam = null) {
     const node = String(nodeParam || '').toLowerCase();
     if (!KEY.test(node)) return { status: 400, body: { ok: false, why: 'GET /reach-probe?node=<64 hex>' } };
+    const asked = urlParam === null || urlParam === undefined || urlParam === '' ? null : String(urlParam).trim().replace(/\/+$/, '');
+    if (asked !== null) {   // kanban #3932
+      const no = addressRefusal(asked) || refusal(asked);
+      if (no) return { status: 400, body: { ok: false, node, why: (no && no.why) || String(no) } };
+    }
+    const keyOf = asked === null ? node : `${node} ${norm(asked)}`;
     const now = nowMs();
-    const k = kept.get(node);
+    const k = kept.get(keyOf);
     if (k && now - k.at < PROBE_KEEP_MS) return { status: 200, body: { ...k.body, keptMs: now - k.at } };
-    if (running.has(node)) return { status: 200, body: await running.get(node) };
+    if (running.has(keyOf)) return { status: 200, body: await running.get(keyOf) };
     const ip = canonicalAddress(askerAddress(req, { env }));
     const recent = (asks.get(ip) || []).filter((t) => now - t < 60000);
     if (recent.length >= PROBE_PER_MINUTE) return { status: 429, body: { ok: false, why: `at most ${PROBE_PER_MINUTE} checks a minute` } };
     all = all.filter((t) => now - t < 60000);
     if (all.length >= PROBE_ALL_PER_MINUTE) return { status: 429, body: { ok: false, why: 'this seat is busy with checks: ask another one' } };
-    let held; try { held = (await targetsOf(node)) || {}; } catch { held = {}; }
+    let held; try { held = asked === null ? (await targetsOf(node)) || {} : {}; } catch { held = {}; }
     const census = (held.census || []).map(String), announced = held.announced ? String(held.announced) : null;
-    const targets = probeTargets({ census, announced, refusal });
+    const targets = asked === null ? probeTargets({ census, announced, refusal }) : [{ url: asked, from: ['asked'] }];
     if (!targets.length) return { status: 404, body: { ok: false, node, census, announced, why: 'this seat holds no address for that node' } };
     recent.push(now); asks.set(ip, recent); all.push(now);
     if (asks.size > 10000) for (const [a, v] of asks) if (!v.some((t) => now - t < 60000)) asks.delete(a);
     const job = (async () => {
       const results = await Promise.all(targets.map(async (t) => ({ ...t, ...(await probe(t.url, node)) })));
       const body = { ok: true, node, census, announced, results, atMs: nowMs(), ...(region ? { region } : {}) };   // kanban #3890
-      kept.set(node, { at: nowMs(), body });
+      kept.set(keyOf, { at: nowMs(), body });
       if (kept.size > 1000) kept.delete(kept.keys().next().value);
       return body;
     })();
-    running.set(node, job);
-    try { return { status: 200, body: await job }; } finally { running.delete(node); }
+    running.set(keyOf, job);
+    try { return { status: 200, body: await job }; } finally { running.delete(keyOf); }
   };
 }

@@ -84,7 +84,7 @@ export class OwnerArea extends React.Component {
           {sec('services', <><h2>Services</h2>
             <h3 className="sh">Address</h3><Place id="address" /><Place id="services" /></>)}
           {/* CHECK MY NODE (kanban #3798): drawn by ReachCheckPanel */}
-          {sec('check', <><h2>Check my node</h2><Place id="reach-check" /></>)}
+          {sec('check', <><h2>Check my node</h2><Place id="outside-reach" className={null} /><Place id="reach-check" /></>)}
           {sec('apps', <><h2>Apps</h2>
             <div className="card" id="store"><h3>On this node</h3><Place id="installed" className={null} /><h3>Found on the network</h3><Place id="netfound" className={null} /></div>
             <h3 className="sh">Network</h3><div className="card" id="nets">

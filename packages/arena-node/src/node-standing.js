@@ -71,3 +71,24 @@ export function endpointWarning({ advertised, serving }) {
   return { kind: 'address changed', urgent: true, advertised: String(advertised), serving: String(serving),
     says: `this node answers at ${serving}, but its advertisement names ${advertised}: players and other nodes look for it there and cannot reach it. Keep a stable address, or post an advertisement update naming the new one` };
 }
+
+/**
+ * THE TWO COUNTS IN PLAIN WORDS (kanban #3932, the owner 2026-11-28: an outside node "in census, serving, never drawn" - its operator saw
+ * "qualified for 60 of 60" and no draw, and nothing said why). `bracketsServed` { eligible, of }, `draws` { drawn, of } over the same rounds,
+ * `reach` reach-self.js's view or null. Answers { brackets, draws } - one or two sentences each.
+ */
+export function standingExplained({ bracketsServed, draws = null, reach = null }) {
+  const e = bracketsServed ? bracketsServed.eligible : 0, of = bracketsServed ? bracketsServed.of : 0;
+  const brackets = !of ? 'No round read yet: the count starts with the next rounds this node holds.'
+    : `Of the ${of} newest rounds this node holds, ${e} had it in their census: its bond was matured and at least the round's minimum bond (bond_min), and its advertisement said serving. `
+      + (e < of ? 'A round it did not qualify for asked a higher minimum bond than this node\'s, or ran before the bond counted.' : 'It qualified for every one.');
+  let drawsText = 'Draws are counted once rounds are read.';
+  if (draws && draws.of) {
+    const d = draws.drawn;
+    drawsText = `Of those rounds, the draw picked this node for ${d}. The draw is random, weighted by bond, among the nodes the seats see up: a small bond is drawn rarely, but never in many rounds is not chance. `
+      + (reach && reach.state === 'unreachable' ? 'This node is not reachable from outside right now (see the warning): seats that cannot reach it do not see it up, so it is not drawn.'
+        : d === 0 && e >= 20 ? 'Never drawn while qualified: check that the network reaches it (Check my node; "never drawn" in the operator FAQ) - a node the seats cannot reach is not seen up and not drawn.'
+          : 'Not drawn for a while: check that the network reaches it (Check my node).');
+  }
+  return { brackets, draws: drawsText };
+}
