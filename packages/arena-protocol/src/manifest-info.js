@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A GAME SAYS WHAT IT IS AND WHICH ROUNDS IT WANTS, IN ITS SIGNED MANIFEST (§25A.2, §25A.4, §25A.9 (1); kanban #3924 step 1, #3966).
+//
+// INFO (marker 0x0C): "No game is named in the page's code. Title, icon, category, screen orientation, whether older versions stay
+// selectable, and how live counts are summed are fields of the manifest's signed `info`. A game the page has never heard of renders from
+// its `info` alone." So:
+//     title         1..64 characters, what the tile says (game_name stays the game's machine name)
+//     icon          the 32-byte hash of one of the manifest's clients (the file its hoster serves), or 32 zero bytes: none
+//     category      0..32 of a-z, 0-9 and "-" (empty: none); a label, never a rule
+//     orientation   ANY 0, LANDSCAPE 1, PORTRAIT 2
+//     olderSelectable  whether a player may still pick an older version of the game (false: the newest only, as the page does now)
+//     liveCount     how a tile's live numbers are summed: VERSION 0 (this version's rounds only), GAME 1 (every version of the game -
+//                   the same game_name under the same developer key)
+// The description, website and tip address stay beside the manifest (game-info.js): they are signed for a game id and change without one.
+//
+// THE DUTY TEMPLATE (marker 0x0D): "A game's round shapes are in its manifest ... a manifest without it gets no duty rounds", each shape
+//     kind          SERIES 1 (a replayed game's rounds back to back), TABLE_GRID 2 (a head-to-head game's tables), MARKET_PERIOD 3 (an
+//                   attested game's rounds, one each period) - the kind is the game's result type's, never another's
+//     roundMs       a round's length (a series or market: its period; a grid: one table's slot), 1 s .. 1 day
+//     entryMs       how long its entry is open, 1 s .. roundMs
+//     lateJoinMs    0 or 45 s (§25A.4: "late join 0 or 45 s")
+//     players       a table's players (TABLE_GRID: 2 .. H2H_PLAYERS_MAX, and the manifest's own `players`); 0 for the other kinds
+//     stakesSat     the stakes offered, 1..4, ascending, each once, each a bracket of §5A.10's table: 0 (free), 10, 100, 1,000 sat
+//     perDay        how many a day, 1 .. 1440 (a series or market: no more than a day holds back to back)
+// The poster writes exactly these (step #3970); network-wide values (slots, threshold, bond minimum, protocol version) are never here.
+//
+// BOTH ARE 2.0's (kanban #3921): a manifest naming either requires protocol version 40 (TWO_ZERO_VERSION) or later, so its rounds are 2.0
+// rounds only. A 1.9 node cannot read the manifest at all (trailing bytes after its last marker) and hosts none of it; every manifest
+// without them keeps its bytes and its game id.
+import { TWO_ZERO_VERSION } from './constants.js';
+import { protocolVersionName } from './protocol-version.js';
+
+export const INFO_MARKER = 0x0c;
+export const DUTY_MARKER = 0x0d;
+export const INFO_TITLE_MAX = 64;
+export const INFO_CATEGORY_MAX = 32;
+export const ORIENTATION = Object.freeze({ ANY: 0, LANDSCAPE: 1, PORTRAIT: 2 });
+export const LIVE_COUNT = Object.freeze({ VERSION: 0, GAME: 1 });
+export const DUTY_KIND = Object.freeze({ SERIES: 1, TABLE_GRID: 2, MARKET_PERIOD: 3 });
+/** The result type each kind belongs to (manifest.js RESULT_TYPE: REPLAY 1, ATTESTED 2, HEAD_TO_HEAD 3). */
+const DUTY_KIND_RESULT = Object.freeze({ [DUTY_KIND.SERIES]: 1, [DUTY_KIND.TABLE_GRID]: 3, [DUTY_KIND.MARKET_PERIOD]: 2 });
+export const DUTY_SHAPES_MAX = 8;
+export const DUTY_STAKES_MAX = 4;
+/** §5A.10's brackets, in sat: play money, then the table's three fixed rows. */
+export const DUTY_STAKE_BRACKETS_SAT = Object.freeze([0n, 10n, 100n, 1000n]);
+export const DUTY_LATE_JOIN_MS = Object.freeze([0, 45000]);
+export const DUTY_PER_DAY_MAX = 1440;
+const INFO_DAY_MS = 86400000n;
+const INFO_CATEGORY = /^([a-z0-9][a-z0-9-]{0,31})?$/;
+const infoIs32 = (b) => b instanceof Uint8Array && b.length === 32;
+const infoSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const infoNameOf = (v, r) => Object.keys(r).find((k) => r[k] === v);
+const infoTwoZero = (m, what) => (Number.isInteger(m && m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION ? null
+  : `a manifest with ${what} requires protocol version ${protocolVersionName(TWO_ZERO_VERSION)} or later (kanban #3921): no 1.9 node hosts it`);
+
+/** Does the info fit its manifest? { ok } or { ok: false, why }. */
+export function infoFits(info, m) {
+  if (!info || typeof info !== 'object') return { ok: false, why: 'a game\'s info is an object' };
+  if (typeof info.title !== 'string' || info.title.trim().length < 1 || info.title.length > INFO_TITLE_MAX || info.title !== info.title.trim())
+    return { ok: false, why: `a game's title is 1 to ${INFO_TITLE_MAX} characters, with no space at either end` };
+  if (!infoIs32(info.icon)) return { ok: false, why: 'a game\'s icon is named by a 32-byte client hash (32 zero bytes: none)' };
+  if (!info.icon.every((x) => x === 0) && !(Array.isArray(m && m.clients) && m.clients.some((c) => infoIs32(c) && infoSame(c, info.icon))))
+    return { ok: false, why: 'a game\'s icon is one of its manifest\'s clients: a file nobody signed is never shown as its picture' };
+  if (typeof info.category !== 'string' || !INFO_CATEGORY.test(info.category))
+    return { ok: false, why: `a game's category is empty or 1 to ${INFO_CATEGORY_MAX} of a-z, 0-9 and "-", starting with a letter or digit` };
+  if (!infoNameOf(info.orientation, ORIENTATION)) return { ok: false, why: `orientation ${info.orientation} is not one of ANY 0, LANDSCAPE 1, PORTRAIT 2` };
+  if (typeof info.olderSelectable !== 'boolean') return { ok: false, why: 'whether older versions stay selectable is true or false' };
+  if (!infoNameOf(info.liveCount, LIVE_COUNT)) return { ok: false, why: `live count ${info.liveCount} is not one of VERSION 0, GAME 1` };
+  const v = infoTwoZero(m, 'signed info');
+  return v ? { ok: false, why: v } : { ok: true };
+}
+
+/** Does the duty template fit its manifest? { ok } or { ok: false, why }. */
+export function dutyFits(duty, m) {
+  if (!Array.isArray(duty) || duty.length < 1 || duty.length > DUTY_SHAPES_MAX) return { ok: false, why: `a duty template names 1 to ${DUTY_SHAPES_MAX} shapes` };
+  for (let i = 0; i < duty.length; i++) {
+    const s = duty[i], at = `duty shape ${i}`;
+    if (!s || typeof s !== 'object') return { ok: false, why: `${at} is an object` };
+    if (!infoNameOf(s.kind, DUTY_KIND)) return { ok: false, why: `${at}: kind ${s.kind} is not one of SERIES 1, TABLE_GRID 2, MARKET_PERIOD 3` };
+    if (!m || DUTY_KIND_RESULT[s.kind] !== m.resultType) return { ok: false, why: `${at}: a ${infoNameOf(s.kind, DUTY_KIND)} is not a shape of this game's result type ${m && m.resultType}` };
+    if (typeof s.roundMs !== 'bigint' || s.roundMs < 1000n || s.roundMs > INFO_DAY_MS) return { ok: false, why: `${at}: a round is 1 s to 1 day long (a BigInt of ms)` };
+    if (typeof s.entryMs !== 'bigint' || s.entryMs < 1000n || s.entryMs > s.roundMs) return { ok: false, why: `${at}: the entry is open 1 s to the round's length (a BigInt of ms)` };
+    if (!DUTY_LATE_JOIN_MS.includes(s.lateJoinMs)) return { ok: false, why: `${at}: late join is 0 or 45000 ms` };
+    if (s.kind === DUTY_KIND.TABLE_GRID) {
+      if (!Number.isInteger(s.players) || s.players !== m.players) return { ok: false, why: `${at}: a table seats the game's ${m.players} players` };
+    } else if (s.players !== 0) return { ok: false, why: `${at}: only a table grid names its players (0 here)` };
+    if (s.kind === DUTY_KIND.MARKET_PERIOD && typeof m.roundPeriodMs === 'bigint' && m.roundPeriodMs > 0n && s.roundMs !== m.roundPeriodMs)
+      return { ok: false, why: `${at}: a market's round is its manifest's period, ${m.roundPeriodMs} ms` };
+    if (!Array.isArray(s.stakesSat) || s.stakesSat.length < 1 || s.stakesSat.length > DUTY_STAKES_MAX) return { ok: false, why: `${at}: 1 to ${DUTY_STAKES_MAX} stakes are offered` };
+    for (let j = 0; j < s.stakesSat.length; j++) {
+      const k = s.stakesSat[j];
+      if (typeof k !== 'bigint' || !DUTY_STAKE_BRACKETS_SAT.includes(k)) return { ok: false, why: `${at}: a stake is a bracket of §5A.10 (0, 10, 100 or 1000 sat, a BigInt)` };
+      if (j > 0 && !(s.stakesSat[j - 1] < k)) return { ok: false, why: `${at}: the stakes ascend, each once` };
+    }
+    if (!Number.isInteger(s.perDay) || s.perDay < 1 || s.perDay > DUTY_PER_DAY_MAX) return { ok: false, why: `${at}: 1 to ${DUTY_PER_DAY_MAX} a day` };
+    if (s.kind !== DUTY_KIND.TABLE_GRID && BigInt(s.perDay) * s.roundMs > INFO_DAY_MS) return { ok: false, why: `${at}: ${s.perDay} rounds of ${s.roundMs} ms do not fit one day back to back` };
+  }
+  const v = infoTwoZero(m, 'a duty template');
+  return v ? { ok: false, why: v } : { ok: true };
+}
+
+export function writeInfo(w, info) {
+  w.u8(INFO_MARKER); w.str(info.title); w.bytes32(info.icon); w.str(info.category);
+  w.u8(info.orientation); w.u8(info.olderSelectable ? 1 : 0); w.u8(info.liveCount);
+}
+/** Reads the info after its marker (the caller took the marker). A flag byte other than 0 or 1 is refused: one encoding per info. */
+export function readInfo(r) {
+  const info = { title: r.str(), icon: r.bytes32(), category: r.str(), orientation: r.u8() };
+  const older = r.u8();
+  if (older > 1) throw new Error('whether older versions stay selectable is the byte 0 or 1');
+  info.olderSelectable = older === 1;
+  info.liveCount = r.u8();
+  return info;
+}
+
+export function writeDuty(w, duty) {
+  w.u8(DUTY_MARKER);
+  w.vec(duty, (s, ww) => { ww.u8(s.kind); ww.u64(s.roundMs); ww.u64(s.entryMs); ww.u32(s.lateJoinMs); ww.u8(s.players);
+    ww.vec(s.stakesSat, (k, w3) => w3.u64(k)); ww.u16(s.perDay); });
+}
+export function readDuty(r) {
+  return r.vec((rr) => ({ kind: rr.u8(), roundMs: rr.u64(), entryMs: rr.u64(), lateJoinMs: rr.u32(), players: rr.u8(),
+    stakesSat: rr.vec((r3) => r3.u64()), perDay: rr.u16() }));
+}
+
+/** The info and duty template as JSON carries them (hex, decimal strings), or null for a manifest without them. */
+export const infoJson = (info) => (info ? { title: info.title, icon: [...info.icon].map((x) => x.toString(16).padStart(2, '0')).join(''), category: info.category,
+  orientation: infoNameOf(info.orientation, ORIENTATION), olderSelectable: info.olderSelectable, liveCount: infoNameOf(info.liveCount, LIVE_COUNT) } : null);
+export const dutyJson = (duty) => (duty ? duty.map((s) => ({ kind: infoNameOf(s.kind, DUTY_KIND), roundMs: String(s.roundMs), entryMs: String(s.entryMs),
+  lateJoinMs: s.lateJoinMs, players: s.players, stakesSat: s.stakesSat.map(String), perDay: s.perDay })) : null);
