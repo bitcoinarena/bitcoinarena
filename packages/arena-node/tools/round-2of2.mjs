@@ -134,8 +134,11 @@ export const runTicksAt = (startMs) => (BigInt(startMs) >= RUN_82_FROM_MS ? RUN_
  */
 export function selfSeatLeadMs({ contract, kind = {}, committee }) {
   if (kind.committeeAtMs !== undefined || kind.entryCloseAtMs !== undefined) return 0n;
-  return hasHeartbeats({ ...contract, ...(kind.fields || {}), startTimeMs: BigInt(committee) + MIN_ENTRY_WINDOW_MS })
-    ? SEATING_LEAD_MS + BEAT_LEAD_MS + 60000n : 0n;
+  const c = { ...contract, ...(kind.fields || {}), startTimeMs: BigInt(committee) + MIN_ENTRY_WINDOW_MS };
+  if (hasHeartbeats(c)) return SEATING_LEAD_MS + BEAT_LEAD_MS + 60000n;
+  // kanban #3921: a 1.9-numbered round (27..39) has no heartbeat slot since the 22 rules are 40's, but it still seats itself - its seating
+  // closes SEATING_LEAD_MS before the start as on 1.9, so it gets the same lead less the heartbeat minute
+  return Number(c.protocolVersion) >= 27 ? SEATING_LEAD_MS + 60000n : 0n;
 }
 
 export async function standUpRound({ host = '127.0.0.1', portA = 8080, portB = 8081,
