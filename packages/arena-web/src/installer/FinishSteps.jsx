@@ -211,10 +211,10 @@ export class LightningStep extends React.Component {
 }
 
 // the total the wallet must receive, and its parts when there are more than the bond and its fees
-export const PART = Object.freeze({ bond: 'bond', fees: 'fees', custodyUpdate: 'this update', advertUpdate: 'advertisement update', pegIn: 'peg-in', outside: 'outside channel', ring: 'ring channel', liquidity: 'liquidity deposit (into LND)', otherNodes: 'the other nodes (handed on from this wallet)' });
+export const PART = Object.freeze({ bond: 'bond', fees: 'fees', custodyUpdate: 'this update', advertUpdate: 'advertisement update', pegIn: 'peg-in', outside: 'outside channel', ring: 'ring channel', liquidity: 'liquidity deposit (into LND)', updates: 'fee reserve', otherNodes: 'the other nodes (handed on from this wallet)' });
 /** One line under each part of a custody deposit (the owner's playtest 2026-10-25: "more colorful", fewer words). */
 export const COVER_WHY = Object.freeze({ bond: 'locked; your node earns with it', pegIn: 'into the federation, so your gateway can pay out', ring: 'channel to the next node of your federation',
-  outside: 'channel to a well-connected Lightning node', advertUpdate: 'names your federation once it is founded', custodyUpdate: 'tells the network your node takes custody', fees: 'network fees' });
+  outside: 'channel to a well-connected Lightning node', advertUpdate: 'names your federation once it is founded', custodyUpdate: 'tells the network your node takes custody', fees: 'network fees', updates: 'stays in your node wallet: pays its next 5 advertisement updates (new games, protocols, its address)' });
 export const needText = (need, parts) => `${n(need)}${parts && Object.keys(parts).length > 2 ? ` (${Object.entries(parts).map(([k, v]) => `${PART[k] || k} ${n(v)}`).join(', ')})` : ''}`;
 export const lockText = (l) => `The bond will be locked until block ${l.maturity} - ${l.blocks} blocks from now, about ${new Date(l.estimatedMs).toUTCString()}. The block number is the rule; the date is an estimate (testnet4 makes a block about every 10 minutes). Until then the bond cannot be withdrawn. After that, you withdraw it from your owner page.`;
 /** What the deposit check found, in words; with the network's minimum for a new node when it is above the floor (§23A.3a, kanban #543). */
@@ -284,7 +284,7 @@ export class BondStep extends React.Component {
   covers() {
     const w = this.props.st.wallet || {}; const f = this.state.found;
     const parts = (f && f.parts) || w.parts || {};
-    const order = ['bond', 'pegIn', 'ring', 'outside', 'advertUpdate', 'custodyUpdate', 'liquidity', 'otherNodes', 'fees'];
+    const order = ['bond', 'pegIn', 'ring', 'outside', 'advertUpdate', 'custodyUpdate', 'liquidity', 'otherNodes', 'updates', 'fees'];
     const keys = Object.keys(parts).length ? order.filter((k) => parts[k]).concat(Object.keys(parts).filter((k) => !order.includes(k))) : [];
     if (!keys.length) return <p className="sub">Custody needs more than the bond: the peg-in, two Lightning channels and a little for the advertisement. It all stays in your node's wallet until it is needed.</p>;
     return (

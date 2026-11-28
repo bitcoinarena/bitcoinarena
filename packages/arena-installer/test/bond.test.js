@@ -34,7 +34,7 @@ test('the bond: two transactions, the census reads the second as this node\'s te
   const seed = new Uint8Array(32).fill(9);
   const w = walletOf(seed);
   const nodeSecret = new Uint8Array(32).fill(3);
-  const coins = [{ txid: 'ae7909350adbc9948f59cb2787a4db003d3dea69f6e117025a8a8ebeac18fa6d', vout: 1, sats: 30000 }, { txid: '11'.repeat(32), vout: 0, sats: 30000 }];
+  const coins = [{ txid: 'ae7909350adbc9948f59cb2787a4db003d3dea69f6e117025a8a8ebeac18fa6d', vout: 1, sats: 30000 }, { txid: '11'.repeat(32), vout: 0, sats: 45000 }];   // kanban #3936: 15,000 sat more, the fee reserve the bond leaves in the wallet
   const b = buildBond({ wallet: w, nodeSecret, coins, tip: 156900, operatorId: 'op-test', roles: ['verify', 'settlement'], endpoint: 'https://node.example.com', payoutPubkey: payoutKeyOf(seed), nowMs: 1792300000000 });
   assert.equal(b.maturity, 156900 + 1 + BOND_SLACK_BLOCKS + 144, 'a day of slack to confirm in');
   assert.equal(b.bondSats, BOND_MIN_SATS);

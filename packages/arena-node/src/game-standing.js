@@ -68,3 +68,24 @@ export function gameStanding({ served = [], entry = null, speaks = [], live = nu
   }
   return { games, warnings };
 }
+
+/**
+ * AN ADVERTISEMENT UPDATE THE NODE WALLET CANNOT PAY (kanban #3936): the installer state's `advertUnpaid` (change-roles.js noteUnpaid) and the
+ * per-game standing -> the owner page's red warning: the share of the network's open rounds this node is left out of until it is paid (the
+ * games it serves that the advertisement does not name, or whose protocol it does not declare), the amount to send and the address. Answers
+ * { warning, missedShare } or null when nothing is unpaid.
+ */
+export function unpaidWarning(unpaid, games = []) {
+  if (!unpaid || !unpaid.deposit) return null;
+  const left = (games || []).filter((g) => g.hosted && g.eligible !== true && typeof g.share === 'number');
+  const known = (games || []).some((g) => typeof g.share === 'number');
+  const missedShare = known ? left.reduce((t, g) => t + g.share, 0) : null;
+  const send = Number(unpaid.suggestSats || unpaid.sendSats || ADVERT_UPDATE_TOPUP_SATS);
+  const share = missedShare === null ? 'an unknown share' : pct(missedShare);
+  const what = unpaid.kind === 'games' ? 'the advertisement update that names its new games and protocols' : `its advertisement update (${unpaid.kind})`;
+  return { missedShare, warning: { kind: 'advertisement update unpaid', urgent: true, missedShare, sendSats: String(send), deposit: unpaid.deposit,
+    haveSats: unpaid.haveSats ?? null, needSats: unpaid.needSats ?? null, sinceMs: unpaid.sinceMs ?? null,
+    says: `Your node is not eligible for ${share} of the rounds until you send ${send.toLocaleString('en-US')} sat to ${unpaid.deposit}: `
+      + `its wallet holds ${Number(unpaid.haveSats || 0).toLocaleString('en-US')} sat and cannot pay ${what}${unpaid.needSats ? ` (${Number(unpaid.needSats).toLocaleString('en-US')} sat)` : ''}. `
+      + 'The node tries again every 5 minutes and sends it as soon as the coins arrive; the census takes it about 6 blocks later.' } };
+}
