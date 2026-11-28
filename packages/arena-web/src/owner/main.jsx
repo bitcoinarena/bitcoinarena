@@ -14,6 +14,7 @@ import { CustodyPanel, LiquidityPanel } from './CustodyPanels.jsx';
 import { StandingPanel, OutsideReach } from './StandingPanel.jsx';
 import { UptimePanel } from '../dashboard/Uptime.jsx';
 import { ReleasePanel } from './ReleasePanel.jsx';
+import { PublishersPanel } from './PublishersPanel.jsx';
 import { AppsPanel } from './AppsPanel.jsx';
 import { NetworkAppsPanel } from './NetworkAppsPanel.jsx';
 import { NetworkPanel } from './NetworkPanel.jsx';
@@ -69,6 +70,8 @@ export function mountUptime(element, { api, initial, onBelow } = {}) { const roo
 export function mountOutsideReach(element, { api, initial, onUnreachable } = {}) { const root = createRoot(element); root.render(<OutsideReach api={api} initial={initial} onUnreachable={onUnreachable} />); return root; }   // kanban #3932
 export function mountStanding(element, { api, initial, onMissed } = {}) { const root = createRoot(element); root.render(<StandingPanel api={api} initial={initial} onMissed={onMissed} />); return root; }
 export function mountRelease(element, { api, initial, onNewer } = {}) { const root = createRoot(element); root.render(<ReleasePanel api={api} initial={initial} onNewer={onNewer} />); return root; }
+// THE RELEASE PUBLISHERS THIS NODE TRUSTS (kanban #3929): `act(op)` one signed change, `onAsk(open)` the question still open on a node from before the list
+export function mountPublishers(element, { api, act, initial, onAsk } = {}) { const root = createRoot(element); root.render(<PublishersPanel api={api} act={act} initial={initial} onAsk={onAsk} />); return root; }
 export function mountApps(element, { api, initial } = {}) { const root = createRoot(element); root.render(<AppsPanel api={api} initial={initial} />); return root; }
 export function mountNetworkApps(element, { api, client, onChanged } = {}) { const root = createRoot(element); root.render(<NetworkAppsPanel api={api} client={client} onChanged={onChanged} />); return root; }
 export function mountNetwork(element, { api, client } = {}) { const root = createRoot(element); root.render(<NetworkPanel api={api} client={client} />); return root; }

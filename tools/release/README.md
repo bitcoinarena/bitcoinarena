@@ -55,6 +55,53 @@ A threshold below 2 is refused. The next release's code should pin the new set t
 
 `sign.sh <dir> <key.pem> [file]` only runs `sign-part.mjs` (one key; it has no default key path any more).
 
+## Release publishers (kanban #3929, spec §27A.10)
+
+Bitcoin Arena is one release publisher among any number. A publisher offers software; each operator decides whose software runs on
+his node; the bonded nodes decide which rules apply (a protocol version by census support, a game config by the ballot) - never a
+publisher, and never a height, date or flag compiled into a release.
+
+**A publisher is a key set:** 2..16 distinct Ed25519 keys and a threshold >= 2. Its id is
+`SHA-256("arena-release-publisher/1" || JSON.stringify({ seq: 0, threshold, keys: <sorted lower-case hex> }))` - the hash of its
+first set. A rotation (`KEYSET-<seq>.json`, signed by the threshold of the current set, as in the section above) keeps the id. Bitcoin
+Arena's id is `519ec93e10cef54a8a53a7a8a982820eeb3d4932e470cef4d3d977bbc94c228b` (the pinned 2-of-3 set).
+
+**Become a publisher:**
+
+1. Build reproducibly: `tools/release/build-release.sh <version> <os> <arch> out` from a tagged commit, so anyone can rebuild your
+   assets and compare their SHA-256 with your `SHA256SUMS`.
+2. Make your keys, one per holder, each on his own machine (`node tools/release/sign-part.mjs --encrypt <plain pem> <out pem>`
+   keeps a key behind a passphrase). Only the public keys leave the machines.
+3. Publish your string and id where your users can compare them:
+
+       node tools/release/publisher.mjs --name "<name>" --threshold 2 --key <hex> --key <hex> [--key <hex>] --source https://<you>/latest.json
+       node tools/release/publisher.mjs --show <arena-publisher:...>     what a string names
+
+4. Sign each release: every key holder runs `node tools/release/sign-part.mjs SHA256SUMS <his pem>`; you combine and check as a node
+   does, against your own set (no key 1 and no `SHA256SUMS.sig` for old updaters - those belong to Bitcoin Arena's transition):
+
+       node tools/release/combine-sigs.mjs <dir> --publisher <arena-publisher:...>
+
+   It exits 1 below your threshold. Sign `latest.json` the same way (one key is enough for an offer; the install needs the threshold).
+5. Serve `latest.json` (+ `latest.json.sig`) at the source you named, with `download` pointing at your assets, `SHA256SUMS`,
+   `SHA256SUMS.sigs` and any `KEYSET-<seq>.json`. Where a release comes from does not matter: the signatures decide.
+
+**An operator adds or removes a publisher** on the owner page (Updates, Release publishers): paste its string - the page shows the id it
+hashes to before it is added - then Follow it to take its updates automatically. Remove takes effect at once and leaves the running
+software alone. The list is `<home>/release-publishers.json` (`arena-release-publishers/1`; another path with `release_publishers=` in
+`arena.conf`):
+
+    { "format": "arena-release-publishers/1", "follow": "<id or null>", "auto_update": true,
+      "publishers": [ { "id": "<64 hex>", "name": "<label>", "genesis": { "threshold": 2, "keys": [...] },
+                        "keyset": { "seq": 0, "threshold": 2, "keys": [...] }, "sources": ["https://.../latest.json"], "added_ms": 0 } ] }
+
+A release is installed only when the threshold of keys of ONE listed publisher's current set signed its `SHA256SUMS` (signatures of
+different publishers never add up). By itself the node installs only the followed publisher's releases, only newer ones, never a
+downgrade (`auto_update` false or `follow` null: never). `arena-install --update <asset>` takes a release of any listed publisher. The
+first install asks (neither answer preselected; headless `--trust-publisher <string or id>` / `--no-publisher`); a node installed before
+the list keeps updating from Bitcoin Arena's set as before and is asked once on its owner page. `GET /release/running` answers
+`{ version, publisher, sums }`. `advertise_up_to=<version>` in `arena.conf` holds back the protocol versions the node lists.
+
 ## Verify a release
 
 1. Check out the release's commit (the tag `v<version>` points at it).

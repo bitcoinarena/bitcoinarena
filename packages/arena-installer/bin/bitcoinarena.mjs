@@ -48,7 +48,22 @@ if (home) {
     if (c) log.tag('bitcoinarena').verbose(c.written ? `wrote ${c.written.file} and the old name ${c.written.legacy.file} for this release` : `the command was not written again: ${c.why}`);
   }
 }
-const reader = latestReleaseReader({ url: source.url, verify: sumsSigned, ttlMs: SERVICE_TTL_MS });   // kanban #765: the service's checks each read
-const code = await main(rest, { home: home || defaultHome(), name, log, deps: { latest: (own) => reader.read(own) } });
+// THE FOLLOWED PUBLISHER'S OFFER (kanban #3929, spec §27A.10): read again at every check, so a change on the owner page counts at once -
+// Bitcoin Arena's channel above (a node without the list too), another publisher's first source; its latest.json checked with that
+// publisher's current keys (one is enough for an offer; the install needs its threshold, auto-update.js)
+const { readTrust, followed, offerKeyset, BITCOIN_ARENA_ID, NO_PUBLISHER_SENTENCE } = await import('../src/release-publishers.js');
+const readers = new Map();
+const latestFor = async (own) => {
+  let c = conf;
+  try { const { readFileSync } = await import('node:fs'); const { join } = await import('node:path'); const { parseConf } = await import('../../arena-node/src/arena-conf.js');
+    c = parseConf(readFileSync(join(home || defaultHome(), 'arena.conf'), 'utf8')).values || {}; } catch { c = conf; }
+  const f = followed(readTrust(home || defaultHome(), c).trust);
+  if (!f) return { latest: null, newer: false, why: `this node follows no release publisher. ${NO_PUBLISHER_SENTENCE}` };
+  const url = f.id === BITCOIN_ARENA_ID ? source.url : (f.sources[0] || '');
+  const key = `${f.id}:${f.keyset.seq}:${url}`;
+  if (!readers.has(key)) readers.set(key, latestReleaseReader({ url, verify: (b, sg) => sumsSigned(b, sg, null, offerKeyset(f)), ttlMs: SERVICE_TTL_MS }));   // kanban #765: the service's checks each read
+  return readers.get(key).read(own);
+};
+const code = await main(rest, { home: home || defaultHome(), name, log, deps: { latest: latestFor } });
 // handles still closing close first (arena-install.mjs measured a libuv abort on Windows at an immediate exit)
 setTimeout(() => process.exit(code), process.platform === 'win32' ? 1500 : 50);

@@ -18,6 +18,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
+import { parseConf } from '../../arena-node/src/arena-conf.js';
+import { BITCOIN_ARENA, trustAnswer, trustPath, writeTrust, trustQuestion, publisherId, shortId, NO_PUBLISHER_SENTENCE } from './release-publishers.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { testConnection, TESTNET4_ELECTRUM } from './chain-test.js';
 import { newSeed, confirmPositions, checkConfirm, ownerKeyOf, nostrPubkeyHex, CONFIRM_WORDS, emergencyOf, seedOfWords, seedOfNsec, newNsec, nodeKeyOf, signNostrEvent, npubOf } from './seed.js';
@@ -32,7 +34,7 @@ import * as reachKit from './reach.js';
 import { DatabaseSync } from 'node:sqlite';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen } from './wallet.js';
 import { onchainAction, resumeOpen } from './onchain-action.js';
-import { buildBond, buildAdvertUpdate, buildSend, advertFor, lockOf, censusKeyOfNode, bondNetworkOf, BOND_MIN_SATS, EMERGENCY_IN_ADVERT, ADVERT_RESERVE_SATS } from './bond.js';
+import { buildBond, buildAdvertUpdate, buildSend, advertFor, lockOf, censusKeyOfNode, bondNetworkOf, BOND_MIN_SATS, EMERGENCY_IN_ADVERT, ADVERT_RESERVE_SATS, advertiseUpToOf } from './bond.js';
 import { installMinimum } from './install-minimum.js';
 import { writeLaunchers, installUpdater, writeCommand } from './launchers.js';
 import { setUpOwnLnd, lndReady } from './lnd-setup.js';
@@ -52,7 +54,7 @@ import { findGatewayd, configureGateway, testGateway, joinFederation } from './g
 import { signOwnerRequest, ownerEventTemplate } from '../../arena-node/src/owner.js';
 import { openStore, adoptIdentity, nodeIdentity } from '../../arena-node/src/store.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
-import { SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
+import { advertisedVersions } from '../../arena-protocol/src/constants.js';
 import { instancesChoice, instancesNote, INSTANCES_MAX, RAM_FROM } from './instances.js';
 import { INSTANCE, PORT_OFFSET } from './instance.js';
 import { QUIET } from '../../arena-node/src/log-level.js';
@@ -149,9 +151,30 @@ export function createWizard({ state, release, seatPort = reachKit.DEFAULT_NODE_
   coreKit = { detectBitcoind, diskCheck, installCore, configureCore, coreArgs, syncStatus, freeCorePorts, installProgram },
   lndKit = { installLnd, configureLnd, lndArgs, createLndWallet, testLnd, installProgram, lndFunds, lndOpenChannel, lndChannels },
   gwKit = { findGatewayd, configureGateway, testGateway, joinFederation, installProgram }, launch = writeLaunchers, nowMs = () => Date.now(), onDone = () => {}, log = () => {},
-  restartSeat = (home) => control('restart', 'node', { home }), restartTunnel = (home) => control('restart', 'tunnel', { home }), followTunnel = (home) => followTunnelNow({ home }), fundFrom = null, trace: given = QUIET }) {
+  restartSeat = (home) => control('restart', 'node', { home }), restartTunnel = (home) => control('restart', 'tunnel', { home }), followTunnel = (home) => followTunnelNow({ home }), fundFrom = null, trace: given = QUIET,
+  publisherPreset = null }) {
   // EACH STEP AND STAGE SAID AT --verbose, WITH ITS TIME; WHAT EACH STEP WAS HANDED (its field names) AND FULL ERRORS AT --debug (kanban #693)
   const trace = given.tag('wizard');
+  // THE UPDATE QUESTION (kanban #3929, spec §27A.10): asked on every first install, neither answer preselected - "Trust <name> (<id 16 hex>) as a
+  // release publisher and take its updates automatically?". Yes: that publisher added and followed, auto_update on; no: an empty list, auto
+  // update off. The answer is <home>/release-publishers.json; `publisherPreset` is the headless flag's (--trust-publisher / --no-publisher).
+  // A node installed before the list (it has a release or a service recorded and no file) is not asked here: its owner page asks once.
+  const confNow = () => { try { return parseConf(readFileSync(state.path('arena.conf'), 'utf8')).values; } catch { return {}; } };
+  const pubPath = () => trustPath(state.home, confNow());
+  const firstInstall = (s) => !existsSync(pubPath()) && !s.service && !(s.release && s.release.path);
+  const presetPublisher = publisherPreset && publisherPreset.given ? publisherPreset : null;
+  const answerPublisher = (yes, publisher = BITCOIN_ARENA) => {
+    const t = writeTrust(pubPath(), trustAnswer(!!yes, publisher || BITCOIN_ARENA, nowMs()));
+    state.save({ publisherAnswer: { yes: !!yes, id: t.follow, atMs: nowMs() } });
+    log(yes ? `updates: ${publisher.name} (${shortId(t.follow)}) trusted and followed, auto update on` : `updates: no publisher trusted. ${NO_PUBLISHER_SENTENCE}`);
+    return t;
+  };
+  const publisherView = (s) => {
+    const p = (presetPublisher && presetPublisher.publisher) || BITCOIN_ARENA;
+    const ans = s.publisherAnswer || null;
+    return { question: trustQuestion(p), name: p.name, id: publisherId(p.genesis), short: shortId(publisherId(p.genesis)), ask: !ans && firstInstall(s),
+      preset: presetPublisher ? { yes: presetPublisher.yes } : null, answer: ans ? { yes: ans.yes } : null, sentence: NO_PUBLISHER_SENTENCE, file: existsSync(pubPath()) };
+  };
   let token = b64u(32);
   const tokenUntil = nowMs() + TOKEN_MS;
   const hashOf = (sid) => createHash('sha256').update(String(sid)).digest('hex');
@@ -201,7 +224,8 @@ export function createWizard({ state, release, seatPort = reachKit.DEFAULT_NODE_
         return { address: walletOf(fromHex(state.readSecret('seed.hex'))).address, needSats: String(Object.values(parts).reduce((a, x) => a + x, 0)), parts }; })() : null,
       confirm: pendingSeed ? { positions: pendingSeed.positions } : null, confirmWords: CONFIRM_WORDS,
       // kanban #596: how many nodes on this machine, and Fedimint on a RAM disk from more than 5
-      instances: s.instances || { count: 1, ram: false }, instancesMax: INSTANCES_MAX, ramFrom: RAM_FROM };
+      instances: s.instances || { count: 1, ram: false }, instancesMax: INSTANCES_MAX, ramFrom: RAM_FROM,
+      publisher: publisherView(s) };
   };
   // THE RELEASE'S APPS (kanban #569): read once - the release folder does not change under a running wizard
   const releaseApps = (() => { try { return appsIn(release); } catch (e) { log(`apps: ${e.message}`); return []; } })();
@@ -348,6 +372,15 @@ const serviceRun = async (b) => {
     const runs = (() => { try { return nodeOf(state.home).version; } catch { return null; } })();
     let mine = null; try { mine = readFileSync(join(release, 'VERSION'), 'utf8').trim(); } catch { mine = null; }
     if (runs && mine && newerVersion(runs, mine)) return { ok: false, why: `this node runs ${runs}, newer than this installer (${mine}): Install and start would move it back to ${mine}. Run the installer of ${runs} or newer instead (bitcoinarena update keeps the node current)` };
+    // THE UPDATE QUESTION ANSWERED BEFORE THE NODE IS INSTALLED (kanban #3929): the page's answer (trustPublisher: true | false), else the
+    // headless flag's; with neither the install goes on as "no" and says so. Asked again only while this first install has not finished.
+    let publisherSaid = null;
+    if (firstInstall(s) || (s.publisherAnswer && !s.service && typeof b.trustPublisher === 'boolean')) {
+      const yes = typeof b.trustPublisher === 'boolean' ? b.trustPublisher : s.publisherAnswer ? s.publisherAnswer.yes : presetPublisher ? presetPublisher.yes : false;
+      answerPublisher(yes, presetPublisher && presetPublisher.publisher);
+      s = state.read();
+      if (!yes) publisherSaid = NO_PUBLISHER_SENTENCE;
+    }
     const port = s.reach.port;
     const boot = b.boot !== false;
     const conf = { ...s, port, bridgePort };
@@ -444,7 +477,7 @@ const serviceRun = async (b) => {
     if (login && !login.ok) return { ok: false, why: `the node runs, but the owner login failed: ${login.why}`, identity: r.identity };
     if (login) mark('service', { ownerLoginMs: Date.now() });
     saveLaunchers();
-    return { ok: true, identity: r.identity, ms: r.ms, boot: r.boot, linger: r.linger, reachTest, url: s.reach.url, login,
+    return { ok: true, identity: r.identity, ms: r.ms, boot: r.boot, linger: r.linger, reachTest, url: s.reach.url, login, ...(publisherSaid ? { publisherSaid } : {}),
       template: s.owner.mode === 'nostr' && !nostrKey ? ownerEventTemplate({ node: r.identity, action: 'login' }) : null };
   };
 
@@ -814,6 +847,14 @@ const serviceRun = async (b) => {
       if (was.reach.mode !== mode && (s.done || {}).service) { const { service, ...rest } = s.done; state.save({ done: rest }); return { ...r, again: 'service' }; }
       return r;
     },
+    // THE UPDATE QUESTION ON ITS OWN (kanban #3929): { trust: true | false } - before the first install has finished; the file is the answer
+    'POST /api/publisher': async (b) => {
+      const s = state.read();
+      if (typeof (b || {}).trust !== 'boolean') return { ok: false, why: 'answer yes or no: trust is true or false' };
+      if (!firstInstall(s) && !(s.publisherAnswer && !s.service)) return { ok: false, why: 'this node has its answer already: change it on the owner page' };
+      answerPublisher(b.trust, presetPublisher && presetPublisher.publisher);
+      return { ok: true, publisher: publisherView(state.read()), ...(b.trust ? {} : { sentence: NO_PUBLISHER_SENTENCE }) };
+    },
     'POST /api/service': async (b) => {
       svc.begin();
       let r;
@@ -1041,7 +1082,7 @@ const serviceRun = async (b) => {
             if (!laterCustody(n) || n.bond.txid !== s.bond.txid) return { ok: false, why: 'the bond changed meanwhile: ask again' };
             const { tip, coins } = await chainKit.coinsOf(n.chain, w.spk);
             const nodeSecret = nodeSecretNow();
-            const advert = advertFor({ hostedGames: n.hostedGames, hostGroup: n.hostGroup, nodeKey: schnorr.getPublicKey(nodeSecret), operatorId: `op-${n.owner.pubkey.slice(0, 12)}`, roles: n.roles, endpoint: n.reach.url,
+            const advert = advertFor({ advertiseUpTo: advertiseUpToOf(state.home), hostedGames: n.hostedGames, hostGroup: n.hostGroup, nodeKey: schnorr.getPublicKey(nodeSecret), operatorId: `op-${n.owner.pubkey.slice(0, 12)}`, roles: n.roles, endpoint: n.reach.url,
               payoutPubkey: payoutKeyOf(seed), maturity: n.bond.maturity, softwareHash: commitOf(), guardianEndpoint: (guardianSetupOf(n, { release }) || {}).endpoint || null,
               ...(n.bond.censusKey ? { censusKey: fromHex(n.bond.censusKey) } : {}),
               emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });   // the census reads the newest advertisement: the key kept
@@ -1051,7 +1092,7 @@ const serviceRun = async (b) => {
             const custodyAdvert = { txid: u.update.txid, advertId: u.advertId, atTip: tip, atMs: Date.now() };
             // what its advertisement declares (change-roles refreshHostedGames), and the step done - with the bond as it stands then
             return { ok: true, tip, txs: [{ name: 'funding', hex: u.funding.hex }, { name: 'update', hex: u.update.hex }],
-              ops: [{ op: 'merge', key: 'bond', value: { custodyAdvert } }, { op: 'set', key: 'advertProtocols', value: [...SUPPORTED_PROTOCOL_VERSIONS] }, { op: 'done', step: 'bond' }],
+              ops: [{ op: 'merge', key: 'bond', value: { custodyAdvert } }, { op: 'set', key: 'advertProtocols', value: advertisedVersions(advertiseUpToOf(state.home)) }, { op: 'done', step: 'bond' }],
               result: { txid: u.update.txid } };
           } });
         if (!r.ok) return r;
@@ -1076,7 +1117,7 @@ const serviceRun = async (b) => {
           const censusKey = await censusKeyOfNode(n);
           let built;
           try {
-            built = buildBond({ network: bondNetworkOf(n), hostedGames, hostGroup: n.hostGroup, wallet: w, nodeSecret: nodeSecretNow(), coins, tip, bondSats, operatorId: `op-${n.owner.pubkey.slice(0, 12)}`, roles: n.roles,
+            built = buildBond({ advertiseUpTo: advertiseUpToOf(state.home), network: bondNetworkOf(n), hostedGames, hostGroup: n.hostGroup, wallet: w, nodeSecret: nodeSecretNow(), coins, tip, bondSats, operatorId: `op-${n.owner.pubkey.slice(0, 12)}`, roles: n.roles,
               endpoint: n.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash: commitOf(), feeRate: 2, censusKey,
               guardianEndpoint: (guardianSetupOf(n, { release }) || {}).endpoint || null,
               emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });
@@ -1086,7 +1127,7 @@ const serviceRun = async (b) => {
           // the wizard's mark('bond') with it: the step done, and what its advertisement declares (change-roles refreshHostedGames)
           return { ok: true, tip, txs: [{ name: 'funding', hex: built.funding.hex }, { name: 'bond', hex: built.bond.hex }, built.presigUpdate ? { name: 'presig', hex: built.presigUpdate.hex } : null],
             ops: [{ op: 'set', key: 'bond', value: bond }, ...(hostedGames !== n.hostedGames ? [{ op: 'set', key: 'hostedGames', value: hostedGames }] : []),
-              { op: 'set', key: 'advertProtocols', value: [...SUPPORTED_PROTOCOL_VERSIONS] }, { op: 'done', step: 'bond' }], result: { bond } };
+              { op: 'set', key: 'advertProtocols', value: advertisedVersions(advertiseUpToOf(state.home)) }, { op: 'done', step: 'bond' }], result: { bond } };
         } });
       if (!r.ok) return r;
       const bond = r.result.bond;

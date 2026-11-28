@@ -334,7 +334,7 @@ export class ServiceProgress extends React.Component {
 export class ServiceStep extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { boot: true, busy: false, template: null, msg: null, progress: null, ...(props.initial || {}) };
+    this.state = { boot: true, busy: false, template: null, msg: null, progress: null, trust: null, ...(props.initial || {}) };
     this.start = this.start.bind(this); this.nostrLogin = this.nostrLogin.bind(this); this.poll = this.poll.bind(this);
   }
   componentWillUnmount() { clearInterval(this.timer); }
@@ -345,7 +345,7 @@ export class ServiceStep extends React.Component {
   async start() {
     this.setState({ busy: true, msg: null, progress: null });
     this.timer = setInterval(this.poll, 1000);
-    const r = await this.props.post('/api/service', { boot: this.state.boot });
+    const r = await this.props.post('/api/service', { boot: this.state.boot, ...(typeof this.state.trust === 'boolean' ? { trustPublisher: this.state.trust } : {}) });
     clearInterval(this.timer);
     await this.poll();
     this.setState({ busy: false });
@@ -368,19 +368,39 @@ export class ServiceStep extends React.Component {
     if (r.ok) return this.props.reload();
     this.setState({ msg: said(r) });
   }
+  /** THE UPDATE QUESTION (kanban #3929, spec §27A.10): asked on a first install, neither answer preselected; Install waits for one. */
+  publisher() {
+    const p = this.props.st && this.props.st.publisher;
+    if (!p || (!p.ask && !p.answer)) return null;
+    if (p.preset && !p.answer) return <p className="sub" id="pub-preset">Updates: answered on the command line - {p.preset.yes ? `${p.name} (${p.short}) is trusted and its updates are taken automatically.` : p.sentence}</p>;
+    const { trust } = this.state;
+    const chosen = typeof trust === 'boolean' ? trust : p.answer ? p.answer.yes : null;
+    return (
+      <fieldset className="pub-q" id="pub-q">
+        <legend><b>{p.question}</b></legend>
+        <p className="sub">A release publisher signs the software your node runs; the network's rules are decided by the nodes, not by a publisher. You can add or remove publishers later on the owner page.</p>
+        <label className={`choice${chosen === true ? ' on' : ''}`}><input type="radio" name="pub" id="pub-yes" checked={chosen === true} onChange={() => this.setState({ trust: true })} />
+          <div><b>Yes</b><p>Trust {p.name} ({p.short}) and update by itself to its newer signed releases.</p></div></label>
+        <label className={`choice${chosen === false ? ' on' : ''}`}><input type="radio" name="pub" id="pub-no" checked={chosen === false} onChange={() => this.setState({ trust: false })} />
+          <div><b>No</b><p>{p.sentence}</p></div></label>
+      </fieldset>);
+  }
   render() {
     const { boot, busy, template, msg, progress } = this.state;
+    const p = this.props.st && this.props.st.publisher;
+    const unanswered = !!(p && p.ask && !p.preset && !p.answer && typeof this.state.trust !== 'boolean');
     return (
       <div className="aw">
         <h2>9. Install and start</h2>
         <p>Setup installs your node as a service, starts it, checks that it answers at its public address, and logs you in once as its owner.</p>
         <label className={`choice${boot ? ' on' : ''}`}><input type="checkbox" id="boot" checked={boot} onChange={(e) => this.setState({ boot: e.target.checked })} />
           <div><b>Start again after a reboot</b><p>Recommended. It also keeps your node running when you log out.</p></div></label>
+        {this.publisher()}
         {template ? <>
           <label htmlFor="svc-nsec">Your nsec, to log in once as the owner</label>
           <input id="svc-nsec" type="password" autoComplete="off" spellCheck="false" placeholder="nsec1… (or leave empty to use a browser extension)" value={this.state.nsec || ''} onChange={(e) => this.setState({ nsec: e.target.value })} />
           <button type="button" id="svc-nostr" onClick={this.nostrLogin}>Log in with Nostr</button></>
-          : <button type="button" id="svc" disabled={busy} onClick={this.start}>{busy ? 'Installing…' : 'Install and start'}</button>}
+          : <button type="button" id="svc" disabled={busy || unanswered} title={unanswered ? 'Answer the update question first' : undefined} onClick={this.start}>{busy ? 'Installing…' : 'Install and start'}</button>}
         <ServiceProgress progress={progress} />
         <Msg r={msg} />
       </div>
