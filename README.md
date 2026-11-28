@@ -46,6 +46,7 @@ The game page is at [testnet.bitcoinarena.io](https://testnet.bitcoinarena.io). 
    | `bitcoinarena logs` | shows a service's log |
    | `bitcoinarena config` | shows and changes the settings (`bitcoinarena config set <key> <value>`) |
    | `bitcoinarena update` | installs a new release now (auto update checks every 30 minutes) |
+   | `bitcoinarena fallback` | the way to a peer this node cannot reach directly: other census nodes relay by default; `fallback warp` / `fallback tor` adds a local WARP proxy (proxy mode only) or Tor |
 
    Add `--verbose` (or `-v`) to any of them, or to `arena-install`, to see each step as it runs; `--debug` also shows full errors, failed answers and the programs it runs. Passwords, keys and seed words are never shown. For the node's own services: `bitcoinarena config set log_level debug`, then `bitcoinarena restart`.
 
