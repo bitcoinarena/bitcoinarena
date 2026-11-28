@@ -30,7 +30,7 @@
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
 import { TAG, TYPE_STALL_NOTE, PROTOCOL_VERSION, speaksVersion, networkOf, STALL_VERSION, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_WINDOW_MS, STALL_CAP_BPS,
-  STALL_SETTLEMENT_WAIT_MS, STALL_SETTLEMENT_HEIGHT, stallSettlementPoint, ABSENCE_PROOF_SPACING_MS } from './constants.js';
+  STALL_SETTLEMENT_WAIT_MS, STALL_SETTLEMENT_HEIGHT, stallSettlementPoint, ABSENCE_PROOF_SPACING_MS, runsTwoZeroRule } from './constants.js';
 import { windowsOf } from './window.js';
 import { tableAnchorOf } from './known-game.js';
 import { spacedCloses, provenSeating, inWindow } from './presence.js';
@@ -48,7 +48,7 @@ export const STALL_HEIGHT = Object.freeze({
 });
 /** Is this round's census one a stalled node leaves? */
 export function stallsOut(contract) {
-  if (!contract || !(Number(contract.protocolVersion) >= STALL_VERSION)) return false;
+  if (!contract || !runsTwoZeroRule(contract.protocolVersion, STALL_VERSION)) return false;
   let net; try { net = networkOf(contract.networkId); } catch { return false; }
   const point = Object.prototype.hasOwnProperty.call(STALL_HEIGHT, net) ? STALL_HEIGHT[net] : null;
   return Number.isInteger(point) && Number(contract.censusHeight) >= point;

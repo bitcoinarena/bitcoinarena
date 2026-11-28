@@ -41,7 +41,7 @@ import { netStakeMsat, isRefund, FAILED, FORFEIT, VOID, DELIVERED } from './payo
 import { lockActions, CLAIM, RETURN } from './lock-action.js';
 import { winnings } from './payout-spend.js';
 import { nodeFeeTable, entryFeeMsat, frontendShares, frontendBookShares, GAME_VERIFY, SETTLEMENT, GUARDIAN, GATEWAY, LIQUIDITY } from './fee.js';
-import { MIN_PLAYERS_PER_ROUND, AUDITOR_VERSION, latePaysNoPublisher } from './constants.js';
+import { MIN_PLAYERS_PER_ROUND, AUDITOR_VERSION, latePaysNoPublisher, runsTwoZeroRule } from './constants.js';
 import { refundKeyOf } from './stake-lock.js';
 import { splitDonation } from './donation.js';
 import { roundId } from './contracts.js';
@@ -729,7 +729,7 @@ function feeSettlement({ entries, feeLocks, signerNodes, contract, fees, feeBps 
   // the seats hold (`signerNodes.auditors`, node keys hex, the same set on every seat by §13A.1's rule) - one line each, before the seats'.
   // None held: nothing taken, the seats share all of it as before.
   let auditorGross = 0n, auditorBps = 0n;
-  const audited = Number(contract.protocolVersion) >= AUDITOR_VERSION;
+  const audited = runsTwoZeroRule(contract.protocolVersion, AUDITOR_VERSION);
   const auditors = audited && Array.isArray(signerNodes.auditors) ? signerNodes.auditors : [];
   // THE UNPAID REMAINDER TO THE RESERVES (§13A.1 RULED 2026-11-07, kanban #1306/#1331 (1)): "The unpaid remainder of the auditors' 10 % goes to the
   // protocol reserves, never back into the nodes' pools" - with no AUDIT, all of it. Paid to `signerNodes.auditReserveKey` (the round's federation's

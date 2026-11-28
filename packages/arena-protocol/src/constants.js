@@ -25,12 +25,29 @@ export const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37]);
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
 // 37 (kanban #3824 and the other rulings of 2026-11-28): the entry proof at the door (entry-proof.js ENTRY_PROOF_VERSION). Gated on the round's own
 // version; round creators write 37 only once the page and every seat list it.
 // 34, 35, 36 (kanban #3897, the 2.0 release): 34 the signed draw (#3743), the genesis run (#3762) and the bound identity proof (#3800); 35 pool first
 // (#3854); 36 the census minimum at the role floor (#3855 - 2.0 counts it there for every round already, PR #33). Each gates on the round's own
 // version, so no older round changes; round creators write 34+ only once the page and every seat list them.
+/**
+ * ONE NUMBER, ONE RULE SET, ON EVERY BUILD (kanban #3921, RULED 2026-11-28, spec comment 11941). 27..36 are 1.9's numbers and mean on 2.0
+ * exactly what they mean on 1.9; 37..39 stay the 1.9 line's (a rule 1.9 ships at one of them has the same number and meaning here). Every
+ * 2.0-only rule - those 2.0 gated at 22 (presence and the signed seating, auditors, settlement ack, re-run settles, no-quorum re-run, custody
+ * gateway), 23 (source hosts), 24 (founding pressure), 25 (census key), 26 (stall), the entry proof (#3824) and the Arena lock - is version
+ * 40: 1.9's highest number plus all of them. 22..26 are read as they were (2.0 devnet and test rounds already written there); a round of
+ * 27..39 runs none of them, so a 1.9 seat and a 2.0 seat sign one message and a 1.9 page reads a 2.0 seat's certificate. 41+ include 40.
+ */
+export const TWO_ZERO_VERSION = 40;
+/** Whether a round of version `v` runs a 2.0 rule 2.0 first gated at `since` (22..26): v in since..26, or v >= TWO_ZERO_VERSION. */
+export const runsTwoZeroRule = (v, since) => { const n = Number(v); return Number.isInteger(n) && ((n >= since && n <= 26) || n >= TWO_ZERO_VERSION); };
+/**
+ * WHEN 40 IS WRITTEN (kanban #3921): a creator or the duty poster writes TWO_ZERO_VERSION or above only when the nodes listing it, at the
+ * round's census height, meet the census minimum for every role AND hold at least this share (basis points) of the census's bonded capital;
+ * otherwise the highest version that does. Nothing switches on a date, and one operator updating early cuts no seat off.
+ */
+export const TWO_ZERO_CAPITAL_BPS = 8000n;
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -79,14 +96,14 @@ export const AUDITOR_VERSION = 22;
  * set, and a round of an older version settles as it always did with seats that have no ack door.
  */
 export const SETTLEMENT_ACK_VERSION = 22;
-export const acksSettlement = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= SETTLEMENT_ACK_VERSION;
+export const acksSettlement = (c) => !!c && runsTwoZeroRule(c.protocolVersion, SETTLEMENT_ACK_VERSION);
 /**
  * AFTER A RE-RUN ENDS FINAL THE MONEY READS THE RE-RUN'S RESULT, NOT THE SEAT'S OWN (§13A "the replay outcome is authoritative", kanban #1049). It changes
  * what a seat that signed the contradicted run puts in a table, so it is gated, and folded into 22 as the acks are: no series of 22 is posted on any network.
  * A round of an older version reads each seat's own PlayerResult, as it always did.
  */
 export const RERUN_SETTLES_VERSION = 22;
-export const settlesOnRerun = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= RERUN_SETTLES_VERSION;
+export const settlesOnRerun = (c) => !!c && runsTwoZeroRule(c.protocolVersion, RERUN_SETTLES_VERSION);
 /**
  * NO QUORUM GOES TO THE RE-RUN WINDOW BEFORE VOID, AND THE ROUND WAITS FOR IT (§13A, §13C, RULED 2026-11-02, kanban #1038, #1045, #1047). A signed result held at final_after and
  * no in-time quorum, or an in-time quorum short of its postings, is decided inside the re-run window, at most end + 1205 s, and a quorum there gets its one objection
@@ -94,7 +111,7 @@ export const settlesOnRerun = (c) => !!c && Number.isInteger(c.protocolVersion) 
  * acks are: no series of 22 is posted on any network. A round of an older version decides at final_after, as it always did.
  */
 export const NO_QUORUM_RERUN_VERSION = 22;
-export const noQuorumGoesToRerun = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= NO_QUORUM_RERUN_VERSION;
+export const noQuorumGoesToRerun = (c) => !!c && runsTwoZeroRule(c.protocolVersion, NO_QUORUM_RERUN_VERSION);
 /** How long past end + 1805 s the FINAL signatures on a no-quorum entry's agreed re-run may still come in with the round waiting: then it is left out, as §13A says. */
 export const NO_QUORUM_FINAL_GRACE_MS = 60000n;
 /**
@@ -141,7 +158,7 @@ export const HEARTBEAT_THRESHOLD = 5;
  * developers' 4 % and the reserves' 2 % in the entry's FEE LOCK, beside the nodes' 4 % (fee 10 %, donation 0, no donation or reserve
  * output), and pays them at settlement for counted entries only - a refused, void or refunded entry gets them back with its stake. 21 is the
  * drawn attestors' label (#630) and 22-26 are taken on the 2.0 branches, so this is 27; versions are cumulative, keep them in step.
- * On 2.0 the same 27 also makes a round's locks Arena locks (arena-lock.js NAMED_CLAIM_VERSION): a 27 round of a game does both.
+ * The Arena lock is not 27's: it is 2.0's version 40 (arena-lock.js NAMED_CLAIM_VERSION, kanban #3921) - a 27 round locks stock LNv2 as on 1.9.
  */
 export const GIFTS_IN_FEE_LOCK_VERSION = 27;
 /**
