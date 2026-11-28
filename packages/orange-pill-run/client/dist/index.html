@@ -61,7 +61,6 @@ button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .wal b { color: var(--gold); }
 .box.intro h2 { font-size: 1.5rem; margin: 0 0 2px; }
 .box .line { font-size: .98rem; margin: 0 0 10px; color: var(--soft); }
-.bounty { font-family: var(--display); font-weight: 700; font-size: 1.15rem; color: var(--gold); margin: 0 0 10px; }
 .facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 12px; margin: 0 0 12px; }
 .facts div { min-width: 0; } .facts .wide { grid-column: 1 / -1; }
 .facts dt { font-size: .72rem; color: var(--dim); margin: 0; }
@@ -75,19 +74,6 @@ button:disabled { opacity: .5; cursor: default; }
 .entry.ok { color: var(--green) !important; } .entry.bad { color: var(--red) !important; } .entry.wait { color: var(--gold) !important; }
 .facts2 { margin: 10px 0 0; display: grid; gap: 3px; font-size: .95rem; color: var(--soft); }
 .facts2 b { color: var(--text); }
-.xbox { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--btc); border-radius: 10px; display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-.xline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 10px !important; font-size: .92rem !important; color: var(--soft); }
-.xline button { padding: 5px 12px; font-size: .88rem; border-color: var(--btc); color: var(--btc); }
-.xbox span { color: var(--text); font-size: .93rem; } .xbox button { padding: 7px 12px; font-size: .9rem; }
-/* kanban #3250: the Lightning address for prizes, one compact row on the intro and the result */
-.lnrow { display: flex; gap: 8px; margin: 0 0 10px; }
-.lnrow input { flex: 1; min-width: 0; font: 16px/1.2 var(--body); color: var(--text); background: #120d14; border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; }   /* 16 px: iOS does not zoom */
-.lnrow input:focus { outline: none; border-color: var(--btc); }
-.lnrow button { padding: 6px 14px; font-size: .9rem; border-color: var(--btc); color: var(--btc); }
-.lnwhy { margin: -6px 0 8px !important; font-size: .8rem !important; color: var(--soft); } .lnwhy.ok { color: var(--green) !important; } .lnwhy.bad { color: var(--red) !important; }
-a.follow { color: var(--btc); font-weight: 700; text-decoration: underline; white-space: nowrap; }   /* kanban #3534: the follow link to @bitcoinarena_io */
-.prize small.promo { display: block; color: var(--text); margin-top: 2px; }   /* kanban #3328: until when the promotion runs */
-#result .lnrow { margin: 10px 0 6px; } #result .lnwhy { margin: 0 0 6px !important; }
 .rules ol { margin: 0; padding-left: 1.1em; display: grid; gap: 6px; color: var(--soft); font-size: .92rem; line-height: 1.4; }
 .rules ol b { color: var(--text); }
 .box.wide { width: min(620px, 100%); max-height: 100%; overflow: auto; }
@@ -122,62 +108,30 @@ body.bridged .tag { margin-left: 0; }
   body { padding-block: 8px; gap: 8px; }
   .box { padding: 14px 16px; } .box.intro h2 { font-size: 1.3rem; }
   .box .line { font-size: .92rem; line-height: 1.35; margin: 0 0 8px; }
-  .bounty { font-size: 1.02rem; margin: 0 0 8px; }
   .facts { gap: 4px 10px; margin: 0 0 10px; } .facts dd { font-size: .92rem; }
-  .xline { margin: 0 0 8px !important; } .lnrow { margin: 0 0 8px; } .lnrow input { padding: 6px 10px; } button.big { padding: 12px 16px; font-size: 1.05rem; }
   .why { margin: 6px 0 0 !important; } .links { margin-top: 8px; }
 }
 @media (max-height: 560px) {
   .sheet { padding: 6px; } .box { padding: 12px 14px; } .box.intro h2 { font-size: 1.15rem; }
-  .box .line { font-size: .85rem; margin: 0 0 6px; } .bounty { font-size: .95rem; margin: 0 0 6px; }
+  .box .line { font-size: .85rem; margin: 0 0 6px; }
   .facts { gap: 2px 10px; margin: 0 0 8px; } .facts dt { font-size: .68rem; } .facts dd { font-size: .86rem; }
-  .xline { margin: 0 0 6px !important; font-size: .85rem !important; } .xline button { padding: 3px 10px; }
-  .lnrow { margin: 0 0 6px; } .lnrow input { padding: 5px 9px; } .lnrow button { padding: 4px 12px; }
   button.big { padding: 10px 14px; font-size: 1rem; } .why { font-size: .8rem !important; } .links { margin-top: 6px; font-size: .86rem; }
 }
 /* kanban #3251: the faucet's top-up under the reason, when the wallet cannot pay the entry and its fee */
 .whyrow { display: flex; align-items: center; gap: 10px; } .whyrow .why { flex: 1; min-width: 0; }
 .topup { flex: none; margin-top: 6px; padding: 6px 12px; font-size: .86rem; border-color: var(--green); color: var(--green); white-space: nowrap; }
-/* kanban #3251 (owner 2026-11-22): the daily prize, right under the title line, in the orange accent; "no play bounty" small */
-.prize { margin: 0 0 8px !important; color: var(--btc) !important; font-family: var(--display); line-height: 1.3 !important; }
-.prize b { font-size: 1.05rem; } .prize small { font-family: var(--body); font-size: .78rem; color: var(--soft); font-weight: 400; }
-.prize.rp { font-weight: 700; font-size: .95rem !important; margin: 8px 0 0 !important; }
-.bounty.small { font-size: .8rem !important; font-weight: 400; color: var(--dim); margin: -4px 0 8px !important; }
-@media (max-width: 400px) { .prize b { font-size: .98rem; } }
-@media (max-height: 700px) { .prize { margin: 0 0 6px !important; } .prize b { font-size: .95rem; } }
 /* a small phone (owner 2026-11-22): one-line eligibility, a smaller facts row */
-.xline { flex-wrap: nowrap !important; } .xline > span { flex: 1; min-width: 0; } .xline button { flex: none; }
-@media (max-height: 760px) { .facts dt { font-size: .66rem; } .facts dd { font-size: .86rem; } .facts { margin: 0 0 8px; } .xline { font-size: .86rem !important; } }
-/* kanban #3251 (owner 2026-11-22): eligible in green, not eligible in red - with its button and field right there */
-.xline { color: var(--soft) !important; font-weight: 600; } .st-ok { color: var(--green); } .st-bad { color: var(--red); }
-.notcounted { color: var(--soft) !important; }
-.notcounted { margin: 6px 0 0 !important; font-size: .88rem !important; color: var(--red) !important; font-weight: 600; line-height: 1.35 !important; }
+@media (max-height: 760px) { .facts dt { font-size: .66rem; } .facts dd { font-size: .86rem; } .facts { margin: 0 0 8px; } }
 /* THE RESULT ON A PHONE (owner 2026-11-22, iPhone: "alle Knöpfe in eine Zeile"; the sheet scrolled): the three buttons in one row of equal
-   widths, short labels on a phone; a compact score table; one line each for the prize, the eligibility and the facts */
+   widths, short labels on a phone; a compact score table; one line for the facts */
 .row.r3 { flex-wrap: nowrap; } .row.r3 button { flex: 1 1 0; min-width: 0; padding: 11px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row.r3 .sm { display: none; }
 @media (max-width: 430px) { .row.r3 .lg { display: none; } .row.r3 .sm { display: inline; } }
 #result .box { display: flex; flex-direction: column; max-height: 100%; } #result .box > * { flex: none; } #result .box > .tw { flex: 0 1 auto; min-height: 5rem; overflow-y: auto; }
 #rScore { font-size: .86rem; } #rScore td { padding: 2px 6px; line-height: 1.25; }
 #result h2 { font-size: 1.3rem; margin: 0 0 4px; }
-.notcounted { display: flex; align-items: center; gap: 8px; } .notcounted span { flex: 1; min-width: 0; }
-.notcounted button { flex: none; padding: 4px 10px; font-size: .85rem; border-color: var(--btc); color: var(--btc); }
 #rFacts { margin: 6px 0 0; }
-/* kanban #3720 (owner 2026-11-25): the bounty box after a run - optional, set apart from the score in a dashed frame */
-.bbox { margin: 10px 0 0; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 10px; background: rgba(247,147,26,.04); }
-.bbox p { margin: 0 0 6px; }
-.bbox .bhead { color: var(--btc); font-family: var(--display); font-size: .95rem; line-height: 1.3; }
-.bbox .bhead .opt { color: var(--soft); font-family: var(--body); font-weight: 400; font-size: .85rem; }
-.bbox .bnote { color: var(--soft); font-size: .8rem; line-height: 1.35; }
-.bbox .bstat { display: flex; align-items: center; gap: 8px; font-size: .86rem; font-weight: 600; color: var(--soft); line-height: 1.35; }
-.bbox .bstat span { flex: 1; min-width: 0; }
-.bbox .bchange { flex: none; padding: 3px 10px; font-size: .82rem; border-color: var(--btc); color: var(--btc); }
-#result .bbox .lnrow { margin: 0 0 6px; } #result .bbox .lnwhy { margin: 0 0 6px !important; }
-.bbox > :last-child { margin-bottom: 0 !important; }
-.bbox.short { padding: 6px 10px; } .bbox.short .bstat { margin: 0; font-weight: 500; } .bbox.short .bwho { color: var(--soft); font-weight: 400; overflow-wrap: anywhere; }
-.bbox.short .bchange { padding: 1px 8px; border: 0; background: none; text-decoration: underline; }
-@media (max-height: 760px) { .bbox { padding: 6px 9px; margin-top: 8px; } .bbox .bnote { font-size: .76rem; } }
-@media (max-height: 760px) { #result .box { padding: 12px 14px; } #result .row { margin-top: 10px; } .row.r3 button { padding: 9px 6px; } .prize.rp { margin: 6px 0 0 !important; } }
+@media (max-height: 760px) { #result .box { padding: 12px 14px; } #result .row { margin-top: 10px; } .row.r3 button { padding: 9px 6px; } }
 /* THE SPEAKER AND THE ROUND IN THE HUD (owner 2026-11-22: "Oben ist ungenutzter Platz"): no top row on a free round; render.js places them */
 #hudctl { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
 #hudctl > * { position: absolute; left: -999px; top: 0; pointer-events: auto; box-sizing: border-box; display: flex; align-items: center; justify-content: center; margin: 0;
@@ -202,7 +156,6 @@ body.bridged .snd { margin-left: auto; } body:not(.bridged) .snd { margin-left: 
 .iboard tr.gap td { border-top: 2px dashed var(--dim); }
 .iboard .iempty { margin: 6px 10px !important; font-size: .88rem !important; }
 @media (max-height: 700px) { .iboard { margin: 0 0 8px; max-height: min(15rem, 25vh); } .iboard td { padding: 1px 8px; } }
-@media (max-width: 400px) { .bounty { font-size: .95rem !important; line-height: 1.3 !important; } }
 @media (max-height: 560px) { .iboard { max-height: 24vh; } .iboard table { font-size: .8rem; } }
 </style>
 
@@ -218,9 +171,6 @@ body.bridged .snd { margin-left: auto; } body:not(.bridged) .snd { margin-left: 
     <div class="box intro">
       <h2>Orange Pill Run</h2>
       <p class="line" id="iLine">Run yesterday's Bitcoin chart. Tap to jump. Don't fall.</p>
-      <p class="prize" id="iPrize" hidden><b id="iPrizeText"></b><small id="iPrizeSmall"></small><small class="promo" id="iPromo" hidden></small></p>
-      <p class="bounty small" id="iBounty" hidden></p>
-      <!-- kanban #3720 (owner 2026-11-25): no X handle or Lightning address here - a player just plays; the bounty box comes after a run -->
       <dl class="facts" id="iFacts" hidden></dl>
       <div class="iboard" id="iBoard" hidden><p class="iempty" id="iBEmpty" hidden></p><table id="iBTable"></table></div>
       <div class="price" id="iPrice"></div>
@@ -235,19 +185,7 @@ body.bridged .snd { margin-left: auto; } body:not(.bridged) .snd { margin-left: 
       <p class="entry" id="rEntry" role="status"></p>
       <div class="tw"><table id="rScore"></table></div>
       <p class="refused" id="rRefused" hidden></p>
-      <p class="prize rp" id="rPrize" hidden></p>
       <div class="facts2" id="rFacts"><span id="rRank"></span><span id="rBeat"></span><span id="rLeft"></span></div>
-      <!-- kanban #3720 (owner 2026-11-25): the bounty details after a run that counts for the round's board - fully optional -->
-      <div class="bbox" id="rBounty" hidden>
-        <p class="bhead"><b id="rBHead">Want the daily 2,500 sat bounty?</b> <span class="opt">(optional)</span></p>
-        <p class="bnote" id="rBNote">Only needed to take part in the bounty: your X handle (following <span id="rBFollow"></span>) and a Lightning address for the payout. Playing and the leaderboard work without them.<span id="rBExtra"></span></p>
-        <p class="bstat" id="rNot" hidden><span id="rNotText"></span><button class="bchange" id="rBChange" type="button" hidden>Change</button></p>
-        <form class="lnrow" id="rXf" hidden><input id="rXfIn" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" placeholder="@yourXhandle" aria-label="Your X handle"><button id="rXfBtn" type="submit">Check</button></form>
-        <p class="lnwhy" id="rXfWhy" role="status" hidden></p>
-        <form class="lnrow" id="rLn" hidden><input id="rLnIn" type="text" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="320" placeholder="you@lnurl-wallet.com" aria-label="Lightning address for prizes"><button id="rLnBtn" type="submit">Save</button></form>
-        <p class="lnwhy" id="rLnWhy" role="status" hidden></p>
-      </div>
-      <div class="xbox" id="rX" hidden><span id="rXText">Link your X account to be placed and win.</span></div>
       <div class="row r3"><button class="primary" id="againBtn">Play again</button><button id="replayBtn"><span class="lg">Watch replay</span><span class="sm">Replay</span></button><button id="rBoardBtn"><span class="lg">Leaderboard</span><span class="sm">Board</span></button></div>
     </div>
   </div>
@@ -1704,45 +1642,9 @@ function myBest(me, board) {
 }
 
 /**
- * The intro: { line, bounty, best, pot, attempts, mine, left, button: { label, disabled, why }, practice }.
+ * The intro: { line, best, pot, attempts, mine, left, button: { label, disabled, why }, practice }.
  * wallet: { pubkey, balance: { sats } | null, welcomeComing } or null (no Arena page around the game: practice only).
  */
-/**
- * WHO CAN WIN THE PLAY BOUNTY (#3251, owner 2026-11-22: "unmistakable" - without a linked, verified X account AND a valid Lightning address
- * there is no share): { ok, text, link, ln } while the player's /me is known - link: the Link X button belongs beside it; ln: the address field.
- */
-function xLine(me, sats = PRIZE_SATS) {
-  if (!me) return null;
-  const hasX = !!(me.x && me.placed), hasLn = !!me.lnAddress;
-  // BOTH PARTS, ALWAYS, EACH WITH ITS STATE (owner 2026-11-22: "Mein X wird gar nicht angezeigt"): red only for what is missing
-  const handle = me.x ? (me.x.username ? "@" + me.x.username : "linked") : "";
-  const parts = [
-    // the server's reason when it gave one (#3281: "linked after your first run of this round - it counts from the next round")
-    // NOTHING SAVED YET IS NO ERROR (kanban #3328, owner 2026-11-22: "No Lightning Address" read as an error, a bad first impression): a missing
-    // part says nothing here - its empty field (X handle, Lightning address) stands in its place
-    hasX ? { text: "✓ X " + handle, ok: true } : me.x ? { text: "X " + handle + (me.placedWhy ? " - " + (me.placedWhy.startsWith(handle + " ") ? me.placedWhy.slice(handle.length + 1) : me.placedWhy) : " not verified yet"), ok: false } : null,   // #3534: the handle once
-    hasLn ? { text: "⚡ " + me.lnAddress + " ✓", ok: true } : null,
-  ].filter(Boolean);
-  const ok = hasX && hasLn;
-  if (ok) parts.push({ text: "- you can win", ok: true, sep: " " });
-  const text = parts.map((x, i) => (i ? (x.sep || " · ") : "") + x.text).join("");
-  // kanban #3534: an X account that does not follow @bitcoinarena_io (or was not asked yet) keeps the field, for Check again, with the follow link
-  return { ok, text, parts, link: !me.x || needsFollow(me), follow: needsFollow(me), ln: !hasLn };
-}
-/**
- * THE SHORT FORM OF THE BOUNTY BOX (kanban #3796, owner 2026-11-26: "Wenn beide gecheckt sind und der Entry valide, nur noch die Kurzfassung ... Es ist
- * zu voll"): one line once the X account is checked (follows) and the Lightning address is saved - not a draw, the day's best run wins. null otherwise.
- */
-function bountyShort(me, sats = PRIZE_SATS) {
-  const x = xLine(me, sats);
-  if (!x || !x.ok) return null;
-  return { text: "✓ You're eligible for today's " + fmtSats(sats) + " sat prize", who: (me.x.username ? "@" + me.x.username : "X linked") + " · ⚡ " + me.lnAddress };
-}
-/** FOLLOWING @bitcoinarena_io IS REQUIRED (kanban #3534, owner 2026-11-23): the account, the link, and whether /me says this player still has to. */
-const X_HOUSE = "bitcoinarena_io";
-const FOLLOW_URL = "https://x.com/bitcoinarena_io";   // one export per line: client/build.mjs names the first only
-function needsFollow(me) { return !!(me && me.x && !me.placed && (me.x.follows === false || /follow/i.test(String(me.placedWhy || "")))); }
-
 /**
  * THE RUNS THIS PLAYER OPENED IN THE ROUND (#3251): GET /me's count, and never fewer than the runs it lists plus the ones this tab opened since
  * (opened: attempt ids from POST /attempt) - a /me read before the run, or one that did not answer, must not show the run as not made.
@@ -1759,22 +1661,21 @@ function usedOf(me, opened = []) {
  */
 const INTRO_TOP = 10;
 function introBoard(board, me, n = INTRO_TOP) {
-  const rows = (board || []).map((r) => ({ rank: String(r.rank), name: String(r.name || ""), score: fmtSats(r.score), time: fmtTime(r.timeS), placed: !!r.placed, me: isMine(r, me) }));
+  const rows = (board || []).map((r) => ({ rank: String(r.rank), name: String(r.name || ""), score: fmtSats(r.score), time: fmtTime(r.timeS), me: isMine(r, me) }));
   const top = rows.slice(0, n), own = rows.slice(n).find((r) => r.me) || null;
   return { rows: top, own, empty: top.length ? null : "No run yet - be the first" };
 }
 
-/** A FREE ROUND (kanban #3273, owner 2026-11-22): entry 0 - no wallet, no balance, no faucet; the 2,500 real sats still go to the winner. */
+/** A FREE ROUND (kanban #3273, owner 2026-11-22): entry 0 - no wallet, no balance, no faucet. Nothing paid since kanban #3927 (owner 2026-11-28). */
 const isFree = (round) => !!round && !(Number(round.entrySats) > 0);
 const FREE_LABEL = "Play · free";
 function introModel({ round, me, board, wallet, nowMs = Date.now(), loading = false, opened = [], top = INTRO_TOP }) {
   const m = { line: "Run yesterday's Bitcoin chart. Tap to jump. Don't fall.", practice: false };
   if (!wallet) {
     m.practice = true;
-    m.button = { label: "Practice run (free)", disabled: false, why: "Open the game in the Arena to play for the daily prize." };
+    m.button = { label: "Practice run (free)", disabled: false, why: "Open the game in the Arena to play the daily round." };
     return m;
   }
-  m.x = xLine(me, round && round.bountySats > 0 ? round.bountySats : PRIZE_SATS);
   // #3251: until the first GET /round has answered, the intro does not say "no round" (it showed for a second before the round loaded)
   // the game is free (#3273): until a round says otherwise the button says so
   if (!round && loading) {
@@ -1787,11 +1688,7 @@ function introModel({ round, me, board, wallet, nowMs = Date.now(), loading = fa
   }
   const free = isFree(round), entry = free ? 0 : Number(round.entrySats), max = Number(round.maxAttempts || 5);
   m.free = free;
-  // THE PRIZE, PROMINENT (owner 2026-11-22: "Es fehlt jede Nachricht, dass der beste Score am Ende des Tages 2000 echte Sats bekommt"): a daily
-  // round says it with what it needs (#3250: a Lightning address, a verified X account); a test round shows the daily prize to come, and its own
-  // "no play bounty" small. The prize line takes the old "Play bounty: ..." line's place on a daily round
-  m.prize = prizeLine(round, nowMs);
-  m.bounty = round.test ? "Test round · no play bounty" : null;   // the round badge's tooltip (owner 2026-11-22: off the intro)
+  // kanban #3927 (owner 2026-11-28): the game pays nothing any more - the intro names no reward
   m.tag = (round.test ? "TEST " : "DAY ") + (round.number || "");
   m.best = round.best ? fmtSats(round.best.score) + " in " + fmtTime(round.best.timeS) + " by " + round.best.name : "No run yet - be the first";
   const split = Array.isArray(round.split) ? round.split.join(" / ") : "50 / 30 / 20";
@@ -1846,34 +1743,6 @@ function payableOf(wallet, entry = 100) {
   return { state: "short", need };
 }
 
-/** The daily prize line (#3251): { text, small } - a test round's says from when (the first daily round) or "Daily:". */
-const PRIZE_SATS = 2500, FIRST_DAILY_MS = Date.UTC(2026, 10, 23), FIRST_DAILY_WORDS = "23 Nov";
-function prizeLine(round, nowMs = Date.now()) {
-  if (!round) return null;
-  const sats = fmtSats(round.bountySats > 0 ? round.bountySats : PRIZE_SATS);
-  // short (owner 2026-11-22, iPhone): two lines at most on a 375 px phone
-  const text = "🏆 " + (isFree(round) ? "Free to play · daily" : "Daily") + " best score wins " + sats + " real sats", small = "optional: X (follow @" + X_HOUSE + ") + Lightning address, after a run";   // #3534; #3720 (owner 2026-11-25): asked after a run, only for the bounty
-  const promo = promoLine(round, nowMs);
-  if (!round.test || nowMs >= FIRST_DAILY_MS) return promo ? { text, small, promo } : { text, small };
-  return promo ? { text: "From " + FIRST_DAILY_WORDS + ": " + text, small, promo } : { text: "From " + FIRST_DAILY_WORDS + ": " + text, small };
-}
-/**
- * UNTIL WHEN THE PROMOTION RUNS (kanban #3328, owner 2026-11-22: "bis wann die Aktion geht" - one week, the daily rounds 23 to 29 Nov): from the
- * round's promo { firstDay, endMs } (the service's OPR_PROMO_END), null when the service names no end.
- */
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const dayWords = (ms) => { const d = new Date(ms); return d.getUTCDate() + " " + MONTHS[d.getUTCMonth()]; };
-function promoLine(round, nowMs = Date.now()) {
-  const p = round && round.promo;
-  if (!p || !Number.isFinite(Number(p.endMs))) return null;
-  const end = Number(p.endMs), last = end - 1, first = Date.parse(String(p.firstDay) + "T00:00:00Z");
-  const lastDay = dayWords(last), endUtc = new Date(end).toISOString().slice(11, 16), until = endUtc === "00:00" ? lastDay + ", 24:00 UTC" : dayWords(end) + ", " + endUtc + " UTC";
-  if (nowMs >= end) return "The daily bounty ended on " + lastDay;
-  const a = new Date(first), b = new Date(last);
-  const span = !Number.isFinite(first) ? null : a.getUTCMonth() === b.getUTCMonth() ? a.getUTCDate() + "–" + lastDay : dayWords(first) + " – " + lastDay;
-  return (span ? "Daily bounty " + span + " · " : "Daily bounty ") + "until " + until;
-}
-
 /** What the result screen says about the entry (kanban #3265). */
 function entryLine(entry, why) {
   if (entry === "paid") return { kind: "ok", text: "Entry paid - this run counts." };
@@ -1884,7 +1753,7 @@ function entryLine(entry, why) {
 }
 
 /**
- * The result: { title, entry, rows: [[label, value]], total, rank, beat, left, xPrompt }.
+ * The result: { title, entry, rows: [[label, value]], total, rank, beat, left, facts }.
  * res: the run (resultOf); before/after: myBest() before and after the run; me: GET /me after it.
  */
 function resultModel({ res, parTime, timePerS = 20, entry, entryWhy, before, after, me, max = 5, mode = "play", submitWhy = null, opened = [], round = null, nowMs = Date.now() }) {
@@ -1899,103 +1768,36 @@ function resultModel({ res, parTime, timePerS = 20, entry, entryWhy, before, aft
   if (submitWhy) out.refused = "The service did not take this run: " + submitWhy;
   out.rank = after && after.rank ? "Rank " + after.rank + " after this run" : entry === "paid" || entry === "free" ? "Not on the board yet" : null;
   out.beat = !before ? (after ? "Your first score of the round" : null) : res.total > before.total ? "New best - you beat your " + fmtSats(before.total) : "Your best stays " + fmtSats(before.total);
-  // the prize, once more on the result (#3251, owner 2026-11-22)
-  if (round) { const sats = fmtSats(round.bountySats > 0 ? round.bountySats : PRIZE_SATS);
-    // one line (owner 2026-11-22, iPhone): "Rank 2 · daily best wins 2,500 real sats"
-    out.prize = (after && after.rank ? "Rank " + after.rank + " · d" : round.test && nowMs < FIRST_DAILY_MS ? "From " + FIRST_DAILY_WORDS + ": d" : "D") + "aily best wins " + sats + " real sats"; }
   if (me) out.left = "Attempts left: " + Math.max(0, max - usedOf(me, opened)) + " of " + max;   // #3251: this run counts, whatever /me said before it
-  // #3251: not eligible - said plainly, once (owner 2026-11-22)
-  // one line, the intro's words (owner 2026-11-22, iPhone); its Link X button beside it
-  if (me) { const x = xLine(me); out.status = x; out.linkX = x.link; if (!x.ok) out.notCounted = x.text; }
   // the three facts in one row: "Rank 2 · best 218 · 95 of 99 left"
   if (me) { const best = Math.max(after ? after.total : 0, before ? before.total : 0);
     out.facts = [after && after.rank ? "Rank " + after.rank : "Not ranked yet", best > 0 ? "best " + fmtSats(best) : null, Math.max(0, max - usedOf(me, opened)) + " of " + max + " left"].filter(Boolean).join(" · "); }
-  if (me && !me.x) out.xPrompt = "Add your X handle to be placed and win.";
-  else if (me && me.x && !me.placed) out.xPrompt = "Your X account " + (me.x.username ? "@" + me.x.username + " " : "") + "is linked - " + (me.placedWhy || "not verified yet") + ".";
   return out;
 }
 
-/**
- * THE LIGHTNING ADDRESS FIELD (kanban #3250), checked as the player types: null when it looks like one (the service then asks the wallet), or the
- * short reason. The same rule as the service's lnAddressSyntax (user [a-z0-9-_.+] @ a public domain); the service has the last word.
- */
-function lnSyntaxWhy(text) {
-  const a = String(text == null ? "" : text).trim().toLowerCase();
-  const m = /^([a-z0-9\-_.+]{1,64})@([a-z0-9.-]{1,253})$/.exec(a);
-  if (!m) return "Not a Lightning address";
-  const labels = m[2].split(".");
-  if (labels.length < 2 || labels.some((l) => !l || l.length > 63 || l.startsWith("-") || l.endsWith("-")) || !/^[a-z][a-z0-9-]*[a-z0-9]$|^[a-z]{2,}$/.test(labels[labels.length - 1])) return "Not a Lightning address";
-  if (/(^|\.)(localhost|local|internal|lan|home|arpa|onion|localdomain|intranet|ts\.net|nip\.io|sslip\.io|localtest\.me)$/.test(m[2])) return "That is not a public wallet";
-  return null;
-}
-/** What the field says under it: { text, kind: "ok" | "bad" | "" , canSave }. stored: GET /me's lnAddress. */
-function lnFieldModel(text, stored) {
-  const a = String(text == null ? "" : text).trim().toLowerCase();
-  if (!a) return { text: "", kind: "", canSave: false };
-  if (stored && a === stored) return { text: "✓ saved", kind: "ok", canSave: false };
-  const why = lnSyntaxWhy(a);
-  return why ? { text: why, kind: "bad", canSave: false } : { text: "", kind: "", canSave: true };
-}
+/** The leaderboard rows: [[rank, name, score, time]] */
+const boardRows = (board, me = null) => (board || []).map((r) => ({ rank: String(r.rank), name: String(r.name || ""), score: fmtSats(r.score), time: fmtTime(r.timeS), replay: r.replay || null, me: isMine(r, me) }));
 
-/**
- * THE X HANDLE FIELD (kanban #3328, owner 2026-11-22: an empty field for the X handle, checked on Save): the handle as typed (@name, name or an
- * x.com link) -> the bare name, or null when it cannot be an X username.
- */
-function xHandleOf(text) {
-  const n = String(text == null ? "" : text).trim().replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i, "").replace(/^@/, "").replace(/[/?#].*$/, "");
-  return /^[A-Za-z0-9_]{1,15}$/.test(n) ? n : null;
-}
-/** What the X field says under it while typed: { text, kind, canSave }. stored: GET /me's x.username. */
-// recheck (kanban #3534): the stored account does not follow yet - an empty field or the same name checks it again
-function xFieldModel(text, stored, recheck = false) {
-  const raw = String(text == null ? "" : text).trim();
-  if (!raw) return { text: "", kind: "", canSave: !!(recheck && stored) };
-  const n = xHandleOf(raw);
-  if (!n) return { text: "Not an X username", kind: "bad", canSave: false };
-  if (stored && n.toLowerCase() === String(stored).toLowerCase()) return recheck ? { text: "", kind: "", canSave: true } : { text: "✓ saved", kind: "ok", canSave: false };
-  return { text: "", kind: "", canSave: true };
-}
-/**
- * THE ANSWER TO SAVE (kanban #3331, the round service's POST /x { x }): the account is looked up on X (it must exist; following is not asked) and
- * kept for this game key; one game key per X account, first come first served. -> { ok, text, kind }.
- */
-function xSaveAnswer(j, typed) {
-  const at = "@" + (xHandleOf(typed) || String(typed || "").trim());
-  if (!j || typeof j !== "object") return { ok: false, kind: "bad", text: "The check did not answer - try again" };
-  // kanban #3534: saved, but not following @bitcoinarena_io yet - the service's words, with the follow link
-  if (j.ok === true && j.x && j.x.follows === false) return { ok: true, kind: "bad", follow: true, text: String(j.follow || ("@" + j.x.username + " does not follow @" + X_HOUSE + " yet - follow, then press Check again")) };
-  if (j.ok === true) return { ok: true, kind: "ok", text: "✓ saved @" + ((j.x && j.x.username) || xHandleOf(typed)) };
-  const why = String(j.why || "");
-  if (/no such X account|not an X username/i.test(why)) return { ok: false, kind: "bad", text: "No X account " + at + " - check the spelling. Not saved." };
-  if (/already used by another player/i.test(why)) return { ok: false, kind: "bad", text: (j.username ? "@" + j.username : at) + " is already used by another player - not saved" };
-  return { ok: false, kind: "bad", text: (why ? why.slice(0, 100) : "Not checked") + " - not saved" };
-}
-
-/** The leaderboard rows: [[rank, name, score, time, placed]] */
-const boardRows = (board, me = null) => (board || []).map((r) => ({ rank: String(r.rank), name: String(r.name || ""), score: fmtSats(r.score), time: fmtTime(r.timeS), placed: !!r.placed, replay: r.replay || null, me: isMine(r, me) }));
-
-return { fmtSats, fmtLeft, fmtTime, isMine, myBest, xLine, bountyShort, X_HOUSE, FOLLOW_URL, needsFollow, usedOf, INTRO_TOP, introBoard, isFree, FREE_LABEL, introModel, FEE_GUESS_SATS, payableOf, PRIZE_SATS, prizeLine, promoLine, entryLine, resultModel, lnSyntaxWhy, lnFieldModel, xHandleOf, xFieldModel, xSaveAnswer, boardRows };
+return { fmtSats, fmtLeft, fmtTime, isMine, myBest, usedOf, INTRO_TOP, introBoard, isFree, FREE_LABEL, introModel, FEE_GUESS_SATS, payableOf, entryLine, resultModel, boardRows };
 })();
 __m["client/src/rules.js"] = (() => {
 // Orange Pill Run - the public rules (kanban #3251). One source: the game's Rules sheet and the rules page (client/dist/rules.html) both read it.
 // #3550 (owner 2026-11-23 "Wenn er nicht ins Ziel kommt, gibt es keinen Bonus, das ist die Regel"): x1.5 only for a run that reaches the flag; +3 s per death; the jump.
-// The last four lines are the card's own words; #3273 (owner 2026-11-22): free to play, no entry, no pot. Waiting for the owner's approval of the whole text (#3251 "Done when").
+// kanban #3927 (owner 2026-11-28): the game pays nothing any more - a free round and its leaderboard.
+// The last lines are the card's own words; #3273 (owner 2026-11-22): free to play, no entry, no pot. Waiting for the owner's approval of the whole text (#3251 "Done when").
 const RULES_TITLE = "Orange Pill Run: the rules";
 const RULES = [
   ["Round", "One round each UTC day, from 00:00 to 24:00 UTC. No new attempt starts in the last 5 minutes of a round."],
   ["Level", "The level is the previous UTC day's Bitcoin chart: 48 candles of 30 minutes, BTC-USD from Coinbase. Everyone plays the same level."],
-  ["Free to play", "Free to play. 5 attempts a day, your best counts. The best player with a linked X account that follows @bitcoinarena_io and a valid Lightning address wins 2,500 real sats."],
+  ["Free to play", "Free to play. 5 attempts a day, your best counts on the daily leaderboard."],
   ["Attempts", "At most 5 attempts per player and round. A run is sent within 10 minutes of its start."],
   ["Score", "The server replays your inputs and scores the run itself. Your best score of the round counts."],
   ["Speed", "Faster finishes score much more: 20 points for every second under the level's par time. Sats, stomps, the flag (100) and the day high (50) count too; a run that reaches the flag without a hit scores ×1.5. A run that misses the flag gets no time bonus and no ×1.5. Each death adds 3 s to your run time; a run ends at 3 minutes of run time, deaths included."],
   ["Tie-break", "On equal scores the shorter run time ranks higher, then the earlier submission."],
   ["Jump", "A short tap or click is a small hop; hold longer to jump higher. On a computer: click, Space or the Up arrow."],
-  ["Play bounty", "2,500 sats, in real sats, each round. The play bounty goes to the best player with a valid Lightning address saved by one hour after the round. Taking part is optional: playing and the leaderboard work without an X account or a Lightning address; the game asks for both after a run. No X account and no valid Lightning address: no play bounty."],
-  ["X account", "To be placed and win, save your X handle in the game's bounty box, shown after a run (the account must exist on X; one player per X account, first come first served), and follow @bitcoinarena_io on X. It counts for a round when it is saved before that round ends, also after your runs; a winner whose X account was saved after the first run of the round is checked by hand before the payout. We check the follow again before the payout: an account that does not follow then is not placed. A player without one is not placed; the next player moves up."],
   ["Humans only", "Humans only. Bots, scripts, automated or assisted play are excluded."],
-  ["Fair play", "Any exploit or cheat disqualifies: changing the game or its data, more than one account, playing for someone else, abusing a bug instead of reporting it. Found a bug? Report it in the bug bounty."],
-  ["Review", "We review the top runs. Every payout is checked and approved by us before it is sent. Our decision is final."],
-  ["Real sats", "The play bounty is paid in real sats and can end or change at any time."],
+  ["Fair play", "Any exploit or cheat disqualifies: changing the game or its data, more than one account, playing for someone else, abusing a bug instead of reporting it. Found a bug? Report it in the Arena's feedback."],
+  ["Review", "We review the top runs and may remove a run or a player from the leaderboard. Our decision is final."],
 ];
 
 // #3550: the hint for the first seconds of a run - a short press hops, a long one jumps high; a mouse or keyboard player reads click, Space or Up
@@ -2208,8 +2010,7 @@ __m["client/src/main.js"] = (() => {
 // { v, presses: [[downStep, upStep], ...] }, which src/sim/replay.js runLog turns into the same score in Node (the service scores that log).
 // Modes: play (one button: tap anywhere, Space, ArrowUp), bot (the scripted player, ?bot), replay(log) with pause and 2x.
 // THE ARENA AROUND THE GAME (#3265): the Arena page loads this file in a frame of its own origin (?game=orange-pill-run) and hands it
-// window.ARENA_OPR - the identity key's sign-in, the wallet's balance, the page's pay-an-invoice path, the welcome's state and the bug bounty's
-// X link. Without it (the file on its own) the game is practice only.
+// window.ARENA_OPR - the identity key's sign-in, the wallet's balance, the page's pay-an-invoice path and the welcome's state. Without it (the file on its own) the game is practice only.
 const { GAME_VERSION, VERSIONS, rulesOf, STEP, MAX_STEPS } = __m["src/sim/constants.js"];
 const { buildLevel } = __m["src/sim/level.js"];
 const { newWorld, stepWorld } = __m["src/sim/world.js"];
@@ -2218,7 +2019,7 @@ const { resultOf, validateLog } = __m["src/sim/replay.js"];
 const { fit, drawWorld, view, usd } = __m["client/src/render.js"];
 const { makeApi } = __m["client/src/api.js"];
 const { createEntry, entryOf } = __m["client/src/entry.js"];
-const { introModel, resultModel, entryLine, myBest, boardRows, fmtSats, fmtTime, lnFieldModel, usedOf, isFree, xFieldModel, xSaveAnswer, xHandleOf, needsFollow, bountyShort, X_HOUSE, FOLLOW_URL, PRIZE_SATS } = __m["client/src/screens.js"];
+const { introModel, resultModel, entryLine, myBest, boardRows, fmtSats, fmtTime, usedOf, isFree } = __m["client/src/screens.js"];
 const { RULES, RULES_TITLE, hintText } = __m["client/src/rules.js"];
 const { makeAudio, snapWorld, worldEvents } = __m["client/src/audio.js"];
 const { makeClock, snapMovers, drawBetween } = __m["client/src/frameloop.js"];
@@ -2244,8 +2045,7 @@ function findBridge() {
     location.replace(location.pathname.replace(/games\/orange-pill-run\/(index\.html)?$/, "") + "?game=orange-pill-run" + (location.hash || "")); }
 const bridge = findBridge();
 if (bridge) document.body.classList.add("bridged");
-// THE X HANDLE'S CHECK (kanban #3328, #3331): the round service's own POST /x - the game keeps its X link per game key, never in the bug bounty's
-// book (owner 2026-11-22: the game must not be tied to feedback reports); the game never opens the page's My feedback dialog
+// the round service's API, signed by the page's identity key (NIP-98)
 const api = bridge ? makeApi({ base: bridge.apiBase || location.origin + "/api/opr", signBase: bridge.signBase || bridge.apiBase || location.origin + "/api/opr", bridge, fetch: (u, o) => fetch(u, o) }) : null;
 let vault = null; try { vault = window.localStorage; } catch (_) { vault = null; }
 const entry = api ? createEntry({ api, bridge, store: vault, log: (m) => console.log("[opr] " + m) }) : null;
@@ -2402,38 +2202,21 @@ function paintWallet() {
   el.title = fmtSats(w.balance.sats) + " testnet sats in your Arena wallet" + (coming > 0 ? ", " + fmtSats(coming) + " more on the way" : "");
 }
 let introTop = 10, introFitH = 0;
-// the X / Lightning status (#3251): each part green or red as it stands
-// kanban #3534: the follow link to @bitcoinarena_io (a new tab)
-function followLink(label = "Follow @" + X_HOUSE) { const a = document.createElement("a"); a.href = FOLLOW_URL; a.target = "_blank"; a.rel = "noopener noreferrer"; a.textContent = label; a.className = "follow"; return a; }
-function paintStatus(el, st) {
-  el.textContent = ""; if (!st) return;
-  st.parts.forEach((x, i) => { if (i) el.append(x.sep || " · "); const sp = document.createElement("span"); sp.className = x.ok ? "st-ok" : "st-bad"; sp.textContent = x.text; el.append(sp); });
-}
-// the prize line's "needs X (follow @bitcoinarena_io) + ..." with the handle as the follow link (#3534)
-function paintSmall(el, text) {
-  el.textContent = ""; const at = "@" + X_HOUSE, i = text.indexOf(at);
-  if (i < 0) { el.textContent = text; return; }
-  el.append(text.slice(0, i), followLink(at), text.slice(i + at.length));
-}
 function paintIntro() {
   const m = introModel({ round: S.round, me: S.me, board: S.board, wallet: wallet(), nowMs: Date.now(), loading: !S.loaded, opened: openedIn(), top: introTop });
   $("iLine").textContent = m.line;
-  $("iBounty").hidden = true;
-  $("iPrize").hidden = !m.prize; $("iPrizeText").textContent = m.prize ? m.prize.text : ""; paintSmall($("iPrizeSmall"), m.prize ? " " + m.prize.small : "");
-  $("iPromo").hidden = !(m.prize && m.prize.promo); $("iPromo").textContent = (m.prize && m.prize.promo) || "";
   const dl = $("iFacts"); dl.textContent = ""; dl.hidden = !m.facts;
   for (const [k, v, cls] of m.facts || []) { const d = document.createElement("div"); if (cls) d.className = cls; const dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = k; dd.textContent = v; d.append(dt, dd); dl.append(d); }
   paintIntroBoard(m.board);
   $("iPrice").hidden = !m.practice;
-  // kanban #3720 (owner 2026-11-25): no X account or Lightning address on the intro - a player just plays; both sit in the bounty box after a run
   const btn = $("startBtn"); if (!btn.dataset.busy) { btn.textContent = m.button.label; btn.disabled = !!m.button.disabled; }
   if (!$("iWhy").dataset.err) $("iWhy").textContent = m.button.why || (S.err && bridge ? S.err : "");
   $("iTopUp").hidden = !m.topUp; if (m.topUp) $("iTopUp").textContent = m.topUp.label;
-  // one top row always (owner 2026-11-22): the round's badge short, "Test round · no play bounty" its tooltip
+  // one top row always (owner 2026-11-22): the round's badge short, "Test round" its tooltip
   // the round's number only (owner 2026-11-22: "zeig nur 4 für Round 4 an"); a test round: a dashed outline and its tooltip
   const tg = $("modeTag"), tt = !bridge ? "Practice" : S.round ? String(S.round.number || "") || "·" : "·";
   if (tg.textContent !== tt) tg.textContent = tt;
-  tg.classList.toggle("test", !!(S.round && S.round.test)); tg.title = !bridge ? "Practice: open the game in the Arena to play the round" : S.round ? (S.round.test ? "Test round " : "Round ") + (S.round.number || "") + (m.bounty ? " · no play bounty" : "") : "";
+  tg.classList.toggle("test", !!(S.round && S.round.test)); tg.title = !bridge ? "Practice: open the game in the Arena to play the round" : S.round ? (S.round.test ? "Test round " : "Round ") + (S.round.number || "") : "";
   paintWallet();
   HOOKS.intro = m;
   // A SMALL PHONE (owner 2026-11-22, iPhone): the whole intro, Rules and Leaderboard included, fits its frame - if the 10 rows do not, the top 3
@@ -2453,7 +2236,7 @@ function paintIntroBoard(b) {
   $("iBEmpty").hidden = !b.empty; $("iBEmpty").textContent = b.empty || "";
   t.hidden = !!b.empty; if (b.empty) return;
   const body = t.createTBody();
-  const add = (x, cls) => { const tr = body.insertRow(); tr.className = [x.me ? "me" : "", cls || ""].join(" ").trim(); cellRow(tr, [x.rank, x.name + (x.placed ? " ✓" : ""), x.score, x.time], ["rk", "nm", "tot", null]); };
+  const add = (x, cls) => { const tr = body.insertRow(); tr.className = [x.me ? "me" : "", cls || ""].join(" ").trim(); cellRow(tr, [x.rank, x.name, x.score, x.time], ["rk", "nm", "tot", null]); };
   for (const x of b.rows) add(x);
   if (b.own) add(b.own, "gap");
 }
@@ -2558,107 +2341,6 @@ async function watchEntry(mine, res) {
   if (mine.payer) mine.payer.stop();
 }
 
-// ---------- the Lightning address for prizes (kanban #3250): in the result's bounty box only (kanban #3720) ----------
-const LN = { r: { dirty: false, msg: null } };
-function paintLn(p, show = true) {
-  const form = $(p + "Ln"), inp = $(p + "LnIn"), btn = $(p + "LnBtn"), why = $(p + "LnWhy"), st = LN[p];
-  const on = show && !!api && !!S.me;   // signed in: GET /me answered
-  form.hidden = !on; if (!on) { why.hidden = true; return; }
-  const stored = S.me.lnAddress || "";
-  if (!st.dirty && document.activeElement !== inp && inp.value !== stored) inp.value = stored;   // prefilled when stored
-  const m = st.msg || lnFieldModel(inp.value, stored);
-  why.textContent = m.text; why.className = "lnwhy " + (m.kind || ""); why.hidden = !m.text;
-  if (!btn.dataset.busy) btn.disabled = !lnFieldModel(inp.value, stored).canSave;
-}
-async function saveLn(p) {
-  const inp = $(p + "LnIn"), btn = $(p + "LnBtn"), st = LN[p];
-  if (btn.disabled || btn.dataset.busy) return;
-  btn.dataset.busy = "1"; btn.disabled = true; st.msg = { text: "Checking your wallet …", kind: "" }; paintLn(p);
-  const r = await api.post("/lnaddress", { address: inp.value.trim() }).catch(() => ({ ok: false, why: "The round service did not answer" }));
-  delete btn.dataset.busy;
-  if (r.ok) { S.me = { ...S.me, lnAddress: r.lnAddress }; inp.value = r.lnAddress; st.dirty = false; st.msg = null; if (!$("result").hidden && resultArgs) paintResult(resultArgs); else paintLn(p, false); }
-  else { st.msg = { text: r.why || "Not saved", kind: "bad" }; paintLn(p); }
-  HOOKS.ln = { ok: !!r.ok, why: r.ok ? null : r.why || null, lnAddress: S.me && S.me.lnAddress };
-}
-for (const p of ["r"]) {
-  $(p + "LnIn").addEventListener("input", () => { LN[p].dirty = true; LN[p].msg = null; paintLn(p); });
-  $(p + "Ln").addEventListener("submit", (e) => { e.preventDefault(); saveLn(p); });
-}
-
-// ---------- the X handle (kanban #3328): in the result's bounty box only (kanban #3720), checked on Save ----------
-const XF = { r: { dirty: false, msg: null } };
-function paintXf(p, show = true) {
-  const form = $(p + "Xf"), inp = $(p + "XfIn"), btn = $(p + "XfBtn"), why = $(p + "XfWhy"), st = XF[p];
-  const on = show && !!api && !!S.me;
-  form.hidden = !on; if (!on) { why.hidden = true; return; }
-  const stored = (S.me.x && S.me.x.username) || "", recheck = needsFollow(S.me);   // #3534: Check again while it does not follow
-  // #3534: the service's reason while nothing else is said (does not follow / not checked yet), with the follow link
-  const m = st.msg || (recheck && !inp.value.trim() ? { text: S.me.placedWhy || ("@" + stored + " does not follow @" + X_HOUSE + " yet - follow, then press Check again"), kind: "bad", follow: true } : xFieldModel(inp.value, stored, recheck));
-  why.textContent = m.text; why.className = "lnwhy " + (m.kind || ""); why.hidden = !m.text;
-  if (m.follow && m.text) why.append(" ", followLink());
-  inp.placeholder = recheck && stored ? "@" + stored : "@yourXhandle";
-  if (!btn.dataset.busy) btn.disabled = !xFieldModel(inp.value, stored, recheck).canSave;
-}
-async function saveX(p) {
-  const inp = $(p + "XfIn"), btn = $(p + "XfBtn"), st = XF[p];
-  if (btn.disabled || btn.dataset.busy) return;
-  const typed = inp.value.trim() || (needsFollow(S.me) && S.me.x.username) || "";   // #3534: an empty field checks the saved account again
-  btn.dataset.busy = "1"; btn.disabled = true; st.msg = { text: "Checking @" + (xHandleOf(typed) || typed) + " on X …", kind: "" }; paintXf(p);
-  const j = await api.post("/x", { x: typed }).catch(() => null);
-  const a = xSaveAnswer(j, typed);
-  delete btn.dataset.busy;
-  st.msg = { text: a.text, kind: a.kind, follow: !!a.follow }; st.dirty = !a.ok;
-  if (a.ok) { const m = await api.getSigned("/me" + (S.round ? "?round=" + encodeURIComponent(S.round.id) : "")).catch(() => null); if (m && m.ok) S.me = m; inp.value = ""; st.dirty = false; }
-  paintXf(p); paintIntro(); if (!$("result").hidden && resultArgs) paintResult(resultArgs);
-  HOOKS.x = { ok: a.ok, text: a.text };
-}
-for (const p of ["r"]) {
-  $(p + "XfIn").addEventListener("input", () => { XF[p].dirty = true; XF[p].msg = null; paintXf(p); });
-  $(p + "Xf").addEventListener("submit", (e) => { e.preventDefault(); saveX(p); });
-}
-
-// ---------- THE BOUNTY BOX (kanban #3720, owner 2026-11-25: "die Bounty Details ... an das Ende des Spiels ... voll optional") ----------
-// after a run that counts on the round's board: the X handle (must follow @bitcoinarena_io, never a house account - the service checks both)
-// and the Lightning address, each field while it is missing; what is saved shows filled, with Change to open the fields again
-const BB = { open: false };
-function paintBounty(on, st) {
-  const box = $("rBounty"); box.hidden = !on;
-  if (!on) { paintXf("r", false); paintLn("r", false); HOOKS.bounty = { on: false }; return; }
-  const me = S.me, sats = S.round && S.round.bountySats > 0 ? S.round.bountySats : PRIZE_SATS;
-  $("rBHead").textContent = "Want the daily " + fmtSats(sats) + " sat bounty?";
-  const f = $("rBFollow"); f.textContent = ""; f.append(followLink("@" + X_HOUSE));
-  // the service's rule (#3720, owner 2026-11-25; was #3281: only before the first run): an X account saved before the round ends counts in it
-  $("rBExtra").textContent = !me.x ? " An X handle saved before the round ends counts for today's round." : "";
-  const hasX = !!me.x, hasLn = !!me.lnAddress;
-  // kanban #3796 (owner 2026-11-26): X checked + Lightning saved + this run counts -> one short line and Change; the full box again on Change
-  const short = !BB.open && !XF.r.dirty && !LN.r.dirty && !(XF.r.msg && XF.r.msg.kind === "bad") && !(LN.r.msg && LN.r.msg.kind === "bad")
-    && document.activeElement !== $("rXfIn") && document.activeElement !== $("rLnIn") ? bountyShort(me, sats) : null;
-  box.classList.toggle("short", !!short); $("rBHead").parentElement.hidden = !!short; $("rBNote").hidden = !!short;
-  if (short) {
-    XF.r.msg = null; LN.r.msg = null; $("rNot").hidden = false;
-    const t = $("rNotText"); t.textContent = ""; const a = document.createElement("span"); a.className = "st-ok"; a.textContent = short.text;
-    const b = document.createElement("span"); b.className = "bwho"; b.textContent = short.who; t.append(a, " · ", b);
-    const ch = $("rBChange"); ch.hidden = false; ch.textContent = "Change"; paintXf("r", false); paintLn("r", false);
-    HOOKS.bounty = { on: true, short: true, status: t.textContent, xField: false, lnField: false, change: "Change" };
-    return;
-  }
-  const xOn = !hasX || !!(st && st.link) || BB.open || XF.r.dirty || !!XF.r.msg || document.activeElement === $("rXfIn");
-  // an X account with an open X field says its reason under the field (follow / Check again): the status line does not say it twice (phone)
-  if (st && st.link && xOn) st = { ...st, parts: st.parts.filter((x) => x.ok || !/^X /.test(x.text)) };
-  const stOn = !!(st && st.parts.length); $("rNot").hidden = !stOn; paintStatus($("rNotText"), stOn ? st : null);
-  const lnOn = !hasLn || BB.open || LN.r.dirty || !!LN.r.msg || document.activeElement === $("rLnIn");
-  const ch = $("rBChange"); ch.hidden = !((hasX && !xOn) || (hasLn && !lnOn) || BB.open); ch.textContent = BB.open ? "Done" : "Change";
-  paintXf("r", xOn); paintLn("r", lnOn);
-  HOOKS.bounty = { on: true, short: false, head: $("rBHead").textContent, note: $("rBNote").textContent, status: stOn ? $("rNotText").textContent : "", xField: !$("rXf").hidden, lnField: !$("rLn").hidden, change: ch.hidden ? null : ch.textContent };
-}
-$("rBChange").addEventListener("click", () => {
-  BB.open = !BB.open;
-  if (BB.open) { const xi = $("rXfIn"), u = S.me && S.me.x && S.me.x.username; if (u && !XF.r.dirty) xi.value = "@" + u; }
-  else { for (const k of [XF.r, LN.r]) { k.dirty = false; k.msg = null; } $("rXfIn").value = ""; for (const i of ["rXfIn", "rLnIn"]) if (document.activeElement === $(i)) $(i).blur(); }   // #3796: Done goes back to the short line
-  if (resultArgs) paintResult(resultArgs);
-  if (BB.open) $("rXf").hidden ? $("rLnIn").focus() : $("rXfIn").focus();
-});
-
 // ---------- the screens ----------
 const cellRow = (tr, cells, cls, th) => cells.forEach((c, i) => { const td = document.createElement(th ? "th" : "td"); if (c instanceof Node) td.append(c); else td.textContent = c == null ? "" : c; if (cls && cls[i]) td.className = cls[i]; tr.append(td); });
 function paintEntry() {
@@ -2669,7 +2351,7 @@ function paintEntry() {
 const narrow = () => { try { return matchMedia("(max-width: 430px)").matches; } catch (_) { return false; } };
 let resultArgs = null;   // the last result screen asked (#3251): Back from a replay shows it as it stands now
 function showResult(args) {
-  if (args.mode === "play") { if (!resultArgs || resultArgs.res !== args.res) BB.open = false; resultArgs = args; }
+  if (args.mode === "play") resultArgs = args;
   if (replayOn()) { heldWhileReplay++; return; }   // the replay runs: nothing opens over it
   paintResult(args);
 }
@@ -2684,16 +2366,11 @@ function paintResult({ res, mode: m, entry: en, sending = false }) {
   $("rRefused").hidden = !model.refused; $("rRefused").textContent = model.refused || "";
   if (m === "play" && !run) {   // practice: the browser's own best runs on this chart
     saved.best.push({ score: res.total, time: res.timeS, finished: res.finished }); saved.best.sort((a, z) => z.score - a.score); saved.best = saved.best.slice(0, 5); save();
-    model.rank = "Practice best: " + saved.best[0].score; model.left = bridge ? "" : "Open the game in the Arena to play for the daily prize.";
+    model.rank = "Practice best: " + saved.best[0].score; model.left = bridge ? "" : "Open the game in the Arena to play the daily round.";
   }
-  $("rPrize").hidden = !model.prize; $("rPrize").textContent = model.prize || "";
   // compact (owner 2026-11-22, iPhone): one facts row when the service answered; the practice and replay lines as before
   if (model.facts) { $("rRank").textContent = model.facts; $("rBeat").textContent = ""; $("rLeft").textContent = ""; }
   else { $("rRank").textContent = model.rank || ""; $("rBeat").textContent = model.beat || ""; $("rLeft").textContent = model.left || ""; }
-  $("rX").hidden = true;   // the bounty box says it (#3251, #3720)
-  // THE BOUNTY BOX (kanban #3720, owner 2026-11-25): only after a run of the round that is on the player's record (their best counts, any
-  // place) - the X handle and the Lightning address are asked there and nowhere else, and only to take part in the bounty
-  paintBounty(m === "play" && !!run && !!api && !!S.me && !!after, model.status || null);
   const used = usedOf(S.me, openedIn()), max = S.round ? Number(S.round.maxAttempts || 5) : 5;
   $("againBtn").textContent = run && used >= max ? "Back" : narrow() ? "Again" : "Play again";
   $("replayBtn").disabled = !lastLog;
@@ -2718,7 +2395,7 @@ function paintBoard() {
     let rp = x.replay; if (!rp && ownBest && x.me) rp = "/replay/" + ownBest.attempt;
     let cell = "";
     if (rp) { cell = document.createElement("button"); cell.className = "rp"; cell.type = "button"; cell.textContent = "▶"; cell.title = "Watch the replay"; cell.setAttribute("aria-label", "Watch the replay"); cell.onclick = () => { if (audio) audio.unlock(); watchReplay(rp); }; }
-    cellRow(tr, [x.rank, x.name + (x.placed ? " ✓" : ""), x.score, x.time, cell], ["c-rk", "c-nm", "c-sc tot", "c-tm", "c-rp"]);
+    cellRow(tr, [x.rank, x.name, x.score, x.time, cell], ["c-rk", "c-nm", "c-sc tot", "c-tm", "c-rp"]);
   }
 }
 let boardAsk = 0;
@@ -2822,7 +2499,6 @@ $("bBack").onclick = () => showIntro();
 $("rulesBack").onclick = () => showIntro();
 $("rulesLink").onclick = (e) => { e.preventDefault(); showRules(); };
 $("boardLink").onclick = (e) => { e.preventDefault(); showBoard(); };
-// #3328 (owner playtest 2026-11-22: "Link X" opened My feedback with every community field): no bridge.linkX from the game, the X field checks inline
 $("rbPlay").onclick = () => { paused = !paused; if (audio) { audio.unlock(); if (paused) audio.stopMusic(); else audio.startMusic(); } paintRbar(); };
 $("rb2x").onclick = () => { speed = speed === 2 ? 1 : 2; paintRbar(); };
 $("rbClose").onclick = () => { stopReplay(); replayBack(); };

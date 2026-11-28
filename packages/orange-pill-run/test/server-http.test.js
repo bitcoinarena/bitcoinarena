@@ -77,24 +77,16 @@ test('#3256 #3250 admin: wrong codes counted (5, then 429 also for the right one
     w.clock.add(16 * MIN);
     w.clock.set(at('2026-11-22T10:31:00Z')); await w.opr.tick();
     w.clock.add(61 * MIN); await w.opr.tick();
+    // kanban #3927: no payout list is written any more - the round is listed with its board only
     const l = (await call('GET', `/admin/lists?round=${id}`, { admin: 'letmein' })).json;
-    assert.deepEqual(l.lists.map((x) => [x.kind, x.state, x.sats]), [['pot', 'waiting', 600]]);
-    // three keys from one address (127.0.0.1): the third key's runs are under review and held from the list until the admin clears them
-    assert.deepEqual(l.lists[0].rows.map((x) => x.sats), [360, 240]);
+    assert.deepEqual(l.lists, []);
     const runs = (await call('GET', `/admin/runs?round=${id}`, { admin: 'letmein' })).json.runs;
     const held = runs.filter((x) => x.review === 'pending');
     assert.ok(held.length >= 1 && held.every((x) => x.flags.ipCrowd === 3 && x.player === ps[2].pk));
     for (const h of held) assert.equal((await call('POST', '/admin/review', { admin: 'letmein', body: { attempt: h.attempt, action: 'clear' } })).status, 200);
-    const l2 = (await call('GET', `/admin/lists?round=${id}`, { admin: 'letmein' })).json;
-    assert.deepEqual(l2.lists[0].rows.map((x) => x.sats), [300, 180, 120]);
-    // #3287: an approve names the version the owner reviewed - the version from before the review (2 rows) is refused, the rebuilt one approved
-    const stale = await call('POST', '/admin/list', { admin: 'letmein', body: { round: id, kind: 'pot', action: 'approve', by: 'owner', version: l.lists[0].version } });
-    assert.equal(stale.status, 409); assert.match(stale.json.why, /changed since you opened it/);
-    assert.equal((await call('POST', '/admin/list', { admin: 'letmein', body: { round: id, kind: 'pot', action: 'approve', by: 'owner' } })).status, 409);   // no version
-    const ok = await call('POST', '/admin/list', { admin: 'letmein', body: { round: id, kind: 'pot', action: 'approve', by: 'owner', version: l2.lists[0].version } });
-    assert.equal(ok.json.list.state, 'approved');
-    const pay = (await call('GET', '/admin/payable', { admin: 'letmein' })).json.lists;
-    assert.equal(pay[0].approval.by, 'owner');
+    const no = await call('POST', '/admin/list', { admin: 'letmein', body: { round: id, kind: 'pot', action: 'approve', by: 'owner' } });
+    assert.equal(no.status, 410);   // kanban #3927
+    assert.deepEqual((await call('GET', '/admin/payable', { admin: 'letmein' })).json.lists, []);
     const after = (await call('GET', `/board?round=${id}`)).json.board;
     const replay = await call('GET', after[0].replay);
     assert.equal(replay.status, 200); assert.equal(replay.json.level.candles.length, 48);
