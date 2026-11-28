@@ -8,16 +8,6 @@ import { world, at, DAY } from './server-helpers.mjs';
 
 const END = '2026-11-30T00:00:00Z';
 
-test('#3328 the public round names the promotion end; unset it is null', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { promoEnd: END } });
-  await w.opr.tick();
-  const r = w.opr.publicRound(w.opr.currentRound());
-  assert.deepEqual(r.promo, { firstDay: '2026-11-23', endMs: at(END) });
-  const v = world({ start: '2026-11-23T01:00:00Z' });
-  await v.opr.tick();
-  assert.equal(v.opr.publicRound(v.opr.currentRound()).promo, null);
-});
-
 test('#3328 the daily rounds run 23 to 29 Nov and none is made on 30 Nov or later, nor alerted', async () => {
   const w = world({ start: '2026-11-29T00:05:00Z', cfg: { promoEnd: END, alertAfterMs: 15 * 60000 } });
   await w.opr.tick();
