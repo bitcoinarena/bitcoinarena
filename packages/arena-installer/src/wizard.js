@@ -598,8 +598,10 @@ const serviceRun = async (b) => {
       // the game ids the bond's advertisement names: every version of these apps the seat hosts (newest included), not Next Block's first alone
       let hostedGames = null;
       try { hostedGames = await hostedGameIdsOf(release, apps.length ? apps : releaseApps.map((x) => x.id), releaseApps); } catch (e) { log(`apps: the hosted games could not be read: ${e.message}`); }
-      mark('apps', { apps, ...(hostedGames && hostedGames.length ? { hostedGames } : {}) });
-      return { ok: true, apps, hostedGames };
+      // kanban #3935: what the operator unticked, by name - an app a later release brings is hosted (apps.js chosenApps), these stay out
+      const appsOff = releaseApps.map((x) => x.id).filter((id) => !apps.includes(id));
+      mark('apps', { apps, appsOff, ...(hostedGames && hostedGames.length ? { hostedGames } : {}) });
+      return { ok: true, apps, appsOff, hostedGames };
     },
 
     // NEW OR RESTORED, BY 24 WORDS OR BY NOSTR (kanban #652/#654, 2026-10-25: "neuer step im installer: New/Restore"; "User first
