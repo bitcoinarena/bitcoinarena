@@ -552,6 +552,7 @@ async function area() {
   standingPanel();
   uptimePanel();
   gatewayWatch(); setInterval(gatewayWatch, 300000);   // kanban #2773
+  outsideReachPanel();   // kanban #3932
   roundsPanel();
   contributionsPanel();
   capacityPlea();
@@ -860,6 +861,12 @@ async function reachCheckPanel() {
   seats = seats.map((u) => [Math.random(), u]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
   mount('reach-check', 'mountReachCheck', { api: { get: getJson, post, signed }, node: state.node, seats, pageBase: BASE ? new URL(BASE, location.href).href.replace(/\/+$/, '') : location.origin,
     onResult: (level) => need('reach', level === 'bad' ? 'bad' : level === 'warn' ? 'warn' : null, level === 'bad' ? 'Your node can\'t be reached from the network. Check my node.' : 'Your node has a warning. Check my node.', 'check') });
+}
+// NOT REACHABLE FROM OUTSIDE (kanban #3932): the node's own check through other census nodes (GET /owner/standing reach) - red on the Overview,
+// the fix steps and the "Step out until fixed" button under Check my node
+function outsideReachPanel() {
+  mount('outside-reach', 'mountOutsideReach', { api: { get: getJson, post, signed }, onUnreachable: (bad, st) => need('outside', bad ? 'bad' : null,
+    bad ? `The network cannot reach your node at ${(st.reach && st.reach.url) || 'its address'}: it is not drawn. Fix steps and "Step out until fixed" under Check my node.` : '', 'check') });
 }
 // THE RELEASE THIS NODE RUNS, and a new one on the Overview while it is out
 function releasePanel() {
