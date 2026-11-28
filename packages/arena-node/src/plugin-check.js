@@ -291,7 +291,10 @@ export function treeFilesOf(c) {
 export const SCAN_RULES = Object.freeze([
   // kanban #2751: the `import ... from` form is found by importFromAt below, linearly - as /^\s*import\s[^;]*\bfrom\b/m every line starting
   // `import ` with no ';' after it ran to the end of the text and back (O(lines x length): 10 s for a 352 kB core, hours for a 24 MB one)
-  ['loads another module', /\bimport\s*\(|\brequire\s*\(|^\s*import\s+['"]/m],
+  // kanban #3957 (audit hosting a9-3-1, gap in #2751): the bare `import '...'` branch skips only the whitespace of its own line. As ^\s* it ran
+  // from every line start across a run of blank lines to its end and back (80,000 empty lines: 4.5 s, a 2 MiB tree file ~45 min). The same
+  // lines match: a run crossing line ends always has a line start right before its import, where only that line's whitespace is left.
+  ['loads another module', /\bimport\s*\(|\brequire\s*\(|^[^\S\r\n\u2028\u2029]*import\s+['"]/m],
   ['evaluates code', /\beval\s*\(|\bnew\s+Function\s*\(|\bFunction\s*\(/],
   ['reaches the network', /\bfetch\s*\(|XMLHttpRequest|WebSocket|\bhttp[s]?\b\s*\.\s*request|\bnet\s*\.\s*connect|\bnavigator\b/],
   ['reaches the file system or the process', /\bprocess\b|\bchild_process\b|\bfs\s*\.|\bDeno\b|\bBun\b/],
