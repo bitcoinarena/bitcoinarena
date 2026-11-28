@@ -616,6 +616,43 @@ one), on the 2.0 line as well; markets created before keep #1417 option B.
 code yet: the kind fixed in the signed market definition, a pool refusing
 orders, a book refusing plain picks, nothing inferred.
 
+**0A.7b.4c The kind is fixed by the first certified order batch (RULED, spec
+2026-11-28, kanban #3948; amends 0A.7b.4b, which left a gap: a plain pick
+entered with no lock before the book formed and backed later turned a
+traded book into a pool).** For rounds of the next protocol version of each
+line, and later:
+
+1. A round is a **book** if and only if a certified batch holding an order
+   exists. Nothing read live at settlement decides the kind. Once such a
+   batch is certified the round is a book for good; without one at close it
+   is a pool.
+2. What keeps a pool a pool is a condition of the countersignature, not of
+   the settlement: a seat does not sign or countersign a batch holding an
+   order while it holds a plain pick of that round whose stake lock it has
+   verified. It answers the leader "pool: plain pick <entry id>". So a batch
+   with an order reaches its threshold only if at least threshold seats held
+   no backed plain pick when they signed.
+3. A plain pick backed **before** the book: its locks reach every seat,
+   order batches find no threshold, no order is ever certified, the round is
+   a pool and the orders come back by their expiry path. A plain pick backed
+   **after** the first certified order batch: the round is already a book;
+   that pick is `wrongType`, takes no part in the pool or the book, and its
+   stake and fee locks go back whole.
+4. A split view cannot hang a round: if some seats hold a backed pick and
+   others do not yet, a batch misses its threshold at that cutoff; by the
+   next one the lock has reached the others and they refuse too (pool), or
+   the lock was never valid and the batch certifies (book).
+5. The doors may help, and may not decide: `POST /lock`, `/fee-lock` and
+   peer lock repair may refuse to back a plain pick once the seat holds a
+   certified order batch of the round, with the `wrongType` answer; a seat
+   that took such a lock before it learned of the batch treats the pick as
+   in 3. A new plain pick stays refused at the entry door of a book.
+6. `standing()`, the forfeit path and the settlement read the kind from
+   rule 1 only.
+
+Rounds of the earlier versions settle as 0A.7b.4b says, read at close, so
+old and new seats sign the same for the same round.
+
 **0A.7b.5 How the seats agree a batch**. A page posts
 a signed order to every seat as an entry (`POST /entry`, the order after marker `0xa9`, §0A.7b.6), and each seat keeps it with the
 time it arrived. Batch k takes what reached any seat before its cutoff,
@@ -9628,6 +9665,30 @@ where the page is opened and what the pointer names.)*
   through an ordinary gateway - the gateway; with an IPFS-speaking browser,
   a verifying gateway or a checked local file - nobody.
 
+## 24C.6 The node list is built by the login page
+
+*(RULED, spec 2026-11-28, kanban #3931 point 10.)*
+
+- **Nobody serves a list.** The login page builds it itself from the chain
+  census it verified (§25.1, §25A.3) and from what the nodes say and sign
+  about each other. No site, the developers' included, hands out an order,
+  a ranking or a recommendation.
+- **Neutral order:** the listed nodes are shown in a random order, drawn
+  anew at every visit. There is no ranking, no paid place, no "featured"
+  node and no default node.
+- **What decides whether a node is listed** is technical and checkable by
+  anyone: it is in the census, it answers at its address under its key
+  (`GET /identity`), it holds hosting standing (§25B.6), and its page state
+  (§24C.2). A node whose page does not match its release is listed apart,
+  under that heading.
+- **What is shown per node,** each as the node's own word unless marked
+  verified: its key (8 hex, verified), its address, its `operator_id`, the
+  release and publisher it runs (`GET /release/running`), its page state
+  (verified from the peers' checks), the games it hosts.
+- **The player picks.** The pick decides whose payout key the entries name
+  (§25A.7) and nothing else: rounds are run by the committees drawn for
+  them, whichever node was picked.
+
 ---
 
 # 25. Lobby and discovery
@@ -11991,7 +12052,10 @@ the name.
 **one** listed publisher's current key set signed its `SHA256SUMS`.
 Signatures of different publishers never add up. `latest.json` is an offer,
 not an authority. Automatic: only the followed publisher's, only a higher
-version than the one running, never a downgrade. No delay window. A stolen
+version than the one running, never a downgrade. No delay window. While
+nodes with the single-key updater from before the key set are still in the
+census, every release also carries key 1's signature in the old place
+(kanban #3920). A stolen
 key is answered by a rotation; a node that has seen seq `n` refuses
 everything signed only under a lower seq. Where a release comes from does
 not matter (the publisher's site, the source repository, another node's
