@@ -3,6 +3,7 @@
 // WF1489 v1 refute-30 (kanban #1524): the #1524 fix is in packages/arena-client/src/donation-pay.js, but the page loads the BUILT bundle
 // src/arena-ui/arena-client.js (index.html <script src="arena-client.js">), and at 85f803d70 that bundle still has the old all-must-agree
 // fetchDonationSet. The original attack, run against the code the player's page really loads (bundle-shim-1447.mjs).
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';

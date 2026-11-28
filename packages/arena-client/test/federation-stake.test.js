@@ -5,6 +5,7 @@
 // The page asks a node for the round's federation invoice and builds its
 // entry on that invoice's hash - no preimage chosen, no shares dealt - and it
 // checks the amount is the round's net stake before committing to anything.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

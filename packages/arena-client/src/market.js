@@ -12,7 +12,8 @@
 // - The outcome is the seats' GET /outcome, but believed only once its attestation verifies against the attestors the page
 //   pinned (`checkAttestation`, Ed25519 through WebCrypto); otherwise it is shown as unverified and nothing is concluded.
 import { stakeOf } from './join.js';
-import { decodeManifest, gameIdOf, isAttested, isScalar, isGameMarket, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
+import { decodeManifest, encodeManifest, gameIdOf, isAttested, isScalar, isGameMarket, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
+import { heldGame } from '../../arena-protocol/src/game-registry.js';
 import { decodeValueAttestation, isValueAttestationBytes, valueAttestationBodyId, valueAttestationStands, scalarPayoutTable } from '../../arena-protocol/src/scalar.js';
 import { gameMarketResolution } from '../../arena-protocol/src/game-market.js';
 import { seriesId, seriesRoundCheck } from '../../arena-protocol/src/series.js';
@@ -37,7 +38,11 @@ const sats = (msat) => (Number(BigInt(msat)) / 1000).toLocaleString('en-US', { m
  */
 export function marketForRound(round, { manifestBytes = null } = {}) {
   if (!round || !(round.gameId instanceof Uint8Array)) return null;
-  const pinned = marketOf(round.gameId);
+  // LISTED BY THE CENSUS (§25A.2, kanban #3967) takes stakes as a pinned market did; a held market the census does not list needs the
+  // player's second confirmation, as one only its seat served
+  const held = marketOf(round.gameId);
+  const pinned = held && held.known === true ? held : null;
+  if (!manifestBytes && held && !pinned) manifestBytes = encodeManifest(heldGame(round.gameId).manifest);
   // ITS FEE: a market's own, from its manifest, or the market default 0.5 % + 0.5 %
   // AND ITS TERMS: resolution delay and void deadline - what its rounds' lock span is checked by (lock-expiry.js)
   // AND ITS GRID (kanban #1852, #1515): its round period and the round's own entry close, so its outcome is believed only when observed

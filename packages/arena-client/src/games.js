@@ -5,15 +5,17 @@
 // games").
 //
 // - `fetchGames` asks every named node GET /games and keeps a game only when the manifest a node served hashes to the game
-//   id it named (game_id = H(GameManifest), §0A.3) - a node names games, it never vouches for one. A game the page pins in
-//   its known-games list is `known`; any other is shown with its developer key and needs the second confirmation (§0A.6).
+//   id it named (game_id = H(GameManifest), §0A.3) - a node names games, it never vouches for one. A game the verified census
+//   LISTS (§25A.2, game-listing.js: 7 nodes and 34 % of the bonded capital host it) is `known` and `listed`; any other is shown
+//   apart with its developer key and needs the second confirmation (§0A.6). No compiled table decides it (kanban #3967); every
+//   manifest whose developer signature stands is held for the round checks (game-registry.js).
 // - `gameClientFile` fetches one file of a game's client and hands its bytes back only if their SHA-256 is one of the
 //   manifest's clients[] - the same hashes the repo's client list pins and client-hash.mjs checks from outside the page. A
 //   file the manifest does not name is never run. The page then runs it in the same origin, so the wallet and the seed
 //   (sessionStorage / localStorage) are the one the player already has.
 import { gameInfoDigest } from '../../arena-protocol/src/game-info.js';
 import { decodeManifest, gameIdOf, isAttested, manifestBodyId } from '../../arena-protocol/src/manifest.js';
-import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
+import { holdManifest, listingOf } from '../../arena-protocol/src/game-registry.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const GAMES_ANSWER_MS = 6000;
@@ -21,7 +23,7 @@ const GAMES_ANSWER_MS = 6000;
 export const GAMES_MOST_MS = 500;
 // ONE SEAT'S ANSWER IS BOUNDED (kanban #2558, audit #1489 r13: one seat listing 2000 made-up manifests cost one games read 2001
 // developer-signature checks and 2002 refusals, and - signed under its own throwaway key - would have filled the lobby with tiles):
-// at most this many of a seat's games are decoded and checked, the pinned known-good ids first. An honest seat lists every VERSION it
+// at most this many of a seat's games are decoded and checked, the census-listed ids first. An honest seat lists every VERSION it
 // still hosts: 41 on 2026-11-14 (24 btc-updown-15m, 10 rock-paper-scissors, 7 nextblock) - at 32 the newest versions were cut, and Rock
 // Paper Scissors and Up or Down "cannot be loaded" on the live page (feedback #064/#065/#068): their client hashes are named only by
 // v6+ / the newest. 256 keeps a flood at a bounded cost (256 signature checks a seat, against 2000) and room for many more versions.
@@ -43,7 +45,8 @@ const developerSigned = async (m, verify) => { try { return (await verify(m.sign
  * THE GAMES THE NAMED NODES HOST: [{ id, name, title, icon, attested, known, manifest, manifestHex, nodes }], the pinned
  * games first, then by how many nodes host each; and the nodes that did not answer or served something that is not a game.
  */
-export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, verify = webCryptoEd25519Verify } = {}) {
+// `census`: the verified census the listing is read from ({ entries }); left out, the newest the page verified (game-registry.js setListingCensus)
+export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, verify = webCryptoEd25519Verify, census = undefined } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) throw new Error('the games are asked of the nodes a lobby was named, and it was named none');
   const unique = [...new Set(nodes.map((n) => String(n).replace(/\/+$/, '')))];
   const byId = new Map();
@@ -70,7 +73,7 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
     if (!r.ok) { refused.push(`${node}: answered ${r.status}`); continue; }
     answered.add(node);
     const listed = (body && Array.isArray(body.games)) ? body.games : [];
-    const isKnown = (g) => Object.prototype.hasOwnProperty.call(KNOWN_GOOD_GAMES, String(g && g.id).toLowerCase());
+    const isKnown = (g) => /^[0-9a-f]{64}$/i.test(String(g && g.id)) && listingOf(String(g.id).toLowerCase(), census).listed === true;
     const read = [...listed.filter(isKnown), ...listed.filter((g) => !isKnown(g))].slice(0, GAMES_PER_SEAT);
     if (listed.length > GAMES_PER_SEAT) refused.push(`${node}: listed ${listed.length} games, only ${GAMES_PER_SEAT} are read (kanban #2558)`);
     for (const g of read) {
@@ -85,9 +88,11 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
       if (!signedById.has(id)) signedById.set(id, await developerSigned(manifest, verify));
       if (!signedById.get(id)) { refused.push(`${node}: game ${id.slice(0, 16)}: its signature is not its developer key ${toHex(manifest.gameDevPubkey).slice(0, 16)}'s`); continue; }
       if (!byId.has(id)) {
+        holdManifest(manifest);
+        const listing = listingOf(id, census);
         // the title and icon are settled below, from what the answering nodes agree on (kanban #2033), never from one node
         byId.set(id, { id, name: manifest.gameName, title: manifest.gameName, icon: null, attested: isAttested(manifest),
-          known: Object.prototype.hasOwnProperty.call(KNOWN_GOOD_GAMES, id), devKey: toHex(manifest.gameDevPubkey),
+          known: listing.listed === true, listed: listing.listed === true, listing: { nodes: listing.nodes, bps: listing.bps, why: listing.why }, devKey: toHex(manifest.gameDevPubkey),
           manifest, manifestHex: String(g.manifest).toLowerCase(), nodes: [],
           // ITS SIGNED DESCRIPTION, AS HANDED: checked against the developer key by checkedGameInfo, never taken
           info: g.info && typeof g.info === 'object' ? g.info : null,

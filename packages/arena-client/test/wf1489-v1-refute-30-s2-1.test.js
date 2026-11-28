@@ -6,6 +6,7 @@
 // read waits for every seat up to DONATION_ANSWER_MS (6 s). One seat answering 404 at once, beside one naturally stalled seat (the
 // #625 case), makes every paid join wait 6 s - while its silence (5xx) costs 250 ms. A dissenting seat is counted more harshly than
 // a late one.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';

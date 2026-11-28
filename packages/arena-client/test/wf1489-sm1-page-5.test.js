@@ -8,6 +8,7 @@
 // no record of the browser names its outpoint, and nothing asks the lock client's log for it (the e-cash sends have sentEcash(key) for exactly this
 // window; the lock has no counterpart). The stake sits under the player's refund key, unrefundable from this page.
 // Invariant: every transaction the page asked the lock client to submit is named (outpoint) in a lock record, or found again from the wallet.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';

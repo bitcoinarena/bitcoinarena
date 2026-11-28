@@ -11,6 +11,7 @@
 //
 // MEASURED BEFORE (TASKBOOK, W1b): the page built every entry with a zero
 // stake_lock_outpoint, loaded no lock client and posted no /lock.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
 import { test } from 'node:test';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';

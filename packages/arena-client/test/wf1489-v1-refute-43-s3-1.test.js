@@ -4,6 +4,7 @@
 // from what it trusts (seat-title.json, the hosted version, else the manifest's signed gameName), but the page's own copy of
 // the same merge - arena-client games.js fetchGames, the lobby's game tiles - still takes the title the first answering node
 // wrote. One seat in the lobby's node list shows the genuine, pinned Next Block under a title of its choosing to every player.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchGames } from '../src/games.js';

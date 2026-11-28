@@ -9,6 +9,7 @@
 // KANBAN #1447 (2026-11-11): the same cases as donation-ballot-page.test.js, run against the BUILT page bundle (bundle-shim-1447.mjs:
 // src/arena-ui/arena-client.js, or BUNDLE=<a page folder's arena-client.js>) - the code the player's page really loads. Measured: the release
 // bundle 3/3; the live page978 bundle (hand-edited, not rebuilt) accepts approvals without the admin key's signature (#1337 both keys).
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';

@@ -20,6 +20,7 @@ import { genesisFor, committeesStand, censusKeyFirstHeight } from '../../arena-p
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
+import { setListingCensus } from '../../arena-protocol/src/game-registry.js';
 import { seriesRoundIdOf } from '../../arena-protocol/src/contracts.js';
 import { agreedChain, httpProvider, headerSources } from './headers.js';
 import { fetchRound } from './join.js';
@@ -714,6 +715,8 @@ export function newestCheckedCensus() {
   const keys = new Set(best.entries.map((e) => toHex(e.pubkey)));
   return { height: best.height || null, nodes: keys.size, entries: best.entries };
 }
+// THE CENSUS A GAME IS LISTED BY (§25A.2, kanban #3967): the newest this page verified
+setListingCensus(newestCheckedCensus);
 
 /**
  * A ROUND'S DRAWN ATTESTORS, AS THIS PAGE DERIVES THEM (kanban #630): its contract read by id from the seats (it hashes to the id), and

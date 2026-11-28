@@ -4,6 +4,7 @@
 // stranger's ?ref= link (any /^0[23][0-9a-f]{64}$/, kept 30 days in localStorage as ARENA_FRONTEND_PK). So a link /?ref=02ff..ff makes every
 // join of that honest player throw at encode for 30 days. entryFor drops a key that is not a compressed key ("none is named"); it must
 // drop a non-point one the same way, so the entry still encodes.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { entryFor } from '../src/join.js';

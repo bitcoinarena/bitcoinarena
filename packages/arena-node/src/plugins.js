@@ -15,6 +15,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { manifestStands, roundFitsManifest, isAttested, isHeadToHead, gameIdOf, payoutRuleForRound, attestorsBondedFor, encodeManifest } from '../../arena-protocol/src/manifest.js';
 import { sharedWorldOf } from '../../arena-protocol/src/known-game.js';
+import { holdManifest } from '../../arena-protocol/src/game-registry.js';
 import { MAX_MANIFEST_BYTES } from './plugin-check.js';   // kanban #3847
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { verifyEd25519 } from './ed25519.js';
@@ -93,6 +94,7 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
     const installed = new Set([...p.cores.values()].flatMap((c) => [...c.configs.keys()]));
     const sharedWorld = [...new Set([...[...p.cores.values()].flatMap((c) => [...c.configs].filter(([, cfg]) => cfg && cfg.worldShared).map(([h]) => h)),
       ...sharedWorldOf(stands.gameId).filter((h) => installed.has(h))])];   // kanban #3371
+    holdManifest(p.manifest);   // kanban #3967: what the round checks read of a game is its signed manifest, not a compiled table
     out.set(id, Object.freeze({ name: p.name || p.manifest.gameName, gameId: stands.gameId, manifest: p.manifest, cores: p.cores,
       // kanban #3679: `kept` - a superseded version left unloaded at start: { unloaded, loadedMs }, changed once by loadKept
       kept: p.unloaded ? { unloaded: true, loadedMs: null } : null,

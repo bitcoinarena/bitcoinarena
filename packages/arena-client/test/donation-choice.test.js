@@ -7,6 +7,7 @@
 // 0n` on every entry; the page had no donation prompt and no confirm; its lock
 // amount assumed 0 (98000 msat for a 2% donor, where the signer node's check wants
 // 96000). The signer node's door already took a 2% donor's entry.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';

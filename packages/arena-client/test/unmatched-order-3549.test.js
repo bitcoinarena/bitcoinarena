@@ -5,6 +5,7 @@
 // settlement table held a row for it beside another unmatched order on the other side, so the pari-mutuel table read it "lost 99"; the book,
 // which is what pays an order (#2902), was not read. An order's line is the book's: a book that held it unmatched is a refund (P&L 0), and a
 // book not read yet says the order's pay is unverified - never won or lost off the pari-mutuel table.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sign as edSign } from 'node:crypto';
