@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen } from './wallet.js';
 import { onchainAction, resumeOpen } from './onchain-action.js';
-import { advertFor, advertRoles, buildAdvertUpdate, EMERGENCY_IN_ADVERT, NEXTBLOCK_GAME_ID, MARKER_SATS } from './bond.js';
+import { advertFor, advertRoles, buildAdvertUpdate, EMERGENCY_IN_ADVERT, NEXTBLOCK_GAME_ID, MARKER_SATS, ADVERT_RESERVE_SATS } from './bond.js';
 import { emergencyOf } from './seed.js';
 import { nodeState, guardianSetupOf } from './state.js';
 import { fromHex, toHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -158,7 +158,7 @@ export async function refreshHostedGames({ home, release, post = false, chainKit
   const roles = s.roles || [];
   const grantAudit = auditGrantDue(s);
   const rolesNow = grantAudit ? [...roles, 'audit'] : roles;
-  if (JSON.stringify(had) === JSON.stringify(now) && sameProtocols && !grantAudit) return { ok: true, unchanged: true };
+  if (JSON.stringify(had) === JSON.stringify(now) && sameProtocols && !grantAudit) { if (post) await noteUnpaid({ st, kind: 'games', nowMs }); return { ok: true, unchanged: true }; }
   const planOf = (u) => ({ before: had.length, after: now.length, added: now.filter((g) => !had.includes(g)).length, protocols: Math.max(...protocols), protocolsBefore: protocolsHad ? Math.max(...protocolsHad) : null,
     ...(grantAudit ? { auditAdded: true } : {}), feeSats: String(u.fees.funding + u.fees.update), countsAfter: 6 });
   if (!post) {
@@ -181,8 +181,38 @@ export async function refreshHostedGames({ home, release, post = false, chainKit
           { op: 'set', key: 'gamesUpdate', value: { txid: u.update.txid, advertId: u.advertId, before: had.length, after: now.length, protocols: Math.max(...protocols), atMs: nowMs } }],
         result: { plan: planOf(u), txid: u.update.txid } };
     } });
-  if (!r.ok) return r;
+  if (!r.ok) { await noteUnpaid({ st, home, release, chainKit, why: r.why, kind: 'games', plan: { before: had.length, after: now.length, protocols: Math.max(...protocols) }, nowMs }); return r; }
+  await noteUnpaid({ st, kind: 'games', nowMs });
   return { ok: true, plan: r.result.plan, update: { txid: r.result.txid } };
+}
+
+/** The wallet could not pay the advertisement update: buildAdvertUpdate's two answers on too few coins (kanban #3936). */
+export const isUnpaid = (why) => /the wallet holds (\d+ sat: an advertisement update needs at least|no coins for the advertisement update)/.test(String(why || ''));
+
+/**
+ * AN ADVERTISEMENT UPDATE THE NODE WALLET CANNOT PAY IS KEPT IN THE STATE (kanban #3936, measured 2026-11-28 on an outside node: the update
+ * naming a release's new games failed at every games check on an empty wallet, the node stayed out of ~90 % of the rounds, and only the
+ * auto-update log said so). `why` an unpaid answer: state.advertUnpaid { kind, sinceMs, atMs, haveSats, needSats, sendSats, deposit, why,
+ * plan } - what GET /owner/standing turns into the owner page's red banner, with the address and the amount. Any other answer of the same
+ * kind (sent, unchanged, another reason) clears it; the games check every 30 min (auto-update.js) is the retry, and it runs every 5 min
+ * while this is set, so funds that arrive are used within minutes.
+ */
+export async function noteUnpaid({ st, home = null, release = null, chainKit, why = null, kind, plan = null, nowMs = Date.now() }) {
+  const had = st.read().advertUnpaid;
+  if (!isUnpaid(why)) { if (had && had.kind === kind) st.save({ advertUnpaid: null }); return null; }
+  let fee = null;
+  try { fee = await advertFeeCheck({ home, release, chainKit, state: st, nowMs }); } catch { fee = null; }
+  const m = /holds (\d+) sat: an advertisement update needs at least (\d+) sat/.exec(String(why));
+  const haveSats = fee && fee.ok ? fee.haveSats : m ? m[1] : '0';
+  const needSats = fee && fee.ok && !fee.enough ? fee.needSats : m ? m[2] : null;
+  let deposit = fee && fee.deposit ? fee.deposit : null;
+  if (!deposit) { try { deposit = walletOf(fromHex(st.readSecret('seed.hex'))).address; } catch { deposit = null; } }
+  const sendSats = needSats === null ? null : String(BigInt(needSats) > BigInt(haveSats) ? BigInt(needSats) - BigInt(haveSats) : 0n);
+  const value = { kind, sinceMs: had && had.kind === kind ? had.sinceMs : nowMs, atMs: nowMs, haveSats: String(haveSats), needSats, sendSats,
+    // what to send for this update and the next ones too: the bond's fee reserve (bond.js ADVERT_RESERVE_SATS), never less than this one needs
+    suggestSats: String(ADVERT_RESERVE_SATS > BigInt(sendSats || 0) ? ADVERT_RESERVE_SATS : BigInt(sendSats || 0)), deposit, why: String(why), plan };
+  st.save({ advertUnpaid: value });
+  return value;
 }
 
 /**

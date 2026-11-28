@@ -110,7 +110,7 @@ export class BondPanel extends React.Component {
     return (
       <div className="first-bond" id="first-bond">
         <ol className="steps">
-          <li className={f.enough ? 'ok' : undefined}><b>Send {n(f.needSats)} sat</b> to your node wallet{f.needSats > Number(f.bondSats) ? ` (bond ${n(f.bondSats)} sat, the rest for fees${f.parts && f.parts.pegIn ? ' and custody' : ''})` : ''}
+          <li className={f.enough ? 'ok' : undefined}><b>Send {n(f.needSats)} sat</b> to your node wallet{f.needSats > Number(f.bondSats) ? ` (bond ${n(f.bondSats)} sat, the rest for fees${f.parts && f.parts.updates ? `, ${n(f.parts.updates)} sat of it kept in the wallet for its advertisement updates` : ''}${f.parts && f.parts.pegIn ? ' and custody' : ''})` : ''}
             <div className="path"><code id="first-bond-address">{f.address}</code> <CopyButton text={f.address} label="Copy the address" /></div>
             {this.props.qr ? <div className="qr" dangerouslySetInnerHTML={{ __html: this.props.qr(`bitcoin:${f.address}?amount=${(f.needSats / 1e8).toFixed(8)}`) }} /> : null}
             <div className="bar" role="progressbar" aria-valuemin="0" aria-valuemax={f.needSats} aria-valuenow={got}><div style={{ width: `${Math.round((100 * got) / Math.max(1, f.needSats))}%` }} /></div>

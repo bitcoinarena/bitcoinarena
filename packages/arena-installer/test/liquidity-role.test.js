@@ -41,7 +41,7 @@ test('roles: liquidity takes the Lightning step, skips federation and bond rules
   state.save({ lightning: { mode: 'own', pubkey: '03' + 'cd'.repeat(32) }, done: { ...state.read().done, lightning: 2 } });
   assert.equal((await go('GET', '/api/state')).step, 'bond', 'no federation, no bond rules: those are custody\'s');
   const check = await go('POST', '/api/bond/check');
-  assert.deepEqual([check.parts, check.needSats], [{ bond: 50000, fees: 2000, liquidity: 500000 }, 552000], 'the deposit: 5 x 100,000 sat');
+  assert.deepEqual([check.parts, check.needSats], [{ bond: 50000, fees: 2000, updates: 15000, liquidity: 500000 }, 567000], 'the deposit: 5 x 100,000 sat');
   // the agent: the deposit to LND's wallet, once
   const agent = createCustodyAgent({ state, release: home, chainKit, lnd: { funds: async () => ({ ok: true, address: 'tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx', onchainSats: 0 }) } });
   const r = await agent.tick();

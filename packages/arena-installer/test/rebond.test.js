@@ -30,11 +30,11 @@ test('the posted bond and the wallet\'s coins become a larger bond: planned, the
   state.save({ chain: { kind: 'core' }, owner: { pubkey: 'ab'.repeat(32) }, roles: ['verify', 'settlement'], reach: { url: 'https://node.example.com' },
     bond: { txid: '77'.repeat(32), vout: 0, sats: '50000', maturity: 156193 } });
   const sent = [];
-  const chainKit = { coinsOf: async () => ({ tip: 156906, coins: [{ txid: '5a'.repeat(32), vout: 1, sats: 5000 }] }),
+  const chainKit = { coinsOf: async () => ({ tip: 156906, coins: [{ txid: '5a'.repeat(32), vout: 1, sats: 20000 }] }),
     broadcast: async (_c, hex) => { sent.push(hex); return toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txid).reverse()); } };
 
   assert.match((await rebond({ state, bondSats: 50000, chainKit })).why, /holds 50000 sat already/);
-  assert.match((await rebond({ state, bondSats: 60000, chainKit })).why, /hold 55000 sat: a bond of 60000 sat needs/);
+  assert.match((await rebond({ state, bondSats: 60000, chainKit })).why, /hold 70000 sat: a bond of 60000 sat needs/);
   assert.match((await rebond({ state, bondSats: 53500, chainKit: { ...chainKit, coinsOf: async () => ({ tip: 156100, coins: [] }) } })).why, /locked until block 156193: 93 blocks/);
 
   const plan = await rebond({ state, bondSats: 53500, chainKit });
