@@ -133,10 +133,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
  * THE RELEASE'S NEW VERSIONS OF THE APPS A NODE RUNS (kanban #1415): `value` is ARENA_APPS as written (comma-joined registration paths),
  * `apps` the release's apps (arena-installer apps.js appsIn: { id, registrations: [absolute path] }). Every registration of an app whose
  * folder `value` already names, and that `value` does not list, is added after the listed ones. Answers { value, added }.
+ * AND EVERY APP THE NODE HOSTS (kanban #3935): `hosted` given - the ids its installer state hosts (arena-installer apps.js chosenApps: every
+ * app of the release the operator did not take out) - each of those apps' registrations too, so an app new in this release is hosted by a
+ * node an older updater moved here (that updater added only new versions of the apps apps= already named).
  */
-export function withReleaseAppVersions(value, apps) {
+export function withReleaseAppVersions(value, apps, { hosted = null } = {}) {
   const have = String(value || '').split(',').filter(Boolean);
   const dir = (f) => String(f).replace(/[\\/][^\\/]*$/, ''), dirs = new Set(have.map(dir));
-  const added = (apps || []).flatMap((a) => a.registrations || []).filter((f) => !have.includes(f) && dirs.has(dir(f)));
+  const on = Array.isArray(hosted) ? new Set(hosted.map(String)) : null;
+  const added = [...new Set((apps || []).flatMap((a) => (a.registrations || []).filter((f) => dirs.has(dir(f)) || (on && on.has(String(a.id))))))].filter((f) => !have.includes(f));
   return { value: [...have, ...added].join(','), added };
 }
