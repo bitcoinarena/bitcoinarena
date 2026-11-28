@@ -6,6 +6,7 @@
 // its why - Unity started a run on a round with no session and the tab stopped answering. index.html's ARENA_REFUSED_JOIN and
 // ARENA_JOIN_GOES_ON are lifted out of the page by their text and run as they are; the release and the join's answer must ask
 // ARENA_JOIN_GOES_ON before they go on.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

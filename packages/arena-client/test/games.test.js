@@ -3,6 +3,7 @@
 // THE GAMES FIRST, THEN THE GAME'S CLIENT: the games the named nodes host, each kept only when the manifest a
 // node served hashes to the id it named; and a game's client file run only when its SHA-256 is one of that manifest's
 // clients[].
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

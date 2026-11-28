@@ -6,6 +6,7 @@
 // the round VOID, four canary runs in a row. The fake lock client below is the page's: its notes read from the wallet's storage at join, a lock
 // spending the first note big enough, and on a refusal the input state machine of fedimint#9497 (build-wasm.sh): the refused transaction's notes
 // refunded one by one - a spent one refused and dropped, a good one issued back a little later.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';

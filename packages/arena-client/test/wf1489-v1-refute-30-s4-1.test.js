@@ -5,6 +5,7 @@
 // An approved set (§27A.4.1) is served as JSON whose approvals each seat lists in the order they reached IT
 // (donation-ballots.js rows() ORDER BY at_ms, chainOf) and only as far as gossip has reached it. Every seat serves a valid proof of the
 // SAME set, yet no byte group reaches half, so the read is refused: "the signer nodes of this round serve different donation sets".
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';

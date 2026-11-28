@@ -6,6 +6,7 @@
 // A CHANGE NEEDS BOTH KEYS (§27A.4.1 RULED 2026-11-07, kanban #1337, 8a94d6cbf): "A change of the set needs the authority key and
 // approvals by more than half of the recipients' share_bps, so the authority key alone moves nothing" - so the nodes also hand the
 // admin key's signature over the approved set (`admin`), and approvals without it make no set in force (kanban #1415).
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';

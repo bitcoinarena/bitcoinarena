@@ -5,6 +5,7 @@
 // the page's checkAttestation (and checkMarketOutcome's value branch) still verifies EVERY signature first - WebCrypto Ed25519,
 // one await each - and only then asks attestationStands. One seat answering GET /outcome with a public attestation padded to the
 // u16 limit (65,535 signatures) makes the market page of every player in that round run 65,535 verifications every 10 s.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sign as edSign } from 'node:crypto';

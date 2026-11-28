@@ -3,6 +3,7 @@
 // 2026.0.3 STEP 7 - A PLAYER JOINS A ROUND THAT TAKES ANY FEDERATION (2026-10-13: "Es muss möglich sein für alle
 // Spiele über alle Federation zu zahlen"). The page locks where its wallet covers the stake, the lowest-load such federation
 // (lockFederation); the round is resolved to it (inFederation) with its own id kept; the entry names that federation.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { entryFor, inFederation, roundLocks } from '../src/join.js';

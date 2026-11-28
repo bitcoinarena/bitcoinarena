@@ -6,6 +6,7 @@
 // (index.html: "the round's nodes could not be read just now"), or every join outright when the 4xx text says "donation set in force".
 // The set is signed by the network's donation authority and named by the round's donationSetId, so one dissenting seat adds nothing
 // a check here does not already decide. Safe: six seats serving the signed set the round names outvote one that does not.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';

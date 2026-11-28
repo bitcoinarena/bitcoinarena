@@ -35,7 +35,7 @@ import { entryOpenUntilMs } from './late-join.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { marketOf } from '../../arena-protocol/src/known-game.js';
-import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
+import { heldGame } from '../../arena-protocol/src/game-registry.js';
 import { entryWarnings } from './entry-warnings.js';
 import { stakeWithinCeiling, isTestNetwork } from '../../arena-protocol/src/census-health.js';
 
@@ -486,8 +486,9 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
       game: contract.gameId instanceof Uint8Array ? toHex(contract.gameId) : '',
       // AND ITS NAME AND VERSION RANK (2026-10-16: "games show up as duplicates it's always the same round twice" -
       // nextblock v1's duty day and v3's grid start a round at the same instants, and the lobby kept one row per game ID)
-      gameName: contract.gameId instanceof Uint8Array && KNOWN_GOOD_GAMES[toHex(contract.gameId)] ? KNOWN_GOOD_GAMES[toHex(contract.gameId)].name : '',
-      gameRank: contract.gameId instanceof Uint8Array && KNOWN_GOOD_GAMES[toHex(contract.gameId)] ? Number(KNOWN_GOOD_GAMES[toHex(contract.gameId)].requiredProtocolVersion || 1) : 0,
+      // its game's name and version rank from the signed manifest this page holds (kanban #3967: no compiled table)
+      gameName: heldGame(contract.gameId) ? heldGame(contract.gameId).name : '',
+      gameRank: heldGame(contract.gameId) ? Number(heldGame(contract.gameId).requiredProtocolVersion || 1) : 0,
       market: contract.gameId instanceof Uint8Array ? marketOf(contract.gameId) : null,
       // A ROUND OF A MARKET TEMPLATE ASKS ITS OWN QUESTION (feature 5): from the contract checked above, never a node's word
       event: contract.event || null,

@@ -9,6 +9,7 @@
 //     'joining'/'joined' (SplashScreen.cs AdoptNextJoin, DailyLobby.cs AfterJoin), so no run starts;
 //   - the outcome: an attestation signed by the pinned attestors is verified; one by a key the page does not pin, or one this
 //     browser cannot check, is shown UNVERIFIED and no win or loss is said.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -52,9 +53,10 @@ test('the sheet: the pinned market\'s outcomes, the stake, the market\'s fees (0
   assert.equal(sheet.feeMsat, entryFeeMsat(CONTRACT.stakeMsat, 100));
   assert.equal(sheet.donationMsat, 0n);
   assert.equal(sheet.confirm, null);
-  // pinned for regtest only: a testnet4 round of it is refused by the entry, as a game the page does not know
+  // kanban #3967: no network pin any more - the census that lists a market is its own network's; a testnet4 round of it gets past the game
+  // check (and stops at the curve this test does not hand in)
   assert.throws(() => entryFor({ ...CONTRACT, networkId: NETWORK_ID_TESTNET4, id: ROUND_ID, custody: 'FEDERATION', federationId: b32(9) },
-    { seed: b32(1), curve: null, random: () => b32(2) }), /pinned only for network 9855e6790b51f0a6: refused on this one/);
+    { seed: b32(1), curve: null, random: () => b32(2) }), /a player identity is a key on a curve/);
   // AN UNPINNED MARKET: read from the manifest a seat serves, only when it is the round's game, and it needs the confirmation
   const other = testAttestedGame({ name: 'eth-close', outcomes: ['up', 'down'] }).registration;
   const round2 = { ...CONTRACT, gameId: other.gameId };
