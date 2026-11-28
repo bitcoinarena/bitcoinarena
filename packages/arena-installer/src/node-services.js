@@ -329,7 +329,8 @@ export async function overview({ home, platform = process.platform, env = proces
     }
   }
   return { home, conf: node.conf.present ? node.conf.file : null, legacyEnv: node.legacyEnv, version: node.version, release: node.release,
-    instance: node.conf.values.instance || null, port: node.port, publicUrl: node.publicUrl, roles: node.conf.values.roles || null, services: rows };
+    instance: node.conf.values.instance || null, port: node.port, publicUrl: node.publicUrl, roles: node.conf.values.roles || null, services: rows,
+    advert: node.state.advertCheck || null };   // kanban #3965: the seat's last advertisement refresh and the wallet against the fee reserve
 }
 
 /** The services a word names, in order (none: all). The guardian is the node's. Answers { list, why }. */
