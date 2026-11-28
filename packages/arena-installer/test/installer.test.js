@@ -111,7 +111,7 @@ test('a fresh node through the wizard: chain, roles, seed asked back, owner boun
     : reachKit.checkDirect({ ...o, seats: [seat.url, seat.url] })) };
   // THE CHAIN FOR THE BOND: a deposit of 60,000 sat at the wallet's address once asked twice; what is broadcast is kept
   const sent = []; let asked = 0;
-  const chainKit = { coinsOf: async () => ({ tip: 156900, coins: ++asked > 1 ? [{ txid: '5a'.repeat(32), vout: 1, sats: 366000, height: 156899 }] : [] }),
+  const chainKit = { coinsOf: async () => ({ tip: 156900, coins: ++asked > 1 ? [{ txid: '5a'.repeat(32), vout: 1, sats: 381000, height: 156899 }] : [] }),
     broadcast: async (_chain, hex) => { sent.push(hex); return Buffer.from(parseTransaction(Buffer.from(hex, 'hex')).txid).reverse().toString('hex'); } };
   const lndKit = { configureLnd, lndArgs };   // the rest set where the Lightning step runs
   const gwKit = { configureGateway };
@@ -312,9 +312,9 @@ test('a fresh node through the wizard: chain, roles, seed asked back, owner boun
   const none = (await c.post('/api/bond/check')).json;
   assert.deepEqual([none.ok, none.coins.length, none.enough, none.lock.maturity], [true, 0, false, 156900 + 1 + 144 + 144]);
   const found = (await c.post('/api/bond/check')).json;
-  assert.deepEqual([found.totalSats, found.enough], [366000, true]);
-  assert.deepEqual(found.parts, { bond: 50000, fees: 2000, advertUpdate: 5000, pegIn: 50000, outside: 103000, ring: 153000 }, 'custody: the bond, the advertisement update\'s reserve, the peg-in, the outside and the ring channel');
-  assert.equal(found.needSats, 363000);
+  assert.deepEqual([found.totalSats, found.enough], [381000, true]);
+  assert.deepEqual(found.parts, { bond: 50000, fees: 2000, updates: 15000, advertUpdate: 5000, pegIn: 50000, outside: 103000, ring: 153000 }, 'custody: the bond, the advertisement update\'s reserve, the peg-in, the outside and the ring channel');
+  assert.equal(found.needSats, 378000);   // kanban #3936: + the 15,000 sat fee reserve
   assert.equal((await c.post('/api/bond/check', { pegInSats: 70000 })).json.enough, false, 'a larger peg-in needs more than arrived');
   assert.equal((await c.post('/api/bond/check', { pegInSats: 50000 })).json.enough, true);
   const posted = (await c.post('/api/bond/post')).json;
@@ -429,10 +429,10 @@ test('the bond step names the whole deposit from the start: custody 363,000 with
   const { depositParts } = await import('../src/wizard.js');
   const sum = (p) => Object.values(p).reduce((a, x) => a + x, 0);
   const c = depositParts({ roles: ['custody'] }, 50000);
-  assert.deepEqual(c, { bond: 50000, fees: 2000, advertUpdate: 5000, pegIn: 50000, outside: 103000, ring: 153000 });
-  assert.equal(sum(c), 363000);
-  assert.equal(sum(depositParts({ roles: [] }, 0)), 52000);
-  assert.equal(sum(depositParts({ roles: ['liquidity'] }, 0)), 552000);
+  assert.deepEqual(c, { bond: 50000, fees: 2000, updates: 15000, advertUpdate: 5000, pegIn: 50000, outside: 103000, ring: 153000 });
+  assert.equal(sum(c), 378000);   // kanban #3936: + the 15,000 sat fee reserve
+  assert.equal(sum(depositParts({ roles: [] }, 0)), 67000);
+  assert.equal(sum(depositParts({ roles: ['liquidity'] }, 0)), 567000);
   // the step that shows it is React's BondStep (kanban #564): its first render names the total and its parts (arena-web's finish test)
 });
 
@@ -501,7 +501,7 @@ test('a node set up with an nsec runs on it: the seat signs as the Nostr key, it
     : reachKit.checkDirect({ ...o, seats: [seat.url, seat.url] })) };
   // THE CHAIN FOR THE BOND: a deposit of 60,000 sat at the wallet's address once asked twice; what is broadcast is kept
   const sent = []; let asked = 0;
-  const chainKit = { coinsOf: async () => ({ tip: 156900, coins: ++asked > 1 ? [{ txid: '5a'.repeat(32), vout: 1, sats: 366000, height: 156899 }] : [] }),
+  const chainKit = { coinsOf: async () => ({ tip: 156900, coins: ++asked > 1 ? [{ txid: '5a'.repeat(32), vout: 1, sats: 381000, height: 156899 }] : [] }),
     broadcast: async (_chain, hex) => { sent.push(hex); return Buffer.from(parseTransaction(Buffer.from(hex, 'hex')).txid).reverse().toString('hex'); } };
   const lndKit = { configureLnd, lndArgs };   // the rest set where the Lightning step runs
   const gwKit = { configureGateway };

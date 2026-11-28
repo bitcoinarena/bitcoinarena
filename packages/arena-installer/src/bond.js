@@ -26,6 +26,14 @@ export const NETWORK = 'testnet4';
 /** The census minimum the testnet4 rounds name (§27A.2 lowest bracket, ARENA_LOWEST_BOND_MIN_SATS): 50,000 sat. */
 export const BOND_MIN_SATS = 50000n;
 export const MARKER_SATS = 330n;
+// THE FEE RESERVE A BOND LEAVES IN THE NODE WALLET (kanban #3936, measured 2026-11-28 on an outside node: its bond spent the whole funding,
+// 51,768 sat, the wallet held 0 sat, and the advertisement update that names a release's new games and protocols - paid from that wallet -
+// could never be sent: the node stayed out of ~90 % of the rounds). Every bond built here keeps enough for ADVERT_UPDATES_KEPT updates:
+// one update is MARKER_SATS and two transactions' fees, ADVERT_UPDATE_SATS with room for a long games list and a higher fee rate than the
+// installer's 2 sat/vB (test/fee-reserve-3936.test.js measures it).
+export const ADVERT_UPDATES_KEPT = 5;
+export const ADVERT_UPDATE_SATS = 3000n;   // measured at 2 sat/vB: 1 game 1,272 sat, 43 games 1,960, 80 games 2,568
+export const ADVERT_RESERVE_SATS = BigInt(ADVERT_UPDATES_KEPT) * ADVERT_UPDATE_SATS;
 export const CARRIER_TAG = 'arena/node-carrier/v1';
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;   // the secp256k1 group order
 const CHUNK = 80;
@@ -168,7 +176,7 @@ const txidOf = (hex) => toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txi
  */
 export function buildBond({ hostGroup = null, wallet, nodeSecret, coins, tip, bondSats = BOND_MIN_SATS, operatorId, roles, endpoint, payoutPubkey,
   softwareHash = new Uint8Array(32), feeRate = 2, nowMs = Date.now(), oldBond = null, guardianEndpoint = null, emergencyPubkey = null, guardianOf = [], hostedGames = null, censusKey = null, network = NETWORK,
-  ownerPubkey = null, ownerSecret = null }) {
+  ownerPubkey = null, ownerSecret = null, reserveSats = ADVERT_RESERVE_SATS }) {
   // A NETWORK THAT READS TEMPLATE 3 ONLY NEVER FALLS BACK (5A.3B, kanban #1065): every bond a node posts is built here, so nothing below can lock money in a bond that does not count
   if (!censusKey && readsTemplate3Only(network)) throw new Error(NO_CENSUS_KEY_READ);
   // A LARGER BOND, IN ONE STEP ("increasing the bond size"; a template-2 bond cannot be topped up in place):
@@ -251,7 +259,15 @@ export function buildBond({ hostGroup = null, wallet, nodeSecret, coins, tip, bo
     if (presigCarrier) feePresig = BigInt(vsizeOf(presigTx(presigValueOf(), txidOf(f), { txid: txidOf(b.hex) }, feePresig))) * rate + 10n;
   }
   const carrierValue = total - feeFund - presigValueOf();
-  if (carrierValue - feeBond < bondSats + MARKER_SATS) throw new Error(`${oldBond ? 'the old bond and the wallet hold' : 'the wallet holds'} ${total} sat: a bond of ${bondSats} sat needs at least ${bondSats + MARKER_SATS + feeBond + feeFund + presigValueOf()} sat`);
+  const reserve = BigInt(reserveSats || 0);
+  if (carrierValue - feeBond < bondSats + MARKER_SATS + reserve) {
+    const bare = bondSats + MARKER_SATS + feeBond + feeFund + presigValueOf(), need = bare + reserve;
+    const held = `${oldBond ? 'the old bond and the wallet hold' : 'the wallet holds'} ${total} sat`;
+    if (!reserve) throw new Error(`${held}: a bond of ${bondSats} sat needs at least ${bare} sat`);
+    // kanban #3936: the reserve is said with the amount, so the operator sends it before the bond instead of finding an empty wallet later
+    throw new Error(`${held}: a bond of ${bondSats} sat needs at least ${need} sat - ${bare} sat for the bond and its fees, and ${reserve} sat kept in the node wallet `
+      + `for its next ${ADVERT_UPDATES_KEPT} advertisement updates (new games, protocols or its address are each one, paid from this wallet): send ${need - total} sat more`);
+  }
   const funding = fundingTx(carrierValue, presigValueOf());
   const fundingTxid = txidOf(funding);
   const b = bondTx(carrierValue, fundingTxid, feeBond);
