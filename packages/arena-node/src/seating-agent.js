@@ -606,14 +606,16 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // kanban #2651: a 404's body is a few words; read at most 4 KiB of it (a stand-in with no body at all offers its text())
     try { if ((await (r.body === undefined ? r.text() : textUpTo(r, 4096))).trim() === 'no such door' && !path.startsWith('/seating-batch') && !path.startsWith('/presents')) resting.set(base, nowMs() + NO_SEATING_REST_MS); } catch { /* not read: asked again */ }
   };
-  const post = async (base, path, body) => {
+  // the answer's status (0: none, the node rests); post() says only whether it was ok
+  const postStatus = async (base, path, body) => {
     let r;
-    try { r = await fetcher(`${base}${path}`, { method: 'POST', body, signal: AbortSignal.timeout(5000) }); } catch { unreachable(base); return false; }
-    if (gone(r)) { unreachable(base); return false; }
+    try { r = await fetcher(`${base}${path}`, { method: 'POST', body, signal: AbortSignal.timeout(5000) }); } catch { unreachable(base); return 0; }
+    if (gone(r)) { unreachable(base); return 0; }
     reached(base);
     try { if (!r.ok) await noDoor(base, path, r); } catch { /* the answer's body is not needed */ }
-    return r.ok;
+    return r.status;
   };
+  const post = async (base, path, body) => { const s = await postStatus(base, path, body); return s >= 200 && s < 300; };
   const getJson = async (base, path) => {
     let r;
     try { r = await fetcher(`${base}${path}`, { signal: AbortSignal.timeout(5000) }); } catch { unreachable(base); return null; }
@@ -979,9 +981,14 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         for (const b of w.others) if (!rests(b)) (outbox.get(b) || outbox.set(b, []).get(b)).push(p);
         log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: PRESENT signed, handed to ${w.others.length}`);
       }
+      // ONE SLOW FAILING PEER DOES NOT HOLD THE TICK (kanban #3941, audit census a9-1-1): a drawn node answering POST /presents 500 at once
+      // and each POST /present 500 just inside the 5 s timeout was never rested, and its PRESENTs were posted one after another before
+      // signMine - 40 of them held the tick 196 s and the seat signed none of its 20 seatings. Only a node with no batch door (404) is
+      // posted one by one, and its first PRESENT not taken ends that for this tick (the rest are read from this node at its /seating-batch)
       await Promise.all([...outbox].map(async ([b, list]) => {
-        if (await post(b, '/presents', joinBytes(list))) return;
-        for (const p of list) if (!rests(b)) await post(b, '/present', p);   // a node without the batch door
+        const s = await postStatus(b, '/presents', joinBytes(list));
+        if (s !== 404) return;
+        for (const p of list) if (rests(b) || !(await post(b, '/present', p))) break;   // a node without the batch door
       }));
       lap('presents');
       // 2. THIS NODE'S SEATING SIGNATURE for each closed round it is seated in, before the reads
