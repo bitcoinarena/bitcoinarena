@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE PORTABLE WALLET, CLIENT SIDE (kanban #3995, #3930 step 3, spec §24C.1) against real sync services (sync-service.js, step 2) behind a
+// fetch: the draw by bond over different operators and hosts; create with name + PIN (2 of 3); sign in; a wrong PIN costs at most two tries;
+// a name taken; a stranger's record under the name elsewhere; sign-in with one server down, then the re-share to a full set; a new PIN;
+// a re-share cut off half way still opens; a locked record opened by the owner key; a server evaluating under another key than it announced.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import * as S from '../../arena-client/src/sync-crypto.js';
+import * as W from '../../arena-client/src/sync-wallet.js';
+import { createSyncService, SYNC_TRY_SPACING_MS } from '../src/sync-service.js';
+import { openStore } from '../src/store.js';
+
+const toHex = (b) => Buffer.from(b).toString('hex');
+const fill = (n, v) => new Uint8Array(n).fill(v);
+const PIN = '482913';
+const SEED = fill(32, 0x5a);
+let counter = 1;
+const rng = (n) => { const b = new Uint8Array(n); for (let i = 0; i < n; i++) { counter = (counter * 1103515245 + 12345) >>> 0; b[i] = counter >>> 24; } return b; };
+
+/** `n` sync servers, each its own operator and host (or as given), behind one fetch; `down` names hosts that do not answer. */
+function network(n, { operators = null, bonds = null, hosts = null } = {}) {
+  const now = { t: 1_800_000_000_000 };
+  const down = new Set(), failPut = new Set(), calls = [];
+  const nodes = [];
+  for (let i = 0; i < n; i++) {
+    const secret = fill(32, 60 + i);
+    const node = { pubkey: schnorr.getPublicKey(secret), secret };
+    const oprf = S.oprfKeyPair({ seed: fill(32, 120 + i) });
+    const svc = createSyncService({ db: openStore(':memory:'), oprf, node, nowMs: () => now.t, evalsPerAddressHour: 10000, createsPerAddressDay: 10000 });
+    const host = hosts ? hosts[i] : `s${i}.sync.example.org`;
+    nodes.push({ svc, oprf, node, host, root: `https://${host}`, i });
+  }
+  const byHost = new Map(nodes.map((x) => [x.host, x]));
+  const fetcher = async (url, init = {}) => {
+    const u = new URL(url), x = byHost.get(u.hostname), method = init.method || 'GET';
+    calls.push(`${method} ${u.hostname}${u.pathname}`);
+    if (!x || down.has(u.hostname)) throw new Error('fetch failed');
+    if (method === 'PUT' && failPut.has(u.hostname)) throw new Error('fetch failed');
+    const body = init.body ? JSON.parse(init.body) : null;
+    let r;
+    if (method === 'GET' && u.pathname === '/sync/record') r = x.svc.record(u.searchParams.get('id'));
+    else if (method === 'POST' && u.pathname === '/sync/eval') r = x.svc.evaluate(body, '203.0.113.9');
+    else if (method === 'POST' && u.pathname === '/sync/open') r = x.svc.open(body);
+    else if (method === 'PUT' && u.pathname === '/sync/record') r = x.svc.put(body, '203.0.113.9');
+    else if (method === 'POST' && u.pathname === '/sync/unlock') r = x.svc.unlock(body);
+    else if (method === 'GET' && u.pathname === '/sync/info') r = x.svc.info();
+    else r = { status: 404, body: { why: 'no door' } };
+    const h = new Map(Object.entries(r.headers || {}));
+    return { status: r.status, json: async () => r.body, headers: { get: (k) => h.get(k) ?? null } };
+  };
+  const rows = nodes.map((x) => ({ node: toHex(x.node.pubkey), operatorId: operators ? operators[x.i] : `op${x.i}`, bondSats: String(bonds ? bonds[x.i] : 100000),
+    endpoint: `wss://${x.host}`, oprfPub: toHex(x.oprf.publicKey), announce: x.svc.info().body.announce }));
+  const servers = rows.map((r) => W.serverOfRow(r));
+  return { nodes, servers, fetcher, down, failPut, calls, now, rows, evals: () => calls.filter((c) => c.endsWith('/sync/eval')).length };
+}
+
+test('#3995 the draw: weighted by bond, never two of one operator or one host; too few operators refused by name', () => {
+  const net = network(6, { operators: ['a', 'a', 'b', 'c', 'd', 'e'], hosts: ['h0.x.org', 'h1.x.org', 'h2.x.org', 'h2.x.org', 'h4.x.org', 'h5.x.org'], bonds: [100, 100, 100, 100, 100, 100] });
+  for (let k = 0; k < 200; k++) {
+    const d = W.drawSyncServers(net.servers, { count: 3, random: rng });
+    assert.equal(new Set(d.map((s) => s.operatorId)).size, 3);
+    assert.equal(new Set(d.map((s) => s.host)).size, 3);
+  }
+  assert.throws(() => W.drawSyncServers(net.servers, { count: 5, random: rng }), /4 sync servers of different operators and hosts .* 5 are needed/);
+  // by bond: 1 : 3 -> about 25 % : 75 %
+  const two = network(2, { bonds: [100000, 300000] });
+  let heavy = 0; const N = 4000;
+  for (let k = 0; k < N; k++) if (W.drawSyncServers(two.servers, { count: 1 })[0].node === two.servers[1].node) heavy++;
+  console.log(`  MEASURED #3995 draw: bond 3x drawn ${(100 * heavy / N).toFixed(1)} % of ${N} (expected 75 %)`);
+  assert.ok(heavy / N > 0.71 && heavy / N < 0.79);
+});
+
+test('#3995 an announcement is checked by the page: a bad signature, another oprf key or a refused endpoint drops the row', () => {
+  const net = network(1);
+  const r = net.rows[0];
+  assert.ok(W.serverOfRow(r));
+  assert.equal(W.serverOfRow({ ...r, oprfPub: toHex(fill(32, 1)) }), null);
+  assert.equal(W.serverOfRow({ ...r, node: toHex(fill(32, 2)) }), null);
+  assert.equal(W.serverOfRow({ ...r, announce: r.announce.slice(0, -2) + (r.announce.endsWith('00') ? '01' : '00') }), null);
+  assert.equal(W.serverOfRow({ ...r, endpoint: 'http://127.0.0.1:9000' }), null);
+  assert.ok(W.serverOfRow({ ...r, endpoint: 'http://127.0.0.1:9000' }, { localOk: true }), 'a devnet page takes local endpoints');
+});
+
+test('#3995 create with name + PIN (2 of 3 over different operators), sign in anywhere: the seed back, the tries forgiven, nothing to re-share', async () => {
+  const net = network(5);
+  const steps = [];
+  const c = await W.createPortableWallet({ name: 'Alice.W', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, onStep: (s) => steps.push(s) });
+  assert.equal(c.set.length, 3); assert.equal(c.rev, 2n);
+  const held = net.servers.filter((s) => c.set.includes(s.node));
+  for (const s of held) {
+    const st = net.nodes.find((x) => toHex(x.node.pubkey) === s.node).svc.record(toHex(S.lookupId(s.nodeKey, 'alice.w')));
+    assert.deepEqual(st.body, { exists: true, rev: '2', threshold: 2, count: 3, locked: false });
+  }
+  const before = net.evals();
+  const got = await W.signInPortableWallet({ name: 'alice.w', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  console.log(`  MEASURED #3995 sign-in: ${net.evals() - before} evaluations for 2 of 3; set ${got.set.map((n) => n.slice(0, 8)).join(',')}`);
+  assert.deepEqual(got.seed, SEED);
+  assert.deepEqual(got.set, c.set);
+  assert.equal(got.needsReshare, false);
+  assert.equal(net.evals() - before, 2, 'a threshold of servers asked, no more');
+  // the tries were forgiven by the opens: a manual evaluation now is try 1
+  const x = net.nodes.find((n) => toHex(n.node.pubkey) === c.set[0]);
+  const id = S.lookupId(x.node.pubkey, 'alice.w');
+  assert.equal(x.svc.evaluate({ id: toHex(id), blinded: toHex(S.blindPin(PIN, id, x.oprf.publicKey).blinded) }, '1.1.1.1').body.tries_left, 9);
+});
+
+test('#3995 a wrong PIN costs at most two tries in all; a name somebody holds cannot be created again; bad inputs refused by name', async () => {
+  const net = network(4);
+  await W.createPortableWallet({ name: 'bob', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+  const before = net.evals();
+  await assert.rejects(W.signInPortableWallet({ name: 'bob', pin: '000000', servers: net.servers, fetcher: net.fetcher }), /wrong sign-in name or PIN/);
+  assert.equal(net.evals() - before, 2);
+  await assert.rejects(W.signInPortableWallet({ name: 'nobody', pin: PIN, servers: net.servers, fetcher: net.fetcher }), /no wallet under this sign-in name/);
+  await assert.rejects(W.createPortableWallet({ name: 'bob', pin: '999999', seed: fill(32, 1), servers: net.servers, fetcher: net.fetcher, random: rng }), /taken/);
+  await assert.rejects(W.createPortableWallet({ name: 'bo', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher }), /3 to 32/);
+  await assert.rejects(W.createPortableWallet({ name: 'carol', pin: '12345', seed: SEED, servers: net.servers, fetcher: net.fetcher }), /at least 6/);
+  await assert.rejects(W.createPortableWallet({ name: 'carol', pin: PIN, seed: SEED, threshold: 3, count: 3, servers: net.servers, fetcher: net.fetcher }), /re-shared safely/);
+});
+
+test('#3995 a stranger\'s record under the same name at another server (a higher rev) does not stop the sign-in', async () => {
+  const net = network(5);
+  const c = await W.createPortableWallet({ name: 'dave', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+  const other = net.nodes.find((x) => !c.set.includes(toHex(x.node.pubkey)));
+  const id = S.lookupId(other.node.pubkey, 'dave');
+  const sk = fill(32, 3), owner = S.ownerKeyOf(fill(32, 4));
+  const rec = { id, rev: 9, threshold: 2, count: 3, index: 1, authPub: S.authKeyOf(fill(64, 5), id).pub, ownerPub: owner.pub, encShare: fill(60, 6), blob: fill(40, 7) };
+  void sk;
+  assert.equal(other.svc.put({ record: toHex(S.encodeSyncRecord(rec, { signer: S.SIGNER_OWNER, secret: owner.secret })) }, '9.9.9.9').status, 201);
+  const got = await W.signInPortableWallet({ name: 'dave', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  assert.deepEqual(got.seed, SEED);
+  assert.equal(got.rev, 2n);
+});
+
+test('#3995 one server down: sign-in from the other two, then the re-share to a full set with a new K; a later sign-in needs nothing more', async () => {
+  const net = network(5);
+  const c = await W.createPortableWallet({ name: 'erin', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+  const gone = net.servers.find((s) => s.node === c.set[0]);
+  net.down.add(gone.host);
+  const a = await W.signInPortableWallet({ name: 'erin', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  assert.deepEqual(a.seed, SEED);
+  assert.equal(a.needsReshare, true);
+  assert.deepEqual(a.missing, [gone.node]);
+  const r = await W.resharePortableWallet({ name: 'erin', pin: PIN, signedIn: a, servers: net.servers, fetcher: net.fetcher, random: rng });
+  assert.equal(r.failed, null);
+  assert.equal(r.rev, 3n);
+  assert.equal(r.set.length, 3);
+  assert.ok(!r.set.includes(gone.node), 'the server gone is not in the new set');
+  assert.equal(r.set.filter((n) => c.set.includes(n)).length, 2, 'the two that answered are kept');
+  const b = await W.signInPortableWallet({ name: 'erin', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  console.log(`  MEASURED #3995 re-share: rev ${a.rev} -> ${b.rev}, set ${c.set.map((n) => n.slice(0, 6))} -> ${b.set.map((n) => n.slice(0, 6))}, needsReshare ${b.needsReshare}`);
+  assert.equal(b.rev, 3n); assert.equal(b.needsReshare, false); assert.deepEqual(b.seed, SEED);
+  // the server comes back with its old rev 2 share: the newest rev still wins
+  net.down.delete(gone.host);
+  const c2 = await W.signInPortableWallet({ name: 'erin', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  assert.equal(c2.rev, 3n);
+});
+
+test('#3995 a new PIN by re-share: the old PIN opens nothing, the new one opens the wallet', async () => {
+  const net = network(4);
+  await W.createPortableWallet({ name: 'frank', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+  const a = await W.signInPortableWallet({ name: 'frank', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  const r = await W.resharePortableWallet({ name: 'frank', pin: PIN, newPin: 'correct horse battery', signedIn: a, servers: net.servers, fetcher: net.fetcher, random: rng });
+  assert.equal(r.failed, null);
+  await assert.rejects(W.signInPortableWallet({ name: 'frank', pin: PIN, servers: net.servers, fetcher: net.fetcher }), /wrong sign-in name or PIN/);
+  const b = await W.signInPortableWallet({ name: 'frank', pin: 'correct horse battery', servers: net.servers, fetcher: net.fetcher });
+  assert.deepEqual(b.seed, SEED);
+});
+
+test('#3995 a re-share cut off after its first write still opens (the new or the old rev holds a threshold at every step)', async () => {
+  for (let cut = 0; cut < 3; cut++) {
+    const net = network(5);
+    const c = await W.createPortableWallet({ name: 'gina', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+    const a = await W.signInPortableWallet({ name: 'gina', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+    // a new PIN rewrites all three; the write number `cut` + 1 fails (its host refuses every PUT)
+    let puts = 0;
+    const f = async (url, init = {}) => {
+      if ((init.method || 'GET') === 'PUT' && JSON.parse(init.body).record.length > 800 && ++puts === cut + 1) throw new Error('fetch failed');
+      return net.fetcher(url, init);
+    };
+    const r = await W.resharePortableWallet({ name: 'gina', pin: PIN, newPin: '7654321', signedIn: a, servers: net.servers, fetcher: f, random: rng });
+    assert.ok(r.failed, 'the cut write is reported');
+    let ok = null;
+    for (const pin of [PIN, '7654321']) { try { ok = await W.signInPortableWallet({ name: 'gina', pin, servers: net.servers, fetcher: net.fetcher }); break; } catch { /* the other PIN */ } }
+    assert.ok(ok, `cut at write ${cut + 1}: still opens`);
+    assert.deepEqual(ok.seed, SEED);
+    void c;
+  }
+});
+
+test('#3995 a record locked by ten wrong tries is opened by the owner key (the seed), then the PIN signs in', async () => {
+  const net = network(3);
+  const c = await W.createPortableWallet({ name: 'hank', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+  const x = net.nodes.find((n) => toHex(n.node.pubkey) === c.set[0]);
+  const id = S.lookupId(x.node.pubkey, 'hank');
+  for (let i = 0; i < 10; i++) {
+    if (i >= 5) net.now.t += SYNC_TRY_SPACING_MS[i - 5];
+    assert.equal(x.svc.evaluate({ id: toHex(id), blinded: toHex(S.blindPin('000000', id, x.oprf.publicKey).blinded) }, '8.8.8.8').status, 200);
+  }
+  net.now.t += 61_000;
+  assert.equal(x.svc.record(toHex(id)).body.locked, true);
+  const u = await W.unlockPortableWallet({ name: 'hank', seed: SEED, servers: net.servers, fetcher: net.fetcher, nowMs: () => net.now.t });
+  assert.deepEqual(u.map((r) => r.ok), [true]);
+  assert.equal(x.svc.record(toHex(id)).body.locked, false);
+  const got = await W.signInPortableWallet({ name: 'hank', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  assert.deepEqual(got.seed, SEED);
+});
+
+test('#3995 a server that evaluates under another key than it announced is skipped (its proof fails), the others open', async () => {
+  const net = network(4);
+  const c = await W.createPortableWallet({ name: 'ivy', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+  // the page's list names another oprf key for one holder than the key it evaluates with
+  const liar = c.set[0];
+  const servers = net.servers.map((s) => (s.node === liar ? { ...s, oprfPub: S.oprfKeyPair({ seed: fill(32, 250) }).publicKey } : s));
+  const got = await W.signInPortableWallet({ name: 'ivy', pin: PIN, servers, fetcher: net.fetcher });
+  assert.deepEqual(got.seed, SEED);
+  assert.ok(!got.opened.has(liar));
+});

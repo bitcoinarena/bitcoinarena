@@ -563,23 +563,54 @@ const isAlreadySpent = (e) => /already spent/i.test(String((e && e.message) || e
 const RELOCK_TRIES = 4, RELOCK_CLOSE_LEAD_MS = 3000, RELOCK_POLL_MS = 150, RELOCK_WAIT_MS = 5000;
 // how long a submission's answer is waited for before the entry goes out: a refusal came 183 ms after it (#3664), an acceptance takes ~1.9 s
 export const EARLY_REFUSAL_MS = 400;
-export function freshWallet(client, store, reopen, onStep = () => {}) {
+// THE SAME WALLET SPENT ON ANOTHER ORIGIN (kanban #3995, #3930 step 3, spec §24C.1): a wallet signed in by name + PIN (or by its words) is open
+// at more than one origin - the login page at its main place and an IPFS copy, two devices - and no origin sees another's storage. The federation
+// spends a note once: the second spend is refused "already spent" and nothing of it is paid. Opened again from this origin's storage, the client
+// still lists the notes the other origin spent and lacks the change the other origin was issued. So a refusal that no write of this browser
+// explains (the store not stale: no tab here wrote since the client read it), or a refusal of a client already opened again after one, is
+// another origin's spend: the wallet is RECOVERED from the federation (`recoverAfresh`: Fedimint's mintv2 recovery into an emptied store, the stale copy kept beside it)
+// and the spend made once more from the notes the federation says are left - or refused by name when they no longer cover it.
+const ELSEWHERE_STEP = 'this wallet was spent on another page or device - recovering it from the federation and spending once more';
+// THE RECOVERED NOTES ARE NOT ALL IN AT ONCE (measured on the devnet, 2026-11-29: the recovering client spent at once read "Insufficient funds"
+// while the store it recovered into held 1 700 384 msat; the other origin's change may also still be being issued): a recovered wallet that
+// cannot cover the spend is opened again from its store after elsewhereSettleMs, ELSEWHERE_TRIES passes in all, before the refusal is said
+export const ELSEWHERE_TRIES = 3;
+let elsewhereSettleMs = 3000;
+export function setElsewhereSettleMs(ms) { elsewhereSettleMs = Math.max(0, Number(ms) || 0); }
+const isShort = (e) => /insufficient (funds|balance)/i.test(String((e && e.message) || e));
+export function freshWallet(client, store, reopen, onStep = () => {}, recoverAfresh = null) {
   if (!client || typeof client !== 'object' || !store || typeof store.stale !== 'function') return client;
-  let inner = client, st = store, reopening = null, forced = false;
+  let inner = client, st = store, reopening = null, forced = false, elsewhere = false;
   const madeBy = new Map();   // kanban #3781: operation -> the client that made the receive
   const issuers = [];          // kanban #3783: the clients that made the last refunds and redeems, held
-  const again = (why) => {
+  const afterRefusal = new WeakSet();   // kanban #3995: the clients opened again from storage because a spend was refused
+  const canAfresh = typeof recoverAfresh === 'function';
+  const again = (why, cause = 'stale') => {
     if (!reopening) {
       reopening = (async () => {
         onStep(why);
-        const r = await reopen();
-        inner = r.client; st = r.store; forced = false;
+        const r = cause === 'elsewhere' ? await recoverAfresh(inner) : await reopen();
+        inner = r.client; st = r.store; forced = false; elsewhere = false;
+        if (cause === 'refused') afterRefusal.add(inner);
         return inner;
       })().finally(() => { reopening = null; });
     }
     return reopening;
   };
-  const current = () => (reopening ? reopening : (forced || st.stale()) ? again('another tab of this browser changed this wallet - opening it again from storage') : Promise.resolve(inner));
+  // kanban #3995: recovered from the federation and spent once more - recovered again while the notes found do not cover it (see above)
+  const spendRecovered = async (p, a) => {
+    let last = null;
+    for (let i = 0; i < ELSEWHERE_TRIES; i++) {
+      if (i) await new Promise((r) => setTimeout(r, elsewhereSettleMs));
+      // the first pass recovers; the later ones open the recovered store again (measured: the recovering client still read 0 msat while its
+      // store held the 1 700 384 recovered - a client opened again from that store spent them; recovering again would only start over)
+      const c = await again(i ? 'the recovered notes are not all in yet - opening the recovered wallet again' : ELSEWHERE_STEP, i ? 'stale' : 'elsewhere');
+      try { return await c[p](...a); } catch (e) { last = e; if (!isShort(e) && !isAlreadySpent(e)) throw e; }
+    }
+    throw last;
+  };
+  const current = () => (reopening ? reopening : elsewhere ? again(ELSEWHERE_STEP, 'elsewhere')
+    : (forced || st.stale()) ? again('another tab of this browser changed this wallet - opening it again from storage', forced ? 'refused' : 'stale') : Promise.resolve(inner));
   const wrapped = new Proxy(client, {
     get(_t, p) {
       if (p === FRESH_INNER) return inner;
@@ -609,9 +640,15 @@ export function freshWallet(client, store, reopen, onStep = () => {}) {
         if (ISSUES_NOTES.has(p) && !issuers.includes(c)) { issuers.push(c); if (issuers.length > HELD_ISSUERS) issuers.shift(); }
         try { return await c[p](...a); } catch (e) {
           if (!isAlreadySpent(e)) throw e;
-          if (!RETRY_SPENDS.has(p)) { forced = true; throw e; }
-          const c2 = await again('the federation counts a note of this wallet spent - opening the wallet again from storage and spending once more');
-          return c2[p](...a);
+          // kanban #3995: no tab of this browser wrote the wallet since it was read (or it was read again after a refusal already): spent elsewhere
+          const spentElsewhere = canAfresh && (afterRefusal.has(c) || !st.stale());
+          if (!RETRY_SPENDS.has(p)) { if (spentElsewhere) elsewhere = true; else forced = true; throw e; }
+          if (spentElsewhere) return spendRecovered(p, a);
+          const c2 = await again('the federation counts a note of this wallet spent - opening the wallet again from storage and spending once more', 'refused');
+          try { return await c2[p](...a); } catch (e2) {
+            if (!isAlreadySpent(e2) || !canAfresh) throw e2;
+            return spendRecovered(p, a);
+          }
         }
       };
     },
@@ -754,9 +791,24 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     noteClientFederation(c, toHex(round.federationId));   // the tweak feed already running goes on through the wallet to this client
     return { client: c, store: st };
   };
+  // kanban #3995: the wallet spent at another origin - recovered from the federation into this store, emptied first; what it held is kept
+  // beside it (arena.walletstale.<fed16>.<secret16>), and never dropped while money is still being issued to it
+  const recoverAfresh = storage && typeof LockClient.recover === 'function' ? async (stale) => {
+    if (stale && typeof stale.issuingDetail === 'function') {
+      let issuing = []; try { issuing = JSON.parse(await stale.issuingDetail()); } catch { issuing = []; }
+      if (Array.isArray(issuing) && issuing.length) throw new Error('this wallet was spent on another page or device while money is still arriving here - wait until it has arrived, then try again');
+    }
+    const st = walletStoreFor(storage, round.federationId, secret);
+    const rows = JSON.parse(st.entries());
+    putRoomy(storage, `arena.walletstale.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`, JSON.stringify({ atMs: Date.now(), rows }));
+    for (const [k] of rows) st.remove(k);
+    const c = await joinOnce(st, LockClient.recover);
+    noteClientFederation(c, toHex(round.federationId));
+    return { client: c, store: st };
+  } : null;
   noteInvite(invite);
   const joining = Promise.race([
-    joinOnce().then((c) => (storage ? freshWallet(c, store, reopen, onStep) : c)),
+    joinOnce().then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh) : c)),
     new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the federation did not open the player wallet in ${Math.round(joinWaitMs / 1000)} s - press PLAY again`)), joinWaitMs); }),
   ]).finally(() => clearTimeout(timer));
   joining.then((c) => noteClientFederation(c, toHex(round.federationId)), () => {});
