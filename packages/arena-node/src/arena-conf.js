@@ -46,6 +46,8 @@ export const CONF_KEYS = Object.freeze([
   ['duty_post', 'posting the day\'s rounds when this node is on duty: auto (default: while its Bitcoin Core wallet holds confirmed coins), on, off'],
   ['duty_wallet', 'the Bitcoin Core wallet the rounds are paid from (empty: the only wallet loaded)'],
   ['duty_fee_rate', 'the fee rate a day\'s posting is sent at, sat/vB (default 0.1)'],
+  // kanban #3932 (spec ruling 2026-11-28): stepping out by itself when the network cannot reach the node
+  ['auto_step_out', '0 (default): an unreachable node is only warned on the owner page; 1: it posts serving = false after 6 h of failed outside checks from 3 peers of 2 operators, and serving = true after 1 h of passes (at most one of each a day)'],
   ['duty_max_fee_rate', 'the most a posting\'s fee is raised to when it is still unconfirmed near its committee time, sat/vB (default 1)'],
 ]);
 const KNOWN = new Set(CONF_KEYS.map(([k]) => k));
