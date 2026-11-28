@@ -3,6 +3,7 @@
 // kanban #2902 (feedback #140): an order book round's Past orders result is the book's pay, not the pari-mutuel table's. The two
 // positions are the live round 669a7991 (2026-11-16, seat 1 GET /book), both of which sold: the seat's /standing paid 107.221 and
 // 106.920 sats against locks of 107.072 and 111.113, where the pari-mutuel table read "+110" and "-110"
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sign as edSign } from 'node:crypto';

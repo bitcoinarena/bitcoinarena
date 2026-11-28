@@ -5,6 +5,7 @@
 // `entryFor` never looked at `simCoreHash`, and every launcher wrote b32(1) -
 // a core that does not exist - so a creator could publish a round on any core
 // and the page would deal a stake into it.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -41,7 +42,7 @@ test('stakeFor deals no stake into a paying round on an unknown core', async () 
   // and a round of a game this client does not know, whatever core it names
   const stranger = paying(CORE, b32(0x99));
   await assert.rejects(() => stakeFor(stranger, { signerNodes: signerNodes(), curve: feldmanGroup, random: rand, playerPubkey: keyFor(stranger) }),
-    /not on this client's known-good list of games/);
+    /whose signed manifest no node served this page/);   // kanban #3967: no compiled table; a game is a served, signed manifest
   await assert.rejects(() => stakeFor({ ...round, simCoreHash: undefined },
     { signerNodes: signerNodes(), curve: feldmanGroup, random: rand, playerPubkey: keyFor(round) }), /names no 32-byte core hash/);
 });
@@ -50,7 +51,7 @@ test('entryFor joins nobody at a paying round on an unknown core', () => {
   assert.throws(() => entryFor(paying(UNKNOWN), { seed, curve: feldmanGroup, random: rand }),
     /nextblock's manifest does not list/);
   assert.throws(() => entryFor(paying(CORE, b32(0x99)), { seed, curve: feldmanGroup, random: rand }),
-    /not on this client's known-good list of games/);
+    /whose signed manifest no node served this page/);   // kanban #3967: no compiled table; a game is a served, signed manifest
 });
 
 test('the listed core signer nodes, stake and all', async () => {

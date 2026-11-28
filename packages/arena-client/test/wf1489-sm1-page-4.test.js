@@ -8,6 +8,7 @@
 // marked done (never looked at again), and the first lock's stake stays in the federation past its expiry for good.
 // Invariant: a round's collect is never final/done while a lock this browser submitted for it (named in any lock record) is still held by the
 // federation under this player's refund key.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';

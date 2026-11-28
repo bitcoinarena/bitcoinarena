@@ -6,6 +6,7 @@
 // node's door now refuses by name - and posted the handout at the default 5 on
 // a 2-of-2, where only 2 signer nodes exist. The rule is one function, the one the
 // door and the settle use: 2 of 2, 5 of 7.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

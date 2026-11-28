@@ -5,6 +5,7 @@
 // The list is generated from each game's signed manifest (`node packages/arena-protocol/tools/known-games.js`), and this
 // recomputes the core hash from the sources: a change to the core turns this red until a new nextblock manifest lists
 // it (its developer, with the dev client: nextblock/tools/sign-manifest.mjs) and the list is regenerated.
+import '../../arena-client/test/held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fromHex, toHex } from '../src/hash.js';
@@ -32,7 +33,7 @@ test('nextblock is on the known-good list with the core this tree builds under i
 
 test('an unknown game, a core its game does not list, or no game or core at all is refused by name', () => {
   const now = fromHex(coreHashHex());
-  assert.match(gameIsKnownGood(new Uint8Array(32).fill(1), now, computeCurrentConfigHash()).why, /not on this client's known-good list of games/);
+  assert.match(gameIsKnownGood(new Uint8Array(32).fill(1), now, computeCurrentConfigHash()).why, /whose signed manifest no node served this page/);   // kanban #3967
   assert.match(gameIsKnownGood(undefined, now, computeCurrentConfigHash()).why, /names no 32-byte game/);
   assert.match(gameIsKnownGood(NEXTBLOCK_GAME_ID, new Uint8Array(32).fill(1), computeCurrentConfigHash()).why, /nextblock's manifest does not list/);
   assert.match(gameIsKnownGood(NEXTBLOCK_GAME_ID, undefined).why, /names no 32-byte core hash/);

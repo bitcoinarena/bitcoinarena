@@ -4,6 +4,7 @@
 // (answers*2 < nodes refuses), the #1524 dissent path needs MORE than half. So on 4 nodes with one seat down (5xx = late), the two
 // seats serving the signed set the round names are enough while the fourth seat is silent - and that fourth seat refuses every
 // paid join by answering 404 instead. One seat's own word still takes the round's set away.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';

@@ -6,6 +6,7 @@
 // new lock over that record (refused -> intent -> submitted, no orphan copy, unlike an abandoned intent). When the guardians then accept the
 // first transaction, its stake sits in a lock this browser names nowhere: no record, no outpoint, no fields - the collect's expiry refund
 // (lookOwed reads the tab's own record) can never reach it. Safe: a lock that may still be accepted is never written over and forgotten.
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';
