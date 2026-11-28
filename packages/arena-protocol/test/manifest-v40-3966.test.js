@@ -6,7 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { encodeManifest, encodeManifestBody, decodeManifest, manifestBodyId, gameIdOf, manifestStands, RESULT_TYPE, PAYOUT_RULE, NO_PARENT,
-  ORIENTATION, LIVE_COUNT, DUTY_KIND, CATEGORIES, categoryOf, dutyFits, dutyJson } from '../src/manifest.js';
+  ORIENTATION, LIVE_COUNT, DUTY_KIND, CATEGORIES, categoryOf, dutyFits, dutyJson, factsFits, factsJson, FACTS_MARKER } from '../src/manifest.js';
+import { entryOfManifest } from '../src/game-registry.js';
+import { LEGACY_GAME_FACTS } from '../src/legacy-game-facts.js';
 import { TWO_ZERO_VERSION } from '../src/constants.js';
 import { toHex } from '../src/hash.js';
 import { RULED, shippedManifests, newestOf, nextBody } from '../../../tools/manifest-v40.mjs';
@@ -83,6 +85,51 @@ test('#3966 entry length as today: taken 0 to the round\'s length after its star
   assert.match(dutyFits([{ ...series, entryMs: -1n }], RUN).why, /0 ms to the round's length/);
 });
 
+// THE ROUND FACTS (ruling 12031 on #3967): shared-world configs and seats per table, signed, beside info and the duty template
+const H2H = { ...RUN, gameName: 'duel', resultType: RESULT_TYPE.HEAD_TO_HEAD, runTicksMax: 0, minScore: 2, players: 2, moveCount: 3, revealWindowMs: 120000n };
+
+test('#3966 round facts: ride after the duty template under marker 0x0E, read back whole, are part of the game id; a 2.0 table game must state them', () => {
+  const facts = { sharedWorld: [b32(0x10)], seatsPerTable: 0 };
+  const m = signed({ ...RUN, duty: [DAY], roundFacts: facts });
+  const back = decodeManifest(encodeManifest(m));
+  assert.deepEqual(back.roundFacts, facts);
+  assert.equal(manifestStands(back, { verify: verifyEd25519 }).ok, true);
+  const tail = toHex(encodeManifestBody({ ...RUN, roundFacts: facts }).subarray(encodeManifestBody({ ...RUN, requiredProtocolVersion: undefined }).length));
+  assert.equal(tail, FACTS_MARKER.toString(16).padStart(2, '0') + '0001' + '10'.repeat(32) + '00' + '020028');
+  assert.deepEqual(factsJson(back.roundFacts), { sharedWorld: ['10'.repeat(32)], seatsPerTable: 0 });
+  assert.equal(manifestStands({ ...m, roundFacts: { sharedWorld: [], seatsPerTable: 0 } }, { verify: verifyEd25519 }).ok, false, 'a changed fact is another body');
+  // a table game of 2.0: stands with its seats per table, not without
+  const table = signed({ ...H2H, roundFacts: { sharedWorld: [], seatsPerTable: 2 } });
+  assert.equal(manifestStands(decodeManifest(encodeManifest(table)), { verify: verifyEd25519 }).ok, true);
+  assert.match(manifestStands(signed(H2H), { verify: verifyEd25519 }).why, /states its seats per table/);
+  // below 40 the facts do not encode (2.0's only)
+  assert.throws(() => encodeManifestBody({ ...RUN, requiredProtocolVersion: 39, roundFacts: facts }), /requires protocol version/);
+});
+
+test('#3966 round facts: what does not fit is refused by name', () => {
+  const why = (f, m = RUN) => factsFits(f, m).why || '';
+  assert.match(why({ sharedWorld: [b32(0x11)], seatsPerTable: 0 }), /none of this manifest's configs/);
+  assert.match(why({ sharedWorld: [b32(0x10), b32(0x10)], seatsPerTable: 0 }, { ...RUN, cores: [{ hash: b32(1), configs: [b32(0x10)] }] }), /ascend/);
+  const two = { ...RUN, cores: [{ hash: b32(1), configs: [b32(0x10), b32(0x20)] }] };
+  assert.equal(factsFits({ sharedWorld: [b32(0x10), b32(0x20)], seatsPerTable: 0 }, two).ok, true);
+  assert.match(why({ sharedWorld: [b32(0x20), b32(0x10)], seatsPerTable: 0 }, two), /ascend/);
+  assert.match(why({ sharedWorld: [new Uint8Array(31)], seatsPerTable: 0 }), /32-byte hash/);
+  assert.match(why({ sharedWorld: [], seatsPerTable: 2 }), /only a table game/);
+  assert.match(why({ sharedWorld: [], seatsPerTable: 3 }, H2H), /seats its 2 players/);
+  assert.match(why({ sharedWorld: [], seatsPerTable: 0 }, H2H), /seats its 2 players/);
+  assert.match(why({ seatsPerTable: 0 }), /a list of at most 16/);
+});
+
+test('#3966 round facts: a 2.0 manifest is read from its own facts, never from the frozen legacy table', () => {
+  const plain = entryOfManifest(signed({ ...RUN }));
+  assert.deepEqual([plain.sharedWorld, plain.seatsPerTable], [[], false], 'not stated: the defaults');
+  const shared = entryOfManifest(signed({ ...RUN, roundFacts: { sharedWorld: [b32(0x10)], seatsPerTable: 0 } }));
+  assert.deepEqual(shared.sharedWorld, ['10'.repeat(32)]);
+  const table = entryOfManifest(signed({ ...H2H, roundFacts: { sharedWorld: [], seatsPerTable: 2 } }));
+  assert.equal(table.seatsPerTable, true);
+  assert.ok(Object.keys(LEGACY_GAME_FACTS).length >= 16, 'the legacy table still holds the old ids');
+});
+
 // THE RULED VERSIONS, built on each game's newest placed manifest (tools/fetch-apps.mjs) - skipped for an app not placed in this tree
 const RULING = {
   nextblock: { title: 'Next Block', category: 'arcade', liveCount: LIVE_COUNT.GAME, kind: DUTY_KIND.SERIES, roundMs: 90000n, lateJoinMs: 45000, players: 0, stakes: [0n, 100n], perDay: 960 },
@@ -104,9 +151,16 @@ for (const [game, want] of Object.entries(RULING)) {
     const s = b.duty[0];
     assert.deepEqual([s.kind, s.roundMs, s.lateJoinMs, s.players, s.stakesSat, s.perDay], [want.kind, want.roundMs, want.lateJoinMs, want.players, want.stakes, want.perDay]);
     if (game === 'btc-updown-15m') assert.equal(s.roundMs, newest.roundPeriodMs, 'the market\'s period');
+    // the round facts the legacy table holds for the newest version, now signed (ruling 12031 on #3967)
+    const legacy = LEGACY_GAME_FACTS[toHex(gameIdOf(newest))] || {};
+    assert.deepEqual((b.roundFacts ? b.roundFacts.sharedWorld : []).map(toHex), legacy.sharedWorld ? [...legacy.sharedWorld] : []);
+    assert.equal(b.roundFacts ? b.roundFacts.seatsPerTable > 0 : false, legacy.seatsPerTable === true);
+    if (legacy.seatsPerTable) assert.equal(b.roundFacts.seatsPerTable, newest.players);
+    const e = entryOfManifest({ ...b, signature: new Uint8Array(64) });
+    assert.deepEqual([e.sharedWorld, e.seatsPerTable], [legacy.sharedWorld ? [...legacy.sharedWorld] : [], legacy.seatsPerTable === true], 'the registry reads the same facts');
     // the body reads back whole, and its encoding is the one the dev client will sign
     const back = decodeManifest(encodeManifest({ ...b, signature: new Uint8Array(64) }));
-    assert.deepEqual(back.info, b.info); assert.deepEqual(back.duty, b.duty);
+    assert.deepEqual(back.info, b.info); assert.deepEqual(back.duty, b.duty); assert.deepEqual(back.roundFacts, b.roundFacts);
     assert.equal(toHex(manifestBodyId(back)), toHex(manifestBodyId(b)));
   });
 }

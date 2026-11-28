@@ -15,7 +15,7 @@
 import { readdirSync, existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, dirname } from 'node:path';
-import { decodeManifest, encodeManifestBody, manifestBodyId, gameIdOf, ORIENTATION, LIVE_COUNT, DUTY_KIND, infoJson, dutyJson } from '../packages/arena-protocol/src/manifest.js';
+import { decodeManifest, encodeManifestBody, manifestBodyId, gameIdOf, ORIENTATION, LIVE_COUNT, DUTY_KIND, infoJson, dutyJson, factsJson } from '../packages/arena-protocol/src/manifest.js';
 import { TWO_ZERO_VERSION } from '../packages/arena-protocol/src/constants.js';
 import { fromHex, toHex } from '../packages/arena-protocol/src/hash.js';
 
@@ -27,13 +27,17 @@ export const RULED = Object.freeze({
   // the whole day at 90 s, as today; entry taken 45 s into the round (duty-guard dayShape), late join 45 s; free and 100 sat
   nextblock: { dir: 'packages/nextblock',
     info: { title: 'Next Block', icon: NONE, category: 'arcade', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.GAME },
-    duty: [{ kind: DUTY_KIND.SERIES, roundMs: 90000n, entryMs: 45000n, lateJoinMs: 45000, players: 0, stakesSat: [0n, 100n], perDay: 960 }] },
+    duty: [{ kind: DUTY_KIND.SERIES, roundMs: 90000n, entryMs: 45000n, lateJoinMs: 45000, players: 0, stakesSat: [0n, 100n], perDay: 960 }],
+    // round facts (ruling 12031 on #3967): its shared-world config, as the frozen legacy table holds it for v7 bb29d429
+    roundFacts: { sharedWorld: [fromHex('2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d')], seatsPerTable: 0 } },
   // one table a minute per stake; the entry length as today (80 s from the table's start, duty-guard dayShape); more tables come on demand
   // through POST /h2h-want, never as a template number
   'rock-paper-scissors': { dir: 'packages/rock-paper-scissors',
     info: { title: 'Rock Paper Scissors', icon: NONE, category: 'table', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.GAME },
-    duty: [{ kind: DUTY_KIND.TABLE_GRID, roundMs: 60000n, entryMs: 80000n, lateJoinMs: 0, players: 2, stakesSat: [0n, 100n], perDay: 1440 }] },
-  // one market each 15 min, 100 sat (what a plain pick stakes; an order brings its own amount); no free market; entry closes at the start
+    duty: [{ kind: DUTY_KIND.TABLE_GRID, roundMs: 60000n, entryMs: 80000n, lateJoinMs: 0, players: 2, stakesSat: [0n, 100n], perDay: 1440 }],
+    // round facts: a table of two seats (the legacy table's seatsPerTable for v14 045c0d33), no shared world
+    roundFacts: { sharedWorld: [], seatsPerTable: 2 } },
+  // one market each 15 min (no round facts: the defaults - no shared world, no table), 100 sat (what a plain pick stakes; an order brings its own amount); no free market; entry closes at the start
   'btc-updown-15m': { dir: 'packages/btc-updown',
     info: { title: 'Up or Down', icon: NONE, category: 'market', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.VERSION },
     duty: [{ kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 0n, lateJoinMs: 0, players: 0, stakesSat: [100n], perDay: 96 }] },
@@ -67,6 +71,7 @@ export function newestOf(manifests) {
 export function nextBody(newest, ruled) {
   const { signature, ...body } = newest;
   const next = { ...body, version: newest.version + 1, parentManifestId: gameIdOf(newest), info: ruled.info, duty: ruled.duty,
+    ...(ruled.roundFacts ? { roundFacts: ruled.roundFacts } : {}),
     requiredProtocolVersion: Math.max(newest.requiredProtocolVersion || 0, TWO_ZERO_VERSION) };
   encodeManifestBody(next);   // held to the encoder's rules here, before anyone signs it
   return next;
@@ -82,6 +87,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const g of games) {
     const all = await shippedManifests(g), newest = newestOf(all), b = nextBody(newest, RULED[g]);
     console.log(JSON.stringify({ game: g, buildsOn: { version: newest.version, gameId: toHex(gameIdOf(newest)) }, version: b.version,
-      requiredProtocolVersion: b.requiredProtocolVersion, bodyId: toHex(manifestBodyId(b)), info: infoJson(b.info), duty: dutyJson(b.duty), signed: false }));
+      requiredProtocolVersion: b.requiredProtocolVersion, bodyId: toHex(manifestBodyId(b)), info: infoJson(b.info), duty: dutyJson(b.duty), roundFacts: factsJson(b.roundFacts || null), signed: false }));
   }
 }

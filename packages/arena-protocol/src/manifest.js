@@ -25,6 +25,7 @@
 //       [optional, marker 0x07] items[]: id, name, price_sat, unlock (a game's in-game items; protocol 10 - items.js),
 //       [optional, marker 0x0C] info: title, icon, category, orientation, older_selectable, live_count (§25A.2 - manifest-info.js),
 //       [optional, marker 0x0D] duty template: shapes[] (§25A.4 - manifest-info.js; both 0x0C and 0x0D only at protocol 40, kanban #3966),
+//       [optional, marker 0x0E] round facts: shared_world[] config hashes, seats_per_table (§12, §17A; protocol 40, ruling 12031 on #3967),
 //       [optional, marker 0x02] required_protocol_version,
 //       signature by game_dev_pubkey
 //     }
@@ -51,10 +52,11 @@
 // donation authority signs with), and a manifest with no verifier to check it is not a game.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
-import { PROTOCOL_VERSION, speaksVersion, TYPE_GAME_MANIFEST, TAG, ROUND_PERIOD_MS, TOP_SPLIT_VERSION, GAME_MARKET_VERSION, SCALAR_VERSION, SCALAR_TEMPLATE_VERSION } from './constants.js';
+import { TWO_ZERO_VERSION, PROTOCOL_VERSION, speaksVersion, TYPE_GAME_MANIFEST, TAG, ROUND_PERIOD_MS, TOP_SPLIT_VERSION, GAME_MARKET_VERSION, SCALAR_VERSION, SCALAR_TEMPLATE_VERSION } from './constants.js';
 import { protocolVersionName } from './protocol-version.js';
 import { itemsFit, writeItems, readItems, ITEMS_MARKER } from './items.js';
-import { infoFits, dutyFits, writeInfo, readInfo, writeDuty, readDuty, INFO_MARKER, DUTY_MARKER } from './manifest-info.js';
+import { infoFits, dutyFits, factsFits, writeInfo, readInfo, writeDuty, readDuty, writeFacts, readFacts, INFO_MARKER, DUTY_MARKER, FACTS_MARKER } from './manifest-info.js';
+export { FACTS_MARKER, factsFits, factsJson } from './manifest-info.js';
 export { INFO_MARKER, DUTY_MARKER, ORIENTATION, LIVE_COUNT, DUTY_KIND, DUTY_STAKE_BRACKETS_SAT, DUTY_LATE_JOIN_MS, CATEGORIES, categoryOf, infoFits, dutyFits, infoJson, dutyJson } from './manifest-info.js';
 import { EVENT_VERSION } from './contracts.js';
 import { payoutSharesFit } from './payout.js';
@@ -523,6 +525,7 @@ export function encodeManifestBody(m) {
   // ITS INFO AND DUTY TEMPLATE (§25A.2, §25A.4, kanban #3966): any game may name them, from version 40
   if (m.info !== undefined && m.info !== null) { const f = infoFits(m.info, m); if (!f.ok) throw new Error(f.why); }
   if (m.duty !== undefined && m.duty !== null) { const f = dutyFits(m.duty, m); if (!f.ok) throw new Error(f.why); }
+  if (m.roundFacts !== undefined && m.roundFacts !== null) { const f = factsFits(m.roundFacts, m); if (!f.ok) throw new Error(f.why); }
 
   const w = new Writer();
   w.u8(TYPE_GAME_MANIFEST);
@@ -591,6 +594,7 @@ export function encodeManifestBody(m) {
   // ITS INFO, THEN ITS DUTY TEMPLATE, each after its marker and only when named: no manifest before them moves
   if (m.info) writeInfo(w, m.info);
   if (m.duty) writeDuty(w, m.duty);
+  if (m.roundFacts) writeFacts(w, m.roundFacts);
   // THE REQUIRED PROTOCOL VERSION, LAST AND ONLY WHEN NAMED: no manifest before it moves
   if (m.requiredProtocolVersion) { w.u8(REQUIRED_VERSION_MARKER); w.u16(m.requiredProtocolVersion); }
   return w.finish();
@@ -678,6 +682,10 @@ function readBody(r) {
     r.u8();
     body.duty = readDuty(r);
   }
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === FACTS_MARKER) {
+    r.u8();
+    body.roundFacts = readFacts(r);
+  }
   if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === REQUIRED_VERSION_MARKER) {
     r.u8();
     body.requiredProtocolVersion = r.u16();
@@ -743,8 +751,11 @@ export function manifestStands(m, { verify, parentOf = () => null } = {}) {
   if (Array.isArray(m.items) && m.items.length && !speaksVersion(m.requiredProtocolVersion))
     return { ok: false, why: `${name}: it sells items under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
   // AND INFO OR A DUTY TEMPLATE UNDER A VERSION THIS BUILD DOES NOT SPEAK (kanban #3966): likewise
-  if ((m.info || m.duty) && !speaksVersion(m.requiredProtocolVersion))
-    return { ok: false, why: `${name}: it names its info or duty template under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  if ((m.info || m.duty || m.roundFacts) && !speaksVersion(m.requiredProtocolVersion))
+    return { ok: false, why: `${name}: it names its info, duty template or round facts under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  // A TABLE GAME OF 2.0 STATES ITS SEATS PER TABLE (ruling 12031 on #3967): it is never looked up in the frozen legacy table
+  if (m.resultType === RESULT_TYPE.HEAD_TO_HEAD && Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION && !(m.roundFacts && m.roundFacts.seatsPerTable > 0))
+    return { ok: false, why: `${name}: a table game requiring protocol ${protocolVersionName(TWO_ZERO_VERSION)} or later states its seats per table (round facts)` };
   if (m.version === 1) {
     if (!manIsZero(m.parentManifestId)) return { ok: false, why: `${name}: version 1 names a parent; the first manifest of a game has none` };
     return { ok: true, gameId: id, why: `${name} v1, signed by ${toHex(m.gameDevPubkey).slice(0, 16)}` };

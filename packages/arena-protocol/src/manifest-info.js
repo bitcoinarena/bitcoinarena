@@ -36,7 +36,16 @@
 //     #3986 point 6).
 // The poster writes exactly these (step #3970); network-wide values (slots, threshold, bond minimum, protocol version) are never here.
 //
-// BOTH ARE 2.0's (kanban #3921): a manifest naming either requires protocol version 40 (TWO_ZERO_VERSION) or later, so its rounds are 2.0
+// THE ROUND FACTS (marker 0x0E; spec ruling on kanban #3967, card comment 12031): what decides how a round is drawn and played, so every
+// seat reads it from signed bytes the same way - not info (what a page shows):
+//     sharedWorld   which of the manifest's configs are played as one world per round (§12, seed.js): a subset of its cores' configs, by
+//                   hash, ascending, each once (empty: every config is a per-player world)
+//     seatsPerTable the seats of one table of a table game (§17A: the number the committee anchor and the lock set count by) - a
+//                   head-to-head game's own `players`; 0 for every other game (no table)
+// A manifest requiring protocol 40 or later is never looked up in the frozen legacy table (legacy-game-facts.js): a fact it does not state
+// has its default (per-player world, no table), and a head-to-head game without its seats per table does not stand (manifest.js).
+//
+// ALL THREE ARE 2.0's (kanban #3921): a manifest naming either requires protocol version 40 (TWO_ZERO_VERSION) or later, so its rounds are 2.0
 // rounds only. A 1.9 node cannot read the manifest at all (trailing bytes after its last marker) and hosts none of it; every manifest
 // without them keeps its bytes and its game id.
 import { TWO_ZERO_VERSION } from './constants.js';
@@ -44,6 +53,8 @@ import { protocolVersionName } from './protocol-version.js';
 
 export const INFO_MARKER = 0x0c;
 export const DUTY_MARKER = 0x0d;
+export const FACTS_MARKER = 0x0e;
+export const FACTS_SHARED_MAX = 16;
 export const INFO_TITLE_MAX = 64;
 export const INFO_CATEGORY_MAX = 32;
 export const ORIENTATION = Object.freeze({ ANY: 0, LANDSCAPE: 1, PORTRAIT: 2 });
@@ -136,6 +147,26 @@ function dayFits(s, m, at) {
   return { ok: true };
 }
 
+/** Do the round facts fit their manifest? { ok } or { ok: false, why }. */
+export function factsFits(f, m) {
+  if (!f || typeof f !== 'object') return { ok: false, why: 'a game\'s round facts are an object' };
+  if (!Array.isArray(f.sharedWorld) || f.sharedWorld.length > FACTS_SHARED_MAX) return { ok: false, why: `shared-world configs are a list of at most ${FACTS_SHARED_MAX}` };
+  const configs = new Set(((m && m.cores) || []).flatMap((c) => (c.configs || []).map((x) => (infoIs32(x) ? [...x].map((y) => y.toString(16).padStart(2, '0')).join('') : ''))));
+  let prev = '';
+  for (const c of f.sharedWorld) {
+    if (!infoIs32(c)) return { ok: false, why: 'a shared-world config is named by its 32-byte hash' };
+    const h = [...c].map((y) => y.toString(16).padStart(2, '0')).join('');
+    if (!configs.has(h)) return { ok: false, why: `shared-world config ${h.slice(0, 16)} is none of this manifest's configs` };
+    if (!(h > prev)) return { ok: false, why: 'the shared-world configs ascend by hash, each once' };
+    prev = h;
+  }
+  if (m && m.resultType === 3) {
+    if (f.seatsPerTable !== m.players) return { ok: false, why: `a table of this game seats its ${m && m.players} players` };
+  } else if (f.seatsPerTable !== 0) return { ok: false, why: 'only a table game (head-to-head) names its seats per table (0 here)' };
+  const v = infoTwoZero(m, 'round facts');
+  return v ? { ok: false, why: v } : { ok: true };
+}
+
 export function writeInfo(w, info) {
   w.u8(INFO_MARKER); w.str(info.title); w.bytes32(info.icon); w.str(info.category);
   w.u8(info.orientation); w.u8(info.olderSelectable ? 1 : 0); w.u8(info.liveCount);
@@ -163,6 +194,10 @@ export function readDuty(r) {
     return s;
   });
 }
+
+export function writeFacts(w, f) { w.u8(FACTS_MARKER); w.vec(f.sharedWorld, (c, ww) => ww.bytes32(c)); w.u8(f.seatsPerTable); }
+export const readFacts = (r) => ({ sharedWorld: r.vec((rr) => rr.bytes32()), seatsPerTable: r.u8() });
+export const factsJson = (f) => (f ? { sharedWorld: f.sharedWorld.map((c) => [...c].map((y) => y.toString(16).padStart(2, '0')).join('')), seatsPerTable: f.seatsPerTable } : null);
 
 /** The info and duty template as JSON carries them (hex, decimal strings), or null for a manifest without them. */
 export const infoJson = (info) => (info ? { title: info.title, icon: [...info.icon].map((x) => x.toString(16).padStart(2, '0')).join(''), category: info.category,
