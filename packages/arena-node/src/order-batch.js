@@ -34,7 +34,7 @@ import { BookLedgerState, positionFilled } from '../../arena-protocol/src/book-l
 import { entryFeeBpsOf, feeBpsOf, donationBpsOf, reserveBpsOf } from '../../arena-protocol/src/fee.js';
 import { marketBps } from '../../arena-protocol/src/fee-proposal.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { poolsFirst } from '../../arena-protocol/src/constants.js';   // kanban #3854
+import { poolsFirst, kindByCertificate } from '../../arena-protocol/src/constants.js';   // kanban #3854, #3948
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { pluginForRound } from './plugins.js';
 import { marketOfRound } from '../../arena-protocol/src/manifest.js';
@@ -218,18 +218,26 @@ export class OrderBook {
     if (!m.ok) return false;
     if (!this.holdsCertifiedOrder(roundIdBytes)) return false;
     // POOL FIRST (kanban #3854, ruling comment 11620, protocol 35): a backed plain pick makes the round a pool, whatever orders were certified -
-    // one late minimum order no longer refunds every plain pick. Rounds below 35 keep #1417 option B.
+    // one late minimum order no longer refunds every plain pick. Rounds below 35 keep #1417 option B. From 38 (kanban #3948) the kind is the
+    // certified batches' alone: a pick backed after the first certified order no longer turns the traded book into a pool (#poolFirst false).
     return !this.#poolFirst(roundIdBytes, m.contract);
   }
 
-  /** Kanban #3854: a round of protocol 35+ holding a plain pick whose stake this seat saw (the set its settlement counts): a pool, settled. */
+  /** Kanban #3854: a round of protocol 35..37 holding a plain pick whose stake this seat saw (the set its settlement counts): a pool, settled.
+   *  From 38 (kanban #3948) nothing read live decides the kind: the certified order batches alone (isBook), the backed pick only what a seat signs. */
   #poolFirst(roundIdBytes, contract) {
-    return poolsFirst(contract.protocolVersion) && this.round.entriesOf(roundIdBytes).some((x) => !isOrder(x.entry)
-      && (x.entry.stakeMsat === 0n || typeof this.round.stakeSeen !== 'function' || !!this.round.stakeSeen(x.entryId)));
+    return poolsFirst(contract.protocolVersion) && !kindByCertificate(contract.protocolVersion) && this.#backedPlainPick(roundIdBytes) !== null;
   }
 
-  /** #1417 option B: a certified batch of the round holds an order - the round's kind below protocol 35, and the entry door's (kanban #3854:
-   *  the door stays as it was, ruling comment 11620). */
+  /** A plain pick of the round whose stake this seat saw (a free one counts as backed): its entry id in hex, or null (kanban #3854, #3948). */
+  #backedPlainPick(roundIdBytes) {
+    const x = this.round.entriesOf(roundIdBytes).find((y) => !isOrder(y.entry)
+      && (y.entry.stakeMsat === 0n || typeof this.round.stakeSeen !== 'function' || !!this.round.stakeSeen(y.entryId)));
+    return x ? toHex(x.entryId) : null;
+  }
+
+  /** #1417 option B: a certified batch of the round holds an order - the round's kind below protocol 35 and from 38 (kanban #3948), and the
+   *  entry door's (kanban #3854: the door stays as it was, ruling comment 11620). */
   holdsCertifiedOrder(roundIdBytes) {
     return this.db.prepare('SELECT record FROM market_batches WHERE round_id = ? AND certificate IS NOT NULL').all(Buffer.from(roundIdBytes))
       .some((r) => { try { return (JSON.parse(r.record).orders || []).length > 0; } catch { return false; } });
@@ -737,6 +745,13 @@ export class OrderBook {
     if (held && held.own_sig) return { ok: true, seat, signature: held.own_sig, storedAtMs: Number(held.stored_ms), fresh: false };
     // the same set certified here already (taken on its certificate): signing it again changes nothing
     if (held && held.certificate) return { ok: true, seat, signature: toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)), storedAtMs: Number(held.stored_ms), fresh: false };
+    // WHAT KEEPS A POOL A POOL IS A CONDITION OF THE SIGNATURE (kanban #3948, spec 0A.7b.4c rule 2, protocol 38): a seat holding a plain pick of
+    // the round whose stake lock it verified signs no batch holding an order while no certified batch of the round holds one - this leader's
+    // own set (lead), a peer's (POST /batch) and a late signature (#lateSign) alike. Once the round is a book such a pick is wrongType there.
+    if (record.orders.length && kindByCertificate(m.contract.protocolVersion) && !this.holdsCertifiedOrder(roundIdBytes)) {
+      const pick = this.#backedPlainPick(roundIdBytes);
+      if (pick !== null) return refuse(`pool: plain pick ${pick}`);
+    }
     const storedAtMs = this.now();
     let signature = null;
     const moved = this.#move(rid, k, BATCH.SIGNED, {
