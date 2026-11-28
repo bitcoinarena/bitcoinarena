@@ -533,7 +533,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     }
     if (best) {   // the smallest set drives: at most DRIVE_ROWS rows are read and sorted, and their checks fit the REQ's work
       const chk = checkFor(best.c), can = chk.cost ? Math.floor(Math.max(0, budget.work) / chk.cost) : Infinity;
-      const sql = (drive) => `SELECT e.json AS json FROM (${drive}) d CROSS JOIN events e ON e.id = d.id WHERE ${['1', ...chk.sql].join(' AND ')} ORDER BY e.created_at DESC LIMIT ?`;
+      const sql = (drive) => `SELECT e.id AS id, e.json AS json FROM (${drive}) d CROSS JOIN events e ON e.id = d.id WHERE ${['1', ...chk.sql].join(' AND ')} ORDER BY e.created_at DESC LIMIT ?`;
       if (best.n <= can) { budget.work -= best.n * chk.cost; return { limit, sql: sql(best.c.drive), args: [...best.c.driveArgs, ...chk.args, limit] }; }
       if (best.c.streams) return { limit, streams: best.c.streams, check: chk };   // walked newest first, its checks charged one by one
       budget.work -= can * chk.cost;
@@ -566,8 +566,8 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     if (spent()) return { rows: out, broad: true };
     const where = q.check.sql.length ? ` AND ${q.check.sql.join(' AND ')}` : '';
     // CROSS JOIN: each candidate is looked up by primary key (a bare IN beside kind IN (...) let SQLite walk ev_kind_time instead)
-    const check = db.prepare(`SELECT e.json AS json FROM (SELECT value AS id FROM json_each(?)) d CROSS JOIN events e ON e.id = d.id WHERE 1${where} ORDER BY e.created_at DESC`);
-    const checkBatch = (ids) => { for (const r of check.all(JSON.stringify(ids), ...q.check.args)) if (out.length < q.limit) out.push(r.json); };
+    const check = db.prepare(`SELECT e.id AS id, e.json AS json FROM (SELECT value AS id FROM json_each(?)) d CROSS JOIN events e ON e.id = d.id WHERE 1${where} ORDER BY e.created_at DESC`);
+    const checkBatch = (ids) => { for (const r of check.all(JSON.stringify(ids), ...q.check.args)) if (out.length < q.limit) out.push(r); };   // kanban #3952: with its id
     const page = Math.max(8, Math.min(512, Math.floor(Math.max(budget.left, 32) / 4 / q.streams.length)));
     const prep = (sql) => { let st = stmts.get(sql); if (!st) stmts.set(sql, (st = db.prepare(sql))); return st; };
     const fill = (s) => {   // kanban #2418: the rest of second s.t below s.rid, then older seconds - both index ranges
@@ -603,7 +603,12 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     // bytes - ten disjoint limit:500 filters over 63 KB events with 6,200 multi-letter tags each handed ~5,000 rows (~320 MB) to JSON.parse
     // and the tag sets before the send loop's SLOW_BYTES cut, holding the relay 2.75 s per REQ. Rows are now read one at a time and parsed only
     // while the REQ's read stays under the bound (the send loop cuts at SLOW_BYTES anyway); past it the answer is cut and says so (`broad`)
+    // AN EVENT IS READ ONCE PER REQ, AND ONE FILTER ONCE (kanban #3952, audit nostr a9-2-2): the read was counted per filter row before the
+    // de-duplication, so ten identical limit:13 filters over one stranger's 63 KB huge-tag events parsed 8 MB to send 0.8 MB. A row whose id
+    // this REQ already read is skipped before it is counted or parsed, and identical filters are one.
     let readBytes = 0, cut = false;
+    const read = new Set();
+    filters = [...new Map(filters.map((f) => [JSON.stringify(f), f])).values()];
     for (const f of filters) {
       if (cut) break;
       const q = plan(f, budget);
@@ -614,6 +619,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
       const c = compileFilter(f);   // kanban #2378: the last check by Sets (min of both sides per tag), not tags x values
       for (const row of rows) {
         const json = typeof row === 'string' ? row : row.json;
+        if (typeof row !== 'string' && row.id !== undefined) { if (read.has(row.id)) continue; read.add(row.id); }
         readBytes += json.length;
         if (readBytes > REQ_READ_BYTES) { cut = true; broad = true; if (typeof rows.return === 'function') rows.return(); break; }
         const e = JSON.parse(json);
@@ -910,6 +916,9 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
             return send(['CLOSED', sid, `blocked: too many subscription values (at most ${SUB_VALUES_PER_SOCKET} per connection)`]);
           }
           dropSub(sid); compiled.charge = charge; subs.set(sid, compiled); c.held += charge; subValuesHeld += charge; }
+        // A SOCKET THAT DOES NOT READ IS NOT READ FOR (kanban #3952): stored() ran before the send loop's backlog check, so a socket that
+        // never read paid its full parse on every REQ; past SLOW_BYTES unsent nothing is read and the subscription ends
+        if (ws.bufferedAmount > SLOW_BYTES) { dropSub(sid); return send(['CLOSED', sid, 'error: too slow, read what was sent first']); }
         const found = stored(filters);
         for (const e of found) {
           if (ws.readyState !== 1) return undefined;
