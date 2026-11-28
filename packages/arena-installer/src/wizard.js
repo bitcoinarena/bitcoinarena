@@ -427,6 +427,14 @@ const serviceRun = async (b) => {
       reachTest = t.reachTest;
       if (t.url !== s.reach.url) s = state.merge('reach', { url: t.url });
     } else if (s.reach.mode !== 'direct') reachTest = s.reach.url ? await reach.testPublicUrl({ url: s.reach.url, identity: r.identity, fetcher }) : { ok: false, why: 'the quick tunnel gave no name' };
+    // FROM OUTSIDE TOO (kanban #3932, reach.js outsideReachTest): live seats dial the address themselves - a Tailscale name passes from this
+    // machine inside its tailnet while nothing outside reaches it; ARENA_OUTSIDE_CHECK=0 skips it (as does a `reach` kit without it: the tests')
+    if (reachTest && reachTest.ok && s.reach.mode !== 'direct' && s.reach.url && process.env.ARENA_OUTSIDE_CHECK !== '0' && typeof reach.outsideReachTest === 'function') {
+      const o = await reach.outsideReachTest({ url: s.reach.url, identity: r.identity, mode: s.reach.mode, fetcher, log });
+      log(`[service] outside check of ${s.reach.url}: ${o.ok ? (o.unchecked ? `no seat could check it (${o.why})` : `reached by ${o.check.reached} of ${o.check.asked} seats`) : o.why}`);
+      if (!o.ok) reachTest = { ok: false, why: o.why, fix: o.fix, outside: o.check };
+      else reachTest = { ...reachTest, outside: { reached: o.check.reached, asked: o.check.asked, unchecked: !!o.unchecked } };
+    }
     let login = null;
     if (s.owner.mode === 'seed') { stage('login'); login = await ownerLogin(signedBySeed(r.identity)); }
     else if (nostrKey) {
