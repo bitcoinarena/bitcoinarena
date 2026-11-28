@@ -23,6 +23,8 @@
 //       [HEAD_TO_HEAD only] players, move_count, reveal_window,
 //       [REPLAY with payout_rule TOP_SPLIT only, marker 0x03] payout_shares[] (feature 3),
 //       [optional, marker 0x07] items[]: id, name, price_sat, unlock (a game's in-game items; protocol 10 - items.js),
+//       [optional, marker 0x0C] info: title, icon, category, orientation, older_selectable, live_count (§25A.2 - manifest-info.js),
+//       [optional, marker 0x0D] duty template: shapes[] (§25A.4 - manifest-info.js; both 0x0C and 0x0D only at protocol 40, kanban #3966),
 //       [optional, marker 0x02] required_protocol_version,
 //       signature by game_dev_pubkey
 //     }
@@ -52,6 +54,8 @@ import { taggedHash, toHex } from './hash.js';
 import { PROTOCOL_VERSION, speaksVersion, TYPE_GAME_MANIFEST, TAG, ROUND_PERIOD_MS, TOP_SPLIT_VERSION, GAME_MARKET_VERSION, SCALAR_VERSION, SCALAR_TEMPLATE_VERSION } from './constants.js';
 import { protocolVersionName } from './protocol-version.js';
 import { itemsFit, writeItems, readItems, ITEMS_MARKER } from './items.js';
+import { infoFits, dutyFits, writeInfo, readInfo, writeDuty, readDuty, INFO_MARKER, DUTY_MARKER } from './manifest-info.js';
+export { INFO_MARKER, DUTY_MARKER, ORIENTATION, LIVE_COUNT, DUTY_KIND, DUTY_STAKE_BRACKETS_SAT, DUTY_LATE_JOIN_MS, infoFits, dutyFits, infoJson, dutyJson } from './manifest-info.js';
 import { EVENT_VERSION } from './contracts.js';
 import { payoutSharesFit } from './payout.js';
 import { CHECK_VERSION, CODE_MAX_BYTES, marketUrlProblem } from './market-check.js';
@@ -516,6 +520,9 @@ export function encodeManifestBody(m) {
   }
   // ITS ITEMS: any game may sell items, from version 10 - checked, never sorted here (the order is in the hash)
   if (m.items !== undefined && m.items !== null) { const f = itemsFit(m.items, m); if (!f.ok) throw new Error(f.why); }
+  // ITS INFO AND DUTY TEMPLATE (§25A.2, §25A.4, kanban #3966): any game may name them, from version 40
+  if (m.info !== undefined && m.info !== null) { const f = infoFits(m.info, m); if (!f.ok) throw new Error(f.why); }
+  if (m.duty !== undefined && m.duty !== null) { const f = dutyFits(m.duty, m); if (!f.ok) throw new Error(f.why); }
 
   const w = new Writer();
   w.u8(TYPE_GAME_MANIFEST);
@@ -581,6 +588,9 @@ export function encodeManifestBody(m) {
   if (m.payoutRule === PAYOUT_RULE.TOP_SPLIT) { w.u8(PAYOUT_SHARES_MARKER); w.vec(m.payoutShares, (x, ww) => ww.u16(x)); }
   // ITS ITEMS, after their marker and only when it sells some: no manifest before it moves
   if (m.items) writeItems(w, m.items);
+  // ITS INFO, THEN ITS DUTY TEMPLATE, each after its marker and only when named: no manifest before them moves
+  if (m.info) writeInfo(w, m.info);
+  if (m.duty) writeDuty(w, m.duty);
   // THE REQUIRED PROTOCOL VERSION, LAST AND ONLY WHEN NAMED: no manifest before it moves
   if (m.requiredProtocolVersion) { w.u8(REQUIRED_VERSION_MARKER); w.u16(m.requiredProtocolVersion); }
   return w.finish();
@@ -660,6 +670,14 @@ function readBody(r) {
     r.u8();
     body.items = readItems(r);
   }
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === INFO_MARKER) {
+    r.u8();
+    body.info = readInfo(r);
+  }
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === DUTY_MARKER) {
+    r.u8();
+    body.duty = readDuty(r);
+  }
   if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === REQUIRED_VERSION_MARKER) {
     r.u8();
     body.requiredProtocolVersion = r.u16();
@@ -724,6 +742,9 @@ export function manifestStands(m, { verify, parentOf = () => null } = {}) {
   // AND ITEMS THIS BUILD CANNOT SELL OR CHECK: likewise - until version 10 is spoken, no node hosts a game with items
   if (Array.isArray(m.items) && m.items.length && !speaksVersion(m.requiredProtocolVersion))
     return { ok: false, why: `${name}: it sells items under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  // AND INFO OR A DUTY TEMPLATE UNDER A VERSION THIS BUILD DOES NOT SPEAK (kanban #3966): likewise
+  if ((m.info || m.duty) && !speaksVersion(m.requiredProtocolVersion))
+    return { ok: false, why: `${name}: it names its info or duty template under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
   if (m.version === 1) {
     if (!manIsZero(m.parentManifestId)) return { ok: false, why: `${name}: version 1 names a parent; the first manifest of a game has none` };
     return { ok: true, gameId: id, why: `${name} v1, signed by ${toHex(m.gameDevPubkey).slice(0, 16)}` };
