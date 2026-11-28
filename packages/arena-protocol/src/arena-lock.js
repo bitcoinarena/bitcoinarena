@@ -27,7 +27,7 @@ import { STAKE_EXPIRY_BLOCKS, networkOf } from './constants.js';
 import { receiptsNeeded } from './threshold.js';
 
 /** The protocol version of the named claim. */
-export const NAMED_CLAIM_VERSION = 27;
+export const NAMED_CLAIM_VERSION = 40;   // kanban #3921 (RULED 2026-11-28): the Arena lock is 2.0's version 40; 27..39 lock stock LNv2 as on 1.9
 /**
  * THE FIRST CENSUS HEIGHT WHOSE ROUNDS LOCK TO AN ARENA LOCK (RULED #1131 6). ONE CONSTANT PER NETWORK; a network not named here, or null:
  * never. Regtest and devnet 0 so the code stays run; mainnet from its genesis; testnet4 null until its seats and guardians roll, then a height
@@ -66,7 +66,7 @@ export function namedClaimsAt(network, censusHeight, pointOf = namedClaimPoint) 
  * as every gated rule reads its round (stall.js stallsOut). A protocol-26 round keeps stock LNv2 and the FROST claim_pk at any height.
  */
 export function namedClaims(contract, pointOf = namedClaimPoint) {
-  if (!contract || !(Number(contract.protocolVersion) >= NAMED_CLAIM_VERSION)) return false;
+  if (!contract || !(Number(contract.protocolVersion) >= NAMED_CLAIM_VERSION)) return false;   // kanban #3921: 40 only, never a 1.9 number
   let net; try { net = networkOf(contract.networkId); } catch { return false; }
   return namedClaimsAt(net, Number(contract.censusHeight), pointOf);
 }

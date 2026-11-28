@@ -41,3 +41,39 @@ test('a floor whose census draws nobody (adverts not yet speaking it) keeps the 
   assert.equal(threw.version, 13);
   assert.match(threw.why, /no census at 160900/);
 });
+
+// kanban #3921 (RULED 2026-11-28): 40 is written only when its nodes meet the census minimum AND hold 80 % of the bonded capital
+import { capitalListing } from '../src/duty-poster.js';
+const node = (sats, versions) => ({ bondSats: BigInt(sats), advert: { protocolVersions: versions } });
+const ONE9 = [1, 27, 28, 29, 30, 31, 33, 35, 36, 37], TWO0 = [1, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 40];
+
+test('kanban #3921: the capital listing 40 - 60 % is short, 80 % is enough', () => {
+  const sixty = [node(100, ONE9), node(100, ONE9), node(100, TWO0), node(100, TWO0), node(100, TWO0)];
+  assert.equal(capitalListing(sixty, 40).ok, false); assert.equal(capitalListing(sixty, 40).bps, 6000);
+  assert.match(capitalListing(sixty, 40).why, /60 % of the census's bonded capital, under 80 %/);
+  const eighty = [node(100, ONE9), node(400, TWO0)];
+  assert.equal(capitalListing(eighty, 40).ok, true); assert.equal(capitalListing(eighty, 40).bps, 8000);
+  assert.equal(capitalListing([], 40).ok, false);
+});
+
+test('kanban #3921: floor 40 with 60 % listing it posts the day's 33, with every node listing it posts 40', async () => {
+  const sixty = [node(100, ONE9), node(100, ONE9), node(100, TWO0), node(100, TWO0), node(100, TWO0)];
+  const all7 = [node(100, ONE9), node(100, ONE9), node(100, ONE9), node(100, ONE9), node(100, TWO0), node(100, TWO0), node(100, TWO0)];
+  // drawable: at least 5 nodes listing v; the 1.9 nodes of this census speak up to 33 (an older 1.9 build)
+  const older = all7.map((e, i) => (i < 4 ? node(100, ONE9.filter((v) => v <= 33)) : e));
+  const drawableAt = (es) => async (v) => { const n = es.filter((e) => e.advert.protocolVersions.includes(v)).length; return n >= 5 ? { ok: true } : { ok: false, why: `${n} nodes` }; };
+  const capitalAt = (es) => async (v) => capitalListing(es, v);
+  const got = await gridProtocolOf({ templateVersion: 33, required: 2, floor: 40, drawableAt: drawableAt(older), capitalAt: capitalAt(older) });
+  assert.equal(got.version, 33); assert.equal(got.raised, false); assert.match(got.why, /protocol 40 not written/);
+  const got60 = await gridProtocolOf({ templateVersion: 33, required: 2, floor: 40, drawableAt: async () => ({ ok: true }), capitalAt: capitalAt(sixty) });
+  assert.equal(got60.version, 33);   // the day keeps its own version
+  // a carried 40 template with 60 %: the highest below 40 the whole capital lists (37; 34 the 1.9 nodes do not list)
+  assert.equal((await gridProtocolOf({ templateVersion: 40, required: 2, floor: null, drawableAt: async () => ({ ok: true }), capitalAt: capitalAt(sixty) })).version, 37);
+  const full = [node(100, TWO0), node(100, TWO0), node(100, TWO0), node(100, TWO0), node(100, TWO0)];
+  assert.deepEqual(await gridProtocolOf({ templateVersion: 33, required: 2, floor: 40, drawableAt: drawableAt(full), capitalAt: capitalAt(full) }), { version: 40, raised: true, why: null });
+  // a carried 40 template falls back too once the capital is short
+  const back = await gridProtocolOf({ templateVersion: 40, required: 2, floor: null, drawableAt: drawableAt(older), capitalAt: capitalAt(older) });
+  assert.equal(back.version, 33);
+  // no capital reader: 40 is never written
+  assert.equal((await gridProtocolOf({ templateVersion: 33, required: 2, floor: 40, drawableAt: async () => ({ ok: true }) })).version < 40, true);
+});

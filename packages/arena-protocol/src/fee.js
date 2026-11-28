@@ -28,7 +28,7 @@ import { Writer } from './encode.js';
 // places for it to differ. It also made this file unbundleable beside
 // hash.js, which is how it was found.
 import { taggedHash, fromHex } from './hash.js';
-import { PROTOCOL_VERSION, TYPE_FEE_TABLE, TAG, GATEWAY_SEAT_VERSION, LIQUIDITY_VERSION, PRESSURE_WEIGHT_VERSION, CUSTODY_GATEWAY_VERSION } from './constants.js';
+import { PROTOCOL_VERSION, TYPE_FEE_TABLE, TAG, GATEWAY_SEAT_VERSION, LIQUIDITY_VERSION, PRESSURE_WEIGHT_VERSION, CUSTODY_GATEWAY_VERSION, runsTwoZeroRule } from './constants.js';
 import { roundId } from './contracts.js';
 import { DELIVERED, FAILED, FORFEIT, isRefund, remainderOrder, netStakeMsat } from './payout.js';
 
@@ -132,7 +132,7 @@ export function nodeFeeTable({ contract, entries, pools, eligible, feeBps = NODE
   // A ROUND WITH NO ELIGIBLE GUARDIAN (protocol 22, §23A.9): the custody pool stays a pool - its guardian part to the eligible gateway
   // seats, evenly, or, with no eligible gateway either, the whole of it to the two committees; the gateway third and the liquidity quarter
   // as with guardians. Below 22 such a round keeps the two-pool table (no custody, no gateway, no liquidity share), byte for byte.
-  const noGuardian = !guardians.length && v >= CUSTODY_GATEWAY_VERSION;
+  const noGuardian = !guardians.length && runsTwoZeroRule(v, CUSTODY_GATEWAY_VERSION);
   const custodyToGateways = noGuardian && gateways.length > 0;
   const custody = guardians.length > 0 || noGuardian;
   if (custody && v >= LIQUIDITY_VERSION) {

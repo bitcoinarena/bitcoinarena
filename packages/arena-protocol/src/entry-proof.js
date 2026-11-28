@@ -10,7 +10,7 @@
 // relayed as before, so a mixed committee agrees per round. Old seats ignore the extra header.
 import { taggedHash } from './hash.js';
 
-export const ENTRY_PROOF_VERSION = 37;
+export const ENTRY_PROOF_VERSION = 40;   // kanban #3921: 37 is the 1.9 line's (late settlement, no publisher) and 1.9 has no entry proof - 2.0-only, so 40
 export const ENTRY_PROOF_TAG = 'ARENA/v1/EntryProof';
 /** The header POST /entry, the relay and GET /entry carry the proof in: 64 bytes as hex. */
 export const ENTRY_PROOF_HEADER = 'x-arena-entry-proof';

@@ -39,7 +39,7 @@
 // any other series proves nothing; its certificate still keeps the nodes it lists in. Every seat and the client decide it the same way
 // (`dutyOf` below: presence-book.js at a seat, client-committee.js at the client).
 import { toHex } from './hash.js';
-import { PRESENCE_VERSION, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, ABSENCE_CAP_BPS } from './constants.js';
+import { PRESENCE_VERSION, ABSENCE_PROOF_SEATINGS, ABSENCE_PROOF_SPACING_MS, ABSENCE_CAP_BPS, runsTwoZeroRule } from './constants.js';
 import { medianTimePast } from './beacon.js';
 import { verifySeating } from './seating.js';
 import { provenHeartbeat, heartbeatSlotOf } from './heartbeat.js';
@@ -62,7 +62,7 @@ export const PRESENCE_WINDOW_MS = 24n * 3600n * 1000n;
 export const ABSENT_WHY = `proven drawn and not present at ${ABSENCE_PROOF_SEATINGS} or more seatings of the 24 h before the census, and present at none: left out of the census, its bond untouched`;
 
 /** Does this round's census leave out its absent nodes (protocol 22 on)? */
-export const dropsAbsent = (contract) => !!contract && Number(contract.protocolVersion) >= PRESENCE_VERSION;
+export const dropsAbsent = (contract) => !!contract && runsTwoZeroRule(contract.protocolVersion, PRESENCE_VERSION);
 
 const hexOfPresence = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
 

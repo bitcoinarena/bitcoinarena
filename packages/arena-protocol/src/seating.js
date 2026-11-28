@@ -59,7 +59,7 @@
 // before. The signature over the seating does not cover them: they sign a transaction, not a seating, and a seating can be signed again without touching them.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
-import { TAG, TYPE_PRESENT, TYPE_SEATING, TYPE_SEATING_SEEN, PROTOCOL_VERSION, PRESENCE_VERSION, speaksVersion } from './constants.js';
+import { TAG, TYPE_PRESENT, TYPE_SEATING, TYPE_SEATING_SEEN, PROTOCOL_VERSION, PRESENCE_VERSION, speaksVersion, runsTwoZeroRule } from './constants.js';
 
 /** seating_close is this long before the round's start: round i+1 is seated before round i (90 s earlier) starts. */
 export const SEATING_LEAD_MS = 120000n;
@@ -76,7 +76,7 @@ export const seatingCloseMs = (contract, window = null) =>
   (window && window.startMs < BigInt(contract.startTimeMs) ? window.startMs : BigInt(contract.startTimeMs)) - SEATING_LEAD_MS;
 
 /** Does this round's certificate carry who was present (protocol 22 on)? */
-export const seatingListsPresent = (contract) => !!contract && Number(contract.protocolVersion) >= PRESENCE_VERSION;
+export const seatingListsPresent = (contract) => !!contract && runsTwoZeroRule(contract.protocolVersion, PRESENCE_VERSION);
 
 /** The threshold a seated committee needs (receiptsNeeded): 5 of 7, 2 of 2. */
 export const seatedThreshold = (slots) => (slots === 7 ? 5 : slots === 2 ? 2 : Math.floor(slots / 2) + 1);
