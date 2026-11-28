@@ -4,7 +4,7 @@
 // become the seat's (arena-conf.js confToRun), then the seat starts as `main.js <port> <database>` would. A file that does not read
 // stops the start with the line that is wrong.
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseConf, confToRun, unknownKeys } from './arena-conf.js';
 
@@ -42,8 +42,12 @@ if (['verbose', 'debug'].includes(String(values.log_level || process.env.ARENA_L
 if (process.env.ARENA_APPS) {
   try {
     const { withReleaseAppVersions } = await import('./app-fetch.js');
-    const { appsIn } = await import('../../arena-installer/src/apps.js');
-    const r = withReleaseAppVersions(process.env.ARENA_APPS, appsIn(fileURLToPath(new URL('../../../', import.meta.url))));
+    const { appsIn, chosenApps } = await import('../../arena-installer/src/apps.js');
+    const relApps = appsIn(fileURLToPath(new URL('../../../', import.meta.url)));
+    // kanban #3935: and every app the installer state hosts (all of the release's apps but the ones the operator took out)
+    let hosted = null;
+    try { const st = JSON.parse(readFileSync(join(dirname(file), 'state.json'), 'utf8')); if (relApps.length) hosted = chosenApps(st, relApps); } catch { hosted = null; }
+    const r = withReleaseAppVersions(process.env.ARENA_APPS, relApps, { hosted });
     if (r.added.length) { process.env.ARENA_APPS = r.value; console.log(`[apps] this release's newer versions of the apps this node runs, added: ${r.added.map((f) => f.split(/[\\/]/).pop()).join(', ')}`); }
   } catch (e) { console.log(`[apps] the release's app versions were not read (${e.message}): apps= as written`); }
 }
