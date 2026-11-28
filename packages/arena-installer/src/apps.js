@@ -30,8 +30,25 @@ export function appsIn(release) {
 /** The apps the wizard shows: id, titles and how many versions (registrations) each brings. */
 export const appsView = (apps) => apps.map((a) => ({ id: a.id, title: a.title, short: a.short, versions: a.registrations.length }));
 
-/** The ids chosen: a saved choice as saved, with none (a state from before the apps step) every app of the release. */
-export const chosenApps = (s, apps) => (Array.isArray(s && s.apps) && s.apps.length ? s.apps : apps.map((a) => a.id));
+/**
+ * EVERY APP IS HOSTED UNLESS THE OPERATOR TOOK IT OUT (kanban #3935, the owner 2026-11-28: "Sicherstellen das alle nodes alle games im installer
+ * anzeigen"): the ids hosted are the release's apps less the ones opted out (state.appsOff, written by the installer's apps step and the owner
+ * page's Hosted switch). Read first, a saved choice was kept AS SAVED, so an app a later release brings was never hosted by a node installed
+ * before it - an update added only new versions of the apps already listed (update.js withNewAppVersions, run.js at start).
+ * A state from before appsOff (the apps step saved only `apps`): an app of LEGACY_APPS - the three the step listed from the start (#569) - that
+ * its list leaves out was unticked by the operator and stays out; any other app is new to the node and hosted.
+ */
+export const LEGACY_APPS = Object.freeze(['nextblock', 'btc-updown', 'rock-paper-scissors']);
+export function optedOutApps(s) {
+  if (s && Array.isArray(s.appsOff)) return [...new Set(s.appsOff.map(String))];
+  if (s && Array.isArray(s.apps) && s.apps.length) return LEGACY_APPS.filter((id) => !s.apps.map(String).includes(id));
+  return [];
+}
+/** The ids hosted, in the release's order: every app of the release not opted out (none left: every app, a seat never hosts nothing). */
+export const chosenApps = (s, apps) => {
+  const off = optedOutApps(s), ids = apps.map((a) => a.id), on = ids.filter((id) => !off.includes(id));
+  return on.length ? on : ids;
+};
 
 /** ARENA_APPS for the chosen apps: their registrations, absolute, comma-joined. An id the release does not carry is refused by name. */
 export function appsEnvValue(release, chosenIds, apps = appsIn(release)) {

@@ -77,6 +77,7 @@ import { createUptime } from './uptime.js';
 import { devClientSnapshot } from './dev-client.js';
 import { attributeDonations, devEarnings, donationParts, donationsPage } from './dev-clients.js';
 import { nodeStanding, endpointWarning, standingExplained } from './node-standing.js';   // kanban #3932: standingExplained
+import { gameStanding } from './game-standing.js';
 import { bondMinInForce, bondMinWarning, medianHistory, NOTICE_BLOCKS } from '../../arena-protocol/src/bond-min-notice.js';
 import { creatorSignatureStands, seriesCreatorStands } from '../../arena-protocol/src/creator.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
@@ -6855,6 +6856,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // listing each read ~2,950 ids from the store and turned each into hex; a round opening or closing changes the open
   // rounds' count or their newest row, which one covering-index read tells.
   let dashboardKept = null;   // /dashboard.json, kept 30 s
+  let liveRoundsKept = null;   // kanban #3935: the network's open rounds per game, kept 10 min
   // HOW LONG THIS NODE WAS UP (kanban #756, uptime.js): its own record of every stretch it ran, kept in its store from this release on -
   // GET /uptime serves the four figures (24 h, 7 days, 30 days, all time) and the 24 h test the draw reads from protocol 22; the owner page,
   // the node dashboard and the health page read that one door
@@ -10930,6 +10932,27 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           } catch { /* the advert */ }
           return ownAdvert && ownAdvert.endpoint ? ownAdvert.endpoint : null;
         };
+        // THE NETWORK'S OPEN ROUNDS PER GAME (kanban #3935): a node is sent only the rounds it is in the census of, so a game it is left out of
+        // never shows in its own rounds - asked of up to three other nodes (their GET /games live counts), the largest answer, kept 10 min
+        async function networkLiveRounds() {
+          const nowMs = Date.now();
+          if (liveRoundsKept && nowMs - liveRoundsKept.at < 10 * 60_000) return liveRoundsKept.live;
+          const own = String(publicEndpoint || '').replace(/\/+$/, '');
+          const eps = [...new Set([...addressBook.map().values()].map((x) => String((x && x.endpoint) || '').replace(/\/+$/, ''))
+            .filter((u) => /^https:\/\//.test(u) && u !== own))].sort(() => Math.random() - 0.5).slice(0, 3);
+          let best = null;
+          await Promise.all(eps.map(async (u) => {
+            try {
+              const r = await fetch(`${u}/games`, { signal: AbortSignal.timeout(4000) }); if (!r.ok) return;
+              const j = await r.json(); const live = {};
+              for (const g of (j && j.games) || []) if (g && g.name && g.live && Number(g.live.rounds) > 0) live[g.name] = (live[g.name] || 0) + Number(g.live.rounds);
+              const t = Object.values(live).reduce((a, b) => a + b, 0);
+              if (t > 0 && (!best || t > best.t)) best = { t, live };
+            } catch { /* the next node */ }
+          }));
+          liveRoundsKept = { at: nowMs, live: best ? best.live : null };
+          return liveRoundsKept.live;
+        }
         if (req.method === 'GET' && url.pathname === '/owner/standing') {
           const me = toHex(round.pubkey);
           const rows = [];
@@ -10944,7 +10967,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               const g = has('game'), st = has('settlement'); drawn = g === null && st === null ? null : !!(g || st); } catch { drawn = null; }
             rows.push({ atMs: Number(c.committeeTimeMs), bondMinSats: c.bondMinSats, drawn, entries: (census.entries || []).map(pick),
               excluded: (census.excluded || []).filter((e) => e.pubkey && e.bondSats !== undefined).map(pick),
-              censusHeight: Number(c.censusHeight), full: census.entries || [], network: networkOf(c.networkId) });
+              censusHeight: Number(c.censusHeight), full: census.entries || [], left: census.excluded || [], network: networkOf(c.networkId) });
           }
           // NONE READ YET (a seat just restarted): the chain's census as the one row (2026-10-20: "This is very wrong since the last update")
           if (!rows.length) {
@@ -10974,6 +10997,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // the one it answers at - found, nothing to warn about
           const mine = addressBook.map().get(me);
           const address = { advertised: await advertisedEndpoint(rows, me), announced: mine ? mine.endpoint : null, serving: publicEndpoint };
+          // PER GAME (kanban #3935): served here, named by the advertisement the newest census read, the protocol it declares, and each
+          // game's share of the network's open rounds
+          let perGame = { games: [], warnings: [] };
+          try {
+            let entry = null;
+            for (const r of rows) {
+              const e = (r.full || []).find((x) => x.pubkey && toHex(x.pubkey) === me) || (r.left || []).find((x) => x.pubkey && toHex(x.pubkey) === me);
+              if (!e) continue;
+              const protocols = e.tooOld && Array.isArray(e.speaks) ? e.speaks : (e.advert && Array.isArray(e.advert.protocolVersions) ? e.advert.protocolVersions : null);
+              entry = { hostedGames: e.hostedGames || (e.advert && e.advert.hostedGames) || [], protocols };
+              break;
+            }
+            let apps = null;
+            if (process.env.ARENA_HOME) {
+              try { const { hostedAppsView } = await import('../../arena-installer/src/hosted-apps.js');
+                apps = hostedAppsView(JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')), fileURLToPath(new URL('../../../', import.meta.url))); } catch { apps = null; }
+            }
+            perGame = gameStanding({ served: [...hosted.values()], entry, speaks: [...SUPPORTED_PROTOCOL_VERSIONS], live: await networkLiveRounds(), apps });
+          } catch (e) { perGame = { games: [], warnings: [], why: e.message }; }
           return answer(200, { ...standing, bondMin: { inForce: floor.inForce === null ? null : String(floor.inForce), noticeBlocks: notice, censuses: history.length,
             pending: floor.pending ? { value: String(floor.pending.value), crossedAt: floor.pending.crossedAt, effectiveAt: floor.pending.effectiveAt } : null },
             warnings: [...standing.warnings, ...(warn ? [{ kind: `bond_min rise (${warn.step})`, urgent: warn.urgent, says: warn.says }] : []),
@@ -10985,8 +11027,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               // A SLASH STARTED ON THIS NODE'S BOND (5A.3B): the money is in a hold output, and it still counts until something ends that
               ...(await ownHoldsNow(ownBondNow())).map((h) => ({ kind: 'slash started', urgent: true, says: h.known ? `A slash was started on your bond of ${h.sats} sat at block ${h.startHeight}. It still counts. The census key can take it from block ${h.fallbackOpensAt}; your return opens later, at block ${h.returnOpensAt}.`
                 : `A slash was started on your bond of ${h.sats} sat at block ${h.startHeight}, into a hold output this node did not sign for.` })),
-              ...(reachSelf && reachSelf.view().warning ? [reachSelf.view().warning] : [])],   // kanban #3932: the network cannot reach this node
-            address, reach: reachSelf ? reachSelf.view() : null, draws, explained,
+              ...(reachSelf && reachSelf.view().warning ? [reachSelf.view().warning] : []),   // kanban #3932: the network cannot reach this node
+              ...perGame.warnings],   // kanban #3935: a game with many rounds this node is left out of
+            address, reach: reachSelf ? reachSelf.view() : null, draws, explained, games: perGame.games,
             ...(() => { try { const st = process.env.ARENA_HOME ? JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')) : null;
               return st ? { steppedOut: st.serving === false, steppedOutBy: st.serving === false ? st.servingBy || null : null, autoStepOut: process.env.ARENA_AUTO_STEP_OUT === '1' } : {}; } catch { return {}; } })() });
 
@@ -11030,7 +11073,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (pluginsDir && existsSync(pluginsDir)) for (const id of readdirSync(pluginsDir).filter((x) => /^[0-9a-f]{64}$/.test(x))) {
             try { const p = JSON.parse(readFileSync(joinPath(pluginsDir, id, 'package.json'), 'utf8')); installed.push({ id, name: p.name, title: p.title, running: hosted.has(id) }); } catch { /* not a package */ }
           }
-          return answer(200, { hosted: [...hosted.values()].map((g) => ({ id: toHex(g.gameId), name: g.name, title: g.title, version: g.manifest.version,
+          // kanban #3935: every app of the release with its Hosted switch (an installer node), for the Apps card
+          let releaseApps = null;
+          if (process.env.ARENA_HOME) {
+            try { const { hostedAppsView } = await import('../../arena-installer/src/hosted-apps.js');
+              releaseApps = hostedAppsView(JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')), fileURLToPath(new URL('../../../', import.meta.url))); } catch { releaseApps = null; }
+          }
+          return answer(200, { releaseApps, hosted: [...hosted.values()].map((g) => ({ id: toHex(g.gameId), name: g.name, title: g.title, version: g.manifest.version,
             devKey: toHex(g.manifest.gameDevPubkey), installed: !!(pluginsDir && existsSync(joinPath(pluginsDir, toHex(g.gameId)))), supersededBy: superseded.get(toHex(g.gameId)) || null,
             type: gameTypeOf(g.manifest), info: g.info || null,
             // its developers' split, and whether it is the newest version - only that one takes a new split, signed by its developer (kanban #582)
@@ -11517,6 +11566,29 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             if (r.update) console.log(`[address] serving = ${args.serving} posted by the owner: update ${r.update.txid}`);
             return answer(200, { ok: true, plan: r.plan || null, update: r.update || null, unchanged: !!r.unchanged });
           } catch (e) { return answer(500, { ok: false, why: `the step out could not be made: ${e.message}` }); }
+        }
+        // THE HOSTED SWITCH PER APP (kanban #3935): signed by the owner, { app, hosted } - the installer state and arena.conf's apps=
+        // (arena-installer hosted-apps.js), then the seat restarts to load it; the advertisement names the games at the next games check
+        if (url.pathname === '/owner/apps') {
+          const a = owner.authorize(body, 'apps');
+          if (!a.ok) return answer(a.status || 401, a);
+          const home = process.env.ARENA_HOME;
+          if (!home) return answer(501, { ok: false, why: 'this node was not set up by the installer: the games it hosts are its ARENA_APPS setting' });
+          const { app, hosted: on } = body.args || {};
+          if (typeof app !== 'string' || typeof on !== 'boolean') return answer(400, { ok: false, why: 'args: { app, hosted: true or false }' });
+          try {
+            const { setAppHosted } = await import('../../arena-installer/src/hosted-apps.js');
+            const r = setAppHosted({ home, release: fileURLToPath(new URL('../../../', import.meta.url)), app, hosted: on });
+            if (!r.ok) return answer(400, r);
+            if (r.changed) {
+              const { spawn: sp } = await import('node:child_process');
+              const lib = new URL('../../arena-installer/src/node-services.js', import.meta.url).href;
+              sp(process.execPath, ['--input-type=module', '-e', `const m = await import(${JSON.stringify(lib)}); await new Promise((r) => setTimeout(r, 1000)); await m.control('restart', 'node', { home: ${JSON.stringify(home)} });`],
+                { detached: true, stdio: 'ignore', env: process.env }).unref();
+              console.log(`[owner] app ${app}: ${on ? 'hosted' : 'taken out'}; the seat restarts`);
+            }
+            return answer(200, { ...r, restarting: r.changed });
+          } catch (e) { return answer(500, { ok: false, why: `the app could not be changed: ${e.message}` }); }
         }
         if (url.pathname === '/owner/roles') {
           const a = owner.authorize(body, 'roles');
