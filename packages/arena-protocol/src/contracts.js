@@ -22,7 +22,7 @@ import {
   TAG, PROTOCOL_VERSION, speaksVersion, SUPPORTED_PROTOCOL_VERSIONS, namesNoDraw, takesAnyFederation, TYPE_ROUND_CONTRACT, TYPE_ENTRY_CONTRACT, ROLES,
   GAME_MARKET_VERSION,
   SCALAR_TEMPLATE_VERSION,
-  SOURCE_HOSTS_VERSION,
+  SOURCE_HOSTS_VERSION, runsTwoZeroRule,
   CUSTODY, custodyByte, custodyName, slashRemainderByte, slashRemainderOf, MIN_ENTRY_WINDOW_MS,
   STAKE_EXPIRY_BLOCKS, START_DEADLINE_TICKS, OBJECTION_WINDOW_MS, objectionWindowAllowed,
   SCORE_SCALE,
@@ -291,7 +291,7 @@ export function encodeRoundContract(c) {
     }
     // A MARKET WITH A SOURCE IS HOSTED BY EVERY BONDED NODE (kanban #920): one byte after the rest, inside the tail, so a question without it keeps its bytes
     if (c.event.allBonded === true) {
-      if (!(version >= SOURCE_HOSTS_VERSION)) throw new Error(`a round opens to every bonded node from protocol version ${SOURCE_HOSTS_VERSION} on`);
+      if (!runsTwoZeroRule(version, SOURCE_HOSTS_VERSION)) throw new Error(`a round opens to every bonded node from protocol version ${SOURCE_HOSTS_VERSION} on`);
       w.u8(1);
     }
     w.u16(w.len - start + 3);
@@ -523,7 +523,7 @@ export function decodeRoundContract(bytes) {
     r.bytes(asked.size);                                      // read whole by contractEventTail
     c.event = asked.event;
     if (!(c.protocolVersion >= EVENT_VERSION)) throw new Error(`a round asks its own question from protocol version ${EVENT_VERSION} on`);
-    if (c.event.allBonded && !(c.protocolVersion >= SOURCE_HOSTS_VERSION)) throw new Error(`a round opens to every bonded node from protocol version ${SOURCE_HOSTS_VERSION} on`);
+    if (c.event.allBonded && !runsTwoZeroRule(c.protocolVersion, SOURCE_HOSTS_VERSION)) throw new Error(`a round opens to every bonded node from protocol version ${SOURCE_HOSTS_VERSION} on`);
     if (c.event.scalar && !(c.protocolVersion >= SCALAR_TEMPLATE_VERSION)) throw new Error(`a round names its own scalar bounds from protocol version ${SCALAR_TEMPLATE_VERSION} on`);
     if (c.seriesId !== undefined) throw new Error('a round that asks its own question is no round of a series');
   }

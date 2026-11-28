@@ -31,7 +31,7 @@ test('the contract id is the fork module\'s: tagged hash of the consensus encodi
 });
 
 test('protocol 27 at NAMED_CLAIM_HEIGHT, by the census height', () => {
-  assert.equal(NAMED_CLAIM_VERSION, 27);
+  assert.equal(NAMED_CLAIM_VERSION, 40);   // kanban #3921: 2.0's own version, 27 is 1.9's
   assert.equal(SUPPORTED_PROTOCOL_VERSIONS.at(-1), NAMED_CLAIM_VERSION);
   assert.deepEqual({ ...NAMED_CLAIM_HEIGHT }, { mainnet: 0, testnet4: null, regtest: 0, devnet: 0 });
   assert.equal(namedClaimsAt('regtest', 0), true);

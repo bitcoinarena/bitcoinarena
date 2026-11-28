@@ -229,7 +229,7 @@ import { WinningsSend, sendPlanToJson, decodeNamedResendList } from './winnings-
 import { PLAN_ASK, SEND_PLAN_ASK_HEADER, sendPlanAskHeaders, checkSendPlanAsk } from './send-plan-ask.js';
 import { objectionWindowAllowed, mediansAllBonds } from '../../arena-protocol/src/constants.js';   // kanban #1398
 import { settledListDigest } from '../../arena-protocol/src/settled-list.js';   // kanban #2108, #2123
-import { TYPE_SETTLEMENT_ACK, TYPE_CHECKPOINT, TYPE_INPUT_BATCH, TYPE_SIGNED_INPUT_BATCH, SIGNED_INPUT_BATCH_WIRE_BYTE, TYPE_HALT_ABANDONED_PROOF, STAKE_NOT_SEEN, takesAnyFederation, networkOf, TYPE_RERUN_RESULT, TYPE_AUDIT_SLASH_PROOF, TYPE_ABANDONED_PROOF, TYPE_THEFT_PROOF, TYPE_BOUND_PROOF, SUPPORTED_PROTOCOL_VERSIONS, GATEWAY_SEAT_VERSION, LIQUIDITY_VERSION, PRESSURE_WEIGHT_VERSION, AUDITOR_VERSION, seatingRulesEpochOf } from '../../arena-protocol/src/constants.js';
+import { TYPE_SETTLEMENT_ACK, TYPE_CHECKPOINT, TYPE_INPUT_BATCH, TYPE_SIGNED_INPUT_BATCH, SIGNED_INPUT_BATCH_WIRE_BYTE, TYPE_HALT_ABANDONED_PROOF, STAKE_NOT_SEEN, takesAnyFederation, networkOf, TYPE_RERUN_RESULT, TYPE_AUDIT_SLASH_PROOF, TYPE_ABANDONED_PROOF, TYPE_THEFT_PROOF, TYPE_BOUND_PROOF, SUPPORTED_PROTOCOL_VERSIONS, GATEWAY_SEAT_VERSION, LIQUIDITY_VERSION, PRESSURE_WEIGHT_VERSION, AUDITOR_VERSION, seatingRulesEpochOf, runsTwoZeroRule } from '../../arena-protocol/src/constants.js';
 import { splitSigned, decodeCheckpoint, checkpointId, encodeCheckpoint, joinSigned } from '../../arena-protocol/src/checkpoint.js';
 import { MAX_SIGNED_INPUT_BATCH_BYTES, decodeInputBatch, splitSignedBatch, signedBatchFrame, batchId } from '../../arena-protocol/src/batch.js';
 import { SIGNED_CHECKPOINT_BYTES } from '../../arena-protocol/src/checkpoint.js';
@@ -4001,7 +4001,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // AND A HEAD-TO-HEAD ROUND'S (§13A.1 RULED 2026-11-10, kanban #1412): "as auditors are paid below, the 10 % of the nodes' fee over the valid
         // H2H_AUDITs the seats hold at final_after" - the H2H audit desk keeps only valid ones over this seat's results that arrived in its window, and the
         // forwarding makes it the same set on every seat
-        ...(Number(contract.protocolVersion) >= AUDITOR_VERSION ? { auditors: [...auditDesk.held(rid),
+        ...(runsTwoZeroRule(contract.protocolVersion, AUDITOR_VERSION) ? { auditors: [...auditDesk.held(rid),
           ...(h2hShortRound(contract) ? h2hDesk.held(rid).map((x) => toHex(x.nodePubkey)) : [])] } : {}) };
     },
   });
@@ -4626,7 +4626,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A ROUND THAT HAS AUDITORS: paid, from protocol 22, of a game whose runs are replayed - an attested market has its attestors' outcome
   // and a head-to-head round its reveals, and neither a run to replay
   const auditedRound = (c) => {
-    if (!c || Number(c.protocolVersion) < AUDITOR_VERSION || !(c.stakeMsat > 0n)) return false;
+    if (!c || !runsTwoZeroRule(c.protocolVersion, AUDITOR_VERSION) || !(c.stakeMsat > 0n)) return false;
     const f = pluginForRound(c, hosted);
     return f.ok && !f.attested && f.headToHead !== true;
   };

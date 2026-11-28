@@ -33,7 +33,7 @@
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
 import { TAG, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD, PROTOCOL_VERSION, speaksVersion,
-  HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_DRAWN, HEARTBEAT_THRESHOLD, PRESENCE_VERSION } from './constants.js';
+  HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS, HEARTBEAT_DRAWN, HEARTBEAT_THRESHOLD, PRESENCE_VERSION, runsTwoZeroRule } from './constants.js';
 import { selectCommittee } from './sortition.js';
 import { seatingCloseMs } from './seating.js';
 import { tableAnchorOf } from './known-game.js';
@@ -65,7 +65,7 @@ const slotOkBeat = (j) => Number.isInteger(j) && j >= 0 && j < HEARTBEAT_SLOTS_P
  * theirs would let one lucky committee sign at many moments - they have none.
  */
 export function hasHeartbeats(contract) {
-  if (!contract || Number(contract.protocolVersion) < PRESENCE_VERSION || typeof contract.startTimeMs !== 'bigint') return false;
+  if (!contract || !runsTwoZeroRule(contract.protocolVersion, PRESENCE_VERSION) || typeof contract.startTimeMs !== 'bigint') return false;
   const anchor = tableAnchorOf(contract);
   return !(anchor && !anchor.first);
 }
