@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SUPPORTED_PROTOCOL_VERSIONS, speaksVersion, GENESIS_RUN_VERSION, decidesGenesisRun, POOL_FIRST_VERSION, poolsFirst,
-  DISJOINT_RULES_VERSION, runsDisjointRules } from '../src/constants.js';
+  DISJOINT_RULES_VERSION, runsDisjointRules, KIND_BY_CERTIFICATE_VERSION, kindByCertificate, TWO_ZERO_VERSION } from '../src/constants.js';
 import { SIGNED_DRAW_VERSION } from '../src/sortition.js';
 import { IDENTITY_BOUND_VERSION, bindsIdentity } from '../src/identity-proof.js';
 import { NAMED_CLAIM_VERSION } from '../src/arena-lock.js';
@@ -15,8 +15,10 @@ test('#3897: 2.0 speaks 33, 34, 35 and 36 (the rollout plan of the 2.0 release)'
   assert.equal(speaksVersion(32), false, '32 stays prepared, not spoken (#2832)');
   // 37 joined with the rulings of 2026-11-28 (kanban #3824, #3882, ...): spoken, written by round creators only with its rollout
   assert.equal(speaksVersion(37), true);
-  assert.equal(speaksVersion(38), false);
-  assert.deepEqual([...SUPPORTED_PROTOCOL_VERSIONS].sort((a, b) => a - b).slice(-6), [33, 34, 35, 36, 37, 40]);   // 40: kanban #3921
+  // 38 joined with kanban #3948 (the kind fixed by the first certified order batch, 1.9's number): spoken, written only with its rollout
+  assert.equal(speaksVersion(38), true);
+  assert.equal(speaksVersion(39), false);
+  assert.deepEqual([...SUPPORTED_PROTOCOL_VERSIONS].sort((a, b) => a - b).slice(-7), [33, 34, 35, 36, 37, 38, 40]);   // 40: kanban #3921
 });
 
 test('#3897: each version gates on the round\'s own version (#3743 #3762 #3800 at 34, #3854 at 35)', () => {
@@ -24,4 +26,10 @@ test('#3897: each version gates on the round\'s own version (#3743 #3762 #3800 a
   for (const v of [31, 33]) { assert.equal(decidesGenesisRun(v), false); assert.equal(bindsIdentity(v), false); assert.equal(poolsFirst(v), false); }
   for (const v of [34, 35, 36]) { assert.equal(decidesGenesisRun(v), true); assert.equal(bindsIdentity(v), true); assert.equal(runsDisjointRules(v), true); }
   assert.equal(poolsFirst(34), false); assert.equal(poolsFirst(35), true); assert.equal(poolsFirst(36), true);
+});
+
+test('#3948: the kind fixed by the first certified order batch is 38 (1.9\'s number) and runs at 40 (cumulative); 35..37 keep pool first', () => {
+  assert.equal(KIND_BY_CERTIFICATE_VERSION, 38);
+  for (const v of [33, 35, 36, 37]) assert.equal(kindByCertificate(v), false, `${v}`);
+  for (const v of [38, TWO_ZERO_VERSION]) assert.equal(kindByCertificate(v), true, `${v}`);
 });
