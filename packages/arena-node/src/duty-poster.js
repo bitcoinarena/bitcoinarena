@@ -20,7 +20,7 @@
  * and posts nothing: the day falls to the next node an hour later (duty.js dayPostDue). arena.conf duty_post: auto (the default: on while the
  * wallet holds confirmed coins), on, off.
  */
-import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE } from '../../arena-protocol/src/constants.js';   // #1399, #1486
+import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS } from '../../arena-protocol/src/constants.js';   // #1399, #1486
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';   // #1399
 import { join } from 'node:path';
 import { appendFileSync } from 'node:fs';
@@ -143,12 +143,50 @@ export function dutyProtocolFloor(env, game) {
  * on nodes whose advertisement speaks its version, so a floor named before the adverts are deep posts the day at the old version, said loudly,
  * instead of a day nobody can be drawn for. -> { version, raised: boolean, why: string | null }
  */
-export async function gridProtocolOf({ templateVersion, required, floor, drawableAt }) {
+export async function gridProtocolOf({ templateVersion, required, floor, drawableAt, capitalAt = null, speaks = SUPPORTED_PROTOCOL_VERSIONS }) {
   const base = Math.max(Number(templateVersion || 3), Number(required || 0));
+  const want = Number.isInteger(floor) && floor > base ? floor : base;
+  // 40 ONLY ON 80 % OF THE CAPITAL (kanban #3921, RULED 2026-11-28): a version of TWO_ZERO_VERSION or above is written only when the nodes
+  // listing it meet every role's census minimum (drawableAt) AND hold TWO_ZERO_CAPITAL_BPS of the census's bonded capital (capitalAt(v) ->
+  // { ok, bps, why }); otherwise the day keeps its own version (33/36 today), and a carried 40 template falls back to the highest below 40
+  // that does both - nothing switches on a date. A version below 40 is raised to as before (drawable only).
+  if (want >= TWO_ZERO_VERSION) {
+    const tried = [];
+    const fits = async (v) => {
+      let d; try { d = await drawableAt(v); } catch (e) { d = { ok: false, why: e.message }; }
+      if (!(d && d.ok)) { tried.push(`protocol ${v}: its census draws no committee: ${(d && d.why) || 'not read'}`); return false; }
+      let c; try { c = capitalAt ? await capitalAt(v) : { ok: false, why: 'the bonded capital listing it was not read' }; } catch (e) { c = { ok: false, why: e.message }; }
+      if (!(c && c.ok)) { tried.push(`protocol ${v}: ${(c && c.why) || 'its nodes hold under 80 % of the bonded capital'}`); return false; }
+      return true;
+    };
+    if (await fits(want)) return { version: want, raised: want > base, why: null };
+    const floorBelow = Number(required || 0);
+    if (floorBelow >= TWO_ZERO_VERSION) return { version: want, raised: false, why: tried.join('; ') };
+    // a day below 40 keeps its own version, as an undrawable floor always did; a carried 40 template takes the highest below 40 that fits
+    if (base < TWO_ZERO_VERSION) return { version: base, raised: false, why: `protocol ${want} not written: ${tried.join('; ')}` };
+    const below = [...new Set(speaks)].filter((v) => v < TWO_ZERO_VERSION && v >= Math.max(27, floorBelow)).sort((a, b) => b - a);
+    for (const v of below) if (await fits(v)) return { version: v, raised: false, why: `protocol ${want} not written: ${tried.join('; ')}` };
+    return { version: below.length ? below[below.length - 1] : base, raised: false, why: `protocol ${want} not written: ${tried.join('; ')}` };
+  }
   if (!(Number.isInteger(floor) && floor > base)) return { version: base, raised: false, why: null };
   let d; try { d = await drawableAt(floor); } catch (e) { d = { ok: false, why: e.message }; }
   if (d && d.ok) return { version: floor, raised: true, why: null };
   return { version: base, raised: false, why: `protocol ${floor} named, but its census draws no committee: ${(d && d.why) || 'not read'}` };
+}
+
+/**
+ * THE SHARE OF A CENSUS'S BONDED CAPITAL WHOSE NODES LIST VERSION `v` (kanban #3921): census `entries` (bondSats, advert.protocolVersions) of
+ * one census height, read at a version every serving node speaks. -> { ok: bps >= TWO_ZERO_CAPITAL_BPS, bps, why }
+ */
+export function capitalListing(entries, v) {
+  let all = 0n, listing = 0n;
+  for (const e of entries || []) {
+    const b = BigInt((e && e.bondSats) || 0); all += b;
+    if (((e && e.advert && e.advert.protocolVersions) || []).includes(v)) listing += b;
+  }
+  const bps = all > 0n ? (listing * 10000n) / all : 0n;
+  return { ok: all > 0n && bps >= TWO_ZERO_CAPITAL_BPS, bps: Number(bps),
+    why: bps >= TWO_ZERO_CAPITAL_BPS ? null : `the nodes listing ${v} hold ${Number(bps) / 100} % of the census's bonded capital, under ${Number(TWO_ZERO_CAPITAL_BPS) / 100} %` };
 }
 
 /**
@@ -345,6 +383,14 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       drawableAt: async (v) => {
         const c = { ...t.contract, ...kind.fields, protocolVersion: v, censusHeight: kind.fields.censusHeight };
         return guard.hostsOf((await censusFor(c)).entries, c, kind.fields.gameId);
+      },
+      // kanban #3921: the capital is read off the census at 27 (every build of both lines since 1.9's release speaks it), or at the day's
+      // own version when that is older - so a node is counted whether it lists 40 or not
+      capitalAt: async (v) => {
+        const own = Math.max(Number(t.contract.protocolVersion || 3), Number(base.requiredProtocol || 0));
+        const at = own >= 27 ? 27 : own;
+        const all = await censusFor({ ...t.contract, ...kind.fields, protocolVersion: at, censusHeight: kind.fields.censusHeight });
+        return capitalListing(all.entries, v);
       } });
     if (picked.why) say({ dutyDay: 'PROTOCOL FLOOR NOT DRAWABLE', game, posts: picked.version, why: picked.why });
     const protocolVersion = picked.version;

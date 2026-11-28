@@ -23,7 +23,7 @@
 /** The transcript is posted by window_open + this (§13A.1 RULED 2026-11-07, kanban #1331): from the auditors' protocol on. */
 export const TRANSCRIPT_POST_MS = 120000n;
 /** By when the postings must be held for FINAL: window_open + 120 s from the auditors' protocol (22), final_after before it. */
-export const transcriptPostBy = (contract, win) => (Number(contract.protocolVersion) >= AUDITOR_VERSION ? BigInt(win.openMs) + TRANSCRIPT_POST_MS : BigInt(win.finalAfterMs));
+export const transcriptPostBy = (contract, win) => (runsTwoZeroRule(contract.protocolVersion, AUDITOR_VERSION) ? BigInt(win.openMs) + TRANSCRIPT_POST_MS : BigInt(win.finalAfterMs));
 import { objectionHolds, FINAL, SUSPENDED, PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { rerunIsAgreed, runOf, decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { noQuorumOutcome, VOID } from '../../arena-protocol/src/payout.js';
@@ -36,7 +36,7 @@ import {
   splitSignedReceipt, decodeCheckpointReceipt, SIGNED_RECEIPT_BYTES,
 } from '../../arena-protocol/src/receipt.js';
 import { windowsOf, withinTolerance, FINAL_TOLERANCE_MS } from '../../arena-protocol/src/window.js';
-import { settlesOnRerun, noQuorumGoesToRerun, NO_QUORUM_FINAL_GRACE_MS, AUDITOR_VERSION } from '../../arena-protocol/src/constants.js';
+import { settlesOnRerun, noQuorumGoesToRerun, NO_QUORUM_FINAL_GRACE_MS, AUDITOR_VERSION, runsTwoZeroRule } from '../../arena-protocol/src/constants.js';
 import { finalSigned, signFinalSig } from '../../arena-protocol/src/final-sig.js';
 import { verifiedFinal, runId } from './verdict.js';
 import { transcriptIsPublished } from '../../arena-protocol/src/posting.js';

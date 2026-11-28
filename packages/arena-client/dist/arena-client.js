@@ -619,12 +619,29 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37]);
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
 // 37 (kanban #3824 and the other rulings of 2026-11-28): the entry proof at the door (entry-proof.js ENTRY_PROOF_VERSION). Gated on the round's own
 // version; round creators write 37 only once the page and every seat list it.
 // 34, 35, 36 (kanban #3897, the 2.0 release): 34 the signed draw (#3743), the genesis run (#3762) and the bound identity proof (#3800); 35 pool first
 // (#3854); 36 the census minimum at the role floor (#3855 - 2.0 counts it there for every round already, PR #33). Each gates on the round's own
 // version, so no older round changes; round creators write 34+ only once the page and every seat list them.
+/**
+ * ONE NUMBER, ONE RULE SET, ON EVERY BUILD (kanban #3921, RULED 2026-11-28, spec comment 11941). 27..36 are 1.9's numbers and mean on 2.0
+ * exactly what they mean on 1.9; 37..39 stay the 1.9 line's (a rule 1.9 ships at one of them has the same number and meaning here). Every
+ * 2.0-only rule - those 2.0 gated at 22 (presence and the signed seating, auditors, settlement ack, re-run settles, no-quorum re-run, custody
+ * gateway), 23 (source hosts), 24 (founding pressure), 25 (census key), 26 (stall), the entry proof (#3824) and the Arena lock - is version
+ * 40: 1.9's highest number plus all of them. 22..26 are read as they were (2.0 devnet and test rounds already written there); a round of
+ * 27..39 runs none of them, so a 1.9 seat and a 2.0 seat sign one message and a 1.9 page reads a 2.0 seat's certificate. 41+ include 40.
+ */
+const TWO_ZERO_VERSION = 40;
+/** Whether a round of version `v` runs a 2.0 rule 2.0 first gated at `since` (22..26): v in since..26, or v >= TWO_ZERO_VERSION. */
+const runsTwoZeroRule = (v, since) => { const n = Number(v); return Number.isInteger(n) && ((n >= since && n <= 26) || n >= TWO_ZERO_VERSION); };
+/**
+ * WHEN 40 IS WRITTEN (kanban #3921): a creator or the duty poster writes TWO_ZERO_VERSION or above only when the nodes listing it, at the
+ * round's census height, meet the census minimum for every role AND hold at least this share (basis points) of the census's bonded capital;
+ * otherwise the highest version that does. Nothing switches on a date, and one operator updating early cuts no seat off.
+ */
+const TWO_ZERO_CAPITAL_BPS = 8000n;
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -673,14 +690,14 @@ const AUDITOR_VERSION = 22;
  * set, and a round of an older version settles as it always did with seats that have no ack door.
  */
 const SETTLEMENT_ACK_VERSION = 22;
-const acksSettlement = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= SETTLEMENT_ACK_VERSION;
+const acksSettlement = (c) => !!c && runsTwoZeroRule(c.protocolVersion, SETTLEMENT_ACK_VERSION);
 /**
  * AFTER A RE-RUN ENDS FINAL THE MONEY READS THE RE-RUN'S RESULT, NOT THE SEAT'S OWN (§13A "the replay outcome is authoritative", kanban #1049). It changes
  * what a seat that signed the contradicted run puts in a table, so it is gated, and folded into 22 as the acks are: no series of 22 is posted on any network.
  * A round of an older version reads each seat's own PlayerResult, as it always did.
  */
 const RERUN_SETTLES_VERSION = 22;
-const settlesOnRerun = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= RERUN_SETTLES_VERSION;
+const settlesOnRerun = (c) => !!c && runsTwoZeroRule(c.protocolVersion, RERUN_SETTLES_VERSION);
 /**
  * NO QUORUM GOES TO THE RE-RUN WINDOW BEFORE VOID, AND THE ROUND WAITS FOR IT (§13A, §13C, RULED 2026-11-02, kanban #1038, #1045, #1047). A signed result held at final_after and
  * no in-time quorum, or an in-time quorum short of its postings, is decided inside the re-run window, at most end + 1205 s, and a quorum there gets its one objection
@@ -688,7 +705,7 @@ const settlesOnRerun = (c) => !!c && Number.isInteger(c.protocolVersion) && c.pr
  * acks are: no series of 22 is posted on any network. A round of an older version decides at final_after, as it always did.
  */
 const NO_QUORUM_RERUN_VERSION = 22;
-const noQuorumGoesToRerun = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= NO_QUORUM_RERUN_VERSION;
+const noQuorumGoesToRerun = (c) => !!c && runsTwoZeroRule(c.protocolVersion, NO_QUORUM_RERUN_VERSION);
 /** How long past end + 1805 s the FINAL signatures on a no-quorum entry's agreed re-run may still come in with the round waiting: then it is left out, as §13A says. */
 const NO_QUORUM_FINAL_GRACE_MS = 60000n;
 /**
@@ -735,7 +752,7 @@ const HEARTBEAT_THRESHOLD = 5;
  * developers' 4 % and the reserves' 2 % in the entry's FEE LOCK, beside the nodes' 4 % (fee 10 %, donation 0, no donation or reserve
  * output), and pays them at settlement for counted entries only - a refused, void or refunded entry gets them back with its stake. 21 is the
  * drawn attestors' label (#630) and 22-26 are taken on the 2.0 branches, so this is 27; versions are cumulative, keep them in step.
- * On 2.0 the same 27 also makes a round's locks Arena locks (arena-lock.js NAMED_CLAIM_VERSION): a 27 round of a game does both.
+ * The Arena lock is not 27's: it is 2.0's version 40 (arena-lock.js NAMED_CLAIM_VERSION, kanban #3921) - a 27 round locks stock LNv2 as on 1.9.
  */
 const GIFTS_IN_FEE_LOCK_VERSION = 27;
 /**
@@ -2450,7 +2467,7 @@ function encodeRoundContract(c) {
     }
     // A MARKET WITH A SOURCE IS HOSTED BY EVERY BONDED NODE (kanban #920): one byte after the rest, inside the tail, so a question without it keeps its bytes
     if (c.event.allBonded === true) {
-      if (!(version >= SOURCE_HOSTS_VERSION)) throw new Error(`a round opens to every bonded node from protocol version ${SOURCE_HOSTS_VERSION} on`);
+      if (!runsTwoZeroRule(version, SOURCE_HOSTS_VERSION)) throw new Error(`a round opens to every bonded node from protocol version ${SOURCE_HOSTS_VERSION} on`);
       w.u8(1);
     }
     w.u16(w.len - start + 3);
@@ -2682,7 +2699,7 @@ function decodeRoundContract(bytes) {
     r.bytes(asked.size);                                      // read whole by contractEventTail
     c.event = asked.event;
     if (!(c.protocolVersion >= EVENT_VERSION)) throw new Error(`a round asks its own question from protocol version ${EVENT_VERSION} on`);
-    if (c.event.allBonded && !(c.protocolVersion >= SOURCE_HOSTS_VERSION)) throw new Error(`a round opens to every bonded node from protocol version ${SOURCE_HOSTS_VERSION} on`);
+    if (c.event.allBonded && !runsTwoZeroRule(c.protocolVersion, SOURCE_HOSTS_VERSION)) throw new Error(`a round opens to every bonded node from protocol version ${SOURCE_HOSTS_VERSION} on`);
     if (c.event.scalar && !(c.protocolVersion >= SCALAR_TEMPLATE_VERSION)) throw new Error(`a round names its own scalar bounds from protocol version ${SCALAR_TEMPLATE_VERSION} on`);
     if (c.seriesId !== undefined) throw new Error('a round that asks its own question is no round of a series');
   }
@@ -4355,7 +4372,7 @@ function checkBatchPrices({ batch, roundId, committee, threshold, verify, requir
 // relayed as before, so a mixed committee agrees per round. Old seats ignore the extra header.
 
 
-const ENTRY_PROOF_VERSION = 37;
+const ENTRY_PROOF_VERSION = 40;   // kanban #3921: 37 is the 1.9 line's (late settlement, no publisher) and 1.9 has no entry proof - 2.0-only, so 40
 const ENTRY_PROOF_TAG = 'ARENA/v1/EntryProof';
 /** The header POST /entry, the relay and GET /entry carry the proof in: 64 bytes as hex. */
 const ENTRY_PROOF_HEADER = 'x-arena-entry-proof';
@@ -10265,7 +10282,7 @@ function nodeFeeTable({ contract, entries, pools, eligible, feeBps = NODE_FEE_BP
   // A ROUND WITH NO ELIGIBLE GUARDIAN (protocol 22, §23A.9): the custody pool stays a pool - its guardian part to the eligible gateway
   // seats, evenly, or, with no eligible gateway either, the whole of it to the two committees; the gateway third and the liquidity quarter
   // as with guardians. Below 22 such a round keeps the two-pool table (no custody, no gateway, no liquidity share), byte for byte.
-  const noGuardian = !guardians.length && v >= CUSTODY_GATEWAY_VERSION;
+  const noGuardian = !guardians.length && runsTwoZeroRule(v, CUSTODY_GATEWAY_VERSION);
   const custodyToGateways = noGuardian && gateways.length > 0;
   const custody = guardians.length > 0 || noGuardian;
   if (custody && v >= LIQUIDITY_VERSION) {
@@ -11018,7 +11035,7 @@ const seatingCloseMs = (contract, window = null) =>
   (window && window.startMs < BigInt(contract.startTimeMs) ? window.startMs : BigInt(contract.startTimeMs)) - SEATING_LEAD_MS;
 
 /** Does this round's certificate carry who was present (protocol 22 on)? */
-const seatingListsPresent = (contract) => !!contract && Number(contract.protocolVersion) >= PRESENCE_VERSION;
+const seatingListsPresent = (contract) => !!contract && runsTwoZeroRule(contract.protocolVersion, PRESENCE_VERSION);
 
 /** The threshold a seated committee needs (receiptsNeeded): 5 of 7, 2 of 2. */
 const seatedThreshold = (slots) => (slots === 7 ? 5 : slots === 2 ? 2 : Math.floor(slots / 2) + 1);
@@ -12737,7 +12754,7 @@ const slotOkBeat = (j) => Number.isInteger(j) && j >= 0 && j < HEARTBEAT_SLOTS_P
  * theirs would let one lucky committee sign at many moments - they have none.
  */
 function hasHeartbeats(contract) {
-  if (!contract || Number(contract.protocolVersion) < PRESENCE_VERSION || typeof contract.startTimeMs !== 'bigint') return false;
+  if (!contract || !runsTwoZeroRule(contract.protocolVersion, PRESENCE_VERSION) || typeof contract.startTimeMs !== 'bigint') return false;
   const anchor = tableAnchorOf(contract);
   return !(anchor && !anchor.first);
 }
@@ -12937,7 +12954,7 @@ const PRESENCE_WINDOW_MS = 24n * 3600n * 1000n;
 const ABSENT_WHY = `proven drawn and not present at ${ABSENCE_PROOF_SEATINGS} or more seatings of the 24 h before the census, and present at none: left out of the census, its bond untouched`;
 
 /** Does this round's census leave out its absent nodes (protocol 22 on)? */
-const dropsAbsent = (contract) => !!contract && Number(contract.protocolVersion) >= PRESENCE_VERSION;
+const dropsAbsent = (contract) => !!contract && runsTwoZeroRule(contract.protocolVersion, PRESENCE_VERSION);
 
 const hexOfPresence = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
 
@@ -18297,7 +18314,7 @@ function vestedShares(recipients, height, shareOf = undefined) {
 
 
 /** The protocol version of the named claim. */
-const NAMED_CLAIM_VERSION = 27;
+const NAMED_CLAIM_VERSION = 40;   // kanban #3921 (RULED 2026-11-28): the Arena lock is 2.0's version 40; 27..39 lock stock LNv2 as on 1.9
 /**
  * THE FIRST CENSUS HEIGHT WHOSE ROUNDS LOCK TO AN ARENA LOCK (RULED #1131 6). ONE CONSTANT PER NETWORK; a network not named here, or null:
  * never. Regtest and devnet 0 so the code stays run; mainnet from its genesis; testnet4 null until its seats and guardians roll, then a height
@@ -18336,7 +18353,7 @@ function namedClaimsAt(network, censusHeight, pointOf = namedClaimPoint) {
  * as every gated rule reads its round (stall.js stallsOut). A protocol-26 round keeps stock LNv2 and the FROST claim_pk at any height.
  */
 function namedClaims(contract, pointOf = namedClaimPoint) {
-  if (!contract || !(Number(contract.protocolVersion) >= NAMED_CLAIM_VERSION)) return false;
+  if (!contract || !(Number(contract.protocolVersion) >= NAMED_CLAIM_VERSION)) return false;   // kanban #3921: 40 only, never a 1.9 number
   let net; try { net = networkOf(contract.networkId); } catch { return false; }
   return namedClaimsAt(net, Number(contract.censusHeight), pointOf);
 }
@@ -21441,7 +21458,7 @@ const STALL_HEIGHT = Object.freeze({
 });
 /** Is this round's census one a stalled node leaves? */
 function stallsOut(contract) {
-  if (!contract || !(Number(contract.protocolVersion) >= STALL_VERSION)) return false;
+  if (!contract || !runsTwoZeroRule(contract.protocolVersion, STALL_VERSION)) return false;
   let net; try { net = networkOf(contract.networkId); } catch { return false; }
   const point = Object.prototype.hasOwnProperty.call(STALL_HEIGHT, net) ? STALL_HEIGHT[net] : null;
   return Number.isInteger(point) && Number(contract.censusHeight) >= point;
@@ -26593,7 +26610,7 @@ function feeSettlement({ entries, feeLocks, signerNodes, contract, fees, feeBps 
   // the seats hold (`signerNodes.auditors`, node keys hex, the same set on every seat by §13A.1's rule) - one line each, before the seats'.
   // None held: nothing taken, the seats share all of it as before.
   let auditorGross = 0n, auditorBps = 0n;
-  const audited = Number(contract.protocolVersion) >= AUDITOR_VERSION;
+  const audited = runsTwoZeroRule(contract.protocolVersion, AUDITOR_VERSION);
   const auditors = audited && Array.isArray(signerNodes.auditors) ? signerNodes.auditors : [];
   // THE UNPAID REMAINDER TO THE RESERVES (§13A.1 RULED 2026-11-07, kanban #1306/#1331 (1)): "The unpaid remainder of the auditors' 10 % goes to the
   // protocol reserves, never back into the nodes' pools" - with no AUDIT, all of it. Paid to `signerNodes.auditReserveKey` (the round's federation's
