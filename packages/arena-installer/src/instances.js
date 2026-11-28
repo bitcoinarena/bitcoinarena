@@ -86,6 +86,6 @@ export function prefillFrom(base, into, nowMs = Date.now()) {
     const auth = base.readSecret('bitcoind.auth');
     if (auth) { into.writeSecret('bitcoind.auth', `${auth}\n`); chain = { ...chain, cookiePath: into.path('bitcoind.auth') }; }
   }
-  into.save({ instances: b.instances || null, chain, chainTest: b.chainTest || null, roles: b.roles || [], apps: b.apps || undefined, done });
+  into.save({ instances: b.instances || null, chain, chainTest: b.chainTest || null, roles: b.roles || [], apps: b.apps || undefined, ...(Array.isArray(b.appsOff) ? { appsOff: b.appsOff } : {}), done });
   return { ok: true, took: Object.keys(done) };
 }
