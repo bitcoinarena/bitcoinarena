@@ -33,7 +33,7 @@ test('#3273 the default entry is 0: a free attempt starts at once, no invoice, l
   await w.opr.tick();
   assert.equal(w.lndCalls, 0);
   const pr = w.opr.publicRound(r);
-  assert.equal(pr.entrySats, 0); assert.equal(pr.free, true); assert.equal(pr.potSats, 0); assert.equal(pr.bountySats, 2500);
+  assert.equal(pr.entrySats, 0); assert.equal(pr.free, true); assert.equal(pr.potSats, 0); assert.equal('bountySats' in pr, false);   // kanban #3927: no prize
 });
 
 test('#3273 five free attempts a day, the 6th refused; a test round keeps its own limit', async () => {
@@ -51,12 +51,11 @@ test('#3273 five free attempts a day, the 6th refused; a test round keeps its ow
   assert.equal(w.lndCalls + t.lndCalls, 0);
 });
 
-test('#3273 a free run is on the board at submit; no pot; at the end only the bounty list', async () => {
+test('#3273 a free run is on the board at submit; no pot; #3927: at the end no list at all, nothing payable', async () => {
   const w = freeWorld(); const r = await openRound(w);
   const a = keypair(), b = keypair();
   w.link(a.pk); w.link(b.pk);
-  assert.equal((await w.opr.saveLnAddress(a.pk, 'alice@walletofsatoshi.com')).ok, true);
-  assert.equal((await w.opr.saveLnAddress(b.pk, 'bob@walletofsatoshi.com')).ok, true);
+  assert.equal((await w.opr.saveLnAddress(a.pk, 'alice@walletofsatoshi.com')).code, 410);   // kanban #3927
   for (const [kp, n] of [[a, 20], [b, 30]]) {
     const s = await w.opr.startAttempt(kp.pk, { round: r.id }); w.clock.add(60000);
     const out = await w.opr.submitChecked(kp.pk, { attempt: s.attempt, token: s.token, log: logOf(n) });
@@ -66,13 +65,11 @@ test('#3273 a free run is on the board at submit; no pot; at the end only the bo
   assert.deepEqual(board.map((x) => [x.player, x.score, x.attempts]), [[b.pk, 300, 1], [a.pk, 200, 1]]);
   assert.equal(w.opr.potOf(r.id), 0);
   await endRound(w, r);
-  const lists = w.opr.listsOf(r.id);
-  assert.deepEqual(lists.map((l) => l.kind), ['bounty']);
-  assert.deepEqual(lists[0].rows.map((x) => [x.player, x.sats, x.lnAddress]), [[b.pk, 2500, 'bob@walletofsatoshi.com']]);
-  assert.equal(lists[0].state, 'waiting');
-  assert.ok(w.alerts.some((x) => /free round, no pot; bounty: 1\. user\d+ 2500 sat/.test(x)), w.alerts.join('\n'));
-  assert.equal(w.opr.decideList({ round: r.id, kind: 'bounty', action: 'approve', by: 'owner', version: (w.opr.listsOf(r.id).find((l) => l.kind === 'bounty') || {}).version }).ok, true);
-  assert.deepEqual(w.opr.payable().map((l) => [l.kind, l.sats]), [['bounty', 2500]]);
+  assert.deepEqual(w.opr.listsOf(r.id), []);
+  assert.equal(w.opr.roundRow(r.id).state, 'listed');
+  assert.equal(w.alerts.some((x) => /payout|bounty/.test(x)), false, w.alerts.join('\n'));
+  assert.equal(w.opr.decideList({ round: r.id, kind: 'bounty', action: 'approve', by: 'owner' }).ok, false);
+  assert.deepEqual(w.opr.payable(), []);
   assert.equal(w.lndCalls, 0);
 });
 

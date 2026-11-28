@@ -74,7 +74,7 @@ A round is a signed contract. Players enter with a stake locked in a Fedimint fe
 | `packages/arena-installer` | the installer wizard, `bitcoinarena`, updates, services on Linux/macOS/Windows |
 | `packages/nextblock` | Tick Tock, Next Block's deterministic core (integer arithmetic only) and plugin (placed by `tools/fetch-apps.mjs`) |
 | `packages/rock-paper-scissors`, `packages/btc-updown` | the other games: decide adapters, signed manifests, clients (placed by `tools/fetch-apps.mjs`) |
-| `packages/orange-pill-run` | a daily platformer on the previous day's BTC chart (in development, not hosted yet) |
+| `packages/orange-pill-run` | a daily platformer on the previous day's BTC chart, free to play with a daily leaderboard (no prize, kanban #3927) |
 | `packages/arena-attestor` | a market attestor: reads price sources, signs outcomes |
 | `packages/arena-donor` | a developer's donation client |
 | `src/arena-ui/` | the game page (testnet.bitcoinarena.io) |

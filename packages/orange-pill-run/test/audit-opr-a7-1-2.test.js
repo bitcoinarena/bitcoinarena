@@ -18,9 +18,6 @@ test('a stranger who resubmits the leader\'s public replay does not put the lead
   const w = world({ start: '2026-11-23T01:00:00Z', xAccounts: new Map([['alice', '222'], ['bob', '333']]), cfg: { entrySats: DEFAULTS.entrySats } });
   const r = await openRound(w);
   const leader = keypair(), rival = keypair(), copier = keypair();
-  gap(w); assert.equal((await w.opr.saveX(leader.pk, 'alice')).ok, true);
-  gap(w); assert.equal((await w.opr.saveX(rival.pk, 'bob')).ok, true);
-  for (const k of [leader, rival]) { gap(w); assert.equal((await w.opr.saveLnAddress(k.pk, `p${k.pk.slice(0, 6)}@walletofsatoshi.com`)).ok, true); }
   const best = await run(w, leader, r, logOf(30));
   await run(w, rival, r, logOf(28));
   // the stranger: GET /board, GET /replay/<leader's best> (no sign-in), the same presses submitted from a fresh key
@@ -35,7 +32,7 @@ test('a stranger who resubmits the leader\'s public replay does not put the lead
   const review = w.opr.db.prepare('SELECT review FROM attempts WHERE id = ?').get(best).review;
   w.clock.set(w.opr.roundRow(r.id).end_ms); await w.opr.tick();
   w.clock.add(61 * MIN); await w.opr.tick();
-  const bounty = w.opr.listsOf(r.id).find((x) => x.kind === 'bounty');
-  assert.deepEqual(bounty.rows.map((x) => (x.player === leader.pk ? 'leader' : x.player === rival.pk ? 'rival' : 'copier')), ['leader'], `bounty row (leader's original run review: ${review}; held: ${JSON.stringify(bounty.held.map((h) => h.why))})`);
+  assert.equal(w.opr.listsOf(r.id).length, 0, 'kanban #3927: no payout list');
+  assert.equal(w.opr.publicBoard(r.id)[0].player, leader.pk, 'the leader keeps the top of the board');
   assert.notEqual(review, 'pending', 'the leader\'s earlier original run is not put under review by a later copy');
 });
