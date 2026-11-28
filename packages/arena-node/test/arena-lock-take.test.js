@@ -1,3 +1,4 @@
+// kanban #3921: the Arena lock is version 40 (2.0's own number); 27 is 1.9's and locks stock LNv2.
 // POST /lock FOR A PROTOCOL-27 ROUND (kanban #1044 B1): the seat takes an Arena lock - the federation runs the variant, holds exactly that contract at
 // the outpoint, and the contract names the round, its settlement seats in seat order and its threshold; a stock round keeps the stock contract.
 import { test } from 'node:test';
@@ -14,7 +15,7 @@ const b32 = (v) => new Uint8Array(32).fill(v);
 const HEIGHT = 300;
 const entry = { roundId: b32(0x11), playerPubkey: b32(0x05), stakeCommitment: b32(0x04), stakeMsat: 100000n, feeMsat: 2000n, donationMsat: 0n,
   stakePoint: Uint8Array.from([0x03, ...b32(0x21)]), feePreimage: b32(0x07) };
-const contract = (over = {}) => ({ protocolVersion: 27, networkId: NETWORK_ID_REGTEST, censusHeight: 10, nodes: KEYS, settlementSlots: 7, stakeExpiryBlocks: 144, ...over });
+const contract = (over = {}) => ({ protocolVersion: 40, networkId: NETWORK_ID_REGTEST, censusHeight: 10, nodes: KEYS, settlementSlots: 7, stakeExpiryBlocks: 144, ...over });
 const lock = (over = {}) => ({ ...arenaLockFor({ kind: 'stake', entry, roundId: entry.roundId, seatKeys: KEYS, threshold: 5, amountMsat: netStakeMsat(entry), imageBytes: entry.stakePoint }),
   expiration: HEIGHT + 144, fallbackAfter: HEIGHT + 3, arena: true, ...over });
 const portHolding = (held) => ({ arenaStatus: async () => ({ blockCount: HEIGHT, stored: held ? { contractId: toHex(arenaLockContractId(held)), blocksLeft: 144, expiration: held.expiration, fallbackAfter: held.fallbackAfter } : null }) });

@@ -1,3 +1,4 @@
+// kanban #3921: the Arena lock is version 40 (2.0's own number); 27 is 1.9's and locks stock LNv2.
 // PROTOCOL 27'S GATE, CACHED PER FEDERATION (kanban #1044 B1, ruling #1134 1).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -5,12 +6,14 @@ import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/sr
 import { namedClaims } from '../../arena-protocol/src/arena-lock.js';
 import { NamedClaimGate } from '../src/named-claim-gate.js';
 
-const round = (over = {}) => ({ protocolVersion: 27, networkId: NETWORK_ID_REGTEST, censusHeight: 5, ...over });
+const round = (over = {}) => ({ protocolVersion: 40, networkId: NETWORK_ID_REGTEST, censusHeight: 5, ...over });
 const settle = () => new Promise((r) => setImmediate(r));
 
-test('a protocol-27 round at the height locks to an Arena lock; a protocol-26 round or testnet4 (null) does not', () => {
+test('a protocol-40 round at the height locks to an Arena lock; a protocol-26 or 27 round or testnet4 (null) does not', () => {
   assert.equal(namedClaims(round()), true);
   assert.equal(namedClaims(round({ protocolVersion: 26 })), false);
+  assert.equal(namedClaims(round({ protocolVersion: 27 })), false);   // kanban #3921
+  assert.equal(namedClaims(round({ protocolVersion: 37 })), false);
   assert.equal(namedClaims(round({ networkId: NETWORK_ID_TESTNET4 })), false);
   assert.equal(namedClaims(round({ censusHeight: 99 }), () => 100), false);
 });

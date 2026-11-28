@@ -1,3 +1,4 @@
+// kanban #3921: the Arena lock is version 40 (2.0's own number); 27 is 1.9's and locks stock LNv2.
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE FALLBACK CLAIM THROUGH THE SEATS' DOORS (spec §23.2, RULED #1268 / #1290, kanban #1281): three of seven seats silent, the claim cannot reach
@@ -76,7 +77,7 @@ function world({ down = [], spoil = [] } = {}) {
   const log = [];
   const stores = Array.from({ length: 7 }, () => new Round(openStore(':memory:')));
   const seatKeys = stores.map((r) => r.pubkey);
-  const contract = { stakeMsat: STAKE, protocolVersion: 27, networkId: NETWORK_ID_REGTEST, censusHeight: 900000, federationId: b32(0xfe), nodes: seatKeys, settlementSlots: 7, minScore: 1 };
+  const contract = { stakeMsat: STAKE, protocolVersion: 40, networkId: NETWORK_ID_REGTEST, censusHeight: 900000, federationId: b32(0xfe), nodes: seatKeys, settlementSlots: 7, minScore: 1 };
   const port = arenaPort(seatKeys, log);
   const base = (i) => `http://seat${i}`;
   const seats = [];
