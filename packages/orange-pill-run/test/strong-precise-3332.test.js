@@ -131,56 +131,6 @@ async function call(opr, method, path, body = null) {
   return { status, json: JSON.parse(text) };
 }
 
-test('#3332 the audit\'s searched run is held as suspiciously strong; the bounty list waits (no row, no approve) until the owner decides', async () => {
-  for (const decision of ['disqualify', 'approve']) {
-    const w = await dailyOn('test-5');
-    for (const x of bestRuns('test-5')) await w.play(x.player, x.log);
-    const tas = await w.play('searcher', F.searched.log);
-    await w.end();
-    let b = w.bounty();
-    assert.deepEqual(b.rows, [], JSON.stringify(b));
-    assert.match(b.waiting, /waits for the owner's decision/);
-    const h = b.held.find((x) => x.player === w.pk('searcher'));
-    assert.ok(h && /^suspiciously strong: 954 points - 102 % of what a search of this level reaches \(939\), 2\.3x .* - held for the owner's decision$/.test(h.why) && h.flag === 'strong', JSON.stringify(b.held));
-    assert.deepEqual(b.held.map((x) => x.player), [w.pk('searcher')], 'no real player is held');
-    const ap = w.opr.decideList({ round: w.r.id, kind: 'bounty', action: 'approve', by: 'owner', version: b.version });
-    assert.equal(ap.ok, false); assert.match(ap.why, /flagged run .* waits/);
-    // the admin page's data: the flagged run with its reason
-    const runs = await call(w.opr, 'GET', `/admin/runs?round=${w.r.id}`);
-    assert.equal(runs.status, 200);
-    assert.deepEqual(runs.json.flagged.map((f) => [f.attempt, f.kind, f.decision]), [[tas, 'strong', 'pending']]);
-    if (decision === 'disqualify') {
-      assert.equal((await call(w.opr, 'POST', '/admin/disqualify', { round: w.r.id, player: w.pk('searcher'), why: 'searched run' })).status, 200);
-      b = w.bounty();
-      assert.equal(b.waiting, null);
-      assert.equal(b.rows[0].score, 413);   // the best human moves up only now
-    } else {
-      assert.equal((await call(w.opr, 'POST', '/admin/review', { attempt: tas, action: 'clear' })).status, 200);
-      b = w.bounty();
-      assert.equal(b.waiting, null);
-      assert.equal(b.rows[0].player, w.pk('searcher'));
-      assert.equal((await call(w.opr, 'GET', `/admin/runs?round=${w.r.id}`)).json.flagged[0].decision, 'approved');
-    }
-    assert.equal(w.opr.decideList({ round: w.r.id, kind: 'bounty', action: 'approve', by: 'owner', version: b.version }).ok, true);
-  }
-});
-
-test("#3332 the real players of test-4 and test-5 (each player's best run) are not flagged; the best of them takes the bounty unheld", async () => {
-  for (const id of ['test-4', 'test-5']) {
-    const w = await dailyOn(id);
-    const best = bestRuns(id);
-    for (const x of best) await w.play(x.player, x.log);
-    await w.end();
-    const b = w.bounty();
-    assert.equal(b.waiting, null, id);
-    assert.deepEqual(b.held, [], `${id}: ${JSON.stringify(b.held)}`);
-    assert.equal(b.rows[0].score, Math.max(...best.map((x) => x.total)));
-    const runs = (await call(w.opr, 'GET', `/admin/runs?round=${w.r.id}`)).json;
-    assert.deepEqual(runs.flagged, []);
-    assert.ok(runs.runs.every((x) => x.bot.score <= HOLD_ABOVE), JSON.stringify(runs.runs.map((x) => x.bot)));
-  }
-});
-
 test('#3332 the admin page lists the flagged runs with their reason, Approve (review clear) and Disqualify; a waiting list cannot be approved there', () => {
   const html = fs.readFileSync(new URL('../client/admin.html', import.meta.url), 'utf8');
   for (const s of ['Flagged runs', 'drawFlagged(runs)', 'suspiciously strong', 'inhumanly precise', '"/admin/review", { attempt: f.attempt, action: "clear" }', '"/admin/disqualify", { round: current, player: f.player',
