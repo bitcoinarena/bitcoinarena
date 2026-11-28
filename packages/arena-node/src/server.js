@@ -80,7 +80,7 @@ import { createUptime } from './uptime.js';
 import { devClientSnapshot } from './dev-client.js';
 import { attributeDonations, devEarnings, donationParts, donationsPage } from './dev-clients.js';
 import { nodeStanding, endpointWarning, standingExplained } from './node-standing.js';   // kanban #3932: standingExplained
-import { gameStanding, unpaidWarning } from './game-standing.js';
+import { gameStanding, unpaidWarning, advertStaleWarning, advertFundsWarning, updaterWarning } from './game-standing.js';
 import { bondMinInForce, bondMinWarning, medianHistory, NOTICE_BLOCKS } from '../../arena-protocol/src/bond-min-notice.js';
 import { creatorSignatureStands, seriesCreatorStands } from '../../arena-protocol/src/creator.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
@@ -1520,7 +1520,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #1533: POST /address-announcement takes only a node of the census last read for addresses (none read yet: bounded by the book)
   let addressCensus = null;
   const seatsLocalOk = () => process.env.ARENA_LOCAL_SEATS === '1' || !chain || chain === 'bitcoin-regtest';
-  let lastAnnounce = null, reachView = null;   // kanban #3565: the owner page's view of how the network learns this node's address
+  let lastAnnounce = null, reachView = null, advertRefresh = null;   // kanban #3965: the node's own advertisement refresher (installer nodes)   // kanban #3565: the owner page's view of how the network learns this node's address
   let reachSelf = null;   // kanban #3932: other census nodes asked now and then whether they reach this node (reach-self.js)
   const addressBook = createAddressBook({ db, verify: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } },
     isCensusNode: (hex) => (addressCensus ? addressCensus.has(String(hex)) : null), censusKeys: () => addressCensus, ownKey: (() => { try { return toHex(round.pubkey); } catch { return null; } })(),
@@ -11004,6 +11004,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // PER GAME (kanban #3935): served here, named by the advertisement the newest census read, the protocol it declares, and each
           // game's share of the network's open rounds
           let perGame = { games: [], warnings: [] };
+          let ownEntryRead = false;
           try {
             let entry = null;
             for (const r of rows) {
@@ -11011,6 +11012,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               if (!e) continue;
               const protocols = e.tooOld && Array.isArray(e.speaks) ? e.speaks : (e.advert && Array.isArray(e.advert.protocolVersions) ? e.advert.protocolVersions : null);
               entry = { hostedGames: e.hostedGames || (e.advert && e.advert.hostedGames) || [], protocols };
+              ownEntryRead = true;
               break;
             }
             let apps = null;
@@ -11022,6 +11024,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           } catch (e) { perGame = { games: [], warnings: [], why: e.message }; }
           let unpaid = null;
           try { if (process.env.ARENA_HOME) unpaid = unpaidWarning(JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')).advertUnpaid, perGame.games); } catch { unpaid = null; }
+          // kanban #3965: the advertisement refreshed by the node itself - stale (with the reason), the wallet below the fee reserve, the updater down
+          const advertCheck = advertRefresh ? advertRefresh.view() : null;
+          const stale = process.env.ARENA_HOME ? advertStaleWarning({ games: perGame.games, inCensus: ownEntryRead, check: advertCheck, unpaid }) : null;
+          const fundsWarn = advertFundsWarning(advertCheck && advertCheck.funds, unpaid);
+          const updaterWarn = updaterWarning(advertCheck && advertCheck.updater);
           return answer(200, { ...standing, bondMin: { inForce: floor.inForce === null ? null : String(floor.inForce), noticeBlocks: notice, censuses: history.length,
             pending: floor.pending ? { value: String(floor.pending.value), crossedAt: floor.pending.crossedAt, effectiveAt: floor.pending.effectiveAt } : null },
             warnings: [...standing.warnings, ...(warn ? [{ kind: `bond_min rise (${warn.step})`, urgent: warn.urgent, says: warn.says }] : []),
@@ -11035,8 +11042,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
                 : `A slash was started on your bond of ${h.sats} sat at block ${h.startHeight}, into a hold output this node did not sign for.` })),
               ...(reachSelf && reachSelf.view().warning ? [reachSelf.view().warning] : []),   // kanban #3932: the network cannot reach this node
               ...(unpaid ? [unpaid.warning] : []),   // kanban #3936: an advertisement update the node wallet cannot pay, first of the games' warnings
+              ...(stale ? [stale] : []), ...(fundsWarn ? [fundsWarn] : []), ...(updaterWarn ? [updaterWarn] : []),   // kanban #3965
               ...perGame.warnings],   // kanban #3935: a game with many rounds this node is left out of
             address, reach: reachSelf ? reachSelf.view() : null, draws, explained, games: perGame.games, advertUnpaid: unpaid ? unpaid.warning : null,
+            advertStale: stale, advertFunds: fundsWarn, autoUpdate: updaterWarn, advertCheck,   // kanban #3965
             // kanban #3934: the peers this node reaches only through a fallback (relay nodes, WARP / Tor), and the proxies it found
             egress: (() => { try { return peerDialer().status(); } catch { return null; } })(),
             ...(() => { try { const st = process.env.ARENA_HOME ? JSON.parse(readFileSync(joinPath(process.env.ARENA_HOME, 'state.json'), 'utf8')) : null;
@@ -11560,6 +11569,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             }
             return answer(200, { ok: true, plan: r.plan || null, already: !!r.already, bond: r.bond || null, restarting: !!r.bond });
           } catch (e) { return answer(500, { ok: false, why: `the key could not be moved: ${e.message}` }); }
+        }
+        // REFRESH NOW (kanban #3965, the stale warning's button): one pass of the node's own advertisement refresher - the games update sent when
+        // the advertisement names fewer games or protocols than this node serves, the wallet and the updater read again. An installed node only.
+        if (url.pathname === '/owner/advert-refresh') {
+          const a = owner.authorize(body, 'advert-refresh');
+          if (!a.ok) return answer(a.status || 401, a);
+          if (!advertRefresh) return answer(501, { ok: false, why: process.env.ARENA_HOME ? 'the advertisement refresher is off (ARENA_ADVERT_REFRESH=0)' : 'this node was not installed by the installer: send the update with node tools/testnet4-advert-update.mjs --publish' });
+          try { const v = await advertRefresh.now('owner'); return answer(200, { ok: true, ...v }); }
+          catch (e) { return answer(500, { ok: false, why: `the refresh could not run: ${e.message}` }); }
         }
         // STEP OUT UNTIL FIXED, AND BACK (kanban #3932, the red banner's button): the serving = false / true advertisement update from the
         // node wallet (arena-installer change-roles.js setServing); without post the plan with its fee. An installed node only.
@@ -17204,6 +17222,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // when the announcements were off at boot, so after /owner/service stop nothing read the census for addresses again - a node bonded
   // later was refused (409) at POST /address-announcement until a restart, and one that left was still taken. The timer is always
   // made now; each tick skips only while announceTimer runs (announceAddress reads the census and pulls itself then).
+  // THE ADVERTISEMENT KEPT CURRENT BY THE NODE ITSELF (kanban #3965): never only inside the auto-update service - shortly after start, every
+  // 30 min, every 5 min while unpaid, at a release change, and on the owner's "Refresh now" (arena-installer advert-refresh.js)
+  if (process.env.ARENA_HOME && process.env.ARENA_ADVERT_REFRESH !== '0') {
+    import('../../arena-installer/src/advert-refresh.js').then(({ advertRefresher }) => {
+      if (shuttingDown) return;
+      advertRefresh = advertRefresher({ home: process.env.ARENA_HOME, log: (l) => console.log(l),
+        ...(process.env.ARENA_ADVERT_REFRESH_FIRST_MS ? { firstMs: Number(process.env.ARENA_ADVERT_REFRESH_FIRST_MS) } : {}),
+        ...(process.env.ARENA_ADVERT_REFRESH_MS ? { everyMs: Number(process.env.ARENA_ADVERT_REFRESH_MS) } : {}) }).start();
+    }).catch((e) => console.log(`[advert] the advertisement refresher did not start: ${e.message}`));
+  }
   let pullTimer = null;
   if (process.env.ARENA_ADDRESS_PULL !== '0') {
     pullTimer = setInterval(() => { if (!announceTimer) censusForAddresses().then(async (l) => { await pullAddresses(l); await followReachNow(l); }).catch(() => {}); }, Number(process.env.ARENA_ADDRESS_ANNOUNCE_MS || 600000));
@@ -17935,6 +17963,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (p2pTunnelTimer) clearInterval(p2pTunnelTimer);
         if (announceTimer) clearInterval(announceTimer);
         if (pullTimer) clearInterval(pullTimer);
+        if (advertRefresh) advertRefresh.stop();   // kanban #3965
         if (reachSelf) reachSelf.stop();
         if (p2pTunnels) p2pTunnels.close();
         for (const c of p2pWss.clients) c.terminate();
