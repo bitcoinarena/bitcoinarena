@@ -43,6 +43,9 @@ export class StandingPanel extends React.Component {
         <div className="row"><span>Bond compared with the minimum most rounds ask</span><b>{typeof st.headroom === 'number' ? `${st.headroom.toFixed(2)}× of ${n(st.commonBondMinSats)} sat` : '-'}</b></div>
         {min && min.inForce !== null ? <div className="row"><span>Network minimum bond now</span><b>{n(min.inForce)} sat{min.pending
           ? ` · rising to ${n(min.pending.value)} sat at block ${min.pending.effectiveAt} if it holds (notice ${min.noticeBlocks} blocks)` : ''}</b></div> : null}
+        {/* kanban #3935: per game, whether this node can be drawn for it and why not */}
+        {(st.games || []).map((g) => <div className="row" key={g.name}><span>Drawn for {g.title}{typeof g.share === 'number' ? ` (${Math.round(g.share * 100)} % of rounds)` : ''}</span>
+          <b title={g.why}>{g.eligible === true ? 'yes' : g.eligible === null ? `maybe: ${g.why}` : `no: ${g.why}`}</b></div>)}
         {warns.length ? warns.map((w, i) => (
           <React.Fragment key={i}>
             <p className={w.urgent ? 'err' : 'sub'}><b>{KIND[w.kind] || w.kind}</b>: {w.fix ? w.says.replace(/ Fix \(.*$/, '') : w.says}</p>
