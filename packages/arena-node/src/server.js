@@ -47,6 +47,9 @@ import { guardianThreshold } from '../../arena-protocol/src/threshold.js';
 import { stateOf } from './settlement-state.js';
 import { nostrResults, publishRelays } from './nostr-results.js';
 import { createReachCheck, askerAddress } from './reach-check.js';
+// kanban #3994 (#3930 step 2, spec §24C.1): the sync service's doors and the sync servers every seat lists
+import { createSyncService } from './sync-service.js';
+import { createSyncBook, gossipSyncAnnouncements } from './sync-book.js';
 import { createReachProbe } from './reach-probe.js';   // kanban #3798
 import { ownBondOf, ownBondsOf, outputOfEntry, ownOutputsOnChain, lockAt, withdrawSpend, withdrawToSign, withdrawWithOwnerSignature } from './bond-withdraw.js';
 import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
@@ -586,14 +589,14 @@ const RELAY_CAPPED_MOST = Number(process.env.ARENA_RELAY_CAPPED_MOST) > 0 ? Math
 // "Failed to fetch" and the round existed with nobody in it.
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',   // PUT: PUT /sync/record from the login page (kanban #3994)
   'access-control-allow-headers': 'content-type, authorization, x-arena-stake-lock',   // the last: STAKE_LOCK_HEADER (kanban #1596)
   // The headers a client actually reads answers out of. Without this a page
   // sees the body and none of the counts.
   'access-control-expose-headers':
     'x-state, x-ticks, x-transcript-hash, x-checkpoints, x-receipts, '
     + 'x-marks, x-dropped, x-through-tick, x-equivocations, x-ticks-at, x-no-quorum, '
-    + 'x-foreign-receipts, x-nostr-published, x-question, x-outcomes, x-resolve-at-ms, x-entry-close-in-ms',
+    + 'x-foreign-receipts, x-nostr-published, x-question, x-outcomes, x-resolve-at-ms, x-entry-close-in-ms, retry-after',
 };
 
 const bytes = (res, code, body) => {
@@ -849,6 +852,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   randomnessFor, chainFor, peers = [], headerBytes, bondProof, proposals: givenProposals = null,
   // THE BALLOT'S PROPOSALS: { confirmedTx(txidHex, blockHashHex), lowestBondMinSats } - main.js reads bitcoind
   ballot = null,
+  // THE SYNC SERVICE (kanban #3994, spec §24C.1): { oprf: { secretKey, publicKey } } - main.js keeps the key in a file beside the store,
+  // never in it. None: this node serves no /sync/* door (it still lists the census's sync servers at GET /sync-servers)
+  sync = null,
   // THE CENSUS KEY'S READS OF THIS SEAT'S CHAIN (main.js): { scan, network, networkId, firstHeight, foundingWindow, censusConfirmations, tipHeight, blockHashAt, censusEntriesAt, post, everyMs }
   censusKey = null,
   // THE DEPARTURE ANCHOR'S GATE (kanban #2608): a record judged at or above it reads each departure notice from its "ARN" 'L' anchor's
@@ -1528,6 +1534,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // kanban #2856: a peer on a loopback / private address only where this node runs local seats - no public chain (a regtest chain, a node with
     // no chain named: the test harnesses), or ARENA_LOCAL_SEATS=1; a testnet4 seat dials public names only (ARENA_ROUTE_MAP routes them after)
     localOk: () => seatsLocalOk() });   // kanban #1712: its own kept outside the census
+  // THE SYNC SERVERS (kanban #3994, spec §24C.1): every seat holds the census nodes' SYNC_ANNOUNCEs and lists those that qualify against
+  // the census it read last for addresses (syncView: its entries and the tip it was read at); this node's own service, when it runs one
+  const syncBook = createSyncBook({ db, isCensusNode: (hex) => (addressCensus ? addressCensus.has(String(hex)) : null), ownKey: (() => { try { return toHex(round.pubkey); } catch { return null; } })() });
+  let syncView = null;
+  const syncService = sync && sync.oprf ? createSyncService({ db, oprf: sync.oprf, node: { pubkey: round.pubkey, secret: round.identity.secret },
+    ...(sync.limits || {}) }) : null;
+  const syncBondMin = () => { try { return ballot && typeof ballot.lowestBondMinSats === 'bigint' ? ballot.lowestBondMinSats : 50000n; } catch { return 50000n; } };
   // kanban #3133: the same rule for where a name resolves, at every connection this process opens (dial-guard.js)
   setDialLocalOk(seatsLocalOk);
   // EVERY COMMITTEE PEER AT ITS ANNOUNCED ADDRESS FIRST (kanban #757): roster.js endpointsOf with the address book's resolver -
@@ -16029,6 +16042,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const r = addressBook.take(a);
         return r.ok ? json(res, 200, r) : text(res, r.status || 400, r.why);
       }
+      // THE SYNC SERVICE (kanban #3994, spec §24C.1, sync-service.js) and THE SYNC SERVERS every seat lists (sync-book.js)
+      if (url.pathname === '/sync-announcement' && req.method === 'POST') {
+        let b; try { b = JSON.parse(Buffer.from(await read(req, 4096)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a SYNC_ANNOUNCE as JSON { announce: hex }'); }
+        const r = syncBook.take(b && b.announce);
+        return r.ok ? json(res, 200, r) : text(res, r.status || 400, r.why);
+      }
+      if (url.pathname === '/sync-servers' && req.method === 'GET') {
+        const v = syncView;
+        const servers = v ? syncBook.servers({ entries: v.entries, tip: v.tip, bondMinSats: syncBondMin(), endpointOf: (e) => addressBook.endpointOf(e) }) : [];
+        return json(res, 200, { tip: v ? v.tip : null, bondMinSats: String(syncBondMin()), servers });
+      }
+      if (url.pathname.startsWith('/sync/')) {
+        if (!syncService) return text(res, 404, 'this node runs no sync service');
+        const send = (r) => { res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS, ...(r.headers || {}) }); return res.end(JSON.stringify(r.body)); };
+        const body = async () => { try { return JSON.parse(Buffer.from(await read(req, 4096)).toString('utf8')); } catch (e) { refusedBody(e); return null; } };
+        const from = askerAddress(req);
+        if (req.method === 'GET' && url.pathname === '/sync/info') return send(syncService.info());
+        if (req.method === 'GET' && url.pathname === '/sync/record') return send(syncService.record(url.searchParams.get('id')));
+        if (req.method === 'POST' && url.pathname === '/sync/eval') return send(syncService.evaluate(await body(), from));
+        if (req.method === 'POST' && url.pathname === '/sync/open') return send(syncService.open(await body()));
+        if (req.method === 'PUT' && url.pathname === '/sync/record') return send(syncService.put(await body(), from));
+        if (req.method === 'POST' && url.pathname === '/sync/unlock') return send(syncService.unlock(await body()));
+        if (req.method === 'POST' && url.pathname === '/sync/forget') return send(syncService.forget(await body()));
+        return text(res, 404, 'no such sync door');
+      }
       // kanban #2066: ?node=<key> also answers that one node's announcement held outside the census (a new node before its first bond)
       if (req.method === 'GET' && url.pathname === '/address-announcements') {
         const node = /^[0-9a-f]{64}$/i.test(url.searchParams.get('node') || '') ? url.searchParams.get('node').toLowerCase() : null;
@@ -17182,7 +17220,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // address it names itself and pushed to every census node's seat every ARENA_ADDRESS_ANNOUNCE_MS (10 min) - no advertisement update
   const censusForAddresses = async () => {
     let list = null;
-    try { if (ballot && typeof ballot.censusEntriesAt === 'function' && chainNetworkId()) list = await ballot.censusEntriesAt(chainNetworkId(), Number(await chainTip())); } catch { list = null; }
+    try { if (ballot && typeof ballot.censusEntriesAt === 'function' && chainNetworkId()) { const tip = Number(await chainTip()); list = await ballot.censusEntriesAt(chainNetworkId(), tip); if (list) syncView = { entries: list, tip }; } } catch { list = null; }   // kanban #3994: syncView
     if (!list) { try { const cn = fedRecords && fedRecords.censusNewestAt ? fedRecords.censusNewestAt() : null; list = cn ? cn.entries : null; } catch { list = null; } }
     if (list && list.length) { try { addressCensus = new Set(list.map((e) => Buffer.from(e.pubkey).toString('hex'))); addressBook.prune(); } catch { /* keep the last one */ } }   // kanban #1712: what the census does not name goes
     return list;
@@ -17195,6 +17233,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (p.kept) console.log(`[address] ${p.kept} newer address(es) taken from ${p.answered} of ${p.asked} seat(s)`);
     } catch { /* the next round */ }
   };
+  // THE SYNC ANNOUNCEMENTS GO THE ADDRESSES' WAY (kanban #3994, spec §24C.1): this node's own pushed to every census seat, others' pulled
+  const gossipSync = async (list) => {
+    try {
+      let own = null;
+      if (syncService) { own = syncService.info().body.announce; syncBook.take(own, { self: true }); }
+      const get = async (u) => { const r = await fetch(u, { signal: AbortSignal.timeout(15000) }); return r.ok ? jsonUpTo(r, PEER_LISTING_BYTES) : null; };
+      const post = async (u, body) => (await fetch(u, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })).ok;
+      const g = await gossipSyncAnnouncements({ own, entries: list || [], book: syncBook, ownKey: toHex(round.pubkey), endpointOf: (e) => addressBook.endpointOf(e), post, get });
+      if (g.kept || (own && g.pushed)) console.log(`[sync] announcement pushed to ${g.pushed} of ${g.roots} seat(s); ${g.kept} newer taken from ${g.pulled}`);
+    } catch (e) { console.error(`[sync] gossip: ${e.message}`); }
+  };
   const announceAddress = async () => {
     const list = await censusForAddresses();
     await pullAddresses(list);
@@ -17202,6 +17251,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const a = addressBook.own({ node: toHex(round.pubkey), endpoint: publicEndpoint, sign: (d) => schnorr.sign(d, round.identity.secret) });
     const post = async (u, body) => (await fetch(u, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })).ok;
     const r = await announceOwn({ announcement: a, entries: list || [], book: addressBook, ownKey: toHex(round.pubkey), post });
+    await gossipSync(list);   // kanban #3994
     if (r.took) console.log(`[address] ${publicEndpoint} announced to ${r.took} of ${r.roots} seat(s)`);
     // kanban #3565: what the owner page says of it - how many seats took the address it is reached at now
     lastAnnounce = { endpoint: publicEndpoint, took: r.took, roots: r.roots, atMs: Date.now() };
@@ -17285,9 +17335,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   let pullTimer = null;
   if (process.env.ARENA_ADDRESS_PULL !== '0') {
-    pullTimer = setInterval(() => { if (!announceTimer) censusForAddresses().then(async (l) => { await pullAddresses(l); await followReachNow(l); }).catch(() => {}); }, Number(process.env.ARENA_ADDRESS_ANNOUNCE_MS || 600000));
+    pullTimer = setInterval(() => { if (!announceTimer) censusForAddresses().then(async (l) => { await pullAddresses(l); await followReachNow(l); await gossipSync(l); /* kanban #3994 */ }).catch(() => {}); }, Number(process.env.ARENA_ADDRESS_ANNOUNCE_MS || 600000));
     pullTimer.unref();
-    setTimeout(() => { if (!announceTimer) censusForAddresses().then(async (l) => { await pullAddresses(l); await followReachNow(l); }).catch(() => {}); }, Number(process.env.ARENA_ADDRESS_PULL_FIRST_MS || 60000)).unref();
+    setTimeout(() => { if (!announceTimer) censusForAddresses().then(async (l) => { await pullAddresses(l); await followReachNow(l); await gossipSync(l); /* kanban #3994 */ }).catch(() => {}); }, Number(process.env.ARENA_ADDRESS_PULL_FIRST_MS || 60000)).unref();
   }
   // CAN THE NETWORK REACH THIS NODE, ASKED OF THE NETWORK (kanban #3932, reach-self.js): about every 10 min, jittered, three other census nodes
   // probe this node's public address; two checks in a row that none reached it -> the warning on /owner/standing and a log line. Not where
