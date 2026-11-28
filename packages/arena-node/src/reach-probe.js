@@ -21,6 +21,7 @@
 // key and address.
 import { canonicalAddress, askerAddress } from './reach-check.js';
 import { addressRefusal } from './address-rules.js';
+import { peerDialer } from './dial-guard.js';   // kanban #3934
 
 export const PROBE_TIMEOUT_MS = 8000;
 export const PROBE_PER_MINUTE = 6;
@@ -91,7 +92,14 @@ async function headBytes(r, most) {
 }
 
 /** GET <origin>/identity once: does `node`'s key answer? { reached, ms, kind?, status? } - kind: http | other-node | <failureKind>. */
-export async function probeOne(url, node, { fetchFn = fetch, timeoutMs = PROBE_TIMEOUT_MS, nowMs = () => Date.now() } = {}) {
+// kanban #3934: and by which path - 'direct', or the fallback proxy this seat reached the address through (peer-dial.js) - on every answer
+export async function probeOne(url, node, { pathOf = defaultPathOf, ...o } = {}) {
+  const r = await probeOnce(url, node, o);
+  let path = 'direct'; try { const u = new URL(String(url).replace(/^ws(s?):/i, 'http$1:')); path = pathOf(u.hostname, Number(u.port) || (u.protocol === 'https:' ? 443 : 80)) || 'direct'; } catch { /* direct */ }
+  return { ...r, path };
+}
+const defaultPathOf = (h, p) => peerDialer().pathOf(h, p);
+async function probeOnce(url, node, { fetchFn = fetch, timeoutMs = PROBE_TIMEOUT_MS, nowMs = () => Date.now() } = {}) {
   const origin = String(url).replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
   const t0 = nowMs();
   try {
