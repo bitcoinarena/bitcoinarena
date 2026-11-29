@@ -54,7 +54,7 @@ const WORLD = new TextEncoder().encode('world');
 /**
  * Whether a round's config makes one world for the whole round. ASKED OF THE ROUND'S GAME (the engine
  * imports no game): `sharedWorld` is the config hashes (hex) the round's game says share one world - on a node its
- * registration's (plugins.js), on the client its known-games entry (known-game.js sharedWorldOf).
+ * registration's (plugins.js), on the client the held manifest's round facts (known-game.js sharedWorldOf, kanban #3970).
  */
 export function worldIsShared(contract, sharedWorld) {
   if (!Array.isArray(sharedWorld)) throw new Error('which configs share one world is the round\'s game\'s to say, and none was given');

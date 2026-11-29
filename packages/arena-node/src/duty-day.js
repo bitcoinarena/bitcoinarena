@@ -33,6 +33,7 @@ import { medianTimePast } from '../../arena-protocol/src/beacon.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { beaconBlockIn } from './publication-wait.js';
 import * as guard from './duty-guard.js';
 import { jsonUpTo, binaryUpTo, listedGames, PEER_LISTING_BYTES, PEER_ROUNDS_BYTES, PEER_ROUNDS_ROWS, PEER_HEADERS_SLACK, PEER_HEADERS_BYTES } from './peer-read.js';   // kanban #1723, #2018, #2052
@@ -124,7 +125,11 @@ export function bumpStep(k, to, { atMs = Date.now(), ...fields } = {}) {
  */
 export function createGridBase({ chainCall, prepare = null, censusEntriesAt, contractAt, catalogSeats, chainSeats, localCount = 0, devOf = {},
   protocolFor = () => undefined, pinnedFor = () => null, builtinFor = () => ({ gameId: null, fields: {} }), cores = {}, rpsBase = {},
-  donationSetAt, censusDepth = 6, checkSeats = 16, decode, idOf, manifestSigned = undefined, blockHashOf, fetchFn = fetch, say = () => {}, now = Date.now }) {
+  donationSetAt, censusDepth = 6, checkSeats = 16, decode, idOf, manifestSigned = undefined, blockHashOf, fetchFn = fetch, say = () => {}, now = Date.now,
+  // THE DUTY FROM THE MANIFESTS (§25A.4, kanban #3970): `templateOf(game)` names a family no legacy app is ({ name, dev, shapeIndex }), null for
+  // the legacy apps (DUTY_APPS, shape 0); `capitalAt(game, height)` -> { ok, why } whether protocol 40 may be written on that census (#3921) -
+  // absent: not judged here (openGrid's gridProtocolOf judges it again)
+  templateOf = () => null, capitalAt = null }) {
   // a census seat's answer, read up to a bound (kanban #1723, the poster's copy of #1540): any bonded seat could answer GET /games
   // with 120 MB, and r.json() held all of it in the poster - the seat's own process - on every pass
   const seatJson = async (url, ms = 20000, maxBytes = PEER_LISTING_BYTES) => { const r = await fetchFn(url, { signal: AbortSignal.timeout(ms) });
@@ -172,8 +177,34 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     try { entries = await censusEntriesAt(censusHeight, game); } catch (e) { why = e.message; }
     if (!entries && !why) why = `no census at ${censusHeight}`;
     const contract = await contractAt(game, censusHeight);
+    // A FAMILY'S NEWEST LISTED VERSION WITH A DUTY TEMPLATE IS POSTED FROM IT (§25A.4, kanban #3970) - at protocol 40, so only where 80 % of the
+    // census's capital lists 40 (#3921); otherwise a legacy app's day is the newest version below 40, exactly as before, and a family that is
+    // no legacy app posts nothing
+    const fam = templateOf(game);
+    const name = fam ? fam.name : guard.DUTY_APP_NAMES[game], dev = fam ? fam.dev : devOf[game];
+    let notTemplate = !cat || !cat.size ? 'no seat answered GET /games' : why || 'not read';
+    if (cat && cat.size && entries) {
+      const tp = guard.pickTemplateVersion({ name, dev, catalog: cat, entries, contract, shapeIndex: fam ? fam.shapeIndex : 0 });
+      let cap = { ok: true };
+      if (tp.ok && typeof capitalAt === 'function') { try { cap = await capitalAt(game, censusHeight); } catch (e) { cap = { ok: false, why: e.message }; } }
+      if (tp.ok && cap && cap.ok) {
+        const f = guard.templateFieldsOf(tp.pick, tp.shape, { preferCore: cores[game] || '', h2h: rpsBase, fromHex });
+        const st = guard.templateStakes(tp.shape, { entries, networkId: contract && contract.networkId });
+        if (st.skipped.length) say({ dutyVersion: 'STAKES SKIPPED', game, version: tp.pick.version, skipped: st.skipped });
+        if (!f.ok) return { ok: false, why: f.why };
+        if (!st.stakesSat.length) return { ok: false, why: `${name} ${tp.pick.version}: every stake of its duty shape is over this census's bracket (${st.skipped.map((x) => x.why).join('; ')})` };
+        return { ok: true, fields: f.fields, configs: f.configs || null, periodMs: f.periodMs, marketTerms: f.marketTerms, version: tp.pick.version, id: tp.pick.id,
+          hosts: `${tp.have}/${tp.need}`, requiredProtocol: f.requiredProtocol, minScoreAtLeast: f.minScoreAtLeast, runTicksMax: f.runTicksMax,
+          template: { ...guard.templateShapeOf(tp.shape), stakesSat: st.stakesSat, skipped: st.skipped } };
+      }
+      notTemplate = tp.ok ? `protocol 40 not written: ${cap ? cap.why : 'not read'}` : tp.why;
+      if (tp.ok || !tp.none) say({ dutyVersion: 'TEMPLATE NOT POSTED', game, why: notTemplate });
+    }
+    if (fam) return { ok: false, why: `nothing from ${name}'s duty template: ${notTemplate}` };
+    // A LEGACY DAY IS A VERSION BELOW 40 (kanban #3921, #3970): a 2.0 version is posted from its template above, never as a legacy day
+    const below = Math.min(Number.isFinite(Number(protocolFor(game))) ? Number(protocolFor(game)) : Infinity, TWO_ZERO_VERSION - 1);
     const picked = cat && cat.size && entries
-      ? guard.pickNewestVersion({ name: guard.DUTY_APP_NAMES[game], dev: devOf[game], catalog: cat, protocol: protocolFor(game), hosts: (id) => guard.hostsOf(entries, contract, fromHex(id)) })
+      ? guard.pickNewestVersion({ name, dev, catalog: cat, protocol: below, hosts: (id) => guard.hostsOf(entries, contract, fromHex(id)) })
       : { ok: false, tried: [], why: !cat || !cat.size ? 'no seat answered GET /games' : why };
     const pin = pinnedFor(game, slot);
     const v = guard.pinVerdict({ pinId: pin && pin.gameId ? toHex(pin.gameId) : null, picked, catalog: cat });
@@ -200,7 +231,7 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
     if (!agreed.ok) return { ok: false, why: `census ${censusHeight} (${censusHash.slice(0, 16)}): ${agreed.why}` };
     const v = await newestFields(game, { censusHeight, slot });
     if (!v.ok) return v;
-    say({ dutyVersion: v.fallback ? 'fallback' : 'newest', game, version: v.version, gameId: v.id ? v.id.slice(0, 16) : null, hosts: v.hosts, censusHeight, seatsOnChain: `${agreed.agree}/${agreed.of}` });
+    say({ dutyVersion: v.fallback ? 'fallback' : v.template ? 'template' : 'newest', game, version: v.version, ...(v.template ? { stakesSat: v.template.stakesSat.map(String), perDay: v.template.perDay } : {}), gameId: v.id ? v.id.slice(0, 16) : null, hosts: v.hosts, censusHeight, seatsOnChain: `${agreed.agree}/${agreed.of}` });
     return { ...v, censusHeight, censusHash, seatsOnChain: `${agreed.agree}/${agreed.of}`, donationSetId: await donationSetAt(censusHeight) };
   }
   return { gridBase, newestFields, seatCatalog, seatChains, agreementOf, censusAgreed };
@@ -250,7 +281,11 @@ export function createDayDuty(o) {
   // process holds - null for none; `creators` the creator keys the operator names as duty posters beside the day's duty order
   const trusted = new Set((creators || []).map((k) => String(k).trim().toLowerCase()).filter((k) => /^[0-9a-f]{64}$/.test(k)));
   const creatorOfTx = new Map();   // txid -> the creator its series' line names (found ones only: a line not held yet is asked again)
-  if (!DUTY_APPS.includes(game)) throw new Error(`no day duty for ${game}`);
+  // a legacy app, or a family posted from its manifest's duty template (kanban #3970: o.template)
+  if (!DUTY_APPS.includes(game) && o.template !== true) throw new Error(`no day duty for ${game}`);
+  let lastShape = null;   // the shape the last grid was built on (an emergency plan's, before its base is read again)
+  // THE FAMILY'S GAME NAME (kanban #3970): a template family's own (o.name), else the legacy app's
+  const appName = o.name || guard.DUTY_APP_NAMES[game];
   const backup = role === 'backup';
   // A BACKUP'S MARKERS ARE NAMED APART ('B:' before the tag): its marker kind is 'B', the day's own 'D'
   const tag = backup ? `B:${toHex(itemTag(item))}` : toHex(itemTag(item));
@@ -275,7 +310,7 @@ export function createDayDuty(o) {
   // this app (any version) whose first round closes inside the marker's target day speaks for it - a copied id of a series already held
   // (yesterday's, another app's) made one cheap tx count as the day's posting at every seat (the #1168 fix took any held id)
   const allFamilyIds = async () => {
-    const all = [...((await seatCatalog().catch(() => null)) || new Map()).values()].filter((g) => g.name === guard.DUTY_APP_NAMES[game] && (!devOf[game] || g.dev === devOf[game]));
+    const all = [...((await seatCatalog().catch(() => null)) || new Map()).values()].filter((g) => g.name === appName && (!devOf[game] || g.dev === devOf[game]));
     return new Set(all.map((g) => String(g.id)));
   };
   const creatorOfMarker = async (m) => {
@@ -334,15 +369,23 @@ export function createDayDuty(o) {
     const { startMs, endMs } = targetDay(slot);
     const base = await gridBase(game, slot, backup ? { depth: DUTY_BACKUP_CENSUS_DEPTH } : {});
     if (!base.ok) throw new Error(`nothing published: ${base.why}`);
-    const shape = guard.dayShape(game, base.periodMs);
+    // A TEMPLATE'S SHAPE (kanban #3970): its round, its entry, how many a day; else the legacy app's
+    const tpl = base.template || null;
+    const shape = tpl ? { periodMs: tpl.periodMs, entryAfterStartMs: tpl.entryAfterStartMs } : guard.dayShape(game, base.periodMs);
+    lastShape = shape;
     // AN EMERGENCY GRID'S TIMES from the tip's median now (emergencyPlan), the day's own from its timeline
     const plan = emergency ? guard.emergencyPlan({ nowMs: now(), mtpMs: emergency.mtpMs, day: { startMs, endMs }, shape, committeeLeadMs: emergency.committeeLeadMs, seedWaitMs: emergency.seedWaitMs }) : null;
     if (plan && !plan.ok) throw new Error(`no emergency grid: ${plan.why}`);
-    const times = plan || { committeeMs: startMs - leadMs, firstStartMs: startMs, slots: (endMs - startMs) / shape.periodMs };
+    const times = plan || { committeeMs: startMs - leadMs, firstStartMs: startMs, slots: Math.floor((endMs - startMs) / shape.periodMs) };
+    // "how many a day" (§25A.4): never more than the template names
+    if (tpl && times.slots > tpl.perDay) times.slots = tpl.perDay;
     const marker = backup ? backupMarkerOutput(slot, item) : dutyMarkerOutput(slot, plan ? emergencyItem : item);
     const per = (extra) => postFeds.map((f) => ({ donationSetId: base.donationSetId, federationId: fromHex(f), ...extra }));
-    const kind = { ...creator, fields: { ...base.fields, ...extraFields(game), censusHeight: base.censusHeight }, tableFields: game === 'rps' ? [...per({}), ...per({})] : per({}), stakeMsat, mustDraw: true,
-      base, ...(game === 'updown' ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
+    // A TEMPLATE'S TABLES: each stake of the shape its own series in every federation (ruling 12016: "Each stake of a shape is its own series
+    // or grid"); stake 0 is a free round of the network
+    const tableFields = tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
+    const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
+      base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
     const got = await openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
     if (got.dry) { say({ dutyDay: 'grid dry', item, slot, emergency: !!plan, version: base.version, accepted: got.accepted, reject: got.reject, rounds: got.rounds, bytes: got.bytes, feeSat: got.feeSat,
@@ -448,7 +491,7 @@ export function createDayDuty(o) {
   // ONLY THE NEWEST VERSION COUNTS (2026-10-26, the owner: "We should always play the newest version not v13"): a day an older version's
   // grid covers is not covered, so the emergency grid on the newest one is posted
   const familyIds = async () => {
-    const all = [...((await seatCatalog().catch(() => null)) || new Map()).values()].filter((g) => g.name === guard.DUTY_APP_NAMES[game] && (!devOf[game] || g.dev === devOf[game]));
+    const all = [...((await seatCatalog().catch(() => null)) || new Map()).values()].filter((g) => g.name === appName && (!devOf[game] || g.dev === devOf[game]));
     const top = Math.max(0, ...all.map((g) => g.version || 0));
     return new Set(all.filter((g) => (g.version || 0) === top).map((g) => g.id));
   };
@@ -642,7 +685,7 @@ export function createDayDuty(o) {
         if (!dueSince.has(slot)) dueSince.set(slot, nowMs);
         const waitMs = guard.emergencyWaitMs(rank, rankCap);   // each rank its own step (#3338)
         const how = { mtpMs, committeeLeadMs: emergencyCommitteeLeadMs, seedWaitMs };
-        const plan = guard.emergencyPlan({ nowMs, day, shape: guard.dayShape(game, 900000), ...how });
+        const plan = guard.emergencyPlan({ nowMs, day, shape: lastShape || (DUTY_APPS.includes(game) ? guard.dayShape(game, 900000) : { periodMs: 900000, entryAfterStartMs: 0 }), ...how });
         emergency = { why: due.why, plan: plan.ok ? { committee: new Date(plan.committeeMs).toISOString(), firstStart: new Date(plan.firstStartMs).toISOString(), slots: plan.slots, lostMin: Math.round(plan.lostMs / 60000) } : plan.why };
         if (!emergencyGrids) emergency.off = backup ? 'a backup posts no emergency grid: the primary\'s duty does' : 'emergency grids are off: not posted';
         else if (rank < 0) emergency.off = 'this node is not in the day\'s census: not posted';
