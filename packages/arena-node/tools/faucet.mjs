@@ -256,11 +256,21 @@ const one = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}
 // players' queue that held every welcome behind it past the page's 45 s
 let adminQueue = Promise.resolve();
 const oneAdmin = (fn) => { const run = adminQueue.then(fn, fn); adminQueue = run.catch(() => {}); return run; };
-// THE REWARDS' OWN QUEUE (state audit 2026-11-12, kanban #2023): a reward's LNURL claim and the admin's pay-to-address run a payinvoice on the bounty
-// payer (lncli's 75 s, a pay-to-address 20 s more for its fetches and decode); in the players' queue every welcome waited behind it past the page's 45 s
-// and was then dropped. They share no state with a welcome; two claims of one link are kept apart by claim()'s open->paying compare-and-set
+// THE REWARDS' OWN QUEUE (state audit 2026-11-12, kanban #2023): a reward's LNURL claim and the admin's pay-to-address check the invoice and take the
+// open->paying compare-and-set here; payinvoice itself (up to 75 s) runs outside the queue (kanban #3942, audit faucet a9-1-1; same split as #3299 for
+// grant()). At most one claim runs per link (BOUNTY_CLAIMING), and a public callback whose payment surely FAILED waits BOUNTY_FAIL_COOLDOWN_MS before
+// that link is tried again, so a reporter cancelling hold invoices on his own link never holds other claims or admin payouts behind it.
 let bountyQueue = Promise.resolve();
 const oneBounty = (fn) => { const run = bountyQueue.then(fn, fn); bountyQueue = run.catch(() => {}); return run; };
+const BOUNTY_CLAIMING = new Set();
+const BOUNTY_FAILED_AT = new Map();
+const BOUNTY_FAILED_MAX = 4096;
+const BOUNTY_FAIL_COOLDOWN_MS = env.FAUCET_BOUNTY_FAIL_COOLDOWN_MS !== undefined ? Math.max(0, Number(env.FAUCET_BOUNTY_FAIL_COOLDOWN_MS) || 0) : 60000;
+const recordBountyFail = (k1, nowMs = Date.now()) => {
+  BOUNTY_FAILED_AT.delete(k1);
+  BOUNTY_FAILED_AT.set(k1, nowMs);
+  while (BOUNTY_FAILED_AT.size > BOUNTY_FAILED_MAX) BOUNTY_FAILED_AT.delete(BOUNTY_FAILED_AT.keys().next().value);
+};
 // a welcome answered again to the same caller (its address, an IPv6 /64) within this long: its first answer may never have reached the page
 const WELCOME_REISSUE_MS = 15 * 60 * 1000;
 
@@ -1059,7 +1069,13 @@ createServer((req, res) => {
           // withdraw link stays the fallback (a wallet that gives no invoice, a failed route) and is answered too
           if (b.payTo === 'link' || !FEEDBACK.addressOf(b.id) || w.reward.state !== 'open') return send(200, { ...w, lnurl, address: FEEDBACK.addressOf(b.id) });
           if (!BOUNTY_PAYER || !bountyOn()) return send(200, { ...w, lnurl, paid: { ok: false, why: 'rewards are off' } });
-          return oneBounty(async () => FEEDBACK.payToAddress(w.reward.k1, { invoiceFor: (a, sats, c) => lnAddressInvoice(a, sats, c), decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId() }))
+          const k1 = w.reward.k1;
+          if (BOUNTY_CLAIMING.has(k1)) return send(200, { ...w, lnurl, paid: { ok: false, why: 'this reward is being paid' } });
+          BOUNTY_CLAIMING.add(k1);
+          return oneBounty(async () => FEEDBACK.payToAddress(k1, { invoiceFor: (a, sats, c) => lnAddressInvoice(a, sats, c), decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId(), deferPay: true }))
+            .then((r) => (r && typeof r.pay === 'function' ? r.pay() : r))   // kanban #3942: payinvoice after the queue
+            .then((paid) => { if (paid && paid.ok) BOUNTY_FAILED_AT.delete(k1); return paid; })
+            .finally(() => BOUNTY_CLAIMING.delete(k1))
             .then((paid) => send(200, { ...w, reward: paid.reward || w.reward, lnurl: paid.ok ? null : lnurl, paid }), (e) => send(200, { ...w, lnurl, paid: { ok: false, why: e.message } })); }
         // A SEASON 2 REWARD PAYS WHAT IS PAYABLE NOW (kanban #2756, #1489 r7-faucet-3; the owner 2026-11-14, #2641): the reporter's links read again
         // and S2.payable's amount - a community bonus lost since the approval is not paid - caps the link and the address payout
@@ -1102,14 +1118,29 @@ createServer((req, res) => {
     }
     return send(404, { ok: false, why: 'no such admin door' });
   }
-  // A REWARD'S LNURL-WITHDRAW (kanban #1342, LUD-03): the request, then the callback that pays the wallet's invoice once - one at a time (oneBounty(), kanban #2023)
+  // A REWARD'S LNURL-WITHDRAW (kanban #1342, LUD-03): the request, then the callback that pays the wallet's invoice once - checked and claimed
+  // open->paying in oneBounty() (#2023), paid outside it (#3942, audit faucet a9-1-1) so a cancelled hold invoice never holds other claims or admin payouts
   { const m = /^\/lnurlw\/([0-9a-f]{64})(\/callback)?$/.exec(path);
     if (m) {
       if (!FEEDBACK || !BOUNTY_PAYER || !bountyOn()) return send(503, { status: 'ERROR', reason: 'rewards are off' });
       if (!m[2]) return send(200, FEEDBACK.withdrawRequest(m[1], { base: PUBLIC_BASE, network: BOUNTY_NETWORK }));
+      const k1 = m[1];
       const q = new URL(req.url, 'http://x').searchParams;
-      if (q.get('k1') !== m[1]) return send(200, { status: 'ERROR', reason: 'k1 does not match the link' });
-      return oneBounty(async () => FEEDBACK.claim(m[1], q.get('pr') || '', { decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId() })).then((r) => send(200, r), () => send(200, { status: 'ERROR', reason: 'try again in a minute' }));
+      if (q.get('k1') !== k1) return send(200, { status: 'ERROR', reason: 'k1 does not match the link' });
+      if (BOUNTY_CLAIMING.has(k1)) return send(200, { status: 'ERROR', reason: 'this reward is being paid' });
+      const failedAt = BOUNTY_FAILED_AT.get(k1);
+      if (failedAt != null) {
+        if (BOUNTY_FAIL_COOLDOWN_MS > 0 && Date.now() - failedAt < BOUNTY_FAIL_COOLDOWN_MS) {
+          return send(200, { status: 'ERROR', reason: 'the last payment failed: try again in a minute' });
+        }
+        BOUNTY_FAILED_AT.delete(k1);
+      }
+      BOUNTY_CLAIMING.add(k1);
+      return oneBounty(async () => FEEDBACK.claim(k1, q.get('pr') || '', { decode: bountyDecode, pay: bountyPay, network: BOUNTY_NETWORK, payer: await bountyPayerId(), deferPay: true, onFailed: () => recordBountyFail(k1) }))
+        .then((r) => (r && typeof r.pay === 'function' ? r.pay() : r))   // kanban #3942: payinvoice after the queue
+        .then((r) => { if (r && r.status === 'OK') BOUNTY_FAILED_AT.delete(k1); return r; })
+        .finally(() => BOUNTY_CLAIMING.delete(k1))
+        .then((r) => send(200, r), () => send(200, { status: 'ERROR', reason: 'try again in a minute' }));
     } }
   // A SCREENSHOT FOR A REPORT (the owner 2026-11-07): the raw image, before the report is signed; answers its SHA-256, which the report then names
   if (path === '/feedback/screenshot') {
