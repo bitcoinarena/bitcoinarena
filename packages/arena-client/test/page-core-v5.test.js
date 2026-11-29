@@ -29,7 +29,8 @@ function loader(bytesFor) {
   vm.runInContext(html.slice(i, j), ctx);
   return window;
 }
-const fileOf = (f) => readFileSync(new URL(f, T));
+// the page fetches a core from legacy/ (kanban #3996 ruling 12080 Q1: game code lies only there on the site); src/arena-ui holds it at its root
+const fileOf = (f) => readFileSync(new URL(String(f).replace(/^legacy\//, ''), T));
 
 test('each version-5 core file is the bundle pinned for it, the app\'s own bytes, with no name, ticket number or blwp', () => {
   for (const [short, hex] of Object.entries(CORES)) {
@@ -38,7 +39,7 @@ test('each version-5 core file is the bundle pinned for it, the app\'s own bytes
     assert.equal(sha(file), sha(readFileSync(new URL(`../../nextblock/dist/${name}`, import.meta.url))), `${name} is the app's dist bundle`);
     assert.doesNotMatch(file.toString('utf8'), /blwp|kanban|owner-name/i);
     assert.ok(!html.includes(`<script src="${name}"`), 'not a script tag every page load pays for');
-    assert.match(html, new RegExp(`'${hex}':\\s*\\{ file: '${name.replace('.', '\\.')}', sha256: '${sha(file)}' \\}`));
+    assert.match(html, new RegExp(`'${hex}':\\s*\\{ file: 'legacy/${name.replace('.', '\\.')}', sha256: '${sha(file)}' \\}`));
   }
 });
 
