@@ -3067,7 +3067,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           busy = true;
           const g = game(), feeBps = feeOf(g), cost = C.confirmCostSats(req, { feeBps });
           req.costSats = cost;   // what the words said it may cost: an order stakes exactly that
-          const words = C.confirmWords(req, { title: titleOf(g), outcomes: g && g.manifest && g.manifest.outcomes ? g.manifest.outcomes : [], feeBps });
+          const outcomes = g && g.manifest && Array.isArray(g.manifest.outcomes) ? g.manifest.outcomes : [];
+          // A PICK IS SHOWN BY ITS LABEL FROM THE GAME'S SIGNED TERMS (ruling 12093): one the terms do not name is not confirmed
+          if (req.kind === 'stake' && req.pick !== undefined && !(req.pick < outcomes.length)) { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: 'this game\'s signed terms name no outcome ' + req.pick })); return; }
+          const words = C.confirmWords(req, { title: titleOf(g), outcomes, feeBps });
           const done = (a) => { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ...a })); };
           const counted = (out) => { if (C.confirmAllowanceOf(store(), rid)) C.confirmAllowanceSpend(store(), rid, { kind: req.kind, sats: cost, ok: !!(out && out.ok), atMs: Date.now(), id: req.id }); };
           const result = (out) => (out && out.ok ? { ok: true, result: out.result || null } : { ok: false, why: (out && out.why) || 'not done' });
@@ -5198,22 +5201,24 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // are kept in the tab until the reveal after entry close (ARENA_GAME.reveal); the join ends 'hidden'.
       // A STAKE ASKED BY A HOSTED ROUND'S CLIENT (kanban #3978 ruling 12083 (3)): the player went to the hoster "looking" (the handoff named no
       // entry); the game asked this page's confirmation window for the entry with its choice made in the game. The entry is made here with the
-      // session key this page made and handed over, and the game's own entry bytes: today's Entry Contract carries a game's hidden choice only
-      // as its 32-byte move commitment (commit), so those are the bytes it takes - none for a plain entry, any other length is refused by name
-      // until the protocol-40 entry holds a game's fields of its own. Entry and locks go to the seats from here; the answer is ARENA_STAKE_DONE.
+      // session key this page made and handed over, and the choice only in a form the Entry Contract already has (ruling 12093, no new entry
+      // field): none (a plain entry), commit (the 32-byte commitment of a hidden move) or pick (a market's outcome index, which the window
+      // showed by its label). Entry and locks go to the seats from here; the answer is ARENA_STAKE_DONE.
       const askedStake = window.ARENA_STAKE_ASKED && window.ARENA_STAKE_ASKED.round === named.roundIdHex ? window.ARENA_STAKE_ASKED : null;
       if (askedStake) {
         window.ARENA_STAKE_ASKED = null;
         const said = (x) => { window.ARENA_STAKE_DONE = Object.assign({ round: named.roundIdHex, atMs: Date.now() }, x); };
-        const fields = ARENACLIENT.fromHex(askedStake.fields || '');
-        if (fields.length !== 0 && fields.length !== 32) { said({ ok: false, why: 'this page can enter a game\'s choice only as a 32-byte commitment until the protocol-40 entry carries a game\'s own fields (' + fields.length + ' bytes asked)' }); return; }
+        const commit = askedStake.commit !== undefined ? ARENACLIENT.fromHex(askedStake.commit) : null;
+        const askedPick = askedStake.pick !== undefined ? askedStake.pick : null;
+        if (commit && commit.length !== 32) { said({ ok: false, why: 'a commit is exactly 32 bytes (' + commit.length + ' asked)' }); return; }
+        if (commit && askedPick !== null) { said({ ok: false, why: 'a stake carries a commit or a pick, not both' }); return; }
         const entry = Object.assign(ARENACLIENT.entryFor(
           Object.assign({}, named.round, { id: ARENACLIENT.fromHex(named.roundIdHex) }), {
             seed, curve: window.ARENA_CURVE, playerPubkey: player.pubkey, playerOrder: player.order || 0, random, ...(stake ? { stake } : {}),
             ...(claimKey ? { claimKey } : {}), ...(stakeLock ? { stakeLock } : {}),
-            donationMsat: donation.donationMsat, joinTick: 0, frontendPk: pageFrontendPk(),
+            donationMsat: donation.donationMsat, joinTick: 0, frontendPk: pageFrontendPk(), ...(askedPick !== null ? { pick: askedPick } : {}),
           }), { roundId: ARENACLIENT.fromHex(named.roundIdHex), sessionPubkey: ARENACLIENT.fromHex(askedStake.session) });
-        if (fields.length === 32) entry.commit = fields;
+        if (commit) entry.commit = commit;
         let sent;
         try {
           sent = await new Promise((res, no) => { ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, onEntries: (x) => res(x) }).then((x) => res(x), no); });
@@ -6639,7 +6644,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }, 200);
     });
     window.ARENA_CONFIRM_ACTS = Object.assign(window.ARENA_CONFIRM_ACTS || {}, {
-      stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, fields: req.fields, stakeSats: req.stake }; },
+      stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
         () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }),
       order: (req, rec) => confirmJoin(req.round, () => {
         let orderIndex = 0;

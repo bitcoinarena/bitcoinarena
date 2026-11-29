@@ -34,18 +34,15 @@ test('#3978b (3) a looking handoff carries the session key and no entry; a malfo
   assert.throws(() => handoffRemember(s, { round: RID, session: '30'.repeat(48) }), /public key/);
 });
 
-test('#3978b (3) the stake request: for a looking round, its game, the session key handed over, the game\'s own bytes up to 256 opaque', () => {
+test('#3978b (3) the stake request: for a looking round, its game, the session key handed over (its choice: #3978c, ruling 12093)', () => {
   const opener = {};
   const record = { round: RID, game: GAME, entry: null, session: PUB, sent: [{ node: '22'.repeat(32), origin: 'https://n2.example', rank: 1 }], expires: 5000 };
-  const req = { type: 'arena-confirm-request', v: 1, id: 's1', round: RID, kind: 'stake', game: GAME, stake: 2500, session: PUB, fields: 'AB'.repeat(32) };
+  const req = { type: 'arena-confirm-request', v: 1, id: 's1', round: RID, kind: 'stake', game: GAME, stake: 2500, session: PUB, commit: 'AB'.repeat(32) };
   const ev = (data) => ({ data, origin: 'https://n2.example', source: opener });
   const ok = confirmCheck({ event: ev(req), opener, record, round: RID, nowMs: 1 });
   assert.equal(ok.ok, true, ok.why);
-  assert.deepEqual(ok.request, { id: 's1', kind: 'stake', round: RID, game: GAME, stake: 2500, session: PUB, fields: 'ab'.repeat(32) });
+  assert.deepEqual(ok.request, { id: 's1', kind: 'stake', round: RID, game: GAME, stake: 2500, session: PUB, commit: 'ab'.repeat(32) });
   const why = (over, rec = record) => confirmCheck({ event: ev({ ...req, ...over }), opener, record: rec, round: RID, nowMs: 1 }).why;
-  assert.match(why({ fields: 'aa'.repeat(257) }), /fields/, 'more than 256 bytes');
-  assert.match(why({ fields: 'abc' }), /fields/, 'not whole bytes');
-  assert.equal(confirmCheck({ event: ev({ ...req, fields: '' }), opener, record, round: RID, nowMs: 1 }).ok, true, 'no bytes: a plain entry');
   assert.match(why({ session: '5b'.repeat(32) }), /not the session key this page handed over/);
   assert.match(why({ game: '12'.repeat(32) }), /not the game of this round/);
   assert.match(why({}, { ...record, entry: EID }), /already made/);
@@ -127,6 +124,7 @@ test('#3978b the page: the notice\'s times, the running flag, a looking handoff,
   assert.match(html, /stake: \(req, rec\) => confirmJoin\(/);
   assert.match(html, /order: \(req, rec\) => confirmJoin\(/);
   assert.match(html, /const askedStake = window\.ARENA_STAKE_ASKED && window\.ARENA_STAKE_ASKED\.round === named\.roundIdHex/);
+  assert.doesNotMatch(html, /askedStake\.fields/, 'ruling 12093: no fields travel');
   // (6) the handoff goes in the fragment only: the page logs the hoster, never the address it navigates to
   const handoff = html.slice(html.indexOf('window.ARENA_HANDOFF = async (o) => {'), html.indexOf('// THE WAY BACK (§25B.4)'));
   assert.match(handoff, /location\.assign\(url\);/);
