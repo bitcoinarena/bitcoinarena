@@ -2925,8 +2925,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // dayEntryHex (a day round, #3986) }. Answers { ok, hoster } after navigating, or { ok: false, why }. THE HANDOFF ONLY IN THE FRAGMENT
       // (12083 (6)): the page navigates with it there and never puts it in a query, a referrer or a log line.
       const tab = () => { try { return window.sessionStorage; } catch { return null; } };
-      // `o` as below, and (kanban #3979) `clients` the manifest's client hashes, `skip` node keys passed over, `moved` { from } when the player is
-      // sent on after a navigation that did not arrive: then no notice and no question - the line of §25B.5 and the navigation at once
+      // `o` as below, and (kanban #3979) `clients` the manifest's client hashes, `skip` node keys passed over, `index` the entry's index in the
+      // round (its session key's, ruling 12096 (2)), `moved` { from } when the player came back without ?returned: then (ruling 12096 (1)) the
+      // hoster he came from is asked first - standing, he goes back to it; if not, the next rank with the line of §25B.5 - either way through the
+      // short notice with "Stay here" (2 s: the round is running)
       window.ARENA_HANDOFF = async (o) => {
         const t0 = Date.now();
         const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: o.committee, dayEntryId: o.dayEntryHex || null });
@@ -2934,8 +2936,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // THE PROBES (kanban #3979, §25B.5): per rank /identity bound to its host and a signed /hosting/ready for this round under the drawn key, for
         // a client of the manifest, each within 2 s - late, unsigned, another client or another key and the next rank is asked
         const clients = (o.clients && o.clients.length ? o.clients : [o.clientHash]).map((x) => String(x).toLowerCase());
-        const pick = await C.handoffPickHoster({ hosters, skip: o.skip || [], prove: (origin) => C.handoffProveAt(origin, { verify, fetcher: (u, x) => fetch(u, x) }),
-          ready: (x) => C.handoffReadyAt(x.origin, { round: o.roundIdHex, node: x.node, clients, verify, fetcher: (u, y) => fetch(u, y) }) });
+        const probes = { hosters, skip: o.skip || [], prove: (origin) => C.handoffProveAt(origin, { verify, fetcher: (u, x) => fetch(u, x) }),
+          ready: (x) => C.handoffReadyAt(x.origin, { round: o.roundIdHex, node: x.node, clients, verify, fetcher: (u, y) => fetch(u, y) }) };
+        const pick = o.moved ? await C.handoffWayBack({ ...probes, from: o.moved.from }) : await C.handoffPickHoster(probes);
         window.ARENA_HANDOFF_LAST = { round: o.roundIdHex, passed: pick.passed, hoster: pick.ok ? pick.hoster : null, pickMs: Date.now() - t0, moved: o.moved || null };
         if (!pick.ok) {
           console.warn('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ': ' + pick.why + ' - ' + pick.passed.map((p) => 'rank ' + p.rank + ' ' + p.node.slice(0, 8) + ': ' + p.why).join('; '));
@@ -2950,17 +2953,22 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // KEPT BEFORE THE NAVIGATION (§25B.5): that the player is in this round and where he was sent - for the result page and the confirmation page
         const was = C.handoffRecordOf(store(), o.roundIdHex);
         C.handoffRemember(store(), { round: o.roundIdHex, game: h.game, entry: h.entry, session: o.sessionPubHex || null, name: h.name, drawn: o.committee.map((c) => String(c.node).toLowerCase()), threshold: o.threshold,
+          index: Number.isSafeInteger(o.index) ? o.index : ((was && was.index) || 0), clients,
           hosters: hosters.map((x) => ({ node: x.node, endpoint: x.endpoint, origin: x.origin, rank: x.rank })),
           sent: [...((was && was.sent) || []), { node: pick.hoster.node, origin: pick.hoster.origin, rank: pick.hoster.rank, atMs: Date.now() }], expires: o.expiresMs });
         console.log('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ' hosted by node ' + pick.hoster.node.slice(0, 8) + ' (rank ' + pick.hoster.rank + ') at ' + pick.hoster.origin
           + ' after ' + (Date.now() - t0) + ' ms' + (pick.passed.length ? '; passed over: ' + pick.passed.map((p) => p.node.slice(0, 8) + ' ' + p.why).join('; ') : ''));
         if (o.moved) {
-          const line = C.handoffMovedLine(o.moved.from, pick.hoster.node);
-          card('Your hoster did not answer', [{ id: 'arena-hosted-moved', text: line }]);
-          window.ARENA_HANDOFF_LAST.movedLine = line;
-          C.handoffPendingKeep(tab(), h, { clients, threshold: o.threshold, failed: o.skip || [] });
+          const line = pick.back ? 'Your round is still hosted by node ' + pick.hoster.node.slice(0, 8) + ': back to it.' : C.handoffMovedLine(o.moved.from, pick.hoster.node);
+          window.ARENA_HANDOFF_LAST.movedLine = line; window.ARENA_HANDOFF_LAST.back = !!pick.back;
+          const times = C.handoffNoticeTimes({ running: true });
+          const said = await notice({ text: line, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : times.goNowMs, autoMs: times.autoMs });
+          window.ARENA_HANDOFF_LAST.shownMs = said.shownMs;
+          if (!said.go) { close(); return { ok: false, why: 'the player stayed on this page', stayed: true, moved: line }; }
+          // passed over on a later way back: the ones that did not answer since he last came back (none when he goes back to his own hoster)
+          C.handoffPendingKeep(tab(), h, { clients, threshold: o.threshold, failed: pick.back ? (o.skip || []).filter((k) => k !== pick.hoster.node) : [...new Set([...(o.skip || []), o.moved.from])] });
           location.assign(url);
-          return { ok: true, hoster: pick.hoster, moved: line };
+          return { ok: true, hoster: pick.hoster, moved: line, back: !!pick.back };
         }
         const text = C.handoffNotice({ drawn: o.committee.map((c) => c.node), threshold: o.threshold, hoster: pick.hoster });
         const times = C.handoffNoticeTimes({ running: !!o.running });
@@ -2977,19 +2985,33 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // button, or by opening the login page - it sends them to the next rank at once, without a question"): the tab's kept handoff of a round
       // not yet over; every hoster this page sent him to in that round is passed over
       let movingOn = false;
+      // A TAB THAT KEPT NOTHING (ruling 12096 (2)): the newest record of a round the player was sent to and did not come back from, its session
+      // key made again from the wallet (ARENA_HOSTED_SESSION_KEY) - the key whose public half the record holds; the tab's copy is a convenience
+      const rebuilt = async () => {
+        const rec = C.handoffRecordToResume(store());
+        if (!rec || !rec.session || !window.ARENA_HOSTED_SESSION_KEY) return null;
+        let k = null;
+        for (let draw = 0; draw < 64 && !k; draw++) { const x = await window.ARENA_HOSTED_SESSION_KEY(rec.round, rec.index || 0, draw); if (x && x.pubHex === rec.session) k = x; }
+        if (!k) { console.warn('[arena] #3979 round ' + rec.round.slice(0, 8) + ': this wallet does not make the session key of that entry'); return null; }
+        const last = rec.sent[rec.sent.length - 1];
+        const committee = rec.hosters.slice().sort((a, b) => a.rank - b.rank).map((x) => ({ node: x.node, endpoint: x.endpoint || '' }));
+        const h = C.handoffMake({ roundId: rec.round, entryId: rec.entry || null, gameId: rec.game, clientHash: (rec.clients || [])[0], sessionKeyPkcs8: k.pkcs8Hex, committee, name: rec.name || '',
+          hoster: { node: last.node, rank: last.rank }, expiresMs: rec.expires, back: C.handoffBackOf(location) });
+        return { handoff: h, clients: rec.clients || [], threshold: rec.threshold || 0, failed: [], rebuilt: true };
+      };
       const moveOn = async () => {
         if (movingOn) return;
-        const p = C.handoffPendingOf(tab());
-        if (!p) return;
         movingOn = true;
         try {
+          const p = C.handoffPendingOf(tab()) || await rebuilt();
+          if (!p) return;
           const h = p.handoff, rec = C.handoffRecordOf(store(), h.round);
-          // passed over: this hoster, and the ones before it that did not answer since the player last came back (not every hoster of the round)
-          const skip = [...new Set([...(p.failed || []), h.hoster])];
-          console.log('[arena] #3979 back without a result from round ' + h.round.slice(0, 8) + ' (sent to ' + skip.map((k) => k.slice(0, 8)).join(', ') + '): the next rank');
+          // passed over if his own hoster does not stand: the ones that did not answer since the player last came back (not every hoster of the round)
+          const skip = [...new Set(p.failed || [])].filter((k) => k !== h.hoster);
+          console.log('[arena] #3979 back without a result from round ' + h.round.slice(0, 8) + (p.rebuilt ? ' (handoff made again from the wallet)' : '') + ': asking node ' + h.hoster.slice(0, 8) + ' first');
           await window.ARENA_HANDOFF({ roundIdHex: h.round, entryIdHex: h.entry, gameId: h.game, clientHash: h.client, clients: p.clients, sessionKeyPkcs8: h.session, sessionPubHex: (rec && rec.session) || null,
             committee: h.committee.map((c) => ({ node: c.node, endpoint: c.endpoint || null })), threshold: p.threshold || (rec && rec.threshold) || 0, name: h.name, expiresMs: h.expires,
-            skip, moved: { from: h.hoster } });
+            index: (rec && rec.index) || 0, skip, moved: { from: h.hoster } });
         } catch (e) { console.error('[arena] #3979 moving on: ' + (e && e.message ? e.message : e)); } finally { movingOn = false; }
       };
       window.ARENA_HOSTED_MOVE_ON = moveOn;
@@ -2999,20 +3021,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const returned = async (rid) => {
         C.handoffPendingDone(tab(), rid);
         const rec = C.handoffRecordOf(store(), rid);
+        // THE HOSTERS THE GAME SAYS IT USED (ruling 12096 (3)): ?via=, a key only of the round's committee; the game's word, shown as such
+        const reported = rec ? C.handoffReturnedVia(location.search, (rec.hosters || []).map((x) => x.node)) : [];
+        if (rec && !rec.returned) { try { C.handoffRemember(store(), { ...rec, returned: Date.now() }); } catch (e) { /* the record stays as it was */ } }
         // THE ADDRESS KEEPS ?returned UNTIL THE PLAYER CLOSES THE CARD (measured in Chrome: a reload of the page in the meantime - a phrase lock taken
         // by the confirmation window - came back without it, and the result was never shown)
-        const unname = () => { const q = new URLSearchParams(location.search); q.delete('returned'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q.toString() : '')); };
+        const unname = () => { const q = new URLSearchParams(location.search); q.delete('returned'); q.delete('via'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q.toString() : '')); };
         if (!rec) { unname(); console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', which this page sent nobody to'); return; }
         console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', hosted by ' + (rec.sent || []).map((x) => x.node.slice(0, 8)).join(', then '));
-        card('Back from your round', [{ id: 'arena-hosted-result', text: 'Reading the result the round\'s nodes signed …' }, { id: 'arena-hosted-line', text: C.handoffResultLine({ signers: [], hosters: rec.sent }) }],
+        card('Back from your round', [{ id: 'arena-hosted-result', text: 'Reading the result the round\'s nodes signed …' }, { id: 'arena-hosted-line', text: C.handoffResultLine({ signers: [], hosters: rec.sent, reported }) }],
           [{ label: 'Close', id: 'arena-hosted-close', onclick: () => { unname(); close(); } }]);
         const committee = (rec.hosters || []).filter((x) => x.endpoint).map((x) => ({ node: x.node, endpoint: window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(x.endpoint) : x.endpoint }));
         const got = rec.entry ? await C.handoffSignedResult({ roundId: rid, entryId: rec.entry, committee, verify }) : { ok: false, why: 'no entry kept for that round' };
-        window.ARENA_HANDOFF_RETURNED = { round: rid, got, sent: rec.sent };
+        window.ARENA_HANDOFF_RETURNED = { round: rid, got, sent: rec.sent, reported };
         const res = document.getElementById('arena-hosted-result'), line = document.getElementById('arena-hosted-line');
         if (res) res.textContent = got.ok ? (got.final ? 'Result: ' : 'Result so far (' + got.signers.length + ' of ' + got.needed + ' nodes signed): ') + String(got.outcome).toLowerCase() + ', score ' + got.score
           : 'No signed result yet: ' + got.why + '. It is read again when you open this round.';
-        if (line) line.textContent = C.handoffResultLine({ signers: got.ok ? got.signers : [], hosters: rec.sent });
+        if (line) line.textContent = C.handoffResultLine({ signers: got.ok ? got.signers : [], hosters: rec.sent, reported });
       };
 
       // THE CONFIRMATION PAGE (§25B.4): ?confirm=<round>, opened by the game from the hoster's page. A request is taken only from this window's
@@ -4260,6 +4285,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const x = (await crypto.subtle.exportKey('jwk', priv)).x;
       const pub = Uint8Array.from(atob(x.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (x.length % 4)) % 4)), (c) => c.charCodeAt(0));
       return { pkcs8Hex: ARENACLIENT.toHex(pkcs8), pub };
+    };
+    // THE SESSION KEY OF A HOSTED ROUND, FROM THE WALLET (kanban #3979 ruling 12096 (2)): taggedHash("ARENA/v1/HostedSession", seed || round id ||
+    // entry index) - the same in every tab and device of the wallet, so one that kept nothing makes the handoff again. `draw` > 0 only for a
+    // shared world's free place (keyOnFreeSlot). Answers { pkcs8Hex, pub, pubHex, priv } or null (no seed, or no Ed25519 in this browser).
+    window.ARENA_HOSTED_SESSION_KEY = async function hostedSessionKey(roundIdHex, index = 0, draw = 0) {
+      try {
+        // the tab's seed as it holds it - read, never minted here (a tab without one makes no key: it holds no wallet)
+        const seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: () => null });
+        const pkcs8 = ARENACLIENT.fromHex(ARENACLIENT.handoffSessionPkcs8(ARENACLIENT.handoffSessionSecret(seed, roundIdHex, index, draw)));
+        const priv = await crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, true, ['sign']);
+        const x = (await crypto.subtle.exportKey('jwk', priv)).x;
+        const pub = Uint8Array.from(atob(x.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (x.length % 4)) % 4)), (c) => c.charCodeAt(0));
+        return { pkcs8Hex: ARENACLIENT.toHex(pkcs8), pub, pubHex: ARENACLIENT.toHex(pub), priv };
+      } catch { return null; }
     };
     async function joinTheRoundIfOneWasNamed() {
       if (typeof ARENACLIENT === 'undefined') return;
@@ -6458,8 +6497,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(roundIdHex) : null) || window.ARENA_NODES || [];
       // A SHARED WORLD'S FREE SLOT (kanban #3980): in a round of one world (Next Block's), the session key places the player in that world, so
       // it is made as the in-page bridge made it - again until its slot is one no entry of the round holds (keyOnFreeSlot); any other round: one key
-      const makeKey = async () => { const p = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-        return { pair: p, raw: new Uint8Array(await crypto.subtle.exportKey('raw', p.publicKey)), pkcs8: new Uint8Array(await crypto.subtle.exportKey('pkcs8', p.privateKey)) }; };
+      // FROM THE WALLET (ruling 12096 (2)): entry index 0 (a day round's attempt index once #3986 hands it), a new draw per try of keyOnFreeSlot
+      let draw = 0;
+      const makeKey = async () => { const k = await window.ARENA_HOSTED_SESSION_KEY(roundIdHex, 0, draw++);
+        if (!k) throw new Error('this page cannot make the round\'s session key from the wallet (this tab holds none, or this browser has no Ed25519)');
+        return { pair: { privateKey: k.priv }, raw: k.pub, pkcs8: ARENACLIENT.fromHex(k.pkcs8Hex) }; };
       const made = ARENACLIENT.keyOnFreeSlot ? await ARENACLIENT.keyOnFreeSlot({ makeKey, entry: entry0, contract: round, nodes }) : await makeKey();
       const pair = made.pair, sessionPubkey = made.raw, sessionKeyPkcs8 = ARENACLIENT.toHex(made.pkcs8);
       const entry = Object.assign({}, entry0, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey });
@@ -6491,9 +6533,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       round = round || window.ARENA_ROUND;
       if (!round) throw new Error('this page holds no round of that id');
       const nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(roundIdHex) : null) || window.ARENA_NODES || [];
-      const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-      const sessionPubkey = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
-      const sessionKeyPkcs8 = ARENACLIENT.toHex(new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey)));
+      const k = await window.ARENA_HOSTED_SESSION_KEY(roundIdHex, 0, 0);   // from the wallet (ruling 12096 (2))
+      if (!k) throw new Error('this page cannot make the round\'s session key from the wallet (this tab holds none, or this browser has no Ed25519)');
+      const sessionPubkey = k.pub, sessionKeyPkcs8 = k.pkcs8Hex;
       const committee = await window.ARENA_HOSTED_COMMITTEE(roundIdHex, round, nodes);
       const game = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === ARENACLIENT.toHex(round.gameId)) || null;
       const clients = (game && game.manifest && Array.isArray(game.manifest.clients) ? game.manifest.clients : []).map((x) => (typeof x === 'string' ? x.toLowerCase() : ARENACLIENT.toHex(x))).sort();

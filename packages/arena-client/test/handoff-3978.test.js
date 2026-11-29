@@ -111,7 +111,7 @@ test('#3978 the page navigates to <hoster origin>/play/<round>#<handoff>; the wa
   assert.throws(() => handoffPlayUrl('wss://shared.example/guardian-3', h), /cannot host/);
   assert.equal(handoffBackOf({ href: 'https://login.example/app/index.html?game=rps&x=1#f' }), 'https://login.example/app/index.html');
   assert.equal(handoffBackOf('file:///Users/p/arena/index.html?x=1'), 'file:///Users/p/arena/index.html');
-  assert.equal(handoffReturnUrl(h), `https://login.example/app/?returned=${RID}`);
+  assert.equal(handoffReturnUrl(h), `https://login.example/app/?returned=${RID}&via=${h.hoster}`);   // #3979 ruling 12096 (3): the hoster it comes back from
   assert.equal(handoffReturned(`?returned=${RID.toUpperCase()}&x=1`), RID);
   assert.equal(handoffReturned('?returned=12'), null);
   assert.equal(confirmUrl(h), `https://login.example/app/?confirm=${RID}`);
