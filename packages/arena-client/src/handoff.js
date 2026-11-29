@@ -200,6 +200,46 @@ export async function handoffPickHoster({ hosters, prove, ready = null, skip = [
   return { ok: false, why: 'no node of this round\'s committee proves its key at an address of its own and stands ready: the round is not played through anyone else (§25B.5)', passed };
 }
 
+/**
+ * BACK ON THE LOGIN PAGE WITHOUT ?returned (kanban #3979 ruling 12096 (1)): "without a question" meant: do not make the player choose a node,
+ * not: leave a node that works. The hoster he came from (`from`, a node key) is asked first - identity bound to its host and /hosting/ready,
+ * as every rank is; standing, he goes back to it ({ ok, hoster, back: true }). If not, the next rank as handoffPickHoster gives it, with `from`
+ * and `skip` passed over ({ ok, hoster, back: false, passed }) - or { ok: false, why, passed }.
+ */
+export async function handoffWayBack({ hosters, from, prove, ready = null, skip = [], limit = 7 }) {
+  const f = handoffHex(from, 32);
+  const own = (hosters || []).find((h) => h && h.node === f);
+  const first = own ? await handoffPickHoster({ hosters: [own], prove, ready, limit: 1 }) : { ok: false, passed: [] };
+  if (first.ok) return { ok: true, hoster: first.hoster, back: true, passed: [] };
+  const next = await handoffPickHoster({ hosters, prove, ready, skip: [...new Set([...(skip || []), ...(f ? [f] : [])])], limit });
+  return next.ok ? { ...next, back: false } : next;
+}
+
+// ------------------------------------------------------------ the hosted session key (kanban #3979 ruling 12096 (2))
+
+/** The tag the hosted session key is made under (BIP-340 tagged hash). */
+export const HANDOFF_SESSION_TAG = 'ARENA/v1/HostedSession';
+const handoffU32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, Number(n) >>> 0, false); return b; };
+/**
+ * THE SECRET OF A HOSTED ROUND'S SESSION KEY, FROM THE WALLET (ruling 12096 (2)): taggedHash("ARENA/v1/HostedSession", seed || round id ||
+ * index), index (4 bytes big-endian) the entry's index in the round - a day round's attempt index, 0 otherwise. Every tab and device holding
+ * the wallet makes the same key, so a crashed tab, a second tab or another device rebuilds the handoff and goes on with the same entry; the
+ * key in the entry is the same kind as before (an Ed25519 key), nothing changes for a seat. `draw` > 0 only for a shared world whose first
+ * key lands on a place another entry holds (keyOnFreeSlot, #828): its 4 bytes follow the index, so draw 0 is exactly the ruled bytes.
+ * Answers the 32 secret bytes (the Ed25519 seed of the key).
+ */
+export function handoffSessionSecret(seed, roundId, index = 0, draw = 0) {
+  const sd = seed instanceof Uint8Array ? seed : fromHex(String(seed || ''));
+  const rid = roundId instanceof Uint8Array ? toHex(roundId) : handoffHex(roundId, 32);
+  if (!sd.length) throw new Error('a hosted session key is made from the wallet seed');
+  if (!rid) throw new Error('a hosted session key names its round');
+  if (!(Number.isSafeInteger(index) && index >= 0 && index <= 0xffffffff)) throw new Error('an entry index is a whole number');
+  if (!(Number.isSafeInteger(draw) && draw >= 0 && draw <= 0xffffffff)) throw new Error('a draw is a whole number');
+  return taggedHash(HANDOFF_SESSION_TAG, new Uint8Array([...sd, ...fromHex(rid), ...handoffU32(index), ...(draw ? handoffU32(draw) : [])]));
+}
+/** The PKCS#8 bytes (hex) of an Ed25519 private key with that secret - what a handoff carries and WebCrypto imports. */
+export const handoffSessionPkcs8 = (secret) => `302e020100300506032b657004220420${toHex(secret)}`;
+
 /** The page's own check of a hoster's address: GET /identity?nonce= at `origin`, bound to that host (kanban #3800); the key (64 hex) or null. */
 export const handoffProveAt = (origin, { verify, fetcher = fetch, ms = HANDOFF_PROBE_MS } = {}) => provenKeyAt(origin, { verify, fetcher, ms, bound: true });
 
@@ -287,11 +327,27 @@ export function handoffBackOf(loc) {
   return `${u.origin === 'null' ? `${u.protocol}//` : u.origin}${u.pathname}`;
 }
 
-/** THE WAY BACK (§25B.4): the login page the handoff named, with the round id - <back>?returned=<round>. */
-export function handoffReturnUrl(h) {
+/**
+ * THE WAY BACK (§25B.4): the login page the handoff named, with the round id - <back>?returned=<round>&via=<node>[,<node>...] (kanban #3979
+ * ruling 12096 (3)): the hosters the game used, in the order used; `via` defaults to the handoff's own hoster (the one it comes back from).
+ */
+export function handoffReturnUrl(h, { via } = {}) {
   const c = handoffCheck(h);
   if (!c.ok) throw new Error(c.why);
-  return `${h.back}?returned=${h.round}`;
+  const keys = (via === undefined ? [h.hoster] : via || []).map((k) => handoffHex(k, 32)).filter(Boolean).slice(0, 16);
+  return `${h.back}?returned=${h.round}${keys.length ? `&via=${keys.join(',')}` : ''}`;
+}
+
+/**
+ * THE HOSTERS THE GAME SAYS IT USED (ruling 12096 (3)): ?via= of a returning address, each key taken only if it is of the round's committee
+ * (`committee` node keys), in the order given, once each. It is the hosted client's word: shown marked as such, never as verified, deciding nothing.
+ */
+export function handoffReturnedVia(search, committee = []) {
+  let q; try { q = new URLSearchParams(String(search || '').replace(/^\?/, '')); } catch { return []; }
+  const members = new Set((committee || []).map((k) => handoffHex(k, 32)).filter(Boolean));
+  const out = [];
+  for (const k of String(q.get('via') || '').split(',').slice(0, 16)) { const x = handoffHex(k, 32); if (x && members.has(x) && !out.includes(x)) out.push(x); }
+  return out;
 }
 
 /** The round a returning address names (?returned=<64 hex>), or null. */
@@ -313,11 +369,16 @@ export function handoffNotice({ drawn, threshold, hoster }) {
   return `This round is operated by nodes ${ids.join(', ')} (${of} sign every result)\nand hosted by node ${handoffShort(hoster.node)} at ${handoffHostOf(hoster.origin)}.`;
 }
 
-/** THE LINE ON THE RESULT PAGE (§25B.1): the nodes whose signatures the result carries, and every hoster the player was sent to. */
-export function handoffResultLine({ signers, hosters }) {
+/**
+ * THE LINE ON THE RESULT PAGE (§25B.1): the nodes whose signatures the result carries, every hoster the player was sent to, and (ruling 12096
+ * (3)) `reported` the hosters the game says it used (handoffReturnedVia), marked as the game's word.
+ */
+export function handoffResultLine({ signers, hosters, reported = [] }) {
   const s = (signers || []).map(handoffShort);
   const h = (hosters || []).map((x) => `node ${handoffShort(x.node)} at ${handoffHostOf(x.origin)}`);
-  return `This result is signed by nodes ${s.length ? s.join(', ') : '(none yet)'}${h.length ? `; the round was hosted by ${h.join(', then ')}` : ''}.`;
+  const r = (reported || []).map(handoffShort);
+  return `This result is signed by nodes ${s.length ? s.join(', ') : '(none yet)'}${h.length ? `; the round was hosted by ${h.join(', then ')}` : ''}`
+    + `${r.length ? `; reported by the game, not verified: hosted by node ${r.join(', then ')}` : ''}.`;
 }
 
 /**
@@ -369,13 +430,25 @@ export function handoffRemember(store, rec) {
   const round = handoffHex(rec && rec.round, 32);
   if (!round) throw new Error('a handoff record names its round');
   if (rec.session !== undefined && rec.session !== null && !handoffHex(rec.session, 32)) throw new Error('a handoff record keeps the session\'s public key (32 bytes) and nothing else of it');
-  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name'];
+  // index: the entry's index in the round (its session key's, ruling 12096 (2)); clients: the manifest's client hashes; returned: when the
+  // player came back with ?returned (a new tab then has nothing to move on)
+  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name', 'index', 'clients', 'returned'];
   const extra = Object.keys(rec).filter((k) => !allowed.includes(k));
   if (extra.length) throw new Error(`a handoff record keeps no ${extra.join(', ')}`);
   const all = handoffReadAll(store).filter((r) => r && r.round !== round);
   all.push({ ...rec, round });
   try { store.setItem(HANDOFF_STORE_KEY, JSON.stringify(all.slice(-HANDOFF_KEEP))); } catch { /* the page's storage is full or gone */ }
   return rec;
+}
+
+/**
+ * A ROUND TO GO ON WITH IN A TAB THAT KEPT NOTHING (ruling 12096 (2): a crashed tab, a second tab, another device of the same browser's
+ * records): the newest record this page sent the player somewhere for, whose round is not over and which he did not come back from. Or null.
+ */
+export function handoffRecordToResume(store, { nowMs = Date.now() } = {}) {
+  const live = handoffReadAll(store).filter((r) => r && handoffHex(r.round, 32) && !r.returned && Array.isArray(r.sent) && r.sent.length
+    && Array.isArray(r.hosters) && r.hosters.length && Number(nowMs) <= Number(r.expires));
+  return live.sort((a, b) => Math.max(...b.sent.map((x) => Number(x.atMs) || 0)) - Math.max(...a.sent.map((x) => Number(x.atMs) || 0)))[0] || null;
 }
 
 /** The record of a round's handoff, or null. */
