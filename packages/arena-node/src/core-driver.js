@@ -59,16 +59,19 @@ function readMeta() {
 /** A RUN'S START OPTIONS: its length, the unlocks of the items its entry plays with only when it names some, and its place in a
  * shared world only when it has one (kanban #828) - so a core that sells nothing is started exactly as before, and a core older
  * than the slot never reads it. */
-const startOptions = (runTicks, items, slot) => ({ runTicks, ...(Array.isArray(items) && items.length ? { items } : {}), ...(Number.isInteger(slot) ? { slot } : {}) });
+// AND THE ROUND'S LEVEL only when it names one (kanban #3987: Orange Pill Run's day candles and level seed, the round's attested value) -
+// a core that plays no level is started exactly as before.
+const startOptions = (runTicks, items, slot, level) => ({ runTicks, ...(Array.isArray(items) && items.length ? { items } : {}), ...(Number.isInteger(slot) ? { slot } : {}),
+  ...(level !== undefined && level !== null ? { level } : {}) });
 
 /** REPLAY ONE RUN: the loop replay.js describes, here and nowhere else. The node checked the transcript before. */
 // `hashAt` [tick]: the state hash at each, clamped to the run (kanban #1383: an AUDIT's tick hash takes the state at min(t, the run's last tick))
-function replay({ seedWord, config, runTicks, items, slot, start, words, events: ev, marks, pictures, hashAt = [] }) {
+function replay({ seedWord, config, runTicks, items, slot, level, start, words, events: ev, marks, pictures, hashAt = [] }) {
   const want = new Map(marks);
   const wanted = new Set(pictures);
   const taken = [];
   const events = A.eventsOf(ev);
-  const st = A.start(seedWord, config, startOptions(runTicks, items, slot));
+  const st = A.start(seedWord, config, startOptions(runTicks, items, slot, level));
   let checked = 0;
   let divergedAt = null;
   const atStart = want.get(start);
@@ -88,13 +91,14 @@ function replay({ seedWord, config, runTicks, items, slot, start, words, events:
     }
   }
   const ran = A.result(st);
-  return { outcome: ran.outcome, score: ran.score, heat: ran.heat, stateHash: A.stateHash(st), taken, count: events.count, checked, divergedAt, hashes, last };
+  // kanban #3987: a core's bot score (Orange Pill Run's, §25A.8 "a rule of the core, replayed") comes back beside its score when it has one
+  return { outcome: ran.outcome, score: ran.score, heat: ran.heat, ...(ran.bot !== undefined ? { bot: ran.bot } : {}), stateHash: A.stateHash(st), taken, count: events.count, checked, divergedAt, hashes, last };
 }
 
 /** THE WARM GHOST: a run kept here and stepped forward a slice at a time; the node holds only its number. */
-function open({ seedWord, config, runTicks, items, slot }) {
+function open({ seedWord, config, runTicks, items, slot, level }) {
   const id = nextId++;
-  states.set(id, A.start(seedWord, config, startOptions(runTicks, items, slot)));
+  states.set(id, A.start(seedWord, config, startOptions(runTicks, items, slot, level)));
   return id;
 }
 function pose(id) {

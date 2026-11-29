@@ -1,0 +1,392 @@
+{
+"note": "kanban #3987: the old service (worktree-health-199 before #3987: opr-service.mjs runSignals of the played presses, opr-botscore.mjs runFeatures and scoreRun) on every recorded run",
+"runs": [
+{
+"name": "test-4 h1 #0",
+"steps": 1972,
+"total": 194,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h1 #1",
+"steps": 1811,
+"total": 602,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h1 #2",
+"steps": 1743,
+"total": 261,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h1 #3",
+"steps": 2484,
+"total": 252,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h1 #4",
+"steps": 1483,
+"total": 521,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h2 #5",
+"steps": 2710,
+"total": 243,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h2 #6",
+"steps": 2363,
+"total": 209,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h2 #7",
+"steps": 3178,
+"total": 242,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h1 #8",
+"steps": 1527,
+"total": 451,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h2 #9",
+"steps": 4153,
+"total": 262,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h2 #10",
+"steps": 1702,
+"total": 351,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h2 #11",
+"steps": 3182,
+"total": 247,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h1 #12",
+"steps": 2302,
+"total": 274,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h1 #13",
+"steps": 3010,
+"total": 298,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h1 #14",
+"steps": 1674,
+"total": 382,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h3 #15",
+"steps": 2748,
+"total": 242,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h3 #16",
+"steps": 1401,
+"total": 797,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-4 h3 #17",
+"steps": 1647,
+"total": 463,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-5 h3 #0",
+"steps": 3376,
+"total": 208,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-5 h3 #1",
+"steps": 1778,
+"total": 413,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-5 h4 #2",
+"steps": 5455,
+"total": 198,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-5 h5 #3",
+"steps": 1857,
+"total": 337,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-5 h5 #4",
+"steps": 1993,
+"total": 213,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "test-5 h5 #5",
+"steps": 1912,
+"total": 298,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "searched run of test-5",
+"steps": 1385,
+"total": 954,
+"finished": true,
+"bot": {
+"score": 0,
+"reasons": []
+}
+},
+{
+"name": "scripted player opr-1",
+"steps": 1424,
+"total": 255,
+"finished": true,
+"bot": {
+"score": 90,
+"reasons": [
+{
+"points": 55,
+"why": "inhumanly precise: 60 % of 25 hazards answered on the exact step"
+},
+{
+"points": 35,
+"why": "every press held exactly as long (28 presses)"
+}
+]
+}
+},
+{
+"name": "scripted player opr-2",
+"steps": 2021,
+"total": 235,
+"finished": true,
+"bot": {
+"score": 90,
+"reasons": [
+{
+"points": 55,
+"why": "inhumanly precise: 62 % of 34 hazards answered on the exact step"
+},
+{
+"points": 35,
+"why": "every press held exactly as long (45 presses)"
+}
+]
+}
+},
+{
+"name": "scripted player opr-3",
+"steps": 3697,
+"total": 216,
+"finished": true,
+"bot": {
+"score": 90,
+"reasons": [
+{
+"points": 55,
+"why": "inhumanly precise: 62 % of 55 hazards answered on the exact step"
+},
+{
+"points": 35,
+"why": "every press held exactly as long (83 presses)"
+}
+]
+}
+},
+{
+"name": "scripted player opr-4",
+"steps": 3558,
+"total": 216,
+"finished": true,
+"bot": {
+"score": 90,
+"reasons": [
+{
+"points": 55,
+"why": "inhumanly precise: 60 % of 53 hazards answered on the exact step"
+},
+{
+"points": 35,
+"why": "every press held exactly as long (81 presses)"
+}
+]
+}
+},
+{
+"name": "scripted player opr-5",
+"steps": 1926,
+"total": 214,
+"finished": true,
+"bot": {
+"score": 90,
+"reasons": [
+{
+"points": 55,
+"why": "inhumanly precise: 52 % of 33 hazards answered on the exact step"
+},
+{
+"points": 35,
+"why": "every press held exactly as long (40 presses)"
+}
+]
+}
+},
+{
+"name": "scripted player opr-6",
+"steps": 2216,
+"total": 219,
+"finished": true,
+"bot": {
+"score": 90,
+"reasons": [
+{
+"points": 55,
+"why": "inhumanly precise: 53 % of 36 hazards answered on the exact step"
+},
+{
+"points": 35,
+"why": "every press held exactly as long (44 presses)"
+}
+]
+}
+},
+{
+"name": "grid script opr-6",
+"steps": 8280,
+"total": 68,
+"finished": false,
+"bot": {
+"score": 100,
+"reasons": [
+{
+"points": 75,
+"why": "inhumanly precise: 100 % of the press steps on a 8-step grid"
+},
+{
+"points": 35,
+"why": "every press held exactly as long (124 presses)"
+},
+{
+"points": 25,
+"why": "presses at machine-regular intervals"
+}
+]
+}
+}
+]
+}
