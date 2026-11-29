@@ -7,14 +7,33 @@
 // the list, never a path the list does not name, and an HTML file with "content-disposition: attachment", so a browser that navigates to it
 // downloads it instead of running the app at the node's origin (a fetch, which is how every check reads it, gets the same bytes).
 //
-// PAGE-SHA256SUMS (§24C.2): line 1 "arena-page-hashes/1"; line 2 "csp <header>"; then "<sha256 hex>  <size>  <path>" per file, sorted by
+// PAGE-SHA256SUMS (§24C.2): line 1 "arena-page-hashes/1"; line 2 "csp <policy>"; then "<sha256 hex>  <size>  <path>" per file, sorted by
 // path. The bundle id is the SHA-256 of the file's bytes.
+//
+// TWO POLICIES WHILE LEGACY CLIENTS EXIST (kanban #3996 rulings 12080 Q1/Q2/Q4, as amended by #3978's 12083 (1), comment 12084): the
+// in-page clients of the frozen legacy game ids (#3967) - the only game code a bundle may carry - are listed under the path prefix
+// "legacy/", and a list that has any carries line 3 "csp-legacy <policy>" (and only then). "csp" is the strict policy of the entry
+// documents - the verify page above all: no 'unsafe-eval', no blob: script, no 'unsafe-hashes', inline code by hash only. "csp-legacy" is
+// the policy of the documents under legacy/ and of the app document (index.html, the app frame) for exactly as long as legacy/ exists; the
+// first release after protocol 40 is the only version written drops both. Neither line carries frame-ancestors: every entry document
+// carries its policy as a <meta http-equiv="Content-Security-Policy"> first in its <head> (inside the hashed bytes), which cannot forbid
+// framing; a place that sends headers (a node's /app/) sends the same policy with frame-ancestors 'none' added (policyHeaderOf).
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync, createReadStream } from 'node:fs';
 import { join } from 'node:path';
+import { isCompressedPoint } from '../../arena-protocol/src/point.js';
 
 export const PAGE_HASHES_FILE = 'PAGE-SHA256SUMS';
 export const PAGE_HASHES_HEAD = 'arena-page-hashes/1';
+export const LEGACY_PREFIX = 'legacy/';
+// THE MAIN PLACE (kanban #3996 ruling 12080 Q5, name fixed in card comment 12085): the GitHub organisation arena-verify, which holds the
+// login page and nothing else - the first place of a release's PAGE-POINTER, and where a node's /app-config.json finds the checker
+// (verify.html#check) when arena.conf names no other copy
+export const MAIN_PLACE = 'https://arena-verify.github.io/';
+export const MAIN_CHECKER = `${MAIN_PLACE}verify.html#check`;
+/** The app document: it runs the legacy clients, so it carries csp-legacy for as long as the list has legacy/ (ruling 12083 (1)). */
+export const APP_DOCUMENT = 'index.html';
+export const isLegacyPath = (path) => String(path).startsWith(LEGACY_PREFIX);
 const FILES_MOST = 4096, PATH_MOST = 256, LIST_BYTES_MOST = 1048576;
 const PATH_RE = /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/;
 
@@ -36,23 +55,39 @@ export function parsePageHashes(bytes) {
   const lines = text.split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
   if (lines[0] !== PAGE_HASHES_HEAD) throw new Error(`line 1 is not "${PAGE_HASHES_HEAD}"`);
-  if (!lines[1] || !lines[1].startsWith('csp ') || lines[1].length < 5 || /[\r\0]/.test(lines[1])) throw new Error('line 2 is not "csp <header>"');
+  if (!lines[1] || !lines[1].startsWith('csp ') || lines[1].length < 5 || /[\r\0]/.test(lines[1])) throw new Error('line 2 is not "csp <policy>"');
   const csp = lines[1].slice(4);
+  const hasLegacyLine = !!lines[2] && lines[2].startsWith('csp-legacy ');
+  if (hasLegacyLine && (lines[2].length < 12 || /[\r\0]/.test(lines[2]))) throw new Error('line 3 is not "csp-legacy <policy>"');
+  const cspLegacy = hasLegacyLine ? lines[2].slice(11) : null;
+  const first = hasLegacyLine ? 3 : 2;
   const files = new Map();
   let last = null;
-  for (const [i, line] of lines.slice(2).entries()) {
+  for (const [i, line] of lines.slice(first).entries()) {
+    const n = i + first + 1;
     const m = /^([0-9a-f]{64}) {2}(0|[1-9][0-9]{0,11}) {2}(.+)$/.exec(line);
-    if (!m) throw new Error(`line ${i + 3} is not "<sha256 hex>  <size>  <path>"`);
+    if (!m) throw new Error(`line ${n} is not "<sha256 hex>  <size>  <path>"`);
     const path = m[3];
-    if (path.length > PATH_MOST || !PATH_RE.test(path) || path.split('/').some((p) => p === '.' || p === '..')) throw new Error(`line ${i + 3}: ${JSON.stringify(path.slice(0, 64))} is not a bundle path`);
-    if (last !== null && !(last < path)) throw new Error(`line ${i + 3}: the paths are not sorted, each once`);
+    if (path.length > PATH_MOST || !PATH_RE.test(path) || path.split('/').some((p) => p === '.' || p === '..')) throw new Error(`line ${n}: ${JSON.stringify(path.slice(0, 64))} is not a bundle path`);
+    if (last !== null && !(last < path)) throw new Error(`line ${n}: the paths are not sorted, each once`);
     last = path;
     files.set(path, { sha256: m[1], size: Number(m[2]) });
   }
   if (!files.size) throw new Error('the list names no file');
   if (files.size > FILES_MOST) throw new Error(`the list names over ${FILES_MOST} files`);
-  return { csp, files };
+  const legacy = [...files.keys()].some(isLegacyPath);
+  if (legacy && cspLegacy === null) throw new Error(`the list names files under ${LEGACY_PREFIX} and has no "csp-legacy <policy>" line 3`);
+  if (!legacy && cspLegacy !== null) throw new Error(`the list has a csp-legacy line and names no file under ${LEGACY_PREFIX}: the loose policy ends with them`);
+  return { csp, cspLegacy, files };
 }
+
+/** The policy a listed document carries (its meta and, at a place that sends headers, its header without frame-ancestors). */
+export function policyOf({ csp, cspLegacy }, path) {
+  if (cspLegacy && (isLegacyPath(path) || path === APP_DOCUMENT)) return cspLegacy;
+  return csp;
+}
+/** The content-security-policy header a place that can send one sends with a listed file: its policy, frame-ancestors 'none' added. */
+export const policyHeaderOf = (list, path) => `${policyOf(list, path)}; frame-ancestors 'none'`;
 
 const sha256File = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
 
@@ -73,8 +108,8 @@ export function appBundle(dir) {
     if (kept && keptStamp === stamp) return kept;
     try {
       const bytes = readFileSync(listPath);
-      const { csp, files } = parsePageHashes(bytes);
-      kept = { ok: true, bundle: createHash('sha256').update(bytes).digest('hex'), csp, files, dir, list: bytes };
+      const { csp, cspLegacy, files } = parsePageHashes(bytes);
+      kept = { ok: true, bundle: createHash('sha256').update(bytes).digest('hex'), csp, cspLegacy, files, dir, list: bytes };
     } catch (e) { kept = { ok: false, why: `this node's ${PAGE_HASHES_FILE} is not one: ${e.message}` }; }
     keptStamp = stamp; checked.clear();
     return kept;
@@ -94,17 +129,17 @@ export function appBundle(dir) {
       c = { stamp, ok }; checked.set(path, c);
     }
     if (!c.ok) return { ok: false, status: 503, why: `this node's ${path} does not match its line in ${PAGE_HASHES_FILE}: not served` };
-    return { ok: true, abs, size: want.size, sha256: want.sha256, type: contentTypeOf(path), csp: h.csp, bundle: h.bundle };
+    return { ok: true, abs, size: want.size, sha256: want.sha256, type: contentTypeOf(path), csp: policyHeaderOf(h, path), bundle: h.bundle };
   };
   return { held, file, stream: (abs) => createReadStream(abs) };
 }
 
-/** PAGE-SHA256SUMS written (§24C.2): the csp line, then each file's line sorted by path (byte order). Round-trips with parsePageHashes. */
-export function pageHashesText({ csp, files }) {
-  if (typeof csp !== 'string' || !csp || /[\r\n\0]/.test(csp)) throw new Error('the csp is one line');
+/** PAGE-SHA256SUMS written (§24C.2): the csp line(s), then each file's line sorted by path (byte order). Round-trips with parsePageHashes. */
+export function pageHashesText({ csp, cspLegacy = null, files }) {
+  for (const c of [csp, ...(cspLegacy === null ? [] : [cspLegacy])]) if (typeof c !== 'string' || !c || /[\r\n\0]/.test(c)) throw new Error('a csp is one line');
   const lines = Object.keys(files).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
     .map((p) => { const b = Buffer.from(files[p]); return `${createHash('sha256').update(b).digest('hex')}  ${b.length}  ${p}`; });
-  const text = Buffer.from([PAGE_HASHES_HEAD, `csp ${csp}`, ...lines].join('\n') + '\n');
+  const text = Buffer.from([PAGE_HASHES_HEAD, `csp ${csp}`, ...(cspLegacy === null ? [] : [`csp-legacy ${cspLegacy}`]), ...lines].join('\n') + '\n');
   parsePageHashes(text);   // nothing written that a node would not read
   return text;
 }
@@ -164,4 +199,18 @@ export function sumsLine(sums, name) {
     if (m && m[2] === name) return m[1];
   }
   return null;
+}
+
+/**
+ * THE PAYOUT KEY /app-config.json NAMES (kanban #3996 ruling 12080 Q6, spec §0A.8, §24C.3 (B) 9, §25A.7): "frontend_pk", the 33-byte
+ * compressed key (66 hex) an entry made on that node names, paid the bringing site's share of the nodes' fee. `conf` is arena.conf
+ * frontend_pk: unset - the node's own fee key `ownKey` (an operator has nothing to do); "none" - null, the entries name no frontend; a key
+ * that is not a curve point - null as well (nothing is named rather than a key nobody holds). Data only: the app checks its form.
+ */
+export function appConfigFrontendPk(conf, ownKey) {
+  const v = String(conf ?? '').trim().toLowerCase();
+  const point = (h) => /^0[23][0-9a-f]{64}$/.test(h) && isCompressedPoint(Uint8Array.from(Buffer.from(h, 'hex')));
+  if (!v) return point(String(ownKey || '').toLowerCase()) ? String(ownKey).toLowerCase() : null;
+  if (v === 'none') return null;
+  return point(v) ? v : null;
 }
