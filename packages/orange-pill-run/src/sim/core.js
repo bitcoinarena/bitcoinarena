@@ -22,11 +22,12 @@
 import { GAME_VERSION, VERSIONS, MAX_STEPS } from "./constants.js";
 import { buildLevel } from "./level.js";
 import { newWorld, stepWorld } from "./world.js";
-import { botInput } from "./bot.js";
-import { resultOf } from "./replay.js";
-import { runFeatures, logSignals, scoreRun } from "./botscore.js";
+import { botInput, BOT_CONFIGS } from "./bot.js";
+import { resultOf, recordLog, runLog } from "./replay.js";
+import { runFeatures, logSignals, scoreRun, HOLD_ABOVE } from "./botscore.js";
 
-const RUN_TICKS = MAX_STEPS;                     // 10,800: 180 s at 60 a second, the longest a run can last
+const RUN_TICKS = MAX_STEPS;
+const LEVEL_TRIES = 20;                          // the level search's bound (ruling 12050 Q2: "20 tries of one scripted run each")                     // 10,800: 180 s at 60 a second, the longest a run can last
 const SIM = Object.freeze({ newWorld, stepWorld, botInput, MAX_STEPS });
 
 const versionOf = (config) => {
@@ -48,6 +49,27 @@ export const CORE = Object.freeze({
   RUN_TICKS,
   runTicksFits: (t) => Number.isInteger(t) && t >= 1 && t <= RUN_TICKS,
   INPUT_WORDS: 5,
+  /* THE BOT SCORE'S HOLD LINE (ruling 12050 on kanban #3987): a run scoring above it is ranked on the day's automated board, never forfeited. */
+  BOT_HOLD_ABOVE: HOLD_ABOVE,
+  /*
+   * THE LEVEL SEED (ruling 12050 Q2, kanban #3990): derived, not attested - seedFor(candles, round_id, k) with k the lowest of 0..19 for which
+   * one of the core's own scripted players reaches the flag (its log replaying to the same run), k = 0 if none does; seedFor = the first four
+   * bytes of SHA-256(JSON(candles) | round_id | k) as a signed 32-bit number, 1 for 0 - the old service's level-check.mjs, here inside the
+   * sandbox so every seat and every page builds the same level from the same two inputs. `candles` in dollars, `roundId` its hex.
+   */
+  levelSeed(candles, roundId, config) {
+    const version = versionOf(config);
+    const seedOf = (k) => { const h = sha256hex(utf8(JSON.stringify(candles) + "|" + String(roundId) + "|" + k)); const s = parseInt(h.slice(0, 8), 16) | 0; return s || 1; };
+    for (let k = 0; k < LEVEL_TRIES; k++) {
+      const seed = seedOf(k), L = buildLevel(candles, seed, version);
+      for (const c of BOT_CONFIGS) {
+        const cfg = { ...c }, { log, W } = recordLog(L, (w) => botInput(w, cfg));
+        const rec = resultOf(W), rep = runLog(L, log);
+        if (rec.finished && rep.total === rec.total && rep.steps === rec.steps && rep.deaths === rec.deaths && rep.finished === rec.finished) return { seed, k };
+      }
+    }
+    return { seed: seedOf(0), k: 0, none: true };
+  },
   start(seedWord, config, { runTicks, level } = {}) {
     const version = versionOf(config), L = levelOf(level, version);
     const length = runTicks === undefined ? RUN_TICKS : Math.min(RUN_TICKS, runTicks);

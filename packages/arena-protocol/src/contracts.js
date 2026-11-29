@@ -744,6 +744,13 @@ export function encodeEntryContract(e) {
   // a flag in the API and protocol to mark them as bots"): the market maker bots sign it in their own entry, so no seat can add or take it
   // away; the leaderboard leaves such entries out. WRITTEN ONLY FOR A BOT, last of all, its marker alone: every other entry keeps exactly
   // its bytes and its id.
+  // THE ATTEMPT AN ENTRY OF A DAY ROUND IS (kanban #3990, ruling 12010 item 3): its index 0..attempts-1, after the reserve lock and before the bot
+  // mark, only when named - so every entry without it keeps its bytes and its id. Which rounds must name one is the round's (day-round.js).
+  if (e.attempt !== undefined && e.attempt !== null) {
+    if (!Number.isInteger(e.attempt) || e.attempt < 0 || e.attempt > 255) throw new Error('an attempt is an index, 0 to 255');
+    w.u8(ATTEMPT_ENTRY_MARKER);
+    w.u8(e.attempt);
+  }
   if (e.bot !== undefined && e.bot !== null && e.bot !== false) {
     if (e.bot !== true) throw new Error('an entry is a bot\'s (true) or not');
     w.u8(BOT_MARKER);
@@ -766,6 +773,8 @@ export function entryItemDigest({ roundId, playerPubkey, purchaseId }) {
 export const ITEMS_ENTRY_MARKER = 0xad;
 /** An entry's reserve lock outpoint follows (protocol 11). */
 export const RESERVE_ENTRY_MARKER = 0xae;
+/** The byte before an entry's attempt index in a day round (kanban #3990), before the bot mark. */
+export const ATTEMPT_ENTRY_MARKER = 0xb0;
 /** The byte that says the entry is a bot's (kanban #581), last of all - no payload. */
 export const BOT_MARKER = 0xaf;
 export const ENTRY_ITEMS_MAX = 8;
@@ -818,7 +827,7 @@ export function decodeEntryContract(bytes) {
   };
   // the tail markers after the pick/move section: the federation, then the operator - either may stand alone
   // the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
-  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === BOT_MARKER;
+  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === BOT_MARKER;
   if (r.at < bytes.length && bytes[r.at] !== PICK_MARKER && bytes[r.at] !== COMMIT_MARKER && !tail(bytes[r.at])) {
     e.donationOutpoints = r.vec(readOutpoint);
     if (!e.donationOutpoints.length) throw new Error('an empty list of donation outpoints is not written: these bytes are not an entry\'s one encoding');
@@ -857,6 +866,10 @@ export function decodeEntryContract(bytes) {
   if (r.at < bytes.length && bytes[r.at] === RESERVE_ENTRY_MARKER) {
     r.u8();
     e.reserveOutpoint = readOutpoint(r);
+  }
+  if (r.at < bytes.length && bytes[r.at] === ATTEMPT_ENTRY_MARKER) {
+    r.u8();
+    e.attempt = r.u8();
   }
   if (r.at < bytes.length) {
     if (r.u8() !== BOT_MARKER) throw new Error('these bytes carry something after the entry that is neither its federation, its operator, its website, its items, its reserve lock nor the bot mark');
@@ -942,10 +955,16 @@ export function runLengthIsTheCores(contract, coreTicks) {
  * run is blockTicks - J (runTicksForEntry). Before, the last tick was joinTick + blockTicks - 1 - a whole run from the
  * join - which every entry made so far met with joinTick 0, the same tick as now: old rounds replay as they did.
  */
-export function lastTickOfRun(joinTick, blockTicks) {
+// A DAY ROUND'S RUN HAS ITS OWN CLOCK (kanban #3990, ruling 12010 item 4: "the one departure from the series rule"): `ownClock` true - the
+// caller's reading of the round (day-round.js dayRoundOf) - and the run is blockTicks from the join tick, joinTick .. joinTick + blockTicks - 1.
+export function lastTickOfRun(joinTick, blockTicks, ownClock = false) {
   // The run length is the round's (its contract's blockTicks, checked against its core) - M3 R1 R3.
   if (!Number.isInteger(blockTicks) || blockTicks < 1)
     throw new Error('a run\'s last tick is counted from the round\'s run length, and none was given');
+  if (ownClock === true) {
+    if (!Number.isInteger(joinTick) || joinTick < 0) throw new Error(`an entry joins at a whole tick, not ${joinTick}`);
+    return joinTick + blockTicks - 1;
+  }
   if (!Number.isInteger(joinTick) || joinTick < 0 || joinTick >= blockTicks)
     throw new Error(`an entry joins at a tick of the round's run, 0 to ${blockTicks - 1}, not ${joinTick}`);
   return blockTicks - 1;
@@ -960,8 +979,8 @@ export const LATE_JOIN_LEFT_MS = 45000n;
 export const LATE_JOIN_LAST_ENTRY_MS = LATE_JOIN_RUN_MS - LATE_JOIN_LEFT_MS;   // 37 000 ms after the start
 
 /** THE RUN AN ENTRY GETS: from its join tick to the round's last tick - blockTicks - joinTick ticks. */
-export function runTicksForEntry(joinTick, blockTicks) {
-  return lastTickOfRun(joinTick, blockTicks) - joinTick + 1;
+export function runTicksForEntry(joinTick, blockTicks, ownClock = false) {
+  return lastTickOfRun(joinTick, blockTicks, ownClock) - joinTick + 1;
 }
 
 

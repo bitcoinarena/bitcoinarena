@@ -155,6 +155,9 @@ import { OrderBook, sourcePoolLeft } from './order-batch.js';
 import { createPolymarketRouter } from './polymarket.js';
 import { PriceFeed } from './price-feed.js';
 import { DayLevel } from './day-level.js';
+import { dayRanking, ticksGone, levelDayOfRound } from '../../arena-protocol/src/day-round.js';   // kanban #3990
+import { levelDayOf, coreCandles } from '../../arena-protocol/src/day-level.js';
+import { replay } from './replay.js';
 import { matchOf } from './match.js';
 import { matchProofId, presenceId, PRESENCE_MS } from '../../arena-protocol/src/match.js';
 import { dashboardData, dashboardHtml } from './dashboard.js';
@@ -298,7 +301,7 @@ export function offerReceiptTo(peer, receiptBytes, { timeoutMs = 3000 } = {}) {
 export const MAX_FRAME_BYTES = Math.max(
   MAX_SIGNED_INPUT_BATCH_BYTES, SIGNED_CHECKPOINT_BYTES, SIGNED_RECEIPT_BYTES);
 import { CLOSED, relayRowCost } from './store.js';
-import { Round, noteNextblockGames, lockClaimHolds, refusedLockOwnId, LOCKLESS_CAP, ENTRY_PROOF, LOCKLESS_HOLD_MS, TRANSCRIPT_BATCH_MAX_BYTES } from './round.js';
+import { Round, MARK_LAG_TICKS as DAY_MARK_LAG_TICKS, noteNextblockGames, lockClaimHolds, refusedLockOwnId, LOCKLESS_CAP, ENTRY_PROOF, LOCKLESS_HOLD_MS, TRANSCRIPT_BATCH_MAX_BYTES } from './round.js';
 // kanban #2707: the largest signed batch frame the store could ever take - its type byte, the batch, its signature
 const SIGNED_BATCH_FRAME_MAX_BYTES = 1 + TRANSCRIPT_BATCH_MAX_BYTES + 64;
 import { Verifier, peerEntryVoid } from './verify.js';
@@ -337,7 +340,7 @@ import { FINAL, PROVISIONALLY_FINAL, SUSPENDED } from '../../arena-protocol/src/
 import { transcriptBytesHash, SIGNED_POSTING_BYTES, decodeTranscriptPosting, splitSignedPosting } from '../../arena-protocol/src/posting.js';
 import { decodeTranscript, checkTranscript, transcriptHash as hashOfTranscriptObj } from '../../arena-protocol/src/transcript.js';   // the relay door's check (kanban #1532, #2242)
 import { federationIsBonded } from '../../arena-protocol/src/federation.js';
-import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync } from './plugins.js';
+import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, runLengthFitsAsync, setDayLevelSource } from './plugins.js';
 import { gameMarkets, gameMarketSweep, heldOutcomes, gameVoidOf, gameEvidenceOf, attestedTable, marketFinalityOf, marketStateOf, marketDeadlineOf, VALUE_HELD_OUTCOME, DEADLINE_VOID_GRACE_MS } from './game-market.js';
 import { isHeadToHead, marketOfRound, isGameMarket, isScalar, isDrawnAttest, GAME_MARKET_REFUND } from '../../arena-protocol/src/manifest.js';
 import { decodeValueAttestation, valueAttestationStands, valueAttestationBodyId, isValueAttestationBytes } from '../../arena-protocol/src/scalar.js';
@@ -3891,11 +3894,81 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   // THE DAY LEVEL (kanban #3988): a day round is one whose game names the day level (its plugin's or manifest's `dayLevel`; the duty
   // template's day shape, kanban #3989/#3990) - or what a harness says
-  const dayRoundOf = (c) => { const f = pluginForRound(c, hosted); return !!(f.ok && f.plugin && (f.plugin.dayLevel || (f.plugin.manifest && f.plugin.manifest.dayLevel))); };
+  // AND, FROM kanban #3990, every round of a game whose manifest names the day shape and fits it (round.dayOf, day-round.js dayRoundOf)
+  const dayRoundOf = (c) => { if (round.dayOf(c)) return true; const f = pluginForRound(c, hosted); return !!(f.ok && f.plugin && (f.plugin.dayLevel || (f.plugin.manifest && f.plugin.manifest.dayLevel))); };
   const dayLevels = new DayLevel(round, { now: () => round.now(),
+    levelDay: (c) => { const d = round.dayOf(c); return d ? levelDayOfRound(d) : levelDayOf(c.startTimeMs); },
     dayRound: dayLevel && typeof dayLevel === 'object' && typeof dayLevel.dayRound === 'function' ? dayLevel.dayRound : dayRoundOf,
     ...(dayLevel && typeof dayLevel === 'object' && typeof dayLevel.readDay === 'function' ? { readDay: dayLevel.readDay } : {}),
     peersFor: (rid) => committeePeers(rid, 'settlement', { orElse: dkg.peers || [] }).peers });
+  // THE DAY ROUND'S DOOR AND LEVEL (kanban #3990): an entry is taken only once this seat holds the attested level (ruling 12010 item 2), and
+  // every replay of a day round's run gets the level - the held candles in dollars and the seed its core derives from them (ruling 12050 Q2),
+  // worked out once per round (the first certificate that stood is kept for good) - and its hash H(candles hash || seed) is served with it
+  round.dayGate = (rid) => dayLevels.entryOpen(rid);
+  const dayLevelKept = new Map();   // round hex -> { candles, seed, levelHash, gameLevelHash } | { none: until ms }
+  const dayLevelFor = (contract, core, config) => {
+    const rid = roundIdOf(contract), k = toHex(rid), kept = dayLevelKept.get(k);
+    if (kept && !kept.none) return kept;
+    if (kept && kept.none > Date.now()) return null;
+    const held = dayLevels.levelHeld(rid);
+    if (!held) { dayLevelKept.set(k, { none: Date.now() + 5000 }); return null; }
+    const candles = coreCandles(held.candles);
+    let got = null;
+    try { got = h2hSandboxFor(core).call('levelSeed', { candles, roundId: k, config: config || core.config || {} }); } catch (e) { console.log(`[day-round] ${k.slice(0, 16)}: no level seed from its core: ${e.message}`); }
+    if (!got || !Number.isSafeInteger(got.seed)) { dayLevelKept.set(k, { none: Date.now() + 5000 }); return null; }
+    const seedBytes = new Uint8Array(4); new DataView(seedBytes.buffer).setInt32(0, got.seed);
+    const both = new Uint8Array(36); both.set(fromHex(held.levelHash.length === 64 ? held.levelHash : toHex(held.levelHash)), 0); both.set(seedBytes, 32);
+    const out = Object.freeze({ candles, cents: held.candles, dayStartS: held.dayStartS, seed: got.seed, k: got.k, levelHash: toHex(sha256(both)), candlesHash: typeof held.levelHash === 'string' ? held.levelHash : toHex(held.levelHash) });
+    dayLevelKept.set(k, out);
+    if (dayLevelKept.size > 64) dayLevelKept.delete(dayLevelKept.keys().next().value);
+    return out;
+  };
+  setDayLevelSource((contract, core) => { const l = dayLevelFor(contract, core); return l ? { candles: l.candles, seed: l.seed } : null; });
+  // THE DAY'S BOARD (ruling 12010 items 7, 8; ruling 12050 Q1): every run of the round this seat holds that has ended, replayed here (kept per
+  // entry and its ticks), PROVISIONAL until round_end; from then on the outcome and score of this seat's own signed result. The bot score is
+  // the core's, from the replay; the ranking is derived (day-round.js dayRanking), never signed.
+  const dayRuns = new Map();   // entry hex -> { ticks, run }
+  const dayBoard = (ridHex) => {
+    if (!/^[0-9a-f]{64}$/.test(ridHex)) return { ok: false, status: 400, why: 'name the round: ?round=<64 hex>' };
+    const rid = fromHex(ridHex), row = round.get(rid);
+    if (!row) return { ok: false, status: 404, why: 'this seat holds no such round' };
+    const contract = decodeRoundContract(new Uint8Array(row.contract)), day = round.dayOf(contract);
+    if (!day) return { ok: false, status: 409, why: 'that round is not a day round' };
+    const found = pluginForRound(contract, hosted);
+    if (!found.ok) return { ok: false, status: 409, why: found.why };
+    const now = BigInt(round.now()), final = now >= day.endMs && row.state === CLOSED;
+    const level = dayLevelFor(contract, found.core, found.config);
+    let holdAbove = null; try { holdAbove = h2hSandboxFor(found.core).meta.botHoldAbove; } catch { holdAbove = null; }
+    const runs = [];
+    for (const { entryId: eid, entry } of round.entriesOf(rid)) {
+      const ek = toHex(eid), ticks = readTranscript(round.db, rid, eid), n = ticks && Array.isArray(ticks.ticks) ? ticks.ticks.length : 0;
+      let kept = dayRuns.get(ek);
+      if (!kept || kept.ticks !== n) {
+        let run = null;
+        if (n && level) { try { run = replay(ticks, entry, { core: { ...found.core, config: found.config, runTicks: found.runTicks, ownClock: true, level: { candles: level.candles, seed: level.seed } }, seedWord: 0 }); } catch (e) { run = { ok: false, why: e.message }; } }
+        kept = { ticks: n, run };
+        dayRuns.set(ek, kept);
+        if (dayRuns.size > 4096) dayRuns.delete(dayRuns.keys().next().value);
+      }
+      const r = kept.run && kept.run.ok ? kept.run : null;
+      let outcome = r ? r.outcome : null, score = r ? r.score : null, signed = false;
+      if (final) {
+        const held = round.heldResult(rid, eid, round.pubkey);
+        if (held) { try { const pr = decodePlayerResult(splitSignedResult(held.bytes).body); outcome = pr.outcome; score = Number(pr.score); signed = true; } catch { /* not readable */ } }
+      }
+      // a run is on the board once it ended: its core said so, or the round's clock is past its last tick (it stopped)
+      const ended = !!outcome || ticksGone(day.startMs, now) > entry.joinTick + day.runTicks + DAY_MARK_LAG_TICKS;
+      runs.push({ entryId: ek, player: toHex(entry.playerPubkey), attempt: entry.attempt ?? null, joinTick: entry.joinTick, ticks: n,
+        endTick: entry.joinTick + (r && Number.isInteger(r.ticks) ? r.ticks : n), outcome: ended ? (outcome || (final ? null : 'STOPPED')) : null,
+        score: ended && Number.isFinite(Number(score)) ? Number(score) : (ended ? 0 : null), bot: r && r.bot ? r.bot : null, declaredBot: entry.bot === true, signed,
+        ...(kept.run && !kept.run.ok ? { why: kept.run.why } : {}) });
+    }
+    const boards = dayRanking(runs.filter((x) => x.outcome && x.outcome !== 'STOPPED' || final), { holdAbove });
+    return { ok: true, round: ridHex, node: toHex(round.pubkey), final, provisional: !final,
+      day: { start: new Date(Number(day.startMs)).toISOString(), end: new Date(Number(day.endMs)).toISOString(), entryOpen: new Date(Number(day.entryOpenMs)).toISOString(),
+        entryClose: new Date(Number(day.entryCloseMs)).toISOString(), attempts: day.attempts, runTicks: day.runTicks },
+      level: level ? { levelHash: level.levelHash, candlesHash: level.candlesHash, seed: level.seed, dayStartS: level.dayStartS, candles: level.cents } : null, holdAbove, runs, boards };
+  };
   let dayLevelTimer = null;
   if (dayLevel) {
     dayLevelTimer = setInterval(async () => {
@@ -14645,6 +14718,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!got.ok) return text(res, got.status || 409, got.why);
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got));
+      }
+      if (req.method === 'GET' && url.pathname === '/day-board') {
+        let got; try { got = dayBoard(String(url.searchParams.get('round') || '').toLowerCase()); } catch (e) { got = { ok: false, status: 500, why: e.message }; }
+        if (!got.ok) return text(res, got.status || 409, got.why);
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify(got, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
       }
       if (req.method === 'GET' && url.pathname === '/day-level') {
         const got = dayLevels.list(String(url.searchParams.get('round') || '').toLowerCase());
