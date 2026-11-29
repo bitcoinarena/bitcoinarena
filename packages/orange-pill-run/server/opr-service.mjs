@@ -589,8 +589,13 @@ export function createOpr(o = {}) {
       }
       q("UPDATE attempts SET state = 'rejected', why = ?, submitted_ms = ?, log = ?, client = ?, flags = ?, log_net = ?, log_bytes = ? WHERE id = ? AND state = ?")
         .run(why, t, text, clientText(body.client), JSON.stringify(extra.flags || {}), text != null ? net : null, text != null ? text.length : null, a.id, from);
-      if (extra.keepLog) {   // its features and near group now, as a scored run's (kanban #3282: none of it is left for the list time)
-        try { q('UPDATE attempts SET bot_feat = ? WHERE id = ? AND bot_feat IS NULL').run(JSON.stringify(runFeatures(sim, levelOf(r), body.log)), a.id); } catch { /* none */ }
+      // its features and near group now, as a scored run's (kanban #3282: none of it is left for the list time).
+      // A REFUSED RUN GETS ITS PRESS FEATURES ONLY (kanban #3954, audit opr a9-2-1): runFeatures with the level replays the whole level with the
+      // bot look-ahead on every step (~40 ms), and every refusal paid it - an instant 20-byte wrong-version log too, so one IPv6 /48's fresh keys
+      // held the service's one thread. A refused run never counts on the board, so it is scored from its presses alone (no level, no replay);
+      // a scored run keeps its full features as before
+      if (extra.keepLog) {
+        try { q('UPDATE attempts SET bot_feat = ? WHERE id = ? AND bot_feat IS NULL').run(JSON.stringify(runFeatures(null, null, body.log)), a.id); } catch { /* none */ }
         placeNear(a.id);
       }
       log(`attempt ${a.id.slice(0, 8)} of ${a.round} refused: ${why}`);
