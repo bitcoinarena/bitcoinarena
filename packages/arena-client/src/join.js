@@ -65,7 +65,7 @@ export const feeBpsForRound = (round) => (round && Number.isInteger(round.feeBps
   : roundGiftsInFee(round) ? giftsFeeBps(round.feeSet ? roundSplitBps(round.feeSet) : undefined)
   : roundPaysReserves(round) ? (round.feeSet ? roundSplitBps(round.feeSet).nodes : RESERVES_NODE_FEE_BPS) : knownEntryBps(round && round.gameId));
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { readWithOneRetry, bytesUpTo, reasonUpTo } from './reread.js';   // reasonUpTo: kanban #3946
+import { readWithOneRetry, bytesUpTo, reasonUpTo, lineUpTo } from './reread.js';   // reasonUpTo: kanban #3946; lineUpTo: #4017
 // NO IMPORT ALIAS (kanban #3268): the bundle drops imports, and series.js declares its own private seriesIdOf(template, periodMs, count)
 import { seriesId, seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine } from '../../arena-protocol/src/series-line.js';
@@ -179,13 +179,18 @@ export const forgetRounds = () => { ROUNDS_KEPT.clear(); SERIES_KEPT.clear(); };
 // 15 minutes and the attestors' honest outcome read as "another window". The series' template is read from the seats - believed only once it
 // hashes to the series id - and the contract must be byte for byte the round the template derives (series.js seriesRoundCheck); else the next seat
 const SERIES_KEPT = new Map();
+// ONE SEAT'S SERIES LINE IS READ UP TO A BOUND (kanban #4017, follow-up of #3945 / #3946): it was read with r.text() whole, so one seat
+// streaming ~100 MB as its line was held by every page that read a series round. A line is its template contract in hex - a contract
+// is at most ROUND_ANSWER_MAX (64 KiB, below) as a round, so 128 KiB as hex - and a few words (grid, period=, count=, cut=, creator=):
+// 256 KiB is twice the largest, and the seats' own bound on the same read (series-pull.js PULL_LINE_BYTES). Over it = that seat said nothing.
+export const SERIES_LINE_BYTES_MAX = 256 * 1024;
 async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
   if (SERIES_KEPT.has(seriesIdHex)) return SERIES_KEPT.get(seriesIdHex);
   for (const node of nodes) {
     try {
       const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/series-template?id=' + seriesIdHex);
       if (!r.ok) continue;
-      const t = parseSeriesLine(await r.text());
+      const t = parseSeriesLine(await lineUpTo(r, SERIES_LINE_BYTES_MAX));   // kanban #4017: read to a bound
       if (toHex(seriesId(t)) !== seriesIdHex) continue;
       SERIES_KEPT.set(seriesIdHex, t);
       if (SERIES_KEPT.size > 256) SERIES_KEPT.delete(SERIES_KEPT.keys().next().value);
@@ -1061,6 +1066,9 @@ export async function joinFromQuery(search, { fetcher = fetch, kept = fetcher ==
   else if (k.done && now - k.at > JOIN_FRESH_MS && !k.refreshing) { k.refreshing = true; read(); }   // the kept answer serves; a new one behind it
   return { ...(await k.p) };
 }
+// THE SIGNED ADVERTISEMENT A JOIN LINK NAMES BY URL IS READ UP TO A BOUND (kanban #4017): it was read with r.text() whole. Its one honest
+// answer is 128 hex characters and maybe a line end; 1 KiB is eight times that. Over it, the join fails as for any answer not a signature.
+export const ADVERT_ANSWER_BYTES_MAX = 1024;
 async function readJoin(named, fetcher) {
 
   const { contract, from, refused } = await fetchRound(named.round, named.nodes, { fetcher });
@@ -1069,7 +1077,7 @@ async function readJoin(named, fetcher) {
     : await (async () => {
         const r = await readWithOneRetry(fetcher, named.advert);
         if (!r.ok) throw new Error(`the advertisement answered ${r.status}`);
-        const hex = (await r.text()).trim().toLowerCase();
+        const hex = (await lineUpTo(r, ADVERT_ANSWER_BYTES_MAX)).trim().toLowerCase();   // kanban #4017: read to a bound
         if (!/^[0-9a-f]{128}$/.test(hex))
           throw new Error('that is not a 64-byte signature over an advertisement');
         return hex;

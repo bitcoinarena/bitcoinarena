@@ -11,8 +11,8 @@
 //   the join ends in state `picked` - Unity does not take it over.
 // - The outcome is the seats' GET /outcome, but believed only once its attestation verifies against the attestors the page
 //   pinned (`checkAttestation`, Ed25519 through WebCrypto); otherwise it is shown as unverified and nothing is concluded.
-import { stakeOf } from './join.js';
-import { reasonUpTo } from './reread.js';   // kanban #3946
+import { stakeOf, SERIES_LINE_BYTES_MAX } from './join.js';
+import { reasonUpTo, lineUpTo } from './reread.js';   // kanban #3946, #4017
 import { decodeManifest, gameIdOf, isAttested, isScalar, isGameMarket, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { decodeValueAttestation, isValueAttestationBytes, valueAttestationBodyId, valueAttestationStands, scalarPayoutTable } from '../../arena-protocol/src/scalar.js';
 import { gameMarketResolution } from '../../arena-protocol/src/game-market.js';
@@ -425,7 +425,8 @@ export async function fetchSeriesTemplate({ seriesIdHex, nodes = [], fetcher = f
     try {
       const r = await fetcher(`${base}/series-template?id=${want}`, timeout ? { signal: timeout(8000) } : {});
       if (!r.ok) { refused.push(`${base}: ${r.status}`); continue; }
-      const t = parseSeriesLine(await r.text());
+      // kanban #4017: one seat's line read up to join.js SERIES_LINE_BYTES_MAX (its reasons there), not whole; over it = no answer
+      const t = parseSeriesLine(await lineUpTo(r, SERIES_LINE_BYTES_MAX));
       if (toHex(seriesId(t)) !== want) { refused.push(`${base}: its template is another series`); continue; }
       return { ok: true, template: t, from: base };
     } catch (e) { refused.push(`${base}: ${e.message}`); }
