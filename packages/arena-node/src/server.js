@@ -8410,7 +8410,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const first = seriesRound(t, 0);
     let view; try { view = await chainFor({ contract: first, roundIdBytes: roundIdOf(first) }); } catch (e) { return { ok: false, why: `this node cannot read its chain: ${e.message}` }; }
     if (!view) return { ok: false, why: 'this node is still reading its chain view for that series' };
-    return findSeriesPublicationIndexed(view, seriesId(t)) ? { ok: true } : { ok: false, why: 'this node\'s chain holds no confirmed publication of that series yet' };
+    return findSeriesPublicationIndexed(view, seriesId(t)) ? { ok: true } : { ok: false, why: `this node's chain holds no confirmed publication of that series yet (its view: blocks ${view.firstHeight}..${view.firstHeight + (view.blocks || []).length - 1})` };
   };
   // DROP ONE (kanban #786): no longer written, held, listed or checked, and kept so across a restart (the grid file still names it)
   const offChainFile = gridSeriesFile ? `${gridSeriesFile}.off-chain` : null;
@@ -13362,7 +13362,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         catch (e) { refusedBody(e); return text(res, 400, `that is not a series line: ${e.message}`); }
         let got = takeGridSeries(t);
         // NOT NAMED FUNDED HERE, BUT PUBLISHED ON THIS NODE'S CHAIN (kanban #757): taken as a pulled series is
-        if (!got.ok && got.code === 402) { const p = await publishedHere(t); if (p.ok) got = takeGridSeries(t, { published: true }); }
+        if (!got.ok && got.code === 402) { const p = await publishedHere(t); if (p.ok) got = takeGridSeries(t, { published: true }); else got = { ...got, why: `${got.why}; nor is it published here: ${p.why}` }; }
         if (!got.ok) return text(res, got.code, got.why);
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got));
