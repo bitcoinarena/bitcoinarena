@@ -23,6 +23,10 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 
 const START_DEADLINE = 300, BLOCK_TICKS = 600;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
+// THE SEATS ARE BUILT BEFORE THE ROUND OPENS (kanban #4022): the round is dated from before lockRound builds its seats and runs their DKG, which
+// takes 3-4 s for three seats and more for seven on a slower machine - with 4 s of lead the entries closed before the players' handouts reached
+// them (409 "handout refused"). The clock is skipped to the close after the plays, so a longer lead costs no real time
+const SETUP_LEAD_MS = 20000;
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE };
 const ROCK = 0, SCISSORS = 2;
 const player = (name, k) => ({ name, key: b32(k), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0] });
@@ -39,7 +43,7 @@ const shutDoor = (d, playerKey) => {
 };
 
 test('#1489 sm1-round finding 1: a seat killed after its close write, before its close logic learned the members, signs the round after its restart', async () => {
-  const w = await lockRound({ n: 7, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+  const w = await lockRound({ n: 7, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + SETUP_LEAD_MS });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
     const sa = new Uint8Array(randomBytes(32)), sb = new Uint8Array(randomBytes(32));
