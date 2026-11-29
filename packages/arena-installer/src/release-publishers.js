@@ -269,12 +269,27 @@ export const offerKeyset = (entry) => (entry ? { seq: entry.keyset.seq, threshol
 
 /** The mark beside an unpacked release naming its publisher and SHA256SUMS: releases/.publisher-<base> (GET /release/running). */
 export const publisherMarkPath = (releasesDir, base) => join(releasesDir, `.publisher-${base}`);
-export function writePublisherMark(releasesDir, base, { publisher, sums }) {
+// kanban #3996 (spec §24C.2): the checked SHA256SUMS and its signatures are kept beside the mark too - releases/.sums-<base> and
+// .sigs-<base> - so the node answers GET /release/sums and /release/sums.sigs for the release it runs
+export const releaseSumsPath = (releasesDir, base) => join(releasesDir, `.sums-${base}`);
+export const releaseSigsPath = (releasesDir, base) => join(releasesDir, `.sigs-${base}`);
+export function writePublisherMark(releasesDir, base, { publisher, sums, sigs = null }) {
   try {
     const sumsHash = createHash('sha256').update(Buffer.from(sums)).digest('hex');
+    writeFileSync(releaseSumsPath(releasesDir, base), Buffer.from(sums));
+    if (typeof sigs === 'string' && sigs.trim()) writeFileSync(releaseSigsPath(releasesDir, base), sigs);
     writeFileSync(publisherMarkPath(releasesDir, base), JSON.stringify({ publisher: publisher || null, sums: sumsHash }) + '\n');
     return true;
   } catch { return false; }
+}
+/** The SHA256SUMS (bytes) and SHA256SUMS.sigs (text) kept for an installed release, each null when not kept or not the mark's sums. */
+export function readReleaseSums(releasesDir, base) {
+  const mark = readPublisherMark(releasesDir, base);
+  let sums = null, sigs = null;
+  try { sums = readFileSync(releaseSumsPath(releasesDir, base)); } catch { sums = null; }
+  if (sums && createHash('sha256').update(sums).digest('hex') !== mark.sums) sums = null;
+  if (sums) { try { sigs = readFileSync(releaseSigsPath(releasesDir, base), 'utf8'); } catch { sigs = null; } }
+  return { sums, sigs, publisher: mark.publisher };
 }
 export function readPublisherMark(releasesDir, base) {
   try { const j = JSON.parse(readFileSync(publisherMarkPath(releasesDir, base), 'utf8')); return { publisher: HEX64.test(j.publisher) ? j.publisher : null, sums: HEX64.test(j.sums) ? j.sums : null }; }

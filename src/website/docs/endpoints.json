@@ -14728,6 +14728,230 @@
  },
  {
   "method": "GET",
+  "path": "/release/sums",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 text/plain",
+  "purpose": "The SHA256SUMS of the release this node runs, byte for byte (spec §24C.2, kanban #3996): the file the publisher's threshold signs; PAGE-SHA256SUMS and PAGE-POINTER are lines of it. Kept by the update that checked it, else the one placed in the node's app directory. 404 when the node holds none.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "The release's SHA256SUMS",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "text/plain",
+    "description": "SHA256SUMS, as signed."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/release/sums.sigs",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 text/plain",
+  "purpose": "SHA256SUMS.sigs of the release this node runs (spec §24C.2, kanban #3996): one line per key, \"<public key hex> <signature base64>\". Verify them against a publisher key set you trust (§27A.10); the node's word decides nothing.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "The signatures of SHA256SUMS",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "text/plain",
+    "description": "SHA256SUMS.sigs."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/release/page-hashes",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 text/plain",
+  "purpose": "PAGE-SHA256SUMS of the frontend bundle this node holds (spec §24C.2, kanban #3969/#3996): \"arena-page-hashes/1\", \"csp <header>\", then \"<sha256>  <size>  <path>\" per file sorted by path. Its SHA-256 is the bundle id.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "The page bundle's hash list",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "text/plain",
+    "description": "PAGE-SHA256SUMS."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/release/pointer",
+  "params": "query",
+  "auth": "none",
+  "returns": "200 text/plain",
+  "purpose": "PAGE-POINTER of the release this node runs (spec §24C.4, §24C.5, kanban #3996): publisher, version, seq, the places (the first the main place), the directory's IPFS CID and the bundle id. Served only for the publisher asked, when it names the bundle the node holds and is a line of the SHA256SUMS at /release/sums (else 404/503). Its authority is the publisher's signatures of those sums, nothing else.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "The signed pointer to the login page",
+  "query": [
+   {
+    "name": "publisher",
+    "in": "query",
+    "required": true,
+    "description": "the publisher id, 64 hex"
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "text/plain",
+    "description": "PAGE-POINTER."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/app/",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 JSON {format, node, version, bundle, files, csp, hashes, base}",
+  "purpose": "GET /app/ names the frontend bundle this node holds (spec §24C.2, kanban #3969): {format, node, version, bundle, files, csp, hashes, base}. GET /app/<bundle id>/<path> serves a listed file, its bytes checked against its line, with the list's csp header and cache-control no-transform; an HTML file as an attachment (the page is never opened at a node).",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "The page bundle this node holds",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The bundle; or a listed file's bytes."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": [],
+  "openapiPath": "/app/"
+ },
+ {
+  "method": "GET",
+  "path": "/app-config.json",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 JSON {format, node, version, bundle, endpoint, operator_id, operator_name, checker}",
+  "purpose": "The one unlisted data file beside the bundle (spec §24C.2, kanban #3996): {format: arena-app-config/1, node, version, bundle, endpoint, operator_id, operator_name, checker}. Read by a page as data and never run; operator_name and checker (the https copy of verify.html#check its page embeds) come from arena.conf operator_name= and checker_url=.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "What differs per node, as data",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The node's data."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/bootstrap",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 JSON {format, nodes}",
+  "purpose": "This node's census endpoints as hints (spec §25A.3, kanban #3969): at most 64, newest advertisements first, one per node. Hints only: a client checks what it reads.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "Census endpoints as hints",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{format: arena-bootstrap/1, nodes: [{node, endpoint, height, announced?}]}."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/release/latest.json",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 JSON",
+  "purpose": "The latest.json (and /release/latest.json.sig) of the publisher this node follows, byte for byte, only once verified (spec §25A.6, §27A.10, kanban #3969). An offer, not an authority: the release's own signatures decide.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "The followed publisher's signed offer",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "latest.json as signed."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/release/latest.json.sig",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 text/plain",
+  "purpose": "latest.json.sig beside /release/latest.json (kanban #3969): the base64 signature of the offer, served only once verified.",
+  "audience": "operator/monitoring",
+  "line": 0,
+  "summary": "The followed publisher's offer signature",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "text/plain",
+    "description": "latest.json.sig."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
   "path": "/owner/publishers",
   "params": "query",
   "auth": "none",
