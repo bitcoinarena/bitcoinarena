@@ -17406,6 +17406,92 @@ function identityBoundDigest(nonce, at) {
   return taggedHash('ARENA/v1/NodeIdentityProofAt', msg);
 }
 
+// ---- arena-protocol/src/address-announcement.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A NODE SAYS WHERE IT IS NOW, OFF CHAIN (kanban #562, 2026-10-21 ~07:35Z: "1 default, 2 for updates so no needed updates").
+// A node's census entry names its endpoint, committed in its bond's advertisement (§25: "A committed endpoint cannot change cheaply").
+// The default is an address that does not change - a named tunnel or the operator's own domain. When it does change (a quick
+// tunnel's new name after a restart), the node signs an ADDRESS ANNOUNCEMENT with its node key - its endpoint now and when it said
+// so - and hands it to the seats. Whoever looks for the node (a seat, another guardian's P2P tunnel, the founding's code exchange)
+// takes the newest valid announcement of a census node over its census endpoint. No transaction, no fee, no wait for confirmations;
+// the census entry stays the node's identity and its bond, only the address moves.
+//
+//   { node, endpoint, atMs, sig }   node: hex x-only key (the census entry's), endpoint: http(s)/ws(s) URL, atMs: ms since 1970,
+//                                   sig: BIP-340 over H_tag(node || endpoint || atMs)
+
+
+
+const ADDRESS_ANNOUNCEMENT_TAG = 'BLWP/v1/ADDRESS_ANNOUNCEMENT';
+/** An announcement dated further ahead than this is refused (a clock far ahead would win every comparison). */
+const ADDRESS_FUTURE_MS = 10 * 60 * 1000;
+
+// kanban #3968: names of their own, the page bundle holds this file beside payout-spend.js (one top-level hexOf each)
+const announceHexOf = (k) => (typeof k === 'string' ? k : toHex(k)).toLowerCase();
+const announceIsEndpoint = (u) => { try { return ['http:', 'https:', 'ws:', 'wss:'].includes(new URL(String(u)).protocol); } catch { return false; } };
+
+/** The 32 bytes an announcement's signature covers. */
+function addressAnnouncementHash({ node, endpoint, atMs }) {
+  const w = new Writer();
+  w.bytes32(fromHex(announceHexOf(node))); w.str(String(endpoint)); w.u64(BigInt(atMs));
+  return taggedHash(ADDRESS_ANNOUNCEMENT_TAG, w.finish());
+}
+
+/** Sign one: `sign(digest)` with the node key. */
+function signAddressAnnouncement({ node, endpoint, atMs }, sign) {
+  if (!announceIsEndpoint(endpoint)) throw new Error(`an address announcement names an http(s) or ws(s) endpoint, not ${endpoint}`);
+  const a = { node: announceHexOf(node), endpoint: String(endpoint), atMs: Number(atMs) };
+  return { ...a, sig: toHex(sign(addressAnnouncementHash(a))) };
+}
+
+/** Check one: its shape, its date, its signature by the node it names. Answers { ok, why }. */
+function checkAddressAnnouncement(a, { verify, nowMs = Date.now() }) {
+  if (!a || typeof a !== 'object') return { ok: false, why: 'not an announcement' };
+  if (!/^[0-9a-f]{64}$/.test(String(a.node || ''))) return { ok: false, why: 'no node key' };
+  if (!announceIsEndpoint(a.endpoint)) return { ok: false, why: 'no http(s) or ws(s) endpoint' };
+  if (!Number.isSafeInteger(a.atMs) || a.atMs <= 0) return { ok: false, why: 'no date' };
+  if (a.atMs > nowMs + ADDRESS_FUTURE_MS) return { ok: false, why: 'dated in the future' };
+  if (!/^[0-9a-f]{128}$/.test(String(a.sig || ''))) return { ok: false, why: 'no signature' };
+  let good = false;
+  try { good = verify(fromHex(a.sig), addressAnnouncementHash(a), fromHex(a.node)); } catch { good = false; }
+  return good ? { ok: true } : { ok: false, why: 'the signature is not the node\'s' };
+}
+
+/** Of two announcements of one node, the one that stands: the later date (the first one kept on a tie). */
+const newerAnnouncement = (have, got) => (!have || got.atMs > have.atMs ? got : have);
+
+/**
+ * WHERE A CENSUS NODE IS: its newest valid announcement's endpoint, else its census endpoint. `announced` a Map node hex -> the
+ * announcement that stands (already checked). An announcement older than the advertisement it would override does not override it.
+ */
+function endpointOf(entry, announced) {
+  const census = entry && entry.advert ? entry.advert.endpoint || null : null;
+  const a = announced && entry ? announced.get(announceHexOf(entry.pubkey)) : null;
+  if (!a) return census;
+  // AN UNSIGNED BODY'S DATE SHADOWS NOTHING (kanban #3743): an entry whose body its node did not sign (census.js `nodeSigned` false - a
+  // stranger's own bond to the node's key) names a date the stranger chose, 2^52 ms put it ahead of every announcement for good. The node's
+  // own signed announcement stands over it whatever its date.
+  if (entry.nodeSigned === false) return a.endpoint;
+  const advertMs = entry.advert && entry.advert.timestamp !== undefined ? Number(entry.advert.timestamp) : 0;
+  return a.atMs >= advertMs ? a.endpoint : census;
+}
+
+/**
+ * THE ENTRY TO DIAL A NODE AT (kanban #3743): of a census's entries under `nodePubkey` (bytes or hex), the first whose body the node signed
+ * (census.js `nodeSigned`; an entry without the mark counts as signed), else the first - never a stranger's own bond to the node's key while
+ * the node's own entry is there. null when the census names no such node.
+ */
+function dialEntryOf(entries, nodePubkey) {
+  const node = announceHexOf(nodePubkey);
+  let first = null;
+  for (const e of entries || []) {
+    if (!e || !e.pubkey || announceHexOf(e.pubkey) !== node) continue;
+    if (e.nodeSigned !== false) return e;
+    if (!first) first = e;
+  }
+  return first;
+}
+
 // ---- arena-client/src/node-discovery.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -17413,6 +17499,7 @@ function identityBoundDigest(nonce, at) {
 // the fly"). A page starts from any node it can reach (a bootstrap, not a list), and every census it checks itself - each entry's
 // bond and advertisement proved against headers it agreed (client-committee.js) - names the network's nodes: each bond's
 // advertisement carries the node's endpoint. Those are the nodes this page talks to from then on, kept for its next start.
+
 
 
 /** The https root of a node's advertised endpoint (wss -> https, ws -> http), or null for none. */
@@ -17495,11 +17582,15 @@ function keptNodes(kept, opts = {}) {
   return (Array.isArray(kept) ? kept : []).filter((n) => typeof n === 'string' && !nodeEndpointRefusal(n, opts));
 }
 
-/** Every node a checked census names, by its advertised endpoint: one root per node key, in the order of their keys. */
+/**
+ * Every node a checked census names, by its advertised endpoint: one root per node key, in the order of their keys. `opts.announced`
+ * (kanban #3968, §25A.3: address announcements are read by the page): a Map node hex -> a checked announcement; a newer one replaces
+ * the advertised endpoint until the advertisement is updated (address-announcement.js endpointOf).
+ */
 function censusEndpoints(entries, opts = {}) {
   const byKey = new Map();
   for (const e of entries || []) {
-    const at = e && e.advert && e.advert.endpoint;
+    const at = e && e.advert && (opts.announced ? endpointOf(e, opts.announced) : e.advert.endpoint);
     if (!at || nodeEndpointRefusal(at, opts)) continue;   // kanban #3107, #3108
     const root = endpointRoot(at);
     if (!root || !e.pubkey) continue;
@@ -32788,10 +32879,10 @@ function joinQuery(search) {
   if (!bond) throw new Error('the URL names nowhere to ask for the bond - add bond=<url>');
   if (!origin(bond)) throw new Error('this is not a bond address: ' + bond);
 
+  // THE ADVERTISEMENT IS OPTIONAL (kanban #3968, §25A.3: a lobby from bootstrap hints names none): a bond's own transaction carries its
+  // signed body in its witness, and acceptAdvert takes a body only if an output commits to it - a named one was only one more offered
   const advert = (q.get('advert') || '').trim();
-  if (!advert)
-    throw new Error('the URL names no signed advertisement - add advert=<hex or url>');
-  if (!/^[0-9a-f]{128}$/i.test(advert) && !origin(advert))
+  if (advert && !/^[0-9a-f]{128}$/i.test(advert) && !origin(advert))
     throw new Error('an advertisement is 64 signed bytes or a place to fetch them from');
 
   // THE FEDERATION A LOCK ROUND'S STAKE GOES INTO, as its invite code. The
@@ -32804,7 +32895,7 @@ function joinQuery(search) {
   if (federation && !/^fed11[02-9ac-hj-np-z]+$/.test(federation))
     throw new Error('that is not a federation invite code (fed1...): ' + federation.slice(0, 24));
 
-  return { round, nodes, chainFrom, bond, advert, federation: federation || null };
+  return { round, nodes, chainFrom, bond, advert: advert || null, federation: federation || null };
 }
 
 /**
@@ -33699,7 +33790,8 @@ async function joinFromQuery(search, { fetcher = fetch, kept = fetcher === fetch
 async function readJoin(named, fetcher) {
 
   const { contract, from, refused } = await fetchRound(named.round, named.nodes, { fetcher });
-  const advert = /^[0-9a-f]{128}$/i.test(named.advert)
+  const advert = !named.advert ? undefined   // kanban #3968: none named - the bond's witness carries it
+    : /^[0-9a-f]{128}$/i.test(named.advert)
     ? named.advert.toLowerCase()
     : await (async () => {
         const r = await readWithOneRetry(fetcher, named.advert);
@@ -49588,6 +49680,419 @@ async function checkedGameInfoOfTile(tile, verifyEd25519) {
   return null;
 }
 
+// ---- arena-client/src/bootstrap.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// BOOTSTRAP HINTS INSTEAD OF daily.json (kanban #3968, #3924 step 3; spec §25A.3). A hint is an address that may be a node; it is trusted
+// for nothing - the census the page checks against headers from two chain sources decides what a node is, as before. The page takes
+// hints in this order until it has reached nodes of at least three different operators:
+//   1. the nodes it kept from its last visit (local storage, arena.nodes.*);
+//   2. GET /bootstrap of any node it reached - that node's census endpoints, at most 64 (a 1.9 seat has no /bootstrap: its GET /roles,
+//      the same census rows, is read instead);
+//   3. the hints compiled into the bundle at build time (bootstrap-hints-compiled.js, tools/bootstrap-hints.mjs);
+//   4. a bond-marker scan through the chain sources (`scan`, given by the page; none until the source lists of §25A.6, kanban #3971).
+// Nothing else rides the bootstrap: federations, gateways and seats come from their own signed records (§25A.3).
+
+
+
+
+
+
+/** Nodes of this many different operators reached, and the page stops asking for hints (§25A.3). */
+const BOOTSTRAP_OPERATORS_NEEDED = 3;
+/** At most this many hints are taken from one node's answer (§25A.3: "at most 64"). */
+const BOOTSTRAP_ANSWER_MAX = 64;
+/** How long one node is given to answer GET /bootstrap (or /roles). */
+const BOOTSTRAP_ASK_MS = 8000;
+/** One answer is read up to this many bytes (64 rows of a census are far less). */
+const BOOTSTRAP_ANSWER_BYTES_MAX = 256 * 1024;
+/** How many nodes are asked at once. */
+const BOOTSTRAP_ASK_AT_ONCE = 8;
+/** At most this many nodes are asked in all, over every stage (a hint list cannot make the page ask without end). */
+const BOOTSTRAP_ASKED_MAX = 48;
+
+const hex64 = (s) => (typeof s === 'string' && /^[0-9a-f]{64}$/i.test(s) ? s.toLowerCase() : null);
+const opText = (s) => (typeof s === 'string' && s.length > 0 && s.length <= 128 ? s : null);
+const rootOf = (u) => String(u).replace(/\/+$/, '');
+
+/** One hint - a string or { endpoint | announced, node, operator } - as { endpoint (the https root), node, operator }, or null. */
+function hintOf(x, { localOk = false } = {}) {
+  const raw = typeof x === 'string' ? x : x && typeof x === 'object' ? x.endpoint : null;
+  if (typeof raw !== 'string' || nodeEndpointRefusal(raw, { localOk })) return null;
+  const endpoint = endpointRoot(raw);
+  if (!endpoint) return null;
+  return { endpoint, node: x && typeof x === 'object' ? hex64(x.node) : null, operator: x && typeof x === 'object' ? opText(x.operator) : null };
+}
+
+/**
+ * THE HINTS IN ONE NODE'S ANSWER: GET /bootstrap's { node, operator, nodes: [{ node, endpoint, operator }] } or a 1.9 seat's GET /roles
+ * { node, nodes: [{ node, endpoint, announced }] } - a row's `announced` (where the seat says the node answers now) first, then its
+ * advertised endpoint. At most BOOTSTRAP_ANSWER_MAX rows are read; a row the page must not ask (kanban #3107) is left out.
+ */
+function hintsOfAnswer(body, opts = {}) {
+  const rows = body && typeof body === 'object' && Array.isArray(body.nodes) ? body.nodes.slice(0, BOOTSTRAP_ANSWER_MAX) : [];
+  const out = [];
+  for (const r of rows) {
+    const node = r && typeof r === 'object' ? r.node : null, operator = r && typeof r === 'object' ? r.operator : null;
+    for (const at of [r && r.announced, typeof r === 'string' ? r : r && r.endpoint]) {
+      const h = hintOf({ endpoint: at, node, operator }, opts);
+      if (h && !out.some((o) => o.endpoint === h.endpoint)) out.push(h);
+    }
+  }
+  return out;
+}
+
+/** Who a reached node counts as for the three-operator rule: its operator when one is named, else its node key, else its host. */
+function operatorKeyOf(h) {
+  if (h && h.operator) return 'operator:' + h.operator;
+  if (h && h.node) return 'node:' + h.node;
+  try { return 'host:' + new URL(h.endpoint).host; } catch { return 'host:?'; }
+}
+
+async function askOne(h, { fetcher, askMs }) {
+  for (const path of ['/bootstrap', '/roles']) {
+    let r;
+    try {
+      r = await fetcher(h.endpoint + path, { cache: 'no-store', ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(askMs) } : {}) });
+    } catch { return null; }                                    // not reached: the next path would not be either
+    if (!r || !r.ok) { if (r && r.status === 404) continue; return null; }   // a 1.9 seat: no /bootstrap, its /roles instead
+    try { return await readJsonUpTo(r, BOOTSTRAP_ANSWER_BYTES_MAX); } catch { return null; }
+  }
+  return null;
+}
+
+/**
+ * THE NODES TO START FROM (§25A.3). `kept`: what this browser kept (strings or hints), `compiled`: the bundle's hints, `scan()`: the
+ * bond-marker scan, answering hints. Answers { nodes, reached: [{ endpoint, node, operator, from }], operators, enough, asked }:
+ * `nodes` the roots to name as the lobby's - those that answered first, in the order they were asked, then the rest learned.
+ */
+async function gatherHints({ kept = [], compiled = [], scan = null, fetcher = fetch, localOk = false, need = BOOTSTRAP_OPERATORS_NEEDED,
+  askMs = BOOTSTRAP_ASK_MS } = {}) {
+  const known = new Map();                                     // endpoint -> hint, in the order learned
+  const reached = new Map();                                   // endpoint -> { ...hint, from }
+  const asked = new Set();
+  const learn = (list, from) => {
+    const fresh = [];
+    for (const x of list || []) {
+      const h = hintOf(x, { localOk });
+      if (!h) continue;
+      const had = known.get(h.endpoint);
+      if (had) { had.node = had.node || h.node; had.operator = had.operator || h.operator; continue; }
+      known.set(h.endpoint, { ...h, from }); fresh.push(h.endpoint);
+    }
+    return fresh;
+  };
+  const operators = () => new Set([...reached.values()].map(operatorKeyOf)).size;
+  const enough = () => operators() >= need;
+  let learned = [];
+  const askAll = async (endpoints) => {
+    const todo = endpoints.filter((e) => !asked.has(e));
+    let i = 0;
+    const worker = async () => {
+      while (i < todo.length && !enough() && asked.size < BOOTSTRAP_ASKED_MAX) {
+        const e = todo[i++];
+        if (asked.has(e)) continue;
+        asked.add(e);
+        const h = known.get(e);
+        const body = await askOne(h, { fetcher, askMs });
+        if (!body || typeof body !== 'object') continue;
+        // WHO ANSWERED, AS IT SAYS: its own key and operator (trusted for nothing - the count only decides when to stop asking)
+        reached.set(e, { endpoint: e, node: hex64(body.node) || h.node, operator: opText(body.operator) || h.operator, from: h.from });
+        learned.push(...learn(hintsOfAnswer(body, { localOk }), 'bootstrap'));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(BOOTSTRAP_ASK_AT_ONCE, todo.length) }, worker));
+  };
+  const hop = async () => { const l = learned; learned = []; await askAll(l); };
+  await askAll(learn(kept, 'kept'));
+  if (!enough()) await hop();
+  if (!enough()) { await askAll(learn(compiled, 'compiled')); if (!enough()) await hop(); }
+  if (!enough() && typeof scan === 'function') {
+    let found = [];
+    try { found = await scan(); } catch { found = []; }
+    await askAll(learn(found, 'scan'));
+    if (!enough()) await hop();
+  }
+  const first = [...reached.keys()];
+  const nodes = [...first, ...[...known.keys()].filter((e) => !reached.has(e))];
+  return { nodes, reached: [...reached.values()], operators: operators(), enough: enough(), asked: asked.size };
+}
+
+/**
+ * THE LOBBY LINK THE HINTS NAME, as a link would name it: its nodes, the bond asked of the first that answered (a join asks every
+ * committee seat's own /bond first, committeeBonds), no advertisement (the bond's witness carries it). Held to lobbyQuery's rules: two
+ * chain sources at least, or null - the root is then the offline daily it was.
+ */
+function hintLobbySearch(nodes) {
+  const list = [...new Set((nodes || []).map((n) => rootOf(n)).filter(Boolean))];
+  if (list.length < 2) return null;
+  const q = new URLSearchParams({ node: list.join(','), bond: list[0] + '/bond' });
+  const search = '?' + q.toString();
+  try { return lobbyQuery(search) ? search : null; } catch { return null; }
+}
+
+/**
+ * THE ADDRESS ANNOUNCEMENTS THE PAGE READS (§25A.3: "they were node-side only"): every announcement in `lists` (each a node's
+ * GET /address-announcements answer, or its `announcements` array) checked - its shape, its date, its node's signature - and the newest of
+ * each node kept. Answers a Map node hex -> announcement, for censusEndpoints / endpointOf.
+ */
+function checkedAnnouncements(lists, { verify, nowMs = Date.now() } = {}) {
+  const out = new Map();
+  if (typeof verify !== 'function') return out;
+  for (const l of lists || []) {
+    const items = Array.isArray(l) ? l : l && Array.isArray(l.announcements) ? l.announcements : [];
+    for (const a of items.slice(0, 4096)) {
+      if (!checkAddressAnnouncement(a, { verify, nowMs }).ok) continue;
+      out.set(a.node, newerAnnouncement(out.get(a.node), a));
+    }
+  }
+  return out;
+}
+
+/** The announcements up to `ask` of `nodes` hold, checked (checkedAnnouncements). A node that does not answer is passed over. */
+async function fetchAnnouncements({ nodes = [], verify, fetcher = fetch, ask = 3, askMs = BOOTSTRAP_ASK_MS, nowMs } = {}) {
+  const got = await Promise.all((nodes || []).slice(0, ask).map(async (n) => {
+    try {
+      const r = await fetcher(rootOf(n) + '/address-announcements', { cache: 'no-store', ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(askMs) } : {}) });
+      return r && r.ok ? await readJsonUpTo(r, 4 * 1024 * 1024) : null;
+    } catch { return null; }
+  }));
+  return checkedAnnouncements(got.filter(Boolean), { verify, ...(nowMs !== undefined ? { nowMs } : {}) });
+}
+
+/** Where each of `keys` (a committee's node keys) answers, by a checked census and the announcements: roots, in the keys' order. */
+function seatEndpointsOf(entries, keys, { announced = null, localOk = false } = {}) {
+  const out = [];
+  for (const k of keys || []) {
+    const kh = typeof k === 'string' ? k.toLowerCase() : toHex(k);
+    const e = (entries || []).find((x) => x && x.pubkey && toHex(x.pubkey) === kh && x.nodeSigned !== false) || (entries || []).find((x) => x && x.pubkey && toHex(x.pubkey) === kh);
+    const at = e ? endpointOf(e, announced) : null;
+    if (!at || nodeEndpointRefusal(at, { localOk })) continue;
+    const root = endpointRoot(at);
+    if (root && !out.includes(root)) out.push(root);
+  }
+  return out;
+}
+
+// ---- arena-client/src/bootstrap-hints-compiled.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// WRITTEN BY tools/bootstrap-hints.mjs (kanban #3968, spec §25A.3 item 3) on 2026-11-28 from the census of 2 node(s): 42 endpoints,
+// 36 operators. Hints only - trusted for nothing; the page checks every census itself.
+const BOOTSTRAP_HINTS_AT = '2026-11-28';
+const BOOTSTRAP_HINTS = Object.freeze([
+ {
+  "endpoint": "https://strip-passage-posing-exemption.trycloudflare.com",
+  "node": "0f8f93416ee5f09b3e78eab233eddd90f8f26dac606f9e97a0c9656a9ee85805",
+  "operator": null
+ },
+ {
+  "endpoint": "https://remaining-arbitrary-operations-satellite.trycloudflare.com",
+  "node": "0f8f93416ee5f09b3e78eab233eddd90f8f26dac606f9e97a0c9656a9ee85805",
+  "operator": null
+ },
+ {
+  "endpoint": "https://vm-24-70-ubuntu.tail787316.ts.net",
+  "node": "6d77fd04e33fb4fad2d482f99425e8f30d71f459fdc13a4366e5448e068fe456",
+  "operator": null
+ },
+ {
+  "endpoint": "https://realistic-ecology-municipal-modified.trycloudflare.com",
+  "node": "6d77fd04e33fb4fad2d482f99425e8f30d71f459fdc13a4366e5448e068fe456",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/t3-5",
+  "node": "e522ada1b2583c25ef4d1d544709abbcf7e834c27b860ce2c15e8cd6c1aa320e",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/guardian-6",
+  "node": "438af56fb35ea4b0509ebd24359c647762cb263f2e99adf6afd3b65e1a1eb0fa",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/t3-2",
+  "node": "ca358a0912ea242526ab23c3ba3c78d0bf342606758858b43a19538ec7ea4c75",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/t3-6",
+  "node": "3823fa524c3edbbbb0885c3332046935b4f804bd856ea8ef5aff8ef364cb88a7",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/t3-3",
+  "node": "03fe4bd579a21fa433ee5d70a4cb2b09aecf0d3f9c324a58a3e426c45e10a3f2",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/fed2-5",
+  "node": "965da6c8b0b86dc2594e5ca76dd7f92329a53cafd4b43167b31f6f13394004ff",
+  "operator": null
+ },
+ {
+  "endpoint": "https://hull-century-saints-gas.trycloudflare.com",
+  "node": "1ec20bcda7b0aa10d6a7f7c1e6b28bb7f20c0101a33592005cd8093a5a10291e",
+  "operator": null
+ },
+ {
+  "endpoint": "https://doll-probe-villages-interest.trycloudflare.com",
+  "node": "1ec20bcda7b0aa10d6a7f7c1e6b28bb7f20c0101a33592005cd8093a5a10291e",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/fed2-4",
+  "node": "32efc70da2f6a77aa50cfcd6d0572132675405b08d6767e6ff8f56665544e410",
+  "operator": null
+ },
+ {
+  "endpoint": "https://vm-24-130-ubuntu.tail5d1215.ts.net",
+  "node": "ef863bbc0e109720d9740feaeaa26c463a7afd898072ebaa14e82eee1345015f",
+  "operator": null
+ },
+ {
+  "endpoint": "https://nodes-attacks-variable-opposed.trycloudflare.com",
+  "node": "45faceb59c470350d0564bfecb8ed7ce33f03ece2dcfb29d38543541676a6749",
+  "operator": null
+ },
+ {
+  "endpoint": "https://catering-arcade-condo-favourite.trycloudflare.com",
+  "node": "b36828faa157020245eaa6ebcb4a02abd11f6805821765af72a70f797730261e",
+  "operator": null
+ },
+ {
+  "endpoint": "https://interesting-assumed-fourth-conflicts.trycloudflare.com",
+  "node": "b36828faa157020245eaa6ebcb4a02abd11f6805821765af72a70f797730261e",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/t3-4",
+  "node": "f4f6815a60d6c58bd4aa55f9ba64a3d9d97462a7fa5a3fd6017410563396204d",
+  "operator": null
+ },
+ {
+  "endpoint": "https://bitcoinarena-865010.arena-47rdw6.workers.dev",
+  "node": "b7de99f8b28722436cca19a0c31c752fc4807c025e923eb56ad520926109f4d9",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/guardian-7",
+  "node": "fefa194553c5ccbd851be273a407bfd2d9d11655539f1c2c6d10c88e960be391",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/fed2-1",
+  "node": "dc5194be7f23613c391e6572e84d4688d11dbe3320c9f602e91fa762e4ae4c5c",
+  "operator": null
+ },
+ {
+  "endpoint": "https://she-structures-motor-steve.trycloudflare.com",
+  "node": "aef73db713714dc3809940caec66765f78bd1bad63e10ab8507ff2aa18d94b68",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/guardian-2",
+  "node": "f4bfe620527f1b8da832e9ec2ef8cafa2bee6742a6e1189559c7f8db0bcbe17c",
+  "operator": null
+ },
+ {
+  "endpoint": "https://gone-overjoyed-banjo.ngrok-free.dev",
+  "node": "7eb5de566156b8756c3e60ea7902b056de8122689976973d2992db1f654ada57",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/guardian-1",
+  "node": "2fca10904ca38498e45f073f7d7d8bbcfe8d75ba797fdf381cd6ca9b49e0c528",
+  "operator": null
+ },
+ {
+  "endpoint": "https://vicyl-2a04-4e41-50-685e--5264-685e.free.pinggy.net",
+  "node": "2e578da384e5ef1708b78e3ab65aad118ad0abc23edfb70664c978561687befb",
+  "operator": null
+ },
+ {
+  "endpoint": "https://lucky-fleet-therefore-pricing.trycloudflare.com",
+  "node": "f8370b04ff23e26da34a0d6fb287ca33c0228de252888b134b11324be95f5498",
+  "operator": null
+ },
+ {
+  "endpoint": "https://arrangements-entity-kent-dale.trycloudflare.com",
+  "node": "f8370b04ff23e26da34a0d6fb287ca33c0228de252888b134b11324be95f5498",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/guardian-4",
+  "node": "a63a3cd4fdfcd4766aafac59051c789081735f6dfc93e9dca7b0a46fb751a510",
+  "operator": null
+ },
+ {
+  "endpoint": "https://intelligence-cho-happening-soft.trycloudflare.com",
+  "node": "07e5c9f621a0f08f45f0c2acea16e8f5d3e7d500264146ba27452809936bacf2",
+  "operator": null
+ },
+ {
+  "endpoint": "https://eastern-sig-generates-appearance.trycloudflare.com",
+  "node": "07e5c9f621a0f08f45f0c2acea16e8f5d3e7d500264146ba27452809936bacf2",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/fed2-7",
+  "node": "d5faf2946cc032c329438131c3266e9c5fe6c2ecee5df853c3a854265ad7022a",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/t3-1",
+  "node": "56a4f3577dc4f8e4e94f8b5b5b548030a0e3b2e2f6c68b4bc80c49ce6ba984c7",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/guardian-3",
+  "node": "ba8f85d114b78e907e72f9379b49af8b841771723d849eccc33b7a0f40cf3827",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/fed2-8",
+  "node": "0656b934176f0920e057bfe68ba04feb0522990acc4c3f5d121d2b326492a0c6",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/guardian-5",
+  "node": "5549ca259d4cc2cfa758d37ac422195b722b99d6e18f038274c2b0824e410618",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/fed2-3",
+  "node": "c6d5d34b071f72323dc6dd7df5aee33833602a17f8dbd41e3920b14e37817bfa",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/fed2-6",
+  "node": "58bc28e89cce04178f7147bf502ea61d06b07b702935150dd6a8616009893518",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/fed2-2",
+  "node": "ef11d0993785740958c540fcd946a12af3e330432348e6bf8d63c74e8e001986",
+  "operator": null
+ },
+ {
+  "endpoint": "https://923cd820c36914.app.lhr.life",
+  "node": "2f41ebf6ce985bc95fa4fcf512cd94bd349468660d1669d8976f73b5094f1431",
+  "operator": null
+ },
+ {
+  "endpoint": "https://beelink.tail1723e2.ts.net/t3-7",
+  "node": "09741a6ff6fcda78c8118c5d8b24679424a8d0acc05ddde85dc5267ac056d601",
+  "operator": null
+ },
+ {
+  "endpoint": "https://broken-cam-ports-foreign.trycloudflare.com",
+  "node": "2fa996d22559ba904e200419d1554265b0fc1a2b65bcbcf15cfcc211f8b50842",
+  "operator": null
+ }
+]);
+
 // ---- arena-client/src/season-view.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -50584,6 +51089,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          lobbyQuery: lobbyQuery, fetchLobby: fetchLobby, lobbyLine: lobbyLine, lobbyJoinSearch: lobbyJoinSearch,
          fetchGames: fetchGames, oneTilePerGame: oneTilePerGame, checkedGameInfoOfTile: checkedGameInfoOfTile, checkedGameInfo: checkedGameInfo, rowsOfGame: rowsOfGame, gameClientFile: gameClientFile,
          censusEndpoints: censusEndpoints, mergeNodes: mergeNodes,
+         gatherHints: gatherHints, hintLobbySearch: hintLobbySearch, hintsOfAnswer: hintsOfAnswer, checkedAnnouncements: checkedAnnouncements, fetchAnnouncements: fetchAnnouncements, seatEndpointsOf: seatEndpointsOf, BOOTSTRAP_HINTS: BOOTSTRAP_HINTS, BOOTSTRAP_HINTS_AT: BOOTSTRAP_HINTS_AT, BOOTSTRAP_OPERATORS_NEEDED: BOOTSTRAP_OPERATORS_NEEDED,
          SIGNER_ANSWER_MS: SIGNER_ANSWER_MS,
          lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
