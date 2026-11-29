@@ -344,7 +344,7 @@ import { hostedPlugins, pluginForRound, advertisedAppsCheck, payoutRuleOfRound, 
 import { gameMarkets, gameMarketSweep, heldOutcomes, gameVoidOf, gameEvidenceOf, attestedTable, marketFinalityOf, marketStateOf, marketDeadlineOf, VALUE_HELD_OUTCOME, DEADLINE_VOID_GRACE_MS } from './game-market.js';
 import { isHeadToHead, marketOfRound, isGameMarket, isScalar, isDrawnAttest, GAME_MARKET_REFUND } from '../../arena-protocol/src/manifest.js';
 import { decodeValueAttestation, valueAttestationStands, valueAttestationBodyId, isValueAttestationBytes } from '../../arena-protocol/src/scalar.js';
-import { encodeManifest, decodeManifest, gameIdOf, manifestStands, manifestBodyId, MARKET_SOURCE_KIND, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
+import { encodeManifest, decodeManifest, gameIdOf, manifestStands, developerSigned, continuesFamily, MARKET_SOURCE_KIND, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { gameTypeOf, gameInfoStands } from '../../arena-protocol/src/game-info.js';
 import { genesisFor, committeesStand } from '../../arena-protocol/src/genesis.js';
 import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bondPartialSign as musigBondPartial } from './musig2.js';
@@ -1746,7 +1746,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A NETWORK ROW IS AN UPDATE OF A HOSTED GAME only when checkUpdate takes it against that game (kanban #1902): its parent is
   // hosted here, it is not, and the same developer signed a newer version - a stranger naming a hosted game as parent is not one
   const updateOfHosted = (g) => (g && !hosted.has(g.id) && hosted.has(g.parent)
-    && checkUpdate(installedInfo(g.parent), { name: g.name, devKey: String(g.devKey), parent: g.parent, version: g.version }).ok ? g.parent : null);
+    && checkUpdate(installedInfo(g.parent), { name: g.name, devKey: String(g.devKey), parent: g.parent, version: g.version, handover: g.handover === true }).ok ? g.parent : null);
   const MARKETS_PER_DEV = 5;
   async function marketRefused(m) {
     if (!m.source) return null;
@@ -1932,8 +1932,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let id; try { id = toHex(gameIdOf(m)); } catch { continue; }
         // the game asked for is the manifest's own id (kanban #1553) - a listing naming another id beside it is not asked at all (#1552)
         if (id !== g.id || hosted.has(id)) continue;
-        if (!manifestStands(m, { verify: verifyEd25519, parentOf: hostedParent }).ok) continue;
-        const u = checkUpdate(installedInfo(parent), { name: m.gameName, devKey: toHex(m.gameDevPubkey), parent, version: m.version });
+        const st = manifestStands(m, { verify: verifyEd25519, parentOf: hostedParent });
+        if (!st.ok) continue;
+        // kanban #3989: a version of another developer is taken only with its handover by the hosted parent's (manifestStands checked it)
+        const u = checkUpdate(installedInfo(parent), { name: m.gameName, devKey: toHex(m.gameDevPubkey), parent, version: m.version, handover: st.handover === true });
         if (!u.ok) continue;
         tried.add(parent);
         // one source's package never ends the sweep for the sources after it (kanban #2307)
@@ -2040,14 +2042,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // listed a copy of a hosted manifest with a zero signature and it was shown as that game's update under its title. Checked once per id.
         if (!byId.has(id)) {
           if (unsignedIds.has(id)) continue;
-          let signed = false; try { signed = verifyEd25519(m.signature, manifestBodyId(m), m.gameDevPubkey) === true; } catch { signed = false; }
+          const signed = developerSigned(m, verifyEd25519).ok;   // one key's signature, or a key set's threshold (kanban #3989)
           if (!signed) { unsignedIds.add(id); continue; }
         }
         const info = g.info ? gameInfoStands(g.info, { gameId: gameIdOf(m), manifest: m, verify: verifyEd25519 }) : null;
         // THE TITLE IS NOT THE LISTING SEAT'S (kanban #1716, #1780, as #1541 for hosted games): `title` is signed by nobody, so a
         // seat could list a genuine signed game under a title of its choosing; the row is titled below from what this seat trusts
         const row = byId.get(id) || { id, name: m.gameName, title: m.gameName, type: gameTypeOf(m), version: m.version,
-          devKey: toHex(m.gameDevPubkey), parent: toHex(m.parentManifestId), sourced: !!m.source, description: null, website: null, lightning: null, infoSigned: false, seats: [] };
+          devKey: toHex(m.gameDevPubkey), parent: toHex(m.parentManifestId), sourced: !!m.source, description: null, website: null, lightning: null, infoSigned: false, seats: [],
+          // kanban #3989: another developer than the hosted parent's, handed over by it (checked here, against the parent this seat hosts)
+          handover: hosted.has(toHex(m.parentManifestId)) && continuesFamily(m, hosted.get(toHex(m.parentManifestId)).manifest, verifyEd25519).handover === true };
         if (info && info.ok && !row.infoSigned) Object.assign(row, { description: info.description, website: info.website, lightning: info.lightning || null, infoSigned: true });
         row.seats.push(from);
         byId.set(id, row);

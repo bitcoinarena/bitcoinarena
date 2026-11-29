@@ -22,7 +22,7 @@
 import { meetsCensusMinimum } from '../../arena-protocol/src/census.js';
 import { dayPostDue, dayStartMs, targetDay, DUTY_DAY_MS, DUTY_POST_BY_MS, DUTY_PROOF_APP_NAMES } from '../../arena-protocol/src/duty.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { manifestBodyId, isAttested, isHeadToHead, DUTY_KIND } from '../../arena-protocol/src/manifest.js';
+import { isAttested, isHeadToHead, DUTY_KIND, developerSigned as manifestDeveloperSigned, continuesFamily, familiesOf } from '../../arena-protocol/src/manifest.js';
 import { gameListing } from '../../arena-protocol/src/game-listing.js';
 import { stakeWithinCeiling, isTestNetwork } from '../../arena-protocol/src/census-health.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
@@ -157,17 +157,23 @@ export function templateFieldsOf(entry, shape, { preferCore = '', h2h = {}, from
 // ONLY A MANIFEST ITS DEVELOPER SIGNED (kanban #2774, feedback #074): one seat listing a real app's name and developer key at version 9999 with
 // a zero signature was "the newest version" here (duty-day.js familyIds), every drawn round of the day counted as not drawn, and duty nodes
 // paid for emergency grids. The developer's signature over the manifest body (manifest.js manifestStands' first rule) is checked; `signed`
-// may be handed in (a test's own manifests), else Ed25519 over manifestBodyId.
-const developerSigned = (m) => { try { return verifyEd25519(m.signature, manifestBodyId(m), m.gameDevPubkey) === true; } catch { return false; } };
-export function catalogOf(listings, { decode, idOf, signed = developerSigned }) {
+// may be handed in (a test's own manifests), else Ed25519 over manifestBodyId - one key's signature, or a key set's threshold (kanban #3989).
+// THE FAMILY (kanban #3989, ruling 12109): `dev` is the developer of the lineage's first version, followed through verified handovers - a
+// version signed by the release key set whose parent (in the catalog) is v7 by its old key, and which carries that key's handover, is of v7's
+// family, so the newest-listed-version rule takes it; without the handover it is a family of its own. `signer` is the version's own developer.
+const developerSigned = (m) => manifestDeveloperSigned(m, verifyEd25519).ok;
+export function catalogOf(listings, { decode, idOf, signed = developerSigned, continues = (c, p) => continuesFamily(c, p, verifyEd25519).ok }) {
   const out = new Map();
   for (const l of listings || []) for (const g of (l && l.games) || []) {
     const id = String(g.id || '').toLowerCase();
     if (!/^[0-9a-f]{64}$/.test(id) || out.has(id) || !g.manifest) continue;
     let m; try { m = decode(Uint8Array.from(Buffer.from(String(g.manifest), 'hex'))); } catch { continue; }
     if (toHex(idOf(m)) !== id || !signed(m)) continue;
-    out.set(id, { id, name: m.gameName, version: Number(m.version), dev: toHex(m.gameDevPubkey), requiredProtocolVersion: Number(m.requiredProtocolVersion || 1), manifest: m });
+    out.set(id, { id, name: m.gameName, version: Number(m.version), dev: toHex(m.gameDevPubkey), signer: toHex(m.gameDevPubkey), requiredProtocolVersion: Number(m.requiredProtocolVersion || 1), manifest: m });
   }
+  let fams;
+  try { fams = familiesOf(new Map([...out].map(([id, e]) => [id, e.manifest])), { continues }); } catch { fams = new Map(); }
+  for (const [id, e] of out) if (fams.has(id)) e.dev = fams.get(id);
   return out;
 }
 

@@ -20,7 +20,7 @@ import { attestationBodyId, encodeAttestation } from '../../arena-protocol/src/a
 import { upDownOutcome, upDownPrices, UP_DOWN_OUTCOMES, UP_DOWN_AVERAGE_MS } from '../../arena-protocol/src/up-down.js';
 import { valueAttestationBodyId, encodeValueAttestation } from '../../arena-protocol/src/scalar.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { decodeManifest, gameIdOf, isScalar, manifestBodyId, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
+import { decodeManifest, gameIdOf, isScalar, developerSigned, RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { seriesId as seriesIdOf, seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine } from '../../arena-protocol/src/series-line.js';
@@ -197,8 +197,7 @@ export function marketVersions({ games = [], name, key, mode = 'outcome', ids = 
     if (isScalar(m) !== (mode === 'value')) continue;
     if (!m.attestors.some((a) => toHex(a) === keyHex)) continue;
     if (!named.has(id)) {
-      let signed = false;
-      try { signed = verify(m.signature, manifestBodyId(m), m.gameDevPubkey) === true; } catch { signed = false; }
+      const signed = developerSigned(m, verify).ok;   // one key's signature, or a key set's threshold (kanban #3989)
       if (!signed) continue;
       if (devKeys.size && !devKeys.has(toHex(m.gameDevPubkey))) continue;
       const parent = m.version > 1 ? all.get(toHex(m.parentManifestId)) : null;
