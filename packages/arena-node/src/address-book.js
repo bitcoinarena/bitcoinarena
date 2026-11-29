@@ -246,6 +246,28 @@ export async function announceOwn({ announcement, entries, book, ownKey, post })
 }
 
 /**
+ * AT START, UNTIL A SEAT HAS IT (kanban #3976, spec §25B.9 "a restarted quick tunnel is back in the rank within a minute", §25B.2 "the node
+ * sends one at every change"): a node's address changes only with a restart - a quick tunnel's new name, a switched address, each is written
+ * to arena.conf and the node restarted (arena-installer node-services.js, reach-follow.js) - so the start is where a new address is signed
+ * (book.own signs anew whenever the address differs from the one held) and sent. The one push 5 s after start often reached nobody: the census
+ * not read yet (no seats to push to), or seats that refused it (409 while their census does not name the key), and the next try came with
+ * the 10-minute clock. Now the start tries at each of ANNOUNCE_START_AT_MS until one seat took it, then stops; the 10-minute clock runs
+ * beside it as before. At most five pushes per start (no storm, #3912-#3915). `announce()` answers { took } or null.
+ */
+export const ANNOUNCE_START_AT_MS = Object.freeze([5000, 15000, 30000, 50000, 80000]);
+export function announceAtStart({ announce, atMs = ANNOUNCE_START_AT_MS, setTimer = (f, ms) => { const t = setTimeout(f, ms); if (t.unref) t.unref(); return t; }, clearTimer = clearTimeout }) {
+  let timer = null, stopped = false, i = 0, prev = 0;
+  const step = async () => {
+    timer = null;
+    let r = null; try { r = await announce(); } catch { r = null; }
+    if (stopped || (r && r.took > 0) || ++i >= atMs.length) return;
+    timer = setTimer(step, Math.max(0, atMs[i] - prev)); prev = atMs[i];
+  };
+  timer = setTimer(step, atMs[0]); prev = atMs[0];
+  return { stop: () => { stopped = true; if (timer) clearTimer(timer); timer = null; } };
+}
+
+/**
  * AND PULLED, NOT ONLY PUSHED (kanban #577, measured 2026-10-26: after the 1.9.8 update inst577-2 and -3 took new quick tunnels and
  * announced them to the seats they reached - 30 of 51 - and inst577-1, not among them, kept relaying its guardian's API to their old
  * addresses: "connection closed" for those peers, the federation's consensus stalled). Up to `count` census seats asked for their
