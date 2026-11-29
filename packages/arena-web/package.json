@@ -6,7 +6,7 @@
   "description": "The Arena's pages in React 19 class components (kanban #564): one design system, the owner dashboard first.",
   "scripts": {
     "build": "node tools/build.mjs",
-    "test": "node tools/build.mjs && node --test --test-timeout=120000 test/*.test.mjs"
+    "test": "node tools/build.mjs && node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.mjs"
   },
   "dependencies": {
     "acorn": "8.14.0",
