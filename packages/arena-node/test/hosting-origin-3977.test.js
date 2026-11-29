@@ -20,7 +20,8 @@ import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper
 import { testHeadToHeadGame } from './plugins/sign.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { checkAddressAnnouncement, newerAnnouncement, endpointOf } from '../../arena-protocol/src/address-announcement.js';
-import { hostingOrigins } from '../../arena-protocol/src/hosting-origin.js';
+import { provenHostingOrigins } from '../../arena-protocol/src/hosting-origin.js';
+import { identityProofDigest } from '../../arena-client/src/seat-identity.js';
 import { bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { contractFor, opts } from './window-fixture.js';
 import { HOSTED } from './plugins/hosted.js';
@@ -106,15 +107,33 @@ test('#3977 the page reads the address announcements: the announced tunnel hosts
     assert.equal(checkAddressAnnouncement(forged, { verify: (s, m, k) => schnorr.verify(s, m, k) }).ok, false);
     assert.equal(announced.size, 4, 'all four checked');
     const rows = list.map((x) => ({ node: x.pubkey, endpoint: endpointOf(x, announced) }));
-    const got = hostingOrigins(rows);
-    const by = Object.fromEntries(got.map((r) => [r.node, r]));
+    // THE ORIGIN PROVES THE KEY (kanban #3977 ruling, comment 12074): GET /identity?nonce= at each claimed origin - here routed to the seat really
+    // behind it: moved-a -> a, B -> b, shared.example -> d. e only CLAIMS shared.example (its own signed line), and takes nothing from d
     const k = (s) => toHex(s.round.pubkey);
+    const behind = new Map([['https://moved-a.trycloudflare.com', [a]], [B, [b]], ['https://shared.example', [d]]]);
+    const asks = new Map();
+    const prove = async (origin) => {
+      const seats = behind.get(origin); if (!seats) return null;
+      const n = asks.get(origin) || 0; asks.set(origin, n + 1);
+      const s = seats[n % seats.length], nonce = new Uint8Array(32).fill(n + 1);
+      const j = await (await fetch(`http://127.0.0.1:${s.port}/identity?nonce=${toHex(nonce)}`)).json();
+      return schnorr.verify(fromHex(j.sig), identityProofDigest(nonce), fromHex(j.node)) ? j.node : null;
+    };
+    const got = await provenHostingOrigins(rows, { prove });
+    const by = Object.fromEntries(got.map((r) => [r.node, r]));
     assert.equal(by[k(a)].endpoint, 'https://moved-a.trycloudflare.com', 'the newer announcement replaces the advert');
     assert.equal(by[k(a)].origin, 'https://moved-a.trycloudflare.com');
     assert.equal(by[k(b)].origin, B, 'a seat at its advert, an origin of its own');
     assert.equal(by[k(c)].origin, null);
     assert.match(by[k(c)].why, /shared\.example\/guardian-3 is a path under a host shared with other nodes/);
-    for (const s of [d, e]) { assert.equal(by[k(s)].origin, null); assert.match(by[k(s)].why, /https:\/\/shared\.example answers for 2 node keys/); }
+    assert.equal(by[k(d)].origin, 'https://shared.example', 'the node really there hosts');
+    assert.equal(by[k(e)].origin, null);
+    assert.match(by[k(e)].why, /https:\/\/shared\.example does not prove this node's key/, 'a claim alone takes nothing');
+    // ONE SERVER, TWO NODES BEHIND ONE NAME AND PORT: the origin proves d and e in turn - neither hosts
+    behind.set('https://shared.example', [d, e]); asks.clear();
+    const two = Object.fromEntries((await provenHostingOrigins(rows, { prove })).map((r) => [r.node, r]));
+    for (const s of [d, e]) { assert.equal(two[k(s)].origin, null); assert.match(two[k(s)].why, /https:\/\/shared\.example proves 2 node keys/); }
+    assert.equal(two[k(b)].origin, B);
     for (const r of got) console.log(`${r.node.slice(0, 8)} ${r.endpoint} -> ${r.origin || 'cannot host: ' + r.why}`);
   } finally { for (const s of [...all, b]) await s.close(); }
 });
