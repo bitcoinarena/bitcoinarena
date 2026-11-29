@@ -46,12 +46,12 @@ export function dayShapeOf(manifest) {
   return duty.find((s) => s && s.kind === DUTY_KIND.DAY) || null;
 }
 
-/** May a network run a day of `dayMs`? 86,400 s everywhere; a regtest network also any whole number of minutes that divides it. */
+/** May a network run a day of `dayMs`? 86,400 s everywhere; a regtest network also any whole number of minutes, at least 1,800 s, that divides it (kanban #3990 ruling 12090 Q5). */
 export function dayLengthFits(networkId, dayMs) {
   const ms = BigInt(dayMs);
   if (ms === DAY_ROUND_MS) return true;
   let net = null; try { net = networkOf(networkId); } catch { net = null; }
-  return net === 'regtest' && ms >= 600000n && ms < DAY_ROUND_MS && ms % 60000n === 0n && DAY_ROUND_MS % ms === 0n;
+  return net === 'regtest' && ms >= 1800000n && ms < DAY_ROUND_MS && ms % 60000n === 0n && DAY_ROUND_MS % ms === 0n;
 }
 
 /** The entry close of a day round starting at `startMs` and `dayMs` long, its run `runTicks` and its start deadline `deadlineTicks`. */
