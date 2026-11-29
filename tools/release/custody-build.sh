@@ -16,7 +16,10 @@ export LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib
 export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="-I$B/zig-aarch64-macos-0.16.0/lib/include -I$B/zig-aarch64-macos-0.16.0/lib/libc/include/any-windows-any"
 # FORK_HASH (kanban #3910): the fork commit checked out in $F. 1.9's fedimintd and fedimint-cli: 20d79ed6d24 (branch blwp/custody-19-3910) = 5fa01c5d7e6 +
 # packages/arena-node/tools/fedimint-spent-nonces.patch; its gatewayd and arena-stake-lock stay 5fa01c5d's (BINS="fedimintd fedimint-cli")
-export FEDIMINT_BUILD_FORCE_GIT_HASH=${FORK_HASH:-20d79ed6d240f358c4484b57d4366ce146f859dd} CARGO_TARGET_DIR=$B/target-custody
+# kanban #4010: the next 1.9 custody is 328fc3466a6 (branch blwp/custody-19-4010) = 20d79ed6d24 + the spent set in pages (blwp_spent_nonces_page; federation A's
+# whole set answered "Response is too big") + packages/arena-node/tools/fedimint-audit-throttle.patch (kanban #2910). build-release.sh still pins custody-20d79ed6
+# until that custody release is built, pinned and swapped in, one guardian at a time.
+export FEDIMINT_BUILD_FORCE_GIT_HASH=${FORK_HASH:-328fc3466a6e37e06cb9f675f8d139c653dd04d0} CARGO_TARGET_DIR=$B/target-custody
 say() { echo "$(date -u +%T) $*"; }
 rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin >/dev/null 2>&1 || { say "rustup targets failed"; exit 1; }
 cd $F
