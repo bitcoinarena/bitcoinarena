@@ -16,7 +16,8 @@
 //                 only the current slot's node posts, and a missed slot keeps more than 4 h of lead.
 import { Writer } from './encode.js';
 import { taggedHash, bytesToBigInt, sha256, toHex } from './hash.js';
-import { TAG } from './constants.js';
+import { TAG, TWO_ZERO_VERSION } from './constants.js';
+import { gameListing } from './game-listing.js';
 import { OP_RETURN, parseTransaction, commitmentsOf } from './tx.js';
 import { tagAt } from './tag-switch.js';
 
@@ -238,15 +239,57 @@ export const DUTY_EMERGENCY_CAP = 3;
 export const DUTY_PROOF_ITEMS = Object.freeze(Object.fromEntries(DUTY_PROOF_APPS.flatMap((app) => [
   [toHex(itemTag(`${app}-day`)), Object.freeze({ app, item: `${app}-day`, emergency: false })],
   [toHex(itemTag(`${app}-day-emergency`)), Object.freeze({ app, item: `${app}-day-emergency`, emergency: true })]])));
+/** The game names of the three apps' families (duty-guard.js DUTY_APP_NAMES): their further template shapes are `<app>-day-s<i>`. */
+export const DUTY_PROOF_APP_NAMES = Object.freeze({ updown: 'btc-updown-15m', rps: 'rock-paper-scissors', nextblock: 'nextblock' });
+// EVERY LISTED FAMILY'S DAY ITEMS PROVE FROM PROTOCOL 40 (§25A.4, RULED 2026-11-29 on kanban #3970, comment 12041): "every day item that duty
+// posts for a LISTED family at the day's census ... is a duty-proof item, and its seatings and slots count for presence and for an absence claim
+// exactly as updown-day, rps-day and nextblock-day do today." The item names are the poster's (duty-poster.js templateFamilies): a family - a
+// game name under one developer key - posts `t-<name>-<dev 16 hex>-day` for its shape 0 and `...-day-s<i>` for its further shapes; a legacy
+// app's family keeps `<app>-day` (DUTY_PROOF_ITEMS) and posts `<app>-day-s<i>`; each with its `-emergency` item. A round's item is read against
+// ITS OWN game's family only (its manifest, gameIdOf = the contract's game id), so no family can mark another's rounds. Three bounds
+// (dutyRoundStands, presence.js): (a) the round's game is listed at the round's census (7 nodes, 34 %); (b) it counts only against a node that
+// census names as hosting the game; (c) the existing limits are counted over all items together. Below 40 nothing changes.
+/** A family's item base: `t-<name, lowercased, a-z0-9- only, 40 at most>-<the developer key's first 16 hex>`. */
+export const familyItemBase = (name, devHex) => `t-${String(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)}-${String(devHex).toLowerCase().slice(0, 16)}`;
+/** Each plain day item of a family with `shapes` duty shapes (the poster's names; a legacy app's shape 0 is DUTY_PROOF_ITEMS'). */
+export function familyDayItems({ name, devHex, shapes }) {
+  const app = Object.keys(DUTY_PROOF_APP_NAMES).find((a) => DUTY_PROOF_APP_NAMES[a] === name);
+  const base = familyItemBase(name, devHex), out = [];
+  for (let i = 0; i < Math.min(Number(shapes) || 0, 64); i++) {
+    if (app) { if (i) out.push(`${app}-day-s${i}`, `${base}-day-s${i}`); continue; }
+    out.push(i ? `${base}-day-s${i}` : `${base}-day`);
+  }
+  return out;
+}
 /**
- * THE DUTY MARKER A PUBLICATION CARRIES: the first "ARN" 'D' / 'B' marker of a duty item - { slot, tag, kind, app, item, emergency } -
- * or null (no marker, or none of a duty item; a 'B' marker on an emergency item is none: a backup posts no emergency grid).
+ * A ROUND'S OWN FAMILY'S DUTY ITEMS by marker tag (hex) -> { app, item, emergency, family: true, primaryTag }, from its game's manifest `m`
+ * (decoded: gameName, gameDevPubkey, duty). `app` is the plain item - one item's emergency grids answer to that item's primary alone. Empty
+ * for a manifest with no duty template.
  */
-export function dutyMarkerOf(raw) {
-  for (const m of dayMarkersOf(raw)) {
-    const it = DUTY_PROOF_ITEMS[m.tag];
+export function familyDutyItemsOf(m) {
+  const out = new Map();
+  if (!m || typeof m.gameName !== 'string' || !(m.gameDevPubkey instanceof Uint8Array) || !Array.isArray(m.duty) || !m.duty.length) return out;
+  for (const item of familyDayItems({ name: m.gameName, devHex: toHex(m.gameDevPubkey), shapes: m.duty.length })) {
+    const primaryTag = toHex(itemTag(item));
+    if (DUTY_PROOF_ITEMS[primaryTag]) continue;
+    out.set(primaryTag, Object.freeze({ app: item, item, emergency: false, family: true, primaryTag }));
+    const e = `${item}-emergency`;
+    out.set(toHex(itemTag(e)), Object.freeze({ app: item, item: e, emergency: true, family: true, primaryTag }));
+  }
+  return out;
+}
+/**
+ * THE DUTY MARKER A PUBLICATION CARRIES: the first "ARN" 'D' / 'B' marker of a duty item - { slot, tag, kind, app, item, emergency,
+ * primaryTag, family? } - or null (no marker, or none of a duty item; a 'B' marker on an emergency item is none: a backup posts no emergency
+ * grid). `family` (familyDutyItemsOf of the round's own game, protocol 40) adds that family's items to the three apps'.
+ */
+export const dutyMarkerOf = (raw, family = null) => dutyMarkerAmong(dayMarkersOf(raw), family);
+/** The same, over day markers already read (dayMarkersOf's). */
+export function dutyMarkerAmong(marks, family = null) {
+  for (const m of marks || []) {
+    const it = DUTY_PROOF_ITEMS[m.tag] || (family instanceof Map ? family.get(m.tag) : null);
     if (!it || (m.kind === 'B' && it.emergency)) continue;
-    return { ...m, app: it.app, item: it.item, emergency: it.emergency };
+    return { ...m, app: it.app, item: it.item, emergency: it.emergency, primaryTag: it.primaryTag || toHex(itemTag(`${it.app}-day`)), ...(it.family ? { family: true } : {}) };
   }
   return null;
 }
@@ -277,7 +320,9 @@ export function dutyPostingsOf(marked) {
  * marker's app is confirmed (read for an emergency marker; kanban #1348). { ok, rank, marker } or { ok: false, why }.
  */
 /** IS `m` THE DAY'S PRIMARY OF THE SAME APP AS THE EMERGENCY MARKER `of`: the same day (slot), the app's plain day item, kind 'D' (kanban #1348). */
-export const isPrimaryOf = (m, of) => !!m && !!of && m.kind === 'D' && !m.emergency && m.app === of.app && m.slot === of.slot;
+/** `m` may be a raw day marker (dayMarkersOf): it is the primary when it carries the plain item's tag (`of.primaryTag`) - kanban #3970. */
+export const isPrimaryOf = (m, of) => !!m && !!of && m.kind === 'D' && !m.emergency && m.slot === of.slot
+  && (of.primaryTag ? m.tag === of.primaryTag : m.app === of.app);
 export function dutyRoundStands({ contract, marker, orderEntries, sw = undefined, primaryConfirmed = null }) {
   if (!marker) return { ok: false, why: 'its publication carries no duty marker: not a duty posting, so no proof' };
   if (!contract || !(contract.creatorPubkey instanceof Uint8Array)) return { ok: false, why: 'it names no creator, so it is nobody\'s duty posting' };
@@ -296,6 +341,22 @@ export function dutyRoundStands({ contract, marker, orderEntries, sw = undefined
   // to run the day's proof rounds alone. Its rounds are still played; ranks 2 and 3's grids still count. `primaryConfirmed`: the checker's read of
   // its chain (a seat) or of the primary's publication proven into its headers (the client); not known counts as none.
   if (marker.emergency && rank === 0 && primaryConfirmed !== true)
-    return { ok: false, why: `its creator is rank 1 of its day's duty order and posted an emergency grid on a day with no confirmed ${marker.app}-day primary: that grid proves nothing (§5A.3)` };
+    return { ok: false, why: `its creator is rank 1 of its day's duty order and posted an emergency grid on a day with no confirmed ${marker.family ? marker.app : `${marker.app}-day`} primary: that grid proves nothing (§5A.3)` };
+  // FROM 40, ONLY A LISTED FAMILY'S ROUND, AND ONLY AGAINST ITS HOSTS (ruling 12041 on kanban #3970, bounds (a) and (b)): the round's game listed at
+  // the round's census (game-listing.js: 7 nodes, 34 %) - a game somebody hosts alone proves nothing - and `named` the census nodes hosting it
+  // (census.js eligibleFor's pool: a market every bonded node hosts names all): a node that does not host the game is never absent there.
+  // A family item below 40 is no duty item. The three apps' rounds below 40 stand exactly as before.
+  const v = Number(contract.protocolVersion);
+  if (marker.family && !(v >= TWO_ZERO_VERSION))
+    return { ok: false, why: `its publication is marked as ${marker.item}, a family's day item, and the round is protocol ${contract.protocolVersion}: below ${TWO_ZERO_VERSION} only the three apps' items prove` };
+  if (v >= TWO_ZERO_VERSION) {
+    const gameId = contract.gameId instanceof Uint8Array ? contract.gameId : null;
+    const l = gameId ? gameListing(orderEntries || [], gameId) : { listed: false, why: 'it names no game' };
+    if (l.listed !== true) return { ok: false, why: `its game is not listed at the round's census (${l.why}): a game not listed proves nothing` };
+    const all = !!(contract.event && contract.event.allBonded === true), gid = toHex(gameId);
+    const named = new Set((orderEntries || []).filter((e) => all || (Array.isArray(e.hostedGames) && e.hostedGames.some((g) => (g instanceof Uint8Array ? toHex(g) : String(g).toLowerCase()) === gid)))
+      .map((e) => (e.pubkey instanceof Uint8Array ? toHex(e.pubkey) : String(e.pubkey).toLowerCase())));
+    return { ok: true, rank: rank + 1, marker, named };
+  }
   return { ok: true, rank: rank + 1, marker };
 }

@@ -20,7 +20,7 @@
  *     most rank DUTY_DAY_RANK_CAP of the duty order, so census nodes that run no duty runner cannot push it towards the evening
  */
 import { meetsCensusMinimum } from '../../arena-protocol/src/census.js';
-import { dayPostDue, dayStartMs, targetDay, DUTY_DAY_MS, DUTY_POST_BY_MS } from '../../arena-protocol/src/duty.js';
+import { dayPostDue, dayStartMs, targetDay, DUTY_DAY_MS, DUTY_POST_BY_MS, DUTY_PROOF_APP_NAMES } from '../../arena-protocol/src/duty.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { manifestBodyId, isAttested, isHeadToHead, DUTY_KIND } from '../../arena-protocol/src/manifest.js';
 import { gameListing } from '../../arena-protocol/src/game-listing.js';
@@ -30,7 +30,7 @@ import { verifyEd25519 } from './ed25519.js';
 
 const HOUR = 3600000;
 // THE DUTY'S APPS BY THE NAME THEIR MANIFESTS CARRY (GET /games `name`): a version is the same app only under the same developer key
-export const DUTY_APP_NAMES = Object.freeze({ updown: 'btc-updown-15m', rps: 'rock-paper-scissors', nextblock: 'nextblock' });
+export const DUTY_APP_NAMES = DUTY_PROOF_APP_NAMES;   // one table: the absence proofs read the apps' families by it (duty.js, kanban #3970)
 // THE DAY'S TIMELINE, EXPLICIT (kanban #689 d): the committee 12 h before the day (was 6 h: its beacon came ~19:00Z, 6 deep ~21:00Z, and a
 // failure seen then left an emergency grid ~4.5 h short of the day's start); a day drawable on the seats 4 h before it starts, else an
 // emergency grid; an emergency grid's committee 2 h past the tip's median and its first round 140 min (7 blocks) after that, once its beacon
