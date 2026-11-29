@@ -21,7 +21,8 @@ import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { parseConf } from '../../arena-node/src/arena-conf.js';
 import { BITCOIN_ARENA, trustAnswer, trustPath, writeTrust, trustQuestion, publisherId, shortId, NO_PUBLISHER_SENTENCE } from './release-publishers.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { testConnection, TESTNET4_ELECTRUM } from './chain-test.js';
+import { testConnection } from './chain-test.js';
+import { sourcesOf, editSources, electrumServersOf, chainTestListOf, faucetsOf, chainOperators, SOURCE_KINDS } from './source-lists.js';
 import { newSeed, confirmPositions, checkConfirm, ownerKeyOf, nostrPubkeyHex, CONFIRM_WORDS, emergencyOf, seedOfWords, seedOfNsec, newNsec, nodeKeyOf, signNostrEvent, npubOf } from './seed.js';
 import { nextStep, doneOf, seatConf, writeSeatConf, ROLES, guardianSetupOf, ownCoreOf } from './state.js';
 import { appsIn, appsView, chosenApps, hostedGameIdsOf, bondGamesOf } from './apps.js';
@@ -155,6 +156,8 @@ export function createWizard({ state, release, seatPort = reachKit.DEFAULT_NODE_
   publisherPreset = null }) {
   // EACH STEP AND STAGE SAID AT --verbose, WITH ITS TIME; WHAT EACH STEP WAS HANDED (its field names) AND FULL ERRORS AT --debug (kanban #693)
   const trace = given.tag('wizard');
+  // THE CHAIN TEST'S SECOND SOURCES ARE THE NODE'S LIST (kanban #3972, §25A.6: state.json `sources`, else this release's)
+  const testChain = (conn) => test(conn, { list: chainTestListOf(state.read()) });
   // THE UPDATE QUESTION (kanban #3929, spec §27A.10): asked on every first install, neither answer preselected - "Trust <name> (<id 16 hex>) as a
   // release publisher and take its updates automatically?". Yes: that publisher added and followed, auto_update on; no: an empty list, auto
   // update off. The answer is <home>/release-publishers.json; `publisherPreset` is the headless flag's (--trust-publisher / --no-publisher).
@@ -218,7 +221,7 @@ export function createWizard({ state, release, seatPort = reachKit.DEFAULT_NODE_
   const view = () => {
     const s = state.read();
     return { network: 'testnet4', step: nextStep(s), done: doneOf(s), origin: s.origin || null, control: s.control || null, chainSwitchedFrom: s.chainSwitchedFrom || null, chain: s.chain ? { ...s.chain, password: s.chain.password ? '(set)' : undefined } : null,
-      chainTest: s.chainTest || null, roles: s.roles || [], hostGroup: s.hostGroup || "", roleInfo: ROLES, appInfo: appsView(releaseApps), apps: chosenApps(s, releaseApps), electrum: TESTNET4_ELECTRUM, owner: s.owner || null, ownerNpub: s.owner ? npubOf(s.owner.pubkey) : null, ownerPick: s.ownerPick ? { ...s.ownerPick, npub: npubOf(s.ownerPick.pubkey) } : null, nostrPubkey: s.nostrPubkey || null, service: s.service || null,
+      chainTest: s.chainTest || null, roles: s.roles || [], hostGroup: s.hostGroup || "", roleInfo: ROLES, appInfo: appsView(releaseApps), apps: chosenApps(s, releaseApps), electrum: electrumServersOf(s), sources: sourcesOf(s), faucetPages: faucetsOf(s).pages, owner: s.owner || null, ownerNpub: s.owner ? npubOf(s.owner.pubkey) : null, ownerPick: s.ownerPick ? { ...s.ownerPick, npub: npubOf(s.ownerPick.pubkey) } : null, nostrPubkey: s.nostrPubkey || null, service: s.service || null,
       build: buildOf(), seatPort: portOf(), defaultPort: seatPort, reach: s.reach || null, direct: s.direct || null, login: login ? { url: login.url, result: login.result } : null,
       lightning: s.lightning || null, coreSync: s.core ? { dir: s.core.dir || state.home, interim: !!s.core.interim, prune: !!s.core.prune } : null, gatewaySeat: GATEWAY_SEAT, launchers: s.launchers || null, gateway: s.gateway ? { ...s.gateway, passwordFile: undefined } : null, bond: s.bond || null, custodyLater: laterCustody(s), wallet: (s.done || {}).seed ? (() => { const parts = withOtherNodes(s, depositParts(s, (s.roles || []).includes('custody') ? (s.custody || {}).pegInSats ?? CUSTODY_PEG_IN_SATS : 0), { further: !!fundFrom });
         return { address: walletOf(fromHex(state.readSecret('seed.hex'))).address, needSats: String(Object.values(parts).reduce((a, x) => a + x, 0)), parts }; })() : null,
@@ -352,9 +355,9 @@ export function createWizard({ state, release, seatPort = reachKit.DEFAULT_NODE_
     // (bin/chain-switch.mjs, installed with the service) moves it to its own Core once testnet4 is synced. With no server passing,
     // the wizard waits for the sync as before.
     coreRun.stage('chain');
-    for (const e of TESTNET4_ELECTRUM) {
+    for (const e of electrumServersOf(state.read())) {   // the node's list (kanban #3972)
       const conn = chainOf({ kind: 'electrum', host: e.host, port: e.port, tls: e.tls, ws: e.ws, path: e.path });
-      const t = await test(conn).catch((err) => ({ ok: false, why: err.message }));
+      const t = await testChain(conn).catch((err) => ({ ok: false, why: err.message }));
       if (!t.ok) { log(`[core] interim chain ${e.host}:${e.port}: ${t.why}`); continue; }
       mark('chain', { chain: conn, chainTest: { atMs: Date.now(), why: t.why, latencyMs: t.source.latencyMs, height: t.source.height }, core: { ...core, interim: true } });
       return { ok: true, core, interim: { host: e.host, port: e.port } };
@@ -484,6 +487,18 @@ const serviceRun = async (b) => {
   // THE STEPS' DOORS. Each answers { ok, ... } and saves only what passed.
   const api = {
     'GET /api/state': async () => ({ ok: true, ...view() }),
+    // THE SOURCE LISTS (kanban #3972, §25A.6): the chain bridge's and chain test's Electrum servers and block APIs, the faucets - read, and
+    // written one list at a time { kind, op: set | add | remove | reset, entries, at }: never empty, one address of the developers at most
+    // and never only theirs. The chain bridge takes a new list at its next start.
+    'GET /api/sources': async () => { const s = state.read(); return { ok: true, kinds: SOURCE_KINDS, sources: sourcesOf(s), operators: chainOperators(s) }; },
+    'POST /api/sources': async (b = {}) => {
+      const ask = { op: String(b.op || 'set'), kind: String(b.kind || ''), entries: Array.isArray(b.entries) ? b.entries.map(String) : b.entry ? [String(b.entry)] : [], at: b.at ?? null };
+      let r = null;   // read and written inside the state lock (kanban #1178)
+      state.update((n) => { r = editSources(n, ask); return r.ok ? { sources: r.sources } : null; });
+      if (!r.ok) return r;
+      const s = state.read();
+      return { ok: true, kind: r.kind, list: r.list, sources: sourcesOf(s), operators: chainOperators(s) };
+    },
     // HOW MANY NODES (kanban #596): the intro's count and RAM disk choice, checked as `arena-install --instances` checks them
     'POST /api/instances': async (b) => {
       const c = instancesChoice({ count: b.count, ram: b.ram, name: b.name, network: 'testnet4' });
@@ -492,7 +507,7 @@ const serviceRun = async (b) => {
       return { ok: true, instances: { count: c.count, ram: c.ram, name: c.name }, note: instancesNote(c.count) };
     },
 
-    'POST /api/chain/test': async (b) => ({ ok: true, result: await test(chainOf(b)) }),
+    'POST /api/chain/test': async (b) => ({ ok: true, result: await testChain(chainOf(b)) }),
     'POST /api/chain/save': async (b) => {
       const was = state.read();
       let conn = chainOf(b);
@@ -500,7 +515,7 @@ const serviceRun = async (b) => {
       // need the node's own Bitcoin Core, so the source is not changed under them - the roles step refuses the other way round already
       const needCore = (was.roles || []).filter((r) => r === 'custody' || r === 'liquidity');
       if (needCore.length && conn.kind === 'electrum' && !ownCoreOf({ ...was, chain: conn })) return { ok: false, why: `this node runs ${needCore.join(' and ')}, which need${needCore.length === 1 ? 's' : ''} your own Bitcoin Core: LND cannot run on an Electrum server. Keep Bitcoin Core, or install it here` };
-      let r = await test(conn);
+      let r = await testChain(conn);
       // AN ELECTRUM SERVER THAT FAILS BETWEEN THE CHOICE AND THE SAVE (kanban #638, the owner's playtest 2026-10-25: "sometimes the selected
       // electrum node fails after selecting but before moving to the next stage"): asked once more, then the other known servers in turn;
       // the first that passes is saved, and the page says which
@@ -508,8 +523,8 @@ const serviceRun = async (b) => {
       if (!r.ok && conn.kind === 'electrum') {
         // all at once (measured in the walk of 1ebc8cbe: one after another took over 40 s with mempool.space not answering): the chosen
         // server again beside every other known one; the chosen one when it answers now, else the first of the list that does
-        const others = TESTNET4_ELECTRUM.filter((x) => !(x.host === conn.host && x.port === conn.port)).map((x) => ({ kind: 'electrum', host: x.host, port: x.port, tls: x.tls, ...(x.ws ? { ws: true, path: x.path } : {}) }));
-        const [again, ...answers] = await Promise.all([conn, ...others].map((c) => test(c).catch((e) => ({ ok: false, why: e.message }))));
+        const others = electrumServersOf(was).filter((x) => !(x.host === conn.host && x.port === conn.port)).map((x) => ({ kind: 'electrum', host: x.host, port: x.port, tls: x.tls, ...(x.ws ? { ws: true, path: x.path } : {}) }));
+        const [again, ...answers] = await Promise.all([conn, ...others].map((c) => testChain(c).catch((e) => ({ ok: false, why: e.message }))));
         if (again.ok) r = again;
         else {
           const i = answers.findIndex((x) => x.ok);
@@ -568,7 +583,7 @@ const serviceRun = async (b) => {
       let saved = {};
       if (t4 && t4.ok && t4.synced && !(s.done || {}).chain) {
         const conn = { kind: 'core', url: s.core.networks.testnet4.rpcUrl, cookiePath: s.core.networks.testnet4.cookiePath };
-        const r = await test(conn).catch((e) => ({ ok: false, why: e.message }));
+        const r = await testChain(conn).catch((e) => ({ ok: false, why: e.message }));
         if (r.ok) mark('chain', { chain: conn, chainTest: { atMs: Date.now(), why: r.why, latencyMs: r.source.latencyMs, height: r.source.height } });
         else log(`[core] testnet4 is synced, but its chain test failed: ${r.why}`);
         saved = { chainSaved: r.ok, chainWhy: r.why };
@@ -1045,12 +1060,20 @@ const serviceRun = async (b) => {
       if (!c.ok) return c;
       const missing = Math.max(0, c.needSats - c.totalSats);
       if (!missing) return { ok: true, already: true, check: c };
-      let r;
-      try {
-        const res = await fetcher(FAUCET_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: c.address, sats: missing }), signal: AbortSignal.timeout(60000) });
-        r = await res.json().catch(() => ({ ok: false, why: `the faucet answered ${res.status}` }));
-      } catch (e) { r = { ok: false, why: `the faucet did not answer (${e.message})` }; }
-      if (!r.ok) return { ok: false, why: r.why, guided: true };
+      // THE FAUCETS ARE A LIST (kanban #3972, §25A.6): each Arena faucet of the node's list in turn until one pays; the public pages are the
+      // guided way the page shows when none does
+      const { apis, pages } = faucetsOf(state.read());
+      let r = { ok: false, why: 'the node\'s faucet list names no faucet that sends by itself' };
+      const whys = [];
+      for (const url of apis) {
+        try {
+          const res = await fetcher(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ address: c.address, sats: missing }), signal: AbortSignal.timeout(60000) });
+          r = await res.json().catch(() => ({ ok: false, why: `the faucet answered ${res.status}` }));
+        } catch (e) { r = { ok: false, why: `the faucet did not answer (${e.message})` }; }
+        if (r && r.ok) break;
+        whys.push(`${url}: ${(r && r.why) || 'no'}`);
+      }
+      if (!r || !r.ok) return { ok: false, why: whys.length ? whys.join('; ') : r.why, guided: true, pages };
       state.save({ faucet: { txid: r.txid, sats: r.sats, atMs: nowMs() } });
       return { ok: true, txid: r.txid, sats: r.sats };
     },
