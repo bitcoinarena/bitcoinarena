@@ -202,6 +202,7 @@ import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.j
 import { produceSpentSet, publishSpentSet } from './spent-set-producer.js';
 import { verifySchnorrKept, verifyEd25519Kept } from './verified.js';
 import { DrawnAttestor, drawnStoreOf, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
+import { attestationWords, WORD_BYTES_MAX } from './attestation-words.js';
 import { relaySweep, createAuditDesk, agreedRunsOf, forwardDigest } from './audit-seat.js';
 import { createH2hAuditDesk, h2hAgreedResultsOf, h2hForwardDigest } from './h2h-audit-desk.js';
 import { H2hAuditor, h2hAuditorNet } from './h2h-auditor.js';
@@ -3674,6 +3675,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // share conversation, one txid rebuilt by every signer node and signed once.
   // WINNINGS ALWAYS SENT on a FEDERATION round (winnings-send.js): the same settlement committee, the same peers.
   const winningsPeers = (rid) => committeePeers(rid, 'settlement', { orElse: dkg.peers || [] }).peers;
+  // THE WORDS OF A ROUND'S PINNED ATTESTORS, CARRIED (ruling 12044 on kanban #3971, §25A.5): taken only signed by a key the round's manifest pins,
+  // for a held round of that attested game whose outcome is not final here (FINAL or VOID); handed on to the round's other settlement seats
+  // as an attestation is; never read or judged
+  const wordRelay = attestationWords({
+    pinnedOf: (ridHex) => {
+      let row; try { row = round.get(fromHex(ridHex)); } catch { row = null; }
+      if (!row) return { why: 'this seat holds no such round' };
+      let c; try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { return { why: 'that round does not read here' }; }
+      const plugin = attestedOf(c);
+      if (!plugin) return { why: 'that round\'s game is not an attested game this node hosts' };
+      const m = marketOfRound(plugin.manifest, c);
+      if (isDrawnAttest(m)) return { why: 'that round\'s attestors are drawn from the census: they meet as census nodes, not through this door' };
+      const attestors = (m.attestors || []).map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k)));
+      if (!attestors.length) return { why: 'that round\'s manifest pins no attestor' };
+      let final = false;
+      try { const st = marketFinalityOf(round, fromHex(ridHex), { contract: c, manifest: plugin.manifest, nowMs: round.now() }); final = st.market === 'FINAL' || st.market === 'VOID'; } catch { final = false; }
+      return { attestors, final };
+    },
+    peersOf: (ridHex) => { try { return winningsPeers(fromHex(ridHex)); } catch { return []; } },
+    fetcher: (u, o) => fetch(u, o), log: (l) => console.log(l) });
+  const wordSweep = setInterval(() => { try { wordRelay.sweep(); } catch { /* next time */ } }, 600000);
+  if (wordSweep.unref) wordSweep.unref();
   const winnings = stakeLocks ? new WinningsSend({ round, port: stakeLocks, curve: poolCurve,
     random: (n) => new Uint8Array(randomBytes(n)), peersFor: winningsPeers, fetcher: (u, o) => fetch(u, o),
     lnurlFetch, network: winningsNetwork, dkg, localHosts: lnurlLocalHosts }) : null;
@@ -14277,14 +14300,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(got.fresh ? 201 : 200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ round: toHex(target), ...got, ...outcomeOf(new Uint8Array(target), c) }));
       }
-      // A DRAWN SEAT'S OWN WORD ON A ROUND (kanban #630): what it signed, for the round's other drawn attestors to combine
+      // A DRAWN SEAT'S OWN WORD ON A ROUND (kanban #630): what it signed, for the round's other drawn attestors to combine - and beside it
+      // (kanban #3971, ruling 12044) `words`: the words of the round's pinned attestors this seat carries. A seat with no word of its own answers
+      // { words } alone; with neither, 404 as before
       if (req.method === 'GET' && url.pathname === '/attestation-word') {
         const id = Buffer.from(url.searchParams.get('round') || '', 'hex');
         if (id.length !== 32) return text(res, 400, 'GET /attestation-word?round=<the round\'s id>');
         const w = drawnAttestor ? drawnAttestor.served(new Uint8Array(id)) : null;
-        if (!w) return text(res, 404, 'this seat holds no word of its own on that round');
-        res.writeHead(200, { 'content-type': 'application/json', ...CORS });
-        return res.end(JSON.stringify(w));
+        const carried = wordRelay.wordsOf(toHex(id));
+        if (!w && !carried.length) return text(res, 404, 'this seat holds no word on that round');
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify({ ...(w || {}), words: carried }));
+      }
+      // A PINNED ATTESTOR'S WORD IN (kanban #3971, ruling 12044): POST /attestation-word?round=<id> with the word's JSON (wordToJson); 201 taken,
+      // 200 held already; refused by name (not that round's, a key the manifest does not pin, a bad signature, a final round, the key's bound)
+      if (req.method === 'POST' && url.pathname === '/attestation-word') {
+        let j;
+        try { const b = Buffer.from(await read(req, WORD_BYTES_MAX)); if (b.length > WORD_BYTES_MAX) throw new Error(`more than ${WORD_BYTES_MAX} bytes`); j = JSON.parse(b.toString('utf8')); }
+        catch (e) { refusedBody(e); return text(res, 400, `that is not a word: ${e.message}`); }
+        const got = wordRelay.take(String(url.searchParams.get('round') || ''), j, { relayed: req.headers[RELAY_HEADER] === '1' });
+        if (!got.ok) return text(res, got.status, got.why);
+        res.writeHead(got.status, { 'content-type': 'application/json', ...CORS });
+        return res.end(JSON.stringify({ held: true, fresh: got.fresh }));
       }
       if (req.method === 'GET' && url.pathname === '/outcome') {
         const id = Buffer.from(url.searchParams.get('round') || '', 'hex');
