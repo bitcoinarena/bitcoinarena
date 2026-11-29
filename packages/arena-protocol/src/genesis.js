@@ -96,7 +96,8 @@ export const TESTNET4_CENSUS_KEY_FIRST_HEIGHT = 160128;
 export const CENSUS_KEY_FIRST_HEIGHT = Object.freeze({ testnet4: TESTNET4_CENSUS_KEY_FIRST_HEIGHT, regtest: 0 });
 export function censusKeyFirstHeight(network, genesis = null) {
   if (network === 'mainnet') return genesis && Number.isInteger(genesis.genesisHeight) ? genesis.genesisHeight : null;
-  return Object.prototype.hasOwnProperty.call(CENSUS_KEY_FIRST_HEIGHT, network) ? CENSUS_KEY_FIRST_HEIGHT[network] : null;
+  const n = network === 'devnet' ? 'regtest' : network === 'testnet' ? 'testnet4' : network;
+  return Object.prototype.hasOwnProperty.call(CENSUS_KEY_FIRST_HEIGHT, n) ? CENSUS_KEY_FIRST_HEIGHT[n] : null;
 }
 
 /**
@@ -322,6 +323,8 @@ export function testnetShape(chain, marker, arbitrationKeys, federation, genesis
     arbitrationK: 5,
     arbitrationM: 7,
     arbitrationKeys,
+    // Fixed at 144 in both test networks' genesis bytes so NETWORK_ID_REGTEST does not move (same reason as BOND_MATURITY_OFFSET
+    // and SLASH_CLOCKS); runtime bond_min notice on regtest reads §27A.6's 10 blocks from bond-min-notice.js NOTICE_BLOCKS (kanban #3907).
     noticePeriod: 144,
     bondMarker: marker,
     randomnessSource: RANDOMNESS_SOURCE,
