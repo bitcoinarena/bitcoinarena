@@ -2957,6 +2957,13 @@ function encodeEntryContract(e) {
   // a flag in the API and protocol to mark them as bots"): the market maker bots sign it in their own entry, so no seat can add or take it
   // away; the leaderboard leaves such entries out. WRITTEN ONLY FOR A BOT, last of all, its marker alone: every other entry keeps exactly
   // its bytes and its id.
+  // THE ATTEMPT AN ENTRY OF A DAY ROUND IS (kanban #3990, ruling 12010 item 3): its index 0..attempts-1, after the reserve lock and before the bot
+  // mark, only when named - so every entry without it keeps its bytes and its id. Which rounds must name one is the round's (day-round.js).
+  if (e.attempt !== undefined && e.attempt !== null) {
+    if (!Number.isInteger(e.attempt) || e.attempt < 0 || e.attempt > 255) throw new Error('an attempt is an index, 0 to 255');
+    w.u8(ATTEMPT_ENTRY_MARKER);
+    w.u8(e.attempt);
+  }
   if (e.bot !== undefined && e.bot !== null && e.bot !== false) {
     if (e.bot !== true) throw new Error('an entry is a bot\'s (true) or not');
     w.u8(BOT_MARKER);
@@ -2979,6 +2986,8 @@ function entryItemDigest({ roundId, playerPubkey, purchaseId }) {
 const ITEMS_ENTRY_MARKER = 0xad;
 /** An entry's reserve lock outpoint follows (protocol 11). */
 const RESERVE_ENTRY_MARKER = 0xae;
+/** The byte before an entry's attempt index in a day round (kanban #3990), before the bot mark. */
+const ATTEMPT_ENTRY_MARKER = 0xb0;
 /** The byte that says the entry is a bot's (kanban #581), last of all - no payload. */
 const BOT_MARKER = 0xaf;
 const ENTRY_ITEMS_MAX = 8;
@@ -3031,7 +3040,7 @@ function decodeEntryContract(bytes) {
   };
   // the tail markers after the pick/move section: the federation, then the operator - either may stand alone
   // the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
-  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === BOT_MARKER;
+  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === BOT_MARKER;
   if (r.at < bytes.length && bytes[r.at] !== PICK_MARKER && bytes[r.at] !== COMMIT_MARKER && !tail(bytes[r.at])) {
     e.donationOutpoints = r.vec(readOutpoint);
     if (!e.donationOutpoints.length) throw new Error('an empty list of donation outpoints is not written: these bytes are not an entry\'s one encoding');
@@ -3070,6 +3079,10 @@ function decodeEntryContract(bytes) {
   if (r.at < bytes.length && bytes[r.at] === RESERVE_ENTRY_MARKER) {
     r.u8();
     e.reserveOutpoint = readOutpoint(r);
+  }
+  if (r.at < bytes.length && bytes[r.at] === ATTEMPT_ENTRY_MARKER) {
+    r.u8();
+    e.attempt = r.u8();
   }
   if (r.at < bytes.length) {
     if (r.u8() !== BOT_MARKER) throw new Error('these bytes carry something after the entry that is neither its federation, its operator, its website, its items, its reserve lock nor the bot mark');
@@ -3155,10 +3168,16 @@ function runLengthIsTheCores(contract, coreTicks) {
  * run is blockTicks - J (runTicksForEntry). Before, the last tick was joinTick + blockTicks - 1 - a whole run from the
  * join - which every entry made so far met with joinTick 0, the same tick as now: old rounds replay as they did.
  */
-function lastTickOfRun(joinTick, blockTicks) {
+// A DAY ROUND'S RUN HAS ITS OWN CLOCK (kanban #3990, ruling 12010 item 4: "the one departure from the series rule"): `ownClock` true - the
+// caller's reading of the round (day-round.js dayRoundOf) - and the run is blockTicks from the join tick, joinTick .. joinTick + blockTicks - 1.
+function lastTickOfRun(joinTick, blockTicks, ownClock = false) {
   // The run length is the round's (its contract's blockTicks, checked against its core) - M3 R1 R3.
   if (!Number.isInteger(blockTicks) || blockTicks < 1)
     throw new Error('a run\'s last tick is counted from the round\'s run length, and none was given');
+  if (ownClock === true) {
+    if (!Number.isInteger(joinTick) || joinTick < 0) throw new Error(`an entry joins at a whole tick, not ${joinTick}`);
+    return joinTick + blockTicks - 1;
+  }
   if (!Number.isInteger(joinTick) || joinTick < 0 || joinTick >= blockTicks)
     throw new Error(`an entry joins at a tick of the round's run, 0 to ${blockTicks - 1}, not ${joinTick}`);
   return blockTicks - 1;
@@ -3173,8 +3192,8 @@ const LATE_JOIN_LEFT_MS = 45000n;
 const LATE_JOIN_LAST_ENTRY_MS = LATE_JOIN_RUN_MS - LATE_JOIN_LEFT_MS;   // 37 000 ms after the start
 
 /** THE RUN AN ENTRY GETS: from its join tick to the round's last tick - blockTicks - joinTick ticks. */
-function runTicksForEntry(joinTick, blockTicks) {
-  return lastTickOfRun(joinTick, blockTicks) - joinTick + 1;
+function runTicksForEntry(joinTick, blockTicks, ownClock = false) {
+  return lastTickOfRun(joinTick, blockTicks, ownClock) - joinTick + 1;
 }
 
 
@@ -3954,7 +3973,7 @@ function flatten(t) {
  * audited during item 16, parked because adding one moves every round id. It
  * is reported as unchecked rather than assumed.
  */
-function transcriptBelongsToEntry(transcript, entry, blockTicks) {
+function transcriptBelongsToEntry(transcript, entry, blockTicks, ownClock = false) {
   if (!transcript || !Array.isArray(transcript.batches))
     return { ok: false, why: 'that is not a transcript' };
   if (!entry || !Number.isInteger(entry.joinTick))
@@ -4003,7 +4022,7 @@ function transcriptBelongsToEntry(transcript, entry, blockTicks) {
   // The run length is the round's, handed in (M3 R1 R3): its contract's blockTicks.
   if (!Number.isInteger(blockTicks) || blockTicks < 1)
     return { ok: false, why: 'that round names no run length to check the transcript against' };
-  const ends = lastTickOfRun(entry.joinTick, blockTicks);
+  const ends = lastTickOfRun(entry.joinTick, blockTicks, ownClock);   // a day round's run: its own clock (kanban #3990)
   if (reaches > ends)
     return {
       ok: false,
@@ -51329,6 +51348,11 @@ function provisionallyFinal(signedBy, { committee, needed = RESULTS_FOR_FINAL } 
 const HANDOFF_VERSION = 1;
 /** How long the notice stands before the page navigates (§25B.1: at least 2 seconds, skippable after that). */
 const HANDOFF_NOTICE_MS = 2000;
+/** When the notice goes by itself (#3978 ruling 12083 (5)): at 5 s; at 2 s when the round already runs (a late join's clock is counting). */
+const HANDOFF_AUTO_MS = 5000;
+const HANDOFF_AUTO_RUNNING_MS = 2000;
+/** The notice's times: { goNowMs, autoMs } - "Go now" from 2 s, by itself at 5 s, or at 2 s for a round already running. */
+const handoffNoticeTimes = ({ running = false } = {}) => ({ goNowMs: HANDOFF_NOTICE_MS, autoMs: running ? HANDOFF_AUTO_RUNNING_MS : HANDOFF_AUTO_MS });
 /** The fragment's name: #arena-handoff=<base64url of the JSON>. */
 const HANDOFF_FRAGMENT = 'arena-handoff';
 /** Where the page keeps its handoff records (its own origin's storage; no secret in them). */
@@ -51347,12 +51371,17 @@ const handoffHex = (x, bytes) => {
   return new RegExp(`^[0-9a-f]{${bytes * 2}}$`).test(h) ? h : null;
 };
 
-/** The hoster rank of a node for a round: taggedHash("ARENA/v1/Hoster", round_id || node_pubkey), 64 hex (§25B.5). */
-function handoffRankKey(roundId, node) {
-  const r = handoffHex(roundId, 32), k = handoffHex(node, 32);
+/**
+ * The hoster rank of a node for a round: taggedHash("ARENA/v1/Hoster", round_id || node_pubkey), 64 hex (§25B.5, confirmed by #3978 ruling
+ * 12083 (4)); for a day round (#3986) round_id || entry_id || node_pubkey - each entry of a day round has its own hoster order.
+ */
+function handoffRankKey(roundId, node, entryId = null) {
+  const r = handoffHex(roundId, 32), k = handoffHex(node, 32), e = entryId === null || entryId === undefined ? null : handoffHex(entryId, 32);
   if (!r || !k) throw new Error('a hoster rank is over a 32-byte round id and a 32-byte node key');
-  const msg = new Uint8Array(64);
-  msg.set(fromHex(r), 0); msg.set(fromHex(k), 32);
+  if (entryId !== null && entryId !== undefined && !e) throw new Error('a day round\'s hoster rank names a 32-byte entry id');
+  const parts = [r, ...(e ? [e] : []), k];
+  const msg = new Uint8Array(32 * parts.length);
+  parts.forEach((x, i) => msg.set(fromHex(x), 32 * i));
   return toHex(taggedHash('ARENA/v1/Hoster', msg));
 }
 
@@ -51361,7 +51390,7 @@ function handoffRankKey(roundId, node) {
  * advert, or its newer checked announcement). Answers [{ node, endpoint, origin, why, rank }], rank 1 first; a node whose address is not an
  * origin of its own keeps its rank with origin null and the reason (it is passed over, never skipped silently). One key named twice is one.
  */
-function handoffHosters({ roundId, committee }) {
+function handoffHosters({ roundId, committee, dayEntryId = null }) {
   const seen = new Set(), rows = [];
   for (const c of committee || []) {
     const node = handoffHex(c && c.node, 32);
@@ -51369,7 +51398,7 @@ function handoffHosters({ roundId, committee }) {
     seen.add(node);
     const endpoint = c && c.endpoint != null ? String(c.endpoint) : null;
     const o = endpoint ? hostingOriginOf(endpoint) : { origin: null, why: 'no address' };
-    rows.push({ node, endpoint, origin: o.origin, why: o.why, key: handoffRankKey(roundId, node) });
+    rows.push({ node, endpoint, origin: o.origin, why: o.why, key: handoffRankKey(roundId, node, dayEntryId) });
   }
   // A CLAIM ALONE SHARES NOTHING (kanban #3977 ruling, comment 12074): two keys naming one origin are not refused here - only the origin's own
   // proofs decide, asked by handoffPickHoster
@@ -51412,7 +51441,9 @@ const handoffProveAt = (origin, { verify, fetcher = fetch, ms = 2000 } = {}) => 
 const HANDOFF_FIELDS = Object.freeze({
   v: (x) => x === HANDOFF_VERSION,
   round: (x) => !!handoffHex(x, 32),
-  entry: (x) => !!handoffHex(x, 32),
+  // null: the player goes to the hoster BEFORE he has an entry ("looking", #3978 ruling 12083 (3)) - a game whose entry needs a choice made
+  // in the game; the entry is then made by this page on the hosted client's stake request
+  entry: (x) => x === null || !!handoffHex(x, 32),
   game: (x) => !!handoffHex(x, 32),
   client: (x) => !!handoffHex(x, 32),
   // the entry's session key: Ed25519 PKCS#8 as WebCrypto exports it (48 bytes), hex
@@ -51442,8 +51473,10 @@ function handoffCheck(h) {
  * [{ node, endpoint }], `name`, `hoster` { node, rank }, `expiresMs`, `back` (the login page's address). Throws on anything malformed.
  */
 function handoffMake({ roundId, entryId, gameId, clientHash, sessionKeyPkcs8, committee, name = '', hoster, expiresMs, back }) {
+  const looking = entryId === null || entryId === undefined;
+  if (!looking && !handoffHex(entryId, 32)) throw new Error('the handoff\'s entry is malformed (null: looking, no entry yet)');
   const h = {
-    v: HANDOFF_VERSION, round: handoffHex(roundId, 32), entry: handoffHex(entryId, 32), game: handoffHex(gameId, 32), client: handoffHex(clientHash, 32),
+    v: HANDOFF_VERSION, round: handoffHex(roundId, 32), entry: looking ? null : handoffHex(entryId, 32), game: handoffHex(gameId, 32), client: handoffHex(clientHash, 32),
     session: String(sessionKeyPkcs8 || '').toLowerCase(),
     committee: (committee || []).map((c) => ({ node: handoffHex(c.node, 32), endpoint: String(c.endpoint || '') })),
     name: String(name || '').slice(0, 64), rank: hoster ? Number(hoster.rank) : 0, hoster: hoster ? handoffHex(hoster.node, 32) : null,
@@ -51562,11 +51595,15 @@ const handoffLeaving = (frontend) => `You are leaving ${frontend} for a node of 
 
 const handoffReadAll = (store) => { try { const v = JSON.parse(store.getItem(HANDOFF_STORE_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
 
-/** Keep the record of a handoff: { round, game, drawn, threshold, hosters [{ node, origin, rank }], sent [{ node, origin, rank, atMs }], expires }. */
+/**
+ * Keep the record of a handoff: { round, game, entry (null while looking), session (the entry's session PUBLIC key, 64 hex - a stake request
+ * must name it), drawn, threshold, hosters [{ node, origin, rank }], sent [{ node, origin, rank, atMs }], expires }. No secret is kept.
+ */
 function handoffRemember(store, rec) {
   const round = handoffHex(rec && rec.round, 32);
   if (!round) throw new Error('a handoff record names its round');
-  const allowed = ['round', 'game', 'entry', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name'];
+  if (rec.session !== undefined && rec.session !== null && !handoffHex(rec.session, 32)) throw new Error('a handoff record keeps the session\'s public key (32 bytes) and nothing else of it');
+  const allowed = ['round', 'game', 'entry', 'session', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name'];
   const extra = Object.keys(rec).filter((k) => !allowed.includes(k));
   if (extra.length) throw new Error(`a handoff record keeps no ${extra.join(', ')}`);
   const all = handoffReadAll(store).filter((r) => r && r.round !== round);
@@ -51600,17 +51637,48 @@ function confirmRoundOf(search) {
 }
 
 const confirmPositive = (x) => Number.isSafeInteger(x) && x > 0;
+/** A market price's scale (arena-protocol order-book.js PRICE_SCALE): 0.74 of 1 sat per share is 74000. */
+const CONFIRM_PRICE_SCALE = 100000;
+/** The most bytes of the game's own entry fields a stake request carries (#3978 ruling 12083 (3)): opaque to the page. */
+const CONFIRM_FIELDS_MOST = 256;
+// THE KINDS AND THEIR FIELDS (§25B.4, as #3978 ruling 12083 (3) writes them). `round` is every request's own field: the round it is for.
+//   stake - the entry of a round the player went to "looking" (handoff entry null): game, stake (sat), session (the entry's session public
+//           key, the one this page made and handed over), fields (the game's own entry bytes for the choice - a commitment, a pick - hex, at
+//           most 256 bytes, opaque to the page). On Confirm the page builds the entry and its locks, posts them to the seats, answers { ok, entry }.
+//   order - a market order: side (the outcome bought: 0 YES, 1 NO), price (on CONFIRM_PRICE_SCALE), size (shares, one share pays 1 sat), expiry
+//           (ms, 0: until filled or cancelled). The page shows side, price, size and the most that can be lost, and signs on Confirm.
+//   topup - an amount the game asks the player to add; the page's own Deposit.
 const CONFIRM_FIELDS = Object.freeze({
-  order: { outcome: (x) => Number.isInteger(x) && x >= 0 && x <= 255, limitPrice: (x) => Number.isInteger(x) && x >= 1 && x <= 0xffffffff, stakeSats: confirmPositive },
-  stake: { target: (x) => !!handoffHex(x, 32), sessionPubkey: (x) => !!handoffHex(x, 32), stakeSats: confirmPositive },
+  stake: { game: (x) => !!handoffHex(x, 32), stake: confirmPositive, session: (x) => !!handoffHex(x, 32),
+    fields: (x) => typeof x === 'string' && /^([0-9a-fA-F]{2})*$/.test(x) && x.length <= 2 * CONFIRM_FIELDS_MOST },
+  order: { side: (x) => x === 0 || x === 1, price: (x) => Number.isInteger(x) && x >= 1 && x < CONFIRM_PRICE_SCALE, size: confirmPositive,
+    expiry: (x) => Number.isSafeInteger(x) && x >= 0 },
   topup: { sats: confirmPositive },
 });
+
+/**
+ * THE MOST AN ORDER CAN LOSE, in sat: what its shares cost at its limit price, with the market's fee on it (`feeBps`, 1 % by default) -
+ * the order's whole commitment, which is what it stakes (order-book.js: "its whole commitment, fees included"). Rounded up.
+ */
+function confirmOrderMost({ size, price, feeBps = 100 }) {
+  const costMsat = (BigInt(size) * 1000n * BigInt(price) + BigInt(CONFIRM_PRICE_SCALE) - 1n) / BigInt(CONFIRM_PRICE_SCALE);
+  const feeMsat = (costMsat * BigInt(feeBps) + 9999n) / 10000n;
+  return Number((costMsat + feeMsat + 999n) / 1000n);
+}
+
+/** What a request may cost the wallet, in sat: a stake's stake, an order's most; a top-up costs nothing here (it adds). */
+function confirmCostSats(request, { feeBps = 100 } = {}) {
+  if (request.kind === 'stake') return request.stake;
+  if (request.kind === 'order') return confirmOrderMost({ size: request.size, price: request.price, feeBps });
+  return 0;
+}
 
 /**
  * A REQUEST TO THE CONFIRMATION PAGE, CHECKED (§25B.4): `event` the message event ({ data, origin, source }), `opener` this window's
  * opener, `record` the page's handoff record of the round the page was opened for, `round` that round. Taken only from the opener, only
  * from the origin of a hoster the page sent the player to in that round, only before the round's expiry, only a known kind with its own
- * fields. { ok, request: { id, kind, ...fields } } or { ok: false, why }.
+ * fields. A stake only for a round the player went to looking (no entry yet), for its game and with the session key this page handed over.
+ * { ok, request: { id, kind, round, ...fields } } or { ok: false, why }.
  */
 function confirmCheck({ event, opener, record, round, nowMs = Date.now() }) {
   if (!event || !record) return { ok: false, why: 'the page sent the player to no hoster for this round' };
@@ -51628,21 +51696,81 @@ function confirmCheck({ event, opener, record, round, nowMs = Date.now() }) {
   const extra = Object.keys(d).filter((k) => !['type', 'v', 'id', 'round', 'kind', ...Object.keys(fields)].includes(k));
   if (extra.length) return { ok: false, why: `a ${d.kind} request carries no ${extra.join(', ')}` };
   for (const [k, ok] of Object.entries(fields)) if (!ok(d[k])) return { ok: false, why: `the request's ${k} is missing or malformed` };
-  const request = { id: d.id, kind: d.kind };
+  const request = { id: d.id, kind: d.kind, round: record.round };
   for (const k of Object.keys(fields)) request[k] = typeof d[k] === 'string' ? d[k].toLowerCase() : d[k];
+  if (d.kind === 'stake') {
+    if (record.entry) return { ok: false, why: 'this round\'s entry is already made: a stake is asked for only by a round the player went to looking' };
+    if (request.game !== record.game) return { ok: false, why: 'that is not the game of this round' };
+    if (!record.session || request.session !== record.session) return { ok: false, why: 'that is not the session key this page handed over for this round' };
+  }
   return { ok: true, request };
 }
 
-/** What the page shows for a request, in its own words (never the game's): `outcomes` the market's outcome names, `title` the game's. */
-function confirmWords(request, { title = 'this game', outcomes = [] } = {}) {
+/**
+ * What the page shows for a request, in its own words (never the game's): `title` the game's title from its signed info, `outcomes` a
+ * market's outcome names, `feeBps` the market's fee rate.
+ */
+function confirmWords(request, { title = 'this game', outcomes = [], feeBps = 100 } = {}) {
   const sat = (n) => `${Number(n).toLocaleString('en-US')} sat`;
   if (request.kind === 'order') {
-    const side = outcomes[request.outcome] || `outcome ${request.outcome}`;
-    return `${title} asks to place an order: ${side}, ${sat(request.stakeSats)} from your wallet, at a price of at most ${request.limitPrice} on the market's scale.`;
+    const side = outcomes[request.side] || (request.side === 0 ? 'YES' : 'NO');
+    const price = (request.price / CONFIRM_PRICE_SCALE).toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+    const until = request.expiry ? `until ${new Date(request.expiry).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'until it fills or you cancel it';
+    return `${title} asks to place an order in round ${request.round.slice(0, 8)}: buy ${side}, ${request.size.toLocaleString('en-US')} shares at a price of at most ${price}, ${until}.\nThe most you can lose: ${sat(confirmOrderMost({ size: request.size, price: request.price, feeBps }))}.`;
   }
-  if (request.kind === 'stake') return `${title} asks to enter round ${request.target.slice(0, 8)} with a stake of ${sat(request.stakeSats)} from your wallet.`;
+  if (request.kind === 'stake') return `${title} asks to enter round ${request.round.slice(0, 8)} with a stake of ${sat(request.stake)} from your wallet.\nYour choice was made in the game and is not shown here.`;
   if (request.kind === 'topup') return `${title} asks you to add ${sat(request.sats)} to your wallet. Nothing is paid without your confirmation.`;
   return `${title} asks for something this page does not do.`;
+}
+
+// ------------------------------------------------------------ the allowance (#3978 ruling 12083 (3), §24A)
+
+/** Where the page keeps the allowances (its own origin's storage; amounts and acts, no secret). */
+const CONFIRM_ALLOWANCE_KEY = 'arena.allowance.v1';
+const CONFIRM_ALLOWANCE_KEEP = 16, CONFIRM_ALLOWANCE_ACTS = 64;
+const confirmAllowanceRead = (store) => { try { const v = JSON.parse(store.getItem(CONFIRM_ALLOWANCE_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const confirmAllowanceWrite = (store, all) => { try { store.setItem(CONFIRM_ALLOWANCE_KEY, JSON.stringify(all.slice(-CONFIRM_ALLOWANCE_KEEP))); } catch { /* the page's storage is full or gone */ } };
+
+/**
+ * THE PLAYER'S ALLOWANCE FOR A ROUND: up to `sats` in that round the page signs stake and order requests without a question (a market is
+ * playable so), each act shown as it happens in the page's window. Set only by the player on the page - no request kind asks for one; default
+ * none. `sats` 0 takes it back. Answers the allowance { round, sats, spent, acts, expires } or null.
+ */
+function confirmAllowanceSet(store, { round, sats, expires }) {
+  const r = handoffHex(round, 32);
+  if (!r) throw new Error('an allowance names its round');
+  if (!(Number.isSafeInteger(sats) && sats >= 0)) throw new Error('an allowance is a whole number of sat');
+  const all = confirmAllowanceRead(store), was = all.find((a) => a && a.round === r);
+  const rest = all.filter((a) => a && a.round !== r);
+  if (!sats) { confirmAllowanceWrite(store, rest); return null; }
+  const a = { round: r, sats, spent: was ? was.spent : 0, acts: was ? was.acts : [], expires: Number(expires) || 0 };
+  confirmAllowanceWrite(store, [...rest, a]);
+  return a;
+}
+
+/** The allowance of a round, or null (none, or its round is over). */
+function confirmAllowanceOf(store, round, { nowMs = Date.now() } = {}) {
+  const r = handoffHex(round, 32);
+  const a = confirmAllowanceRead(store).find((x) => x && x.round === r) || null;
+  return a && (!a.expires || Number(nowMs) <= a.expires) ? a : null;
+}
+
+/** Whether the allowance covers a request without a question: a stake or an order whose cost fits in what is left; never a top-up. */
+function confirmAllowanceCovers(allowance, request, { feeBps = 100 } = {}) {
+  if (!allowance || (request.kind !== 'stake' && request.kind !== 'order')) return false;
+  const cost = confirmCostSats(request, { feeBps });
+  return cost > 0 && allowance.spent + cost <= allowance.sats;
+}
+
+/** An act made under the allowance (or confirmed while one stands), counted: { kind, sats, ok, atMs, id }. Answers the allowance. */
+function confirmAllowanceSpend(store, round, act) {
+  const r = handoffHex(round, 32);
+  const all = confirmAllowanceRead(store), a = all.find((x) => x && x.round === r);
+  if (!a) return null;
+  if (act.ok) a.spent += Number(act.sats) || 0;
+  a.acts = [...(a.acts || []), { kind: String(act.kind), sats: Number(act.sats) || 0, ok: !!act.ok, atMs: Number(act.atMs) || Date.now(), id: String(act.id || '').slice(0, 64) }].slice(-CONFIRM_ALLOWANCE_ACTS);
+  confirmAllowanceWrite(store, all);
+  return a;
 }
 
 /** The answer the page posts back to the hoster's origin: { type, v, id, ok, why?, result? }. */
@@ -51715,7 +51843,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
          hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins, provenHostingOrigins: provenHostingOrigins,
-         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
+         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_FIELDS_MOST: CONFIRM_FIELDS_MOST, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
          ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,

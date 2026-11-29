@@ -2906,23 +2906,26 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
       const close = () => { const el = document.getElementById('arena-hosted'); if (el) { el.classList.remove('show'); el.textContent = ''; } };
       window.ARENA_HOSTED_CLOSE = close;
-      // THE NOTICE (§25B.1): on its own page for at least HANDOFF_NOTICE_MS before the page navigates, skippable ("Go now") after that; it goes by
-      // itself AUTO_MS later. "Stay here" keeps the player on this page: the entry stands, and the round goes on by its own clock.
-      const AUTO_MS = 3000;
-      const notice = ({ text, leaving, ms }) => new Promise((resolve) => {
+      // THE NOTICE (§25B.1, made exact by #3978 ruling 12083 (5)): on its own page; "Go now" from 2 s, by itself at 5 s - at 2 s when the round
+      // already runs (a late join: the entry's clock is counting, and the notice must not cost the player his start deadline). "Stay here" stops
+      // it: the entry stands, and the round goes on by its own clock.
+      const notice = ({ text, leaving, ms, autoMs }) => new Promise((resolve) => {
         const t0 = Date.now(); let done = false, tick = null;
         const finish = (go) => { if (done) return; done = true; clearInterval(tick); resolve({ go, shownMs: Date.now() - t0 }); };
         const c = card('Your round is hosted by one of its nodes', [{ id: 'arena-hosted-notice', text }, { id: 'arena-hosted-leaving', text: leaving }],
           [{ label: 'Stay here', id: 'arena-hosted-stay', onclick: () => finish(false) }, { label: 'Go now', id: 'arena-hosted-go', go: true, disabled: true, onclick: () => { if (Date.now() - t0 >= ms) finish(true); } }]);
         const go = c.querySelector('#arena-hosted-go');
-        tick = setInterval(() => { const t = Date.now() - t0; if (t >= ms) go.disabled = false; if (t >= ms + AUTO_MS) finish(true); }, 100);
+        tick = setInterval(() => { const t = Date.now() - t0; if (t >= ms) go.disabled = false; if (t >= Math.max(ms, autoMs)) finish(true); }, 100);
       });
 
-      // THE HANDOFF: the entry is in (entered and staked on this page), now the round's hoster - the first of the committee in rank order whose own
-      // address proves its node key - and the navigation. `o`: { roundIdHex, entryIdHex, gameId, clientHash, sessionKeyPkcs8, committee [{ node,
-      // endpoint }] (the draw this page verified), threshold, name, expiresMs, noticeMs }. Answers { ok, hoster } after navigating, or { ok: false, why }.
+      // THE HANDOFF: the entry is in (entered and staked on this page) - or, for a game whose entry needs a choice made in the game, none yet
+      // (entryIdHex null, "looking", #3978 ruling 12083 (3)) - now the round's hoster - the first of the committee in rank order whose own address
+      // proves its node key - and the navigation. `o`: { roundIdHex, entryIdHex (or null), gameId, clientHash, sessionKeyPkcs8, sessionPubHex,
+      // committee [{ node, endpoint }] (the draw this page verified), threshold, name, expiresMs, noticeMs, running (the round already runs),
+      // dayEntryHex (a day round, #3986) }. Answers { ok, hoster } after navigating, or { ok: false, why }. THE HANDOFF ONLY IN THE FRAGMENT
+      // (12083 (6)): the page navigates with it there and never puts it in a query, a referrer or a log line.
       window.ARENA_HANDOFF = async (o) => {
-        const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: o.committee });
+        const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: o.committee, dayEntryId: o.dayEntryHex || null });
         card('Finding the node that hosts your round', ['Each node of the round is asked at its own address, in the order the draw gives them.']);
         const pick = await C.handoffPickHoster({ hosters, prove: (origin) => C.handoffProveAt(origin, { verify, fetcher: (u, x) => fetch(u, x) }) });
         window.ARENA_HANDOFF_LAST = { round: o.roundIdHex, passed: pick.passed, hoster: pick.ok ? pick.hoster : null };
@@ -2931,18 +2934,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           card('No node of this round can host it right now', [pick.why, ...pick.passed.slice(0, 7).map((p) => 'Rank ' + p.rank + ', node ' + p.node.slice(0, 8) + ': ' + p.why)], [{ label: 'Back', onclick: close }]);
           return { ok: false, why: pick.why, passed: pick.passed };
         }
-        const h = C.handoffMake({ roundId: o.roundIdHex, entryId: o.entryIdHex, gameId: o.gameId, clientHash: o.clientHash, sessionKeyPkcs8: o.sessionKeyPkcs8,
+        const h = C.handoffMake({ roundId: o.roundIdHex, entryId: o.entryIdHex || null, gameId: o.gameId, clientHash: o.clientHash, sessionKeyPkcs8: o.sessionKeyPkcs8,
           committee: o.committee.filter((c) => c && c.endpoint), name: o.name || '', hoster: pick.hoster, expiresMs: o.expiresMs, back: C.handoffBackOf(location) });
         const url = C.handoffPlayUrl(pick.hoster.origin, h);
         // KEPT BEFORE THE NAVIGATION (§25B.5): that the player is in this round and where he was sent - for the result page and the confirmation page
         const was = C.handoffRecordOf(store(), o.roundIdHex);
-        C.handoffRemember(store(), { round: o.roundIdHex, game: h.game, entry: h.entry, name: h.name, drawn: o.committee.map((c) => String(c.node).toLowerCase()), threshold: o.threshold,
+        C.handoffRemember(store(), { round: o.roundIdHex, game: h.game, entry: h.entry, session: o.sessionPubHex || null, name: h.name, drawn: o.committee.map((c) => String(c.node).toLowerCase()), threshold: o.threshold,
           hosters: hosters.map((x) => ({ node: x.node, endpoint: x.endpoint, origin: x.origin, rank: x.rank })),
           sent: [...((was && was.sent) || []), { node: pick.hoster.node, origin: pick.hoster.origin, rank: pick.hoster.rank, atMs: Date.now() }], expires: o.expiresMs });
         const text = C.handoffNotice({ drawn: o.committee.map((c) => c.node), threshold: o.threshold, hoster: pick.hoster });
         console.log('[arena] #3978 round ' + o.roundIdHex.slice(0, 8) + ' hosted by node ' + pick.hoster.node.slice(0, 8) + ' (rank ' + pick.hoster.rank + ') at ' + pick.hoster.origin
           + (pick.passed.length ? '; passed over: ' + pick.passed.map((p) => p.node.slice(0, 8) + ' ' + p.why).join('; ') : ''));
-        const said = await notice({ text, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : C.HANDOFF_NOTICE_MS });
+        const times = C.handoffNoticeTimes({ running: !!o.running });
+        const said = await notice({ text, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : times.goNowMs, autoMs: times.autoMs });
         window.ARENA_HANDOFF_LAST.shownMs = said.shownMs;
         if (!said.go) { close(); return { ok: false, why: 'the player stayed on this page', stayed: true }; }
         location.assign(url);
@@ -2981,8 +2985,33 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!rec || !opener) return;
         const answer = (origin, a) => { try { opener.postMessage(a, origin); } catch { /* that window is gone */ } };
         for (const s of rec.sent || []) answer(s.origin, { type: C.CONFIRM_READY, v: 1, round: rid });
+        const game = () => (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === rec.game);
+        // THE GAME'S TITLE FROM ITS SIGNED INFO (12083 (3)); the market's fee rate for an order's most
+        const titleOf = (g) => (g && ((g.info && g.info.title) || g.title)) || 'The game';
+        const feeOf = (g) => { const b = Number(g && g.manifest && (g.manifest.feeBps ?? g.manifest.marketFeeBps)); return Number.isInteger(b) && b >= 0 && b <= 10000 ? b : 100; };
+        // THE ALLOWANCE (12083 (3), §24A): the player's, set here and never asked for by a game; up to it this window signs stake and order
+        // requests without a question and shows each act as it happens, staying open. Default none.
+        const allowanceLines = () => {
+          const a = C.confirmAllowanceOf(store(), rid);
+          return [{ id: 'arena-allowance', text: a ? 'Allowance for this round: ' + (a.sats - a.spent).toLocaleString('en-US') + ' of ' + a.sats.toLocaleString('en-US') + ' sat left. Requests within it are signed without asking; each is shown here.'
+            : 'No allowance for this round: every request is asked here.' },
+            ...((a && a.acts) || []).slice(-8).map((x, i) => ({ id: 'arena-allowance-act-' + i, text: new Date(x.atMs).toISOString().slice(11, 19) + ' ' + x.kind + ' ' + x.sats.toLocaleString('en-US') + ' sat ' + (x.ok ? 'done' : 'not done') }))];
+        };
+        const allowanceButtons = () => [{ label: 'Set an allowance', id: 'arena-allowance-set', onclick: () => {
+          const v = window.prompt('Up to how many sat may this window sign for this round without asking? 0 takes the allowance back.', '');
+          if (v === null) return;
+          const n = Math.floor(Number(String(v).replace(/[^0-9]/g, '')) || 0);
+          C.confirmAllowanceSet(store(), { round: rid, sats: n, expires: Number(rec.expires) || 0 });
+          idle();
+        } }, { label: 'Close', id: 'arena-confirm-close', onclick: () => window.close() }];
+        const idle = () => card('Your round\'s requests', [{ id: 'arena-confirm-words', text: 'Waiting for the game\'s next request …' }, ...allowanceLines()], allowanceButtons());
         let busy = false;
-        window.addEventListener('message', (event) => {
+        const act = async (req) => {
+          const f = (window.ARENA_CONFIRM_ACTS || {})[req.kind];
+          if (typeof f !== 'function') return { ok: false, why: 'this page does not do a ' + req.kind + ' from a hosted round yet' };
+          try { return await f(req, rec); } catch (e) { return { ok: false, why: e && e.message ? e.message : String(e) }; }
+        };
+        window.addEventListener('message', async (event) => {
           const chk = C.confirmCheck({ event, opener, record: C.handoffRecordOf(store(), rid), round: rid });
           window.ARENA_CONFIRM_SEEN.push({ origin: event.origin, ok: chk.ok, why: chk.ok ? null : chk.why });
           if (!chk.ok) {
@@ -2994,16 +3023,30 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const req = chk.request;
           if (busy) { answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: 'another request is being confirmed' })); return; }
           busy = true;
-          const game = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === rec.game);
-          const words = C.confirmWords(req, { title: game ? game.title : 'The game', outcomes: game && game.manifest && game.manifest.outcomes ? game.manifest.outcomes : [] });
+          const g = game(), feeBps = feeOf(g), cost = C.confirmCostSats(req, { feeBps });
+          req.costSats = cost;   // what the words said it may cost: an order stakes exactly that
+          const words = C.confirmWords(req, { title: titleOf(g), outcomes: g && g.manifest && g.manifest.outcomes ? g.manifest.outcomes : [], feeBps });
           const done = (a) => { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ...a })); };
-          card('Confirm on ' + frontendName(), [{ id: 'arena-confirm-words', text: words }, 'Nothing is signed or paid unless you confirm here.'], [
-            { label: 'Decline', id: 'arena-confirm-no', onclick: () => { done({ ok: false, why: 'the player declined' }); card('Declined', ['Nothing was signed or paid. You can close this window.'], [{ label: 'Close', onclick: () => window.close() }]); } },
+          const counted = (out) => { if (C.confirmAllowanceOf(store(), rid)) C.confirmAllowanceSpend(store(), rid, { kind: req.kind, sats: cost, ok: !!(out && out.ok), atMs: Date.now(), id: req.id }); };
+          const result = (out) => (out && out.ok ? { ok: true, result: out.result || null } : { ok: false, why: (out && out.why) || 'not done' });
+          // WITHIN THE ALLOWANCE: signed without a question, shown as it happens
+          if (C.confirmAllowanceCovers(C.confirmAllowanceOf(store(), rid), req, { feeBps })) {
+            card('Signing within your allowance', [{ id: 'arena-confirm-words', text: words }, 'Within the allowance you set for this round: signed without asking.', ...allowanceLines()], []);
+            const out = await act(req);
+            counted(out);
+            window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, allowance: true, out };
+            done(result(out)); idle();
+            return;
+          }
+          card('Confirm on ' + frontendName(), [{ id: 'arena-confirm-words', text: words }, 'Nothing is signed or paid unless you confirm here.', ...allowanceLines()], [
+            { label: 'Decline', id: 'arena-confirm-no', onclick: () => { done({ ok: false, why: 'the player declined' }); card('Declined', ['Nothing was signed or paid. You can close this window.'], allowanceButtons()); } },
             { label: 'Confirm', id: 'arena-confirm-yes', go: true, onclick: async () => {
-              const act = (window.ARENA_CONFIRM_ACTS || {})[req.kind];
-              if (typeof act !== 'function') { done({ ok: false, why: 'this page does not do a ' + req.kind + ' from a hosted round yet' }); card('Not done', ['This page does not do that from a hosted round yet. Nothing was signed or paid.'], [{ label: 'Close', onclick: () => window.close() }]); return; }
-              let out; try { out = await act(req, rec); } catch (e) { out = { ok: false, why: e && e.message ? e.message : String(e) }; }
-              done(out && out.ok ? { ok: true, result: out.result || null } : { ok: false, why: (out && out.why) || 'not done' });
+              card('Working …', [{ id: 'arena-confirm-words', text: words }], []);
+              const out = await act(req);
+              counted(out);
+              window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, allowance: false, out };
+              done(result(out));
+              card(out && out.ok ? 'Done' : 'Not done', [out && out.ok ? 'Done as confirmed.' : 'Nothing was signed or paid: ' + ((out && out.why) || 'not done') + '.', ...allowanceLines()], allowanceButtons());
             } }]);
         });
       };
@@ -5108,6 +5151,33 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // A HEAD-TO-HEAD MOVE: the entry hides the move the game's client chose - H(round || session key || move ||
       // salt) - and this page hands it and its locks to the seats as a pick's (no session, no run). The move and its salt
       // are kept in the tab until the reveal after entry close (ARENA_GAME.reveal); the join ends 'hidden'.
+      // A STAKE ASKED BY A HOSTED ROUND'S CLIENT (kanban #3978 ruling 12083 (3)): the player went to the hoster "looking" (the handoff named no
+      // entry); the game asked this page's confirmation window for the entry with its choice made in the game. The entry is made here with the
+      // session key this page made and handed over, and the game's own entry bytes: today's Entry Contract carries a game's hidden choice only
+      // as its 32-byte move commitment (commit), so those are the bytes it takes - none for a plain entry, any other length is refused by name
+      // until the protocol-40 entry holds a game's fields of its own. Entry and locks go to the seats from here; the answer is ARENA_STAKE_DONE.
+      const askedStake = window.ARENA_STAKE_ASKED && window.ARENA_STAKE_ASKED.round === named.roundIdHex ? window.ARENA_STAKE_ASKED : null;
+      if (askedStake) {
+        window.ARENA_STAKE_ASKED = null;
+        const said = (x) => { window.ARENA_STAKE_DONE = Object.assign({ round: named.roundIdHex, atMs: Date.now() }, x); };
+        const fields = ARENACLIENT.fromHex(askedStake.fields || '');
+        if (fields.length !== 0 && fields.length !== 32) { said({ ok: false, why: 'this page can enter a game\'s choice only as a 32-byte commitment until the protocol-40 entry carries a game\'s own fields (' + fields.length + ' bytes asked)' }); return; }
+        const entry = Object.assign(ARENACLIENT.entryFor(
+          Object.assign({}, named.round, { id: ARENACLIENT.fromHex(named.roundIdHex) }), {
+            seed, curve: window.ARENA_CURVE, playerPubkey: player.pubkey, playerOrder: player.order || 0, random, ...(stake ? { stake } : {}),
+            ...(claimKey ? { claimKey } : {}), ...(stakeLock ? { stakeLock } : {}),
+            donationMsat: donation.donationMsat, joinTick: 0, frontendPk: pageFrontendPk(),
+          }), { roundId: ARENACLIENT.fromHex(named.roundIdHex), sessionPubkey: ARENACLIENT.fromHex(askedStake.session) });
+        if (fields.length === 32) entry.commit = fields;
+        let sent;
+        try {
+          sent = await new Promise((res, no) => { ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, onEntries: (x) => res(x) }).then((x) => res(x), no); });
+        } catch (e) { said({ ok: false, why: 'the entry did not go out: ' + (e && e.message ? e.message : e) }); return; }
+        const took = (sent.entries || []).some((x) => x.status === 201 || x.status === 200);
+        console.log('[arena] #3978 stake asked by the hosted client of ' + named.roundIdHex.slice(0, 16) + ': ' + JSON.stringify((sent.entries || []).map((x) => x.status)));
+        said(took ? { ok: true, entry: sent.entryId } : { ok: false, why: 'the seats refused the entry: ' + ([...new Set((sent.entries || []).map((x) => String(x.why || '').trim()).filter(Boolean))].slice(0, 2).join(' | ') || 'no seat took it') });
+        return;
+      }
       const hiding = hiddenFor(named.roundIdHex);
       if (hiding) {
         let sessionPubkey = random(32), hiddenKeyPkcs8 = null;
@@ -6356,6 +6426,28 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE EXPIRY: the round's end - its last named time; a run's length is its core's, which this page does not hold here, so an hour beyond it
       const lastMs = Math.max(Number(round.startTimeMs) || 0, Number(round.entryCloseMs) || 0, Number(round.resolveAtMs) || 0);
       return window.ARENA_HANDOFF({ roundIdHex, entryIdHex, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], sessionKeyPkcs8, committee,
+        sessionPubHex: ARENACLIENT.toHex(sessionPubkey), running: Date.now() >= Number(round.startTimeMs || Infinity),
+        threshold: committee.length === 7 ? 5 : committee.length === 2 ? 2 : Math.floor((2 * committee.length) / 3) + 1,
+        name: (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) || '', expiresMs: lastMs + 3600000 });
+    };
+    // LOOKING (kanban #3978 ruling 12083 (3)): a game whose entry needs a choice made in the game (a move, a pick, an order) - the player goes
+    // to the hoster BEFORE he has an entry. This page makes the session key for the round and hands it over with no entry (handoff entry
+    // null); its record keeps the session's public key, so the hosted client's stake request is taken only with that key, and the entry is
+    // made here on that request (ARENA_CONFIRM_ACTS.stake). Which games enter so is their signed info's to say (#3980/#3981).
+    window.ARENA_HOSTED_LOOK = async (roundIdHex, round) => {
+      round = round || window.ARENA_ROUND;
+      if (!round) throw new Error('this page holds no round of that id');
+      const nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(roundIdHex) : null) || window.ARENA_NODES || [];
+      const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+      const sessionPubkey = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+      const sessionKeyPkcs8 = ARENACLIENT.toHex(new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey)));
+      const committee = await window.ARENA_HOSTED_COMMITTEE(roundIdHex, round, nodes);
+      const game = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === ARENACLIENT.toHex(round.gameId)) || null;
+      const clients = (game && game.manifest && Array.isArray(game.manifest.clients) ? game.manifest.clients : []).map((x) => (typeof x === 'string' ? x.toLowerCase() : ARENACLIENT.toHex(x))).sort();
+      if (!clients.length) throw new Error('that round\'s game names no client in its manifest, so no node can host it');
+      const lastMs = Math.max(Number(round.startTimeMs) || 0, Number(round.entryCloseMs) || 0, Number(round.resolveAtMs) || 0);
+      return window.ARENA_HANDOFF({ roundIdHex, entryIdHex: null, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], sessionKeyPkcs8, committee,
+        sessionPubHex: ARENACLIENT.toHex(sessionPubkey), running: Date.now() >= Number(round.startTimeMs || Infinity),
         threshold: committee.length === 7 ? 5 : committee.length === 2 ? 2 : Math.floor((2 * committee.length) / 3) + 1,
         name: (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) || '', expiresMs: lastMs + 3600000 });
     };
@@ -6484,7 +6576,30 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       for (const s of ['DRAINING', 'CRITICAL', 'HALTED', 'CLOSED']) document.body.classList.toggle('arena-fed-' + s.toLowerCase(), !!fed && fed.status === s);
     };
     // A TOP-UP ASKED FROM A HOSTED ROUND (kanban #3978, §25B.4): the confirmation page's act - this page's own Deposit, as the wallet bar opens it
+    // A STAKE AND AN ORDER ASKED FROM A HOSTED ROUND (kanban #3978 ruling 12083 (3)): made by this page's own join, as a pick or a hidden move
+    // is - the entry, its locks, the seats - and answered { ok, result: { entry } } once a seat took it
+    const confirmJoin = (round, set, doneOf, ms = 90000) => new Promise((resolve) => {
+      window.ARENA_JOIN_REFUSED = null; set();
+      const ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round);
+      if (!ok) { resolve({ ok: false, why: (window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round' }); return; }
+      const t0 = Date.now();
+      const tick = setInterval(() => {
+        const d = doneOf();
+        if (d) { clearInterval(tick); resolve(d); return; }
+        if (window.ARENA_JOIN_REFUSED) { clearInterval(tick); resolve({ ok: false, why: String(window.ARENA_JOIN_REFUSED) }); return; }
+        if (Date.now() - t0 > ms) { clearInterval(tick); resolve({ ok: false, why: 'no seat took the entry in ' + Math.round(ms / 1000) + ' s' }); }
+      }, 200);
+    });
     window.ARENA_CONFIRM_ACTS = Object.assign(window.ARENA_CONFIRM_ACTS || {}, {
+      stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, fields: req.fields, stakeSats: req.stake }; },
+        () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }),
+      order: (req, rec) => confirmJoin(req.round, () => {
+        let orderIndex = 0;
+        try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
+        window.ARENA_PICKED = null;
+        window.ARENA_PICK_CHOSEN = { round: req.round, pick: req.side, label: String(req.side), gameId: rec.game, confirmed: true, limitPrice: req.price, orderExpiryMs: req.expiry, orderIndex,
+          stakeMsat: String((req.costSats || ARENACLIENT.confirmOrderMost({ size: req.size, price: req.price })) * 1000) };
+      }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }),
       topup: async () => { if (window.ARENA_HOSTED_CLOSE) window.ARENA_HOSTED_CLOSE(); const r = await openMoney('deposit', window.ARENA_WALLET_BAR_SAY); return r && r.ok === false ? r : { ok: true, result: { opened: 'deposit' } }; },
     });
     function openMoney(which, say = (t) => { window.ArenaText.say(document.getElementById('arena-money-why'), t); }, opts = {}) {

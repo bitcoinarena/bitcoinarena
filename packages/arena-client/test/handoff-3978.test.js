@@ -136,7 +136,8 @@ test('#3978 the page keeps a record of each handoff, never a secret in it', () =
   const rec = { round: RID, game: 'ef'.repeat(32), drawn: keys.map((k) => k.pk), threshold: 5, hosters: [], sent: [{ node: keys[2].pk, origin: 'https://node2.example', rank: 1, atMs: 1 }], expires: 4102444800000 };
   handoffRemember(s, rec);
   assert.deepEqual(handoffRecordOf(s, RID.toUpperCase()), rec);
-  assert.throws(() => handoffRemember(s, { ...rec, session: session }), /keeps no session/);
+  // #3978 ruling 12083 (3): the record keeps the session's PUBLIC key (a stake request must name it), never its secret
+  assert.throws(() => handoffRemember(s, { ...rec, session: session }), /keeps the session's public key/);
   assert.throws(() => handoffRemember(s, { ...rec, seed: '00' }), /keeps no seed/);
   for (let i = 0; i < 20; i++) handoffRemember(s, { ...rec, round: i.toString(16).padStart(64, '0') });
   assert.equal(JSON.parse(s.getItem('arena.handoff.v1')).length, 16, 'the newest 16 are kept');
@@ -145,22 +146,21 @@ test('#3978 the page keeps a record of each handoff, never a secret in it', () =
 test('#3978 the confirmation page takes a request only from its opener, from a hoster it sent the player to, in time, of a known kind', () => {
   const opener = { name: 'the hoster window' };
   const record = { round: RID, sent: [{ node: keys[2].pk, origin: 'https://node2.example', rank: 1 }], expires: 2000 };
-  const req = { type: 'arena-confirm-request', v: 1, id: 'q1', round: RID, kind: 'order', outcome: 1, limitPrice: 520, stakeSats: 100 };
+  // the order's fields as #3978 ruling 12083 (3) writes them: side, price, size, expiry
+  const req = { type: 'arena-confirm-request', v: 1, id: 'q1', round: RID, kind: 'order', side: 1, price: 52000, size: 100, expiry: 0 };
   const ev = (over = {}) => ({ data: req, origin: 'https://node2.example', source: opener, ...over });
   const ok = confirmCheck({ event: ev(), opener, record, round: RID, nowMs: 1000 });
   assert.equal(ok.ok, true, ok.why);
-  assert.deepEqual(ok.request, { id: 'q1', kind: 'order', outcome: 1, limitPrice: 520, stakeSats: 100 });
+  assert.deepEqual(ok.request, { id: 'q1', kind: 'order', round: RID, side: 1, price: 52000, size: 100, expiry: 0 });
   assert.match(confirmCheck({ event: ev({ source: {} }), opener, record, round: RID, nowMs: 1000 }).why, /only from the window that opened/);
   assert.match(confirmCheck({ event: ev({ origin: 'https://node3.example' }), opener, record, round: RID, nowMs: 1000 }).why, /not a hoster this page sent/);
   assert.match(confirmCheck({ event: ev(), opener, record, round: RID, nowMs: 3000 }).why, /round is over/);
   assert.match(confirmCheck({ event: ev(), opener, record: null, round: RID }).why, /no hoster/);
   assert.match(confirmCheck({ event: ev({ data: { ...req, kind: 'withdraw' } }), opener, record, round: RID, nowMs: 1000 }).why, /only order, stake, topup/);
   assert.match(confirmCheck({ event: ev({ data: { ...req, invoice: 'lnbc1' } }), opener, record, round: RID, nowMs: 1000 }).why, /carries no invoice/);
-  assert.match(confirmCheck({ event: ev({ data: { ...req, stakeSats: -5 } }), opener, record, round: RID, nowMs: 1000 }).why, /stakeSats/);
+  assert.match(confirmCheck({ event: ev({ data: { ...req, size: -5 } }), opener, record, round: RID, nowMs: 1000 }).why, /size/);
   assert.match(confirmCheck({ event: ev({ data: { ...req, round: 'cd'.repeat(32) } }), opener, record, round: RID, nowMs: 1000 }).why, /this page's round/);
   assert.equal(confirmWords(ok.request, { title: 'Bitcoin Up or Down', outcomes: ['Down', 'Up'] }),
-    'Bitcoin Up or Down asks to place an order: Up, 100 sat from your wallet, at a price of at most 520 on the market\'s scale.');
-  const st = confirmCheck({ event: ev({ data: { type: 'arena-confirm-request', v: 1, id: 's', round: RID, kind: 'stake', target: 'AA'.repeat(32), sessionPubkey: 'bb'.repeat(32), stakeSats: 100 } }), opener, record, round: RID, nowMs: 1 });
-  assert.equal(st.request.target, 'aa'.repeat(32));
+    `Bitcoin Up or Down asks to place an order in round ${RID.slice(0, 8)}: buy Up, 100 shares at a price of at most 0.52, until it fills or you cancel it.\nThe most you can lose: 53 sat.`);
   assert.deepEqual(confirmAnswer({ id: 'q1', ok: false, why: 'the player said no' }), { type: 'arena-confirm-answer', v: 1, id: 'q1', ok: false, why: 'the player said no' });
 });
