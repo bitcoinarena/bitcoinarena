@@ -80,3 +80,15 @@ export async function reasonUpTo(r, max = SEAT_TEXT_MAX) {
   for (const p of parts) { all.set(p, at); at += p.byteLength; }
   return new TextDecoder().decode(all);
 }
+
+// A SEAT'S LINE READ UP TO A BOUND, OR NOT AT ALL (kanban #4017, follow-up of #3945 / #3946): a normal answer that is one line of text
+// (a series template, a signed advertisement) was read with r.text() whole. Unlike a refusal's reason, a line cut short is not that
+// seat's word: over `max` bytes the read is cancelled and this throws, so that seat counts as not answering (bytesUpTo, then decoded).
+export async function lineUpTo(r, max) {
+  if (!(r && r.body && typeof r.body.getReader === 'function') && r && typeof r.arrayBuffer !== 'function' && typeof r.text === 'function') {
+    const t = String(await r.text());   // a stand-in fetch with only text() (tests)
+    if (new TextEncoder().encode(t).byteLength > max) throw new Error(`its answer is more than ${max} bytes`);
+    return t;
+  }
+  return new TextDecoder().decode(await bytesUpTo(r, max));
+}
