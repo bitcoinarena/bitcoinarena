@@ -8402,13 +8402,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // IS A SERIES' PUBLICATION CONFIRMED ON THIS NODE'S OWN CHAIN (kanban #757): read in the view of its first round, as POST
   // /series-publication reads it. A paying series' publication is its creator's spend; a node no operator of the series runs takes the
   // series on it, as an operator's seat takes one its operator names funded. -> { ok, why }
+  // A FREE SERIES TOO (kanban #4031, spec §25A.4: "a round is funded when its publication is confirmed - for every round"; "a free round
+  // is a round of the network with stake 0, posted by duty like any other"): the duty poster's day round (stake 0, rulings 12010/12090 on
+  // #3986/#3990) was refused at all seven seats as "a series nobody has funded" - its publication, paid by the poster, is what funds it
   const publishedHere = async (t) => {
     if (typeof chainFor !== 'function') return { ok: false, why: 'this node reads no chain' };
-    if (!(BigInt(t.stakeMsat || 0n) > 0n)) return { ok: false, why: 'a free series is taken only where its operator runs it' };
     const first = seriesRound(t, 0);
     let view; try { view = await chainFor({ contract: first, roundIdBytes: roundIdOf(first) }); } catch (e) { return { ok: false, why: `this node cannot read its chain: ${e.message}` }; }
     if (!view) return { ok: false, why: 'this node is still reading its chain view for that series' };
-    return findSeriesPublicationIndexed(view, seriesId(t)) ? { ok: true } : { ok: false, why: 'this node\'s chain holds no confirmed publication of that series yet' };
+    return findSeriesPublicationIndexed(view, seriesId(t)) ? { ok: true } : { ok: false, why: `this node's chain holds no confirmed publication of that series yet (its view: blocks ${view.firstHeight}..${view.firstHeight + (view.blocks || []).length - 1})` };
   };
   // DROP ONE (kanban #786): no longer written, held, listed or checked, and kept so across a restart (the grid file still names it)
   const offChainFile = gridSeriesFile ? `${gridSeriesFile}.off-chain` : null;
@@ -9765,7 +9767,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!cr.ok) return { ok: false, why: cr.why };
       const r0 = seriesRound(t, 0); const bm = bondMinStands(r0, roundIdOf(r0)); if (!bm.ok) return { ok: false, why: bm.why };
     } catch (e) { return { ok: false, why: e.message }; }
-    if (!(BigInt(t.stakeMsat || 0n) > 0n)) return { ok: false, why: 'a free series is taken only where its operator runs it' };
+    // a free series on its publication alone, as POST /series and the pull take it (kanban #4031, §25A.4)
     if (funded({ kind: 'series', contract: { stakeMsat: t.stakeMsat, seriesIdBytes: fromHex(id) }, node: fundingView })) return { ok: true };
     return { ok: false, later: true, why: 'nobody funded it here and its publication is not confirmed on this seat\'s chain' };
   };
@@ -13360,7 +13362,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         catch (e) { refusedBody(e); return text(res, 400, `that is not a series line: ${e.message}`); }
         let got = takeGridSeries(t);
         // NOT NAMED FUNDED HERE, BUT PUBLISHED ON THIS NODE'S CHAIN (kanban #757): taken as a pulled series is
-        if (!got.ok && got.code === 402) { const p = await publishedHere(t); if (p.ok) got = takeGridSeries(t, { published: true }); }
+        if (!got.ok && got.code === 402) { const p = await publishedHere(t); if (p.ok) got = takeGridSeries(t, { published: true }); else got = { ...got, why: `${got.why}; nor is it published here: ${p.why}` }; }
         if (!got.ok) return text(res, got.code, got.why);
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got));
@@ -13697,7 +13699,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (Object.values(st).some((x) => x && x.equivocated)) return text(res, 409, 'entry refused: that round has two seatings - equivocation, the round is void (§5A.7)');
           if (!st.game || !st.settlement) return text(res, 409, 'entry refused: that round is not seated yet - no seating certificate for its game and settlement roles (§5A.7)');
         }
-        if (!funded({ kind: 'entry', contract, node: fundingView }))
+        // AN ENTRY INTO A FREE ROUND OF A SERIES THIS NODE HOLDS IS FUNDED BY THAT (kanban #4031, §25A.4): the series was taken on its
+        // confirmed publication (or its operator's word), and a free entry locks nothing (ruling 12010 3.) - as a round of it is above
+        const freeOfHeldSeries = (() => { try { const row = round.get(contract.roundId); if (!row) return false;
+          const rc = decodeRoundContract(new Uint8Array(row.contract));
+          return BigInt(rc.stakeMsat) === 0n && rc.seriesId instanceof Uint8Array && writers.some((w) => toHex(w.id) === toHex(rc.seriesId)); } catch { return false; } })();
+        if (!freeOfHeldSeries && !funded({ kind: 'entry', contract, node: fundingView }))
           return text(res, 402, 'this node stores nothing for an entry nobody has funded');
         // THE FEE-LOCK DOOR (2026-09-14, pick a). Where the round's gate mints fee locks,
         // an entry that brings none is not taken: its stake would not be counted, and in the
