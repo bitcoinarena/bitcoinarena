@@ -144,42 +144,131 @@ export function installedCoresOf(plugins) {
  * truck's BLOCK_TICKS) - the length of a run whose round names none, and, since the 82/90 fork, the longest one may.
  */
 export function runTicksOf(core, config) {
+  if (!core) return null;
+  const k = configKey(config);
+  // kanban #3556, #3766: an ask already answered or failed is reused without touching the sandbox on the seat's thread
+  if (k !== null) {
+    const failed = coreMemo(RUN_TICKS_FAILED, core);
+    if (failed.has(k)) throw new Error(recall(failed, k));
+    const answered = coreMemo(RUN_TICKS_ANSWERED, core);
+    if (answered.has(k)) return recall(answered, k);
+  }
   // ASKED OF THE CORE IN ITS SANDBOX (§0A.6), never of a core imported into this thread
   let s;
-  try { s = core && sandboxFor(core); } catch { return null; }
+  try { s = sandboxFor(core); } catch { return null; }
   if (!s) return null;
   if (!s.meta.runTicks) return s.meta.RUN_TICKS;
-  // kanban #3556: an ask that failed is remembered for that core and config, as runTicksFits' (#2807) - never asked again on the seat's thread
-  const memo = RUN_TICKS_FAILED.get(core) || RUN_TICKS_FAILED.set(core, new Map()).get(core);
-  const k = configKey(config);
-  if (k !== null && memo.has(k)) throw new Error(recall(memo, k));
-  try { return s.call('runTicks', { config }); }
-  catch (e) { if (k !== null) remember(memo, k, String(e && e.message || e).slice(0, 400)); throw e; }
+  try {
+    const v = s.call('runTicks', { config });
+    if (k !== null) remember(coreMemo(RUN_TICKS_ANSWERED, core), k, v);
+    return v;
+  }
+  catch (e) { if (k !== null) remember(coreMemo(RUN_TICKS_FAILED, core), k, String(e && e.message || e).slice(0, 400)); throw e; }
 }
-const RUN_TICKS_FAILED = new WeakMap();   // core -> config -> the refusal of a runTicks ask that failed (kanban #3556)
 /**
- * A FAILURE MEMO HOLDS THE LAST MEMO_CAP ASKS THAT FAILED, NOT THE FIRST (kanban #3754): it stopped taking entries at 1024, so a
- * core that failed fast on 1024 lengths left every later failure unremembered, and round.open's runLengthFits, right after
- * runLengthFitsAsync, asked a spinning length again on the seat's thread (ASK_MS + its end wait, ~4 s per POST /round). The newest
- * failure now always goes in and the one least recently asked goes out, so the answer runLengthFitsAsync just left is still there.
+ * RUN-LENGTH MEMOS HOLD THE LAST MEMO_CAP ASKS (LRU), NOT THE FIRST (kanban #3754, #3766):
+ * - Failed asks (FITS_FAILED, RUN_TICKS_FAILED) and answered asks (FITS_ANSWERED, RUN_TICKS_ANSWERED) keep separate
+ *   bounded LRU maps per core identity (url|root|hash), so neither can evict the other and neither an idle sandbox
+ *   sweep nor memo churn makes round.open re-ask the core synchronously on the seat's thread.
  */
 const MEMO_CAP = 1024;
-function remember(memo, k, v) {
+const CORE_MEMO_CAP = 256;
+function remember(memo, k, v, cap = MEMO_CAP) {
   memo.delete(k);
   memo.set(k, v);
-  while (memo.size > MEMO_CAP) memo.delete(memo.keys().next().value);
+  while (memo.size > cap) memo.delete(memo.keys().next().value);
 }
 function recall(memo, k) { const v = memo.get(k); memo.delete(k); memo.set(k, v); return v; }
+const coreKey = (core) => (core && (core.url || core.sourceHash || core.hash)
+  ? `${core.url || ''}|${core.root || ''}|${core.sourceHash || core.hash || ''}`
+  : null);
+const makeCoreMemos = () => ({ byKey: new Map(), byObj: new WeakMap() });
+function coreMemo(store, core) {
+  const ck = coreKey(core);
+  if (ck !== null) {
+    if (store.byKey.has(ck)) return recall(store.byKey, ck);
+    const m = new Map();
+    remember(store.byKey, ck, m, CORE_MEMO_CAP);
+    return m;
+  }
+  return store.byObj.get(core) || store.byObj.set(core, new Map()).get(core);
+}
+const RUN_TICKS_FAILED = makeCoreMemos();    // core -> config -> refusal string (kanban #3556, #3754)
+const RUN_TICKS_ANSWERED = makeCoreMemos();  // core -> config -> runTicks answer (kanban #3766)
+const FITS_FAILED = makeCoreMemos();         // core -> blockTicks -> refusal of an ask that did not answer (kanban #2807, #3754)
+const FITS_ANSWERED = makeCoreMemos();       // core -> blockTicks -> { fits, runTicks } (kanban #3766)
 const configKey = (config) => { try { return JSON.stringify(config === undefined ? null : config, (k, x) => (typeof x === 'bigint' ? `${x}n` : ArrayBuffer.isView(x) ? Array.from(x) : x)); } catch { return null; } };
+
+/**
+ * ONE-SHOT HANDOFF FROM POST /round'S runLengthFitsAsync TO round.open(contract) (kanban #3766): bound to the
+ * contract object and verified against (core, config, blockTicks), so round.open reuses the non-blocking verdict
+ * directly without touching the core sandbox on the seat's thread. WeakMap drops it if round.open throws earlier.
+ */
+const CHECKED_RUN_LENGTH = new WeakMap();
+export function noteRunLength(contract, core, config, blockTicks, verdict) {
+  if (!contract || typeof contract !== 'object' || !verdict || typeof verdict.ok !== 'boolean') return;
+  CHECKED_RUN_LENGTH.set(contract, { core, ck: coreKey(core), config, configKey: configKey(config), blockTicks, verdict });
+}
+export function takeRunLength(contract, core, config, blockTicks) {
+  if (!contract || typeof contract !== 'object') return null;
+  const entry = CHECKED_RUN_LENGTH.get(contract);
+  if (!entry) return null;
+  CHECKED_RUN_LENGTH.delete(contract);
+  const ck = coreKey(core);
+  const sameCore = ck !== null ? ck === entry.ck : core === entry.core;
+  const k = configKey(config);
+  const sameConfig = k !== null ? k === entry.configKey : config === entry.config;
+  if (!sameCore || !sameConfig || blockTicks !== entry.blockTicks) return null;
+  return entry.verdict;
+}
+
+async function runTicksOfAsync(core, s, config) {
+  if (!s.meta.runTicks) return s.meta.RUN_TICKS;
+  const k = configKey(config);
+  if (k !== null) {
+    const failed = coreMemo(RUN_TICKS_FAILED, core);
+    if (failed.has(k)) throw new Error(recall(failed, k));
+    const answered = coreMemo(RUN_TICKS_ANSWERED, core);
+    if (answered.has(k)) return recall(answered, k);
+  }
+  const ask = async (box) => {
+    const v = await box.callAsync('runTicks', { config });
+    if (k !== null) remember(coreMemo(RUN_TICKS_ANSWERED, core), k, v);
+    return v;
+  };
+  if (typeof s.endedWhy === 'function' && s.endedWhy() === 'ended by the node') s = sandboxFor(core);
+  try { return await ask(s); }
+  catch (e) {
+    if (String(e && e.message) === 'ended by the node') {
+      const fresh = sandboxFor(core);
+      try { return await ask(fresh); }
+      catch (e2) { if (k !== null && String(e2 && e2.message) !== 'ended by the node') remember(coreMemo(RUN_TICKS_FAILED, core), k, String(e2 && e2.message || e2).slice(0, 400)); throw e2; }
+    }
+    if (k !== null) remember(coreMemo(RUN_TICKS_FAILED, core), k, String(e && e.message || e).slice(0, 400));
+    throw e;
+  }
+}
 
 /**
  * MAY A ROUND NAME THIS RUN LENGTH ON THIS CORE (the 82/90 fork, 2026-10-01: "The round length must be part of
  * the contract - not a fixed constant")? A core held to one length (the truck before the fork) takes that one; a core
  * that takes the round's length takes any it says fits (1 .. RUN_TICKS for the truck).
  */
-const FITS_FAILED = new WeakMap();   // core -> run length -> the refusal of an ask that did not answer (kanban #2807)
 export function runLengthFits(core, config, blockTicks) {
   if (!core) return { ok: false, why: 'no core to check that round\'s run length against' };
+  if (Number.isInteger(blockTicks) && !Number.isInteger(core.fixedRunTicks)) {
+    // kanban #2807, #3754, #3766: a runTicksFits ask already answered or failed for this core and length is reused
+    // before touching the sandbox, so round.open never re-asks the core on the seat's thread
+    const failed = coreMemo(FITS_FAILED, core);
+    if (failed.has(blockTicks)) return recall(failed, blockTicks);
+    const answered = coreMemo(FITS_ANSWERED, core);
+    if (answered.has(blockTicks)) {
+      const a = recall(answered, blockTicks);
+      if (a.fits) return { ok: true };
+      const own = a.runTicks !== null ? a.runTicks : runTicksOf(core, config);
+      return { ok: false, why: `that round says a run is ${blockTicks} ticks, and ${core.name} runs 1 to ${own}` };
+    }
+  }
   let s;
   try { s = sandboxFor(core); } catch (e) { return { ok: false, why: `${core.name}'s core does not load in its sandbox: ${e.message}` }; }
   if (!Number.isInteger(blockTicks)) return { ok: false, why: 'that round names no run length' };
@@ -192,45 +281,67 @@ export function runLengthFits(core, config, blockTicks) {
     return blockTicks === own ? { ok: true }
       : { ok: false, why: `that round says a run is ${blockTicks} ticks and this core ends one at ${own}` };
   }
-  // kanban #2807: an ask that did not answer is remembered for that core and length - never asked again on the seat's thread
-  const memo = FITS_FAILED.get(core) || FITS_FAILED.set(core, new Map()).get(core);
-  if (memo.has(blockTicks)) return recall(memo, blockTicks);
+  const failed = coreMemo(FITS_FAILED, core);
   let fits;
-  try { fits = s.call('runTicksFits', { ticks: blockTicks }); }
-  catch (e) { const r = { ok: false, why: `${core.name}'s runTicksFits did not answer: ${String(e && e.message || e).slice(0, 200)}` }; remember(memo, blockTicks, r); return r; }
+  try { fits = !!s.call('runTicksFits', { ticks: blockTicks }); }
+  catch (e) { const r = { ok: false, why: `${core.name}'s runTicksFits did not answer: ${String(e && e.message || e).slice(0, 200)}` }; remember(failed, blockTicks, r); return r; }
+  remember(coreMemo(FITS_ANSWERED, core), blockTicks, { fits, runTicks: s.meta.runTicks ? null : s.meta.RUN_TICKS });
   return fits ? { ok: true }
     : { ok: false, why: `that round says a run is ${blockTicks} ticks, and ${core.name} runs 1 to ${runTicksOf(core, config)}` };
 }
 
 /**
- * runLengthFits FOR THE SEAT'S OWN THREAD WHILE IT SERVES (kanban #3556, RCE audit #3552): POST /round asked the core's runTicksFits
- * (and runTicks) with the seat's thread waiting on it - a core spinning on chosen lengths held it ASK_MS (2 s) per new length. The
- * asks are made here first without blocking (core-sandbox.js callAsync); their answers - or failures - are remembered where
- * runLengthFits reads them, so its answer, asked right after (and by round.open), is the same one and costs no wait.
+ * runLengthFits FOR THE SEAT'S OWN THREAD WHILE IT SERVES (kanban #3556, #3766, RCE audit #3552): POST /round asks the core's
+ * runTicksFits (and runTicks) without blocking (core-sandbox.js callAsync), caches the answer or failure in the bounded LRU
+ * memos, and returns the verdict directly without calling synchronous runLengthFits.
  */
 export async function runLengthFitsAsync(core, config, blockTicks) {
-  let s = null;
-  try { s = core ? sandboxFor(core) : null; } catch { s = null; }
-  if (s && typeof s.callAsync === 'function' && Number.isInteger(blockTicks) && !Number.isInteger(core.fixedRunTicks)) {
-    const warmRunTicks = async () => {
-      if (!s.meta.runTicks) return;
-      const memo = RUN_TICKS_FAILED.get(core) || RUN_TICKS_FAILED.set(core, new Map()).get(core);
-      const k = configKey(config);
-      if (k === null || memo.has(k)) return;
-      try { await s.callAsync('runTicks', { config }); }
-      catch (e) { remember(memo, k, String(e && e.message || e).slice(0, 400)); }
-    };
-    if (s.meta.runTicksFits) {
-      const memo = FITS_FAILED.get(core) || FITS_FAILED.set(core, new Map()).get(core);
-      if (!memo.has(blockTicks)) {
-        let fits = true;
-        try { fits = await s.callAsync('runTicksFits', { ticks: blockTicks }); }
-        catch (e) { fits = true; remember(memo, blockTicks, { ok: false, why: `${core.name}'s runTicksFits did not answer: ${String(e && e.message || e).slice(0, 200)}` }); }
-        if (!fits) await warmRunTicks();
+  if (!core) return { ok: false, why: 'no core to check that round\'s run length against' };
+  if (Number.isInteger(blockTicks) && !Number.isInteger(core.fixedRunTicks)) {
+    const failed = coreMemo(FITS_FAILED, core);
+    if (failed.has(blockTicks)) return recall(failed, blockTicks);
+    const answered = coreMemo(FITS_ANSWERED, core);
+    if (answered.has(blockTicks)) {
+      const a = recall(answered, blockTicks);
+      if (a.fits) return { ok: true };
+      let own = a.runTicks;
+      if (own === null) {
+        const k = configKey(config);
+        const rtFailed = k !== null ? coreMemo(RUN_TICKS_FAILED, core) : null;
+        if (rtFailed && rtFailed.has(k)) throw new Error(recall(rtFailed, k));
+        const rtAnswered = k !== null ? coreMemo(RUN_TICKS_ANSWERED, core) : null;
+        if (rtAnswered && rtAnswered.has(k)) own = recall(rtAnswered, k);
+        else {
+          let s;
+          try { s = sandboxFor(core); } catch { own = null; }
+          if (s) own = typeof s.callAsync === 'function' ? await runTicksOfAsync(core, s, config) : runTicksOf(core, config);
+        }
       }
-    } else await warmRunTicks();
+      return { ok: false, why: `that round says a run is ${blockTicks} ticks, and ${core.name} runs 1 to ${own}` };
+    }
   }
-  return runLengthFits(core, config, blockTicks);
+  let s;
+  try { s = sandboxFor(core); } catch (e) { return { ok: false, why: `${core.name}'s core does not load in its sandbox: ${e.message}` }; }
+  if (!Number.isInteger(blockTicks)) return { ok: false, why: 'that round names no run length' };
+  if (Number.isInteger(core.fixedRunTicks))
+    return blockTicks === core.fixedRunTicks ? { ok: true }
+      : { ok: false, why: `that round says a run is ${blockTicks} ticks and this core ends one at ${core.fixedRunTicks} (${core.name}) - a run is not replayed to a length its core does not stop at` };
+  if (typeof s.callAsync !== 'function') return runLengthFits(core, config, blockTicks);
+  if (!s.meta.runTicksFits) {
+    const own = await runTicksOfAsync(core, s, config);
+    return blockTicks === own ? { ok: true }
+      : { ok: false, why: `that round says a run is ${blockTicks} ticks and this core ends one at ${own}` };
+  }
+  const failed = coreMemo(FITS_FAILED, core);
+  let fits;
+  try { fits = !!(await s.callAsync('runTicksFits', { ticks: blockTicks })); }
+  catch (e) { const r = { ok: false, why: `${core.name}'s runTicksFits did not answer: ${String(e && e.message || e).slice(0, 200)}` }; remember(failed, blockTicks, r); return r; }
+  const entry = { fits, runTicks: s.meta.runTicks ? null : s.meta.RUN_TICKS };
+  remember(coreMemo(FITS_ANSWERED, core), blockTicks, entry);
+  if (fits) return { ok: true };
+  const own = await runTicksOfAsync(core, s, config);
+  remember(coreMemo(FITS_ANSWERED, core), blockTicks, entry);
+  return { ok: false, why: `that round says a run is ${blockTicks} ticks, and ${core.name} runs 1 to ${own}` };
 }
 
 

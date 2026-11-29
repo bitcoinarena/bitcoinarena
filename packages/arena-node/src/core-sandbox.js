@@ -409,6 +409,8 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   let ended = null;
   let last = kept;
   const memo = new Map();
+  const memoGet = (k) => { const v = memo.get(k); memo.delete(k); memo.set(k, v); return v; };
+  const memoSet = (k, v) => { memo.delete(k); memo.set(k, v); while (memo.size > PURE_MAX) memo.delete(memo.keys().next().value); };
   let keptMisses = 0;   // kanban #3556
   // kanban #3883: [end time, ms held] of each slow KEPT ask in the last KEPT_WINDOW_MS - a fresh kept thread's load and a heap death included
   const keptHeld = [];
@@ -456,7 +458,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
       }
     }
     const key = PURE.has(op) ? `${op}\0${plain(input)}` : null;
-    if (key !== null && memo.has(key)) return revive(memo.get(key));
+    if (key !== null && memo.has(key)) return revive(memoGet(key));
     // A CALL'S OWN THREAD THAT DIES FAILS THAT CALL ALONE (kanban #2008, #1539): its heap limit, its deadline, the backstop
     // or its load. The thread is ended - what it held goes with it - but this core's `ended` and the kept thread are not
     // touched. A heap death is set by the input (every seat that runs it dies), so ending the core here made every later
@@ -467,7 +469,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
     let json;
     try { json = one.call(op, input, within); }
     finally { if (!one.ended()) one.end('answered'); }
-    if (key !== null) { if (memo.size >= PURE_MAX) memo.clear(); memo.set(key, json); }
+    if (key !== null) memoSet(key, json);
     return revive(json);
   };
   // kanban #3556 (RCE audit #3552): THE SAME CALL, ITS THREAD'S LOAD AND ANSWER WAITED FOR WITHOUT BLOCKING THIS THREAD (Atomics.waitAsync):
@@ -480,13 +482,13 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
     op = String(op);
     if (oneThread || KEPT.has(op)) return call(op, input, within);
     const key = PURE.has(op) ? `${op}\0${plain(input)}` : null;
-    if (key !== null && memo.has(key)) return revive(memo.get(key));
+    if (key !== null && memo.has(key)) return revive(memoGet(key));
     const one = await startThreadAsync({ files, entry }, opts);
     last = one;
     let json;
     try { json = await one.callAsync(op, input, within); }
     finally { if (!one.ended()) await one.endAsync('answered'); }
-    if (key !== null) { if (memo.size >= PURE_MAX) memo.clear(); memo.set(key, json); }
+    if (key !== null) memoSet(key, json);
     return revive(json);
   };
   // the core's meta from the thread just loaded, before it was asked anything: what a thread of its own would answer
