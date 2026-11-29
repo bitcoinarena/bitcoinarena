@@ -11,7 +11,14 @@
 //   POST /sync/open { id, nonce, sig } within 60 s of its eval -> { record }               the tries are reset
 //   PUT  /sync/record { record }     -> 201 new, 200 replaced
 //   POST /sync/unlock { unlock }, POST /sync/forget { forget }
-//   Answers: 404 unknown id, 409 taken or rev not higher, 423 locked, 429 wait (retry-after), 413 too large, 400 bad signature.
+//   Answers: 404 unknown id, 409 taken or rev not higher, 423 locked, 429 wait (always with retry-after), 413 too large, 400 bad
+//   signature, 507 full (ruling 12028 Q3: the wallet takes another server and never retries this one for that create).
+//
+// THE RULINGS OF 12028 (kanban #3994): a create is PUT rev 1 signed by the owner key with auth_pub all zero ("no PIN yet": such a record is
+// never opened), one evaluation, PUT rev 2 with the real auth_pub, then the open. A record still at "no PIN yet" 24 h after its rev 1 is
+// dropped, so an abandoned create does not hold the id (Q4 a). A PUT, unlock or forget whose signature does not verify counts as one try
+// on that id, exactly like an evaluation without a proof (Q4 b): no door is a free way to test a guess - a PUT or forget waits behind the
+// tries' spacing and lock as an evaluation does; an unlock (the owner's way out of a lock) is taken whenever it verifies.
 //
 // THE TRIES (C2, C4): every evaluation is a try; a try is forgiven only when the client then proves the PIN (POST /sync/open, signed by
 // the record's auth key, derived from the POPRF output). Tries 1..5 come at once; tries 6..10 wait 1 min, 5 min, 30 min, 2 h, 12 h after
@@ -37,9 +44,14 @@ export const SYNC_ANNOUNCE_RESIGN_MS = 24 * 3600e3;
 export const SYNC_EVALS_PER_ADDRESS_HOUR = 30;
 export const SYNC_CREATES_PER_ADDRESS_DAY = 20;
 export const SYNC_RECORDS_MOST = 200000;   // 200k x 1280 bytes = 256 MB at most on this node's disk
+/** A record still at "no PIN yet" (auth_pub all zero) this long after its rev 1 is dropped (ruling 12028 Q4 a). */
+export const SYNC_NO_PIN_DROP_MS = 24 * 3600e3;
+/** The one sentence the installer and the owner page say (ruling 12028 Q5); `command`: the node's command-line name. */
+export const syncNotice = (command = 'bitcoinarena') => `This node keeps encrypted wallet backups for players. It cannot read them. Switch off: ${command} config set sync 0, then ${command} restart node.`;
 const ADDRESSES_HELD_MOST = 100000;
 
 const toHex = (b) => Buffer.from(b).toString('hex');
+const noPin = (rec) => rec.authPub.every((x) => x === 0);
 const fromHex = (h) => new Uint8Array(Buffer.from(h, 'hex'));
 const hexOf = (v, bytes) => (typeof v === 'string' && v.length === bytes * 2 && /^[0-9a-fA-F]+$/.test(v) ? fromHex(v) : null);
 const hexUpTo = (v, most) => (typeof v === 'string' && v.length >= 2 && v.length % 2 === 0 && v.length <= most * 2 && /^[0-9a-fA-F]+$/.test(v) ? fromHex(v) : null);
@@ -81,16 +93,32 @@ function perAddress(most, windowMs) {
 export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)),
   evalsPerAddressHour = SYNC_EVALS_PER_ADDRESS_HOUR, createsPerAddressDay = SYNC_CREATES_PER_ADDRESS_DAY, recordsMost = SYNC_RECORDS_MOST }) {
   db.exec(`CREATE TABLE IF NOT EXISTS sync_records (id TEXT PRIMARY KEY, body BLOB NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
-    last_try_ms INTEGER NOT NULL DEFAULT 0, last_unlock_ms INTEGER NOT NULL DEFAULT 0, touched_ms INTEGER NOT NULL)`);
-  const getRow = db.prepare('SELECT id, body, tries, last_try_ms, last_unlock_ms FROM sync_records WHERE id = ?');
+    last_try_ms INTEGER NOT NULL DEFAULT 0, last_unlock_ms INTEGER NOT NULL DEFAULT 0, touched_ms INTEGER NOT NULL,
+    created_ms INTEGER NOT NULL DEFAULT 0, no_pin INTEGER NOT NULL DEFAULT 0)`);
+  // a store made by the first build of this service (c549c4620, never deployed - devnets only): the two columns of ruling 12028 Q4 a
+  { const cols = new Set(db.prepare('PRAGMA table_info(sync_records)').all().map((c) => c.name));
+    if (!cols.has('created_ms')) db.exec('ALTER TABLE sync_records ADD COLUMN created_ms INTEGER NOT NULL DEFAULT 0');
+    if (!cols.has('no_pin')) db.exec('ALTER TABLE sync_records ADD COLUMN no_pin INTEGER NOT NULL DEFAULT 0'); }
+  const getRowStored = db.prepare('SELECT id, body, tries, last_try_ms, last_unlock_ms, created_ms, no_pin FROM sync_records WHERE id = ?');
   const countRows = db.prepare('SELECT COUNT(*) AS n FROM sync_records');
-  const insertRow = db.prepare('INSERT INTO sync_records (id, body, tries, last_try_ms, last_unlock_ms, touched_ms) VALUES (?, ?, 0, 0, 0, ?)');
-  const replaceBody = db.prepare('UPDATE sync_records SET body = ?, touched_ms = ? WHERE id = ?');
+  const insertRow = db.prepare('INSERT INTO sync_records (id, body, tries, last_try_ms, last_unlock_ms, touched_ms, created_ms, no_pin) VALUES (?, ?, 0, 0, 0, ?, ?, ?)');
+  const replaceBody = db.prepare('UPDATE sync_records SET body = ?, touched_ms = ?, no_pin = ? WHERE id = ?');
   const setTries = db.prepare('UPDATE sync_records SET tries = ?, last_try_ms = ? WHERE id = ?');
   const resetTries = db.prepare('UPDATE sync_records SET tries = 0, touched_ms = ? WHERE id = ?');
   const unlocked = db.prepare('UPDATE sync_records SET tries = 0, last_unlock_ms = ?, touched_ms = ? WHERE id = ?');
   // SYNC_FORGET: "the server drops the record" - the one row this service removes, only on the owner's or the PIN's signature
   const dropRow = db.prepare('DELETE FROM sync_records WHERE id = ?');
+  // AND THE ABANDONED CREATES (ruling 12028 Q4 a): a record still at "no PIN yet" 24 h after its rev 1
+  const dropAbandoned = db.prepare('DELETE FROM sync_records WHERE no_pin = 1 AND created_ms <= ?');
+  let sweptMs = 0;
+  const sweep = (now) => { if (now - sweptMs >= 60e3) { sweptMs = now; dropAbandoned.run(now - SYNC_NO_PIN_DROP_MS); } };
+  /** The row under `id`, or none - an abandoned create is dropped when it is read, not only by the sweep. */
+  const getRow = { get(id) {
+    const now = nowMs(); sweep(now);
+    const row = getRowStored.get(id);
+    if (row && row.no_pin === 1 && row.created_ms <= now - SYNC_NO_PIN_DROP_MS) { dropRow.run(id); pending.delete(id); return undefined; }
+    return row;
+  } };
   const evals = perAddress(evalsPerAddressHour, 3600e3);
   const creates = perAddress(createsPerAddressDay, 24 * 3600e3);
   const pending = new Map();   // id hex -> Map(nonce hex -> until ms): the opens a POST /sync/eval made possible (memory only)
@@ -106,6 +134,17 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     return m;
   };
   const isLocked = (row, now) => row.tries >= SYNC_TRIES_LOCK && !livePending(row.id, now);
+  /** The tries' gate an evaluation passes (423 locked, 429 spaced, with retry-after), or null. `lock`: whether a lock stops this door. */
+  const tryGate = (row, now, { lock = true } = {}) => {
+    if (lock && row.tries >= SYNC_TRIES_LOCK) return no(423, 'locked after 10 tries: only the owner key opens it again (SYNC_UNLOCK)');
+    if (row.tries >= SYNC_FREE_TRIES && row.tries < SYNC_TRIES_LOCK) {
+      const wait = row.last_try_ms + SYNC_TRY_SPACING_MS[row.tries - SYNC_FREE_TRIES] - now;
+      if (wait > 0) return no(429, `try ${row.tries + 1} of ${SYNC_TRIES_LOCK} is possible in ${Math.ceil(wait / 1000)} s`, { 'retry-after': String(Math.ceil(wait / 1000)) });
+    }
+    return null;
+  };
+  /** A signature that does not verify at a PUT, unlock or forget: one try on that id, as an evaluation without a proof (ruling 12028 Q4 b). */
+  const badSignature = (row, now, why) => { setTries.run(Math.min(row.tries + 1, SYNC_TRIES_LOCK), now, row.id); return no(400, why); };
   const idOf = (v) => { const b = hexOf(v, 32); return b ? toHex(b) : null; };
 
   function info() {
@@ -133,11 +172,7 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     const now = nowMs();
     const row = getRow.get(id);
     if (!row) return no(404, 'no record under this id');
-    if (row.tries >= SYNC_TRIES_LOCK) return no(423, 'locked after 10 tries: only the owner key opens it again (SYNC_UNLOCK)');
-    if (row.tries >= SYNC_FREE_TRIES) {
-      const wait = row.last_try_ms + SYNC_TRY_SPACING_MS[row.tries - SYNC_FREE_TRIES] - now;
-      if (wait > 0) return no(429, `try ${row.tries + 1} of ${SYNC_TRIES_LOCK} is possible in ${Math.ceil(wait / 1000)} s`, { 'retry-after': String(Math.ceil(wait / 1000)) });
-    }
+    { const g = tryGate(row, now); if (g) return g; }
     const addrWait = evals.take(addressBucket(from), now);
     if (addrWait !== null) return no(429, 'too many evaluations from this address', { 'retry-after': String(Math.ceil(addrWait / 1000)) });
     let out;
@@ -162,6 +197,7 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     const m = livePending(id, now);
     if (!m || !m.has(toHex(nonce))) return no(isLocked(row, now) ? 423 : 400, 'no evaluation of this id under this nonce in the last 60 s');
     const r = recordOf(row);
+    if (noPin(r)) return no(400, 'no PIN yet: this record is not opened until its rev 2 names its auth key');
     if (!openSigned(r.authPub, fromHex(id), nonce, sig)) return no(400, 'bad signature: not the record\'s auth key');
     pending.delete(id);
     resetTries.run(now, id);
@@ -184,13 +220,14 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
       if (countRows.get().n >= recordsMost) return no(507, 'this sync server holds as many records as it takes');
       const w = creates.take(addressBucket(from), now);
       if (w !== null) return no(429, 'too many new records from this address', { 'retry-after': String(Math.ceil(w / 1000)) });
-      try { insertRow.run(id, Buffer.from(bytes), now); } catch { return no(409, 'this id is taken'); }
+      try { insertRow.run(id, Buffer.from(bytes), now, now, noPin(r) ? 1 : 0); } catch { return no(409, 'this id is taken'); }
       return { status: 201, body: { ok: true, created: true, rev: String(r.rev) } };
     }
     const have = recordOf(row);
+    { const g = tryGate(row, now); if (g) return g; }
     if (r.rev <= have.rev) return no(409, `rev ${r.rev} is not higher than the held ${have.rev}`);
-    if (!r.signedBy(have.authPub, have.ownerPub)) return no(400, 'bad signature: not by the held record\'s auth key or owner key');
-    replaceBody.run(Buffer.from(bytes), now, id);
+    if (!r.signedBy(have.authPub, have.ownerPub)) return badSignature(row, now, 'bad signature: not by the held record\'s auth key or owner key');
+    replaceBody.run(Buffer.from(bytes), now, noPin(r) ? 1 : 0, id);
     return { status: 200, body: { ok: true, replaced: true, rev: String(r.rev) } };
   }
 
@@ -204,7 +241,7 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     const id = toHex(u.id), now = nowMs();
     const row = getRow.get(id);
     if (!row) return no(404, 'no record under this id');
-    if (!u.signedBy(recordOf(row).ownerPub)) return no(400, 'bad signature: not the record\'s owner key');
+    if (!u.signedBy(recordOf(row).ownerPub)) { const g = tryGate(row, now, { lock: false }); return g || badSignature(row, now, 'bad signature: not the record\'s owner key'); }
     if (!freshAt(u.atMs, now)) return no(400, 'at_ms is more than 10 minutes from this server\'s clock');
     if (Number(u.atMs) <= row.last_unlock_ms) return no(409, 'an unlock no newer than the last one taken');
     unlocked.run(Number(u.atMs), now, id);
@@ -221,7 +258,8 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     const row = getRow.get(id);
     if (!row) return no(404, 'no record under this id');
     const have = recordOf(row);
-    if (!f.signedBy(have.authPub, have.ownerPub)) return no(400, 'bad signature: not the record\'s auth key or owner key');
+    { const g = tryGate(row, now); if (g) return g; }
+    if (!f.signedBy(have.authPub, have.ownerPub)) return badSignature(row, now, 'bad signature: not the record\'s auth key or owner key');
     if (!freshAt(f.atMs, now)) return no(400, 'at_ms is more than 10 minutes from this server\'s clock');
     dropRow.run(id);
     pending.delete(id);

@@ -19,17 +19,22 @@ const keyHex = (k) => (k instanceof Uint8Array ? toHex(k) : String(k || '').toLo
  * The servers among `entries` (census entries: pubkey, bondSats, height, advert.operatorId) at `tip`: each node's bonds summed
  * (census.js nodeBonds), the sum at least `bondMinSats`, its oldest bond output at least SYNC_CENSUS_BLOCKS below the tip, and an
  * announcement `held` (node hex -> { bytes, atMs, oprfPub, maxRecord }) of at most 7 days. `endpointOf(entry)`: where it is reached.
+ * As ruled (12028): Q1 the floor is the census floor - the network's lowest bond_min, a node's bonds summed per key as the census sums
+ * them - and nothing more; Q2 the age is that of the node's oldest UNSPENT bond output, confirmed at least 1008 blocks before the tip the
+ * seat reads, the node in the census at that tip (the entries are that census: each at least census_confirmations deep). A spent bond
+ * gives no age and no weight, even in a list handed in with it.
  */
 export function syncServersOf({ entries, tip, held, bondMinSats, nowMs, endpointOf = () => null }) {
   const since = new Map();
-  for (const e of entries || []) {
+  const live = (entries || []).filter((e) => e && !e.spent);
+  for (const e of live) {
     const k = keyHex(e.pubkey || (e.advert && e.advert.nodePubkey));
     const h = Number(e.height);
     if (!Number.isInteger(h)) continue;
     if (!since.has(k) || h < since.get(k)) since.set(k, h);
   }
   const out = [];
-  for (const g of nodeBonds(entries || [])) {
+  for (const g of nodeBonds(live)) {
     const k = String(g.pubkey).toLowerCase();
     const a = held.get(k);
     if (!a) continue;
