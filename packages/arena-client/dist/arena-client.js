@@ -51009,24 +51009,44 @@ const hostingKeyHex = (k) => (typeof k === 'string' ? k.toLowerCase() : [...k].m
 
 /**
  * The hosting origins of a set of nodes: `rows` [{ node (hex or bytes), endpoint (where it answers now) }], answered in the same order as
- * [{ node (hex), endpoint, origin, why }] - origin null with the reason when the address is not an origin of its own or when another node key's
- * address has the same origin (then for each of them). One key named twice is one node.
+ * [{ node (hex), endpoint, origin, why }] - origin null with the reason when the address is not an origin of its own, or does not prove the
+ * key, or proves more than one node key. One key named twice is one node.
+ *
+ * A CLAIM COUNTS ONLY WHERE THE ORIGIN PROVES THE KEY (kanban #3977 ruling, card comment 12074): an address in an advertisement or an
+ * announcement is the key's own word, and anybody can sign one naming somebody else's address - if a claim alone made two keys "share" an
+ * origin, one signed line would switch off another node's hosting for free. `proven`: origin -> the node keys (hex) GET /identity at that
+ * origin answered for (the nonce signed by the node key; provenHostingOrigins asks it). A key whose claimed origin does not prove it has no
+ * hosting address and takes nothing from the node that is really there; two keys that one origin does prove (one server, two nodes behind
+ * one name and port) host neither, until each has an origin of its own. Age decides nothing. Without `proven` nothing is proven: no row hosts.
  */
-function hostingOrigins(rows) {
-  const out = (rows || []).map((r) => {
+function hostingOrigins(rows, { proven = null } = {}) {
+  const keysAt = (o) => { const k = proven && typeof proven.get === 'function' ? proven.get(o) : null; return k ? new Set([...k].map(hostingKeyHex)) : new Set(); };
+  return (rows || []).map((r) => {
     const node = r && r.node != null ? hostingKeyHex(r.node) : '';
     const endpoint = r && r.endpoint != null ? String(r.endpoint) : null;
     const o = endpoint ? hostingOriginOf(endpoint) : { origin: null, why: 'no address' };
-    return { node, endpoint, origin: o.origin, why: o.why };
+    if (!o.origin) return { node, endpoint, origin: null, why: o.why };
+    const keys = keysAt(o.origin);
+    if (!keys.has(node)) return { node, endpoint, origin: null, why: `${o.origin} does not prove this node's key at /identity: a claimed address is no hosting address (§25B.2)` };
+    if (keys.size > 1) return { node, endpoint, origin: null, why: `${o.origin} proves ${keys.size} node keys: one node, one origin - none of them hosts there (§25B.2)` };
+    return { node, endpoint, origin: o.origin, why: null };
   });
-  const keysAt = new Map();
-  for (const r of out) if (r.origin) keysAt.set(r.origin, new Set([...(keysAt.get(r.origin) || []), r.node]));
-  for (const r of out) {
-    const keys = r.origin ? keysAt.get(r.origin) : null;
-    if (keys && keys.size > 1)
-      Object.assign(r, { why: `${r.origin} answers for ${keys.size} node keys: one node, one origin - none of them hosts there (§25B.2)`, origin: null });
-  }
-  return out;
+}
+
+/**
+ * hostingOrigins over the proofs, asked: `prove(origin)` answers the node key (hex) GET /identity at that origin proves over a fresh nonce,
+ * or null (the page's seat-identity.js provenKeyAt, bound to the host asked). Asked once for every row naming an origin of its own - so an
+ * origin that answers for two keys in turn is seen proving both.
+ */
+async function provenHostingOrigins(rows, { prove }) {
+  const proven = new Map();
+  await Promise.all((rows || []).map(async (r) => {
+    const o = r && r.endpoint != null ? hostingOriginOf(String(r.endpoint)).origin : null;
+    if (!o) return;
+    let key = null; try { key = await prove(o); } catch { key = null; }
+    if (typeof key === 'string' && /^[0-9a-f]{64}$/i.test(key)) { if (!proven.has(o)) proven.set(o, new Set()); proven.get(o).add(key.toLowerCase()); }
+  }));
+  return hostingOrigins(rows, { proven });
 }
 
 // ---- arena-protocol/src/result.js
@@ -51686,7 +51706,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          SIGNER_ANSWER_MS: SIGNER_ANSWER_MS,
          lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
-         hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins,
+         hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins, provenHostingOrigins: provenHostingOrigins,
          handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
