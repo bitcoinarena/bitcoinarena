@@ -30,7 +30,7 @@ import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
 import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-random.js';
 import { servedNodes, mergeServedRounds, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX } from '../../arena-protocol/src/served-nodes.js';
-import { decodePurchase } from '../../arena-protocol/src/purchase.js';
+import { decodePurchase, purchaseSigned } from '../../arena-protocol/src/purchase.js';
 import { itemOf } from '../../arena-protocol/src/items.js';
 import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';   // kanban #1540, #1723
 // EVERY PEER ANSWER THIS MODULE READS IS READ UP TO A BOUND (kanban #2637, a bypass of #1469): `fetch` in server.js is the process's fetch
@@ -11256,6 +11256,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let j; try { j = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch { return text(res, 400, 'an item purchase is JSON { purchase, signature } in hex'); }
         let p; try { p = { ...decodePurchase(fromHex(String(j.purchase || '').toLowerCase())), signature: fromHex(String(j.signature || '').toLowerCase()) }; }
         catch (e) { return text(res, 400, `that is not an item purchase: ${e.message}`); }
+        // SIGNED BY ITS BUYER, OR NOT READ FURTHER (kanban #4020, follow-up of #3947): the signature was checked last (purchaseStands, in
+        // keepItemPurchase), after this seat had asked every other seat GET /served?finals=1 for the record's window - so anyone's unsigned
+        // or forged purchase fanned out to the whole network. The same check, here first; a refused record asks no seat and is handed on to none.
+        // Not through the kept verifier (verified.js): a stranger's forged records would push out of it the answers the seat's timers reuse.
+        const signed = purchaseSigned(p, (sg, m, k) => schnorr.verify(sg, m, k));
+        if (!signed.ok) return text(res, 422, signed.why);
         const dev = toHex(p.gameDevPubkey);
         // THE VERSION IT WAS BOUGHT UNDER: a record on the reserves' terms names it; an older record is checked
         // against a version selling on the old terms (one requiring protocol 11 sells only on the reserves')
