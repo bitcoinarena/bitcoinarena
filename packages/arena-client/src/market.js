@@ -532,6 +532,14 @@ export function marketLines({ picks, outcomes = new Map(), nowMs = Date.now() })
       // WHEN THE RESULT IS FINAL (2026-10-17: "show there if it's still pending (10 minute delay)"): the seats'
       // finality of an attested outcome and its time, so a client counts the objection window down on every result, won or lost
       ...(o && o.state === 'ATTESTED' ? { final: !!o.final, finalAtMs: Number(o.finalAtMs) || null } : {}), ...more });
+    // AN ORDER THE PAGE SAID WAS NOT PLACED, WITH ITS STAKE LOCKED (kanban #4036, feedback #625 after #3601): the page kept the pick under
+    // `notPlaced` (why) instead of dropping it, so a reload still shows it. Until a result of the seats says otherwise its sats are in flight -
+    // 'refund in transit' until this browser credited the stake back (`stakeBack` true: 'refunded'), never an open order or one waiting for good
+    const notPlaced = typeof p.notPlaced === 'string' && p.notPlaced ? p.notPlaced : null;
+    const notPlacedRow = () => (p.stakeBack === true
+      ? { ...at('refunded', { backMsat: String(p.stakeMsat), final: true }), text: `${head}: order not placed (${notPlaced}) · its ${sats(p.stakeMsat)} sats came back` }
+      : { ...at('refund in transit', { backMsat: String(p.stakeMsat), final: false, finalAtMs: null }), text: `${head}: order not placed (${notPlaced}) · its ${sats(p.stakeMsat)} sats are on their way back - in your wallet once this page collects them` });
+    if (notPlaced && (nowMs < Number(p.entryCloseMs) || !o || o.state === 'OPEN')) { lines.push(notPlacedRow()); continue; }
     if (nowMs < Number(p.entryCloseMs)) {
       lines.push({ ...at('open'), text: `${p.market.name}: you picked '${label}' · ${sats(p.stakeMsat)} sats · closes in ${left(Number(p.entryCloseMs) - nowMs)}` });
       continue;
@@ -598,6 +606,7 @@ export function marketLines({ picks, outcomes = new Map(), nowMs = Date.now() })
     const bookUnfilled = !p.market.scalar && p.order && p.bookClaim && p.bookClaim.unfilled === true && BigInt(p.bookClaim.outMsat) === BigInt(p.stakeMsat);
     if (bookUnfilled) { lines.push({ ...at('refunded', { backMsat: String(p.stakeMsat) }), text: `${head}: ${signed} · your order matched nobody: its ${sats(p.stakeMsat)} sats come back whole` }); continue; }
     if (!row && p.unfilled) { lines.push({ ...at('refunded', { backMsat: String(p.stakeMsat) }), text: `${head}: ${signed} · your order matched nobody: its ${sats(p.stakeMsat)} sats come back whole` }); continue; }
+    if (!row && notPlaced) { lines.push(notPlacedRow()); continue; }
     if (!row) { lines.push({ ...at('unknown'), text: `${head}: ${signed} · your pick is not in the seats' table` }); continue; }
     // WON OR LOST, AND HOW MUCH, IS THE VERIFIED OUTCOME'S, NOT A SEAT'S TABLE (kanban #1615; #2153, #2221, #2299, #2354): `check` is
     // what this page verified, `o.table` is one seat's word. The page builds the table again from the table's own rows (each
