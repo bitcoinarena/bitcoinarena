@@ -28,6 +28,32 @@ const PART = /-page\.(js|css|html)$/;
 export const CLIENT_PATHS = ['Build', 'ServerData', 'StreamingAssets', 'StreamingAssets-astc', 'textures.json', 'build.txt'];
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 
+// THE LEGACY CLIENTS LIVE UNDER legacy/ (kanban #3996 ruling 12080 Q1, #3978 ruling 12083 (1)): game clients do not belong to the frontend;
+// the one named, temporary exception is the in-page code of the frozen legacy game ids (#3967) - Next Block's WebGL client, the apps' page
+// parts (games/<app>/) and the game cores the page runs (blwp-core*.js, core-<hash>.js) - which rounds below protocol 40 still play in
+// the page. They are placed under legacy/, listed there in PAGE-SHA256SUMS, served under its csp-legacy policy, and checked by hash when
+// they are loaded (the client against its pins, a core against its sha256, a script or style tag by its integrity attribute). The first
+// release after protocol 40 is the only version written drops legacy/ and everything under it; no client of a protocol-40 game is ever here.
+export const LEGACY = 'legacy/';
+const LEGACY_SOURCE = /^(games\/|blwp-core(-[0-9a-f]{8})?\.js$|core-[0-9a-f]{8}\.js$)/;
+/** Where a file of the page lies on the site: a legacy client's under legacy/, every other file at its own path. */
+export const sitePath = (rel) => (LEGACY_SOURCE.test(rel) || CLIENT_PATHS.some((p) => rel === p || rel.startsWith(p + '/')) ? LEGACY + rel : rel);
+
+/**
+ * Every <script src> and <link href> of `html` that names a file under legacy/ gets its integrity attribute (sha256, base64) from
+ * `bytesOf(path)`: the browser runs or applies it only if its bytes are those (kanban #3996 ruling 12080 Q1, "verified when they are
+ * loaded, by hash"). A tag that already has one is refused, so the attribute is always the build's. A legacy file it names that the page
+ * does not hold stops the build by name.
+ */
+export function withIntegrity(html, bytesOf) {
+  return html.replace(/<(script|link)\b([^>]*?)\s(src|href)="(legacy\/[^"?#]+)"([^>]*)>/g, (tag, name, before, attr, path, after) => {
+    if (/\sintegrity\s*=/.test(before + after)) throw new Error(`${path}: its tag already has an integrity attribute`);
+    const b = bytesOf(path);
+    if (!b) throw new Error(`the page names ${path}, which it does not hold`);
+    return `<${name}${before} ${attr}="${path}" integrity="sha256-${createHash('sha256').update(b).digest('base64')}"${after}>`;
+  });
+}
+
 /** Every file of the Arena's page, as { 'path on the site': 'its source' }: src/arena-ui's, then each app's page parts. */
 export function sources() {
   const out = {};
@@ -88,13 +114,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const b = readFileSync(join(client, rel));
     if (sha(b) !== f.sha256) throw new Error(`${rel} in ${client} is not the pinned file (${pin.release})`);
     if (rel.endsWith('.unityweb')) sizes[rel.split('/').pop()] = [b.length, brotliDecompressSync(b).length];
-    mkdirSync(dirname(join(out, rel)), { recursive: true });
-    copyFileSync(join(client, rel), join(out, rel));
+    mkdirSync(dirname(join(out, sitePath(rel))), { recursive: true });
+    copyFileSync(join(client, rel), join(out, sitePath(rel)));
   }
   // THE ARENA'S PAGE AND THE APPS' PAGE PARTS
   const from = sources();
-  for (const [rel, src] of Object.entries(from)) { mkdirSync(dirname(join(out, rel)), { recursive: true }); copyFileSync(src, join(out, rel)); }
-  writeFileSync(join(out, 'index.html'), fill(readFileSync(join(SOURCE, 'index.html'), 'utf8'), { pin, ui, sizes }));
+  for (const [rel, src] of Object.entries(from)) { mkdirSync(dirname(join(out, sitePath(rel))), { recursive: true }); copyFileSync(src, join(out, sitePath(rel))); }
+  const held = (p) => (existsSync(join(out, p)) ? readFileSync(join(out, p)) : null);
+  for (const [rel] of Object.entries(from)) if (/\.html?$/.test(rel)) writeFileSync(join(out, sitePath(rel)), withIntegrity(readFileSync(join(out, sitePath(rel)), 'utf8'), held));
+  writeFileSync(join(out, 'index.html'), withIntegrity(fill(readFileSync(join(SOURCE, 'index.html'), 'utf8'), { pin, ui, sizes }), held));
   writeFileSync(join(out, 'site-chrome.js'), fillChrome(readFileSync(join(SOURCE, 'site-chrome.js'), 'utf8'), { pin, ui }));
   console.log(`page ${out}: UI ${ui}, ${Object.keys(from).length} Arena files, Next Block's client ${pin.build} (${pin.productVersion}, ${pin.release}) - ${Object.keys(pin.files).length} pinned files`);
 }

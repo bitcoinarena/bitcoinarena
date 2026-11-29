@@ -24,7 +24,8 @@ function page() {
   const window = { console: { log() {} } };
   window.window = window;
   const ctx = vm.createContext(window);
-  const scripts = [...html.matchAll(/<script( src="(blwp-core[^"]*)")?>([\s\S]*?)<\/script>/g)];
+  // the cores are legacy clients, under legacy/ on the site (kanban #3996 ruling 12080 Q1); src/arena-ui holds them at its root
+  const scripts = [...html.matchAll(/<script( src="legacy\/(blwp-core[^"]*)")?>([\s\S]*?)<\/script>/g)];
   const cut = scripts.findIndex((m) => m[2] === 'blwp-core-2069b4c2.js');
   for (const m of scripts.slice(cut, cut + 8)) {
     const code = m[2] ? readFileSync(new URL(m[2], T), 'utf8') : m[3];

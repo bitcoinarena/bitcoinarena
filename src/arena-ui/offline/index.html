@@ -39,10 +39,12 @@
   .outcomes { display: flex; flex-direction: column; gap: 8px; } .outcome { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
   .outcome span { color: var(--muted); font-size: 13px; grid-column: 1 / -1; } .outcome b { font-weight: 600; } .outcome i { font-style: normal; font-weight: 700; font-size: 13px; white-space: nowrap; }
   .outcome i.ok { color: var(--ok); } .outcome i.bad { color: var(--bad); } .done { text-align: center; } .done .big { font-size: 44px; line-height: 1; }
+  /* kanban #3996: a strict page has no style attribute (no 'unsafe-hashes') */
+  #app { max-width: 760px; margin: 0 auto; padding: 20px 16px 40px; }
 </style>
 </head>
 <body>
-<div id="app" style="max-width:760px;margin:0 auto;padding:20px 16px 40px"></div>
+<div id="app"></div>
 <script src="../arena-curve.js"></script>
 <script src="../arena-client.js"></script>
 <script type="module">

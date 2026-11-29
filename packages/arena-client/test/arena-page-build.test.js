@@ -41,7 +41,7 @@ test('the page is filled with the pinned client: its file names, product and UI 
 test('the page checks every client file it fetches against the pins, and starts no client without them', () => {
   const html = readFileSync(new URL('src/arena-ui/index.html', ROOT), 'utf8');
   assert.match(html, /const APP_PINS = \(\(\) => \{ try \{ return JSON\.parse\('__APP_BUILD_PINS__'\); \} catch \{ return null; \} \}\)\(\);/);
-  assert.match(html, /if \(!APP_PINS\) return \{ rel, why: 'this page was built without its client\\'s pins' \};/);
+  assert.match(html, /if \(!APP_PINS\) return \{ rel, at, why: 'this page was built without its client\\'s pins' \};/);
   assert.match(html, /try \{ await checkPinned\(pin, all\); \} catch \(e\) \{ console\.error\('\[arena\] ' \+ e\.message\); c\.error\(e\); return; \}/);
   assert.match(readFileSync(new URL('packages/nextblock/page/unity-page.js', ROOT), 'utf8'), /window\.ARENA_PINNED_SCRIPT\(window\.ARENA_UNITY_LOADER\)/);
 });

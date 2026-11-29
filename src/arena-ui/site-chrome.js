@@ -89,10 +89,19 @@
     '#asc-foot .asc-social a:hover, #asc-foot .asc-social a:focus-visible { color: #f7931a; }',
     '#asc-foot .asc-social svg { display: block; width: 14px; height: 14px; fill: currentColor; }',
   ].join('\n');
-  var style = document.createElement('style');
-  style.id = 'asc-style';
-  style.textContent = css;
-  (document.head || document.documentElement).appendChild(style);
+  // A STRICT PAGE TAKES NO INSERTED <style> (kanban #3996 ruling 12080 Q2: the entry documents' policy names its style blocks by hash, and this
+  // CSS is written here, not in the page): it is handed to the document as a constructed stylesheet, which a policy does not block; a browser
+  // without one gets the <style> element as before
+  var addCss = function (id, text) {
+    try {
+      var sheet = new CSSStyleSheet(); sheet.replaceSync(text);
+      document.adoptedStyleSheets = Array.prototype.concat.call([], document.adoptedStyleSheets || [], [sheet]);
+      return;
+    } catch (e) { /* no constructed stylesheets here */ }
+    var el = document.createElement('style'); el.id = id; el.textContent = text;
+    (document.head || document.documentElement).appendChild(el);
+  };
+  addCss('asc-style', css);
 
   // THE HEADER, where this script stands (first thing in <body>), so it is drawn before the page below it
   var bar = document.createElement('header');
@@ -108,9 +117,7 @@
     + '<div class="asc-links">' + TOP.map(function (l) { return '<a' + (l[2] ? ' class="asc-keep"' : '') + ' href="' + l[1] + '"' + (here(l[1]) ? ' aria-current="page"' : '') + '>' + l[0] + '</a>'; }).join('') + '</div>'
     + '<a class="asc-nid" href="https://njump.me/npub1p8dl6aewvlszgsxlvpzznaruw3mx3wpt3699zgwnv7tk5pk790msqkqyh2" rel="me" title="Bitcoin Arena on Nostr - verified as bitcoinarena.io (NIP-05)" aria-label="Bitcoin Arena on Nostr - verified as bitcoinarena.io (NIP-05)"><svg viewBox="48 44 167 167" aria-hidden="true" focusable="false"><path d="M210.8 199.4c0 3.1-2.5 5.7-5.7 5.7h-68c-3.1 0-5.7-2.5-5.7-5.7v-15.5c.3-19 2.3-37.2 6.5-45.5 2.5-5 6.7-7.7 11.5-9.1 9.1-2.7 24.9-.9 31.7-1.2 0 0 20.4.8 20.4-10.7s-9.1-8.6-9.1-8.6c-10 .3-17.7-.4-22.6-2.4-8.3-3.3-8.6-9.2-8.6-11.2-.4-23.1-34.5-25.9-64.5-20.1-32.8 6.2.4 53.3.4 116.1v8.4c0 3.1-2.6 5.6-5.7 5.6H57.7c-3.1 0-5.7-2.5-5.7-5.7v-144c0-3.1 2.5-5.7 5.7-5.7h31.7c3.1 0 5.7 2.5 5.7 5.7 0 4.7 5.2 7.2 9 4.5 11.4-8.2 26-12.5 42.4-12.5 36.6 0 64.4 21.4 64.4 68.7v83.2ZM150 99.3c0-6.7-5.4-12.1-12.1-12.1s-12.1 5.4-12.1 12.1 5.4 12.1 12.1 12.1S150 106 150 99.3Z"/></svg></a>'
     + '<a class="asc-app" href="https://testnet.bitcoinarena.io/">App &rarr;</a></div>';
-  var topCss = document.createElement('style');
-  topCss.id = 'asc-top-style';
-  topCss.textContent = [
+  addCss('asc-top-style', [
     '#asc-bar { height: 56px !important; background: #0f0a10 !important; border-bottom: 1px solid #2f2229 !important; display: block !important; padding: env(safe-area-inset-top, 0px) 0 0 !important;',
     '  font: 400 15px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important; color: #f3ebe4 !important; }',
     '#asc-bar-space { height: 57px !important; }',
@@ -132,8 +139,7 @@
     '@media (max-width: 1279px) { #asc-bar .asc-nid span { display: none; } #asc-bar .asc-nid svg { width: 20px; height: 20px; } }',
     '@media (max-width: 480px) { #asc-bar .asc-links a[href*="proposals"] { display: none; } #asc-bar .asc-wrap { gap: 12px; } #asc-bar .asc-links { gap: 12px; font-size: 14px; } #asc-bar .asc-brand { font-size: 16px; } }',
     '@media (max-width: 420px) { #asc-bar .asc-brand span { display: none; } }'
-  ].join('\n');
-  (document.head || document.documentElement).appendChild(topCss);
+  ].join('\n'));
   if (!document.querySelector('link[rel="me"][href="https://njump.me/npub1p8dl6aewvlszgsxlvpzznaruw3mx3wpt3699zgwnv7tk5pk790msqkqyh2"]')) { var me1144 = document.createElement('link'); me1144.rel = 'me'; me1144.href = 'https://njump.me/npub1p8dl6aewvlszgsxlvpzznaruw3mx3wpt3699zgwnv7tk5pk790msqkqyh2'; (document.head || document.documentElement).appendChild(me1144); }
   var space = document.createElement('div');
   space.id = 'asc-bar-space';

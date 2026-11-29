@@ -132,5 +132,6 @@ test('#3531 the demo site embeds the kit with its program\'s key; the how-to and
 
 test('the engine mounts a game\'s client in a frame of its own (no kit hook in the framed page); the client file is asked of the page\'s own site', () => {
   const page = UI('index.html');
-  assert.match(page, /url: new URL\('games\/' \+ encodeURIComponent\(game\.name\) \+ '\/index\.html', location\.href\)\.href, digest/);
+  // a legacy in-page client lies under legacy/ on the site (kanban #3996 ruling 12080 Q1)
+  assert.match(page, /url: new URL\('legacy\/games\/' \+ encodeURIComponent\(game\.name\) \+ '\/index\.html', location\.href\)\.href, digest/);
 });
