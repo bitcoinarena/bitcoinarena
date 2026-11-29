@@ -139,10 +139,10 @@ export function joinQuery(search) {
   if (!bond) throw new Error('the URL names nowhere to ask for the bond - add bond=<url>');
   if (!origin(bond)) throw new Error('this is not a bond address: ' + bond);
 
+  // THE ADVERTISEMENT IS OPTIONAL (kanban #3968, §25A.3: a lobby from bootstrap hints names none): a bond's own transaction carries its
+  // signed body in its witness, and acceptAdvert takes a body only if an output commits to it - a named one was only one more offered
   const advert = (q.get('advert') || '').trim();
-  if (!advert)
-    throw new Error('the URL names no signed advertisement - add advert=<hex or url>');
-  if (!/^[0-9a-f]{128}$/i.test(advert) && !origin(advert))
+  if (advert && !/^[0-9a-f]{128}$/i.test(advert) && !origin(advert))
     throw new Error('an advertisement is 64 signed bytes or a place to fetch them from');
 
   // THE FEDERATION A LOCK ROUND'S STAKE GOES INTO, as its invite code. The
@@ -155,7 +155,7 @@ export function joinQuery(search) {
   if (federation && !/^fed11[02-9ac-hj-np-z]+$/.test(federation))
     throw new Error('that is not a federation invite code (fed1...): ' + federation.slice(0, 24));
 
-  return { round, nodes, chainFrom, bond, advert, federation: federation || null };
+  return { round, nodes, chainFrom, bond, advert: advert || null, federation: federation || null };
 }
 
 /**
@@ -1050,7 +1050,8 @@ export async function joinFromQuery(search, { fetcher = fetch, kept = fetcher ==
 async function readJoin(named, fetcher) {
 
   const { contract, from, refused } = await fetchRound(named.round, named.nodes, { fetcher });
-  const advert = /^[0-9a-f]{128}$/i.test(named.advert)
+  const advert = !named.advert ? undefined   // kanban #3968: none named - the bond's witness carries it
+    : /^[0-9a-f]{128}$/i.test(named.advert)
     ? named.advert.toLowerCase()
     : await (async () => {
         const r = await readWithOneRetry(fetcher, named.advert);

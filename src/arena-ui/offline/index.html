@@ -7,7 +7,7 @@
 <meta name="description" content="Take your own Bitcoin Arena node out of the network while it is offline, with its emergency code, so it keeps its bond.">
 <!-- MY NODE IS OFFLINE ON THE ARENA SITE (spec §23A.5a, protocol 17): the same as /Dashboard/emergency on every node. The owner types the
      emergency code written down at install; this page makes the emergency key from it (the code never leaves the browser), asks the
-     network's seats (daily.json) which node's bond advert names that key, signs the leave request at a seat's tip and posts it to every
+     network's seats (found from bootstrap hints, kanban #3968) which node's bond advert names that key, signs the leave request at a seat's tip and posts it to every
      seat.
      THE PAGE IS REACT'S (kanban #564, 2026-10-21: "Delete the old html code of those components you have ported, no fall backs"):
      the steps drawn by ./react.js (the node's own emergency page's bundle, packages/arena-web/src/emergency) - the key and the signature
@@ -53,10 +53,11 @@ import './react.js';
   const bytes = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
   const base = (u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
   let seats = [];
-  const seatsP = fetch('../daily.json', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
-    const list = (d.testnet && d.testnet.node) || d.node || [];
-    seats = [...new Set(list.map(base))];
-  }).catch(() => { seats = []; });
+  // THE SEATS FROM BOOTSTRAP HINTS, NOT daily.json (kanban #3968, spec §25A.3): the nodes this browser kept, a reached node's /bootstrap
+  // (a 1.9 seat's /roles), the hints compiled into the bundle - every node they name; a request is checked by each seat itself
+  const kept = () => { const out = []; for (const k of ['arena.nodes.lobby', 'arena.nodes.testnet']) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); if (Array.isArray(l)) out.push(...l); } catch { /* none */ } } return out; };
+  const seatsP = C.gatherHints({ kept: kept(), compiled: C.BOOTSTRAP_HINTS || [], fetcher: (u, o) => fetch(u, o), localOk: !!(C.localHostName && C.localHostName(location.hostname)) })
+    .then((got) => { seats = [...new Set(got.nodes.slice(0, 32).map(base))]; }).catch(() => { seats = []; });
   // every seat at once; the first that answers is taken. A seat before protocol 17 has no such door (404): said as such
   let older = 0;
   const ask = (path) => new Promise((done) => {
@@ -71,7 +72,7 @@ import './react.js';
   window.ArenaEmergency.mount(document.getElementById('app'), { client, unreachable: '', dashboardHref: '../', backLabel: '← Bitcoin Arena',
     get: async (path) => {
       await seatsP;
-      if (!seats.length) throw new Error('The network\'s seats could not be read from daily.json. Try again in a moment.');
+      if (!seats.length) throw new Error('No node of the network answered. Try again in a moment.');
       const got = await ask(path);
       if (!got) throw new Error(older ? `The network's seats do not run protocol 17 yet (${older} of ${seats.length} have no emergency door), so no leave request can be posted.` : 'No seat answered. Try again in a moment.');
       return got.body;
