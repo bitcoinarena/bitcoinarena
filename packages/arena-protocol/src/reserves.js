@@ -4,8 +4,10 @@
 // fees, 2% protocol reserves. For ingame items 40% developer donations (game,protocol), 40% node, 20% protocol reserves"; the
 // locks: the round split is mandatory; an item's developers' share is the player's choice of "40 30 20 10 0").
 //
-// Pure arithmetic, nothing paid yet: no live version speaks RESERVES_VERSION (it is not in SUPPORTED_PROTOCOL_VERSIONS), and
-// today's versions keep §0A.8's lowerable 5 % donation and 's 50-0 % item share (donation.js, items.js, untouched).
+// Spoken from RESERVES_VERSION (11, in SUPPORTED_PROTOCOL_VERSIONS): paid rounds of versions 11..26 lock the reserves' 2 %
+// to the federation's reserve key (reservesEntryExpected), and from GIFTS_IN_FEE_LOCK_VERSION (27) the developers' and
+// reserves' parts ride in the fee lock (giftsEntryExpected). Versions below 11 keep §0A.8's lowerable 5 % donation and
+// 50-0 % item share (donation.js, items.js).
 //
 // THE REMAINDER RULE (§27A.9.1): every share is floored to the msat; a round's net stake takes what the floors leave, so the
 // parts always sum to the gross. An item's price is the sum of its parts.
