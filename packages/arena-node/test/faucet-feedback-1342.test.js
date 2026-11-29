@@ -225,7 +225,10 @@ test('#1342 a screenshot goes up before the report, by its bytes; the report nam
   const faucet = spawn(process.execPath, [fileURLToPath(new URL('../tools/faucet.mjs', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, FAUCET_PORT: String(port), FAUCET_CHAT_URL: `http://127.0.0.1:${chat.address().port}`, FAUCET_CHAT_CHANNEL: '6', FAUCET_CHAT_TOKEN_FILE: join(dir, 'token'),
       FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_FEEDBACK_MINE_URLS: MINE, FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOOK: join(dir, 'book.json'),
-      FAUCET_ADMIN_SHA256: createHash('sha256').update(CODE).digest('hex') } });
+      FAUCET_ADMIN_SHA256: createHash('sha256').update(CODE).digest('hex'),
+      // the disk floor (kanban #1405, 532f34bfff: no screenshot is written with less than 20 GB free) is the machine's, not this test's: off here,
+      // as in the other screenshot tests (wf1489-r5-faucet-1, wf1489-r22-faucet-2), so a temp folder with less free space is no 507 (kanban #4022)
+      FAUCET_SHOT_FREE_FLOOR_BYTES: '0' } });
   const base = `http://127.0.0.1:${port}`;
   try {
     for (let i = 0; i < 50; i++) { try { await fetch(`${base}/feedback/mine`); break; } catch { await new Promise((r) => setTimeout(r, 100)); } }
