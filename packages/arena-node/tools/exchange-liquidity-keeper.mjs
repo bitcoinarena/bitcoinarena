@@ -14,13 +14,13 @@
  *   node tools/exchange-liquidity-keeper.mjs once|keep  with KEEPER_SEATS (a JSON file: [{ url, homeFederation, homeDir, clientsDir }]) and/or
  *   KEEPER_TARGETS ([{ federation, dataDir, seats: [url] }]), KEEPER_DIR (wallets, notes, state), KEEPER_INVITES (dir of invite-<fed8> files, #4015;
  *   else each record's own invite), STAKE_LOCK_BIN, WASM_PKG, FAUCET_LNCLI, PAYER, GATEWAYS, KEEPER_LOW_SAT (8000), KEEPER_FILL_SAT (25000),
- *   KEEPER_DAY_SAT (200000), KEEPER_EVERY_S (300), KEEPER_SEATS_PER_FED (2), FM_WS_API_CONNECT_OVERRIDES (the guardians' local doors, as the
+ *   KEEPER_DAY_SAT (200000), KEEPER_EVERY_S (300), KEEPER_SEATS_PER_FED (2), KEEPER_LEVELS ("<id prefix>:<low>:<fill>,..."), KEEPER_ALERT_EVERY_S (10800), FM_WS_API_CONNECT_OVERRIDES (the guardians' local doors, as the
  *   seats run with: the keeper wallets reach them without the Funnel), HW_SIGNAL_URL, HW_SIGNAL_TO or HW_SIGNAL_TO_FILE
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keepPass, targetsOf, seatTargets, keeperWalletIo, runJson, signalSend } from '../src/exchange-liquidity.js';
+import { keepPass, targetsOf, seatTargets, keeperWalletIo, runJson, signalSend, parseLevels } from '../src/exchange-liquidity.js';
 import { servedRecords } from './gateway-keeper.mjs';
 
 export { keepPass, targetsOf, seatTargets };
@@ -92,7 +92,7 @@ async function main() {
     try {
       const { targets, missing, invites } = await passTargets(env);
       rows = await keepPass({ targets, missing, io: liveIo(env, invites), gateways, state, lowSat: Number(env.KEEPER_LOW_SAT || 8000), fillSat: Number(env.KEEPER_FILL_SAT || 25000),
-        daySat: Number(env.KEEPER_DAY_SAT || 200000), log: (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o })) });
+        daySat: Number(env.KEEPER_DAY_SAT || 200000), levelsOf: parseLevels(env.KEEPER_LEVELS), alertEveryMs: Number(env.KEEPER_ALERT_EVERY_S || 10800) * 1000, log: (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o })) });
     } catch (e) { rows = [{ did: 'pass failed', why: e.message }]; }
     const t = `${stateFile}.tmp`; writeFileSync(t, JSON.stringify(state)); renameSync(t, stateFile);
     console.log(JSON.stringify({ at: new Date().toISOString(), pass: rows.map((r) => `${String(r.federation || '').slice(0, 8)}${r.dataDir ? ` ${String(r.dataDir).split('/').slice(-2).join('/').slice(0, 40)}` : ''} ${r.heldSat ?? '?'} ${r.did}${r.why ? `: ${r.why}` : ''}${r.signal ? ` [signal ${r.signal}]` : ''}`) }));
