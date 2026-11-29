@@ -1031,6 +1031,11 @@ export const TAG = {
   // a seat handing an AUDIT on to the round's other seats signs this over its id: the forwarded copy counts until the close (§13A.1)
   auditForward: 'ARENA/v1/AuditForward',
   abandonmentProof: 'ARENA/v1/AbandonmentProof',
+  // THE DAY LEVEL (§25A.8, ruling 12010 on kanban #3986; kanban #3988): the previous UTC day's candles as an attested value of a day
+  // round. One seat's own reading of the day; the level the readings make, committed by hash; the certificate the committee signs
+  dayLevelReading: 'ARENA/v1/DayLevelReading',
+  dayLevel: 'ARENA/v1/DayLevel',
+  dayLevelCertificate: 'ARENA/v1/DayLevelCertificate',
 };
 
 /**

@@ -154,6 +154,7 @@ import { cancelId, BATCH_MS } from '../../arena-protocol/src/order-book.js';
 import { OrderBook, sourcePoolLeft } from './order-batch.js';
 import { createPolymarketRouter } from './polymarket.js';
 import { PriceFeed } from './price-feed.js';
+import { DayLevel } from './day-level.js';
 import { matchOf } from './match.js';
 import { matchProofId, presenceId, PRESENCE_MS } from '../../arena-protocol/src/match.js';
 import { dashboardData, dashboardHtml } from './dashboard.js';
@@ -936,6 +937,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE COMMITTEE'S PRICE FEED (§11): off by default (a harness seat reads no exchange); `true` reads Coinbase
   // every 5 s and leads/signs the attested samples of the price rounds it holds; `{ readPrice }` injects the reader
   priceFeed = false,
+  // THE DAY LEVEL (§25A.8, kanban #3988): the committee's attested candles of a day round's previous UTC day. Read and signed only where
+  // `dayLevel` is on (`true`: the price sources; `{ readDay, dayRound }` injects the reader and which rounds are day rounds - a harness).
+  // Without it a seat still checks and holds the certificates the committee posts to it.
+  dayLevel = false,
   // §15 AT THE DOOR (ALL-BUT-MIN-1727): how often the walk-away door is swept; on wherever the node closes its own rounds.
   doorSweepMs = closeAtEnd ? 5000 : 0,
   // THE SERIES THIS NODE WRITES AHEAD (NODE72-1131): series templates (arena-protocol/src/series.js `seriesTemplate`), each
@@ -3875,6 +3880,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (priceTimeout.unref) priceTimeout.unref();
     };
     schedulePrices();
+  }
+  // THE DAY LEVEL (kanban #3988): a day round is one whose game names the day level (its plugin's or manifest's `dayLevel`; the duty
+  // template's day shape, kanban #3989/#3990) - or what a harness says
+  const dayRoundOf = (c) => { const f = pluginForRound(c, hosted); return !!(f.ok && f.plugin && (f.plugin.dayLevel || (f.plugin.manifest && f.plugin.manifest.dayLevel))); };
+  const dayLevels = new DayLevel(round, { now: () => round.now(),
+    dayRound: dayLevel && typeof dayLevel === 'object' && typeof dayLevel.dayRound === 'function' ? dayLevel.dayRound : dayRoundOf,
+    ...(dayLevel && typeof dayLevel === 'object' && typeof dayLevel.readDay === 'function' ? { readDay: dayLevel.readDay } : {}),
+    peersFor: (rid) => committeePeers(rid, 'settlement', { orElse: dkg.peers || [] }).peers });
+  let dayLevelTimer = null;
+  if (dayLevel) {
+    dayLevelTimer = setInterval(async () => {
+      const out = await dayLevels.beat().catch((e) => [['error', { ok: false, why: e.message }]]);
+      for (const [what, got] of out) if (!got.ok) console.log(`[day-level] ${what}: ${got.why}`);
+    }, dayLevel && typeof dayLevel === 'object' && Number.isInteger(dayLevel.everyMs) ? dayLevel.everyMs : 10000);
+    if (dayLevelTimer.unref) dayLevelTimer.unref();
   }
   // THE FEED LETS GO OF ITS FINISHED ROUNDS (kanban #742): looked at once a minute, on every seat - a seat without the feed
   // still holds what the committee posts to it - and the sizes held logged at most every 10 minutes (price-feed.js tidy)
@@ -14558,6 +14578,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got));
       }
+      // THE DAY LEVEL (kanban #3988): a committee seat's own reading of the day, the leader's ask to countersign, the certificate that
+      // stood; GET /day-level serves what this seat holds (day-level.js)
+      if (req.method === 'POST' && (url.pathname === '/day-level-reading' || url.pathname === '/day-level-sign' || url.pathname === '/day-level-attested')) {
+        let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that body is not JSON'); }
+        let got;
+        try { got = url.pathname === '/day-level-reading' ? dayLevels.reading(body) : url.pathname === '/day-level-sign' ? dayLevels.sign(body) : dayLevels.hold(body); }
+        catch (e) { got = { ok: false, status: 400, why: e.message }; }
+        if (!got.ok) return text(res, got.status || 409, got.why);
+        res.writeHead(200, { 'content-type': 'application/json', ...CORS });
+        return res.end(JSON.stringify(got));
+      }
+      if (req.method === 'GET' && url.pathname === '/day-level') {
+        const got = dayLevels.list(String(url.searchParams.get('round') || '').toLowerCase());
+        if (!got.ok) return text(res, got.status || 409, got.why);
+        res.writeHead(200, { 'content-type': 'application/json', ...CORS });
+        return res.end(JSON.stringify(got));
+      }
       // POST /price-reading (protocol 5): a committee seat's own signed reading - every seat posts its own, nobody
       // proposes a price, and a sample is the median of the readings (price-feed.js)
       if (req.method === 'POST' && (url.pathname === '/price-sign' || url.pathname === '/price-attested' || url.pathname === '/price-reading')) {
@@ -18112,7 +18149,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   return new Promise((resolve) => {
     http.listen(port, host, () => { dutyAttach(); resolve({
       http, wss, round, host, verifier, ghosts, roster, stakeSecrets, lockSets,
-      dkg, settlements, winnings, orderBook,
+      dkg, settlements, winnings, orderBook, dayLevels,
       // the proof judge, and a game fetched only to judge with (kanban #1326)
       judge: { proofBytes: judgeProofBytes, gameOf: judgeGameOf, held: () => [...judgeGames.keys()] },
       // the round's auditors (§13A.1): this node as one, and its desk as a seat
@@ -18147,6 +18184,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (marketsTimer) clearInterval(marketsTimer);
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
+        if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
         clearInterval(priceTidy);
         clearInterval(lockSetTimer);
         clearTimeout(attestedBoot);
