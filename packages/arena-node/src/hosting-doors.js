@@ -20,7 +20,7 @@ import { createHash } from 'node:crypto';
 import { canonicalAddress, askerAddress } from './reach-check.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { signHostingReady, HOSTING_PROBE_BYTES } from '../../arena-protocol/src/hosting.js';
-import { servingCheck } from './hosted-client.js';
+import { servingCheck, ownOriginCheck } from './hosted-client.js';
 
 export const PROBE_TAG = 'ARENA/v1/HostingProbe';
 export const PROBE_CHUNK = 64 * 1024;
@@ -64,10 +64,10 @@ function limiter({ perAsker, all, windowMs, nowMs }) {
 
 /**
  * The doors' logic for server.js. `roundOf(ridBytes)` the round contract this node holds (or null), `hosted` its hosted games, `committeeOf(rid,
- * role)` the roster's draw, `nodePubkey` / `sign(digest)` the node key. ready(req, params) -> { status, body }; probe(req, res, params) answers
+ * role)` the roster's draw, `nodePubkey` / `sign(digest)` the node key, `ownAddress(req)` its public address (kanban #3977: a path cannot host). ready(req, params) -> { status, body }; probe(req, res, params) answers
  * itself (a stream) and resolves when done.
  */
-export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, sign, nowMs = () => Date.now(), env = process.env,
+export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, sign, ownAddress = (req) => `http://${String(req.headers.host || '')}`, nowMs = () => Date.now(), env = process.env,
   probeWindowMs = PROBE_WINDOW_MS, probePerAsker = PROBE_PER_ASKER, probeAll = PROBE_ALL, probeAtOnce = PROBE_AT_ONCE } = {}) {
   const readyLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs });
   const probeLimit = limiter({ perAsker: probePerAsker, all: probeAll, windowMs: probeWindowMs, nowMs });
@@ -83,6 +83,9 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
     let contract = null; try { contract = roundOf(rid); } catch { contract = null; }
     const s = servingCheck({ contract, hosted, committeeOf: (role) => committeeOf(rid, role), nodePubkey });
     if (!s.ok) return { status: s.status, body: { ok: false, why: s.why } };
+    // ONE NODE, ONE ORIGIN (kanban #3977, §25B.2): never ready where /play would refuse for the address
+    const own = ownOriginCheck(ownAddress(req));
+    if (!own.ok) return { status: own.status, body: { ok: false, why: own.why } };
     const a = signHostingReady({ node: nodePubkey, round: r, game: toHex(contract.gameId), client: s.client.hash, nonce: n, time: Math.floor(nowMs() / 1000) }, sign);
     return { status: 200, body: a };
   }

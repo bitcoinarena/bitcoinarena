@@ -170,7 +170,7 @@ import { leaveStatus, takesRound } from './owner-leave.js';
 import { packageOf, verifyPackage, installPackage, registrationFromPackage } from './plugin-package.js';
 import { withAssetsFrom } from './plugin-assets.js';   // kanban #3975
 import { PACKAGE_FORMAT_V2 } from './plugin-check.js';   // kanban #3975
-import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON } from './hosted-client.js';   // kanban #3975
+import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck } from './hosted-client.js';   // kanban #3975, #3977
 import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { servedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { createAppDevKeys } from './app-dev-keys.js';
@@ -6970,7 +6970,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // /hosting/probe (seeded bytes for the bandwidth step), both held to their rate limits
   const hostingDoors = createHostingDoors({ hosted,
     roundOf: (rid) => { const row = round.get(rid); return row ? decodeRoundContract(new Uint8Array(row.contract)) : null; },
-    committeeOf: (rid, role) => roster.committeeFor(rid, role), nodePubkey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
+    committeeOf: (rid, role) => roster.committeeFor(rid, role), nodePubkey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret),
+    // kanban #3977: the address it hosts at - its public address, else the Host it was asked by (a local seat), as /play names it
+    ownAddress: (req) => (publicEndpoint ? publicEndpoint : `http://${String(req.headers.host || '')}`) });
   const releaseHere = () => {
     if (releaseHereKept) return releaseHereKept;
     const read = (f) => { try { return readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8').trim(); } catch { return null; } };
@@ -17525,6 +17527,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     },
   };
   if (publicEndpoint && svcSettings.atBoot('announcements')) ownToggles.announcements.start();
+  // ONE NODE, ONE ORIGIN (kanban #3977, §25B.2): said once at start - a public address that is a path under a shared host serves the seat, never a round
+  if (publicEndpoint) { const own = ownOriginCheck(publicEndpoint); if (!own.ok) console.log(`[hosting] ${publicEndpoint}: ${own.why}`); }
   // A NODE THAT ANNOUNCES NOTHING STILL PULLS (kanban #791, measured 2026-10-30 01:3xZ): the seven test host seats have no public address
   // of their own (no ARENA_WSS_<port>), so announceAddress - and the pull inside it - never ran there; their books still named the
   // quick tunnels two installed nodes left on 10-27/10-28 when the test host seats held the new ones from 10-29 22:1xZ, and every seating
