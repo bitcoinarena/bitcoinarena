@@ -3430,5 +3430,13 @@
  "3964": {
   "text": "Committees and bonds: one seat can set the census for every round of a series",
   "kind": "bug"
+ },
+ "4013": {
+  "text": "Node software: a link to an unknown game waits, then drops to the games list with no word while still saying loading",
+  "kind": "bug"
+ },
+ "4014": {
+  "text": "BTC Up/Down game: a buy near the close can land in the next window",
+  "kind": "bug"
  }
 }
