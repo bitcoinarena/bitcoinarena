@@ -8922,11 +8922,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
                   g.addEventListener('click', (e) => { e.stopPropagation(); const q = new URLSearchParams(location.search.replace(/^\?/, '')); q.set('game', 'orange-pill-run'); location.href = location.pathname + '?' + q.toString() + '#board'; });
                   t.appendChild(g); }
               }
-              const setChip = (x, n, word) => { if (!x) return; const w = x.querySelector('.word'); const svg = x.querySelector('svg');
+              // ONE ROUND, ONE PLAYER (kanban #3793, feedback #541/#615: the card said '1 rounds' where Up or Down's says '1 live round'): the words
+              // as the node games' tiles write them (GameTiles.jsx plural) - singular for 1; the title names the live round(s) as theirs does
+              const setChip = (x, n, word, label = word) => { if (!x) return; const w = x.querySelector('.word'); const svg = x.querySelector('svg');
                 x.textContent = ''; if (svg) x.appendChild(svg); x.appendChild(document.createTextNode(String(n))); if (w) { w.textContent = ' ' + word; x.appendChild(w); }
-                x.title = n + ' ' + word; x.setAttribute('aria-label', n + ' ' + word); x.classList.toggle('idle', !n); };
+                x.title = n + ' ' + label; x.setAttribute('aria-label', n + ' ' + label); x.classList.toggle('idle', !n); };
+              const fillOprChips = (ch, r) => { const one = (n, w) => w + (n === 1 ? '' : 's'); const np = r ? Number(r.players || 0) : 0, nr = r && r.phase === 'open' ? 1 : 0;
+                setChip(ch[0], np, one(np, 'player')); setChip(ch[1], nr, one(nr, 'round'), one(nr, 'live round')); };
               fetch((location.hostname === 'testnet-stage.bitcoinarena.io' ? location.origin : 'https://bitcoinarena.io') + '/api/opr/round', { cache: 'no-store' }).then((r) => r.json()).then((j) => { const r = j && j.round; const ch = t._oprChips || [];
-                setChip(ch[0], r ? Number(r.players || 0) : 0, 'players'); setChip(ch[1], r && r.phase === 'open' ? 1 : 0, 'rounds');
+                fillOprChips(ch, r);
                 const badge = t.querySelector('.badge'); if (badge && r) badge.textContent = (r.test ? 'Test round · ' : 'Daily tournament · ') + (r.phase === 'open' ? 'open' : r.phase); }).catch(() => {});
               grid.appendChild(t);
               const h = list.querySelector('section.group h3'); if (h) h.textContent = h.textContent.replace(/\d+\s*$/, (n) => String(Number(n) + 1));
