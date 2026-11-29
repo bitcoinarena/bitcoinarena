@@ -28,7 +28,9 @@ import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { absentFrom, weightsOf, checkAbsenceProof, provenProof, presentAt, missedAt, inWindow, ABSENCE_PROOF_SEATINGS } from '../../arena-protocol/src/presence.js';
 import { heartbeatSlotOf, decodeHeartbeatCertificate, HEARTBEAT_ROLES, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS } from '../../arena-protocol/src/heartbeat.js';
 import { TYPE_HEARTBEAT_HEARD, networkOf } from '../../arena-protocol/src/constants.js';
-import { dutyMarkerOf, dutyRoundStands, dutyPostingKey, isPrimaryOf, DUTY_EMERGENCY_CAP } from '../../arena-protocol/src/duty.js';
+import { dutyMarkerOf, dutyMarkerAmong, dayMarkersOf, dutyRoundStands, dutyPostingKey, isPrimaryOf, familyDutyItemsOf, DUTY_PROOF_ITEMS, DUTY_EMERGENCY_CAP } from '../../arena-protocol/src/duty.js';
+import { decodeManifest, encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { TAG_SWITCH } from '../../arena-protocol/src/tag-switch.js';
 import { parseTransaction, commitmentsOf } from '../../arena-protocol/src/tx.js';
 import { seriesPublicationPayload } from '../../arena-protocol/src/series.js';
@@ -37,7 +39,9 @@ import { positionIn, branchIn } from '../../arena-protocol/src/partial-view.js';
 import { roundsAfter } from './rounds-paged.js';
 
 // ONLY THE DUTY POSTINGS' ROUNDS PROVE (kanban #727, duty.js): a block's duty-marked transactions, read once per block object (the
-// blocks are shared objects, main.js blockCache) - their txids, markers and OP_RETURN payloads - and every block's txids for a merkle branch
+// blocks are shared objects, main.js blockCache) - their txids, markers and OP_RETURN payloads - and every block's txids for a merkle branch.
+// FROM 40 A FAMILY'S ITEMS PROVE TOO (ruling 12041 on kanban #3970): which item a marker names depends on the round it publishes (its game's
+// family, duty.js familyDutyItemsOf), so every day-marked transaction is kept with its raw markers (`marks`); `marker` is the three apps' item.
 const blockIndexKept = new WeakMap();
 function blockIndexOf(block) {
   let got = blockIndexKept.get(block);
@@ -47,8 +51,8 @@ function blockIndexOf(block) {
     (block.transactions || []).forEach((raw, i) => {
       const tx = parseTransaction(raw);
       txids.push(tx.txid);
-      const marker = dutyMarkerOf(tx);
-      if (marker) marked.push({ i, position: positionIn(block, i), txid: toHex(tx.txid), marker, payloads: new Set(commitmentsOf(tx).map((p) => toHex(p))) });
+      const marks = dayMarkersOf(tx);
+      if (marks.length) marked.push({ i, position: positionIn(block, i), txid: toHex(tx.txid), marks, marker: dutyMarkerOf(tx), payloads: new Set(commitmentsOf(tx).map((p) => toHex(p))) });
     });
     got = { txids, marked };
   } catch { got = { txids: null, marked: [] }; }
@@ -57,7 +61,7 @@ function blockIndexOf(block) {
 }
 /** THE DAY'S PRIMARY OF AN EMERGENCY MARKER'S APP in a view's blocks (kanban #1348): { block, m } of the first confirmed, or null. */
 function primaryIn(view, marker) {
-  for (const block of view.blocks) { const m = blockIndexOf(block).marked.find((x) => isPrimaryOf(x.marker, marker)); if (m) return { block, m }; }
+  for (const block of view.blocks) { const m = blockIndexOf(block).marked.find((x) => x.marks.some((k) => isPrimaryOf(k, marker))); if (m) return { block, m }; }
   return null;
 }
 
@@ -74,7 +78,7 @@ export const CERTS_PER_ANSWER = 256;
 const STORED_LEAD_MS = 4 * 86400000;
 const HEX64 = /^[0-9a-f]{64}$/;
 
-export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null }) {
+export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null }) {
   // `closeOfRound(rid)`: a round's seating close (bigint) or null; `rootOfRound(rid)`: its census root (hex); `slotsOfRound(rid, role)`:
   // its seats - read off its stored contract unless handed in; `creatorOf(rid, contract)`: the creator's signature this seat holds of a
   // round (a series round: the series line's, over the series id; else the round's own), for GET /absent
@@ -88,6 +92,8 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     -- kanban #1367: what anyone posted for a root, kept beside the one that stood (absent_claims) - never in its place
     CREATE TABLE IF NOT EXISTS absent_offers (root TEXT NOT NULL, digest TEXT NOT NULL, claim TEXT NOT NULL, kept_ms INTEGER NOT NULL, PRIMARY KEY (root, digest));
   `);
+  // kanban #3970: the manifests of the games proof rounds play, as claims hand them over (a seat need not host every listed game)
+  db.exec('CREATE TABLE IF NOT EXISTS presence_manifests (game_id TEXT PRIMARY KEY, bytes BLOB NOT NULL, kept_ms INTEGER NOT NULL)');
   // the seating agent's tables, so a seat with seating off reads empty ones
   db.exec(`
     CREATE TABLE IF NOT EXISTS seat_presents (round_id BLOB NOT NULL, role TEXT NOT NULL, node TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (round_id, role, node));
@@ -192,8 +198,54 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     }
     return seriesRounds.get(sidHex) || null;
   };
+  // A ROUND'S FAMILY ITEMS (kanban #3970, ruling 12041): from 40 its game's family's day items, read off its manifest - this seat's hosted
+  // one (`manifestOf(gameIdHex)`), else one a claim handed over (presence_manifests); below 40 none. Undefined: a 40 round whose manifest is
+  // held nowhere here (asked again later).
+  const families = new Map();
+  const heldManifest = (gidHex) => {
+    let m = null; try { m = manifestOf ? manifestOf(gidHex) : null; } catch { m = null; }
+    if (m) return m;
+    const r = db.prepare('SELECT bytes FROM presence_manifests WHERE game_id = ?').get(gidHex);
+    if (!r) return null;
+    try { return decodeManifest(new Uint8Array(r.bytes)); } catch { return null; }
+  };
+  const familyOf = (c) => {
+    if (!(Number(c.protocolVersion) >= TWO_ZERO_VERSION) || !(c.gameId instanceof Uint8Array)) return null;
+    const gid = toHex(c.gameId);
+    if (families.has(gid)) return families.get(gid);
+    const m = heldManifest(gid);
+    if (!m) return undefined;
+    const f = familyDutyItemsOf(m);
+    families.set(gid, f);
+    return f;
+  };
+  /** The signed manifest of a game, hex, for a claim to hand over (GET /absent `manifests`) - or null. */
+  const manifestHexOf = (gidHex) => {
+    const m = heldManifest(String(gidHex).toLowerCase());
+    if (!m) return null;
+    try { return toHex(encodeManifest(m)); } catch { return null; }
+  };
+  /** Keep a manifest a claim hands over: only by its own id (gameIdOf). */
+  const takeManifest = (gidHex, hex) => {
+    const gid = String(gidHex || '').toLowerCase();
+    if (!HEX64.test(gid) || typeof hex !== 'string' || !/^([0-9a-f]{2})+$/i.test(hex) || hex.length > 200000) return false;
+    if (families.has(gid) || db.prepare('SELECT 1 FROM presence_manifests WHERE game_id = ?').get(gid)) return true;
+    let m; try { m = decodeManifest(fromHex(hex.toLowerCase())); } catch { return false; }
+    let id; try { id = toHex(gameIdOf(m)); } catch { return false; }
+    if (id !== gid) return false;
+    db.prepare('INSERT OR IGNORE INTO presence_manifests (game_id, bytes, kept_ms) VALUES (?, ?, ?)').run(gid, Buffer.from(fromHex(hex.toLowerCase())), Date.now());
+    return true;
+  };
+  // A MARKED TRANSACTION'S DUTY MARKER AS ROUND `c` READS IT: the three apps' items, and from 40 its family's. Null: none; undefined: a marker
+  // the three apps do not name on a 40 round whose manifest is not held here - not judged yet.
+  const markerFor = (m, c, onlyKey = null) => {
+    const marks = onlyKey ? m.marks.filter((k) => dutyPostingKey(k) === onlyKey) : m.marks;
+    const f = familyOf(c);
+    if (f === undefined) return marks.some((k) => !DUTY_PROOF_ITEMS[k.tag]) ? undefined : dutyMarkerAmong(marks);
+    return dutyMarkerAmong(marks, f);
+  };
   // does a marked transaction stand as a duty posting: true / false, null while its round's census cannot be read here
-  const standsAsPosting = (view, m) => {
+  const standsAsPosting = (view, m, key) => {
     for (const hex of m.payloads) {
       if (hex.length !== 72 || !hex.startsWith('41524e')) continue;
       const kind = hex.slice(6, 8), id = hex.slice(8);
@@ -201,22 +253,25 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       if (!rid) continue;
       const c = contractOf(rid);
       if (!c || toHex(fromHex(publicationPayloadOf(rid, c))) !== hex) continue;
+      const marker = markerFor(m, c, key);
+      if (marker === undefined) return null;
+      if (!marker) continue;
       const census = roster.censusFor(rid, null, { asCommitted: true });
       if (!census || !census.ok) return null;
-      const st = dutyRoundStands({ contract: c, marker: m.marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
-        primaryConfirmed: m.marker.emergency ? !!primaryIn(view, m.marker) : null });
+      const st = dutyRoundStands({ contract: c, marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
+        primaryConfirmed: marker.emergency ? !!primaryIn(view, marker) : null });
       if (st && st.ok) return true;
     }
     return false;
   };
   // how many marked transactions of `pub`'s day, item and kind confirmed before it stand (null: one cannot be judged yet)
-  const earlierStanding = (view, pub) => {
-    const key = dutyPostingKey(pub.marker);
+  const earlierStanding = (view, pub, marker) => {
+    const key = dutyPostingKey(marker);
     let n = 0;
     for (const block of view.blocks) for (const m of blockIndexOf(block).marked) {
       if (m.txid === pub.txid) return n;
-      if (dutyPostingKey(m.marker) !== key) continue;
-      const st = standsAsPosting(view, m);
+      if (!m.marks.some((k) => dutyPostingKey(k) === key)) continue;
+      const st = standsAsPosting(view, m, key);
       if (st === null) return null;
       if (st) n++;
     }
@@ -238,17 +293,19 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     // "for proofs counts for nothing"): an earlier marked transaction of the same day, item and kind takes the place only when it publishes a round
     // or series this seat holds and that round stands as a duty round - a bare marker, or one beside a self-posted series, never does. Null (not yet)
     // while an earlier one cannot be judged here.
-    const earlier = pub ? earlierStanding(view, pub) : 0;
+    const marker = pub ? markerFor(pub, c) : null;
+    if (marker === undefined) return null;
+    const earlier = marker ? earlierStanding(view, pub, marker) : 0;
     if (earlier === null) return null;
-    if (!pub) answer = { ok: false, why: 'its publication carries no duty marker: not a duty posting, so no proof' };
-    else if (earlier >= (pub.marker.emergency ? DUTY_EMERGENCY_CAP : 1)) {
-      answer = { ok: false, why: `its publication is not the day's first confirmed ${pub.marker.item} ${pub.marker.kind === 'B' ? 'backup' : 'posting'}`
-        + `${pub.marker.emergency ? ` (the first ${DUTY_EMERGENCY_CAP} count)` : ''}: a later duplicate proves nothing` };
+    if (!marker) answer = { ok: false, why: 'its publication carries no duty marker: not a duty posting, so no proof' };
+    else if (earlier >= (marker.emergency ? DUTY_EMERGENCY_CAP : 1)) {
+      answer = { ok: false, why: `its publication is not the day's first confirmed ${marker.item} ${marker.kind === 'B' ? 'backup' : 'posting'}`
+        + `${marker.emergency ? ` (the first ${DUTY_EMERGENCY_CAP} count)` : ''}: a later duplicate proves nothing` };
     } else {
       const census = roster.censusFor(rid, null, { asCommitted: true });
       if (!census || !census.ok) return null;
-      answer = dutyRoundStands({ contract: c, marker: pub.marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
-        primaryConfirmed: pub.marker.emergency ? !!primaryIn(view, pub.marker) : null });
+      answer = dutyRoundStands({ contract: c, marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
+        primaryConfirmed: marker.emergency ? !!primaryIn(view, marker) : null });
     }
     dutyKept.set(ridHex, answer);
     if (dutyKept.size > 20000) dutyKept.delete(dutyKept.keys().next().value);
@@ -284,8 +341,9 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const want = publicationPayloadOf(rid, c);
     let pub = null;
     for (const block of view.blocks) { const m = blockIndexOf(block).marked.find((x) => x.payloads.has(want)); if (m) { pub = m; break; } }
-    if (!pub || !pub.marker.emergency) return null;
-    const got = primaryIn(view, pub.marker);
+    const marker = pub ? markerFor(pub, c) : null;
+    if (!marker || !marker.emergency) return null;
+    const got = primaryIn(view, marker);
     if (!got) return null;
     const ix = blockIndexOf(got.block);
     if (!ix.txids) return null;
@@ -538,6 +596,9 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     }
     // AN OFFER, NEVER A REPLACEMENT (kanban #1367): kept by its bytes' digest beside every other offer for the root; past OFFERS_PER_ROOT the
     // oldest goes. Which one is the census's the census decides (roster.js absentCensus), and the first that stands is kept for good.
+    // THE MANIFESTS OF THE PROOF ROUNDS' GAMES (kanban #3970): kept by their own id, beside the claim - not part of it
+    const m = claim && claim.manifests;
+    if (m && typeof m === 'object') for (const [gid, hex] of Object.entries(m).slice(0, 64)) takeManifest(gid, hex);
     const kept = stalled.length ? { claims: clean, certs, stalled } : { claims: clean, certs };
     const text = JSON.stringify(kept);
     const digest = createHash('sha256').update(text).digest('hex');
@@ -568,5 +629,5 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   }
 
   return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, claimsFor, stoodFor, standClaim, keepClaim, check, drawOf, dutyOf, heldCert,
-    publicationProofOf, primaryProofOf, creatorSignatureOf, roundsToReturn, claimsHeld };
+    publicationProofOf, primaryProofOf, creatorSignatureOf, roundsToReturn, claimsHeld, manifestHexOf, takeManifest };
 }

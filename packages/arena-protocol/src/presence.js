@@ -97,6 +97,12 @@ export const presentAt = (node, s) => s.present.includes(node) || s.seated.inclu
  * of its round's census (`expected`), not only its committee.
  */
 export const missedAt = (node, s) => ((s.expected || s.drawn).includes(node) || s.leftOut.includes(node)) && !presentAt(node, s);
+/**
+ * DOES A DUTY ROUND'S SEATING COUNT AGAINST `node` (ruling 12041 on kanban #3970, bound (b)): from protocol 40 a duty round's answer names the
+ * census nodes hosting its game (duty.js dutyRoundStands `named`); a seating or slot counts only against one of them - a node that does not host
+ * the game is never absent there - or against a node its census left out already (absent stays absent, as the rule reads). Below 40 every one.
+ */
+export const countsAgainst = (node, s, du) => !du || !(du.named instanceof Set) || du.named.has(node) || s.leftOut.includes(node);
 
 /**
  * ONE PROOF, CHECKED ON THE CHECKER'S OWN DRAW: a seating certificate (`d` { drawn, slots, closeMs }) or a heartbeat certificate (`d`
@@ -127,7 +133,8 @@ export function absentFrom({ seatings, census, window, seen = [], dutyOf = null,
     .sort((a, b) => (a.closeMs === b.closeMs ? (a.roundId + a.role < b.roundId + b.role ? -1 : 1) : (a.closeMs > b.closeMs ? -1 : 1)));
   for (const s of evidence) { for (const k of s.present) sawIt.add(k); for (const k of s.seated) sawIt.add(k); }
   const dutyKept = new Map();
-  const isDuty = (s) => { if (!dutyOf) return true; if (!dutyKept.has(s.roundId)) { const d = dutyOf(s.roundId); dutyKept.set(s.roundId, !!(d && d.ok)); } return dutyKept.get(s.roundId); };
+  const dutyAnswer = (s) => { if (!dutyOf) return null; if (!dutyKept.has(s.roundId)) dutyKept.set(s.roundId, dutyOf(s.roundId) || null); return dutyKept.get(s.roundId); };
+  const isDuty = (s) => { if (!dutyOf) return true; const d = dutyAnswer(s); return !!(d && d.ok); };
   const proven = evidence.filter(isDuty);
   const claims = [];
   for (const node of inCensus) {
@@ -136,7 +143,7 @@ export function absentFrom({ seatings, census, window, seen = [], dutyOf = null,
     let last = null;
     for (const s of proven) {
       if (proofs.length >= ABSENCE_PROOF_SEATINGS) break;
-      if ((last !== null && last - s.closeMs < ABSENCE_PROOF_SPACING_MS) || !missedAt(node, s)) continue;
+      if ((last !== null && last - s.closeMs < ABSENCE_PROOF_SPACING_MS) || !missedAt(node, s) || !countsAgainst(node, s, dutyAnswer(s))) continue;
       last = s.closeMs;
       proofs.push({ roundId: s.roundId, role: s.role });
     }
@@ -210,7 +217,7 @@ export function absentImplied(chainEntries, committedEntries) {
  * - { drawn, slots, closeMs } - or null when it cannot draw it yet; `seen` node keys the checker holds other window evidence of (a seat's
  * own PRESENTs and certificates; the owner ruled that refusal stays the seat's own). `dutyOf(ridHex)`: is the named round a duty posting's
  * (duty.js dutyRoundStands) - { ok } / { ok: false, why } / null (not known here yet); a round of any other series proves nothing
- * (kanban #727: rounds anyone posts would add draws). Answers { ok: true } or { ok: false, node, why, proof } - proof 'seen', 'present',
+ * (kanban #727: rounds anyone posts would add draws). Answers { ok: true } or { ok: false, node, why, proof } - proof 'seen', 'present', 'not-named' (kanban #3970),
  * 'not-missed', 'certificate', 'too-few', 'outside', 'not-duty' - or { ok: false, notYet: true, node, why } when a named seating cannot
  * be drawn here yet. Any wrong proof makes the census invalid: it is a plain check of what was committed.
  */
@@ -253,6 +260,7 @@ export function checkAbsenceProof(claims, { census = null, window, certOf, drawO
       if (!inWindow(window, s.closeMs)) return { ok: false, node, proof: 'outside', why: `the seating ${rid.slice(0, 16)} ${p.role} that proves ${short} absent closes outside the census's 24 h` };
       if (presentAt(node, s)) return { ok: false, node, proof: 'present', why: `that census leaves out ${short} as absent, and the certificate of ${rid.slice(0, 16)} ${p.role} lists it present` };
       if (!missedAt(node, s)) return { ok: false, node, proof: 'not-missed', why: `that census leaves out ${short} as absent, and ${rid.slice(0, 16)} ${p.role} neither drew it (a heartbeat slot: held it in its census) nor had it left out` };
+      if (!countsAgainst(node, s, duty.get(rid))) return { ok: false, node, proof: 'not-named', why: `that census leaves out ${short} as absent on ${rid.slice(0, 16)} ${p.role}, and that round's census does not name it as hosting its game: it is never absent there` };
       closes.add(s.closeMs);
     }
     const spaced = spacedCloses(closes);
