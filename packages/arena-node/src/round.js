@@ -59,7 +59,7 @@ import { firstMarkOutcome, startDeadlineOf, roundEndMs } from '../../arena-proto
 import { H2H_REVEAL_MIN_MS, marketOfRound } from '../../arena-protocol/src/manifest.js';
 import { marketWindowOf, decodeAttestation, encodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
 import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation, valueAttestationBodyId } from '../../arena-protocol/src/scalar.js';
-import { pluginForRound, hostedPlugins, runLengthFits } from './plugins.js';
+import { pluginForRound, hostedPlugins, runLengthFits, takeRunLength } from './plugins.js';
 import { chainIndex } from './finality.js';
 import { withinTolerance } from '../../arena-protocol/src/window.js';
 import { decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
@@ -580,7 +580,9 @@ export class Round {
     // THE ROUND'S RUN LENGTH ON THE CORE IT NAMES (the 82/90 fork): any the core takes - the old core only its own. An
     // attested round (§0A.7a) has no core and no run, so no length to fit.
     if (!runs.attested && !runs.headToHead) {
-      const runLength = runLengthFits(runs.core, runs.config, contract.blockTicks);
+      // kanban #3766: reuse the answer POST /round's runLengthFitsAsync already got instead of re-asking on the seat's thread
+      const runLength = takeRunLength(contract, runs.core, runs.config, contract.blockTicks)
+        ?? runLengthFits(runs.core, runs.config, contract.blockTicks);
       if (!runLength.ok) throw new Error(runLength.why);
     }
     // A HEAD-TO-HEAD ROUND HAS NO RUN: its end is its reveal deadline, which may lie no further from its entry
