@@ -239,7 +239,7 @@ export function offerReceiptTo(peer, receiptBytes, { timeoutMs = 3000 } = {}) {
 export const MAX_FRAME_BYTES = Math.max(
   MAX_SIGNED_INPUT_BATCH_BYTES, SIGNED_CHECKPOINT_BYTES, SIGNED_RECEIPT_BYTES);
 import { CLOSED, relayRowCost } from './store.js';
-import { Round, noteNextblockGames, refusedLockOwnId, lockClaimHolds, LOCKLESS_CAP, LOCKLESS_HOLD_MS, TRANSCRIPT_BATCH_MAX_BYTES } from './round.js';
+import { Round, noteNextblockGames, refusedLockOwnId, lockClaimHolds, LOCKLESS_CAP, H2H_FULL_LOCK, LOCKLESS_HOLD_MS, TRANSCRIPT_BATCH_MAX_BYTES } from './round.js';
 // kanban #2707: the largest signed batch frame the store could ever take - its type byte, the batch, its signature
 const SIGNED_BATCH_FRAME_MAX_BYTES = 1 + TRANSCRIPT_BATCH_MAX_BYTES + 64;
 import { Verifier, peerEntryVoid } from './verify.js';
@@ -11653,9 +11653,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let joined;
         try { joined = round.enter(contract); }
         catch (e) {
-          // PAST THE LOCKLESS CAP, HELD ASIDE UNTIL ITS STAKE LOCK IS HANDED (kanban #2174, a44 refute of #1745): answered with its id as a taken
-          // entry is, entered at POST /lock or /fee-lock once the federation holds its lock (enterPendingLockless)
-          if (e.code !== LOCKLESS_CAP) throw e;
+          // PAST THE LOCKLESS CAP (kanban #2174, a44 refute of #1745) OR A PAID H2H TABLE THAT FILLED AFTER THIS HANDOUT (kanban #3681):
+          // answered with its id as a taken entry is, held aside until POST /lock or /fee-lock enters it once the federation holds its stake
+          // lock (enterPendingLockless). Both require a handout this seat already accepted for this round and player (locklessHandoutWhy), so
+          // a stranger who never got a handout while the table had room is still refused here.
+          if (e.code !== LOCKLESS_CAP && e.code !== H2H_FULL_LOCK) throw e;
           const holdWhy = holdLockless(contract);
           // A FULL STAKE POINT STILL SEATS THE ENTRY WHOSE STAKE LOCK THE FEDERATION ALREADY HOLDS (kanban #2438, #2490, a44 refute 75 s2 of #2174):
           // an entry carries no signature of its player, so copies naming the handout player's own key could still take the point's
