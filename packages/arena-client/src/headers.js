@@ -147,7 +147,9 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
   // an attacker supplies is no anchor - he would name a block of his own fork -
   // so this has to come from the client, and `BITCOIN_MAINNET_GENESIS` is one
   // that can never go stale or be argued with.
-  if (!(anchor instanceof Uint8Array) || anchor.length !== 32)
+  // (kanban #3980: a list of anchors - a regtest round's two, directory.js chainAnchorsFor - is a chain holding any one of them)
+  const anchors = Array.isArray(anchor) ? anchor : [anchor];
+  if (!anchors.length || anchors.some((a) => !(a instanceof Uint8Array) || a.length !== 32))
     return { ok: false, why: 'no anchor: a chain of headers that link and are mined is still only a chain of something' };
 
   if (!providers || providers.length < least)
@@ -190,10 +192,11 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       // Checked per source, not only on the winner: a chain that does not hold
       // the anchor is not an inferior answer to the question, it is an answer
       // to a different one, and it must not be weighed at all.
-      if (!hashes.includes(toHex(anchor)))
-        return { at, ok: false, why: `this chain does not contain ${toHex(anchor)}, the block this client is anchored to`
+      const held = anchors.find((a) => hashes.includes(toHex(a)));
+      if (!held)
+        return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
           + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
-      return { at, ok: true, headers, work: seen.work, hashes };
+      return { at, ok: true, headers, work: seen.work, hashes, anchor: held };
     } catch (e) {
       // THE CAUSE, NOT ONLY "fetch failed" (M3.3-27): Node's fetch puts the
       // socket's own words - a reset, a closed keep-alive - in `cause`.
@@ -321,6 +324,7 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       ok: true,
       ...(cut < best.hashes.length ? { split: best.hashes.length - cut } : {}),
       headers: best.headers.slice(0, cut),
+      anchor: best.anchor,
       work: best.work,
       from: best.at,
       agreed: good.length - forked.length,
