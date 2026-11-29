@@ -1,5 +1,7 @@
 .DS_Store
 node_modules/
+# a package's node_modules is each machine's own - a real install or an untracked link, never a tracked path into /tmp or the test host (kanban #739)
+packages/*/node_modules
 *.log
 devnet-data/
 .apps/
