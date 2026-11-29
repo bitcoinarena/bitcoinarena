@@ -109,7 +109,7 @@ import { displayNameFromKey } from '../../arena-protocol/src/display-name.js';
 import { donationsReadMessage, DONATIONS_READ_WINDOW_MS, SECP256K1_SPKI_PREFIX } from '../../arena-protocol/src/donations-read.js';
 import { WebSocketServer, WebSocket as WsClient } from 'ws';
 import { createP2pTunnels, carryP2p, carryApi, P2P_TUNNEL_PATHS, GUARDIAN_NEXT_PATH, GUARDIAN_API_RELAY_PATH } from './p2p-tunnel.js';
-import { createAddressBook, announceOwn, pullAnnouncements, peerEndpointRefusal } from './address-book.js';
+import { createAddressBook, announceOwn, pullAnnouncements, peerEndpointRefusal, announceAtStart } from './address-book.js';
 import { reserveKeyCache, payeeReserveKeysAt } from './reserve-key-cache.js';
 import { ownServices } from './own-services.js';
 import { serviceSettings } from './service-settings.js';
@@ -171,6 +171,7 @@ import { packageOf, verifyPackage, installPackage, registrationFromPackage } fro
 import { withAssetsFrom } from './plugin-assets.js';   // kanban #3975
 import { PACKAGE_FORMAT_V2 } from './plugin-check.js';   // kanban #3975
 import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON } from './hosted-client.js';   // kanban #3975
+import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { servedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -6965,6 +6966,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const frontend = appBundle(process.env.ARENA_APP_DIR || fileURLToPath(new URL('../../../app/', import.meta.url)));
   // THE ASSETS OF THE GAMES THIS NODE HOSTS (kanban #3975, hosted-client.js): GET /asset/<sha256>
   const hostedAssets = assetIndex(() => hosted.values());
+  // THE HOSTING TEST'S DOORS (kanban #3976, hosting-doors.js): GET /hosting/ready (signed: this node serves the round's client now) and GET
+  // /hosting/probe (seeded bytes for the bandwidth step), both held to their rate limits
+  const hostingDoors = createHostingDoors({ hosted,
+    roundOf: (rid) => { const row = round.get(rid); return row ? decodeRoundContract(new Uint8Array(row.contract)) : null; },
+    committeeOf: (rid, role) => roster.committeeFor(rid, role), nodePubkey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
   const releaseHere = () => {
     if (releaseHereKept) return releaseHereKept;
     const read = (f) => { try { return readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8').trim(); } catch { return null; } };
@@ -10643,6 +10649,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(200, a.headers);
         return res.end(req.method === 'HEAD' ? undefined : a.body);
       }
+      if (req.method === 'GET' && url.pathname === '/hosting/ready') {
+        const r = hostingDoors.ready(req, { round: url.searchParams.get('round'), nonce: url.searchParams.get('nonce') });
+        res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify(r.body));
+      }
+      if (req.method === 'GET' && url.pathname === '/hosting/probe') return hostingDoors.probe(req, res, { seed: url.searchParams.get('seed'), n: url.searchParams.get('n') });
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/asset/')) {
         const m = /^\/asset\/([0-9a-f]{64})$/.exec(url.pathname);
         if (!m) return text(res, 404, 'an asset is GET /asset/<sha256, 64 lower-case hex>');
@@ -17499,14 +17511,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // STARTED AND STOPPED FROM THE OWNER PAGE, AND AT BOOT ONLY IF THE OWNER LEFT IT ON (kanban #563): the announcements and the P2P
   // tunnel run inside the node, so the node switches them; their "at boot" kept in its store (service-settings.js)
   const svcSettings = givenServiceSettings || serviceSettings(db);
-  let announceTimer = null;
+  let announceTimer = null, announceStart = null;
   const ownToggles = {
     announcements: {
       has: () => !!publicEndpoint, why: 'no public address set (ARENA_WSS_<port>): nothing to announce',
       running: () => !!announceTimer,
       start: () => { if (!announceTimer) { announceTimer = setInterval(() => { announceAddress().catch(() => {}); }, Number(process.env.ARENA_ADDRESS_ANNOUNCE_MS || 600000)); announceTimer.unref();
-        setTimeout(() => { announceAddress().catch(() => {}); }, 5000).unref(); } return { ok: true }; },
-      stop: () => { if (announceTimer) { clearInterval(announceTimer); announceTimer = null; } return { ok: true }; },
+        // kanban #3976 (address-book.js announceAtStart): at 5 s and again until a seat took it, at most five times - a new address within a minute
+        announceStart = announceAtStart({ announce: () => announceAddress() }); } return { ok: true }; },
+      stop: () => { if (announceTimer) { clearInterval(announceTimer); announceTimer = null; } if (announceStart) { announceStart.stop(); announceStart = null; } return { ok: true }; },
     },
   };
   if (publicEndpoint && svcSettings.atBoot('announcements')) ownToggles.announcements.start();
@@ -18260,7 +18273,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         for (const sock of wss.clients) sock.terminate();
         for (const sock of guardianPipes) sock.destroy();
         if (p2pTunnelTimer) clearInterval(p2pTunnelTimer);
-        if (announceTimer) clearInterval(announceTimer);
+        if (announceTimer) clearInterval(announceTimer); if (announceStart) announceStart.stop();   // kanban #3976
         if (pullTimer) clearInterval(pullTimer);
         if (advertRefresh) advertRefresh.stop();   // kanban #3965
         if (reachSelf) reachSelf.stop();
