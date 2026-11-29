@@ -10,7 +10,7 @@
 //   - every core passes the scan (below);
 //   - an update is the same developer's next version of the game it replaces.
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
-import { decodeManifest, gameIdOf, manifestStands, manifestBodyId } from '../../arena-protocol/src/manifest.js';
+import { decodeManifest, gameIdOf, manifestStands, developerSigned, hasKeySet } from '../../arena-protocol/src/manifest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { gameInfoStands } from '../../arena-protocol/src/game-info.js';
 
@@ -463,13 +463,16 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
   // costs nothing more - not one ancestor is decoded or verified for it. Its chain is checked below (manifestStands), and this
   // verify is not repeated there.
   let mainSigned = false;
-  try { mainSigned = typeof verify === 'function' && verify(manifest.signature, manifestBodyId(manifest), manifest.gameDevPubkey) === true; } catch { mainSigned = false; }
+  // (kanban #3989: one key's signature, or a key set's threshold with none failing)
+  mainSigned = typeof verify === 'function' && developerSigned(manifest, verify).ok;
   if (!mainSigned) {
     const s = manifestStands(manifest, { verify: typeof verify === 'function' ? () => false : verify });
     add('signed by its developer, and stands', false, s.why);
     return out(`its manifest does not stand: ${s.why}`, who);
   }
-  const verifyRest = (sig, msg, key) => (sig === manifest.signature ? true : verify(sig, msg, key));
+  // each of the main manifest's own signatures verified just now (a key set's: every one) - never its handover's, checked in manifestStands
+  const mainSigs = new Set(hasKeySet(manifest) ? manifest.signatures.map((x) => x.signature) : [manifest.signature]);
+  const verifyRest = (sig, msg, key) => (mainSigs.has(sig) ? true : verify(sig, msg, key));
   // ITS ANCESTORS, oldest first: each must stand on the one before it (and the oldest on nothing, or on what the caller holds)
   const known = new Map();
   // AT MOST ITS NEWEST MAX_PACKAGE_ANCESTORS ARE READ (kanban #1854): a peer's package (16 MB body) could carry tens of
@@ -576,13 +579,15 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
   // refuse the game - a package with none, or with an unsigned one, installs the same game (the id is the manifest's)
   const info = pkg.info ? gameInfoStands(pkg.info, { gameId: gameIdOf(manifest), manifest, verify }) : null;
   if (pkg.info) add('its description and website are signed by its developer', info.ok, info.ok ? '' : info.why);
-  return out(null, { ...who, info: info && info.ok ? { description: info.description, website: info.website, signed: true } : null });
+  // `handover` (kanban #3989): another developer than its parent's, handed over by the parent's - checkUpdate takes it as an update only then
+  return out(null, { ...who, handover: stands.handover === true, info: info && info.ok ? { description: info.description, website: info.website, signed: true } : null });
 }
 
 /** AN UPDATE IS THE SAME DEVELOPER'S NEXT VERSION OF THE GAME IT REPLACES: its parent is that game, its version higher. */
 export function checkUpdate(installed, next) {
   if (!installed || !next) return { ok: false, why: 'an update names the game it replaces' };
-  if (installed.devKey !== next.devKey) return { ok: false, why: `that version is signed by another developer (${next.devKey.slice(0, 16)}) than the installed one's (${installed.devKey.slice(0, 16)})` };
+  // another developer only with its handover by the installed one's (kanban #3989): `handover` is manifestStands' verdict on it against this parent
+  if (installed.devKey !== next.devKey && next.handover !== true) return { ok: false, why: `that version is signed by another developer (${next.devKey.slice(0, 16)}) than the installed one's (${installed.devKey.slice(0, 16)}), and carries no handover by it` };
   if (next.parent !== installed.gameId) return { ok: false, why: `that version names ${next.parent.slice(0, 16)} as its parent, not the installed ${installed.gameId.slice(0, 16)}` };
   if (!(next.version > installed.version)) return { ok: false, why: `that is version ${next.version}, not newer than the installed ${installed.version}` };
   // THE SAME GAME BY NAME (kanban #3306, audit hosting-a5-2-1): an unattended update renamed a hosted game 'tic' to 'victim' (another developer's),

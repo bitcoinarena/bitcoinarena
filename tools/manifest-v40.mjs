@@ -7,17 +7,25 @@
 //
 // NOT SIGNED HERE, AND NOT YET (the same ruling, "WHEN TO SIGN"): the versions are signed once, together with #3970, after the poster has
 // posted a full day's schedule from exactly these values on the devnet and a paid and a free round of each game settled from them - a
-// manifest version is a new game id operators host again, so there is one per game, not two. Each is signed by its game's developer key
-// with the dev client and goes on a 2.0 branch of its app's repository:
-//     node packages/arena-donor/bin/arena-donor.mjs sign <dev key dir> tools/manifest-v40/<game>.mjs
-// Run as a script it prints, per game, the newest version it builds on and the next body's id and fields:
-//     node tools/manifest-v40.mjs [nextblock|rock-paper-scissors|btc-updown-15m|orange-pill-run ...] [--dev-pubkey <hex>]
+// manifest version is a new game id operators host again, so there is one per game, not two.
+// SIGNED BY THE RELEASE KEY SET, 2 OF 3 (kanban #3989: the owner's decision in card comment 12108, the spec's ruling 12109): each body
+// names the #3920 set as its developer (manifest.js devKeySet; its developer field the set's id), so its body id - and, since a key-set
+// manifest's game id is over its body alone, its GAME ID - is known before anyone signs. Each key holder signs the body id for itself,
+// the parts are combined, and the tool refuses below 2 (as tools/release/sign-part.mjs + combine-sigs.mjs for a release):
+//     node tools/manifest-v40/sign-part.mjs <game> <private key pem> [--dir <dir>]                 one key's part
+//     node tools/manifest-v40/sign-part.mjs <game> <old developer key> --handover [--dir <dir>]   the old key's handover (v8, v15, v27)
+//     node tools/manifest-v40/combine-sigs.mjs <game> [--dir <dir>]                                 the manifest, or exit 1
+// Next Block v8, RPS v15 and Up or Down v27 move from their old single developer keys to the set: each needs its old key's HANDOVER to
+// stay its game's family (ruling 12109). Orange Pill Run v1 has no parent and needs none.
+// Run as a script it prints, per game, the newest version it builds on and the next body's id, game id and fields:
+//     node tools/manifest-v40.mjs [nextblock|rock-paper-scissors|btc-updown-15m|orange-pill-run ...]
 // Orange Pill Run (kanban #3989) is a first version: FIRST and oprBody below.
 import { readdirSync, existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, dirname } from 'node:path';
 import { decodeManifest, encodeManifestBody, manifestBodyId, gameIdOf, ORIENTATION, LIVE_COUNT, DUTY_KIND, infoJson, dutyJson, factsJson,
-  RESULT_TYPE, PAYOUT_RULE, NO_PARENT } from '../packages/arena-protocol/src/manifest.js';
+  RESULT_TYPE, PAYOUT_RULE, NO_PARENT, devKeySetId, devKeySetFits } from '../packages/arena-protocol/src/manifest.js';
+import { PINNED_KEYSET } from '../packages/arena-installer/src/release-verify.js';
 import { TWO_ZERO_VERSION } from '../packages/arena-protocol/src/constants.js';
 import { fromHex, toHex } from '../packages/arena-protocol/src/hash.js';
 import { donationSetId } from '../packages/arena-protocol/src/donation.js';
@@ -26,6 +34,18 @@ import { clientHash as nextblockHostedClient } from './hosted-nextblock/client.m
 import { OPR_NAME, OPR_TITLE, OPR_CORE_HASH, OPR_CONFIG_HASH, OPR_RUN_TICKS, OPR_ATTEMPTS, OPR_DONATION_SET } from '../packages/orange-pill-run/plugin/opr.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * THE DEVELOPER OF THE 2.0 MANIFESTS (kanban #3989, ruling 12109): the release key set of #3920, 2 of 3, its keys ascending as the manifest
+ * format orders them (so a key's index here is not its release number: key 1 ce8d1ee7 is index 2).
+ */
+export const RELEASE_DEV_SET = Object.freeze({ threshold: PINNED_KEYSET.threshold, keys: [...PINNED_KEYSET.keys].sort().map(fromHex) });
+/** A body's developer fields: a key set (default: the release set) names itself and its id; a 32-byte key (a devnet's, a test's) names that key. */
+export function developerFields(dev = RELEASE_DEV_SET) {
+  if (dev instanceof Uint8Array) return { gameDevPubkey: dev, devKeySet: undefined };
+  if (!devKeySetFits(dev)) throw new Error('a developer is a 32-byte key or a key set');
+  return { gameDevPubkey: devKeySetId(dev), devKeySet: { threshold: dev.threshold, keys: [...dev.keys] } };
+}
 const NONE = new Uint8Array(32);   // no icon: none was ruled (comment 12016 names none); the page shows the title
 
 /** THE RULED VALUES (comment 12016), by game_name; `dir` is where tools/fetch-apps.mjs places the app. */
@@ -59,7 +79,7 @@ export const RULED = Object.freeze({
  * value of #3988 (day-level.js DAY_LEVEL_VALUE_ID). Its info as the other games' (#3966): its title, no icon (its hosted client is #3991),
  * "arcade", any orientation, the newest version only, live counts over the game. Its round facts: one world per round - every player of a
  * day plays the same level (the copied-run rule of §13D compares runs on one level). min_score 0: a free board ranks every run.
- * Its developer key is the one that signs it: the body carries none (arena-donor sign puts the signer's in), so its id is known only then.
+ * Its developer is the release key set (kanban #3989, ruling 12109), like the other three: its body id and game id are known now.
  */
 export const FIRST = Object.freeze({
   'orange-pill-run': {
@@ -69,17 +89,16 @@ export const FIRST = Object.freeze({
     roundFacts: { sharedWorld: [fromHex(OPR_CONFIG_HASH)], seatsPerTable: 0 } },
 });
 
-/** Orange Pill Run's first body for developer key `pubkey` (32 bytes), or with none (`undefined`: what the signer is handed). */
-export function oprBody(pubkey) {
+/** Orange Pill Run's first body for developer `dev`: the release key set (default), or a 32-byte key (a devnet's, a test's). */
+export function oprBody(dev = RELEASE_DEV_SET) {
   const f = FIRST['orange-pill-run'];
   const body = { gameName: OPR_NAME, version: 1, parentManifestId: NO_PARENT, resultType: RESULT_TYPE.REPLAY,
     cores: [{ hash: fromHex(OPR_CORE_HASH), configs: [fromHex(OPR_CONFIG_HASH)] }], runTicksMax: OPR_RUN_TICKS, roundPeriodMs: 0n,
     payoutRule: PAYOUT_RULE.RANK_CURVE, rankNumerator: 3, rankDenominator: 4, minScore: 0,
     clients: [], gameDonationSetId: donationSetId(OPR_DONATION_SET),
-    info: f.info, duty: f.duty, roundFacts: f.roundFacts, requiredProtocolVersion: TWO_ZERO_VERSION };
-  // held to the encoder's rules here, before anyone signs it (with a stand-in key when it carries none)
-  encodeManifestBody({ ...body, gameDevPubkey: pubkey || new Uint8Array(32).fill(1) });
-  return pubkey ? { ...body, gameDevPubkey: pubkey } : body;
+    info: f.info, duty: f.duty, roundFacts: f.roundFacts, requiredProtocolVersion: TWO_ZERO_VERSION, ...developerFields(dev) };
+  encodeManifestBody(body);   // held to the encoder's rules here, before anyone signs it
+  return body;
 }
 
 /** Every manifest a placed app ships (its plugin/*.js MANIFEST..._HEX exports), decoded; [] when the app is not placed in this tree. */
@@ -106,34 +125,47 @@ export function newestOf(manifests) {
   return top;
 }
 
-/** The next version's body (unsigned): the newest one's fields, version + 1, parent = its game id, the ruled info and duty, protocol 40. */
-export function nextBody(newest, ruled) {
-  const { signature, ...body } = newest;
+/**
+ * The next version's body (unsigned): the newest one's fields, version + 1, parent = its game id, the ruled info and duty, protocol 40 -
+ * and its developer `dev`: the release key set (default; then its old key hands it over, ruling 12109), or a 32-byte key.
+ */
+export function nextBody(newest, ruled, dev = RELEASE_DEV_SET) {
+  const { signature, signatures, handover, ...body } = newest;
   const next = { ...body, version: newest.version + 1, parentManifestId: gameIdOf(newest), info: ruled.info, duty: ruled.duty,
     ...(ruled.roundFacts ? { roundFacts: ruled.roundFacts } : {}), ...(ruled.clients ? { clients: ruled.clients } : {}),
-    requiredProtocolVersion: Math.max(newest.requiredProtocolVersion || 0, TWO_ZERO_VERSION) };
+    requiredProtocolVersion: Math.max(newest.requiredProtocolVersion || 0, TWO_ZERO_VERSION), ...developerFields(dev) };
   encodeManifestBody(next);   // held to the encoder's rules here, before anyone signs it
   return next;
 }
 
-export async function bodyOf(game, root = ROOT) {
+export async function bodyOf(game, root = ROOT, dev = RELEASE_DEV_SET) {
+  if (game === 'orange-pill-run') return oprBody(dev);
   if (!RULED[game]) throw new Error(`no ruled values for ${game}`);
-  return nextBody(newestOf(await shippedManifests(game, root)), RULED[game]);
+  return nextBody(newestOf(await shippedManifests(game, root)), RULED[game], dev);
 }
+/** The manifest a game's next version builds on (its parent: the one whose developer hands it over), or null for a first version. */
+export async function parentOf(game, root = ROOT) {
+  if (game === 'orange-pill-run') return null;
+  if (!RULED[game]) throw new Error(`no ruled values for ${game}`);
+  return newestOf(await shippedManifests(game, root));
+}
+export const V40_GAMES = Object.freeze(['nextblock', 'rock-paper-scissors', 'btc-updown-15m', 'orange-pill-run']);
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2), k = args.indexOf('--dev-pubkey'), devPub = k >= 0 ? fromHex(args.splice(k, 2)[1]) : null;
+  const args = process.argv.slice(2);
   const games = args.length ? args : [...Object.keys(RULED), ...Object.keys(FIRST)];
+  const devJson = (b) => ({ developer: toHex(b.gameDevPubkey), keySet: b.devKeySet ? { threshold: b.devKeySet.threshold, keys: b.devKeySet.keys.map(toHex) } : null });
   for (const g of games) {
     if (g === 'orange-pill-run') {
-      const b = oprBody(devPub || undefined);
+      const b = oprBody();
       console.log(JSON.stringify({ game: g, buildsOn: null, version: b.version, requiredProtocolVersion: b.requiredProtocolVersion,
-        core: OPR_CORE_HASH, config: OPR_CONFIG_HASH, bodyId: devPub ? toHex(manifestBodyId(b)) : null, devPubkey: devPub ? toHex(devPub) : 'the signer\'s (none yet)',
+        core: OPR_CORE_HASH, config: OPR_CONFIG_HASH, bodyId: toHex(manifestBodyId(b)), gameId: toHex(gameIdOf(b)), ...devJson(b), handoverBy: null,
         info: infoJson(b.info), duty: dutyJson(b.duty), roundFacts: factsJson(b.roundFacts), signed: false }));
       continue;
     }
     const all = await shippedManifests(g), newest = newestOf(all), b = nextBody(newest, RULED[g]);
     console.log(JSON.stringify({ game: g, buildsOn: { version: newest.version, gameId: toHex(gameIdOf(newest)) }, version: b.version,
-      requiredProtocolVersion: b.requiredProtocolVersion, bodyId: toHex(manifestBodyId(b)), info: infoJson(b.info), duty: dutyJson(b.duty), roundFacts: factsJson(b.roundFacts || null), signed: false }));
+      requiredProtocolVersion: b.requiredProtocolVersion, bodyId: toHex(manifestBodyId(b)), gameId: toHex(gameIdOf(b)), ...devJson(b), handoverBy: toHex(newest.gameDevPubkey),
+      info: infoJson(b.info), duty: dutyJson(b.duty), roundFacts: factsJson(b.roundFacts || null), signed: false }));
   }
 }

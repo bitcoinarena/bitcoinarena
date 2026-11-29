@@ -27,8 +27,23 @@
 //       [optional, marker 0x0D] duty template: shapes[] (§25A.4 - manifest-info.js; both 0x0C and 0x0D only at protocol 40, kanban #3966),
 //       [optional, marker 0x0E] round facts: shared_world[] config hashes, seats_per_table (§12, §17A; protocol 40, ruling 12031 on #3967),
 //       [optional, marker 0x02] required_protocol_version,
+//       [optional, marker 0x0F, protocol 40 or later] developer key set: threshold u8, n u8, n keys (kanban #3989, ruling 12109),
 //       signature by game_dev_pubkey
+//         - or, with a key set: count u8, count x (key index u8, signature 64), ascending by index,
+//           [optional, marker 0x10] handover: count u8, count x (key index u8, signature 64) by the parent's developer
 //     }
+//
+// A DEVELOPER THAT IS A KEY SET (kanban #3989, spec ruling in card comment 12109 on the owner's decision 12108): a game whose updates
+// no single stolen key can ship. Its body carries the set (2 <= threshold <= n <= 16, keys ascending and distinct) and its 32-byte
+// developer field is the set's id, tagged_hash(DevKeySet, threshold || n || keys) - so a family (developer, name), a tile's developer
+// line and duty's newest listed version read that id as they read a key. It stands with at least `threshold` signatures of distinct
+// keys of its set over the body's id (the same digest a single developer signs), and a signature that does not verify makes it not
+// stand. ITS GAME ID IS OVER THE BODY ALONE (the body names the set): two holders with two different pairs of signatures hold one game.
+// The ruling named 0x0E for the set and 0x0F for the handover; 0x0E is the round facts' marker (ruling 12031 on #3967, built first),
+// so the set takes the next free body marker, 0x0F, and the handover 0x10 (both distinct, as the trailing-fields rule below needs).
+// A HANDOVER keeps a game's family when its developer changes (old single keys to the set, a rotated set): the parent's developer -
+// its key, or its set's threshold - signs the child's body id. Without one, a child of another developer is not an update of its
+// parent: manifestStands refuses it, as before.
 //
 // THE TRAILING FIELDS, IN THIS ORDER AND EACH AFTER ITS OWN MARKER: what only one result type writes (an attested game's
 // terms, template and game source, a head-to-head game's table, a top split's shares - never two result types' fields in one
@@ -597,7 +612,136 @@ export function encodeManifestBody(m) {
   if (m.roundFacts) writeFacts(w, m.roundFacts);
   // THE REQUIRED PROTOCOL VERSION, LAST AND ONLY WHEN NAMED: no manifest before it moves
   if (m.requiredProtocolVersion) { w.u8(REQUIRED_VERSION_MARKER); w.u16(m.requiredProtocolVersion); }
+  // A DEVELOPER KEY SET (kanban #3989), last, only at protocol 40 or later, and only with its id as the developer field
+  if (m.devKeySet !== undefined && m.devKeySet !== null) {
+    const ks = m.devKeySet;
+    if (!devKeySetFits(ks)) throw new Error(`a developer key set is ${DEV_KEYSET_THRESHOLD_MIN} <= threshold <= n <= ${DEV_KEYSET_MAX} distinct 32-byte keys, ascending`);
+    if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION))
+      throw new Error(`a developer key set requires protocol ${protocolVersionName(TWO_ZERO_VERSION)} or later`);
+    if (!manSame(m.gameDevPubkey, devKeySetId(ks))) throw new Error('with a developer key set, the developer field is the set\'s id');
+    w.u8(DEV_KEYSET_MARKER); w.u8(ks.threshold); w.u8(ks.keys.length); for (const k of ks.keys) w.bytes32(k);
+  }
   return w.finish();
+}
+
+// ---- THE DEVELOPER KEY SET (kanban #3989, ruling 12109) ----
+export const DEV_KEYSET_MARKER = 0x0f;
+export const HANDOVER_MARKER = 0x10;
+export const DEV_KEYSET_MAX = 16;
+export const DEV_KEYSET_THRESHOLD_MIN = 2;
+export function devKeySetFits(ks) {
+  if (!ks || typeof ks !== 'object' || !Array.isArray(ks.keys) || !Number.isInteger(ks.threshold)) return false;
+  const n = ks.keys.length;
+  if (!(ks.threshold >= DEV_KEYSET_THRESHOLD_MIN && ks.threshold <= n && n <= DEV_KEYSET_MAX)) return false;
+  if (!ks.keys.every(manIs32)) return false;
+  for (let i = 1; i < n; i++) if (manCompare32(ks.keys[i - 1], ks.keys[i]) >= 0) return false;
+  return true;
+}
+/** The developer id of a key set: tagged_hash(DevKeySet, threshold || n || keys). */
+export function devKeySetId(ks) {
+  if (!devKeySetFits(ks)) throw new Error('not a developer key set');
+  const b = new Uint8Array(2 + 32 * ks.keys.length);
+  b[0] = ks.threshold; b[1] = ks.keys.length;
+  ks.keys.forEach((k, i) => b.set(k, 2 + 32 * i));
+  return taggedHash(TAG.devKeySet, b);
+}
+export const hasKeySet = (m) => !!m && m.devKeySet !== undefined && m.devKeySet !== null;
+// a list of (key index, signature): 1..max entries, ascending and distinct by index, each index below `n`
+const manSigListFits = (list, n) => Array.isArray(list) && list.length >= 1 && list.length <= n
+  && list.every((s, i) => s && Number.isInteger(s.index) && s.index >= 0 && s.index < n && s.signature instanceof Uint8Array
+    && s.signature.length === MANIFEST_SIGNATURE_BYTES && (i === 0 || list[i - 1].index < s.index));
+const manWriteSigList = (w, list) => { w.u8(list.length); for (const s of list) { w.u8(s.index); w.bytes(s.signature, MANIFEST_SIGNATURE_BYTES); } };
+const manReadSigList = (r) => { const n = r.u8(), out = []; for (let i = 0; i < n; i++) out.push({ index: r.u8(), signature: r.bytes(MANIFEST_SIGNATURE_BYTES) }); return out; };
+
+/**
+ * WHAT A DEVELOPER'S SIGNATURES SAY (kanban #3989): `dev` a manifest's developer ({ gameDevPubkey, devKeySet? }), `list` its
+ * signatures as (index, signature) - a single key's one signature is index 0 - over `digest`. Every one must verify by its key, and at
+ * least the threshold of distinct keys signed (1 for a single key). `check(sig, digest, key)` answers a boolean, or a promise of one
+ * when `async` (the page's WebCrypto).
+ */
+function manSignedPlan(dev, list) {
+  if (!Array.isArray(list) || !list.length) return { why: 'it carries no signature' };
+  const keys = hasKeySet(dev) ? dev.devKeySet.keys : [dev.gameDevPubkey];
+  const threshold = hasKeySet(dev) ? dev.devKeySet.threshold : 1;
+  const plan = [];
+  for (const s of list) {
+    if (!s || !Number.isInteger(s.index) || !keys[s.index] || !(s.signature instanceof Uint8Array)) return { why: `a signature names key ${s && s.index}, which is not one of its developer's` };
+    plan.push({ sig: s.signature, key: keys[s.index] });
+  }
+  return { plan, threshold };
+}
+function manSignedVerdict(p, results) {
+  if (p.why) return { ok: false, why: p.why };
+  const bad = results.findIndex((x) => x !== true);
+  if (bad >= 0) return { ok: false, why: `its signature by key ${toHex(p.plan[bad].key).slice(0, 16)} does not verify` };
+  const by = [...new Set(p.plan.map((x) => toHex(x.key)))];
+  if (by.length < p.threshold) return { ok: false, why: `${by.length} distinct key${by.length === 1 ? '' : 's'} signed it, ${p.threshold} needed` };
+  return { ok: true, by };
+}
+const manTryCheck = (check, sig, digest, key) => { try { return check(sig, digest, key) === true; } catch { return false; } };
+const manSigsOf = (m) => (hasKeySet(m) ? m.signatures : [{ index: 0, signature: m.signature }]);
+
+/** Did the manifest's developer sign it (one key's signature, or its set's threshold)? { ok, by: [key hex], why }. */
+export function developerSigned(m, verify, digest = null) {
+  let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
+  if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its developer\'s signature' };
+  const p = manSignedPlan(m, manSigsOf(m));
+  return manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(verify, x.sig, d, x.key)));
+}
+export async function developerSignedAsync(m, verify, digest = null) {
+  let d; try { d = digest || manifestBodyId(m); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
+  if (typeof verify !== 'function') return { ok: false, why: 'no verifier to check its developer\'s signature' };
+  const p = manSignedPlan(m, manSigsOf(m));
+  const results = [];
+  if (!p.why) for (const x of p.plan) { let v = false; try { v = (await verify(x.sig, d, x.key)) === true; } catch { v = false; } results.push(v); }
+  return manSignedVerdict(p, results);
+}
+
+/**
+ * DOES `child` CONTINUE `parent`'s FAMILY (kanban #3989)? The same developer always; another one only by a HANDOVER - the parent's
+ * developer (its key, or its set's threshold) signing the child's body id, carried by a key-set child. { ok, handover, why }.
+ */
+export function continuesFamily(child, parent, verify) {
+  if (!child || !parent || !manIs32(child.gameDevPubkey) || !manIs32(parent.gameDevPubkey)) return { ok: false, why: 'no parent to continue' };
+  if (manSame(child.gameDevPubkey, parent.gameDevPubkey)) return { ok: true, handover: false };
+  if (!hasKeySet(child) || !Array.isArray(child.handover)) return { ok: false, why: `its developer ${toHex(child.gameDevPubkey).slice(0, 16)} is not its parent's ${toHex(parent.gameDevPubkey).slice(0, 16)}, and it carries no handover by the parent's` };
+  let d; try { d = manifestBodyId(child); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
+  const p = manSignedPlan(parent, child.handover);
+  const v = manSignedVerdict(p, p.why ? [] : p.plan.map((x) => manTryCheck(typeof verify === 'function' ? verify : () => false, x.sig, d, x.key)));
+  return v.ok ? { ok: true, handover: true, by: v.by } : { ok: false, why: `its handover by its parent's developer ${toHex(parent.gameDevPubkey).slice(0, 16)} does not stand: ${v.why}` };
+}
+export async function continuesFamilyAsync(child, parent, verify) {
+  if (!child || !parent || !manIs32(child.gameDevPubkey) || !manIs32(parent.gameDevPubkey)) return { ok: false, why: 'no parent to continue' };
+  if (manSame(child.gameDevPubkey, parent.gameDevPubkey)) return { ok: true, handover: false };
+  if (!hasKeySet(child) || !Array.isArray(child.handover)) return { ok: false, why: 'another developer, and no handover' };
+  let d; try { d = manifestBodyId(child); } catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
+  const p = manSignedPlan(parent, child.handover);
+  const results = [];
+  if (!p.why) for (const x of p.plan) { let v = false; try { v = (await verify(x.sig, d, x.key)) === true; } catch { v = false; } results.push(v); }
+  const v = manSignedVerdict(p, results);
+  return v.ok ? { ok: true, handover: true, by: v.by } : { ok: false, why: `its handover does not stand: ${v.why}` };
+}
+
+/**
+ * THE FAMILY OF EACH MANIFEST IN A SET (kanban #3989: "the developer of the lineage's first version, followed through verified
+ * handovers"): `byId` a Map of game id hex -> manifest. A version whose parent is in the set and continues it (same developer, or a
+ * handover that stands) is of its parent's family; any other is of its own developer. Answers a Map of id -> family developer hex.
+ * `continues(child, parent)` may be handed in (a memo); else continuesFamily with `verify`.
+ */
+export function familiesOf(byId, { verify, continues = null } = {}) {
+  const out = new Map(), cont = continues || ((c, p) => continuesFamily(c, p, verify).ok);
+  const famOf = (id, depth = 0) => {
+    if (out.has(id)) return out.get(id);
+    const m = byId.get(id);
+    let fam = toHex(m.gameDevPubkey);
+    const pid = manIs32(m.parentManifestId) && !manIsZero(m.parentManifestId) ? toHex(m.parentManifestId) : null;
+    const parent = pid && pid !== id ? byId.get(pid) : null;
+    if (parent && depth < 4096 && parent.gameName === m.gameName && parent.version + 1 === m.version && cont(m, parent)) fam = famOf(pid, depth + 1);
+    out.set(id, fam);
+    return fam;
+  };
+  for (const id of byId.keys()) famOf(id);
+  return out;
 }
 
 function readBody(r) {
@@ -690,14 +834,34 @@ function readBody(r) {
     r.u8();
     body.requiredProtocolVersion = r.u16();
   }
+  // a developer key set (kanban #3989): last of the body; a single key's manifest has exactly its 64-byte signature left here
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === DEV_KEYSET_MARKER) {
+    r.u8();
+    const threshold = r.u8(), n = r.u8(), keys = [];
+    for (let i = 0; i < n; i++) keys.push(r.bytes32());
+    body.devKeySet = { threshold, keys };
+  }
   return body;
 }
 
 /** The digest the developer's key signs. */
 export const manifestBodyId = (m) => taggedHash(TAG.gameManifestBody, encodeManifestBody(m));
 
-/** The manifest on the wire: its body, then the 64-byte signature. */
+/** The manifest on the wire: its body, then the 64-byte signature - or a key set's signatures, then its handover if it carries one. */
 export function encodeManifest(m) {
+  if (hasKeySet(m)) {
+    const body = encodeManifestBody(m);
+    if (!manSigListFits(m.signatures, m.devKeySet.keys.length))
+      throw new Error(`a key-set manifest carries 1 to ${m.devKeySet.keys.length} signatures, each (key index, ${MANIFEST_SIGNATURE_BYTES} bytes), ascending by index`);
+    if (m.handover !== undefined && m.handover !== null && !manSigListFits(m.handover, DEV_KEYSET_MAX))
+      throw new Error(`a handover carries 1 to ${DEV_KEYSET_MAX} signatures, each (key index, ${MANIFEST_SIGNATURE_BYTES} bytes), ascending by index`);
+    const w = new Writer();
+    w.bytes(body, body.length);
+    manWriteSigList(w, m.signatures);
+    if (m.handover) { w.u8(HANDOVER_MARKER); manWriteSigList(w, m.handover); }
+    return w.finish();
+  }
+  if (m.handover !== undefined && m.handover !== null) throw new Error('only a key-set manifest carries a handover');
   if (!(m.signature instanceof Uint8Array) || m.signature.length !== MANIFEST_SIGNATURE_BYTES)
     throw new Error(`a manifest carries its ${MANIFEST_SIGNATURE_BYTES}-byte signature`);
   const body = encodeManifestBody(m);
@@ -709,14 +873,20 @@ export function encodeManifest(m) {
 export function decodeManifest(bytes) {
   const r = new Reader(bytes);
   const m = readBody(r);
-  m.signature = r.bytes(MANIFEST_SIGNATURE_BYTES);
+  if (m.devKeySet) {
+    m.signatures = manReadSigList(r);
+    if (r.at < r.b.length) {
+      if (r.u8() !== HANDOVER_MARKER) throw new Error('after a key-set manifest\'s signatures only its handover may follow');
+      m.handover = manReadSigList(r);
+    }
+  } else m.signature = r.bytes(MANIFEST_SIGNATURE_BYTES);
   r.end();
-  encodeManifestBody(m);                                    // bytes from anywhere are held to the encoder's rules
+  encodeManifest(m);                                        // bytes from anywhere are held to the encoder's rules
   return m;
 }
 
-/** game_id = H(GameManifest): the body and its signature. */
-export const gameIdOf = (m) => taggedHash(TAG.gameManifest, encodeManifest(m));
+/** game_id = H(GameManifest): the body and its signature - a key-set manifest's over its body alone (kanban #3989, ruling 12109). */
+export const gameIdOf = (m) => taggedHash(TAG.gameManifest, hasKeySet(m) ? encodeManifestBody(m) : encodeManifest(m));
 
 /**
  * IS THIS A GAME (§0A.3)? Its encoding stands, its developer's key signed its body, and its parent rule holds: the first
@@ -731,9 +901,10 @@ export function manifestStands(m, { verify, parentOf = () => null } = {}) {
   catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
   const name = `game "${m.gameName}" ${toHex(id).slice(0, 16)}`;
   if (typeof verify !== 'function') return { ok: false, why: `${name}: no verifier to check its developer's signature` };
-  let signed = false;
-  try { signed = verify(m.signature, digest, m.gameDevPubkey) === true; } catch { signed = false; }
-  if (!signed) return { ok: false, why: `${name}: its signature is not its developer key ${toHex(m.gameDevPubkey).slice(0, 16)}'s` };
+  // ONE KEY'S SIGNATURE, OR A KEY SET'S THRESHOLD OF DISTINCT KEYS WITH NONE THAT FAILS (kanban #3989)
+  const signed = developerSigned(m, verify, digest);
+  if (!signed.ok) return { ok: false, why: hasKeySet(m) ? `${name}: its developer key set ${toHex(m.gameDevPubkey).slice(0, 16)} did not sign it: ${signed.why}`
+    : `${name}: its signature is not its developer key ${toHex(m.gameDevPubkey).slice(0, 16)}'s` };
   // A TOP SPLIT THIS BUILD CANNOT PAY IS NOT A GAME IT HOSTS: the version the game requires is one this
   // build speaks, or none of its rounds could be read here, let alone settled by the split
   if (m.payoutRule === PAYOUT_RULE.TOP_SPLIT && !speaksVersion(m.requiredProtocolVersion))
@@ -763,10 +934,12 @@ export function manifestStands(m, { verify, parentOf = () => null } = {}) {
   if (manIsZero(m.parentManifestId)) return { ok: false, why: `${name}: version ${m.version} names no parent; an update names the manifest it replaces` };
   const parent = parentOf(m.parentManifestId);
   if (!parent) return { ok: false, why: `${name}: its parent ${toHex(m.parentManifestId).slice(0, 16)} is not a manifest this node holds` };
-  if (!manSame(parent.gameDevPubkey, m.gameDevPubkey))
-    return { ok: false, why: `${name}: its parent is a manifest of another developer key - not a game (§0A.3)` };
+  // ANOTHER DEVELOPER ONLY BY A HANDOVER (kanban #3989): the parent's developer signed this body's id; without one it is no update
+  const cont = continuesFamily(m, parent, verify);
+  if (!cont.ok) return { ok: false, why: `${name}: its parent is a manifest of another developer key - not a game (§0A.3)${hasKeySet(m) ? `: ${cont.why}` : ''}` };
   if (parent.version + 1 !== m.version)
     return { ok: false, why: `${name}: version ${m.version} after a parent of version ${parent.version}` };
+  if (cont.handover) return { ok: true, gameId: id, handover: true, why: `${name} v${m.version}, an update of ${toHex(m.parentManifestId).slice(0, 16)} handed over by its developer ${toHex(parent.gameDevPubkey).slice(0, 16)}` };
   return { ok: true, gameId: id, why: `${name} v${m.version}, an update of ${toHex(m.parentManifestId).slice(0, 16)} by the same key` };
 }
 
