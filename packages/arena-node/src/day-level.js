@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE DAY LEVEL AT THE SEATS (§25A.8; ruling 12010 on kanban #3986, item 2; kanban #3988). For a day round (a round starting at
+// 00:00:00 UTC of day d whose game's level is the day before it - `dayRound(contract)`), the committee's seats agree the candles of
+// day d - 1 as an attested value, committed by hash (arena-protocol day-level.js for the bytes and the rules):
+//   READ.   Once day d - 1 has ended (at the round's start_time), every committee seat reads the day from the price sources itself
+//           (day-candles.js), signs its own reading once - written to its database before it leaves - and posts it to the
+//           committee's other seats (POST /day-level-reading). A key that posted two different readings counts for none.
+//   LEAD.   The leader - the committee's seat 0 first; another seat each LEAD_SLOT_MS after SERVE_AFTER_MS (passed over, #3864) -
+//           builds the certificate from ALL the readings it holds once every seat's reading is in or SERVE_AFTER_MS has passed,
+//           at least the threshold: the level is their per-position median; it signs the certificate and asks every seat
+//           (POST /day-level-sign).
+//   SIGN.   A seat countersigns only if (1) every reading verifies under a committee key, once per key, (2) the set holds every
+//           reading this seat holds itself, and (3) it has signed no other certificate for the round - what it signed is on its disk
+//           before the signature leaves it, so a restart signs no second one.
+//   HOLD.   With the threshold the leader hands the certificate to every seat (POST /day-level-attested); each checks that it stands
+//           (dayLevelStands: the readings, the median, the hash, the signatures) and keeps the FIRST that stands. A different level
+//           for a round already held is refused by name. GET /day-level?round= serves the readings and the certificate held; a seat
+//           without a certificate asks the committee for theirs (ASK_EVERY_MS).
+//   GATE.   `levelHeld(roundId)` is the attested value or null: a seat takes an entry of a day round only once it holds it (item 2;
+//           the entry door is the day round's, kanban #3990). With none by start_time + VOID_AFTER_MS the round is VOID (`voided`).
+import { durably } from './store.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { levelDayOf, checkDayCandles, dayLevelReadingId, dayLevelReadingsStand, dayLevelStands, dayLevelCertificateId } from '../../arena-protocol/src/day-level.js';
+import { readDayCandles } from './day-candles.js';
+
+/** The leader builds once every reading is in, or this long after the start (the sources' last candle may come late). */
+export const SERVE_AFTER_MS = 120000;
+/** A leader that has not handed out a certificate within this long is passed over: the next seat of the committee builds it. */
+export const LEAD_SLOT_MS = 60000;
+/** Entries open at start_time + 600 s (ruling 12010 item 2). */
+export const ENTRY_OPEN_AFTER_MS = 600000;
+/** No attested value by start_time + 3,600 s: the round is VOID (ruling 12010 item 2). */
+export const VOID_AFTER_MS = 3600000;
+/** A seat without a certificate asks the committee for theirs at most this often; a failed read of the sources is tried again as often. */
+export const ASK_EVERY_MS = 30000;
+/** The most of one peer's GET /day-level answer that is read: seven readings of 48 candles are about 25 kB. */
+export const FETCH_MAX_BYTES = 256 * 1024;
+
+const verify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
+const refuse = (why, status = 409) => ({ ok: false, status, why });
+const HEX64 = /^[0-9a-f]{64}$/, HEX128 = /^[0-9a-f]{128}$/;
+const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+const sameCandles = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((c, i) => Array.isArray(b[i]) && c.length === b[i].length && c.every((v, j) => v === b[i][j]));
+const roundOf = (body) => (body && typeof body.round === 'string' && HEX64.test(body.round.toLowerCase()) ? fromHex(body.round.toLowerCase()) : null);
+const baseOf = (b) => String(b).replace(/\/+$/, '');
+
+async function cappedJson(r, cap) {
+  if (!r.body || typeof r.body.getReader !== 'function') return r.json();
+  const reader = r.body.getReader(), parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > cap) { try { await reader.cancel(); } catch { /* gone */ } throw new Error(`an answer of more than ${cap} bytes`); }
+    parts.push(value);
+  }
+  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+}
+
+export class DayLevel {
+  /**
+   * `round`: the seat's Round (db, identity, get, openRounds). `dayRound(contract)`: whether that round's level is its previous UTC day.
+   * `readDay(dayStartS)`: this seat's own read, { candles } in cents. `peersFor(roundIdBytes)`: the other seats' base URLs.
+   */
+  constructor(round, { dayRound = () => false, readDay = (d) => readDayCandles(d), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
+    now = () => Date.now(), log = (line) => console.log(line) } = {}) {
+    Object.assign(this, { round, dayRound, readDay, peersFor, fetcher, now, log });
+    this.heard = new Map();    // round hex -> Map(key hex -> [{ candles, signature }] - two only from a key that read twice)
+    this.held = new Map();     // round hex -> the certificate that stood here, with its level
+    this.mine = new Map();     // round hex -> this seat's own reading
+    this.signed = new Map();   // round hex -> the certificate id this seat signed (one a round)
+    this.asked = new Map();    // round hex -> when this seat last asked the committee / read the sources
+    this.db = null;
+    try {
+      round.db.exec('CREATE TABLE IF NOT EXISTS day_level (round TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (round, slot))');
+      const put = round.db.prepare('INSERT OR IGNORE INTO day_level (round, slot, value) VALUES (?, ?, ?)');
+      this.db = { get: round.db.prepare('SELECT value FROM day_level WHERE round = ? AND slot = ?'), put: { run: (...a) => durably(round.db, () => put.run(...a)) } };
+    } catch { this.db = null; }   // a stand-in store without SQL: kept in memory only
+  }
+
+  #slot(rh, slot, map) {
+    if (map.has(rh)) return map.get(rh);
+    if (!this.db) return null;
+    let r = null; try { r = this.db.get.get(rh, slot); } catch { r = null; }
+    if (!r) return null;
+    const v = JSON.parse(r.value);
+    map.set(rh, v);
+    return v;
+  }
+  #keep(rh, slot, map, v) {
+    if (this.db) this.db.put.run(rh, slot, JSON.stringify(v));   // on the disk before it leaves this seat
+    map.set(rh, v);
+  }
+
+  #contract(rid) {
+    const row = this.round.get(rid);
+    if (!row) return refuse('this seat holds no such round', 404);
+    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    // the cheap check first: a round that does not start at 00:00 UTC is no day round, whatever its game
+    let dayStartS; try { dayStartS = levelDayOf(contract.startTimeMs); } catch { return refuse('that round is not a day round: it does not start at 00:00:00 UTC'); }
+    if (!this.dayRound(contract)) return refuse('that round is not a day round: it has no day level');
+    let needed; try { needed = receiptsNeeded(contract.gameVerifySlots); } catch { needed = contract.nodes.length; }
+    return { ok: true, contract, dayStartS, needed, committee: contract.nodes, keys: contract.nodes.map(toHex), startMs: Number(contract.startTimeMs) };
+  }
+  #me() { return toHex(this.round.identity.pubkey || this.round.pubkey); }
+  #sign(id) { return { key: this.#me(), signature: toHex(schnorr.sign(id, this.round.identity.secret)) }; }
+  #heardOf(rh) {
+    if (!this.heard.has(rh)) {
+      this.heard.set(rh, new Map());
+      const mine = this.#slot(rh, 'mine', this.mine);
+      if (mine) this.heard.get(rh).set(mine.key, [{ candles: mine.candles, signature: mine.signature }]);
+    }
+    return this.heard.get(rh);
+  }
+  /** The readings that count: one a key, from keys that read once; in ascending key order. */
+  #counted(rh) {
+    return [...this.#heardOf(rh)].filter(([, l]) => l.length === 1).map(([key, [x]]) => ({ key, candles: x.candles, signature: x.signature })).sort(byKey);
+  }
+
+  /** POST /day-level-reading: { round, key, candles, signature } - one committee seat's own signed reading of the day. */
+  reading(body) {
+    const rid = roundOf(body);
+    if (!rid) return refuse('a reading names its round (64 hex)', 400);
+    const c = this.#contract(rid); if (!c.ok) return c;
+    const rh = toHex(rid);
+    const key = typeof body.key === 'string' ? body.key.toLowerCase() : '';
+    if (!HEX64.test(key) || !c.keys.includes(key)) return refuse('a reading is signed by a key of the round\'s committee');
+    const signature = typeof body.signature === 'string' && HEX128.test(body.signature.toLowerCase()) ? body.signature.toLowerCase() : null;
+    if (!signature) return refuse('a reading carries its 64-byte signature (128 hex)', 400);
+    const bad = checkDayCandles(body.candles, c.dayStartS);
+    if (bad) return refuse(`that reading is not of the day: ${bad}`, 400);
+    const heard = this.#heardOf(rh), list = heard.get(key) || [];
+    if (list.some((x) => x.signature === signature || sameCandles(x.candles, body.candles))) return { ok: true, kept: false };
+    if (list.length >= 2) return { ok: true, kept: false };   // a key that read twice counts for none already
+    if (!verify(fromHex(signature), dayLevelReadingId({ roundId: rid, dayStartS: c.dayStartS, candles: body.candles }), fromHex(key))) return refuse('that reading does not verify');
+    heard.set(key, [...list, { candles: body.candles.map((x) => x.slice()), signature }]);
+    return { ok: true, kept: true };
+  }
+
+  /** This seat's own reading of the round's day: read once, signed once, kept on disk before it is posted. */
+  async ownReading(rid) {
+    const c = this.#contract(rid); if (!c.ok) return c;
+    const rh = toHex(rid);
+    const had = this.#slot(rh, 'mine', this.mine);
+    if (had) return { ok: true, ...had };
+    if (this.now() < c.startMs) return refuse('the day before this round has not ended yet');
+    let got; try { got = await this.readDay(c.dayStartS); } catch (e) { return refuse(`the price sources: ${e.message}`, 503); }
+    const bad = checkDayCandles(got && got.candles, c.dayStartS);
+    if (bad) return refuse(`the price sources: ${bad}`, 503);
+    const id = dayLevelReadingId({ roundId: rid, dayStartS: c.dayStartS, candles: got.candles });
+    const mine = { round: rh, ...this.#sign(id), candles: got.candles, source: got.source || null };
+    if (this.#slot(rh, 'mine', this.mine)) return { ok: true, ...this.#slot(rh, 'mine', this.mine) };   // a beat that read meanwhile
+    this.#keep(rh, 'mine', this.mine, mine);
+    this.#heardOf(rh).set(mine.key, [{ candles: mine.candles, signature: mine.signature }]);
+    return { ok: true, ...mine };
+  }
+
+  /** Who leads the certificate at `now`: the committee's seat 0 until SERVE_AFTER_MS, then the next each LEAD_SLOT_MS. */
+  leaderAt(c, now) {
+    const slot = now < c.startMs + SERVE_AFTER_MS ? 0 : Math.floor((now - c.startMs - SERVE_AFTER_MS) / LEAD_SLOT_MS);
+    return c.keys[slot % c.keys.length];
+  }
+
+  /** The certificate this seat would sign of what it holds, or why not. */
+  #build(rid, c) {
+    const rh = toHex(rid), readings = this.#counted(rh);
+    const s = dayLevelReadingsStand({ roundId: rid, dayStartS: c.dayStartS, readings, committee: c.committee, threshold: c.needed, verify });
+    if (!s.ok) return s;
+    return { ok: true, levelHash: toHex(s.levelHash), readings, id: dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds }) };
+  }
+
+  /** The one certificate id this seat signs for a round: recorded on disk before the signature leaves. Refuses a second. */
+  #signOnce(rh, idHex) {
+    const had = this.#slot(rh, 'signed', this.signed);
+    if (had && had.id !== idHex) return refuse(`this seat signed another day level for that round (certificate ${had.id.slice(0, 16)})`);
+    if (had) return { ok: true, key: had.key, signature: had.signature };   // the same answer again
+    const sig = this.#sign(fromHex(idHex));
+    this.#keep(rh, 'signed', this.signed, { id: idHex, ...sig });
+    return { ok: true, ...sig };
+  }
+
+  /** POST /day-level-sign: { round, certificate: { levelHash, readings } } - this seat's countersignature, or why not. */
+  sign(body) {
+    const rid = roundOf(body);
+    if (!rid) return refuse('an ask names its round (64 hex)', 400);
+    const c = this.#contract(rid); if (!c.ok) return c;
+    const rh = toHex(rid), cert = body.certificate;
+    if (!cert || typeof cert !== 'object') return refuse('an ask carries the certificate', 400);
+    // a key that read the day twice: the leader shows both readings, and they count for none here as there
+    for (const d of Array.isArray(body.doubles) ? body.doubles.slice(0, c.keys.length * 2) : []) if (d && typeof d === 'object') this.reading({ ...d, round: rh });
+    // (1) every reading verifies under a committee key, once per key - and the level is their median
+    const s = dayLevelReadingsStand({ roundId: rid, dayStartS: c.dayStartS, readings: cert.readings, committee: c.committee, threshold: c.needed, verify });
+    if (!s.ok) return refuse(s.why);
+    if (String(cert.levelHash || '').toLowerCase() !== toHex(s.levelHash)) return refuse('that certificate names another level than the median of its readings');
+    // (2) the set holds every reading this seat holds itself (a key that read twice counts for none, here as there)
+    const inSet = new Map(cert.readings.map((x) => [String(x.key).toLowerCase(), String(x.signature).toLowerCase()]));
+    for (const x of this.#counted(rh)) if (inSet.get(x.key) !== x.signature) return refuse(`that set leaves out the reading of ${x.key.slice(0, 16)} this seat holds`);
+    for (const [key, list] of this.#heardOf(rh)) if (list.length > 1 && inSet.has(key)) return refuse(`${key.slice(0, 16)} read the day twice: its reading counts for none`);
+    // (3) it has signed no other certificate for the round
+    const id = dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds });
+    return this.#signOnce(rh, toHex(id));
+  }
+
+  /** POST /day-level-attested: { round, certificate: { levelHash, readings, sigs } } - kept when it stands; the first one only. */
+  hold(body) {
+    const rid = roundOf(body);
+    if (!rid) return refuse('a certificate names its round (64 hex)', 400);
+    const c = this.#contract(rid); if (!c.ok) return c;
+    const rh = toHex(rid);
+    const s = dayLevelStands({ roundId: rid, dayStartS: c.dayStartS, certificate: body.certificate, committee: c.committee, threshold: c.needed, verify });
+    if (!s.ok) return refuse(s.why);
+    const had = this.#slot(rh, 'held', this.held);
+    if (had) return had.levelHash === s.levelHash ? { ok: true, kept: false, levelHash: had.levelHash }
+      : refuse(`this seat holds day level ${had.levelHash.slice(0, 16)} for that round: a different level (${s.levelHash.slice(0, 16)}) is refused`);
+    const cert = body.certificate;
+    const kept = { levelHash: s.levelHash, dayStartS: c.dayStartS, readings: cert.readings.map((x) => ({ key: String(x.key).toLowerCase(), candles: x.candles, signature: String(x.signature).toLowerCase() })),
+      sigs: cert.sigs.filter((x) => x && s.signed.includes(String(x.key).toLowerCase())).map((x) => ({ key: String(x.key).toLowerCase(), signature: String(x.signature).toLowerCase() })) };
+    this.#keep(rh, 'held', this.held, kept);
+    for (const x of kept.readings) this.reading({ round: rh, ...x });   // the readings travel with it
+    return { ok: true, kept: true, levelHash: s.levelHash };
+  }
+
+  /** The attested day level of a round: { levelHash, dayStartS, candles (cents) } once a certificate stood here, else null. */
+  levelHeld(rid) {
+    const k = this.#slot(toHex(rid), 'held', this.held);
+    if (!k) return null;
+    const c = this.#contract(rid);
+    if (!c.ok) return null;
+    const s = dayLevelStands({ roundId: rid, dayStartS: k.dayStartS, certificate: k, committee: c.committee, threshold: c.needed, verify });
+    return s.ok ? { levelHash: s.levelHash, dayStartS: k.dayStartS, candles: s.candles } : null;
+  }
+  /** VOID (ruling 12010 item 2): no attested value by start_time + 3,600 s. */
+  voided(rid, now = this.now()) {
+    const c = this.#contract(rid);
+    return !!c.ok && now >= c.startMs + VOID_AFTER_MS && !this.levelHeld(rid);
+  }
+  /** Whether this seat may take an entry of the round now: entries open at start_time + 600 s, and only once the level is held. */
+  entryOpen(rid, now = this.now()) {
+    const c = this.#contract(rid); if (!c.ok) return c;
+    if (now < c.startMs + ENTRY_OPEN_AFTER_MS) return refuse('the day round takes entries from start_time + 600 s');
+    if (!this.levelHeld(rid)) return refuse(this.voided(rid, now) ? 'the day round is VOID: no attested level by start_time + 3,600 s' : 'this seat does not hold the day\'s attested level yet', 503);
+    return { ok: true };
+  }
+
+  /** GET /day-level?round=: the readings and the certificate this seat holds. */
+  list(roundHex) {
+    if (!HEX64.test(String(roundHex))) return refuse('GET /day-level?round=<id>', 400);
+    const c = this.#contract(fromHex(roundHex)); if (!c.ok) return c;
+    const held = this.#slot(roundHex, 'held', this.held);
+    const readings = [];
+    for (const [key, list] of this.#heardOf(roundHex)) for (const x of list) readings.push({ key, candles: x.candles, signature: x.signature });
+    return { ok: true, round: roundHex, dayStartS: c.dayStartS, readings: readings.sort(byKey), certificate: held ? { levelHash: held.levelHash, readings: held.readings, sigs: held.sigs } : null };
+  }
+
+  async #post(rid, door, body) {
+    return Promise.all(this.peersFor(rid).map(async (base) => {
+      try {
+        const r = await this.fetcher(`${baseOf(base)}/${door}`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
+        return r.ok ? await r.json() : null;
+      } catch { return null; }
+    }));
+  }
+
+  /** As leader: build, sign, collect the threshold, hand it out. */
+  async lead(rid) {
+    const c = this.#contract(rid); if (!c.ok) return c;
+    const rh = toHex(rid);
+    if (this.#slot(rh, 'held', this.held)) return { ok: true, held: true };
+    // every reading the committee holds first (GET /day-level of every seat): a set that leaves out one some seat holds is refused by it
+    if (this.#counted(rh).length < c.keys.length && (await this.catchUp(rid, { all: true })).held) return { ok: true, held: true };
+    const b = this.#build(rid, c); if (!b.ok) return b;
+    const own = this.#signOnce(rh, toHex(b.id)); if (!own.ok) return own;
+    const cert = { levelHash: b.levelHash, readings: b.readings };
+    const doubles = [];
+    for (const [key, list] of this.#heardOf(rh)) if (list.length > 1) for (const x of list.slice(0, 2)) doubles.push({ key, candles: x.candles, signature: x.signature });
+    const got = await this.#post(rid, 'day-level-sign', { round: rh, certificate: cert, ...(doubles.length ? { doubles } : {}) });
+    const sigs = [{ key: own.key, signature: own.signature }, ...got.filter((x) => x && typeof x.key === 'string' && typeof x.signature === 'string').map((x) => ({ key: x.key, signature: x.signature }))];
+    const full = { ...cert, sigs };
+    const kept = this.hold({ round: rh, certificate: full });
+    if (!kept.ok) return kept;
+    await this.#post(rid, 'day-level-attested', { round: rh, certificate: full });
+    return { ok: true, levelHash: b.levelHash, signed: sigs.length };
+  }
+
+  /** A seat without a certificate asks the committee for its readings and certificate (GET /day-level). */
+  async catchUp(rid, { all = false } = {}) {
+    const rh = toHex(rid);
+    for (const base of this.peersFor(rid)) {
+      if (!all && this.#slot(rh, 'held', this.held)) break;
+      try {
+        const r = await this.fetcher(`${baseOf(base)}/day-level?round=${rh}`, { signal: AbortSignal.timeout(10000) });
+        if (!r.ok) continue;
+        const j = await cappedJson(r, FETCH_MAX_BYTES);
+        for (const x of Array.isArray(j.readings) ? j.readings.slice(0, 32) : []) this.reading({ round: rh, ...x });
+        if (j.certificate && !this.#slot(rh, 'held', this.held) && this.hold({ round: rh, certificate: j.certificate }).ok && !all) return { ok: true, held: true };
+      } catch { /* that seat is down or slow */ }
+    }
+    return { ok: true, held: !!this.#slot(rh, 'held', this.held) };
+  }
+
+  /** One beat: for each open day round whose day has ended, this seat's reading (once), its lead when it is its turn, catch-up. */
+  async beat() {
+    const now = this.now(), me = this.#me(), out = [];
+    for (const r of this.round.openRounds ? this.round.openRounds() : []) {
+      const rid = r.roundId instanceof Uint8Array ? r.roundId : fromHex(String(r.roundId));
+      const c = this.#contract(rid);
+      if (!c.ok || !c.keys.includes(me) || now < c.startMs || now >= c.startMs + VOID_AFTER_MS) continue;
+      const rh = toHex(rid);
+      if (this.#slot(rh, 'held', this.held)) continue;
+      const last = this.asked.get(rh) || 0;
+      if (!this.#slot(rh, 'mine', this.mine) && now - last >= ASK_EVERY_MS) {
+        this.asked.set(rh, now);
+        const mine = await this.ownReading(rid);
+        out.push(['reading', mine.ok ? { ok: true } : mine]);
+        if (mine.ok) { const { ok, source, ...body } = mine; await this.#post(rid, 'day-level-reading', body); }
+      }
+      const heard = this.#counted(rh).length;
+      if (this.leaderAt(c, now) === me && (heard === c.keys.length || now >= c.startMs + SERVE_AFTER_MS)) out.push(['lead', await this.lead(rid)]);
+      else if (now >= c.startMs + SERVE_AFTER_MS && now - (this.asked.get(`${rh}:ask`) || 0) >= ASK_EVERY_MS) {
+        this.asked.set(`${rh}:ask`, now);
+        out.push(['catch-up', await this.catchUp(rid)]);
+      }
+    }
+    return out;
+  }
+}
