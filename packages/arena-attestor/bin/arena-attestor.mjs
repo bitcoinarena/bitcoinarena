@@ -81,6 +81,7 @@ const keepSamples = () => {
   } catch (e) { console.error(`[attestor] the readings were not kept on disk: ${e.message}`); }
 };
 const words = new Map();               // round hex -> this attestor's word (or { none: why })
+const wordsPosted = new Set();         // `${round}|${seat}|${signature}`: this word taken by that seat (kanban #3971)
 const posted = new Map();              // round hex -> Set of seats that hold its attestation
 // A SEAT THAT HOLDS NO SUCH ROUND (2026-10-20 "Also fix this" - measured: the test host-only rounds went to the 7 second-host seats every
 // 5 s, 7,834 refusals "404 this node holds no such round" in attestor A's log): asked again only after NO_ROUND_RETRY_MS, logged once
@@ -398,11 +399,24 @@ const handleRound = async (r) => {
   const held = posted.get(r.id) || new Set();
   const absent = noRound.get(r.id) || new Map();
   if (SEATS.every((seat) => held.has(seat) || (absent.get(seat) || 0) > Date.now())) return;
+  // THE ATTESTORS MEET THROUGH THE ROUND'S SEATS (ruling 12044 on kanban #3971, §25A.5): this word posted to every seat of the round (POST
+  // /attestation-word - a seat takes it only signed by a key the manifest pins, and hands it on to the round's other seats), the others' read
+  // there (GET /attestation-word `words`); --peers is only a hint beside them. No attestor needs another's address.
+  const wordText = JSON.stringify(wordToJson(mine));
+  const fromSeats = await Promise.all(SEATS.map(async (seat) => {
+    if (!wordsPosted.has(`${r.id}|${seat}|${mine.signature}`)) {
+      try { const x = await fetch(`${seat}/attestation-word?round=${r.id}`, { method: 'POST', body: wordText, headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(5000) });
+        if (x.status === 200 || x.status === 201) wordsPosted.add(`${r.id}|${seat}|${mine.signature}`); } catch { /* the next tick */ }
+    }
+    try { const x = await fetch(`${seat}/attestation-word?round=${r.id}`, { signal: AbortSignal.timeout(5000) }); if (!x.ok) return [];
+      const j = await cappedJson(x, WORD_ANSWER_BYTES); return Array.isArray(j && j.words) ? j.words.slice(0, 64).map(wordFromJson).filter(Boolean) : []; } catch { return []; }
+  }));
+  if (wordsPosted.size > 20000) wordsPosted.clear();
   // THE OTHER ATTESTORS' WORDS, and the attestation once the threshold of them sign one body
   const theirs = await Promise.all(PEERS.map(async (p) => {
     try { const x = await fetch(`${p}/attestation?round=${r.id}`, { signal: AbortSignal.timeout(5000) }); return x.ok ? wordFromJson(await cappedJson(x, WORD_ANSWER_BYTES)) : null; } catch { return null; }
   }));
-  const all = [mine, ...theirs.filter(Boolean)];
+  const all = [mine, ...theirs.filter(Boolean), ...fromSeats.flat()];
   // kanban #2635 (bypass of #1487): by the attestors of the version the round's contract names - a key that version dropped is no
   // signer of its rounds, its valid word left out; the --attestors / --threshold flags only for a market whose manifest was not read
   const att = combine(all, { attestors: ATTESTORS, threshold: THRESHOLD, manifest: manifestsById.get(c.gameId) || null });
