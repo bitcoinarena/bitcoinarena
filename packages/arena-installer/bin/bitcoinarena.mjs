@@ -61,7 +61,8 @@ const latestFor = async (own) => {
   if (!f) return { latest: null, newer: false, why: `this node follows no release publisher. ${NO_PUBLISHER_SENTENCE}` };
   const url = f.id === BITCOIN_ARENA_ID ? source.url : (f.sources[0] || '');
   const key = `${f.id}:${f.keyset.seq}:${url}`;
-  if (!readers.has(key)) readers.set(key, latestReleaseReader({ url, verify: (b, sg) => sumsSigned(b, sg, null, offerKeyset(f)), ttlMs: SERVICE_TTL_MS }));   // kanban #765: the service's checks each read
+  // kanban #3971 (spec §25A.6): every source the publisher names, read at once, the newest signed one taken
+  if (!readers.has(key)) readers.set(key, latestReleaseReader({ url, urls: f.id === BITCOIN_ARENA_ID ? [] : f.sources.slice(1), verify: (b, sg) => sumsSigned(b, sg, null, offerKeyset(f)), ttlMs: SERVICE_TTL_MS }));   // kanban #765: the service's checks each read
   return readers.get(key).read(own);
 };
 const code = await main(rest, { home: home || defaultHome(), name, log, deps: { latest: latestFor } });

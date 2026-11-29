@@ -554,7 +554,7 @@ test('kanban #1126: a publication in no block and no mempool is sent again, pare
   assert.deepEqual([w2.did.sent.filter((x) => x === pub.txid), sent2], [[], []]);
 });
 
-test('kanban #1126: the Esplora sender tries mempool.space, then blockstream.info, and benches a base that does not answer', async () => {
+test('kanban #1126, #3971: the Esplora sender sends to every base (spec §25A.6 "broadcast goes to all"); a base that does not answer does not stop the others', async () => {
   const asked = [];
   let t = 0;
   const send = esploraSender({ bases: ['https://a/api', 'https://b/api'], now: () => t, fetchFn: async (url, o) => {
@@ -565,7 +565,7 @@ test('kanban #1126: the Esplora sender tries mempool.space, then blockstream.inf
   const r = await send('0200');
   assert.deepEqual([r.ok, r.status, r.base], [true, 200, 'https://b/api']);
   await send('0200');
-  assert.deepEqual(asked, ['https://a/api/tx', 'https://b/api/tx', 'https://b/api/tx'], 'a benched base is asked last');
+  assert.deepEqual(asked, ['https://a/api/tx', 'https://b/api/tx', 'https://a/api/tx', 'https://b/api/tx'], 'every base is sent every transaction');
 });
 
 // kanban #3970 (§25A.4): a day posted from a manifest's duty template writes exactly its shape - its round, its entry, how many a day - and

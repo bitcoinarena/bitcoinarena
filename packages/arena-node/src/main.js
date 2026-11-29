@@ -43,7 +43,7 @@ import { TESTNET4_DONATION_SET_KEYS } from '../../arena-protocol/src/testnet4-do
 import { openStore } from './store.js';
 import { tipHeaderView } from './tip-view.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
-import { bitcoindRpc, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
+import { bitcoindRpc, chainSources, blocksOver, blockCache, censusWithFreshHashes, viewWithFreshHashes, blockOfHash, blockBytesOf } from './chain-rpc.js';
 import { openArenaIndex, syncArenaIndex, indexServesCensus, displayHash } from './arena-index.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { chainBeacon } from './beacon-source.js';
@@ -101,6 +101,9 @@ if (Boolean(url) !== Boolean(cookiePath)) {
   console.error('ARENA_BITCOIND_URL and ARENA_BITCOIND_COOKIE go together: set both, or neither');
   process.exit(2);
 }
+// THE CHAIN AS A LIST (kanban #3971, spec §25A.6): ARENA_BITCOIND_URL may name several sources, the operator's own Bitcoin Core first; reads
+// fall through them (chain-rpc.js chainSources). The wallet and the guardian are the FIRST source's alone: a wallet is the operator's own
+const ownChain = chainSources(url, cookiePath)[0] || { url: '', cookiePath: '' };
 
 // LIGHTNING COMES FROM FOUR SETTINGS, ALL OR NONE - ARENA_LNCLI, ARENA_LND_DIR, ARENA_LND_RPC,
 // ARENA_LND_NETWORK - parsed in `node-start.js` (lightningFromEnv). It is used to READ an invoice (what the federation's
@@ -760,7 +763,7 @@ if (url) {
     const { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } = await import('../../arena-protocol/src/genesis-ids.js');
     const net = process.env.ARENA_DONATION_NETWORK;
     const nid = net === 'testnet4' ? NETWORK_ID_TESTNET4 : net === 'regtest' ? NETWORK_ID_REGTEST : null;
-    options.duty = createDutyPoster({ call, walletCall: (name) => bitcoindRpc({ url: `${url.replace(/\/+$/, '')}/wallet/${encodeURIComponent(name)}`, cookiePath }),
+    options.duty = createDutyPoster({ call, walletCall: (name) => bitcoindRpc({ url: `${ownChain.url.replace(/\/+$/, '')}/wallet/${encodeURIComponent(name)}`, cookiePath: ownChain.cookiePath }),
       networkIdHex: () => (nid ? toHexMain(nid) : null),
       // THE CENSUS AT A HEIGHT AS EVERY NODE DERIVES IT (the ballot's, the founding's), not held back by another view's failed block read
       censusEntriesAt: async (networkIdHex, height) => {
@@ -806,7 +809,7 @@ if (url) {
           try { return blockBytesOf(await blockOfHash(call, hash, { cache: blocksKept })); } catch (e) { blocksFailedAtMs = Date.now(); throw e; }
         }, censusEntriesAt, censusNamedAt, verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } },
         log: (l) => console.log(l) });
-      const wallets = (name) => bitcoindRpc({ url: `${url.replace(/\/+$/, '')}/wallet/${encodeURIComponent(name)}`, cookiePath });
+      const wallets = (name) => bitcoindRpc({ url: `${ownChain.url.replace(/\/+$/, '')}/wallet/${encodeURIComponent(name)}`, cookiePath: ownChain.cookiePath });
       // THE CENSUS OF A KEY, AS EVIDENCE A PAGE CHECKS (kanban #1048): each read a whole census' proofs, so the last few are kept, by height and that height's block
       const evidenceKept = new Map();
       const censusEvidenceAt = async (height) => {
@@ -849,7 +852,7 @@ if (tlsFiles) {
 }
 // THE GUARDIAN'S OWN BITCOIN CORE (kanban #635): while an installer node reads the chain through its Electrum bridge (its Bitcoin Core
 // still syncing), its guardian reads that Core directly - ARENA_GUARDIAN_BITCOIND_URL / _COOKIE, else the node's own chain
-const gUrl = process.env.ARENA_GUARDIAN_BITCOIND_URL || url, gCookie = process.env.ARENA_GUARDIAN_BITCOIND_COOKIE || cookiePath;
+const gUrl = process.env.ARENA_GUARDIAN_BITCOIND_URL || ownChain.url, gCookie = process.env.ARENA_GUARDIAN_BITCOIND_COOKIE || ownChain.cookiePath;
 const node = await startNode({ db, path }, options,
   { bitcoindUrl: gUrl, cookiePath: gCookie, call: gUrl ? bitcoindRpc({ url: gUrl, cookiePath: gCookie }) : null });
 // AND STOPS WITH IT: a signal closes the node, and its close() stops its guardian - never one without the other.

@@ -56,7 +56,7 @@ import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bon
 import { createReachSelf } from './reach-self.js';   // kanban #3932
 import { stepDecision } from './auto-step-out.js';   // kanban #3932
 import { addressRefusal, guardianEndpointRefusal } from './address-rules.js';   // kanban #3887
-import { latestReleaseReader } from './release-latest.js';
+import { latestReleaseReader, latestUrlFrom } from './release-latest.js';
 import { bootstrapHints, BOOTSTRAP_FORMAT } from './bootstrap-hints.js';
 import { appBundle, isHtml, PAGE_HASHES_FILE } from './app-bundle.js';
 import { createGatewayWatch } from './gateway-watch.js';
@@ -6319,7 +6319,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!f) return { checkedMs: Date.now(), latest: null, newer: false, why: `this node follows no release publisher. ${pubs.NO_PUBLISHER_SENTENCE}` };
     const url = f.id === pubs.BITCOIN_ARENA_ID ? undefined : (f.sources[0] || '');
     const key = `${f.id}:${f.keyset.seq}:${url ?? ''}`;
-    if (!latestReaders.has(key)) latestReaders.set(key, latestReleaseReader({ ...(url === undefined ? {} : { url }), verify: (b, sg) => verify(b, sg, null, pubs.offerKeyset(f)) }));
+    // THE CHANNEL IS A LIST (kanban #3971, spec §25A.6): every source the publisher names, and - only when none of them verified - other
+    // census nodes' GET /release/latest.json (a test channel is never replaced by the production copies the nodes hold)
+    const more = (url === undefined && latestUrlFrom().why !== null) ? null : async () => networkSeats().map((u) => `${baseOf(u)}/release/latest.json`);
+    if (!latestReaders.has(key)) latestReaders.set(key, latestReleaseReader({ ...(url === undefined ? {} : { url }), urls: url === undefined ? [] : f.sources.slice(1), more,
+      verify: (b, sg) => verify(b, sg, null, pubs.offerKeyset(f)) }));
     const r = await latestReaders.get(key).read(own);
     return { ...r, publisher: { id: f.id, name: f.name } };
   };
