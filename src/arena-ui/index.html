@@ -9714,7 +9714,41 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           d.head.appendChild(st);
         } catch (e) { console.log('[arena] the client frame could not be made to scroll: ' + (e && e.message ? e.message : e)); }
         if (game.kind === 'market' || game.name === 'btc-updown-15m') expectedLine(frame);
+        if (game.manifest && game.manifest.resultType === 3) aloneCalm(frame);
       });
+      // ALONE AT THE TABLE, NOTHING PICKED: YOUR MOVE STARTS THE ROUND (kanban #4032, feedback #624 2026-11-29 on UI 765: "You are alone in this round -
+      // Waiting for other players..." for 9 min at a paid 100 sat table, the Pick countdown jumping 0:10 -> 0:02 and back, never reaching 0): the table
+      // opens a new round every 8 s, and nobody comes before this player picks - the opponent (the Test bot) is called by the tap. While the client
+      // shows this tab alone with its move buttons open, its presence line says that the move starts the round and nothing is staked without one, and
+      // the countdown of rounds that turn over by themselves is not drawn; a tap brings the clock back with the round it went into. The client's bytes
+      // and its manifest hash are unchanged.
+      function aloneCalm(fr) {
+        let d = null; try { d = fr.contentDocument; } catch (e) { d = null; }
+        if (!d || !d.head || !d.body || d.getElementById('arena-alone-style')) return;
+        const st = d.createElement('style'); st.id = 'arena-alone-style';
+        st.textContent = 'small.arena-alone-note{display:none}'
+          + 'body[data-arena-alone-idle] .presence.alone small:not(.arena-alone-note){display:none!important}'
+          + 'body[data-arena-alone-idle] .presence.alone small.arena-alone-note{display:block}'
+          + 'body[data-arena-alone-idle] .clock{visibility:hidden!important}';
+        d.head.appendChild(st);
+        const words = () => 'Your move starts the round: '
+          + (window.ARENA_OPPONENT_URL && typeof window.ARENA_BOTS_ON === 'function' && window.ARENA_BOTS_ON() ? 'pick one and an opponent joins.' : 'pick one, and another player picks in the same round.')
+          + ' No move, no stake.';
+        const look = () => {
+          const alone = d.querySelector('.presence.alone');
+          const idle = !!(alone && d.querySelector('.moves button:not([disabled])'));
+          if (idle) {
+            const box = alone.querySelector('small') && alone.querySelector('small').parentNode;
+            let note = box && box.querySelector('small.arena-alone-note');
+            if (box && !note) { note = d.createElement('small'); note.className = 'arena-alone-note'; box.appendChild(note); }
+            const w = words(); if (note && note.textContent !== w) note.textContent = w;
+          }
+          if (d.body.hasAttribute('data-arena-alone-idle') !== idle) d.body.toggleAttribute('data-arena-alone-idle', idle);
+        };
+        look();
+        try { new (fr.contentWindow.MutationObserver || MutationObserver)(look).observe(d.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'class'] }); }
+        catch (e) { setInterval(look, 250); }
+      }
       // WHEN THE NEXT ROUND COMES (2026-10-20: "Add an estimated message to markets when it's currently no rounds but a new round is
       // expected at a specific time or blocks"): under the client's "No window is open on these nodes right now." the page says when the
       // next window opens - a listed one, else one its publisher put on chain (window.ARENA_EXPECTED) - and, while the grid waits for its
