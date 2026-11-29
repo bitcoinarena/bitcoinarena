@@ -23,14 +23,15 @@
 import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS } from '../../arena-protocol/src/constants.js';   // #1399, #1486
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';   // #1399
 import { join } from 'node:path';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeManifest, gameIdOf, roundFitsManifest } from '../../arena-protocol/src/manifest.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 // kanban #3090/#3093
 import { peerEndpointRefusal } from './address-book.js';
-import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP } from '../../arena-protocol/src/duty.js';
+import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS } from '../../arena-protocol/src/duty.js';
+import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, isGridSeries } from '../../arena-protocol/src/series.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
@@ -251,6 +252,57 @@ export function posterOf({ series, templateOf, order }) {
 }
 
 /**
+ * THE FAMILIES POSTED FROM THEIR MANIFESTS' DUTY TEMPLATES (§25A.4, kanban #3970): "The duty poster's game list is the listed games ... not
+ * DUTY_APPS." From the catalog this node hosts (`catalog`, catalogOf's), every family - a game name under one developer key - one of whose
+ * versions carries a duty template, one entry per shape: the legacy apps' (`legacy`: { app: { name, dev } }) shape 0 stays their own day
+ * (`<app>`, item `<app>-day`: one posting a day, the absence proofs' items, at 40 or below as #3921 decides), their further shapes `<app>-s<i>`;
+ * every other family `t-<name>-<dev 16 hex>` (and `-s<i>`). Whether a version is listed is read at the day's census (pickTemplateVersion).
+ * -> Map key -> { name, dev, shapeIndex, item }
+ */
+export function templateFamilies(catalog, legacy = {}) {
+  const out = new Map();
+  const shapes = new Map();   // `${dev}|${name}` -> the most shapes any version names
+  for (const g of (catalog || new Map()).values()) {
+    const n = g.manifest && Array.isArray(g.manifest.duty) ? g.manifest.duty.length : 0;
+    if (!n) continue;
+    const k = `${g.dev}|${g.name}`;
+    shapes.set(k, Math.max(shapes.get(k) || 0, n));
+  }
+  for (const [k, n] of shapes) {
+    const [dev, name] = [k.slice(0, k.indexOf('|')), k.slice(k.indexOf('|') + 1)];
+    const app = Object.keys(legacy).find((a) => legacy[a] && legacy[a].name === name && legacy[a].dev === dev);
+    const base = app || `t-${String(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)}-${dev.slice(0, 16)}`;
+    for (let i = app ? 1 : 0; i < n; i++) {
+      const key = i ? `${base}-s${i}` : base;
+      out.set(key, { name, dev, shapeIndex: i, item: app ? `${app}-day-s${i}` : i ? `${base}-day-s${i}` : `${base}-day` });
+    }
+  }
+  return out;
+}
+
+/**
+ * ON-DEMAND TABLES ARE A DUTY TOO (§25A.4, kanban #3970): "POST /h2h-want is taken by every node; the node on duty for that slot (rank 1, then
+ * the next rank after 30 s) publishes the table. No keeper answers it from one machine." Whether this node publishes one now for a table
+ * family: `rank` its 0-based rank in today's duty order, `wantAtMs` the newest want of any version of the family any census seat said,
+ * `covering` the on-demand series of the family known (announced or held: { announcedAtMs, lastCloseMs }), `lastOwnMs` when this node last
+ * published one. -> { due, why }
+ */
+export const WANT_FRESH_MS = 3 * 60000;
+export const WANT_RANK_STEP_MS = 30000;
+export function wantDue({ nowMs, rank, wantAtMs, covering = [], lastOwnMs = 0, aheadMs, maxRank = DUTY_PROOF_RANKS }) {
+  if (!(rank >= 0)) return { due: false, why: 'this node is not in today\'s duty order' };
+  if (rank >= maxRank) return { due: false, why: `rank ${rank + 1}: only the first ${maxRank} of today's duty order answer a want` };
+  if (!(wantAtMs > 0) || nowMs - wantAtMs > WANT_FRESH_MS) return { due: false, why: 'no want in the last 3 min' };
+  if (nowMs - wantAtMs < rank * WANT_RANK_STEP_MS) return { due: false, why: `rank ${rank + 1} waits ${Math.ceil((rank * WANT_RANK_STEP_MS - (nowMs - wantAtMs)) / 1000)} s` };
+  if (nowMs - lastOwnMs < WANT_FRESH_MS) return { due: false, why: 'this node published one for it within 3 min' };
+  const after = covering.find((c) => Number(c.announcedAtMs) >= wantAtMs && Number(c.lastCloseMs) > nowMs);
+  if (after) return { due: false, why: 'a table was published for this want already' };
+  const ahead = covering.find((c) => Number(c.lastCloseMs) > nowMs + aheadMs);
+  if (ahead) return { due: false, why: `an on-demand table already runs to ${new Date(Number(ahead.lastCloseMs)).toISOString()}` };
+  return { due: true, why: null };
+}
+
+/**
  * THE NODE'S ROUND POSTER. Handed in by main.js:
  *   call                      the node's bitcoind RPC;  walletCall(name) the same bitcoind's wallet RPC
  *   networkIdHex()            the chain's network id (hex), null while unknown
@@ -270,6 +322,11 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
   const setting = dutySetting(env.ARENA_DUTY_POST);
   const feeRate = Number(env.ARENA_DUTY_FEE_RATE || 0.1), maxFeeRate = Number(env.ARENA_DUTY_MAX_FEE_RATE || 1);
   const apps = String(env.ARENA_DUTY_APPS || DUTY_APPS.join(',')).split(',').map((x) => x.trim()).filter((x) => DUTY_APPS.includes(x));
+  // THE FAMILIES POSTED FROM THEIR TEMPLATES (kanban #3970), read with the catalog each pass; ARENA_DUTY_TEMPLATES=0 posts none of them
+  const templatesOn = env.ARENA_DUTY_TEMPLATES !== '0';
+  let fams = new Map();
+  const nameOf = (game) => guard.DUTY_APP_NAMES[game] || (fams.get(game) || {}).name;
+  const games = () => [...apps, ...fams.keys()];
   const say = (o) => log(`[duty] ${JSON.stringify({ at: new Date(now()).toISOString(), ...o })}`);
   let seat = null, timer = null, busy = false;
   let wallet = { canPay: false, wallet: null, confirmedSats: null, why: 'not read yet' };
@@ -342,13 +399,17 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       const cat = guard.catalogOf([await seatJson(`${own}/games`)], { decode: decodeManifest, idOf: gameIdOf });
       const out = {};
       for (const [game, name] of Object.entries(guard.DUTY_APP_NAMES)) { const g = [...cat.values()].find((x) => x.name === name); if (g) out[game] = g.dev; }
+      // a legacy app this node posts (ARENA_DUTY_APPS) keeps its template's shape 0 as its own day; one it does not post is a family like any other
+      const legacy = Object.fromEntries(Object.entries(out).filter(([a]) => apps.includes(a)).map(([a, d]) => [a, { name: guard.DUTY_APP_NAMES[a], dev: d }]));
+      fams = templatesOn ? templateFamilies(cat, legacy) : new Map();
+      for (const [k, f] of fams) out[k] = f.dev;
       devOf = out;
     } catch { /* the last */ }
   };
   // THE DAY'S TEMPLATE AND THE CONTRACT A CENSUS IS READ WITH, per app (the game's own held shape)
   const familyOf = async (game, gb) => {
     const cat = (await gb.seatCatalog().catch(() => null)) || new Map();
-    return new Set([...cat.values()].filter((g) => g.name === guard.DUTY_APP_NAMES[game] && (!devOf[game] || g.dev === devOf[game])).map((g) => g.id));
+    return new Set([...cat.values()].filter((g) => g.name === nameOf(game) && (!devOf[game] || g.dev === devOf[game])).map((g) => g.id));
   };
   // A TEMPLATE THE SEATS' MANIFESTS TAKE (kanban #3380): checked against the last catalog read (catalogKept), not judged without one
   let catalogKept = null;
@@ -369,6 +430,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       ballot: seat && typeof seat.ballotFor === 'function' ? seat.ballotFor({ ...t.contract, ...kind.fields }) : null });
     if (!named.ok) { say({ dutyDay: 'CONFIG NOT KNOWN', game, why: named.why }); return { ok: false, why: named.why }; }
     kind = { ...kind, fields: { ...kind.fields, configHash: named.configHash } };
+    // A REPLAYED GAME FROM ITS TEMPLATE (kanban #3970): the day's min_score raised to the least its manifest takes, its run held under the longest
+    if (Number.isFinite(base.minScoreAtLeast) && !(Number(kind.fields.minScore ?? t.contract.minScore ?? 0) >= base.minScoreAtLeast)) kind = { ...kind, fields: { ...kind.fields, minScore: base.minScoreAtLeast } };
+    if (base.runTicksMax > 0 && Number(kind.fields.blockTicks ?? t.contract.blockTicks ?? 0) > base.runTicksMax) kind = { ...kind, fields: { ...kind.fields, blockTicks: base.runTicksMax } };
     // AND ONLY A CONFIG THE CORE RUNS IS POSTED (kanban #3380): a day the seats refuse is no day, and it would take an emergency's place
     { const cat = await gridBaseOf().seatCatalog().catch(() => null);
       const day = { ...t.contract, ...kind.fields, protocolVersion: Math.max(Number(t.contract.protocolVersion || 0), Number((kind.base && kind.base.requiredProtocol) || 0)) };
@@ -393,6 +457,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         return capitalListing(all.entries, v);
       } });
     if (picked.why) say({ dutyDay: 'PROTOCOL FLOOR NOT DRAWABLE', game, posts: picked.version, why: picked.why });
+    // A TEMPLATE DAY IS 2.0's (kanban #3921, #3970): never written at 40 where the census does not take 40 - nothing posted, said
+    if (base.template && picked.why) return { ok: false, why: `nothing posted: ${picked.why}` };
     const protocolVersion = picked.version;
     const contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
     let census = await censusFor({ ...contract, ...kind.fields });
@@ -442,13 +508,21 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     const own = self();
     const named = String(env.ARENA_DUTY_FEDERATIONS || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[0-9a-f]{64}$/.test(x) && takesNewRounds(x));
     // THE FEDERATIONS THE LAST THREE DAYS' GRIDS OF THE DUTY'S APPS NAMED, as this node holds them
-    const fams = new Set(); for (const g of apps) for (const id of (await familyOf(g, gridBaseOf()))) fams.add(id);
+    const ids = new Set(); for (const g of games()) for (const id of (await familyOf(g, gridBaseOf()))) ids.add(id);
     const since = BigInt(now() - 3 * 86400000);
-    const played = [...new Set(seat.heldTemplates().filter((t) => t && isGridSeries(t) && t.gameId && fams.has(toHex(t.gameId)) && BigInt(t.startTimeMs) >= since
+    const played = [...new Set(seat.heldTemplates().filter((t) => t && isGridSeries(t) && t.gameId && ids.has(toHex(t.gameId)) && BigInt(t.startTimeMs) >= since
       && t.federationId instanceof Uint8Array && takesNewRounds(t.federationId)).map((t) => toHex(t.federationId)))];
     return planFederations((await seatJson(`${own}/federations`)).federations || [], { named, played }).filter((f) => takesNewRounds(f));   // B's successor list and the OPEN fallback too (kanban #807)
   };
 
+  // A DAY OF RPS NAMES THE HEAD-TO-HEAD WINDOW (§13A, RULED 2026-11-10, kanban #1398): every seat takes it from audit36 on, and the day's duty
+  // node posts it - the template otherwise carries the 600 s of the last day forward for good. Audit 5 (#1399): a regtest's is 5 s (60 s there is
+  // refused by every regtest seat), and ARENA_H2H_WINDOW=0 names 600 s outright (an empty override let a held 60 s template carry on)
+  // OFF UNTIL OTHER NODES AUDIT THE RESULT (the owner 2026-11-10 ~07:20Z: "When the objection window is just 60 seconds, some other node need to
+  // check audit the result not just the 5 of 7"): only with ARENA_H2H_WINDOW=1; otherwise an RPS day names 600 s outright, whatever its template held
+  // AND EVERY TABLE GAME POSTED FROM ITS TEMPLATE (kanban #3970): the same window, whatever its name
+  const extraOf = (g, b) => (g !== 'rps' && !(b && b.template && b.template.kind === DUTY_KIND.TABLE_GRID) ? {} : env.ARENA_H2H_WINDOW !== '1' ? { objectionWindowMs: OBJECTION_WINDOW_MS }
+    : { objectionWindowMs: networkIdHex() === toHex(NETWORK_ID_REGTEST) ? OBJECTION_WINDOW_H2H_REGTEST_MS : OBJECTION_WINDOW_H2H_MS });
   // TWO ENGINES PER APP: the day's primary grid (rank 1) and its backup (rank 2, duty.js) - the backup never from the node that posted the primary
   const engineFor = (game, gb, role = 'primary') => {
     const key = role === 'backup' ? `${game}:backup` : game;
@@ -457,14 +531,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     // THE ITEM'S NAME IS THE PROTOCOL'S (`<app>-day`, duty.js DUTY_PROOF_ITEMS, kanban #727): only a posting marked with a duty item is an
     // absence proof's round at the seats and the client. An item named otherwise (ARENA_DUTY_ITEM_<APP>) posts rounds that are played but
     // prove nothing.
-    const e = createDayDuty({ game, role, item: String(env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`] || `${game}-day`), networkId: fromHex(nid),
-      // A DAY OF RPS NAMES THE HEAD-TO-HEAD WINDOW (§13A, RULED 2026-11-10, kanban #1398): every seat takes it from audit36 on, and the day's duty
-      // node posts it - the template otherwise carries the 600 s of the last day forward for good. Audit 5 (#1399): a regtest's is 5 s (60 s there is
-      // refused by every regtest seat), and ARENA_H2H_WINDOW=0 names 600 s outright (an empty override let a held 60 s template carry on)
-      // OFF UNTIL OTHER NODES AUDIT THE RESULT (the owner 2026-11-10 ~07:20Z: "When the objection window is just 60 seconds, some other node need to
-      // check audit the result not just the 5 of 7"): only with ARENA_H2H_WINDOW=1; otherwise an RPS day names 600 s outright, whatever its template held
-      extraFields: (g) => (g !== 'rps' ? {} : env.ARENA_H2H_WINDOW !== '1' ? { objectionWindowMs: OBJECTION_WINDOW_MS }
-        : { objectionWindowMs: nid === toHex(NETWORK_ID_REGTEST) ? OBJECTION_WINDOW_H2H_REGTEST_MS : OBJECTION_WINDOW_H2H_MS }),
+    const fam = fams.get(game);
+    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+      extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),
       chain: { view: chainView, widen, censusEntriesAt: async (h) => { const es = await censusEntriesAt(nid, h); remember(es); return es || null; }, seatUrls },
@@ -530,7 +599,95 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     contractAt: (game, h) => contractAt(game, h), catalogSeats: seatUrls, chainSeats: seatUrls, localCount: 1, devOf: new Proxy({}, { get: (_, k) => devOf[k] }),
     cores: new Proxy({}, { get: (_, k) => { const t = templates.get(k); return t && t.from === 'held' && t.contract.simCoreHash && toHex(t.contract.simCoreHash) !== '0'.repeat(64) ? toHex(t.contract.simCoreHash) : undefined; } }),
     rpsBase: RPS_TICKS, donationSetAt: (h) => seat.donationSetAt(fromHex(networkIdHex()), h),
+    // kanban #3970: the families of the templates, and whether 40 may be written at a census (#3921: 80 % of the capital, read at 27)
+    templateOf: (k) => (DUTY_APPS.includes(k) ? null : fams.get(k) || null),
+    capitalAt: async (game, h) => capitalListing((await censusFor({ ...contractAt(game, h), protocolVersion: 27 })).entries, TWO_ZERO_VERSION),
     decode: decodeManifest, idOf: gameIdOf, blockHashOf, fetchFn, say, now }));
+
+  // ON-DEMAND TABLES (§25A.4, kanban #3970): POST /h2h-want is said at any node; the first DUTY_PROOF_RANKS nodes of today's duty order read the
+  // wants of the census seats and the one whose turn it is (wantDue: rank 1 at once, each next 30 s later) publishes one short table per stake
+  // of the family's template, in the first federation the day names - the keeper (run-testnet4-paid.mjs PAID_RPS_GRID) retired. Its series
+  // lines go to the seats once the publication is in a block. Kept in <dir>/h2h-want.json.
+  const wantFile = join(dir, 'h2h-want.json');
+  let onDemand = []; try { onDemand = JSON.parse(readFileSync(wantFile, 'utf8')).published || []; } catch { onDemand = []; }
+  const keepWants = () => { try { mkdirSync(dir, { recursive: true }); writeFileSync(wantFile, JSON.stringify({ published: onDemand.slice(-200) }, null, 1) + '\n'); } catch (e) { say({ h2hWant: 'not kept', why: e.message }); } };
+  const wantSaid = {};
+  const WANT_SLOTS = Number(env.ARENA_H2H_WANT_SLOTS) > 0 ? Number(env.ARENA_H2H_WANT_SLOTS) : 30;
+  const WANT_AHEAD_MS = Number(env.ARENA_H2H_WANT_AHEAD_MS) > 0 ? Number(env.ARENA_H2H_WANT_AHEAD_MS) : 100 * 60000;
+  const WANT_LEAD_MS = Number(env.ARENA_H2H_WANT_COMMITTEE_LEAD_MS) > 0 ? Number(env.ARENA_H2H_WANT_COMMITTEE_LEAD_MS) : 45 * 60000;
+  const WANT_SEED_WAIT_MS = Number(env.ARENA_H2H_WANT_SEED_WAIT_MS) >= 0 && env.ARENA_H2H_WANT_SEED_WAIT_MS !== undefined ? Number(env.ARENA_H2H_WANT_SEED_WAIT_MS) : 140 * 60000;
+  // a family's shape is a table grid when a version of it the catalog holds names one at the family's shape index
+  const isTableFamily = (game) => {
+    const f = fams.get(game), name = nameOf(game), dev = devOf[game], i = f ? f.shapeIndex : 0;
+    return [...((catalogKept || new Map()).values())].some((g) => g.name === name && g.dev === dev && g.manifest && Array.isArray(g.manifest.duty)
+      && g.manifest.duty[i] && g.manifest.duty[i].kind === DUTY_KIND.TABLE_GRID);
+  };
+  const readWants = async () => {
+    const got = new Map();
+    const urls = (await seatUrls()).slice(0, 16);
+    await Promise.all(urls.map(async (u) => {
+      try { const w = (await seatJson(`${u}/h2h-want`, 5000, PEER_LISTING_BYTES)).wants || {};
+        for (const [g, at] of Object.entries(w)) { const id = String(g).toLowerCase(); const ms = Number(at); if (/^[0-9a-f]{64}$/.test(id) && Number.isFinite(ms) && ms <= now() + 60000) got.set(id, Math.max(got.get(id) || 0, ms)); } } catch { /* that seat says nothing */ }
+    }));
+    return got;
+  };
+  const postConfirmed = async () => {
+    let changed = false;
+    for (const x of onDemand) {
+      if (x.posted || Number(x.lastCloseMs) < now()) continue;
+      let conf = 0; try { conf = Number((await walletCall(wallet.wallet || '')('gettransaction', [x.txid])).confirmations) || 0; } catch { conf = 0; }
+      if (conf < 1) continue;
+      let all = true;
+      for (const line of x.lines || []) { const r = await postSeries(line).catch(() => null); if (!r || !(r.took > 0)) all = false; }
+      if (all) { x.posted = true; changed = true; say({ h2hWant: 'posted', game: x.game, txid: x.txid.slice(0, 16) }); }
+    }
+    if (changed) keepWants();
+  };
+  const wantPass = async () => {
+    await postConfirmed();
+    const tables = games().filter((g) => devOf[g] && isTableFamily(g));
+    if (!tables.length) return;
+    const slot = daySlotOf(now()) - 1;
+    const anyEngine = [...engines.values()].find((e) => e.state().orders && e.state().orders[slot] && e.state().orders[slot].order.length);
+    const order = anyEngine ? anyEngine.state().orders[slot].order : [];
+    const rank = seat && seat.nodeKey ? order.findIndex((k) => toHex(k) === toHex(seat.nodeKey)) : -1;
+    if (!(rank >= 0 && rank < DUTY_PROOF_RANKS)) { for (const g of tables) wantSaid[g] = { atMs: String(now()), due: false, why: rank < 0 ? 'not in today\'s duty order' : `rank ${rank + 1}` }; return; }
+    const wants = await readWants();
+    const announced = typeof seat.announcedList === 'function' ? seat.announcedList() : [];
+    for (const game of tables) {
+      const ids = await familyOf(game, gridBaseOf());
+      const wantAtMs = Math.max(0, ...[...ids].map((id) => wants.get(id) || 0));
+      const covering = [...announced.filter((a) => a && ids.has(String(a.gameId)) && Number(a.slots) <= WANT_SLOTS),
+        ...onDemand.filter((x) => x.game === game).map((x) => ({ announcedAtMs: x.atMs, lastCloseMs: x.lastCloseMs }))];
+      const lastOwnMs = Math.max(0, ...onDemand.filter((x) => x.game === game).map((x) => Number(x.atMs) || 0));
+      const d = wantDue({ nowMs: now(), rank, wantAtMs, covering, lastOwnMs, aheadMs: WANT_AHEAD_MS });
+      wantSaid[game] = { atMs: String(now()), rank: rank + 1, wantAtMs: wantAtMs ? String(wantAtMs) : null, due: d.due, why: d.why };
+      if (!d.due) continue;
+      const pay = await canPay();
+      if (!pay.ok) { wantSaid[game].why = `due, but this node cannot pay: ${pay.why}`; continue; }
+      const base = await gridBaseOf().gridBase(game, daySlotOf(now()));
+      if (!base.ok || !base.template || base.template.kind !== DUTY_KIND.TABLE_GRID) { wantSaid[game].why = `due, nothing to post: ${base.ok ? 'no table template at this census' : base.why}`; continue; }
+      const feds = await fedsNow();
+      if (!feds.length) { wantSaid[game].why = 'due, no federation to post in'; continue; }
+      const tpl = base.template;
+      let mtp = now(); try { mtp = Number((await call('getblockchaininfo', [])).mediantime) * 1000; } catch { /* the clock */ }
+      const committee = Math.max(now(), mtp) + WANT_LEAD_MS;
+      const lastClose = Math.max(0, ...covering.map((c) => Number(c.lastCloseMs) || 0));
+      const firstClose = Math.max(committee + Math.max(45 * 60000, WANT_SEED_WAIT_MS) + tpl.entryAfterStartMs + 1000, lastClose > now() ? lastClose + tpl.periodMs : 0);
+      const tableFields = tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(feds[0]), stakeMsat: BigInt(k) * 1000n }));
+      const kind = { creatorSecret: nodeSecret, fields: { ...base.fields, ...extraOf(game, base), censusHeight: base.censusHeight }, tableFields, mustDraw: true, base };
+      say({ h2hWant: 'publishing', game, rank: rank + 1, wantAt: new Date(wantAtMs).toISOString(), stakesSat: tpl.stakesSat.map(String), slots: WANT_SLOTS, firstClose: new Date(firstClose).toISOString() });
+      let got; try {
+        got = await openGrid(game)(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(committee), extraOutputs: [], waitBeacon: false, slots: WANT_SLOTS,
+          windowMs: BigInt(tpl.periodMs), entryAfterStartMs: BigInt(tpl.entryAfterStartMs), firstCloseMs: BigInt(firstClose) });
+      } catch (e) { got = { ok: false, why: e.message }; }
+      if (!got || !got.ok) { wantSaid[game].why = `due, not published: ${(got && (got.why || got.reject)) || 'no answer'}`; say({ h2hWant: 'NOT PUBLISHED', game, why: wantSaid[game].why }); continue; }
+      onDemand.push({ game, txid: got.txid, series: got.series, lines: got.lines, firstCloseMs: firstClose, lastCloseMs: Number(got.lastCloseMs), atMs: now(), posted: false });
+      keepWants();
+      wantSaid[game].published = got.txid;
+      say({ h2hWant: 'published', game, txid: got.txid.slice(0, 16), series: got.series.map((x) => x.slice(0, 16)), rounds: got.rounds });
+    }
+  };
 
   /** One pass over every app: the wallet, the day's templates, then each app's duty (never throws). */
   const pass = async () => {
@@ -542,7 +699,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (!networkIdHex()) { lastError = { atMs: now(), app: null, why: 'this node knows no network yet (donation_network)' }; return; }
       await readDevs();
       const gb = gridBaseOf();
-      for (const game of apps) {
+      for (const game of games()) {
         if (!devOf[game]) { engines.delete(game); engines.delete(`${game}:backup`); continue; }   // an app this node does not host: the next node in order posts it
         try {
           catalogKept = (await gb.seatCatalog().catch(() => null)) || catalogKept; templates.set(game, dayTemplate({ held: seat.heldTemplates(), fits: fitsHeld, family: await familyOf(game, gb), networkId: fromHex(networkIdHex()), game, ownRelay: seat.endpoint ? reach(seat.endpoint) : self() }));
@@ -552,6 +709,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
           }
         } catch (err) { lastError = { atMs: now(), app: game, why: err.message }; say({ dutyDay: 'pass failed', game, why: err.message }); }
       }
+      // A FAMILY NO LONGER IN THE CATALOG IS NOT LOOKED AT AGAIN
+      for (const k of [...engines.keys()]) { const g = k.replace(/:backup$/, ''); if (!games().includes(g)) engines.delete(k); }
+      if (templatesOn) await wantPass().catch((err) => { say({ h2hWant: 'pass failed', why: err.message }); });
     } catch (err) { lastError = { atMs: now(), app: null, why: err.message }; } finally { busy = false; }
   };
 
@@ -580,13 +740,15 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
             return { txid: m.txid, height: m.height, emergency: !!m.emergency, role: e.role, poster, posterEndpoint: poster ? endpointOf.get(poster) || null : null,
               posterRank: rank >= 0 ? rank + 1 : null, fallback: rank > 0 }; });
           const state = ms.some((m) => m.height !== null) ? 'posted' : ms.length ? 'in mempool' : nowMs >= dayStartMs(s + 1) ? 'missed' : nowMs >= dayStartMs(s) ? 'due' : 'not due yet';
-          return { app: e.game, name: guard.DUTY_APP_NAMES[e.game], role: e.role, state, postings };
+          return { app: e.game, name: nameOf(e.game), role: e.role, state, postings };
         }) });
     }
     return { ok: true, node, nowMs: String(nowMs), setting, on: on(), wallet: { canPay: wallet.canPay, why: wallet.why, confirmedSats: wallet.confirmedSats, wallet: wallet.wallet },
       feeRate, maxFeeRate, rankCap: guard.DUTY_DAY_RANK_CAP, days,
       mine: { posted: [...engines.values()].flatMap((e) => e.state().mine || []).map((x) => ({ ...x, atMs: String(x.atMs) })),
         wouldPost: [...engines.values()].flatMap((e) => e.state().wouldPost || []) },
+      // the on-demand tables (kanban #3970): what this node published for POST /h2h-want, and what it last decided per family
+      h2hWant: { published: onDemand.map((x) => ({ game: x.game, txid: x.txid, series: x.series, firstCloseMs: String(x.firstCloseMs), lastCloseMs: String(x.lastCloseMs), posted: !!x.posted })), last: wantSaid },
       lastError: lastError ? { atMs: String(lastError.atMs), app: lastError.app || null, role: lastError.role || null, why: lastError.why } : null };
   };
 

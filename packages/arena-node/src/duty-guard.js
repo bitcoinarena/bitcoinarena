@@ -22,7 +22,10 @@
 import { meetsCensusMinimum } from '../../arena-protocol/src/census.js';
 import { dayPostDue, dayStartMs, targetDay, DUTY_DAY_MS, DUTY_POST_BY_MS } from '../../arena-protocol/src/duty.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { manifestBodyId } from '../../arena-protocol/src/manifest.js';
+import { manifestBodyId, isAttested, isHeadToHead, DUTY_KIND } from '../../arena-protocol/src/manifest.js';
+import { gameListing } from '../../arena-protocol/src/game-listing.js';
+import { stakeWithinCeiling, isTestNetwork } from '../../arena-protocol/src/census-health.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { verifyEd25519 } from './ed25519.js';
 
 const HOUR = 3600000;
@@ -75,6 +78,76 @@ export function dayShape(game, periodMs) {
   if (game === 'rps') return { periodMs: RPS_DAY_PERIOD_MS, entryAfterStartMs: 80000 };
   if (game === 'updown') { const p = Number(periodMs); if (!(p > 0)) throw new Error('an Up/Down day needs its manifest\'s round period'); return { periodMs: p, entryAfterStartMs: 0 }; }
   throw new Error(`no day shape for ${game}`);
+}
+
+// THE DUTY FROM THE MANIFESTS (§25A.4, kanban #3970, #3924 step 5): "The duty poster's game list is the listed games ... A game's round shapes
+// are in its manifest ... The poster writes exactly these; the hardcoded shapes, field builders and DUTY_TEMPLATE values that are per game end."
+// A game's family is its name under one developer key (catalogOf's `name`, `dev`); the version a duty day posts is the family's NEWEST LISTED
+// one (§25A.2, census at the day's census height) - only when that version carries a duty template with the shape asked, and its committee can
+// be drawn. Nothing here names a game: what a round is (market, head-to-head, replayed) is its manifest's result type.
+/** A template shape as the day's grid takes it: its period, how long into a round its entry is taken, how many a day, its kind. */
+export function templateShapeOf(shape) {
+  return { periodMs: Number(shape.roundMs), entryAfterStartMs: Number(shape.entryMs), perDay: Number(shape.perDay), kind: shape.kind };
+}
+
+/**
+ * THE NEWEST LISTED VERSION OF A FAMILY AND ITS SHAPE `shapeIndex` (kanban #3970). `entries` the census at the day's census height (listing,
+ * hostsOf), `contract` the round contract a hosting check reads. -> { ok, pick, shape, have, need } | { ok: false, why, superseding: false }
+ * `none: true` when the newest listed version has no duty template (or not that shape): the family has no template duty, and a legacy day
+ * (DUTY_APPS, protocol below 40) posts as before.
+ */
+export function pickTemplateVersion({ name, dev, catalog, entries, contract, shapeIndex = 0 }) {
+  const of = [...(catalog || new Map()).values()].filter((g) => g.name === name && (!dev || g.dev === dev)).sort((a, b) => b.version - a.version);
+  if (!of.length) return { ok: false, none: true, why: `the seats list no version of ${name}` };
+  const listed = of.find((g) => gameListing(entries || [], g.id).listed === true);
+  if (!listed) return { ok: false, none: true, why: `no version of ${name} is listed by the census (newest ${of[0].version}: ${gameListing(entries || [], of[0].id).why})` };
+  const duty = listed.manifest && Array.isArray(listed.manifest.duty) ? listed.manifest.duty : null;
+  if (!duty || !duty[shapeIndex]) return { ok: false, none: true, why: `${name} ${listed.version}, its newest listed version, names ${duty ? `no duty shape ${shapeIndex}` : 'no duty template'}` };
+  const shape = duty[shapeIndex];
+  // A DAY ROUND (#3986, Orange Pill Run) is a shape of its own card: not posted by this poster yet
+  if (shape.kind === DUTY_KIND.DAY) return { ok: false, why: `${name} ${listed.version}: duty shape ${shapeIndex} is a day round, which this poster does not post yet (kanban #3986)` };
+  const h = hostsOf(entries || [], contract || {}, fromHexLocal(listed.id));
+  if (!h.ok) return { ok: false, why: `${name} ${listed.version} is listed, but no committee can be drawn for it: ${h.why}` };
+  return { ok: true, pick: listed, shape, have: h.have, need: h.need };
+}
+
+/**
+ * THE STAKES A SHAPE POSTS THAT DAY (ruling 12016: "a stake above the bracket the census allows at the duty day's census height (§5A.10) is
+ * skipped by the poster that day, not an error; 0 is always allowed"). A test network refuses nothing (census-health.js), so it skips none.
+ * -> { stakesSat: [BigInt sat], skipped: [{ stakeSat, why }] }
+ */
+export function templateStakes(shape, { entries, networkId }) {
+  const stakesSat = [], skipped = [];
+  const test = networkId ? isTestNetwork(networkId) : false;
+  for (const k of shape.stakesSat || []) {
+    if (k === 0n || test) { stakesSat.push(k); continue; }
+    const c = stakeWithinCeiling({ entries: entries || [], stakeSats: k });
+    if (c.ok) stakesSat.push(k); else skipped.push({ stakeSat: String(k), why: c.why });
+  }
+  return { stakesSat, skipped };
+}
+
+/**
+ * A TEMPLATE VERSION'S ROUND FIELDS, FROM ITS MANIFEST ALONE (kanban #3970), by result type - no game named: an attested game its game and zero
+ * core/config, its period and market terms; a head-to-head game its core and that core's first config, its min_score and rank curve, and the
+ * head-to-head timing `h2h` (blockTicks, startDeadlineTicks - the protocol's reveal window, the same for every table game); a replayed game its
+ * core, the core's configs (the day picks one, dayConfigOf), its rank curve, and the least min_score and the longest run its manifest takes
+ * (the day's template is raised to the one and held under the other). Every version posted from a template requires protocol 40.
+ */
+export function templateFieldsOf(entry, shape, { preferCore = '', h2h = {}, fromHex }) {
+  const m = entry.manifest, gameId = fromHex(entry.id), ZERO = new Uint8Array(32);
+  const required = Math.max(Number(m.requiredProtocolVersion || 0), TWO_ZERO_VERSION);
+  if (isAttested(m)) {
+    if (!m.marketTerms) return { ok: false, why: `${entry.name} ${entry.version} is attested and names no market terms` };
+    return { ok: true, fields: { gameId, simCoreHash: ZERO, configHash: ZERO, minScore: 0 }, periodMs: Number(shape.roundMs), marketTerms: m.marketTerms, requiredProtocol: required };
+  }
+  const c = pickCore(m.cores, '', preferCore);
+  if (!c.ok) return { ok: false, why: `${entry.name} ${entry.version}: ${c.why}` };
+  const configs = (m.cores[c.index].configs || []).map((x) => (typeof x === 'string' ? x : toHex(x)).toLowerCase());
+  if (!configs.length) return { ok: false, why: `${entry.name} ${entry.version}: its core ${c.hash.slice(0, 8)} names no config` };
+  const curve = { rankNumerator: m.rankNumerator, rankDenominator: m.rankDenominator };
+  if (isHeadToHead(m)) return { ok: true, fields: { ...h2h, gameId, simCoreHash: fromHex(c.hash), configHash: fromHex(configs[0]), minScore: Number(m.minScore), ...curve }, requiredProtocol: required };
+  return { ok: true, fields: { gameId, simCoreHash: fromHex(c.hash), ...curve }, configs, minScoreAtLeast: Number(m.minScore || 0), runTicksMax: Number(m.runTicksMax || 0), requiredProtocol: required };
 }
 
 /**
