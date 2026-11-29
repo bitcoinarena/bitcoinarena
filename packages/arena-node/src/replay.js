@@ -171,7 +171,9 @@ export function replay(transcript, entry, { core, seedWord, roundRandomness, mar
   // AND, SINCE THE 82/90 FORK, THE ROUND'S OWN: core.runTicks, its contract's blockTicks, when the round names one.
   let runTicks;
   try { runTicks = runTicksIn(core, s); } catch (e) { return { ok: false, why: e.message }; }
-  const ends = lastTickOfRun(start, runTicks);
+  // A DAY ROUND'S RUN HAS ITS OWN CLOCK (kanban #3990): core.ownClock, set by the round's reading (plugins.js coreOfGame)
+  const own = core.ownClock === true;
+  const ends = lastTickOfRun(start, runTicks, own);
   const reaches = ticks[ticks.length - 1].tick;
   if (reaches > ends)
     return {
@@ -203,7 +205,7 @@ export function replay(transcript, entry, { core, seedWord, roundRandomness, mar
   let ran;
   try {
     ran = s.call('replay', {
-      seedWord, config: core.config, runTicks: runTicksForEntry(start, runTicks), start, ...(unl.unlocks.length ? { items: unl.unlocks } : {}), slot: slotOf(entry, core),
+      seedWord, config: core.config, runTicks: runTicksForEntry(start, runTicks, own), start, ...(unl.unlocks.length ? { items: unl.unlocks } : {}), slot: slotOf(entry, core),
       ...((level ?? core.level) != null ? { level: level ?? core.level } : {}),
       words: ticks.map((t) => t.words),
       events: { liquidations: transcript.liquidations, loads: transcript.loads, samples: transcript.samples, tapes: transcript.tapes },
@@ -280,7 +282,7 @@ export function replayInWorker(transcript, entry, options = {}) {
     const worker = new Worker(new URL(import.meta.url), {
       workerData: { blwpReplay: true, transcript, entry, source: source || null, options: rest,
         core: { hash: core.hash, url: core.url, root: core.root ? String(core.root) : undefined, sourceHash: core.sourceHash,
-          name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null, ...(core.level != null ? { level: core.level } : {}),
+          name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null, ...(core.level != null ? { level: core.level } : {}), ...(core.ownClock === true ? { ownClock: true } : {}),
           // AND THE GAME'S ITEM CATALOGUE (measured live 2026-10-16 05:50Z: every committee seat held the truck entry
           // 3de8e94c "plays with item "large-truck", which the round's game does not sell" - the worker's core lost `items` here)
           ...(core.items ? { items: { ...core.items } } : {}) } },
@@ -379,11 +381,11 @@ export class RunInProgress {
       // THE RUN IS KEPT IN THE CORE'S SANDBOX; this object holds its number, and lets it go when it is collected
       const unl = unlocksOf(entry, core);
       if (!unl.ok) return Object.assign(this, { ok: false, why: unl.why });
-      this.id = this.s.call('open', { seedWord, config: core.config, runTicks: runTicksForEntry(entry.joinTick, this.runTicks),
-        ...(unl.unlocks.length ? { items: unl.unlocks } : {}), slot: slotOf(entry, core) });
+      this.id = this.s.call('open', { seedWord, config: core.config, runTicks: runTicksForEntry(entry.joinTick, this.runTicks, core.ownClock === true),
+        ...(unl.unlocks.length ? { items: unl.unlocks } : {}), slot: slotOf(entry, core), ...(core.level != null ? { level: core.level } : {}) });
     } catch (e) { return Object.assign(this, { ok: false, why: e.message }); }
     DROP.register(this, { s: this.s, id: this.id }, this);
-    this.endsAt = lastTickOfRun(entry.joinTick, this.runTicks);
+    this.endsAt = lastTickOfRun(entry.joinTick, this.runTicks, core.ownClock === true);
     // The last tick STEPPED. Nothing yet, so one before the join.
     this.at = entry.joinTick - 1;
     // Liquidations land BEFORE their own tick and exactly once, whether the

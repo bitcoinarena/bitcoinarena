@@ -259,7 +259,7 @@ export function flatten(t) {
  * audited during item 16, parked because adding one moves every round id. It
  * is reported as unchecked rather than assumed.
  */
-export function transcriptBelongsToEntry(transcript, entry, blockTicks) {
+export function transcriptBelongsToEntry(transcript, entry, blockTicks, ownClock = false) {
   if (!transcript || !Array.isArray(transcript.batches))
     return { ok: false, why: 'that is not a transcript' };
   if (!entry || !Number.isInteger(entry.joinTick))
@@ -308,7 +308,7 @@ export function transcriptBelongsToEntry(transcript, entry, blockTicks) {
   // The run length is the round's, handed in (M3 R1 R3): its contract's blockTicks.
   if (!Number.isInteger(blockTicks) || blockTicks < 1)
     return { ok: false, why: 'that round names no run length to check the transcript against' };
-  const ends = lastTickOfRun(entry.joinTick, blockTicks);
+  const ends = lastTickOfRun(entry.joinTick, blockTicks, ownClock);   // a day round's run: its own clock (kanban #3990)
   if (reaches > ends)
     return {
       ok: false,
