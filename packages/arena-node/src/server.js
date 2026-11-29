@@ -167,6 +167,10 @@ import { createOwner, ownerStatementMessage } from './owner.js';
 import { donationReport } from './owner-donations.js';
 import { leaveStatus, takesRound } from './owner-leave.js';
 import { packageOf, verifyPackage, installPackage, registrationFromPackage } from './plugin-package.js';
+import { withAssetsFrom } from './plugin-assets.js';   // kanban #3975
+import { PACKAGE_FORMAT_V2 } from './plugin-check.js';   // kanban #3975
+import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON } from './hosted-client.js';   // kanban #3975
+import { servedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
 import { checkUpdate, boundedAncestors, MAX_PACKAGE_ANCESTORS } from './plugin-check.js';
@@ -341,7 +345,7 @@ import { genesisFor, committeesStand } from '../../arena-protocol/src/genesis.js
 import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bondPartialSign as musigBondPartial } from './musig2.js';
 import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf, backupOpensAtMs } from '../../arena-protocol/src/attested.js';
 import { verifyEd25519 } from './ed25519.js';
-import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync, createReadStream } from 'node:fs';
 import { join as joinPath, dirname as dirnamePath, basename as basenamePath } from 'node:path';
 import { parseConf } from './arena-conf.js';   // kanban #3929: the installer home's arena.conf (release_publishers)
 import { fileURLToPath } from 'node:url';
@@ -1761,8 +1765,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (hosted.has(game)) return { ok: false, status: 409, why: 'this seat already hosts that game' };
     if (replaces !== null && !hosted.has(replaces)) return { ok: false, status: 409, why: 'this seat does not host the game that version would replace' };
     let pkg;
-    try { const r = await fetch(`${from}/plugin?game=${game}`, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(`${r.status} ${(await textUpTo(r, 4096).catch(() => '')).slice(0, 300).trim()}`); pkg = await jsonUpTo(r, PEER_PACKAGE_BYTES); }
+    // kanban #3975: asked as v2 (?v=2): a game with assets comes with its asset list, and each asset from that seat's GET /asset/<hash>
+    try { const r = await fetch(`${from}/plugin?game=${game}&v=2`, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(`${r.status} ${(await textUpTo(r, 4096).catch(() => '')).slice(0, 300).trim()}`); pkg = await jsonUpTo(r, PEER_PACKAGE_BYTES); }
     catch (e) { return { ok: false, status: 502, why: `that seat did not hand the game over: ${e.message}` }; }
+    try { pkg = await withAssetsFrom(pkg, from); } catch (e) { return { ok: false, status: 502, why: `that seat did not hand the game's assets over: ${e.message}` }; }
     return adoptPackage(pkg, { game, from, replaces });
   }
   // A PACKAGE TAKEN IN: checked (plugin-check.js and the trial run), an update checked against the version it replaces, kept on disk and
@@ -1770,7 +1776,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   async function adoptPackage(pkg, { game, from, replaces = null }) {
     // a package the checks cannot even read is refused, never thrown out of an autoUpdate sweep (kanban #2307, refute of #1814)
     let v;
-    try { v = verifyPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent }); } catch (e) { v = { ok: false, why: `that package does not read: ${e.message}` }; }
+    // kanban #3975: a v2 package is taken in only with every asset's body (assets 'all'); a v1 one only when its clients name no asset
+    try { v = verifyPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent, assets: pkg && pkg.format === PACKAGE_FORMAT_V2 ? 'all' : 'listed' }); } catch (e) { v = { ok: false, why: `that package does not read: ${e.message}` }; }
     if (!v.ok) { console.log(`[plugins] refused ${game.slice(0, 16)} from ${from}: ${v.why}`); return { ...v, status: 422 }; }
     // A MARKET FROM THE OWNER'S FORM (kanban #920): this seat's own check of its code and hosts, whoever handed it over, and at most MARKETS_PER_DEV from one developer
     const market = await marketRefused(decodeManifest(fromHex(String(pkg.manifest))));
@@ -1847,7 +1854,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { next = decodeManifest(fromHex(String(manifest || ''))); } catch (e) { return { ok: false, status: 400, why: `that is no manifest: ${e.message}` }; }
     if (toHex(next.parentManifestId) !== game) return { ok: false, status: 400, why: 'that version does not replace this app\'s version' };
     let pkg;
-    try { pkg = packageOf(g); if (pkg) pkg = { ...pkg, ancestors: chainHex(g, [g.manifest]) }; } catch (e) { return { ok: false, status: 500, why: e.message }; }
+    try { pkg = packageOf(g, { v2: true, bodies: true }); if (pkg) pkg = { ...pkg, ancestors: chainHex(g, [g.manifest]) }; } catch (e) { return { ok: false, status: 500, why: e.message }; }   // kanban #3975: its assets kept
     if (!pkg) return { ok: false, status: 409, why: 'this node cannot package that app (its cores are not files it can hand out)' };
     const { info: _old, ...rest } = pkg;
     pkg = { ...rest, manifest: toHex(encodeManifest(next)), donationSet: Array.isArray(donationSet) ? donationSet : [], ...(info ? { info } : {}) };
@@ -6378,7 +6385,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const r = await fetch(`${String(from).replace(/\/+$/, '')}/plugin?game=${game}`, { signal: AbortSignal.timeout(15000) });
           if (!r.ok) continue;
           const pkg = await jsonUpTo(r, PEER_PACKAGE_BYTES);   // read up to a bound, as every peer package (kanban #1540)
-          const v = verifyPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent });
+          const v = verifyPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent, assets: 'none' });   // kanban #3975: a judge needs no asset
           if (!v.ok) { console.log(`[judge] the package of ${game.slice(0, 16)} from ${from} was refused: ${v.why}`); continue; }
           const reg = await registrationFromPackage(installPackage(dir, pkg, game), pkg);
           const entry = hostedPlugins([reg]).get(game);
@@ -6936,6 +6943,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const SEAT_STARTED_AT_MS = Date.now();   // since when this seat runs the release it runs (GET /release, kanban #1093 part 3)
   // THE FRONTEND BUNDLE THIS NODE HOLDS (kanban #3969, app-bundle.js): arena.conf app_dir (ARENA_APP_DIR), else the release's own app/
   const frontend = appBundle(process.env.ARENA_APP_DIR || fileURLToPath(new URL('../../../app/', import.meta.url)));
+  // THE ASSETS OF THE GAMES THIS NODE HOSTS (kanban #3975, hosted-client.js): GET /asset/<sha256>
+  const hostedAssets = assetIndex(() => hosted.values());
   const releaseHere = () => {
     if (releaseHereKept) return releaseHereKept;
     const read = (f) => { try { return readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8').trim(); } catch { return null; } };
@@ -10597,6 +10606,38 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         st.on('error', () => res.destroy());
         return st.pipe(res);
       }
+      // A ROUND'S GAME, SERVED BY ITS NODE (kanban #3975, #3925 step 1, spec §25B.3, §25B.7, hosted-client.js): GET /play/<round_id> - the round's
+      // game client, the HTML file its manifest's clients[] names, byte for byte, for a round of protocol 40 or later that this node sits on, with
+      // a content security policy that lets it reach only this node and the round's committee; GET /asset/<sha256> - a file a hosted game's
+      // client loads by hash. Each answer carries SERVED_HEADER, this node's signature over (round id or asset hash, the body's SHA-256, time).
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/play/')) {
+        const m = /^\/play\/([0-9a-f]{64})$/.exec(url.pathname);
+        if (!m) return text(res, 404, 'a round\'s game is GET /play/<round id, 64 hex>');
+        const rid = fromHex(m[1]);
+        const row = round.get(rid);
+        let contract = null; try { contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { contract = null; }
+        const a = playAnswer({ rid, contract, hosted, committeeOf: (role) => roster.committeeFor(rid, role),
+          peersOf: () => [...new Set([...committeePeers(rid, 'game').peers, ...committeePeers(rid, 'settlement').peers])],
+          nodePubkey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret), nowSec: Math.floor(Date.now() / 1000) });
+        if (a.status !== 200) return text(res, a.status, a.why);
+        res.writeHead(200, a.headers);
+        return res.end(req.method === 'HEAD' ? undefined : a.body);
+      }
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/asset/')) {
+        const m = /^\/asset\/([0-9a-f]{64})$/.exec(url.pathname);
+        if (!m) return text(res, 404, 'an asset is GET /asset/<sha256, 64 lower-case hex>');
+        const f = hostedAssets.file(m[1]);
+        if (!f.ok) return text(res, f.status, f.why);
+        const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: fromHex(m[1]), bodyHash: fromHex(m[1]), time: Math.floor(Date.now() / 1000),
+          nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
+        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': ASSET_CSP,
+          'cache-control': 'public, max-age=31536000, immutable, no-transform', etag: `"${m[1]}"`, [SERVED_HEADER]: signed, ...SERVED_COMMON,
+          'cross-origin-resource-policy': 'cross-origin' });
+        if (req.method === 'HEAD') return res.end();
+        const st = createReadStream(f.abs);
+        st.on('error', () => res.destroy());
+        return st.pipe(res);
+      }
       // THE NEWEST RELEASE ON OFFER, AS THIS NODE READ IT (kanban #3969, spec §25A.6 "release channel"): the followed publisher's signed
       // latest.json and its signature (/release/latest.json.sig), byte for byte, only once this node verified them with that publisher's
       // keys. An offer, not an authority: a reader takes a release on its signatures. The node reads its source at most once in 6 hours
@@ -12784,14 +12825,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // never read kept N copies of a package of up to 16 MB in the seat (40 asks of 6 MB: +958 MB RSS). The package is now built
         // once per hosted game object and the chain it is handed on with, and the same Buffer is written to every socket (no copy).
         // The bytes served are the ones packageOf builds, unchanged; a new version or a longer chain builds anew.
+        // kanban #3975: ?v=2 answers the arena-plugin/v2 form for a game with assets (its bodies at GET /asset/<hash>); without it the v1 package as before
+        const v2 = url.searchParams.get('v') === '2';
         let anc, entry;
         try {
-          anc = chainHex(g); const ancKey = anc.join(',');
-          entry = pluginPackageCache.get(g);
+          anc = chainHex(g); const ancKey = `${v2 ? 'v2' : 'v1'}|${anc.join(',')}`;
+          entry = (pluginPackageCache.get(g) || {})[v2 ? 'v2' : 'v1'];
           if (!entry || entry.ancKey !== ancKey) {
-            let pkg = packageOf(g); if (pkg) pkg = { ...pkg, ancestors: anc };
+            let pkg = packageOf(g, { v2 }); if (pkg) pkg = { ...pkg, ancestors: anc };
             entry = { ancKey, buf: pkg ? Buffer.from(JSON.stringify(pkg)) : null };
-            pluginPackageCache.set(g, entry);
+            pluginPackageCache.set(g, { ...(pluginPackageCache.get(g) || {}), [v2 ? 'v2' : 'v1']: entry });
           }
         } catch (e) { return text(res, 500, `that game's files could not be read: ${e.message}`); }
         if (!entry.buf) return text(res, 409, 'this seat cannot package that game: its cores are not files it can hand out (a replayed game\'s engine)');

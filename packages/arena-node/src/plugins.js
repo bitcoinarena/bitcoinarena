@@ -16,7 +16,9 @@ import { networkOf } from '../../arena-protocol/src/constants.js';
 import { manifestStands, roundFitsManifest, isAttested, isHeadToHead, gameIdOf, payoutRuleForRound, attestorsBondedFor, encodeManifest } from '../../arena-protocol/src/manifest.js';
 import { sharedWorldOf } from '../../arena-protocol/src/known-game.js';
 import { holdManifest } from '../../arena-protocol/src/game-registry.js';
-import { MAX_MANIFEST_BYTES } from './plugin-check.js';   // kanban #3847
+import { MAX_MANIFEST_BYTES, ASSET_TYPES, MAX_ASSET_BYTES, MAX_PACKAGE_ASSETS, assetRefsOf } from './plugin-check.js';   // kanban #3847, #3975
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { verifyEd25519 } from './ed25519.js';
 import { gameInfoStands, gameInfoJson } from '../../arena-protocol/src/game-info.js';
@@ -56,6 +58,25 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
   if (registrations.length && !out.size) throw new Error(`no game this node can host: ${refused.join('; ')}`);
   Object.defineProperty(out, 'refused', { value: Object.freeze(refused) });
   return out;
+  // A HOSTED CLIENT'S ASSETS (kanban #3975, spec §25B.3): a registration's `assets` ([{ url, type, hash? }], a file: URL each) read and hashed
+  // here, and every asset its clients name ("/asset/<hash>", plugin-check.js assetRefsOf) must be one of them: a node hosts a game only with all.
+  function assetsOf(p) {
+    const out = new Map(), named = new Set();
+    const list = Array.isArray(p.assets) ? p.assets : [];
+    if (list.length > MAX_PACKAGE_ASSETS) throw new Error(`game "${p.manifest.gameName}": ${list.length} assets, more than ${MAX_PACKAGE_ASSETS}`);
+    for (const a of list) {
+      if (!a || !ASSET_TYPES.includes(a.type)) throw new Error(`game "${p.manifest.gameName}": an asset's type is one of ${ASSET_TYPES.join(', ')}`);
+      let bytes; try { bytes = readFileSync(new URL(a.url)); } catch (e) { throw new Error(`game "${p.manifest.gameName}": asset ${String(a.url).slice(0, 80)} does not read: ${e.message}`); }
+      if (bytes.length > MAX_ASSET_BYTES) throw new Error(`game "${p.manifest.gameName}": an asset is over ${MAX_ASSET_BYTES} bytes`);
+      const hash = createHash('sha256').update(bytes).digest('hex');
+      if (a.hash !== undefined && a.hash !== hash) throw new Error(`game "${p.manifest.gameName}": asset ${String(a.hash).slice(0, 16)} changed on disk`);
+      out.set(hash, Object.freeze({ hash, url: String(a.url), type: a.type, size: bytes.length }));
+      for (const h of assetRefsOf(bytes)) named.add(h);
+    }
+    for (const u of Array.isArray(p.clientUrls) ? p.clientUrls : []) { let b; try { b = readFileSync(new URL(u)); } catch { continue; } for (const h of assetRefsOf(b)) named.add(h); }
+    for (const h of named) if (!out.has(h)) throw new Error(`game "${p.manifest.gameName}": its client names asset ${h.slice(0, 16)}, which it is not handed with - a node hosts a game only with all of its assets`);
+    return out;
+  }
   function hostOne(p) {
     if (!p || !p.manifest || !(p.cores instanceof Map)) throw new Error('a game is handed to a node as { name, manifest, gameId, cores }');
     const stands = manifestStands(p.manifest, { verify, parentOf: (id) => byId.get(toHex(id)) || null });
@@ -88,6 +109,7 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
         catch (e) { throw new Error(`game "${p.manifest.gameName}": core ${hash.slice(0, 16)} does not load in its sandbox: ${e.message}`); }
       }
     }
+    const assets = assetsOf(p);   // kanban #3975
     // `replayPage`: the game's own replay page, when it has one - the engine serves it, never draws a game
     // `sharedWorld`: the configs the game says make one world per round (a config's `worldShared`), which the engine's
     // seed asks of the round's game instead of a list of its own
@@ -108,6 +130,8 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
       donationSet: p.donationSet,
       // the client files the game ships (the plugin store packages them, checked against the manifest)
       clientUrls: Array.isArray(p.clientUrls) ? [...p.clientUrls] : [],
+      // kanban #3975 (§25B.3): its clients' assets, hash -> { hash, url, type, size }, each read and hashed here (GET /asset serves them)
+      assets,
       // its earlier versions' signed manifests (an installed update's chain), oldest first
       ancestors: Array.isArray(p.ancestors) ? [...p.ancestors] : [],
       // the opaque marker below them when its chain went on further (plugin-check.js packageWindow, kanban #2332): served, never read
