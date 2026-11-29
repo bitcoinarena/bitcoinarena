@@ -9,7 +9,8 @@
 // released (brotli .unityweb, unpacked by Unity's own loader), the framework unpacked (it runs from a script tag: the play policy allows no
 // blob: script), the streamed catalogs and bundles - and beside them what the login page used to give the build in-page: the page bundle
 // (arena-client.js: the session's client, the round's checks), the curve (arena-curve.js), the round's core (core-8cbc74b2.js, the core
-// Next Block's 2.0 version names) and the shell (shell.js) that reads the handoff and hands the bridge the round.
+// Next Block's 2.0 version names), the committee's price (prices.js, kanban #4009) and the shell (shell.js) that reads the handoff and hands the
+// bridge the round.
 //
 // THE HTML NAMES EVERY ASSET BY HASH ("/asset/<64 hex>", the reference #3975 reads) and nothing else: script tags with their integrity, the
 // build's paths in one JSON block the shell routes Unity's fetches by. So the file is derived from this tree and the pin alone - its hash
@@ -32,7 +33,7 @@ export const PIN_FILE = 'src/arena-ui/apps/nextblock.webgl-pin.json';
 /** The round's core this client plays: the one core of Next Block's 2.0 version (v7's, tools/manifest-v40.mjs), and its browser bundle. */
 export const CORE_HASH = '8cbc74b27bee78727fa395fcc5e5181beb4072f837adbee0e9ea278ff427d387';
 const TREE = Object.freeze({ client: 'src/arena-ui/arena-client.js', curve: 'src/arena-ui/arena-curve.js', core: 'src/arena-ui/core-8cbc74b2.js',
-  shell: 'tools/hosted-nextblock/shell.js' });
+  prices: 'tools/hosted-nextblock/prices.js', shell: 'tools/hosted-nextblock/shell.js' });
 const TYPE_OF = (path) => (/\.js$/.test(path) ? 'js' : /\.json$/.test(path) ? 'json' : /\.unityweb$/.test(path) ? 'unityweb' : /\.(hash|xml|txt)$/.test(path) ? 'txt' : 'bin');
 // the build's files a client loads (the pin also names build.txt and textures.json, which only the login page's own deploy reads)
 const LOADED = /^(Build|ServerData|StreamingAssets|StreamingAssets-astc)\//;
@@ -50,7 +51,7 @@ export function buildOf(root = ROOT) {
     data: { path: dp, hash: df.sha256 }, dataAstc: { path: ap, hash: af.sha256 }, streamed };
 }
 
-/** The tree's own assets of the client: { client, curve, core, shell } each { path, hash, bytes }. */
+/** The tree's own assets of the client: { client, curve, core, prices, shell } each { path, hash, bytes }. */
 export function treeAssets(root = ROOT) {
   const out = {};
   for (const [k, p] of Object.entries(TREE)) { const bytes = readFileSync(join(root, p)); out[k] = { path: p, hash: sha(bytes), bytes }; }
@@ -93,6 +94,7 @@ export function clientHtml(root = ROOT) {
 ${tag(t.curve)}
 ${tag(t.client)}
 ${tag(t.core)}
+${tag(t.prices)}
 ${tag(b.loader)}
 ${tag(t.shell)}
 </body>
@@ -120,7 +122,7 @@ export function buildPackage(webgl, out, root = ROOT) {
     assets.push({ hash, type, size: bytes.length, file });
   };
   const read = (p) => { const f = join(webgl, p); if (!existsSync(f)) throw new Error(`the build's ${p} is not in ${webgl}`); return readFileSync(f); };
-  for (const k of ['client', 'curve', 'core', 'shell']) put(t[k].hash, 'js', t[k].bytes, t[k].path);
+  for (const k of ['client', 'curve', 'core', 'prices', 'shell']) put(t[k].hash, 'js', t[k].bytes, t[k].path);
   put(b.loader.hash, 'js', read(b.loader.path), b.loader.path);
   { const packed = read(b.framework.path); if (sha(packed) !== b.framework.packed) throw new Error(`${b.framework.path} is not the pinned file`);
     const fw = brotliDecompressSync(packed); if (fw.length !== FRAMEWORK_BYTES[b.framework.hash]) throw new Error('the framework unpacks to another length than FRAMEWORK_BYTES says');
