@@ -27,6 +27,7 @@
 import { join } from 'node:path';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { daySlotOf, targetDay, anchorHeight, dutyDrawOrder, dutyMarkerOutput, dayMarkersOf, postedSeriesOf, itemTag, DUTY_DAY_MS, DUTY_COMMITTEE_LEAD_MS,
+  DUTY_DAY_MS as DUTY_DAY_MS_UTC, DUTY_COMMITTEE_LEAD_MS as DUTY_COMMITTEE_LEAD_MS_UTC,
   backupMarkerOutput, backupPostDue, DUTY_BACKUP_COMMITTEE_LEAD_MS, DUTY_BACKUP_CENSUS_DEPTH, DUTY_BACKUP_RANK_CAP,
   dayStartMs, DUTY_BACKUP_AFTER_MS, DUTY_FALLBACK_MS } from '../../arena-protocol/src/duty.js';
 import { medianTimePast } from '../../arena-protocol/src/beacon.js';
@@ -34,6 +35,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { DUTY_KIND } from '../../arena-protocol/src/manifest.js';
 import { beaconBlockIn } from './publication-wait.js';
 import * as guard from './duty-guard.js';
 import { jsonUpTo, binaryUpTo, listedGames, PEER_LISTING_BYTES, PEER_ROUNDS_BYTES, PEER_ROUNDS_ROWS, PEER_HEADERS_SLACK, PEER_HEADERS_BYTES } from './peer-read.js';   // kanban #1723, #2018, #2052
@@ -195,7 +197,7 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
         if (!st.stakesSat.length) return { ok: false, why: `${name} ${tp.pick.version}: every stake of its duty shape is over this census's bracket (${st.skipped.map((x) => x.why).join('; ')})` };
         return { ok: true, fields: f.fields, configs: f.configs || null, periodMs: f.periodMs, marketTerms: f.marketTerms, version: tp.pick.version, id: tp.pick.id,
           hosts: `${tp.have}/${tp.need}`, requiredProtocol: f.requiredProtocol, minScoreAtLeast: f.minScoreAtLeast, runTicksMax: f.runTicksMax,
-          template: { ...guard.templateShapeOf(tp.shape), stakesSat: st.stakesSat, skipped: st.skipped } };
+          template: { ...guard.templateShapeOf(tp.shape, fam && fam.dayMs ? { dayMs: fam.dayMs } : {}), stakesSat: st.stakesSat, skipped: st.skipped } };
       }
       notTemplate = tp.ok ? `protocol 40 not written: ${cap ? cap.why : 'not read'}` : tp.why;
       if (tp.ok || !tp.none) say({ dutyVersion: 'TEMPLATE NOT POSTED', game, why: notTemplate });
@@ -277,6 +279,14 @@ export function createDayDuty(o) {
     announce = null, publicSend = null, creatorOf = null, seriesInfoOf = null, creators = [], seriesRefused = null,
     // FIELDS THE CALLER SETS ON THE DAY'S ROUNDS (kanban #1398: a head-to-head game's 60 s objection window, once every seat takes it); none by default
     extraFields = () => ({}) } = o;
+  // A DAY ROUND'S CLOCK (kanban #3990 ruling 12090, duty-guard.js dayClockOf): its day D and the timeline scaled to it on a regtest devnet; the
+  // UTC day's as it stands everywhere else. The names below shadow duty.js's UTC ones for this engine alone.
+  const clock = o.clock || null;
+  const DUTY_DAY_MS = clock ? clock.dayMs : DUTY_DAY_MS_UTC;
+  const daySlotOf = (ms) => Math.floor(Number(ms) / DUTY_DAY_MS);
+  const dayStartMs = (slot) => slot * DUTY_DAY_MS;
+  const targetDay = (slot) => ({ startMs: (slot + 1) * DUTY_DAY_MS, endMs: (slot + 2) * DUTY_DAY_MS });
+  const DUTY_COMMITTEE_LEAD_MS = clock ? clock.committeeLeadMs : DUTY_COMMITTEE_LEAD_MS_UTC;
   // WHO A MARKER IS FROM (kanban #1168, MARKER above): `creatorOf(seriesIdHex)` the creator key (hex) of a series whose signed line this
   // process holds - null for none; `creators` the creator keys the operator names as duty posters beside the day's duty order
   const trusted = new Set((creators || []).map((k) => String(k).trim().toLowerCase()).filter((k) => /^[0-9a-f]{64}$/.test(k)));
@@ -293,7 +303,7 @@ export function createDayDuty(o) {
   // AN EMERGENCY GRID CARRIES ITS OWN MARKER (kanban #689): every machine sees one is on its way, and none is mistaken for the day's posting
   const emergencyItem = `${item}-emergency`, emergencyTag = backup ? 'none' : toHex(itemTag(emergencyItem));
   const emergencyGrids = emergencyOn && !backup;
-  const leadMs = backup ? DUTY_BACKUP_COMMITTEE_LEAD_MS : committeeLeadMs;
+  const leadMs = backup ? DUTY_BACKUP_COMMITTEE_LEAD_MS : clock ? clock.committeeLeadMs : committeeLeadMs;
   mkdirSync(dir, { recursive: true });
   const fileOf = (slot) => join(dir, `${item}-${slot}.json`);
   const censusAt = new Map();
@@ -354,7 +364,7 @@ export function createDayDuty(o) {
         const rank = order.findIndex((k) => toHex(k) === String(creator).toLowerCase());
         const backupMarker = String(m.tag).startsWith('B:');
         const dueMs = backupMarker ? (rank >= 1 ? dayStartMs(m.slot) + DUTY_BACKUP_AFTER_MS + (Math.min(rank, DUTY_BACKUP_RANK_CAP) - 1) * DUTY_FALLBACK_MS : Infinity)
-          : guard.dayDueFromMs(m.slot, rank, rankCap);
+          : guard.dayDueFromMs(m.slot, rank, rankCap, clock);
         const seen = seenAt.get(m.txid);
         if (seen !== undefined && seen < dueMs - MARKER_EARLY_SLACK_MS) standing = MARKER.FOREIGN;
       }
@@ -383,7 +393,10 @@ export function createDayDuty(o) {
     const per = (extra) => postFeds.map((f) => ({ donationSetId: base.donationSetId, federationId: fromHex(f), ...extra }));
     // A TEMPLATE'S TABLES: each stake of the shape its own series in every federation (ruling 12016: "Each stake of a shape is its own series
     // or grid"); stake 0 is a free round of the network
-    const tableFields = tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
+    // A DAY ROUND IS ONE ROUND A DAY PER STAKE (kanban #3990 ruling 12090): free, it holds no federation's money - one table, the first federation's
+    const dayRound = !!tpl && tpl.kind === DUTY_KIND.DAY;
+    const tableFields = dayRound ? tpl.stakesSat.map((k) => ({ donationSetId: base.donationSetId, federationId: fromHex(postFeds[0]), stakeMsat: BigInt(k) * 1000n }))
+      : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
     const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
     const got = await openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker], waitBeacon: false,
@@ -713,7 +726,7 @@ export function createDayDuty(o) {
   const orderOf = async (slot, view, tip) => {
     const headers = view.blocks.map((b) => b.header);
     const mtpAt = async (h) => { const m = medianTimePast(headers, view.firstHeight, h); return m === null ? -1 : m; };
-    const anchor = await anchorHeight(slot, { mtpAt, tip, low: view.firstHeight + 11, slotMs: DUTY_DAY_MS });
+    const anchor = await anchorHeight(slot, { mtpAt, tip, low: view.firstHeight + 11, slotMs: DUTY_DAY_MS, ...(clock ? { backMs: clock.anchorBackMs } : {}) });
     if (anchor === null) return null;
     // AN ANCHOR AT THE VIEW'S LOWEST BLOCK MAY BE OLDER THAN THE VIEW (testnet4 makes hundreds of blocks a day in bursts): not taken - the
     // view is widened (chain.widen) and the next pass finds the real one
@@ -782,7 +795,7 @@ export function createDayDuty(o) {
           catch (e) { if (!bitcoindRefused(e)) { posted = true; fail(`the wallet did not say whether ${k.txid.slice(0, 16)} is held: the day is not posted again on this pass (${e.message})`); } }
         }
         const due = backup ? backupPostDue({ nowMs, slot, rank, posted, postedPrimary: await postedPrimary(slot), cap: DUTY_BACKUP_RANK_CAP })
-          : guard.dayDueCapped({ nowMs, slot, rank, posted, cap: rankCap });
+          : guard.dayDueCapped({ nowMs, slot, rank, posted, cap: rankCap, clock });
         Object.assign(seen, { anchor, order, rank, posted, due });
         const said = `${slot} ${rank} ${posted} ${due}`;
         // ONCE PER CHANGE, NOT ONCE A MINUTE (kanban #3070, measured 2026-11-20 on an installer node: "DUE, CANNOT PAY" every minute): a pass

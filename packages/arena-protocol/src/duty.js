@@ -38,8 +38,8 @@ export const targetWindow = (slot) => ({ startMs: (slot + DUTY_AHEAD_SLOTS) * DU
  * median time past (s) at a height; `tip`. Median time never falls, so the answer is the same for everybody once the block exists;
  * null while it does not.
  */
-export async function anchorHeight(slot, { mtpAt, tip, low = 0, slotMs = DUTY_SLOT_MS }) {
-  const want = (slot * slotMs - DUTY_ANCHOR_BACK_MS) / 1000;
+export async function anchorHeight(slot, { mtpAt, tip, low = 0, slotMs = DUTY_SLOT_MS, backMs = DUTY_ANCHOR_BACK_MS }) {
+  const want = (slot * slotMs - backMs) / 1000;   // backMs: a regtest day round's shorter day, D/8 (kanban #3990)
   if ((await mtpAt(tip)) <= want) return null;
   let lo = low, hi = tip;                              // the first h with mtp > want, by bisection (mtp is non-decreasing)
   while (lo < hi) { const mid = Math.floor((lo + hi) / 2); if ((await mtpAt(mid)) > want) hi = mid; else lo = mid + 1; }
