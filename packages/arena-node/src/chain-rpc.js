@@ -28,8 +28,28 @@ import { timed } from './slow.js';
 /** The most headers one call will ask for. A view is a window, not the chain. */
 export const MAX_HEADERS = 2016;
 
-export function bitcoindRpc({ url, cookiePath, fetcher = fetch, readCookie } = {}) {
+/**
+ * THE CHAIN IS A LIST (kanban #3971, #3924 step 6, spec §25A.1 (3), §25A.6): `bitcoind_url` may name several sources, comma-separated -
+ * the operator's own Bitcoin Core first (always a valid source), then e.g. a chain bridge (arena-installer chain-bridge.js, which answers
+ * the same RPC from Electrum and Esplora and checks every byte against the headers). `bitcoind_cookie` names one cookie per source in the
+ * same order, or one for all. Answers [{ url, cookiePath }].
+ */
+export function chainSources(url, cookiePath) {
+  const urls = String(url || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const cookies = String(cookiePath || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return urls.map((u, i) => ({ url: u, cookiePath: cookies[i] ?? cookies[cookies.length - 1] ?? '' }));
+}
+/** A source that failed is passed over for this long; the first source (the operator's own Core) is asked first again after it. */
+export const SOURCE_BENCH_MS = 30_000;
+// bitcoind's "still starting" (RPC_IN_WARMUP): an answer of a source that cannot answer yet, not of the chain
+const RPC_IN_WARMUP = -28;
+// an error that is the source's (it did not answer, refused this node, is still starting), so a list asks the next source
+const sourceFault = (e) => Object.assign(e, { sourceFault: true });
+
+export function bitcoindRpc({ url, cookiePath, fetcher = fetch, readCookie, now = Date.now } = {}) {
   if (!url) throw new Error('a bitcoind rpc needs a url');
+  const sources = chainSources(url, cookiePath);
+  if (sources.length > 1) return chainList(sources, { fetcher, readCookie, now });
   // THE REFUSALS SAY WHAT HAPPENED, and this is why they are wrapped. Measured
   // against a real daemon: stopping bitcoind makes it delete its cookie, so an
   // unwrapped read failed with `ENOENT: no such file or directory` and a path -
@@ -57,21 +77,29 @@ export function bitcoindRpc({ url, cookiePath, fetcher = fetch, readCookie } = {
           body: JSON.stringify(payload),
         });
       } catch (e) {
-        throw new Error(`bitcoind at ${url} did not answer ${what}: ${e.message}`);
+        throw sourceFault(new Error(`bitcoind at ${url} did not answer ${what}: ${e.message}`));
       }
     };
-    let r = await ask();
-    if (r.status === 401) { kept = null; r = await ask(); }
+    let r;
+    try { r = await ask(); if (r.status === 401) { kept = null; r = await ask(); } }
+    catch (e) { throw e.sourceFault ? e : sourceFault(e); }   // a cookie that is gone is this source's fault too (kanban #3971)
     const text = await r.text();
-    if (!r.ok) throw new Error(`bitcoind answered ${r.status}: ${text.slice(0, 200)}`);
+    if (!r.ok) {
+      // bitcoind answers a refused call with 500 and the refusal as JSON: that is the chain's answer, not the source's fault (kanban #3971) -
+      // unless it is still warming up
+      let j = null; try { j = JSON.parse(text); } catch { j = null; }
+      const chains = j && j.error && typeof j.error === 'object' && j.error.code !== RPC_IN_WARMUP && r.status < 502;
+      const e = new Error(`bitcoind answered ${r.status}: ${text.slice(0, 200)}`);
+      throw chains ? e : sourceFault(e);
+    }
     try { return JSON.parse(text); }
-    catch { throw new Error(`bitcoind answered something that is not json: ${text.slice(0, 200)}`); }
+    catch { throw sourceFault(new Error(`bitcoind answered something that is not json: ${text.slice(0, 200)}`)); }
   };
   // `label` names the reader in the request's id (kanban #3541: a test's bitcoind tells the departure scan's reads from the chain view's);
   // bitcoind echoes the id and reads nothing else of it
   const call = async function call(method, params = [], { label = 'arena' } = {}) {
     const body = await post({ jsonrpc: '1.0', id: label, method, params }, method);
-    if (body.error) throw new Error(`bitcoind refused ${method}: ${body.error.message || body.error}`);
+    if (body.error) { const e = new Error(`bitcoind refused ${method}: ${body.error.message || body.error}`); throw body.error.code === RPC_IN_WARMUP ? sourceFault(e) : e; }
     return body.result;
   };
   // MANY CALLS IN ONE REQUEST (kanban #1968, measured 2026-11-12 on the testnet4 seats: a restarted seat named no committee for
@@ -90,12 +118,35 @@ export function bitcoindRpc({ url, cookiePath, fetcher = fetch, readCookie } = {
     for (const one of body) {
       const i = one && Number.isInteger(one.id) ? one.id : -1;
       if (i < 0 || i >= requests.length) throw new Error(`bitcoind answered a batch with an id it was not asked: ${JSON.stringify(one && one.id)}`);
-      if (one.error) throw new Error(`bitcoind refused ${requests[i][0]}: ${one.error.message || one.error}`);
+      if (one.error) { const e = new Error(`bitcoind refused ${requests[i][0]}: ${one.error.message || one.error}`); throw one.error.code === RPC_IN_WARMUP ? sourceFault(e) : e; }
       out[i] = one.result; seen.add(i);
     }
     if (seen.size !== requests.length) throw new Error(`bitcoind answered ${seen.size} of the ${requests.length} calls of a batch`);
     return out;
   };
+  return call;
+}
+
+// THE SOURCES IN ORDER, FALLING THROUGH (kanban #3971): each call goes to the first source not passed over; one that does not answer, answers
+// 5xx / 401 / 403 or is still warming up is passed over for SOURCE_BENCH_MS and the call goes to the next one. An answer of the chain (a
+// refused method, a block not found) is the chain's and is not asked again elsewhere. With every source down the last refusal is thrown.
+function chainList(sources, { fetcher, readCookie, now }) {
+  const one = sources.map((s) => ({ ...s, call: bitcoindRpc({ url: s.url, cookiePath: s.cookiePath, fetcher, readCookie }), benchedUntil: 0 }));
+  const run = async (fn) => {
+    const t = now();
+    const order = [...one.filter((s) => s.benchedUntil <= t), ...one.filter((s) => s.benchedUntil > t)];
+    let last = null;
+    for (const s of order) {
+      try { return await fn(s.call); } catch (e) {
+        if (!(e && e.sourceFault)) throw e;
+        s.benchedUntil = now() + SOURCE_BENCH_MS; last = e;
+      }
+    }
+    throw new Error(`no chain source answered (${one.length}: ${one.map((s) => s.url).join(', ')}): ${last && last.message}`);
+  };
+  const call = (method, params = [], opts = {}) => run((c) => c(method, params, opts));
+  call.batch = (requests) => run((c) => c.batch(requests));
+  call.sources = one.map((s) => s.url);
   return call;
 }
 
