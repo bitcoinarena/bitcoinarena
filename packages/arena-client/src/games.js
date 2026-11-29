@@ -14,7 +14,7 @@
 //   file the manifest does not name is never run. The page then runs it in the same origin, so the wallet and the seed
 //   (sessionStorage / localStorage) are the one the player already has.
 import { gameInfoDigest } from '../../arena-protocol/src/game-info.js';
-import { decodeManifest, gameIdOf, isAttested, manifestBodyId } from '../../arena-protocol/src/manifest.js';
+import { decodeManifest, gameIdOf, isAttested, developerSignedAsync, continuesFamilyAsync } from '../../arena-protocol/src/manifest.js';
 import { holdManifest, listingOf } from '../../arena-protocol/src/game-registry.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
@@ -39,7 +39,8 @@ const webCryptoEd25519Verify = async (sig, msg, key) => {
     return (await globalThis.crypto.subtle.verify({ name: 'Ed25519' }, k, sig, msg)) === true;
   } catch { return false; }
 };
-const developerSigned = async (m, verify) => { try { return (await verify(m.signature, manifestBodyId(m), m.gameDevPubkey)) === true; } catch { return false; } };
+// (kanban #3989: one key's signature, or a developer key set's threshold of distinct keys with none failing)
+const gameDeveloperSigned = async (m, verify) => (await developerSignedAsync(m, verify)).ok;
 
 /**
  * THE GAMES THE NAMED NODES HOST: [{ id, name, title, icon, attested, known, manifest, manifestHex, nodes }], the pinned
@@ -85,7 +86,7 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
       // zero signature, under the id that copy hashes to, and oneTilePerGame - newest version of "developer key:name" - gave it the
       // nextblock tile on every page, a game id no honest seat hosts): the hash only says the seat served those bytes, the signature
       // says the developer made them
-      if (!signedById.has(id)) signedById.set(id, await developerSigned(manifest, verify));
+      if (!signedById.has(id)) signedById.set(id, await gameDeveloperSigned(manifest, verify));
       if (!signedById.get(id)) { refused.push(`${node}: game ${id.slice(0, 16)}: its signature is not its developer key ${toHex(manifest.gameDevPubkey).slice(0, 16)}'s`); continue; }
       if (!byId.has(id)) {
         holdManifest(manifest);
@@ -145,6 +146,19 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
     const icon = agreed(named, (n) => n.icon);
     if (icon !== null) { const from = named.find((n) => n.icon === icon).node; got.icon = `${from}/${icon.replace(/^\/+/, '')}`; }
   }
+  // A GAME'S FAMILY (kanban #3989, ruling 12109): the developer of its lineage's first version, followed through verified handovers - a
+  // version signed by a new developer (the release key set) stays on its parent's tile only when the parent's developer handed it over
+  const family = new Map();
+  const familyOf = async (got, depth = 0) => {
+    if (family.has(got.id)) return family.get(got.id);
+    let fam = got.devKey;
+    const parent = byId.get(toHex(got.manifest.parentManifestId));
+    if (parent && depth < 256 && parent !== got && parent.name === got.name && parent.manifest.version + 1 === got.manifest.version
+      && (await continuesFamilyAsync(got.manifest, parent.manifest, verify)).ok) fam = await familyOf(parent, depth + 1);
+    family.set(got.id, fam);
+    return fam;
+  };
+  for (const got of byId.values()) got.familyKey = await familyOf(got);
   const games = [...byId.values()].sort((a, b) => (Number(b.known) - Number(a.known)) || ((b.nodeCount || b.nodes.length) - (a.nodeCount || a.nodes.length)) || (a.name < b.name ? -1 : 1));
   return { games, refused };
 }
@@ -160,7 +174,7 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
 export function oneTilePerGame(games) {
   const groups = new Map();
   for (const g of games || []) {
-    const key = `${g.devKey}:${g.name}`;
+    const key = `${g.familyKey || g.devKey}:${g.name}`;   // kanban #3989: the family, through handovers
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(g);
   }
@@ -194,7 +208,8 @@ export async function gameClientFile({ game, url, digest, fetcher = fetch }) {
   // (oneTilePerGame groups only those), so a client file any of them pins is the developer's; the tile may show version 2
   // while the page holds version 3's newer file
   const pinned = new Set([game, ...(Array.isArray(game.older) ? game.older : [])]
-    .filter((g) => g && g.manifest && (g === game || (g.name === game.name && toHex(g.manifest.gameDevPubkey || new Uint8Array()) === toHex(game.manifest.gameDevPubkey || new Uint8Array()))))
+    .filter((g) => g && g.manifest && (g === game || (g.name === game.name && (g.familyKey && game.familyKey ? g.familyKey === game.familyKey
+      : toHex(g.manifest.gameDevPubkey || new Uint8Array()) === toHex(game.manifest.gameDevPubkey || new Uint8Array())))))
     .flatMap((g) => (g.manifest.clients || []).map((h) => toHex(h))));
   if (!pinned.size) return { ok: false, why: `${game.name}'s manifest names no client` };
   let r;
