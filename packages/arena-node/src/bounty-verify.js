@@ -91,13 +91,13 @@ const X_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Ge
 export const X_ACCOUNT = 'bitcoinarena_io';
 
 /** THE X SESSION, read over the X browser's local debug port each time (cookies kept in memory only, never written anywhere). */
-export async function xSessionFromChrome({ port = 9402, fetchFn = fetch } = {}) {
-  const v = await (await fetchFn(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(5000) })).json();
+export async function xSessionFromChrome({ port = 9402, fetchFn = fetch, timeoutMs = 5000 } = {}) {
+  const v = await (await fetchFn(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) })).json();
   const ws = new WebSocket(v.webSocketDebuggerUrl);
   try {
     await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('the X browser is not reachable')); });
-    const got = await new Promise((ok, no) => { const t = setTimeout(() => no(new Error('the X browser did not answer')), 5000);
-      ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id === 1) { clearTimeout(t); ok(d); } };
+    const got = await new Promise((ok, no) => { const t = setTimeout(() => no(new Error('the X browser did not answer')), timeoutMs);
+      ws.onmessage = (m) => { let d; try { d = JSON.parse(m.data); } catch { return; } if (d && d.id === 1) { clearTimeout(t); ok(d); } };
       ws.send(JSON.stringify({ id: 1, method: 'Storage.getCookies' })); });
     const c = ((got.result && got.result.cookies) || []).filter((x) => /(^|\.)x\.com$/.test(x.domain));
     const ct0 = (c.find((x) => x.name === 'ct0') || {}).value;
