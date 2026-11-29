@@ -19,6 +19,7 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { contentTypeOf } from './app-bundle.js';
 import { servedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';
+import { hostingOriginOf } from '../../arena-protocol/src/hosting-origin.js';
 
 export const PLAY_MIN_PROTOCOL = TWO_ZERO_VERSION;
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -155,6 +156,16 @@ export function servingCheck({ contract, hosted, committeeOf, nodePubkey }) {
 }
 
 /**
+ * ONE NODE, ONE ORIGIN (kanban #3977, spec §25B.2): a node whose public address is a path under a shared host (or not an origin of its own
+ * for another reason, arena-protocol hosting-origin.js) cannot host - /play and /hosting/ready refuse, 409 with the reason, so a page or a
+ * prober passes it over. Its seat is served as before. `address` this node's public address (a local seat: the Host it was asked by).
+ */
+export function ownOriginCheck(address) {
+  const o = hostingOriginOf(address);
+  return o.origin ? { ok: true, origin: o.origin } : { ok: false, status: 409, why: `this node cannot host: ${o.why}` };
+}
+
+/**
  * THE ANSWER OF GET /play/<round_id> (server.js): `contract` the round as this node holds it (null: none), `hosted` the games it hosts,
  * `committeeOf(role)` the roster's draw ({ ok, committee: [{ pubkey }], why }), `peersOf()` the committee's endpoints, `nodePubkey` and
  * `sign(digest)` this node's key, `nowSec` unix seconds, `origin` this node's own origin (its public address). Answers { status, why } or { status: 200, headers, body }.
@@ -162,6 +173,8 @@ export function servingCheck({ contract, hosted, committeeOf, nodePubkey }) {
 export function playAnswer({ rid, contract, hosted, committeeOf, peersOf, nodePubkey, sign, nowSec, origin }) {
   const s = servingCheck({ contract, hosted, committeeOf, nodePubkey });
   if (!s.ok) return { status: s.status, why: s.why };
+  const own = ownOriginCheck(origin);
+  if (!own.ok) return { status: own.status, why: own.why };
   const client = s.client;
   let peers = []; try { peers = peersOf(); } catch { peers = []; }
   let csp; try { csp = playCsp({ origin, client: client.bytes, peers }); } catch (e) { return { status: 503, why: `this node cannot name its own origin: ${e.message}` }; }
