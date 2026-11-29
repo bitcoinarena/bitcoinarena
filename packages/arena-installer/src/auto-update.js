@@ -224,7 +224,7 @@ async function updateOnce({ home, latest, fetcher = fetch, platform = process.pl
     trace.verbose(`unpacked into ${newRelease} (${trace.since(t0)})`);
   } else trace.verbose(`${newRelease} is there already, whole (its mark names this archive): not unpacked again`);
   log(`${name} checked and unpacked: updating the node ${node.version} -> ${v}`);
-  writePublisherMark(releases, base, { publisher: (c.publisher && c.publisher.id) || follows.id, sums });   // GET /release/running (kanban #3929)
+  writePublisherMark(releases, base, { publisher: (c.publisher && c.publisher.id) || follows.id, sums, sigs });   // GET /release/running (kanban #3929)
   // the auto update service comes with the update where the node has none yet (a node updated by `bitcoinarena update` keeps updating itself)
   const installUpdaterFn = async (o) => {
     const [{ installUpdater, updaterLauncherStale }, { installProgram }, { serviceFile }] = await Promise.all([import('./launchers.js'), import('./service.js'), import('./node-services.js')]);
