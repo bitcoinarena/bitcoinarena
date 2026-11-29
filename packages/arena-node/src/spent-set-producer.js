@@ -7,7 +7,7 @@
 // The node runs its guardian (§23A.2), so it asks it, as the guardian's admin, directly over the guardian's socket (`endpoint`;
 // see produceSpentSet) or else through a fedimint-cli client, at the fork's admin endpoint
 // `blwp_spent_nonces` of its MINTV2 module (tools/fedimint-spent-nonces.patch; our federations run mintv2, not mint) and the public `session_count` - both over a client of that federation:
-//   fedimint-cli --data-dir <client> dev api blwp_spent_nonces null --module mintv2 --peer-id <own id> --password <admin password>
+//   fedimint-cli --data-dir <client> dev api blwp_spent_nonces_page '{"after":<nonce>,"limit":N}' --module mintv2 --peer-id <own id> --password <admin password>
 //   fedimint-cli --data-dir <client> dev api session_count null --peer-id <own id>
 // The guardian's id is its config's `identity` (local.json), its password the `admin-password` beside it. The copy is signed with
 // the node key (spent-set.js signSpentSet) and posted to every seat's POST /liquidations/spent-set, its own included.
@@ -27,11 +27,45 @@ const runCli = (bin, args, env) => new Promise((done) => execFile(bin, args, { t
 /** What `dev api` printed: the JSON value, or its `value` field where the CLI wraps it. */
 const valueOf = (out) => { const j = JSON.parse(out); return j && typeof j === 'object' && !Array.isArray(j) && 'value' in j ? j.value : j; };
 
+// THE SPENT SET IN PAGES (kanban #4010): federation A's whole set in one answer outgrew the guardian's response limit - every
+// blwp_spent_nonces answered "Response is too big" - so it is read through the fork's blwp_spent_nonces_page { after, limit }
+// -> { nonces, next } (tools/fedimint-spent-nonces.patch). 10,000 nonces are ~0.7 MB of JSON: under the 1 MiB this node reads of
+// one guardian answer (ws-dial.js GUARDIAN_ANSWER_MOST) and the guardian's own 10 MB. A guardian built before the pages has only
+// the whole-set endpoint, which a small set still fits: asked only when the paged one is unknown there.
+export const SPENT_PAGE_NONCES = 10000;
+const PAGES_MOST = 100000;   // 10^9 nonces: never reached, it only bounds a guardian that keeps naming a next page
+const unknownMethod = (why) => /method not found|-32601|invalid rpc id|unknown method/i.test(String(why));
+
+/**
+ * Reads every page with `page(after)` -> { nonces: [hex], next: hex|null } until `next` is null. Each nonce must come after the
+ * one before it (the guardian's key order, the nonce's bytes ascending) and `next` must be the page's last nonce, so a page
+ * skipped, repeated or out of order is said rather than signed. Answers the hex nonces, or throws why not.
+ */
+export async function readSpentPages(page) {
+  const all = [];
+  let after = null;
+  for (let n = 0; n < PAGES_MOST; n++) {
+    const got = await page(after);
+    if (!got || typeof got !== 'object' || !Array.isArray(got.nonces)) throw new Error('a spent-set page is not { nonces, next }');
+    for (const h of got.nonces) {
+      const x = String(h).toLowerCase();
+      if (all.length && !(x > all[all.length - 1])) throw new Error(`the guardian's pages are not in order at ${x.slice(0, 16)}`);
+      if (after && !(x > after)) throw new Error(`a page started at or before the nonce it was asked after (${x.slice(0, 16)})`);
+      all.push(x);
+    }
+    if (got.next === null || got.next === undefined) return all;
+    const next = String(got.next).toLowerCase();
+    if (!got.nonces.length || next !== all[all.length - 1]) throw new Error('a page named a next nonce that is not its last');
+    after = next;
+  }
+  throw new Error(`the guardian named more than ${PAGES_MOST} pages`);
+}
+
 /**
  * THE COPY. `guardianDir` this node's guardian data dir; `clientDir` a fedimint-cli client of the federation; `federationId` hex;
  * `nodeSecret` 32 bytes. Answers { ok, copy: { spentSet hex, signature hex }, session, nonces } or why not.
  */
-export async function produceSpentSet({ guardianDir, clientDir = null, endpoint = null, cli = 'fedimint-cli', federationId, nodeSecret, mintModule = 'mintv2', run = runCli, call = wsGuardianCall, env = process.env }) {
+export async function produceSpentSet({ guardianDir, clientDir = null, endpoint = null, cli = 'fedimint-cli', federationId, nodeSecret, mintModule = 'mintv2', run = runCli, call = wsGuardianCall, env = process.env, pageNonces = SPENT_PAGE_NONCES }) {
   let peer, password;
   try { peer = JSON.parse(readFileSync(join(guardianDir, 'local.json'), 'utf8')).identity; password = readFileSync(join(guardianDir, 'admin-password'), 'utf8').trim(); }
   catch (e) { return { ok: false, why: `this node's guardian config is not readable: ${e.message}` }; }
@@ -46,19 +80,36 @@ export async function produceSpentSet({ guardianDir, clientDir = null, endpoint 
       id = Object.keys(mods).find((k) => String((mods[k] && (mods[k].kind || (mods[k].config && mods[k].config.kind))) || '') === mintModule); }
     catch (e) { return { ok: false, why: `this node's guardian client config is not readable: ${e.message}` }; }
     if (id === undefined) return { ok: false, why: `the guardian's federation has no ${mintModule} module` };
-    try { nonces = await call(endpoint, `module_${id}_blwp_spent_nonces`, { auth: password }); }
-    catch (e) { return { ok: false, why: `the guardian did not answer its spent nonces: ${String(e.message).slice(0, 200)}` }; }
+    try {
+      nonces = await readSpentPages((after) => call(endpoint, `module_${id}_blwp_spent_nonces_page`, { auth: password, params: { after, limit: pageNonces } }));
+    } catch (e) {
+      if (!unknownMethod(e.message)) return { ok: false, why: `the guardian did not answer its spent nonces: ${String(e.message).slice(0, 200)}` };
+      try { nonces = await call(endpoint, `module_${id}_blwp_spent_nonces`, { auth: password }); }   // a guardian without the pages
+      catch (e2) { return { ok: false, why: `the guardian did not answer its spent nonces: ${String(e2.message).slice(0, 200)}` }; }
+    }
     try { sessions = await call(endpoint, 'session_count'); }
     catch (e) { return { ok: false, why: `the guardian did not answer its session count: ${String(e.message).slice(0, 200)}` }; }
     try { nonces = nonces.map((h) => fromHex(String(h))); sessions = Number(sessions); }
     catch (e) { return { ok: false, why: `the guardian's answer did not read: ${e.message}` }; }
   } else {
     const base = ['--data-dir', clientDir, 'dev', 'api'];
-    const n = await run(cli, [...base, 'blwp_spent_nonces', 'null', '--module', mintModule, '--peer-id', String(peer), '--password', password], env);
-    if (!n.ok) return { ok: false, why: `the guardian did not answer its spent nonces: ${(n.err || n.out).trim().split('\n').pop().slice(0, 200)}` };
+    const said = (r) => (r.err || r.out).trim().split('\n').pop().slice(0, 200);
+    const admin = ['--module', mintModule, '--peer-id', String(peer), '--password', password];
+    let whole = null;
+    try {
+      nonces = await readSpentPages(async (after) => {
+        const r = await run(cli, [...base, 'blwp_spent_nonces_page', JSON.stringify({ after, limit: pageNonces }), ...admin], env);
+        if (!r.ok) throw new Error(said(r));
+        return valueOf(r.out);
+      });
+    } catch (e) {
+      if (!unknownMethod(e.message)) return { ok: false, why: `the guardian did not answer its spent nonces: ${String(e.message).slice(0, 200)}` };
+      whole = await run(cli, [...base, 'blwp_spent_nonces', 'null', ...admin], env);   // a guardian without the pages
+      if (!whole.ok) return { ok: false, why: `the guardian did not answer its spent nonces: ${said(whole)}` };
+    }
     const c = await run(cli, [...base, 'session_count', 'null', '--peer-id', String(peer)], env);
     if (!c.ok) return { ok: false, why: `the guardian did not answer its session count: ${(c.err || c.out).trim().split('\n').pop().slice(0, 200)}` };
-    try { nonces = valueOf(n.out).map((h) => fromHex(String(h))); sessions = Number(valueOf(c.out)); }
+    try { nonces = (whole ? valueOf(whole.out) : nonces).map((h) => fromHex(String(h))); sessions = Number(valueOf(c.out)); }
     catch (e) { return { ok: false, why: `the guardian's answer did not read: ${e.message}` }; }
   }
   if (nonces.some((x) => x.length !== 33)) return { ok: false, why: 'a nonce the guardian named is not 33 bytes' };
