@@ -3438,5 +3438,9 @@
  "4014": {
   "text": "BTC Up/Down game: a buy near the close can land in the next window",
   "kind": "bug"
+ },
+ "4032": {
+  "text": "Rock Paper Scissors game: alone at a paid table, waiting loops a pick countdown and never says a pick brings an opponent",
+  "kind": "bug"
  }
 }
