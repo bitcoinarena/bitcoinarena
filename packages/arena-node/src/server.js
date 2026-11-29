@@ -58,7 +58,7 @@ import { stepDecision } from './auto-step-out.js';   // kanban #3932
 import { addressRefusal, guardianEndpointRefusal } from './address-rules.js';   // kanban #3887
 import { latestReleaseReader, latestUrlFrom } from './release-latest.js';
 import { bootstrapHints, BOOTSTRAP_FORMAT } from './bootstrap-hints.js';
-import { appBundle, isHtml, PAGE_HASHES_FILE, PAGE_POINTER_FILE, parsePagePointer, sumsLine } from './app-bundle.js';
+import { appBundle, isHtml, PAGE_HASHES_FILE, PAGE_POINTER_FILE, parsePagePointer, sumsLine, appConfigFrontendPk, MAIN_CHECKER } from './app-bundle.js';
 import { createGatewayWatch } from './gateway-watch.js';
 import { createHeldReads, withHeldLock } from './held-read.js';
 import { heldProofHeight, heldReadWindow, heldWindowOpen, HELD_CLAIM_PK, HELD_MIN_BLOCKS_LEFT } from '../../arena-protocol/src/held-proof.js';
@@ -10650,12 +10650,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/app-config.json') {
         const ab = frontend.held();
         const str = (v, n) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : null);
-        const checker = str(process.env.ARENA_CHECKER_URL, 512);
+        const checker = str(process.env.ARENA_CHECKER_URL, 512) || MAIN_CHECKER;   // kanban #3996 (12085): the main place's copy by default
         let checkerOk = null;
         try { checkerOk = checker && new URL(checker).protocol === 'https:' ? checker : null; } catch { checkerOk = null; }
         const body = Buffer.from(JSON.stringify({ format: 'arena-app-config/1', node: toHex(round.pubkey), version: releaseHere().version, bundle: ab.ok ? ab.bundle : null,
           endpoint: publicEndpoint || (ownAdvert && ownAdvert.endpoint) || null, operator_id: (ownAdvert && str(ownAdvert.operatorId, 128)) || null,
-          operator_name: str(process.env.ARENA_OPERATOR_NAME, 64), checker: checkerOk }));
+          operator_name: str(process.env.ARENA_OPERATOR_NAME, 64), checker: checkerOk,
+          // kanban #3996 ruling 12080 Q6: the payout key the app names as the entry's frontend_pk (§0A.8, 66 hex) - arena.conf frontend_pk,
+          // else the key this node's own fee share is paid to (refundKeyOf of its node key); "none": the entries name no frontend
+          frontend_pk: appConfigFrontendPk(process.env.ARENA_FRONTEND_PK, toHex(refundKeyOf(round.pubkey))) }));
         res.writeHead(200, { 'content-type': 'application/json', 'content-length': body.length, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...CORS });
         return res.end(req.method === 'HEAD' ? undefined : body);
       }
@@ -10675,7 +10678,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!ab.ok) return text(res, 404, ab.why);
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=300', ...CORS });
         return res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ format: 'arena-app/1', node: toHex(round.pubkey), version: releaseHere().version,
-          bundle: ab.bundle, files: ab.files.size, csp: ab.csp, hashes: '/release/page-hashes', base: `/app/${ab.bundle}/` }));
+          bundle: ab.bundle, files: ab.files.size, csp: ab.csp, csp_legacy: ab.cspLegacy, hashes: '/release/page-hashes', base: `/app/${ab.bundle}/` }));
       }
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/app/')) {
         const m = /^\/app\/([0-9a-f]{64})\/(.+)$/.exec(url.pathname);

@@ -84,6 +84,8 @@
   .tbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--warn); } .tbar i.ok { background: var(--ok); }
   .strong { font-weight: 700; }
   td span[title] { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }   /* a status with its why (kanban #692) */
+  /* kanban #3996: a strict page has no style attribute (no 'unsafe-hashes'), so the cards' notes are a class */
+  .card-note { font-size: 12px; margin: -4px 0 8px; }
 </style>
 </head>
 <body>
@@ -97,11 +99,11 @@
   <details class="card"><summary><h2>Machines</h2></summary><div class="scroll" id="machines"></div></details>
   <details class="card"><summary><h2>Capacity</h2></summary><div id="capacity"></div></details>
   <details class="card"><summary><h2>Federations</h2></summary><div class="scroll" id="feds"></div></details>
-  <details class="card"><summary><h2>Waiting for a founding</h2></summary><div class="muted" style="font-size:12px;margin:-4px 0 8px">guardian-capable nodes that guard no OPEN federation - ten of them found the next one. Ready = its guardian waits in setup</div><div id="founding-facts"></div><div class="scroll" id="founding"></div></details>
+  <details class="card"><summary><h2>Waiting for a founding</h2></summary><div class="muted card-note">guardian-capable nodes that guard no OPEN federation - ten of them found the next one. Ready = its guardian waits in setup</div><div id="founding-facts"></div><div class="scroll" id="founding"></div></details>
   <details class="card"><summary><h2>Gateway seats</h2></summary><div class="scroll" id="gateways"></div></details>
   <details class="card"><summary><h2>Pending gateways</h2></summary><div class="scroll" id="gw-pending"></div></details>
-  <details class="card"><summary><h2>What the network waits for</h2></summary><div class="muted" style="font-size:12px;margin:-4px 0 8px">grids waiting for their beacon block, peg-ins confirming - as each node reads its own chain (GET /pending)</div><div class="scroll" id="pending"></div></details>
-  <details class="card"><summary><h2>Transactions on their way <span id="txs-count" class="muted"></span></h2></summary><div class="muted" style="font-size:12px;margin:-4px 0 8px">every grid publication, peg-in, bond and advertisement update the nodes see in their mempool or last 12 blocks, with the unconfirmed or same-block parents they spent - the same list the mining view tracks (GET /pending, txs)</div><div class="scroll" id="pending-txs"></div></details>
+  <details class="card"><summary><h2>What the network waits for</h2></summary><div class="muted card-note">grids waiting for their beacon block, peg-ins confirming - as each node reads its own chain (GET /pending)</div><div class="scroll" id="pending"></div></details>
+  <details class="card"><summary><h2>Transactions on their way <span id="txs-count" class="muted"></span></h2></summary><div class="muted card-note">every grid publication, peg-in, bond and advertisement update the nodes see in their mempool or last 12 blocks, with the unconfirmed or same-block parents they spent - the same list the mining view tracks (GET /pending, txs)</div><div class="scroll" id="pending-txs"></div></details>
   <details class="card"><summary><h2>Liquidity providers</h2></summary><div class="scroll" id="liquidity"></div></details>
   <details class="card"><summary><h2>Lightning (LND) per node</h2></summary><div class="scroll" id="lnd"></div></details>
   <details class="card"><summary><h2>Apps</h2></summary><div class="scroll" id="apps"></div></details>

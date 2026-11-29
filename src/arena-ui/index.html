@@ -1587,11 +1587,11 @@
     #arena-hdr-bal, #arena-hdr-sats { white-space: nowrap; }
 </style>
   <!-- UP/DOWN'S STYLE (kanban #521): the pick sheet's, from packages/btc-updown/page -->
-  <link rel="stylesheet" href="games/btc-updown/market-page.css">
+  <link rel="stylesheet" href="legacy/games/btc-updown/market-page.css">
   <!-- TICK TOCK'S STYLE (kanban #521): the next round's box, from packages/nextblock/page -->
-  <link rel="stylesheet" href="games/nextblock/unity-page.css">
+  <link rel="stylesheet" href="legacy/games/nextblock/unity-page.css">
   <!-- its loading screen's markup is put in while the page is parsed (#boot): fetched from the start, beside the styles -->
-  <link rel="preload" href="games/nextblock/loading-page.js" as="script">
+  <link rel="preload" href="legacy/games/nextblock/loading-page.js" as="script">
   <script id="arena-ref-source">/* THE SOURCE OF A VISIT (kanban #1458, the owner 2026-11-11: "Make sure Stacker News is recognised through the referrer and the utm is set correctly, without us having to add it"): the same script inline on bitcoinarena.io, testnet. and docs., before the stats script reads the address. A link's own utm_ always wins. Without one, the referrer's host names the source (the map below), put into the address as utm_source/utm_medium so Umami counts it as if the link had carried it. The visit's first source is kept in this tab (sessionStorage, the source name only) and added to links to the other bitcoinarena.io hosts, so a visitor who goes on to the game keeps it. Stacker News sends no referrer on post links (rel="noreferrer", measured 2026-11-11): its links need their own utm. */(function(){try{
 var M=[[/(^|\.)stacker\.news$/,'stacker-news','community'],[/(^|\.)(x\.com|twitter\.com|t\.co)$/,'x','social'],[/(^|\.)(primal\.net|njump\.me|nostr\.com|iris\.to|coracle\.social|snort\.social|jumble\.social|yakihonne\.com|damus\.io|habla\.news|nostrudel\.ninja)$/,'nostr','social'],[/(^|\.)reddit\.com$/,'reddit','social'],[/(^|\.)bitcointalk\.org$/,'bitcointalk','forum'],[/(^|\.)github\.com$/,'github','referral'],[/(^|\.)discord\.com$/,'discord','community'],[/(^|\.)(t\.me|telegram\.org)$/,'telegram','community'],[/^news\.ycombinator\.com$/,'hackernews','forum']];
 var OWN=/(^|\.)(bitcoinarena\.io|bitcoin-arena\.io)$/,K='arena.src',q=new URLSearchParams(location.search),src=null;
@@ -1605,7 +1605,8 @@ if(!kept&&src){kept=src;try{sessionStorage.setItem(K,JSON.stringify(src))}catch(
 window.ARENA_SOURCE=kept?kept[0]:null;
 if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;try{var u=new URL(a.href);if(u.hostname===location.hostname||!OWN.test(u.hostname)||/[?&]utm_/.test(u.search))return;u.searchParams.set('utm_source',kept[0]);if(kept[1])u.searchParams.set('utm_medium',kept[1]);a.href=u.toString()}catch(e){}},true)});
 }catch(e){}})();</script>
-  <script defer src="https://stats.bitcoinarena.io/script.js" data-website-id="024ff09e-c3a6-4dfd-bede-3163eb8be36a" data-domains="testnet.bitcoinarena.io" data-before-send="arenaTrackUrl"></script>
+  <!-- NO THIRD PARTY ON THE LOGIN PAGE (kanban #3996 ruling 12080 Q3): the page loads nothing that is not in its PAGE-SHA256SUMS - the
+       analytics script that was here is out; ARENA_TRACK below keeps its few events in this tab and sends them nowhere -->
   <script>/* kanban #943: the campaign reached the stats when the script read the address; then it leaves the address, past the script's own history hook, so no second view */addEventListener('load',function(){var n=0,c=function(){if(!window.umami&&n++<50)return setTimeout(c,100);setTimeout(function(){var u=new URL(location.href),k=Array.from(u.searchParams.keys()).filter(function(x){return/^utm_/.test(x)});if(k.length){k.forEach(function(x){u.searchParams.delete(x)});History.prototype.replaceState.call(history,history.state,'',u.pathname+u.search+u.hash)}},500)};c()})</script>
   <script>
     // THE ADDRESS UMAMI KEEPS: the game and the campaign, never a round id, a node or a referrer's key
@@ -2753,7 +2754,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <div id="stage">Connecting …</div>
     <!-- TICK TOCK'S LOADING SCREEN (kanban #521): its canvas, panel, title, how-to, percent, download line and note, put where they
          stood while the page is parsed - before the first paint - from packages/nextblock/page -->
-    <script src="games/nextblock/loading-page.js"></script>
+    <script src="legacy/games/nextblock/loading-page.js"></script>
     <!-- THE BACKUP WARNING IS IN THE LOADING SCREEN, NOT THE HEADER (2026-10-19: "backup warning should always be in the
          loading screen instead of the header"; "When doing a deposit the popup in there shows the warning again"): every game's loading
          screen says it while the wallet has no backup, with its own way out; the deposit popup says it again (paintMoney). PLAY is never
@@ -2783,16 +2784,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
        published before C became the bed fill and T sank from 20 s; blwp-core.js is the core after it, and the default.
        The join hands the round's hash to ARENA_USE_CORE (below), which puts that core under the jslib before the round's
        world is made. Each bundle defines BLWP; each is kept by its hash before the next is loaded. -->
-  <script src="blwp-core-2069b4c2.js"></script>
+  <script src="legacy/blwp-core-2069b4c2.js"></script>
   <script>window.ARENA_CORES = { '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': BLWP };</script>
   <!-- AND de2f263d (C the bed fill, exposure by C): the free rounds made on it from 08:23Z on 2026-10-04 -->
-  <script src="blwp-core-de2f263d.js"></script>
+  <script src="legacy/blwp-core-de2f263d.js"></script>
   <script>window.ARENA_CORES['de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8'] = BLWP;</script>
   <!-- AND 7e2123d1 (§4.11's objectives from the seed's relief, RIDGE capped at 16 m): every round made on it before
        68e2b3d6, kept by its hash like the two before it -->
-  <script src="blwp-core-7e2123d1.js"></script>
+  <script src="legacy/blwp-core-7e2123d1.js"></script>
   <script>window.ARENA_CORES['7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20'] = BLWP;</script>
-  <script src="blwp-core.js"></script>
+  <script src="legacy/blwp-core.js"></script>
   <script>
     window.ARENA_CORES['68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589'] = BLWP;
     window.ARENA_CORE_DEFAULT = '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589';
@@ -2816,17 +2817,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // known-good-clients.json lists it), runs it in a function of its own so its `var BLWP` is not this page's, and keeps it here
     // by its core hash for ARENA_USE_CORE. Answers { ok } or { ok: false, why }.
     window.ARENA_CORE_FILES = { 'f0cc7b7b2e75e350149ff8a6e58a1cc861a3ab4969d1c81b2206564b57ffb7a8':
-      { file: 'blwp-core-f0cc7b7b.js', sha256: '319763d01161c46becd18219f6134864338db9bf9f30205b73e6eb13f643333a' },
+      { file: 'legacy/blwp-core-f0cc7b7b.js', sha256: '319763d01161c46becd18219f6134864338db9bf9f30205b73e6eb13f643333a' },
       // AND MANIFEST VERSION 5'S TWO (kanban #523): the cores with their comments cleaned of names, ticket numbers and blwp - a5c5766a
       // the truck, 0847c99f the truck that knows the larger truck - each fetched only when a round names it, like f0cc7b7b; their
       // bundles' global is NEXTBLOCK_CORE, and the core is handed to the jslib as every core is (window.BLWP, ARENA_USE_CORE)
       'a5c5766a7902b6703ebe9382cea9154adc777af3e5cafa766265e971efa52c5a':
-      { file: 'core-a5c5766a.js', sha256: '85a94c656db4bdb78a325704df4e2047bfa4d9c28816d48d104f1af4f57ae31c' },
+      { file: 'legacy/core-a5c5766a.js', sha256: '85a94c656db4bdb78a325704df4e2047bfa4d9c28816d48d104f1af4f57ae31c' },
       '0847c99f60e694e106fce0a79ac252b3e6170a343db52a95e3b5052a7e00a5f1':
-      { file: 'core-0847c99f.js', sha256: '41535dc6159d18464c7911e66984f2dc04ac5f5a593d1f759711f6ea07b1124d' },
+      { file: 'legacy/core-0847c99f.js', sha256: '41535dc6159d18464c7911e66984f2dc04ac5f5a593d1f759711f6ea07b1124d' },
       // AND MANIFEST VERSION 7'S (kanban #828): 0847c99f with a door per player in a shared world
       '8cbc74b27bee78727fa395fcc5e5181beb4072f837adbee0e9ea278ff427d387':
-      { file: 'core-8cbc74b2.js', sha256: '35889f637daf8f829118d751f65e626bfe58464d8a3903e6780e62833b8d9aec' } };
+      { file: 'legacy/core-8cbc74b2.js', sha256: '35889f637daf8f829118d751f65e626bfe58464d8a3903e6780e62833b8d9aec' } };
     window.ARENA_LOAD_CORE = function (hash) {
       var hex = String(hash || '').toLowerCase();
       if (window.ARENA_CORES[hex]) return Promise.resolve({ ok: true, hex: hex });
@@ -3224,14 +3225,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <!-- the Arena page's React views (kanban #564, packages/arena-web): the market's pick sheet (market-page.js draws it with them when they
        loaded) and the games screen's tiles; without the file the page draws both itself -->
   <script src="arena-react.js"></script>
-  <script src="games/btc-updown/market-page.js"></script>
+  <script src="legacy/games/btc-updown/market-page.js"></script>
   <!-- TICK TOCK'S PAGE PART (kanban #521): the Unity bridge, from packages/nextblock/page; the build's loader is named here, where the template is filled -->
   <script>window.ARENA_UNITY_LOADER = 'Build/{{{ LOADER_FILENAME }}}';</script>
   <!-- its ghosts: what the page does with a picture of somebody else's truck, put on ARENACLIENT for Unity's bridge (not the engine's bundle, §0A.2) -->
-  <script src="games/nextblock/ghost-page.js"></script>
+  <script src="legacy/games/nextblock/ghost-page.js"></script>
   <!-- Tick Tock's parts drawn by React (packages/nextblock/view, kanban #564): after arena-react.js (the page's React), before unity-page.js -->
-  <script src="games/nextblock/parts-page.js"></script>
-  <script src="games/nextblock/unity-page.js"></script>
+  <script src="legacy/games/nextblock/parts-page.js"></script>
+  <script src="legacy/games/nextblock/unity-page.js"></script>
   <script>
     // TYPING IN THE PAGE'S OWN FIELDS (2026-09-30 22:04, phone: "you cannot type into the custom deposit field").
     // Measured: the field had focus and every key was lost - Unity's WebGL keyboard capture takes keydown on the window
@@ -3589,16 +3590,24 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     const APP_PINS = (() => { try { return JSON.parse('__APP_BUILD_PINS__'); } catch { return null; } })();
     const CLIENT = /^(Build|ServerData|StreamingAssets|StreamingAssets-astc)\/|^textures\.json$/;
     const PAGE_BASE = new URL('.', location.href);
+    // THE CLIENT LIVES UNDER legacy/ (kanban #3996 ruling 12080 Q1): Next Block's WebGL client is the in-page client of a frozen legacy id,
+    // listed under legacy/ in PAGE-SHA256SUMS. Unity and the app's page parts still name its files as the build does (Build/..., ServerData/...);
+    // each is fetched from legacy/<the same path> and checked against its pin as before - what runs is what was hashed, wherever it lay.
+    const LEGACY = 'legacy/';
     window.ARENA_CLIENT_CHECKED = {};
-    /** The pin of a client file by its URL ({ rel, hash }), null for a URL that is no client file, a refusal for one that is unpinned. */
+    /** The pin of a client file by its URL ({ rel, hash, at }), null for a URL that is no client file, a refusal for one that is unpinned. */
     const pinOf = (url) => {
       const u = new URL(url, location.href);
       if (u.origin !== PAGE_BASE.origin || !u.pathname.startsWith(PAGE_BASE.pathname)) return null;
-      const rel = decodeURIComponent(u.pathname.slice(PAGE_BASE.pathname.length));
+      let rel = decodeURIComponent(u.pathname.slice(PAGE_BASE.pathname.length));
+      if (rel.startsWith(LEGACY)) rel = rel.slice(LEGACY.length);
       if (!CLIENT.test(rel)) return null;
-      if (!APP_PINS) return { rel, why: 'this page was built without its client\'s pins' };
-      return APP_PINS[rel] ? { rel, hash: APP_PINS[rel] } : { rel, why: 'it is not a file of the pinned client' };
+      const at = new URL(LEGACY + rel.split('/').map(encodeURIComponent).join('/') + u.search, PAGE_BASE).href;
+      if (!APP_PINS) return { rel, at, why: 'this page was built without its client\'s pins' };
+      return APP_PINS[rel] ? { rel, at, hash: APP_PINS[rel] } : { rel, at, why: 'it is not a file of the pinned client' };
     };
+    /** The request for a client file, made to its place under legacy/ (a Request keeps its own options). */
+    const atLegacy = (input, pin) => (input && typeof input === 'object' && input.url ? new Request(pin.at, input) : pin.at);
     const hexOf = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
     async function checkPinned(pin, bytes) {
       if (pin.why) { window.ARENA_CLIENT_CHECKED[pin.rel] = false; window.ARENA_CLIENT_REFUSED = window.ARENA_CLIENT_REFUSED || pin.rel + ' (' + pin.why + ')'; throw new Error(pin.rel + ' refused: ' + pin.why); }
@@ -3611,8 +3620,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const realFetch = window.fetch.bind(window);
       /** A client script (Unity's loader) fetched, checked against its pin and handed out as a blob URL: what runs is what was hashed. */
       window.ARENA_PINNED_SCRIPT = async (path) => {
-        const pin = pinOf(path) || { rel: String(path), why: 'it is not a client file' };
-        const r = await realFetch(path);
+        const pin = pinOf(path) || { rel: String(path), at: path, why: 'it is not a client file' };
+        const r = await realFetch(pin.at);
         if (!r.ok) throw new Error(path + ': HTTP ' + r.status);
         return URL.createObjectURL(new Blob([await checkPinned(pin, await r.arrayBuffer())], { type: 'text/javascript' }));
       };
@@ -3622,9 +3631,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!pin) return realFetch(input, init);
         // A CLIENT FILE OTHER THAN THE COUNTED BUILD FILES: read whole, checked, handed on
         if (!/(^|\/)Build\/[^?#]*\.unityweb/.test(url) || typeof TransformStream !== 'function')
-          return realFetch(input, init).then((r) => (!r.ok ? r : r.arrayBuffer().then((b) => checkPinned(pin, b))
+          return realFetch(atLegacy(input, pin), init).then((r) => (!r.ok ? r : r.arrayBuffer().then((b) => checkPinned(pin, b))
             .then((b) => new Response(b, { status: r.status, statusText: r.statusText, headers: r.headers }))));
-        return realFetch(input, init).then((r) => {
+        return realFetch(atLegacy(input, pin), init).then((r) => {
           if (!r.ok || !r.body) return r;
           const name = url.split(/[?#]/)[0].split('/').pop(), sz = BUILD_SIZES[name];
           const packed = r.headers.get('content-encoding') && sz && sz[1] ? sz[0] / sz[1] : 1;   // downloaded bytes per byte read
@@ -8587,7 +8596,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }).catch((e) => { window.ARENA_OPR_FREE = true; console.log('[arena] #3273 orange pill run: the round not read (' + ((e && e.message) || e) + ') - no wallet'); });
       const frame = document.createElement('iframe');
       frame.id = 'arena-client'; frame.title = 'Orange Pill Run'; frame.allow = 'autoplay';
-      frame.src = 'games/orange-pill-run/index.html' + location.hash;
+      frame.src = 'legacy/games/orange-pill-run/index.html' + location.hash;
       document.body.classList.add('arena-own-client');
       document.body.appendChild(frame);
       const deposit = document.getElementById('arena-deposit'); if (deposit) document.body.appendChild(deposit);
@@ -8865,7 +8874,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // game are its family here too; gameClientFile still keeps only those under the same developer key and name.
       const family = (window.ARENA_GAMES_FULL || []).filter((g) => g && g !== game && g.id !== game.id && g.name === game.name && g.manifest);
       const checkedAs = Object.assign({}, game, { older: [...(Array.isArray(game.older) ? game.older : []), ...family] });
-      const file = await ARENACLIENT.gameClientFile({ game: checkedAs, url: new URL('games/' + encodeURIComponent(game.name) + '/index.html', location.href).href, digest });
+      const file = await ARENACLIENT.gameClientFile({ game: checkedAs, url: new URL('legacy/games/' + encodeURIComponent(game.name) + '/index.html', location.href).href, digest });
       if (!file.ok) throw new Error(file.why);
       // WHAT THE CLIENT IS HANDED: the engine's (this page's lobby, pick sheet, wallet and seed), never a second copy of them
       const hereProofs = new Map();
