@@ -22,6 +22,9 @@ import { decodeTranscript, transcriptHash, checkTranscript, transcriptBelongsToE
 import { decodeCheckpoint, checkpointId, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { splitSignedReceipt, decodeCheckpointReceipt, receiptId, SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 import { entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
+import { checkBatchPrices } from '../../arena-protocol/src/price-sample.js';
+import { mediansPrices, certifiesPrices } from '../../arena-protocol/src/constants.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { resultFrom, runId } from './verdict.js';
 import { replay } from './replay.js';
 import { dissentsOn } from './test-dissent.js';
@@ -221,6 +224,14 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   if (t.batches.length) {
     const belongs = transcriptBelongsToEntry(t, entry, runTicks);
     if (!belongs.ok) return no('entry', belongs.why);
+    if (certifiesPrices(contract)) {
+      let thr; try { thr = receiptsNeeded(contract.gameVerifySlots); } catch { thr = (committee || []).length; }
+      for (const batch of t.batches) {
+        if (!batch.attests || !batch.attests.length) continue;
+        const p = checkBatchPrices({ batch, roundId: t.roundId, committee, threshold: thr, verify, require: false, median: mediansPrices(contract), certified: true });
+        if (!p.ok) return no('prices', p.why);
+      }
+    }
   } else {
     if (!form.ticks.length) return no('entry', 'those inputs carry no ticks, so there is nothing that began anywhere');
     if (form.ticks[0].tick !== entry.joinTick)

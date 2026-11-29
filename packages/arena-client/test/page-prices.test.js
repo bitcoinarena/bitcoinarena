@@ -21,8 +21,8 @@ function rig({ samples = [], tape = null, feed, status = 200, gate = null } = {}
   const core = { step: (st, ...w) => { calls.push(['step', client.offered]); client.offered++; },
     submitSample: (st, p) => { calls.push(['sample', client.offered, p]); return true; },
     submitTape: (st, ps) => { calls.push(['tape', client.offered, ps.length]); return true; } };
-  const client = { offered: 0, got: [], submitAttestedSample: (x) => { client.got.push(['sample', x.tick, x.priceCents, x.sigs.length]); return true; },
-    submitAttestedTape: (x) => { client.got.push(['tape', x.tick, x.prices.length, x.sigs.length]); return true; } };
+  const client = { offered: 0, got: [], submitAttestedSample: (x) => { client.got.push(x.certSigs ? ['sample', x.tick, x.priceCents, x.readings.length, x.certSigs.length] : ['sample', x.tick, x.priceCents, x.sigs.length]); return true; },
+    submitAttestedTape: (x) => { client.got.push(x.certSigs ? ['tape', x.tick, x.prices.length, x.readings.length, x.certSigs.length] : ['tape', x.tick, x.prices.length, x.sigs.length]); return true; } };
   const window = { ARENA_CORES: { a: core }, unityInstance: { Module: { blwpNet: { inWorld: true, client } } } };
   const fetch = async () => { if (gate) await gate; return { ok: status === 200, status, json: async () => ({ samples, tape, ...(feed === undefined ? {} : { feed }) }) }; };
   pageFunction(PAGE, ['window', 'ARENACLIENT', 'fetch', 'setInterval', 'clearInterval', 'console', 'AbortSignal'], BLOCK)(
@@ -79,4 +79,28 @@ test('seats with no feed (feed false, or no door): the price held before their a
     core.submitSample({}, 333);
     assert.deepEqual(calls.at(-1), ['sample', 0, 333]);
   }
+});
+
+test('protocol 39 (#3864): certified samples and tape carry readings and certSigs through ARENA_PRICES to the client', async () => {
+  const reading = (k, priceCents) => ({ key: k.repeat(32), priceCents, signature: 'aa'.repeat(64) });
+  const tapeReading = (k, prices) => ({ key: k.repeat(32), prices, signature: 'bb'.repeat(64) });
+  const certSig = (k) => ({ key: k.repeat(32), signature: 'cc'.repeat(64) });
+  const tapePrices = Array.from({ length: 64 }, (_, i) => 8290000 + i);
+  const tape = {
+    tick: 0,
+    prices: tapePrices,
+    readings: ['01', '02', '03', '04', '05'].map((k) => tapeReading(k, tapePrices)),
+    certSigs: ['01', '02', '03', '04', '05'].map(certSig),
+  };
+  const sample = {
+    tick: 2,
+    priceCents: 8298300,
+    readings: ['01', '02', '03', '04', '05'].map((k) => reading(k, 8298300)),
+    certSigs: ['01', '02', '03', '04', '05'].map(certSig),
+  };
+  const { P, core, client } = rig({ samples: [sample], tape, feed: true });
+  P.watch('cd'.repeat(32), ['http://seat']); await settle();
+  assert.equal(P.active, true);
+  for (let i = 0; i < 4; i++) core.step({});
+  assert.deepEqual(client.got, [['tape', 0, 64, 5, 5], ['sample', 2, 8298300, 5, 5]]);
 });
