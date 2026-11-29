@@ -58,3 +58,25 @@ export async function bytesUpTo(r, max) {
   for (const p of parts) { all.set(p, at); at += p.byteLength; }
   return all;
 }
+
+// A SEAT'S WORD READ UP TO A BOUND (kanban #3946, gap in #3834 / #3833): a refusal reason or an acceptance line is a line - the page
+// read it with r.text() whole, so one seat's gzip answer inflating to ~100 MB was held by the tab on every paid join and collect pass
+// (seatPost's 4096-character cut came only after the whole body was read). Now the text is read chunk by chunk up to `max` bytes and
+// the stream cancelled past it; what came before the cut is that seat's word, as the cut said before.
+export const SEAT_TEXT_MAX = 4096;
+export async function reasonUpTo(r, max = SEAT_TEXT_MAX) {
+  const reader = r && r.body && typeof r.body.getReader === 'function' ? r.body.getReader() : null;
+  if (!reader) return r && typeof r.text === 'function' ? String(await r.text()).slice(0, max) : '';   // a stand-in fetch with no body stream (tests)
+  const parts = []; let n = 0;
+  try {
+    while (n < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value.byteLength > max - n ? value.subarray(0, max - n) : value);
+      n += parts[parts.length - 1].byteLength;
+    }
+  } finally { try { await reader.cancel(); } catch { /* gone */ } }
+  const all = new Uint8Array(n); let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return new TextDecoder().decode(all);
+}

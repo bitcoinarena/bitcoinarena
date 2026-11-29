@@ -39,7 +39,7 @@ import { takesDeposits } from '../../arena-protocol/src/known-federations.js';
 import { splitDonation, donationSetPaysKeys } from '../../arena-protocol/src/donation.js';
 import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
 import { readJsonUpTo } from './item-buy.js';   // kanban #3834
-import { bytesUpTo } from './reread.js';   // kanban #3945
+import { bytesUpTo, reasonUpTo } from './reread.js';   // kanban #3945, #3946
 
 const namesNothing = (b) => !(b instanceof Uint8Array) || b.every((x) => x === 0);
 
@@ -2666,7 +2666,7 @@ export async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock
   for (const node of [...new Set(nodes || [])]) {
     try {
       const r = await fetcher(`${String(node).replace(/\/+$/, '')}/forfeit?round=${toHex(roundId)}&entry=${entryId}${lock === 'fee' ? '&lock=fee' : ''}`, { signal: AbortSignal.timeout(SEAT_READ_MS) });
-      if (!r.ok) { refused.push(`${node}: ${r.status} ${(await r.text()).trim()}`); continue; }
+      if (!r.ok) { refused.push(`${node}: ${r.status} ${(await reasonUpTo(r)).trim()}`); continue; }   // kanban #3946: its reason read to a bound
       const j = await readJsonUpTo(r, SEAT_ANSWER_BYTES_MAX);   // kanban #3834
       if (!/^[0-9a-f]{128}$/.test(String(j.signature))) { refused.push(`${node}: answered no signature`); continue; }
       if (!(await verified(j))) { refused.push(`${node}: its forfeit's signature does not verify`); continue; }
@@ -3838,7 +3838,7 @@ async function seatPost(fetcher, url, opts, ms = SEAT_READ_MS) {
   try {
     return await Promise.race([(async () => {
       const r = await fetcher(url, { ...opts, signal: AbortSignal.timeout(ms) });
-      return { status: r.status, text: typeof r.text === 'function' ? String(await r.text()).slice(0, 4096) : '' };
+      return { status: r.status, text: await reasonUpTo(r, 4096) };   // kanban #3946: read up to the cut, not whole and then cut
     })(), late]);
   } finally { clearTimeout(timer); }
 }
@@ -4565,7 +4565,7 @@ export async function handLock({ entryId, fields, nodes, needed, fetcher = fetch
   const said = await Promise.all([...new Set(nodes || [])].map(async (node) => {
     try {
       const r = await fetcher(`${String(node).replace(/\/+$/, '')}/${door}?entry=${toHex(entryId)}`, { method: 'POST', body, signal: AbortSignal.timeout(30000) });   // a seat that never answers is a seat that refused
-      return { node, status: r.status, why: (await r.text()).trim() };
+      return { node, status: r.status, why: (await reasonUpTo(r)).trim() };   // kanban #3946: a 201 or a refusal, its text read to a bound
     } catch (e) {
       return { node, status: 0, why: e.message };
     }
