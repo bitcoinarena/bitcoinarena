@@ -18,6 +18,7 @@
 // split, sealed and forgotten inside one function - it is never stored and
 // never sent. What survives is one share per signer node, and this node keeps exactly
 // the one addressed to it.
+import { createHash } from 'node:crypto';
 import {
   epochId, dealContribution, acceptContribution, openMyContribution,
   groupKeyOf, combineShares, encodeContribution, decodeContribution,
@@ -92,6 +93,12 @@ export async function askPeer(fetcher, url, opts = {}, { ms = DKG_ASK_MS, max = 
  * otherwise answered "asks the dealer" (server: 202, the dealer counts that peer as told) - a forged deal is never kept, the real one is.
  */
 export const DKG_ASKS_DEALER = 'this node takes a contribution only from its dealer and asks it for this one';
+// POST /dkg CHEAP SKIP & BOUNDS (kanban #3937, gap after #3852): once #3852 stopped storing pushed copies, a repeated or varied
+// forged body ran the full proof-of-knowledge + ECDH + commitment checks (~8 ms) on every POST, even for a dealer already held or
+// an epoch whose key was already made, and started a peer pull on every POST while a dealer was missing.
+export const DKG_POST_PULL_MS = 5000;
+export const DKG_POST_DEALER_MS = 2000;
+export const DKG_POST_REFUSED_MAX = 4096;
 
 export class Dkg {
   /**
@@ -99,7 +106,8 @@ export class Dkg {
    * makes the secrets; `peers` and `fetcher` are how a contribution reaches
    * the other signer nodes, injected the way `Payouts` injects them.
    */
-  constructor(round, { curve, random, peers = [], fetcher = null, epochOf = epochId, thresholdOf = receiptsNeeded } = {}) {
+  constructor(round, { curve, random, peers = [], fetcher = null, epochOf = epochId, thresholdOf = receiptsNeeded,
+    now = Date.now, postPullMs = DKG_POST_PULL_MS, postDealerMs = DKG_POST_DEALER_MS } = {}) {
     this.round = round;
     // WHICH EPOCH A COMMITTEE IS: a round's by default; a federation's reserve key names its own (reserveEpochId)
     this.epochOf = epochOf;
@@ -109,6 +117,9 @@ export class Dkg {
     this.random = random;
     this.peers = peers;
     this.fetcher = fetcher;
+    this.now = now;
+    this.postPullMs = postPullMs;
+    this.postDealerMs = postDealerMs;
     this.openedKept = new Map();          // epoch:contribution bytes -> openMyContribution's answer (finish)
     // THE COMBINE AND THE SIGNED AGREEMENT, KEPT BY THE CONTRIBUTIONS THEY ARE MADE OF (kanban #786, profiled 2026-10-29 18:3xZ on two
     // test host seats: finish took 14-20 % of a seat's CPU - while a committee waits for its agreements, finish is asked every second and
@@ -125,6 +136,11 @@ export class Dkg {
     // node's contribution is not told again, a peer whose contribution this node holds is not asked again
     this.peersDone = new Map();           // epoch hex -> { told: Set of peer urls, got: Set of peer urls, peers: the committee's peer urls }
     this.pullsNow = new Map();            // epoch hex -> the pull a post started and has not finished (kanban #3852)
+    // BOUNDED MEMOS FOR PUSHED /dkg BODIES (kanban #3937): repeats cost one hash, variants for a missing dealer wait out
+    // `postDealerMs`, and a post starts at most one peer pull per (epoch, dealer) per `postPullMs`.
+    this.pushRefused = new Map();         // sha256(bytes) hex -> { res, asksDealer, at }
+    this.pushDealerAt = new Map();        // epochHex:dealerHex -> last EC-checked push timestamp (ms)
+    this.lastPostPull = new Map();        // epochHex:dealerHex -> last pull started by a push (ms)
   }
 
   get canDeal() { return !!(this.curve && this.random && this.round.identity); }
@@ -225,39 +241,77 @@ export class Dkg {
     try { c = decodeContribution(bytes); }
     catch (e) { return { ok: false, why: 'that is not a contribution: ' + e.message }; }
 
-    // ONE THIS NODE HOLDS ALREADY, byte for byte, is not proven and opened again: every run of a peer posts
-    // its contribution anew, and checking it each time was a third of a seat's processor at grid density
-    const had = this.round.contributionsOf(c.epochId).find((r) => Buffer.compare(Buffer.from(r.bytes), Buffer.from(bytes)) === 0);
-    if (had) return { ok: true, fresh: false, from: c.from };
-
-    const shaped = acceptContribution(c, { curve: this.curve });
-    if (!shaped.ok) return shaped;
-
+    // CHEAP STATE CHECKS BEFORE ANY EC WORK (kanban #3937, gap after #3852):
+    // unknown epoch and non-committee dealer are refused at once; for a dealer already held, an exact byte-for-byte
+    // repeat still answers ok/already (honest peer re-post), while any different bytes are refused at once because
+    // rememberContribution is INSERT OR IGNORE (only the stored one counts); and an epoch whose key is already made
+    // takes no different contribution either.
     const held = this.round.epoch(c.epochId);
     if (!held)
       return { ok: false, why: 'this node knows no such epoch, so it is not making that key' };
     if (!held.signerNodes.some((k) => same(k, c.from)))
       return { ok: false, why: 'that contribution was dealt by somebody who is not on this committee' };
 
+    // ONE THIS NODE HOLDS ALREADY, byte for byte, is not proven and opened again: every run of a peer posts
+    // its contribution anew, and checking it each time was a third of a seat's processor at grid density
+    const stored = this.round.contributionsOf(c.epochId);
+    const sameDealer = stored.find((r) => same(r.dealer, c.from));
+    if (sameDealer) {
+      if (Buffer.compare(Buffer.from(sameDealer.bytes), Buffer.from(bytes)) === 0)
+        return { ok: true, fresh: false, from: c.from };
+      return { ok: false, from: c.from, why: 'this node already holds a different contribution from that dealer' };
+    }
+    if (held.share)
+      return { ok: false, from: c.from, why: 'this node already holds that committee\'s key' };
+
+    const id = toHex(c.epochId);
+    const dealerKey = `${id}:${toHex(c.from)}`;
+    let bodyKey = null;
+    if (pushed) {
+      bodyKey = createHash('sha256').update(bytes).digest('hex');
+      const seen = this.pushRefused.get(bodyKey);
+      if (seen) {
+        if (!seen.asksDealer || this.now() - seen.at < this.postPullMs) return seen.res;
+        this.pushRefused.delete(bodyKey);
+      }
+      const checkedAt = this.pushDealerAt.get(dealerKey);
+      if (checkedAt !== undefined && this.now() - checkedAt < this.postDealerMs)
+        return { ok: false, asksDealer: true, from: c.from, why: DKG_ASKS_DEALER };
+      Dkg.keep(this.pushDealerAt, dealerKey, this.now(), DKG_POST_REFUSED_MAX);
+    }
+
+    const shaped = acceptContribution(c, { curve: this.curve });
+    if (!shaped.ok) {
+      if (pushed) Dkg.keep(this.pushRefused, bodyKey, { res: shaped, asksDealer: false, at: this.now() }, DKG_POST_REFUSED_MAX);
+      return shaped;
+    }
+
     const mine = await openMyContribution(c, {
       pubkey: this.round.pubkey, secret: this.round.identity.secret, curve: this.curve,
     });
-    if (!mine.ok) return mine;
+    if (!mine.ok) {
+      if (pushed) Dkg.keep(this.pushRefused, bodyKey, { res: mine, asksDealer: false, at: this.now() }, DKG_POST_REFUSED_MAX);
+      return mine;
+    }
     // kanban #3852: a posted one is not kept in the dealer's name - this node fetches the dealer's own from the committee's peers
     if (pushed) {
-      const id = toHex(c.epochId);
       const done = this.peersDone.get(id);
       if (done && done.peers) {
         let pulling = this.pullsNow.get(id);
-        if (!pulling) {
+        const nowMs = this.now();
+        const lastPull = this.lastPostPull.get(dealerKey);
+        if (!pulling && done.peers.some((p) => !done.got.has(p)) && (lastPull === undefined || nowMs - lastPull >= this.postPullMs)) {
+          Dkg.keep(this.lastPostPull, dealerKey, nowMs, DKG_POST_REFUSED_MAX);
           pulling = this.pull(id, done.peers, done).finally(() => this.pullsNow.delete(id));
           this.pullsNow.set(id, pulling);
         }
-        await pulling;
-        const now = this.round.contributionsOf(c.epochId).find((r) => Buffer.compare(Buffer.from(r.bytes), Buffer.from(bytes)) === 0);
+        if (pulling) await pulling;
+        const now = this.round.contributionsOf(c.epochId).find((r) => same(r.dealer, c.from) && Buffer.compare(Buffer.from(r.bytes), Buffer.from(bytes)) === 0);
         if (now) return { ok: true, fresh: false, from: c.from };
       }
-      return { ok: false, asksDealer: true, from: c.from, why: DKG_ASKS_DEALER };
+      const res = { ok: false, asksDealer: true, from: c.from, why: DKG_ASKS_DEALER };
+      Dkg.keep(this.pushRefused, bodyKey, { res, asksDealer: true, at: this.now() }, DKG_POST_REFUSED_MAX);
+      return res;
     }
 
     const fresh = this.round.rememberContribution({
@@ -279,7 +333,7 @@ export class Dkg {
   }
 
   /** A kept answer, the oldest dropped past `cap` (256). */
-  static keep(map, k, v, cap = 256) { map.set(k, v); if (map.size > cap) map.delete(map.keys().next().value); return v; }
+  static keep(map, k, v, cap = 256) { map.delete(k); map.set(k, v); if (map.size > cap) map.delete(map.keys().next().value); return v; }
 
   async finish(signerNodes, peers = this.peers) {
     const where = this.epochFor(signerNodes);
