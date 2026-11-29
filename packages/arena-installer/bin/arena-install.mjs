@@ -51,6 +51,7 @@ import { nodeState, defaultHome } from '../src/state.js';
 import { openQuickTunnel } from '../src/tunnel.js';
 import { setupLinkMode } from '../src/session.js';
 import { levelFlags, levelOf, createLog, traceRuntime } from '../../arena-node/src/log-level.js';
+import { syncNotice } from '../../arena-node/src/sync-service.js';
 
 // HOW MUCH IT SAYS (kanban #693, 2026-10-26: "add a --debug and --verbose flag that shows more info on what its doing, what is going wrong
 // etc"): the flags taken out first, the level's lines on stderr; without them the installer prints what it always printed
@@ -345,6 +346,8 @@ const wizard = createWizard({ state, release, seatPort, bridgePort, cloudflared,
   // /Dashboard/owner with a capital D)
   console.log(`\nDone. Your node runs as ${nodeServiceWords()}.\nIts owner page: ${pub || `http://127.0.0.1:${seatPort}`}/dashboard/owner${pub ? '' : ' (this machine only)'}`);
   const l = state.read().launchers;
+  // kanban #3994 (ruling 12028 Q5): the sync service is on by default - said once, at install
+  console.log(syncNotice((l && l.command && l.command.name) || 'bitcoinarena'));
   if (l && l.command && l.command.name) console.log(`On the command line: ${l.command.name} status | doctor | restart <service> | logs | config${l.command.note ? ` (${l.command.note})` : ''}`);
   if (l) console.log(`To start it again: ${l.app ? `open "Bitcoin Arena" in Applications (${l.app})` : l.menu && /Start Menu/.test(l.menu) ? 'Start menu > Bitcoin Arena' : 'Bitcoin Arena in your desktop menu'}, or run ${l.start}`);
   if (tunnel) tunnel.close();

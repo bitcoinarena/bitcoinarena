@@ -207,6 +207,7 @@ h1 .brandmark{height:26px;width:auto;vertical-align:-5px;margin-right:10px}
 <h2 class="vh">Your node</h2>
 <div id="view"></div>
 <p class="sub" id="public-line" hidden><a id="public"></a></p>
+<p class="sub" id="sync-line" hidden></p>
 </main>
 <script type="module">
 // The node's address: this page is <base>/Dashboard/owner, its doors are <base>/owner...
@@ -349,6 +350,10 @@ if (ON_SITE && !BASE) {
   throw new Error('no node address');
 }
 const at = (p) => BASE + p;
+// kanban #3994 (ruling 12028 Q5): while this node runs its sync service (GET /sync/info answers), the page says so in one sentence -
+// sync-service.js syncNotice, word for word (sync-service-3994 holds the two to each other)
+const SYNC_NOTICE = 'This node keeps encrypted wallet backups for players. It cannot read them. Switch off: bitcoinarena config set sync 0, then bitcoinarena restart node.';
+fetch(at('/sync/info'), { cache: 'no-store' }).then((r) => { if (r.ok) { const p = document.getElementById('sync-line'); p.textContent = SYNC_NOTICE; p.hidden = false; } }).catch(() => {});
 boot(40, 'Loading the owner screens');
 // EVERY REQUEST TO THE NODE COUNTED while the page first loads (kanban #809): the bar under the title shows how many of them have answered,
 // and goes once none is left waiting; requests after that (refreshes, polls) do not bring it back
