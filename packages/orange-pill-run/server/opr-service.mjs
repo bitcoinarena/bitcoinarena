@@ -533,16 +533,22 @@ export function createOpr(o = {}) {
    * length window), the newest NEAR_CANDIDATES_MOST of them - bounded work per submit, never a pass over every pair of the round's runs.
    */
   const NEAR_CANDIDATES_MOST = 200;
+  // presses the replay actually used (kanban #3613, #3955): drop presses after score.steps so post-end padding cannot leave the leader's length window
+  const playedOf = (lg, score) => {
+    if (!lg || !Array.isArray(lg.presses)) return [];
+    const steps = score && Number.isSafeInteger(score.steps) ? score.steps : null;
+    return steps == null ? lg.presses : lg.presses.filter(([d]) => d < steps).map(([d, u]) => [d, Math.min(u, steps)]);
+  };
   function placeNear(id) {
-    const a = q('SELECT id, round, log, near_rep FROM attempts WHERE id = ?').get(id);
+    const a = q('SELECT id, round, log, score, near_rep FROM attempts WHERE id = ?').get(id);
     if (!a || a.near_rep || a.log == null) return;
-    const lg = J(a.log), n = lg && Array.isArray(lg.presses) ? lg.presses.length : 0;
+    const lg0 = J(a.log), ps = playedOf(lg0, J(a.score, null)), lg = lg0 ? { ...lg0, presses: ps } : null, n = ps.length;
     let rep = a.id;
     if (n >= 10) {
       const slack = Math.max(1, Math.floor(n * 0.05));
-      const cands = q('SELECT id, log FROM attempts WHERE round = ? AND near_rep = id AND id != ? AND presses_n BETWEEN ? AND ? ORDER BY created_ms DESC LIMIT ?')
+      const cands = q('SELECT id, log, score FROM attempts WHERE round = ? AND near_rep = id AND id != ? AND presses_n BETWEEN ? AND ? ORDER BY created_ms DESC LIMIT ?')
         .all(a.round, a.id, n - slack, n + slack, NEAR_CANDIDATES_MOST);
-      for (const c of cands) if (nearLogs(lg, J(c.log))) { rep = c.id; break; }
+      for (const c of cands) { const cl = J(c.log); if (nearLogs(lg, cl ? { ...cl, presses: playedOf(cl, J(c.score, null)) } : null)) { rep = c.id; break; } }
     }
     q('UPDATE attempts SET near_rep = ?, presses_n = ? WHERE id = ?').run(rep, n, a.id);
   }
