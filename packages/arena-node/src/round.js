@@ -77,6 +77,11 @@ export const LOCKLESS_HOLD_MS = 60000;
 // THE CAP'S REFUSAL, BY ITS CODE (kanban #2174, a44 refute of #1745): POST /entry reads it and holds the entry aside, unstored; when its lock is
 // handed and the federation holds it, the entry is entered past the cap (enter's `stakeLockHeld`)
 export const LOCKLESS_CAP = 'LOCKLESS_CAP';
+// FULL PAID HEAD-TO-HEAD TABLE (kanban #3681, bypass of #1485): when a paid head-to-head table fills between a player's accepted handout and
+// POST /entry (the 2-3 s federation lock window), POST /entry holds the entry aside on its accepted handout (or enters it directly if the
+// held-aside map is full and the federation holds its lock), and POST /lock enters it with `stakeLockHeld` so seatedEntriesOf / certifiedSeats
+// still seat only the game's `players` lowest entry ids (#2538, #3257) and the outside entry's stake and fee locks return at settlement (#1582, #2430)
+export const H2H_FULL_LOCK = 'H2H_FULL_LOCK';
 
 /**
  * A STORED ROUND THIS NETWORK CANNOT PARSE IS ABSENT (RULED 2026-09-22 22:59, §23.6): "a record
@@ -876,7 +881,18 @@ export class Round {
         const me = entryId(contract);   // seats counted by entry id (kanban #1479)
         // kanban #2691: a table is full only with entries whose stake is SEEN - one still waiting for its fee lock yields its seat (seatedEntriesOf)
         const seated = this.seatedEntriesOf(contract.roundId, asks.stakeMsat, { played: true }).filter((x) => !same(x.entryId, me)).length;
-        if (seated >= m.players && !accepted) throw new Error(`that round already seats game "${m.gameName}"'s ${m.players} players`);
+        if (seated >= m.players && !accepted) {
+          // A PAID HEAD-TO-HEAD TABLE THAT FILLED AFTER THIS PLAYER'S HANDOUT (kanban #3681, bypass of #1485): two players both received 201 on
+          // POST /handout (and passed the #3694 pre-lock recheck) while a seat was free, then both locked in the federation (2-3 s). The faster
+          // filled the table; refusing the slower's POST /entry stranded its already-made stake and fee locks (POST /lock 404, no settlement forfeit).
+          // On a paid round, tag the refusal with H2H_FULL_LOCK so POST /entry holds an entry with an accepted handout aside (or enters it once
+          // the federation holds its own stake lock via `stakeLockHeld`). seatedEntriesOf / certifiedSeats still seat only the `players` lowest
+          // entry ids (#2538, #3257), and the outside entry is signed VOID so both its stake and fee locks return at settlement (#1582, #2430).
+          // Free rounds and entries with no accepted handout are still refused here.
+          if (asks.stakeMsat === 0n) throw new Error(`that round already seats game "${m.gameName}"'s ${m.players} players`);
+          if (!stakeLockHeld && !this.db.prepare('SELECT 1 FROM entries WHERE entry_id = ?').get(Buffer.from(me)))
+            throw Object.assign(new Error(`that round already seats game "${m.gameName}"'s ${m.players} players`), { code: H2H_FULL_LOCK });
+        }
         // AND A PAYING ROUND HOLDS ONLY A FEW ENTRIES NOBODY LOCKED A STAKE FOR (kanban #1745, audit #1489 r5 h2h-1): the door takes an entry before its
         // lock and the seats above count only locked ones, so a stranger with fresh keys and no sats filled a paid RPS round with 24 lockless entries -
         // each stored, relayed to every seat and signed VOID at the close. At most LOCKLESS_PER_SEAT x players of them joined in the last
