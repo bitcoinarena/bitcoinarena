@@ -11185,6 +11185,28 @@ async function bytesUpTo(r, max) {
   return all;
 }
 
+// A SEAT'S WORD READ UP TO A BOUND (kanban #3946, gap in #3834 / #3833): a refusal reason or an acceptance line is a line - the page
+// read it with r.text() whole, so one seat's gzip answer inflating to ~100 MB was held by the tab on every paid join and collect pass
+// (seatPost's 4096-character cut came only after the whole body was read). Now the text is read chunk by chunk up to `max` bytes and
+// the stream cancelled past it; what came before the cut is that seat's word, as the cut said before.
+const SEAT_TEXT_MAX = 4096;
+async function reasonUpTo(r, max = SEAT_TEXT_MAX) {
+  const reader = r && r.body && typeof r.body.getReader === 'function' ? r.body.getReader() : null;
+  if (!reader) return r && typeof r.text === 'function' ? String(await r.text()).slice(0, max) : '';   // a stand-in fetch with no body stream (tests)
+  const parts = []; let n = 0;
+  try {
+    while (n < max) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      parts.push(value.byteLength > max - n ? value.subarray(0, max - n) : value);
+      n += parts[parts.length - 1].byteLength;
+    }
+  } finally { try { await reader.cancel(); } catch { /* gone */ } }
+  const all = new Uint8Array(n); let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return new TextDecoder().decode(all);
+}
+
 // ---- arena-client/src/headers.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -23863,7 +23885,7 @@ async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock = 'sta
   for (const node of [...new Set(nodes || [])]) {
     try {
       const r = await fetcher(`${String(node).replace(/\/+$/, '')}/forfeit?round=${toHex(roundId)}&entry=${entryId}${lock === 'fee' ? '&lock=fee' : ''}`, { signal: AbortSignal.timeout(SEAT_READ_MS) });
-      if (!r.ok) { refused.push(`${node}: ${r.status} ${(await r.text()).trim()}`); continue; }
+      if (!r.ok) { refused.push(`${node}: ${r.status} ${(await reasonUpTo(r)).trim()}`); continue; }   // kanban #3946: its reason read to a bound
       const j = await readJsonUpTo(r, SEAT_ANSWER_BYTES_MAX);   // kanban #3834
       if (!/^[0-9a-f]{128}$/.test(String(j.signature))) { refused.push(`${node}: answered no signature`); continue; }
       if (!(await verified(j))) { refused.push(`${node}: its forfeit's signature does not verify`); continue; }
@@ -25035,7 +25057,7 @@ async function seatPost(fetcher, url, opts, ms = SEAT_READ_MS) {
   try {
     return await Promise.race([(async () => {
       const r = await fetcher(url, { ...opts, signal: AbortSignal.timeout(ms) });
-      return { status: r.status, text: typeof r.text === 'function' ? String(await r.text()).slice(0, 4096) : '' };
+      return { status: r.status, text: await reasonUpTo(r, 4096) };   // kanban #3946: read up to the cut, not whole and then cut
     })(), late]);
   } finally { clearTimeout(timer); }
 }
@@ -25762,7 +25784,7 @@ async function handLock({ entryId, fields, nodes, needed, fetcher = fetch, door 
   const said = await Promise.all([...new Set(nodes || [])].map(async (node) => {
     try {
       const r = await fetcher(`${String(node).replace(/\/+$/, '')}/${door}?entry=${toHex(entryId)}`, { method: 'POST', body, signal: AbortSignal.timeout(30000) });   // a seat that never answers is a seat that refused
-      return { node, status: r.status, why: (await r.text()).trim() };
+      return { node, status: r.status, why: (await reasonUpTo(r)).trim() };   // kanban #3946: a 201 or a refusal, its text read to a bound
     } catch (e) {
       return { node, status: 0, why: e.message };
     }
@@ -27647,8 +27669,8 @@ async function readRandomness(id, nodes, fetcher) {
       const r = await readWithOneRetry(fetcher, at);
       // A SEAT THAT HOLDS NO SUCH ROUND (404) IS NOT ONE OF ITS VOTERS (kanban #2046): the page names the network's seats
       // (daily.json: 14), a round is held by its committee (7) only.
-      if (r.status === 404) return { node, absent: `${node}: answered 404 ${(await r.text()).trim()}` };
-      if (!r.ok) return { node, refused: `${node}: answered ${r.status} ${(await r.text()).trim()}` };
+      if (r.status === 404) return { node, absent: `${node}: answered 404 ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
+      if (!r.ok) return { node, refused: `${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}` };
       const bytes = new Uint8Array(await r.arrayBuffer());
       if (bytes.length !== 32) return { node, refused: `${node}: answered ${bytes.length} bytes` };
       return { node, hash: bytes, height: Number(r.headers.get('x-height') || 0) };
@@ -27782,7 +27804,7 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
       const r = await fetcher(at, { method: 'POST', body: stake.body, signal: AbortSignal.timeout(waitMs) });
       const said = r.ok && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-entry-close-in-ms') : null;
       const left = said === null || said === '' ? NaN : Number(said);
-      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await r.text()).trim()}` };
+      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
     } catch (e) {
       answers[i] = { node, why: `${node}: ${e.message}` };
     }
@@ -27992,7 +28014,7 @@ async function attestedClaimKey({ round, signerNodes, nodes, curve, fetcher = fe
       (async () => {
         try {
           const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/claim-key?round=' + id, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);
-          if (!r.ok) return { refused: `${node}: answered ${r.status} ${(await r.text()).trim()}` };
+          if (!r.ok) return { refused: `${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
           return { bytes: new Uint8Array(await r.arrayBuffer()), node };
         } catch (e) { return { refused: `${node}: ${e.message}` }; }
       })().then((answer) => {
@@ -28095,7 +28117,7 @@ async function stakeSeenBy({ entryId, signerNodes, nodes, contract, fetcher = fe
       const r = await readWithOneRetry(fetcher, `${base}/stake?entry=${eid}`);
       answered.add(key);
       if (r.ok) { seen++; per.push({ node, key, seen: true }); }
-      else per.push({ node, key, seen: false, why: (await r.text()).trim() });
+      else per.push({ node, key, seen: false, why: (await reasonUpTo(r)).trim() });   // kanban #3946: read to a bound
     } catch (e) { per.push({ node, key, why: e.message }); }
   }
   const of = want.size;
@@ -28147,9 +28169,9 @@ async function settlementBy({ entryId, signerNodes, nodes, fetcher = fetch } = {
     if (!want.has(key) || answered.has(key)) continue;
     try {
       const r = await readWithOneRetry(fetcher, `${base}/settlement?entry=${eid}`);
-      const body = await r.text();
-      if (!r.ok) { per.push({ node, key, why: body.trim() }); continue; }
-      const said = JSON.parse(body);
+      // kanban #3946: the refusal read to a bound, the answer up to PAID_JOIN_ANSWER_BYTES_MAX (over it = that seat said nothing)
+      if (!r.ok) { per.push({ node, key, why: (await reasonUpTo(r)).trim() }); continue; }
+      const said = await readJsonUpTo(r, PAID_JOIN_ANSWER_BYTES_MAX);
       answered.set(key, said);
       per.push({ node, key, ...said });
     } catch (e) { per.push({ node, key, why: e.message }); }
@@ -28202,7 +28224,7 @@ async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } = {}) {
     const at = node.replace(/\/+$/, '') + '/committee?role=settlement&round=' + id;
     try {
       const r = await readWithOneRetry(fetcher, at);
-      if (!r.ok) { refused.push(`${node}: answered ${r.status} ${(await r.text()).trim()}`); continue; }
+      if (!r.ok) { refused.push(`${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}`); continue; }   // kanban #3946: read to a bound
       const bytes = new Uint8Array(await r.arrayBuffer());
       if (!bytes.length || bytes.length % 32 !== 0) {
         refused.push(`${node}: answered ${bytes.length} bytes, which is not whole keys`);
@@ -42624,6 +42646,7 @@ function bookSettlement({ positions, outcome, scalar = null }) {
 
 
 
+
 const sats = (msat) => (Number(BigInt(msat)) / 1000).toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 /**
@@ -42747,7 +42770,7 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
     try {
       if (handedOut && handedOut.get(node)) await handedOut.get(node);
       const r = await fetcher(`${String(node).replace(/\/+$/, '')}/entry`, { method: 'POST', body: bytes, signal: AbortSignal.timeout(ENTRY_WAIT_MS) });
-      x = { node, status: r.status, why: r.status === 201 ? null : (await r.text()).trim() };
+      x = { node, status: r.status, why: r.status === 201 ? null : (await reasonUpTo(r)).trim() };   // kanban #3946: read to a bound
       // the player's claim on the entry's locks, beside it (kanban #1897, #1938): no copy of the entry can take them
       if (r.status === 201 && stakeLock && typeof stakeLock.claimFor === 'function') postLockClaim({ node, entryId: eid, claimFor: stakeLock.claimFor, fetcher });   // never throws; not waited on
     } catch (e) { x = { node, status: 0, why: e.message }; }
