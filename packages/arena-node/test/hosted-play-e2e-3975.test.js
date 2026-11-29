@@ -45,7 +45,8 @@ test('#3975 a seat serves /play for a protocol-40 round its roster draws it for'
     const body = Buffer.from(await r.arrayBuffer());
     assert.equal(r.status, 200, body.toString());
     assert.deepEqual(body, client);
-    assert.match(r.headers.get('content-security-policy'), /connect-src 'self' .*https:\/\/other-node\.example/);
+    assert.match(r.headers.get('content-security-policy'), new RegExp(`connect-src http://127\\.0\\.0\\.1:${d.port} ws://127\\.0\\.0\\.1:${d.port} .*https://other-node\\.example`));
+    assert.match(r.headers.get('content-security-policy'), new RegExp(`script-src http://127\\.0\\.0\\.1:${d.port}/asset/ 'sha256-[A-Za-z0-9+/]{43}=' 'wasm-unsafe-eval'`), 'its one inline script by hash (kanban #3975 ruling)');
     const s = servedStands(r.headers.get(SERVED_HEADER), { kind: SERVED_KIND.PLAY, subject: rid, bodyHash: fromHex(sha(body)), node: d.round.pubkey,
       verify: (sig, m, k) => schnorr.verify(sig, m, k) });
     assert.equal(s.ok, true, s.why);
