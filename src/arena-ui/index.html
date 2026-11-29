@@ -6451,9 +6451,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!round || !entry0) throw new Error('this page holds no entry for that round');
       if (!c || !c.headers || !c.bonds) throw new Error('this page has not proved the round\'s chain');
       const nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(roundIdHex) : null) || window.ARENA_NODES || [];
-      const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
-      const sessionPubkey = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
-      const sessionKeyPkcs8 = ARENACLIENT.toHex(new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey)));
+      // A SHARED WORLD'S FREE SLOT (kanban #3980): in a round of one world (Next Block's), the session key places the player in that world, so
+      // it is made as the in-page bridge made it - again until its slot is one no entry of the round holds (keyOnFreeSlot); any other round: one key
+      const makeKey = async () => { const p = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+        return { pair: p, raw: new Uint8Array(await crypto.subtle.exportKey('raw', p.publicKey)), pkcs8: new Uint8Array(await crypto.subtle.exportKey('pkcs8', p.privateKey)) }; };
+      const made = ARENACLIENT.keyOnFreeSlot ? await ARENACLIENT.keyOnFreeSlot({ makeKey, entry: entry0, contract: round, nodes }) : await makeKey();
+      const pair = made.pair, sessionPubkey = made.raw, sessionKeyPkcs8 = ARENACLIENT.toHex(made.pkcs8);
       const entry = Object.assign({}, entry0, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey });
       const sign = async (m) => new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, m));
       const client = await ARENACLIENT.Client.at({ headers: c.headers, bonds: c.bonds, committee: round.nodes, nodes,
