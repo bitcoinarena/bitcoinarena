@@ -51029,6 +51029,599 @@ function hostingOrigins(rows) {
   return out;
 }
 
+// ---- arena-protocol/src/result.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A PLAYER RESULT: one committee node saying how a round ended for one player.
+//
+// Section 13, in full: "Each committee node independently replays the player's
+// canonical transcript (13C) using the pinned simulation version and signs:
+//
+//   PlayerResult { round_id, player_pubkey, result, score, transcript_hash,
+//                  sim_wasm_hash, node_pubkey, signature }
+//
+// Once 5-of-7 nodes sign the identical result, the result becomes
+// PROVISIONALLY_FINAL and the objection window opens (13A)."
+//
+// WHAT IS HERE AND WHAT IS NOT. The object, its id, its signature, and the
+// arithmetic that says when five of seven have signed THE SAME one. Not the
+// replay that produces it, not the objection window, and not the committee -
+// this daemon still does not step the simulation, and a result signed without
+// a replay behind it is one node's opinion until enough of them agree. That is
+// the same shape `CheckpointReceipt` was built in: the object first, issuing
+// it later, and it is deliberate rather than half-done.
+//
+// THE WORD FOR THE OUTCOME is one of the four `payout.js` already has -
+// DELIVERED, FAILED, FORFEIT, VOID - and no fifth is added here. A synonym
+// would be a second word for one fate and a second place to get it wrong, and
+// the payout table reads these four.
+//
+// `simCoreHash` is the spec's `sim_wasm_hash`. The name follows the round
+// contract this repo already signs, so a result and the contract it belongs to
+// call the pinned core the same thing.
+//
+// The signature sits BESIDE the object, as everywhere else here: inside, it
+// would be covered by `resultId`, and the id would change the moment it was
+// signed.
+
+
+
+
+
+
+/** The four fates a round can end in, and the byte each is written as. */
+const OUTCOMES = [DELIVERED, FAILED, FORFEIT, VOID];
+const outcomeByte = (outcome) => {
+  const at = OUTCOMES.indexOf(outcome);
+  if (at < 0) throw new Error(`${outcome} is not one of ${OUTCOMES.join(', ')}`);
+  return at;
+};
+
+/**
+ * And back. `decodePlayerResult` had this inline; a second object writing an
+ * outcome needs the same inverse, and two copies of one mapping is two places
+ * for a byte to come to mean different things.
+ *
+ * ENTRY_VOID is deliberately not one of these. It is payout.js's fifth word
+ * for an entry that never activated, and it has no byte here because widening
+ * `OUTCOMES` would move every result id. Nothing needs one: 23.2 gives VOID
+ * and ENTRY_VOID the same action, which is to do nothing at all.
+ */
+const outcomeOf = (byte) => {
+  const word = OUTCOMES[byte];
+  if (!word) throw new Error(`${byte} is not one of the four outcome bytes`);
+  return word;
+};
+
+/**
+ * Five, of the seven a committee has (13).
+ *
+ * The same number as 13C's canonical transcript and the client's live-at-five,
+ * and for the same reason: no smaller set of nodes can make a result stand.
+ */
+const RESULTS_FOR_FINAL = 5;
+
+/** front_mode (§13): LIVE - the run played attested prices; SIM - it did not. */
+const FRONT_MODE = Object.freeze({ LIVE: 1, SIM: 2 });
+
+function encodePlayerResult(r) {
+  // A PRICE ROUND'S RESULT CARRIES ITS FRONT (§13 front_*) under its own type; every other result keeps its 168 bytes and id
+  const front = r.front !== undefined && r.front !== null;
+  const w = new Writer();
+  w.u8(front ? TYPE_RESULT_FRONT : TYPE_RESULT);
+  w.u16(PROTOCOL_VERSION);
+  w.bytes32(r.roundId);
+  w.bytes32(r.playerPubkey);
+  w.u8(outcomeByte(r.outcome));
+  w.u32(r.score);
+  w.bytes32(r.transcriptHash);
+  w.bytes32(r.simCoreHash);
+  w.bytes32(r.nodePubkey);
+  if (front) {
+    // the lead at the tick the run ended: BULLS / BEARS / FLAT of the close against the open, as round-result.js says it
+    if (r.frontMode !== FRONT_MODE.LIVE && r.frontMode !== FRONT_MODE.SIM) throw new Error('a front is LIVE or SIM');
+    if (r.frontMode === FRONT_MODE.LIVE && r.front !== frontOf(r.frontOpenCents, r.frontCloseCents))
+      throw new Error('a front must follow from its open and close');
+    w.u8(r.front); w.i32(r.frontOpenCents); w.i32(r.frontCloseCents); w.u8(r.frontMode);
+  }
+  return w.finish();
+}
+
+function decodePlayerResult(bytes) {
+  const rd = new Reader(bytes);
+  const type = rd.u8();
+  if (type !== TYPE_RESULT && type !== TYPE_RESULT_FRONT) throw new Error('not a player result: type ' + type);
+  const version = rd.u16();
+  if (!speaksVersion(version)) throw new Error('unknown protocol version');
+  const out = {
+    roundId: rd.bytes32(),
+    playerPubkey: rd.bytes32(),
+    outcome: OUTCOMES[rd.u8()],
+    score: rd.u32(),
+    transcriptHash: rd.bytes32(),
+    simCoreHash: rd.bytes32(),
+    nodePubkey: rd.bytes32(),
+  };
+  if (type === TYPE_RESULT_FRONT) Object.assign(out, { front: rd.u8(), frontOpenCents: rd.i32(), frontCloseCents: rd.i32(), frontMode: rd.u8() });
+  if (rd.at !== bytes.length) throw new Error('trailing bytes after the result');
+  if (out.outcome === undefined) throw new Error('that is not one of the four outcomes');
+  return out;
+}
+
+/** The tagged hash that names a result, and the thing a node signs. */
+const resultId = (r) => taggedHash(TAG.result, encodePlayerResult(r));
+
+const RESULT_SIGNATURE_BYTES = 64;
+
+/**
+ * 1 type + 2 version + 32 round + 32 player + 1 outcome + 4 score
+ * + 32 transcript + 32 core + 32 node. Fixed, so a stream of them is
+ * self-delimiting and a reader can cut it without a framing convention.
+ */
+const RESULT_BYTES = 168;
+const SIGNED_RESULT_BYTES = RESULT_BYTES + RESULT_SIGNATURE_BYTES;
+/** A price round's result: + front (1) + open cents (4) + close cents (4) + mode (1). */
+const RESULT_FRONT_BYTES = RESULT_BYTES + 10;
+/** THE SIZE OF THE RESULT STARTING AT `at`, by its type byte: a stream of results cuts record by record. */
+function resultBytesOf(bytes, at = 0) {
+  const t = bytes[at];
+  if (t === TYPE_RESULT) return RESULT_BYTES;
+  if (t === TYPE_RESULT_FRONT) return RESULT_FRONT_BYTES;
+  throw new Error(`no player result at ${at}: type ${t}`);
+}
+const signedResultBytesOf = (bytes, at = 0) => resultBytesOf(bytes, at) + RESULT_SIGNATURE_BYTES;
+/** Cut a stream of signed results; a record that does not fit ends the stream. */
+function cutSignedResults(body) {
+  const out = [];
+  for (let at = 0; at < body.length;) {
+    let n; try { n = signedResultBytesOf(body, at); } catch { break; }
+    if (at + n > body.length) break;
+    out.push(body.subarray(at, at + n)); at += n;
+  }
+  return out;
+}
+
+function joinSignedResult(bytes, signature) {
+  if (signature.length !== RESULT_SIGNATURE_BYTES)
+    throw new Error(`a signature is ${RESULT_SIGNATURE_BYTES} bytes, got ${signature.length}`);
+  const out = new Uint8Array(bytes.length + RESULT_SIGNATURE_BYTES);
+  out.set(bytes, 0);
+  out.set(signature, bytes.length);
+  return out;
+}
+
+function splitSignedResult(bytes) {
+  if (bytes.length <= RESULT_SIGNATURE_BYTES)
+    throw new Error(`a signed result is longer than ${RESULT_SIGNATURE_BYTES} bytes`);
+  return {
+    body: bytes.subarray(0, bytes.length - RESULT_SIGNATURE_BYTES),
+    signature: bytes.subarray(bytes.length - RESULT_SIGNATURE_BYTES),
+  };
+}
+
+/**
+ * HOW MANY COMMITTEE MEMBERS HAVE SIGNED THE SAME RESULT.
+ *
+ * "Once 5-of-7 nodes sign the IDENTICAL result" - so it is not a count of
+ * signatures over a player, it is a count of distinct COMMITTEE members over
+ * one id. Three things, and each was a way to be wrong:
+ *
+ *   the same id      two nodes signing different results are a disagreement,
+ *                    and adding them together would turn that into finality
+ *   distinct nodes   one node answering five times is one node
+ *   ON THE COMMITTEE five strangers signing the same bytes used to come back
+ *                    PROVISIONALLY_FINAL, measured. Nobody is on a committee
+ *                    by signing something.
+ *
+ * A SIGNER WHO IS NOT ON THE COMMITTEE IS IGNORED, not refused. Refusing would
+ * let anybody stop a round finalising by sending one stray signature, which is
+ * a cheaper attack than the one it prevents. They are counted and named
+ * instead.
+ *
+ * The committee is REQUIRED. An absent one is a refusal, because the version
+ * of this that takes an empty list and counts everybody is the version that
+ * ships.
+ *
+ * Signatures are not verified here: this package carries no curve, so the
+ * caller passes what it has checked. Committee membership is not a signature
+ * question - it is a set - which is why it belongs here and is done here.
+ */
+function provisionallyFinal(signedBy, { committee, needed = RESULTS_FOR_FINAL } = {}) {
+  const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, '0')).join('');
+  if (!Array.isArray(committee) || !committee.length)
+    return { final: false, signers: 0, why: 'no committee to check the signers against' };
+
+  const signerNodes = new Set(committee.map(hex));
+  const byResult = new Map();
+  let strangers = 0;
+  for (const { resultId: id, nodePubkey } of signedBy) {
+    if (!signerNodes.has(hex(nodePubkey))) { strangers++; continue; }
+    const key = hex(id);
+    const who = byResult.get(key) || new Set();
+    who.add(hex(nodePubkey));
+    byResult.set(key, who);
+  }
+
+  let best = null;
+  for (const [key, who] of byResult) {
+    if (best === null || who.size > best.signers) best = { resultId: key, signers: who.size };
+  }
+  if (best === null) {
+    return {
+      final: false,
+      signers: 0,
+      strangers,
+      why: strangers
+        ? `nobody on the committee has signed a result; ${strangers} signature(s) came from elsewhere`
+        : 'nobody has signed a result',
+    };
+  }
+
+  return {
+    final: best.signers >= needed,
+    resultId: best.resultId,
+    signers: best.signers,
+    strangers,
+    why: best.signers >= needed
+      ? `${best.signers} of ${needed} committee members signed the same result: PROVISIONALLY_FINAL`
+      : `${best.signers} of ${needed} on the strongest result, which is not enough`,
+  };
+}
+
+// ---- arena-client/src/handoff.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE HANDOFF TO THE ROUND'S HOSTER (kanban #3978, #3925 step 4, spec §25B.1, §25B.2, §25B.4, §25B.5).
+//
+// A round of protocol 40 or later (TWO_ZERO_VERSION) is not played in the login page: its game is never framed by the page and never runs
+// in the page's origin. The page enters and stakes as before, then navigates - a real navigation - to one node of the round's committee,
+// https://<that node's own address>/play/<round_id>#<handoff>. The hoster's address is another origin, so the browser gives the game none
+// of the page's storage: the seed, the wallet databases and the identity key stay where they are (§25B.4: "a fact of the browser, not a
+// convention").
+//
+// THE HANDOFF is in the fragment, which a browser never sends to a server. It holds exactly the fields of §25B.4 - round, entry, game, the
+// client hash expected, the entry's session key (it signs this entry's play frames and nothing else), the committee's verified keys and
+// endpoints, the player's display name, the hoster's rank and node, an expiry and the login page's return address - and nothing else: a
+// field that is not one of them is refused by name, not dropped, so a seed, a wallet key, an identity key or a note can never be handed
+// over by a mistake in a caller.
+//
+// THE HOSTER: the committee in ascending order of taggedHash("ARENA/v1/Hoster", round_id || node_pubkey) (§25B.5; anyone computes it from
+// the draw). The first whose own address is an origin of its own (hosting-origin.js, §25B.2) and proves the node key at GET /identity -
+// bound to the host asked (seat-identity.js provenKeyAt, kanban #3800; the #3977 ruling: a claimed address counts only where it proves the
+// key) - hosts. Probing /hosting/ready, the 2 s rule and the failover after a failed navigation are the next step (#3979, §25B.5).
+//
+// WHAT THE PAGE KEEPS: a record per round (round, game, the drawn keys, the hosters in rank order, the hoster it sent the player to, the
+// expiry) in the page's own storage - for the result page's line (§25B.1: every hoster the player was sent to) and for the confirmation
+// page's origin check (§25B.4). No session key, no secret: it is what the notice showed.
+//
+// MONEY DURING A ROUND (§25B.4): a game asks the page by opening the page's confirmation page (?confirm=<round>, a window of the page's
+// origin) and posting it a request; the page takes a request only from that window's opener, only from the origin of a hoster it sent the
+// player to in that round, only before the round's expiry, and only of a kind it knows, and signs nothing before the player confirms what
+// it shows in its own words. Its answer goes back to that one origin.
+//
+// One scope with the rest of the page bundle (tools/bundle.js): every top-level name here starts with handoff/HANDOFF or confirm/CONFIRM.
+
+
+
+
+
+
+const HANDOFF_VERSION = 1;
+/** How long the notice stands before the page navigates (§25B.1: at least 2 seconds, skippable after that). */
+const HANDOFF_NOTICE_MS = 2000;
+/** The fragment's name: #arena-handoff=<base64url of the JSON>. */
+const HANDOFF_FRAGMENT = 'arena-handoff';
+/** Where the page keeps its handoff records (its own origin's storage; no secret in them). */
+const HANDOFF_STORE_KEY = 'arena.handoff.v1';
+const HANDOFF_KEEP = 16;
+
+/** Whether a round (its contract, or its protocol version) is hosted by its nodes: protocol 40 or later (kanban #3921, §25B). */
+function handoffHostedRound(contractOrVersion) {
+  const v = contractOrVersion && typeof contractOrVersion === 'object' ? contractOrVersion.protocolVersion : contractOrVersion;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= TWO_ZERO_VERSION;
+}
+
+const handoffHex = (x, bytes) => {
+  const h = x instanceof Uint8Array ? toHex(x) : String(x ?? '').toLowerCase();
+  return new RegExp(`^[0-9a-f]{${bytes * 2}}$`).test(h) ? h : null;
+};
+
+/** The hoster rank of a node for a round: taggedHash("ARENA/v1/Hoster", round_id || node_pubkey), 64 hex (§25B.5). */
+function handoffRankKey(roundId, node) {
+  const r = handoffHex(roundId, 32), k = handoffHex(node, 32);
+  if (!r || !k) throw new Error('a hoster rank is over a 32-byte round id and a 32-byte node key');
+  const msg = new Uint8Array(64);
+  msg.set(fromHex(r), 0); msg.set(fromHex(k), 32);
+  return toHex(taggedHash('ARENA/v1/Hoster', msg));
+}
+
+/**
+ * THE ROUND'S HOSTERS IN RANK ORDER (§25B.5): `committee` [{ node, endpoint }] - the drawn keys and the address each answers at now (its
+ * advert, or its newer checked announcement). Answers [{ node, endpoint, origin, why, rank }], rank 1 first; a node whose address is not an
+ * origin of its own keeps its rank with origin null and the reason (it is passed over, never skipped silently). One key named twice is one.
+ */
+function handoffHosters({ roundId, committee }) {
+  const seen = new Set(), rows = [];
+  for (const c of committee || []) {
+    const node = handoffHex(c && c.node, 32);
+    if (!node || seen.has(node)) continue;
+    seen.add(node);
+    const endpoint = c && c.endpoint != null ? String(c.endpoint) : null;
+    const o = endpoint ? hostingOriginOf(endpoint) : { origin: null, why: 'no address' };
+    rows.push({ node, endpoint, origin: o.origin, why: o.why, key: handoffRankKey(roundId, node) });
+  }
+  // TWO KEYS AT ONE ORIGIN HOST NEITHER (§25B.2) - counted here only over the addresses the draw names; that a key proves its origin is
+  // asked of the one chosen (handoffPickHoster), as the #3977 ruling has it
+  const at = new Map();
+  for (const r of rows) if (r.origin) at.set(r.origin, (at.get(r.origin) || 0) + 1);
+  for (const r of rows) if (r.origin && at.get(r.origin) > 1) Object.assign(r, { why: `${r.origin} is named for ${at.get(r.origin)} node keys: one node, one origin`, origin: null });
+  rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return rows.map(({ key, ...r }, i) => ({ ...r, rank: i + 1 }));
+}
+
+/**
+ * THE HOSTER (§25B.2, §25B.5): the first of `hosters` (rank order) with an origin of its own at which `prove(origin)` answers its node key
+ * (64 hex; the page passes provenKeyAt bound to that host). { ok, hoster: { node, origin, rank }, passed: [{ node, rank, why }] } or
+ * { ok: false, why, passed }. `limit` how many it asks at most.
+ */
+async function handoffPickHoster({ hosters, prove, limit = 7 }) {
+  const passed = [];
+  for (const h of (hosters || []).slice(0, limit)) {
+    if (!h.origin) { passed.push({ node: h.node, rank: h.rank, why: h.why || 'no hosting address' }); continue; }
+    let key = null;
+    try { key = await prove(h.origin); } catch (e) { key = null; }
+    if (key && String(key).toLowerCase() === h.node) return { ok: true, hoster: { node: h.node, origin: h.origin, rank: h.rank }, passed };
+    passed.push({ node: h.node, rank: h.rank, why: key ? `${h.origin} proves another node key (${String(key).slice(0, 8)})` : `${h.origin} did not prove its node key at /identity` });
+  }
+  return { ok: false, why: 'no node of this round\'s committee proves its key at an address of its own: the round is not played through anyone else (§25B.5)', passed };
+}
+
+/** The page's own check of a hoster's address: GET /identity?nonce= at `origin`, bound to that host (kanban #3800); the key (64 hex) or null. */
+const handoffProveAt = (origin, { verify, fetcher = fetch, ms = 2000 } = {}) => provenKeyAt(origin, { verify, fetcher, ms, bound: true });
+
+// THE FIELDS OF A HANDOFF (§25B.4), each with its check; nothing else is ever in one
+const HANDOFF_FIELDS = Object.freeze({
+  v: (x) => x === HANDOFF_VERSION,
+  round: (x) => !!handoffHex(x, 32),
+  entry: (x) => !!handoffHex(x, 32),
+  game: (x) => !!handoffHex(x, 32),
+  client: (x) => !!handoffHex(x, 32),
+  // the entry's session key: Ed25519 PKCS#8 as WebCrypto exports it (48 bytes), hex
+  session: (x) => /^[0-9a-f]{96}$/.test(String(x)),
+  committee: (x) => Array.isArray(x) && x.length >= 1 && x.length <= 16 && x.every((c) => c && typeof c === 'object'
+    && Object.keys(c).every((k) => k === 'node' || k === 'endpoint') && !!handoffHex(c.node, 32) && typeof c.endpoint === 'string' && c.endpoint.length <= 512),
+  name: (x) => typeof x === 'string' && x.length <= 64,
+  rank: (x) => Number.isInteger(x) && x >= 1 && x <= 16,
+  hoster: (x) => !!handoffHex(x, 32),
+  expires: (x) => Number.isSafeInteger(x) && x > 0,
+  back: (x) => { try { const u = new URL(String(x)); return (u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'file:') && !u.hash && !u.username && !u.password; } catch { return false; } },
+});
+const HANDOFF_REQUIRED = Object.keys(HANDOFF_FIELDS);
+
+/** A handoff checked field by field: { ok: true, handoff } or { ok: false, why } - a field that is not one of §25B.4's is refused by name. */
+function handoffCheck(h) {
+  if (!h || typeof h !== 'object' || Array.isArray(h)) return { ok: false, why: 'a handoff is an object' };
+  const extra = Object.keys(h).filter((k) => !Object.prototype.hasOwnProperty.call(HANDOFF_FIELDS, k));
+  if (extra.length) return { ok: false, why: `a handoff carries only the fields of §25B.4, not ${extra.join(', ')}` };
+  for (const k of HANDOFF_REQUIRED) if (!HANDOFF_FIELDS[k](h[k])) return { ok: false, why: `the handoff's ${k} is missing or malformed` };
+  if (!h.committee.some((c) => String(c.node).toLowerCase() === String(h.hoster).toLowerCase())) return { ok: false, why: 'the handoff\'s hoster is not of its committee' };
+  return { ok: true, handoff: h };
+}
+
+/**
+ * A HANDOFF FROM THE PAGE'S FACTS: `roundId`, `entryId`, `gameId`, `clientHash` (bytes or hex), `sessionKeyPkcs8` (hex), `committee`
+ * [{ node, endpoint }], `name`, `hoster` { node, rank }, `expiresMs`, `back` (the login page's address). Throws on anything malformed.
+ */
+function handoffMake({ roundId, entryId, gameId, clientHash, sessionKeyPkcs8, committee, name = '', hoster, expiresMs, back }) {
+  const h = {
+    v: HANDOFF_VERSION, round: handoffHex(roundId, 32), entry: handoffHex(entryId, 32), game: handoffHex(gameId, 32), client: handoffHex(clientHash, 32),
+    session: String(sessionKeyPkcs8 || '').toLowerCase(),
+    committee: (committee || []).map((c) => ({ node: handoffHex(c.node, 32), endpoint: String(c.endpoint || '') })),
+    name: String(name || '').slice(0, 64), rank: hoster ? Number(hoster.rank) : 0, hoster: hoster ? handoffHex(hoster.node, 32) : null,
+    expires: Number(expiresMs), back: String(back || ''),
+  };
+  const c = handoffCheck(h);
+  if (!c.ok) throw new Error(c.why);
+  return h;
+}
+
+const handoffB64u = (bytes) => { let s = ''; for (const b of bytes) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const handoffUnB64u = (s) => { const b = atob(String(s).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
+
+/** The fragment of a handoff (without '#'): arena-handoff=<base64url of its JSON>. */
+function handoffEncode(h) {
+  const c = handoffCheck(h);
+  if (!c.ok) throw new Error(c.why);
+  return `${HANDOFF_FRAGMENT}=${handoffB64u(new TextEncoder().encode(JSON.stringify(h)))}`;
+}
+
+/** The handoff a location's fragment carries (with or without '#'): { ok, handoff } or { ok: false, why }. `nowMs`: an expired one is refused. */
+function handoffDecode(fragment, { nowMs = Date.now() } = {}) {
+  const m = new RegExp(`(?:^#?|&)${HANDOFF_FRAGMENT}=([A-Za-z0-9_-]+)(?:&|$)`).exec(String(fragment || ''));
+  if (!m) return { ok: false, why: 'this address carries no handoff' };
+  let h; try { h = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(handoffUnB64u(m[1]))); } catch { return { ok: false, why: 'the handoff cannot be read' }; }
+  const c = handoffCheck(h);
+  if (!c.ok) return c;
+  if (Number(nowMs) > h.expires) return { ok: false, why: 'the handoff has expired: the round is over' };
+  return c;
+}
+
+/** Where the page navigates: <the hoster's origin>/play/<round>#<handoff>. The origin must be one of its own (§25B.2). */
+function handoffPlayUrl(origin, h) {
+  const o = hostingOriginOf(origin);
+  if (!o.origin) throw new Error(`that address cannot host: ${o.why}`);
+  return `${o.origin}/play/${h.round}#${handoffEncode(h)}`;
+}
+
+/** The login page's own address, as a handoff names it for the way back: its origin and path, no query, no fragment. */
+function handoffBackOf(loc) {
+  const u = new URL(String(loc && loc.href ? loc.href : loc));
+  return `${u.origin === 'null' ? `${u.protocol}//` : u.origin}${u.pathname}`;
+}
+
+/** THE WAY BACK (§25B.4): the login page the handoff named, with the round id - <back>?returned=<round>. */
+function handoffReturnUrl(h) {
+  const c = handoffCheck(h);
+  if (!c.ok) throw new Error(c.why);
+  return `${h.back}?returned=${h.round}`;
+}
+
+/** The round a returning address names (?returned=<64 hex>), or null. */
+function handoffReturned(search) {
+  let q; try { q = new URLSearchParams(String(search || '').replace(/^\?/, '')); } catch { return null; }
+  return handoffHex(q.get('returned'), 32);
+}
+
+const handoffShort = (k) => String(k).slice(0, 8);
+const handoffHostOf = (origin) => { try { return new URL(origin).host; } catch { return String(origin); } };
+
+/**
+ * THE NOTICE (§25B.1), before the navigation: all drawn nodes (the page's own verified draw, never the hoster's word), the threshold, and
+ * the hoster with its address. Answers the text (three lines, as the spec writes it).
+ */
+function handoffNotice({ drawn, threshold, hoster }) {
+  const ids = (drawn || []).map(handoffShort);
+  const of = Number(threshold) > 0 ? `${threshold} of ${ids.length}` : `of ${ids.length}`;
+  return `This round is operated by nodes ${ids.join(', ')} (${of} sign every result)\nand hosted by node ${handoffShort(hoster.node)} at ${handoffHostOf(hoster.origin)}.`;
+}
+
+/** THE LINE ON THE RESULT PAGE (§25B.1): the nodes whose signatures the result carries, and every hoster the player was sent to. */
+function handoffResultLine({ signers, hosters }) {
+  const s = (signers || []).map(handoffShort);
+  const h = (hosters || []).map((x) => `node ${handoffShort(x.node)} at ${handoffHostOf(x.origin)}`);
+  return `This result is signed by nodes ${s.length ? s.join(', ') : '(none yet)'}${h.length ? `; the round was hosted by ${h.join(', then ')}` : ''}.`;
+}
+
+/**
+ * THE RESULT AS THE COMMITTEE SIGNED IT (§25B.4: "The frontend reads the result from the committee's signed records - never from anything
+ * the hoster or the game says"): GET /results?round=&entry= at every committee endpoint; each record's signature checked against the node key
+ * it names, and that key one of the committee's; records grouped by result id. { ok, final, outcome, score, signers [node hex], needed } for
+ * the result most committee nodes signed, or { ok: false, why }. `verify(sig, msg, key)` BIP-340.
+ */
+async function handoffSignedResult({ roundId, entryId, committee, verify, fetcher = fetch, ms = 6000, needed = RESULTS_FOR_FINAL }) {
+  const rid = handoffHex(roundId, 32), eid = handoffHex(entryId, 32);
+  if (!rid || !eid) return { ok: false, why: 'a result is read by its round and entry' };
+  const members = new Set((committee || []).map((c) => handoffHex(c && c.node, 32)).filter(Boolean));
+  const byId = new Map();
+  await Promise.all((committee || []).map(async (c) => {
+    try {
+      const r = await fetcher(`${String(c.endpoint).replace(/\/+$/, '').replace(/^ws/, 'http')}/results?round=${rid}&entry=${eid}`, { signal: AbortSignal.timeout(ms) });
+      if (!r || !r.ok) return;
+      for (const rec of cutSignedResults(new Uint8Array(await r.arrayBuffer()))) {
+        let body, signature, res;
+        try { ({ body, signature } = splitSignedResult(rec)); res = decodePlayerResult(body); } catch { continue; }
+        const node = toHex(res.nodePubkey);
+        if (!members.has(node) || toHex(res.roundId) !== rid) continue;
+        const id = resultId(res);
+        let ok = false; try { ok = verify(signature, id, res.nodePubkey) === true; } catch { ok = false; }
+        if (!ok) continue;
+        const k = toHex(id);
+        const g = byId.get(k) || { outcome: res.outcome, score: res.score, signers: new Set() };
+        g.signers.add(node); byId.set(k, g);
+      }
+    } catch { /* that seat did not answer */ }
+  }));
+  const best = [...byId.values()].sort((a, b) => b.signers.size - a.signers.size)[0];
+  if (!best) return { ok: false, why: 'no node of the committee has signed a result for this entry yet' };
+  return { ok: true, final: best.signers.size >= needed, outcome: best.outcome, score: best.score, signers: [...best.signers], needed };
+}
+
+/** What the page says before the player leaves it (§25B.4). */
+const handoffLeaving = (frontend) => `You are leaving ${frontend} for a node of this round. A node never asks for your recovery words.`;
+
+// ------------------------------------------------------------ the page's record of a handoff
+
+const handoffReadAll = (store) => { try { const v = JSON.parse(store.getItem(HANDOFF_STORE_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+
+/** Keep the record of a handoff: { round, game, drawn, threshold, hosters [{ node, origin, rank }], sent [{ node, origin, rank, atMs }], expires }. */
+function handoffRemember(store, rec) {
+  const round = handoffHex(rec && rec.round, 32);
+  if (!round) throw new Error('a handoff record names its round');
+  const allowed = ['round', 'game', 'entry', 'drawn', 'threshold', 'hosters', 'sent', 'expires', 'name'];
+  const extra = Object.keys(rec).filter((k) => !allowed.includes(k));
+  if (extra.length) throw new Error(`a handoff record keeps no ${extra.join(', ')}`);
+  const all = handoffReadAll(store).filter((r) => r && r.round !== round);
+  all.push({ ...rec, round });
+  try { store.setItem(HANDOFF_STORE_KEY, JSON.stringify(all.slice(-HANDOFF_KEEP))); } catch { /* the page's storage is full or gone */ }
+  return rec;
+}
+
+/** The record of a round's handoff, or null. */
+const handoffRecordOf = (store, round) => handoffReadAll(store).find((r) => r && r.round === handoffHex(round, 32)) || null;
+
+// ------------------------------------------------------------ the confirmation page (§25B.4)
+
+/** The money acts a game may ask the page for during a round: a market order, a second stake, a top-up. */
+const CONFIRM_KINDS = Object.freeze(['order', 'stake', 'topup']);
+const CONFIRM_REQUEST = 'arena-confirm-request';
+const CONFIRM_ANSWER = 'arena-confirm-answer';
+const CONFIRM_READY = 'arena-confirm-ready';
+
+/** The confirmation page's address for a round: <back>?confirm=<round>. */
+function confirmUrl(h) {
+  const c = handoffCheck(h);
+  if (!c.ok) throw new Error(c.why);
+  return `${h.back}?confirm=${h.round}`;
+}
+
+/** The round a confirmation address names (?confirm=<64 hex>), or null. */
+function confirmRoundOf(search) {
+  let q; try { q = new URLSearchParams(String(search || '').replace(/^\?/, '')); } catch { return null; }
+  return handoffHex(q.get('confirm'), 32);
+}
+
+const confirmPositive = (x) => Number.isSafeInteger(x) && x > 0;
+const CONFIRM_FIELDS = Object.freeze({
+  order: { outcome: (x) => Number.isInteger(x) && x >= 0 && x <= 255, limitPrice: (x) => Number.isInteger(x) && x >= 1 && x <= 0xffffffff, stakeSats: confirmPositive },
+  stake: { target: (x) => !!handoffHex(x, 32), sessionPubkey: (x) => !!handoffHex(x, 32), stakeSats: confirmPositive },
+  topup: { sats: confirmPositive },
+});
+
+/**
+ * A REQUEST TO THE CONFIRMATION PAGE, CHECKED (§25B.4): `event` the message event ({ data, origin, source }), `opener` this window's
+ * opener, `record` the page's handoff record of the round the page was opened for, `round` that round. Taken only from the opener, only
+ * from the origin of a hoster the page sent the player to in that round, only before the round's expiry, only a known kind with its own
+ * fields. { ok, request: { id, kind, ...fields } } or { ok: false, why }.
+ */
+function confirmCheck({ event, opener, record, round, nowMs = Date.now() }) {
+  if (!event || !record) return { ok: false, why: 'the page sent the player to no hoster for this round' };
+  if (!opener || event.source !== opener) return { ok: false, why: 'a request is taken only from the window that opened this page' };
+  const sentTo = new Set((record.sent || []).map((s) => s && s.origin).filter(Boolean));
+  if (!sentTo.has(event.origin)) return { ok: false, why: `${event.origin} is not a hoster this page sent the player to in this round` };
+  if (record.round !== handoffHex(round, 32)) return { ok: false, why: 'that record is of another round' };
+  if (Number(nowMs) > Number(record.expires)) return { ok: false, why: 'the round is over' };
+  const d = event.data;
+  if (!d || typeof d !== 'object' || d.type !== CONFIRM_REQUEST || d.v !== HANDOFF_VERSION) return { ok: false, why: 'not a confirmation request' };
+  if (typeof d.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(d.id)) return { ok: false, why: 'a request names its id' };
+  if (handoffHex(d.round, 32) !== record.round) return { ok: false, why: 'a request names this page\'s round' };
+  const fields = CONFIRM_FIELDS[d.kind];
+  if (!fields) return { ok: false, why: `this page confirms only ${CONFIRM_KINDS.join(', ')}` };
+  const extra = Object.keys(d).filter((k) => !['type', 'v', 'id', 'round', 'kind', ...Object.keys(fields)].includes(k));
+  if (extra.length) return { ok: false, why: `a ${d.kind} request carries no ${extra.join(', ')}` };
+  for (const [k, ok] of Object.entries(fields)) if (!ok(d[k])) return { ok: false, why: `the request's ${k} is missing or malformed` };
+  const request = { id: d.id, kind: d.kind };
+  for (const k of Object.keys(fields)) request[k] = typeof d[k] === 'string' ? d[k].toLowerCase() : d[k];
+  return { ok: true, request };
+}
+
+/** What the page shows for a request, in its own words (never the game's): `outcomes` the market's outcome names, `title` the game's. */
+function confirmWords(request, { title = 'this game', outcomes = [] } = {}) {
+  const sat = (n) => `${Number(n).toLocaleString('en-US')} sat`;
+  if (request.kind === 'order') {
+    const side = outcomes[request.outcome] || `outcome ${request.outcome}`;
+    return `${title} asks to place an order: ${side}, ${sat(request.stakeSats)} from your wallet, at a price of at most ${request.limitPrice} on the market's scale.`;
+  }
+  if (request.kind === 'stake') return `${title} asks to enter round ${request.target.slice(0, 8)} with a stake of ${sat(request.stakeSats)} from your wallet.`;
+  if (request.kind === 'topup') return `${title} asks you to add ${sat(request.sats)} to your wallet. Nothing is paid without your confirmation.`;
+  return `${title} asks for something this page does not do.`;
+}
+
+/** The answer the page posts back to the hoster's origin: { type, v, id, ok, why?, result? }. */
+function confirmAnswer({ id, ok, why = null, result = null }) {
+  return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
+}
+
 return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          reach: reach, endpointFor: endpointFor, roundCoreHex: roundCoreHex,
          discover: discover, agreedChain: agreedChain,
@@ -51094,6 +51687,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
          hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins,
+         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
          ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,
