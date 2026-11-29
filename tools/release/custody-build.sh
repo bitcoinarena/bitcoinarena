@@ -20,7 +20,10 @@ export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="-I$B/zig-aarch64-macos-0.
 # branch blwp/arena-lock-3910 = d7d91d1e0b9 (kanban #3897: 5fa01c5d7e6 + the Arena lock 1ca203a9f96 + its fallback claim) + packages/arena-node/tools/
 # fedimint-spent-nonces.patch (the guardian's blwp_spent_nonces, `module mintv2 validate`, pending-outputs, check-pending - liquidation, §23A.5; d7d91d1e
 # lacked it), with arena-stake-lock --features arena-lock - the custody build-release.sh pins (custody-6aae042d); 1.9's was 5fa01c5d7e6 without the feature
-export FEDIMINT_BUILD_FORCE_GIT_HASH=${FORK_HASH:-6aae042d92aae94c32f9154dc0dc1329b0360227} CARGO_TARGET_DIR=$B/target-custody
+# kanban #4010: the next 2.0 custody is 052dc9d5f2c (branch blwp/arena-lock-4010) = 6aae042d92a + the spent set in pages (blwp_spent_nonces_page; federation
+# A's whole set answered "Response is too big") + packages/arena-node/tools/fedimint-audit-throttle.patch (kanban #2910). build-release.sh still pins
+# custody-6aae042d until that custody is built for every platform and pinned.
+export FEDIMINT_BUILD_FORCE_GIT_HASH=${FORK_HASH:-052dc9d5f2cfcb65958e6a4492e43b51fdb6584c} CARGO_TARGET_DIR=$B/target-custody
 STAKE_LOCK_FEATURES=${STAKE_LOCK_FEATURES-arena-lock}
 say() { echo "$(date -u +%T) $*"; }
 rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin >/dev/null 2>&1 || { say "rustup targets failed"; exit 1; }
