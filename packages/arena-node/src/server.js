@@ -12251,6 +12251,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           }
         }
         const nodes = now.entries.filter((e) => e && e.pubkey && e.advert).map((e) => ({ node: toHex(e.pubkey), endpoint: String(e.advert.endpoint || ''),
+          // ITS OPERATOR (kanban #3968): the census's bound operator, else the node's own key - what a page's bootstrap counts (§25A.3)
+          ...(typeof e.operator === 'string' && e.operator ? { operator: e.operator } : {}),
           // where it answers now: its newest signed address announcement, when it moved off its advert (kanban #1866, #1888: the node bounty's witnesses)
           ...(() => { try { const at = addressBook.endpointOf(e); return at && String(at) !== String(e.advert.endpoint || '') ? { announced: String(at) } : {}; } catch { return {}; } })(),
           roles: [...(e.advert.roles || [])], guardianCapable: !!e.advert.guardianCapable, serving: e.advert.serving !== false,

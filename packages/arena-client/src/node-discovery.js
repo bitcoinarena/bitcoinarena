@@ -5,6 +5,7 @@
 // bond and advertisement proved against headers it agreed (client-committee.js) - names the network's nodes: each bond's
 // advertisement carries the node's endpoint. Those are the nodes this page talks to from then on, kept for its next start.
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { endpointOf } from '../../arena-protocol/src/address-announcement.js';
 
 /** The https root of a node's advertised endpoint (wss -> https, ws -> http), or null for none. */
 export function endpointRoot(endpoint) {
@@ -86,11 +87,15 @@ export function keptNodes(kept, opts = {}) {
   return (Array.isArray(kept) ? kept : []).filter((n) => typeof n === 'string' && !nodeEndpointRefusal(n, opts));
 }
 
-/** Every node a checked census names, by its advertised endpoint: one root per node key, in the order of their keys. */
+/**
+ * Every node a checked census names, by its advertised endpoint: one root per node key, in the order of their keys. `opts.announced`
+ * (kanban #3968, §25A.3: address announcements are read by the page): a Map node hex -> a checked announcement; a newer one replaces
+ * the advertised endpoint until the advertisement is updated (address-announcement.js endpointOf).
+ */
 export function censusEndpoints(entries, opts = {}) {
   const byKey = new Map();
   for (const e of entries || []) {
-    const at = e && e.advert && e.advert.endpoint;
+    const at = e && e.advert && (opts.announced ? endpointOf(e, opts.announced) : e.advert.endpoint);
     if (!at || nodeEndpointRefusal(at, opts)) continue;   // kanban #3107, #3108
     const root = endpointRoot(at);
     if (!root || !e.pubkey) continue;

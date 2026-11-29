@@ -1905,7 +1905,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // federation of the deposits this browser could not collect, and whether its storage refused a wallet write. A kept deposit may never have been paid, hence "up to".
     // THE PLAYERS' FAUCET (kanban #926): testnet's page only, so a mainnet build never has it
     window.ARENA_FAUCET_URL = /(^|\.)testnet(-stage)?\.bitcoin-?arena\.io$|\.bitcoin-arena-site\.pages\.dev$/.test(location.hostname) ? 'https://bitcoinarena.io/api/faucet/player' : '';
-    window.ARENA_SEASON_SNAPSHOT_URL = 'https://bitcoinarena.io/api/season';
+    // THE SEASON FROM THE NODES ONLY (kanban #3968, §25A.8: "read from the nodes (GET /season?scope=network, merged by the client as built),
+    // not from a site API"): the site's kept board (bitcoinarena.io/api/season) is no longer asked; this tab's last board from the nodes stands meanwhile
+    window.ARENA_SEASON_SNAPSHOT_URL = '';
     // FEEDBACK IN ONE CLICK (kanban #926 item 9), SIGNED AND KEPT FOR REVIEW (kanban #1342): the type, what happened, what was expected; the build,
     // the game and the round go with it, never a key or an amount. A tab with a wallet signs the report with its identity key (the key the season board
     // and the badges name), so only its author can ever be rewarded for it; a tab without one sends it unsigned, as before, and is told so.
@@ -4026,7 +4028,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // without one the lobby's stays, and the gate below refuses by name as before.
       {
         const fid = named.round && named.round.federationId ? Array.from(named.round.federationId, (b) => b.toString(16).padStart(2, '0')).join('') : null;
-        if (fid && named.federation && !ARENACLIENT.inviteNamesFederation(named.federation, fid)) {
+        // kanban #3968: a lobby from the hints names no invite at all - taken from the records the same way
+        if (fid && (!named.federation || !ARENACLIENT.inviteNamesFederation(named.federation, fid))) {
           // NOT YET READ IS NOT "NONE" (2026-10-18 playtest, RPS with 0 sat: "takes forever ... Order not placed: ... That invite names
           // another federation than the round's b18947f0 ... No deposit screen comes" - measured: the press came before this fresh page had
           // read federation B's record, so the lobby's invite (A's) stayed and the join was refused). The round's own preparation reads every
@@ -4528,7 +4531,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const c = window.ARENA_WALLETS && window.ARENA_WALLETS.get(here);
             let have = 0n; try { have = c ? BigInt(await c.balanceMsat()) : 0n; } catch { have = 0n; }
             if (have < needMsat && window.ARENA_EXCHANGE_INTO) {
-              const r = await window.ARENA_EXCHANGE_INTO({ to: here, toInvite: named.federation, needMsat: needMsat - have, nodes: named.nodes || [], seed, LockClient: wasm.LockClient, onStep });
+              const committee = window.ARENA_COMMITTEE_SEATS ? await window.ARENA_COMMITTEE_SEATS(named.roundIdHex, named.round, named.nodes || []) : [];   // kanban #3968
+              const r = await window.ARENA_EXCHANGE_INTO({ to: here, toInvite: named.federation, needMsat: needMsat - have, nodes: named.nodes || [], committee, seed, LockClient: wasm.LockClient, onStep });
               window.ARENA_EXCHANGED = r;
               // kanban #3542: a CRITICAL federation is not drawn from - said on the line and in the deposit offer that follows
               if (r && r.critical) { exchangeRefused = r.why; onStep(r.why); }
@@ -6141,7 +6145,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => [d && d.node, d && d.testnet && d.testnet.node].flatMap((l) => (Array.isArray(l) ? l.map(String) : [])).filter((u) => /^https?:\/\//.test(u)))
       .catch(() => { exchangeSeatsRead = null; return []; }));
-    window.ARENA_EXCHANGE_INTO = async ({ to, toInvite, needMsat, nodes, seed, LockClient, onStep = () => {} }) => {
+    // AND THE ROUND'S OWN COMMITTEE (kanban #3968, §25A.3: "exchange seats from the round's committee"): the settlement seats this client drew
+    // itself for the round being joined (prepRound -> clientSettlementSignerNodes), each at its checked census entry's endpoint (a newer signed
+    // address announcement over it) - bonded and drawn, not a link's word. With daily.json gone they are the only seats handed notes.
+    window.ARENA_COMMITTEE_SEATS = async (roundIdHex, round, nodes) => {
+      try {
+        const sn = await Promise.race([prepRound(roundIdHex, round, nodes).signer, new Promise((_, no) => setTimeout(() => no(new Error('no committee in 20 s')), 20000))]);
+        const census = ARENACLIENT.checkedCensusFor(round);
+        const localOk = !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname));
+        const at = ARENACLIENT.seatEndpointsOf(census && census.entries, sn.signerNodes || [], { announced: window.ARENA_ANNOUNCED || null, localOk });
+        return at.map((u) => (window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(u) : u));
+      } catch (e) { console.log('[arena] the round\'s committee seats: ' + (e && e.message ? e.message : e)); return []; }
+    };
+    window.ARENA_EXCHANGE_INTO = async ({ to, toInvite, needMsat, nodes, committee = [], seed, LockClient, onStep = () => {} }) => {
       const t0 = Date.now();
       const vault = () => window.ARENA_BROWSER_STORE();
       const openW = async (fid, invite) => (window.ARENA_WALLETS && window.ARENA_WALLETS.get(fid))
@@ -6194,10 +6210,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const seatKey = (u) => { try { return String(window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(String(u)) : u).replace(/\/+$/, '').toLowerCase(); } catch { return ''; } };
       let own = [];
       try { own = window.ARENA_EXCHANGE_SEATS ? await window.ARENA_EXCHANGE_SEATS() : []; } catch { own = []; }
+      own = [...(committee || []).map(String), ...own];   // kanban #3968: the round's drawn committee first
       const ownKeys = new Set(own.map(seatKey).filter(Boolean));
       const exchangeSeats = [];
       for (const u of [...(nodes || []).filter((x) => ownKeys.has(seatKey(x))), ...own]) if (!exchangeSeats.some((x) => seatKey(x) === seatKey(u))) exchangeSeats.push(u);
-      if (!exchangeSeats.length) return { ok: false, from, why: 'no seat this site names (daily.json) to exchange at: e-cash is handed only to those', ms: Date.now() - t0 };
+      if (!exchangeSeats.length) return { ok: false, from, why: 'no seat of the round\'s committee (nor one this site names) to exchange at: e-cash is handed only to those', ms: Date.now() - t0 };
       const w = await openW(from, inviteOf(from));
       if (typeof w.sendEcash !== 'function') return { ok: false, why: 'this page\'s wallet cannot send an amount of e-cash' };
       onStep(`moving ${Math.ceil(Number(needMsat) / 1000).toLocaleString('en-US')} sat from federation ${from.slice(0, 8)} into this round's`);
@@ -7704,38 +7721,50 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // address that names a round, and the lobby's own address behind it, keep the game= the page is on.
     function gameOnly() { const g = new URLSearchParams(location.search.replace(/^\?/, '')).get('game'); return g ? '?game=' + encodeURIComponent(g) : ''; }
     function withGame(search) { const g = gameOnly(); return !g || /(^|[?&])game=/.test(search) ? search : search + (search ? '&' : '?') + g.slice(1); }
-    async function dailySearch() {
+    // THE NODES FROM BOOTSTRAP HINTS, NOT daily.json (kanban #3968, #3924 step 3; spec §25A.3): the nodes this browser kept (arena.nodes.*),
+    // then GET /bootstrap of a node it reached (a 1.9 seat's GET /roles), then the hints compiled into the bundle - until nodes of three
+    // operators answered. A hint is trusted for nothing: every census is checked against two chain sources as before. Nothing else rides the
+    // bootstrap - the federation's invite and its gateways come from its signed records, read once the census is checked.
+    function keptHints() {
+      const out = [];
+      for (const k of ['arena.nodes.lobby', 'arena.nodes.testnet']) {
+        try { const l = JSON.parse(window.ARENA_BROWSER_STORE().getItem(k) || '[]'); if (Array.isArray(l)) out.push(...l); } catch { /* storage blocked */ }
+      }
+      return out;
+    }
+    async function bootSearch() {
       // a parameter only a game's client reads (?rps-demo=all) leaves the root bare: it names no lobby
       const named = new URLSearchParams(location.search); for (const k of [...named.keys()]) if (VIEW_ONLY_PARAMS.includes(k) || /^utm_|clid$/.test(k)) named.delete(k);   // kanban #926: a campaign link names no lobby either
-      // ONLY A LOBBY OR A ROUND LINK NAMES A LOBBY (kanban #1467): a lobby link always carries node= (dailyLobbySearch writes node, bond, advert, federation,
-      // gateway) and a round link round=; any other parameter - a cache-buster ?v=1, a tag a share adds - read as a lobby link skipped daily.json and the
-      // games screen and started Tick Tock (as ?feedback=1 did, #1461)
-      if (named.has('node') || named.has('round') || !ARENACLIENT.dailyLobbySearch) return null;
+      // ONLY A LOBBY OR A ROUND LINK NAMES A LOBBY (kanban #1467): a lobby link always carries node= and a round link round=; any other
+      // parameter - a cache-buster ?v=1, a tag a share adds - is the bare root's lobby, from the hints
+      if (named.has('node') || named.has('round') || !ARENACLIENT.gatherHints) return null;
       try {
-        const r = await fetch('daily.json', { cache: 'no-store' });
-        return r.ok ? ARENACLIENT.dailyLobbySearch(await r.json()) : null;
-      } catch { return null; }
+        const localOk = !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname));
+        const t0 = Date.now();
+        const got = await ARENACLIENT.gatherHints({ kept: keptHints(), compiled: window.ARENA_BOOTSTRAP_HINTS || ARENACLIENT.BOOTSTRAP_HINTS || [],
+          fetcher: (u, o) => fetch(u, o), localOk });
+        window.ARENA_BOOTSTRAP = { reached: got.reached.length, operators: got.operators, enough: got.enough, asked: got.asked, nodes: got.nodes.length,
+          from: [...new Set(got.reached.map((r) => r.from))], ms: Date.now() - t0 };
+        console.log('[arena] bootstrap: ' + got.reached.length + ' node(s) of ' + got.operators + ' operator(s) answered (' + window.ARENA_BOOTSTRAP.from.join(', ')
+          + '), ' + got.nodes.length + ' known, ' + (Date.now() - t0) + ' ms');
+        return ARENACLIENT.hintLobbySearch(got.nodes);
+      } catch (e) { console.warn('[arena] bootstrap: ' + (e && e.message ? e.message : e)); return null; }
     }
-    // THE TESTNET LOBBY BESIDE THE FREE ONE (2026-09-30 14:18 and 16:07, DEPLOY-1900: "The page he opens always shows
-    // both: a free round and a live paid testnet round of series 3cfbe516. The nodes serve both. Do not hide one to show the
-    // other"). daily.json's `testnet` names that lobby as a link would - its nodes, bond, advert, federation and funded
-    // gateway - held to the same rules (`dailyLobbySearch`). Read whatever the address carries.
-    async function testnetLobby(first) {
-      if (!ARENACLIENT.dailyLobbySearch) return null;
+    // THE SITE'S OWN daily.json IS NO LOBBY ANY MORE (kanban #3968, §25A.3: "Bootstrap hints replace daily.json"): the testnet lobby it
+    // named beside the free one (DEPLOY-1900) is the hints' lobby now - one network, one lobby. A site that still serves the file (the 1.9
+    // site) is read for what is not the bootstrap and not a round's: the second routes to seats behind one host (testnet.alt, until every seat
+    // is at its own address, kanban #3973), the block a reserve key is expected from, the arbitration service's address. A missing file is
+    // nothing missing: the page boots, lists, joins and pays without it.
+    async function siteExtras() {
       try {
         const r = await fetch('daily.json', { cache: 'no-store' });
-        if (!r.ok) return null;
+        if (!r.ok) return;
         const d = await r.json();
-        const search = d && d.testnet ? ARENACLIENT.dailyLobbySearch(d.testnet) : null;
-        if (d && d.testnet && d.testnet.alt && typeof d.testnet.alt === 'object') Object.assign(window.ARENA_ALT_ROUTES || {}, d.testnet.alt);
-        // THE ARBITRATION SERVICE: where a slash's payouts to wronged players are listed (collectSlashPayouts)
-        // the block a federation's reserve key is expected from, as the site states it (keylessFundsLine)
-        if (d && d.testnet && d.testnet.reserveExpected && typeof d.testnet.reserveExpected === 'object') window.ARENA_RESERVE_EXPECTED = d.testnet.reserveExpected;
-        if (d && d.testnet && typeof d.testnet.arbiter === 'string' && /^https:\/\//.test(d.testnet.arbiter)) window.ARENA_ARBITER = d.testnet.arbiter;
-        const named = search ? ARENACLIENT.lobbyQuery(search) : null;
-        if (!named || (first && named.nodes.join(',') === first.nodes.join(','))) return null;
-        return { search, named };
-      } catch { return null; }
+        const t = (d && d.testnet) || {};
+        if (t.alt && typeof t.alt === 'object') Object.assign(window.ARENA_ALT_ROUTES || {}, t.alt);
+        if (t.reserveExpected && typeof t.reserveExpected === 'object') window.ARENA_RESERVE_EXPECTED = t.reserveExpected;
+        if (typeof t.arbiter === 'string' && /^https:\/\//.test(t.arbiter)) window.ARENA_ARBITER = t.arbiter;
+      } catch { /* no file: nothing of it is needed */ }
     }
     // THE GAMES FIRST (2026-10-06: "the lobby lists the games the reachable nodes host, then that game's
     // rounds; the page loads the plugin's client by the manifest's hash; one wallet and one seed across games"). The games are
@@ -9388,14 +9417,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (typeof ARENACLIENT === 'undefined' || !ARENACLIENT.lobbyQuery) return false;
       let search = location.search;
       let named = ARENACLIENT.lobbyQuery(search);
+      siteExtras();
       if (!named) {
-        const daily = await dailySearch();
-        if (daily) { search = daily; named = ARENACLIENT.lobbyQuery(search); }
+        const hinted = await bootSearch();
+        if (hinted) { search = hinted; named = ARENACLIENT.lobbyQuery(search); }
       }
       if (!named) return false;
-      window.ARENA_LOBBY_FROM = search === location.search ? 'link' : 'daily.json';
+      window.ARENA_LOBBY_FROM = search === location.search ? 'link' : 'hints';
       findTheRoundsOwed(named);
-      const testnet = await testnetLobby(named);
+      const testnet = null;   // kanban #3968: no second lobby from daily.json - every `testnet ?` below takes the hints' lobby
       // THE NODES, FOUND ON THE FLY (2026-10-13: "The client may not have a hard coded node list it must be
       // found on the fly"): daily.json's nodes are only where this page starts; every census it checks (prepRound) names the
       // network's nodes by their bonds' advertisements, they are added here and kept for this page's next start
@@ -9424,15 +9454,24 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         } catch { /* storage blocked: the census adds them again */ }
         window.ARENA_LEARN_NODES = (entries) => {
           if (!ARENACLIENT.censusEndpoints || !ARENACLIENT.mergeNodes) return;
-          const found = ARENACLIENT.censusEndpoints(entries, { localOk: pageLocal }).map(viaAlt);   // kanban #3107/#3108: never a loopback/LAN/query endpoint unless this page is local (a devnet)
+          const found = ARENACLIENT.censusEndpoints(entries, { localOk: pageLocal, announced: window.ARENA_ANNOUNCED || null }).map(viaAlt);   // kanban #3968: a newer signed address announcement over the advert   // kanban #3107/#3108: never a loopback/LAN/query endpoint unless this page is local (a devnet)
           if (!found.length) return;
           const before = list().length;
           const m = ARENACLIENT.mergeNodes(list(), found); list().splice(0, list().length, ...m);
           try { window.ARENA_BROWSER_STORE().setItem(NODES_KEY, JSON.stringify(found)); } catch { /* not kept */ }
-          window.ARENA_NODES_FOUND = { census: found.length, known: list().length };
+          window.ARENA_NODES_FOUND = { census: found.length, known: list().length, announced: window.ARENA_ANNOUNCED ? window.ARENA_ANNOUNCED.size : 0 };
           if (list().length > before) console.log('[arena] nodes found on the fly: ' + (list().length - before) + ' new from the census, ' + list().length + ' in all');
         };
       }
+      // THE ADDRESS ANNOUNCEMENTS, READ BY THE PAGE (kanban #3968, §25A.3: "they were node-side only"): what three of the lobby's nodes hold,
+      // each checked against its node's key; a newer one names where that census node answers until its advertisement is updated
+      (async () => {
+        for (let i = 0; i < 300 && !(window.ARENA_CURVE && window.ARENA_CURVE.verify); i++) await new Promise((r) => setTimeout(r, 100));
+        if (!ARENACLIENT.fetchAnnouncements || !window.ARENA_CURVE || !window.ARENA_CURVE.verify) return;
+        const got = await ARENACLIENT.fetchAnnouncements({ nodes: named.nodes, verify: (sg, m, k) => window.ARENA_CURVE.verify(sg, m, k), fetcher: (u, o) => fetch(u, o) });
+        window.ARENA_ANNOUNCED = got;
+        console.log('[arena] address announcements: ' + got.size + ' node(s) announced where they answer now');
+      })().catch((e) => console.log('[arena] address announcements: ' + (e && e.message ? e.message : e)));
       // THE LOBBY WHOSE FEDERATION HOLDS THE PLAYER'S FUNDS, for the Settings history (the testnet one when there is one)
       window.ARENA_LEDGER_LOBBY = testnet ? testnet.named : named;
       // THE PLAYER WALLET OPENS BEFORE ANY ROUND IS LISTED (2026-10-12: the cold first deposit waited 41.5 s,
@@ -9505,6 +9544,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               if (window.ARENA_PAINT_CUSTODY) window.ARENA_PAINT_CUSTODY();
               if (window.ARENA_PAINT_FEDERATION) window.ARENA_PAINT_FEDERATION();
               if (window.ARENA_REPAINT_SPLIT) window.ARENA_REPAINT_SPLIT();
+              // THE INVITE FROM THE RECORDS, NOT FROM daily.json (kanban #3968, §25A.3: "federations from their signed records"): a lobby from the
+              // hints names no federation; the OPEN one of lowest load these verified records name is the wallet's, and the wallet opens on it
+              { const lob = window.ARENA_LEDGER_LOBBY;
+                if (lob && !lob.federation && ARENACLIENT.pickFederation) {
+                  const pick = ARENACLIENT.pickFederation([...all.values()].filter((f) => f && f.invite), { need: 'deposit' }) || [...all.values()].find((f) => f && f.invite && f.status === 'OPEN');
+                  if (pick && pick.invite) {
+                    lob.federation = pick.invite;
+                    console.log('[arena] the wallet\'s federation from its verified record: ' + String(pick.federation || '').slice(0, 16));
+                    if (window.ARENA_OPEN_WALLET_EARLY) window.ARENA_OPEN_WALLET_EARLY(lob);
+                    if (window.ARENA_FIND_OWED) window.ARENA_FIND_OWED(lob.nodes, lob.federation);
+                  }
+                } }
               console.log('[arena] federations from the games screen: ' + [...all.entries()].map(([k, v]) => k.slice(0, 8) + ' ' + (v && v.status)).join(', '));
               return;
             }
@@ -10586,8 +10637,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // round - shows it; '' says "the generated one again". Fire and forget: the lobby's own round record is unchanged.
       const publishName = (name) => {
         (async () => {
-          const d = await (await fetch('/daily.json', { cache: 'no-store' })).json();
-          const nodes = ((d.testnet || {}).node || []);
+          const nodes = ((window.ARENA_LEDGER_LOBBY && window.ARENA_LEDGER_LOBBY.nodes) || []).slice(0, 14);   // kanban #3968: the lobby's nodes, not daily.json's
           const net = await ARENACLIENT.fetchNetworkId({ nodes });
           if (!net) throw new Error('the nodes did not agree on their network');
           const me = ARENACLIENT.forumIdentity(ARENACLIENT.toHex(ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: tabRandom })), window.ARENA_CURVE);
