@@ -80,11 +80,8 @@ export function handoffHosters({ roundId, committee }) {
     const o = endpoint ? hostingOriginOf(endpoint) : { origin: null, why: 'no address' };
     rows.push({ node, endpoint, origin: o.origin, why: o.why, key: handoffRankKey(roundId, node) });
   }
-  // TWO KEYS AT ONE ORIGIN HOST NEITHER (§25B.2) - counted here only over the addresses the draw names; that a key proves its origin is
-  // asked of the one chosen (handoffPickHoster), as the #3977 ruling has it
-  const at = new Map();
-  for (const r of rows) if (r.origin) at.set(r.origin, (at.get(r.origin) || 0) + 1);
-  for (const r of rows) if (r.origin && at.get(r.origin) > 1) Object.assign(r, { why: `${r.origin} is named for ${at.get(r.origin)} node keys: one node, one origin`, origin: null });
+  // A CLAIM ALONE SHARES NOTHING (kanban #3977 ruling, comment 12074): two keys naming one origin are not refused here - only the origin's own
+  // proofs decide, asked by handoffPickHoster
   rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return rows.map(({ key, ...r }, i) => ({ ...r, rank: i + 1 }));
 }
@@ -96,12 +93,23 @@ export function handoffHosters({ roundId, committee }) {
  */
 export async function handoffPickHoster({ hosters, prove, limit = 7 }) {
   const passed = [];
-  for (const h of (hosters || []).slice(0, limit)) {
+  // WHAT EACH ORIGIN PROVED (kanban #3977 ruling, comment 12074, as arena-protocol provenHostingOrigins): asked once for every row that names
+  // it; a key whose claimed origin proves another key takes nothing from that key, and an origin that proves two keys hosts neither
+  const proofs = new Map(), asked = new Set();
+  const ask = async (r) => {
+    if (asked.has(r.node)) return; asked.add(r.node);
+    let key = null; try { key = await prove(r.origin); } catch { key = null; }
+    if (typeof key === 'string' && /^[0-9a-f]{64}$/i.test(key)) { if (!proofs.has(r.origin)) proofs.set(r.origin, new Set()); proofs.get(r.origin).add(key.toLowerCase()); }
+  };
+  const all = hosters || [];
+  for (const h of all.slice(0, limit)) {
     if (!h.origin) { passed.push({ node: h.node, rank: h.rank, why: h.why || 'no hosting address' }); continue; }
-    let key = null;
-    try { key = await prove(h.origin); } catch (e) { key = null; }
-    if (key && String(key).toLowerCase() === h.node) return { ok: true, hoster: { node: h.node, origin: h.origin, rank: h.rank }, passed };
-    passed.push({ node: h.node, rank: h.rank, why: key ? `${h.origin} proves another node key (${String(key).slice(0, 8)})` : `${h.origin} did not prove its node key at /identity` });
+    for (const r of all) if (r.origin === h.origin) await ask(r);
+    const keys = proofs.get(h.origin) || new Set();
+    if (keys.has(h.node) && keys.size === 1) return { ok: true, hoster: { node: h.node, origin: h.origin, rank: h.rank }, passed };
+    const other = [...keys].find((k) => k !== h.node);
+    passed.push({ node: h.node, rank: h.rank, why: keys.size > 1 && keys.has(h.node) ? `${h.origin} proves ${keys.size} node keys: one node, one origin`
+      : other ? `${h.origin} proves another node key (${other.slice(0, 8)})` : `${h.origin} did not prove its node key at /identity` });
   }
   return { ok: false, why: 'no node of this round\'s committee proves its key at an address of its own: the round is not played through anyone else (§25B.5)', passed };
 }

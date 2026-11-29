@@ -43,8 +43,9 @@ test('#3978 the hosters are the committee in ascending order of taggedHash("AREN
   const byNode = new Map(h.map((x) => [x.node, x]));
   assert.equal(byNode.get(keys[5].pk).origin, null);
   assert.match(byNode.get(keys[5].pk).why, /path under a host shared/);
-  assert.equal(byNode.get(keys[0].pk).origin, null, 'two keys at one origin: neither hosts');
-  assert.equal(byNode.get(keys[6].pk).origin, null);
+  // a claim alone shares nothing (kanban #3977 ruling): both keep the claimed origin until its proofs are asked
+  assert.equal(byNode.get(keys[0].pk).origin, 'https://node0.example');
+  assert.equal(byNode.get(keys[6].pk).origin, 'https://node0.example');
   assert.equal(byNode.get(keys[1].pk).origin, 'https://node1.example');
 });
 
@@ -68,6 +69,15 @@ test('#3978 the hoster is the first rank whose address proves its node key at /i
   assert.deepEqual(got.hoster, { node: second.node, origin: second.origin, rank: 2 });
   assert.equal(got.passed.length, 1);
   assert.match(got.passed[0].why, /proves another node key/);
+  // TWO KEYS, ONE ORIGIN (kanban #3977 ruling): the key that only claims it is passed over, the one it proves hosts; an origin proving two hosts neither
+  forgetProofs();
+  const shared = handoffHosters({ roundId: RID, committee: [{ node: keys[0].pk, endpoint: 'https://one.example' }, { node: keys[1].pk, endpoint: 'https://one.example' }] });
+  const real = await handoffPickHoster({ hosters: shared, prove: async () => keys[1].pk });
+  assert.equal(real.ok, true); assert.equal(real.hoster.node, keys[1].pk);
+  let turn = 0;
+  const twice = await handoffPickHoster({ hosters: shared, prove: async () => (turn++ % 2 ? keys[1].pk : keys[0].pk) });
+  assert.equal(twice.ok, false);
+  assert.ok(twice.passed.every((p) => /proves 2 node keys/.test(p.why)));
   // nobody proves: no hoster, and the round is not played through anyone else
   forgetProofs();
   const none = await handoffPickHoster({ hosters: h, prove: async () => null });
