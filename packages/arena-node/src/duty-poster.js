@@ -30,7 +30,7 @@ import { decodeManifest, gameIdOf, roundFitsManifest } from '../../arena-protoco
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 // kanban #3090/#3093
 import { peerEndpointRefusal } from './address-book.js';
-import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS } from '../../arena-protocol/src/duty.js';
+import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, isGridSeries } from '../../arena-protocol/src/series.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
@@ -271,7 +271,7 @@ export function templateFamilies(catalog, legacy = {}) {
   for (const [k, n] of shapes) {
     const [dev, name] = [k.slice(0, k.indexOf('|')), k.slice(k.indexOf('|') + 1)];
     const app = Object.keys(legacy).find((a) => legacy[a] && legacy[a].name === name && legacy[a].dev === dev);
-    const base = app || `t-${String(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)}-${dev.slice(0, 16)}`;
+    const base = app || familyItemBase(name, dev);   // duty.js: the absence proofs read the same names (kanban #3970, ruling 12041)
     for (let i = app ? 1 : 0; i < n; i++) {
       const key = i ? `${base}-s${i}` : base;
       out.set(key, { name, dev, shapeIndex: i, item: app ? `${app}-day-s${i}` : i ? `${base}-day-s${i}` : `${base}-day` });

@@ -238,7 +238,7 @@ import { TYPE_SETTLEMENT_ACK, TYPE_CHECKPOINT, TYPE_INPUT_BATCH, TYPE_SIGNED_INP
 import { splitSigned, decodeCheckpoint, checkpointId, encodeCheckpoint, joinSigned } from '../../arena-protocol/src/checkpoint.js';
 import { MAX_SIGNED_INPUT_BATCH_BYTES, decodeInputBatch, splitSignedBatch, signedBatchFrame, batchId } from '../../arena-protocol/src/batch.js';
 import { SIGNED_CHECKPOINT_BYTES } from '../../arena-protocol/src/checkpoint.js';
-import { TAG, TYPE_CHECKPOINT_RECEIPT, PRESENCE_VERSION, noQuorumGoesToRerun } from '../../arena-protocol/src/constants.js';
+import { TAG, TYPE_CHECKPOINT_RECEIPT, PRESENCE_VERSION, noQuorumGoesToRerun, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { TYPE_TRANSCRIPT as TYPE_TRANSCRIPT_BYTE } from '../../arena-protocol/src/constants.js';   // kanban #2242
 import { bearsAuthority } from '../../arena-protocol/src/frames.js';
 import {
@@ -4179,6 +4179,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // `creatorOf`: the creator's signature GET /absent hands a client with a proof round (kanban #727, only the duty postings' rounds prove):
   // a series round's is the series line's (over the series id), a round's own is kept beside it (POST /round ?creator=)
   const presence = presenceBook({ round, roster, verify: verifySchnorrKept, log: (m) => console.log(m),
+    // kanban #3970: a hosted game's manifest, for its family's duty items (from 40 every listed family's day proves)
+    manifestOf: (gidHex) => { const g = hosted.get(String(gidHex).toLowerCase()); return g && g.manifest ? g.manifest : null; },
     creatorOf: (rid, c) => {
       if (!(c.seriesId instanceof Uint8Array)) return round.creatorSignature(rid);
       const t = series.find((x) => { try { const id = seriesId(x); return id.length === c.seriesId.length && id.every((b, i) => b === c.seriesId[i]); } catch { return false; } });
@@ -16245,7 +16247,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!held) return text(res, 404, 'no absent claim is held here for that root');
         // and, per named round, its publication with a merkle branch and its creator's signature: the client checks it is a duty
         // posting's round (kanban #727, client-committee.js absenceFromChain)
-        const contracts = {}, publications = {}, creators = {}, primaries = {};
+        const contracts = {}, publications = {}, creators = {}, primaries = {}, manifests = {};
         // the rounds a stalled node's notes name too, beside the seatings that seat them (§5A.3, protocol 26, kanban #1052)
         const stalled = Array.isArray(held.stalled) ? held.stalled : [];
         for (const rid of [...Object.keys(held.certs || {}).map((k) => k.split(':')[0]), ...stalled.flatMap((c) => (c.carried ? [c.carried.roundId] : (c.proofs || []).map((p) => p.roundId)))]) {
@@ -16256,8 +16258,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const cr = presence.creatorSignatureOf(rid); if (cr) creators[rid] = cr;
           // AN EMERGENCY ROUND'S DAY PRIMARY (kanban #1348): the client counts a rank-1 creator's emergency grid only beside it
           const pr = presence.primaryProofOf ? presence.primaryProofOf(rid) : null; if (pr) primaries[rid] = pr;
+          // A 40 ROUND'S GAME MANIFEST (kanban #3970, ruling 12041): its family's day items are read off it, at a seat that does not host it and at the client
+          try {
+            const c = decodeRoundContract(new Uint8Array(row.contract));
+            const gid = c.gameId instanceof Uint8Array && Number(c.protocolVersion) >= TWO_ZERO_VERSION ? toHex(c.gameId) : null;
+            if (gid && !manifests[gid]) { const mh = presence.manifestHexOf(gid); if (mh) manifests[gid] = mh; }
+          } catch { /* not a round */ }
         }
-        return json(res, 200, { root, claims: held.claims, certs: held.certs || {}, ...(stalled.length ? { stalled } : {}), contracts, publications, creators, primaries });
+        return json(res, 200, { root, claims: held.claims, certs: held.certs || {}, ...(stalled.length ? { stalled } : {}), contracts, publications, creators, primaries,
+          ...(Object.keys(manifests).length ? { manifests } : {}) });
       }
       if (req.method === 'POST' && url.pathname === '/absent') {
         let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a JSON body { root, claims }'); }

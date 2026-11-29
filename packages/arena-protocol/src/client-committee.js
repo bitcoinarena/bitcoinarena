@@ -30,7 +30,8 @@ import { BOND_TEMPLATE_V3 } from './bond-script.js';
 import { censusRootOf, sumsBonds, floorOnSums } from './census.js';
 import { beaconFromChain, committeeSeedFromBeacon } from './beacon.js';
 import { selectCommittee, drawCommittee, slotsForRole, drawAttestors } from './sortition.js';
-import { networkOf, CLIENT_CENSUS_FLOOR_BPS } from './constants.js';
+import { networkOf, CLIENT_CENSUS_FLOOR_BPS, TWO_ZERO_VERSION } from './constants.js';
+import { decodeManifest, gameIdOf } from './manifest.js';
 import { toHex, fromHex } from './hash.js';
 import { medianTimePast } from './beacon.js';
 import { decodeRoundContract, roundId } from './contracts.js';
@@ -38,7 +39,7 @@ import { seatingCloseMs } from './seating.js';
 import { checkAbsenceProof, presenceWindow, dropsAbsent } from './presence.js';
 import { checkStallProof, stallWindow, stallsOut } from './stall.js';
 import { drawHeartbeat, heartbeatSlotOf, heartbeatCloseMs, hasHeartbeats } from './heartbeat.js';
-import { dutyMarkerOf, dutyRoundStands, isPrimaryOf } from './duty.js';
+import { dutyMarkerOf, dutyRoundStands, isPrimaryOf, dayMarkersOf, familyDutyItemsOf } from './duty.js';
 import { creatorMessage, seriesCreatorMessage } from './creator.js';
 import { publishesRound } from './publication.js';
 import { seriesPublicationPayload } from './series.js';
@@ -365,7 +366,14 @@ export function absenceFromChain({ contract, claim, evidenceOf, headers, firstHe
     const series = c.seriesId instanceof Uint8Array;
     const publishes = series ? commitmentsOf(tx).some((x) => sameCC(x, seriesPublicationPayload(c.seriesId))) : publishesRound(tx, fromHex(ridHex));
     if (!publishes) return { ok: false, why: 'the transaction handed over as its publication does not publish it' };
-    const marker = dutyMarkerOf(tx);
+    // FROM 40 THE ROUND'S OWN FAMILY'S ITEMS TOO (ruling 12041 on kanban #3970): read off its game's manifest, handed over beside the claim
+    // (`manifests[gameIdHex]`, the signed manifest, hex) and taken only when it hashes to the contract's game id
+    let family = null;
+    if (Number(c.protocolVersion) >= TWO_ZERO_VERSION && c.gameId instanceof Uint8Array) {
+      const gid = toHex(c.gameId), mh = claim.manifests && claim.manifests[gid];
+      if (mh) { try { const m = decodeManifest(bytesOfCC(mh)); if (toHex(gameIdOf(m)) === gid) family = familyDutyItemsOf(m); } catch { family = null; } }
+    }
+    const marker = dutyMarkerOf(tx, family);
     if (!marker || !(c.creatorPubkey instanceof Uint8Array)) return dutyRoundStands({ contract: c, marker, orderEntries: [] });   // no marker, no creator: why
     const sigHex = claim.creators && claim.creators[ridHex];
     const sig = sigHex ? bytesOfCC(sigHex) : null;
@@ -381,7 +389,7 @@ export function absenceFromChain({ contract, claim, evidenceOf, headers, firstHe
       if (q && q.transaction) {
         try {
           const ptx = parseTransaction(bytesOfCC(q.transaction));
-          primaryConfirmed = provenAt(headers, firstHeight, ptx.txid, proofOf(q)) !== null && isPrimaryOf(dutyMarkerOf(ptx), marker);
+          primaryConfirmed = provenAt(headers, firstHeight, ptx.txid, proofOf(q)) !== null && dayMarkersOf(ptx).some((k) => isPrimaryOf(k, marker));
         } catch { primaryConfirmed = false; }
       }
     }
