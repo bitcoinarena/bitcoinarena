@@ -619,7 +619,23 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+// 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
+// 40 runs it too (cumulative), until market_kind (#1425) fixes the kind in the round contract. Written only once every seat lists it.
+
+/**
+ * THE VERSIONS A NODE LISTS IN ITS ADVERTISEMENT (kanban #3929, spec §27A.10 point 1): a release only makes a node ABLE to run a version; the
+ * operator can hold that back with arena.conf advertise_up_to=<version> (default: all the software speaks). Running new software is not a yes
+ * to its rules: a round is drawn only among nodes listing its version, and 40 is written only on 80 % of the capital listing it (#3921).
+ * `upTo` empty, missing or not a whole number: every supported version. Below every version: the lowest one, so the node still serves.
+ */
+function advertisedVersions(upTo, supported = SUPPORTED_PROTOCOL_VERSIONS) {
+  const raw = upTo === undefined || upTo === null ? '' : String(upTo).trim();
+  const n = Number(raw);
+  if (!raw || !Number.isInteger(n) || n < 1) return [...supported];
+  const out = supported.filter((v) => v <= n);
+  return out.length ? out : [Math.min(...supported)];
+}
 // 37 (kanban #3824 and the other rulings of 2026-11-28): the entry proof at the door (entry-proof.js ENTRY_PROOF_VERSION). Gated on the round's own
 // version; round creators write 37 only once the page and every seat list it.
 // 34, 35, 36 (kanban #3897, the 2.0 release): 34 the signed draw (#3743), the genesis run (#3762) and the bound identity proof (#3800); 35 pool first
@@ -837,6 +853,20 @@ const POOL_FIRST_VERSION = 35;
  */
 const LATE_NO_PUBLISHER_VERSION = 37;
 const latePaysNoPublisher = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= LATE_NO_PUBLISHER_VERSION;
+/**
+ * 2026.0.38 - THE KIND IS FIXED BY THE FIRST CERTIFIED ORDER BATCH (kanban #3948, spec 0A.7b.4c, ruling comment 11997; amends pool first, #3854).
+ * At 35..37 a backed plain pick made a round a pool, read live at settlement: a plain pick entered with no lock before the book formed and backed
+ * seconds before the close turned a traded book into a pool at every seat (every filled order 'no entry', the book's winners never paid). From 38:
+ *   1. a round is a BOOK iff a certified batch holding an order exists - for good once it does; without one at close it is a pool;
+ *   2. a seat does not sign or countersign a batch holding an order while it holds a plain pick of the round whose stake lock it verified and no
+ *      certified order batch ("pool: plain pick <entry id>"), so such a batch reaches its threshold only at seats that held no backed pick;
+ *   3. a plain pick backed after the first certified order batch is wrongType in the book: no entry of it, its stake and fee locks back whole.
+ * standing(), the forfeit path and the settlement read the kind from 1 only. Rounds of 35..37 keep pool first, below 35 #1417 option B. 1.9's
+ * number with 1.9's meaning (kanban #3921); 40 is above it and runs it, until market_kind (#1425) fixes the kind in the contract.
+ */
+const KIND_BY_CERTIFICATE_VERSION = 38;
+/** Whether a market round of protocol version `v` takes its kind from the certified order batches only (kanban #3948). */
+const kindByCertificate = (v) => Number.isInteger(v) && v >= KIND_BY_CERTIFICATE_VERSION;
 /** Whether a market round of protocol version `v` is a pool once it holds a backed plain pick, orders or not (kanban #3854). */
 const poolsFirst = (v) => Number.isInteger(v) && v >= POOL_FIRST_VERSION;
 /**
@@ -1595,6 +1625,13 @@ const TAG = {
   // a seat handing an AUDIT on to the round's other seats signs this over its id: the forwarded copy counts until the close (§13A.1)
   auditForward: 'ARENA/v1/AuditForward',
   abandonmentProof: 'ARENA/v1/AbandonmentProof',
+  // THE DAY LEVEL (§25A.8, ruling 12010 on kanban #3986; kanban #3988): the previous UTC day's candles as an attested value of a day
+  // round. One seat's own reading of the day; the level the readings make, committed by hash; the certificate the committee signs
+  dayLevelReading: 'ARENA/v1/DayLevelReading',
+  dayLevel: 'ARENA/v1/DayLevel',
+  dayLevelCertificate: 'ARENA/v1/DayLevelCertificate',
+  // the id a day round's duty shape names its level by (kanban #3989): the kind of value the level is, not one day's bytes
+  dayLevelValue: 'ARENA/v1/DayLevelValue',
 };
 
 /**
@@ -11838,716 +11875,1566 @@ function panelsOf({ entries, contract, seed, out }) {
   return { ok: true, n, t: n ? panelThreshold(n) : 0, eligible: rest.length, panelA: rest.slice(0, n), panelB: rest.slice(n, 2 * n), order: rest.slice(0, 2 * n) };
 }
 
-// ---- arena-protocol/src/known-games.js
+// ---- arena-protocol/src/items.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// GENERATED by packages/arena-protocol/tools/known-games.js from each game's signed manifest - do not edit by hand.
+// IN-GAME ITEMS (2026-10-15: "ein Spiel kann ingame items haben zb ein neuer Trick. Der kostet X Satoshi, wobei 25% an
+// die protocol devs gehen, 25% an den a game dev und 50% an die nodes die in den letzten 24h an einer Runde beteiligt waren"; rulings the
+// same day: the nodes' half EQUAL per node; an item bound to the buyer's player key and the game across its versions, not transferable;
+// payable through every federation; the nodes named by the merged signed FINALs of every seat - served-nodes.js).
 //
-// The games this client lets a player stake on (§0A.6, §5), by game_id: each with the cores (sim_wasm_hash)
-// and, per core, the configs its manifest lists, and the configs the game plays as one world per round (seed.js asks
-// them through known-game.js sharedWorldOf). A paying round naming any other game, or a core or config its
-// game does not list, is refused by `gameIsKnownGood` (known-game.js).
-const KNOWN_GOOD_GAMES = Object.freeze({
-  '495516ae59539661062cd72fd8716afbb378bd386297ab09b20aba0a2cd44150': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'c693585b01cef147f311e39c304f7b40f99774afc032f58db35ef8094cfa78dc': Object.freeze({
-    name: 'nextblock',
-    // 2026.0.2: manifest version 2, parent 495516ae, requires the round that names no draw
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'd09982face63f0f097c0d5358bb00152d44a0f4cd2bbd76eb8cfd129afc0a5d3': Object.freeze({
-    name: 'btc-close',
-    cores: Object.freeze({
+// THE CATALOGUE is part of the signed manifest, after its own marker (0x07, behind a top split's shares, before the required version):
+// each item an id (what a round's entry names), a name, a price in whole sat, and the hash of what it unlocks (the trick's core data
+// or config - what the game's core is handed when an entry names the item). A price changes only with a new manifest version. Only
+// under protocol version 10 or later (constants.js ITEMS_VERSION), so no node that cannot sell or check an item hosts the game.
+//
+// THE SPLIT (itemSplit): of the price in msat, 50 % in equal parts to the nodes that served a round in the 24 hours before the
+// purchase (each floored), and the rest - the developers' half and what the node shares' floors leave - in two halves exactly as a
+// round's donation is split over its two sets (donation.js splitTwoSets, ruled 2026-10-06): the protocol devs' half floored, the
+// game dev's the rest. So 25 % / 25 % / 50 %, integer msat, the parts always adding up to the price exactly.
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'd6f5a5555f9089e167d41d62cc0f09c4c3f13776e15ab29c0a18f13048d926c6',
-    attested: Object.freeze({ outcomes: Object.freeze(['above 100k','between','below 90k']), attestors: Object.freeze(['54c08074d9d9fdabed70d5ad9f7d46fbb84370b277cd88fbd96bd87de3fa01d2', 'c7e6f51dba95e5b0ea999a066d17244963a47af07d8b87d2f36b5e0a2f14477d', 'd7abf30bda6d21708f7498e7a972436d22584c0624741d4cc5385faa396b8f61']),
-      threshold: 2, devKey: 'd372fd794e1c9af6e1fc819b5d1f033f65b79a95ad46c1c660c32eb429d7848f', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-  }),
-  'a1d5b445f5c223769a295d43e541dfedba431cd58d813f0dc75708dc5b094f8b': Object.freeze({
-    name: 'btc-close',
-    cores: Object.freeze({
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'd6f5a5555f9089e167d41d62cc0f09c4c3f13776e15ab29c0a18f13048d926c6',
-    attested: Object.freeze({ outcomes: Object.freeze(['above 100k','between','below 90k']), attestors: Object.freeze(['54c08074d9d9fdabed70d5ad9f7d46fbb84370b277cd88fbd96bd87de3fa01d2', 'c7e6f51dba95e5b0ea999a066d17244963a47af07d8b87d2f36b5e0a2f14477d', 'd7abf30bda6d21708f7498e7a972436d22584c0624741d4cc5385faa396b8f61']),
-      threshold: 2, devKey: 'd372fd794e1c9af6e1fc819b5d1f033f65b79a95ad46c1c660c32eb429d7848f', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-  }),
-  'fc4e9ec3d268b5dd89078ffa68f4f51cb8eaea601e6c705c428e5fd92c9d09ab': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'ce97df184bd2a5281886159c2a23b954d158f94c1e41bc10bafc46cf912ae37a',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
-      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '647425b6e6a053a0e29ff6fc188b4b3b64360b7703cf956a0c2e62d96bcc8ae9': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'ce97df184bd2a5281886159c2a23b954d158f94c1e41bc10bafc46cf912ae37a',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
-      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '850a05e817c295c677cdddd0833e390955daa351008eb49fcb144b9ae023ff0b': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
+const ITEMS_MARKER = 0x07;
+const ITEMS_MAX = 64;
+const ITEM_NAME_MAX = 48;
+/** The highest price an item may name: 10 BTC in sat. */
+const ITEM_PRICE_MAX_SAT = 1000000000n;
+const ITEM_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const itIs32 = (b) => b instanceof Uint8Array && b.length === 32;
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: '9daa58a96bc560d9b4f60a8328634a7457a2b4af6b748a7847f9bac3ce181076',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
-      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'fc98353b00f69133210b6e3e79392f3a1faf6bdde466e50459627a7081129f4b': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'd92d4349351bdc9a840e70c62cfbf5b2c6f72d66da40a3f33f4679b9e9d26d0c': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '322d870270344015dd8278df5c6c58b962e3b7f3f1c83c5f3cbf2ee8986d40f3': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'c55f026bdb01b09725e493145ee569a5a11f87f423db3f9d6101f247143aed40': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '4cf2bfcbb9f44821f8f108d4b3860b8615b12a0b390b695158a526a6e5a9f2c0': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '1e9ab4b7d402d51f46def727e6db58da0ad70c4afafc295c82357d612543cd50': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea': Object.freeze({
-    name: 'rock-paper-scissors',
-    // 2026.0.2: manifest version 2, parent 1e9ab4b7, requires the round that names no draw
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '90f462c823bdd382dce3a72c2bf25999575d727e8ea81459b8b4dce80b63339c': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 3, parent a75f54fd - version 2 in every term, with the new client ("← Arena")
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '672415c814e61b47ce038cd7f9a9431be8b41123c59502c371d5cd6a79c7684f': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
+/** Does a catalogue fit its manifest? { ok } or { ok: false, why }. Items sorted by id, each id once. */
+function itemsFit(items, m) {
+  if (!Array.isArray(items) || items.length < 1 || items.length > ITEMS_MAX) return { ok: false, why: `an item catalogue names 1 to ${ITEMS_MAX} items` };
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it || typeof it !== 'object') return { ok: false, why: 'an item is an object' };
+    if (typeof it.id !== 'string' || !ITEM_ID.test(it.id)) return { ok: false, why: `an item id is 1 to 32 of a-z, 0-9 and "-", starting with a letter or digit: ${JSON.stringify(it.id)}` };
+    if (i > 0 && !(items[i - 1].id < it.id)) return { ok: false, why: `the catalogue is sorted by id, each id once: "${items[i - 1].id}" then "${it.id}"` };
+    if (typeof it.name !== 'string' || it.name.trim().length < 1 || it.name.length > ITEM_NAME_MAX) return { ok: false, why: `item "${it.id}" names itself in 1 to ${ITEM_NAME_MAX} characters` };
+    if (typeof it.priceSat !== 'bigint' || it.priceSat < 1n || it.priceSat > ITEM_PRICE_MAX_SAT) return { ok: false, why: `item "${it.id}" costs 1 to ${ITEM_PRICE_MAX_SAT} sat` };
+    if (!itIs32(it.unlock)) return { ok: false, why: `item "${it.id}" names what it unlocks by a 32-byte hash` };
+  }
+  if (!(m && Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= ITEMS_VERSION))
+    return { ok: false, why: `a game with items requires protocol version ${protocolVersionName(ITEMS_VERSION)} or later (#349): no node that cannot sell or check one hosts it` };
+  return { ok: true };
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'f5f3f18753b4167fe36d2e18f72c72b6e5cfea93cd5ef98c716d3b9137890375': Object.freeze({
-    name: 'btc-updown-15m',
-    // 2026.0.2: manifest version 2, parent 672415c8, requires the round that names no draw
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** Writes the catalogue (marker, then the sorted items) into a manifest's Writer. */
+function writeItems(w, items) {
+  w.u8(ITEMS_MARKER);
+  w.vec(items, (it, ww) => { ww.str(it.id); ww.str(it.name); ww.u64(it.priceSat); ww.bytes32(it.unlock); }, { sortedBy: (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) });
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '122a4478c7bf905996155e8136b165706a9f1a2b45a72d92871ec96c5a6e3a40': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 3, parent f5f3f187 - version 2 in every term, with the new client (back button on its own row)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** Reads a catalogue after its marker (the caller took the marker). */
+function readItems(r) {
+  return r.vec((rr) => ({ id: rr.str(), name: rr.str(), priceSat: rr.u64(), unlock: rr.bytes32() }));
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '6f4174f6ccf973683fc36faae6afe42ab73f0ad4cf1e69b657c7a05e5034eedb': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 4, parent 122a4478 - version 3 in every term, with the new client ("← Arena")
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** The item of a catalogue by id, or null. */
+const itemOf = (m, id) => (m && Array.isArray(m.items) ? m.items.find((it) => it.id === id) || null : null);
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '8b9fceafac13fe11ccb81df7cd3eb67809d96c40b027689cfd570a660f7cbaaa': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 5, parent 6f4174f6 - version 4 in every term, with the new client (an order's progress in the sheet)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/**
+ * THE DEVELOPERS' SHARE IS THE BUYER'S CHOICE (2026-10-16 ~06:58Z: "50% of the fees go to protocol devs and game
+ * devs (25/25) but are fully optional ... 50% 40% 30% 20% 10% 0% ... if the ingame donations are zero the price is 250 Sats instead of
+ * 500 sats. Node fees are never optional."). A share is a percent of the item's list price, one of ITEM_DEV_SHARES; the nodes' half
+ * is always paid. 50 is the list price itself, the split as it was.
+ */
+const ITEM_DEV_SHARES = Object.freeze([50, 40, 30, 20, 10, 0]);
+const ITEM_DEV_SHARE_DEFAULT = 50;
+const itemDevShareOk = (pct) => ITEM_DEV_SHARES.includes(Number(pct));
+/** What a buyer pays for an item of `priceSat` at a developers' share of `devsPct` %: the nodes' half and the share, in sat. */
+const itemPriceFor = (priceSat, devsPct = ITEM_DEV_SHARE_DEFAULT) => {
+  if (!itemDevShareOk(devsPct)) throw new Error(`a developers' share is one of ${ITEM_DEV_SHARES.join(', ')} %`);
+  const list = BigInt(priceSat);
+  return list / 2n + (list * BigInt(devsPct)) / 100n;
+};
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '33b8b298a55ed50e9da12d2cee8a394f206841c7702c3ea8f613ab331dcc5b31': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 6, parent 8b9fceaf - version 5 in every term, with the new client (My orders as cards)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/**
+ * THE SPLIT OF ONE PURCHASE, in msat. `priceMsat` a BigInt (the list price); `nodes` the served nodes' keys (hex, any order; each
+ * once - the served list's keys); `devsPct` the developers' share (ITEM_DEV_SHARES, default 50). Answers { protocolMsat, gameMsat,
+ * devsMsat, nodesMsat, perNodeMsat, nodes: [{ key, msat }] sorted by key, sumMsat }, or throws on a price below 1 msat, a share
+ * that is not one of ITEM_DEV_SHARES, or no served node (a purchase with nobody to pay half to is refused before any money moves).
+ * At 50 % the developers take the list price less the node shares' floors, as always; at a lower share that part scaled by
+ * devsPct / 50, floored.
+ */
+function itemSplit({ priceMsat, nodes, devsPct = ITEM_DEV_SHARE_DEFAULT }) {
+  const price = BigInt(priceMsat);
+  if (price < 1n) throw new Error('an item costs at least 1 msat');
+  if (!itemDevShareOk(devsPct)) throw new Error(`a developers' share is one of ${ITEM_DEV_SHARES.join(', ')} %`);
+  const keys = [...new Set((nodes || []).map((k) => String(k).toLowerCase()))].sort();
+  if (!keys.length) throw new Error('no node served a round in the window: an item\'s half for the nodes has nobody to go to');
+  if (!keys.every((k) => /^[0-9a-f]{64}$/.test(k))) throw new Error('a served node is named by its 32-byte key in hex');
+  const perNodeMsat = (price / 2n) / BigInt(keys.length);
+  const nodesMsat = perNodeMsat * BigInt(keys.length);
+  const devsMsat = ((price - nodesMsat) * BigInt(devsPct)) / 50n;   // the developers' half and the node shares' floors, at the share
+  const protocolMsat = devsMsat / 2n;                          // as splitTwoSets: the protocol devs' half floored,
+  const gameMsat = devsMsat - protocolMsat;                    // the game dev's the rest
+  return { protocolMsat, gameMsat, devsMsat, nodesMsat, perNodeMsat, nodes: keys.map((key) => ({ key, msat: perNodeMsat })), sumMsat: protocolMsat + gameMsat + nodesMsat };
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'c5478ded0e29d0f394d30b97400729b28bb852806bed60cf9366e18f2f314256': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 7, parent 33b8b298 - version 6 in every term, with the new client (the history)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** A short line for logs and pages: "trick-x (Double jump) 2,100 sat". */
+const itemLine = (it) => `${it.id} (${it.name}) ${String(it.priceSat).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} sat`;
+const itemsHex = (items) => (items || []).map((it) => ({ ...it, priceSat: String(it.priceSat), unlock: toHex(it.unlock) }));
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '50ae86410ae55b8c2d3d08c5edf5b6fb53cd0834900b58b0fdef02ac999bb9ea': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 8, parent c5478ded - version 7 in every term, with the new client (the desktop exchange view)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+// ---- arena-protocol/src/manifest-info.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A GAME SAYS WHAT IT IS AND WHICH ROUNDS IT WANTS, IN ITS SIGNED MANIFEST (§25A.2, §25A.4, §25A.9 (1); kanban #3924 step 1, #3966).
+//
+// INFO (marker 0x0C): "No game is named in the page's code. Title, icon, category, screen orientation, whether older versions stay
+// selectable, and how live counts are summed are fields of the manifest's signed `info`. A game the page has never heard of renders from
+// its `info` alone." So:
+//     title         1..64 characters, what the tile says (game_name stays the game's machine name)
+//     icon          the 32-byte hash of one of the manifest's clients (the file its hoster serves), or 32 zero bytes: none
+//     category      0..32 of a-z, 0-9 and "-" (empty: none); a label, never a rule. The page groups by a fixed short list, CATEGORIES:
+//                   "arcade", "table", "market", "other" - a word outside it (or none) reads as "other" (categoryOf; spec ruling, card
+//                   comment 12016)
+//     orientation   ANY 0, LANDSCAPE 1, PORTRAIT 2
+//     olderSelectable  whether a player may still pick an older version of the game (false: the newest only, as the page does now)
+//     liveCount     how a tile's live numbers are summed: VERSION 0 (this version's rounds only), GAME 1 (every version of the game -
+//                   the same game_name under the same developer key)
+// The description, website and tip address stay beside the manifest (game-info.js): they are signed for a game id and change without one.
+//
+// THE DUTY TEMPLATE (marker 0x0D): "A game's round shapes are in its manifest ... a manifest without it gets no duty rounds", each shape
+//     kind          SERIES 1 (a replayed game's rounds back to back), TABLE_GRID 2 (a head-to-head game's tables), MARKET_PERIOD 3 (an
+//                   attested game's rounds, one each period), DAY 4 (a replayed game's day round, #3986: one round per UTC day, each entry
+//                   one attempt with its own run clock) - the kind is the game's result type's, never another's
+//     roundMs       a round's length (a series or market: its period; a grid: one table's slot; a day: 86,400 s), 1 s .. 1 day
+//     entryMs       how long after the round's start its entry is still taken (the duty days' entryAfterStartMs: Next Block 45 s, RPS
+//                   80 s, Up or Down 0), 0 .. roundMs; a grid's tables overlap, so a table's entry may run to 1 day; a day round's is the day
+//     lateJoinMs    0 or 45 s (§25A.4: "late join 0 or 45 s")
+//     players       a table's players (TABLE_GRID: 2 .. H2H_PLAYERS_MAX, and the manifest's own `players`); 0 for the other kinds
+//     stakesSat     the stakes offered, 1..4, ascending, each once, each a bracket of §5A.10's table: 0 (free), 10, 100, 1,000 sat
+//     perDay        how many a day, 1 .. 1440 (a series or market: no more than a day holds back to back)
+//     and a DAY shape only (#3986 point 12), after the shape's other fields:
+//     runTicks      one run's length in protocol ticks from the entry's own join tick, 1 .. the manifest's runTicksMax (Orange Pill Run 10,800)
+//     attempts      how many entries (attempts) a player may hold in one day round, 1 .. DAY_ATTEMPTS_MAX (Orange Pill Run 5)
+//     entryOpenAfterS  entries are taken from start + this, 0 .. 3,599 s (#3986: 600; no attested level by start + 3,600 s is VOID)
+//     levelValueId  the 32-byte id of the attested value the level is built from (§0A.7e), never zero
+//     A day round is free and one a day: stakes [0], perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
+//     #3986 point 6).
+// The poster writes exactly these (step #3970); network-wide values (slots, threshold, bond minimum, protocol version) are never here.
+//
+// THE ROUND FACTS (marker 0x0E; spec ruling on kanban #3967, card comment 12031): what decides how a round is drawn and played, so every
+// seat reads it from signed bytes the same way - not info (what a page shows):
+//     sharedWorld   which of the manifest's configs are played as one world per round (§12, seed.js): a subset of its cores' configs, by
+//                   hash, ascending, each once (empty: every config is a per-player world)
+//     seatsPerTable the seats of one table of a table game (§17A: the number the committee anchor and the lock set count by) - a
+//                   head-to-head game's own `players`; 0 for every other game (no table)
+// A manifest requiring protocol 40 or later is never looked up in the frozen legacy table (legacy-game-facts.js): a fact it does not state
+// has its default (per-player world, no table), and a head-to-head game without its seats per table does not stand (manifest.js).
+//
+// ALL THREE ARE 2.0's (kanban #3921): a manifest naming either requires protocol version 40 (TWO_ZERO_VERSION) or later, so its rounds are 2.0
+// rounds only. A 1.9 node cannot read the manifest at all (trailing bytes after its last marker) and hosts none of it; every manifest
+// without them keeps its bytes and its game id.
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'ade9f9792562e603f307b638160a5fef51c17665082aa713692060cd089002af': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 9, parent 50ae8641 - version 8 in every term, with the new client (past orders)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '5c77c967d4e2c6798ec4fbc2bba246e8ff14779ead6da9b004e4f74c2e9ff519': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 10, parent ade9f979 - version 9 in every term, with the new client (its history logic in one tested block)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '51f7c1fb4997064fb90f8bed8b17502e57f12eedbca58a2bcf3f3bb28e82ab8e': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 11, parent 5c77c967 - version 10 in every term, with the new client (the totals in one line on a phone)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+const INFO_MARKER = 0x0c;
+const DUTY_MARKER = 0x0d;
+const FACTS_MARKER = 0x0e;
+const FACTS_SHARED_MAX = 16;
+const INFO_TITLE_MAX = 64;
+const INFO_CATEGORY_MAX = 32;
+const ORIENTATION = Object.freeze({ ANY: 0, LANDSCAPE: 1, PORTRAIT: 2 });
+const LIVE_COUNT = Object.freeze({ VERSION: 0, GAME: 1 });
+const DUTY_KIND = Object.freeze({ SERIES: 1, TABLE_GRID: 2, MARKET_PERIOD: 3, DAY: 4 });
+/** The result type each kind belongs to (manifest.js RESULT_TYPE: REPLAY 1, ATTESTED 2, HEAD_TO_HEAD 3). */
+const DUTY_KIND_RESULT = Object.freeze({ [DUTY_KIND.SERIES]: 1, [DUTY_KIND.TABLE_GRID]: 3, [DUTY_KIND.MARKET_PERIOD]: 2, [DUTY_KIND.DAY]: 1 });
+/** The page's categories (card comment 12016): lower case, in the signed info; any other word reads as "other". */
+const CATEGORIES = Object.freeze(['arcade', 'table', 'market', 'other']);
+const categoryOf = (info) => (info && CATEGORIES.includes(info.category) ? info.category : 'other');
+const DAY_ATTEMPTS_MAX = 32;
+const DAY_ENTRY_OPEN_MAX_S = 3599;
+const DAY_FIELDS = ['runTicks', 'attempts', 'entryOpenAfterS', 'levelValueId'];
+const DUTY_SHAPES_MAX = 8;
+const DUTY_STAKES_MAX = 4;
+/** §5A.10's brackets, in sat: play money, then the table's three fixed rows. */
+const DUTY_STAKE_BRACKETS_SAT = Object.freeze([0n, 10n, 100n, 1000n]);
+const DUTY_LATE_JOIN_MS = Object.freeze([0, 45000]);
+const DUTY_PER_DAY_MAX = 1440;
+const INFO_DAY_MS = 86400000n;
+const INFO_CATEGORY = /^([a-z0-9][a-z0-9-]{0,31})?$/;
+const infoIs32 = (b) => b instanceof Uint8Array && b.length === 32;
+const infoSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const infoNameOf = (v, r) => Object.keys(r).find((k) => r[k] === v);
+const infoTwoZero = (m, what) => (Number.isInteger(m && m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION ? null
+  : `a manifest with ${what} requires protocol version ${protocolVersionName(TWO_ZERO_VERSION)} or later (kanban #3921): no 1.9 node hosts it`);
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '7432324ab5a82bebb6bfba44a964204ab5c26b04fd41c83239a198b1f109a781': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 12, parent 51f7c1fb - version 11 in every term, with the new client (the amount's − / + steps, kept)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** Does the info fit its manifest? { ok } or { ok: false, why }. */
+function infoFits(info, m) {
+  if (!info || typeof info !== 'object') return { ok: false, why: 'a game\'s info is an object' };
+  if (typeof info.title !== 'string' || info.title.trim().length < 1 || info.title.length > INFO_TITLE_MAX || info.title !== info.title.trim())
+    return { ok: false, why: `a game's title is 1 to ${INFO_TITLE_MAX} characters, with no space at either end` };
+  if (!infoIs32(info.icon)) return { ok: false, why: 'a game\'s icon is named by a 32-byte client hash (32 zero bytes: none)' };
+  if (!info.icon.every((x) => x === 0) && !(Array.isArray(m && m.clients) && m.clients.some((c) => infoIs32(c) && infoSame(c, info.icon))))
+    return { ok: false, why: 'a game\'s icon is one of its manifest\'s clients: a file nobody signed is never shown as its picture' };
+  if (typeof info.category !== 'string' || !INFO_CATEGORY.test(info.category))
+    return { ok: false, why: `a game's category is empty or 1 to ${INFO_CATEGORY_MAX} of a-z, 0-9 and "-", starting with a letter or digit` };
+  if (!infoNameOf(info.orientation, ORIENTATION)) return { ok: false, why: `orientation ${info.orientation} is not one of ANY 0, LANDSCAPE 1, PORTRAIT 2` };
+  if (typeof info.olderSelectable !== 'boolean') return { ok: false, why: 'whether older versions stay selectable is true or false' };
+  if (!infoNameOf(info.liveCount, LIVE_COUNT)) return { ok: false, why: `live count ${info.liveCount} is not one of VERSION 0, GAME 1` };
+  const v = infoTwoZero(m, 'signed info');
+  return v ? { ok: false, why: v } : { ok: true };
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'fa9a348f9ac4441a05e8ee134d4f3615c758e907626539ef453107e306aaef72': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 13, parent 7432324a - version 12 in every term but the fee: 0.4 % nodes, 0.6 % donation of which 0.2 % protocol reserve
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** Does the duty template fit its manifest? { ok } or { ok: false, why }. */
+function dutyFits(duty, m) {
+  if (!Array.isArray(duty) || duty.length < 1 || duty.length > DUTY_SHAPES_MAX) return { ok: false, why: `a duty template names 1 to ${DUTY_SHAPES_MAX} shapes` };
+  for (let i = 0; i < duty.length; i++) {
+    const s = duty[i], at = `duty shape ${i}`;
+    if (!s || typeof s !== 'object') return { ok: false, why: `${at} is an object` };
+    if (!infoNameOf(s.kind, DUTY_KIND)) return { ok: false, why: `${at}: kind ${s.kind} is not one of SERIES 1, TABLE_GRID 2, MARKET_PERIOD 3` };
+    if (!m || DUTY_KIND_RESULT[s.kind] !== m.resultType) return { ok: false, why: `${at}: a ${infoNameOf(s.kind, DUTY_KIND)} is not a shape of this game's result type ${m && m.resultType}` };
+    if (typeof s.roundMs !== 'bigint' || s.roundMs < 1000n || s.roundMs > INFO_DAY_MS) return { ok: false, why: `${at}: a round is 1 s to 1 day long (a BigInt of ms)` };
+    const entryMax = s.kind === DUTY_KIND.TABLE_GRID ? INFO_DAY_MS : s.roundMs;
+    if (typeof s.entryMs !== 'bigint' || s.entryMs < 0n || s.entryMs > entryMax)
+      return { ok: false, why: `${at}: the entry is taken 0 ms to ${s.kind === DUTY_KIND.TABLE_GRID ? 'a day' : 'the round\'s length'} after its start (a BigInt of ms)` };
+    if (s.kind === DUTY_KIND.DAY) { const d = dayFits(s, m, at); if (!d.ok) return d; }
+    else if (DAY_FIELDS.some((k) => s[k] !== undefined)) return { ok: false, why: `${at}: only a day round names ${DAY_FIELDS.join(', ')}` };
+    if (!DUTY_LATE_JOIN_MS.includes(s.lateJoinMs)) return { ok: false, why: `${at}: late join is 0 or 45000 ms` };
+    if (s.kind === DUTY_KIND.TABLE_GRID) {
+      if (!Number.isInteger(s.players) || s.players !== m.players) return { ok: false, why: `${at}: a table seats the game's ${m.players} players` };
+    } else if (s.players !== 0) return { ok: false, why: `${at}: only a table grid names its players (0 here)` };
+    if (s.kind === DUTY_KIND.MARKET_PERIOD && typeof m.roundPeriodMs === 'bigint' && m.roundPeriodMs > 0n && s.roundMs !== m.roundPeriodMs)
+      return { ok: false, why: `${at}: a market's round is its manifest's period, ${m.roundPeriodMs} ms` };
+    if (!Array.isArray(s.stakesSat) || s.stakesSat.length < 1 || s.stakesSat.length > DUTY_STAKES_MAX) return { ok: false, why: `${at}: 1 to ${DUTY_STAKES_MAX} stakes are offered` };
+    for (let j = 0; j < s.stakesSat.length; j++) {
+      const k = s.stakesSat[j];
+      if (typeof k !== 'bigint' || !DUTY_STAKE_BRACKETS_SAT.includes(k)) return { ok: false, why: `${at}: a stake is a bracket of §5A.10 (0, 10, 100 or 1000 sat, a BigInt)` };
+      if (j > 0 && !(s.stakesSat[j - 1] < k)) return { ok: false, why: `${at}: the stakes ascend, each once` };
+    }
+    if (!Number.isInteger(s.perDay) || s.perDay < 1 || s.perDay > DUTY_PER_DAY_MAX) return { ok: false, why: `${at}: 1 to ${DUTY_PER_DAY_MAX} a day` };
+    if (s.kind !== DUTY_KIND.TABLE_GRID && BigInt(s.perDay) * s.roundMs > INFO_DAY_MS) return { ok: false, why: `${at}: ${s.perDay} rounds of ${s.roundMs} ms do not fit one day back to back` };
+  }
+  const v = infoTwoZero(m, 'a duty template');
+  return v ? { ok: false, why: v } : { ok: true };
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'fe07fe23585bc61ae8dfd2f1ef4a15258025ca416ed3772920fd624ff0b852ac': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 14, parent fa9a348f - version 13 in every term, with the new client (a phone's Compact / Advanced switch)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** A day round's own rules (#3986): the day, free, once a day, its run within the game's, its attempts and its level named. */
+function dayFits(s, m, at) {
+  if (s.roundMs !== INFO_DAY_MS || s.entryMs !== INFO_DAY_MS) return { ok: false, why: `${at}: a day round is the UTC day, 86,400,000 ms, its entry the whole day` };
+  if (s.lateJoinMs !== 0) return { ok: false, why: `${at}: a day round has no late join (each entry's run has its own clock)` };
+  if (!(Array.isArray(s.stakesSat) && s.stakesSat.length === 1 && s.stakesSat[0] === 0n)) return { ok: false, why: `${at}: a day round is free: stakes [0]` };
+  if (s.perDay !== 1) return { ok: false, why: `${at}: one day round a day` };
+  if (!Number.isInteger(s.runTicks) || s.runTicks < 1 || !(m && Number.isInteger(m.runTicksMax) && s.runTicks <= m.runTicksMax))
+    return { ok: false, why: `${at}: a run is 1 to the game's ${m && m.runTicksMax} ticks` };
+  if (!Number.isInteger(s.attempts) || s.attempts < 1 || s.attempts > DAY_ATTEMPTS_MAX) return { ok: false, why: `${at}: 1 to ${DAY_ATTEMPTS_MAX} attempts a day` };
+  if (!Number.isInteger(s.entryOpenAfterS) || s.entryOpenAfterS < 0 || s.entryOpenAfterS > DAY_ENTRY_OPEN_MAX_S)
+    return { ok: false, why: `${at}: entries open 0 to ${DAY_ENTRY_OPEN_MAX_S} s after the day starts (a day without its level by 3,600 s is void)` };
+  if (!infoIs32(s.levelValueId) || s.levelValueId.every((x) => x === 0)) return { ok: false, why: `${at}: a day round names its level's attested value by a 32-byte id` };
+  return { ok: true };
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '0860b4a7b5007bf5e21d421b66a3773bba892d9a8747602d5a8bb4cdaf3e3584': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 15, parent fe07fe23 - version 14 in every term, with the new client (every order's round with its day)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** Do the round facts fit their manifest? { ok } or { ok: false, why }. */
+function factsFits(f, m) {
+  if (!f || typeof f !== 'object') return { ok: false, why: 'a game\'s round facts are an object' };
+  if (!Array.isArray(f.sharedWorld) || f.sharedWorld.length > FACTS_SHARED_MAX) return { ok: false, why: `shared-world configs are a list of at most ${FACTS_SHARED_MAX}` };
+  const configs = new Set(((m && m.cores) || []).flatMap((c) => (c.configs || []).map((x) => (infoIs32(x) ? [...x].map((y) => y.toString(16).padStart(2, '0')).join('') : ''))));
+  let prev = '';
+  for (const c of f.sharedWorld) {
+    if (!infoIs32(c)) return { ok: false, why: 'a shared-world config is named by its 32-byte hash' };
+    const h = [...c].map((y) => y.toString(16).padStart(2, '0')).join('');
+    if (!configs.has(h)) return { ok: false, why: `shared-world config ${h.slice(0, 16)} is none of this manifest's configs` };
+    if (!(h > prev)) return { ok: false, why: 'the shared-world configs ascend by hash, each once' };
+    prev = h;
+  }
+  if (m && m.resultType === 3) {
+    if (f.seatsPerTable !== m.players) return { ok: false, why: `a table of this game seats its ${m && m.players} players` };
+  } else if (f.seatsPerTable !== 0) return { ok: false, why: 'only a table game (head-to-head) names its seats per table (0 here)' };
+  const v = infoTwoZero(m, 'round facts');
+  return v ? { ok: false, why: v } : { ok: true };
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '8be37be1196aa62cca1f7066b40ccad10f7b33555b5315b3b174568e3585fa8c': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 16, parent 0860b4a7 - version 15 in every term, with the new client (everything drawn by React, kanban #564)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+function writeInfo(w, info) {
+  w.u8(INFO_MARKER); w.str(info.title); w.bytes32(info.icon); w.str(info.category);
+  w.u8(info.orientation); w.u8(info.olderSelectable ? 1 : 0); w.u8(info.liveCount);
+}
+/** Reads the info after its marker (the caller took the marker). A flag byte other than 0 or 1 is refused: one encoding per info. */
+function readInfo(r) {
+  const info = { title: r.str(), icon: r.bytes32(), category: r.str(), orientation: r.u8() };
+  const older = r.u8();
+  if (older > 1) throw new Error('whether older versions stay selectable is the byte 0 or 1');
+  info.olderSelectable = older === 1;
+  info.liveCount = r.u8();
+  return info;
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '5add5235b912410e9afaf2d7b38fab7deeb82fe455bbc730f5c38da1d7b81dbc': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 17, parent 8be37be1 - version 16 in every term, its client's comments cleaned
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+function writeDuty(w, duty) {
+  w.u8(DUTY_MARKER);
+  w.vec(duty, (s, ww) => { ww.u8(s.kind); ww.u64(s.roundMs); ww.u64(s.entryMs); ww.u32(s.lateJoinMs); ww.u8(s.players);
+    ww.vec(s.stakesSat, (k, w3) => w3.u64(k)); ww.u16(s.perDay);
+    if (s.kind === DUTY_KIND.DAY) { ww.u32(s.runTicks); ww.u8(s.attempts); ww.u32(s.entryOpenAfterS); ww.bytes32(s.levelValueId); } });
+}
+function readDuty(r) {
+  return r.vec((rr) => {
+    const s = { kind: rr.u8(), roundMs: rr.u64(), entryMs: rr.u64(), lateJoinMs: rr.u32(), players: rr.u8(), stakesSat: rr.vec((r3) => r3.u64()), perDay: rr.u16() };
+    if (s.kind === DUTY_KIND.DAY) Object.assign(s, { runTicks: rr.u32(), attempts: rr.u8(), entryOpenAfterS: rr.u32(), levelValueId: rr.bytes32() });
+    return s;
+  });
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '600ef6dde43f818e8ff46a78da9fb8c907fcbaa01ea5af59a756dc2c62459613': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 18, parent 5add5235 - version 17 in every term, its client both halves of the book: Buy or Sell (kanban #588)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+function writeFacts(w, f) { w.u8(FACTS_MARKER); w.vec(f.sharedWorld, (c, ww) => ww.bytes32(c)); w.u8(f.seatsPerTable); }
+const readFacts = (r) => ({ sharedWorld: r.vec((rr) => rr.bytes32()), seatsPerTable: r.u8() });
+const factsJson = (f) => (f ? { sharedWorld: f.sharedWorld.map((c) => [...c].map((y) => y.toString(16).padStart(2, '0')).join('')), seatsPerTable: f.seatsPerTable } : null);
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'ac082fd8491611d4f2a8c1d1b977b2b3389d1e2f12fee3832fdf6ce0c3bf6d9a': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 19, parent 600ef6dd - version 18 in every term, a cancel on each resting sell (kanban #591)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** The info and duty template as JSON carries them (hex, decimal strings), or null for a manifest without them. */
+const infoJson = (info) => (info ? { title: info.title, icon: [...info.icon].map((x) => x.toString(16).padStart(2, '0')).join(''), category: info.category,
+  orientation: infoNameOf(info.orientation, ORIENTATION), olderSelectable: info.olderSelectable, liveCount: infoNameOf(info.liveCount, LIVE_COUNT) } : null);
+const dutyJson = (duty) => (duty ? duty.map((s) => ({ kind: infoNameOf(s.kind, DUTY_KIND), roundMs: String(s.roundMs), entryMs: String(s.entryMs),
+  lateJoinMs: s.lateJoinMs, players: s.players, stakesSat: s.stakesSat.map(String), perDay: s.perDay,
+  ...(s.kind === DUTY_KIND.DAY ? { runTicks: s.runTicks, attempts: s.attempts, entryOpenAfterS: s.entryOpenAfterS,
+    levelValueId: [...s.levelValueId].map((x) => x.toString(16).padStart(2, '0')).join('') } : {}) })) : null);
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '04f468bf514c2af3cefee153d1cccf7b06c18ce1cb08f8e5fede7e92338857d6': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 20, parent ac082fd8 - version 19 in every term but its clients: only the pages with no names or ticket numbers (kanban #523)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+// ---- arena-protocol/src/market-check.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A MARKET'S CODE MUST BE READABLE (kanban #920, the owner 2026-10-31: "alles was verschleiert wird oder was Code verbirgt oder komprimiert etc. ist
+// verboten"; docs/MARKET-CREATOR.md). One rule for the editor and every node, so all of them answer alike. It reads the parsed tree, never the text
+// alone. It does not prove code safe: the sandbox does that. It keeps code a person can read, and one failed rule refuses the market.
+// `parse` is acorn's, handed in: this file stays free of imports and runs in the page and on a node.
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '5fba7f5e0d4eb5da10c1eb6472ba862f8099e7c2e94be4645c483eb3a03b4a4f': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 21, parent 04f468bf - version 20 in every term, each order's times on its card and in the past orders
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+const CHECK_VERSION = 1;
+const CODE_MAX_BYTES = 32768, LINE_MAX = 200, STRING_MAX = 200;
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '9a49869c11c5cd52cf0e5a2ca49f42a549c20f7b86f1fbd9fba0f065bc608556': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 22, parent 5fba7f5e - version 21 in every term, the card's times named submitted, placed, lock
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+const FORBIDDEN = new Set(['eval', 'Function', 'AsyncFunction', 'GeneratorFunction', 'globalThis', 'window', 'self', 'global', 'process', 'require', 'module', 'exports',
+  'WebAssembly', 'Proxy', 'Reflect', 'fetch', 'XMLHttpRequest', 'WebSocket', 'Worker', 'importScripts', 'constructor', 'prototype', '__proto__', '__defineGetter__', '__defineSetter__',
+  'setTimeout', 'setInterval', 'queueMicrotask', 'atob', 'btoa', 'fromCharCode', 'fromCodePoint', 'unescape', 'decodeURIComponent', 'decodeURI', 'Buffer', 'TextDecoder', 'Date', 'performance', 'crypto']);
+const HIDDEN_CHARS = /[​-‏‪-‮⁠-⁤⁦-⁩﻿]/;
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '90fcf7464f555e003049361ee370f392c766146dd840032cd6954640047711ea': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 23, parent 9a49869c - version 22 in every term, each order's transaction id to the explorer
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
+/** Shannon entropy of a text, in bits per character. */
+function entropy(text) {
+  const n = new Map(); for (const c of text) n.set(c, (n.get(c) || 0) + 1);
+  let h = 0; for (const v of n.values()) { const p = v / text.length; h -= p * Math.log2(p); }
+  return h;
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '13699356aae534eeb753de4d441dc223698f429f25aeb30ea3e25f4b4e24993e': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 4, parent 90f462c8 - version 3's rules (core f86afd62, the same decide), the table drawn by React (kanban #564, #523)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '62a940ae282fe143b65802e2a36a1dd46618738fb55c12ab1f77e5955637573e': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 5, parent 13699356 - version 4 in every term, everything drawn by React (kanban #564)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '6bd6c0d1dbbd3a082c509576c6cc8b7d5e1cd3c9d7a739f12875101727aa6459': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 12, parent 71036e7a - version 11 in every term but its client: a move from a round the player was alone in is never entered again, no reveal before the result shows every player in, a move outside 0-2 never decides (kanban #2930, feedback #242/#248/#249)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '1e13b8e3eaffe11884b1a80fa4b004d90c56f136f4c208311ac4ebf1dfda79ff': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 13, parent 6bd6c0d1 - version 12 in every term but its client: it asks the seats for a round's players only for the round on screen, at most every 4 s with a back-off on 404, and reads its own round's result at most every 3 s until settled (kanban #3290)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '045c0d33570f564a5b1a1fa08774e580bce44f9877204d4423703a67920c94da': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 14, parent 1e13b8e3 - version 13 in every term but its client: in reveal and result a move the opponent did not show is never drawn (the idle open hand, not a rock fist; kanban #3234, feedback #342/#182); the line that a result is provisional or signed has a row of its own, never over the cost line (kanban #3564, feedback #423) - signed again before any seat hosted it (was c0404aab)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'e3e5752cf61d753fa790fe86d4c4cc830555d344dc69faa48beb7abd148f4493': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 6, parent 62a940ae - version 5 in every term but its client: a reveal phase, the result stands at 0:00 (kanban #951)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'b8b88e233baac6671c8ac6da8193f816d7f552423a3888b184018b7b49839651': Object.freeze({
-    name: 'nextblock',
-    // 2026.0.3: manifest version 3, parent c693585b, sells the larger truck (core f0cc7b7b), protocol 10 - added by hand
-    // from the generator's output for known-v3.js, which would drop the hand-kept fields above (seatsPerTable)
-    cores: Object.freeze({
-      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
-      'f0cc7b7b2e75e350149ff8a6e58a1cc861a3ab4969d1c81b2206564b57ffb7a8': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 10,
-  }),
-  //: manifest version 4, parent b8b88e23 - version 3 in every term, requiring protocol 11 (its items pay the reserves)
-  '76f505108cfdb664e7f390c2a9390ad21ddb85d46966743695b02be3242bc93b': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
-      'f0cc7b7b2e75e350149ff8a6e58a1cc861a3ab4969d1c81b2206564b57ffb7a8': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  //: manifest version 5, parent 76f50510 (kanban #523) - version 4 in every term but its cores and clients: the two cores with their
-  // comments cleaned of names, ticket numbers and blwp (a5c5766a the truck, 0847c99f the truck that knows the larger truck), their bundles
-  '09bfe97a6a2b640b69ee9f4a175d25e091ee7229e536f1f3e1adc431f60afb1b': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '0847c99f60e694e106fce0a79ac252b3e6170a343db52a95e3b5052a7e00a5f1': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'a5c5766a7902b6703ebe9382cea9154adc777af3e5cafa766265e971efa52c5a': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  //: manifest version 6, parent 09bfe97a (kanban #523) - version 5 in every term but the game's mark: the icon and the wordmark cleaned
-  'd325744b4a6b7351a8ba28ae235ef7f72e843eeac6ce5e05d65374aed77f8659': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '0847c99f60e694e106fce0a79ac252b3e6170a343db52a95e3b5052a7e00a5f1': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'a5c5766a7902b6703ebe9382cea9154adc777af3e5cafa766265e971efa52c5a': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  // UP/DOWN VERSION 24 (kanban #630): no attestor keys - each round's 7 are drawn from its census, 5 decide; protocol 2, as version 23
-  '8e47d27fd39597cfa6e29412efa450a994f013b5db8d553ce55304da000cb3ca': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
+function packedText(s) {
+  if (s.length > STRING_MAX) return `a string over ${STRING_MAX} characters`;
+  if (s.length >= 40 && /^[A-Za-z0-9+/_=-]+$/.test(s)) return 'packed text (Base64 or hex)';
+  if (s.length >= 40 && !/\s/.test(s) && !/^https?:/.test(s) && entropy(s) > 4.6) return 'text that looks packed';
+  return null;
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
-      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-    requiredProtocolVersion: 2,
-  }),
-  // UP/DOWN VERSION 25 (kanban #2836, feedback #084): version 24 in every term, with a client that quotes a market buy at the book's best
-  // ask and promises no payout without one
-  '30d66419115bf8c72cbf651de809212859f28448e632c55ca0d1762d29338946': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
+function walk(node, visit, parent = null) {
+  if (!node || typeof node.type !== 'string') return;
+  visit(node, parent);
+  for (const k of Object.keys(node)) {
+    const v = node[k];
+    if (Array.isArray(v)) { for (const x of v) if (x && typeof x.type === 'string') walk(x, visit, node); } else if (v && typeof v.type === 'string') walk(v, visit, node);
+  }
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
-      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-    requiredProtocolVersion: 2,
-  }),
-  'f8df58ed305a4f0ef36fcc9d6c8a2956ace5a85520c1ee69872d38e23fb8fc60': Object.freeze({
-    name: 'btc-updown-15m',
-    // UP/DOWN VERSION 26 (kanban #3075, #3079, #3080, #3601; feedback #351, #358, #359, #429): version 25 in every term, with a client that says when a locked order's window closes, shows no cancel past an order's expiry and no Buy in a window the seats have not got ready, and never drops an order attempt without a word
-    cores: Object.freeze({
+/** The market's code against every rule: { ok, version, problems: [{ rule, line, why }] }. */
+function checkMarketCode(code, parse, entry = 'decide') {
+  const problems = []; const say = (rule, line, why) => { if (problems.length < 30) problems.push({ rule, line, why }); };
+  const text = String(code);
+  if (new TextEncoder().encode(text).length > CODE_MAX_BYTES) say('size', 1, `Over ${CODE_MAX_BYTES / 1024} KB`);
+  text.split('\n').forEach((l, i) => {
+    if (l.length > LINE_MAX) say('minified', i + 1, `Line over ${LINE_MAX} characters`);
+    if (HIDDEN_CHARS.test(l)) say('hidden', i + 1, 'Invisible characters');
+  });
+  let tree;
+  try { tree = parse(text, { ecmaVersion: 2022, sourceType: 'script', locations: true }); } catch (e) { say('parse', (e.loc && e.loc.line) || 1, 'Does not parse: ' + String(e.message).replace(/ \(\d+:\d+\)$/, '')); return { ok: false, version: CHECK_VERSION, problems }; }
+  const top = tree.body.filter((n) => n.type === 'FunctionDeclaration' && n.id.name === entry);
+  if (top.length !== 1) say('decide', 1, entry === 'decide' ? 'Needs one function decide(reads, market)' : `Needs one function ${entry}`);
+  for (const n of tree.body) if (!['FunctionDeclaration', 'VariableDeclaration'].includes(n.type)) say('top', n.loc.start.line, 'Only functions and constants at the top');
+  let names = 0, short = 0;
+  walk(tree, (n, parent) => {
+    const line = n.loc.start.line;
+    if (n.type === 'Identifier' || n.type === 'PrivateIdentifier') {
+      const propertyName = parent && parent.type === 'MemberExpression' && parent.property === n && !parent.computed;
+      const keyName = parent && parent.type === 'Property' && parent.key === n && !parent.computed;
+      if (FORBIDDEN.has(n.name)) { if (!keyName || n.name === '__proto__') say('forbidden', line, `${n.name} is not allowed`); }
+      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n.name)) say('hidden', line, 'Names in plain letters only');
+      if (text.slice(n.start, n.end) !== n.name) say('hidden', line, 'Escapes in a name');
+      if (!propertyName && !keyName) { names++; if (n.name.length === 1) short++; }
+    }
+    if (n.type === 'Literal' && typeof n.value === 'string') {
+      if (/\\[xu0-7]/.test(n.raw)) say('hidden', line, 'Escapes in a string');
+      if (FORBIDDEN.has(n.value)) say('forbidden', line, `${n.value} is not allowed`);
+      const p = packedText(n.value); if (p) say('packed', line, p);
+    }
+    if (n.type === 'TemplateElement') { if (/\\[xu0-7]/.test(n.value.raw)) say('hidden', line, 'Escapes in a string'); const p = packedText(n.value.cooked || ''); if (p) say('packed', line, p); }
+    if (n.type === 'Literal' && n.regex && n.regex.pattern.length > 100) say('packed', line, 'A very long pattern');
+    if (n.type === 'ImportExpression' || n.type === 'MetaProperty') say('forbidden', line, 'Loading code is not allowed');
+    if (n.type === 'WithStatement' || n.type === 'DebuggerStatement') say('forbidden', line, `${n.type === 'WithStatement' ? 'with' : 'debugger'} is not allowed`);
+    if (n.type === 'TaggedTemplateExpression') say('forbidden', line, 'Tagged templates are not allowed');
+    if (n.type === 'ThisExpression') say('forbidden', line, 'this is not allowed');
+    if (n.type === 'AwaitExpression' || n.type === 'YieldExpression' || ((n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') && (n.async || n.generator))) say('forbidden', line, 'Async code is not allowed');
+    // list[list.length - 1] is arithmetic; only text put together to name a property hides anything
+    if (n.type === 'MemberExpression' && n.computed && n.property.type !== 'Literal') {
+      let text2 = false;
+      walk(n.property, (x) => { if (x.type === 'TemplateLiteral' || (x.type === 'Literal' && typeof x.value === 'string')) text2 = true; });
+      if (text2) say('hidden', line, 'A property named by a computed text');
+    }
+    if (n.type === 'MemberExpression' && !n.computed && n.object.type === 'Identifier' && n.object.name === 'Math' && n.property.name === 'random') say('forbidden', line, 'Math.random gives each node another answer');
+  });
+  if (names >= 20 && short / names > 0.6) say('minified', 1, 'Mostly one-letter names');
+  return { ok: problems.length === 0, version: CHECK_VERSION, problems };
+}
 
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
-      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-    requiredProtocolVersion: 2,
-  }),
-  'bb29d4291673b4bd019216bc8da4d749ef3996e6184aa5d1f68a4feea3b0ed8c': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '8cbc74b27bee78727fa395fcc5e5181beb4072f837adbee0e9ea278ff427d387': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  // NEXT BLOCK VERSION 8 (kanban #2911, feedback #191): version 7 with core 7d197042 - the score's apron left forward from any door
-  'b6f824f777b069a02c56569162440ca935f780b2aef21038c939e24be7d668a6': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '7d1970426bc7146ef2cddcf2d4ad1aa1e53647a9dbef3bc1cfc319aae161fca7': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
+// ONLY LISTED SOURCES (the owner 2026-10-31: "Ein attacker kann eine beliebige Seite angeben die ein manipuliertes Ergebnis bereitstellt"): 5 of 7 is no defence when all seven read
+// one page its author controls, so a market may read only hosts that no market creator runs. This is the list's start; the bonded nodes change it by ballot
+// (class SOURCES, ballot.js), each change a full new list, and a round is judged by the list live at its census height, so every seat judges it alike.
+// From docs/MARKET-SOURCES.md, with the owner's ruling of 2026-10-31: "Tu Coinbase und und bit stamp ein. Das Projekt ist nicht kommerziell also Binance rein. Polymarket auch rein"
+const MARKET_HOSTS = Object.freeze([
+  'api.coinbase.com', 'api.exchange.coinbase.com', 'ws-feed.exchange.coinbase.com', 'www.bitstamp.net', 'api.binance.com', 'data-api.binance.vision', 'gamma-api.polymarket.com',
+  'mempool.space', 'blockstream.info', 'api.blockchain.info',
+  'data-api.ecb.europa.eu', 'markets.newyorkfed.org', 'api.fiscaldata.treasury.gov', 'ec.europa.eu', 'api.beta.ons.gov.uk', 'www.ons.gov.uk', 'api.bls.gov',
+  'api.weather.gov', 'aviationweather.gov', 'data.geo.admin.ch', 'www.bundeswahlleiterin.de']);
+function marketHostProblem(text, hosts = MARKET_HOSTS) {
+  let h; try { h = new URL(String(text).trim()).hostname.toLowerCase(); } catch { return 'Not a full address'; }
+  return hosts.includes(h) ? null : `${h} is not a listed source`;
+}
+
+// NO HOST WITHOUT AN EXAMPLE (the owner 2026-10-31: "Die Votings für neue Quellen müssen auch ein example beinhalten und das wird live in der ui validiert und getestet, ohne gehts nicht raus"):
+// the list a proposal carries names, per host, a working read and its documentation, so a voter can try what is voted on and a node can refuse what does not answer.
+// A SOCKET THAT NEEDS STARTING (the owner 2026-10-31: "braucht es eine code section im Voting dass es korrekt initialisiert wird. Hier wieder die sandbox und Blockierung von
+// malicious code"): `init`, one line of JSON text in the list, is code under the same check and in the same sandbox as a market's. Voted with the host, it starts every socket read of that host.
+const FIELDS = ['host', 'url', 'read', 'path', 'docs', 'init'];
+const fieldOut = (e, k) => (k === 'init' ? (e.init ? JSON.stringify(String(e.init)) : '') : String(e[k] ?? '').replace(/[\t\r\n]+/g, ' '));
+const fieldIn = (x, k) => (k === 'init' ? (x ? JSON.parse(x) : '') : x);
+/** The list as a proposal carries it: sorted by host, each host once, its fields tab-separated, so one list has one hash. */
+const encodeSourceList = (entries) => new TextEncoder().encode([...new Map(entries.map((e) => [e.host, e])).values()].sort((a, b) => (a.host < b.host ? -1 : 1))
+  .map((e) => FIELDS.map((k) => fieldOut(e, k)).join('\t')).join('\n'));
+const decodeSourceList = (bytes) => new TextDecoder().decode(bytes).split('\n').filter(Boolean).map((l) => Object.fromEntries(l.split('\t').map((x, i) => [FIELDS[i], fieldIn(x, FIELDS[i])])));
+const decodeHostList = (bytes) => decodeSourceList(bytes).map((e) => e.host);
+/** Why these bytes are no list of hosts a market may read, or null. */
+function hostListProblem(bytes) {
+  let list; try { list = decodeSourceList(bytes); } catch { return 'A list is sorted, each host once'; }
+  if (!list.length) return 'A list names at least one host';
+  if (list.length > 256) return 'A list names at most 256 hosts';
+  const canonical = encodeSourceList(list);
+  if (canonical.length !== bytes.length || canonical.some((x, i) => x !== bytes[i])) return 'A list is sorted, each host once';
+  for (const e of list) {
+    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(e.host) || marketUrlProblem(`https://${e.host}/`)) return `${e.host} is not a public host name`;
+    const socket = String(e.url).startsWith('wss:');
+    if (marketUrlProblem(e.url, socket) || new URL(e.url).hostname !== e.host) return `${e.host} needs an example address on that host`;
+    if (!['json', 'regex', 'text'].includes(e.read) || (e.read !== 'text' && !e.path)) return `${e.host} needs an example that names what it reads`;
+    if (!/^https:\/\/\S+$/.test(String(e.docs))) return `${e.host} needs a link to its documentation`;
+    if (e.init && !socket) return `${e.host} starts no socket, so it takes no init code`;
+  }
+  return null;
+}
+
+/** THE ADDRESS A NODE MAY READ FOR A MARKET: https (wss for a socket), a public host, no login in it. Answers why not, or null. */
+function marketUrlProblem(text, socket = false) {
+  let u; try { u = new URL(String(text).trim()); } catch { return 'Not a full address'; }
+  if (u.protocol !== (socket ? 'wss:' : 'https:')) return socket ? 'Only wss' : 'Only https';
+  if (u.username || u.password) return 'No login in the address';
+  const h = u.hostname.toLowerCase();
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.ts.net') || !h.includes('.') || h.startsWith('[') || privateAddress(h)) return 'Only a public host';
+  return null;
+}
+
+/** Is this resolved address a machine of ours rather than the public internet: loopback, private, link-local, carrier-grade NAT, metadata? */
+function privateAddress(ip) {
+  const a = String(ip).toLowerCase().replace(/^::ffff:/, '');
+  if (a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a)) return true;
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(a);
+  if (!m) return false;
+  const [x, y] = [Number(m[1]), Number(m[2])];
+  return x === 0 || x === 10 || x === 127 || x >= 224 || (x === 100 && y >= 64 && y < 128) || (x === 169 && y === 254) || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168);
+}
+
+// ---- arena-protocol/src/manifest.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A GAME IS A MANIFEST (§0A.32026-10-06/07). The engine never imports a game's code: what it needs
+// from a game - which cores, which configs, how long a run may be, which of the engine's payout rules and with which
+// numbers - it reads from the game's manifest, and from the game's core only through the adapter a node installed.
+//
+//     GameManifest {
+//       game_name, game_dev_pubkey, version, parent_manifest_id, result_type,
+//       cores[] (each with its configs[]), run_ticks_max, round_period,
+//       payout_rule, payout_params (the rank curve's numerator and denominator), min_score,
+//       clients[], game_donation_set,
+//       [ATTESTED only] outcomes[], attestors[], attest_threshold,
+//         [optional, marker 0x01] market terms: node_fee_bps, donation_bps, question, resolve_after_close,
+//           deadline_after_resolve, source_rule,
+//         [optional, marker 0x04] template: category, max_outcomes, resolve_within (feature 5: each ROUND
+//           asks its own question - contracts.js `event`),
+//         [optional, marker 0x05] game source: source_game_id, source_kind, mapping[] (feature 6: a market on a
+//           game - each ROUND names the source round whose signed result decides it, contracts.js `sourceRoundId`; no attestors),
+//         [optional, marker 0x06] scalar: low, high (i64 each), unit (feature 8: a numeric outcome paid linearly
+//           between the bounds to the sides LONG and SHORT - its attestors sign a value, scalar.js),
+//         [optional, marker 0x0A] market source: the reads, then the rule or the code its drawn nodes run (kanban #920),
+//         [optional, marker 0x0B] backup attestors[], backup_threshold (§0A.7a, kanban #1328: consulted after resolve + deadline/2 when the first set is silent),
+//       [HEAD_TO_HEAD only] players, move_count, reveal_window,
+//       [REPLAY with payout_rule TOP_SPLIT only, marker 0x03] payout_shares[] (feature 3),
+//       [optional, marker 0x07] items[]: id, name, price_sat, unlock (a game's in-game items; protocol 10 - items.js),
+//       [optional, marker 0x0C] info: title, icon, category, orientation, older_selectable, live_count (§25A.2 - manifest-info.js),
+//       [optional, marker 0x0D] duty template: shapes[] (§25A.4 - manifest-info.js; both 0x0C and 0x0D only at protocol 40, kanban #3966),
+//       [optional, marker 0x0E] round facts: shared_world[] config hashes, seats_per_table (§12, §17A; protocol 40, ruling 12031 on #3967),
+//       [optional, marker 0x02] required_protocol_version,
+//       signature by game_dev_pubkey
+//     }
+//
+// THE TRAILING FIELDS, IN THIS ORDER AND EACH AFTER ITS OWN MARKER: what only one result type writes (an attested game's
+// terms, template and game source, a head-to-head game's table, a top split's shares - never two result types' fields in one
+// manifest), then the required version, which any manifest may name, last. Each is optional or bound to its rule, so a
+// manifest that names none keeps its bytes and its game id; a reader takes each only where its marker stands, and its
+// markers are distinct, so no field can be read as another. A node too old to know one cannot read the manifest
+// (trailing bytes).
+//     game_id = H(GameManifest)
+//
+// The developer signs the BODY's id (TAG.gameManifestBody), not the bytes that carry the signature - an object whose
+// bytes held its own signature could not be signed - and game_id is the hash of body and signature together
+// (TAG.gameManifest), so two signatures over one body are two manifests, never one id for either.
+//
+// An update is a new manifest: the same key, the old id as its parent, the next version. A round names the exact
+// manifest it plays (contracts.js gameId), so an update never changes a round already written.
+//
+// WHO SIGNS (2026-10-07 15:40): the game developer's dev client (arena-donor/src/manifest-sign.js), never a node -
+// a node only verifies, through `manifestStands`.
+//
+// NO CURVE, as everywhere in this package: `verify(signature, digest, key)` is injected (Ed25519, the scheme the
+// donation authority signs with), and a manifest with no verifier to check it is not a game.
+
+
+
+
+
+
+
+
+/**
+ * What a game's result is (§0A.7, §0A.7a): a replayed run, or an outcome its attestors sign (a price, an
+ * event - a prediction market), with no core and no run.
+ */
+const RESULT_TYPE = Object.freeze({ REPLAY: 1, ATTESTED: 2, HEAD_TO_HEAD: 3 });
+/**
+ * The engine's payout rules a manifest may pick (§0A.5): §18A's rank curve for a replayed run; pari-mutuel for an attested
+ * outcome (2026-10-07,: no counterparty - the losing picks' net stakes pay the winning picks); and, for a
+ * replayed run, a TOP-N PRIZE SPLIT (feature 3: "tournament-style games need fixed splits; the rank curve is
+ * one shape only") - fixed shares of the pot over the top places, named in the manifest's `payoutShares` (payout.js
+ * payoutSharesFit, computePayoutTable).
+ */
+const PAYOUT_RULE = Object.freeze({ RANK_CURVE: 1, PARI_MUTUEL: 2, TOP_SPLIT: 3 });
+/** An attested game names 2 to 16 outcomes and 1 to 16 attestors. */
+const OUTCOMES_MAX = 16;
+const ATTESTORS_MAX = 16;
+
+/**
+ * A MARKET'S OWN TERMS (2026-10-09: the market's fee "per market in manifest"; "refund at deadline"):
+ * its fee - the node share and the donation, each in basis points of the stake, within the network's (NODE_FEE_BPS 500,
+ * donations up to 500) - its question, when its outcome is decided (`resolveAfterCloseMs` after a round's entry close),
+ * the deadline its attestors have after that, and the rule its attestors read the outcome by (sources and aggregation, as
+ * text). Optional: an attested manifest without them keeps the network's fee and today's rules, and its bytes.
+ */
+const MARKET_TERMS_MARKER = 0x01;
+
+/**
+ * THE PROTOCOL VERSION A GAME REQUIRES (2026-10-12: "Spiele und Protokolle müssen bestimmte Protokoll
+ * Versionen required können. Alte nodes die da nicht updaten fliegen raus."): optional, written last after its own marker,
+ * so every manifest without it keeps its bytes and its game id. A round of the game names that version or a later one
+ * (roundFitsManifest, gameIsKnownGood), and the census seats only nodes whose advert lists the round's version - a node
+ * that did not update is not drawn for the game's rounds. A node too old to know the field cannot read the manifest at
+ * all (trailing bytes), so it cannot host the game either.
+ */
+const REQUIRED_VERSION_MARKER = 0x02;
+/**
+ * AN EVENT-MARKET TEMPLATE (feature 5, docs/PLATFORM-RESEARCH.md: "a manifest is a template (attestors, terms,
+ * category); each round carries its own question, outcome labels and resolve time"): without it every new question - "Will X
+ * happen by Y?" - needed a newly signed manifest and a game hosted by nodes; with it anyone opens a question by publishing
+ * ONE ROUND of the template. The manifest keeps what the market's trust and money are made of - its attestor set and
+ * threshold, its fees, its attestors' deadline and source rule (its market terms, which a template must name) - and adds a
+ * category (what kind of question its rounds ask), the most outcomes a round may name (2 to 16) and the latest a round may
+ * resolve, `resolveWithinMs` after its entry close. Its market terms' `resolveAfterCloseMs` is then the EARLIEST a round
+ * may resolve after its entry close, and its question names the template (e.g. "Sports results"). The manifest's own
+ * `outcomes` label the template itself (its shape, e.g. YES / NO); a round names its own (contracts.js `event`).
+ *
+ * After its own marker, behind the market terms and before the required version: optional, so every manifest without it
+ * keeps its bytes and its game id. Its marker is 0x04 (0x03 is a top split's shares, feature 3). A template REQUIRES
+ * protocol version 2026.0.4 or later, as a top split does: its rounds carry their question in a contract tail the
+ * builds of 2026.0.4 read (contracts.js EVENT_MARKER, EVENT_VERSION), the census seats for a round only nodes whose advert
+ * lists its version, so a seat without the code is never seated for a template's round - and a node too old to know the
+ * field cannot read the manifest at all (trailing bytes), so it cannot host the template. A template runs on no grid
+ * (round_period 0): each round names its own times.
+ */
+const TEMPLATE_MARKER = 0x04;
+const TEMPLATE_MIN_PROTOCOL_VERSION = EVENT_VERSION;
+const TEMPLATE_CATEGORY_MAX = 32;
+function marketTemplateFits(t, m) {
+  if (!t || typeof t !== 'object') return { ok: false, why: 'a market template is an object' };
+  if (typeof t.category !== 'string' || t.category.length < 1 || t.category.length > TEMPLATE_CATEGORY_MAX)
+    return { ok: false, why: `a market template names its category in 1 to ${TEMPLATE_CATEGORY_MAX} characters` };
+  if (!Number.isInteger(t.maxOutcomes) || t.maxOutcomes < 2 || t.maxOutcomes > OUTCOMES_MAX)
+    return { ok: false, why: `a market template lets its rounds name at most 2 to ${OUTCOMES_MAX} outcomes` };
+  if (typeof t.resolveWithinMs !== 'bigint' || t.resolveWithinMs < 1n || t.resolveWithinMs > MARKET_RESOLVE_MAX_MS)
+    return { ok: false, why: 'a market template\'s rounds resolve within 1 ms to 30 days after their entry close' };
+  // ITS TRUST AND MONEY ARE THE MANIFEST'S: fees, the attestors' deadline and the source rule are its market terms
+  if (!m || !m.marketTerms) return { ok: false, why: 'a market template names its market terms: its fees, its attestors\' deadline and its source rule' };
+  if (t.resolveWithinMs < m.marketTerms.resolveAfterCloseMs)
+    return { ok: false, why: `a market template's latest resolution (${t.resolveWithinMs} ms after entry close) is before its earliest (${m.marketTerms.resolveAfterCloseMs} ms)` };
+  if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TEMPLATE_MIN_PROTOCOL_VERSION))
+    return { ok: false, why: `a market template requires protocol version ${protocolVersionName(TEMPLATE_MIN_PROTOCOL_VERSION)} or later (#349): its rounds carry their own question` };
+  if (m.roundPeriodMs !== 0n) return { ok: false, why: 'a market template runs on no grid (round_period 0): each round names its own times' };
+  return { ok: true };
+}
+/** Is this manifest an event-market template (feature 5): an attested game whose rounds ask their own question? */
+const isTemplate = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED && !!m.template;
+
+/**
+ * A MARKET ON A GAME (feature 6, docs/PLATFORM-RESEARCH.md item 6: "an attested market whose outcome is a game
+ * round's signed result (e.g. BULLS vs BEARS of a Tick Tock round, the winner of an RPS table). It turns every game into a
+ * spectator sport with no external oracle: the committee's 5-of-7 RoundResult resolves it"). An ATTESTED manifest may name,
+ * after its own marker 0x05 (behind the market terms, never beside a template, before the required version):
+ *
+ *     game_source { source_game_id (32 bytes), source_kind (u8), mapping[] (u8 each) }
+ *
+ * - `source_game_id`: the manifest id of the game whose rounds its rounds are markets on; each ROUND of it names the one round
+ *   of that game it is on (contracts.js `sourceRoundId`), and a source round of any other game is no source of it.
+ * - `source_kind`: which signed result of that round decides it. One kind exists, ROUND_RESULT: the §13 RoundResult of a price
+ *   round (Tick Tock / nextblock; round-result.js) - { round_id, open_cents, close_cents, front }, its id signed by each seat's
+ *   node key (BIP-340), standing when the source round's settlement committee's threshold (5 of 7) signed the same one.
+ *   NOT A KIND, AND WHY: a head-to-head round (Rock Paper Scissors) signs no round-level result - each entry's PlayerResult
+ *   (result.js) names one player key, WIN/DRAW/LOSS mapped onto DELIVERED/FAILED and a score - and its players are known only
+ *   when its entries close, after a market on it must have closed (game-market.js gameMarketFitsSource); a market could name
+ *   no seat whose result it pays on before it is too late to pick. Such a kind needs a signed per-table winner first.
+ * - `mapping`: one byte per value of that kind's result, in the kind's order (SOURCE_VALUES: BULLS, BEARS, FLAT) - the index
+ *   of the market outcome it pays, or GAME_MARKET_REFUND (0xff): every stake back (pari-mutuel VOID). Tick Tock's natural
+ *   market is outcomes [BULLS, BEARS] with mapping [0, 1, 0xff]: FLAT refunds. Every outcome is some value's, so no pick is
+ *   one that can never win.
+ *
+ * ITS TRUST IS THE SOURCE ROUND'S: it names no attestors and a threshold of 0 (the fields are written empty) - nobody but the
+ * source round's own committee says anything, and an attestation for it is refused (attested.js attestationStands). Its money
+ * and times are its market terms, which it must name: its fees, its question, `resolve_after_close_ms` - the latest its source
+ * round may END after its entry close (the market resolves once its source's result is signed) - and the deadline after that,
+ * when a market with no standing result is VOID. It runs on no grid (round_period 0): each round names its source and its
+ * times. It REQUIRES protocol version 2026.0.6 or later: its rounds carry the source in a contract tail only builds of
+ * 2026.0.6 read, so a seat without the code is never seated for them, and a node too old to know the field cannot read the
+ * manifest at all (trailing bytes). Optional: every manifest without it keeps its bytes and its game id.
+ */
+const GAME_SOURCE_MARKER = 0x05;
+const GAME_MARKET_MIN_PROTOCOL_VERSION = GAME_MARKET_VERSION;
+const SOURCE_KIND = Object.freeze({ ROUND_RESULT: 1 });
+/** The values each source kind's result takes, in the order a mapping names them (ROUND_RESULT: round-result.js FRONT 1, 2, 3). */
+const SOURCE_VALUES = Object.freeze({ [SOURCE_KIND.ROUND_RESULT]: Object.freeze(['BULLS', 'BEARS', 'FLAT']) });
+const GAME_MARKET_REFUND = 0xff;
+function gameSourceFits(g, m) {
+  if (!g || typeof g !== 'object') return { ok: false, why: 'a game source is an object { sourceGameId, sourceKind, mapping }' };
+  if (!manIs32(g.sourceGameId) || manIsZero(g.sourceGameId)) return { ok: false, why: 'a market on a game names its source game by its 32-byte manifest id' };
+  const values = SOURCE_VALUES[g.sourceKind];
+  if (!values) return { ok: false, why: `source kind ${g.sourceKind} is not one this engine reads (ROUND_RESULT ${SOURCE_KIND.ROUND_RESULT}: a price round's §13 RoundResult)` };
+  const outcomes = Array.isArray(m && m.outcomes) ? m.outcomes.length : 0;
+  if (!Array.isArray(g.mapping) || g.mapping.length !== values.length)
+    return { ok: false, why: `a market on a game maps each of its source's ${values.length} results (${values.join(', ')}) to an outcome or a refund: ${values.length} bytes` };
+  for (let i = 0; i < values.length; i++) {
+    const x = g.mapping[i];
+    if (!(Number.isInteger(x) && ((x >= 0 && x < outcomes) || x === GAME_MARKET_REFUND)))
+      return { ok: false, why: `a market on a game maps ${values[i]} to ${x}: an outcome index 0 to ${outcomes - 1}, or ${GAME_MARKET_REFUND} for a refund` };
+  }
+  for (let o = 0; o < outcomes; o++)
+    if (!g.mapping.includes(o)) return { ok: false, why: `outcome ${o} "${m.outcomes[o]}" is no source result's: a pick on it could never win` };
+  if (!m.marketTerms) return { ok: false, why: 'a market on a game names its market terms: its fees, its question, the latest its source round may end and the deadline after that' };
+  if (m.template !== undefined && m.template !== null) return { ok: false, why: 'a market on a game is no template: it asks its manifest\'s question, of the source round each round names' };
+  if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= GAME_MARKET_MIN_PROTOCOL_VERSION))
+    return { ok: false, why: `a market on a game requires protocol version ${protocolVersionName(GAME_MARKET_MIN_PROTOCOL_VERSION)} or later (#349): its rounds name their source round` };
+  if (m.roundPeriodMs !== 0n) return { ok: false, why: 'a market on a game runs on no grid (round_period 0): each round names its source round and its own times' };
+  return { ok: true };
+}
+/** Is this manifest a market on a game (feature 6): an attested market decided by a source round's signed result? */
+const isGameMarket = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED && !!m.gameSource;
+
+/**
+ * A SCALAR MARKET (feature 8, docs/PLATFORM-RESEARCH.md item 8: "a numeric outcome (a price, a count) paid linearly
+ * between bounds. Richer questions than buckets; one market instead of many"). An ATTESTED manifest may name, after its own
+ * marker 0x06 (behind the market terms, never beside a template or a game source, before the required version):
+ *
+ *     scalar { low (i64), high (i64), unit (1 to 16 characters) }
+ *
+ * - `low` < `high`: whole numbers in the named unit ("cents", "blocks", "tenths of a degree") - the bounds the market pays
+ *   between. Signed, so a market may ask for a change or a temperature; 64 bits, so a price in msat fits.
+ * - Its outcomes are exactly the two SIDES, in this order: LONG (index 0) and SHORT (1). A round's entries pick a side as any
+ *   attested round's entries pick an outcome (contracts.js `pick`), so no round byte changes.
+ *
+ * ITS TRUST IS ITS ATTESTORS', k of n as for any attested market (1 to 16 keys, a threshold of 1 to their number) - but what they
+ * sign is the OBSERVED VALUE V, in a message of its own type and tag (scalar.js ValueAttestation): an outcome attestation is
+ * refused for it by name (attested.js attestationStands), and a value attestation for any other market (scalar.js
+ * valueAttestationStands). THE PAYOUT: V clamped to [low, high]; the LONG side's share of the whole net pool is
+ * (V - low) / (high - low), the SHORT side's the rest, each side's share split pari-mutuel over its own net stakes
+ * (scalar.js scalarPayoutTable - integer msat, every remainder named). Its money and times are its market terms, which it must
+ * name: its fees, its question, when V is read (`resolve_after_close_ms`) and the deadline after that, when a market with no
+ * standing value is VOID - every stake back. It REQUIRES protocol version 2026.0.7 or later: a node that cannot pay it is
+ * never seated for its rounds, and a node too old to know the field cannot read the manifest at all (trailing bytes).
+ * Optional: every manifest without it keeps its bytes and its game id.
+ */
+const SCALAR_MARKER = 0x06;
+const SCALAR_MIN_PROTOCOL_VERSION = SCALAR_VERSION;
+const SCALAR_SIDES = Object.freeze(['LONG', 'SHORT']);
+const SCALAR_LONG = 0;
+const SCALAR_SHORT = 1;
+const SCALAR_UNIT_MAX = 16;
+const SCALAR_I64_MIN = -0x8000000000000000n;
+const SCALAR_I64_MAX = 0x7fffffffffffffffn;
+function scalarFits(sc, m) {
+  if (!sc || typeof sc !== 'object') return { ok: false, why: 'a scalar is an object { low, high, unit }' };
+  if (typeof sc.low !== 'bigint' || typeof sc.high !== 'bigint') return { ok: false, why: 'a scalar market names its bounds low and high as BigInt whole numbers' };
+  if (sc.low < SCALAR_I64_MIN || sc.low > SCALAR_I64_MAX || sc.high < SCALAR_I64_MIN || sc.high > SCALAR_I64_MAX)
+    return { ok: false, why: 'a scalar market\'s bounds are signed 64-bit whole numbers' };
+  // LOW BELOW HIGH, BY NAME: equal bounds would divide by zero, and reversed ones would pay LONG for a falling value
+  if (sc.low >= sc.high) return { ok: false, why: `a scalar market's low bound is below its high bound; this one names low ${sc.low} and high ${sc.high}` };
+  if (typeof sc.unit !== 'string' || sc.unit.length < 1 || sc.unit.length > SCALAR_UNIT_MAX)
+    return { ok: false, why: `a scalar market names the unit of its bounds and its value in 1 to ${SCALAR_UNIT_MAX} characters` };
+  const outcomes = m && Array.isArray(m.outcomes) ? m.outcomes : [];
+  if (outcomes.length !== SCALAR_SIDES.length || outcomes.some((o, i) => o !== SCALAR_SIDES[i]))
+    return { ok: false, why: `a scalar market's outcomes are its two sides, ${SCALAR_SIDES.join(' and ')}, in that order` };
+  if (!m.marketTerms) return { ok: false, why: 'a scalar market names its market terms: its fees, its question, when its value is read and its attestors\' deadline' };
+  // A SCALAR TEMPLATE (2026.0.8): each round names its own question and its own bounds inside the manifest's - which are then the
+  // range a round's bounds may take - and its two sides; before 8 a scalar market is no template
+  if (m.template !== undefined && m.template !== null) {
+    if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= SCALAR_TEMPLATE_VERSION))
+      return { ok: false, why: `a scalar market is a template only under protocol version ${protocolVersionName(SCALAR_TEMPLATE_VERSION)} or later (#349): its rounds name their own bounds` };
+    if (m.template.maxOutcomes !== 2) return { ok: false, why: 'a scalar template\'s rounds name its two sides: max_outcomes is 2' };
+  }
+  if (m.gameSource !== undefined && m.gameSource !== null) return { ok: false, why: 'a scalar market is no market on a game: its attestors sign its value' };
+  if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= SCALAR_MIN_PROTOCOL_VERSION))
+    return { ok: false, why: `a scalar market requires protocol version ${protocolVersionName(SCALAR_MIN_PROTOCOL_VERSION)} or later (#349): its attestors sign a value` };
+  return { ok: true };
+}
+/** Is this manifest a scalar market (feature 8): an attested market paid linearly by a signed value between bounds? */
+const isScalar = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED && !!m.scalar;
+/**
+ * ATTESTORS DRAWN PER ROUND (kanban #630, protocol 21): an attested game that names no keys of its own but a draw - `attestDraw`
+ * { count 7, threshold 5 }, after its own marker - is attested by the 7 node keys its round draws (sortition.js drawAttestors),
+ * an outcome standing with 5 of them. Its `attestors` are written empty and its threshold 0, as a market on a game's are. Any round
+ * protocol: a seat that cannot read the draw cannot load the manifest.
+ */
+const ATTEST_DRAW_MARKER = 0x09;
+/**
+ * A BACKUP ATTESTOR SET (§0A.7a RULED 2026-11-07, kanban #1292/#1328): "a manifest may name a backup attestor set the seats consult after
+ * resolve_at + deadline/2 when the first set is silent" - silence was a VOID button. Written after its own marker, last of an attested game's
+ * fields, only when a market names one: every manifest before keeps its bytes and its game id. Key-named outcome markets only (a drawn set is
+ * the round's seats; a market on a game names no attestor; a scalar's value attestation is not covered), with market terms (its deadline),
+ * 1 to 16 keys, threshold more than half of them.
+ */
+const BACKUP_ATTESTORS_MARKER = 0x0b;
+function backupAttestorsFit(b, m) {
+  if (!b || typeof b !== 'object' || !Array.isArray(b.attestors)) return { ok: false, why: 'a backup attestor set is { attestors, threshold }' };
+  if (m.attestDraw) return { ok: false, why: 'a game whose attestors are drawn names no backup set: its attestors are the round\'s seats' };
+  if (m.gameSource) return { ok: false, why: 'a market on a game names no backup set: its outcome is its source round\'s signed result' };
+  if (m.scalar) return { ok: false, why: 'a scalar market names no backup set yet: its attestors sign a value (#1328 covers outcome markets)' };
+  if (!m.marketTerms) return { ok: false, why: 'a backup attestor set is consulted after resolve + deadline/2: the market names its terms' };
+  if (b.attestors.length < 1 || b.attestors.length > ATTESTORS_MAX || !b.attestors.every(manIs32))
+    return { ok: false, why: `a backup attestor set names 1 to ${ATTESTORS_MAX} attestor keys of 32 bytes` };
+  if (!Number.isInteger(b.threshold) || b.threshold < 1 || b.threshold > b.attestors.length || 2 * b.threshold <= b.attestors.length)
+    return { ok: false, why: `a backup set's threshold is more than half of its attestors: ${b.threshold} of ${b.attestors.length} is not (§0A.7a)` };
+  return { ok: true };
+}
+const isDrawnAttest = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED && !!m.attestDraw;
+function attestDrawFits(d, m) {
+  if (!d || d.count !== 7 || d.threshold !== 5) return { ok: false, why: 'a drawn attestor set is 7 of the round\'s nodes, an outcome standing with 5 (#630)' };
+  if (!Array.isArray(m.attestors) || m.attestors.length !== 0 || m.attestThreshold !== 0)
+    return { ok: false, why: 'a game whose attestors are drawn names no attestor keys and a threshold of 0' };
+  if (m.gameSource !== undefined && m.gameSource !== null) return { ok: false, why: 'a market on a game has no attestors to draw: its outcome is its source round\'s signed result' };
+  if (m.scalar !== undefined && m.scalar !== null) return { ok: false, why: 'a scalar market\'s attestors are not drawn yet (#630 covers outcome markets)' };
+  // NO ROUND PROTOCOL GATE: who attests is the game's term, not a round rule - a seat that cannot read the draw cannot load the manifest
+  // at all, so it hosts none of its rounds (a version gate would have moved Up/Down's rounds from protocol 3 to 21, every rule between)
+  return { ok: true };
+}
+
+
+/**
+ * WHERE A MARKET'S RESULT COMES FROM (kanban #920, docs/MARKET-CREATOR.md): `source` on a market whose attestors are drawn, after its own marker. The drawn nodes
+ * make its reads, then apply its rule (kind URL) or run its code in the market sandbox (kind CODE), and sign what they get, 5 of 7 as for any drawn market. No round
+ * protocol gate, as for the draw: a node too old to know the marker cannot read the manifest, so it hosts none of its rounds and is never drawn for them.
+ * A manifest naming code changes §0A.6 for this one case, by the owner's ruling of 2026-10-31: the code runs only after the node's own check, only in that sandbox.
+ */
+const MARKET_SOURCE_MARKER = 0x0a;
+const MARKET_SOURCE_KIND = Object.freeze({ URL: 1, CODE: 2 });
+const MARKET_READ = Object.freeze({ JSON: 1, PATTERN: 2, TEXT: 3 });
+const MARKET_RULE = Object.freeze({ VALUE: 0, ABOVE: 1, BELOW: 2, RISES: 3, EQUALS: 4, FOUND: 5 });
+const MARKET_READS_MAX = 3;
+function marketSourceFits(s, m) {
+  if (!isDrawnAttest(m)) return { ok: false, why: 'a market with a source is decided by nodes drawn per round' };
+  if (s.kind !== MARKET_SOURCE_KIND.URL && s.kind !== MARKET_SOURCE_KIND.CODE) return { ok: false, why: 'a source is a URL or code' };
+  if (!Array.isArray(s.reads) || s.reads.length > MARKET_READS_MAX) return { ok: false, why: `a source makes at most ${MARKET_READS_MAX} reads` };
+  for (const r of s.reads) {
+    if (!r || !/^[a-z][a-zA-Z0-9]{0,31}$/.test(String(r.id))) return { ok: false, why: 'each read has a name in letters' };
+    // whether its host is listed is the ballot's and changes with the chain, so it is read per round (market-reader.js), never here
+    const bad = marketUrlProblem(r.url, !!r.socket); if (bad) return { ok: false, why: `read ${r.id}: ${bad}` };
+    if (typeof r.subscribe !== 'string' || r.subscribe.length > 1024 || (r.subscribe && !r.socket)) return { ok: false, why: `read ${r.id}: only a socket sends a message, of at most 1 KB` };
+  }
+  if (new Set(s.reads.map((r) => r.id)).size !== s.reads.length) return { ok: false, why: 'each read has a name of its own' };
+  if (s.kind === MARKET_SOURCE_KIND.URL) {
+    if (s.reads.length !== 1 || s.reads[0].socket) return { ok: false, why: 'a URL source reads one address' };
+    if (!Object.values(MARKET_READ).includes(s.read) || !Object.values(MARKET_RULE).includes(s.rule)) return { ok: false, why: 'a URL source names how it reads and its rule' };
+    if (typeof s.path !== 'string' || s.path.length > 256 || typeof s.level !== 'string' || s.level.length > 64) return { ok: false, why: 'a URL source\'s field and level are short texts' };
+  } else {
+    if (typeof s.code !== 'string' || !s.code.trim() || new TextEncoder().encode(s.code).length > CODE_MAX_BYTES) return { ok: false, why: `a source's code is at most ${CODE_MAX_BYTES / 1024} KB` };
+    if (!Number.isInteger(s.checkVersion) || s.checkVersion < 1 || s.checkVersion > CHECK_VERSION) return { ok: false, why: 'a source\'s code names a check this node knows' };
+  }
+  return { ok: true };
+}
+function writeMarketSource(w, s) {
+  w.u8(MARKET_SOURCE_MARKER); w.u8(s.kind);
+  w.vec(s.reads, (r, ww) => { ww.str(r.id); ww.u8(r.socket ? 1 : 0); ww.str(r.url); ww.str(r.subscribe); });
+  if (s.kind === MARKET_SOURCE_KIND.URL) { w.u8(s.read); w.str(s.path); w.u8(s.rule); w.str(s.level); } else { w.str(s.code); w.u16(s.checkVersion); }
+}
+function readMarketSource(r) {
+  const kind = r.u8();
+  const reads = r.vec((rr) => ({ id: rr.str(), socket: rr.u8() === 1, url: rr.str(), subscribe: rr.str() }));
+  return kind === MARKET_SOURCE_KIND.URL ? { kind, reads, read: r.u8(), path: r.str(), rule: r.u8(), level: r.str() } : { kind, reads, code: r.str(), checkVersion: r.u16() };
+}
+
+/**
+ * A TOP SPLIT'S SHARES (feature 3): written only by a manifest whose payout_rule is TOP_SPLIT, after its own
+ * marker, right after the game's donation set and before the required version - so every manifest that pays by the curve
+ * or pari-mutuel keeps its bytes and its game id. Then a u16 count and each share as a u16 of basis points, places in
+ * order (1st first). A TOP_SPLIT manifest must require protocol version TOP_SPLIT_VERSION or later: a node that
+ * cannot compute the split does not speak that version, is never seated for the game's rounds, and - too old to know
+ * payout rule 3 - cannot even read the manifest to host it.
+ */
+const PAYOUT_SHARES_MARKER = 0x03;
+/**
+ * A MARKET'S PROTOCOL RESERVE (2026-10-17: "Prediction markers brauchen auch eine protocol reserve fee: 0.4%
+ * donation (50/50 protocol / market dev), 0.4% node, 0.2% protocol reserve fee"): `marketTerms.reserveBps`, the part of the
+ * market's donation rate that goes to the protocol reserves of the federation each lock is in - written after its own marker,
+ * after a scalar's, and only when a market names it: every manifest before keeps its bytes and its game id. It is
+ * MARKET_RESERVE_BPS exactly (0.2 % of a stake) and inside `donationBps` (0.6 % = 0.4 % to the developers, 50/50 protocol and
+ * market dev, + 0.2 % reserve); the whole fee stays `nodeFeeBps + donationBps`. A node too old to read the marker cannot read the
+ * manifest, and so never hosts or settles such a market.
+ */
+const MARKET_RESERVE_MARKER = 0x08;
+const MARKET_RESERVE_BPS = 20;
+const MARKET_FEE_BPS_MAX = 500;
+const MARKET_DONATION_BPS_MAX = 500;
+const MARKET_TOTAL_FEE_BPS_MAX = 1000;
+const MARKET_RESOLVE_MAX_MS = 30n * 24n * 3600000n;
+const MARKET_DEADLINE_MIN_MS = 60000n;
+const MARKET_DEADLINE_MAX_MS = 7n * 24n * 3600000n;
+function marketTermsFit(t) {
+  if (!t || typeof t !== 'object') return { ok: false, why: 'a market\'s terms are an object' };
+  if (!Number.isInteger(t.nodeFeeBps) || t.nodeFeeBps < 0 || t.nodeFeeBps > MARKET_FEE_BPS_MAX) return { ok: false, why: `a market's node fee is 0 to ${MARKET_FEE_BPS_MAX} bps` };
+  if (!Number.isInteger(t.donationBps) || t.donationBps < 0 || t.donationBps > MARKET_DONATION_BPS_MAX) return { ok: false, why: `a market's donation is 0 to ${MARKET_DONATION_BPS_MAX} bps` };
+  // AT MOST 10 % IN ALL (2026-10-09: "fees per market can't be more than ... to prevent malicious markets" - "I mean 10
+  // in total"): the node fee and the donation together, each at most 5 % - a market takes no more of a stake than the
+  // network's own games can (5 % node fee + up to 5 % donation)
+  if (t.nodeFeeBps + t.donationBps > MARKET_TOTAL_FEE_BPS_MAX) return { ok: false, why: `a market's node fee and donation come to at most ${MARKET_TOTAL_FEE_BPS_MAX} bps (10 %) together; these come to ${t.nodeFeeBps + t.donationBps}` };
+  if (t.reserveBps !== undefined && t.reserveBps !== null) {
+    if (t.reserveBps !== MARKET_RESERVE_BPS) return { ok: false, why: `a market's protocol reserve is ${MARKET_RESERVE_BPS} bps (0.2 %), not ${t.reserveBps}` };
+    if (t.donationBps < t.reserveBps) return { ok: false, why: `a market's protocol reserve (${t.reserveBps} bps) is part of its donation (${t.donationBps} bps)` };
+  }
+  if (typeof t.question !== 'string' || t.question.length < 1 || t.question.length > 256) return { ok: false, why: 'a market asks its question in 1 to 256 characters' };
+  if (typeof t.resolveAfterCloseMs !== 'bigint' || t.resolveAfterCloseMs < 0n || t.resolveAfterCloseMs > MARKET_RESOLVE_MAX_MS) return { ok: false, why: 'a market resolves 0 to 30 days after its entry close' };
+  if (typeof t.deadlineAfterResolveMs !== 'bigint' || t.deadlineAfterResolveMs < MARKET_DEADLINE_MIN_MS || t.deadlineAfterResolveMs > MARKET_DEADLINE_MAX_MS) return { ok: false, why: 'a market gives its attestors 1 minute to 7 days after its resolution time' };
+  if (typeof t.sourceRule !== 'string' || t.sourceRule.length < 1 || t.sourceRule.length > 1024) return { ok: false, why: 'a market names the rule its attestors read the outcome by, in 1 to 1024 characters' };
+  return { ok: true };
+}
+
+/** Is this manifest's result attested - no core, no run, its attestors' signed outcome (§0A.7a)? */
+const isAttested = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED;
+/**
+ * KEY-NAMED ATTESTORS NEED A BOND ON MAINNET (§0A.7a RULED 2026-11-08, kanban #1365/#1328): "on mainnet a manifest naming an unbonded attestor key is
+ * invalid". `network` the round's network name (constants.js networkOf), `bonded(keyHex)` whether that attestor key has a posted bond. Drawn
+ * attestors are seats (bonded by their census entry) and a market on a game names none: both pass. On a test network nothing is refused.
+ */
+function attestorsBondedFor(manifest, network, bonded = () => false) {
+  if (network !== 'mainnet' || !isAttested(manifest) || isDrawnAttest(manifest)) return { ok: true };
+  const keys = (manifest.attestors || []).map((k) => Array.from(k, (b) => b.toString(16).padStart(2, '0')).join(''));
+  const unbonded = keys.filter((k) => !bonded(k));
+  return unbonded.length ? { ok: false, why: `on mainnet an attested game's attestor keys each post a bond (§0A.7a): ${unbonded.length} of ${keys.length} of game "${manifest.gameName}" post none` } : { ok: true };
+}
+/**
+ * IS THIS A HEAD-TO-HEAD GAME (2026-10-09)? Each player commits a hidden move at entry and reveals
+ * it after entry close; the round's nodes decide every entry's result from all the reveals together, with the game's
+ * decide adapter - named in cores[] by its hash like a replay core, so a node installs and checks it the same way. No
+ * run (run_ticks_max 0); paid by the rank curve with the game's min_score (head-to-head.js maps win/draw/loss onto it).
+ */
+const isHeadToHead = (m) => !!m && m.resultType === RESULT_TYPE.HEAD_TO_HEAD;
+/** A head-to-head game seats 2 to 16 players, offers 2 to 32 moves, and gives its reveals 10 s to 1 h after entry close. */
+const H2H_PLAYERS_MAX = 16;
+const H2H_MOVES_MAX = 32;
+const H2H_REVEAL_MIN_MS = 10000n;
+const H2H_REVEAL_MAX_MS = 3600000n;
+/** What the engine scores a head-to-head win and a draw: a win qualifies (min_score), a draw keeps its stake (§18). */
+const H2H_WIN_SCORE = 2;
+const H2H_DRAW_SCORE = 1;
+
+const MANIFEST_SIGNATURE_BYTES = 64;
+const NO_PARENT = new Uint8Array(32);
+
+const manIs32 = (b) => b instanceof Uint8Array && b.length === 32;
+const manSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const manIsZero = (b) => b.every((x) => x === 0);
+const manCompare32 = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+const manNameOf = (v, r) => Object.keys(r).find((k) => r[k] === v);
+
+/**
+ * THE BYTES THE DEVELOPER SIGNS. Cores in hash order, each core's configs in hash order, clients in hash order: the
+ * encoder asserts the order rather than sorting, so a manifest has one encoding.
+ */
+function encodeManifestBody(m) {
+  if (typeof m.gameName !== 'string' || m.gameName.length < 1 || m.gameName.length > 64) throw new Error('a game names itself in 1 to 64 characters');
+  if (!manIs32(m.gameDevPubkey)) throw new Error('a game names a 32-byte developer key');
+  if (!Number.isInteger(m.version) || m.version < 1) throw new Error('a manifest version is 1 or more');
+  if (!manIs32(m.parentManifestId)) throw new Error('a manifest names a 32-byte parent (zeros for the first)');
+  if (!manNameOf(m.resultType, RESULT_TYPE)) throw new Error(`result type ${m.resultType} is not one this engine has (REPLAY, ATTESTED, HEAD_TO_HEAD)`);
+  if (isAttested(m)) {
+    // AN ATTESTED GAME HAS NO CORE AND NO RUN (§0A.7a): the replay fields are written empty, so a reader of them finds
+    // nothing to replay, and its payout rule is pari-mutuel
+    if (!Array.isArray(m.cores) || m.cores.length !== 0) throw new Error('an attested game names no core: nothing of it is replayed');
+    if (m.runTicksMax !== 0) throw new Error('an attested game has no run: run_ticks_max is 0');
+    if (m.payoutRule !== PAYOUT_RULE.PARI_MUTUEL) throw new Error('an attested game pays by the pari-mutuel rule (§0A.7a)');
+    if (m.rankNumerator !== 0 || m.rankDenominator !== 0 || m.minScore !== 0) throw new Error('an attested game has no rank curve and no score: they are 0');
+    if (!Array.isArray(m.outcomes) || m.outcomes.length < 2 || m.outcomes.length > OUTCOMES_MAX
+        || !m.outcomes.every((o) => typeof o === 'string' && o.length >= 1 && o.length <= 64))
+      throw new Error(`an attested game names 2 to ${OUTCOMES_MAX} outcomes, each 1 to 64 characters`);
+    if (new Set(m.outcomes).size !== m.outcomes.length) throw new Error('an attested game names each outcome once');
+    // A MARKET ON A GAME (feature 6) NAMES NO ATTESTOR: its outcome is its source round's signed result, so the
+    // fields are written empty and nothing an attestor signs can decide it; every other attested game names 1 to 16, as before
+    const onGame = m.gameSource !== undefined && m.gameSource !== null;
+    if (m.attestDraw !== undefined && m.attestDraw !== null) { const f = attestDrawFits(m.attestDraw, m); if (!f.ok) throw new Error(f.why); }
+    else if (onGame) {
+      if (!Array.isArray(m.attestors) || m.attestors.length !== 0 || m.attestThreshold !== 0)
+        throw new Error('a market on a game names no attestors and a threshold of 0: its outcome is its source round\'s signed result');
+    } else {
+      if (!Array.isArray(m.attestors) || m.attestors.length < 1 || m.attestors.length > ATTESTORS_MAX || !m.attestors.every(manIs32))
+        throw new Error(`an attested game names 1 to ${ATTESTORS_MAX} attestor keys of 32 bytes`);
+      if (!Number.isInteger(m.attestThreshold) || m.attestThreshold < 1 || m.attestThreshold > m.attestors.length)
+        throw new Error(`an attested game's threshold is 1 to its ${m.attestors.length} attestor(s)`);
+      // MORE THAN HALF (§0A.7a RULED 2026-11-07, kanban #1292/#1328): with k > n/2 two standing outcomes always share a key, so a
+      // contradiction names its signer; a manifest at or under half is invalid
+      if (2 * m.attestThreshold <= m.attestors.length)
+        throw new Error(`an attested game's threshold is more than half of its attestors: ${m.attestThreshold} of ${m.attestors.length} is not (§0A.7a)`);
+    }
+    if (m.source !== undefined && m.source !== null) { const f = marketSourceFits(m.source, m); if (!f.ok) throw new Error(f.why); }
+    if (m.backupAttestors !== undefined && m.backupAttestors !== null) { const f = backupAttestorsFit(m.backupAttestors, m); if (!f.ok) throw new Error(f.why); }
+    if (m.marketTerms !== undefined && m.marketTerms !== null) { const f = marketTermsFit(m.marketTerms); if (!f.ok) throw new Error(f.why); }
+    if (m.template !== undefined && m.template !== null) { const f = marketTemplateFits(m.template, m); if (!f.ok) throw new Error(f.why); }
+    if (onGame) { const f = gameSourceFits(m.gameSource, m); if (!f.ok) throw new Error(f.why); }
+    if (m.scalar !== undefined && m.scalar !== null) { const f = scalarFits(m.scalar, m); if (!f.ok) throw new Error(f.why); }
+  } else if (isHeadToHead(m)) {
+    // A HEAD-TO-HEAD GAME HAS ONE DECIDE ADAPTER AND NO RUN: its core is the adapter, named by hash with its configs
+    if (!Array.isArray(m.cores) || m.cores.length !== 1) throw new Error('a head-to-head game names exactly one core: its decide adapter');
+    const c = m.cores[0];
+    if (!manIs32(c.hash) || !Array.isArray(c.configs) || c.configs.length < 1 || !c.configs.every(manIs32))
+      throw new Error('a head-to-head game\'s decide adapter is named by its 32-byte hash with at least one 32-byte config');
+    if (m.runTicksMax !== 0) throw new Error('a head-to-head game has no run: run_ticks_max is 0');
+    if (m.payoutRule !== PAYOUT_RULE.RANK_CURVE) throw new Error('a head-to-head game pays by the rank curve');
+    if (!Number.isInteger(m.rankNumerator) || !Number.isInteger(m.rankDenominator) || m.rankDenominator < 1
+        || m.rankNumerator < 1 || m.rankNumerator >= m.rankDenominator || m.rankDenominator > 255)
+      throw new Error('the rank curve is a numerator below its denominator, both 1 to 255');
+    if (m.minScore !== H2H_WIN_SCORE) throw new Error(`a head-to-head game's min_score is ${H2H_WIN_SCORE}: a win scores ${H2H_WIN_SCORE}, a draw ${H2H_DRAW_SCORE} (head-to-head.js)`);
+    if (!Number.isInteger(m.players) || m.players < 2 || m.players > H2H_PLAYERS_MAX) throw new Error(`a head-to-head game seats 2 to ${H2H_PLAYERS_MAX} players`);
+    if (!Number.isInteger(m.moveCount) || m.moveCount < 2 || m.moveCount > H2H_MOVES_MAX) throw new Error(`a head-to-head game offers 2 to ${H2H_MOVES_MAX} moves`);
+    if (typeof m.revealWindowMs !== 'bigint' || m.revealWindowMs < H2H_REVEAL_MIN_MS || m.revealWindowMs > H2H_REVEAL_MAX_MS)
+      throw new Error(`a head-to-head game's reveal window is ${H2H_REVEAL_MIN_MS} to ${H2H_REVEAL_MAX_MS} ms`);
+  } else {
+    if (!Array.isArray(m.cores) || m.cores.length < 1) throw new Error('a game names at least one core');
+    for (const c of m.cores) {
+      if (!manIs32(c.hash)) throw new Error('a core is named by its 32-byte hash');
+      if (!Array.isArray(c.configs) || c.configs.length < 1 || !c.configs.every(manIs32)) throw new Error(`core ${toHex(c.hash).slice(0, 16)} names no 32-byte config`);
+    }
+    if (!Number.isInteger(m.runTicksMax) || m.runTicksMax < 1 || m.runTicksMax > 65535) throw new Error('run_ticks_max is 1 to 65535 ticks (a contract\'s blockTicks is a u16)');
+    if (m.payoutRule !== PAYOUT_RULE.RANK_CURVE && m.payoutRule !== PAYOUT_RULE.TOP_SPLIT)
+      throw new Error(`a replayed game pays by the rank curve or a top split; payout rule ${m.payoutRule} is not one of the engine's for it (§0A.5)`);
+    // A TOP SPLIT STILL NAMES A CURVE: the round contract carries numerator and denominator and a round must
+    // match its game's (roundFitsManifest), so the fields keep their rule - the table ignores them under a split
+    if (!Number.isInteger(m.rankNumerator) || !Number.isInteger(m.rankDenominator) || m.rankDenominator < 1
+        || m.rankNumerator < 1 || m.rankNumerator >= m.rankDenominator || m.rankDenominator > 255)
+      throw new Error('the rank curve is a numerator below its denominator, both 1 to 255');
+    if (!Number.isInteger(m.minScore) || m.minScore < 0) throw new Error('min_score is a whole number of score units');
+  }
+  if (typeof m.roundPeriodMs !== 'bigint') throw new Error('round_period is a BigInt of milliseconds');
+  if (!isAttested(m) && m.template !== undefined && m.template !== null) throw new Error('only an attested game is a market template: its rounds ask a question its attestors answer');
+  if (!isAttested(m) && m.gameSource !== undefined && m.gameSource !== null) throw new Error('only an attested game is a market on a game: its outcome is read, not played');
+  if (!isAttested(m) && m.scalar !== undefined && m.scalar !== null) throw new Error('only an attested game is a scalar market: its value is attested, not played');
+  if (!manNameOf(m.payoutRule, PAYOUT_RULE)) throw new Error(`payout rule ${m.payoutRule} is not one of the engine's (§0A.5)`);
+  if (!Array.isArray(m.clients) || !m.clients.every(manIs32)) throw new Error('a client is named by its 32-byte hash');
+  if (!manIs32(m.gameDonationSetId)) throw new Error('a game names its donation set by its 32-byte id');
+  if (m.requiredProtocolVersion !== undefined && m.requiredProtocolVersion !== null
+      && (!Number.isInteger(m.requiredProtocolVersion) || m.requiredProtocolVersion < 1 || m.requiredProtocolVersion > 65535))
+    throw new Error('a required protocol version is 1 to 65535');
+  // A TOP SPLIT'S SHARES, ITS VERSION, AND NOTHING OF EITHER ON ANY OTHER RULE
+  if (m.payoutRule === PAYOUT_RULE.TOP_SPLIT) {
+    const fit = payoutSharesFit(m.payoutShares);
+    if (!fit.ok) throw new Error(fit.why);
+    if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TOP_SPLIT_VERSION))
+      throw new Error(`a game paid by a top split requires protocol version ${protocolVersionName(TOP_SPLIT_VERSION)} or later (#349), so no node that cannot pay it is seated for it`);
+  } else if (m.payoutShares !== undefined && m.payoutShares !== null) {
+    throw new Error('only a game paid by a top split (payout rule TOP_SPLIT) names payout shares');
+  }
+  // ITS ITEMS: any game may sell items, from version 10 - checked, never sorted here (the order is in the hash)
+  if (m.items !== undefined && m.items !== null) { const f = itemsFit(m.items, m); if (!f.ok) throw new Error(f.why); }
+  // ITS INFO AND DUTY TEMPLATE (§25A.2, §25A.4, kanban #3966): any game may name them, from version 40
+  if (m.info !== undefined && m.info !== null) { const f = infoFits(m.info, m); if (!f.ok) throw new Error(f.why); }
+  if (m.duty !== undefined && m.duty !== null) { const f = dutyFits(m.duty, m); if (!f.ok) throw new Error(f.why); }
+  if (m.roundFacts !== undefined && m.roundFacts !== null) { const f = factsFits(m.roundFacts, m); if (!f.ok) throw new Error(f.why); }
+
+  const w = new Writer();
+  w.u8(TYPE_GAME_MANIFEST);
+  w.u16(PROTOCOL_VERSION);
+  w.str(m.gameName);
+  w.bytes32(m.gameDevPubkey);
+  w.u32(m.version);
+  w.bytes32(m.parentManifestId);
+  w.u8(m.resultType);
+  w.vec(m.cores, (c, ww) => { ww.bytes32(c.hash); ww.vec(c.configs, (h, w3) => w3.bytes32(h), { sortedBy: manCompare32 }); },
+    { sortedBy: (a, b) => manCompare32(a.hash, b.hash) });
+  w.u16(m.runTicksMax);
+  w.u64(m.roundPeriodMs);
+  w.u8(m.payoutRule);
+  w.u8(m.rankNumerator);
+  w.u8(m.rankDenominator);
+  w.u32(m.minScore);
+  w.vec(m.clients, (h, ww) => ww.bytes32(h), { sortedBy: manCompare32 });
+  w.bytes32(m.gameDonationSetId);
+  // AN ATTESTED GAME'S OWN TERMS, AFTER EVERYTHING A REPLAYED GAME WRITES: every REPLAY manifest keeps its bytes and its id
+  if (isAttested(m)) {
+    w.vec(m.outcomes, (o, ww) => ww.str(o));
+    w.vec(m.attestors, (k, ww) => ww.bytes32(k), { sortedBy: manCompare32 });
+    w.u8(m.attestThreshold);
+    // ITS MARKET TERMS, after a marker and only when it names them: every attested manifest before keeps its bytes
+    if (m.marketTerms) {
+      const t = m.marketTerms;
+      w.u8(MARKET_TERMS_MARKER); w.u16(t.nodeFeeBps); w.u16(t.donationBps); w.str(t.question);
+      w.u64(t.resolveAfterCloseMs); w.u64(t.deadlineAfterResolveMs); w.str(t.sourceRule);
+    }
+    // ITS TEMPLATE (feature 5), after its own marker and only when it is one: every attested manifest before keeps its bytes
+    if (m.template) {
+      const t = m.template;
+      w.u8(TEMPLATE_MARKER); w.str(t.category); w.u8(t.maxOutcomes); w.u64(t.resolveWithinMs);
+    }
+    // ITS GAME SOURCE (feature 6), after its own marker and only when it is a market on a game: every attested
+    // manifest before keeps its bytes
+    if (m.gameSource) {
+      const g = m.gameSource;
+      w.u8(GAME_SOURCE_MARKER); w.bytes32(g.sourceGameId); w.u8(g.sourceKind); w.vec(g.mapping, (x, ww) => ww.u8(x));
+    }
+    // ITS SCALAR (feature 8), after its own marker and only when it is one: every attested manifest before keeps its bytes
+    if (m.scalar) {
+      const sc = m.scalar;
+      w.u8(SCALAR_MARKER); w.i64(sc.low); w.i64(sc.high); w.str(sc.unit);
+    }
+    // ITS PROTOCOL RESERVE, after its own marker and only when its terms name one: every manifest before keeps its bytes
+    if (m.marketTerms && m.marketTerms.reserveBps) { w.u8(MARKET_RESERVE_MARKER); w.u16(m.marketTerms.reserveBps); }
+    // ITS ATTESTOR DRAW (#630), after its own marker and only when it names one: every attested manifest before keeps its bytes
+    if (m.attestDraw) { w.u8(ATTEST_DRAW_MARKER); w.u8(m.attestDraw.count); w.u8(m.attestDraw.threshold); }
+    // ITS SOURCE (#920), after its own marker and only when it names one: every manifest before keeps its bytes
+    if (m.source) writeMarketSource(w, m.source);
+    // ITS BACKUP ATTESTORS (#1328), after their own marker and only when it names them: every manifest before keeps its bytes
+    if (m.backupAttestors) { w.u8(BACKUP_ATTESTORS_MARKER); w.vec(m.backupAttestors.attestors, (x, ww) => ww.bytes32(x), { sortedBy: manCompare32 }); w.u8(m.backupAttestors.threshold); }
+  }
+  // A HEAD-TO-HEAD GAME'S OWN TERMS, likewise after everything else: no other manifest's bytes move
+  if (isHeadToHead(m)) {
+    w.u8(m.players);
+    w.u8(m.moveCount);
+    w.u64(m.revealWindowMs);
+  }
+  // A TOP SPLIT'S SHARES, after their marker and only under that rule: no manifest before it moves
+  if (m.payoutRule === PAYOUT_RULE.TOP_SPLIT) { w.u8(PAYOUT_SHARES_MARKER); w.vec(m.payoutShares, (x, ww) => ww.u16(x)); }
+  // ITS ITEMS, after their marker and only when it sells some: no manifest before it moves
+  if (m.items) writeItems(w, m.items);
+  // ITS INFO, THEN ITS DUTY TEMPLATE, each after its marker and only when named: no manifest before them moves
+  if (m.info) writeInfo(w, m.info);
+  if (m.duty) writeDuty(w, m.duty);
+  if (m.roundFacts) writeFacts(w, m.roundFacts);
+  // THE REQUIRED PROTOCOL VERSION, LAST AND ONLY WHEN NAMED: no manifest before it moves
+  if (m.requiredProtocolVersion) { w.u8(REQUIRED_VERSION_MARKER); w.u16(m.requiredProtocolVersion); }
+  return w.finish();
+}
+
+function readBody(r) {
+  if (r.u8() !== TYPE_GAME_MANIFEST) throw new Error('not a game manifest');
+  const version = r.u16();
+  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${PROTOCOL_VERSION}`);
+  const body = {
+    gameName: r.str(),
+    gameDevPubkey: r.bytes32(),
+    version: r.u32(),
+    parentManifestId: r.bytes32(),
+    resultType: r.u8(),
+    cores: r.vec((rr) => ({ hash: rr.bytes32(), configs: rr.vec((r3) => r3.bytes32()) })),
+    runTicksMax: r.u16(),
+    roundPeriodMs: r.u64(),
+    payoutRule: r.u8(),
+    rankNumerator: r.u8(),
+    rankDenominator: r.u8(),
+    minScore: r.u32(),
+    clients: r.vec((rr) => rr.bytes32()),
+    gameDonationSetId: r.bytes32(),
+  };
+  if (body.resultType === RESULT_TYPE.ATTESTED) {
+    body.outcomes = r.vec((rr) => rr.str());
+    body.attestors = r.vec((rr) => rr.bytes32());
+    body.attestThreshold = r.u8();
+    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === MARKET_TERMS_MARKER) {
+      r.u8();
+      body.marketTerms = { nodeFeeBps: r.u16(), donationBps: r.u16(), question: r.str(),
+        resolveAfterCloseMs: r.u64(), deadlineAfterResolveMs: r.u64(), sourceRule: r.str() };
+    }
+    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === TEMPLATE_MARKER) {
+      r.u8();
+      body.template = { category: r.str(), maxOutcomes: r.u8(), resolveWithinMs: r.u64() };
+    }
+    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === GAME_SOURCE_MARKER) {
+      r.u8();
+      body.gameSource = { sourceGameId: r.bytes32(), sourceKind: r.u8(), mapping: r.vec((rr) => rr.u8()) };
+    }
+    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === SCALAR_MARKER) {
+      r.u8();
+      body.scalar = { low: r.i64(), high: r.i64(), unit: r.str() };
+    }
+    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === MARKET_RESERVE_MARKER) {
+      r.u8();
+      if (!body.marketTerms) throw new Error('a market\'s protocol reserve is part of its terms, and this manifest names none');
+      body.marketTerms.reserveBps = r.u16();
+    }
+    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === ATTEST_DRAW_MARKER) {
+      r.u8();
+      body.attestDraw = { count: r.u8(), threshold: r.u8() };
+    }
+    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === MARKET_SOURCE_MARKER) {
+      r.u8();
+      body.source = readMarketSource(r);
+    }
+    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === BACKUP_ATTESTORS_MARKER) {
+      r.u8();
+      body.backupAttestors = { attestors: r.vec((rr) => rr.bytes32()), threshold: r.u8() };
+    }
+  }
+  if (body.resultType === RESULT_TYPE.HEAD_TO_HEAD) {
+    body.players = r.u8();
+    body.moveCount = r.u8();
+    body.revealWindowMs = r.u64();
+  }
+  // a top split's shares: its payout rule says they follow, so their marker is required, not looked for
+  if (body.resultType === RESULT_TYPE.REPLAY && body.payoutRule === PAYOUT_RULE.TOP_SPLIT) {
+    if (!(r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.u8() === PAYOUT_SHARES_MARKER))
+      throw new Error('a game paid by a top split carries its shares after their marker');
+    body.payoutShares = r.vec((rr) => rr.u16());
+  }
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === ITEMS_MARKER) {
+    r.u8();
+    body.items = readItems(r);
+  }
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === INFO_MARKER) {
+    r.u8();
+    body.info = readInfo(r);
+  }
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === DUTY_MARKER) {
+    r.u8();
+    body.duty = readDuty(r);
+  }
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === FACTS_MARKER) {
+    r.u8();
+    body.roundFacts = readFacts(r);
+  }
+  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === REQUIRED_VERSION_MARKER) {
+    r.u8();
+    body.requiredProtocolVersion = r.u16();
+  }
+  return body;
+}
+
+/** The digest the developer's key signs. */
+const manifestBodyId = (m) => taggedHash(TAG.gameManifestBody, encodeManifestBody(m));
+
+/** The manifest on the wire: its body, then the 64-byte signature. */
+function encodeManifest(m) {
+  if (!(m.signature instanceof Uint8Array) || m.signature.length !== MANIFEST_SIGNATURE_BYTES)
+    throw new Error(`a manifest carries its ${MANIFEST_SIGNATURE_BYTES}-byte signature`);
+  const body = encodeManifestBody(m);
+  const out = new Uint8Array(body.length + MANIFEST_SIGNATURE_BYTES);
+  out.set(body, 0); out.set(m.signature, body.length);
+  return out;
+}
+
+function decodeManifest(bytes) {
+  const r = new Reader(bytes);
+  const m = readBody(r);
+  m.signature = r.bytes(MANIFEST_SIGNATURE_BYTES);
+  r.end();
+  encodeManifestBody(m);                                    // bytes from anywhere are held to the encoder's rules
+  return m;
+}
+
+/** game_id = H(GameManifest): the body and its signature. */
+const gameIdOf = (m) => taggedHash(TAG.gameManifest, encodeManifest(m));
+
+/**
+ * IS THIS A GAME (§0A.3)? Its encoding stands, its developer's key signed its body, and its parent rule holds: the first
+ * manifest (version 1) names no parent; an update names one, and that parent is a manifest of the SAME key one version
+ * below. `parentOf(id)` hands back a manifest this node holds by id, or nothing - a parent it cannot see is refused,
+ * since nothing then says the update is the developer's. Answers, never throws: a manifest that is not a game is an
+ * ordinary refusal, by name.
+ */
+function manifestStands(m, { verify, parentOf = () => null } = {}) {
+  let digest, id;
+  try { digest = manifestBodyId(m); id = gameIdOf(m); }
+  catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
+  const name = `game "${m.gameName}" ${toHex(id).slice(0, 16)}`;
+  if (typeof verify !== 'function') return { ok: false, why: `${name}: no verifier to check its developer's signature` };
+  let signed = false;
+  try { signed = verify(m.signature, digest, m.gameDevPubkey) === true; } catch { signed = false; }
+  if (!signed) return { ok: false, why: `${name}: its signature is not its developer key ${toHex(m.gameDevPubkey).slice(0, 16)}'s` };
+  // A TOP SPLIT THIS BUILD CANNOT PAY IS NOT A GAME IT HOSTS: the version the game requires is one this
+  // build speaks, or none of its rounds could be read here, let alone settled by the split
+  if (m.payoutRule === PAYOUT_RULE.TOP_SPLIT && !speaksVersion(m.requiredProtocolVersion))
+    return { ok: false, why: `${name}: it pays by a top split under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  // AND A TEMPLATE WHOSE ROUNDS THIS BUILD CANNOT READ (feature 5): likewise
+  if (isTemplate(m) && !speaksVersion(m.requiredProtocolVersion))
+    return { ok: false, why: `${name}: it is a market template under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  // AND A MARKET ON A GAME WHOSE ROUNDS THIS BUILD CANNOT READ (feature 6): likewise
+  if (isGameMarket(m) && !speaksVersion(m.requiredProtocolVersion))
+    return { ok: false, why: `${name}: it is a market on a game under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  // AND A SCALAR MARKET WHOSE VALUE THIS BUILD CANNOT PAY (feature 8): likewise
+  if (isScalar(m) && !speaksVersion(m.requiredProtocolVersion))
+    return { ok: false, why: `${name}: it is a scalar market under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  // AND ITEMS THIS BUILD CANNOT SELL OR CHECK: likewise - until version 10 is spoken, no node hosts a game with items
+  if (Array.isArray(m.items) && m.items.length && !speaksVersion(m.requiredProtocolVersion))
+    return { ok: false, why: `${name}: it sells items under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  // AND INFO OR A DUTY TEMPLATE UNDER A VERSION THIS BUILD DOES NOT SPEAK (kanban #3966): likewise
+  if ((m.info || m.duty || m.roundFacts) && !speaksVersion(m.requiredProtocolVersion))
+    return { ok: false, why: `${name}: it names its info, duty template or round facts under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
+  // A TABLE GAME OF 2.0 STATES ITS SEATS PER TABLE (ruling 12031 on #3967): it is never looked up in the frozen legacy table
+  if (m.resultType === RESULT_TYPE.HEAD_TO_HEAD && Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION && !(m.roundFacts && m.roundFacts.seatsPerTable > 0))
+    return { ok: false, why: `${name}: a table game requiring protocol ${protocolVersionName(TWO_ZERO_VERSION)} or later states its seats per table (round facts)` };
+  if (m.version === 1) {
+    if (!manIsZero(m.parentManifestId)) return { ok: false, why: `${name}: version 1 names a parent; the first manifest of a game has none` };
+    return { ok: true, gameId: id, why: `${name} v1, signed by ${toHex(m.gameDevPubkey).slice(0, 16)}` };
+  }
+  if (manIsZero(m.parentManifestId)) return { ok: false, why: `${name}: version ${m.version} names no parent; an update names the manifest it replaces` };
+  const parent = parentOf(m.parentManifestId);
+  if (!parent) return { ok: false, why: `${name}: its parent ${toHex(m.parentManifestId).slice(0, 16)} is not a manifest this node holds` };
+  if (!manSame(parent.gameDevPubkey, m.gameDevPubkey))
+    return { ok: false, why: `${name}: its parent is a manifest of another developer key - not a game (§0A.3)` };
+  if (parent.version + 1 !== m.version)
+    return { ok: false, why: `${name}: version ${m.version} after a parent of version ${parent.version}` };
+  return { ok: true, gameId: id, why: `${name} v${m.version}, an update of ${toHex(m.parentManifestId).slice(0, 16)} by the same key` };
+}
+
+/**
+ * MAY THIS ROUND BE PLAYED UNDER THIS MANIFEST (§0A.3, §0A.5): it names the manifest's game, a core the manifest
+ * lists, a config the manifest lists for that core, a run no longer than run_ticks_max, the manifest's rank curve, and a
+ * min_score no lower than the manifest's (the game's floor; a round may ask more of its runs, never less).
+ */
+function roundFitsManifest(contract, m, gameId = gameIdOf(m)) {
+  const name = `game "${m.gameName}"`;
+  if (!contract || !manIs32(contract.gameId)) return { ok: false, why: 'that round names no 32-byte game' };
+  if (!manSame(contract.gameId, gameId)) return { ok: false, why: `that round names game ${toHex(contract.gameId).slice(0, 16)}, not ${name} ${toHex(gameId).slice(0, 16)}` };
+  if (m.requiredProtocolVersion && !(Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= m.requiredProtocolVersion))
+    return { ok: false, why: `${name} requires protocol version ${protocolVersionName(m.requiredProtocolVersion)}; that round runs ${Number.isInteger(contract.protocolVersion) ? protocolVersionName(contract.protocolVersion) : 'none'}` };
+  // A ROUND ASKS ITS OWN QUESTION ONLY UNDER A TEMPLATE (feature 5): every other game's question - and its outcomes,
+  // and when it resolves - is its manifest's, and a round naming its own there would show players a market nobody signed
+  const asks = contract.event !== undefined && contract.event !== null;
+  if (asks && !isTemplate(m)) return { ok: false, why: `${name} is not a market template: its question is its manifest's, and a round of it carries none of its own` };
+  // A ROUND NAMES A SOURCE ROUND ONLY UNDER A MARKET ON A GAME (feature 6): on any other game it would be a claim
+  // about an outcome nobody reads
+  const onRound = contract.sourceRoundId !== undefined && contract.sourceRoundId !== null;
+  if (onRound && !isGameMarket(m)) return { ok: false, why: `${name} is no market on a game: a round of it names no source round` };
+  // AN ATTESTED ROUND (§0A.7a) NAMES NO CORE AND NO CONFIG: both 32 zero bytes - there is nothing to replay it with
+  if (isAttested(m)) {
+    if (!manIs32(contract.simCoreHash) || !manIsZero(contract.simCoreHash) || !manIs32(contract.configHash) || !manIsZero(contract.configHash))
+      return { ok: false, why: `${name} is attested: its rounds name no core and no config (32 zero bytes each) - nothing of them is replayed` };
+    if (isTemplate(m)) {
+      const fits = eventFitsTemplate(contract, m);
+      if (!fits.ok) return fits;
+      // every bonded node hosts a market with a source, and only such a market
+      if (!!m.source !== (contract.event.allBonded === true)) return { ok: false, why: m.source ? `${name} has a source: its rounds open to every bonded node` : `${name} has no source: its rounds are hosted by the nodes that name it` };
+      return { ok: true, attested: true, template: true };
+    }
+    // A MARKET ON A GAME'S ROUND NAMES ITS SOURCE ROUND (feature 6), and is no round of a series. Whether that source
+    // fits - its game, and its start no earlier than this round's entry close - needs the source's contract: game-market.js
+    // gameMarketFitsSource, asked by a seat that holds it and again by every resolution
+    if (isGameMarket(m)) {
+      if (!onRound) return { ok: false, why: `${name} is a market on a game: each round of it names the source round whose signed result decides it, and this one names none` };
+      if (contract.seriesId !== undefined && contract.seriesId !== null)
+        return { ok: false, why: `${name}: a market on a game is published on its own, never as a round of a series (a series round's id does not hash its source)` };
+      return { ok: true, attested: true, gameMarket: true };
+    }
+    // A SCALAR MARKET'S ROUND (feature 8) is an attested round like any other: its entries pick a side (LONG 0, SHORT 1)
+    // as an index into the manifest's outcomes, and its version is held to the manifest's required one above
+    if (isScalar(m)) return { ok: true, attested: true, scalar: true };
+    return { ok: true, attested: true };
+  }
+  if (!manIs32(contract.simCoreHash)) return { ok: false, why: 'that round names no 32-byte core' };
+  const core = m.cores.find((c) => manSame(c.hash, contract.simCoreHash));
+  if (!core) return { ok: false, why: `${name} lists no core ${toHex(contract.simCoreHash).slice(0, 16)}` };
+  if (!manIs32(contract.configHash) || !core.configs.some((h) => manSame(h, contract.configHash)))
+    return { ok: false, why: `${name} lists no config ${manIs32(contract.configHash) ? toHex(contract.configHash).slice(0, 16) : '(none)'} for core ${toHex(core.hash).slice(0, 16)}` };
+  // A HEAD-TO-HEAD ROUND HAS NO RUN: its blockTicks is left as any u16 says nothing; the curve and min_score still bind
+  if (isHeadToHead(m)) {
+    if (contract.rankNumerator !== m.rankNumerator || contract.rankDenominator !== m.rankDenominator)
+      return { ok: false, why: `that round's rank curve is ${contract.rankNumerator}/${contract.rankDenominator}; ${name} pays ${m.rankNumerator}/${m.rankDenominator}` };
+    // kanban #2444: a head-to-head round's min_score is the game's exactly (H2H_WIN_SCORE), never more - a WIN scores 2, so a round
+    // asking 3 (or any u32 above) would take stakes and fees while its winner could never qualify for the loser's stake
+    if (!Number.isInteger(contract.minScore) || contract.minScore < m.minScore)
+      return { ok: false, why: `that round's min_score ${contract.minScore} is below ${name}'s ${m.minScore}` };
+    if (contract.minScore !== m.minScore)
+      return { ok: false, why: `that round's min_score ${contract.minScore} is above ${name}'s ${m.minScore}: a head-to-head win scores ${H2H_WIN_SCORE}` };
+    return { ok: true, headToHead: true };
+  }
+  if (!Number.isInteger(contract.blockTicks) || contract.blockTicks < 1 || contract.blockTicks > m.runTicksMax)
+    return { ok: false, why: `that round's run is ${contract.blockTicks} ticks; ${name} runs at most ${m.runTicksMax}` };
+  if (m.payoutRule !== PAYOUT_RULE.RANK_CURVE && m.payoutRule !== PAYOUT_RULE.TOP_SPLIT)
+    return { ok: false, why: `${name} picks payout rule ${m.payoutRule}, which is not the engine's` };
+  if (contract.rankNumerator !== m.rankNumerator || contract.rankDenominator !== m.rankDenominator)
+    return { ok: false, why: `that round's rank curve is ${contract.rankNumerator}/${contract.rankDenominator}; ${name} pays ${m.rankNumerator}/${m.rankDenominator}` };
+  if (!Number.isInteger(contract.minScore) || contract.minScore < m.minScore)
+    return { ok: false, why: `that round's min_score ${contract.minScore} is below ${name}'s ${m.minScore}` };
+  // A ROUND OF A SERIES runs on the series' grid, and the game's round_period must be that grid (or 0: it asks none)
+  if (contract.seriesId !== undefined && contract.seriesId !== null) {
+    const period = seriesPeriodFits(m);
+    if (!period.ok) return period;
+  }
+  return { ok: true };
+}
+
+/**
+ * DOES THIS ROUND'S QUESTION FIT ITS TEMPLATE (feature 5)? A round of a template MUST carry its own question
+ * (contracts.js `event`, whose shape the contract's encoding already holds: a question of 1 to 280 UTF-8 bytes, 2 to 16
+ * unique labels of 1 to 64 bytes); here, what only the template can say: no more outcomes than its `maxOutcomes`, and a
+ * resolution time from its market terms' `resolveAfterCloseMs` to its `resolveWithinMs` after the round's entry close - a
+ * question resolved before its last pick would be a pick to be copied, one resolved past the template's limit would hold the
+ * stakes longer than the template promised. And no series: a round of a series has the id H(series_id || i) (contracts.js
+ * roundId), which would not hash its question - so the question would not be the round's.
+ */
+function eventFitsTemplate(contract, m) {
+  const name = `template "${m.gameName}"`;
+  const ev = contract && contract.event;
+  if (!ev) return { ok: false, why: `${name} is a market template: each round of it asks its own question, outcomes and resolution time, and this one names none` };
+  // A SCALAR TEMPLATE'S ROUND NAMES ITS BOUNDS, inside the template's; any other template's round names none (2026.0.8)
+  if (isScalar(m)) {
+    if (!ev.scalar) return { ok: false, why: `${name} is a scalar template: each round names the bounds it is paid between, and this one names none` };
+    if (ev.scalar.low < m.scalar.low || ev.scalar.high > m.scalar.high)
+      return { ok: false, why: `that round's bounds ${ev.scalar.low}..${ev.scalar.high} ${m.scalar.unit} are outside ${name}'s ${m.scalar.low}..${m.scalar.high}` };
+  } else if (ev.scalar) return { ok: false, why: `${name} is no scalar market: its rounds name no bounds` };
+  if (contract.seriesId !== undefined && contract.seriesId !== null)
+    return { ok: false, why: `${name}: a round that asks its own question is published on its own, never as a round of a series (a series round's id does not hash its question)` };
+  if (!Array.isArray(ev.outcomes) || ev.outcomes.length < 2 || ev.outcomes.length > m.template.maxOutcomes)
+    return { ok: false, why: `that round names ${Array.isArray(ev.outcomes) ? ev.outcomes.length : 'no'} outcomes; ${name} lets a round name 2 to ${m.template.maxOutcomes}` };
+  if (typeof ev.resolveAtMs !== 'bigint' || typeof contract.entryCloseMs !== 'bigint')
+    return { ok: false, why: 'that round names no resolution time or no entry close' };
+  const earliest = contract.entryCloseMs + m.marketTerms.resolveAfterCloseMs;
+  const latest = contract.entryCloseMs + m.template.resolveWithinMs;
+  if (ev.resolveAtMs < earliest)
+    return { ok: false, why: `that round resolves at ${ev.resolveAtMs}, before ${name}'s earliest ${earliest} (${m.marketTerms.resolveAfterCloseMs} ms after its entry close)` };
+  if (ev.resolveAtMs > latest)
+    return { ok: false, why: `that round resolves at ${ev.resolveAtMs}, past ${name}'s latest ${latest} (${m.template.resolveWithinMs} ms after its entry close)` };
+  return { ok: true };
+}
+
+/**
+ * THE MARKET A ROUND PLAYS (feature 5): a round of a template reads its outcomes, its question and its resolution
+ * time from its own contract (`event`), everything else - attestors, threshold, fees, deadline, source rule - from the
+ * template; any other round reads the manifest as before (the manifest itself is answered). What is answered is a VIEW for
+ * the market's checks (attestationStands, marketTimes, marketVoided, stakeExpiryFits, the pick's range, the lobby's labels):
+ * it is never hashed or encoded - the game's id is its manifest's (gameIdOf(m)), not this.
+ */
+function marketOfRound(m, contract) {
+  if (!isTemplate(m) || !contract || !contract.event) return m;
+  const ev = contract.event;
+  return { ...m, outcomes: [...ev.outcomes],
+    marketTerms: { ...m.marketTerms, question: ev.question, resolveAfterCloseMs: ev.resolveAtMs - contract.entryCloseMs },
+    // a scalar template's round is paid between ITS bounds, in the template's unit (2026.0.8)
+    ...(isScalar(m) && ev.scalar ? { scalar: { low: ev.scalar.low, high: ev.scalar.high, unit: m.scalar.unit } } : {}),
+    event: ev };
+}
+
+/**
+ * MAY THIS GAME RUN ON A SERIES OF `periodMs` (§0A.3 round_period)? Every series of this network runs on
+ * the one 90 s grid (series.js ROUND_PERIOD_MS), so a game whose manifest names another period has no series here; one
+ * naming 0 asks no period and runs on any.
+ */
+function seriesPeriodFits(m, periodMs = ROUND_PERIOD_MS) {
+  // A MARKET'S SERIES RUNS ON ITS OWN round_period (§0A.7b.4: "Market rounds on their own 15 min period
+  // instead of the 90 s grid"), if a day holds a whole number of its rounds; the answer names it. Every other game is on
+  // the network's 90 s grid, as before: a round_period of 0 or 90 s.
+  if (m.resultType === RESULT_TYPE.ATTESTED && m.roundPeriodMs > 0n) {
+    if (86400000n % m.roundPeriodMs !== 0n) return { ok: false, why: `market "${m.gameName}" runs every ${m.roundPeriodMs} ms, and a day does not hold a whole number of those` };
+    return { ok: true, periodMs: m.roundPeriodMs };
+  }
+  if (m.roundPeriodMs === 0n || m.roundPeriodMs === BigInt(periodMs)) return { ok: true, periodMs: BigInt(periodMs) };
+  return { ok: false, why: `game "${m.gameName}" runs every ${m.roundPeriodMs} ms, and this network's series run every ${periodMs} ms` };
+}
+
+/**
+ * THE TOP SPLIT A GAME PAYS BY, as `computePayoutTable`'s `payoutShares`: a copy of its manifest's shares, or
+ * null for every other rule (§18A's curve - the table's default).
+ */
+const payoutSharesOf = (m) => (m && m.payoutRule === PAYOUT_RULE.TOP_SPLIT && Array.isArray(m.payoutShares) ? [...m.payoutShares] : null);
+
+/**
+ * THE PAYOUT RULE A ROUND'S TABLE IS COMPUTED BY, from the manifest of the game it names: one answer for the
+ * node's settlement, its standing line, its signed table and a slash proof's recomputation of F, so a TOP_SPLIT round's
+ * table is the same everywhere. `manifest`: the game's, as the caller holds it (a node: its hosted plugin) - it must be
+ * the game the round names, by id, or nothing is computed. With none: a round from TOP_SPLIT_VERSION on may be a split
+ * game's, so nothing says which rule F is - refused rather than guessed at the curve; an older round cannot be one
+ * (roundFitsManifest), so it is the curve, as it always was. Answers { ok, payoutShares } or { ok: false, why }.
+ */
+function payoutRuleForRound(contract, manifest = null) {
+  if (manifest) {
+    if (!contract || !manIs32(contract.gameId)) return { ok: false, why: 'that round names no 32-byte game, so no manifest can be its game\'s' };
+    let id;
+    try { id = gameIdOf(manifest); } catch (e) { return { ok: false, why: `that game's manifest does not encode: ${e.message}` }; }
+    if (!manSame(id, contract.gameId))
+      return { ok: false, why: `that round plays game ${toHex(contract.gameId).slice(0, 16)}, and the manifest handed in is ${toHex(id).slice(0, 16)}` };
+    return { ok: true, payoutShares: payoutSharesOf(manifest) };
+  }
+  if (contract && Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= TOP_SPLIT_VERSION)
+    return { ok: false, why: `a round of protocol version ${protocolVersionName(contract.protocolVersion)} may pay by its game's top split, and no manifest of game ${manIs32(contract.gameId) ? toHex(contract.gameId).slice(0, 16) : '(none)'} is held to say` };
+  return { ok: true, payoutShares: null };
+}
+
+// ---- arena-protocol/src/legacy-game-facts.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// WHAT A SIGNED MANIFEST OF BEFORE 2.0 DOES NOT SAY (kanban #3967, §25A.2): of the games whose rounds the network still plays, the configs
+// a game plays as one world per round (seed.js) and whether a series is one table (tableAnchorOf) - consensus facts of those game ids that no
+// manifest written before them carries, so they cannot come from the nodes. Taken once from the known-good table (known-games.js) at the 2.0
+// branch 54f1ec9da and never extended: it decides nothing about which game is shown, listed or playable (that is the census, game-listing.js,
+// and the signed manifest, game-registry.js). By game id only; no game is named.
+const LEGACY_GAME_FACTS = Object.freeze({
+  '495516ae59539661062cd72fd8716afbb378bd386297ab09b20aba0a2cd44150': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  'c693585b01cef147f311e39c304f7b40f99774afc032f58db35ef8094cfa78dc': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  'a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea': Object.freeze({ seatsPerTable: true }),
+  '90f462c823bdd382dce3a72c2bf25999575d727e8ea81459b8b4dce80b63339c': Object.freeze({ seatsPerTable: true }),
+  '13699356aae534eeb753de4d441dc223698f429f25aeb30ea3e25f4b4e24993e': Object.freeze({ seatsPerTable: true }),
+  '62a940ae282fe143b65802e2a36a1dd46618738fb55c12ab1f77e5955637573e': Object.freeze({ seatsPerTable: true }),
+  '6bd6c0d1dbbd3a082c509576c6cc8b7d5e1cd3c9d7a739f12875101727aa6459': Object.freeze({ seatsPerTable: true }),
+  '1e13b8e3eaffe11884b1a80fa4b004d90c56f136f4c208311ac4ebf1dfda79ff': Object.freeze({ seatsPerTable: true }),
+  '045c0d33570f564a5b1a1fa08774e580bce44f9877204d4423703a67920c94da': Object.freeze({ seatsPerTable: true }),
+  'e3e5752cf61d753fa790fe86d4c4cc830555d344dc69faa48beb7abd148f4493': Object.freeze({ seatsPerTable: true }),
+  'b8b88e233baac6671c8ac6da8193f816d7f552423a3888b184018b7b49839651': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  '76f505108cfdb664e7f390c2a9390ad21ddb85d46966743695b02be3242bc93b': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  '09bfe97a6a2b640b69ee9f4a175d25e091ee7229e536f1f3e1adc431f60afb1b': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  'd325744b4a6b7351a8ba28ae235ef7f72e843eeac6ce5e05d65374aed77f8659': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  'bb29d4291673b4bd019216bc8da4d749ef3996e6184aa5d1f68a4feea3b0ed8c': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  'b6f824f777b069a02c56569162440ca935f780b2aef21038c939e24be7d668a6': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
 });
+
+// ---- arena-protocol/src/game-listing.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// LISTED OR UNLISTED, FROM THE CHAIN CENSUS (§25A.2; kanban #3924 step 2, #3967): "A game is listed when the chain census shows it hosted
+// (`hostedGames` in the bonded advertisements) by at least 7 nodes holding together at least 34 % of the census's bonded capital at the census
+// height the page verified. Both numbers are code constants of the client and the duty rule. Nobody approves a game: operators list it by
+// hosting it." It replaces the compiled known-good table: no list in the page decides what is shown or playable.
+//
+// A node is a node key: a census row is one bond output, so one operator's several outputs are one node and their bonds are summed once
+// (as census-health.js counts nodes). The capital is every row's bond, in every role.
+
+
+const GAME_LISTED_MIN_NODES = 7;
+const GAME_LISTED_MIN_BPS = 3400n;
+
+const listKeyOf = (e, i) => {
+  const pk = e && (e.pubkey || (e.advert && e.advert.nodePubkey));
+  return pk ? (typeof pk === 'string' ? pk.toLowerCase() : toHex(pk)) : `row:${i}`;
+};
+const listHexOf = (g) => (g instanceof Uint8Array ? toHex(g) : String(g || '').toLowerCase());
+
+/**
+ * THE GAMES THE CENSUS LISTS: `entries` the verified census rows ({ pubkey, bondSats, hostedGames }). Answers a Map game id (hex) ->
+ * { listed, nodes, bps, why } for every game some node hosts; a game no node hosts is not in it (unlisted, hosted by none).
+ */
+function censusListing(entries) {
+  const bondOf = new Map(), hostsOf = new Map();
+  (entries || []).forEach((e, i) => {
+    const k = listKeyOf(e, i);
+    bondOf.set(k, (bondOf.get(k) || 0n) + BigInt((e && e.bondSats) || 0n));
+    if (!hostsOf.has(k)) hostsOf.set(k, new Set());
+    for (const g of (e && Array.isArray(e.hostedGames) ? e.hostedGames : [])) hostsOf.get(k).add(listHexOf(g));
+  });
+  const total = [...bondOf.values()].reduce((t, b) => t + b, 0n);
+  const byGame = new Map();
+  for (const [k, games] of hostsOf) for (const g of games) {
+    const got = byGame.get(g) || { nodes: 0, bonded: 0n };
+    got.nodes += 1; got.bonded += bondOf.get(k);
+    byGame.set(g, got);
+  }
+  const out = new Map();
+  for (const [g, { nodes, bonded }] of byGame) {
+    const bps = total > 0n ? (bonded * 10000n) / total : 0n;
+    const listed = nodes >= GAME_LISTED_MIN_NODES && bps >= GAME_LISTED_MIN_BPS;
+    out.set(g, { listed, nodes, bps: Number(bps), why: `hosted by ${nodes} node${nodes === 1 ? '' : 's'} with ${(Number(bps) / 100).toFixed(2)} % of the bonded capital: `
+      + (listed ? 'listed' : `unlisted (listed from ${GAME_LISTED_MIN_NODES} nodes and ${Number(GAME_LISTED_MIN_BPS) / 100} %)`) });
+  }
+  return out;
+}
+
+/** One game's listing in the census `entries`: { listed, nodes, bps, why }; a game no node hosts is unlisted with 0 nodes. */
+function gameListing(entries, gameId) {
+  const got = censusListing(entries).get(listHexOf(gameId));
+  return got || { listed: false, nodes: 0, bps: 0, why: 'hosted by no node of the census: unlisted' };
+}
+
+// ---- arena-protocol/src/game-registry.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE GAMES THIS PAGE HOLDS, FROM THE SIGNED MANIFESTS THE NODES SERVED (§25A.2; kanban #3967). "Everything a round needs comes from the
+// signed manifest the nodes serve: cores, configs, ... donation set, attestor keys and threshold, fee, terms, period. The page keeps no
+// second copy." A manifest is held here only after its developer's signature was checked against the id it hashes to (games.js fetchGames,
+// or a node's own hosted plugin); what a round needs of its game is read from that entry, never from a compiled table. The configs a game
+// plays as one world and a series being one table are facts no manifest of before 2.0 carries: legacy-game-facts.js, by id.
+//
+// LISTED OR UNLISTED (game-listing.js) is read at the time it is asked, from the census the page verified last (`setListingCensus`):
+// a census verified later can list a game the page already holds.
+
+
+
+
+
+
+const regHeld = new Map();
+let regCensusSource = () => null;
+
+/** The census listing is read from: `fn()` answers { entries } (the newest verified census) or null. */
+function setListingCensus(fn) { regCensusSource = typeof fn === 'function' ? fn : () => null; }
+
+/** The entry a manifest makes - the shape every reader of a game's facts takes (name, cores, configs, attested terms, fee, period). */
+function entryOfManifest(m) {
+  const id = toHex(gameIdOf(m));
+  // a 2.0 manifest (protocol 40 or later) states its round facts and is never looked up in the frozen legacy table (ruling 12031 on #3967)
+  const twoZero = Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TWO_ZERO_VERSION;
+  const legacy = twoZero ? (m.roundFacts ? { sharedWorld: m.roundFacts.sharedWorld.map(toHex), seatsPerTable: m.roundFacts.seatsPerTable > 0 } : {}) : (LEGACY_GAME_FACTS[id] || {});
+  const e = { id, name: m.gameName, devKey: toHex(m.gameDevPubkey), manifest: m,
+    cores: Object.fromEntries(m.cores.map((c) => [toHex(c.hash), c.configs.map(toHex)])),
+    sharedWorld: [...(legacy.sharedWorld || [])], seatsPerTable: legacy.seatsPerTable === true,
+    gameDonationSetId: toHex(m.gameDonationSetId),
+    ...(m.requiredProtocolVersion ? { requiredProtocolVersion: m.requiredProtocolVersion } : {}) };
+  if (isAttested(m)) {
+    e.attested = { outcomes: [...m.outcomes], attestors: m.attestors.map(toHex), threshold: m.attestThreshold, devKey: e.devKey,
+      ...(m.attestDraw ? { attestDraw: { ...m.attestDraw } } : {}) };
+    if (m.marketTerms) {
+      e.fee = { nodeBps: m.marketTerms.nodeFeeBps, donationBps: m.marketTerms.donationBps, ...(m.marketTerms.reserveBps ? { reserveBps: m.marketTerms.reserveBps } : {}) };
+      e.terms = { resolveAfterCloseMs: m.marketTerms.resolveAfterCloseMs, deadlineAfterResolveMs: m.marketTerms.deadlineAfterResolveMs };
+    }
+    if (m.roundPeriodMs > 0n) e.periodMs = m.roundPeriodMs;
+  }
+  return Object.freeze(e);
+}
+
+/** Hold a manifest whose developer signature the caller checked (decoded, or its hex). Answers its entry. */
+function holdManifest(manifest) {
+  const m = typeof manifest === 'string' ? decodeManifest(fromHex(manifest)) : manifest;
+  const e = entryOfManifest(m);
+  if (!regHeld.has(e.id)) regHeld.set(e.id, e);
+  return regHeld.get(e.id);
+}
+
+/** The held entry of a game id (bytes or hex), or null. */
+function heldGame(gameId) {
+  const id = gameId instanceof Uint8Array ? (gameId.length === 32 ? toHex(gameId) : null) : String(gameId || '').toLowerCase();
+  return id ? regHeld.get(id) || null : null;
+}
+
+/** Whether the census verified last lists the game: { listed, nodes, bps, why }; no census verified yet: listed false, `noCensus`. */
+function listingOf(gameId, census = regCensusSource()) {
+  if (!census || !Array.isArray(census.entries)) return { listed: false, nodes: 0, bps: 0, noCensus: true, why: 'no census verified yet: the game counts as unlisted' };
+  return gameListing(census.entries, gameId);
+}
+
+/** Every held entry (tests, the page's tiles). */
+const heldGames = () => [...regHeld.values()];
+/** Forget every held manifest (a test's fresh start). */
+function clearHeldGames() { regHeld.clear(); regCensusSource = () => null; }
 
 // ---- arena-protocol/src/known-game.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -12569,58 +13456,81 @@ const KNOWN_GOOD_GAMES = Object.freeze({
 
 
 
-const isGameBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
 
-/** The configs (hex) the round's game shares one world under, as this client knows the game - none for a game it does not. */
+// FROM 2.0 (§25A.2, kanban #3967) NO COMPILED TABLE: a game is the signed manifest a node served (game-registry.js holds it once its
+// developer's signature stood), LISTED when the verified census shows it hosted by enough nodes and capital (game-listing.js), and an
+// UNLISTED one takes a stake only after the player's explicit confirmation (§0A.6) - every game type, not only a market. A game whose
+// manifest no node served is refused: nothing says what decides it.
+const isGameBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
+const kgEntry = (gameId) => (isGameBytes32(gameId) ? heldGame(gameId) : null);
+
+// THE ROUND FACTS OF A GAME (kanban #3970, ruling 12031 on #3967): the held manifest's entry (game-registry.js entryOfManifest - a 2.0
+// manifest's signed round facts, a legacy one's frozen table entry), and only for a game whose manifest is not held here the frozen legacy
+// table by id, as before
+const factsOf = (gameId) => {
+  if (!isGameBytes32(gameId)) return null;
+  const held = heldGame(gameId);
+  if (held) return { sharedWorld: held.sharedWorld, seatsPerTable: held.seatsPerTable === true };
+  return LEGACY_GAME_FACTS[toHex(gameId)] || null;
+};
+
+/** The configs (hex) the round's game shares one world under - its manifest's round facts (factsOf), none for a game that names none. */
 function sharedWorldOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  return game && Array.isArray(game.sharedWorld) ? [...game.sharedWorld] : [];
+  const f = factsOf(gameId);
+  return f && Array.isArray(f.sharedWorld) ? [...f.sharedWorld] : [];
 }
 
-/** The id of the game dev's donation set its manifest names (§0A.8), as this client knows the game - or null. */
+/** The id of the game dev's donation set its manifest names (§0A.8), as the manifest this page holds says - or null. */
 function gameDonationSetIdOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  const game = kgEntry(gameId);
   return game && typeof game.gameDonationSetId === 'string' ? game.gameDonationSetId : null;
 }
 
 /**
- * THE MARKET THIS CLIENT PINS FOR A GAME (§0A.7a): an attested game's outcomes, attestor keys (hex),
- * threshold, developer key and the networks it is pinned for - or null for a game it does not pin, or one that is not attested.
+ * THE MARKET A HELD MANIFEST NAMES (§0A.7a): an attested game's outcomes, attestor keys (hex), threshold and developer key, `known` when
+ * the census lists it - or null for a game whose manifest this page does not hold, or one that is not attested.
  */
 function marketOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  return game && game.attested ? { gameId: toHex(gameId), name: game.name, known: true, ...game.attested } : null;
+  const game = kgEntry(gameId);
+  return game && game.attested ? { gameId: toHex(gameId), name: game.name, known: listingOf(gameId).listed === true, ...game.attested } : null;
 }
 
 const isZero32 = (b) => isGameBytes32(b) && b.every((x) => x === 0);
 
-// `networkId`: the round's network - a pinned market is good only on the networks it is pinned for. `confirmed`: game ids
-// (hex) of ATTESTED games the player confirmed a second time on this page (§0A.6) - an unpinned market is let through only
-// then, and only with no core and no config (there is nothing of it to run).
-function gameIsKnownGood(gameId, simCoreHash, configHash, { networkId = null, confirmed = null, protocolVersion } = {}) {
+// `confirmed`: game ids (hex) the player confirmed a second time on this page (§0A.6) - an unlisted game is let through only then.
+// `networkId` is no longer read: the census that lists a game is its network's.
+function gameIsKnownGood(gameId, simCoreHash, configHash, { confirmed = null, protocolVersion, listing = null } = {}) {
   if (!isGameBytes32(gameId)) return { ok: false, why: 'that round names no 32-byte game, so nothing says which game decides it' };
-  const game = KNOWN_GOOD_GAMES[toHex(gameId)];
-  // THE VERSION THE GAME REQUIRES (manifest.js REQUIRED_VERSION_MARKER): this build must speak it, and the
-  // round must run it or a later one. A pinned game that requires none passes as before.
-  if (game && game.requiredProtocolVersion) {
+  const game = heldGame(gameId);
+  // A MARKET THE PLAYER CONFIRMED WHOSE MANIFEST ONLY ITS SEAT SERVED (market.js marketForRound): let through as before, with nothing to run
+  if (!game && confirmed && confirmed.has && confirmed.has(toHex(gameId))) {
+    if (!isZero32(simCoreHash) || (configHash !== undefined && !isZero32(configHash)))
+      return { ok: false, why: 'that round names a core or a config, and its game is a market: a market has nothing to run (§0A.7a)' };
+    return { ok: true, game: 'an unlisted market the player confirmed', confirmed: true };
+  }
+  if (!game)
+    return { ok: false, why: `that round plays game ${toHex(gameId).slice(0, 16)}..., whose signed manifest no node served this page: `
+      + 'nothing says what decides it, so a paying round on it is refused (§5, §25A.2)' };
+  // THE VERSION THE GAME REQUIRES (manifest.js REQUIRED_VERSION_MARKER): this build must speak it, and the round must run it or a later one
+  if (game.requiredProtocolVersion) {
     if (!speaksVersion(game.requiredProtocolVersion))
       return { ok: false, why: `${game.name} requires protocol version ${protocolVersionName(game.requiredProtocolVersion)}, which this client does not speak: update the page` };
     if (!(Number.isInteger(protocolVersion) && protocolVersion >= game.requiredProtocolVersion))
       return { ok: false, why: `${game.name} requires protocol version ${protocolVersionName(game.requiredProtocolVersion)}; that round runs ${Number.isInteger(protocolVersion) ? protocolVersionName(protocolVersion) : 'none'}` };
   }
-  // A MARKET (§0A.7a): no core, no config; pinned for this network, or confirmed twice by the player
-  if ((game && game.attested) || (!game && confirmed && confirmed.has && confirmed.has(toHex(gameId)))) {
+  // LISTED, OR CONFIRMED BY THE PLAYER (§25A.2, §0A.6)
+  const listed = (listing || listingOf(gameId)).listed === true;
+  const confirmedHere = !!(confirmed && confirmed.has && confirmed.has(toHex(gameId)));
+  if (!listed && !confirmedHere)
+    return { ok: false, unlisted: true, why: `${game.name} (${toHex(gameId).slice(0, 16)}..., developer key ${game.devKey.slice(0, 16)}...) is not listed by the census: `
+      + 'it takes a stake only after you confirm it (§0A.6)' };
+  const how = listed ? {} : { confirmed: true };
+  // A MARKET (§0A.7a): no core, no config
+  if (game.attested) {
     if (!isZero32(simCoreHash) || (configHash !== undefined && !isZero32(configHash)))
       return { ok: false, why: 'that round names a core or a config, and its game is a market: a market has nothing to run (§0A.7a)' };
-    if (!game) return { ok: true, game: 'an unpinned market the player confirmed', confirmed: true };
-    const nets = game.attested.networks || [];
-    if (nets.length && !(networkId instanceof Uint8Array && nets.includes(toHex(networkId))))
-      return { ok: false, why: `market ${game.name} is pinned only for network${nets.length === 1 ? '' : 's'} ${nets.map((n) => n.slice(0, 16)).join(', ')}: refused on this one` };
-    return { ok: true, game: game.name, market: true };
+    return { ok: true, game: game.name, market: true, ...how };
   }
-  if (!game)
-    return { ok: false, why: `that round plays game ${toHex(gameId).slice(0, 16)}..., which is not on this client's known-good list `
-      + 'of games: a paying round on an unknown game is refused (§5, §0A.6)' };
   if (!isGameBytes32(simCoreHash))
     return { ok: false, why: 'that round names no 32-byte core hash, so nothing says which simulation decides it' };
   const hex = toHex(simCoreHash);
@@ -12628,45 +13538,36 @@ function gameIsKnownGood(gameId, simCoreHash, configHash, { networkId = null, co
   if (!configs)
     return { ok: false, why: `that round runs core ${hex.slice(0, 16)}..., which ${game.name}'s manifest does not list: `
       + 'a paying round on an unknown core is refused (§5)' };
-  // AND THE CONFIG IT RUNS, when the caller names one (as coreIsKnownGood had it before games: a round always carries one)
-  if (configHash === undefined) return { ok: true, game: game.name };
+  if (configHash === undefined) return { ok: true, game: game.name, ...how };
   if (!isGameBytes32(configHash))
     return { ok: false, why: 'that round names no 32-byte config hash, so nothing says which rules decide it' };
   if (!configs.includes(toHex(configHash)))
     return { ok: false, why: `that round runs core ${hex.slice(0, 16)}... under config ${toHex(configHash).slice(0, 16)}..., which is `
       + `not a config ${game.name} lists for that core: refused, as an unknown core is (§5, §27A.6)` };
-  return { ok: true, game: game.name };
+  return { ok: true, game: game.name, ...how };
 }
 
 /**
- * THE NODE FEE AND DONATION A PINNED GAME CHARGES: a market's own (its manifest's terms), else the market default
- * 0.5 % + 0.5 % (2026-10-09), else a game's network 5 % and the player's donation choice (null). null for a game this
- * client does not pin - the caller then knows its rate another way (an unpinned market the player confirmed: its manifest).
+ * THE NODE FEE AND DONATION A HELD GAME CHARGES: a market's own (its manifest's terms), else the market default 0.5 % + 0.5 %
+ * (2026-10-09), else a game's network 5 % and the player's donation choice (null). null for a game whose manifest is not held.
  */
 function feeOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  const game = kgEntry(gameId);
   if (!game) return null;
-  if (game.fee) return { nodeBps: game.fee.nodeBps, donationBps: game.fee.donationBps, reserveBps: game.fee.reserveBps || 0 };   // the reserve inside the donation
+  if (game.fee) return { nodeBps: game.fee.nodeBps, donationBps: game.fee.donationBps, reserveBps: game.fee.reserveBps || 0 };
   return game.attested ? { nodeBps: 50, donationBps: 50 } : { nodeBps: 500, donationBps: null };
 }
 
-/**
- * A PINNED MARKET'S TERMS: its resolution delay and void deadline as the generator wrote them (decimal ms), the
- * ones its rounds' lock span is checked by on the page (lock-expiry.js); null for a game, or a market pinned without terms.
- */
+/** A HELD MARKET'S TERMS: its resolution delay and void deadline (BigInt ms); null for a game, or a market without terms. */
 function termsOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  const game = kgEntry(gameId);
   if (!game || !game.terms) return null;
   return { resolveAfterCloseMs: BigInt(game.terms.resolveAfterCloseMs), deadlineAfterResolveMs: BigInt(game.terms.deadlineAfterResolveMs) };
 }
 
-/**
- * A PINNED MARKET'S ROUND PERIOD (kanban #1852, #1515): the grid its rounds run on, as its manifest's round_period says it - 0n for a
- * market on no grid. The page checks a period market's outcome was observed at its round's own window end (attested.js marketWindowOf),
- * as the seats do: an attestation of another window is not this round's outcome.
- */
+/** A HELD MARKET'S ROUND PERIOD (kanban #1852, #1515): its manifest's round_period - 0n for a market on no grid, or a game not held. */
 function periodOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  const game = kgEntry(gameId);
   return game && game.attested && game.periodMs ? BigInt(game.periodMs) : 0n;
 }
 
@@ -12681,7 +13582,7 @@ function periodOfKnownGame(gameId) {
 function tableAnchorOf(contract) {
   if (!contract || !(contract.seriesId instanceof Uint8Array) || !Number.isInteger(contract.roundIndex)) return null;
   if (!(Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= 2)) return null;
-  const known = KNOWN_GOOD_GAMES[toHex(contract.gameId)];
+  const known = factsOf(contract.gameId);   // kanban #3970: the manifest's signed seats per table, not the old table by id
   if (!known || known.seatsPerTable !== true) return null;
   const body = new Uint8Array(36); body.set(contract.seriesId, 0);      // round 0's id: H(series_id || 0), as contracts.js roundId
   return { anchorId: taggedHash(TAG.seriesRound, body), first: contract.roundIndex === 0 };
@@ -12989,6 +13890,12 @@ const presentAt = (node, s) => s.present.includes(node) || s.seated.includes(nod
  * of its round's census (`expected`), not only its committee.
  */
 const missedAt = (node, s) => ((s.expected || s.drawn).includes(node) || s.leftOut.includes(node)) && !presentAt(node, s);
+/**
+ * DOES A DUTY ROUND'S SEATING COUNT AGAINST `node` (ruling 12041 on kanban #3970, bound (b)): from protocol 40 a duty round's answer names the
+ * census nodes hosting its game (duty.js dutyRoundStands `named`); a seating or slot counts only against one of them - a node that does not host
+ * the game is never absent there - or against a node its census left out already (absent stays absent, as the rule reads). Below 40 every one.
+ */
+const countsAgainst = (node, s, du) => !du || !(du.named instanceof Set) || du.named.has(node) || s.leftOut.includes(node);
 
 /**
  * ONE PROOF, CHECKED ON THE CHECKER'S OWN DRAW: a seating certificate (`d` { drawn, slots, closeMs }) or a heartbeat certificate (`d`
@@ -13019,7 +13926,8 @@ function absentFrom({ seatings, census, window, seen = [], dutyOf = null, weight
     .sort((a, b) => (a.closeMs === b.closeMs ? (a.roundId + a.role < b.roundId + b.role ? -1 : 1) : (a.closeMs > b.closeMs ? -1 : 1)));
   for (const s of evidence) { for (const k of s.present) sawIt.add(k); for (const k of s.seated) sawIt.add(k); }
   const dutyKept = new Map();
-  const isDuty = (s) => { if (!dutyOf) return true; if (!dutyKept.has(s.roundId)) { const d = dutyOf(s.roundId); dutyKept.set(s.roundId, !!(d && d.ok)); } return dutyKept.get(s.roundId); };
+  const dutyAnswer = (s) => { if (!dutyOf) return null; if (!dutyKept.has(s.roundId)) dutyKept.set(s.roundId, dutyOf(s.roundId) || null); return dutyKept.get(s.roundId); };
+  const isDuty = (s) => { if (!dutyOf) return true; const d = dutyAnswer(s); return !!(d && d.ok); };
   const proven = evidence.filter(isDuty);
   const claims = [];
   for (const node of inCensus) {
@@ -13028,7 +13936,7 @@ function absentFrom({ seatings, census, window, seen = [], dutyOf = null, weight
     let last = null;
     for (const s of proven) {
       if (proofs.length >= ABSENCE_PROOF_SEATINGS) break;
-      if ((last !== null && last - s.closeMs < ABSENCE_PROOF_SPACING_MS) || !missedAt(node, s)) continue;
+      if ((last !== null && last - s.closeMs < ABSENCE_PROOF_SPACING_MS) || !missedAt(node, s) || !countsAgainst(node, s, dutyAnswer(s))) continue;
       last = s.closeMs;
       proofs.push({ roundId: s.roundId, role: s.role });
     }
@@ -13102,7 +14010,7 @@ function absentImplied(chainEntries, committedEntries) {
  * - { drawn, slots, closeMs } - or null when it cannot draw it yet; `seen` node keys the checker holds other window evidence of (a seat's
  * own PRESENTs and certificates; the owner ruled that refusal stays the seat's own). `dutyOf(ridHex)`: is the named round a duty posting's
  * (duty.js dutyRoundStands) - { ok } / { ok: false, why } / null (not known here yet); a round of any other series proves nothing
- * (kanban #727: rounds anyone posts would add draws). Answers { ok: true } or { ok: false, node, why, proof } - proof 'seen', 'present',
+ * (kanban #727: rounds anyone posts would add draws). Answers { ok: true } or { ok: false, node, why, proof } - proof 'seen', 'present', 'not-named' (kanban #3970),
  * 'not-missed', 'certificate', 'too-few', 'outside', 'not-duty' - or { ok: false, notYet: true, node, why } when a named seating cannot
  * be drawn here yet. Any wrong proof makes the census invalid: it is a plain check of what was committed.
  */
@@ -13145,6 +14053,7 @@ function checkAbsenceProof(claims, { census = null, window, certOf, drawOf, veri
       if (!inWindow(window, s.closeMs)) return { ok: false, node, proof: 'outside', why: `the seating ${rid.slice(0, 16)} ${p.role} that proves ${short} absent closes outside the census's 24 h` };
       if (presentAt(node, s)) return { ok: false, node, proof: 'present', why: `that census leaves out ${short} as absent, and the certificate of ${rid.slice(0, 16)} ${p.role} lists it present` };
       if (!missedAt(node, s)) return { ok: false, node, proof: 'not-missed', why: `that census leaves out ${short} as absent, and ${rid.slice(0, 16)} ${p.role} neither drew it (a heartbeat slot: held it in its census) nor had it left out` };
+      if (!countsAgainst(node, s, duty.get(rid))) return { ok: false, node, proof: 'not-named', why: `that census leaves out ${short} as absent on ${rid.slice(0, 16)} ${p.role}, and that round's census does not name it as hosting its game: it is never absent there` };
       closes.add(s.closeMs);
     }
     const spaced = spacedCloses(closes);
@@ -17174,109 +18083,6 @@ function undrawnRootTaken({ drawn = false, network, height, cutoffs = UNDRAWN_PU
   return at === null || at === undefined || !(Number(height) >= Number(at));
 }
 
-// ---- arena-protocol/src/items.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// IN-GAME ITEMS (2026-10-15: "ein Spiel kann ingame items haben zb ein neuer Trick. Der kostet X Satoshi, wobei 25% an
-// die protocol devs gehen, 25% an den a game dev und 50% an die nodes die in den letzten 24h an einer Runde beteiligt waren"; rulings the
-// same day: the nodes' half EQUAL per node; an item bound to the buyer's player key and the game across its versions, not transferable;
-// payable through every federation; the nodes named by the merged signed FINALs of every seat - served-nodes.js).
-//
-// THE CATALOGUE is part of the signed manifest, after its own marker (0x07, behind a top split's shares, before the required version):
-// each item an id (what a round's entry names), a name, a price in whole sat, and the hash of what it unlocks (the trick's core data
-// or config - what the game's core is handed when an entry names the item). A price changes only with a new manifest version. Only
-// under protocol version 10 or later (constants.js ITEMS_VERSION), so no node that cannot sell or check an item hosts the game.
-//
-// THE SPLIT (itemSplit): of the price in msat, 50 % in equal parts to the nodes that served a round in the 24 hours before the
-// purchase (each floored), and the rest - the developers' half and what the node shares' floors leave - in two halves exactly as a
-// round's donation is split over its two sets (donation.js splitTwoSets, ruled 2026-10-06): the protocol devs' half floored, the
-// game dev's the rest. So 25 % / 25 % / 50 %, integer msat, the parts always adding up to the price exactly.
-
-
-
-
-const ITEMS_MARKER = 0x07;
-const ITEMS_MAX = 64;
-const ITEM_NAME_MAX = 48;
-/** The highest price an item may name: 10 BTC in sat. */
-const ITEM_PRICE_MAX_SAT = 1000000000n;
-const ITEM_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
-const itIs32 = (b) => b instanceof Uint8Array && b.length === 32;
-
-/** Does a catalogue fit its manifest? { ok } or { ok: false, why }. Items sorted by id, each id once. */
-function itemsFit(items, m) {
-  if (!Array.isArray(items) || items.length < 1 || items.length > ITEMS_MAX) return { ok: false, why: `an item catalogue names 1 to ${ITEMS_MAX} items` };
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    if (!it || typeof it !== 'object') return { ok: false, why: 'an item is an object' };
-    if (typeof it.id !== 'string' || !ITEM_ID.test(it.id)) return { ok: false, why: `an item id is 1 to 32 of a-z, 0-9 and "-", starting with a letter or digit: ${JSON.stringify(it.id)}` };
-    if (i > 0 && !(items[i - 1].id < it.id)) return { ok: false, why: `the catalogue is sorted by id, each id once: "${items[i - 1].id}" then "${it.id}"` };
-    if (typeof it.name !== 'string' || it.name.trim().length < 1 || it.name.length > ITEM_NAME_MAX) return { ok: false, why: `item "${it.id}" names itself in 1 to ${ITEM_NAME_MAX} characters` };
-    if (typeof it.priceSat !== 'bigint' || it.priceSat < 1n || it.priceSat > ITEM_PRICE_MAX_SAT) return { ok: false, why: `item "${it.id}" costs 1 to ${ITEM_PRICE_MAX_SAT} sat` };
-    if (!itIs32(it.unlock)) return { ok: false, why: `item "${it.id}" names what it unlocks by a 32-byte hash` };
-  }
-  if (!(m && Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= ITEMS_VERSION))
-    return { ok: false, why: `a game with items requires protocol version ${protocolVersionName(ITEMS_VERSION)} or later (#349): no node that cannot sell or check one hosts it` };
-  return { ok: true };
-}
-
-/** Writes the catalogue (marker, then the sorted items) into a manifest's Writer. */
-function writeItems(w, items) {
-  w.u8(ITEMS_MARKER);
-  w.vec(items, (it, ww) => { ww.str(it.id); ww.str(it.name); ww.u64(it.priceSat); ww.bytes32(it.unlock); }, { sortedBy: (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0) });
-}
-
-/** Reads a catalogue after its marker (the caller took the marker). */
-function readItems(r) {
-  return r.vec((rr) => ({ id: rr.str(), name: rr.str(), priceSat: rr.u64(), unlock: rr.bytes32() }));
-}
-
-/** The item of a catalogue by id, or null. */
-const itemOf = (m, id) => (m && Array.isArray(m.items) ? m.items.find((it) => it.id === id) || null : null);
-
-/**
- * THE DEVELOPERS' SHARE IS THE BUYER'S CHOICE (2026-10-16 ~06:58Z: "50% of the fees go to protocol devs and game
- * devs (25/25) but are fully optional ... 50% 40% 30% 20% 10% 0% ... if the ingame donations are zero the price is 250 Sats instead of
- * 500 sats. Node fees are never optional."). A share is a percent of the item's list price, one of ITEM_DEV_SHARES; the nodes' half
- * is always paid. 50 is the list price itself, the split as it was.
- */
-const ITEM_DEV_SHARES = Object.freeze([50, 40, 30, 20, 10, 0]);
-const ITEM_DEV_SHARE_DEFAULT = 50;
-const itemDevShareOk = (pct) => ITEM_DEV_SHARES.includes(Number(pct));
-/** What a buyer pays for an item of `priceSat` at a developers' share of `devsPct` %: the nodes' half and the share, in sat. */
-const itemPriceFor = (priceSat, devsPct = ITEM_DEV_SHARE_DEFAULT) => {
-  if (!itemDevShareOk(devsPct)) throw new Error(`a developers' share is one of ${ITEM_DEV_SHARES.join(', ')} %`);
-  const list = BigInt(priceSat);
-  return list / 2n + (list * BigInt(devsPct)) / 100n;
-};
-
-/**
- * THE SPLIT OF ONE PURCHASE, in msat. `priceMsat` a BigInt (the list price); `nodes` the served nodes' keys (hex, any order; each
- * once - the served list's keys); `devsPct` the developers' share (ITEM_DEV_SHARES, default 50). Answers { protocolMsat, gameMsat,
- * devsMsat, nodesMsat, perNodeMsat, nodes: [{ key, msat }] sorted by key, sumMsat }, or throws on a price below 1 msat, a share
- * that is not one of ITEM_DEV_SHARES, or no served node (a purchase with nobody to pay half to is refused before any money moves).
- * At 50 % the developers take the list price less the node shares' floors, as always; at a lower share that part scaled by
- * devsPct / 50, floored.
- */
-function itemSplit({ priceMsat, nodes, devsPct = ITEM_DEV_SHARE_DEFAULT }) {
-  const price = BigInt(priceMsat);
-  if (price < 1n) throw new Error('an item costs at least 1 msat');
-  if (!itemDevShareOk(devsPct)) throw new Error(`a developers' share is one of ${ITEM_DEV_SHARES.join(', ')} %`);
-  const keys = [...new Set((nodes || []).map((k) => String(k).toLowerCase()))].sort();
-  if (!keys.length) throw new Error('no node served a round in the window: an item\'s half for the nodes has nobody to go to');
-  if (!keys.every((k) => /^[0-9a-f]{64}$/.test(k))) throw new Error('a served node is named by its 32-byte key in hex');
-  const perNodeMsat = (price / 2n) / BigInt(keys.length);
-  const nodesMsat = perNodeMsat * BigInt(keys.length);
-  const devsMsat = ((price - nodesMsat) * BigInt(devsPct)) / 50n;   // the developers' half and the node shares' floors, at the share
-  const protocolMsat = devsMsat / 2n;                          // as splitTwoSets: the protocol devs' half floored,
-  const gameMsat = devsMsat - protocolMsat;                    // the game dev's the rest
-  return { protocolMsat, gameMsat, devsMsat, nodesMsat, perNodeMsat, nodes: keys.map((key) => ({ key, msat: perNodeMsat })), sumMsat: protocolMsat + gameMsat + nodesMsat };
-}
-
-/** A short line for logs and pages: "trick-x (Double jump) 2,100 sat". */
-const itemLine = (it) => `${it.id} (${it.name}) ${String(it.priceSat).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} sat`;
-const itemsHex = (items) => (items || []).map((it) => ({ ...it, priceSat: String(it.priceSat), unlock: toHex(it.unlock) }));
-
 // ---- arena-protocol/src/contribution.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -18848,1072 +19654,6 @@ const entryFeeBpsForRound = (contract, manifest, split = undefined) => (entryGif
   : paysReserves(contract) && !donationInFee(manifest) ? RESERVES_NODE_FEE_BPS : entryFeeBpsOf(manifest));
 /** Does this round's entry pay the reserves BY AN OUTPUT AT ITS LOCK - a version-11 to 26 round of a game (from 27 they ride in the fee lock)? */
 const entryPaysReserves = (contract, manifest) => paysReserves(contract) && !donationInFee(manifest) && !giftsInFeeLock(contract);
-
-// ---- arena-protocol/src/market-check.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A MARKET'S CODE MUST BE READABLE (kanban #920, the owner 2026-10-31: "alles was verschleiert wird oder was Code verbirgt oder komprimiert etc. ist
-// verboten"; docs/MARKET-CREATOR.md). One rule for the editor and every node, so all of them answer alike. It reads the parsed tree, never the text
-// alone. It does not prove code safe: the sandbox does that. It keeps code a person can read, and one failed rule refuses the market.
-// `parse` is acorn's, handed in: this file stays free of imports and runs in the page and on a node.
-
-const CHECK_VERSION = 1;
-const CODE_MAX_BYTES = 32768, LINE_MAX = 200, STRING_MAX = 200;
-
-const FORBIDDEN = new Set(['eval', 'Function', 'AsyncFunction', 'GeneratorFunction', 'globalThis', 'window', 'self', 'global', 'process', 'require', 'module', 'exports',
-  'WebAssembly', 'Proxy', 'Reflect', 'fetch', 'XMLHttpRequest', 'WebSocket', 'Worker', 'importScripts', 'constructor', 'prototype', '__proto__', '__defineGetter__', '__defineSetter__',
-  'setTimeout', 'setInterval', 'queueMicrotask', 'atob', 'btoa', 'fromCharCode', 'fromCodePoint', 'unescape', 'decodeURIComponent', 'decodeURI', 'Buffer', 'TextDecoder', 'Date', 'performance', 'crypto']);
-const HIDDEN_CHARS = /[​-‏‪-‮⁠-⁤⁦-⁩﻿]/;
-
-/** Shannon entropy of a text, in bits per character. */
-function entropy(text) {
-  const n = new Map(); for (const c of text) n.set(c, (n.get(c) || 0) + 1);
-  let h = 0; for (const v of n.values()) { const p = v / text.length; h -= p * Math.log2(p); }
-  return h;
-}
-
-function packedText(s) {
-  if (s.length > STRING_MAX) return `a string over ${STRING_MAX} characters`;
-  if (s.length >= 40 && /^[A-Za-z0-9+/_=-]+$/.test(s)) return 'packed text (Base64 or hex)';
-  if (s.length >= 40 && !/\s/.test(s) && !/^https?:/.test(s) && entropy(s) > 4.6) return 'text that looks packed';
-  return null;
-}
-
-function walk(node, visit, parent = null) {
-  if (!node || typeof node.type !== 'string') return;
-  visit(node, parent);
-  for (const k of Object.keys(node)) {
-    const v = node[k];
-    if (Array.isArray(v)) { for (const x of v) if (x && typeof x.type === 'string') walk(x, visit, node); } else if (v && typeof v.type === 'string') walk(v, visit, node);
-  }
-}
-
-/** The market's code against every rule: { ok, version, problems: [{ rule, line, why }] }. */
-function checkMarketCode(code, parse, entry = 'decide') {
-  const problems = []; const say = (rule, line, why) => { if (problems.length < 30) problems.push({ rule, line, why }); };
-  const text = String(code);
-  if (new TextEncoder().encode(text).length > CODE_MAX_BYTES) say('size', 1, `Over ${CODE_MAX_BYTES / 1024} KB`);
-  text.split('\n').forEach((l, i) => {
-    if (l.length > LINE_MAX) say('minified', i + 1, `Line over ${LINE_MAX} characters`);
-    if (HIDDEN_CHARS.test(l)) say('hidden', i + 1, 'Invisible characters');
-  });
-  let tree;
-  try { tree = parse(text, { ecmaVersion: 2022, sourceType: 'script', locations: true }); } catch (e) { say('parse', (e.loc && e.loc.line) || 1, 'Does not parse: ' + String(e.message).replace(/ \(\d+:\d+\)$/, '')); return { ok: false, version: CHECK_VERSION, problems }; }
-  const top = tree.body.filter((n) => n.type === 'FunctionDeclaration' && n.id.name === entry);
-  if (top.length !== 1) say('decide', 1, entry === 'decide' ? 'Needs one function decide(reads, market)' : `Needs one function ${entry}`);
-  for (const n of tree.body) if (!['FunctionDeclaration', 'VariableDeclaration'].includes(n.type)) say('top', n.loc.start.line, 'Only functions and constants at the top');
-  let names = 0, short = 0;
-  walk(tree, (n, parent) => {
-    const line = n.loc.start.line;
-    if (n.type === 'Identifier' || n.type === 'PrivateIdentifier') {
-      const propertyName = parent && parent.type === 'MemberExpression' && parent.property === n && !parent.computed;
-      const keyName = parent && parent.type === 'Property' && parent.key === n && !parent.computed;
-      if (FORBIDDEN.has(n.name)) { if (!keyName || n.name === '__proto__') say('forbidden', line, `${n.name} is not allowed`); }
-      if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n.name)) say('hidden', line, 'Names in plain letters only');
-      if (text.slice(n.start, n.end) !== n.name) say('hidden', line, 'Escapes in a name');
-      if (!propertyName && !keyName) { names++; if (n.name.length === 1) short++; }
-    }
-    if (n.type === 'Literal' && typeof n.value === 'string') {
-      if (/\\[xu0-7]/.test(n.raw)) say('hidden', line, 'Escapes in a string');
-      if (FORBIDDEN.has(n.value)) say('forbidden', line, `${n.value} is not allowed`);
-      const p = packedText(n.value); if (p) say('packed', line, p);
-    }
-    if (n.type === 'TemplateElement') { if (/\\[xu0-7]/.test(n.value.raw)) say('hidden', line, 'Escapes in a string'); const p = packedText(n.value.cooked || ''); if (p) say('packed', line, p); }
-    if (n.type === 'Literal' && n.regex && n.regex.pattern.length > 100) say('packed', line, 'A very long pattern');
-    if (n.type === 'ImportExpression' || n.type === 'MetaProperty') say('forbidden', line, 'Loading code is not allowed');
-    if (n.type === 'WithStatement' || n.type === 'DebuggerStatement') say('forbidden', line, `${n.type === 'WithStatement' ? 'with' : 'debugger'} is not allowed`);
-    if (n.type === 'TaggedTemplateExpression') say('forbidden', line, 'Tagged templates are not allowed');
-    if (n.type === 'ThisExpression') say('forbidden', line, 'this is not allowed');
-    if (n.type === 'AwaitExpression' || n.type === 'YieldExpression' || ((n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression') && (n.async || n.generator))) say('forbidden', line, 'Async code is not allowed');
-    // list[list.length - 1] is arithmetic; only text put together to name a property hides anything
-    if (n.type === 'MemberExpression' && n.computed && n.property.type !== 'Literal') {
-      let text2 = false;
-      walk(n.property, (x) => { if (x.type === 'TemplateLiteral' || (x.type === 'Literal' && typeof x.value === 'string')) text2 = true; });
-      if (text2) say('hidden', line, 'A property named by a computed text');
-    }
-    if (n.type === 'MemberExpression' && !n.computed && n.object.type === 'Identifier' && n.object.name === 'Math' && n.property.name === 'random') say('forbidden', line, 'Math.random gives each node another answer');
-  });
-  if (names >= 20 && short / names > 0.6) say('minified', 1, 'Mostly one-letter names');
-  return { ok: problems.length === 0, version: CHECK_VERSION, problems };
-}
-
-// ONLY LISTED SOURCES (the owner 2026-10-31: "Ein attacker kann eine beliebige Seite angeben die ein manipuliertes Ergebnis bereitstellt"): 5 of 7 is no defence when all seven read
-// one page its author controls, so a market may read only hosts that no market creator runs. This is the list's start; the bonded nodes change it by ballot
-// (class SOURCES, ballot.js), each change a full new list, and a round is judged by the list live at its census height, so every seat judges it alike.
-// From docs/MARKET-SOURCES.md, with the owner's ruling of 2026-10-31: "Tu Coinbase und und bit stamp ein. Das Projekt ist nicht kommerziell also Binance rein. Polymarket auch rein"
-const MARKET_HOSTS = Object.freeze([
-  'api.coinbase.com', 'api.exchange.coinbase.com', 'ws-feed.exchange.coinbase.com', 'www.bitstamp.net', 'api.binance.com', 'data-api.binance.vision', 'gamma-api.polymarket.com',
-  'mempool.space', 'blockstream.info', 'api.blockchain.info',
-  'data-api.ecb.europa.eu', 'markets.newyorkfed.org', 'api.fiscaldata.treasury.gov', 'ec.europa.eu', 'api.beta.ons.gov.uk', 'www.ons.gov.uk', 'api.bls.gov',
-  'api.weather.gov', 'aviationweather.gov', 'data.geo.admin.ch', 'www.bundeswahlleiterin.de']);
-function marketHostProblem(text, hosts = MARKET_HOSTS) {
-  let h; try { h = new URL(String(text).trim()).hostname.toLowerCase(); } catch { return 'Not a full address'; }
-  return hosts.includes(h) ? null : `${h} is not a listed source`;
-}
-
-// NO HOST WITHOUT AN EXAMPLE (the owner 2026-10-31: "Die Votings für neue Quellen müssen auch ein example beinhalten und das wird live in der ui validiert und getestet, ohne gehts nicht raus"):
-// the list a proposal carries names, per host, a working read and its documentation, so a voter can try what is voted on and a node can refuse what does not answer.
-// A SOCKET THAT NEEDS STARTING (the owner 2026-10-31: "braucht es eine code section im Voting dass es korrekt initialisiert wird. Hier wieder die sandbox und Blockierung von
-// malicious code"): `init`, one line of JSON text in the list, is code under the same check and in the same sandbox as a market's. Voted with the host, it starts every socket read of that host.
-const FIELDS = ['host', 'url', 'read', 'path', 'docs', 'init'];
-const fieldOut = (e, k) => (k === 'init' ? (e.init ? JSON.stringify(String(e.init)) : '') : String(e[k] ?? '').replace(/[\t\r\n]+/g, ' '));
-const fieldIn = (x, k) => (k === 'init' ? (x ? JSON.parse(x) : '') : x);
-/** The list as a proposal carries it: sorted by host, each host once, its fields tab-separated, so one list has one hash. */
-const encodeSourceList = (entries) => new TextEncoder().encode([...new Map(entries.map((e) => [e.host, e])).values()].sort((a, b) => (a.host < b.host ? -1 : 1))
-  .map((e) => FIELDS.map((k) => fieldOut(e, k)).join('\t')).join('\n'));
-const decodeSourceList = (bytes) => new TextDecoder().decode(bytes).split('\n').filter(Boolean).map((l) => Object.fromEntries(l.split('\t').map((x, i) => [FIELDS[i], fieldIn(x, FIELDS[i])])));
-const decodeHostList = (bytes) => decodeSourceList(bytes).map((e) => e.host);
-/** Why these bytes are no list of hosts a market may read, or null. */
-function hostListProblem(bytes) {
-  let list; try { list = decodeSourceList(bytes); } catch { return 'A list is sorted, each host once'; }
-  if (!list.length) return 'A list names at least one host';
-  if (list.length > 256) return 'A list names at most 256 hosts';
-  const canonical = encodeSourceList(list);
-  if (canonical.length !== bytes.length || canonical.some((x, i) => x !== bytes[i])) return 'A list is sorted, each host once';
-  for (const e of list) {
-    if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(e.host) || marketUrlProblem(`https://${e.host}/`)) return `${e.host} is not a public host name`;
-    const socket = String(e.url).startsWith('wss:');
-    if (marketUrlProblem(e.url, socket) || new URL(e.url).hostname !== e.host) return `${e.host} needs an example address on that host`;
-    if (!['json', 'regex', 'text'].includes(e.read) || (e.read !== 'text' && !e.path)) return `${e.host} needs an example that names what it reads`;
-    if (!/^https:\/\/\S+$/.test(String(e.docs))) return `${e.host} needs a link to its documentation`;
-    if (e.init && !socket) return `${e.host} starts no socket, so it takes no init code`;
-  }
-  return null;
-}
-
-/** THE ADDRESS A NODE MAY READ FOR A MARKET: https (wss for a socket), a public host, no login in it. Answers why not, or null. */
-function marketUrlProblem(text, socket = false) {
-  let u; try { u = new URL(String(text).trim()); } catch { return 'Not a full address'; }
-  if (u.protocol !== (socket ? 'wss:' : 'https:')) return socket ? 'Only wss' : 'Only https';
-  if (u.username || u.password) return 'No login in the address';
-  const h = u.hostname.toLowerCase();
-  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.ts.net') || !h.includes('.') || h.startsWith('[') || privateAddress(h)) return 'Only a public host';
-  return null;
-}
-
-/** Is this resolved address a machine of ours rather than the public internet: loopback, private, link-local, carrier-grade NAT, metadata? */
-function privateAddress(ip) {
-  const a = String(ip).toLowerCase().replace(/^::ffff:/, '');
-  if (a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a)) return true;
-  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(a);
-  if (!m) return false;
-  const [x, y] = [Number(m[1]), Number(m[2])];
-  return x === 0 || x === 10 || x === 127 || x >= 224 || (x === 100 && y >= 64 && y < 128) || (x === 169 && y === 254) || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168);
-}
-
-// ---- arena-protocol/src/manifest.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A GAME IS A MANIFEST (§0A.32026-10-06/07). The engine never imports a game's code: what it needs
-// from a game - which cores, which configs, how long a run may be, which of the engine's payout rules and with which
-// numbers - it reads from the game's manifest, and from the game's core only through the adapter a node installed.
-//
-//     GameManifest {
-//       game_name, game_dev_pubkey, version, parent_manifest_id, result_type,
-//       cores[] (each with its configs[]), run_ticks_max, round_period,
-//       payout_rule, payout_params (the rank curve's numerator and denominator), min_score,
-//       clients[], game_donation_set,
-//       [ATTESTED only] outcomes[], attestors[], attest_threshold,
-//         [optional, marker 0x01] market terms: node_fee_bps, donation_bps, question, resolve_after_close,
-//           deadline_after_resolve, source_rule,
-//         [optional, marker 0x04] template: category, max_outcomes, resolve_within (feature 5: each ROUND
-//           asks its own question - contracts.js `event`),
-//         [optional, marker 0x05] game source: source_game_id, source_kind, mapping[] (feature 6: a market on a
-//           game - each ROUND names the source round whose signed result decides it, contracts.js `sourceRoundId`; no attestors),
-//         [optional, marker 0x06] scalar: low, high (i64 each), unit (feature 8: a numeric outcome paid linearly
-//           between the bounds to the sides LONG and SHORT - its attestors sign a value, scalar.js),
-//         [optional, marker 0x0A] market source: the reads, then the rule or the code its drawn nodes run (kanban #920),
-//         [optional, marker 0x0B] backup attestors[], backup_threshold (§0A.7a, kanban #1328: consulted after resolve + deadline/2 when the first set is silent),
-//       [HEAD_TO_HEAD only] players, move_count, reveal_window,
-//       [REPLAY with payout_rule TOP_SPLIT only, marker 0x03] payout_shares[] (feature 3),
-//       [optional, marker 0x07] items[]: id, name, price_sat, unlock (a game's in-game items; protocol 10 - items.js),
-//       [optional, marker 0x02] required_protocol_version,
-//       signature by game_dev_pubkey
-//     }
-//
-// THE TRAILING FIELDS, IN THIS ORDER AND EACH AFTER ITS OWN MARKER: what only one result type writes (an attested game's
-// terms, template and game source, a head-to-head game's table, a top split's shares - never two result types' fields in one
-// manifest), then the required version, which any manifest may name, last. Each is optional or bound to its rule, so a
-// manifest that names none keeps its bytes and its game id; a reader takes each only where its marker stands, and its
-// markers are distinct, so no field can be read as another. A node too old to know one cannot read the manifest
-// (trailing bytes).
-//     game_id = H(GameManifest)
-//
-// The developer signs the BODY's id (TAG.gameManifestBody), not the bytes that carry the signature - an object whose
-// bytes held its own signature could not be signed - and game_id is the hash of body and signature together
-// (TAG.gameManifest), so two signatures over one body are two manifests, never one id for either.
-//
-// An update is a new manifest: the same key, the old id as its parent, the next version. A round names the exact
-// manifest it plays (contracts.js gameId), so an update never changes a round already written.
-//
-// WHO SIGNS (2026-10-07 15:40): the game developer's dev client (arena-donor/src/manifest-sign.js), never a node -
-// a node only verifies, through `manifestStands`.
-//
-// NO CURVE, as everywhere in this package: `verify(signature, digest, key)` is injected (Ed25519, the scheme the
-// donation authority signs with), and a manifest with no verifier to check it is not a game.
-
-
-
-
-
-
-
-
-
-/**
- * What a game's result is (§0A.7, §0A.7a): a replayed run, or an outcome its attestors sign (a price, an
- * event - a prediction market), with no core and no run.
- */
-const RESULT_TYPE = Object.freeze({ REPLAY: 1, ATTESTED: 2, HEAD_TO_HEAD: 3 });
-/**
- * The engine's payout rules a manifest may pick (§0A.5): §18A's rank curve for a replayed run; pari-mutuel for an attested
- * outcome (2026-10-07,: no counterparty - the losing picks' net stakes pay the winning picks); and, for a
- * replayed run, a TOP-N PRIZE SPLIT (feature 3: "tournament-style games need fixed splits; the rank curve is
- * one shape only") - fixed shares of the pot over the top places, named in the manifest's `payoutShares` (payout.js
- * payoutSharesFit, computePayoutTable).
- */
-const PAYOUT_RULE = Object.freeze({ RANK_CURVE: 1, PARI_MUTUEL: 2, TOP_SPLIT: 3 });
-/** An attested game names 2 to 16 outcomes and 1 to 16 attestors. */
-const OUTCOMES_MAX = 16;
-const ATTESTORS_MAX = 16;
-
-/**
- * A MARKET'S OWN TERMS (2026-10-09: the market's fee "per market in manifest"; "refund at deadline"):
- * its fee - the node share and the donation, each in basis points of the stake, within the network's (NODE_FEE_BPS 500,
- * donations up to 500) - its question, when its outcome is decided (`resolveAfterCloseMs` after a round's entry close),
- * the deadline its attestors have after that, and the rule its attestors read the outcome by (sources and aggregation, as
- * text). Optional: an attested manifest without them keeps the network's fee and today's rules, and its bytes.
- */
-const MARKET_TERMS_MARKER = 0x01;
-
-/**
- * THE PROTOCOL VERSION A GAME REQUIRES (2026-10-12: "Spiele und Protokolle müssen bestimmte Protokoll
- * Versionen required können. Alte nodes die da nicht updaten fliegen raus."): optional, written last after its own marker,
- * so every manifest without it keeps its bytes and its game id. A round of the game names that version or a later one
- * (roundFitsManifest, gameIsKnownGood), and the census seats only nodes whose advert lists the round's version - a node
- * that did not update is not drawn for the game's rounds. A node too old to know the field cannot read the manifest at
- * all (trailing bytes), so it cannot host the game either.
- */
-const REQUIRED_VERSION_MARKER = 0x02;
-/**
- * AN EVENT-MARKET TEMPLATE (feature 5, docs/PLATFORM-RESEARCH.md: "a manifest is a template (attestors, terms,
- * category); each round carries its own question, outcome labels and resolve time"): without it every new question - "Will X
- * happen by Y?" - needed a newly signed manifest and a game hosted by nodes; with it anyone opens a question by publishing
- * ONE ROUND of the template. The manifest keeps what the market's trust and money are made of - its attestor set and
- * threshold, its fees, its attestors' deadline and source rule (its market terms, which a template must name) - and adds a
- * category (what kind of question its rounds ask), the most outcomes a round may name (2 to 16) and the latest a round may
- * resolve, `resolveWithinMs` after its entry close. Its market terms' `resolveAfterCloseMs` is then the EARLIEST a round
- * may resolve after its entry close, and its question names the template (e.g. "Sports results"). The manifest's own
- * `outcomes` label the template itself (its shape, e.g. YES / NO); a round names its own (contracts.js `event`).
- *
- * After its own marker, behind the market terms and before the required version: optional, so every manifest without it
- * keeps its bytes and its game id. Its marker is 0x04 (0x03 is a top split's shares, feature 3). A template REQUIRES
- * protocol version 2026.0.4 or later, as a top split does: its rounds carry their question in a contract tail the
- * builds of 2026.0.4 read (contracts.js EVENT_MARKER, EVENT_VERSION), the census seats for a round only nodes whose advert
- * lists its version, so a seat without the code is never seated for a template's round - and a node too old to know the
- * field cannot read the manifest at all (trailing bytes), so it cannot host the template. A template runs on no grid
- * (round_period 0): each round names its own times.
- */
-const TEMPLATE_MARKER = 0x04;
-const TEMPLATE_MIN_PROTOCOL_VERSION = EVENT_VERSION;
-const TEMPLATE_CATEGORY_MAX = 32;
-function marketTemplateFits(t, m) {
-  if (!t || typeof t !== 'object') return { ok: false, why: 'a market template is an object' };
-  if (typeof t.category !== 'string' || t.category.length < 1 || t.category.length > TEMPLATE_CATEGORY_MAX)
-    return { ok: false, why: `a market template names its category in 1 to ${TEMPLATE_CATEGORY_MAX} characters` };
-  if (!Number.isInteger(t.maxOutcomes) || t.maxOutcomes < 2 || t.maxOutcomes > OUTCOMES_MAX)
-    return { ok: false, why: `a market template lets its rounds name at most 2 to ${OUTCOMES_MAX} outcomes` };
-  if (typeof t.resolveWithinMs !== 'bigint' || t.resolveWithinMs < 1n || t.resolveWithinMs > MARKET_RESOLVE_MAX_MS)
-    return { ok: false, why: 'a market template\'s rounds resolve within 1 ms to 30 days after their entry close' };
-  // ITS TRUST AND MONEY ARE THE MANIFEST'S: fees, the attestors' deadline and the source rule are its market terms
-  if (!m || !m.marketTerms) return { ok: false, why: 'a market template names its market terms: its fees, its attestors\' deadline and its source rule' };
-  if (t.resolveWithinMs < m.marketTerms.resolveAfterCloseMs)
-    return { ok: false, why: `a market template's latest resolution (${t.resolveWithinMs} ms after entry close) is before its earliest (${m.marketTerms.resolveAfterCloseMs} ms)` };
-  if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TEMPLATE_MIN_PROTOCOL_VERSION))
-    return { ok: false, why: `a market template requires protocol version ${protocolVersionName(TEMPLATE_MIN_PROTOCOL_VERSION)} or later (#349): its rounds carry their own question` };
-  if (m.roundPeriodMs !== 0n) return { ok: false, why: 'a market template runs on no grid (round_period 0): each round names its own times' };
-  return { ok: true };
-}
-/** Is this manifest an event-market template (feature 5): an attested game whose rounds ask their own question? */
-const isTemplate = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED && !!m.template;
-
-/**
- * A MARKET ON A GAME (feature 6, docs/PLATFORM-RESEARCH.md item 6: "an attested market whose outcome is a game
- * round's signed result (e.g. BULLS vs BEARS of a Tick Tock round, the winner of an RPS table). It turns every game into a
- * spectator sport with no external oracle: the committee's 5-of-7 RoundResult resolves it"). An ATTESTED manifest may name,
- * after its own marker 0x05 (behind the market terms, never beside a template, before the required version):
- *
- *     game_source { source_game_id (32 bytes), source_kind (u8), mapping[] (u8 each) }
- *
- * - `source_game_id`: the manifest id of the game whose rounds its rounds are markets on; each ROUND of it names the one round
- *   of that game it is on (contracts.js `sourceRoundId`), and a source round of any other game is no source of it.
- * - `source_kind`: which signed result of that round decides it. One kind exists, ROUND_RESULT: the §13 RoundResult of a price
- *   round (Tick Tock / nextblock; round-result.js) - { round_id, open_cents, close_cents, front }, its id signed by each seat's
- *   node key (BIP-340), standing when the source round's settlement committee's threshold (5 of 7) signed the same one.
- *   NOT A KIND, AND WHY: a head-to-head round (Rock Paper Scissors) signs no round-level result - each entry's PlayerResult
- *   (result.js) names one player key, WIN/DRAW/LOSS mapped onto DELIVERED/FAILED and a score - and its players are known only
- *   when its entries close, after a market on it must have closed (game-market.js gameMarketFitsSource); a market could name
- *   no seat whose result it pays on before it is too late to pick. Such a kind needs a signed per-table winner first.
- * - `mapping`: one byte per value of that kind's result, in the kind's order (SOURCE_VALUES: BULLS, BEARS, FLAT) - the index
- *   of the market outcome it pays, or GAME_MARKET_REFUND (0xff): every stake back (pari-mutuel VOID). Tick Tock's natural
- *   market is outcomes [BULLS, BEARS] with mapping [0, 1, 0xff]: FLAT refunds. Every outcome is some value's, so no pick is
- *   one that can never win.
- *
- * ITS TRUST IS THE SOURCE ROUND'S: it names no attestors and a threshold of 0 (the fields are written empty) - nobody but the
- * source round's own committee says anything, and an attestation for it is refused (attested.js attestationStands). Its money
- * and times are its market terms, which it must name: its fees, its question, `resolve_after_close_ms` - the latest its source
- * round may END after its entry close (the market resolves once its source's result is signed) - and the deadline after that,
- * when a market with no standing result is VOID. It runs on no grid (round_period 0): each round names its source and its
- * times. It REQUIRES protocol version 2026.0.6 or later: its rounds carry the source in a contract tail only builds of
- * 2026.0.6 read, so a seat without the code is never seated for them, and a node too old to know the field cannot read the
- * manifest at all (trailing bytes). Optional: every manifest without it keeps its bytes and its game id.
- */
-const GAME_SOURCE_MARKER = 0x05;
-const GAME_MARKET_MIN_PROTOCOL_VERSION = GAME_MARKET_VERSION;
-const SOURCE_KIND = Object.freeze({ ROUND_RESULT: 1 });
-/** The values each source kind's result takes, in the order a mapping names them (ROUND_RESULT: round-result.js FRONT 1, 2, 3). */
-const SOURCE_VALUES = Object.freeze({ [SOURCE_KIND.ROUND_RESULT]: Object.freeze(['BULLS', 'BEARS', 'FLAT']) });
-const GAME_MARKET_REFUND = 0xff;
-function gameSourceFits(g, m) {
-  if (!g || typeof g !== 'object') return { ok: false, why: 'a game source is an object { sourceGameId, sourceKind, mapping }' };
-  if (!manIs32(g.sourceGameId) || manIsZero(g.sourceGameId)) return { ok: false, why: 'a market on a game names its source game by its 32-byte manifest id' };
-  const values = SOURCE_VALUES[g.sourceKind];
-  if (!values) return { ok: false, why: `source kind ${g.sourceKind} is not one this engine reads (ROUND_RESULT ${SOURCE_KIND.ROUND_RESULT}: a price round's §13 RoundResult)` };
-  const outcomes = Array.isArray(m && m.outcomes) ? m.outcomes.length : 0;
-  if (!Array.isArray(g.mapping) || g.mapping.length !== values.length)
-    return { ok: false, why: `a market on a game maps each of its source's ${values.length} results (${values.join(', ')}) to an outcome or a refund: ${values.length} bytes` };
-  for (let i = 0; i < values.length; i++) {
-    const x = g.mapping[i];
-    if (!(Number.isInteger(x) && ((x >= 0 && x < outcomes) || x === GAME_MARKET_REFUND)))
-      return { ok: false, why: `a market on a game maps ${values[i]} to ${x}: an outcome index 0 to ${outcomes - 1}, or ${GAME_MARKET_REFUND} for a refund` };
-  }
-  for (let o = 0; o < outcomes; o++)
-    if (!g.mapping.includes(o)) return { ok: false, why: `outcome ${o} "${m.outcomes[o]}" is no source result's: a pick on it could never win` };
-  if (!m.marketTerms) return { ok: false, why: 'a market on a game names its market terms: its fees, its question, the latest its source round may end and the deadline after that' };
-  if (m.template !== undefined && m.template !== null) return { ok: false, why: 'a market on a game is no template: it asks its manifest\'s question, of the source round each round names' };
-  if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= GAME_MARKET_MIN_PROTOCOL_VERSION))
-    return { ok: false, why: `a market on a game requires protocol version ${protocolVersionName(GAME_MARKET_MIN_PROTOCOL_VERSION)} or later (#349): its rounds name their source round` };
-  if (m.roundPeriodMs !== 0n) return { ok: false, why: 'a market on a game runs on no grid (round_period 0): each round names its source round and its own times' };
-  return { ok: true };
-}
-/** Is this manifest a market on a game (feature 6): an attested market decided by a source round's signed result? */
-const isGameMarket = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED && !!m.gameSource;
-
-/**
- * A SCALAR MARKET (feature 8, docs/PLATFORM-RESEARCH.md item 8: "a numeric outcome (a price, a count) paid linearly
- * between bounds. Richer questions than buckets; one market instead of many"). An ATTESTED manifest may name, after its own
- * marker 0x06 (behind the market terms, never beside a template or a game source, before the required version):
- *
- *     scalar { low (i64), high (i64), unit (1 to 16 characters) }
- *
- * - `low` < `high`: whole numbers in the named unit ("cents", "blocks", "tenths of a degree") - the bounds the market pays
- *   between. Signed, so a market may ask for a change or a temperature; 64 bits, so a price in msat fits.
- * - Its outcomes are exactly the two SIDES, in this order: LONG (index 0) and SHORT (1). A round's entries pick a side as any
- *   attested round's entries pick an outcome (contracts.js `pick`), so no round byte changes.
- *
- * ITS TRUST IS ITS ATTESTORS', k of n as for any attested market (1 to 16 keys, a threshold of 1 to their number) - but what they
- * sign is the OBSERVED VALUE V, in a message of its own type and tag (scalar.js ValueAttestation): an outcome attestation is
- * refused for it by name (attested.js attestationStands), and a value attestation for any other market (scalar.js
- * valueAttestationStands). THE PAYOUT: V clamped to [low, high]; the LONG side's share of the whole net pool is
- * (V - low) / (high - low), the SHORT side's the rest, each side's share split pari-mutuel over its own net stakes
- * (scalar.js scalarPayoutTable - integer msat, every remainder named). Its money and times are its market terms, which it must
- * name: its fees, its question, when V is read (`resolve_after_close_ms`) and the deadline after that, when a market with no
- * standing value is VOID - every stake back. It REQUIRES protocol version 2026.0.7 or later: a node that cannot pay it is
- * never seated for its rounds, and a node too old to know the field cannot read the manifest at all (trailing bytes).
- * Optional: every manifest without it keeps its bytes and its game id.
- */
-const SCALAR_MARKER = 0x06;
-const SCALAR_MIN_PROTOCOL_VERSION = SCALAR_VERSION;
-const SCALAR_SIDES = Object.freeze(['LONG', 'SHORT']);
-const SCALAR_LONG = 0;
-const SCALAR_SHORT = 1;
-const SCALAR_UNIT_MAX = 16;
-const SCALAR_I64_MIN = -0x8000000000000000n;
-const SCALAR_I64_MAX = 0x7fffffffffffffffn;
-function scalarFits(sc, m) {
-  if (!sc || typeof sc !== 'object') return { ok: false, why: 'a scalar is an object { low, high, unit }' };
-  if (typeof sc.low !== 'bigint' || typeof sc.high !== 'bigint') return { ok: false, why: 'a scalar market names its bounds low and high as BigInt whole numbers' };
-  if (sc.low < SCALAR_I64_MIN || sc.low > SCALAR_I64_MAX || sc.high < SCALAR_I64_MIN || sc.high > SCALAR_I64_MAX)
-    return { ok: false, why: 'a scalar market\'s bounds are signed 64-bit whole numbers' };
-  // LOW BELOW HIGH, BY NAME: equal bounds would divide by zero, and reversed ones would pay LONG for a falling value
-  if (sc.low >= sc.high) return { ok: false, why: `a scalar market's low bound is below its high bound; this one names low ${sc.low} and high ${sc.high}` };
-  if (typeof sc.unit !== 'string' || sc.unit.length < 1 || sc.unit.length > SCALAR_UNIT_MAX)
-    return { ok: false, why: `a scalar market names the unit of its bounds and its value in 1 to ${SCALAR_UNIT_MAX} characters` };
-  const outcomes = m && Array.isArray(m.outcomes) ? m.outcomes : [];
-  if (outcomes.length !== SCALAR_SIDES.length || outcomes.some((o, i) => o !== SCALAR_SIDES[i]))
-    return { ok: false, why: `a scalar market's outcomes are its two sides, ${SCALAR_SIDES.join(' and ')}, in that order` };
-  if (!m.marketTerms) return { ok: false, why: 'a scalar market names its market terms: its fees, its question, when its value is read and its attestors\' deadline' };
-  // A SCALAR TEMPLATE (2026.0.8): each round names its own question and its own bounds inside the manifest's - which are then the
-  // range a round's bounds may take - and its two sides; before 8 a scalar market is no template
-  if (m.template !== undefined && m.template !== null) {
-    if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= SCALAR_TEMPLATE_VERSION))
-      return { ok: false, why: `a scalar market is a template only under protocol version ${protocolVersionName(SCALAR_TEMPLATE_VERSION)} or later (#349): its rounds name their own bounds` };
-    if (m.template.maxOutcomes !== 2) return { ok: false, why: 'a scalar template\'s rounds name its two sides: max_outcomes is 2' };
-  }
-  if (m.gameSource !== undefined && m.gameSource !== null) return { ok: false, why: 'a scalar market is no market on a game: its attestors sign its value' };
-  if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= SCALAR_MIN_PROTOCOL_VERSION))
-    return { ok: false, why: `a scalar market requires protocol version ${protocolVersionName(SCALAR_MIN_PROTOCOL_VERSION)} or later (#349): its attestors sign a value` };
-  return { ok: true };
-}
-/** Is this manifest a scalar market (feature 8): an attested market paid linearly by a signed value between bounds? */
-const isScalar = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED && !!m.scalar;
-/**
- * ATTESTORS DRAWN PER ROUND (kanban #630, protocol 21): an attested game that names no keys of its own but a draw - `attestDraw`
- * { count 7, threshold 5 }, after its own marker - is attested by the 7 node keys its round draws (sortition.js drawAttestors),
- * an outcome standing with 5 of them. Its `attestors` are written empty and its threshold 0, as a market on a game's are. Any round
- * protocol: a seat that cannot read the draw cannot load the manifest.
- */
-const ATTEST_DRAW_MARKER = 0x09;
-/**
- * A BACKUP ATTESTOR SET (§0A.7a RULED 2026-11-07, kanban #1292/#1328): "a manifest may name a backup attestor set the seats consult after
- * resolve_at + deadline/2 when the first set is silent" - silence was a VOID button. Written after its own marker, last of an attested game's
- * fields, only when a market names one: every manifest before keeps its bytes and its game id. Key-named outcome markets only (a drawn set is
- * the round's seats; a market on a game names no attestor; a scalar's value attestation is not covered), with market terms (its deadline),
- * 1 to 16 keys, threshold more than half of them.
- */
-const BACKUP_ATTESTORS_MARKER = 0x0b;
-function backupAttestorsFit(b, m) {
-  if (!b || typeof b !== 'object' || !Array.isArray(b.attestors)) return { ok: false, why: 'a backup attestor set is { attestors, threshold }' };
-  if (m.attestDraw) return { ok: false, why: 'a game whose attestors are drawn names no backup set: its attestors are the round\'s seats' };
-  if (m.gameSource) return { ok: false, why: 'a market on a game names no backup set: its outcome is its source round\'s signed result' };
-  if (m.scalar) return { ok: false, why: 'a scalar market names no backup set yet: its attestors sign a value (#1328 covers outcome markets)' };
-  if (!m.marketTerms) return { ok: false, why: 'a backup attestor set is consulted after resolve + deadline/2: the market names its terms' };
-  if (b.attestors.length < 1 || b.attestors.length > ATTESTORS_MAX || !b.attestors.every(manIs32))
-    return { ok: false, why: `a backup attestor set names 1 to ${ATTESTORS_MAX} attestor keys of 32 bytes` };
-  if (!Number.isInteger(b.threshold) || b.threshold < 1 || b.threshold > b.attestors.length || 2 * b.threshold <= b.attestors.length)
-    return { ok: false, why: `a backup set's threshold is more than half of its attestors: ${b.threshold} of ${b.attestors.length} is not (§0A.7a)` };
-  return { ok: true };
-}
-const isDrawnAttest = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED && !!m.attestDraw;
-function attestDrawFits(d, m) {
-  if (!d || d.count !== 7 || d.threshold !== 5) return { ok: false, why: 'a drawn attestor set is 7 of the round\'s nodes, an outcome standing with 5 (#630)' };
-  if (!Array.isArray(m.attestors) || m.attestors.length !== 0 || m.attestThreshold !== 0)
-    return { ok: false, why: 'a game whose attestors are drawn names no attestor keys and a threshold of 0' };
-  if (m.gameSource !== undefined && m.gameSource !== null) return { ok: false, why: 'a market on a game has no attestors to draw: its outcome is its source round\'s signed result' };
-  if (m.scalar !== undefined && m.scalar !== null) return { ok: false, why: 'a scalar market\'s attestors are not drawn yet (#630 covers outcome markets)' };
-  // NO ROUND PROTOCOL GATE: who attests is the game's term, not a round rule - a seat that cannot read the draw cannot load the manifest
-  // at all, so it hosts none of its rounds (a version gate would have moved Up/Down's rounds from protocol 3 to 21, every rule between)
-  return { ok: true };
-}
-
-
-/**
- * WHERE A MARKET'S RESULT COMES FROM (kanban #920, docs/MARKET-CREATOR.md): `source` on a market whose attestors are drawn, after its own marker. The drawn nodes
- * make its reads, then apply its rule (kind URL) or run its code in the market sandbox (kind CODE), and sign what they get, 5 of 7 as for any drawn market. No round
- * protocol gate, as for the draw: a node too old to know the marker cannot read the manifest, so it hosts none of its rounds and is never drawn for them.
- * A manifest naming code changes §0A.6 for this one case, by the owner's ruling of 2026-10-31: the code runs only after the node's own check, only in that sandbox.
- */
-const MARKET_SOURCE_MARKER = 0x0a;
-const MARKET_SOURCE_KIND = Object.freeze({ URL: 1, CODE: 2 });
-const MARKET_READ = Object.freeze({ JSON: 1, PATTERN: 2, TEXT: 3 });
-const MARKET_RULE = Object.freeze({ VALUE: 0, ABOVE: 1, BELOW: 2, RISES: 3, EQUALS: 4, FOUND: 5 });
-const MARKET_READS_MAX = 3;
-function marketSourceFits(s, m) {
-  if (!isDrawnAttest(m)) return { ok: false, why: 'a market with a source is decided by nodes drawn per round' };
-  if (s.kind !== MARKET_SOURCE_KIND.URL && s.kind !== MARKET_SOURCE_KIND.CODE) return { ok: false, why: 'a source is a URL or code' };
-  if (!Array.isArray(s.reads) || s.reads.length > MARKET_READS_MAX) return { ok: false, why: `a source makes at most ${MARKET_READS_MAX} reads` };
-  for (const r of s.reads) {
-    if (!r || !/^[a-z][a-zA-Z0-9]{0,31}$/.test(String(r.id))) return { ok: false, why: 'each read has a name in letters' };
-    // whether its host is listed is the ballot's and changes with the chain, so it is read per round (market-reader.js), never here
-    const bad = marketUrlProblem(r.url, !!r.socket); if (bad) return { ok: false, why: `read ${r.id}: ${bad}` };
-    if (typeof r.subscribe !== 'string' || r.subscribe.length > 1024 || (r.subscribe && !r.socket)) return { ok: false, why: `read ${r.id}: only a socket sends a message, of at most 1 KB` };
-  }
-  if (new Set(s.reads.map((r) => r.id)).size !== s.reads.length) return { ok: false, why: 'each read has a name of its own' };
-  if (s.kind === MARKET_SOURCE_KIND.URL) {
-    if (s.reads.length !== 1 || s.reads[0].socket) return { ok: false, why: 'a URL source reads one address' };
-    if (!Object.values(MARKET_READ).includes(s.read) || !Object.values(MARKET_RULE).includes(s.rule)) return { ok: false, why: 'a URL source names how it reads and its rule' };
-    if (typeof s.path !== 'string' || s.path.length > 256 || typeof s.level !== 'string' || s.level.length > 64) return { ok: false, why: 'a URL source\'s field and level are short texts' };
-  } else {
-    if (typeof s.code !== 'string' || !s.code.trim() || new TextEncoder().encode(s.code).length > CODE_MAX_BYTES) return { ok: false, why: `a source's code is at most ${CODE_MAX_BYTES / 1024} KB` };
-    if (!Number.isInteger(s.checkVersion) || s.checkVersion < 1 || s.checkVersion > CHECK_VERSION) return { ok: false, why: 'a source\'s code names a check this node knows' };
-  }
-  return { ok: true };
-}
-function writeMarketSource(w, s) {
-  w.u8(MARKET_SOURCE_MARKER); w.u8(s.kind);
-  w.vec(s.reads, (r, ww) => { ww.str(r.id); ww.u8(r.socket ? 1 : 0); ww.str(r.url); ww.str(r.subscribe); });
-  if (s.kind === MARKET_SOURCE_KIND.URL) { w.u8(s.read); w.str(s.path); w.u8(s.rule); w.str(s.level); } else { w.str(s.code); w.u16(s.checkVersion); }
-}
-function readMarketSource(r) {
-  const kind = r.u8();
-  const reads = r.vec((rr) => ({ id: rr.str(), socket: rr.u8() === 1, url: rr.str(), subscribe: rr.str() }));
-  return kind === MARKET_SOURCE_KIND.URL ? { kind, reads, read: r.u8(), path: r.str(), rule: r.u8(), level: r.str() } : { kind, reads, code: r.str(), checkVersion: r.u16() };
-}
-
-/**
- * A TOP SPLIT'S SHARES (feature 3): written only by a manifest whose payout_rule is TOP_SPLIT, after its own
- * marker, right after the game's donation set and before the required version - so every manifest that pays by the curve
- * or pari-mutuel keeps its bytes and its game id. Then a u16 count and each share as a u16 of basis points, places in
- * order (1st first). A TOP_SPLIT manifest must require protocol version TOP_SPLIT_VERSION or later: a node that
- * cannot compute the split does not speak that version, is never seated for the game's rounds, and - too old to know
- * payout rule 3 - cannot even read the manifest to host it.
- */
-const PAYOUT_SHARES_MARKER = 0x03;
-/**
- * A MARKET'S PROTOCOL RESERVE (2026-10-17: "Prediction markers brauchen auch eine protocol reserve fee: 0.4%
- * donation (50/50 protocol / market dev), 0.4% node, 0.2% protocol reserve fee"): `marketTerms.reserveBps`, the part of the
- * market's donation rate that goes to the protocol reserves of the federation each lock is in - written after its own marker,
- * after a scalar's, and only when a market names it: every manifest before keeps its bytes and its game id. It is
- * MARKET_RESERVE_BPS exactly (0.2 % of a stake) and inside `donationBps` (0.6 % = 0.4 % to the developers, 50/50 protocol and
- * market dev, + 0.2 % reserve); the whole fee stays `nodeFeeBps + donationBps`. A node too old to read the marker cannot read the
- * manifest, and so never hosts or settles such a market.
- */
-const MARKET_RESERVE_MARKER = 0x08;
-const MARKET_RESERVE_BPS = 20;
-const MARKET_FEE_BPS_MAX = 500;
-const MARKET_DONATION_BPS_MAX = 500;
-const MARKET_TOTAL_FEE_BPS_MAX = 1000;
-const MARKET_RESOLVE_MAX_MS = 30n * 24n * 3600000n;
-const MARKET_DEADLINE_MIN_MS = 60000n;
-const MARKET_DEADLINE_MAX_MS = 7n * 24n * 3600000n;
-function marketTermsFit(t) {
-  if (!t || typeof t !== 'object') return { ok: false, why: 'a market\'s terms are an object' };
-  if (!Number.isInteger(t.nodeFeeBps) || t.nodeFeeBps < 0 || t.nodeFeeBps > MARKET_FEE_BPS_MAX) return { ok: false, why: `a market's node fee is 0 to ${MARKET_FEE_BPS_MAX} bps` };
-  if (!Number.isInteger(t.donationBps) || t.donationBps < 0 || t.donationBps > MARKET_DONATION_BPS_MAX) return { ok: false, why: `a market's donation is 0 to ${MARKET_DONATION_BPS_MAX} bps` };
-  // AT MOST 10 % IN ALL (2026-10-09: "fees per market can't be more than ... to prevent malicious markets" - "I mean 10
-  // in total"): the node fee and the donation together, each at most 5 % - a market takes no more of a stake than the
-  // network's own games can (5 % node fee + up to 5 % donation)
-  if (t.nodeFeeBps + t.donationBps > MARKET_TOTAL_FEE_BPS_MAX) return { ok: false, why: `a market's node fee and donation come to at most ${MARKET_TOTAL_FEE_BPS_MAX} bps (10 %) together; these come to ${t.nodeFeeBps + t.donationBps}` };
-  if (t.reserveBps !== undefined && t.reserveBps !== null) {
-    if (t.reserveBps !== MARKET_RESERVE_BPS) return { ok: false, why: `a market's protocol reserve is ${MARKET_RESERVE_BPS} bps (0.2 %), not ${t.reserveBps}` };
-    if (t.donationBps < t.reserveBps) return { ok: false, why: `a market's protocol reserve (${t.reserveBps} bps) is part of its donation (${t.donationBps} bps)` };
-  }
-  if (typeof t.question !== 'string' || t.question.length < 1 || t.question.length > 256) return { ok: false, why: 'a market asks its question in 1 to 256 characters' };
-  if (typeof t.resolveAfterCloseMs !== 'bigint' || t.resolveAfterCloseMs < 0n || t.resolveAfterCloseMs > MARKET_RESOLVE_MAX_MS) return { ok: false, why: 'a market resolves 0 to 30 days after its entry close' };
-  if (typeof t.deadlineAfterResolveMs !== 'bigint' || t.deadlineAfterResolveMs < MARKET_DEADLINE_MIN_MS || t.deadlineAfterResolveMs > MARKET_DEADLINE_MAX_MS) return { ok: false, why: 'a market gives its attestors 1 minute to 7 days after its resolution time' };
-  if (typeof t.sourceRule !== 'string' || t.sourceRule.length < 1 || t.sourceRule.length > 1024) return { ok: false, why: 'a market names the rule its attestors read the outcome by, in 1 to 1024 characters' };
-  return { ok: true };
-}
-
-/** Is this manifest's result attested - no core, no run, its attestors' signed outcome (§0A.7a)? */
-const isAttested = (m) => !!m && m.resultType === RESULT_TYPE.ATTESTED;
-/**
- * KEY-NAMED ATTESTORS NEED A BOND ON MAINNET (§0A.7a RULED 2026-11-08, kanban #1365/#1328): "on mainnet a manifest naming an unbonded attestor key is
- * invalid". `network` the round's network name (constants.js networkOf), `bonded(keyHex)` whether that attestor key has a posted bond. Drawn
- * attestors are seats (bonded by their census entry) and a market on a game names none: both pass. On a test network nothing is refused.
- */
-function attestorsBondedFor(manifest, network, bonded = () => false) {
-  if (network !== 'mainnet' || !isAttested(manifest) || isDrawnAttest(manifest)) return { ok: true };
-  const keys = (manifest.attestors || []).map((k) => Array.from(k, (b) => b.toString(16).padStart(2, '0')).join(''));
-  const unbonded = keys.filter((k) => !bonded(k));
-  return unbonded.length ? { ok: false, why: `on mainnet an attested game's attestor keys each post a bond (§0A.7a): ${unbonded.length} of ${keys.length} of game "${manifest.gameName}" post none` } : { ok: true };
-}
-/**
- * IS THIS A HEAD-TO-HEAD GAME (2026-10-09)? Each player commits a hidden move at entry and reveals
- * it after entry close; the round's nodes decide every entry's result from all the reveals together, with the game's
- * decide adapter - named in cores[] by its hash like a replay core, so a node installs and checks it the same way. No
- * run (run_ticks_max 0); paid by the rank curve with the game's min_score (head-to-head.js maps win/draw/loss onto it).
- */
-const isHeadToHead = (m) => !!m && m.resultType === RESULT_TYPE.HEAD_TO_HEAD;
-/** A head-to-head game seats 2 to 16 players, offers 2 to 32 moves, and gives its reveals 10 s to 1 h after entry close. */
-const H2H_PLAYERS_MAX = 16;
-const H2H_MOVES_MAX = 32;
-const H2H_REVEAL_MIN_MS = 10000n;
-const H2H_REVEAL_MAX_MS = 3600000n;
-/** What the engine scores a head-to-head win and a draw: a win qualifies (min_score), a draw keeps its stake (§18). */
-const H2H_WIN_SCORE = 2;
-const H2H_DRAW_SCORE = 1;
-
-const MANIFEST_SIGNATURE_BYTES = 64;
-const NO_PARENT = new Uint8Array(32);
-
-const manIs32 = (b) => b instanceof Uint8Array && b.length === 32;
-const manSame = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-const manIsZero = (b) => b.every((x) => x === 0);
-const manCompare32 = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
-const manNameOf = (v, r) => Object.keys(r).find((k) => r[k] === v);
-
-/**
- * THE BYTES THE DEVELOPER SIGNS. Cores in hash order, each core's configs in hash order, clients in hash order: the
- * encoder asserts the order rather than sorting, so a manifest has one encoding.
- */
-function encodeManifestBody(m) {
-  if (typeof m.gameName !== 'string' || m.gameName.length < 1 || m.gameName.length > 64) throw new Error('a game names itself in 1 to 64 characters');
-  if (!manIs32(m.gameDevPubkey)) throw new Error('a game names a 32-byte developer key');
-  if (!Number.isInteger(m.version) || m.version < 1) throw new Error('a manifest version is 1 or more');
-  if (!manIs32(m.parentManifestId)) throw new Error('a manifest names a 32-byte parent (zeros for the first)');
-  if (!manNameOf(m.resultType, RESULT_TYPE)) throw new Error(`result type ${m.resultType} is not one this engine has (REPLAY, ATTESTED, HEAD_TO_HEAD)`);
-  if (isAttested(m)) {
-    // AN ATTESTED GAME HAS NO CORE AND NO RUN (§0A.7a): the replay fields are written empty, so a reader of them finds
-    // nothing to replay, and its payout rule is pari-mutuel
-    if (!Array.isArray(m.cores) || m.cores.length !== 0) throw new Error('an attested game names no core: nothing of it is replayed');
-    if (m.runTicksMax !== 0) throw new Error('an attested game has no run: run_ticks_max is 0');
-    if (m.payoutRule !== PAYOUT_RULE.PARI_MUTUEL) throw new Error('an attested game pays by the pari-mutuel rule (§0A.7a)');
-    if (m.rankNumerator !== 0 || m.rankDenominator !== 0 || m.minScore !== 0) throw new Error('an attested game has no rank curve and no score: they are 0');
-    if (!Array.isArray(m.outcomes) || m.outcomes.length < 2 || m.outcomes.length > OUTCOMES_MAX
-        || !m.outcomes.every((o) => typeof o === 'string' && o.length >= 1 && o.length <= 64))
-      throw new Error(`an attested game names 2 to ${OUTCOMES_MAX} outcomes, each 1 to 64 characters`);
-    if (new Set(m.outcomes).size !== m.outcomes.length) throw new Error('an attested game names each outcome once');
-    // A MARKET ON A GAME (feature 6) NAMES NO ATTESTOR: its outcome is its source round's signed result, so the
-    // fields are written empty and nothing an attestor signs can decide it; every other attested game names 1 to 16, as before
-    const onGame = m.gameSource !== undefined && m.gameSource !== null;
-    if (m.attestDraw !== undefined && m.attestDraw !== null) { const f = attestDrawFits(m.attestDraw, m); if (!f.ok) throw new Error(f.why); }
-    else if (onGame) {
-      if (!Array.isArray(m.attestors) || m.attestors.length !== 0 || m.attestThreshold !== 0)
-        throw new Error('a market on a game names no attestors and a threshold of 0: its outcome is its source round\'s signed result');
-    } else {
-      if (!Array.isArray(m.attestors) || m.attestors.length < 1 || m.attestors.length > ATTESTORS_MAX || !m.attestors.every(manIs32))
-        throw new Error(`an attested game names 1 to ${ATTESTORS_MAX} attestor keys of 32 bytes`);
-      if (!Number.isInteger(m.attestThreshold) || m.attestThreshold < 1 || m.attestThreshold > m.attestors.length)
-        throw new Error(`an attested game's threshold is 1 to its ${m.attestors.length} attestor(s)`);
-      // MORE THAN HALF (§0A.7a RULED 2026-11-07, kanban #1292/#1328): with k > n/2 two standing outcomes always share a key, so a
-      // contradiction names its signer; a manifest at or under half is invalid
-      if (2 * m.attestThreshold <= m.attestors.length)
-        throw new Error(`an attested game's threshold is more than half of its attestors: ${m.attestThreshold} of ${m.attestors.length} is not (§0A.7a)`);
-    }
-    if (m.source !== undefined && m.source !== null) { const f = marketSourceFits(m.source, m); if (!f.ok) throw new Error(f.why); }
-    if (m.backupAttestors !== undefined && m.backupAttestors !== null) { const f = backupAttestorsFit(m.backupAttestors, m); if (!f.ok) throw new Error(f.why); }
-    if (m.marketTerms !== undefined && m.marketTerms !== null) { const f = marketTermsFit(m.marketTerms); if (!f.ok) throw new Error(f.why); }
-    if (m.template !== undefined && m.template !== null) { const f = marketTemplateFits(m.template, m); if (!f.ok) throw new Error(f.why); }
-    if (onGame) { const f = gameSourceFits(m.gameSource, m); if (!f.ok) throw new Error(f.why); }
-    if (m.scalar !== undefined && m.scalar !== null) { const f = scalarFits(m.scalar, m); if (!f.ok) throw new Error(f.why); }
-  } else if (isHeadToHead(m)) {
-    // A HEAD-TO-HEAD GAME HAS ONE DECIDE ADAPTER AND NO RUN: its core is the adapter, named by hash with its configs
-    if (!Array.isArray(m.cores) || m.cores.length !== 1) throw new Error('a head-to-head game names exactly one core: its decide adapter');
-    const c = m.cores[0];
-    if (!manIs32(c.hash) || !Array.isArray(c.configs) || c.configs.length < 1 || !c.configs.every(manIs32))
-      throw new Error('a head-to-head game\'s decide adapter is named by its 32-byte hash with at least one 32-byte config');
-    if (m.runTicksMax !== 0) throw new Error('a head-to-head game has no run: run_ticks_max is 0');
-    if (m.payoutRule !== PAYOUT_RULE.RANK_CURVE) throw new Error('a head-to-head game pays by the rank curve');
-    if (!Number.isInteger(m.rankNumerator) || !Number.isInteger(m.rankDenominator) || m.rankDenominator < 1
-        || m.rankNumerator < 1 || m.rankNumerator >= m.rankDenominator || m.rankDenominator > 255)
-      throw new Error('the rank curve is a numerator below its denominator, both 1 to 255');
-    if (m.minScore !== H2H_WIN_SCORE) throw new Error(`a head-to-head game's min_score is ${H2H_WIN_SCORE}: a win scores ${H2H_WIN_SCORE}, a draw ${H2H_DRAW_SCORE} (head-to-head.js)`);
-    if (!Number.isInteger(m.players) || m.players < 2 || m.players > H2H_PLAYERS_MAX) throw new Error(`a head-to-head game seats 2 to ${H2H_PLAYERS_MAX} players`);
-    if (!Number.isInteger(m.moveCount) || m.moveCount < 2 || m.moveCount > H2H_MOVES_MAX) throw new Error(`a head-to-head game offers 2 to ${H2H_MOVES_MAX} moves`);
-    if (typeof m.revealWindowMs !== 'bigint' || m.revealWindowMs < H2H_REVEAL_MIN_MS || m.revealWindowMs > H2H_REVEAL_MAX_MS)
-      throw new Error(`a head-to-head game's reveal window is ${H2H_REVEAL_MIN_MS} to ${H2H_REVEAL_MAX_MS} ms`);
-  } else {
-    if (!Array.isArray(m.cores) || m.cores.length < 1) throw new Error('a game names at least one core');
-    for (const c of m.cores) {
-      if (!manIs32(c.hash)) throw new Error('a core is named by its 32-byte hash');
-      if (!Array.isArray(c.configs) || c.configs.length < 1 || !c.configs.every(manIs32)) throw new Error(`core ${toHex(c.hash).slice(0, 16)} names no 32-byte config`);
-    }
-    if (!Number.isInteger(m.runTicksMax) || m.runTicksMax < 1 || m.runTicksMax > 65535) throw new Error('run_ticks_max is 1 to 65535 ticks (a contract\'s blockTicks is a u16)');
-    if (m.payoutRule !== PAYOUT_RULE.RANK_CURVE && m.payoutRule !== PAYOUT_RULE.TOP_SPLIT)
-      throw new Error(`a replayed game pays by the rank curve or a top split; payout rule ${m.payoutRule} is not one of the engine's for it (§0A.5)`);
-    // A TOP SPLIT STILL NAMES A CURVE: the round contract carries numerator and denominator and a round must
-    // match its game's (roundFitsManifest), so the fields keep their rule - the table ignores them under a split
-    if (!Number.isInteger(m.rankNumerator) || !Number.isInteger(m.rankDenominator) || m.rankDenominator < 1
-        || m.rankNumerator < 1 || m.rankNumerator >= m.rankDenominator || m.rankDenominator > 255)
-      throw new Error('the rank curve is a numerator below its denominator, both 1 to 255');
-    if (!Number.isInteger(m.minScore) || m.minScore < 0) throw new Error('min_score is a whole number of score units');
-  }
-  if (typeof m.roundPeriodMs !== 'bigint') throw new Error('round_period is a BigInt of milliseconds');
-  if (!isAttested(m) && m.template !== undefined && m.template !== null) throw new Error('only an attested game is a market template: its rounds ask a question its attestors answer');
-  if (!isAttested(m) && m.gameSource !== undefined && m.gameSource !== null) throw new Error('only an attested game is a market on a game: its outcome is read, not played');
-  if (!isAttested(m) && m.scalar !== undefined && m.scalar !== null) throw new Error('only an attested game is a scalar market: its value is attested, not played');
-  if (!manNameOf(m.payoutRule, PAYOUT_RULE)) throw new Error(`payout rule ${m.payoutRule} is not one of the engine's (§0A.5)`);
-  if (!Array.isArray(m.clients) || !m.clients.every(manIs32)) throw new Error('a client is named by its 32-byte hash');
-  if (!manIs32(m.gameDonationSetId)) throw new Error('a game names its donation set by its 32-byte id');
-  if (m.requiredProtocolVersion !== undefined && m.requiredProtocolVersion !== null
-      && (!Number.isInteger(m.requiredProtocolVersion) || m.requiredProtocolVersion < 1 || m.requiredProtocolVersion > 65535))
-    throw new Error('a required protocol version is 1 to 65535');
-  // A TOP SPLIT'S SHARES, ITS VERSION, AND NOTHING OF EITHER ON ANY OTHER RULE
-  if (m.payoutRule === PAYOUT_RULE.TOP_SPLIT) {
-    const fit = payoutSharesFit(m.payoutShares);
-    if (!fit.ok) throw new Error(fit.why);
-    if (!(Number.isInteger(m.requiredProtocolVersion) && m.requiredProtocolVersion >= TOP_SPLIT_VERSION))
-      throw new Error(`a game paid by a top split requires protocol version ${protocolVersionName(TOP_SPLIT_VERSION)} or later (#349), so no node that cannot pay it is seated for it`);
-  } else if (m.payoutShares !== undefined && m.payoutShares !== null) {
-    throw new Error('only a game paid by a top split (payout rule TOP_SPLIT) names payout shares');
-  }
-  // ITS ITEMS: any game may sell items, from version 10 - checked, never sorted here (the order is in the hash)
-  if (m.items !== undefined && m.items !== null) { const f = itemsFit(m.items, m); if (!f.ok) throw new Error(f.why); }
-
-  const w = new Writer();
-  w.u8(TYPE_GAME_MANIFEST);
-  w.u16(PROTOCOL_VERSION);
-  w.str(m.gameName);
-  w.bytes32(m.gameDevPubkey);
-  w.u32(m.version);
-  w.bytes32(m.parentManifestId);
-  w.u8(m.resultType);
-  w.vec(m.cores, (c, ww) => { ww.bytes32(c.hash); ww.vec(c.configs, (h, w3) => w3.bytes32(h), { sortedBy: manCompare32 }); },
-    { sortedBy: (a, b) => manCompare32(a.hash, b.hash) });
-  w.u16(m.runTicksMax);
-  w.u64(m.roundPeriodMs);
-  w.u8(m.payoutRule);
-  w.u8(m.rankNumerator);
-  w.u8(m.rankDenominator);
-  w.u32(m.minScore);
-  w.vec(m.clients, (h, ww) => ww.bytes32(h), { sortedBy: manCompare32 });
-  w.bytes32(m.gameDonationSetId);
-  // AN ATTESTED GAME'S OWN TERMS, AFTER EVERYTHING A REPLAYED GAME WRITES: every REPLAY manifest keeps its bytes and its id
-  if (isAttested(m)) {
-    w.vec(m.outcomes, (o, ww) => ww.str(o));
-    w.vec(m.attestors, (k, ww) => ww.bytes32(k), { sortedBy: manCompare32 });
-    w.u8(m.attestThreshold);
-    // ITS MARKET TERMS, after a marker and only when it names them: every attested manifest before keeps its bytes
-    if (m.marketTerms) {
-      const t = m.marketTerms;
-      w.u8(MARKET_TERMS_MARKER); w.u16(t.nodeFeeBps); w.u16(t.donationBps); w.str(t.question);
-      w.u64(t.resolveAfterCloseMs); w.u64(t.deadlineAfterResolveMs); w.str(t.sourceRule);
-    }
-    // ITS TEMPLATE (feature 5), after its own marker and only when it is one: every attested manifest before keeps its bytes
-    if (m.template) {
-      const t = m.template;
-      w.u8(TEMPLATE_MARKER); w.str(t.category); w.u8(t.maxOutcomes); w.u64(t.resolveWithinMs);
-    }
-    // ITS GAME SOURCE (feature 6), after its own marker and only when it is a market on a game: every attested
-    // manifest before keeps its bytes
-    if (m.gameSource) {
-      const g = m.gameSource;
-      w.u8(GAME_SOURCE_MARKER); w.bytes32(g.sourceGameId); w.u8(g.sourceKind); w.vec(g.mapping, (x, ww) => ww.u8(x));
-    }
-    // ITS SCALAR (feature 8), after its own marker and only when it is one: every attested manifest before keeps its bytes
-    if (m.scalar) {
-      const sc = m.scalar;
-      w.u8(SCALAR_MARKER); w.i64(sc.low); w.i64(sc.high); w.str(sc.unit);
-    }
-    // ITS PROTOCOL RESERVE, after its own marker and only when its terms name one: every manifest before keeps its bytes
-    if (m.marketTerms && m.marketTerms.reserveBps) { w.u8(MARKET_RESERVE_MARKER); w.u16(m.marketTerms.reserveBps); }
-    // ITS ATTESTOR DRAW (#630), after its own marker and only when it names one: every attested manifest before keeps its bytes
-    if (m.attestDraw) { w.u8(ATTEST_DRAW_MARKER); w.u8(m.attestDraw.count); w.u8(m.attestDraw.threshold); }
-    // ITS SOURCE (#920), after its own marker and only when it names one: every manifest before keeps its bytes
-    if (m.source) writeMarketSource(w, m.source);
-    // ITS BACKUP ATTESTORS (#1328), after their own marker and only when it names them: every manifest before keeps its bytes
-    if (m.backupAttestors) { w.u8(BACKUP_ATTESTORS_MARKER); w.vec(m.backupAttestors.attestors, (x, ww) => ww.bytes32(x), { sortedBy: manCompare32 }); w.u8(m.backupAttestors.threshold); }
-  }
-  // A HEAD-TO-HEAD GAME'S OWN TERMS, likewise after everything else: no other manifest's bytes move
-  if (isHeadToHead(m)) {
-    w.u8(m.players);
-    w.u8(m.moveCount);
-    w.u64(m.revealWindowMs);
-  }
-  // A TOP SPLIT'S SHARES, after their marker and only under that rule: no manifest before it moves
-  if (m.payoutRule === PAYOUT_RULE.TOP_SPLIT) { w.u8(PAYOUT_SHARES_MARKER); w.vec(m.payoutShares, (x, ww) => ww.u16(x)); }
-  // ITS ITEMS, after their marker and only when it sells some: no manifest before it moves
-  if (m.items) writeItems(w, m.items);
-  // THE REQUIRED PROTOCOL VERSION, LAST AND ONLY WHEN NAMED: no manifest before it moves
-  if (m.requiredProtocolVersion) { w.u8(REQUIRED_VERSION_MARKER); w.u16(m.requiredProtocolVersion); }
-  return w.finish();
-}
-
-function readBody(r) {
-  if (r.u8() !== TYPE_GAME_MANIFEST) throw new Error('not a game manifest');
-  const version = r.u16();
-  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${PROTOCOL_VERSION}`);
-  const body = {
-    gameName: r.str(),
-    gameDevPubkey: r.bytes32(),
-    version: r.u32(),
-    parentManifestId: r.bytes32(),
-    resultType: r.u8(),
-    cores: r.vec((rr) => ({ hash: rr.bytes32(), configs: rr.vec((r3) => r3.bytes32()) })),
-    runTicksMax: r.u16(),
-    roundPeriodMs: r.u64(),
-    payoutRule: r.u8(),
-    rankNumerator: r.u8(),
-    rankDenominator: r.u8(),
-    minScore: r.u32(),
-    clients: r.vec((rr) => rr.bytes32()),
-    gameDonationSetId: r.bytes32(),
-  };
-  if (body.resultType === RESULT_TYPE.ATTESTED) {
-    body.outcomes = r.vec((rr) => rr.str());
-    body.attestors = r.vec((rr) => rr.bytes32());
-    body.attestThreshold = r.u8();
-    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === MARKET_TERMS_MARKER) {
-      r.u8();
-      body.marketTerms = { nodeFeeBps: r.u16(), donationBps: r.u16(), question: r.str(),
-        resolveAfterCloseMs: r.u64(), deadlineAfterResolveMs: r.u64(), sourceRule: r.str() };
-    }
-    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === TEMPLATE_MARKER) {
-      r.u8();
-      body.template = { category: r.str(), maxOutcomes: r.u8(), resolveWithinMs: r.u64() };
-    }
-    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === GAME_SOURCE_MARKER) {
-      r.u8();
-      body.gameSource = { sourceGameId: r.bytes32(), sourceKind: r.u8(), mapping: r.vec((rr) => rr.u8()) };
-    }
-    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === SCALAR_MARKER) {
-      r.u8();
-      body.scalar = { low: r.i64(), high: r.i64(), unit: r.str() };
-    }
-    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === MARKET_RESERVE_MARKER) {
-      r.u8();
-      if (!body.marketTerms) throw new Error('a market\'s protocol reserve is part of its terms, and this manifest names none');
-      body.marketTerms.reserveBps = r.u16();
-    }
-    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === ATTEST_DRAW_MARKER) {
-      r.u8();
-      body.attestDraw = { count: r.u8(), threshold: r.u8() };
-    }
-    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === MARKET_SOURCE_MARKER) {
-      r.u8();
-      body.source = readMarketSource(r);
-    }
-    if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === BACKUP_ATTESTORS_MARKER) {
-      r.u8();
-      body.backupAttestors = { attestors: r.vec((rr) => rr.bytes32()), threshold: r.u8() };
-    }
-  }
-  if (body.resultType === RESULT_TYPE.HEAD_TO_HEAD) {
-    body.players = r.u8();
-    body.moveCount = r.u8();
-    body.revealWindowMs = r.u64();
-  }
-  // a top split's shares: its payout rule says they follow, so their marker is required, not looked for
-  if (body.resultType === RESULT_TYPE.REPLAY && body.payoutRule === PAYOUT_RULE.TOP_SPLIT) {
-    if (!(r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.u8() === PAYOUT_SHARES_MARKER))
-      throw new Error('a game paid by a top split carries its shares after their marker');
-    body.payoutShares = r.vec((rr) => rr.u16());
-  }
-  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === ITEMS_MARKER) {
-    r.u8();
-    body.items = readItems(r);
-  }
-  if (r.at < r.b.length - MANIFEST_SIGNATURE_BYTES && r.b[r.at] === REQUIRED_VERSION_MARKER) {
-    r.u8();
-    body.requiredProtocolVersion = r.u16();
-  }
-  return body;
-}
-
-/** The digest the developer's key signs. */
-const manifestBodyId = (m) => taggedHash(TAG.gameManifestBody, encodeManifestBody(m));
-
-/** The manifest on the wire: its body, then the 64-byte signature. */
-function encodeManifest(m) {
-  if (!(m.signature instanceof Uint8Array) || m.signature.length !== MANIFEST_SIGNATURE_BYTES)
-    throw new Error(`a manifest carries its ${MANIFEST_SIGNATURE_BYTES}-byte signature`);
-  const body = encodeManifestBody(m);
-  const out = new Uint8Array(body.length + MANIFEST_SIGNATURE_BYTES);
-  out.set(body, 0); out.set(m.signature, body.length);
-  return out;
-}
-
-function decodeManifest(bytes) {
-  const r = new Reader(bytes);
-  const m = readBody(r);
-  m.signature = r.bytes(MANIFEST_SIGNATURE_BYTES);
-  r.end();
-  encodeManifestBody(m);                                    // bytes from anywhere are held to the encoder's rules
-  return m;
-}
-
-/** game_id = H(GameManifest): the body and its signature. */
-const gameIdOf = (m) => taggedHash(TAG.gameManifest, encodeManifest(m));
-
-/**
- * IS THIS A GAME (§0A.3)? Its encoding stands, its developer's key signed its body, and its parent rule holds: the first
- * manifest (version 1) names no parent; an update names one, and that parent is a manifest of the SAME key one version
- * below. `parentOf(id)` hands back a manifest this node holds by id, or nothing - a parent it cannot see is refused,
- * since nothing then says the update is the developer's. Answers, never throws: a manifest that is not a game is an
- * ordinary refusal, by name.
- */
-function manifestStands(m, { verify, parentOf = () => null } = {}) {
-  let digest, id;
-  try { digest = manifestBodyId(m); id = gameIdOf(m); }
-  catch (e) { return { ok: false, why: `that manifest does not encode: ${e.message}` }; }
-  const name = `game "${m.gameName}" ${toHex(id).slice(0, 16)}`;
-  if (typeof verify !== 'function') return { ok: false, why: `${name}: no verifier to check its developer's signature` };
-  let signed = false;
-  try { signed = verify(m.signature, digest, m.gameDevPubkey) === true; } catch { signed = false; }
-  if (!signed) return { ok: false, why: `${name}: its signature is not its developer key ${toHex(m.gameDevPubkey).slice(0, 16)}'s` };
-  // A TOP SPLIT THIS BUILD CANNOT PAY IS NOT A GAME IT HOSTS: the version the game requires is one this
-  // build speaks, or none of its rounds could be read here, let alone settled by the split
-  if (m.payoutRule === PAYOUT_RULE.TOP_SPLIT && !speaksVersion(m.requiredProtocolVersion))
-    return { ok: false, why: `${name}: it pays by a top split under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
-  // AND A TEMPLATE WHOSE ROUNDS THIS BUILD CANNOT READ (feature 5): likewise
-  if (isTemplate(m) && !speaksVersion(m.requiredProtocolVersion))
-    return { ok: false, why: `${name}: it is a market template under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
-  // AND A MARKET ON A GAME WHOSE ROUNDS THIS BUILD CANNOT READ (feature 6): likewise
-  if (isGameMarket(m) && !speaksVersion(m.requiredProtocolVersion))
-    return { ok: false, why: `${name}: it is a market on a game under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
-  // AND A SCALAR MARKET WHOSE VALUE THIS BUILD CANNOT PAY (feature 8): likewise
-  if (isScalar(m) && !speaksVersion(m.requiredProtocolVersion))
-    return { ok: false, why: `${name}: it is a scalar market under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
-  // AND ITEMS THIS BUILD CANNOT SELL OR CHECK: likewise - until version 10 is spoken, no node hosts a game with items
-  if (Array.isArray(m.items) && m.items.length && !speaksVersion(m.requiredProtocolVersion))
-    return { ok: false, why: `${name}: it sells items under protocol version ${protocolVersionName(m.requiredProtocolVersion)}, which this build does not speak` };
-  if (m.version === 1) {
-    if (!manIsZero(m.parentManifestId)) return { ok: false, why: `${name}: version 1 names a parent; the first manifest of a game has none` };
-    return { ok: true, gameId: id, why: `${name} v1, signed by ${toHex(m.gameDevPubkey).slice(0, 16)}` };
-  }
-  if (manIsZero(m.parentManifestId)) return { ok: false, why: `${name}: version ${m.version} names no parent; an update names the manifest it replaces` };
-  const parent = parentOf(m.parentManifestId);
-  if (!parent) return { ok: false, why: `${name}: its parent ${toHex(m.parentManifestId).slice(0, 16)} is not a manifest this node holds` };
-  if (!manSame(parent.gameDevPubkey, m.gameDevPubkey))
-    return { ok: false, why: `${name}: its parent is a manifest of another developer key - not a game (§0A.3)` };
-  if (parent.version + 1 !== m.version)
-    return { ok: false, why: `${name}: version ${m.version} after a parent of version ${parent.version}` };
-  return { ok: true, gameId: id, why: `${name} v${m.version}, an update of ${toHex(m.parentManifestId).slice(0, 16)} by the same key` };
-}
-
-/**
- * MAY THIS ROUND BE PLAYED UNDER THIS MANIFEST (§0A.3, §0A.5): it names the manifest's game, a core the manifest
- * lists, a config the manifest lists for that core, a run no longer than run_ticks_max, the manifest's rank curve, and a
- * min_score no lower than the manifest's (the game's floor; a round may ask more of its runs, never less).
- */
-function roundFitsManifest(contract, m, gameId = gameIdOf(m)) {
-  const name = `game "${m.gameName}"`;
-  if (!contract || !manIs32(contract.gameId)) return { ok: false, why: 'that round names no 32-byte game' };
-  if (!manSame(contract.gameId, gameId)) return { ok: false, why: `that round names game ${toHex(contract.gameId).slice(0, 16)}, not ${name} ${toHex(gameId).slice(0, 16)}` };
-  if (m.requiredProtocolVersion && !(Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= m.requiredProtocolVersion))
-    return { ok: false, why: `${name} requires protocol version ${protocolVersionName(m.requiredProtocolVersion)}; that round runs ${Number.isInteger(contract.protocolVersion) ? protocolVersionName(contract.protocolVersion) : 'none'}` };
-  // A ROUND ASKS ITS OWN QUESTION ONLY UNDER A TEMPLATE (feature 5): every other game's question - and its outcomes,
-  // and when it resolves - is its manifest's, and a round naming its own there would show players a market nobody signed
-  const asks = contract.event !== undefined && contract.event !== null;
-  if (asks && !isTemplate(m)) return { ok: false, why: `${name} is not a market template: its question is its manifest's, and a round of it carries none of its own` };
-  // A ROUND NAMES A SOURCE ROUND ONLY UNDER A MARKET ON A GAME (feature 6): on any other game it would be a claim
-  // about an outcome nobody reads
-  const onRound = contract.sourceRoundId !== undefined && contract.sourceRoundId !== null;
-  if (onRound && !isGameMarket(m)) return { ok: false, why: `${name} is no market on a game: a round of it names no source round` };
-  // AN ATTESTED ROUND (§0A.7a) NAMES NO CORE AND NO CONFIG: both 32 zero bytes - there is nothing to replay it with
-  if (isAttested(m)) {
-    if (!manIs32(contract.simCoreHash) || !manIsZero(contract.simCoreHash) || !manIs32(contract.configHash) || !manIsZero(contract.configHash))
-      return { ok: false, why: `${name} is attested: its rounds name no core and no config (32 zero bytes each) - nothing of them is replayed` };
-    if (isTemplate(m)) {
-      const fits = eventFitsTemplate(contract, m);
-      if (!fits.ok) return fits;
-      // every bonded node hosts a market with a source, and only such a market
-      if (!!m.source !== (contract.event.allBonded === true)) return { ok: false, why: m.source ? `${name} has a source: its rounds open to every bonded node` : `${name} has no source: its rounds are hosted by the nodes that name it` };
-      return { ok: true, attested: true, template: true };
-    }
-    // A MARKET ON A GAME'S ROUND NAMES ITS SOURCE ROUND (feature 6), and is no round of a series. Whether that source
-    // fits - its game, and its start no earlier than this round's entry close - needs the source's contract: game-market.js
-    // gameMarketFitsSource, asked by a seat that holds it and again by every resolution
-    if (isGameMarket(m)) {
-      if (!onRound) return { ok: false, why: `${name} is a market on a game: each round of it names the source round whose signed result decides it, and this one names none` };
-      if (contract.seriesId !== undefined && contract.seriesId !== null)
-        return { ok: false, why: `${name}: a market on a game is published on its own, never as a round of a series (a series round's id does not hash its source)` };
-      return { ok: true, attested: true, gameMarket: true };
-    }
-    // A SCALAR MARKET'S ROUND (feature 8) is an attested round like any other: its entries pick a side (LONG 0, SHORT 1)
-    // as an index into the manifest's outcomes, and its version is held to the manifest's required one above
-    if (isScalar(m)) return { ok: true, attested: true, scalar: true };
-    return { ok: true, attested: true };
-  }
-  if (!manIs32(contract.simCoreHash)) return { ok: false, why: 'that round names no 32-byte core' };
-  const core = m.cores.find((c) => manSame(c.hash, contract.simCoreHash));
-  if (!core) return { ok: false, why: `${name} lists no core ${toHex(contract.simCoreHash).slice(0, 16)}` };
-  if (!manIs32(contract.configHash) || !core.configs.some((h) => manSame(h, contract.configHash)))
-    return { ok: false, why: `${name} lists no config ${manIs32(contract.configHash) ? toHex(contract.configHash).slice(0, 16) : '(none)'} for core ${toHex(core.hash).slice(0, 16)}` };
-  // A HEAD-TO-HEAD ROUND HAS NO RUN: its blockTicks is left as any u16 says nothing; the curve and min_score still bind
-  if (isHeadToHead(m)) {
-    if (contract.rankNumerator !== m.rankNumerator || contract.rankDenominator !== m.rankDenominator)
-      return { ok: false, why: `that round's rank curve is ${contract.rankNumerator}/${contract.rankDenominator}; ${name} pays ${m.rankNumerator}/${m.rankDenominator}` };
-    // kanban #2444: a head-to-head round's min_score is the game's exactly (H2H_WIN_SCORE), never more - a WIN scores 2, so a round
-    // asking 3 (or any u32 above) would take stakes and fees while its winner could never qualify for the loser's stake
-    if (!Number.isInteger(contract.minScore) || contract.minScore < m.minScore)
-      return { ok: false, why: `that round's min_score ${contract.minScore} is below ${name}'s ${m.minScore}` };
-    if (contract.minScore !== m.minScore)
-      return { ok: false, why: `that round's min_score ${contract.minScore} is above ${name}'s ${m.minScore}: a head-to-head win scores ${H2H_WIN_SCORE}` };
-    return { ok: true, headToHead: true };
-  }
-  if (!Number.isInteger(contract.blockTicks) || contract.blockTicks < 1 || contract.blockTicks > m.runTicksMax)
-    return { ok: false, why: `that round's run is ${contract.blockTicks} ticks; ${name} runs at most ${m.runTicksMax}` };
-  if (m.payoutRule !== PAYOUT_RULE.RANK_CURVE && m.payoutRule !== PAYOUT_RULE.TOP_SPLIT)
-    return { ok: false, why: `${name} picks payout rule ${m.payoutRule}, which is not the engine's` };
-  if (contract.rankNumerator !== m.rankNumerator || contract.rankDenominator !== m.rankDenominator)
-    return { ok: false, why: `that round's rank curve is ${contract.rankNumerator}/${contract.rankDenominator}; ${name} pays ${m.rankNumerator}/${m.rankDenominator}` };
-  if (!Number.isInteger(contract.minScore) || contract.minScore < m.minScore)
-    return { ok: false, why: `that round's min_score ${contract.minScore} is below ${name}'s ${m.minScore}` };
-  // A ROUND OF A SERIES runs on the series' grid, and the game's round_period must be that grid (or 0: it asks none)
-  if (contract.seriesId !== undefined && contract.seriesId !== null) {
-    const period = seriesPeriodFits(m);
-    if (!period.ok) return period;
-  }
-  return { ok: true };
-}
-
-/**
- * DOES THIS ROUND'S QUESTION FIT ITS TEMPLATE (feature 5)? A round of a template MUST carry its own question
- * (contracts.js `event`, whose shape the contract's encoding already holds: a question of 1 to 280 UTF-8 bytes, 2 to 16
- * unique labels of 1 to 64 bytes); here, what only the template can say: no more outcomes than its `maxOutcomes`, and a
- * resolution time from its market terms' `resolveAfterCloseMs` to its `resolveWithinMs` after the round's entry close - a
- * question resolved before its last pick would be a pick to be copied, one resolved past the template's limit would hold the
- * stakes longer than the template promised. And no series: a round of a series has the id H(series_id || i) (contracts.js
- * roundId), which would not hash its question - so the question would not be the round's.
- */
-function eventFitsTemplate(contract, m) {
-  const name = `template "${m.gameName}"`;
-  const ev = contract && contract.event;
-  if (!ev) return { ok: false, why: `${name} is a market template: each round of it asks its own question, outcomes and resolution time, and this one names none` };
-  // A SCALAR TEMPLATE'S ROUND NAMES ITS BOUNDS, inside the template's; any other template's round names none (2026.0.8)
-  if (isScalar(m)) {
-    if (!ev.scalar) return { ok: false, why: `${name} is a scalar template: each round names the bounds it is paid between, and this one names none` };
-    if (ev.scalar.low < m.scalar.low || ev.scalar.high > m.scalar.high)
-      return { ok: false, why: `that round's bounds ${ev.scalar.low}..${ev.scalar.high} ${m.scalar.unit} are outside ${name}'s ${m.scalar.low}..${m.scalar.high}` };
-  } else if (ev.scalar) return { ok: false, why: `${name} is no scalar market: its rounds name no bounds` };
-  if (contract.seriesId !== undefined && contract.seriesId !== null)
-    return { ok: false, why: `${name}: a round that asks its own question is published on its own, never as a round of a series (a series round's id does not hash its question)` };
-  if (!Array.isArray(ev.outcomes) || ev.outcomes.length < 2 || ev.outcomes.length > m.template.maxOutcomes)
-    return { ok: false, why: `that round names ${Array.isArray(ev.outcomes) ? ev.outcomes.length : 'no'} outcomes; ${name} lets a round name 2 to ${m.template.maxOutcomes}` };
-  if (typeof ev.resolveAtMs !== 'bigint' || typeof contract.entryCloseMs !== 'bigint')
-    return { ok: false, why: 'that round names no resolution time or no entry close' };
-  const earliest = contract.entryCloseMs + m.marketTerms.resolveAfterCloseMs;
-  const latest = contract.entryCloseMs + m.template.resolveWithinMs;
-  if (ev.resolveAtMs < earliest)
-    return { ok: false, why: `that round resolves at ${ev.resolveAtMs}, before ${name}'s earliest ${earliest} (${m.marketTerms.resolveAfterCloseMs} ms after its entry close)` };
-  if (ev.resolveAtMs > latest)
-    return { ok: false, why: `that round resolves at ${ev.resolveAtMs}, past ${name}'s latest ${latest} (${m.template.resolveWithinMs} ms after its entry close)` };
-  return { ok: true };
-}
-
-/**
- * THE MARKET A ROUND PLAYS (feature 5): a round of a template reads its outcomes, its question and its resolution
- * time from its own contract (`event`), everything else - attestors, threshold, fees, deadline, source rule - from the
- * template; any other round reads the manifest as before (the manifest itself is answered). What is answered is a VIEW for
- * the market's checks (attestationStands, marketTimes, marketVoided, stakeExpiryFits, the pick's range, the lobby's labels):
- * it is never hashed or encoded - the game's id is its manifest's (gameIdOf(m)), not this.
- */
-function marketOfRound(m, contract) {
-  if (!isTemplate(m) || !contract || !contract.event) return m;
-  const ev = contract.event;
-  return { ...m, outcomes: [...ev.outcomes],
-    marketTerms: { ...m.marketTerms, question: ev.question, resolveAfterCloseMs: ev.resolveAtMs - contract.entryCloseMs },
-    // a scalar template's round is paid between ITS bounds, in the template's unit (2026.0.8)
-    ...(isScalar(m) && ev.scalar ? { scalar: { low: ev.scalar.low, high: ev.scalar.high, unit: m.scalar.unit } } : {}),
-    event: ev };
-}
-
-/**
- * MAY THIS GAME RUN ON A SERIES OF `periodMs` (§0A.3 round_period)? Every series of this network runs on
- * the one 90 s grid (series.js ROUND_PERIOD_MS), so a game whose manifest names another period has no series here; one
- * naming 0 asks no period and runs on any.
- */
-function seriesPeriodFits(m, periodMs = ROUND_PERIOD_MS) {
-  // A MARKET'S SERIES RUNS ON ITS OWN round_period (§0A.7b.4: "Market rounds on their own 15 min period
-  // instead of the 90 s grid"), if a day holds a whole number of its rounds; the answer names it. Every other game is on
-  // the network's 90 s grid, as before: a round_period of 0 or 90 s.
-  if (m.resultType === RESULT_TYPE.ATTESTED && m.roundPeriodMs > 0n) {
-    if (86400000n % m.roundPeriodMs !== 0n) return { ok: false, why: `market "${m.gameName}" runs every ${m.roundPeriodMs} ms, and a day does not hold a whole number of those` };
-    return { ok: true, periodMs: m.roundPeriodMs };
-  }
-  if (m.roundPeriodMs === 0n || m.roundPeriodMs === BigInt(periodMs)) return { ok: true, periodMs: BigInt(periodMs) };
-  return { ok: false, why: `game "${m.gameName}" runs every ${m.roundPeriodMs} ms, and this network's series run every ${periodMs} ms` };
-}
-
-/**
- * THE TOP SPLIT A GAME PAYS BY, as `computePayoutTable`'s `payoutShares`: a copy of its manifest's shares, or
- * null for every other rule (§18A's curve - the table's default).
- */
-const payoutSharesOf = (m) => (m && m.payoutRule === PAYOUT_RULE.TOP_SPLIT && Array.isArray(m.payoutShares) ? [...m.payoutShares] : null);
-
-/**
- * THE PAYOUT RULE A ROUND'S TABLE IS COMPUTED BY, from the manifest of the game it names: one answer for the
- * node's settlement, its standing line, its signed table and a slash proof's recomputation of F, so a TOP_SPLIT round's
- * table is the same everywhere. `manifest`: the game's, as the caller holds it (a node: its hosted plugin) - it must be
- * the game the round names, by id, or nothing is computed. With none: a round from TOP_SPLIT_VERSION on may be a split
- * game's, so nothing says which rule F is - refused rather than guessed at the curve; an older round cannot be one
- * (roundFitsManifest), so it is the curve, as it always was. Answers { ok, payoutShares } or { ok: false, why }.
- */
-function payoutRuleForRound(contract, manifest = null) {
-  if (manifest) {
-    if (!contract || !manIs32(contract.gameId)) return { ok: false, why: 'that round names no 32-byte game, so no manifest can be its game\'s' };
-    let id;
-    try { id = gameIdOf(manifest); } catch (e) { return { ok: false, why: `that game's manifest does not encode: ${e.message}` }; }
-    if (!manSame(id, contract.gameId))
-      return { ok: false, why: `that round plays game ${toHex(contract.gameId).slice(0, 16)}, and the manifest handed in is ${toHex(id).slice(0, 16)}` };
-    return { ok: true, payoutShares: payoutSharesOf(manifest) };
-  }
-  if (contract && Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= TOP_SPLIT_VERSION)
-    return { ok: false, why: `a round of protocol version ${protocolVersionName(contract.protocolVersion)} may pay by its game's top split, and no manifest of game ${manIs32(contract.gameId) ? toHex(contract.gameId).slice(0, 16) : '(none)'} is held to say` };
-  return { ok: true, payoutShares: null };
-}
 
 // ---- arena-protocol/src/purchase.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -21823,6 +21563,7 @@ function tagsAccepted(name, at, sw = tagSwitch()) {
 
 
 
+
 const DUTY_SLOT_MS = 3600000;
 const DUTY_AHEAD_SLOTS = 24;
 const DUTY_LOOKBACK_SLOTS = 20;
@@ -22041,15 +21782,57 @@ const DUTY_EMERGENCY_CAP = 3;
 const DUTY_PROOF_ITEMS = Object.freeze(Object.fromEntries(DUTY_PROOF_APPS.flatMap((app) => [
   [toHex(itemTag(`${app}-day`)), Object.freeze({ app, item: `${app}-day`, emergency: false })],
   [toHex(itemTag(`${app}-day-emergency`)), Object.freeze({ app, item: `${app}-day-emergency`, emergency: true })]])));
+/** The game names of the three apps' families (duty-guard.js DUTY_APP_NAMES): their further template shapes are `<app>-day-s<i>`. */
+const DUTY_PROOF_APP_NAMES = Object.freeze({ updown: 'btc-updown-15m', rps: 'rock-paper-scissors', nextblock: 'nextblock' });
+// EVERY LISTED FAMILY'S DAY ITEMS PROVE FROM PROTOCOL 40 (§25A.4, RULED 2026-11-29 on kanban #3970, comment 12041): "every day item that duty
+// posts for a LISTED family at the day's census ... is a duty-proof item, and its seatings and slots count for presence and for an absence claim
+// exactly as updown-day, rps-day and nextblock-day do today." The item names are the poster's (duty-poster.js templateFamilies): a family - a
+// game name under one developer key - posts `t-<name>-<dev 16 hex>-day` for its shape 0 and `...-day-s<i>` for its further shapes; a legacy
+// app's family keeps `<app>-day` (DUTY_PROOF_ITEMS) and posts `<app>-day-s<i>`; each with its `-emergency` item. A round's item is read against
+// ITS OWN game's family only (its manifest, gameIdOf = the contract's game id), so no family can mark another's rounds. Three bounds
+// (dutyRoundStands, presence.js): (a) the round's game is listed at the round's census (7 nodes, 34 %); (b) it counts only against a node that
+// census names as hosting the game; (c) the existing limits are counted over all items together. Below 40 nothing changes.
+/** A family's item base: `t-<name, lowercased, a-z0-9- only, 40 at most>-<the developer key's first 16 hex>`. */
+const familyItemBase = (name, devHex) => `t-${String(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)}-${String(devHex).toLowerCase().slice(0, 16)}`;
+/** Each plain day item of a family with `shapes` duty shapes (the poster's names; a legacy app's shape 0 is DUTY_PROOF_ITEMS'). */
+function familyDayItems({ name, devHex, shapes }) {
+  const app = Object.keys(DUTY_PROOF_APP_NAMES).find((a) => DUTY_PROOF_APP_NAMES[a] === name);
+  const base = familyItemBase(name, devHex), out = [];
+  for (let i = 0; i < Math.min(Number(shapes) || 0, 64); i++) {
+    if (app) { if (i) out.push(`${app}-day-s${i}`, `${base}-day-s${i}`); continue; }
+    out.push(i ? `${base}-day-s${i}` : `${base}-day`);
+  }
+  return out;
+}
 /**
- * THE DUTY MARKER A PUBLICATION CARRIES: the first "ARN" 'D' / 'B' marker of a duty item - { slot, tag, kind, app, item, emergency } -
- * or null (no marker, or none of a duty item; a 'B' marker on an emergency item is none: a backup posts no emergency grid).
+ * A ROUND'S OWN FAMILY'S DUTY ITEMS by marker tag (hex) -> { app, item, emergency, family: true, primaryTag }, from its game's manifest `m`
+ * (decoded: gameName, gameDevPubkey, duty). `app` is the plain item - one item's emergency grids answer to that item's primary alone. Empty
+ * for a manifest with no duty template.
  */
-function dutyMarkerOf(raw) {
-  for (const m of dayMarkersOf(raw)) {
-    const it = DUTY_PROOF_ITEMS[m.tag];
+function familyDutyItemsOf(m) {
+  const out = new Map();
+  if (!m || typeof m.gameName !== 'string' || !(m.gameDevPubkey instanceof Uint8Array) || !Array.isArray(m.duty) || !m.duty.length) return out;
+  for (const item of familyDayItems({ name: m.gameName, devHex: toHex(m.gameDevPubkey), shapes: m.duty.length })) {
+    const primaryTag = toHex(itemTag(item));
+    if (DUTY_PROOF_ITEMS[primaryTag]) continue;
+    out.set(primaryTag, Object.freeze({ app: item, item, emergency: false, family: true, primaryTag }));
+    const e = `${item}-emergency`;
+    out.set(toHex(itemTag(e)), Object.freeze({ app: item, item: e, emergency: true, family: true, primaryTag }));
+  }
+  return out;
+}
+/**
+ * THE DUTY MARKER A PUBLICATION CARRIES: the first "ARN" 'D' / 'B' marker of a duty item - { slot, tag, kind, app, item, emergency,
+ * primaryTag, family? } - or null (no marker, or none of a duty item; a 'B' marker on an emergency item is none: a backup posts no emergency
+ * grid). `family` (familyDutyItemsOf of the round's own game, protocol 40) adds that family's items to the three apps'.
+ */
+const dutyMarkerOf = (raw, family = null) => dutyMarkerAmong(dayMarkersOf(raw), family);
+/** The same, over day markers already read (dayMarkersOf's). */
+function dutyMarkerAmong(marks, family = null) {
+  for (const m of marks || []) {
+    const it = DUTY_PROOF_ITEMS[m.tag] || (family instanceof Map ? family.get(m.tag) : null);
     if (!it || (m.kind === 'B' && it.emergency)) continue;
-    return { ...m, app: it.app, item: it.item, emergency: it.emergency };
+    return { ...m, app: it.app, item: it.item, emergency: it.emergency, primaryTag: it.primaryTag || toHex(itemTag(`${it.app}-day`)), ...(it.family ? { family: true } : {}) };
   }
   return null;
 }
@@ -22080,7 +21863,9 @@ function dutyPostingsOf(marked) {
  * marker's app is confirmed (read for an emergency marker; kanban #1348). { ok, rank, marker } or { ok: false, why }.
  */
 /** IS `m` THE DAY'S PRIMARY OF THE SAME APP AS THE EMERGENCY MARKER `of`: the same day (slot), the app's plain day item, kind 'D' (kanban #1348). */
-const isPrimaryOf = (m, of) => !!m && !!of && m.kind === 'D' && !m.emergency && m.app === of.app && m.slot === of.slot;
+/** `m` may be a raw day marker (dayMarkersOf): it is the primary when it carries the plain item's tag (`of.primaryTag`) - kanban #3970. */
+const isPrimaryOf = (m, of) => !!m && !!of && m.kind === 'D' && !m.emergency && m.slot === of.slot
+  && (of.primaryTag ? m.tag === of.primaryTag : m.app === of.app);
 function dutyRoundStands({ contract, marker, orderEntries, sw = undefined, primaryConfirmed = null }) {
   if (!marker) return { ok: false, why: 'its publication carries no duty marker: not a duty posting, so no proof' };
   if (!contract || !(contract.creatorPubkey instanceof Uint8Array)) return { ok: false, why: 'it names no creator, so it is nobody\'s duty posting' };
@@ -22099,7 +21884,23 @@ function dutyRoundStands({ contract, marker, orderEntries, sw = undefined, prima
   // to run the day's proof rounds alone. Its rounds are still played; ranks 2 and 3's grids still count. `primaryConfirmed`: the checker's read of
   // its chain (a seat) or of the primary's publication proven into its headers (the client); not known counts as none.
   if (marker.emergency && rank === 0 && primaryConfirmed !== true)
-    return { ok: false, why: `its creator is rank 1 of its day's duty order and posted an emergency grid on a day with no confirmed ${marker.app}-day primary: that grid proves nothing (§5A.3)` };
+    return { ok: false, why: `its creator is rank 1 of its day's duty order and posted an emergency grid on a day with no confirmed ${marker.family ? marker.app : `${marker.app}-day`} primary: that grid proves nothing (§5A.3)` };
+  // FROM 40, ONLY A LISTED FAMILY'S ROUND, AND ONLY AGAINST ITS HOSTS (ruling 12041 on kanban #3970, bounds (a) and (b)): the round's game listed at
+  // the round's census (game-listing.js: 7 nodes, 34 %) - a game somebody hosts alone proves nothing - and `named` the census nodes hosting it
+  // (census.js eligibleFor's pool: a market every bonded node hosts names all): a node that does not host the game is never absent there.
+  // A family item below 40 is no duty item. The three apps' rounds below 40 stand exactly as before.
+  const v = Number(contract.protocolVersion);
+  if (marker.family && !(v >= TWO_ZERO_VERSION))
+    return { ok: false, why: `its publication is marked as ${marker.item}, a family's day item, and the round is protocol ${contract.protocolVersion}: below ${TWO_ZERO_VERSION} only the three apps' items prove` };
+  if (v >= TWO_ZERO_VERSION) {
+    const gameId = contract.gameId instanceof Uint8Array ? contract.gameId : null;
+    const l = gameId ? gameListing(orderEntries || [], gameId) : { listed: false, why: 'it names no game' };
+    if (l.listed !== true) return { ok: false, why: `its game is not listed at the round's census (${l.why}): a game not listed proves nothing` };
+    const all = !!(contract.event && contract.event.allBonded === true), gid = toHex(gameId);
+    const named = new Set((orderEntries || []).filter((e) => all || (Array.isArray(e.hostedGames) && e.hostedGames.some((g) => (g instanceof Uint8Array ? toHex(g) : String(g).toLowerCase()) === gid)))
+      .map((e) => (e.pubkey instanceof Uint8Array ? toHex(e.pubkey) : String(e.pubkey).toLowerCase())));
+    return { ok: true, rank: rank + 1, marker, named };
+  }
   return { ok: true, rank: rank + 1, marker };
 }
 
@@ -22657,6 +22458,7 @@ function seriesPublicationOutput(seriesIdBytes) {
 
 
 
+
 const sameCC = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
 const bytesOfCC = (v) => (v instanceof Uint8Array ? v : typeof v === 'string' ? fromHex(v) : null);
 // A BRANCH IS A LIST OR THE PROOF DOES NOT READ (kanban #2160, #2228, #2301): `(p.branch || []).map` threw a TypeError for a string branch
@@ -22978,7 +22780,14 @@ function absenceFromChain({ contract, claim, evidenceOf, headers, firstHeight, b
     const series = c.seriesId instanceof Uint8Array;
     const publishes = series ? commitmentsOf(tx).some((x) => sameCC(x, seriesPublicationPayload(c.seriesId))) : publishesRound(tx, fromHex(ridHex));
     if (!publishes) return { ok: false, why: 'the transaction handed over as its publication does not publish it' };
-    const marker = dutyMarkerOf(tx);
+    // FROM 40 THE ROUND'S OWN FAMILY'S ITEMS TOO (ruling 12041 on kanban #3970): read off its game's manifest, handed over beside the claim
+    // (`manifests[gameIdHex]`, the signed manifest, hex) and taken only when it hashes to the contract's game id
+    let family = null;
+    if (Number(c.protocolVersion) >= TWO_ZERO_VERSION && c.gameId instanceof Uint8Array) {
+      const gid = toHex(c.gameId), mh = claim.manifests && claim.manifests[gid];
+      if (mh) { try { const m = decodeManifest(bytesOfCC(mh)); if (toHex(gameIdOf(m)) === gid) family = familyDutyItemsOf(m); } catch { family = null; } }
+    }
+    const marker = dutyMarkerOf(tx, family);
     if (!marker || !(c.creatorPubkey instanceof Uint8Array)) return dutyRoundStands({ contract: c, marker, orderEntries: [] });   // no marker, no creator: why
     const sigHex = claim.creators && claim.creators[ridHex];
     const sig = sigHex ? bytesOfCC(sigHex) : null;
@@ -22994,7 +22803,7 @@ function absenceFromChain({ contract, claim, evidenceOf, headers, firstHeight, b
       if (q && q.transaction) {
         try {
           const ptx = parseTransaction(bytesOfCC(q.transaction));
-          primaryConfirmed = provenAt(headers, firstHeight, ptx.txid, proofOf(q)) !== null && isPrimaryOf(dutyMarkerOf(ptx), marker);
+          primaryConfirmed = provenAt(headers, firstHeight, ptx.txid, proofOf(q)) !== null && dayMarkersOf(ptx).some((k) => isPrimaryOf(k, marker));
         } catch { primaryConfirmed = false; }
       }
     }
@@ -23622,6 +23431,7 @@ async function discover({
 //   3. the beacon off the same headers, and the seat's own sortition.
 // The nodes' /committee answers are still read, and only compared: a seat naming another set is named in the answer.
 // Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
+
 
 
 
@@ -24326,6 +24136,8 @@ function newestCheckedCensus() {
   const keys = new Set(best.entries.map((e) => toHex(e.pubkey)));
   return { height: best.height || null, nodes: keys.size, entries: best.entries };
 }
+// THE CENSUS A GAME IS LISTED BY (§25A.2, kanban #3967): the newest this page verified
+setListingCensus(newestCheckedCensus);
 
 /**
  * A ROUND'S DRAWN ATTESTORS, AS THIS PAGE DERIVES THEM (kanban #630): its contract read by id from the seats (it hashes to the id), and
@@ -27455,23 +27267,54 @@ const isAlreadySpent = (e) => /already spent/i.test(String((e && e.message) || e
 const RELOCK_TRIES = 4, RELOCK_CLOSE_LEAD_MS = 3000, RELOCK_POLL_MS = 150, RELOCK_WAIT_MS = 5000;
 // how long a submission's answer is waited for before the entry goes out: a refusal came 183 ms after it (#3664), an acceptance takes ~1.9 s
 const EARLY_REFUSAL_MS = 400;
-function freshWallet(client, store, reopen, onStep = () => {}) {
+// THE SAME WALLET SPENT ON ANOTHER ORIGIN (kanban #3995, #3930 step 3, spec §24C.1): a wallet signed in by name + PIN (or by its words) is open
+// at more than one origin - the login page at its main place and an IPFS copy, two devices - and no origin sees another's storage. The federation
+// spends a note once: the second spend is refused "already spent" and nothing of it is paid. Opened again from this origin's storage, the client
+// still lists the notes the other origin spent and lacks the change the other origin was issued. So a refusal that no write of this browser
+// explains (the store not stale: no tab here wrote since the client read it), or a refusal of a client already opened again after one, is
+// another origin's spend: the wallet is RECOVERED from the federation (`recoverAfresh`: Fedimint's mintv2 recovery into an emptied store, the stale copy kept beside it)
+// and the spend made once more from the notes the federation says are left - or refused by name when they no longer cover it.
+const ELSEWHERE_STEP = 'this wallet was spent on another page or device - recovering it from the federation and spending once more';
+// THE RECOVERED NOTES ARE NOT ALL IN AT ONCE (measured on the devnet, 2026-11-29: the recovering client spent at once read "Insufficient funds"
+// while the store it recovered into held 1 700 384 msat; the other origin's change may also still be being issued): a recovered wallet that
+// cannot cover the spend is opened again from its store after elsewhereSettleMs, ELSEWHERE_TRIES passes in all, before the refusal is said
+const ELSEWHERE_TRIES = 3;
+let elsewhereSettleMs = 3000;
+function setElsewhereSettleMs(ms) { elsewhereSettleMs = Math.max(0, Number(ms) || 0); }
+const isShort = (e) => /insufficient (funds|balance)/i.test(String((e && e.message) || e));
+function freshWallet(client, store, reopen, onStep = () => {}, recoverAfresh = null) {
   if (!client || typeof client !== 'object' || !store || typeof store.stale !== 'function') return client;
-  let inner = client, st = store, reopening = null, forced = false;
+  let inner = client, st = store, reopening = null, forced = false, elsewhere = false;
   const madeBy = new Map();   // kanban #3781: operation -> the client that made the receive
   const issuers = [];          // kanban #3783: the clients that made the last refunds and redeems, held
-  const again = (why) => {
+  const afterRefusal = new WeakSet();   // kanban #3995: the clients opened again from storage because a spend was refused
+  const canAfresh = typeof recoverAfresh === 'function';
+  const again = (why, cause = 'stale') => {
     if (!reopening) {
       reopening = (async () => {
         onStep(why);
-        const r = await reopen();
-        inner = r.client; st = r.store; forced = false;
+        const r = cause === 'elsewhere' ? await recoverAfresh(inner) : await reopen();
+        inner = r.client; st = r.store; forced = false; elsewhere = false;
+        if (cause === 'refused') afterRefusal.add(inner);
         return inner;
       })().finally(() => { reopening = null; });
     }
     return reopening;
   };
-  const current = () => (reopening ? reopening : (forced || st.stale()) ? again('another tab of this browser changed this wallet - opening it again from storage') : Promise.resolve(inner));
+  // kanban #3995: recovered from the federation and spent once more - recovered again while the notes found do not cover it (see above)
+  const spendRecovered = async (p, a) => {
+    let last = null;
+    for (let i = 0; i < ELSEWHERE_TRIES; i++) {
+      if (i) await new Promise((r) => setTimeout(r, elsewhereSettleMs));
+      // the first pass recovers; the later ones open the recovered store again (measured: the recovering client still read 0 msat while its
+      // store held the 1 700 384 recovered - a client opened again from that store spent them; recovering again would only start over)
+      const c = await again(i ? 'the recovered notes are not all in yet - opening the recovered wallet again' : ELSEWHERE_STEP, i ? 'stale' : 'elsewhere');
+      try { return await c[p](...a); } catch (e) { last = e; if (!isShort(e) && !isAlreadySpent(e)) throw e; }
+    }
+    throw last;
+  };
+  const current = () => (reopening ? reopening : elsewhere ? again(ELSEWHERE_STEP, 'elsewhere')
+    : (forced || st.stale()) ? again('another tab of this browser changed this wallet - opening it again from storage', forced ? 'refused' : 'stale') : Promise.resolve(inner));
   const wrapped = new Proxy(client, {
     get(_t, p) {
       if (p === FRESH_INNER) return inner;
@@ -27501,9 +27344,15 @@ function freshWallet(client, store, reopen, onStep = () => {}) {
         if (ISSUES_NOTES.has(p) && !issuers.includes(c)) { issuers.push(c); if (issuers.length > HELD_ISSUERS) issuers.shift(); }
         try { return await c[p](...a); } catch (e) {
           if (!isAlreadySpent(e)) throw e;
-          if (!RETRY_SPENDS.has(p)) { forced = true; throw e; }
-          const c2 = await again('the federation counts a note of this wallet spent - opening the wallet again from storage and spending once more');
-          return c2[p](...a);
+          // kanban #3995: no tab of this browser wrote the wallet since it was read (or it was read again after a refusal already): spent elsewhere
+          const spentElsewhere = canAfresh && (afterRefusal.has(c) || !st.stale());
+          if (!RETRY_SPENDS.has(p)) { if (spentElsewhere) elsewhere = true; else forced = true; throw e; }
+          if (spentElsewhere) return spendRecovered(p, a);
+          const c2 = await again('the federation counts a note of this wallet spent - opening the wallet again from storage and spending once more', 'refused');
+          try { return await c2[p](...a); } catch (e2) {
+            if (!isAlreadySpent(e2) || !canAfresh) throw e2;
+            return spendRecovered(p, a);
+          }
         }
       };
     },
@@ -27646,9 +27495,24 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     noteClientFederation(c, toHex(round.federationId));   // the tweak feed already running goes on through the wallet to this client
     return { client: c, store: st };
   };
+  // kanban #3995: the wallet spent at another origin - recovered from the federation into this store, emptied first; what it held is kept
+  // beside it (arena.walletstale.<fed16>.<secret16>), and never dropped while money is still being issued to it
+  const recoverAfresh = storage && typeof LockClient.recover === 'function' ? async (stale) => {
+    if (stale && typeof stale.issuingDetail === 'function') {
+      let issuing = []; try { issuing = JSON.parse(await stale.issuingDetail()); } catch { issuing = []; }
+      if (Array.isArray(issuing) && issuing.length) throw new Error('this wallet was spent on another page or device while money is still arriving here - wait until it has arrived, then try again');
+    }
+    const st = walletStoreFor(storage, round.federationId, secret);
+    const rows = JSON.parse(st.entries());
+    putRoomy(storage, `arena.walletstale.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`, JSON.stringify({ atMs: Date.now(), rows }));
+    for (const [k] of rows) st.remove(k);
+    const c = await joinOnce(st, LockClient.recover);
+    noteClientFederation(c, toHex(round.federationId));
+    return { client: c, store: st };
+  } : null;
   noteInvite(invite);
   const joining = Promise.race([
-    joinOnce().then((c) => (storage ? freshWallet(c, store, reopen, onStep) : c)),
+    joinOnce().then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh) : c)),
     new Promise((_, no) => { timer = setTimeout(() => no(new Error(`the federation did not open the player wallet in ${Math.round(joinWaitMs / 1000)} s - press PLAY again`)), joinWaitMs); }),
   ]).finally(() => clearTimeout(timer));
   joining.then((c) => noteClientFederation(c, toHex(round.federationId)), () => {});
@@ -32569,7 +32433,7 @@ const WORLD = new TextEncoder().encode('world');
 /**
  * Whether a round's config makes one world for the whole round. ASKED OF THE ROUND'S GAME (the engine
  * imports no game): `sharedWorld` is the config hashes (hex) the round's game says share one world - on a node its
- * registration's (plugins.js), on the client its known-games entry (known-game.js sharedWorldOf).
+ * registration's (plugins.js), on the client the held manifest's round facts (known-game.js sharedWorldOf, kanban #3970).
  */
 function worldIsShared(contract, sharedWorld) {
   if (!Array.isArray(sharedWorld)) throw new Error('which configs share one world is the round\'s game\'s to say, and none was given');
@@ -45875,8 +45739,9 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
       game: contract.gameId instanceof Uint8Array ? toHex(contract.gameId) : '',
       // AND ITS NAME AND VERSION RANK (2026-10-16: "games show up as duplicates it's always the same round twice" -
       // nextblock v1's duty day and v3's grid start a round at the same instants, and the lobby kept one row per game ID)
-      gameName: contract.gameId instanceof Uint8Array && KNOWN_GOOD_GAMES[toHex(contract.gameId)] ? KNOWN_GOOD_GAMES[toHex(contract.gameId)].name : '',
-      gameRank: contract.gameId instanceof Uint8Array && KNOWN_GOOD_GAMES[toHex(contract.gameId)] ? Number(KNOWN_GOOD_GAMES[toHex(contract.gameId)].requiredProtocolVersion || 1) : 0,
+      // its game's name and version rank from the signed manifest this page holds (kanban #3967: no compiled table)
+      gameName: heldGame(contract.gameId) ? heldGame(contract.gameId).name : '',
+      gameRank: heldGame(contract.gameId) ? Number(heldGame(contract.gameId).requiredProtocolVersion || 1) : 0,
       market: contract.gameId instanceof Uint8Array ? marketOf(contract.gameId) : null,
       // A ROUND OF A MARKET TEMPLATE ASKS ITS OWN QUESTION (feature 5): from the contract checked above, never a node's word
       event: contract.event || null,
@@ -48105,6 +47970,7 @@ function bookSettlement({ positions, outcome, scalar = null }) {
 
 
 
+
 const sats = (msat) => (Number(BigInt(msat)) / 1000).toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 /**
@@ -48114,7 +47980,11 @@ const sats = (msat) => (Number(BigInt(msat)) / 1000).toLocaleString('en-US', { m
  */
 function marketForRound(round, { manifestBytes = null } = {}) {
   if (!round || !(round.gameId instanceof Uint8Array)) return null;
-  const pinned = marketOf(round.gameId);
+  // LISTED BY THE CENSUS (§25A.2, kanban #3967) takes stakes as a pinned market did; a held market the census does not list needs the
+  // player's second confirmation, as one only its seat served
+  const held = marketOf(round.gameId);
+  const pinned = held && held.known === true ? held : null;
+  if (!manifestBytes && held && !pinned) manifestBytes = encodeManifest(heldGame(round.gameId).manifest);
   // ITS FEE: a market's own, from its manifest, or the market default 0.5 % + 0.5 %
   // AND ITS TERMS: resolution delay and void deadline - what its rounds' lock span is checked by (lock-expiry.js)
   // AND ITS GRID (kanban #1852, #1515): its round period and the round's own entry close, so its outcome is believed only when observed
@@ -49484,8 +49354,10 @@ const gameTypeOf = (m) => (m && m.resultType === 2 ? 'market' : m && m.resultTyp
 // games").
 //
 // - `fetchGames` asks every named node GET /games and keeps a game only when the manifest a node served hashes to the game
-//   id it named (game_id = H(GameManifest), §0A.3) - a node names games, it never vouches for one. A game the page pins in
-//   its known-games list is `known`; any other is shown with its developer key and needs the second confirmation (§0A.6).
+//   id it named (game_id = H(GameManifest), §0A.3) - a node names games, it never vouches for one. A game the verified census
+//   LISTS (§25A.2, game-listing.js: 7 nodes and 34 % of the bonded capital host it) is `known` and `listed`; any other is shown
+//   apart with its developer key and needs the second confirmation (§0A.6). No compiled table decides it (kanban #3967); every
+//   manifest whose developer signature stands is held for the round checks (game-registry.js).
 // - `gameClientFile` fetches one file of a game's client and hands its bytes back only if their SHA-256 is one of the
 //   manifest's clients[] - the same hashes the repo's client list pins and client-hash.mjs checks from outside the page. A
 //   file the manifest does not name is never run. The page then runs it in the same origin, so the wallet and the seed
@@ -49500,7 +49372,7 @@ const GAMES_ANSWER_MS = 6000;
 const GAMES_MOST_MS = 500;
 // ONE SEAT'S ANSWER IS BOUNDED (kanban #2558, audit #1489 r13: one seat listing 2000 made-up manifests cost one games read 2001
 // developer-signature checks and 2002 refusals, and - signed under its own throwaway key - would have filled the lobby with tiles):
-// at most this many of a seat's games are decoded and checked, the pinned known-good ids first. An honest seat lists every VERSION it
+// at most this many of a seat's games are decoded and checked, the census-listed ids first. An honest seat lists every VERSION it
 // still hosts: 41 on 2026-11-14 (24 btc-updown-15m, 10 rock-paper-scissors, 7 nextblock) - at 32 the newest versions were cut, and Rock
 // Paper Scissors and Up or Down "cannot be loaded" on the live page (feedback #064/#065/#068): their client hashes are named only by
 // v6+ / the newest. 256 keeps a flood at a bounded cost (256 signature checks a seat, against 2000) and room for many more versions.
@@ -49522,7 +49394,8 @@ const developerSigned = async (m, verify) => { try { return (await verify(m.sign
  * THE GAMES THE NAMED NODES HOST: [{ id, name, title, icon, attested, known, manifest, manifestHex, nodes }], the pinned
  * games first, then by how many nodes host each; and the nodes that did not answer or served something that is not a game.
  */
-async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, verify = webCryptoEd25519Verify } = {}) {
+// `census`: the verified census the listing is read from ({ entries }); left out, the newest the page verified (game-registry.js setListingCensus)
+async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, verify = webCryptoEd25519Verify, census = undefined } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) throw new Error('the games are asked of the nodes a lobby was named, and it was named none');
   const unique = [...new Set(nodes.map((n) => String(n).replace(/\/+$/, '')))];
   const byId = new Map();
@@ -49549,7 +49422,7 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
     if (!r.ok) { refused.push(`${node}: answered ${r.status}`); continue; }
     answered.add(node);
     const listed = (body && Array.isArray(body.games)) ? body.games : [];
-    const isKnown = (g) => Object.prototype.hasOwnProperty.call(KNOWN_GOOD_GAMES, String(g && g.id).toLowerCase());
+    const isKnown = (g) => /^[0-9a-f]{64}$/i.test(String(g && g.id)) && listingOf(String(g.id).toLowerCase(), census).listed === true;
     const read = [...listed.filter(isKnown), ...listed.filter((g) => !isKnown(g))].slice(0, GAMES_PER_SEAT);
     if (listed.length > GAMES_PER_SEAT) refused.push(`${node}: listed ${listed.length} games, only ${GAMES_PER_SEAT} are read (kanban #2558)`);
     for (const g of read) {
@@ -49564,9 +49437,11 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
       if (!signedById.has(id)) signedById.set(id, await developerSigned(manifest, verify));
       if (!signedById.get(id)) { refused.push(`${node}: game ${id.slice(0, 16)}: its signature is not its developer key ${toHex(manifest.gameDevPubkey).slice(0, 16)}'s`); continue; }
       if (!byId.has(id)) {
+        holdManifest(manifest);
+        const listing = listingOf(id, census);
         // the title and icon are settled below, from what the answering nodes agree on (kanban #2033), never from one node
         byId.set(id, { id, name: manifest.gameName, title: manifest.gameName, icon: null, attested: isAttested(manifest),
-          known: Object.prototype.hasOwnProperty.call(KNOWN_GOOD_GAMES, id), devKey: toHex(manifest.gameDevPubkey),
+          known: listing.listed === true, listed: listing.listed === true, listing: { nodes: listing.nodes, bps: listing.bps, why: listing.why }, devKey: toHex(manifest.gameDevPubkey),
           manifest, manifestHex: String(g.manifest).toLowerCase(), nodes: [],
           // ITS SIGNED DESCRIPTION, AS HANDED: checked against the developer key by checkedGameInfo, never taken
           info: g.info && typeof g.info === 'object' ? g.info : null,
@@ -50589,6 +50464,66 @@ function zapInvoiceSat(invoice) {
   try { const d = decodeBolt11(invoice); return d.amountMsat === null ? null : d.amountMsat / 1000n; } catch { return null; }
 }
 
+// ---- arena-protocol/src/hosting-origin.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// ONE NODE, ONE ORIGIN (kanban #3977, #3925 step 3, spec §25B.2, §25A.3, §25A.5): a round is played at its hoster's own public address - the
+// endpoint of its bonded advertisement, or its newer signed address announcement (§25.3) - by a real navigation, and the game runs top-level
+// at that address's origin. A browser keeps storage, service workers, cookies and permissions per origin (scheme, host, port), so an address
+// is a hosting address only when its origin answers for this one node:
+//
+//   - no path: "wss://shared.example/guardian-3" is reached as a path under a host that answers for other nodes too; every node behind that
+//     host would get the same origin in the browser, and a game served by one could read and write what another's game kept. Such a node
+//     still serves its seat as before, it cannot host (§25B.2: "has to get an address of its own", §25A.5).
+//   - no query, fragment or user info, an http(s) or ws(s) URL;
+//   - not shared: two node keys whose addresses have one origin host neither (who answers there is the address's operator's choice, not
+//     the keys'), whichever of them is the real one.
+//
+// The rule reads the address a node answers at NOW, which the caller takes from the census and the checked announcements (arena-protocol
+// address-announcement.js endpointOf; the page's checked announcements, kanban #3968). This file imports nothing, so the page bundle can
+// hold it beside any other module (its top-level names are its own).
+
+/**
+ * The hosting origin of one address: { origin: "https://host[:port]" (ws -> http, wss -> https; the default port dropped, the host lower case),
+ * why: null } or { origin: null, why }.
+ */
+function hostingOriginOf(address) {
+  const s = String(address || '').trim();
+  let u; try { u = new URL(s); } catch { return { origin: null, why: 'not a URL' }; }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return { origin: null, why: 'not an http(s) or ws(s) address' };
+  if (u.username || u.password) return { origin: null, why: 'an address with user info cannot host' };
+  if (u.search || u.hash || s.includes('?') || s.includes('#')) return { origin: null, why: 'an address with a query or fragment cannot host' };
+  if (!u.hostname) return { origin: null, why: 'no host' };
+  if (u.pathname.replace(/\/+$/, '') !== '')
+    return { origin: null, why: `${u.host}${u.pathname.replace(/\/+$/, '')} is a path under a host shared with other nodes: one node, one origin - it cannot host until it has an address of its own (§25B.2)` };
+  const tls = u.protocol === 'https:' || u.protocol === 'wss:';
+  return { origin: `${tls ? 'https' : 'http'}://${u.host.toLowerCase()}`, why: null };
+}
+
+const hostingKeyHex = (k) => (typeof k === 'string' ? k.toLowerCase() : [...k].map((b) => b.toString(16).padStart(2, '0')).join(''));
+
+/**
+ * The hosting origins of a set of nodes: `rows` [{ node (hex or bytes), endpoint (where it answers now) }], answered in the same order as
+ * [{ node (hex), endpoint, origin, why }] - origin null with the reason when the address is not an origin of its own or when another node key's
+ * address has the same origin (then for each of them). One key named twice is one node.
+ */
+function hostingOrigins(rows) {
+  const out = (rows || []).map((r) => {
+    const node = r && r.node != null ? hostingKeyHex(r.node) : '';
+    const endpoint = r && r.endpoint != null ? String(r.endpoint) : null;
+    const o = endpoint ? hostingOriginOf(endpoint) : { origin: null, why: 'no address' };
+    return { node, endpoint, origin: o.origin, why: o.why };
+  });
+  const keysAt = new Map();
+  for (const r of out) if (r.origin) keysAt.set(r.origin, new Set([...(keysAt.get(r.origin) || []), r.node]));
+  for (const r of out) {
+    const keys = r.origin ? keysAt.get(r.origin) : null;
+    if (keys && keys.size > 1)
+      Object.assign(r, { why: `${r.origin} answers for ${keys.size} node keys: one node, one origin - none of them hosts there (§25B.2)`, origin: null });
+  }
+  return out;
+}
+
 return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          reach: reach, endpointFor: endpointFor, roundCoreHex: roundCoreHex,
          discover: discover, agreedChain: agreedChain,
@@ -50652,6 +50587,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          SIGNER_ANSWER_MS: SIGNER_ANSWER_MS,
          lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
+         hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
          ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,
