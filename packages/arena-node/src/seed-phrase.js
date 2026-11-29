@@ -6,9 +6,11 @@
 //   - in any case; a word may also be written as its 4-letter BIP39 prefix ("aban abil able ..." - each prefix names exactly one word, the form steel
 //     backups and many wallets use);
 //   - the words are split by anything that is no letter: spaces, tabs, new lines, list numbers in any layout ("1 abandon", "1.", "(1)", "#1", "1-"),
-//     punctuation, quotes and brackets (a JSON array), dots, underscores, plus signs, zero-width spaces;
+//     ordinal numbers ("1st abandon 2nd ..."), literal \n / \r / \t escapes from JSON exports, punctuation, quotes and brackets (a JSON array),
+//     dots, underscores, plus signs, zero-width spaces;
 //   - an invisible format character (zero-width space/joiner, word joiner, soft hyphen, BOM) inside a word does not hide it: it is read without them.
-// Only BIP39 words count, and any other word between two of them ends the run, so an ordinary sentence stays.
+// Only BIP39 words count, and any other word between two of them ends the run (save the connector "and", kanban #3685, which bridges words without
+// counting toward the 12), so an ordinary sentence stays.
 // A mistyped seed word (kanban #3820, bypass of #1472): a word of 3-8 letters one edit (a letter changed, added, dropped, or two neighbours swapped)
 // from a BIP39 word joins the run in its place, so one typo no longer splits a seed into two short runs that both stay ("absnet" for "absent": at most
 // 2048 guesses and the checksum rebuild the wallet). Such words never start or end a run, never stand two in a row, and are at most one in six of
@@ -85,20 +87,42 @@ function splitRun(x) {
   return r && r.length >= 2 ? r : null;
 }
 
+// kanban #3685: CamelCase boundaries (lower-to-upper and acronym-to-word, keeping combining marks on their base letter) and prose connector word
+const CAMEL = /(?<=\p{Ll}\p{M}*)(?=\p{Lu})|(?<=\p{Lu}\p{M}*)(?=\p{Lu}\p{M}*\p{Ll})/gu;
+const CONNECTOR = new Set(['and']);
+
+function emitWord(out, raw, start) {
+  if (isSeedWord(raw)) { out.push({ w: raw.toLowerCase(), s: start, e: start + raw.length }); return; }
+  // kanban #3818: a run-together seed ("AbandonAbilityAble...") - each BIP39 word in it is a word of its own
+  const parts = splitRun(raw.toLowerCase());
+  if (parts) { for (const [a, b] of parts) out.push({ w: raw.slice(a, b).toLowerCase(), s: start + a, e: start + b }); return; }
+  // kanban #3685: CamelCase token with a prefix, connector, 4-letter prefixes, typo or non-English wordlist
+  const camel = raw.split(CAMEL);
+  if (camel.length > 1) {
+    let at = 0;
+    for (const p of camel) {
+      const sub = !isSeedWord(p) ? splitRun(p.toLowerCase()) : null;
+      if (sub) for (const [a, b] of sub) out.push({ w: p.slice(a, b).toLowerCase(), s: start + at + a, e: start + at + b });
+      else out.push({ w: p.toLowerCase(), s: start + at, e: start + at + p.length });
+      at += p.length;
+    }
+    return;
+  }
+  out.push({ w: raw.toLowerCase(), s: start, e: start + raw.length });
+}
+
 /** The letter words of a text with where each stands: [{ w, s, e }]; a word with format characters inside it read as one word when that makes a seed word. */
 function wordsOf(text) {
   const out = [];
   for (const m of text.matchAll(TOKEN)) {
     const plain = m[0].replace(FORMAT_RE, '');
-    // kanban #3818: a run-together seed ("AbandonAbilityAble...") - each BIP39 word in it is a word of its own
-    const parts = plain.length === m[0].length && !isSeedWord(plain) ? splitRun(plain.toLowerCase()) : null;
-    if (parts) { for (const [a, b] of parts) out.push({ w: plain.slice(a, b).toLowerCase(), s: m.index + a, e: m.index + b }); continue; }
-    if (plain.length === m[0].length || isSeedWord(plain)) { out.push({ w: plain.toLowerCase(), s: m.index, e: m.index + m[0].length }); continue; }
+    if (plain.length === m[0].length) { emitWord(out, plain, m.index); continue; }
+    if (isSeedWord(plain)) { out.push({ w: plain.toLowerCase(), s: m.index, e: m.index + m[0].length }); continue; }
     // the format characters split words here ("abandon<ZWSP>ability"): each part is a word of its own
     let at = 0;
     for (const part of m[0].split(FORMAT_SPLIT)) {
       const s = m[0].indexOf(part, at);
-      if (part) out.push({ w: part.toLowerCase(), s: m.index + s, e: m.index + s + part.length });
+      if (part) emitWord(out, part, m.index + s);
       at = s + part.length;
     }
   }
@@ -133,18 +157,31 @@ export const isSeedTypo = (w) => {
 /** Where the seed phrases of a text stand: [[start, end], ...] in order, from the first seed word's first letter to the last one's last. */
 export function seedRunSpans(text, least = SEED_RUN) {
   // kanban #3818: searched in the folded copy; the spans answered are mapped back to the original text
-  const { f: t, s: from, e: to } = fold(String(text ?? ''));
+  const { f, s: from, e: to } = fold(String(text ?? ''));
+  // kanban #3685: blank literal \n / \r / \t escapes and ordinal suffixes (1st, 2nd, 3rd, 4th) to equal-length spaces so from[]/to[] stay aligned
+  const t = f
+    .replace(/\\([nrt])([\p{L}\p{M}]*)/gu, (m, c, rest) => (!rest || isSeedWord(rest) || !isSeedWord(c + rest) ? `  ${rest}` : m))
+    .replace(/(?<!\p{L})(\d+)(?:[sS][tT]|[nN][dD]|[rR][dD]|[tT][hH])(?!\p{Ll})/gu, (_, d) => `${d}  `);
   const runs = [];
   let run = [];
   let lists = 0; // the lists that hold every word of the run (kanban #3819)
-  // kanban #3820: a run ends here; typos at its end are dropped, and a run with more than one typo in six words counts only its true seed parts
+  const lastReal = () => { for (let i = run.length - 1; i >= 0; i--) if (!run[i].bridge) return run[i]; return null; };
+  // kanban #3820 & #3685: a run ends here; trailing typos/bridges are dropped, bridges don't count toward least, and a run with >1 typo in 6 counts only true parts
   const close = () => {
-    while (run.length && run[run.length - 1].typo) run.pop();
+    while (run.length && (run[run.length - 1].typo || run[run.length - 1].bridge)) run.pop();
+    const words = run.filter((x) => !x.bridge).length;
     const typos = run.filter((x) => x.typo).length;
-    if (run.length >= least && typos * 6 <= run.length) runs.push(run);
+    if (words >= least && typos * 6 <= words) runs.push(run);
     else if (typos) {
       let part = [];
-      for (const x of [...run, { typo: true }]) { if (!x.typo) { part.push(x); continue; } if (part.length >= least) runs.push(part); part = []; }
+      const flush = () => {
+        while (part.length && part[0].bridge) part.shift();
+        while (part.length && part[part.length - 1].bridge) part.pop();
+        if (part.filter((x) => !x.bridge).length >= least) runs.push(part);
+        part = [];
+      };
+      for (const x of run) { if (x.typo) flush(); else part.push(x); }
+      flush();
     }
   };
   for (const x of wordsOf(t)) {
@@ -155,18 +192,20 @@ export function seedRunSpans(text, least = SEED_RUN) {
     if (m && joined) {
       if (lists & m) { run.push(x); lists &= m; continue; }
       // kanban #3819: a word of another list: a whole seed so far stands as it is; else the run goes on from the words before this one that
-      // share a list with it (a typo of #3820 stands for a word of the run's lists, and never starts a run)
-      if (run.length >= least) { close(); run = [x]; lists = m; continue; }
+      // share a list with it (a typo of #3820 or a bridge of #3685 stands in the run's lists, and never starts a run)
+      if (run.filter((y) => !y.bridge).length >= least) { close(); run = [x]; lists = m; continue; }
       let k = run.length;
       let acc = m;
       while (k > 0 && (acc & run[k - 1].m)) { acc &= run[k - 1].m; k--; }
-      while (k < run.length && run[k].typo) k++;
+      while (k < run.length && (run[k].typo || run[k].bridge)) k++;
       run = [...run.slice(k), x];
       lists = acc;
       continue;
     }
+    // kanban #3685: connector word ("and") bridges seed words without counting as a seed word or a typo (never two in a row)
+    if (!m && joined && CONNECTOR.has(x.w) && !run[run.length - 1].bridge) { run.push({ ...x, bridge: true, m: lists }); continue; }
     // kanban #3820: a typo of a seed word stands in for it, never two in a row; it keeps the run's lists
-    if (!m && joined && !run[run.length - 1].typo && isSeedTypo(x.w)) { run.push({ ...x, typo: true, m: lists }); continue; }
+    if (!m && joined && !lastReal()?.typo && isSeedTypo(x.w)) { run.push({ ...x, typo: true, m: lists }); continue; }
     close();
     run = m ? [x] : [];
     lists = m;
@@ -176,7 +215,12 @@ export function seedRunSpans(text, least = SEED_RUN) {
   for (const r of runs) {
     // a label word in front ("seed:") is left standing - only while the rest is still a whole seed, so colons between the words hide nothing
     let i = 0;
-    while (r.length - i - 1 >= least && labelled(t.slice(r[i].e, r[i + 1].s))) i++;
+    let rem = r.filter((x) => !x.bridge).length;
+    while (i + 1 < r.length && rem - 1 >= least && labelled(t.slice(r[i].e, r[i + 1].s))) {
+      if (!r[i].bridge) rem--;
+      i++;
+      while (i < r.length && r[i].bridge) i++;
+    }
     spans.push([from[r[i].s], to[r[r.length - 1].e - 1]]);
   }
   return spans;
