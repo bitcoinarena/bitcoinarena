@@ -68,8 +68,8 @@ export class DayLevel {
    * `readDay(dayStartS)`: this seat's own read, { candles } in cents. `peersFor(roundIdBytes)`: the other seats' base URLs.
    */
   constructor(round, { dayRound = () => false, readDay = (d) => readDayCandles(d), peersFor = () => [], fetcher = (u, o) => fetch(u, o),
-    now = () => Date.now(), log = (line) => console.log(line) } = {}) {
-    Object.assign(this, { round, dayRound, readDay, peersFor, fetcher, now, log });
+    now = () => Date.now(), log = (line) => console.log(line), levelDay = null } = {}) {
+    Object.assign(this, { round, dayRound, readDay, peersFor, fetcher, now, log, levelDay: typeof levelDay === 'function' ? levelDay : null });
     this.heard = new Map();    // round hex -> Map(key hex -> [{ candles, signature }] - two only from a key that read twice)
     this.held = new Map();     // round hex -> the certificate that stood here, with its level
     this.mine = new Map();     // round hex -> this seat's own reading
@@ -102,7 +102,8 @@ export class DayLevel {
     if (!row) return refuse('this seat holds no such round', 404);
     const contract = decodeRoundContract(new Uint8Array(row.contract));
     // the cheap check first: a round that does not start at 00:00 UTC is no day round, whatever its game
-    let dayStartS; try { dayStartS = levelDayOf(contract.startTimeMs); } catch { return refuse('that round is not a day round: it does not start at 00:00:00 UTC'); }
+    // the level's day (kanban #3990: `levelDay(contract)` where the seat reads it from the round's day shape - a regtest devnet's short day too)
+    let dayStartS; try { dayStartS = this.levelDay ? this.levelDay(contract) : levelDayOf(contract.startTimeMs); } catch { return refuse('that round is not a day round: it does not start at 00:00:00 UTC'); }
     if (!this.dayRound(contract)) return refuse('that round is not a day round: it has no day level');
     let needed; try { needed = receiptsNeeded(contract.gameVerifySlots); } catch { needed = contract.nodes.length; }
     return { ok: true, contract, dayStartS, needed, committee: contract.nodes, keys: contract.nodes.map(toHex), startMs: Number(contract.startTimeMs) };

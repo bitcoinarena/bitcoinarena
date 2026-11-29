@@ -63,6 +63,7 @@ import { H2H_REVEAL_MIN_MS, marketOfRound } from '../../arena-protocol/src/manif
 import { marketWindowOf, decodeAttestation, encodeAttestation, attestationBodyId } from '../../arena-protocol/src/attested.js';
 import { isValueAttestationBytes, decodeValueAttestation, encodeValueAttestation, valueAttestationBodyId } from '../../arena-protocol/src/scalar.js';
 import { pluginForRound, hostedPlugins, runLengthFits } from './plugins.js';
+import { dayRoundOf, dayEntryFits } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { chainIndex } from './finality.js';
 import { withinTolerance } from '../../arena-protocol/src/window.js';
 import { decodeRerunResult, splitSignedRerun } from '../../arena-protocol/src/rerun.js';
@@ -723,6 +724,29 @@ export class Round {
    * it. What only a door decides goes - the round being open, entry close, a table this seat thinks is full - and everything about the entry itself stays:
    * the stake, the fee, the handout, the commitment, every item's owner signature.
    */
+  /**
+   * THE DAY ROUND A ROUND IS (kanban #3990): day-round.js dayRoundOf over the manifest of the game this seat hosts it under - its times,
+   * run, attempts - or null for every other round (and for a round whose game this seat does not host). `c` decoded or its bytes.
+   */
+  dayOf(c) {
+    let contract = c;
+    if (c instanceof Uint8Array || Buffer.isBuffer(c)) {
+      // kept per contract's bytes (a batch asks it for every frame), as factsOf keeps the run length
+      const key = Buffer.from(c).toString('base64'), dayKept = this.dayKept || (this.dayKept = new Map());
+      if (dayKept.has(key)) return dayKept.get(key);
+      try { contract = decodeRoundContract(new Uint8Array(c)); } catch { contract = null; }
+      const got = contract ? this.dayOf(contract) : null;
+      dayKept.set(key, got);
+      if (dayKept.size > 4096) dayKept.delete(dayKept.keys().next().value);
+      return got;
+    }
+    if (!contract || !(contract.gameId instanceof Uint8Array)) return null;
+    const plugin = this.plugins instanceof Map ? this.plugins.get(Buffer.from(contract.gameId).toString('hex')) : null;
+    if (!plugin || !plugin.manifest) return null;
+    const d = dayRoundOf(contract, plugin.manifest);
+    return d && d.ok ? d.day : null;
+  }
+
   enter(contract, { accepted = false, stakeLockHeld = false, proof = null } = {}) {
     const round = this.get(contract.roundId);
     if (!round) throw new Error('no such round');
@@ -804,6 +828,22 @@ export class Round {
     const grace = this.entryCloseGraceMs === undefined ? null : this.entryCloseGraceMs;   // set by serve (main.js gives every seat ENTRY_CLOSE_GRACE_MS)
     if (grace !== null && !lateJoin && !accepted && now > asks.entryCloseMs + grace && !this.db.prepare('SELECT 1 FROM entries WHERE entry_id = ?').get(Buffer.from(entryId(contract))))
       throw new Error(`that round's entry closed at ${asks.entryCloseMs} (and ${grace} ms for a join on its way) and it is ${now}: an entry new to this seat is not taken`);
+
+    // A DAY ROUND'S DOOR (kanban #3990, ruling 12010 items 2, 3, 5, 6): an entry new to this seat is one attempt - its index in range and not
+    // one its player holds, its run after his previous run's end - taken from entry_open (and only once this seat holds the day's attested
+    // level: `dayGate`, day-level.js entryOpen) until entry_close. The attempt and one-run-at-a-time rules hold for an accepted (relayed)
+    // entry too, so every seat counts the same; the clock rules only at this seat's own door. The same entry posted again is still taken.
+    { const day = this.dayOf(asks);
+      if (day && !this.db.prepare('SELECT 1 FROM entries WHERE entry_id = ?').get(Buffer.from(entryId(contract)))) {
+        if (contract.stakeMsat !== 0n) throw new Error('a day round is free: its entries stake nothing');
+        const player = Buffer.from(contract.playerPubkey).toString('hex');
+        const held = this.entriesOf(contract.roundId).filter((r) => Buffer.from(r.entry.playerPubkey).toString('hex') === player)
+          .map((r) => ({ attempt: r.entry.attempt, joinTick: r.entry.joinTick }));
+        const fits = dayEntryFits({ day, entry: contract, held, nowMs: accepted ? day.entryOpenMs : now, slackMs: LATE_ENTRY_TICK_SLACK_MS });
+        if (!fits.ok && !(accepted && /takes entries from|last entry was before|the round's clock is at/.test(fits.why))) throw new Error(fits.why);
+        if (!accepted && typeof this.dayGate === 'function') { const g = this.dayGate(contract.roundId); if (g && g.ok === false) throw new Error(g.why); }
+      } else if (!day && contract.attempt !== undefined && contract.attempt !== null) throw new Error('an attempt index belongs to an entry of a day round only');
+    }
 
     // AND NO WORLD OF THE PLAYER'S OWN ON A SHARED-WORLD ROUND (2026-10-04: "the player chooses nothing about
     // the world"): under a config that makes one world per round (config v4) the entry's world secret must be 32 zero
@@ -1338,7 +1378,7 @@ export class Round {
     const joined = this.entry(b.entryId);
     if (joined) {
       const joinTick = decodeEntryContract(joined).joinTick;
-      const last = lastTickOfRun(joinTick, blockTicks);
+      const last = lastTickOfRun(joinTick, blockTicks, this.dayOf(round.contract) !== null);   // a day round: the entry's own run (kanban #3990)
       const reaches = b.firstTick + b.ticks.length - 1;
       if (reaches > last)
         throw new Error(

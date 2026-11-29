@@ -16,6 +16,7 @@ import { networkOf } from '../../arena-protocol/src/constants.js';
 import { manifestStands, roundFitsManifest, isAttested, isHeadToHead, gameIdOf, payoutRuleForRound, attestorsBondedFor, encodeManifest } from '../../arena-protocol/src/manifest.js';
 import { sharedWorldOf } from '../../arena-protocol/src/known-game.js';
 import { holdManifest } from '../../arena-protocol/src/game-registry.js';
+import { dayRoundOf } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { MAX_MANIFEST_BYTES, ASSET_TYPES, MAX_ASSET_BYTES, MAX_PACKAGE_ASSETS, assetRefsOf } from './plugin-check.js';   // kanban #3847, #3975
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -359,6 +360,17 @@ export function coreOfGame(contract, plugin) {
       && !(typeof contract.committeeTimeMs === 'bigint' && contract.committeeTimeMs < BigInt(config.committeeBeforeMs)))
     return { ok: false, why: `${core.name} runs the config ${toHex(contract.configHash).slice(0, 16)} only for rounds made before `
       + `${new Date(config.committeeBeforeMs).toISOString()}: a round on this core names the config of the rules it plays (27A.6)` };
+  // A DAY ROUND (kanban #3990, ruling 12010): a round of a game whose manifest names the day shape is that game's day round or refused by
+  // name; its core goes to every replay with its own run clock (each entry's run from its join tick) and the day's level this seat holds
+  // (the attested candles in dollars and the level seed its core derived; null while none is held - no entry is taken before, day-level.js)
+  const day = plugin.manifest ? dayRoundOf(contract, plugin.manifest) : null;
+  if (day && !day.ok) return { ok: false, why: `${plugin.manifest.gameName}: ${day.why}` };
+  if (day) return { ok: true, core: { ...core, ownClock: true, level: dayLevelOf(contract, core) }, config, runTicks: contract.blockTicks, day: day.day };
   // AND THE ROUND'S RUN LENGTH (the 82/90 fork): its contract's blockTicks, carried with the core to every replay of it.
   return { ok: true, core, config, runTicks: contract.blockTicks };
 }
+
+/** THE DAY LEVELS THIS SEAT HOLDS (kanban #3990): server.js hands the source - (contract, core) -> { candles, seed } | null (day-level.js). */
+let dayLevelSource = () => null;
+export function setDayLevelSource(f) { dayLevelSource = typeof f === 'function' ? f : () => null; }
+function dayLevelOf(contract, core) { try { return dayLevelSource(contract, core) || null; } catch { return null; } }

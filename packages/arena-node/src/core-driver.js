@@ -53,6 +53,9 @@ function readMeta() {
     runTicksFits: !!(A && typeof A.runTicksFits === 'function'),
     picture: !!(A && typeof A.picture === 'function'),
     start: !!(A && typeof A.start === 'function'),
+    // kanban #3990: a core that derives its round's level seed (Orange Pill Run, ruling 12050 Q2), and its bot hold line (Q1)
+    levelSeed: !!(A && typeof A.levelSeed === 'function'),
+    botHoldAbove: A && Number.isFinite(A.BOT_HOLD_ABOVE) ? A.BOT_HOLD_ABOVE : null,
   };
 }
 
@@ -126,6 +129,8 @@ const OPS = {
   stepTo,
   drop: ({ id }) => states.delete(id),
   decide: ({ moves, config }) => D.decide(moves, config),
+  // kanban #3990: the level seed of a round's attested candles, by the core itself (null for a core without one)
+  levelSeed: ({ candles, roundId, config }) => (A && typeof A.levelSeed === 'function' ? A.levelSeed(candles, roundId, config) : null),
 };
 
 /** kanban #3558: read by core-host.js right after the load - a binding the driver's body reaches only when the core's top level finished

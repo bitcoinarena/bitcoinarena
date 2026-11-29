@@ -216,7 +216,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   if (hex(t.entryId) !== hex(entryId)) return no('entry', 'that transcript is another entry\'s');
   const runTicks = core && Number.isInteger(core.runTicks) ? core.runTicks : null;
   if (t.batches.length) {
-    const belongs = transcriptBelongsToEntry(t, entry, runTicks);
+    const belongs = transcriptBelongsToEntry(t, entry, runTicks, !!(core && core.ownClock === true));
     if (!belongs.ok) return no('entry', belongs.why);
   } else {
     if (!form.ticks.length) return no('entry', 'those inputs carry no ticks, so there is nothing that began anywhere');
