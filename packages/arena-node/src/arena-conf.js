@@ -45,6 +45,9 @@ export const CONF_KEYS = Object.freeze([
   ['advertise_up_to', 'the highest protocol version the node lists in its advertisement (default: every version the software speaks); running new software is not a yes to its rules'],
   // kanban #3969 (spec §24C.2, §25A.7): the frontend directory of the release, served at /app/<bundle id>/ for the checks
   ['app_dir', 'the frontend bundle this node holds (default: the release\'s app/): PAGE-SHA256SUMS and the files it lists, served at /app/<bundle id>/ for the page checks'],
+  // kanban #3996 (spec §24C.2, §24C.3): what differs per node, served as data at /app-config.json (never in a listed file)
+  ['operator_name', 'the name this node\'s /app-config.json gives its operator (a label shown as data; at most 64 characters)'],
+  ['checker_url', 'the https copy of the checker (verify.html#check) this node\'s page embeds, named in its /app-config.json'],
   ['latest_url', 'a test update channel: a signed latest.json on https://testnet.bitcoinarena.io/ (empty: the production release)'],
   // kanban #693, 2026-10-26: "add a --debug and --verbose flag that shows more info on what its doing, what is going wrong etc"
   ['log_level', 'how much the node\'s services log: info (default), verbose (each step), debug (and the insides); from their next start'],

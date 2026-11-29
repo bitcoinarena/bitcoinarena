@@ -98,3 +98,70 @@ export function appBundle(dir) {
   };
   return { held, file, stream: (abs) => createReadStream(abs) };
 }
+
+/** PAGE-SHA256SUMS written (§24C.2): the csp line, then each file's line sorted by path (byte order). Round-trips with parsePageHashes. */
+export function pageHashesText({ csp, files }) {
+  if (typeof csp !== 'string' || !csp || /[\r\n\0]/.test(csp)) throw new Error('the csp is one line');
+  const lines = Object.keys(files).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+    .map((p) => { const b = Buffer.from(files[p]); return `${createHash('sha256').update(b).digest('hex')}  ${b.length}  ${p}`; });
+  const text = Buffer.from([PAGE_HASHES_HEAD, `csp ${csp}`, ...lines].join('\n') + '\n');
+  parsePageHashes(text);   // nothing written that a node would not read
+  return text;
+}
+
+// PAGE-POINTER (kanban #3996, spec §24C.4 + §24C.5): line 1 "arena-page-pointer/1", then "publisher <id>", "version <release version>",
+// "seq <n>", one or more "place <https address>" (the first is the main place), "cid <the directory's CIDv1, base32>", "bundle <bundle id>".
+// Under the release's signatures as a line of its SHA256SUMS; no other pointer is an authority.
+export const PAGE_POINTER_FILE = 'PAGE-POINTER';
+export const PAGE_POINTER_HEAD = 'arena-page-pointer/1';
+const HEX64 = /^[0-9a-f]{64}$/;
+const VERSION_RE = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
+const CID_RE = /^b[a-z2-7]{58,120}$/;
+const placeOk = (p) => { try { const u = new URL(p); return u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash && p === u.href && p.length <= 512; } catch { return false; } };
+
+export function pagePointerText({ publisher, version, seq, places, cid, bundle }) {
+  const p = { publisher, version, seq, places, cid, bundle };
+  const text = Buffer.from([PAGE_POINTER_HEAD, `publisher ${publisher}`, `version ${version}`, `seq ${seq}`, ...(places || []).map((x) => `place ${x}`),
+    `cid ${cid}`, `bundle ${bundle}`].join('\n') + '\n');
+  const back = parsePagePointer(text);
+  if (JSON.stringify(back) !== JSON.stringify({ ...p, places: [...places] })) throw new Error('the pointer does not read back as written');
+  return text;
+}
+
+/** PAGE-POINTER read: { publisher, version, seq, places, cid, bundle }, or throws with the reason. Nothing else is in it. */
+export function parsePagePointer(bytes) {
+  if (bytes.length > 8192) throw new Error(`${PAGE_POINTER_FILE} is over 8192 bytes`);
+  const lines = Buffer.from(bytes).toString('utf8').split('\n');
+  if (lines[lines.length - 1] !== '') throw new Error('the pointer does not end with a newline');
+  lines.pop();
+  if (lines[0] !== PAGE_POINTER_HEAD) throw new Error(`line 1 is not "${PAGE_POINTER_HEAD}"`);
+  const take = (i, key, re) => {
+    const l = lines[i] || '';
+    if (!l.startsWith(`${key} `)) throw new Error(`line ${i + 1} is not "${key} <...>"`);
+    const v = l.slice(key.length + 1);
+    if (!re(v)) throw new Error(`line ${i + 1}: ${JSON.stringify(v.slice(0, 64))} is not a ${key}`);
+    return v;
+  };
+  const publisher = take(1, 'publisher', (v) => HEX64.test(v));
+  const version = take(2, 'version', (v) => VERSION_RE.test(v));
+  const seq = Number(take(3, 'seq', (v) => /^(0|[1-9][0-9]{0,14})$/.test(v)));
+  const places = [];
+  let i = 4;
+  while (lines[i] && lines[i].startsWith('place ')) { places.push(take(i, 'place', placeOk)); i++; }
+  if (!places.length) throw new Error(`line ${i + 1}: the pointer names no place (one or more "place <https address>")`);
+  if (places.length > 16) throw new Error('the pointer names over 16 places');
+  if (new Set(places).size !== places.length) throw new Error('a place is named twice');
+  const cid = take(i, 'cid', (v) => CID_RE.test(v));
+  const bundle = take(i + 1, 'bundle', (v) => HEX64.test(v));
+  if (lines.length !== i + 2) throw new Error(`line ${i + 3}: the pointer has nothing after "bundle"`);
+  return { publisher, version, seq, places, cid, bundle };
+}
+
+/** The SHA-256 SHA256SUMS names for `name` ("<hex>  <name>" or "<hex> *<name>"), or null. */
+export function sumsLine(sums, name) {
+  for (const l of Buffer.from(sums).toString('utf8').split('\n')) {
+    const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(l.replace(/\r$/, ''));
+    if (m && m[2] === name) return m[1];
+  }
+  return null;
+}
