@@ -11,13 +11,18 @@
 // with the dev client and goes on a 2.0 branch of its app's repository:
 //     node packages/arena-donor/bin/arena-donor.mjs sign <dev key dir> tools/manifest-v40/<game>.mjs
 // Run as a script it prints, per game, the newest version it builds on and the next body's id and fields:
-//     node tools/manifest-v40.mjs [nextblock|rock-paper-scissors|btc-updown-15m ...]
+//     node tools/manifest-v40.mjs [nextblock|rock-paper-scissors|btc-updown-15m|orange-pill-run ...] [--dev-pubkey <hex>]
+// Orange Pill Run (kanban #3989) is a first version: FIRST and oprBody below.
 import { readdirSync, existsSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, dirname } from 'node:path';
-import { decodeManifest, encodeManifestBody, manifestBodyId, gameIdOf, ORIENTATION, LIVE_COUNT, DUTY_KIND, infoJson, dutyJson, factsJson } from '../packages/arena-protocol/src/manifest.js';
+import { decodeManifest, encodeManifestBody, manifestBodyId, gameIdOf, ORIENTATION, LIVE_COUNT, DUTY_KIND, infoJson, dutyJson, factsJson,
+  RESULT_TYPE, PAYOUT_RULE, NO_PARENT } from '../packages/arena-protocol/src/manifest.js';
 import { TWO_ZERO_VERSION } from '../packages/arena-protocol/src/constants.js';
 import { fromHex, toHex } from '../packages/arena-protocol/src/hash.js';
+import { donationSetId } from '../packages/arena-protocol/src/donation.js';
+import { DAY_LEVEL_VALUE_ID } from '../packages/arena-protocol/src/day-level.js';
+import { OPR_NAME, OPR_TITLE, OPR_CORE_HASH, OPR_CONFIG_HASH, OPR_RUN_TICKS, OPR_ATTEMPTS, OPR_DONATION_SET } from '../packages/orange-pill-run/plugin/opr.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const NONE = new Uint8Array(32);   // no icon: none was ruled (comment 12016 names none); the page shows the title
@@ -42,6 +47,36 @@ export const RULED = Object.freeze({
     info: { title: 'Up or Down', icon: NONE, category: 'market', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.VERSION },
     duty: [{ kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 0n, lateJoinMs: 0, players: 0, stakesSat: [100n], perDay: 96 }] },
 });
+
+/**
+ * A GAME'S FIRST MANIFEST (kanban #3989, step 4 of #3926; spec §25A.8): Orange Pill Run becomes a game of the network with version 1 - no
+ * placed manifest to build on, no parent. Its duty template names the DAY ROUND as ruled (comment 12010 on #3986, point 12): the UTC day,
+ * free, one a day, each entry one attempt of 10,800 ticks from its own join tick, 5 attempts, entries from 600 s, the level the attested
+ * value of #3988 (day-level.js DAY_LEVEL_VALUE_ID). Its info as the other games' (#3966): its title, no icon (its hosted client is #3991),
+ * "arcade", any orientation, the newest version only, live counts over the game. Its round facts: one world per round - every player of a
+ * day plays the same level (the copied-run rule of §13D compares runs on one level). min_score 0: a free board ranks every run.
+ * Its developer key is the one that signs it: the body carries none (arena-donor sign puts the signer's in), so its id is known only then.
+ */
+export const FIRST = Object.freeze({
+  'orange-pill-run': {
+    info: { title: OPR_TITLE, icon: NONE, category: 'arcade', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.GAME },
+    duty: [{ kind: DUTY_KIND.DAY, roundMs: 86400000n, entryMs: 86400000n, lateJoinMs: 0, players: 0, stakesSat: [0n], perDay: 1,
+      runTicks: OPR_RUN_TICKS, attempts: OPR_ATTEMPTS, entryOpenAfterS: 600, levelValueId: DAY_LEVEL_VALUE_ID }],
+    roundFacts: { sharedWorld: [fromHex(OPR_CONFIG_HASH)], seatsPerTable: 0 } },
+});
+
+/** Orange Pill Run's first body for developer key `pubkey` (32 bytes), or with none (`undefined`: what the signer is handed). */
+export function oprBody(pubkey) {
+  const f = FIRST['orange-pill-run'];
+  const body = { gameName: OPR_NAME, version: 1, parentManifestId: NO_PARENT, resultType: RESULT_TYPE.REPLAY,
+    cores: [{ hash: fromHex(OPR_CORE_HASH), configs: [fromHex(OPR_CONFIG_HASH)] }], runTicksMax: OPR_RUN_TICKS, roundPeriodMs: 0n,
+    payoutRule: PAYOUT_RULE.RANK_CURVE, rankNumerator: 3, rankDenominator: 4, minScore: 0,
+    clients: [], gameDonationSetId: donationSetId(OPR_DONATION_SET),
+    info: f.info, duty: f.duty, roundFacts: f.roundFacts, requiredProtocolVersion: TWO_ZERO_VERSION };
+  // held to the encoder's rules here, before anyone signs it (with a stand-in key when it carries none)
+  encodeManifestBody({ ...body, gameDevPubkey: pubkey || new Uint8Array(32).fill(1) });
+  return pubkey ? { ...body, gameDevPubkey: pubkey } : body;
+}
 
 /** Every manifest a placed app ships (its plugin/*.js MANIFEST..._HEX exports), decoded; [] when the app is not placed in this tree. */
 export async function shippedManifests(game, root = ROOT) {
@@ -83,8 +118,16 @@ export async function bodyOf(game, root = ROOT) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const games = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(RULED);
+  const args = process.argv.slice(2), k = args.indexOf('--dev-pubkey'), devPub = k >= 0 ? fromHex(args.splice(k, 2)[1]) : null;
+  const games = args.length ? args : [...Object.keys(RULED), ...Object.keys(FIRST)];
   for (const g of games) {
+    if (g === 'orange-pill-run') {
+      const b = oprBody(devPub || undefined);
+      console.log(JSON.stringify({ game: g, buildsOn: null, version: b.version, requiredProtocolVersion: b.requiredProtocolVersion,
+        core: OPR_CORE_HASH, config: OPR_CONFIG_HASH, bodyId: devPub ? toHex(manifestBodyId(b)) : null, devPubkey: devPub ? toHex(devPub) : 'the signer\'s (none yet)',
+        info: infoJson(b.info), duty: dutyJson(b.duty), roundFacts: factsJson(b.roundFacts), signed: false }));
+      continue;
+    }
     const all = await shippedManifests(g), newest = newestOf(all), b = nextBody(newest, RULED[g]);
     console.log(JSON.stringify({ game: g, buildsOn: { version: newest.version, gameId: toHex(gameIdOf(newest)) }, version: b.version,
       requiredProtocolVersion: b.requiredProtocolVersion, bodyId: toHex(manifestBodyId(b)), info: infoJson(b.info), duty: dutyJson(b.duty), roundFacts: factsJson(b.roundFacts || null), signed: false }));
