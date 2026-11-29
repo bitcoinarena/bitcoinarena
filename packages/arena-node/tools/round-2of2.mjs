@@ -1293,7 +1293,7 @@ export async function standUpRound({ host = '127.0.0.1', portA = 8080, portB = 8
     // AND ANNOUNCED AT ONCE (kanban #560, 2026-10-20: "it will work on future testnet and mainnet with nodes not operated by us"): every
     // seat this tool runs and every other node of the census gets the signed line and the publication (POST /expected), checks both and
     // says when the grid's first window comes - its rounds are posted only once its beacon block is 6 deep. Not waited for.
-    announceGrid({ lines, tx: signed, targets: [...[a, b, ...rest].map((n) => `http://${host}:${n.port}`), ...[...otherCensusSeats()].map(([, url]) => url)] })
+    announceGrid({ lines, tx: signed, creatorSecret: kind.creatorSecret || null, targets: [...[a, b, ...rest].map((n) => `http://${host}:${n.port}`), ...[...otherCensusSeats()].map(([, url]) => url)] })
       .then((said) => console.log(`[grid] ${txid.slice(0, 16)} announced at ${said.took} of ${said.of} seat(s)`)).catch(() => {});
     // THE DUTY KEEPER waits for nothing here: it posts the series to the seats itself once the publication confirms
     if (!waitBeacon) for (const sid of ids) if (funded.nameRound) funded.nameRound(sid);   // named funded before any seat is asked
