@@ -619,9 +619,7 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 27, 28, 29, 30, 31, 33, 35, 36, 37, 38]);
-// 37 (kanban #3882 and the other rulings of 2026-11-28): gated on the round's own version; round creators write 37 only once the page and every seat list it.
-// 38 (kanban #3948): the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION); written only once every seat lists it.
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 27, 28, 29, 30, 31, 33, 35, 36]);
 /** The last BLWP/v1 tags become ARENA/v1 at one point per network (tag-switch.js, kanban #525). */
 const TAG_SWITCH_VERSION = 18;
 /** A node's bond outputs count as their sum: the round's floor is applied to it (census.js nodeBonds, kanban #544). */
@@ -720,27 +718,6 @@ const poolsFirst = (v) => Number.isInteger(v) && v >= POOL_FIRST_VERSION;
  * (bond_min, byte for byte as before), and a seat on an older build does not speak 36. Round creators write 36 only once every seat lists it.
  */
 const CENSUS_ROLE_FLOOR_VERSION = 36;
-/**
- * A LATE SETTLEMENT NEVER PAYS THE SERIES PUBLISHER (kanban #3882, RULED 2026-11-28; §5A.5 reimburses the first confirmed publication once): the fee back is
- * paid by round 0's own settlement and by nothing else - a settlement that replaces it (another txid for the same table, a fallback claim of it) still
- * names the publisher, a late loser's second settlement beside it does not: its fee lock's nodes' part goes whole to the sitting seats' pools. By the
- * round's version; a late settlement of an earlier round is built and co-signed as before, so a fixed and an unfixed seat derive the same bytes.
- */
-const LATE_NO_PUBLISHER_VERSION = 37;
-const latePaysNoPublisher = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= LATE_NO_PUBLISHER_VERSION;
-/**
- * 2026.0.38 - THE KIND IS FIXED BY THE FIRST CERTIFIED ORDER BATCH (kanban #3948, spec 0A.7b.4c, ruling comment 11997; amends pool first, #3854).
- * At 35..37 a backed plain pick made a round a pool, read live at settlement: a plain pick entered with no lock before the book formed and backed
- * seconds before the close turned a traded book into a pool at every seat (every filled order 'no entry', the book's winners never paid). From 38:
- *   1. a round is a BOOK iff a certified batch holding an order exists - for good once it does; without one at close it is a pool;
- *   2. a seat does not sign or countersign a batch holding an order while it holds a plain pick of the round whose stake lock it verified and no
- *      certified order batch ("pool: plain pick <entry id>"), so such a batch reaches its threshold only at seats that held no backed pick;
- *   3. a plain pick backed after the first certified order batch is wrongType in the book: no entry of it, its stake and fee locks back whole.
- * standing(), the forfeit path and the settlement read the kind from 1 only. Rounds of 35..37 keep pool first, below 35 #1417 option B.
- */
-const KIND_BY_CERTIFICATE_VERSION = 38;
-/** Whether a market round of protocol version `v` takes its kind from the certified order batches only (kanban #3948). */
-const kindByCertificate = (v) => Number.isInteger(v) && v >= KIND_BY_CERTIFICATE_VERSION;
 /** Whether a round counts census_min_nodes at the role floor (kanban #3855): its contract names protocol version 36 or later. */
 const countsAtRoleFloor = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= CENSUS_ROLE_FLOOR_VERSION;
 /**
@@ -20687,9 +20664,6 @@ function lateLockSettlement({ roundId, entryId, entry, lock, feeLock = null, sha
   const net = netStakeMsat(entry);
   if (lock.amountMsat !== net) return refuse(`the late loser's lock holds ${lock.amountMsat} msat and its entry's net stake is ${net}`);
   if (!(winnerLocks instanceof Map)) return refuse('the winners\' stake locks are a Map by player key');
-  // kanban #3882: a late settlement of a round of LATE_NO_PUBLISHER_VERSION or later names no publisher - one a seat is handed with one is not signed
-  if (latePaysNoPublisher(contract) && signerNodes && signerNodes.publisher)
-    return refuse('a late settlement never pays the series publisher: the fee back is paid once, by round 0\'s own settlement (§5A.5, kanban #3882)');
 
   const inputFeesMsat = lnv2FeeMsat(fees, net);
   const spendableMsat = net - inputFeesMsat;
@@ -21214,7 +21188,6 @@ function lockClaimKeyOf(entry) {
 // wallet that holds it; and a lock already made, that no signer node has committed
 // yet, is kept with its stake (`saveLock`), so a reload before the signer node takes
 // the entry uses that lock instead of dealing and paying again.
-
 
 
 
@@ -24642,12 +24615,6 @@ const owedKeyOf = (seed, id, order, curve) => {
 };
 // ONE READ OF THE OWED SCAN, GIVEN UP AFTER SEAT_READ_MS (kanban #1489): null when the seat failed, refused or did not answer in time
 const OWED_LIST_MAX = 500, OWED_NEXT_MS = 2000, OWED_ROUND_READS = 4;
-// ONE SEAT'S /settled AND /round?id= ANSWERS ARE READ UP TO A BOUND (kanban #3945, gap in #3834): the owed scan took `r.json()` and
-// `r.arrayBuffer()` whole, at every page load - one seat's gzip answer inflating to ~100 MB was held and parsed before the signature
-// or the OWED_LIST_MAX check. A seat lists at most OWED_LIST_MAX rounds, each an id, a state, a time and the keys it paid and refunds
-// (at most MAX_PLAYERS_PER_ROUND = 64 of each, 69 bytes a key in JSON: ~9 KB): 16 KB a round is twice that. A round contract is under
-// 1 kB; 64 KiB is the bound join.js fetchRound and the seats' own GET /round read keep (#3848). Over a bound = that seat said nothing.
-const OWED_SETTLED_BYTES_MAX = OWED_LIST_MAX * 16 * 1024, OWED_ROUND_BYTES_MAX = 64 * 1024;
 // a valid /round?id= answer within OWED_FAST_MS puts its seat first in the owed scan's order; a slower one sends it back (kanban #2041, #2061)
 const OWED_FAST_MS = 250;
 // ONE SEAT'S LIST, NEWEST cap ENTRIES IN ONE PASS (kanban #1772, #1489 refute 14): the cap was taken after the whole list was
@@ -24740,7 +24707,7 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
   nodes = scanNodes;
   const lists = await Promise.all(nodes.map((node) => owedRead(async (signal) => {
     const r = await fetcher(`${base(node)}/settled?since=${since}`, { signal });
-    return r.ok ? readJsonUpTo(r, OWED_SETTLED_BYTES_MAX) : null;   // kanban #3945
+    return r.ok ? r.json() : null;
   })));
   // ONLY SIGNED ANSWERS COUNT, ONE ALLOWANCE PER NODE KEY (kanban #2108, #2123, decided 2026-11-14 "/settled signed by the census key"):
   // a site was the unit, and the live federation's seats share one host - so they tied with liar domains and shared one 500-id
@@ -24860,7 +24827,7 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
       owedRead(async (signal) => {
         const r = await fetcher(`${base(node)}/round?id=${id}`, { signal });
         if (!r.ok) return null;
-        const c = decodeRoundContract(await bytesUpTo(r, OWED_ROUND_BYTES_MAX));   // kanban #3945
+        const c = decodeRoundContract(new Uint8Array(await r.arrayBuffer()));
         return toHex(roundId(c)) === id && roundLocks(c) ? c : null;
       }).then((c) => {
         answered = true; open -= 1;
