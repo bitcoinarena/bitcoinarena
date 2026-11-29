@@ -177,6 +177,24 @@ function storageChars(storage) {
   return chars;
 }
 
+// A WALLET'S DATABASE WITHOUT ITS CORE VERSION ROW (kanban #4033, feedback #624's log, 2026-11-29 ~17:05Z: "blwp-lock-client panicked ... Unrecoverable
+// decoding DatabaseValue as fedimint_client::db::OperationLogEntryV0", three times, each after "the wallet in federation b18947f0 did not open"). Fedimint
+// reads a database that holds rows and no version row (0x50, the global module 0xff) as version 0 and runs every core migration over it: migration 1
+// decodes each operation-log row as the 2024 format, and a row with an outcome fails to decode - a panic, and after it every call of the page's lock
+// client ("RefCell already borrowed"), the other federation's wallet and the collects too, until a reload; and the next open of that wallet panics
+// again. Every row this page's lock client writes is of its own version (4 - fedimint 0.12, both lines' forks); its first commit writes the version
+// row, so a database with rows and none is one whose first rows left this browser while a client of it wrote on. The version row is handed with it.
+// Only a database that holds a row a core migration reads (config 0x2f, operation log 0x2c, event logs 0x39/0x3a): a database of none has nothing to
+// migrate, and an empty one stays a fresh join.
+export const CORE_DB_VERSION_KEY = '50fd00ff', CORE_DB_VERSION = '04';
+const MIGRATION_READS = /^(2f|2c|39|3a)/;
+export function withCoreVersion(pairs) {
+  if (!Array.isArray(pairs) || !pairs.length) return pairs;
+  if (pairs.some(([k]) => String(k).toLowerCase() === CORE_DB_VERSION_KEY)) return pairs;
+  if (!pairs.some(([k]) => MIGRATION_READS.test(String(k).toLowerCase()))) return pairs;
+  return [...pairs, [CORE_DB_VERSION_KEY, CORE_DB_VERSION]];
+}
+
 /**
  * WHERE THE LOCK CLIENT'S WALLET IS KEPT: the tab's storage, one key per
  * database key, under this round and this seed's secret (its hash, never the
@@ -197,7 +215,7 @@ export function lockStoreFor(storage, roundId, secret) {
   let inMemory = null;   // the whole database or none of it: a part of one left in storage would not open again
   const toMemory = () => { const all = kept(); inMemory = new Map(all); for (const [k] of all) drop(k); };
   return {
-    entries() { return JSON.stringify(inMemory ? [...inMemory] : kept()); },
+    entries() { return JSON.stringify(withCoreVersion(inMemory ? [...inMemory] : kept())); },   // kanban #4033
     put(k, v) {
       if (!inMemory && storageChars(storage) >= LOCK_ROOM_CHARS) toMemory();
       if (!inMemory) {
@@ -536,7 +554,7 @@ export function walletStoreFor(storage, federationId, secret) {
         const k = storage.key(i);
         if (k && k.startsWith(prefix)) out.push([unpackHex(k.slice(prefix.length)), valueOf(storage, storage.getItem(k))]);
       }
-      return JSON.stringify(out);
+      return JSON.stringify(withCoreVersion(out));   // kanban #4033
     },
     put(k, v) { putWalletValue(storage, prefix + packHex(k), v); dropRaw(storage, prefix, k); mark(); },   // kanban #1978: the raw row goes once the packed one is written; #3237 the mark
     remove(k) { storage.removeItem(prefix + packHex(k)); storage.removeItem(prefix + k); mark(); },
