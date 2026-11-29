@@ -26,11 +26,11 @@ export const HOSTING_PASSES = 5;
 /** How far an answer's time may be from the reader's clock (a nonce is fresh, so only a clock far off is refused). */
 export const HOSTING_READY_SKEW_SEC = 300;
 
-const HEX32 = /^[0-9a-f]{64}$/;
-const hexOf = (k) => (typeof k === 'string' ? k : toHex(k)).toLowerCase();
-const bytes32 = (x, what) => {
-  const h = hexOf(x);
-  if (!HEX32.test(h)) throw new Error(`a hosting-ready answer names a 32-byte ${what}`);
+const HOSTING_HEX32 = /^[0-9a-f]{64}$/;
+const hostingHexOf = (k) => (typeof k === 'string' ? k : toHex(k)).toLowerCase();
+const hostingBytes32 = (x, what) => {
+  const h = hostingHexOf(x);
+  if (!HOSTING_HEX32.test(h)) throw new Error(`a hosting-ready answer names a 32-byte ${what}`);
   return fromHex(h);
 };
 
@@ -38,15 +38,15 @@ const bytes32 = (x, what) => {
 export function hostingReadyDigest({ round, game, client, nonce, time }) {
   if (!Number.isSafeInteger(time) || time < 0) throw new Error('a hosting-ready answer\'s time is whole unix seconds');
   const w = new Writer();
-  w.bytes32(bytes32(round, 'round id')); w.bytes32(bytes32(game, 'game id')); w.bytes32(bytes32(client, 'client hash')); w.bytes32(bytes32(nonce, 'nonce'));
+  w.bytes32(hostingBytes32(round, 'round id')); w.bytes32(hostingBytes32(game, 'game id')); w.bytes32(hostingBytes32(client, 'client hash')); w.bytes32(hostingBytes32(nonce, 'nonce'));
   w.u64(BigInt(time));
   return taggedHash(HOSTING_READY_TAG, w.finish());
 }
 
 /** The answer, signed: `sign(digest)` with the node key `node` (32 bytes or hex). */
 export function signHostingReady({ node, round, game, client, nonce, time }, sign) {
-  const a = { v: 1, node: hexOf(node), round: hexOf(round), game: hexOf(game), client: hexOf(client), nonce: hexOf(nonce), time };
-  if (!HEX32.test(a.node)) throw new Error('a hosting-ready answer is signed by a 32-byte node key');
+  const a = { v: 1, node: hostingHexOf(node), round: hostingHexOf(round), game: hostingHexOf(game), client: hostingHexOf(client), nonce: hostingHexOf(nonce), time };
+  if (!HOSTING_HEX32.test(a.node)) throw new Error('a hosting-ready answer is signed by a 32-byte node key');
   return { ...a, sig: toHex(sign(hostingReadyDigest(a))) };
 }
 
@@ -56,13 +56,13 @@ export function signHostingReady({ node, round, game, client, nonce, time }, sig
  */
 export function checkHostingReady(a, { round, nonce, node = null, client = null, verify, nowSec = Math.floor(Date.now() / 1000), skewSec = HOSTING_READY_SKEW_SEC }) {
   if (!a || typeof a !== 'object' || a.v !== 1) return { ok: false, why: 'not a hosting-ready answer (v 1)' };
-  for (const k of ['node', 'round', 'game', 'client', 'nonce']) if (!HEX32.test(String(a[k] || ''))) return { ok: false, why: `no ${k}` };
+  for (const k of ['node', 'round', 'game', 'client', 'nonce']) if (!HOSTING_HEX32.test(String(a[k] || ''))) return { ok: false, why: `no ${k}` };
   if (!/^[0-9a-f]{128}$/.test(String(a.sig || ''))) return { ok: false, why: 'no signature' };
   if (!Number.isSafeInteger(a.time) || a.time < 0) return { ok: false, why: 'no time' };
-  if (a.round !== hexOf(round)) return { ok: false, why: 'an answer for another round' };
-  if (a.nonce !== hexOf(nonce)) return { ok: false, why: 'an answer to another nonce' };
-  if (node && a.node !== hexOf(node)) return { ok: false, why: 'signed by another node key than the one drawn' };
-  if (client && a.client !== hexOf(client)) return { ok: false, why: 'ready to serve another client than the one expected' };
+  if (a.round !== hostingHexOf(round)) return { ok: false, why: 'an answer for another round' };
+  if (a.nonce !== hostingHexOf(nonce)) return { ok: false, why: 'an answer to another nonce' };
+  if (node && a.node !== hostingHexOf(node)) return { ok: false, why: 'signed by another node key than the one drawn' };
+  if (client && a.client !== hostingHexOf(client)) return { ok: false, why: 'ready to serve another client than the one expected' };
   if (Math.abs(a.time - nowSec) > skewSec) return { ok: false, why: 'its time is too far from this clock' };
   let good = false;
   try { good = verify(fromHex(a.sig), hostingReadyDigest(a), fromHex(a.node)) === true; } catch { good = false; }

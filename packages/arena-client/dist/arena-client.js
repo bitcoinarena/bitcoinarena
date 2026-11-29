@@ -51068,6 +51068,78 @@ async function provenHostingOrigins(rows, { prove }) {
   return hostingOrigins(rows, { proven });
 }
 
+// ---- arena-protocol/src/hosting.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A NODE SAYS IT STANDS READY TO HOST A ROUND (kanban #3976, #3925 step 2, spec §25B.3, §25B.5, §25B.6): GET /hosting/ready?round=<id>&nonce=<n>
+// answers, signed by the node key, the round id, the game id, the hash of the client it will serve, the asker's nonce and its time. The frontend
+// asks rank 1 before it navigates (late more than 2 s, unsigned, another client hash or another key -> rank 2, ...); a prober times its first
+// byte (at most HOSTING_TTFB_MS). The nonce is the asker's, so an answer cannot be kept and shown again.
+//
+//   digest = taggedHash("ARENA/v1/HostingReady", round id (32) || game id (32) || client hash (32) || nonce (32) || u64 BE time, unix seconds)
+//   answer = { v: 1, node, round, game, client, nonce, time, sig }   all hex but v and time; sig BIP-340 by node over digest
+//
+// The numbers of the daily hosting test are code constants here (§25B.6), changed like any other (§27A). The test itself, HOSTING_ATTEST and
+// the draw filter are a later step (#3982); /hosting/probe's bytes are arena-node hosting-doors.js probeChunk.
+
+
+
+const HOSTING_READY_TAG = 'ARENA/v1/HostingReady';
+/** Bytes a prober fetches from GET /hosting/probe (16 MiB). */
+const HOSTING_PROBE_BYTES = 16 * 1024 * 1024;
+/** The bandwidth floor of the hosting test, Mbit/s: 16 MiB within 6.4 s. */
+const HOSTING_MIN_MBPS = 20;
+/** The longest time to the first byte of /hosting/ready a prober takes. */
+const HOSTING_TTFB_MS = 1000;
+/** Probers drawn per node and day, and the passes of them that give standing. */
+const HOSTING_PROBERS = 9;
+const HOSTING_PASSES = 5;
+/** How far an answer's time may be from the reader's clock (a nonce is fresh, so only a clock far off is refused). */
+const HOSTING_READY_SKEW_SEC = 300;
+
+const HOSTING_HEX32 = /^[0-9a-f]{64}$/;
+const hostingHexOf = (k) => (typeof k === 'string' ? k : toHex(k)).toLowerCase();
+const hostingBytes32 = (x, what) => {
+  const h = hostingHexOf(x);
+  if (!HOSTING_HEX32.test(h)) throw new Error(`a hosting-ready answer names a 32-byte ${what}`);
+  return fromHex(h);
+};
+
+/** The 32 bytes the node signs. `time` is whole unix seconds. */
+function hostingReadyDigest({ round, game, client, nonce, time }) {
+  if (!Number.isSafeInteger(time) || time < 0) throw new Error('a hosting-ready answer\'s time is whole unix seconds');
+  const w = new Writer();
+  w.bytes32(hostingBytes32(round, 'round id')); w.bytes32(hostingBytes32(game, 'game id')); w.bytes32(hostingBytes32(client, 'client hash')); w.bytes32(hostingBytes32(nonce, 'nonce'));
+  w.u64(BigInt(time));
+  return taggedHash(HOSTING_READY_TAG, w.finish());
+}
+
+/** The answer, signed: `sign(digest)` with the node key `node` (32 bytes or hex). */
+function signHostingReady({ node, round, game, client, nonce, time }, sign) {
+  const a = { v: 1, node: hostingHexOf(node), round: hostingHexOf(round), game: hostingHexOf(game), client: hostingHexOf(client), nonce: hostingHexOf(nonce), time };
+  if (!HOSTING_HEX32.test(a.node)) throw new Error('a hosting-ready answer is signed by a 32-byte node key');
+  return { ...a, sig: toHex(sign(hostingReadyDigest(a))) };
+}
+
+/**
+ * Whether `a` is the node's answer to this ask: { ok, why }. `round`, `nonce` what was asked; `node` (optional) the key expected - the verified
+ * draw's, never the answer's own word; `client` (optional) the hash the handoff expects; `nowSec` the reader's clock.
+ */
+function checkHostingReady(a, { round, nonce, node = null, client = null, verify, nowSec = Math.floor(Date.now() / 1000), skewSec = HOSTING_READY_SKEW_SEC }) {
+  if (!a || typeof a !== 'object' || a.v !== 1) return { ok: false, why: 'not a hosting-ready answer (v 1)' };
+  for (const k of ['node', 'round', 'game', 'client', 'nonce']) if (!HOSTING_HEX32.test(String(a[k] || ''))) return { ok: false, why: `no ${k}` };
+  if (!/^[0-9a-f]{128}$/.test(String(a.sig || ''))) return { ok: false, why: 'no signature' };
+  if (!Number.isSafeInteger(a.time) || a.time < 0) return { ok: false, why: 'no time' };
+  if (a.round !== hostingHexOf(round)) return { ok: false, why: 'an answer for another round' };
+  if (a.nonce !== hostingHexOf(nonce)) return { ok: false, why: 'an answer to another nonce' };
+  if (node && a.node !== hostingHexOf(node)) return { ok: false, why: 'signed by another node key than the one drawn' };
+  if (client && a.client !== hostingHexOf(client)) return { ok: false, why: 'ready to serve another client than the one expected' };
+  if (Math.abs(a.time - nowSec) > skewSec) return { ok: false, why: 'its time is too far from this clock' };
+  let good = false;
+  try { good = verify(fromHex(a.sig), hostingReadyDigest(a), fromHex(a.node)) === true; } catch { good = false; }
+  return good ? { ok: true, why: null } : { ok: false, why: 'the signature is not the node\'s' };
+}
+
 // ---- arena-protocol/src/result.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -51327,7 +51399,17 @@ function provisionallyFinal(signedBy, { committee, needed = RESULTS_FOR_FINAL } 
 // THE HOSTER: the committee in ascending order of taggedHash("ARENA/v1/Hoster", round_id || node_pubkey) (§25B.5; anyone computes it from
 // the draw). The first whose own address is an origin of its own (hosting-origin.js, §25B.2) and proves the node key at GET /identity -
 // bound to the host asked (seat-identity.js provenKeyAt, kanban #3800; the #3977 ruling: a claimed address counts only where it proves the
-// key) - hosts. Probing /hosting/ready, the 2 s rule and the failover after a failed navigation are the next step (#3979, §25B.5).
+// key) - and stands READY (kanban #3979, §25B.5): its signed GET /hosting/ready for this round, under the drawn key, for a client of the round's
+// manifest, within 2 s - hosts. A rank that fails either sends the page to the next, on through the committee.
+//
+// THE FAILOVER (kanban #3979, §25B.5): before navigating, the page keeps the handoff in the TAB's storage (sessionStorage: the tab's own, gone with
+// the tab, never shared with another tab or origin). Back on the login page without ?returned (the back button, or the page opened again in that
+// tab) while the round runs, it sends the player to the next rank at once and says "Hoster <id> did not answer; now hosted by <id>". A hosted
+// client that needs its hoster again (an asset, a reload) and gets no answer in 3 s goes from that node's address straight to the next rank's
+// /play/<round> with the same handoff (handoffHosterFetch / handoffFailover) - the handoff's committee is in rank order, so the client needs
+// no draw. NO STORM (#3912-#3915): every ask of /hosting/ready is one per origin at a time, at most HANDOFF_ASKS_PER_MIN a minute, and an
+// origin that failed is not asked again for HANDOFF_FAIL_KEEP_MS; nothing retries by itself - a pick is made on the player's go, on his way
+// back, or once by a hosted client that lost its hoster.
 //
 // WHAT THE PAGE KEEPS: a record per round (round, game, the drawn keys, the hosters in rank order, the hoster it sent the player to, the
 // expiry) in the page's own storage - for the result page's line (§25B.1: every hoster the player was sent to) and for the confirmation
@@ -51339,6 +51421,7 @@ function provisionallyFinal(signedBy, { committee, needed = RESULTS_FOR_FINAL } 
 // it shows in its own words. Its answer goes back to that one origin.
 //
 // One scope with the rest of the page bundle (tools/bundle.js): every top-level name here starts with handoff/HANDOFF or confirm/CONFIRM.
+
 
 
 
@@ -51406,13 +51489,70 @@ function handoffHosters({ roundId, committee, dayEntryId = null }) {
   return rows.map(({ key, ...r }, i) => ({ ...r, rank: i + 1 }));
 }
 
+/** §25B.5: an answer of a hoster later than 2 s sends the page to the next rank. */
+const HANDOFF_PROBE_MS = 2000;
+/** §25B.5: a hosted client that needs its hoster again and has no answer within 3 s goes to the next rank. */
+const HANDOFF_HOSTER_GONE_MS = 3000;
+/** NO STORM (kanban #3979, #3912-#3915): asks of one origin's /hosting/ready from this page in a minute, at most; one at a time. */
+const HANDOFF_ASKS_PER_MIN = 6;
+/** An origin that failed its ask is not asked again for this long; its failure stands meanwhile. */
+const HANDOFF_FAIL_KEEP_MS = 30000;
+const HANDOFF_ASKED = new Map(), HANDOFF_ASKED_MAX = 256;
+/** Forget what was asked (tests; a page never needs it). */
+const handoffForgetAsks = () => HANDOFF_ASKED.clear();
+const handoffNonce = () => { const n = new Uint8Array(32); globalThis.crypto.getRandomValues(n); return toHex(n); };
+const handoffWithin = (p, ms, why) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(why)), ms); })]).finally(() => clearTimeout(t)); };
+
+/**
+ * IS THIS HOSTER READY (§25B.5): GET <origin>/hosting/ready?round=&nonce= within `ms` (2 s), the answer signed (arena-protocol checkHostingReady)
+ * by the drawn key `node`, for this round and nonce, for one of `clients` (the manifest's client hashes; the first if none given). { ok, client }
+ * or { ok: false, why }. Rate-limited per origin and round (HANDOFF_ASKS_PER_MIN, one at a time, a failure kept HANDOFF_FAIL_KEEP_MS).
+ */
+async function handoffReadyAt(origin, { round, node, clients = [], verify, fetcher = fetch, ms = HANDOFF_PROBE_MS, nowMs = Date.now() } = {}) {
+  const o = hostingOriginOf(origin);
+  if (!o.origin) return { ok: false, why: `that address cannot host: ${o.why}` };
+  const rid = handoffHex(round, 32), key = handoffHex(node, 32);
+  if (!rid || !key) return { ok: false, why: 'a ready ask names the round and the drawn node key' };
+  const k = `${o.origin} ${rid}`;
+  let s = HANDOFF_ASKED.get(k);
+  if (!s) { if (HANDOFF_ASKED.size >= HANDOFF_ASKED_MAX) HANDOFF_ASKED.delete(HANDOFF_ASKED.keys().next().value); s = { times: [], failed: null, busy: null }; HANDOFF_ASKED.set(k, s); }
+  if (s.busy) return s.busy;
+  if (s.failed && nowMs - s.failed.atMs < HANDOFF_FAIL_KEEP_MS) return { ok: false, why: `${s.failed.why} (asked ${Math.round((nowMs - s.failed.atMs) / 1000)} s ago, not asked again yet)` };
+  s.times = s.times.filter((t) => nowMs - t < 60000);
+  if (s.times.length >= HANDOFF_ASKS_PER_MIN) return { ok: false, why: `asked ${s.times.length} times this minute: not asked again yet` };
+  s.times.push(nowMs);
+  const want = (clients || []).map((c) => handoffHex(c, 32)).filter(Boolean);
+  s.busy = (async () => {
+    const nonce = handoffNonce();
+    let a;
+    try {
+      a = await handoffWithin((async () => {
+        const r = await fetcher(`${o.origin}/hosting/ready?round=${rid}&nonce=${nonce}`, { signal: AbortSignal.timeout(ms), cache: 'no-store' });
+        if (!r || !r.ok) { let why = ''; try { const j = JSON.parse(await r.text()); why = j && j.why ? `: ${j.why}` : ''; } catch { /* no body */ } throw new Error(`answered ${r ? r.status : 'nothing'}${why}`); }
+        return JSON.parse(await r.text());
+      })(), ms, `no answer within ${ms / 1000} s`);
+    } catch (e) { return { ok: false, why: `not ready: ${e && e.message ? e.message : e}` }; }
+    const c = checkHostingReady(a, { round: rid, nonce, node: key, client: null, verify, nowSec: Math.floor(Date.now() / 1000) });
+    if (!c.ok) return { ok: false, why: `not ready: ${c.why}` };
+    if (want.length && !want.includes(a.client)) return { ok: false, why: `ready to serve client ${a.client.slice(0, 8)}, which this round's manifest does not name` };
+    return { ok: true, client: a.client };
+  })();
+  try {
+    const out = await s.busy;
+    s.failed = out.ok ? null : { atMs: Date.now(), why: out.why };
+    return out;
+  } finally { s.busy = null; }
+}
+
 /**
  * THE HOSTER (§25B.2, §25B.5): the first of `hosters` (rank order) with an origin of its own at which `prove(origin)` answers its node key
- * (64 hex; the page passes provenKeyAt bound to that host). { ok, hoster: { node, origin, rank }, passed: [{ node, rank, why }] } or
- * { ok: false, why, passed }. `limit` how many it asks at most.
+ * (64 hex; the page passes provenKeyAt bound to that host) and - with `ready(hoster)` given (kanban #3979: handoffReadyAt) - that stands ready
+ * ({ ok, client }). `skip` node keys passed over (a hoster the player was sent to and that did not answer). { ok, hoster: { node, origin, rank,
+ * client }, passed: [{ node, rank, why }] } or { ok: false, why, passed }. `limit` how many it asks at most.
  */
-async function handoffPickHoster({ hosters, prove, limit = 7 }) {
+async function handoffPickHoster({ hosters, prove, ready = null, skip = [], limit = 7 }) {
   const passed = [];
+  const skipped = new Set((skip || []).map((x) => handoffHex(x, 32)).filter(Boolean));
   // WHAT EACH ORIGIN PROVED (kanban #3977 ruling, comment 12074, as arena-protocol provenHostingOrigins): asked once for every row that names
   // it; a key whose claimed origin proves another key takes nothing from that key, and an origin that proves two keys hosts neither
   const proofs = new Map(), asked = new Set();
@@ -51423,19 +51563,27 @@ async function handoffPickHoster({ hosters, prove, limit = 7 }) {
   };
   const all = hosters || [];
   for (const h of all.slice(0, limit)) {
+    if (skipped.has(h.node)) { passed.push({ node: h.node, rank: h.rank, why: 'the player was sent there and it did not answer' }); continue; }
     if (!h.origin) { passed.push({ node: h.node, rank: h.rank, why: h.why || 'no hosting address' }); continue; }
+    // the ready ask runs beside the identity proof: one rank costs at most the 2 s of the slower
+    const readyAsk = ready ? Promise.resolve().then(() => ready(h)).catch((e) => ({ ok: false, why: `not ready: ${e && e.message ? e.message : e}` })) : null;
     for (const r of all) if (r.origin === h.origin) await ask(r);
     const keys = proofs.get(h.origin) || new Set();
-    if (keys.has(h.node) && keys.size === 1) return { ok: true, hoster: { node: h.node, origin: h.origin, rank: h.rank }, passed };
+    const rd = readyAsk ? await readyAsk : { ok: true, client: null };
+    if (keys.has(h.node) && keys.size === 1) {
+      if (rd && rd.ok) return { ok: true, hoster: { node: h.node, origin: h.origin, rank: h.rank, ...(ready ? { client: rd.client || null } : {}) }, passed };
+      passed.push({ node: h.node, rank: h.rank, why: (rd && rd.why) || 'not ready' });
+      continue;
+    }
     const other = [...keys].find((k) => k !== h.node);
     passed.push({ node: h.node, rank: h.rank, why: keys.size > 1 && keys.has(h.node) ? `${h.origin} proves ${keys.size} node keys: one node, one origin`
       : other ? `${h.origin} proves another node key (${other.slice(0, 8)})` : `${h.origin} did not prove its node key at /identity` });
   }
-  return { ok: false, why: 'no node of this round\'s committee proves its key at an address of its own: the round is not played through anyone else (§25B.5)', passed };
+  return { ok: false, why: 'no node of this round\'s committee proves its key at an address of its own and stands ready: the round is not played through anyone else (§25B.5)', passed };
 }
 
 /** The page's own check of a hoster's address: GET /identity?nonce= at `origin`, bound to that host (kanban #3800); the key (64 hex) or null. */
-const handoffProveAt = (origin, { verify, fetcher = fetch, ms = 2000 } = {}) => provenKeyAt(origin, { verify, fetcher, ms, bound: true });
+const handoffProveAt = (origin, { verify, fetcher = fetch, ms = HANDOFF_PROBE_MS } = {}) => provenKeyAt(origin, { verify, fetcher, ms, bound: true });
 
 // THE FIELDS OF A HANDOFF (§25B.4), each with its check; nothing else is ever in one
 const HANDOFF_FIELDS = Object.freeze({
@@ -51614,6 +51762,94 @@ function handoffRemember(store, rec) {
 
 /** The record of a round's handoff, or null. */
 const handoffRecordOf = (store, round) => handoffReadAll(store).find((r) => r && r.round === handoffHex(round, 32)) || null;
+
+// ------------------------------------------------------------ the failover (kanban #3979, §25B.5)
+
+/** Where the tab keeps the handoff it navigated with (sessionStorage: this tab's only; gone with the tab). */
+const HANDOFF_PENDING_KEY = 'arena.handoff.pending.v1';
+const handoffPendingRead = (tab) => { try { const v = JSON.parse((tab && tab.getItem(HANDOFF_PENDING_KEY)) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const handoffPendingWrite = (tab, all) => { try { if (all.length) tab.setItem(HANDOFF_PENDING_KEY, JSON.stringify(all)); else tab.removeItem(HANDOFF_PENDING_KEY); } catch { /* the tab's storage is gone */ } };
+
+/**
+ * KEPT BEFORE THE NAVIGATION (§25B.5: "the frontend kept, before navigating, that the player is in this round and at which rank"): the handoff
+ * the tab navigates with (it holds the entry's session key, so it is kept in the TAB's storage only) and the manifest's client hashes.
+ */
+function handoffPendingKeep(tab, h, { clients = [], threshold = 0, failed = [], atMs = Date.now() } = {}) {
+  const c = handoffCheck(h);
+  if (!c.ok) throw new Error(c.why);
+  const all = handoffPendingRead(tab).filter((x) => x && x.handoff && x.handoff.round !== h.round);
+  // `failed`: the hosters of this round the player was sent to since he last came back, that did not answer - passed over on the next way back
+  all.push({ handoff: h, clients: (clients || []).map((x) => handoffHex(x, 32)).filter(Boolean), threshold: Number(threshold) || 0,
+    failed: (failed || []).map((x) => handoffHex(x, 32)).filter(Boolean), atMs });
+  handoffPendingWrite(tab, all.slice(-4));
+}
+
+/** The navigation the tab made and has not come back from with ?returned, for a round not yet over: the newest ({ handoff, clients, threshold, failed, atMs }), or null. */
+function handoffPendingOf(tab, { nowMs = Date.now() } = {}) {
+  const live = handoffPendingRead(tab).filter((x) => x && handoffCheck(x.handoff).ok && Number(nowMs) <= x.handoff.expires);
+  return live.sort((a, b) => b.atMs - a.atMs)[0] || null;
+}
+
+/** The player came back from that round (?returned), or it is over: nothing is pending for it. */
+function handoffPendingDone(tab, round) {
+  const r = handoffHex(round, 32);
+  handoffPendingWrite(tab, handoffPendingRead(tab).filter((x) => x && x.handoff && x.handoff.round !== r));
+}
+
+/** What the page says when it sends the player on (§25B.5). */
+const handoffMovedLine = (from, to) => `Hoster ${handoffShort(from)} did not answer; now hosted by ${handoffShort(to)}.`;
+
+/** The handoff's committee as the hosters in rank order (the page hands it so): [{ node, endpoint, origin, why, rank }]. */
+function handoffRanksOf(h) {
+  return (h.committee || []).map((c, i) => {
+    const o = c.endpoint ? hostingOriginOf(c.endpoint) : { origin: null, why: 'no address' };
+    return { node: String(c.node).toLowerCase(), endpoint: c.endpoint || null, origin: o.origin, why: o.why, rank: i + 1 };
+  });
+}
+
+/**
+ * FROM ONE NODE'S ADDRESS STRAIGHT TO THE NEXT (§25B.2, §25B.5), for a hosted client whose hoster is gone: the ranks after the handoff's hoster
+ * (its committee, in rank order), each asked for its identity bound to its own host and for /hosting/ready as the page asks; the first that
+ * stands gets the same handoff with itself as hoster. { ok, handoff, url, passed } or { ok: false, why, passed } - nothing to anyone else.
+ */
+async function handoffFailover({ handoff, verify, fetcher = fetch, ms = HANDOFF_PROBE_MS, skip = [] }) {
+  const c = handoffCheck(handoff);
+  if (!c.ok) return { ok: false, why: c.why, passed: [] };
+  const ranks = handoffRanksOf(handoff);
+  const at = ranks.findIndex((r) => r.node === String(handoff.hoster).toLowerCase());
+  const after = ranks.slice(at + 1);
+  const pick = await handoffPickHoster({ hosters: after, skip, limit: after.length,
+    prove: (origin) => handoffProveAt(origin, { verify, fetcher, ms }),
+    ready: (h) => handoffReadyAt(h.origin, { round: handoff.round, node: h.node, clients: [handoff.client], verify, fetcher, ms }) });
+  if (!pick.ok) return { ok: false, why: pick.why, passed: pick.passed };
+  const next = { ...handoff, hoster: pick.hoster.node, rank: pick.hoster.rank };
+  return { ok: true, handoff: next, url: handoffPlayUrl(pick.hoster.origin, next), passed: pick.passed };
+}
+
+/**
+ * A HOSTED CLIENT ASKS ITS HOSTER (§25B.5: "if it needs the hoster again (an asset, a reload) and it does not answer within 3 s"): fetch `path`
+ * at this page's own origin within HANDOFF_HOSTER_GONE_MS; on no answer the failover above, and `assign(url)` (location.assign) to the next
+ * rank. Answers the Response, or throws after moving on (or when no node stands: then nothing is navigated - the round is not played through
+ * anyone else). `origin` the hoster's (this page's) origin.
+ */
+async function handoffHosterFetch(path, { handoff, origin, verify, fetcher = fetch, assign, ms = HANDOFF_HOSTER_GONE_MS, onMove = () => {} }) {
+  try {
+    const ac = new AbortController();
+    let late = false;
+    const t = setTimeout(() => { late = true; ac.abort(); }, ms);
+    let r;
+    try { r = await fetcher(`${origin}${path}`, { signal: ac.signal }); } catch (e) { throw late ? new Error(`no answer within ${ms / 1000} s`) : e; } finally { clearTimeout(t); }
+    if (r && (r.ok || r.status < 500)) return r;
+    throw new Error(`answered ${r ? r.status : 'nothing'}`);
+  } catch (e) {
+    const why = e && e.message ? e.message : String(e);
+    const f = await handoffFailover({ handoff, verify, fetcher });
+    onMove({ why, failover: f });
+    if (!f.ok) throw new Error(`the hoster did not answer (${why}) and no other node of the round stands: ${f.why}`);
+    assign(f.url);
+    throw new Error(`the hoster did not answer (${why}): moved to rank ${f.handoff.rank}, node ${handoffShort(f.handoff.hoster)}`);
+  }
+}
 
 // ------------------------------------------------------------ the confirmation page (§25B.4)
 
@@ -51844,6 +52080,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
          hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins, provenHostingOrigins: provenHostingOrigins,
          handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_FIELDS_MOST: CONFIRM_FIELDS_MOST, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
+         HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
          ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,

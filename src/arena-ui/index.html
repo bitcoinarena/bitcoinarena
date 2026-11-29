@@ -2924,38 +2924,80 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // committee [{ node, endpoint }] (the draw this page verified), threshold, name, expiresMs, noticeMs, running (the round already runs),
       // dayEntryHex (a day round, #3986) }. Answers { ok, hoster } after navigating, or { ok: false, why }. THE HANDOFF ONLY IN THE FRAGMENT
       // (12083 (6)): the page navigates with it there and never puts it in a query, a referrer or a log line.
+      const tab = () => { try { return window.sessionStorage; } catch { return null; } };
+      // `o` as below, and (kanban #3979) `clients` the manifest's client hashes, `skip` node keys passed over, `moved` { from } when the player is
+      // sent on after a navigation that did not arrive: then no notice and no question - the line of §25B.5 and the navigation at once
       window.ARENA_HANDOFF = async (o) => {
+        const t0 = Date.now();
         const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: o.committee, dayEntryId: o.dayEntryHex || null });
-        card('Finding the node that hosts your round', ['Each node of the round is asked at its own address, in the order the draw gives them.']);
-        const pick = await C.handoffPickHoster({ hosters, prove: (origin) => C.handoffProveAt(origin, { verify, fetcher: (u, x) => fetch(u, x) }) });
-        window.ARENA_HANDOFF_LAST = { round: o.roundIdHex, passed: pick.passed, hoster: pick.ok ? pick.hoster : null };
+        card(o.moved ? 'Your hoster did not answer' : 'Finding the node that hosts your round', ['Each node of the round is asked at its own address, in the order the draw gives them.']);
+        // THE PROBES (kanban #3979, §25B.5): per rank /identity bound to its host and a signed /hosting/ready for this round under the drawn key, for
+        // a client of the manifest, each within 2 s - late, unsigned, another client or another key and the next rank is asked
+        const clients = (o.clients && o.clients.length ? o.clients : [o.clientHash]).map((x) => String(x).toLowerCase());
+        const pick = await C.handoffPickHoster({ hosters, skip: o.skip || [], prove: (origin) => C.handoffProveAt(origin, { verify, fetcher: (u, x) => fetch(u, x) }),
+          ready: (x) => C.handoffReadyAt(x.origin, { round: o.roundIdHex, node: x.node, clients, verify, fetcher: (u, y) => fetch(u, y) }) });
+        window.ARENA_HANDOFF_LAST = { round: o.roundIdHex, passed: pick.passed, hoster: pick.ok ? pick.hoster : null, pickMs: Date.now() - t0, moved: o.moved || null };
         if (!pick.ok) {
-          console.warn('[arena] #3978 round ' + o.roundIdHex.slice(0, 8) + ': ' + pick.why + ' - ' + pick.passed.map((p) => 'rank ' + p.rank + ' ' + p.node.slice(0, 8) + ': ' + p.why).join('; '));
+          console.warn('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ': ' + pick.why + ' - ' + pick.passed.map((p) => 'rank ' + p.rank + ' ' + p.node.slice(0, 8) + ': ' + p.why).join('; '));
+          // NEVER BACK TO THE FRONTEND'S SERVERS (§25B.5): said plainly; the entry meets its start deadline or it does not
           card('No node of this round can host it right now', [pick.why, ...pick.passed.slice(0, 7).map((p) => 'Rank ' + p.rank + ', node ' + p.node.slice(0, 8) + ': ' + p.why)], [{ label: 'Back', onclick: close }]);
           return { ok: false, why: pick.why, passed: pick.passed };
         }
-        const h = C.handoffMake({ roundId: o.roundIdHex, entryId: o.entryIdHex || null, gameId: o.gameId, clientHash: o.clientHash, sessionKeyPkcs8: o.sessionKeyPkcs8,
-          committee: o.committee.filter((c) => c && c.endpoint), name: o.name || '', hoster: pick.hoster, expiresMs: o.expiresMs, back: C.handoffBackOf(location) });
+        // THE COMMITTEE IN RANK ORDER (kanban #3979): a hosted client whose hoster is gone takes the next of this list - no draw needed there
+        const h = C.handoffMake({ roundId: o.roundIdHex, entryId: o.entryIdHex || null, gameId: o.gameId, clientHash: pick.hoster.client || o.clientHash, sessionKeyPkcs8: o.sessionKeyPkcs8,
+          committee: hosters.map((x) => ({ node: x.node, endpoint: x.endpoint || '' })), name: o.name || '', hoster: pick.hoster, expiresMs: o.expiresMs, back: C.handoffBackOf(location) });
         const url = C.handoffPlayUrl(pick.hoster.origin, h);
         // KEPT BEFORE THE NAVIGATION (§25B.5): that the player is in this round and where he was sent - for the result page and the confirmation page
         const was = C.handoffRecordOf(store(), o.roundIdHex);
         C.handoffRemember(store(), { round: o.roundIdHex, game: h.game, entry: h.entry, session: o.sessionPubHex || null, name: h.name, drawn: o.committee.map((c) => String(c.node).toLowerCase()), threshold: o.threshold,
           hosters: hosters.map((x) => ({ node: x.node, endpoint: x.endpoint, origin: x.origin, rank: x.rank })),
           sent: [...((was && was.sent) || []), { node: pick.hoster.node, origin: pick.hoster.origin, rank: pick.hoster.rank, atMs: Date.now() }], expires: o.expiresMs });
+        console.log('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ' hosted by node ' + pick.hoster.node.slice(0, 8) + ' (rank ' + pick.hoster.rank + ') at ' + pick.hoster.origin
+          + ' after ' + (Date.now() - t0) + ' ms' + (pick.passed.length ? '; passed over: ' + pick.passed.map((p) => p.node.slice(0, 8) + ' ' + p.why).join('; ') : ''));
+        if (o.moved) {
+          const line = C.handoffMovedLine(o.moved.from, pick.hoster.node);
+          card('Your hoster did not answer', [{ id: 'arena-hosted-moved', text: line }]);
+          window.ARENA_HANDOFF_LAST.movedLine = line;
+          C.handoffPendingKeep(tab(), h, { clients, threshold: o.threshold, failed: o.skip || [] });
+          location.assign(url);
+          return { ok: true, hoster: pick.hoster, moved: line };
+        }
         const text = C.handoffNotice({ drawn: o.committee.map((c) => c.node), threshold: o.threshold, hoster: pick.hoster });
-        console.log('[arena] #3978 round ' + o.roundIdHex.slice(0, 8) + ' hosted by node ' + pick.hoster.node.slice(0, 8) + ' (rank ' + pick.hoster.rank + ') at ' + pick.hoster.origin
-          + (pick.passed.length ? '; passed over: ' + pick.passed.map((p) => p.node.slice(0, 8) + ' ' + p.why).join('; ') : ''));
         const times = C.handoffNoticeTimes({ running: !!o.running });
         const said = await notice({ text, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : times.goNowMs, autoMs: times.autoMs });
         window.ARENA_HANDOFF_LAST.shownMs = said.shownMs;
         if (!said.go) { close(); return { ok: false, why: 'the player stayed on this page', stayed: true }; }
+        // the tab keeps the handoff (it carries the session key: the tab's storage only) for the way back after a navigation that did not arrive
+        C.handoffPendingKeep(tab(), h, { clients, threshold: o.threshold });
         location.assign(url);
         return { ok: true, hoster: pick.hoster };
       };
 
+      // BACK WITHOUT ?returned (kanban #3979, §25B.5: "if the navigation itself fails ... when the player comes back to it - by the browser's back
+      // button, or by opening the login page - it sends them to the next rank at once, without a question"): the tab's kept handoff of a round
+      // not yet over; every hoster this page sent him to in that round is passed over
+      let movingOn = false;
+      const moveOn = async () => {
+        if (movingOn) return;
+        const p = C.handoffPendingOf(tab());
+        if (!p) return;
+        movingOn = true;
+        try {
+          const h = p.handoff, rec = C.handoffRecordOf(store(), h.round);
+          // passed over: this hoster, and the ones before it that did not answer since the player last came back (not every hoster of the round)
+          const skip = [...new Set([...(p.failed || []), h.hoster])];
+          console.log('[arena] #3979 back without a result from round ' + h.round.slice(0, 8) + ' (sent to ' + skip.map((k) => k.slice(0, 8)).join(', ') + '): the next rank');
+          await window.ARENA_HANDOFF({ roundIdHex: h.round, entryIdHex: h.entry, gameId: h.game, clientHash: h.client, clients: p.clients, sessionKeyPkcs8: h.session, sessionPubHex: (rec && rec.session) || null,
+            committee: h.committee.map((c) => ({ node: c.node, endpoint: c.endpoint || null })), threshold: p.threshold || (rec && rec.threshold) || 0, name: h.name, expiresMs: h.expires,
+            skip, moved: { from: h.hoster } });
+        } catch (e) { console.error('[arena] #3979 moving on: ' + (e && e.message ? e.message : e)); } finally { movingOn = false; }
+      };
+      window.ARENA_HOSTED_MOVE_ON = moveOn;
+
       // THE WAY BACK (§25B.4): ?returned=<round> - the result read from the committee's signed records, never from the hoster or the game, and the
       // line of §25B.1: the nodes whose signatures the result carries, and every hoster the player was sent to
       const returned = async (rid) => {
+        C.handoffPendingDone(tab(), rid);
         const rec = C.handoffRecordOf(store(), rid);
         // THE ADDRESS KEEPS ?returned UNTIL THE PLAYER CLOSES THE CARD (measured in Chrome: a reload of the page in the meantime - a phrase lock taken
         // by the confirmation window - came back without it, and the result was never shown)
@@ -3056,8 +3098,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (rid) returned(rid).catch((e) => console.error('[arena] #3978 the way back: ' + (e && e.message ? e.message : e)));
         const cid = C.confirmRoundOf(location.search);
         if (cid) confirmPage(cid);
+        if (!rid && !cid) moveOn();
       };
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
+      // the back button may give this page from the browser's back-forward cache: no load, no start - its pageshow then
+      window.addEventListener('pageshow', (ev) => { if (ev.persisted && !C.handoffReturned(location.search) && !C.confirmRoundOf(location.search)) moveOn(); });
     })();
   </script>
   <script>
@@ -6425,7 +6470,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!clients.length) throw new Error('that round\'s game names no client in its manifest, so no node can host it');
       // THE EXPIRY: the round's end - its last named time; a run's length is its core's, which this page does not hold here, so an hour beyond it
       const lastMs = Math.max(Number(round.startTimeMs) || 0, Number(round.entryCloseMs) || 0, Number(round.resolveAtMs) || 0);
-      return window.ARENA_HANDOFF({ roundIdHex, entryIdHex, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], sessionKeyPkcs8, committee,
+      return window.ARENA_HANDOFF({ roundIdHex, entryIdHex, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], clients, sessionKeyPkcs8, committee,
         sessionPubHex: ARENACLIENT.toHex(sessionPubkey), running: Date.now() >= Number(round.startTimeMs || Infinity),
         threshold: committee.length === 7 ? 5 : committee.length === 2 ? 2 : Math.floor((2 * committee.length) / 3) + 1,
         name: (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) || '', expiresMs: lastMs + 3600000 });
@@ -6446,7 +6491,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const clients = (game && game.manifest && Array.isArray(game.manifest.clients) ? game.manifest.clients : []).map((x) => (typeof x === 'string' ? x.toLowerCase() : ARENACLIENT.toHex(x))).sort();
       if (!clients.length) throw new Error('that round\'s game names no client in its manifest, so no node can host it');
       const lastMs = Math.max(Number(round.startTimeMs) || 0, Number(round.entryCloseMs) || 0, Number(round.resolveAtMs) || 0);
-      return window.ARENA_HANDOFF({ roundIdHex, entryIdHex: null, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], sessionKeyPkcs8, committee,
+      return window.ARENA_HANDOFF({ roundIdHex, entryIdHex: null, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], clients, sessionKeyPkcs8, committee,
         sessionPubHex: ARENACLIENT.toHex(sessionPubkey), running: Date.now() >= Number(round.startTimeMs || Infinity),
         threshold: committee.length === 7 ? 5 : committee.length === 2 ? 2 : Math.floor((2 * committee.length) / 3) + 1,
         name: (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) || '', expiresMs: lastMs + 3600000 });
