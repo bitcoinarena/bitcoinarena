@@ -39,7 +39,8 @@ test('3 kept phrases, 7 signer nodes: one /settled read per node; a round owed t
   };
   globalThis.fetch = signedSeats(globalThis.fetch).fetcher;
   const BL = { ...PL, findOwedRounds: PL.findOwedRounds, tabSeed: () => seeds[0], toHex, fromHex };
-  const window = { ARENA_CURVE: curve, sessionStorage: null };
+  // ARENA_TRACK: the page's Umami events (kanban #923, a90c59bb9a: a scan that finds rounds counts 'winnings-found'), nothing else here
+  const window = { ARENA_CURVE: curve, sessionStorage: null, ARENA_TRACK: () => {} };
   const scan = pageFunction(PAGE, ['ARENACLIENT', 'vault', 'collectSeed', 'window', 'lookThePayout', 'crypto'], [SCAN], 'return findTheRoundsOwed;')(
     BL, () => L, () => seeds[0], window, () => {}, { getRandomValues: (a) => a });
   const found = await scan({ nodes, federation: 'fed1invite' });
