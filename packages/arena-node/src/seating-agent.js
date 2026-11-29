@@ -556,7 +556,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   // not kept, so the same junk naming a drawn node was verified again at every tick. Bounded: the oldest is forgotten first
   const badPresents = new Set();
   const BAD_PRESENTS_KEPT = 8192;
-  function takePresent(bytes, { afterClose = false, once = null } = {}) {
+  function takePresent(bytes, { afterClose = false, once = null, under = null } = {}) {
     // A PRESENT IS PRESENT_BYTES, AND A REFUSED ONE IS REMEMBERED BY ITS DIGEST (kanban #3050, audit census r4-1-1): measured, 48 junk 1 MiB
     // POST /present bodies left 97 MiB held - each refused body's whole hex went into badPresents (8192 kept). Any other length is refused
     // here, before anything is read or kept, whatever brought it (POST /present, a peer's /seating-batch answer).
@@ -565,6 +565,12 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // and verifying each at each tick was thousands of signature checks per tick at grid density)
     try {
       const d = decodePresent(bytes);
+      // A PRESENT TAKEN FROM A PEER'S ANSWER NAMES THE ROUND AND ROLE IT WAS LISTED UNDER (kanban #3951, audit census a9-2-1): the tick reads an answer
+      // once per round and role it asked about, each with its own `once` set, and took every PRESENT of that round's entry whatever round and role its
+      // bytes named. One drawn seat that listed, under every round, junk PRESENTs for every open (round, role) of a drawn node not held yet - fresh bytes
+      // each - had each of them verified once per work item: 4 x R^2 BIP-340 checks per tick (576 at 12 rounds) instead of one each. An honest seat lists
+      // under a round only that round's PRESENTs (batchOf, presentsOf), so any other is refused here, before the signature is checked
+      if (under && (toHex(d.roundId) !== under.ridHex || d.role !== under.role)) return { ok: false, why: 'that PRESENT names another round or role than the one it was listed under' };
       const had = db.prepare('SELECT bytes FROM seat_presents WHERE round_id = ? AND role = ? AND node = ?').get(d.roundId, d.role, toHex(d.nodePubkey));
       if (had && Buffer.compare(Buffer.from(had.bytes), Buffer.from(bytes)) === 0) return { ok: true, held: true };
       // AND A NODE WHOSE PRESENT IS HELD ALREADY in other bytes is not checked either (kanban #1565): the first valid one stands
@@ -835,7 +841,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
           // one peer's answer, contained (kanban #2512): whatever it holds, the next peer and certify() below still run
           try {
             // a round already started is read for its certificate only: its PRESENTs are not taken (b5e8b412's late read)
-            if (!w.late) { const once = new Set(); for (const p of presentsIn(a, w.role)) takePresent(p, { once }); }
+            if (!w.late) { const once = new Set(); for (const p of presentsIn(a, w.role)) takePresent(p, { once, under: w }); }
             const cert = hexOf(a.cert && a.cert[w.role]);
             if (cert) keepCert(w.t.rid, w.role, cert);
             const sig = a.sig && a.sig[w.role];
@@ -850,7 +856,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         if (w.closed && !w.late && !w.joins && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
         if (w.closed && !w.late) {
           // A SEATING THAT CAN NEVER STAND (kanban #738): the PRESENTs the others held at the close are taken late, here only
-          if (canNeverStand(w)) for (const a of said) { const once = new Set(); for (const p of presentsIn(a, w.role)) takePresent(p, { afterClose: true, once }); }
+          if (canNeverStand(w)) for (const a of said) { const once = new Set(); for (const p of presentsIn(a, w.role)) takePresent(p, { afterClose: true, once, under: w }); }
           signMine(w); resign(w); await certify(w);
         }
         // THE SAME READ CONFIRMS WHAT IT LEFT HELD (kanban #2321, wf1489 a45 refute 5 s2): the drawn seats' certificates are in these answers already, so
