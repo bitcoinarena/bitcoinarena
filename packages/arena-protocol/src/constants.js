@@ -1036,6 +1036,8 @@ export const TAG = {
   dayLevelReading: 'ARENA/v1/DayLevelReading',
   dayLevel: 'ARENA/v1/DayLevel',
   dayLevelCertificate: 'ARENA/v1/DayLevelCertificate',
+  // the id a day round's duty shape names its level by (kanban #3989): the kind of value the level is, not one day's bytes
+  dayLevelValue: 'ARENA/v1/DayLevelValue',
 };
 
 /**

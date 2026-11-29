@@ -73,6 +73,20 @@ export function encodeDayCandles({ dayStartS, candles }) {
   for (const [, o, h, l, c] of candles) for (const v of [o, h, l, c]) w.u64(BigInt(v));
   return w.finish();
 }
+/**
+ * WHICH ATTESTED VALUE THE LEVEL IS (kanban #3989; ruling 12010 item 12: a day shape names "the attested value's id for the level"): one
+ * id for the kind of value this file reads - BTC-USD, candles of 1,800 s, 48 of them (the UTC day before the round's start), prices in
+ * whole cents - never one day's bytes (those are the round's dayLevelHash). The bytes: str "BTC-USD", u32 candle seconds, u16 count,
+ * str unit. A duty shape naming another id names a value no seat of this build reads, and its day round is never posted here.
+ */
+export const DAY_LEVEL_VALUE = Object.freeze({ pair: 'BTC-USD', candleS: CANDLE_S, candles: DAY_CANDLES, unit: 'cents' });
+export function dayLevelValueBytes(v = DAY_LEVEL_VALUE) {
+  const w = new Writer();
+  w.str(v.pair); w.u32(v.candleS); w.u16(v.candles); w.str(v.unit);
+  return w.finish();
+}
+export const DAY_LEVEL_VALUE_ID = taggedHash(TAG.dayLevelValue, dayLevelValueBytes());
+
 /** What a round commits to: the level's hash. */
 export const dayLevelHash = (x) => taggedHash(TAG.dayLevel, encodeDayCandles(x));
 
