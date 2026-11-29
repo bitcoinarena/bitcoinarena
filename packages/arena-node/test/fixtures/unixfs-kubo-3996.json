@@ -1,0 +1,7 @@
+{
+ "what": "kanban #3996: CIDs kubo 0.32.1 (darwin-arm64, release sha256 897f4dde...) gave on the MacBook 2026-11-29 with `ipfs add [-r] -Q --only-hash --cid-version=1` for the pattern files of release-page-3996.test.js (byte i = (i*31+7) mod 251)",
+ "oneChunk": "bafkreieiuj5mzeuqor24l4lmo2yumm6665yv4gq7ozzp2nrfmqrjyboosy",
+ "twoChunks": "bafybeich6cqd6yabw3cku6edwmz4rvwe275nx2l6ootvc2bpbt5bdvarua",
+ "twoLayers": "bafybeiavcrt5da2u62wpxnbh2tkhqjl7fjsqi6vkhycnur7yabigrmjkeq",
+ "dir": "bafybeidbvh6ufky4qvvostwneesaalrjcex47mxsrfzmkqqfmxphymxh5u"
+}

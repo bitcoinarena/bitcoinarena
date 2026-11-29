@@ -177,7 +177,7 @@ if (args.includes('--update')) {
   // the Windows asset is a .zip: Windows 10+ has tar (bsdtar), which reads zip too
   bar.report({ pct: 3, step: 'Unpacking', detail: name });
   if (!existsSync(`${dir}/${name}`)) execFileSync('tar', [asset.endsWith('.zip') ? '-xf' : '-xzf', asset, '-C', dir]);
-  writePublisherMark(dir, name, { publisher: c.publisher.id, sums });   // GET /release/running (kanban #3929)
+  writePublisherMark(dir, name, { publisher: c.publisher.id, sums, sigs });   // GET /release/running (kanban #3929)
   const s = state.read();
   // the auto update service for a node that has none yet
   const { installUpdater } = await import('../src/launchers.js');
