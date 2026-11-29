@@ -836,29 +836,105 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // A DRAWN SEAT'S ANSWERS STOP BEING READ AFTER BAD_VERIFIES_PER_BATCH PRESENTs THAT DO NOT VERIFY (kanban #4018, the second idea of #3951), as one
       // POST /presents body does (#2699): with #3951 and #1565 each (round, role, node) costs one check per peer per tick, but one drawn seat listing a junk
       // PRESENT - fresh bytes each tick - for every open (round, role) of a drawn node not held yet still cost 2 x R BIP-340 checks per tick. Counted per
-      // seat over all its answers of this tick (its batch, or its single answers); past the bound its other PRESENTs wait for the next tick
+      // seat over all its answers of this tick (its batch, or its single answers); past the bound its other PRESENTs wait for the next tick.
+      // CLEAN SEATS FIRST, AND UNFAILED SIGNERS FIRST FOR A DEFERRED SEAT (kanban #4029): reading a bad seat before honest seats spent its bound on junk
+      // naming online nodes whose real PRESENTs honest seats already held, skipping any honest PRESENT only that seat relayed; and listing 8 junk PRESENTs
+      // of one offline node first hid another node's honest relay behind the bound. A seat's first failed verify defers the rest of its PRESENTs until every
+      // clean seat's PRESENTs are held, then resumes in order of fewest failed verifies per signer so far, still under the same BAD_VERIFIES_PER_BATCH cap.
       const badOf = new Map();
-      const takeFrom = (b, a, w, opts = {}) => {
-        const once = new Set();
-        for (const p of presentsIn(a, w.role)) {
-          if ((badOf.get(b) || 0) >= BAD_VERIFIES_PER_BATCH) return;
-          if (!takePresent(p, { ...opts, once, under: w }).refusedVerify) continue;
-          badOf.set(b, (badOf.get(b) || 0) + 1);
-          if (badOf.get(b) === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} PRESENTs from ${b} do not verify: the rest of its answers is not read this tick`);
+      const badSignerOf = new Map();
+      const noteBad = (b, p) => {
+        const n = (badOf.get(b) || 0) + 1;
+        badOf.set(b, n);
+        let node = '';
+        try { node = toHex(decodePresent(p).nodePubkey); } catch { node = ''; }
+        const sb = badSignerOf.get(b) || badSignerOf.set(b, new Map()).get(b);
+        sb.set(node, (sb.get(node) || 0) + 1);
+        if (n === BAD_VERIFIES_PER_BATCH) log(`[seating] ${BAD_VERIFIES_PER_BATCH} PRESENTs from ${b} do not verify: the rest of its answers is not read this tick`);
+        return n;
+      };
+      const answerOf = (b, w) => {
+        const batch = answers.get(b);
+        const a = batch ? batch[w.ridHex] : single.get(`${b}|${w.ridHex}|${w.role}`);
+        return a && typeof a === 'object' ? a : null;
+      };
+      const takePresentsAll = (entries, opts = {}) => {
+        const deferred = new Map();   // b -> Array<{ w, list, once }>
+        const defer = (b, item) => { if (item.list.length) (deferred.get(b) || deferred.set(b, []).get(b)).push(item); };
+        for (const { b, a, w } of entries) {
+          if ((badOf.get(b) || 0) >= BAD_VERIFIES_PER_BATCH) continue;
+          try {
+            const list = presentsIn(a, w.role);
+            if (!list.length) continue;
+            if ((badOf.get(b) || 0) > 0) { defer(b, { w, list, once: new Set() }); continue; }
+            const once = new Set();
+            for (let i = 0; i < list.length; i++) {
+              if (!takePresent(list[i], { ...opts, once, under: w }).refusedVerify) continue;
+              if (noteBad(b, list[i]) < BAD_VERIFIES_PER_BATCH) defer(b, { w, list: list.slice(i + 1), once });
+              break;
+            }
+          } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: an answer of ${b} refused: ${e.message}`); }
+        }
+        for (const [b, items] of deferred) {
+          if ((badOf.get(b) || 0) >= BAD_VERIFIES_PER_BATCH) continue;
+          const sb = badSignerOf.get(b) || badSignerOf.set(b, new Map()).get(b);
+          const bySigner = new Map();
+          const drawnCache = new Map();
+          const seenPerWork = new Map();
+          for (const { w, list, once } of items) {
+            let drawnSet = drawnCache.get(w);
+            if (!drawnSet) { drawnSet = new Set(w.drawnKeys.map(toHex)); drawnCache.set(w, drawnSet); }
+            let seen = seenPerWork.get(w);
+            if (!seen) { seen = new Set(); seenPerWork.set(w, seen); }
+            for (const p of list) {
+              if (!(p instanceof Uint8Array) || p.length !== PRESENT_BYTES) continue;
+              try {
+                const d = decodePresent(p);
+                if (toHex(d.roundId) !== w.ridHex || d.role !== w.role) continue;
+                const node = toHex(d.nodePubkey);
+                if (!drawnSet.has(node)) continue;
+                const k = `${w.ridHex}|${w.role}|${node}`;
+                if (once.has(k) || seen.has(k)) continue;
+                seen.add(k);
+                (bySigner.get(node) || bySigner.set(node, []).get(node)).push({ p, w, once });
+              } catch {
+                const q = bySigner.get('') || bySigner.set('', []).get('');
+                if (q.length < BAD_VERIFIES_PER_BATCH) q.push({ p, w, once });
+              }
+            }
+          }
+          const buckets = [...bySigner.entries()].map(([node, queue]) => ({ node, queue, at: 0 }));
+          while ((badOf.get(b) || 0) < BAD_VERIFIES_PER_BATCH) {
+            let pick = null, bestScore = Infinity;
+            for (const entry of buckets) {
+              if (entry.at >= entry.queue.length) continue;
+              const score = entry.node === '' ? BAD_VERIFIES_PER_BATCH + 1 : (sb.get(entry.node) || 0);
+              if (score < bestScore) { bestScore = score; pick = entry; if (score === 0) break; }
+            }
+            if (!pick) break;
+            const { p, w, once } = pick.queue[pick.at++];
+            try {
+              if (takePresent(p, { ...opts, once, under: w }).refusedVerify) noteBad(b, p);
+            } catch (e) { log(`[seating] ${w.ridHex.slice(0, 16)} ${w.role}: an answer of ${b} refused: ${e.message}`); }
+          }
         }
       };
+      // a round already started is read for its certificate only: its PRESENTs are not taken (b5e8b412's late read)
+      const openEntries = [];
+      for (const w of work) {
+        if (w.confirm || w.late) continue;
+        for (const b of w.others) { const a = answerOf(b, w); if (a) openEntries.push({ b, a, w }); }
+      }
+      takePresentsAll(openEntries);
       for (const w of work) {
         if (w.confirm) { confirmRead(w, answers); continue; }
         const said = []; const sigs = [];
         for (const b of w.others) {
-          const batch = answers.get(b);
-          const a = batch ? batch[w.ridHex] : single.get(`${b}|${w.ridHex}|${w.role}`);
-          if (!a || typeof a !== 'object') continue;
+          const a = answerOf(b, w);
+          if (!a) continue;
           said.push([b, a]);
           // one peer's answer, contained (kanban #2512): whatever it holds, the next peer and certify() below still run
           try {
-            // a round already started is read for its certificate only: its PRESENTs are not taken (b5e8b412's late read)
-            if (!w.late) takeFrom(b, a, w);
             const cert = hexOf(a.cert && a.cert[w.role]);
             if (cert) keepCert(w.t.rid, w.role, cert);
             const sig = a.sig && a.sig[w.role];
@@ -873,7 +949,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         if (w.closed && !w.late && !w.joins && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
         if (w.closed && !w.late) {
           // A SEATING THAT CAN NEVER STAND (kanban #738): the PRESENTs the others held at the close are taken late, here only
-          if (canNeverStand(w)) for (const [b, a] of said) takeFrom(b, a, w, { afterClose: true });
+          if (canNeverStand(w)) takePresentsAll(said.map(([b, a]) => ({ b, a, w })), { afterClose: true });
           signMine(w); resign(w); await certify(w);
         }
         // THE SAME READ CONFIRMS WHAT IT LEFT HELD (kanban #2321, wf1489 a45 refute 5 s2): the drawn seats' certificates are in these answers already, so
