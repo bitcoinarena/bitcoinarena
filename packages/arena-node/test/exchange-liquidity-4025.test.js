@@ -9,7 +9,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { keepPass, seatTargets, servedFederations, createSeatExchangeKeeper, fundWhy, seatExchangeKeeperFromEnv } from '../src/exchange-liquidity.js';
+import { keepPass, seatTargets, servedFederations, createSeatExchangeKeeper, fundWhy, seatExchangeKeeperFromEnv, parseLevels } from '../src/exchange-liquidity.js';
 import { passTargets } from '../tools/exchange-liquidity-keeper.mjs';
 
 const H = '337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e';
@@ -18,11 +18,11 @@ const B = 'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73';
 const C = 'cc'.repeat(32);
 const TOOL = join(dirname(fileURLToPath(import.meta.url)), '..', 'tools', 'faucet-ecash.mjs');
 
-function fakeIo({ holds, wallet = {} }) {
+function fakeIo({ holds, wallet = {}, gwHolds = null }) {
   const did = { funded: [], minted: [], received: [], signals: [], used: [] };
   const io = {
     offer: async (seat, fed) => { if (holds[`${seat}|${fed}`] === undefined) throw new Error('seat silent'); return BigInt(holds[`${seat}|${fed}`]) * 1000n; },
-    fund: async (fed, gw, sat) => { did.funded.push([fed, gw, sat]); return { ok: true }; },
+    fund: async (fed, gw, sat) => { did.funded.push([fed, gw, sat]); return gwHolds && sat > (gwHolds[gw] ?? 0) ? { ok: false, why: 'not paid: FAILURE_REASON_INCORRECT_PAYMENT_DETAILS' } : (gwHolds && (gwHolds[gw] -= sat), { ok: true }); },
     mint: async (fed, msat) => { did.minted.push([fed, msat]); return { file: `n${did.minted.length}`, ecash: `fedimint${did.minted.length}`, msat }; },
     leftovers: async () => [],
     receive: async (dataDir, ecash) => { did.received.push([dataDir, ecash]); return { state: 'Success' }; },
@@ -164,4 +164,59 @@ test('#4025 the seat keeper is off unless its operator turns it on, and says wha
   const k = seatExchangeKeeperFromEnv({ env: { ARENA_EXCHANGE_KEEPER: '1', ARENA_EXCHANGE_KEEPER_WASM: '/w', ARENA_EXCHANGE_KEEPER_LNCLI: '/l', ARENA_EXCHANGE_KEEPER_PAYER: 'a|b' },
     defaultDir: mkdtempSync(join(tmpdir(), 'exl-4025-seat-')), federations: () => [], portOf: async () => null, inviteOf: () => null, log: () => {} });
   assert.equal(typeof k.pass, 'function');
+});
+
+test('#4025 the measured 13:07Z case: the gateways hold 3,324 / 32,653 / 0 sat of b18947f0 - a 39,896 sat buy is refused, halves pass, and what was bought goes in', async () => {
+  const targets = [{ federation: B, dataDir: '/c/s1/b', seats: ['http://s1'] }];
+  const gw = { a: 3324, b: 32653, c: 0 };
+  const { io, did } = fakeIo({ holds: { [`http://s1|${B}`]: 204 }, gwHolds: gw });
+  const state = {};
+  const rows = await keepPass({ targets, io, gateways: ['b', 'a', 'c'], lowSat: 10000, fillSat: 40000, state, nowMs: 1e12 });
+  const bought = state.bought.reduce((a, x) => a + x.sat, 0);
+  assert.equal(did.funded[0][2], 39896, 'the whole buy first');
+  assert.ok(bought >= 30000, `bought ${bought} of 39,896`);
+  assert.equal(did.received.length, 1);
+  assert.equal(did.minted[0][1], (40000n - 204n) * 1000n - BigInt(39896 - bought) * 1000n);
+  assert.equal(rows[0].did, 'topped up in part');
+  assert.equal(did.signals.length, 0, 'above LOW after the part: no alert');
+});
+
+test('#4025 a gateway that is down is no reason to halve: each gateway is asked once for the piece', async () => {
+  const targets = [{ federation: B, dataDir: '/c/b', seats: ['http://s1'] }];
+  const { io, did } = fakeIo({ holds: { [`http://s1|${B}`]: 0 } });
+  io.fund = async (fed, g, s) => { did.funded.push([fed, g, s]); return { ok: false, why: 'the keeper wallet did not open' }; };
+  const r = await keepPass({ targets, io, gateways: ['a', 'b'], lowSat: 8000, fillSat: 25000, state: {}, nowMs: 1e12 });
+  assert.equal(did.funded.length, 2); assert.equal(r[0].did, 'cannot top up');
+});
+
+test('#4025 one alert per federation and pass, however many of its targets fail, not again for alertEveryMs; an old #4015 per-target alert counts', async () => {
+  const targets = [{ federation: B, dataDir: '/c/s1/b', seats: ['http://s1'] }, { federation: B, dataDir: '/c/s2/b', seats: ['http://s2'] }];
+  const fail = () => { const x = fakeIo({ holds: { [`http://s1|${B}`]: 0, [`http://s2|${B}`]: 0 } }); x.io.fund = async () => ({ ok: false, why: 'not paid: FAILURE_REASON_INCORRECT_PAYMENT_DETAILS' }); return x; };
+  const state = { alerts: {} };
+  let x = fail();
+  await keepPass({ targets, io: x.io, gateways: ['a'], lowSat: 8000, fillSat: 25000, state, nowMs: 1e12 });
+  assert.equal(x.did.signals.length, 1); assert.match(x.did.signals[0], /b18947f0.*s1\/b.*s2\/b/);
+  x = fail();
+  await keepPass({ targets, io: x.io, gateways: ['a'], lowSat: 8000, fillSat: 25000, state, nowMs: 1e12 + 2 * 3600000, alertEveryMs: 3 * 3600000 });
+  assert.equal(x.did.signals.length, 0, 'not every pass, not every hour');
+  x = fail();
+  await keepPass({ targets, io: x.io, gateways: ['a'], lowSat: 8000, fillSat: 25000, state: { alerts: { 'b18947f0@/c/s1/b': { ms: 1e12 } } }, nowMs: 1e12 + 600000 });
+  assert.equal(x.did.signals.length, 0, 'the alert the #4015 keeper sent is not sent again at the switch');
+});
+
+test('#4025 levels per federation: "<prefix>:<low>:<fill>"', async () => {
+  const lv = parseLevels(`b18947f0:3000:10000, 4dc8:5000:15000, bad, ff:9:1`);
+  assert.deepEqual(lv(B), { lowSat: 3000, fillSat: 10000 }); assert.deepEqual(lv(A), { lowSat: 5000, fillSat: 15000 }); assert.equal(lv(H), null); assert.equal(lv('ff'.repeat(32)), null);
+  const { io, did } = fakeIo({ holds: { [`http://s1|${B}`]: 2000, [`http://s1|${H}`]: 2000 } });
+  await keepPass({ targets: [{ federation: B, dataDir: '/b', seats: ['http://s1'] }, { federation: H, dataDir: '/h', seats: ['http://s1'] }], io, gateways: ['a'], lowSat: 8000, fillSat: 40000, levelsOf: lv, state: {}, nowMs: 1e12 });
+  assert.deepEqual(did.minted, [[B, 8000000n], [H, 38000000n]]);
+});
+
+test('#4025 a payment LND calls FAILED ends the fund at once with its reason (no 240 s claim wait)', { timeout: 60000 }, async () => {
+  const d = mkdtempSync(join(tmpdir(), 'exl-4025-ln-'));
+  const ln = join(d, 'lncli'); writeFileSync(ln, '#!/bin/sh\necho "Payment status: FAILED, reason: FAILURE_REASON_INCORRECT_PAYMENT_DETAILS"\necho "[lncli] FAILED" >&2\nexit 1\n', { mode: 0o755 });
+  const r = await tool(['fund', '39896'], { GATEWAY: 'g', FAUCET_LNCLI: ln, PAYER: 'x|y', FAUCET_CLAIM_MS: '15000' });
+  assert.equal(r.code, 4, r.out);
+  assert.ok(r.ms < 10000, `${r.ms} ms`);
+  assert.equal(fundWhy({ lines: r.lines, err: '', code: 4 }), 'not paid: FAILURE_REASON_INCORRECT_PAYMENT_DETAILS');
 });
