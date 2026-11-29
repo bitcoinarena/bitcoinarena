@@ -42,6 +42,8 @@ export const CONF_KEYS = Object.freeze([
   // kanban #3929 (spec §27A.10): whose releases this node takes, and how far it says it can go
   ['release_publishers', 'the trusted release publishers list (default <home>/release-publishers.json): each a key set, one followed for automatic updates; edited on the owner page'],
   ['advertise_up_to', 'the highest protocol version the node lists in its advertisement (default: every version the software speaks); running new software is not a yes to its rules'],
+  // kanban #3969 (spec §24C.2, §25A.7): the frontend directory of the release, served at /app/<bundle id>/ for the checks
+  ['app_dir', 'the frontend bundle this node holds (default: the release\'s app/): PAGE-SHA256SUMS and the files it lists, served at /app/<bundle id>/ for the page checks'],
   ['latest_url', 'a test update channel: a signed latest.json on https://testnet.bitcoinarena.io/ (empty: the production release)'],
   // kanban #693, 2026-10-26: "add a --debug and --verbose flag that shows more info on what its doing, what is going wrong etc"
   ['log_level', 'how much the node\'s services log: info (default), verbose (each step), debug (and the insides); from their next start'],
