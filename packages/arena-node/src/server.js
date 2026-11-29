@@ -184,6 +184,7 @@ import { createMarketEarnings } from './market-earnings.js';
 import { stepLog } from './step-log.js';
 import { createTxRecord, timingMessage } from './tx-record.js';
 import { createEcashExchange } from './ecash-exchange.js';
+import { seatExchangeKeeperFromEnv } from './exchange-liquidity.js';
 import { checkNetworkPackage, checkNetworkUpdate, networkPackageOf } from './network-check.js';
 import { readInvite } from './invite.js';
 import { holdsNothing, guardedFederationOf, auditGuardian, createRetireBook } from './federation-retire.js';
@@ -1102,6 +1103,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let reserveAlarms = null;
   // THE CLIENT DIRECTORY OF A FEDERATION THIS SEAT AUDITS (ARENA_RESERVE_AUDIT=<fid hex>:<client dir>,...): what a theft's sessions are exported from
   const reserveAuditDirOf = (fid) => { const hit = String(process.env.ARENA_RESERVE_AUDIT || '').split(',').map((x) => x.trim().split(':')).find((x) => String(x[0] || '').toLowerCase() === String(fid).toLowerCase()); return hit && hit[1] ? hit.slice(1).join(':') : null; };                    // reserve-alarms.js: the marks of theft this seat saw (kanban #1093 part 5)
+  let exchangeKeeper = null;                   // exchange-liquidity.js (kanban #4025), with ARENA_EXCHANGE_KEEPER=1
   // ABSENCE ATTESTATIONS (§23A.4): taken at POST /absence, and what proves a guardian ABANDONED in the record
   // HELD ACROSS A RESTART: beside the store, as the other per-seat files are
   const absencesFile = db && db.arenaPath ? `${db.arenaPath}.held-absences.json` : null;
@@ -8829,6 +8831,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     closedOf: (fidHex) => { const d = drainingFeds.get(fidHex); return !!d && Number(round.now()) - Number(d.sinceMs) >= DRAIN_MS && !openRoundNames(fidHex); },
     // A FEDERATION ITS OWNER CONSENTED TO RETIRE (kanban #577, federation-retire.js): this seat builds its record CLOSED, no successor
     retiringOf: (fidHex) => retireBook.has(fidHex) });
+  // THE SEAT'S EXCHANGE NOTES KEPT FILLED (kanban #4025): with ARENA_EXCHANGE_KEEPER=1 this seat tops up its own client of every federation it
+  // serves when it runs low (exchange-liquidity.js), and alerts its operator when it cannot; off, nothing changes
+  exchangeKeeper = ecashExchange ? seatExchangeKeeperFromEnv({ defaultDir: db && db.arenaPath ? `${db.arenaPath}.exchange-keeper` : null,
+    federations: () => fedRecords.list(), portOf: (f) => portOfFederation(fromHex(f)),
+    inviteOf: (f) => inviteOfFed(f) || (fedRecords.inviteOf ? fedRecords.inviteOf(f) : null) }) : null;
+  if (exchangeKeeper) exchangeKeeper.start();
   // THE GUARDIAN OF A RETIRED FEDERATION SET ASIDE, once its record stands CLOSED with no successor (kanban #577, federation-retire.js):
   // the node's guardian directory kept beside the store, a guardian in setup started - the next founding can draw this node
   // (kanban #2336: also for a keyed guardian that did not run when the node was served - its start met a bitcoind that did not answer
@@ -18403,6 +18411,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         clearInterval(recordTimer);
         clearInterval(emergencyPull); clearTimeout(emergencyFirstPull); clearInterval(departureScan);
         clearInterval(networkAppsTimer);
+        if (exchangeKeeper) exchangeKeeper.stop();
         clearInterval(winningsTimer);
         if (auditTimer) clearInterval(auditTimer);
         clearInterval(doubleFilesTimer);

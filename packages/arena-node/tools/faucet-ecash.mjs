@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { routeGuardianSockets } from './guardian-ws-local.mjs';
 
 const env = process.env;
 const DIR = env.ECASH_DIR;
@@ -26,6 +27,22 @@ for (const k of ['ECASH_DIR', 'INVITE_FILE', 'WASM_PKG']) if (!env[k]) { console
 mkdirSync(DIR, { recursive: true });
 const POOL = env.POOL || join(DIR, 'pool');
 const say = (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o }));
+
+// EVERY FEDERATION STEP HAS AN END (kanban #4025, measured 2026-11-29 12:27Z on the Beelink): the exchange keeper's wallet of 4dc88be7 did not
+// finish opening in 300 s - no "wallet open", nothing paid - while its six sockets to the guardians were up (through the Tailscale Funnel to the
+// fed2 guardians behind a LAN/Tailscale forward, the old Mac at load 22), and the same open 7 minutes later took 1.4 s. The wasm client asks the
+// guardians without a time limit, so a step that does not answer waited until the caller killed the run, and the keeper said only "no answer".
+// Now each step (open, invoice, claim, mint) ends after its own time with {"step":"timeout","what":...} and exit code 3; the caller tries again
+// (the next gateway, the next pass). A tool that runs beside the guardians reaches them as the seats do (FM_WS_API_CONNECT_OVERRIDES, the local
+// forwards) instead of through the Funnel; unset, nothing changes.
+const STEP_MS = { open: Number(env.FAUCET_OPEN_MS || 180000), invoice: Number(env.FAUCET_INVOICE_MS || 90000), claim: Number(env.FAUCET_CLAIM_MS || 240000),
+  mint: Number(env.FAUCET_MINT_MS || 120000) };
+function bounded(p, ms, what) {
+  let t;
+  return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(Object.assign(new Error(`${what} did not answer in ${Math.round(ms / 1000)} s`), { timeoutOf: what })), ms); })])
+    .finally(() => clearTimeout(t));
+}
+const routed = routeGuardianSockets();
 
 // ONE WRITER PER WALLET (kanban #2337, state audit 2026-11-12): the wallet is read whole before the join (seconds live) and written whole at the
 // end, so a second run that read it before another run's mint wrote its old copy over the minted state - the notes already in the pool were
@@ -87,29 +104,32 @@ const lncli = (args) => new Promise((ok) => {
 });
 
 const [cmd, a1, a2, a3] = process.argv.slice(2);
-const { lc, fed, openMs, flush } = await openWallet({ readOnly: cmd === 'balance' });
-say({ step: 'wallet open', federation: fed.slice(0, 16), ms: openMs, balanceMsat: String(await lc.balanceMsat()) });
+const stop = (e) => { say({ step: 'timeout', what: e.timeoutOf, why: e.message }); process.exit(3); };
+const { lc, fed, openMs, flush } = await bounded(openWallet({ readOnly: cmd === 'balance' }).then(async (w) => ({ ...w, bal: String(await w.lc.balanceMsat()) })), STEP_MS.open, 'the wallet open')
+  .then((w) => { say({ step: 'wallet open', federation: w.fed.slice(0, 16), ms: w.openMs, balanceMsat: w.bal, ...(routed ? { routedGuardians: routed } : {}) }); return w; }, (e) => (e.timeoutOf ? stop(e) : Promise.reject(e)));
 const shelf = join(POOL, fed);
 mkdirSync(shelf, { recursive: true, mode: 0o700 });
 const ready = (msat) => readdirSync(shelf).filter((f) => f.startsWith(`${msat}-`) && f.endsWith('.json')).length;
 async function fund(sat) {
   for (const k of ['GATEWAY', 'FAUCET_LNCLI', 'PAYER']) if (!env[k]) throw new Error(`${k} is needed`);
-  const r = JSON.parse(await lc.receive(String(BigInt(sat) * 1000n), env.GATEWAY));
+  const r = JSON.parse(await bounded(lc.receive(String(BigInt(sat) * 1000n), env.GATEWAY), STEP_MS.invoice, 'the invoice'));
+  say({ step: 'invoice', gateway: env.GATEWAY });
   const paid = await lncli(['payinvoice', '--force', '--fee_limit=50', r.invoice]);
   say({ step: 'paid', ok: /SUCCEEDED/.test(paid.out), out: (paid.out + paid.err).trim().slice(-160) });
-  say({ step: 'receive', final: await lc.awaitReceive(r.operation), balanceMsat: String(await lc.balanceMsat()) });
+  // a claim that does not come in time is not lost: the operation is in the wallet and its next open resumes it (the keeper counts the balance)
+  say({ step: 'receive', final: await bounded(lc.awaitReceive(r.operation), STEP_MS.claim, 'the claim'), balanceMsat: String(await lc.balanceMsat()) });
 }
 async function mint(msat) {
   const t0 = Date.now();
-  const got = JSON.parse(await lc.sendEcash(String(msat)));
+  const got = JSON.parse(await bounded(lc.sendEcash(String(msat)), STEP_MS.mint, 'the mint'));
   const name = `${got.msat}-${Date.now()}-${randomBytes(4).toString('hex')}.json`;
   writeFileSync(join(shelf, `.${name}.tmp`), JSON.stringify({ msat: got.msat, ecash: got.ecash, federation: fed, madeMs: Date.now() }), { mode: 0o600 });
   renameSync(join(shelf, `.${name}.tmp`), join(shelf, name));
   flush();
   say({ step: 'minted', msat: got.msat, ms: Date.now() - t0, ready: ready(got.msat) });
 }
-if (cmd === 'fund') await fund(a1);
-else if (cmd === 'mint') { for (let i = 0; i < Number(a1); i++) await mint(BigInt(a2)); }
+if (cmd === 'fund') await fund(a1).catch((e) => (e.timeoutOf ? (flush(), stop(e)) : Promise.reject(e)));
+else if (cmd === 'mint') { for (let i = 0; i < Number(a1); i++) await mint(BigInt(a2)).catch((e) => (e.timeoutOf ? (flush(), stop(e)) : Promise.reject(e))); }
 else if (cmd === 'keep') {
   const want = Number(a1), msat = BigInt(a2), fundSat = Number(a3 || 0);
   for (;;) {
