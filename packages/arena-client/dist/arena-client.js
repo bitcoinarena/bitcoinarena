@@ -619,7 +619,9 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 27, 28, 29, 30, 31, 33, 35, 36]);
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 27, 28, 29, 30, 31, 33, 35, 36, 37, 38]);
+// 37 (kanban #3882 and the other rulings of 2026-11-28): gated on the round's own version; round creators write 37 only once the page and every seat list it.
+// 38 (kanban #3948): the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION); written only once every seat lists it.
 /** The last BLWP/v1 tags become ARENA/v1 at one point per network (tag-switch.js, kanban #525). */
 const TAG_SWITCH_VERSION = 18;
 /** A node's bond outputs count as their sum: the round's floor is applied to it (census.js nodeBonds, kanban #544). */
@@ -718,6 +720,27 @@ const poolsFirst = (v) => Number.isInteger(v) && v >= POOL_FIRST_VERSION;
  * (bond_min, byte for byte as before), and a seat on an older build does not speak 36. Round creators write 36 only once every seat lists it.
  */
 const CENSUS_ROLE_FLOOR_VERSION = 36;
+/**
+ * A LATE SETTLEMENT NEVER PAYS THE SERIES PUBLISHER (kanban #3882, RULED 2026-11-28; §5A.5 reimburses the first confirmed publication once): the fee back is
+ * paid by round 0's own settlement and by nothing else - a settlement that replaces it (another txid for the same table, a fallback claim of it) still
+ * names the publisher, a late loser's second settlement beside it does not: its fee lock's nodes' part goes whole to the sitting seats' pools. By the
+ * round's version; a late settlement of an earlier round is built and co-signed as before, so a fixed and an unfixed seat derive the same bytes.
+ */
+const LATE_NO_PUBLISHER_VERSION = 37;
+const latePaysNoPublisher = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= LATE_NO_PUBLISHER_VERSION;
+/**
+ * 2026.0.38 - THE KIND IS FIXED BY THE FIRST CERTIFIED ORDER BATCH (kanban #3948, spec 0A.7b.4c, ruling comment 11997; amends pool first, #3854).
+ * At 35..37 a backed plain pick made a round a pool, read live at settlement: a plain pick entered with no lock before the book formed and backed
+ * seconds before the close turned a traded book into a pool at every seat (every filled order 'no entry', the book's winners never paid). From 38:
+ *   1. a round is a BOOK iff a certified batch holding an order exists - for good once it does; without one at close it is a pool;
+ *   2. a seat does not sign or countersign a batch holding an order while it holds a plain pick of the round whose stake lock it verified and no
+ *      certified order batch ("pool: plain pick <entry id>"), so such a batch reaches its threshold only at seats that held no backed pick;
+ *   3. a plain pick backed after the first certified order batch is wrongType in the book: no entry of it, its stake and fee locks back whole.
+ * standing(), the forfeit path and the settlement read the kind from 1 only. Rounds of 35..37 keep pool first, below 35 #1417 option B.
+ */
+const KIND_BY_CERTIFICATE_VERSION = 38;
+/** Whether a market round of protocol version `v` takes its kind from the certified order batches only (kanban #3948). */
+const kindByCertificate = (v) => Number.isInteger(v) && v >= KIND_BY_CERTIFICATE_VERSION;
 /** Whether a round counts census_min_nodes at the role floor (kanban #3855): its contract names protocol version 36 or later. */
 const countsAtRoleFloor = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= CENSUS_ROLE_FLOOR_VERSION;
 /**
@@ -20664,6 +20687,9 @@ function lateLockSettlement({ roundId, entryId, entry, lock, feeLock = null, sha
   const net = netStakeMsat(entry);
   if (lock.amountMsat !== net) return refuse(`the late loser's lock holds ${lock.amountMsat} msat and its entry's net stake is ${net}`);
   if (!(winnerLocks instanceof Map)) return refuse('the winners\' stake locks are a Map by player key');
+  // kanban #3882: a late settlement of a round of LATE_NO_PUBLISHER_VERSION or later names no publisher - one a seat is handed with one is not signed
+  if (latePaysNoPublisher(contract) && signerNodes && signerNodes.publisher)
+    return refuse('a late settlement never pays the series publisher: the fee back is paid once, by round 0\'s own settlement (§5A.5, kanban #3882)');
 
   const inputFeesMsat = lnv2FeeMsat(fees, net);
   const spendableMsat = net - inputFeesMsat;
@@ -21347,6 +21373,24 @@ function storageChars(storage) {
   return chars;
 }
 
+// A WALLET'S DATABASE WITHOUT ITS CORE VERSION ROW (kanban #4033, feedback #624's log, 2026-11-29 ~17:05Z: "blwp-lock-client panicked ... Unrecoverable
+// decoding DatabaseValue as fedimint_client::db::OperationLogEntryV0", three times, each after "the wallet in federation b18947f0 did not open"). Fedimint
+// reads a database that holds rows and no version row (0x50, the global module 0xff) as version 0 and runs every core migration over it: migration 1
+// decodes each operation-log row as the 2024 format, and a row with an outcome fails to decode - a panic, and after it every call of the page's lock
+// client ("RefCell already borrowed"), the other federation's wallet and the collects too, until a reload; and the next open of that wallet panics
+// again. Every row this page's lock client writes is of its own version (4 - fedimint 0.12, both lines' forks); its first commit writes the version
+// row, so a database with rows and none is one whose first rows left this browser while a client of it wrote on. The version row is handed with it.
+// Only a database that holds a row a core migration reads (config 0x2f, operation log 0x2c, event logs 0x39/0x3a): a database of none has nothing to
+// migrate, and an empty one stays a fresh join.
+const CORE_DB_VERSION_KEY = '50fd00ff', CORE_DB_VERSION = '04';
+const MIGRATION_READS = /^(2f|2c|39|3a)/;
+function withCoreVersion(pairs) {
+  if (!Array.isArray(pairs) || !pairs.length) return pairs;
+  if (pairs.some(([k]) => String(k).toLowerCase() === CORE_DB_VERSION_KEY)) return pairs;
+  if (!pairs.some(([k]) => MIGRATION_READS.test(String(k).toLowerCase()))) return pairs;
+  return [...pairs, [CORE_DB_VERSION_KEY, CORE_DB_VERSION]];
+}
+
 /**
  * WHERE THE LOCK CLIENT'S WALLET IS KEPT: the tab's storage, one key per
  * database key, under this round and this seed's secret (its hash, never the
@@ -21367,7 +21411,7 @@ function lockStoreFor(storage, roundId, secret) {
   let inMemory = null;   // the whole database or none of it: a part of one left in storage would not open again
   const toMemory = () => { const all = kept(); inMemory = new Map(all); for (const [k] of all) drop(k); };
   return {
-    entries() { return JSON.stringify(inMemory ? [...inMemory] : kept()); },
+    entries() { return JSON.stringify(withCoreVersion(inMemory ? [...inMemory] : kept())); },   // kanban #4033
     put(k, v) {
       if (!inMemory && storageChars(storage) >= LOCK_ROOM_CHARS) toMemory();
       if (!inMemory) {
@@ -21706,7 +21750,7 @@ function walletStoreFor(storage, federationId, secret) {
         const k = storage.key(i);
         if (k && k.startsWith(prefix)) out.push([unpackHex(k.slice(prefix.length)), valueOf(storage, storage.getItem(k))]);
       }
-      return JSON.stringify(out);
+      return JSON.stringify(withCoreVersion(out));   // kanban #4033
     },
     put(k, v) { putWalletValue(storage, prefix + packHex(k), v); dropRaw(storage, prefix, k); mark(); },   // kanban #1978; #3237 the mark
     remove(k) { storage.removeItem(prefix + packHex(k)); storage.removeItem(prefix + k); mark(); },
