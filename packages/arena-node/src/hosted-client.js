@@ -94,16 +94,16 @@ export function assetIndex(gamesOf) {
 }
 
 /**
- * THE ANSWER OF GET /play/<round_id> (server.js): `contract` the round as this node holds it (null: none), `hosted` the games it hosts,
- * `committeeOf(role)` the roster's draw ({ ok, committee: [{ pubkey }], why }), `peersOf()` the committee's endpoints, `nodePubkey` and
- * `sign(digest)` this node's key, `nowSec` unix seconds. Answers { status, why } or { status: 200, headers, body }.
+ * WHAT THIS NODE WOULD SERVE FOR A ROUND, OR WHY NOT (kanban #3976: /play and /hosting/ready ask the same): a round it holds, of protocol 40
+ * or later, whose game it hosts, that it sits on (its game or settlement committee as the roster draws it), and a client of that game whose
+ * bytes the manifest names. { ok: true, g, client: { hash, bytes } } or { ok: false, status, why }.
  */
-export function playAnswer({ rid, contract, hosted, committeeOf, peersOf, nodePubkey, sign, nowSec }) {
-  if (!contract) return { status: 404, why: 'this node holds no such round' };
+export function servingCheck({ contract, hosted, committeeOf, nodePubkey }) {
+  if (!contract) return { ok: false, status: 404, why: 'this node holds no such round' };
   if (!hostedRound(contract.protocolVersion))
-    return { status: 409, why: `a round below protocol ${PLAY_MIN_PROTOCOL} is played in the frontend, not hosted by its nodes (this one is ${contract.protocolVersion})` };
+    return { ok: false, status: 409, why: `a round below protocol ${PLAY_MIN_PROTOCOL} is played in the frontend, not hosted by its nodes (this one is ${contract.protocolVersion})` };
   const g = hosted.get(toHex(contract.gameId));
-  if (!g) return { status: 404, why: 'this node does not host that round\'s game' };
+  if (!g) return { ok: false, status: 404, why: 'this node does not host that round\'s game' };
   // ONLY A ROUND THIS NODE SITS ON (§25B.3): its game or settlement committee as the roster draws it
   const me = toHex(nodePubkey);
   let drawn = false, answered = false, why = null;
@@ -113,10 +113,22 @@ export function playAnswer({ rid, contract, hosted, committeeOf, peersOf, nodePu
     answered = true;
     if ((got.committee || []).some((e) => toHex(e.pubkey) === me)) drawn = true;
   }
-  if (!answered) return { status: 503, why: `this node cannot read that round's committee now: ${why}` };
-  if (!drawn) return { status: 404, why: 'this node does not sit on that round' };
+  if (!answered) return { ok: false, status: 503, why: `this node cannot read that round's committee now: ${why}` };
+  if (!drawn) return { ok: false, status: 404, why: 'this node does not sit on that round' };
   const client = clientOf(g);
-  if (!client.ok) return { status: 404, why: client.why };
+  if (!client.ok) return { ok: false, status: 404, why: client.why };
+  return { ok: true, g, client };
+}
+
+/**
+ * THE ANSWER OF GET /play/<round_id> (server.js): `contract` the round as this node holds it (null: none), `hosted` the games it hosts,
+ * `committeeOf(role)` the roster's draw ({ ok, committee: [{ pubkey }], why }), `peersOf()` the committee's endpoints, `nodePubkey` and
+ * `sign(digest)` this node's key, `nowSec` unix seconds. Answers { status, why } or { status: 200, headers, body }.
+ */
+export function playAnswer({ rid, contract, hosted, committeeOf, peersOf, nodePubkey, sign, nowSec }) {
+  const s = servingCheck({ contract, hosted, committeeOf, nodePubkey });
+  if (!s.ok) return { status: s.status, why: s.why };
+  const client = s.client;
   let peers = []; try { peers = peersOf(); } catch { peers = []; }
   const signed = servedHeader({ kind: SERVED_KIND.PLAY, subject: rid, bodyHash: Uint8Array.from(Buffer.from(client.hash, 'hex')), time: nowSec, nodeKey: nodePubkey, sign });
   return { status: 200, body: client.bytes, headers: { 'content-type': 'text/html; charset=utf-8', 'content-length': client.bytes.length,
