@@ -238,7 +238,7 @@ export function offerReceiptTo(peer, receiptBytes, { timeoutMs = 3000 } = {}) {
 export const MAX_FRAME_BYTES = Math.max(
   MAX_SIGNED_INPUT_BATCH_BYTES, SIGNED_CHECKPOINT_BYTES, SIGNED_RECEIPT_BYTES);
 import { CLOSED, relayRowCost } from './store.js';
-import { Round, noteNextblockGames, refusedLockOwnId, lockClaimHolds, LOCKLESS_CAP, LOCKLESS_HOLD_MS, TRANSCRIPT_BATCH_MAX_BYTES } from './round.js';
+import { Round, noteNextblockGames, refusedLockOwnId, lockClaimHolds, LOCKLESS_CAP, LOCKLESS_HOLD_MS, TRANSCRIPT_BATCH_MAX_BYTES, DONATIONS_LISTED } from './round.js';
 // kanban #2707: the largest signed batch frame the store could ever take - its type byte, the batch, its signature
 const SIGNED_BATCH_FRAME_MAX_BYTES = 1 + TRANSCRIPT_BATCH_MAX_BYTES + 64;
 import { Verifier, peerEntryVoid } from './verify.js';
@@ -299,7 +299,7 @@ import { StakeSecrets, encodeShareAnswer, SEALED_ANSWER_BYTES } from './stake-se
 import { Dkg, runAgainIn } from './dkg.js';
 import { reserveEpochId, decodeContribution } from '../../arena-protocol/src/dkg.js';
 import { reservesEntryExpected, entryFeeBpsForRound, entryPaysReserves } from '../../arena-protocol/src/reserves.js';
-import { reserveFigures, verifyPeerReserveRow, RESERVES_LAST } from './reserve-book.js';
+import { reserveFigures, verifyPeerReserveRow, RESERVES_LAST, RESERVES_ALL_LISTED } from './reserve-book.js';
 import { createFundingBook } from './funding-book.js';
 import { LB_SCOPE } from '../../arena-protocol/src/leaderboard-payout.js';
 import { leaderboardWindow, leaderboardWinners } from '../../arena-protocol/src/leaderboard-winners.js';
@@ -12805,7 +12805,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/donations') {
         const key = String(url.searchParams.get('key') || '').toLowerCase();
         if (!/^0[23][0-9a-f]{64}$/.test(key)) return text(res, 400, 'a recipient key is 66 hex characters, a compressed secp256k1 point');
-        const rows = round.donationsFor(key, Number(url.searchParams.get('since') || 0));
+        const rows = round.donationsFor(key, Number(url.searchParams.get('since') || 0), { limit: DONATIONS_LISTED });
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ key, donations: rows }));
       }
@@ -13649,7 +13649,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             publicShares: pub && pub.ok ? Object.fromEntries([...pub.shares].map(([j, P]) => [j, toHex(P)])) : null,
             epoch: nodes.length ? toHex(reserveEpochId(fromHex(fedHex), nodes)) : null,
             last: st ? { at: new Date(st.at).toISOString(), ok: st.ok, why: st.why, told: st.told, got: st.got } : null,
-            reserveKey: keyOf.get(fedHex) ? toHex(keyOf.get(fedHex)) : null, ...reserveFiguresOf(fedHex, keyOf.get(fedHex), all ? Infinity : RESERVES_LAST) };
+            reserveKey: keyOf.get(fedHex) ? toHex(keyOf.get(fedHex)) : null, ...reserveFiguresOf(fedHex, keyOf.get(fedHex), all ? RESERVES_ALL_LISTED : RESERVES_LAST) };
         }
         const totalMsat = String(federations.reduce((t, f) => t + BigInt(f.heldMsat), 0n));
         const paidIn = federations.flatMap((f) => f.paidIn.map((p) => ({ ...p, federationId: f.federationId }))).sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, RESERVES_LAST);
