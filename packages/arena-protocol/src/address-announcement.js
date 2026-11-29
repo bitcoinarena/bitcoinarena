@@ -17,20 +17,21 @@ export const ADDRESS_ANNOUNCEMENT_TAG = 'BLWP/v1/ADDRESS_ANNOUNCEMENT';
 /** An announcement dated further ahead than this is refused (a clock far ahead would win every comparison). */
 export const ADDRESS_FUTURE_MS = 10 * 60 * 1000;
 
-const hexOf = (k) => (typeof k === 'string' ? k : toHex(k)).toLowerCase();
-const isEndpoint = (u) => { try { return ['http:', 'https:', 'ws:', 'wss:'].includes(new URL(String(u)).protocol); } catch { return false; } };
+// kanban #3968: names of their own, the page bundle holds this file beside payout-spend.js (one top-level hexOf each)
+const announceHexOf = (k) => (typeof k === 'string' ? k : toHex(k)).toLowerCase();
+const announceIsEndpoint = (u) => { try { return ['http:', 'https:', 'ws:', 'wss:'].includes(new URL(String(u)).protocol); } catch { return false; } };
 
 /** The 32 bytes an announcement's signature covers. */
 export function addressAnnouncementHash({ node, endpoint, atMs }) {
   const w = new Writer();
-  w.bytes32(fromHex(hexOf(node))); w.str(String(endpoint)); w.u64(BigInt(atMs));
+  w.bytes32(fromHex(announceHexOf(node))); w.str(String(endpoint)); w.u64(BigInt(atMs));
   return taggedHash(ADDRESS_ANNOUNCEMENT_TAG, w.finish());
 }
 
 /** Sign one: `sign(digest)` with the node key. */
 export function signAddressAnnouncement({ node, endpoint, atMs }, sign) {
-  if (!isEndpoint(endpoint)) throw new Error(`an address announcement names an http(s) or ws(s) endpoint, not ${endpoint}`);
-  const a = { node: hexOf(node), endpoint: String(endpoint), atMs: Number(atMs) };
+  if (!announceIsEndpoint(endpoint)) throw new Error(`an address announcement names an http(s) or ws(s) endpoint, not ${endpoint}`);
+  const a = { node: announceHexOf(node), endpoint: String(endpoint), atMs: Number(atMs) };
   return { ...a, sig: toHex(sign(addressAnnouncementHash(a))) };
 }
 
@@ -38,7 +39,7 @@ export function signAddressAnnouncement({ node, endpoint, atMs }, sign) {
 export function checkAddressAnnouncement(a, { verify, nowMs = Date.now() }) {
   if (!a || typeof a !== 'object') return { ok: false, why: 'not an announcement' };
   if (!/^[0-9a-f]{64}$/.test(String(a.node || ''))) return { ok: false, why: 'no node key' };
-  if (!isEndpoint(a.endpoint)) return { ok: false, why: 'no http(s) or ws(s) endpoint' };
+  if (!announceIsEndpoint(a.endpoint)) return { ok: false, why: 'no http(s) or ws(s) endpoint' };
   if (!Number.isSafeInteger(a.atMs) || a.atMs <= 0) return { ok: false, why: 'no date' };
   if (a.atMs > nowMs + ADDRESS_FUTURE_MS) return { ok: false, why: 'dated in the future' };
   if (!/^[0-9a-f]{128}$/.test(String(a.sig || ''))) return { ok: false, why: 'no signature' };
@@ -56,7 +57,7 @@ export const newerAnnouncement = (have, got) => (!have || got.atMs > have.atMs ?
  */
 export function endpointOf(entry, announced) {
   const census = entry && entry.advert ? entry.advert.endpoint || null : null;
-  const a = announced && entry ? announced.get(hexOf(entry.pubkey)) : null;
+  const a = announced && entry ? announced.get(announceHexOf(entry.pubkey)) : null;
   if (!a) return census;
   // AN UNSIGNED BODY'S DATE SHADOWS NOTHING (kanban #3743): an entry whose body its node did not sign (census.js `nodeSigned` false - a
   // stranger's own bond to the node's key) names a date the stranger chose, 2^52 ms put it ahead of every announcement for good. The node's
@@ -72,10 +73,10 @@ export function endpointOf(entry, announced) {
  * the node's own entry is there. null when the census names no such node.
  */
 export function dialEntryOf(entries, nodePubkey) {
-  const node = hexOf(nodePubkey);
+  const node = announceHexOf(nodePubkey);
   let first = null;
   for (const e of entries || []) {
-    if (!e || !e.pubkey || hexOf(e.pubkey) !== node) continue;
+    if (!e || !e.pubkey || announceHexOf(e.pubkey) !== node) continue;
     if (e.nodeSigned !== false) return e;
     if (!first) first = e;
   }
