@@ -213,6 +213,12 @@ if (DAY_LIMITS_FILE) {
 // THE DISK IS NOT THE UPLOADER'S (audit 5, kanban #1405): an address counts by ipKey (an IPv6 /64 is one), all uploads of a day together write at
 // most SHOT_DAY_BYTES, and none is written while the disk holds less than SHOT_FREE_FLOOR_BYTES free
 const SHOT_DAY_BYTES = Number(env.FAUCET_SHOT_DAY_BYTES || 300e6);
+// A RESERVE FOR NETWORKS NOT YET SEEN TODAY (kanban #3950, audit faucet a9-2-1; same rule as #2827 for the players' faucet):
+// four networks at 1/SHOT_NET_SHARE of the day each still took all SHOT_DAY_BYTES and closed screenshots for every other reporter until midnight.
+// The day's last SHOT_NEW_NET_RESERVE_BYTES go only to a network (or an address with none) that has sent no screenshot today.
+const SHOT_NEW_NET_RESERVE_BYTES = env.FAUCET_SHOT_NEW_NET_RESERVE_BYTES !== undefined
+  ? Math.max(0, Math.min(SHOT_DAY_BYTES, Number(env.FAUCET_SHOT_NEW_NET_RESERVE_BYTES) || 0))
+  : Math.floor(SHOT_DAY_BYTES / 5);
 const SHOT_FREE_FLOOR_BYTES = Number(env.FAUCET_SHOT_FREE_FLOOR_BYTES || 20e9);
 const freeBytes = (dir) => { try { const s = statfsSync(dir); return Number(s.bavail) * Number(s.bsize); } catch { return null; } };
 if (SHOTS && FEEDBACK) setInterval(() => { try { const used = FEEDBACK.shotsInUse(); for (const f of readdirSync(SHOTS)) { const h = f.split('.')[0];
@@ -1119,9 +1125,19 @@ createServer((req, res) => {
     const ip = ipKey(ipOf(req)), day = Math.floor(Date.now() / DAY_MS);
     while (SHOT_UPLOADS.length && Math.floor(SHOT_UPLOADS[0].atMs / DAY_MS) !== day) SHOT_UPLOADS.shift();
     if (ip && SHOT_UPLOADS.filter((x) => x.ip === ip).length >= SHOTS_PER_IP_PER_DAY) return send(429, { ok: false, why: 'this address sent all the screenshots it can today' });
-    for (const net of ipNetsOf(ip)) if (SHOT_UPLOADS.filter((x) => ipNetsOf(x.ip).includes(net)).reduce((n, x) => n + (x.bytes || 0), 0) >= SHOT_DAY_BYTES / SHOT_NET_SHARE)
-      return send(429, { ok: false, why: 'this network sent all the screenshots it can today' });
-    if (SHOT_UPLOADS.reduce((n, x) => n + (x.bytes || 0), 0) >= SHOT_DAY_BYTES) return send(429, { ok: false, why: 'the faucet took all the screenshots it keeps today: send the report without one, or try tomorrow' });
+    const nets = ipNetsOf(ip);
+    let seenNet = false;
+    for (const net of nets) {
+      const ofNet = SHOT_UPLOADS.filter((x) => ipNetsOf(x.ip).includes(net));
+      if (ofNet.length > 0) seenNet = true;
+      if (ofNet.reduce((n, x) => n + (x.bytes || 0), 0) >= SHOT_DAY_BYTES / SHOT_NET_SHARE)
+        return send(429, { ok: false, why: 'this network sent all the screenshots it can today' });
+    }
+    if (!nets.length && ip && SHOT_UPLOADS.some((x) => x.ip === ip)) seenNet = true;
+    const dayBytes = SHOT_UPLOADS.reduce((n, x) => n + (x.bytes || 0), 0);
+    if (dayBytes >= SHOT_DAY_BYTES) return send(429, { ok: false, why: 'the faucet took all the screenshots it keeps today: send the report without one, or try tomorrow' });
+    if (seenNet && SHOT_NEW_NET_RESERVE_BYTES > 0 && dayBytes >= SHOT_DAY_BYTES - SHOT_NEW_NET_RESERVE_BYTES)
+      return send(429, { ok: false, why: 'the faucet keeps the rest of today\'s screenshots for reporters on other networks: send the report without one, or try tomorrow' });
     { const free = freeBytes(SHOTS); if (free !== null && free < SHOT_FREE_FLOOR_BYTES) return send(507, { ok: false, why: 'the faucet has no room for screenshots just now: send the report without one' }); }
     // THE SLOT IS TAKEN BEFORE THE BODY IS READ (kanban #1676): an upload still open counts against its address and the day's bytes at the most it can
     // write (SHOT_MOST), so uploads opened all at once cannot each pass the checks above; at its end the real size is kept, or the slot given back
