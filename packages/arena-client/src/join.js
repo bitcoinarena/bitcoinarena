@@ -66,6 +66,12 @@ export const feeBpsForRound = (round) => (round && Number.isInteger(round.feeBps
   : roundPaysReserves(round) ? (round.feeSet ? roundSplitBps(round.feeSet).nodes : RESERVES_NODE_FEE_BPS) : knownEntryBps(round && round.gameId));
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { readWithOneRetry, bytesUpTo, reasonUpTo, lineUpTo } from './reread.js';   // reasonUpTo: kanban #3946; lineUpTo: #4017
+// ONE SEAT'S SHORT BINARY ANSWERS ARE READ UP TO A BOUND (kanban #4027, follow-up of #4017): GET /randomness (a 32-byte hash), GET
+// /claim-key (a 100-byte attestation and its 64-byte signature) and GET /identity (a 32-byte key) were read whole with r.arrayBuffer(),
+// so one seat's gzip answer inflating to ~100 MB was held by the tab. 1 KiB is over 6 times the largest; over it = that seat did not answer.
+const SEAT_KEY_ANSWER_BYTES_MAX = 1024;
+// GET /committee?role=settlement: 32 bytes per signer seat (a committee is 7): 64 KiB holds 2,048 of them
+const SETTLEMENT_SIGNERS_BYTES_MAX = 64 * 1024;
 // NO IMPORT ALIAS (kanban #3268): the bundle drops imports, and series.js declares its own private seriesIdOf(template, periodMs, count)
 import { seriesId, seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine } from '../../arena-protocol/src/series-line.js';
@@ -307,7 +313,7 @@ async function readRandomness(id, nodes, fetcher) {
       // (daily.json: 14), a round is held by its committee (7) only.
       if (r.status === 404) return { node, absent: `${node}: answered 404 ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
       if (!r.ok) return { node, refused: `${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}` };
-      const bytes = new Uint8Array(await r.arrayBuffer());
+      const bytes = await bytesUpTo(r, SEAT_KEY_ANSWER_BYTES_MAX);   // kanban #4027: read to a bound
       if (bytes.length !== 32) return { node, refused: `${node}: answered ${bytes.length} bytes` };
       return { node, hash: bytes, height: Number(r.headers.get('x-height') || 0) };
     } catch (e) {
@@ -651,7 +657,7 @@ export async function attestedClaimKey({ round, signerNodes, nodes, curve, fetch
         try {
           const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/claim-key?round=' + id, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);
           if (!r.ok) return { refused: `${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
-          return { bytes: new Uint8Array(await r.arrayBuffer()), node };
+          return { bytes: await bytesUpTo(r, SEAT_KEY_ANSWER_BYTES_MAX), node };   // kanban #4027: read to a bound
         } catch (e) { return { refused: `${node}: ${e.message}` }; }
       })().then((answer) => {
         const k = take(answer);
@@ -733,7 +739,7 @@ export async function identityAt(fetcher, base, { now = Date.now() } = {}) {
   if (kept && now - kept.at < IDENTITY_KEEP_MS) return kept.key;
   const r = await readWithOneRetry(fetcher, base + '/identity');
   if (!r.ok) throw new Error(`identity answered ${r.status}`);
-  const key = toHex(new Uint8Array(await r.arrayBuffer()));
+  const key = toHex(await bytesUpTo(r, SEAT_KEY_ANSWER_BYTES_MAX));   // kanban #4027: read to a bound
   IDENTITIES.set(base, { key, at: now });
   return key;
 }
@@ -861,7 +867,7 @@ export async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } 
     try {
       const r = await readWithOneRetry(fetcher, at);
       if (!r.ok) { refused.push(`${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}`); continue; }   // kanban #3946: read to a bound
-      const bytes = new Uint8Array(await r.arrayBuffer());
+      const bytes = await bytesUpTo(r, SETTLEMENT_SIGNERS_BYTES_MAX);   // kanban #4027: read to a bound
       if (!bytes.length || bytes.length % 32 !== 0) {
         refused.push(`${node}: answered ${bytes.length} bytes, which is not whole keys`);
         continue;
