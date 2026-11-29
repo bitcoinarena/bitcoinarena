@@ -621,11 +621,39 @@ const withUnsure = (book) => ({ ...book, players: [...(book.players || []), ...(
 const wholeSatsOf = (inv) => { const m = inv && inv.num_msat !== undefined && inv.num_msat !== null && inv.num_msat !== '' ? String(inv.num_msat) : null;
   if (m === null) return Number(inv && inv.num_satoshis);
   return /^\d+$/.test(m) && BigInt(m) % 1000n === 0n && BigInt(m) / 1000n === BigInt(String(Number(inv.num_satoshis) || 0)) ? Number(inv.num_satoshis) : null; };
-async function grant(ask) {
-  if (!/^lntb[0-9a-z]{20,1500}$/.test(String(ask.invoice || ''))) return { ok: false, why: 'that is not a testnet invoice' };
-  const read = await decodeAny(ask.invoice);
+// THE INVOICE IS READ BEFORE THE QUEUE, A FEW AT A TIME PER CALLER (kanban #3963, audit faucet-a9-3-2): grant()'s first step, inside one(), was an
+// lncli decodepayreq per payer (#3893) on any text shaped lntb + 20 letters - before the book, the account or the caller's caps were looked at. A
+// stranger posting junk invoices in a loop cost N lncli runs each in the one queue every welcome, e-cash welcome, top-up and installer payout waits in,
+// and an honest welcome passed the page's wait. The invoice is now read here, outside one() (a read changes nothing, so the queue need not order it),
+// with at most PLAYER_DECODES_PER_CALLER reads in flight per address (an IPv6 /64) and PLAYER_DECODES_PER_NET per network (/48, /32, /24). An ask
+// past that waits its turn outside the queue (players behind one NAT asking at once are all read), at most PLAYER_DECODE_WAITING_PER_CALLER of an
+// address and PLAYER_DECODE_WAITING_MOST in all; past that it is answered at once, with no lncli. One that stopped waiting is not read. Only the
+// booking step, given the read invoice, runs in the queue
+const PLAYER_DECODES_PER_CALLER = 2, PLAYER_DECODES_PER_NET = 4, PLAYER_DECODE_WAITING_PER_CALLER = 20, PLAYER_DECODE_WAITING_MOST = 500;
+const PLAYER_DECODING = new Map();   // 'ip:<ipKey>' or 'net:<net>' -> invoice reads in flight
+const PLAYER_DECODE_WAITERS = [];   // { keys, go } in the order they came
+const decodeRoom = (keys) => (PLAYER_DECODING.get(keys[0]) || 0) < PLAYER_DECODES_PER_CALLER && keys.slice(1).every((k) => (PLAYER_DECODING.get(k) || 0) < PLAYER_DECODES_PER_NET);
+const decodeTake = (keys, d) => { for (const k of keys) { const n = (PLAYER_DECODING.get(k) || 0) + d; if (n > 0) PLAYER_DECODING.set(k, n); else PLAYER_DECODING.delete(k); } };
+const decodeNext = () => { for (let i = 0; i < PLAYER_DECODE_WAITERS.length;) { const w = PLAYER_DECODE_WAITERS[i];
+  if (decodeRoom(w.keys)) { PLAYER_DECODE_WAITERS.splice(i, 1); decodeTake(w.keys, 1); w.go(); } else i += 1; } };
+async function playerInvoiceRead(ip, invoice, gone = () => false) {
+  if (!/^lntb[0-9a-z]{20,1500}$/.test(String(invoice || ''))) return { ok: false, why: 'that is not a testnet invoice' };
+  const key = ipKey(ip), keys = [`ip:${key || ''}`, ...ipNetsOf(key).map((n) => `net:${n}`)];
+  if (decodeRoom(keys)) decodeTake(keys, 1);
+  else {
+    if (PLAYER_DECODE_WAITERS.length >= PLAYER_DECODE_WAITING_MOST || PLAYER_DECODE_WAITERS.filter((w) => w.keys[0] === keys[0]).length >= PLAYER_DECODE_WAITING_PER_CALLER) {
+      return { ok: false, why: 'too many invoices from this address at once: wait for an answer, then ask again' };
+    }
+    await new Promise((go) => PLAYER_DECODE_WAITERS.push({ keys, go }));   // its slot is taken by decodeNext()
+  }
+  let read;
+  try { if (gone()) return { ok: false, why: 'the page stopped waiting: ask again' }; read = await decodeAny(invoice); }
+  finally { decodeTake(keys, -1); decodeNext(); }
   if (!read.ok) return { ok: false, why: 'that invoice cannot be read' };
-  const inv = JSON.parse(read.out);
+  return { ok: true, inv: JSON.parse(read.out) };
+}
+// `inv`: the invoice as playerInvoiceRead() read it, before the queue
+async function grant(ask, inv) {
   const book = readBook();
   book.players = book.players || [];
   const onWay = unsureWelcome(book, ask);   // kanban #1834
@@ -1472,9 +1500,11 @@ createServer((req, res) => {
       if (!ask || typeof ask !== 'object' || typeof ask.kind !== 'string' || typeof ask.account !== 'string') return send(400, { ok: false, why: 'kind and account are strings' });
       const who = { kind: ask.kind, account: ask.account, ip: ipOf(req) };
       // A PAGE THAT STOPPED WAITING TAKES NOTHING (audit 6, kanban #1419): a request whose connection closed while it was queued is dropped here
-      one(async () => (req.socket.destroyed ? { ok: false, why: 'the page stopped waiting: ask again' } : null)
-        || (ask.kind === 'welcome' && ask.ecash && grantEcash({ ...who, ecash: String(ask.ecash).toLowerCase() }))
-        || (ask.invoice ? grant({ ...who, invoice: ask.invoice }) : { ok: false, noEcash: true, why: 'no e-cash is ready: ask with an invoice' }))
+      // kanban #3963: the invoice is read before the queue; the queue books on what was read
+      (ask.invoice ? playerInvoiceRead(who.ip, ask.invoice, () => req.socket.destroyed) : Promise.resolve(null))
+        .then((read) => one(async () => (req.socket.destroyed ? { ok: false, why: 'the page stopped waiting: ask again' } : null)
+          || (ask.kind === 'welcome' && ask.ecash && grantEcash({ ...who, ecash: String(ask.ecash).toLowerCase() }))
+          || (ask.invoice ? (read.ok ? grant({ ...who, invoice: ask.invoice }, read.inv) : read) : { ok: false, noEcash: true, why: 'no e-cash is ready: ask with an invoice' })))
         .then((r) => (r && typeof r.pay === 'function' ? r.pay() : r))   // kanban #3299: the payment after the queue
         .then((r) => send(200, r), (e) => { console.log(`${new Date().toISOString()} player failed: ${e.message}`); send(500, { ok: false, why: 'the faucet could not pay just now' }); });
     });
