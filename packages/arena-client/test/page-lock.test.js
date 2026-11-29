@@ -390,7 +390,7 @@ test('the winner\'s page collects its own payout contract from the signer nodes\
     { kind: 'signer node', pk: '02' + 'aa'.repeat(32), msat: '18000', feeMsat: '1000' },
     { kind: 'qualifier', pk: winnerPk, msat: '978000', feeMsat: '1000' },
   ] } };
-  const signerNodes = async (url) => ({ ok: true, status: 200, json: async () => settled, text: async () => '' });
+  const signerNodes = async (url) => ({ ok: true, status: 200, json: async () => settled, text: async () => JSON.stringify(settled) });
   const asked = [];
   class Wallet {
     static async join(invite, federationId, secret) { asked.push({ join: { invite, federationId, secret } }); return new Wallet(); }
@@ -452,7 +452,7 @@ test('the winner\'s page collects its own payout contract from the signer nodes\
   assert.equal(refused.final, false);
   assert.match(payoutLine(refused), /guardians busy/);
   const unsettled = await redeemPayout({ round, roundId: rid, invite: INVITE, seed, curve: pageCurve, LockClient: Wallet, nodes: ['http://a'],
-    fetcher: async () => ({ ok: true, status: 200, json: async () => ({ state: 'NONE' }), text: async () => '' }) });
+    fetcher: async () => ({ ok: true, status: 200, json: async () => ({ state: 'NONE' }), text: async () => JSON.stringify({ state: 'NONE' }) }) });
   assert.equal(unsettled.ok, false);
   assert.equal(unsettled.final, false, 'a page gave up on a payout before the seats settled');
   assert.match(payoutLine(unsettled), /^Payout: waiting for the seats' settlement/);
