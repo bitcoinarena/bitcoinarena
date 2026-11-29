@@ -10,15 +10,18 @@
 // WHAT IT DOES, IN ORDER:
 //   1. reads the handoff and takes it out of the address at once (history.replaceState: the session key leaves the address bar and the
 //      tab's history), keeps the session key where Unity's bridge keeps a round's key across a reload (the tab's sessionStorage, this origin);
-//   2. starts Unity's download, every file by hash: script tags carry integrity (sha256 = the hash the asset is named by), every fetch of a
+//   2. asks nobody outside the round (kanban #4009, ruling 12099 (1)): every address that is not this node's or a seat of the committee's is
+//      answered in the page - the price from the committee's attested samples, the chain from the seats' headers, the rest as unreachable;
+//   3. starts Unity's download, every file by hash: script tags carry integrity (sha256 = the hash the asset is named by), every fetch of a
 //      client file is hashed before Unity gets it, a path the client does not pin is refused by name;
-//   3. reads the round's game (its developer-signed manifest, held: a 2.0 game's round facts are its own), the round and the chain proof from the round's committee (the page's own joinFromQuery, nodes = the handoff's committee), and the
+//   4. reads the round's game (its developer-signed manifest, held: a 2.0 game's round facts are its own), the round and the chain proof from the round's committee (the page's own joinFromQuery, nodes = the handoff's committee), and the
 //      entry the login page made (GET /entry at the seats): its id must be the handoff's entry and its session key the handoff's - else
 //      nothing is played;
-//   4. hands Unity's bridge (arena.jslib) what the login page used to hand it in-page: ARENA_ROUND, ARENA_ENTRY, ARENA_NODES, ARENA_CHAIN,
+//   5. hands Unity's bridge (arena.jslib) what the login page used to hand it in-page: ARENA_ROUND, ARENA_ENTRY, ARENA_NODES, ARENA_CHAIN,
 //      the round's core as BLWP, and the join's state - "joining" until the round's start, then "joined" - so the build as pinned plays the run.
-//      Unity signs every play frame with the session key and sends it to the seats itself (§11): the hoster carries no frame;
-//   5. at the run's end lets the chain go (no second session on the entry), waits until its transcript is held by as many nodes as settle the
+//      Unity signs every play frame with the session key and sends it to the seats itself (§11): the hoster carries no frame; the round's
+//      attested price samples go to the core at their ticks (prices.js, the login page's script as the client's own file);
+//   6. at the run's end lets the chain go (no second session on the entry), waits until its transcript is held by as many nodes as settle the
 //      round (secureTranscript), and goes back to the login page the handoff named (?returned=<round>), which reads the result from the committee.
 //
 // MONEY: none. A Next Block entry is made and staked on the login page before the navigation (§25B.4 "Entry happens before the
@@ -103,8 +106,63 @@
       rows: [], refused: [], nodes: seats.length, join: join, withdraw: { available: false, msat: '', elsewhere: false },
       unanswered: [], answerS: 10, asked: seats.length, failed: 0, continuing: false, exited: false, nextBoxTop: 0, collect: [] };
   }
+  // ------------------------------------------------------------ the outside world, from the round's seats (kanban #4009, ruling 12099 (1))
+  // A HOSTED CLIENT TALKS TO THE NODE THAT SERVES IT AND TO THE ROUND'S COMMITTEE, AND TO NOBODY ELSE (§25B.3). The pinned build was made for the
+  // login page and asks the world for what it shows: Binance's and two other venues' sockets, Binance's klines, three Esplora explorers and
+  // Unity's own analytics - each a third party every player's browser would call with a session key in memory. Here none of them is asked:
+  // what the game SHOWS of the outside world is answered from the round's own seats - the price from the committee's attested samples (the
+  // prices the run is decided by, prices.js), the chain from the seats' headers - and what no seat holds (the mempool, fees, hashrate,
+  // liquidations, the engine maker's analytics) is answered as an address that cannot be reached, the case the game already plays without.
+  var EXPLORERS = ['mempool.space', 'mempool.emzy.de', 'blockstream.info'];
+  /**
+   * What the client answers for `url` (as the game asks for it, against `base`): null for an address inside - this node's origin or a seat's
+   * (`inside`: http(s) origins; a ws(s) address counts as its http(s) origin), a data: or blob: address - else { kind, host } with kind
+   * 'tip' (an explorer's tip height), 'blocks' (its newest blocks), 'klines' (Binance's 1 s klines), 'spot' (Binance's spot stream) or 'none'.
+   */
+  function outsideOf(url, base, inside) {
+    var u; try { u = new URL(String(url), base); } catch (e) { return { kind: 'none', host: String(url).slice(0, 80) }; }
+    if (u.protocol === 'data:' || u.protocol === 'blob:') return null;
+    var o = u.protocol === 'ws:' ? 'http://' + u.host : u.protocol === 'wss:' ? 'https://' + u.host : u.origin;
+    if ((inside || []).indexOf(o) >= 0) return null;
+    var host = u.host, p = u.pathname;
+    if (EXPLORERS.indexOf(u.hostname) >= 0) {
+      if (/\/api\/blocks\/tip\/height$/.test(p)) return { kind: 'tip', host: host };
+      if (/\/api\/v1\/blocks$/.test(p)) return { kind: 'blocks', host: host };
+      return { kind: 'none', host: host };
+    }
+    if (u.hostname === 'api.binance.com' && p === '/api/v3/klines') return { kind: 'klines', host: host };
+    if (u.hostname === 'stream.binance.com' && /^wss?:$/.test(u.protocol)) return { kind: 'spot', host: host };
+    return { kind: 'none', host: host };
+  }
+  var usd = function (cents) { return (Number(cents) / 100).toFixed(2); };
+  /** Binance's klines answer (the shape LiveTape.FromKlines reads) of 5 s prices in cents, oldest first, the newest opening at `nowMs`. */
+  function klinesOf(cents, nowMs) {
+    var end = Math.floor(Number(nowMs) / 1000) * 1000, n = cents.length;
+    return '[' + cents.map(function (c, i) {
+      var at = end - (n - 1 - i) * 5000, p = JSON.stringify(usd(c));
+      return '[' + at + ',' + p + ',' + p + ',' + p + ',' + p + ',"0",' + (at + 999) + ',"0",0,"0","0","0"]';
+    }).join(',') + ']';
+  }
+  /** One message of Binance's combined spot stream carrying the committee's price (MarketFeed.HandleSpot reads "e" and "c"). */
+  function tickerOf(cents) { return JSON.stringify({ stream: 'btcusdt@ticker', data: { e: '24hrTicker', s: 'BTCUSDT', c: usd(cents) } }); }
+  /** The fields of an 80-byte block header (its hash is the caller's: sha256d, display order). */
+  function headerOf(h) {
+    var dv = new DataView(h.buffer, h.byteOffset, 80);
+    var rev = function (a, b) { var s = ''; for (var i = b - 1; i >= a; i--) s += ('0' + h[i].toString(16)).slice(-2); return s; };
+    return { version: dv.getInt32(0, true), previousblockhash: rev(4, 36), merkle_root: rev(36, 68), timestamp: dv.getUint32(68, true),
+      bits: dv.getUint32(72, true), nonce: dv.getUint32(76, true) };
+  }
+  // the chain's anchors in display order and their heights: mainnet's genesis, regtest's genesis, testnet4's compiled-in block (arena-protocol chain.js)
+  var ANCHORS = { '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f': 0, '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206': 0,
+    '000000000071bdcfebf7356cac050858e1044bbbbeb10705bba51052da193495': 154000 };
+  /** The height of each header of an agreed chain from its hashes (display order): the first anchor it holds sets them; null if it holds none. */
+  function heightsOf(hashes) {
+    for (var i = 0; i < hashes.length; i++) if (Object.prototype.hasOwnProperty.call(ANCHORS, hashes[i])) return ANCHORS[hashes[i]] - i;
+    return null;
+  }
+
   W.NB_HOSTED = { httpOf: httpOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
-    joinAt: joinAt, lobbyOf: lobbyOf };
+    joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
   // ------------------------------------------------------------ the page
@@ -136,8 +194,88 @@
     };
   })();
 
-  // 2. EVERY CLIENT FILE BY HASH
+  // 2. NOBODY OUTSIDE THE ROUND IS ASKED (kanban #4009, ruling 12099 (1)): each address outside this node and the committee is answered here,
+  // from the seats or as unreachable, and counted by host (NB_HOSTED.outside) - none reaches the network
   var realFetch = W.fetch.bind(W);
+  var INSIDE = [location.origin].concat(seats);
+  W.NB_HOSTED.outside = {};
+  var noted = function (o, how) {
+    var k = o.host, n = W.NB_HOSTED.outside[k] || (W.NB_HOSTED.outside[k] = { kind: o.kind, asked: 0, answered: 0 });
+    n.asked++; if (how) n.answered++;
+    if (n.asked === 1) console.log('[hosted] ' + k + ' is outside the round: not asked' + (how ? ', answered from the seats (' + how + ')' : ''));
+  };
+  var unreachable = function (o) { noted(o); return Promise.reject(new TypeError('a hosted client asks nobody outside the round (' + o.host + ')')); };
+  // THE PRICE THE CHART SHOWS: the committee's, as prices.js holds it - the 64 of the tape and each attested sample after it, oldest first
+  var committeePrices = function () {
+    var P = W.ARENA_PRICES; if (!P) return [];
+    var out = P.tape && P.tape.prices ? P.tape.prices.slice() : [];
+    Array.from(P.samples ? P.samples.keys() : []).sort(function (a, b) { return a - b; }).forEach(function (k) { out.push(P.samples.get(k).priceCents); });
+    return out;
+  };
+  // THE CHAIN FROM THE SEATS' HEADERS (GET /headers, agreed by two of them, held to an anchor), read at most once a minute
+  var chainAt = null;
+  var dsha = function (b) { return crypto.subtle.digest('SHA-256', b).then(function (x) { return crypto.subtle.digest('SHA-256', x); }); };
+  var chainView = function () {
+    if (chainAt && Date.now() - chainAt.at < 60000) return chainAt.p;
+    var providers = seats.slice(0, 4).map(function (s) { return C.httpProvider(s + '/headers', { fetcher: realFetch }); });
+    var p = C.agreedChain(providers, { least: Math.min(2, providers.length), anchor: Object.keys(ANCHORS).map(function (x) { return C.fromHex(x).reverse(); }) })
+      .then(function (r) {
+        if (!r.ok) throw new Error(r.why);
+        return Promise.all(r.headers.map(function (h) { return dsha(h).then(function (d) { return C.toHex(new Uint8Array(d).reverse()); }); }))
+          .then(function (hashes) { var first = heightsOf(hashes); if (first === null) throw new Error('the agreed chain holds no anchor'); return { headers: r.headers, hashes: hashes, first: first }; });
+      });
+    chainAt = { at: Date.now(), p: p }; p.catch(function () { chainAt = null; });
+    return p;
+  };
+  var answerOutside = function (o) {
+    if (o.kind === 'tip') return chainView().then(function (v) { noted(o, 'tip'); return new Response(String(v.first + v.headers.length - 1), { status: 200, headers: { 'content-type': 'text/plain' } }); }, function () { return unreachable(o); });
+    if (o.kind === 'blocks') return chainView().then(function (v) {
+      noted(o, 'blocks');
+      var out = []; for (var i = v.headers.length - 1; i >= 0 && out.length < 15; i--) out.push(Object.assign({ id: v.hashes[i], height: v.first + i }, headerOf(v.headers[i])));
+      return new Response(JSON.stringify(out), { status: 200, headers: { 'content-type': 'application/json' } });
+    }, function () { return unreachable(o); });
+    if (o.kind === 'klines') { var cs = committeePrices(); if (cs.length < 64) return unreachable(o); noted(o, 'klines');
+      return Promise.resolve(new Response(klinesOf(cs.slice(-64), Date.now()), { status: 200, headers: { 'content-type': 'application/json' } })); }
+    return unreachable(o);
+  };
+  // A SOCKET OUTSIDE: Binance's spot stream is the committee's price, said every 2 s while one stands; every other one closes as unreachable
+  var RealWS = W.WebSocket;
+  var SeatSocket = function (url, o) {
+    var me = this, timer = null;
+    me.url = String(url); me.readyState = 0; me.protocol = ''; me.extensions = ''; me.bufferedAmount = 0; me.binaryType = 'blob';
+    me.onopen = me.onmessage = me.onerror = me.onclose = null;
+    var fire = function (type, ev) { ev.type = type; ev.target = me; if (typeof me['on' + type] === 'function') me['on' + type](ev); };
+    me.send = function () {};
+    me.close = function () { if (me.readyState === 3) return; me.readyState = 3; clearInterval(timer); fire('close', { code: 1000, reason: '', wasClean: true }); };
+    me.addEventListener = function (type, f) { var was = me['on' + type]; me['on' + type] = function (ev) { if (was) was(ev); f(ev); }; };
+    me.removeEventListener = function () {};
+    setTimeout(function () {
+      if (o.kind !== 'spot') { noted(o); me.readyState = 3; fire('error', {}); fire('close', { code: 1006, reason: 'outside the round', wasClean: false }); return; }
+      noted(o, 'price'); me.readyState = 1; fire('open', {});
+      var say = function () { var cs = committeePrices(); if (me.readyState === 1 && cs.length) fire('message', { data: tickerOf(cs[cs.length - 1]) }); };
+      say(); timer = setInterval(say, 2000);
+    }, 0);
+  };
+  W.WebSocket = function (url, protocols) {
+    var o = outsideOf(url, location.href, INSIDE);
+    if (!o) return protocols === undefined ? new RealWS(url) : new RealWS(url, protocols);
+    return new SeatSocket(url, o);
+  };
+  ['CONNECTING', 'OPEN', 'CLOSING', 'CLOSED'].forEach(function (k, i) { W.WebSocket[k] = i; SeatSocket.prototype[k] = i; });
+  W.WebSocket.prototype = RealWS.prototype;
+  (function () {
+    var open = XMLHttpRequest.prototype.open, send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) { this.__nbOutside = outsideOf(url, location.href, INSIDE); return open.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function () {
+      var o = this.__nbOutside, x = this;
+      if (!o) return send.apply(this, arguments);
+      noted(o); setTimeout(function () { x.dispatchEvent(new ProgressEvent('error')); x.dispatchEvent(new ProgressEvent('loadend')); }, 0);
+    };
+    if (navigator.sendBeacon) { var beacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = function (url, data) { var o = outsideOf(url, location.href, INSIDE); if (o) { noted(o); return false; } return beacon(url, data); }; }
+  })();
+
+  // 3. EVERY CLIENT FILE BY HASH
   var hexOf = function (buf) { return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join(''); };
   W.NB_HOSTED.fetched = {};
   // ONCE THE GAME IS UP, the hoster is asked with the 3 s rule (§25B.5 "if it needs the hoster again"); gone, the tab moves to the next rank with
@@ -150,6 +288,8 @@
   };
   W.fetch = function (input, init) {
     var url = String((input && input.url) || input);
+    var o = outsideOf(url, location.href, INSIDE);
+    if (o) return answerOutside(o);
     var r = routeOf(url, location.href, FILES.paths);
     if (r === null) return realFetch(input, init);
     if (r.refused) { console.error('[hosted] refused: ' + r.refused); return Promise.reject(new Error(r.refused)); }
@@ -203,7 +343,7 @@
     .then(function (inst) { W.unityInstance = inst; W.ARENA_UNITY_UP_AT = Date.now(); canvas.focus(); console.log('[hosted] Unity is up (' + (astc ? 'astc' : 'dxt') + ')'); return inst; });
   unity.catch(function (e) { stop('the game did not load: ' + (e && e.message ? e.message : e)); });
 
-  // 3. THE ROUND, THE CHAIN PROOF AND THE ENTRY, FROM THE COMMITTEE
+  // 4. THE ROUND, THE CHAIN PROOF AND THE ENTRY, FROM THE COMMITTEE
   var pkcs8 = C.fromHex(h.session);
   var pub = crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, true, ['sign'])
     .then(function (k) { return crypto.subtle.exportKey('jwk', k); })
@@ -253,8 +393,10 @@
     if (core !== FILES.core) throw new Error('that round runs core ' + core.slice(0, 16) + ', and this client carries ' + FILES.core.slice(0, 16));
     // THE SESSION KEY WHERE THE BRIDGE KEEPS A ROUND'S KEY (arena.jslib sessionKeyFor: "kept from before the reload")
     try { sessionStorage.setItem('arena.session.key.' + h.round, JSON.stringify({ pkcs8: h.session, raw: pubHex })); } catch (e) { throw new Error('this tab keeps no session storage, so the bridge cannot take the session key'); }
-    // 4. WHAT THE LOGIN PAGE USED TO HAND UNITY IN-PAGE
+    // 5. WHAT THE LOGIN PAGE USED TO HAND UNITY IN-PAGE
     W.BLWP = W.NEXTBLOCK_CORE; W.ARENA_ROUND_CORE = core;
+    // THE COMMITTEE'S PRICE (prices.js): read from the round's seats from now on, applied to the round's core at its ticks (kanban #4009)
+    if (W.ARENA_PRICES) { W.ARENA_PRICES.wrap(W.BLWP); W.ARENA_PRICES.watch(h.round, named.nodes && named.nodes.length ? named.nodes : seats); }
     W.ARENA_ROUND = round; W.ARENA_GIVEN_ROUND = h.round; W.ARENA_NODES = named.nodes; W.ARENA_ITEM_UNLOCKS = [];
     W.ARENA_ENTRY = entry; W.ARENA_ENTRY_ROUND = h.round;
     var join = W.ARENA_JOIN = Object.assign(joinAt(Date.now(), round, entry.stakeMsat), { round: h.round });

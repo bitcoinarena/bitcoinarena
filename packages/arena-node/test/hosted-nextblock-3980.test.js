@@ -35,15 +35,15 @@ test('#3980 the hosted client names every file it loads by hash, with its integr
   assert.deepEqual(html, again, 'the same tree and pin give the same bytes');
   assert.equal(clientHash(), sha(html));
   const b = buildOf(), t = treeAssets();
-  const want = new Set([t.client.hash, t.curve.hash, t.core.hash, t.shell.hash, b.loader.hash, b.framework.hash, b.code.hash, b.data.hash, b.dataAstc.hash,
+  const want = new Set([t.client.hash, t.curve.hash, t.core.hash, t.prices.hash, t.shell.hash, b.loader.hash, b.framework.hash, b.code.hash, b.data.hash, b.dataAstc.hash,
     ...b.streamed.map((f) => f.hash)]);
-  assert.deepEqual(assetRefsOf(html), want, 'the references (#3975 ruling: "/asset/" and 64 hex) are exactly the build\'s files and the tree\'s four');
+  assert.deepEqual(assetRefsOf(html), want, 'the references (#3975 ruling: "/asset/" and 64 hex) are exactly the build\'s files and the tree\'s five (prices.js since #4009)');
   const s = html.toString('utf8');
   // every script tag that loads a file carries the sha256 its name is (subresource integrity: a hoster that serves other bytes runs nothing)
   const tags = [...s.matchAll(/<script src="\/asset\/([0-9a-f]{64})" integrity="sha256-([A-Za-z0-9+/=]+)"><\/script>/g)];
-  assert.equal(tags.length, 5);
+  assert.equal(tags.length, 6);
   for (const [, hex, b64] of tags) assert.equal(Buffer.from(b64, 'base64').toString('hex'), hex);
-  assert.deepEqual(tags.map((x) => x[1]), [t.curve.hash, t.client.hash, t.core.hash, b.loader.hash, t.shell.hash], 'curve, bundle, core, loader, then the shell');
+  assert.deepEqual(tags.map((x) => x[1]), [t.curve.hash, t.client.hash, t.core.hash, t.prices.hash, b.loader.hash, t.shell.hash], 'curve, bundle, core, the committee\'s price, loader, then the shell');
   // no inline code: the one script without src is the JSON block of the build's paths (not run), so the play policy names one hash
   assert.equal(inlineHashes(html, 'script').length, 1);
   assert.match(s, /<script id="nb-files" type="application\/json">\{/);
