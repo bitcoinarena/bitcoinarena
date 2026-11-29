@@ -227,3 +227,65 @@ export function mergeServedRounds(held, { own = true, bonded = null, drawn = nul
   return { rounds: [...rounds.values()].map((r) => ({ roundId: r.roundId, committee: pick(r.copies), finals: [...r.finals.values()], sources: [...r.sources.values()], own: r.own })),
     conflicts: [...conflicts] };
 }
+
+/**
+ * SERVEDNODES IN TWO STEPS, FOR A READER'S OWN ROUNDS (kanban #4020, follow-up of #3947): what servedNodes asks of one FINAL - it is one,
+ * it is about its round, its signer is of the committee, it verifies - does not depend on the window; only "signed inside [fromMs, toMs)"
+ * does. servedFinalFacts answers the first part once per FINAL; servedNodesOfFacts reads one window over those facts. GET /served
+ * (server.js) keeps the facts of a window rounded out to a coarse step and answers every window inside it from them, so a stranger
+ * moving `to` by a millisecond no longer costs a decode and a check of every FINAL the seat holds.
+ *
+ * ONLY ROUNDS WITH NO `sources`: a round merged from other seats' answers (mergeServedRounds) is checked under each answer's budget, in
+ * order, and goes through servedNodes itself. For rounds without `sources`, servedNodesOfFacts(servedFinalFacts(x), window) gives exactly
+ * what servedNodes(x, window) gives - the same nodes, rounds, root and refusals in the same order (served-nodes-facts.test.js holds the
+ * two side by side). A change to servedNodes's rules for such rounds belongs here too.
+ *
+ * `rounds` as servedNodes reads them; each FINAL may be { bytes, ...anything } instead of its bytes, and the fact keeps the rest
+ * (server.js keeps its arrival there). -> [{ roundId, rid, committee, bad, finals: [fact] }], a fact { final, key, at, why, unverified }.
+ */
+export function servedFinalFacts({ rounds, verify }) {
+  if (typeof verify !== 'function') throw new Error('reading who served needs a verifier, and none was injected');
+  return (rounds || []).map((round) => {
+    if (!round || !snIs32(round.roundId) || !Array.isArray(round.committee))
+      return { roundId: round && round.roundId, rid: null, committee: round && Array.isArray(round.committee) ? round.committee : [], bad: true, finals: (round && round.finals || []).map((final) => ({ final })) };
+    const rid = toHex(round.roundId);
+    const committee = new Map(round.committee.map((k) => { const h = toHex(k); return [h, h]; }));   // each fact's key is its committee key's string
+    const finals = (round.finals || []).map((final) => {
+      const bytes = final instanceof Uint8Array ? final : final && final.bytes;
+      let x, signature;
+      try { ({ signature } = splitSignedFinalSig(bytes)); x = decodeFinalSig(bytes.subarray(0, bytes.length - signature.length)); }
+      catch (e) { return { final, key: null, at: null, why: `not a FINAL signature: ${e.message}`, unverified: false }; }
+      const key = committee.get(toHex(x.signerPubkey)) || toHex(x.signerPubkey);
+      if (toHex(x.roundId) !== rid) return { final, key, at: null, why: `a FINAL about another round (${toHex(x.roundId).slice(0, 16)})`, unverified: false };
+      if (!committee.has(key)) return { final, key, at: null, why: `${key.slice(0, 16)} is not of this round's committee`, unverified: false };
+      let good = false;
+      try { good = !!verify(signature, finalSigId(x), x.signerPubkey); } catch { good = false; }
+      return { final, key, at: x.signedAtMs, why: good ? null : `${key.slice(0, 16)}'s FINAL does not verify`, unverified: !good };
+    });
+    return { roundId: round.roundId, rid, committee: round.committee, bad: false, finals };
+  });
+}
+
+/** One window [fromMs, toMs) over servedFinalFacts' rounds (each round's `finals` any part of its facts, in their order): servedNodes's answer. */
+export function servedNodesOfFacts({ rounds, fromMs, toMs }) {
+  const from = BigInt(fromMs), to = BigInt(toMs);
+  if (!(to > from)) throw new Error('a served window ends after it starts');
+  const served = new Map(), refused = [];
+  let counted = 0;
+  for (const round of rounds || []) {
+    if (round.bad) { refused.push({ round: null, why: 'a round is named by its id and committee' }); continue; }
+    const rid = round.rid, signers = new Set(), inWindow = [];
+    for (const f of round.finals) {
+      if (f.why && !f.unverified) { refused.push({ round: rid, why: f.why }); continue; }
+      if (served.get(f.key)?.has(rid) || signers.has(f.key)) continue;   // a round counts once per node: as servedNodes, no second check
+      if (f.unverified) { refused.push({ round: rid, why: f.why }); continue; }
+      signers.add(f.key);
+      if (f.at < from || f.at >= to) continue;
+      inWindow.push(f.key);
+    }
+    for (const key of inWindow) { if (!served.has(key)) served.set(key, new Set()); served.get(key).add(rid); }
+    if (inWindow.length) counted++;
+  }
+  const nodes = [...served.entries()].map(([key, s]) => ({ key, rounds: s.size })).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return { fromMs: from, toMs: to, nodes, rounds: counted, root: toHex(servedNodesRoot({ fromMs: from, toMs: to, nodes })), refused };
+}
