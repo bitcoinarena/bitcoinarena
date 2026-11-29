@@ -93,19 +93,25 @@ export const PEER_LISTING_SCAN = 4096;
 const lineageOf = (g) => {
   try { const m = decodeManifest(fromHex(String(g?.manifest || ''))); return `${m.gameName}\u0000${toHex(m.gameDevPubkey)}`; } catch { return '\u0000'; }
 };
+// THE DEAL ITSELF (kanban #3874, #3944): rows dealt one per lineage in turn - each lineage's rows in the listing's order - while `take(row)`
+// accepts them; a row it refuses is passed over and the deal goes on. Handed back in the listing's own order.
+export const dealtByLineage = (rows, laneOf, take) => {
+  const byLineage = new Map();
+  rows.forEach((g, i) => { const k = laneOf(g); if (!byLineage.has(k)) byLineage.set(k, []); byLineage.get(k).push(i); });
+  const lanes = [...byLineage.values()], chosen = [];
+  for (let turn = 0; ; turn++) {
+    let any = false;
+    for (const lane of lanes) { if (turn < lane.length) { any = true; if (take(rows[lane[turn]])) chosen.push(lane[turn]); } }
+    if (!any) break;
+  }
+  return chosen.sort((a, b) => a - b).map((i) => rows[i]);
+};
 export const listedGames = (got) => {
   if (!got || !Array.isArray(got.games)) return [];
   const rows = got.games;
   if (rows.length <= PEER_LISTING_GAMES) return rows.slice();
-  const byLineage = new Map();
-  rows.slice(0, PEER_LISTING_SCAN).forEach((g, i) => { const k = lineageOf(g); if (!byLineage.has(k)) byLineage.set(k, []); byLineage.get(k).push(i); });
-  const lanes = [...byLineage.values()], chosen = [];
-  for (let turn = 0; chosen.length < PEER_LISTING_GAMES; turn++) {
-    let any = false;
-    for (const lane of lanes) { if (turn < lane.length && chosen.length < PEER_LISTING_GAMES) { chosen.push(lane[turn]); any = true; } }
-    if (!any) break;
-  }
-  return chosen.sort((a, b) => a - b).map((i) => rows[i]);
+  let n = 0;
+  return dealtByLineage(rows.slice(0, PEER_LISTING_SCAN), lineageOf, () => n < PEER_LISTING_GAMES && ++n > 0);
 };
 
 // EVERY ANSWER A SEAT READS FROM ANOTHER SEAT HAS A LIMIT, AS EVERY REQUEST BODY DOES (kanban #2637, a bypass of #1469): #1469 capped what a
