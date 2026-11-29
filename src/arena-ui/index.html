@@ -2903,13 +2903,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         var t = c.offered | 0;
         if (!P.tapeDone && P.tape && t === 0) {
           tape.call(core, st, P.tape.prices.map(ARENACLIENT.centsToTapeUnits));
-          c.submitAttestedTape({ tick: 0, prices: P.tape.prices, sigs: sigsOf(P.tape.sigs), readings: readingsOf(P.tape.readings) });
+          c.submitAttestedTape({ tick: 0, prices: P.tape.prices, sigs: sigsOf(P.tape.sigs), readings: readingsOf(P.tape.readings), certSigs: P.tape.certSigs ? sigsOf(P.tape.certSigs) : undefined });
           P.tapeDone = true; P.applied.push(['tape', 0]);
         }
         var s = P.samples.get(t);
         if (s && !s.applied) {
           sample.call(core, st, ARENACLIENT.centsToTapeUnits(s.priceCents));
-          c.submitAttestedSample({ tick: t, priceCents: s.priceCents, sigs: sigsOf(s.sigs), readings: readingsOf(s.readings) });
+          c.submitAttestedSample({ tick: t, priceCents: s.priceCents, sigs: sigsOf(s.sigs), readings: readingsOf(s.readings), certSigs: s.certSigs ? sigsOf(s.certSigs) : undefined });
           s.applied = true; P.applied.push([t, s.priceCents]);
         }
       }
@@ -3037,9 +3037,37 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           return best ? best.rs : null;
         }
         // the sample (tape) built from the voted price and the merged readings, or null when it cannot stand
-        // protocol 5 plays the readings (the client takes them over the sigs); a seat serving the legacy sigs has them merged the same way
+        // protocol 39 (kanban #3864) plays certified samples (readings + certSigs); protocol 5..38 plays readings; legacy plays sigs
         function built(list, price, tape) {
           var out = tape ? { prices: price.slice() } : { priceCents: price };
+          var withC = list.filter(function (x) { return Array.isArray(x.readings) && Array.isArray(x.certSigs); });
+          if (withC.length) {
+            var crs = setOf(withC, price, tape);
+            if (crs) {
+              var ckey = JSON.stringify(crs);
+              var matching = withC.filter(function (x) {
+                var mine = new Map();
+                (Array.isArray(x.readings) ? x.readings : []).forEach(function (r) {
+                  if (!r || !isHex(r.key, 64) || !isHex(r.signature, 128) || !(tape ? isPrices(r.prices) : isCents(r.priceCents))) return;
+                  var k = r.key.toLowerCase(); if (mine.has(k)) return;
+                  var c = { key: k, signature: r.signature.toLowerCase() }; if (tape) c.prices = r.prices.slice(); else c.priceCents = r.priceCents;
+                  mine.set(k, c);
+                });
+                return JSON.stringify(Array.from(mine.values()).sort(function (a, b) { return a.key < b.key ? -1 : 1; })) === ckey;
+              });
+              var cs = mergeOf(matching, 'certSigs', tape);
+              if (!cs && matching.length) {
+                var first = new Map();
+                (matching[0].certSigs || []).forEach(function (s) {
+                  if (s && isHex(s.key, 64) && isHex(s.signature, 128)) { var k = s.key.toLowerCase(); if (!first.has(k)) first.set(k, { key: k, signature: s.signature.toLowerCase() }); }
+                });
+                var arr = Array.from(first.values()).sort(function (a, b) { return a.key < b.key ? -1 : 1; }).slice(0, MAX_SIGS);
+                if (arr.length) cs = arr;
+              }
+              if (cs) { out.readings = crs; out.certSigs = cs; return out; }
+            }
+            return null;
+          }
           var withR = list.filter(function (x) { return Array.isArray(x.readings); }), withS = list.filter(function (x) { return Array.isArray(x.sigs); });
           if (withR.length) { var rs = setOf(withR, price, tape); if (rs) out.readings = rs; }
           if (withS.length) { var ss = mergeOf(withS, 'sigs', tape); if (ss) out.sigs = ss; }

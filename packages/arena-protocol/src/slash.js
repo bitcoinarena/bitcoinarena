@@ -44,6 +44,10 @@ import { payoutRuleForRound } from './manifest.js';
 import { lockAction, lockActionByte, lockActionOf, EXPIRE } from './lock-action.js';
 import { outcomeByte, outcomeOf } from './result.js';
 import { decodeSignedLockSet, lockSetId, lockSetSignatureId, lockSetViewId } from './lock-set.js';
+import {
+  decodeSignedCertifiedPriceSample, certifiedPriceSampleId,
+  decodeSignedCertifiedPriceTape, certifiedPriceTapeId,
+} from './price-sample.js';
 
 const hex = (b) => toHex(b);
 
@@ -1573,4 +1577,102 @@ function twoSignedSetsHold({ proof, pair, advert, committee, verify, idOf, mark,
 export function lockSetSlashDistribution({ bondSats }) {
   if (typeof bondSats !== 'bigint' || bondSats < 0n) throw new Error('a bond is BigInt satoshi');
   return { toReserves: bondSats, toPlayers: 0n, toNodes: 0n, toDevelopers: 0n, toPool: 0n, burned: 0n, shares: new Map() };
+}
+
+/**
+ * KANBAN #3864 (RULED 2026-11-28, comment 11911): signing two different certified price samples (or tapes) for the
+ * same (round_id, tick). Same proof shape as TWO_LOCK_SET_VIEWS: encodeSlashProof with playerPubkey set to a distinct
+ * domain mark, signedResultId = lower sample id, transcriptHash = higher sample id; whole bond to reserves.
+ */
+export const TWO_CERTIFIED_SAMPLES = 'TWO_CERTIFIED_SAMPLES';
+export const TWO_CERTIFIED_TAPES = 'TWO_CERTIFIED_TAPES';
+export const CERTIFIED_SAMPLE_OFFENCES = [TWO_CERTIFIED_SAMPLES, TWO_CERTIFIED_TAPES];
+const CERTIFIED_SAMPLE_OFFENCE_MARK = taggedHash(TAG.certifiedPriceSample, new Uint8Array(0));
+const CERTIFIED_TAPE_OFFENCE_MARK = taggedHash(TAG.certifiedPriceTape, new Uint8Array(0));
+
+/** The proof body of a seat double-signing two certified price samples for one tick (kanban #3864). */
+export function twoCertifiedSamplesProof({ nodePubkey, a, b, bondTxid, bondVout }) {
+  const x = decodeSignedCertifiedPriceSample(a), y = decodeSignedCertifiedPriceSample(b);
+  const { named, other } = orderedResultIds(certifiedPriceSampleId(x.sampleBytes), certifiedPriceSampleId(y.sampleBytes));
+  return { roundId: x.sample.roundId, playerPubkey: CERTIFIED_SAMPLE_OFFENCE_MARK, nodePubkey, transcriptHash: other, signedResultId: named, bondTxid, bondVout };
+}
+
+/** The proof body of a seat double-signing two certified price tapes for one tick (kanban #3864). */
+export function twoCertifiedTapesProof({ nodePubkey, a, b, bondTxid, bondVout }) {
+  const x = decodeSignedCertifiedPriceTape(a), y = decodeSignedCertifiedPriceTape(b);
+  const { named, other } = orderedResultIds(certifiedPriceTapeId(x.tapeBytes), certifiedPriceTapeId(y.tapeBytes));
+  return { roundId: x.tape.roundId, playerPubkey: CERTIFIED_TAPE_OFFENCE_MARK, nodePubkey, transcriptHash: other, signedResultId: named, bondTxid, bondVout };
+}
+
+/**
+ * DID THIS NODE SIGN TWO DIFFERENT CERTIFIED PRICE SAMPLES FOR ONE (ROUND, TICK)? (kanban #3864)
+ * Only bytes the accused signed and the injected BIP-340 verifier; same proof shape as slashHoldsOnTwoLockSetViews.
+ */
+export function slashHoldsOnTwoCertifiedSamples({ proof, signedSamples, advert, committee, verify }) {
+  return twoCertifiedPriceHold({
+    proof, pair: signedSamples, advert, committee, verify,
+    decode: decodeSignedCertifiedPriceSample,
+    objOf: (s) => ({ roundId: s.sample.roundId, tick: s.sample.tick, bytes: s.sampleBytes, sig: s.sig }),
+    idOf: certifiedPriceSampleId,
+    mark: CERTIFIED_SAMPLE_OFFENCE_MARK,
+    offence: TWO_CERTIFIED_SAMPLES,
+    what: 'sample',
+    why: 'the node signed two different certified price samples for one tick (kanban #3864)',
+  });
+}
+
+/** Twin of slashHoldsOnTwoCertifiedSamples for certified price tapes (kanban #3864). */
+export function slashHoldsOnTwoCertifiedTapes({ proof, signedTapes, advert, committee, verify }) {
+  return twoCertifiedPriceHold({
+    proof, pair: signedTapes, advert, committee, verify,
+    decode: decodeSignedCertifiedPriceTape,
+    objOf: (s) => ({ roundId: s.tape.roundId, tick: s.tape.tick, bytes: s.tapeBytes, sig: s.sig }),
+    idOf: certifiedPriceTapeId,
+    mark: CERTIFIED_TAPE_OFFENCE_MARK,
+    offence: TWO_CERTIFIED_TAPES,
+    what: 'tape',
+    why: 'the node signed two different certified price tapes for one tick (kanban #3864)',
+  });
+}
+
+function twoCertifiedPriceHold({ proof, pair, advert, committee, verify, decode, objOf, idOf, mark, offence, what, why }) {
+  if (typeof verify !== 'function') return { slashed: false, why: `checking two certified ${what}s needs a verifier, and none was injected` };
+  if (!Array.isArray(committee) || !committee.length) return { slashed: false, why: 'no committee, so nobody was serving this round' };
+  if (!proof || !committee.some((k) => hex(k) === hex(proof.nodePubkey)))
+    return { slashed: false, why: `${proof ? hex(proof.nodePubkey) : '(none)'} is not on this round's committee, so it signed no certified ${what} it owed` };
+  if (!Array.isArray(pair) || pair.length !== 2)
+    return { slashed: false, why: `this offence is a PAIR: two signed certified ${what}s, and no other number of them` };
+  const ids = [];
+  const ticks = [];
+  for (const [at, bytes] of pair.entries()) {
+    let decoded; try { decoded = decode(bytes); } catch (e) { return { slashed: false, why: `${what} ${at} is not a signed certified price ${what}: ${e.message}` }; }
+    const obj = objOf(decoded);
+    if (hex(obj.roundId) !== hex(proof.roundId)) return { slashed: false, why: `${what} ${at} is for a different round` };
+    const id = idOf(obj.bytes);
+    let good = false;
+    try { good = !!verify(obj.sig, id, proof.nodePubkey); } catch { good = false; }
+    if (!good) return { slashed: false, why: `${what} ${at} is not signed by ${hex(proof.nodePubkey)} as a certified price ${what}` };
+    ids.push(id);
+    ticks.push(obj.tick);
+  }
+  if (ticks[0] !== ticks[1]) return { slashed: false, why: `those certified ${what}s are for different ticks (${ticks[0]} and ${ticks[1]}): signing different ticks is no offence` };
+  if (hex(ids[0]) === hex(ids[1])) return { slashed: false, why: `those are the same ${what}, signed twice: a retransmission, not an offence` };
+  const { named, other } = orderedResultIds(ids[0], ids[1]);
+  if (hex(proof.signedResultId) !== hex(named) || hex(proof.transcriptHash) !== hex(other))
+    return { slashed: false, why: 'the pair is named in the wrong order: the lower id is the one the proof names, or one offence could be minted as two proofs' };
+  if (hex(proof.playerPubkey) !== hex(mark))
+    return { slashed: false, why: `this offence names no player: the proof's player field must match the certified ${what} offence mark` };
+  if (!advert || hex(advert.nodePubkey) !== hex(proof.nodePubkey)) return { slashed: false, why: 'no advertisement from the accused node to name its bond' };
+  if (hex(advert.bondTxid) !== hex(proof.bondTxid) || advert.bondVout !== proof.bondVout)
+    return { slashed: false, why: `the proof names bond ${hex(proof.bondTxid)}:${proof.bondVout} and the node advertised ${hex(advert.bondTxid)}:${advert.bondVout}` };
+  return {
+    slashed: true,
+    offence,
+    bond: { txid: proof.bondTxid, vout: proof.bondVout },
+    commitment: slashCommitment(proof),
+    ids: { named, other },
+    tick: ticks[0],
+    toReserves: true,
+    why,
+  };
 }
