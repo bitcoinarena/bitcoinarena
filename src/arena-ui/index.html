@@ -8429,6 +8429,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       frame.id = 'arena-client'; frame.title = 'Orange Pill Run'; frame.allow = 'autoplay';
       frame.src = 'games/orange-pill-run/index.html' + location.hash;
       document.body.classList.add('arena-own-client');
+      // THE BAR'S ← ON THE OPR PATH (kanban #3716): ARENA_OPR_START never reaches loadTheGameClient,
+      // so #arena-wb-back gets its own handler here (same as #arena-games-back: drop game/round/play)
+      const wbBack = document.getElementById('arena-wb-back');
+      if (wbBack) wbBack.onclick = () => {
+        const sheet = document.querySelector('#arena-season.show .back, #arena-shop.show .back');
+        if (sheet) sheet.click();
+        const q = new URLSearchParams(location.search.replace(/^\?/, ''));
+        q.delete('game'); q.delete('round'); q.delete('play');
+        location.search = q.toString();
+      };
       document.body.appendChild(frame);
       const deposit = document.getElementById('arena-deposit'); if (deposit) document.body.appendChild(deposit);
       const b = document.getElementById('boot'); if (b) { b.classList.add('done'); setTimeout(() => { if (b.parentNode) b.remove(); }, 300); }
