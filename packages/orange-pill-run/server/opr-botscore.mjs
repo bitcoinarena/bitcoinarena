@@ -107,19 +107,36 @@ export function strongRuns(board, { flagged = () => false, cleared = () => false
   return out;
 }
 
-/** Two press lists that are the same run within a step or two: about as many presses, nearly every one at the same step. */
+/** Two press lists that are the same run within a step or two: about as many presses, nearly every one aligned within 2 steps. */
 export function nearLogs(a, b) {
   const x = (a && a.presses) || [], y = (b && b.presses) || [];
   if (x.length < 10 || y.length < 10) return false;
-  if (Math.abs(x.length - y.length) > Math.max(1, Math.floor(Math.min(x.length, y.length) * 0.05))) return false;
-  const n = Math.min(x.length, y.length);
-  let close = 0, off = 0;
-  const offMost = n - Math.ceil(n * 0.9 - 1e-9);   // more presses apart than this and the answer is no: stop there (kanban #3282, same answer)
-  for (let i = 0; i < n; i++) {
-    if (Math.abs(x[i][0] - y[i][0]) <= 2 && Math.abs((x[i][1] - x[i][0]) - (y[i][1] - y[i][0])) <= 2) close++;
-    else if (++off > offMost) return false;
+  const minLen = Math.min(x.length, y.length);
+  if (Math.abs(x.length - y.length) > Math.max(1, Math.floor(minLen * 0.05))) return false;
+  // ALIGNED, NOT BY INDEX (kanban #3955, audit opr a9-2-2): comparing x[i] against y[i] let one extra press near the start shift every later
+  // press by one index and evade nearLogs completely. Compute the maximum order-preserving 1-to-1 matching of presses within 2 steps in start
+  // and hold (exact via sparse LIS on candidate y-indices; valid presses satisfy d[k+1] >= d[k] + 2, so each x[i] matches at most 3 y[j]s).
+  const need = Math.ceil(minLen * 0.9 - 1e-9);
+  const tails = [];
+  let lo = 0;
+  for (let i = 0; i < x.length; i++) {
+    const xd = x[i][0], xh = x[i][1] - xd;
+    while (lo < y.length && y[lo][0] < xd - 2) lo++;
+    const js = [];
+    for (let j = lo; j < y.length && y[j][0] <= xd + 2; j++) {
+      if (Math.abs(xh - (y[j][1] - y[j][0])) <= 2) js.push(j);
+    }
+    for (let k = js.length - 1; k >= 0; k--) {
+      const j = js[k];
+      if (!tails.length || j > tails[tails.length - 1]) { tails.push(j); continue; }
+      let l = 0, r = tails.length;
+      while (l < r) { const m = (l + r) >> 1; if (tails[m] < j) l = m + 1; else r = m; }
+      tails[l] = j;
+    }
+    // early exit (kanban #3282): even if every remaining press in x matched, we could not reach need
+    if (tails.length + (x.length - 1 - i) < need) return false;
   }
-  return close / n >= 0.9;
+  return tails.length >= need;
 }
 
 /** The page's device as one short hash (no personal data: browser line, viewport, device class) - players per device. */
