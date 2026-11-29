@@ -174,7 +174,8 @@ const putRecord = (fetcher, s, bytes) => door(fetcher, s.root, '/sync/record', {
 /** The placeholder at rev 1 (owner-signed; random auth key, share, blob) that lets POST /sync/eval evaluate under a new id. */
 function placeholderBytes(id, owner, { threshold, count }, random) {
   const blob = random(28 + 16);
-  return S.encodeSyncRecord({ id, rev: 1, threshold, count, index: 1, authPub: S.authKeyOf(random(64), id).pub, ownerPub: owner.pub, encShare: random(60), blob },
+  // auth_pub all zero: "no PIN yet" (ruling 12028 Q4) - never opened, dropped by the server 24 h after this rev 1 unless rev 2 follows
+  return S.encodeSyncRecord({ id, rev: 1, threshold, count, index: 1, authPub: new Uint8Array(32), ownerPub: owner.pub, encShare: random(60), blob },
     { signer: S.SIGNER_OWNER, secret: owner.secret });
 }
 

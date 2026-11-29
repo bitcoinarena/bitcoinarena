@@ -54,6 +54,8 @@ export const CONF_KEYS = Object.freeze([
   // kanban #3934: a peer not reached directly is dialed through another egress
   ['fallback_proxies', 'relay,auto (default): a peer this node cannot connect to directly is reached through other census nodes, then through a local Cloudflare WARP proxy or Tor if one runs here; or name one: warp://, tor://, socks5:// or socks5ip://host:port (bitcoinarena fallback sets one up); norelay; off: direct only'],
   ['egress_relay', '1 (default): this node carries such calls for other nodes, only to census nodes\' public addresses, rate-limited; 0: it does not'],
+  // kanban #3994 (ruling 12028 Q5): the sync service, on by default in 2.0; off has no consequence for the node (no role, nothing drawn by it)
+  ['sync', '1 (default): this node keeps encrypted wallet backups for players (it cannot read them; §24C.1); 0: it does not'],
   ['duty_max_fee_rate', 'the most a posting\'s fee is raised to when it is still unconfirmed near its committee time, sat/vB (default 1)'],
 ]);
 const KNOWN = new Set(CONF_KEYS.map(([k]) => k));

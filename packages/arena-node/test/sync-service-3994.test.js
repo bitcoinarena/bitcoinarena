@@ -217,7 +217,7 @@ test('#3994 a stolen database without the OPRF key opens nothing: another key gi
   const rec = S.decodeSyncRecord(new Uint8Array(row.body));
   await assert.rejects(S.openShare(S.shareKeyOf(S.evaluateDirect(thiefKey.secretKey, m.id, PIN), m.id), rec.encShare, m.id, rec.rev));
   const cols = s.db.prepare("SELECT name FROM pragma_table_info('sync_records')").all().map((c) => c.name);
-  assert.deepEqual(cols.sort(), ['body', 'id', 'last_try_ms', 'last_unlock_ms', 'touched_ms', 'tries']);
+  assert.deepEqual(cols.sort(), ['body', 'created_ms', 'id', 'last_try_ms', 'last_unlock_ms', 'no_pin', 'touched_ms', 'tries'], 'no key column; created_ms and no_pin for ruling 12028 Q4 a');
 });
 
 // ---- who is a sync server
