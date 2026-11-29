@@ -51898,18 +51898,24 @@ function confirmRoundOf(search) {
 const confirmPositive = (x) => Number.isSafeInteger(x) && x > 0;
 /** A market price's scale (arena-protocol order-book.js PRICE_SCALE): 0.74 of 1 sat per share is 74000. */
 const CONFIRM_PRICE_SCALE = 100000;
-/** The most bytes of the game's own entry fields a stake request carries (#3978 ruling 12083 (3)): opaque to the page. */
-const CONFIRM_FIELDS_MOST = 256;
-// THE KINDS AND THEIR FIELDS (§25B.4, as #3978 ruling 12083 (3) writes them). `round` is every request's own field: the round it is for.
+// THE KINDS AND THEIR FIELDS (§25B.4, as #3978 rulings 12083 (3) and 12093 write them). `round` is every request's own field: the round it is for.
 //   stake - the entry of a round the player went to "looking" (handoff entry null): game, stake (sat), session (the entry's session public
-//           key, the one this page made and handed over), fields (the game's own entry bytes for the choice - a commitment, a pick - hex, at
-//           most 256 bytes, opaque to the page). On Confirm the page builds the entry and its locks, posts them to the seats, answers { ok, entry }.
+//           key, the one this page made and handed over), and the game's choice ONLY in a form the Entry Contract already has (ruling 12093,
+//           no new entry field): nothing (a plain entry; the choice is made by playing), commit (exactly 32 bytes, 64 hex, opaque to the page:
+//           the commitment of a hidden move, §17A) or pick (the outcome index of a plain pick in a market, §0A.7a - not hidden, so the page
+//           shows its label from the game's signed terms). At most one of the two. A game needing more than 32 bytes at its entry commits
+//           to them; the bytes travel after the entry, signed by its session key, in its reveal (§17A) or its transcript's first inputs (§11).
+//           On Confirm the page builds the entry and its locks, posts them to the seats, answers { ok, entry }.
 //   order - a market order: side (the outcome bought: 0 YES, 1 NO), price (on CONFIRM_PRICE_SCALE), size (shares, one share pays 1 sat), expiry
 //           (ms, 0: until filled or cancelled). The page shows side, price, size and the most that can be lost, and signs on Confirm.
 //   topup - an amount the game asks the player to add; the page's own Deposit.
+// A field marked optional (`OPTIONAL`) may be left out; when given it must pass its check.
+const OPTIONAL = Symbol('optional');
+const optional = (check) => Object.assign((x) => check(x), { [OPTIONAL]: true });
 const CONFIRM_FIELDS = Object.freeze({
   stake: { game: (x) => !!handoffHex(x, 32), stake: confirmPositive, session: (x) => !!handoffHex(x, 32),
-    fields: (x) => typeof x === 'string' && /^([0-9a-fA-F]{2})*$/.test(x) && x.length <= 2 * CONFIRM_FIELDS_MOST },
+    commit: optional((x) => typeof x === 'string' && /^[0-9a-fA-F]{64}$/.test(x)),
+    pick: optional((x) => Number.isSafeInteger(x) && x >= 0 && x < 256) },
   order: { side: (x) => x === 0 || x === 1, price: (x) => Number.isInteger(x) && x >= 1 && x < CONFIRM_PRICE_SCALE, size: confirmPositive,
     expiry: (x) => Number.isSafeInteger(x) && x >= 0 },
   topup: { sats: confirmPositive },
@@ -51954,9 +51960,13 @@ function confirmCheck({ event, opener, record, round, nowMs = Date.now() }) {
   if (!fields) return { ok: false, why: `this page confirms only ${CONFIRM_KINDS.join(', ')}` };
   const extra = Object.keys(d).filter((k) => !['type', 'v', 'id', 'round', 'kind', ...Object.keys(fields)].includes(k));
   if (extra.length) return { ok: false, why: `a ${d.kind} request carries no ${extra.join(', ')}` };
-  for (const [k, ok] of Object.entries(fields)) if (!ok(d[k])) return { ok: false, why: `the request's ${k} is missing or malformed` };
+  for (const [k, ok] of Object.entries(fields)) {
+    if (ok[OPTIONAL] && !(k in d)) continue;
+    if (!ok(d[k])) return { ok: false, why: `the request's ${k} is missing or malformed` };
+  }
   const request = { id: d.id, kind: d.kind, round: record.round };
-  for (const k of Object.keys(fields)) request[k] = typeof d[k] === 'string' ? d[k].toLowerCase() : d[k];
+  for (const k of Object.keys(fields)) if (k in d) request[k] = typeof d[k] === 'string' ? d[k].toLowerCase() : d[k];
+  if (d.kind === 'stake' && 'commit' in d && 'pick' in d) return { ok: false, why: 'a stake request carries a commit or a pick, not both' };
   if (d.kind === 'stake') {
     if (record.entry) return { ok: false, why: 'this round\'s entry is already made: a stake is asked for only by a round the player went to looking' };
     if (request.game !== record.game) return { ok: false, why: 'that is not the game of this round' };
@@ -51977,7 +51987,13 @@ function confirmWords(request, { title = 'this game', outcomes = [], feeBps = 10
     const until = request.expiry ? `until ${new Date(request.expiry).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'until it fills or you cancel it';
     return `${title} asks to place an order in round ${request.round.slice(0, 8)}: buy ${side}, ${request.size.toLocaleString('en-US')} shares at a price of at most ${price}, ${until}.\nThe most you can lose: ${sat(confirmOrderMost({ size: request.size, price: request.price, feeBps }))}.`;
   }
-  if (request.kind === 'stake') return `${title} asks to enter round ${request.round.slice(0, 8)} with a stake of ${sat(request.stake)} from your wallet.\nYour choice was made in the game and is not shown here.`;
+  if (request.kind === 'stake') {
+    const head = `${title} asks to enter round ${request.round.slice(0, 8)} with a stake of ${sat(request.stake)} from your wallet.`;
+    // A PICK IS NOT HIDDEN (ruling 12093): the page names it in its own words, the outcome's label from the game's signed terms
+    if (request.pick !== undefined) return `${head}\nYour pick: ${outcomes[request.pick] !== undefined ? outcomes[request.pick] : `outcome ${request.pick}`}.`;
+    if (request.commit !== undefined) return `${head}\nYour choice was made in the game and is not shown here.`;
+    return head;
+  }
   if (request.kind === 'topup') return `${title} asks you to add ${sat(request.sats)} to your wallet. Nothing is paid without your confirmation.`;
   return `${title} asks for something this page does not do.`;
 }
@@ -52102,7 +52118,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
          hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins, provenHostingOrigins: provenHostingOrigins,
-         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_FIELDS_MOST: CONFIRM_FIELDS_MOST, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
+         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
          HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
