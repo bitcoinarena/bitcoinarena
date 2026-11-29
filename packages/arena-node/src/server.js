@@ -58,7 +58,7 @@ import { stepDecision } from './auto-step-out.js';   // kanban #3932
 import { addressRefusal, guardianEndpointRefusal } from './address-rules.js';   // kanban #3887
 import { latestReleaseReader, latestUrlFrom } from './release-latest.js';
 import { bootstrapHints, BOOTSTRAP_FORMAT } from './bootstrap-hints.js';
-import { appBundle, isHtml, PAGE_HASHES_FILE } from './app-bundle.js';
+import { appBundle, isHtml, PAGE_HASHES_FILE, PAGE_POINTER_FILE, parsePagePointer, sumsLine } from './app-bundle.js';
 import { createGatewayWatch } from './gateway-watch.js';
 import { createHeldReads, withHeldLock } from './held-read.js';
 import { heldProofHeight, heldReadWindow, heldWindowOpen, HELD_CLAIM_PK, HELD_MIN_BLOCKS_LEFT } from '../../arena-protocol/src/held-proof.js';
@@ -104,7 +104,7 @@ import { paysBondMarker } from '../../arena-protocol/src/chain.js';
 import { createServer, request as httpRequest } from 'node:http';
 import { settleHoldOn } from './test-named-offence.js';
 import { createServer as createHttpsServer } from 'node:https';
-import { randomBytes, createPublicKey, verify as ecdsaVerify } from 'node:crypto';
+import { randomBytes, createPublicKey, verify as ecdsaVerify, createHash } from 'node:crypto';
 import { displayNameFromKey } from '../../arena-protocol/src/display-name.js';
 import { donationsReadMessage, DONATIONS_READ_WINDOW_MS, SECP256K1_SPKI_PREFIX } from '../../arena-protocol/src/donations-read.js';
 import { WebSocketServer, WebSocket as WsClient } from 'ws';
@@ -6963,7 +6963,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let stageBook = null;   // this seat's clock per fellow guardian for a staged update (update-stage.js, kanban #1169)
   const SEAT_STARTED_AT_MS = Date.now();   // since when this seat runs the release it runs (GET /release, kanban #1093 part 3)
   // THE FRONTEND BUNDLE THIS NODE HOLDS (kanban #3969, app-bundle.js): arena.conf app_dir (ARENA_APP_DIR), else the release's own app/
-  const frontend = appBundle(process.env.ARENA_APP_DIR || fileURLToPath(new URL('../../../app/', import.meta.url)));
+  const appDirPath = process.env.ARENA_APP_DIR || fileURLToPath(new URL('../../../app/', import.meta.url));
+  const frontend = appBundle(appDirPath);
+  // THE RELEASE'S SIGNED SUMS, AS THIS NODE HOLDS THEM (kanban #3996, spec §24C.2): the SHA256SUMS and SHA256SUMS.sigs its update checked
+  // (releases/.sums-<base>, .sigs-<base>, release-publishers.js), else the ones placed in its app directory (a checkout, app_dir) - read as
+  // bytes and served as they are: whoever checks verifies the signatures himself
+  const releaseSumsHere = async () => {
+    try {
+      const pubs = await import('../../arena-installer/src/release-publishers.js');
+      const rootDir = fileURLToPath(new URL('../../../', import.meta.url)).replace(/[\\/]+$/, '');
+      const r = pubs.readReleaseSums(dirnamePath(rootDir), basenamePath(rootDir));
+      if (r.sums) return { sums: r.sums, sigs: r.sigs, publisher: r.publisher, from: 'update' };
+    } catch { /* a seat tree without the installer */ }
+    let sums = null, sigs = null;
+    try { sums = readFileSync(joinPath(appDirPath, 'SHA256SUMS')); } catch { return { sums: null, sigs: null, publisher: null, from: null }; }
+    try { sigs = readFileSync(joinPath(appDirPath, 'SHA256SUMS.sigs'), 'utf8'); } catch { sigs = null; }
+    return { sums, sigs, publisher: null, from: 'app_dir' };
+  };
   // THE ASSETS OF THE GAMES THIS NODE HOSTS (kanban #3975, hosted-client.js): GET /asset/<sha256>
   const hostedAssets = assetIndex(() => hosted.values());
   // THE HOSTING TEST'S DOORS (kanban #3976, hosting-doors.js): GET /hosting/ready (signed: this node serves the round's client now) and GET
@@ -10595,9 +10611,53 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const rootDir = fileURLToPath(new URL('../../../', import.meta.url)).replace(/[\\/]+$/, '');
           mark = pubs.readPublisherMark(dirnamePath(rootDir), basenamePath(rootDir));
         } catch { /* a seat tree without the installer */ }
+        // kanban #3996: the sums this node serves at /release/sums named by their hash when no update marked them (a checkout, app_dir)
+        if (!mark.sums) { const rs = await releaseSumsHere(); if (rs.sums) mark = { publisher: mark.publisher, sums: createHash('sha256').update(rs.sums).digest('hex') }; }
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         const ab = frontend.held();   // kanban #3969: the bundle id of the frontend this node holds (§24C.2), null without one
         return res.end(JSON.stringify({ node: toHex(round.pubkey), version: r.version, commit: r.commit, publisher: mark.publisher, sums: mark.sums, bundle: ab.ok ? ab.bundle : null }));
+      }
+      // THE RELEASE'S SHA256SUMS AND ITS SIGNATURES (kanban #3996, spec §24C.2): byte for byte, so a node's address alone is enough to check
+      // it - PAGE-SHA256SUMS and PAGE-POINTER are lines of these sums, the publisher's threshold signs them (§27A.10)
+      if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/release/sums' || url.pathname === '/release/sums.sigs')) {
+        const rs = await releaseSumsHere();
+        const body = url.pathname === '/release/sums' ? rs.sums : (rs.sigs ? Buffer.from(rs.sigs, 'utf8') : null);
+        if (!body) return text(res, 404, rs.sums ? 'this node holds no SHA256SUMS.sigs for the release it runs' : 'this node holds no SHA256SUMS for the release it runs (it was not installed by a checked update, and its app directory has none)');
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-length': body.length, 'cache-control': 'public, max-age=300, no-transform', ...CORS });
+        return res.end(req.method === 'HEAD' ? undefined : body);
+      }
+      // THE SIGNED POINTER TO THE LOGIN PAGE (kanban #3996, spec §24C.4, §24C.5): the PAGE-POINTER of the release this node runs, when it is
+      // of the publisher asked for, names the bundle this node holds, and is a line of the sums served beside it - never a pointer of its own
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/release/pointer') {
+        const want = String(url.searchParams.get('publisher') || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(want)) return text(res, 400, 'GET /release/pointer?publisher=<publisher id, 64 hex>');
+        let bytes, p;
+        try { bytes = readFileSync(joinPath(appDirPath, PAGE_POINTER_FILE)); p = parsePagePointer(bytes); }
+        catch (e) { return text(res, 404, e && e.code === 'ENOENT' ? 'this node holds no PAGE-POINTER for the release it runs' : `this node's PAGE-POINTER is not one: ${e.message}`); }
+        if (p.publisher !== want) return text(res, 404, `this node runs a release of publisher ${p.publisher.slice(0, 16)}, not ${want.slice(0, 16)}`);
+        const ab = frontend.held();
+        if (!ab.ok || ab.bundle !== p.bundle) return text(res, 503, `this node's PAGE-POINTER names bundle ${p.bundle.slice(0, 16)}, not the one it holds: not served`);
+        const rs = await releaseSumsHere();
+        const h = createHash('sha256').update(bytes).digest('hex');
+        if (!rs.sums || sumsLine(rs.sums, PAGE_POINTER_FILE) !== h) return text(res, 503, 'this node\'s PAGE-POINTER is not a line of the SHA256SUMS it serves: not served');
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-length': bytes.length, 'cache-control': 'public, max-age=300, no-transform',
+          'x-arena-sums': '/release/sums', 'x-arena-sums-sigs': '/release/sums.sigs', ...CORS });
+        return res.end(req.method === 'HEAD' ? undefined : bytes);
+      }
+      // WHAT DIFFERS PER NODE, AS DATA (kanban #3996, spec §24C.2): the one unlisted file beside the bundle - read by a page as data, never
+      // run, in no list. Who runs this node (its operator id as advertised, the name arena.conf gives it), its address, and which copy of
+      // the checker (verify.html#check, §24C.3 (A)) its page embeds
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/app-config.json') {
+        const ab = frontend.held();
+        const str = (v, n) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : null);
+        const checker = str(process.env.ARENA_CHECKER_URL, 512);
+        let checkerOk = null;
+        try { checkerOk = checker && new URL(checker).protocol === 'https:' ? checker : null; } catch { checkerOk = null; }
+        const body = Buffer.from(JSON.stringify({ format: 'arena-app-config/1', node: toHex(round.pubkey), version: releaseHere().version, bundle: ab.ok ? ab.bundle : null,
+          endpoint: publicEndpoint || (ownAdvert && ownAdvert.endpoint) || null, operator_id: (ownAdvert && str(ownAdvert.operatorId, 128)) || null,
+          operator_name: str(process.env.ARENA_OPERATOR_NAME, 64), checker: checkerOk }));
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': body.length, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...CORS });
+        return res.end(req.method === 'HEAD' ? undefined : body);
       }
       // THE FRONTEND'S HASH LIST (kanban #3969, spec §24C.2): the PAGE-SHA256SUMS of the bundle this node holds, byte for byte
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/release/page-hashes') {

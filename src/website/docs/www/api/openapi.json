@@ -372,6 +372,42 @@
     }
    }
   },
+  "/app-config.json": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "What differs per node, as data",
+    "description": "The one unlisted data file beside the bundle (spec \u00a724C.2, kanban #3996): {format: arena-app-config/1, node, version, bundle, endpoint, operator_id, operator_name, checker}. Read by a page as data and never run; operator_name and checker (the https copy of verify.html#check its page embeds) come from arena.conf operator_name= and checker_url=.\n\nAccess: none\n\nReturns: 200 JSON {format, node, version, bundle, endpoint, operator_id, operator_name, checker}\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_app_config_json",
+    "responses": {
+     "200": {
+      "description": "The node's data.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   }
+  },
+  "/app/": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "The page bundle this node holds",
+    "description": "GET /app/ names the frontend bundle this node holds (spec \u00a724C.2, kanban #3969): {format, node, version, bundle, files, csp, hashes, base}. GET /app/<bundle id>/<path> serves a listed file, its bytes checked against its line, with the list's csp header and cache-control no-transform; an HTML file as an attachment (the page is never opened at a node).\n\nAccess: none\n\nReturns: 200 JSON {format, node, version, bundle, files, csp, hashes, base}\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_app",
+    "responses": {
+     "200": {
+      "description": "The bundle; or a listed file's bytes.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   }
+  },
   "/attestation-word": {
    "get": {
     "tags": [
@@ -1162,6 +1198,24 @@
       "description": "Malformed id or request.",
       "content": {
        "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/bootstrap": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "Census endpoints as hints",
+    "description": "This node's census endpoints as hints (spec \u00a725A.3, kanban #3969): at most 64, newest advertisements first, one per node. Hints only: a client checks what it reads.\n\nAccess: none\n\nReturns: 200 JSON {format, nodes}\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_bootstrap",
+    "responses": {
+     "200": {
+      "description": "{format: arena-bootstrap/1, nodes: [{node, endpoint, height, announced?}]}.",
+      "content": {
+       "application/json": {}
       }
      }
     }
@@ -11459,6 +11513,89 @@
     }
    }
   },
+  "/release/latest.json": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "The followed publisher's signed offer",
+    "description": "The latest.json (and /release/latest.json.sig) of the publisher this node follows, byte for byte, only once verified (spec \u00a725A.6, \u00a727A.10, kanban #3969). An offer, not an authority: the release's own signatures decide.\n\nAccess: none\n\nReturns: 200 JSON\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_release_latest_json",
+    "responses": {
+     "200": {
+      "description": "latest.json as signed.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   }
+  },
+  "/release/latest.json.sig": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "The followed publisher's offer signature",
+    "description": "latest.json.sig beside /release/latest.json (kanban #3969): the base64 signature of the offer, served only once verified.\n\nAccess: none\n\nReturns: 200 text/plain\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_release_latest_json_sig",
+    "responses": {
+     "200": {
+      "description": "latest.json.sig.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/release/page-hashes": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "The page bundle's hash list",
+    "description": "PAGE-SHA256SUMS of the frontend bundle this node holds (spec \u00a724C.2, kanban #3969/#3996): \"arena-page-hashes/1\", \"csp <header>\", then \"<sha256>  <size>  <path>\" per file sorted by path. Its SHA-256 is the bundle id.\n\nAccess: none\n\nReturns: 200 text/plain\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_release_page_hashes",
+    "responses": {
+     "200": {
+      "description": "PAGE-SHA256SUMS.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/release/pointer": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "The signed pointer to the login page",
+    "description": "PAGE-POINTER of the release this node runs (spec \u00a724C.4, \u00a724C.5, kanban #3996): publisher, version, seq, the places (the first the main place), the directory's IPFS CID and the bundle id. Served only for the publisher asked, when it names the bundle the node holds and is a line of the SHA256SUMS at /release/sums (else 404/503). Its authority is the publisher's signatures of those sums, nothing else.\n\nAccess: none\n\nReturns: 200 text/plain\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_release_pointer",
+    "parameters": [
+     {
+      "name": "publisher",
+      "in": "query",
+      "required": true,
+      "description": "the publisher id, 64 hex",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "PAGE-POINTER.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
   "/release/running": {
    "get": {
     "tags": [
@@ -11472,6 +11609,42 @@
       "description": "{node, version, commit, publisher (publisher id or null), sums (SHA-256 of SHA256SUMS or null), bundle (null)}.",
       "content": {
        "application/json": {}
+      }
+     }
+    }
+   }
+  },
+  "/release/sums": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "The release's SHA256SUMS",
+    "description": "The SHA256SUMS of the release this node runs, byte for byte (spec \u00a724C.2, kanban #3996): the file the publisher's threshold signs; PAGE-SHA256SUMS and PAGE-POINTER are lines of it. Kept by the update that checked it, else the one placed in the node's app directory. 404 when the node holds none.\n\nAccess: none\n\nReturns: 200 text/plain\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_release_sums",
+    "responses": {
+     "200": {
+      "description": "SHA256SUMS, as signed.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/release/sums.sigs": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "The signatures of SHA256SUMS",
+    "description": "SHA256SUMS.sigs of the release this node runs (spec \u00a724C.2, kanban #3996): one line per key, \"<public key hex> <signature base64>\". Verify them against a publisher key set you trust (\u00a727A.10); the node's word decides nothing.\n\nAccess: none\n\nReturns: 200 text/plain\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "operationId": "get_release_sums_sigs",
+    "responses": {
+     "200": {
+      "description": "SHA256SUMS.sigs.",
+      "content": {
+       "text/plain": {}
       }
      }
     }
