@@ -136,7 +136,8 @@ function runTicksIn(core, s) {
 }
 
 // `hashTicks` [tick]: the run's state hash at each, clamped to the run - min(t, its last tick) (kanban #1383, an AUDIT's tick hash)
-export function replay(transcript, entry, { core, seedWord, roundRandomness, marks = [], pictures = [], hashTicks = [] } = {}) {
+// `level` (kanban #3987): the round's level for a core that plays one (Orange Pill Run: { candles, seed }), else the core's own `level`
+export function replay(transcript, entry, { core, seedWord, roundRandomness, marks = [], pictures = [], hashTicks = [], level } = {}) {
   const box = sandboxOf(core);
   if (!box.ok) return { ok: false, why: box.why };
   const s = box.s;
@@ -203,6 +204,7 @@ export function replay(transcript, entry, { core, seedWord, roundRandomness, mar
   try {
     ran = s.call('replay', {
       seedWord, config: core.config, runTicks: runTicksForEntry(start, runTicks), start, ...(unl.unlocks.length ? { items: unl.unlocks } : {}), slot: slotOf(entry, core),
+      ...((level ?? core.level) != null ? { level: level ?? core.level } : {}),
       words: ticks.map((t) => t.words),
       events: { liquidations: transcript.liquidations, loads: transcript.loads, samples: transcript.samples, tapes: transcript.tapes },
       marks: marks.map((m) => [m.tick, hex(m.stateHash)]), pictures, ...(hashTicks.length ? { hashAt: hashTicks } : {}),
@@ -222,6 +224,8 @@ export function replay(transcript, entry, { core, seedWord, roundRandomness, mar
     // name, and a zeroed picture would be a truck somewhere it never was.
     pictures: pictures.map((at) => taken.get(at)).filter(Boolean),
     score: ran.score,
+    // the core's bot score, when it reads one from the run (kanban #3987, §25A.8)
+    ...(ran.bot !== undefined ? { bot: ran.bot } : {}),
     ticks: ticks.length,
     liquidations: events.count.liquidations,
     loads: events.count.loads,
@@ -276,7 +280,7 @@ export function replayInWorker(transcript, entry, options = {}) {
     const worker = new Worker(new URL(import.meta.url), {
       workerData: { blwpReplay: true, transcript, entry, source: source || null, options: rest,
         core: { hash: core.hash, url: core.url, root: core.root ? String(core.root) : undefined, sourceHash: core.sourceHash,
-          name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null,
+          name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null, ...(core.level != null ? { level: core.level } : {}),
           // AND THE GAME'S ITEM CATALOGUE (measured live 2026-10-16 05:50Z: every committee seat held the truck entry
           // 3de8e94c "plays with item "large-truck", which the round's game does not sell" - the worker's core lost `items` here)
           ...(core.items ? { items: { ...core.items } } : {}) } },

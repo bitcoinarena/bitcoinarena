@@ -5,9 +5,14 @@
 import { T, ROWS, VH, STEP, GRAV, JUMP_V, CUT_V, ACC, MAXFALL, PW, PH, TIME_LIMIT, DEATH_PENALTY, RESPAWN_GRACE, C0, TILE, isSolid, COL, PW_INFO, PW_ORDER, fmtUsd, rulesOf } from "./constants.js";
 import { sinRad, hypotD } from "./trig.js";
 
+// a deep copy of a level: plain objects, arrays and typed arrays, which is all a level holds (kanban #3987: structuredClone is the host's,
+// not the language's - the nodes' sandbox, where this file runs as the game's core, has none)
+const copyOf = (v) => Array.isArray(v) ? v.map(copyOf) : ArrayBuffer.isView(v) ? v.slice()
+  : v !== null && typeof v === "object" ? Object.fromEntries(Object.keys(v).map((k) => [k, copyOf(v[k])])) : v;
+
 // a fresh world on its own copy of the level (the level object is never changed, so one L serves many runs)
 export function newWorld(L) {
-  const Lw = structuredClone(L);
+  const Lw = copyOf(L);
   return { L: Lw, R: rulesOf(Lw.version || "opr-1"), f: 0, done: false, time: 0, penalty: 0, rugs: new Map(), rugGone: [], fx: [], bills: [], qHits: 0, qN: 0,
     p: { x: 3 * T, y: 12 * T - PH, vx: 0, vy: 0, ground: false, coyote: 0, buffer: 0, facing: 1, hurtT: 0, shield: false, boost: 0, pw: { pill: 0, diamond: 0, laser: 0, magnet: 0, moon: 0 }, cp: 0, anim: 0, prevJump: false, landT: 0, dying: 0, fell: false, why: "", cause: "", dj: false },
     stats: { coins: 0, blocks: 0, stomps: 0, hits: 0, high: false, finished: false, printers: 0, powers: 0 } };
