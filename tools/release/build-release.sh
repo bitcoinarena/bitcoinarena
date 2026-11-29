@@ -60,6 +60,10 @@ fetch() { # url sha file [fallback url]
 git -C "$ROOT" archive "$REF" LICENSE apps.lock.json apps.files.json packages/arena-installer packages/arena-node packages/arena-protocol packages/arena-client/src packages/arena-web/dist \
   packages/arena-sdk packages/node_modules/arena-sdk packages/arena-donor/src/manifest-sign.js packages/arena-attestor/package.json packages/arena-attestor/src \
   | tar -x -C "$STAGE"
+# THE FRONTEND BUNDLE (kanban #3996, spec §24C.2): tools/release/page-bundle.mjs <out> --version <version> --ref <commit> wrote <out>/app
+# (PAGE-SHA256SUMS, the files it lists, PAGE-POINTER) and set their lines in <out>/SHA256SUMS; every archive carries it as app/, which the
+# node serves at /app/<bundle id>/ (arena.conf app_dir names another). Without it the archive has none and the node says so at GET /app/.
+if [ -f "$OUT/app/PAGE-SHA256SUMS" ]; then cp -R "$OUT/app" "$STAGE/app"; else echo "no $OUT/app/PAGE-SHA256SUMS: this archive carries no frontend bundle (tools/release/page-bundle.mjs)" >&2; fi
 # THE TWO PIN FILES READ AS A NODE READS THEM (kanban #806: v2026.1.9.18 shipped Next Block at 2d75dadb in apps.lock.json and at 5c19be53 in
 # apps.files.json, and every fresh install stopped at "the release's app pins do not read"): no release is built from pins that disagree
 PIN_MOD="$STAGE/packages/arena-node/src/app-fetch.js" PIN_AT="$STAGE" node --input-type=module \

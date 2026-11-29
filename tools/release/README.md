@@ -102,6 +102,40 @@ first install asks (neither answer preselected; headless `--trust-publisher <str
 the list keeps updating from Bitcoin Arena's set as before and is asked once on its owner page. `GET /release/running` answers
 `{ version, publisher, sums }`. `advertise_up_to=<version>` in `arena.conf` holds back the protocol versions the node lists.
 
+## The frontend bundle: PAGE-SHA256SUMS and PAGE-POINTER (kanban #3996, spec §24C.2, §24C.4, §24C.5)
+
+Every release carries its page as one directory - the login and lobby page with everything it loads, Next Block's pinned WebGL client
+included - and a signed list of it. One command builds it from the release's source tag, before the archives:
+
+    node tools/release/page-bundle.mjs <out> --version <version> --ref v<version> \
+         --publisher <publisher id> --seq <n> --place https://<main place>/ [--place https://<another place>/]
+
+It takes the commit's tracked files (`git archive`), the apps at the commits `apps.lock.json` pins (each file checked against
+`apps.files.json`), the WebGL client as `src/arena-ui/apps/nextblock.webgl-pin.json` pins it (downloaded from the app's release, each file
+checked), refuses a page whose `arena-client.js`, `blwp-core.js` or `arena-curve.js` is not the build of the commit's source (the curve is
+checked when `packages/arena-client` has its `npm ci`), and assembles the page with `tools/build-arena-page.mjs` (UI number = version). Then:
+
+- `<out>/app/` - the bundle: the listed files, plus `PAGE-SHA256SUMS` and `PAGE-POINTER`. `build-release.sh` puts it into every archive as
+  `app/`; the node serves it at `/app/<bundle id>/` (`app_dir=` in `arena.conf` names another).
+- `<out>/PAGE-SHA256SUMS` - `arena-page-hashes/1`, `csp <the Content-Security-Policy the bundle is served with>`, then
+  `<sha256>  <size>  <path>` per file, sorted by path. The **bundle id** is its SHA-256. The csp names every inline script, event handler,
+  `<style>` and style attribute of the bundle's HTML by hash.
+- `<out>/PAGE-POINTER` - `arena-page-pointer/1`, `publisher <id>`, `version <version>`, `seq <n, one higher every release>`,
+  `place <https address>` (one or more, the first is the main place), `cid <the directory's CIDv1>`, `bundle <bundle id>`. The cid is what
+  `ipfs add -r --cid-version=1 <out>/app-without-the-two-files` gives (`tools/release/unixfs-cid.mjs`, held to kubo by a test).
+- `<out>/SHA256SUMS` - their two lines set. So the publisher's 2-of-3 signatures of `SHA256SUMS` cover the list and the pointer: no new
+  signature, no new key. Sign after the archives are built, as above.
+
+The same tag gives the same `PAGE-SHA256SUMS` on any machine (no time, host, user or path in a file); a release whose bundle does not
+rebuild to its list is not a release. No operator bytes are in a listed file: what differs per node is its unlisted `/app-config.json`
+(`operator_name=` and `checker_url=` in `arena.conf`).
+
+What a node answers for the release it runs: `GET /release/running` (`{ version, publisher, sums, bundle }`), `GET /release/sums` and
+`/release/sums.sigs` (kept by the update that checked them), `GET /release/page-hashes`, `GET /release/pointer?publisher=<id>` (only a
+pointer of that publisher, naming the bundle the node holds, that is a line of the sums it serves), `GET /app/<bundle id>/<path>` and
+`GET /app-config.json`. The check by anyone: verify `sums.sigs` against a publisher key set you trust, find the hashes of
+`PAGE-SHA256SUMS` and `PAGE-POINTER` in the sums, fetch every listed path and compare size, SHA-256 and the csp header.
+
 ## Verify a release
 
 1. Check out the release's commit (the tag `v<version>` points at it).
