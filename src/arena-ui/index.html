@@ -8815,6 +8815,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       console.log('[arena] #3265 orange pill run: its client in a frame, the identity ' + (walletSeed() ? 'here' : 'being made'));
       return new Promise(() => {});   // the node games' lobby is not read for this game
     };
+    function unknownGameNamed(named) {
+      console.log('[arena] the link names a game no node lists: ' + String(named).slice(0, 64) + ' - the games screen instead');
+      try { const q = new URLSearchParams(location.search.replace(/^\?/, '')); q.delete('game'); const qs = q.toString();
+        history.replaceState(history.state, '', location.pathname + (qs ? '?' + qs : '') + location.hash); } catch (e) { /* the address keeps the name */ }
+      const st = document.getElementById('stage'); if (st && window.ArenaText) window.ArenaText.say(st, '');
+      document.title = 'Bitcoin Arena';
+      const why = document.querySelector('#arena-games .why');
+      if (why && window.ArenaText) window.ArenaText.say(why, 'No game called "' + String(named).slice(0, 64) + '" is on the nodes - choose one below.');
+    }
+    window.ARENA_UNKNOWN_GAME = unknownGameNamed;
     async function chooseTheGame(nodes) {
       if (window.ARENA_OPR_PAGE) return window.ARENA_OPR_START();
       if (!ARENACLIENT.fetchGames) return null;
@@ -8884,6 +8894,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             history.replaceState(history.state, '', location.pathname + '?' + q.toString() + location.hash); } catch (e) { /* the address keeps the old id */ }
         }
       }
+      // A LINK NAMING NO GAME OF THE NODES SAYS SO (kanban #4013, feedback #617: ?game=orange-pill - not the Orange Pill Run's orange-pill-run - sat on
+      // "Looking for the game's nodes (try 2 of 8)", then the games screen came up with no word, the address still naming the game and the stage
+      // still on "Found the game's nodes ... loading the game"): the screen says which name it did not find, the address drops it, the title is the Arena's
+      if (named && !game) unknownGameNamed(named);
       if (!game && tiles.length === 1) game = tiles[0];
       if (!game && tiles.length > 1) {
         const el = document.getElementById('arena-games');
