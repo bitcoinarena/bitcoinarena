@@ -567,7 +567,7 @@ export function openFeedbackStore(path = ':memory:') {
   const claim = (k1, invoice, opts = {}) => claimFor(k1, invoice, opts, null);
   // THE PAYER IS WRITTEN WITH THE PAYMENT (kanban #2177, #1489 a44-refute-76): `payer` names the wallet that pays (the faucet: network, node key, lnddir,
   // rpcserver); settle() then asks only that wallet about it - another wallet on the same network never saw the payment and answers "not initiated"
-  async function claimFor(k1, invoice, { decode, pay, network = null, payer = null, nowMs = Date.now() } = {}, address = null) {
+  async function claimFor(k1, invoice, { decode, pay, network = null, payer = null, nowMs = Date.now(), deferPay = false, onFailed = null } = {}, address = null) {
     const w = rewardOf.get(String(k1));
     if (!w) return { status: 'ERROR', reason: 'no such reward' };
     if (!onNetwork(w, network)) return { status: 'ERROR', reason: otherNetwork(w) };   // kanban #1784
@@ -593,12 +593,21 @@ export function openFeedbackStore(path = ':memory:') {
     catch { return { status: 'ERROR', reason: 'that invoice was used for another reward: make a new invoice' }; }
     if (took.changes !== 1) { const now = rewardOf.get(w.k1);
       return { status: 'ERROR', reason: now && now.state === 'open' && now.amount_sats !== w.amount_sats ? `the reward changed: scan the link again (it is now ${now.amount_sats} sat)` : 'this reward is being paid' }; }
-    let p;
-    try { p = await pay(String(invoice), d.amountSats); } catch (e) { p = { ok: false, why: e.message }; }   // the amount bounds the routing fee (kanban #1450)
-    if (p && p.ok) { paidNow(w, p.paymentHash || d.paymentHash, nowMs); return { status: 'OK' }; }
-    if (p && p.failed) { db.prepare("UPDATE rewards SET state = 'open', address = NULL, why = ? WHERE k1 = ? AND state = 'paying' AND payment_hash IS ?").run(String(p.why || 'the payment failed'), w.k1, d.paymentHash || null); return { status: 'ERROR', reason: 'the payment failed: try again' }; }   // only its own payment (kanban #1571); the address goes with it (kanban #1575)
-    db.prepare("UPDATE rewards SET why = ? WHERE k1 = ?").run(String((p && p.why) || 'the payment\'s outcome is not known yet'), w.k1);
-    return { status: 'ERROR', reason: 'the payment is not settled yet: it is checked again, do not claim twice' };
+    // BOOKED IN THE QUEUE, PAID OUTSIDE IT (kanban #3942, audit faucet a9-1-1; same split as #3299): once the open->paying compare-and-set commits,
+    // no other claim can take this reward or this hash, so deferPay lets the caller release oneBounty() before running payinvoice (up to 75 s).
+    const runPay = async () => {
+      let p;
+      try { p = await pay(String(invoice), d.amountSats); } catch (e) { p = { ok: false, why: e.message }; }   // the amount bounds the routing fee (kanban #1450)
+      if (p && p.ok) { paidNow(w, p.paymentHash || d.paymentHash, nowMs); return { status: 'OK' }; }
+      if (p && p.failed) {
+        db.prepare("UPDATE rewards SET state = 'open', address = NULL, why = ? WHERE k1 = ? AND state = 'paying' AND payment_hash IS ?").run(String(p.why || 'the payment failed'), w.k1, d.paymentHash || null);   // only its own payment (kanban #1571); the address goes with it (kanban #1575)
+        if (typeof onFailed === 'function') try { onFailed(w.k1, p); } catch { /* caller cooldown hook */ }
+        return { status: 'ERROR', reason: 'the payment failed: try again' };
+      }
+      db.prepare("UPDATE rewards SET why = ? WHERE k1 = ?").run(String((p && p.why) || 'the payment\'s outcome is not known yet'), w.k1);
+      return { status: 'ERROR', reason: 'the payment is not settled yet: it is checked again, do not claim twice' };
+    };
+    return deferPay ? { pay: runPay } : runPay();
   }
   // `onHash` (kanban #1571): settle() marks paid only the payment it asked about - the row must still be paying under that hash
   // ... and the reward's paid, the report's paid and its log line commit together (kanban #1984)
@@ -693,7 +702,7 @@ export function openFeedbackStore(path = ':memory:') {
    * takes), and that invoice goes through claim() - the same compare-and-set, the same payer, the same "an unknown outcome stays paying". `invoiceFor(address,
    * sats, comment)` -> { ok, invoice } | { ok: false, why }. Answers { ok, status } or { ok: false, why }.
    */
-  async function payToAddress(k1, { invoiceFor, decode, pay, network = null, payer = null, nowMs = Date.now() } = {}) {
+  async function payToAddress(k1, { invoiceFor, decode, pay, network = null, payer = null, nowMs = Date.now(), deferPay = false, onFailed = null } = {}) {
     const w = rewardOf.get(String(k1));
     if (!w) return { ok: false, why: 'no such reward' };
     if (!onNetwork(w, network)) return { ok: false, why: otherNetwork(w) };   // kanban #1784
@@ -703,8 +712,10 @@ export function openFeedbackStore(path = ':memory:') {
     if (!address) return { ok: false, why: 'the report names no Lightning address: send its withdraw link instead' };
     let inv; try { inv = await invoiceFor(address, w.amount_sats, w.comment || ''); } catch (e) { inv = { ok: false, why: e.message }; }
     if (!inv || !inv.ok) return { ok: false, why: `the address gave no invoice: ${(inv && inv.why) || 'no answer'}` };
-    const r = await claimFor(w.k1, inv.invoice, { decode, pay, network, payer, nowMs }, address);   // the address is written with its invoice's paying CAS (kanban #1575)
-    return r.status === 'OK' ? { ok: true, status: 'paid', address, reward: rewardRow(rewardOf.get(w.k1)) } : { ok: false, why: r.reason, address, reward: rewardRow(rewardOf.get(w.k1)) };
+    const r = await claimFor(w.k1, inv.invoice, { decode, pay, network, payer, nowMs, deferPay, onFailed }, address);   // the address is written with its invoice's paying CAS (kanban #1575)
+    const finish = (out) => (out.status === 'OK' ? { ok: true, status: 'paid', address, reward: rewardRow(rewardOf.get(w.k1)) } : { ok: false, why: out.reason, address, reward: rewardRow(rewardOf.get(w.k1)) });
+    if (deferPay && r && typeof r.pay === 'function') return { pay: async () => finish(await r.pay()) };
+    return finish(r);
   }
   const rewards = ({ pubkey = null } = {}) => (pubkey ? db.prepare('SELECT * FROM rewards WHERE pubkey = ? ORDER BY created_ms DESC').all(String(pubkey))
     : db.prepare('SELECT * FROM rewards ORDER BY created_ms DESC').all()).map(rewardRow);
