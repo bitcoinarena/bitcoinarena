@@ -25,6 +25,10 @@ import { H2H_REVEAL_HOLD_MS } from '../src/server.js';
 
 const START_DEADLINE = 300, BLOCK_TICKS = 600;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
+// THE SEATS ARE BUILT BEFORE THE ROUND OPENS (kanban #4022): the round is dated from before lockRound builds its seats and runs their DKG, which
+// takes 3-4 s for three seats and more for seven on a slower machine - with 4 s of lead the entries closed before the players' handouts reached
+// them (409 "handout refused"). The clock is skipped to the close after the plays, so a longer lead costs no real time
+const SETUP_LEAD_MS = 20000;
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE };
 const ROCK = 0, SCISSORS = 2;
 const keypair = () => { const secret = new Uint8Array(randomBytes(32)); return { secret, key: schnorr.getPublicKey(secret) }; };
@@ -40,7 +44,7 @@ const proof = (identity, rid, eid) => ({ key: toHex(identity.key), sig: toHex(sc
 test('#1489 sm3-h2h-1: a seat that missed a player\'s name record books his head-to-head entry to no identity, while the other seat books it to his', { timeout: 110000 }, async () => {
   // kanban #2659: THREE SEATS. A missed name record is carried only when at least two peers serve it (one seat alone could serve a record its
   // player signed after the close with a backdated atMs - wf1489-r1-h2h-4); in two seats the one peer is that one seat, so the carry needs a third
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, n: 3, endMs: testNow() + SPAN_MS + 4000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, n: 3, endMs: testNow() + SPAN_MS + SETUP_LEAD_MS });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
     const ALICE = keypair(), BOB = keypair();
