@@ -11,11 +11,15 @@
 // whose window ended (the period before its entry close) gets this attestor's word once - signed or "signs nothing" -
 // served at GET /attestation?round=; the other attestors' words are pulled, and with the threshold of signatures over one
 // body the attestation goes to every seat (POST /outcome), again until each seat holds it. One line per event in the log.
+//   --seats / --nodes: where it STARTS (kanban #3971, spec §25A.5) - any nodes, trusted for nothing. The seats of each round are taken from
+//   the round's own census (src/seat-discovery.js: its committee built as a page builds it), and the census's nodes join the ones its
+//   rounds are listed from; --census-seats 0 keeps to the start list alone (the 1.9 daemon).
 //   --mode value: a SCALAR market's attestor (feature 8): it signs the value it observed - the 60 s average at the
 //   window's end, whole cents (the market's unit must be cents) - as a value attestation, and POST /outcome takes that kind too.
 import http from 'node:http';
 import { readFileSync, appendFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { readSources } from '../src/sources.js';
+import { seatDiscovery, pageCommitteeOf } from '../src/seat-discovery.js';
 import { attestorKey, attestWindow, attestValue, combine, wordToJson, wordFromJson, marketsToAttest, marketVersions, roundCloseOf } from '../src/attestor.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { decodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
@@ -31,7 +35,7 @@ const GAME = arg('game', 'btc-updown-15m');
 // seat hosts whose manifest names this attestor's key is attested too (marketsToAttest)
 const GAME_IDS = String(arg('game-id') || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
 const PERIOD_MS = BigInt(arg('period-ms', '900000'));
-const SEATS = String(arg('seats', '')).split(',').filter(Boolean);
+const START = [...new Set([...String(arg('seats', '')).split(','), ...String(arg('nodes', '')).split(',')].map((x) => x.trim().replace(/\/+$/, '')).filter(Boolean))];
 const PEERS = String(arg('peers', '')).split(',').filter(Boolean);
 const ATTESTORS = String(arg('attestors', '')).split(',').filter(Boolean);
 const THRESHOLD = Number(arg('threshold', '2'));
@@ -50,9 +54,13 @@ const KEEP_MS = Math.max(2 * 3600 * 1000, 24 * 3600 * 1000 + 3600 * 1000 + Numbe
 // kept in --samples-file (default: the log beside it, .samples), and read back at start, so a restart loses no window
 const SAMPLES_FILE = arg('samples-file', LOG ? `${LOG}.samples` : null);
 
+const CENSUS_SEATS = arg('census-seats', '1') !== '0';
 const log = (o) => { const line = JSON.stringify({ at: new Date().toISOString(), attestor: NAME, ...o }, (k, v) => (typeof v === 'bigint' ? String(v) : v)); console.log(line); if (LOG) appendFileSync(LOG, line + '\n'); };
 if (!ATTESTORS.includes(toHex(attestor.pubkey))) { log({ step: 'refused', why: `this key ${toHex(attestor.pubkey).slice(0, 16)} is not one of the market's attestors` }); process.exit(2); }
 
+// THE NODES AND EACH ROUND'S SEATS (kanban #3971): the start list, then what the rounds' checked censuses name
+const discovery = seatDiscovery({ start: START, committeeOf: CENSUS_SEATS ? pageCommitteeOf : async () => ({ ok: false, why: 'census seats are off (--census-seats 0)' }), log });
+const nodesNow = () => (CENSUS_SEATS ? discovery.nodes() : START);
 const samples = [];                    // { atMs, price } - this attestor's medians
 let samplesFromDisk = 0;
 if (SAMPLES_FILE && existsSync(SAMPLES_FILE)) {
@@ -128,7 +136,7 @@ const readMarkets = async () => {
   const games = [];
   let read = 0;
   // every seat at once (kanban #1891): one seat that never answers costs one timeout, not one per seat after it
-  await Promise.all(SEATS.map(async (seat) => {
+  await Promise.all(nodesNow().map(async (seat) => {
     try {
       const r = await fetch(`${seat}/games`, { signal: AbortSignal.timeout(8000) });
       if (!r.ok) return;
@@ -175,7 +183,7 @@ const getJson = async (u, cap = ROUNDS_ANSWER_BYTES) => { const r = await fetch(
 const roundsOfGame = async () => {
   await readMarkets();
   const byId = new Map();              // round hex -> Map seat -> listed close
-  await Promise.all(SEATS.map(async (seat) => {
+  await Promise.all(nodesNow().map(async (seat) => {
     try {
       // THE NEXT 16 OF EACH SERIES, NOT EVERY ROUND (2026-10-12 "Bring down test-host CPU usage back to 12"):
       // the full listing every 5 s made a seat sign all its ~2,400 rows each 45 s window - 4,800 signatures a window, its
@@ -229,7 +237,7 @@ const contractFrom = async (seat, r) => {
   const bytes = new Uint8Array(await cappedBytes(x, CONTRACT_ANSWER_BYTES));   // kanban #2702
   let got = roundCloseOf({ id: r.id, contract: bytes, marketIds });
   if (!got.ok && got.seriesId) {
-    const t = await firstOf([seat, ...SEATS.filter((s) => s !== seat)], async (s2) => {
+    const t = await firstOf([seat, ...nodesNow().filter((s) => s !== seat)], async (s2) => {
       const y = await fetch(`${s2}/series-template?id=${got.seriesId}`, { signal: AbortSignal.timeout(8000) });
       if (!y.ok) return null;
       const k = roundCloseOf({ id: r.id, contract: bytes, seriesLine: (await cappedBytes(y, CONTRACT_ANSWER_BYTES)).toString('utf8'), marketIds });
@@ -240,7 +248,7 @@ const contractFrom = async (seat, r) => {
   if (!got.ok) { log({ step: 'contract not believed', round: r.id, seat, why: got.why }); return null; }
   const p = periods.get(got.gameId) || 0n;
   if (p > 0n && got.closeMs % p !== 0n) { log({ step: 'contract off the grid', round: r.id, seat, closeMs: got.closeMs, periodMs: p }); return null; }
-  return got;
+  return { ...got, bytes };
 };
 // the round's close: its contract's, else the one close every seat listing it agrees on, else none (signs nothing yet)
 const closeOfRound = async (r) => {
@@ -251,9 +259,9 @@ const closeOfRound = async (r) => {
   const due = [...r.listedBy.values()].some(({ close }) => nowMs >= close + BigInt(SAMPLE_MS));
   if (due && Date.now() - (closeTried.get(r.id) || 0) >= CONTRACT_RETRY_MS) {
     closeTried.set(r.id, Date.now());
-    const got = await firstOf([...r.listedBy.keys(), ...SEATS.filter((s) => !r.listedBy.has(s))], (seat) => contractFrom(seat, r));
+    const got = await firstOf([...r.listedBy.keys(), ...nodesNow().filter((s) => !r.listedBy.has(s))], (seat) => contractFrom(seat, r));
     if (got) {
-      closes.set(r.id, { closeMs: got.closeMs, gameId: got.gameId }); closeTried.delete(r.id);
+      closes.set(r.id, { closeMs: got.closeMs, gameId: got.gameId, bytes: got.bytes }); closeTried.delete(r.id);
       const liars = [...r.listedBy].filter(([, l]) => l.close !== got.closeMs || l.gameId !== got.gameId).map(([s]) => s);
       if (liars.length) log({ step: 'listed close is not the contract\'s', round: r.id, contract: got.closeMs, seats: liars });
       return { closeMs: got.closeMs, gameId: got.gameId, from: 'contract' };
@@ -264,11 +272,13 @@ const closeOfRound = async (r) => {
   if (pairs.length === 1) { const only = [...r.listedBy.values()][0]; return { closeMs: only.close, gameId: only.gameId, from: 'listing' }; }
   // SEATS DISAGREE (kanban #2647, audit #1489 r1-attest-1): one seat listing a shifted close made the round unsigned (VOID) - or, read
   // first, signed on its window. A (close, game) pair listed by more than half of ALL configured seats is the round's; else none
+  // THE CONFIGURED SEATS ONLY (kanban #3971): the nodes learned from censuses are any bonded nodes, so their listings get no vote here -
+  // the majority is of the start list, as in 1.9; a round whose contract is served is decided by its bytes alone
   const votes = new Map();
-  for (const l of r.listedBy.values()) { const k = `${l.close}/${l.gameId}`; votes.set(k, { n: (votes.get(k)?.n || 0) + 1, l }); }
-  const top = [...votes.values()].find((v) => v.n * 2 > SEATS.length);
-  if (!top) return { closeMs: null, why: `the seats list ${pairs.length} (close, game) pairs for it, none by a majority of the ${SEATS.length} seats, and none serves its contract` };
-  log({ step: 'listed close by majority', round: r.id, closeMs: top.l.close, seats: top.n, of: SEATS.length });
+  for (const [s, l] of r.listedBy) { if (!START.includes(s)) continue; const k = `${l.close}/${l.gameId}`; votes.set(k, { n: (votes.get(k)?.n || 0) + 1, l }); }
+  const top = [...votes.values()].find((v) => v.n * 2 > START.length);
+  if (!top) return { closeMs: null, why: `the seats list ${pairs.length} (close, game) pairs for it, none by a majority of the ${START.length} seats, and none serves its contract` };
+  log({ step: 'listed close by majority', round: r.id, closeMs: top.l.close, seats: top.n, of: START.length });
   return { closeMs: top.l.close, gameId: top.l.gameId, from: 'listing' };
 };
 
@@ -378,6 +388,13 @@ const handleRound = async (r) => {
   }
   const mine = words.get(r.id);
   if (!mine || mine.none) return;
+  // THE ROUND'S SEATS (kanban #3971, spec §25A.5): its drawn nodes by its checked census, beside the start list and every node listing it
+  // (a round whose committee is not built yet - or cannot be - goes where the 1.9 daemon sent it); the census is read once per round, in
+  // the background: a post never waits for it (a market's deadline, kanban #1787) - the drawn seats get it on the next tick
+  const known = closes.get(r.id);
+  const drawn = discovery.seatsOf(r.id) || [];
+  if (!discovery.seatsOf(r.id) && CENSUS_SEATS && known && known.bytes) discovery.learnRound(r.id, known.bytes).catch(() => null);
+  const SEATS = [...new Set([...drawn, ...START, ...r.listedBy.keys()])];
   const held = posted.get(r.id) || new Set();
   const absent = noRound.get(r.id) || new Map();
   if (SEATS.every((seat) => held.has(seat) || (absent.get(seat) || 0) > Date.now())) return;
@@ -428,6 +445,7 @@ http.createServer((req, res) => {
     const last = samples[samples.length - 1];
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ attestor: NAME, key: toHex(attestor.pubkey), sources: SOURCES, samples: samples.length, last: last ? { at: new Date(Number(last.atMs)).toISOString(), cents: String(last.price) } : null, words: words.size,
+      start: START, nodes: nodesNow(), censusSeats: CENSUS_SEATS,
       markets: { ids: [...marketIds], latest: versions.at(-1) || null, versions, readAt: marketsReadMs ? new Date(marketsReadMs).toISOString() : null } }));
   }
   res.writeHead(404); res.end();
@@ -436,7 +454,7 @@ http.createServer((req, res) => {
   // with exit 1 here, before the last guard above can swallow it - else it ran on with no /attestation and no /status, and its supervisor
   // never restarted it. The guard stays for what escapes a request handler.
   .on('error', (e) => { log({ step: 'http server failed, exiting', why: String((e && e.stack) || e).slice(0, 2000) }); process.exit(1); })
-  .listen(PORT, '0.0.0.0', () => log({ step: 'up', port: PORT, mode: MODE, key: toHex(attestor.pubkey), sources: SOURCES, gameIds: GAME_IDS, readingsFromDisk: samplesFromDisk, seats: SEATS, peers: PEERS }));
+  .listen(PORT, '0.0.0.0', () => log({ step: 'up', port: PORT, mode: MODE, key: toHex(attestor.pubkey), sources: SOURCES, gameIds: GAME_IDS, readingsFromDisk: samplesFromDisk, seats: START, censusSeats: CENSUS_SEATS, peers: PEERS }));
 
 await sample();
 setInterval(() => sample().catch((e) => log({ step: 'sample failed', why: e.message })), SAMPLE_MS);

@@ -20,8 +20,9 @@ export const CONF_KEYS = Object.freeze([
   ['roles', 'what the node does: verify, settlement, custody, liquidity'],
   ['instance', 'a second node on this machine: its name (bitcoinarena-<instance>, its services named apart)'],
   ['port_offset', 'a second node on this machine: added to every port'],
-  ['bitcoind_url', 'the chain: Bitcoin Core\'s RPC, or the chain bridge in Electrum mode'],
-  ['bitcoind_cookie', 'the chain\'s RPC cookie file'],
+  // kanban #3971 (spec §25A.6): a list, read in order with fall-through; the first is the operator's own Core (its wallet, its guardian)
+  ['bitcoind_url', 'the chain: Bitcoin Core\'s RPC, or the chain bridge in Electrum mode; several comma-separated, the own Core first: a source that does not answer is passed over for the next'],
+  ['bitcoind_cookie', 'the chain\'s RPC cookie file; one per bitcoind_url source in the same order, or one for all'],
   ['apps', 'the app plugins the seat loads'],
   ['plugins_dir', 'where installed plugins are kept'],
   ['donation_network', 'the network whose donation set the node pays'],
