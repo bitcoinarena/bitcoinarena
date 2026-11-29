@@ -48,15 +48,18 @@ export function newerVersion(a, b) {
 /**
  * The reader: read(ownVersion) answers { checkedMs, latest: { version, tag, release, commit, assets, download } | null, newer, why }. `verify(bytes, sigB64)`
  * checks the release key's signature (the installer's release-verify.js; a node without it offers nothing).
+ * THE RELEASE CHANNEL IS A LIST (kanban #3971, spec §25A.6: "the release's signed manifest from the site, from the source repository, and
+ * from any node's GET /release/latest.json - a release is taken on its signature, never on where it came from"): `url` the first source,
+ * `urls` more beside it (all read at once; the newest version among those that verify is taken, so one stale copy holds nothing back),
+ * and `more()` the sources asked only when none of those verified - other nodes' GET /release/latest.json, at most MORE_MOST of them.
  */
-export function latestReleaseReader({ url = latestUrlFrom().url, fetcher = fetch, verify, now = Date.now, ttlMs = TTL_MS } = {}) {
+export const MORE_MOST = 4;
+export function latestReleaseReader({ url = latestUrlFrom().url, urls = [], more = null, fetcher = fetch, verify, now = Date.now, ttlMs = TTL_MS } = {}) {
   let kept = null, pending = null;
-  const fetchOnce = async () => {
-    if (!url) return { latest: null, why: 'release checks are off on this node' };
-    if (!verify) return { latest: null, why: 'this node has no release verifier (run from a release)' };
+  const readOne = async (u) => {
     try {
-      const get = async (u) => { const r = await fetcher(u, { signal: AbortSignal.timeout(8000), cache: 'no-store' }); if (r.status !== 200) throw new Error(`${u} answered ${r.status}`); return Buffer.from(await r.arrayBuffer()); };
-      const [body, sig] = await Promise.all([get(url), get(`${url}.sig`)]);
+      const get = async (x) => { const r = await fetcher(x, { signal: AbortSignal.timeout(8000), cache: 'no-store' }); if (r.status !== 200) throw new Error(`${x} answered ${r.status}`); return Buffer.from(await r.arrayBuffer()); };
+      const [body, sig] = await Promise.all([get(u), get(`${u}.sig`)]);
       if (!verify(body, sig.toString('utf8'))) return { latest: null, why: 'the published newest release is not signed by the Arena release key' };
       const j = JSON.parse(body.toString('utf8'));
       // the assets' SHA-256 and where a node downloads them (auto update): both under the release key's signature
@@ -64,8 +67,29 @@ export function latestReleaseReader({ url = latestUrlFrom().url, fetcher = fetch
         assets: j.assets && typeof j.assets === 'object' ? j.assets : {}, download: j.download && typeof j.download === 'object' ? j.download : null }, why: null,
         // THE SIGNED BYTES THEMSELVES (kanban #3969, spec §25A.6): GET /release/latest.json hands them on as read, with their signature, so
         // anyone checks them against the publisher's keys; never anything this node did not verify
-        signed: { body, sig: sig.toString('utf8') } };
+        signed: { body, sig: sig.toString('utf8') }, from: u };
     } catch (e) { return { latest: null, why: `the newest release could not be read: ${e.message}` }; }
+  };
+  // the newest of the verified answers; none: the first source's why, with how many others failed
+  const best = (got) => {
+    const ok = got.filter((x) => x.latest);
+    if (ok.length) return ok.reduce((a, b) => (newerVersion(b.latest.version, a.latest.version) ? b : a));
+    return got.length > 1 ? { latest: null, why: `${got[0].why} (and ${got.length - 1} other source${got.length > 2 ? 's' : ''}: ${got.slice(1).map((x) => x.why).join('; ')})` } : got[0];
+  };
+  const fetchOnce = async () => {
+    if (!url) return { latest: null, why: 'release checks are off on this node' };
+    if (!verify) return { latest: null, why: 'this node has no release verifier (run from a release)' };
+    const first = [...new Set([url, ...urls].filter((x) => /^https?:\/\//.test(String(x || ''))))];
+    let got = best(await Promise.all(first.map(readOne)));
+    if (!got.latest && typeof more === 'function') {
+      let extra = [];
+      try { extra = [...new Set((await more()) || [])].filter((x) => /^https?:\/\//.test(String(x || '')) && !first.includes(x)).slice(0, MORE_MOST); } catch { extra = []; }
+      if (extra.length) {
+        const also = best(await Promise.all(extra.map(readOne)));
+        if (also.latest) got = also;
+      }
+    }
+    return got;
   };
   return {
     async read(ownVersion) {

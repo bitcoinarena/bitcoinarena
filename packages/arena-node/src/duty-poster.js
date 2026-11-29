@@ -773,24 +773,22 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
 export const DUTY_ESPLORA_TESTNET4 = 'https://mempool.space/testnet4/api,https://blockstream.info/testnet4/api';
 
 /**
- * A TRANSACTION SENT TO THE PUBLIC CHAIN BY ESPLORA (kanban #1126): POST /tx to each base in turn, `ms` each; a base that failed (no
- * answer, 5xx, 429) steps back for 10 min. -> { ok, status (0: no answer), text, base }. Never throws.
+ * A TRANSACTION SENT TO THE PUBLIC CHAIN BY ESPLORA (kanban #1126): POST /tx to the bases, `ms` each. -> { ok, status (0: no answer), text,
+ * base }. Never throws.
+ * TO EVERY BASE AT ONCE (kanban #3971, spec §25A.6 "broadcast goes to all"): each base is sent the transaction, whatever the others answer -
+ * a base that took it does not stand in for one that did not (one provider's mempool is no other provider's). The answer is the first base
+ * in order that took it, else the last refusal.
  */
-export function esploraSender({ bases, ms = 8000, fetchFn = fetch, now = Date.now }) {
-  const benched = new Map();
+export function esploraSender({ bases, ms = 8000, fetchFn = fetch }) {
   return async (hex) => {
-    const order = bases.slice().sort((a, b) => (benched.get(a) || 0) - (benched.get(b) || 0));
-    let last = { ok: false, status: 0, text: 'no Esplora base', base: null };
-    for (const base of order) {
+    if (!bases.length) return { ok: false, status: 0, text: 'no Esplora base', base: null };
+    const got = await Promise.all(bases.map(async (base) => {
       try {
         const r = await fetchFn(`${base}/tx`, { method: 'POST', body: String(hex), headers: { 'content-type': 'text/plain' }, signal: AbortSignal.timeout(ms) });
-        const text = await r.text();
-        if (r.status >= 500 || r.status === 429) { benched.set(base, now() + 600000); last = { ok: false, status: r.status, text, base }; continue; }
-        if ((benched.get(base) || 0) < now()) benched.delete(base);
-        return { ok: r.ok, status: r.status, text, base };
-      } catch (e) { benched.set(base, now() + 600000); last = { ok: false, status: 0, text: e.name === 'TimeoutError' ? `no answer in ${ms / 1000} s` : e.message, base }; }
-    }
-    return last;
+        return { ok: r.ok, status: r.status, text: await r.text(), base };
+      } catch (e) { return { ok: false, status: 0, text: e.name === 'TimeoutError' ? `no answer in ${ms / 1000} s` : e.message, base }; }
+    }));
+    return got.find((x) => x.ok) || got[got.length - 1];
   };
 }
 
