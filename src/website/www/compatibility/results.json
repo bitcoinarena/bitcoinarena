@@ -35,17 +35,20 @@
  },
  {
   "name": "Sidecar",
-  "version": "1.19.0",
+  "version": "1.19.2",
   "kind": "Browser extension",
-  "date": "2026-11-24",
+  "date": "2026-11-29",
   "testedBy": null,
   "how": "automatic",
   "url": "https://sidecar.top/",
   "platform": "Chrome, Firefox",
   "checks": {
-   "browser": "read wallet seed: page.waitForFunction: Error: your Nostr relays did not answer in time (wss://relay.bitcoinarena.io): try again in a moment (no new wallet is m"
+   "login": "ok",
+   "seed": "ok",
+   "decrypt": "ok",
+   "sign": "ok"
   },
-  "result": "problems"
+  "result": "works"
  },
  {
   "name": "Amber",
