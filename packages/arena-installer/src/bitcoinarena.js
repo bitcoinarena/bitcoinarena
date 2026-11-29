@@ -48,6 +48,9 @@ export const HELP = (name) => `${name}: your Bitcoin Arena node on this machine
   ${name} nodes [--json]            every Bitcoin Arena node on this machine: running or not, version, port, home
   ${name} add-nodes <n> [--ram]     set up <n> more nodes on this machine (testnet4), each with its own setup page
   ${name} sign-in-all               every node's owner page signed in, in this browser, at once; their links
+  ${name} sources [kind]            the outside services this node's setup reads, as lists (electrum, esplora, faucet)
+  ${name} sources add <kind> <entry> [--at <n>] | remove <kind> <entry> | set <kind> <entry>... | reset <kind>
+                                    edit one list; one address of the developers may be in it, never only theirs. Then: ${name} restart chain-bridge
   ${name} fallback [warp | tor | relay | auto | off]
                                     a peer this node cannot reach directly: other nodes relay it (relay, the default); warp / tor
                                     add a local Cloudflare WARP proxy (proxy mode only, never the full tunnel) or Tor after them
@@ -249,6 +252,34 @@ export async function main(args, { home, name = 'bitcoinarena', io = { out: (l) 
         io.out(`${b} unset. Takes effect at the next start: ${name} restart node`); return 0;
       }
       io.err(`${name} config [get <key> | set <key> <value> | unset <key> | file]`); return 2;
+    }
+    // THE SOURCE LISTS (kanban #3972, spec §25A.6): the chain bridge's and chain test's Electrum servers and block APIs and the faucets, in
+    // state.json `sources` - shown, or one list edited; the same rule as the setup page's (source-lists.js editSources)
+    case 'sources': {
+      const sl = await import('./source-lists.js');
+      const { nodeState } = await import('./state.js');
+      const st = nodeState(home);
+      const show = (only = null) => {
+        const s = st.read(), lists = sl.sourcesOf(s), own = (s && s.sources) || {};
+        for (const k of only ? [only] : sl.SOURCE_KINDS) {
+          io.out(`${k}${Array.isArray(own[k]) ? '' : ' (this release\'s list)'}:`);
+          lists[k].forEach((x, i) => io.out(`  ${i + 1}. ${x}${sl.isDevelopers(sl.hostOf(k, x)) ? '  (the developers\')' : ''}`));
+        }
+        if (!only || only !== 'faucet') { const ops = sl.chainOperators(s); io.out(`chain: ${ops.length} operator(s) besides the developers${ops.length ? ` (${ops.join(', ')})` : ''}${ops.length < 3 ? '; §25A.6 asks for three' : ''}`); }
+      };
+      if (!a || a === 'show' || sl.SOURCE_KINDS.includes(a)) {
+        const only = sl.SOURCE_KINDS.includes(a) ? a : sl.SOURCE_KINDS.includes(b) ? b : null;
+        show(only); return 0;
+      }
+      if (!['add', 'remove', 'set', 'reset'].includes(a)) { io.err(`${name} sources [kind] | add <kind> <entry> [--at <n>] | remove <kind> <entry> | set <kind> <entry>... | reset <kind>`); return 2; }
+      const words = [...rest]; let at = null;
+      const i = words.indexOf('--at'); if (i >= 0) { at = Number(words[i + 1]); words.splice(i, 2); if (!Number.isInteger(at) || at < 1) { io.err('--at <n>: a position from 1'); return 2; } }
+      let r = null;   // read and written inside the state lock (kanban #1178)
+      st.update((n) => { r = sl.editSources(n, { op: a, kind: b, entries: words, at }); return r.ok ? { sources: r.sources } : null; });
+      if (!r.ok) { io.err(r.why); return 2; }
+      show(r.kind);
+      io.out(r.kind === 'faucet' ? 'The setup page reads it at once.' : `The chain bridge takes it at its next start: ${name} restart chain-bridge (the chain test at once)`);
+      return 0;
     }
     // A FALLBACK EGRESS (kanban #3934): WARP in proxy mode or Tor set up, and arena.conf fallback_proxies pointed at it
     case 'fallback': {
