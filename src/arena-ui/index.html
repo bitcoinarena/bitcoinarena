@@ -2938,119 +2938,116 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // its signatures, into the player's signed batch, which the feed seats then refused. Now every seat is asked each poll: the feed is on
       // or off when at least two seats (every seat of a one-seat list) say so and more say that than the other; a sample or the tape is
       // taken only when at least two seats serve the same one and more than serve any other at that tick.
-      async function poll() {
-        if (!P.round) return;
-        var since = 0; P.samples.forEach(function (v, k) { if (k >= since) since = k + 1; });
-        // NO TICK SKIPPED WHILE IT CAN STILL PLAY (kanban #3197, #3206, #3211): a tick the seats voted on but the page could not build
-        // yet is asked again from it, as long as the player's core has not passed it (a sample plays only at its own tick)
-        var cl = netClient(), at = cl ? (cl.offered | 0) : 0;
-        (P.open || new Set()).forEach(function (k) { if (k >= at && k < since && !P.samples.has(k)) since = k; });
-        var need = Math.min(2, P.nodes.length);
-        var said = await Promise.all(P.nodes.map(async function (n) {
-          try {
-            var r = await fetch(String(n).replace(/\/+$/, '') + '/price-samples?round=' + P.round + '&since=' + since, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
-            if (r.status === 404) return { feed: false };      // a seat without the door runs no feed
-            if (!r.ok) return null;
-            var j = await r.json();
-            return j && typeof j === 'object' ? j : null;
-          } catch (e) { return null; }
-        }));
-        var answered = said.filter(function (j) { return !!j; });
-        if (!answered.length) { if (!P.heard && ++P.misses >= 3) heard(false); return; }
-        var on = answered.filter(function (j) { return j.feed === true; }).length, off = answered.length - on;
-        if (on >= need && on > off) heard(true); else if (off >= need && off > on) heard(false);
-        var votes = new Map();      // tick -> Map(price -> { n, as: [the agreeing seats' samples] })
-        // THE SIGNATURES TOO, NOT THE FIRST VOTER'S (kanban #3033, audit client r3-1, measured 2026-11-19): the price was a majority
-        // vote (#2721) but the sample kept the first-listed seat's object, so one seat serving the agreed price with junk signatures
-        // put its zero-signature reading into the player's signed batch and the feed seats refused it.
-        // READING BY READING, AND BUILT, NOT COPIED (kanban #3153, #3159, #3165, refute of #3033, measured 2026-11-21): voting on the
-        // whole attestation's bytes and copying the first object of the winning group broke both ways - a first-listed seat serving
-        // the honest readings with priceCents as a STRING "8297193" shared the price key and the attestation key, so its string went
-        // into the batch (i32 encode throws, checkBatchPrices refuses it); and honest seats on one price that hold different valid
-        // subsets of the committee's readings (one reading late past SERVE_AFTER_MS, or a committee seat that sends its reading to
-        // half of them) split the attestation vote into a tie and the page kept no sample for that tick, lost for good once `since`
-        // passed it. Now a sample (or a tape) votes only with an integer price (64 integers); of the seats on the voted price, each
-        // committee key's reading is the variant (cents/prices + signature) most of them serve - at least `need` of them and more
-        // than any other variant of that key, so one seat's junk copy drops only its own readings, never the others'; the kept
-        // readings (one a key, at most MAX_ATTEST_SIGS = 9, the most-served first) are the union across the agreeing seats, and the
-        // sample is built fresh from the voted integer price and them - kept only when their median IS that price (each position of
-        // the tape's). The seats still verify every signature (checkBatchPrices); the page has no committee keys to check them with.
-        var MAX_SIGS = 9;
-        function isCents(c) { return typeof c === 'number' && Number.isInteger(c) && c >= -2147483648 && c <= 2147483647; }
-        function isPrices(ps) { return Array.isArray(ps) && ps.length === 64 && ps.every(isCents); }
-        function isHex(h, n) { return typeof h === 'string' && h.length === n && /^[0-9a-fA-F]+$/.test(h); }
-        function median(vs) { var s = vs.slice().sort(function (a, b) { return a - b; }); return s[Math.floor((s.length - 1) / 2)]; }
-        // the legacy sigs the agreeing seats serve, merged key by key (no median to hold them to; the readings are kept whole, setOf); null when no sig of a key wins its vote
-        function mergeOf(list, field, tape) {
-          var byKey = new Map(), order = [];
-          list.forEach(function (x) {
-            var mine = new Set();
-            (Array.isArray(x[field]) ? x[field] : []).forEach(function (r) {
-              if (!r || !isHex(r.key, 64) || !isHex(r.signature, 128)) return;
-              if (field === 'readings' && !(tape ? isPrices(r.prices) : isCents(r.priceCents))) return;
-              var k = r.key.toLowerCase(); if (mine.has(k)) return; mine.add(k);
-              var c = { key: k, signature: r.signature.toLowerCase() };
-              if (field === 'readings') { if (tape) c.prices = r.prices.slice(); else c.priceCents = r.priceCents; }
-              var vk = JSON.stringify(c), m = byKey.get(k); if (!m) { m = new Map(); byKey.set(k, m); order.push(k); }
-              var v = m.get(vk) || { n: 0, r: c }; v.n++; m.set(vk, v);
-            });
+      // ONE SERVER, ONE VOICE (kanban #3959, audit client-a9-3-1, the one-box-many-paths class of #3350/#3574/#2329): the vote above counted
+      // each URL of the join link, so one box listed under four paths of its own (http://evil/a, /b, ...) was four seats - its made-up sample
+      // outvoted three honest seats into the player's signed batch, or its four 404s turned the feed off and Unity's own price reached the
+      // core. Now the vote is taken as result() takes its own (#2329): each address once, the URLs of one host settle among themselves first
+      // (the same vote, at least two of that host's URLs - every URL of a one-URL host), and that host's settled answer is ONE voice; then the
+      // hosts vote by the same rule, at least two hosts (the one host of a list whose seats all sit on one host, as the live seats do: their
+      // vote is the vote among its URLs, as before). A host whose URLs do not settle on the feed or on a tick says nothing about it.
+      var MAX_SIGS = 9;
+      function isCents(c) { return typeof c === 'number' && Number.isInteger(c) && c >= -2147483648 && c <= 2147483647; }
+      function isPrices(ps) { return Array.isArray(ps) && ps.length === 64 && ps.every(isCents); }
+      function isHex(h, n) { return typeof h === 'string' && h.length === n && /^[0-9a-fA-F]+$/.test(h); }
+      function median(vs) { var s = vs.slice().sort(function (a, b) { return a - b; }); return s[Math.floor((s.length - 1) / 2)]; }
+      // a seat's address as it is asked once (origin and path, no trailing slash), and the host its votes go to (kanban #2329's keys)
+      function seatKey(n) { var t = String(n).replace(/\/+$/, ''); try { var u = new URL(t); return (u.origin + u.pathname).replace(/\/+$/, ''); } catch (e) { return t; } }
+      function hostKey(n) { try { var u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch (e) { /* not a URL */ } return seatKey(n); }
+      // THE SIGNATURES TOO, NOT THE FIRST VOTER'S (kanban #3033, audit client r3-1, measured 2026-11-19): the price was a majority
+      // vote (#2721) but the sample kept the first-listed seat's object, so one seat serving the agreed price with junk signatures
+      // put its zero-signature reading into the player's signed batch and the feed seats refused it.
+      // READING BY READING, AND BUILT, NOT COPIED (kanban #3153, #3159, #3165, refute of #3033, measured 2026-11-21): voting on the
+      // whole attestation's bytes and copying the first object of the winning group broke both ways - a first-listed seat serving
+      // the honest readings with priceCents as a STRING "8297193" shared the price key and the attestation key, so its string went
+      // into the batch (i32 encode throws, checkBatchPrices refuses it); and honest seats on one price that hold different valid
+      // subsets of the committee's readings (one reading late past SERVE_AFTER_MS, or a committee seat that sends its reading to
+      // half of them) split the attestation vote into a tie and the page kept no sample for that tick, lost for good once `since`
+      // passed it. Now a sample (or a tape) votes only with an integer price (64 integers); of the seats on the voted price, each
+      // committee key's reading is the variant (cents/prices + signature) most of them serve - at least `need` of them and more
+      // than any other variant of that key, so one seat's junk copy drops only its own readings, never the others'; the kept
+      // readings (one a key, at most MAX_ATTEST_SIGS = 9, the most-served first) are the union across the agreeing seats, and the
+      // sample is built fresh from the voted integer price and them - kept only when their median IS that price (each position of
+      // the tape's). The seats still verify every signature (checkBatchPrices); the page has no committee keys to check them with.
+      // the legacy sigs the agreeing seats serve, merged key by key (no median to hold them to; the readings are kept whole, setOf); null when no sig of a key wins its vote
+      function mergeOf(list, field, tape, need) {
+        var byKey = new Map(), order = [];
+        list.forEach(function (x) {
+          var mine = new Set();
+          (Array.isArray(x[field]) ? x[field] : []).forEach(function (r) {
+            if (!r || !isHex(r.key, 64) || !isHex(r.signature, 128)) return;
+            if (field === 'readings' && !(tape ? isPrices(r.prices) : isCents(r.priceCents))) return;
+            var k = r.key.toLowerCase(); if (mine.has(k)) return; mine.add(k);
+            var c = { key: k, signature: r.signature.toLowerCase() };
+            if (field === 'readings') { if (tape) c.prices = r.prices.slice(); else c.priceCents = r.priceCents; }
+            var vk = JSON.stringify(c), m = byKey.get(k); if (!m) { m = new Map(); byKey.set(k, m); order.push(k); }
+            var v = m.get(vk) || { n: 0, r: c }; v.n++; m.set(vk, v);
           });
-          var kept = [];
-          order.forEach(function (k) {
-            var r = Array.from(byKey.get(k).values()).sort(function (a, b) { return b.n - a.n; });
-            if (r[0].n >= need && (r.length === 1 || r[0].n > r[1].n)) kept.push(r[0]);
+        });
+        var kept = [];
+        order.forEach(function (k) {
+          var r = Array.from(byKey.get(k).values()).sort(function (a, b) { return b.n - a.n; });
+          if (r[0].n >= need && (r.length === 1 || r[0].n > r[1].n)) kept.push(r[0]);
+        });
+        kept.sort(function (a, b) { return b.n - a.n || (a.r.key < b.r.key ? -1 : 1); });
+        kept = kept.slice(0, MAX_SIGS).map(function (v) { return v.r; }).sort(function (a, b) { return a.key < b.key ? -1 : 1; });
+        return kept.length ? kept : null;
+      }
+      // WHOLE SETS, NOT A UNION OF PER-KEY WINNERS (kanban #3197, #3206, #3211, refute of #3153/#3159/#3165, measured 2026-11-21):
+      // merging the readings key by key broke two ways - one committee seat that signs its own reading twice (same cents, two valid
+      // signatures) and posts one copy to each half of the honest seats tied its key, the key was dropped, the readings left had
+      // another median and the tick (or the opening tape) was lost for good; and honest seats with DIFFERENT late readings (k6 late
+      // at some, k5 at others) each served a set that stands while the union of them had another median. Now the kept readings are
+      // ONE agreeing seat's whole set (valid entries, one a key, at most MAX_ATTEST_SIGS) whose median IS the voted price (each of the
+      // tape's 64 positions): the set most agreeing seats serve byte for byte, then the one whose readings the agreeing seats serve
+      // most often (so one seat's junk copies lose to the readings the others hold), then the lowest bytes - never none while one stands.
+      function setOf(list, price, tape) {
+        var cands = new Map(), seen = new Map();
+        list.forEach(function (x) {
+          var mine = new Map();
+          (Array.isArray(x.readings) ? x.readings : []).forEach(function (r) {
+            if (!r || !isHex(r.key, 64) || !isHex(r.signature, 128) || !(tape ? isPrices(r.prices) : isCents(r.priceCents))) return;
+            var k = r.key.toLowerCase(); if (mine.has(k)) return;
+            var c = { key: k, signature: r.signature.toLowerCase() }; if (tape) c.prices = r.prices.slice(); else c.priceCents = r.priceCents;
+            mine.set(k, c);
           });
-          kept.sort(function (a, b) { return b.n - a.n || (a.r.key < b.r.key ? -1 : 1); });
-          kept = kept.slice(0, MAX_SIGS).map(function (v) { return v.r; }).sort(function (a, b) { return a.key < b.key ? -1 : 1; });
-          return kept.length ? kept : null;
-        }
-        // WHOLE SETS, NOT A UNION OF PER-KEY WINNERS (kanban #3197, #3206, #3211, refute of #3153/#3159/#3165, measured 2026-11-21):
-        // merging the readings key by key broke two ways - one committee seat that signs its own reading twice (same cents, two valid
-        // signatures) and posts one copy to each half of the honest seats tied its key, the key was dropped, the readings left had
-        // another median and the tick (or the opening tape) was lost for good; and honest seats with DIFFERENT late readings (k6 late
-        // at some, k5 at others) each served a set that stands while the union of them had another median. Now the kept readings are
-        // ONE agreeing seat's whole set (valid entries, one a key, at most MAX_ATTEST_SIGS) whose median IS the voted price (each of the
-        // tape's 64 positions): the set most agreeing seats serve byte for byte, then the one whose readings the agreeing seats serve
-        // most often (so one seat's junk copies lose to the readings the others hold), then the lowest bytes - never none while one stands.
-        function setOf(list, price, tape) {
-          var cands = new Map(), seen = new Map();
-          list.forEach(function (x) {
-            var mine = new Map();
-            (Array.isArray(x.readings) ? x.readings : []).forEach(function (r) {
-              if (!r || !isHex(r.key, 64) || !isHex(r.signature, 128) || !(tape ? isPrices(r.prices) : isCents(r.priceCents))) return;
-              var k = r.key.toLowerCase(); if (mine.has(k)) return;
-              var c = { key: k, signature: r.signature.toLowerCase() }; if (tape) c.prices = r.prices.slice(); else c.priceCents = r.priceCents;
-              mine.set(k, c);
-            });
-            var rs = Array.from(mine.values()).sort(function (a, b) { return a.key < b.key ? -1 : 1; });
-            rs.forEach(function (c) { var vk = JSON.stringify(c); seen.set(vk, (seen.get(vk) || 0) + 1); });
-            if (!rs.length || rs.length > MAX_SIGS) return;
-            if (!(tape ? price.every(function (p, i) { return median(rs.map(function (r) { return r.prices[i]; })) === p; })
-              : median(rs.map(function (r) { return r.priceCents; })) === price)) return;
-            var sk = JSON.stringify(rs), v = cands.get(sk) || { n: 0, rs: rs, sk: sk }; v.n++; cands.set(sk, v);
-          });
-          var best = null;
-          cands.forEach(function (v) {
-            v.w = v.rs.reduce(function (a, c) { return a + (seen.get(JSON.stringify(c)) || 0); }, 0);
-            if (!best || v.n > best.n || (v.n === best.n && (v.w > best.w || (v.w === best.w && v.sk < best.sk)))) best = v;
-          });
-          return best ? best.rs : null;
-        }
-        // the sample (tape) built from the voted price and the merged readings, or null when it cannot stand
-        // protocol 5 plays the readings (the client takes them over the sigs); a seat serving the legacy sigs has them merged the same way
-        function built(list, price, tape) {
-          var out = tape ? { prices: price.slice() } : { priceCents: price };
-          var withR = list.filter(function (x) { return Array.isArray(x.readings); }), withS = list.filter(function (x) { return Array.isArray(x.sigs); });
-          if (withR.length) { var rs = setOf(withR, price, tape); if (rs) out.readings = rs; }
-          if (withS.length) { var ss = mergeOf(withS, 'sigs', tape); if (ss) out.sigs = ss; }
-          return out.readings || (out.sigs && !withR.length) ? out : null;
-        }
-        answered.forEach(function (j) {
+          var rs = Array.from(mine.values()).sort(function (a, b) { return a.key < b.key ? -1 : 1; });
+          rs.forEach(function (c) { var vk = JSON.stringify(c); seen.set(vk, (seen.get(vk) || 0) + 1); });
+          if (!rs.length || rs.length > MAX_SIGS) return;
+          if (!(tape ? price.every(function (p, i) { return median(rs.map(function (r) { return r.prices[i]; })) === p; })
+            : median(rs.map(function (r) { return r.priceCents; })) === price)) return;
+          var sk = JSON.stringify(rs), v = cands.get(sk) || { n: 0, rs: rs, sk: sk }; v.n++; cands.set(sk, v);
+        });
+        var best = null;
+        cands.forEach(function (v) {
+          v.w = v.rs.reduce(function (a, c) { return a + (seen.get(JSON.stringify(c)) || 0); }, 0);
+          if (!best || v.n > best.n || (v.n === best.n && (v.w > best.w || (v.w === best.w && v.sk < best.sk)))) best = v;
+        });
+        return best ? best.rs : null;
+      }
+      // the sample (tape) built from the voted price and the merged readings, or null when it cannot stand
+      // protocol 5 plays the readings (the client takes them over the sigs); a seat serving the legacy sigs has them merged the same way
+      function built(list, price, tape, need) {
+        var out = tape ? { prices: price.slice() } : { priceCents: price };
+        var withR = list.filter(function (x) { return Array.isArray(x.readings); }), withS = list.filter(function (x) { return Array.isArray(x.sigs); });
+        if (withR.length) { var rs = setOf(withR, price, tape); if (rs) out.readings = rs; }
+        if (withS.length) { var ss = mergeOf(withS, 'sigs', tape, need); if (ss) out.sigs = ss; }
+        return out.readings || (out.sigs && !withR.length) ? out : null;
+      }
+      // THE VOTE OF SOME ANSWERS (each { feed: true | false | null, samples, tape, seen }), `need` of them to carry a value: what they say
+      // together, in the same shape - feed null when it is not settled, the samples (and the tape) they agree on, built, and every tick any
+      // of them named (`seen`: a tick named but not settled is asked again while it can still play, kanban #3197)
+      function tally(list, need) {
+        var on = list.filter(function (j) { return j.feed === true; }).length, off = list.filter(function (j) { return j.feed === false; }).length;
+        var out = { feed: on >= need && on > off ? true : off >= need && off > on ? false : null, samples: [], tape: null, seen: new Set() };
+        var votes = new Map();      // tick -> Map(price -> { n, as: [the agreeing answers' samples] })
+        list.forEach(function (j) {
+          if (j.seen) j.seen.forEach(function (t) { out.seen.add(t); });
           var mine = new Set();
           (Array.isArray(j.samples) ? j.samples : []).forEach(function (x) {
             if (!x || !Number.isInteger(x.tick) || x.tick < 0 || mine.has(x.tick)) return;
             mine.add(x.tick);
             if (!isCents(x.priceCents)) return;       // a price that is no integer votes for nothing (kanban #3153)
+            out.seen.add(x.tick);
             var k = String(x.priceCents), m = votes.get(x.tick) || new Map(); votes.set(x.tick, m);
             var v = m.get(k) || { n: 0, price: x.priceCents, as: [] }; v.n++; v.as.push(x); m.set(k, v);
           });
@@ -3058,22 +3055,55 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         votes.forEach(function (m, tick) {
           if (P.samples.has(tick)) return;
           var ranked = Array.from(m.values()).sort(function (a, b) { return b.n - a.n; });
-          if (ranked[0].n >= need && (ranked.length === 1 || ranked[0].n > ranked[1].n)) { var x = built(ranked[0].as, ranked[0].price, false); if (x) P.samples.set(tick, x); }
+          if (ranked[0].n >= need && (ranked.length === 1 || ranked[0].n > ranked[1].n)) {
+            var x = built(ranked[0].as, ranked[0].price, false, need); if (x) out.samples.push(Object.assign({ tick: tick }, x)); }
+        });
+        var tapes = new Map();
+        list.forEach(function (j) { if (j.tape && typeof j.tape === 'object' && isPrices(j.tape.prices)) { var k = JSON.stringify(j.tape.prices);
+          var v = tapes.get(k) || { n: 0, prices: j.tape.prices.slice(), as: [] }; v.n++; v.as.push(j.tape); tapes.set(k, v); } });
+        var tr = Array.from(tapes.values()).sort(function (a, b) { return b.n - a.n; });
+        if (tr.length && tr[0].n >= need && (tr.length === 1 || tr[0].n > tr[1].n)) out.tape = built(tr[0].as, tr[0].prices, true, need);
+        return out;
+      }
+      async function poll() {
+        if (!P.round) return;
+        var since = 0; P.samples.forEach(function (v, k) { if (k >= since) since = k + 1; });
+        // NO TICK SKIPPED WHILE IT CAN STILL PLAY (kanban #3197, #3206, #3211): a tick the seats voted on but the page could not build
+        // yet is asked again from it, as long as the player's core has not passed it (a sample plays only at its own tick)
+        var cl = netClient(), at = cl ? (cl.offered | 0) : 0;
+        (P.open || new Set()).forEach(function (k) { if (k >= at && k < since && !P.samples.has(k)) since = k; });
+        var nodes = P.nodes;
+        var said = await Promise.all(nodes.map(async function (n) {
+          try {
+            var r = await fetch(String(n).replace(/\/+$/, '') + '/price-samples?round=' + P.round + '&since=' + since, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+            if (r.status === 404) return { feed: false };      // a seat without the door runs no feed
+            if (!r.ok) return null;
+            var j = await r.json();
+            return j && typeof j === 'object' ? { feed: j.feed === true, samples: j.samples, tape: j.tape } : null;
+          } catch (e) { return null; }
+        }));
+        if (!said.some(function (j) { return !!j; })) { if (!P.heard && ++P.misses >= 3) heard(false); return; }
+        // each host's URLs settle first (at least two of them, every one of a one-URL host); its answer is one voice (kanban #3959)
+        var hosts = new Map();
+        nodes.forEach(function (n, i) { var h = hostKey(n), g = hosts.get(h); if (!g) { g = { listed: 0, said: [] }; hosts.set(h, g); } g.listed++; if (said[i]) g.said.push(said[i]); });
+        var voices = [];
+        hosts.forEach(function (g) { if (g.said.length) voices.push(tally(g.said, Math.min(2, g.listed))); });
+        var v = tally(voices, Math.min(2, hosts.size));
+        if (v.feed === true) heard(true); else if (v.feed === false) heard(false);
+        var won = new Map(); v.samples.forEach(function (x) { var tick = x.tick, s = Object.assign({}, x); delete s.tick; won.set(tick, s); });
+        v.seen.forEach(function (tick) {
+          if (P.samples.has(tick)) return;
+          if (won.has(tick)) P.samples.set(tick, won.get(tick));
           if (P.samples.has(tick)) P.open.delete(tick); else P.open.add(tick);
         });
-        if (!P.tape) {
-          var tapes = new Map();
-          answered.forEach(function (j) { if (j.tape && typeof j.tape === 'object' && isPrices(j.tape.prices)) { var k = JSON.stringify(j.tape.prices);
-            var v = tapes.get(k) || { n: 0, prices: j.tape.prices.slice(), as: [] }; v.n++; v.as.push(j.tape); tapes.set(k, v); } });
-          var tr = Array.from(tapes.values()).sort(function (a, b) { return b.n - a.n; });
-          if (tr.length && tr[0].n >= need && (tr.length === 1 || tr[0].n > tr[1].n)) { var tt = built(tr[0].as, tr[0].prices, true); if (tt) P.tape = tt; }
-        }
+        if (!P.tape && v.tape) P.tape = v.tape;
         if (!P.active && (P.samples.size || P.tape)) { P.active = true; console.log('[arena] the committee\'s price is on: this run plays the attested samples only'); }
       }
       // the join names the round and its seats; the samples are read every 2 s from then on
       P.watch = function (roundHex, nodes) {
         if (P.round === roundHex) return;
-        P.round = roundHex; P.nodes = (nodes || []).slice(); P.samples = new Map(); P.open = new Set(); P.tape = null; P.tapeDone = false; P.active = false; P.applied = [];
+        P.round = roundHex; P.nodes = []; { var once = new Set(); (nodes || []).forEach(function (u) { var k = seatKey(u); if (!once.has(k)) { once.add(k); P.nodes.push(u); } }); }   // each address once (kanban #3959)
+        P.samples = new Map(); P.open = new Set(); P.tape = null; P.tapeDone = false; P.active = false; P.applied = [];
         P.heard = false; P.feed = false; P.held = {}; P.misses = 0;
         if (P.timer) clearInterval(P.timer);
         poll(); P.timer = setInterval(poll, 2000);
