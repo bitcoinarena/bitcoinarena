@@ -54,8 +54,16 @@ export function newerVersion(a, b) {
  * and `more()` the sources asked only when none of those verified - other nodes' GET /release/latest.json, at most MORE_MOST of them.
  */
 export const MORE_MOST = 4;
-export function latestReleaseReader({ url = latestUrlFrom().url, urls = [], more = null, fetcher = fetch, verify, now = Date.now, ttlMs = TTL_MS } = {}) {
+// NODES ARE ASKED ON EVERY CHECK (RULED 2026-11-29 on kanban #3971, comment 12044): "Asking them only when the site fails means a site that answers
+// with an OLD release is believed, and withholding is exactly what a list is meant to defeat. Every check asks the followed publisher's sources AND
+// two census nodes chosen at random ..., and the newest release that verifies under that publisher's current key set wins (highest seq, never
+// lower than the one held)." `more()` names the census nodes' copies; MORE_ASKED of them, drawn at random, are read beside the sources each check.
+// A test channel passes no `more` and keeps asking its own source only, as built.
+export const MORE_ASKED = 2;
+const pickRandom = (xs, n, random) => { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a.slice(0, n); };
+export function latestReleaseReader({ url = latestUrlFrom().url, urls = [], more = null, fetcher = fetch, verify, now = Date.now, ttlMs = TTL_MS, random = Math.random } = {}) {
   let kept = null, pending = null;
+  let held = null;   // the newest verified answer taken so far: a later check never goes below it
   const readOne = async (u) => {
     try {
       const get = async (x) => { const r = await fetcher(x, { signal: AbortSignal.timeout(8000), cache: 'no-store' }); if (r.status !== 200) throw new Error(`${x} answered ${r.status}`); return Buffer.from(await r.arrayBuffer()); };
@@ -80,15 +88,17 @@ export function latestReleaseReader({ url = latestUrlFrom().url, urls = [], more
     if (!url) return { latest: null, why: 'release checks are off on this node' };
     if (!verify) return { latest: null, why: 'this node has no release verifier (run from a release)' };
     const first = [...new Set([url, ...urls].filter((x) => /^https?:\/\//.test(String(x || ''))))];
-    let got = best(await Promise.all(first.map(readOne)));
-    if (!got.latest && typeof more === 'function') {
-      let extra = [];
-      try { extra = [...new Set((await more()) || [])].filter((x) => /^https?:\/\//.test(String(x || '')) && !first.includes(x)).slice(0, MORE_MOST); } catch { extra = []; }
-      if (extra.length) {
-        const also = best(await Promise.all(extra.map(readOne)));
-        if (also.latest) got = also;
-      }
+    let extra = [];
+    if (typeof more === 'function') {
+      try { extra = pickRandom([...new Set((await more()) || [])].filter((x) => /^https?:\/\//.test(String(x || '')) && !first.includes(x)).slice(0, 64), MORE_ASKED, random); } catch { extra = []; }
     }
+    // the sources and the drawn nodes at once; the newest that verifies wins - a source's failure is said only when nothing verified
+    const answers = await Promise.all([...first, ...extra].map(readOne));
+    const fromSources = best(answers.slice(0, first.length)), fromNodes = extra.length ? best(answers.slice(first.length)) : null;
+    let got = fromNodes && fromNodes.latest && (!fromSources.latest || newerVersion(fromNodes.latest.version, fromSources.latest.version)) ? fromNodes : fromSources;
+    // NEVER LOWER THAN THE ONE HELD: a source or node answering an older signed release later does not take this node back
+    if (held && (!got.latest || newerVersion(held.latest.version, got.latest.version))) got = { ...held, ...(got.latest ? {} : { stale: got.why }) };
+    if (got.latest) held = got;
     return got;
   };
   return {

@@ -35,8 +35,13 @@ test('the newest release: offered when signed and newer, refused unsigned, kept 
   assert.equal(asked, 2, 'read once (the file and its signature), then kept');
   t = 6 * 3600_000 + 1; sig = sign(null, Buffer.from('other'), privateKey).toString('base64');
   const b = await r.read('0.1.0-rc.2');
-  assert.deepEqual([b.newer, b.latest], [false, null]);
-  assert.match(b.why, /not signed by the Arena release key/);
+  // NEVER LOWER THAN THE ONE HELD (ruling 12044 on kanban #3971): an answer that does not verify takes nothing back - the release held stays,
+  // and why the check took nothing new is said beside it
+  assert.deepEqual([b.newer, b.latest.version], [true, '0.1.0-rc.3']);
+  assert.match(b.stale, /not signed by the Arena release key/);
+  const fresh = await latestReleaseReader({ url: 'https://example.invalid/latest.json', fetcher, verify, now: () => t }).read('0.1.0-rc.2');
+  assert.deepEqual([fresh.newer, fresh.latest], [false, null], 'a reader that holds nothing takes no unsigned one');
+  assert.match(fresh.why, /not signed by the Arena release key/);
   const none = await latestReleaseReader({ url: 'https://example.invalid/latest.json', fetcher, verify: null }).read('0.1.0');
   assert.match(none.why, /no release verifier/);
   const off = await latestReleaseReader({ url: '', fetcher, verify }).read('0.1.0');
