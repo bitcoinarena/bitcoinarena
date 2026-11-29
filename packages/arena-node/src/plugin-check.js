@@ -363,17 +363,93 @@ export const boundedAncestors = (ancestors) => { const w = packageWindow(ancesto
  * THE REPORT ON A PACKAGE: `verify(sig, msg, key)` is Ed25519. Answers { ok, gameId, name, version, devKey, parent, checks:
  * [{ check, ok, detail }], findings, why }. Every check is listed, passed or not, so the page shows the whole report.
  */
+// PACKAGE V2: A HOSTED CLIENT'S ASSETS (kanban #3975, #3925 step 1, spec §25B.3): a client loads further files (scripts, WebGL builds, images,
+// sounds) only by hash, at /asset/<sha256> of the node that serves it, so pinning the one HTML file the manifest names pins everything. An
+// `arena-plugin/v2` package is v1 plus `assets: [{ hash, type, size, body? }]` - every asset its clients name, transitively, and no other:
+// the asset set is the closure of the "/asset/<64 hex>" references in the clients' bytes and in the assets' own bytes. Nothing new is signed:
+// each asset is held to its hash, and the set to the bytes the manifest pins. `type` (signed by nobody) only picks the content type a node
+// serves it with, from ASSET_TYPES - never HTML or SVG, so an asset is never a page of the node's origin. A v1 package is unchanged.
+export const PACKAGE_FORMAT_V1 = 'arena-plugin/v1', PACKAGE_FORMAT_V2 = 'arena-plugin/v2';
+export const ASSET_TYPES = Object.freeze(['js', 'mjs', 'css', 'wasm', 'json', 'data', 'bin', 'unityweb', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico',
+  'woff', 'woff2', 'ttf', 'mp3', 'ogg', 'wav', 'mp4', 'webm']);
+export const MAX_PACKAGE_ASSETS = 1024, MAX_ASSET_BYTES = 64 * 1048576, MAX_ASSETS_BYTES = 256 * 1048576;
+const ASSET_REF = /\/asset\/([0-9a-f]{64})/g;
+const latin1 = typeof TextDecoder !== 'undefined' ? new TextDecoder('latin1') : null;
+/** The asset hashes a file's bytes name ("/asset/<64 lower hex>"), as a Set of hex. */
+export function assetRefsOf(bytes) {
+  const out = new Set();
+  const s = latin1.decode(bytes);
+  for (const m of s.matchAll(ASSET_REF)) out.add(m[1]);
+  return out;
+}
+/** Why an asset entry is refused, or null: { hash: 64 hex, type: one of ASSET_TYPES, size: 0..MAX_ASSET_BYTES, body?: base64 string }. */
+export function assetEntryRefusal(a) {
+  if (!a || typeof a !== 'object') return 'an asset is { hash, type, size }';
+  if (typeof a.hash !== 'string' || !/^[0-9a-f]{64}$/.test(a.hash)) return 'an asset is named by its sha-256, 64 lower-case hex';
+  if (typeof a.type !== 'string' || !ASSET_TYPES.includes(a.type)) return `asset ${String(a.hash).slice(0, 16)}: its type is one of ${ASSET_TYPES.join(', ')}`;
+  if (!Number.isSafeInteger(a.size) || a.size < 0 || a.size > MAX_ASSET_BYTES) return `asset ${a.hash.slice(0, 16)}: its size is 0 to ${MAX_ASSET_BYTES} bytes`;
+  if (a.body != null && typeof a.body !== 'string') return `asset ${a.hash.slice(0, 16)}: its body is base64 text`;
+  return null;
+}
+/**
+ * The assets of a package checked (`add`, `who` as checkPackage's). `mode`: 'all' - every asset's body is here (a package taken in to host):
+ * each body is its hash and size, and the list is exactly the closure of its clients' references; 'listed' - bodies where present are
+ * checked, and every asset the clients (and the present assets) name is listed; 'none' - only the list's form (a package fetched to judge).
+ * Answers a refusal reason or null.
+ */
+function assetsRefusal(pkg, clientBodies, mode, add) {
+  const v2 = pkg.format === PACKAGE_FORMAT_V2;
+  const list = v2 ? pkg.assets : [];
+  if (!v2 && pkg.assets != null) { add('a v1 package carries no assets', false); return `an ${PACKAGE_FORMAT_V1} package carries no assets; assets come in an ${PACKAGE_FORMAT_V2} package`; }
+  if (!add('its assets are a list', Array.isArray(list))) return 'its assets are not a list';
+  if (!add('it carries a bounded number of assets', list.length <= MAX_PACKAGE_ASSETS, `${list.length} of at most ${MAX_PACKAGE_ASSETS}`))
+    return `it carries ${list.length} assets, more than the ${MAX_PACKAGE_ASSETS} a seat hosts for one game`;
+  const byHash = new Map();
+  let total = 0;
+  for (const a of list) {
+    const bad = assetEntryRefusal(a);
+    if (bad) { add('its assets are entries', false, bad); return bad; }
+    if (byHash.has(a.hash)) { add(`asset ${a.hash.slice(0, 12)}… is carried once`, false); return `asset ${a.hash.slice(0, 16)} is in the package twice`; }
+    byHash.set(a.hash, a); total += a.size;
+  }
+  if (!add('its assets are of a bounded size', total <= MAX_ASSETS_BYTES, `${total} of at most ${MAX_ASSETS_BYTES} bytes`))
+    return `its assets are ${total} bytes, more than the ${MAX_ASSETS_BYTES} a seat hosts for one game`;
+  if (mode === 'none') return null;
+  const refs = new Set();
+  for (const b of clientBodies) for (const h of assetRefsOf(b)) refs.add(h);
+  let allBodies = true;
+  for (const a of list) {
+    if (a.body == null) { allBodies = false; if (mode === 'all') { add(`asset ${a.hash.slice(0, 12)}… is here`, false); return `asset ${a.hash.slice(0, 16)} is listed but not carried`; } continue; }
+    const bytes = fromBase64(a.body);
+    const h = shaHex(bytes);
+    if (!add(`asset ${a.hash.slice(0, 12)}… is the file it is named by`, h === a.hash && bytes.length === a.size, `sha-256 ${h.slice(0, 16)}…, ${bytes.length} bytes`))
+      return `asset ${a.hash.slice(0, 16)}: its bytes are not the file it is named by (sha-256 ${h.slice(0, 16)}, ${bytes.length} of ${a.size} bytes)`;
+    for (const r of assetRefsOf(bytes)) refs.add(r);
+  }
+  const missing = [...refs].filter((h) => !byHash.has(h));
+  if (!add('it carries every asset its clients name', !missing.length, missing.length ? `missing ${missing[0].slice(0, 16)}… and ${missing.length - 1} more` : `${refs.size}`))
+    return `its clients name asset ${missing[0].slice(0, 16)}, which the package does not carry: a node hosts a game only with all of them`;
+  if (mode === 'all' && allBodies) {
+    const extra = list.filter((a) => !refs.has(a.hash));
+    if (!add('it carries no asset its clients do not name', !extra.length))
+      return `asset ${extra[0].hash.slice(0, 16)} is named by none of its clients: a package carries only what its pinned clients load`;
+  }
+  return null;
+}
+
 export const MAX_PACKAGE_CORES = 32;   // kanban #2824
 // A BOUNDED MANIFEST (kanban #3847, #1489 r41-hosting-1): clients[] and each core's configs[] are u16 vecs of 32-byte hashes, so a developer could
 // sign a version naming 65535 client hashes (2 MiB of manifest) that it never ships. Every hosting seat took it by the update sweep, and its GET /games
 // (each manifest's hex) then passed PEER_LISTING_BYTES: every other seat dropped that seat's whole listing, every honest game on it. A seat hosts
 // and takes only a manifest of at most MAX_MANIFEST_BYTES encoded - 512 hashes' room; the largest real one (Next Block, 5 cores) is far below it.
 export const MAX_MANIFEST_BYTES = 16384;
-export function checkPackage(pkg, { verify, want = null, parentOf = () => null } = {}) {
+// `assets` (kanban #3975): 'listed' (default), 'all' (a package taken in to host: every asset's body here) or 'none' (to judge) - assetsRefusal
+export function checkPackage(pkg, { verify, want = null, parentOf = () => null, assets = 'listed' } = {}) {
   const checks = [], findings = [];
   const add = (check, ok, detail = '') => { checks.push({ check, ok, detail }); return ok; };
   const out = (why, extra = {}) => ({ ok: !why, why: why || null, checks, findings, ...extra });
-  if (!add('a package of this store', !!pkg && pkg.format === 'arena-plugin/v1')) return out('that is not an arena-plugin/v1 package');
+  if (!add('a package of this store', !!pkg && (pkg.format === PACKAGE_FORMAT_V1 || pkg.format === PACKAGE_FORMAT_V2)))
+    return out(`that is not an ${PACKAGE_FORMAT_V1} or ${PACKAGE_FORMAT_V2} package`);
   let manifest;
   // kanban #3847: the size first, before it is decoded
   const manifestBytes = String(pkg.manifest).length / 2;
@@ -493,6 +569,8 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null }
     if (!add(`client ${String(k.hash).slice(0, 12)}… is a client its manifest names`, h === k.hash && clientsNamed.has(k.hash)))
       return out(`client ${String(k.hash).slice(0, 16)}: it is not a client its manifest names`, who);
   }
+  // kanban #3975: a v2 package's assets, held to the clients just checked
+  { const why = assetsRefusal(pkg, (pkg.clients || []).map((k) => fromBase64(k.body)), assets, add); if (why) return out(why, who); }
   if (findings.length) return out(`the scan refuses it: ${findings.map((f) => `${f.rule} (line ${f.line})`).join('; ')}`, who);
   // ITS DESCRIPTION AND WEBSITE: shown when its developer key signed them for this game id; never a reason to
   // refuse the game - a package with none, or with an unsigned one, installs the same game (the id is the manifest's)

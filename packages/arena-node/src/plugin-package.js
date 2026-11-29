@@ -19,7 +19,7 @@ import { coreTree, coreRelPath } from './core-hash.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeManifest, encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { gameInfoJson } from '../../arena-protocol/src/game-info.js';
-import { checkPackage, packageWindow, TREE_ENTRY } from './plugin-check.js';
+import { checkPackage, packageWindow, TREE_ENTRY, PACKAGE_FORMAT_V1, PACKAGE_FORMAT_V2 } from './plugin-check.js';
 import { trialRun, TRIAL_MS, trialThreadsLingering } from './plugin-trial.js';
 /** THE FIRST LOAD OF EACH OF AN ADOPTED PACKAGE'S CORES (kanban #2058, #2078): no longer than the trial that passed it, load and meta ask together. */
 export const REGISTER_MS = TRIAL_MS;
@@ -33,7 +33,11 @@ const b64 = (b) => Buffer.from(b).toString('base64');
 
 /** A hosted game as a package (JSON-able), from its registration's files. Null when it names no source to give. */
 // `ancestors` are manifests this seat checked, oldest first; `cut` is the hex marker kept below them (packageWindow), sent first
-export function packageOf(game, { ancestors = [], cut = null } = {}) {
+// `v2` (kanban #3975, §25B.3): the arena-plugin/v2 form, its assets listed ({ hash, type, size }; each body is GET /asset/<hash> of the seat that
+// serves it) - asked for by GET /plugin?v=2. Without it, or for a game with no assets, the package is the v1 package, byte for byte as before
+// (a 1.9 seat asks without it and takes only v1).
+// `bodies`: each asset's body read from this seat's disk too (a version this seat builds and takes itself, hostSplit)
+export function packageOf(game, { ancestors = [], cut = null, v2 = false, bodies = false } = {}) {
   const cores = [];
   for (const [hash, core] of game.cores || []) {
     if (!core || !core.url || !String(core.url).startsWith('file:')) return null;
@@ -52,10 +56,12 @@ export function packageOf(game, { ancestors = [], cut = null } = {}) {
   }
   const clients = (game.clientUrls || []).map((u) => { const body = readFileSync(new URL(u)); return { hash: sha(body), body: b64(body) }; });
   // ITS ANCESTORS' SIGNED MANIFESTS, oldest first (an update stands only on its parent, §0A.3): the package stands on its own
-  return { format: 'arena-plugin/v1', name: game.name, title: game.title || game.name, manifest: toHex(encodeManifest(game.manifest)),
+  const assets = v2 && game.assets instanceof Map && game.assets.size
+    ? [...game.assets.values()].sort((a, b) => (a.hash < b.hash ? -1 : 1)).map((a) => ({ hash: a.hash, type: a.type, size: a.size, ...(bodies ? { body: b64(readFileSync(new URL(a.url))) } : {}) })) : null;
+  return { format: assets ? PACKAGE_FORMAT_V2 : PACKAGE_FORMAT_V1, name: game.name, title: game.title || game.name, manifest: toHex(encodeManifest(game.manifest)),
     ancestors: [...(typeof cut === 'string' ? [cut] : []), ...ancestors.map((m) => toHex(encodeManifest(m)))],
     donationSet: (game.donationSet || []).map((r) => ({ recipientPk: toHex(r.recipientPk), shareBps: Number(r.shareBps), label: r.label || '' })),
-    cores, clients, ...(game.info ? { info: gameInfoJson(game.info) } : {}) };
+    cores, clients, ...(assets ? { assets } : {}), ...(game.info ? { info: gameInfoJson(game.info) } : {}) };
 }
 
 // THE CHECKS ARE plugin-check.js's (the page runs them too); THE SEAT ADDS THE TRIAL RUN (plugin-trial.js) on every core
@@ -111,10 +117,11 @@ export function markTrialPassed(at, pkg) {
   try { writeFileSync(join(at, TRIAL_MARK_FILE), JSON.stringify({ key })); return true; } catch { return false; }
 }
 // `trialedAt` (kanban #3679): the installed directory whose kept mark may stand for the trial; any other caller always runs it
-export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = null } = {}) {
+// `assets` (kanban #3975): plugin-check.js checkPackage's mode - 'all' for a package taken in to host, 'listed' at a start, 'none' to judge
+export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = null, assets = 'listed' } = {}) {
   // kanban #3872: an installed package.json keeps no bodies; with its directory named, they are read back from its files (then checked by hash)
   if (trialedAt) { try { pkg = withBodiesFromDisk(trialedAt, pkg); } catch (e) { return { ok: false, why: `its files on disk: ${e.message}`, checks: [] }; } }
-  const r = checkPackage(pkg, { verify, want, parentOf });
+  const r = checkPackage(pkg, { verify, want, parentOf, assets });
   if (!r.ok) return r;
   const manifest = decodeManifest(fromHex(String(pkg.manifest)));
   if (trialMarked(trialedAt, pkg)) {
@@ -150,9 +157,12 @@ export function seatTitleAt(at) {
 // bytes in the next version cost nothing) and package.json keeps no file body. Local storage only: the package a seat serves, checks
 // and signs nothing new; packageOf builds it from the files as before, and a package.json an older build kept (bodies inside) loads as before.
 export const CLIENT_STORE_DIR = 'clients';
+/** A v2 package's assets, kept once per seat by their hash beside the client store (kanban #3975): `<plugins dir>/assets/<sha256>`. */
+export const ASSET_STORE_DIR = 'assets';
 const withoutBodies = (pkg) => ({ ...pkg,
   cores: pkg.cores.map((c) => (Array.isArray(c.files) ? { ...c, files: c.files.map((f) => ({ path: f.path })) } : (({ source, ...rest }) => rest)(c))),
-  clients: (pkg.clients || []).map((k) => ({ hash: k.hash })) });
+  clients: (pkg.clients || []).map((k) => ({ hash: k.hash })),
+  ...(Array.isArray(pkg.assets) ? { assets: pkg.assets.map((a) => ({ hash: a.hash, type: a.type, size: a.size })) } : {}) });
 /** Where an installed client's bytes are: its version directory (an older build's install) or the seat's client store (kanban #3872). */
 const clientFileAt = (at, hash) => { const own = join(at, `client-${hash}.html`); return existsSync(own) ? own : join(dirname(at), CLIENT_STORE_DIR, `${hash}.html`); };
 /** package.json as kept (kanban #3872) with its bodies read back from disk; a body already inside (an older build's) is kept. Checked after, by hash. */
@@ -186,6 +196,14 @@ export function installPackage(dir, pkg, gameId, { title = null } = {}) {
     const to = join(store, `${k.hash}.html`);
     let kept = false; try { kept = sha(readFileSync(to)) === k.hash; } catch { /* not there yet */ }
     if (!kept) { mkdirSync(store, { recursive: true }); writeFileSync(to, Buffer.from(k.body, 'base64')); }
+  }
+  // kanban #3975: each asset once per seat in ASSET_STORE_DIR by its hash (kept when its bytes already hash to it); one without a body is not written
+  const assetStore = join(dir, ASSET_STORE_DIR);
+  for (const a of Array.isArray(pkg.assets) ? pkg.assets : []) {
+    if (typeof a.body !== 'string') continue;
+    const to = join(assetStore, a.hash);
+    let kept = false; try { kept = sha(readFileSync(to)) === a.hash; } catch { /* not there yet */ }
+    if (!kept) { mkdirSync(assetStore, { recursive: true }); writeFileSync(to, Buffer.from(a.body, 'base64')); }
   }
   writeFileSync(join(at, 'package.json'), JSON.stringify(withoutBodies(pkg)));
   if (typeof title === 'string' && title) writeFileSync(join(at, SEAT_TITLE_FILE), JSON.stringify({ title: title.slice(0, 80) }));
@@ -237,7 +255,15 @@ export async function registrationFromPackage(at, pkg, { title = null, within = 
   return { name: manifest.gameName, title: typeof title === 'string' && title ? title.slice(0, 80) : manifest.gameName, manifest, gameId: gameIdOf(manifest), cores, info: pkg.info || null,
     ancestors: w.window.map((h) => decodeManifest(fromHex(h))), ancestorCut: typeof w.cut === 'string' ? w.cut : null,
     donationSet: pkg.donationSet.map((r) => ({ recipientPk: fromHex(r.recipientPk), shareBps: r.shareBps, label: String(r.label || '') })),
-    clientUrls: (pkg.clients || []).map((k) => pathToFileURL(clientFileAt(at, k.hash)).href), ...(load ? {} : { unloaded: true }) };
+    clientUrls: (pkg.clients || []).map((k) => pathToFileURL(clientFileAt(at, k.hash)).href),
+    // kanban #3975: a v2 package's assets from the seat's asset store, each held to its hash and size here (hostedPlugins hashes them again)
+    ...(Array.isArray(pkg.assets) && pkg.assets.length ? { assets: pkg.assets.map((a) => {
+      const file = join(dirname(at), ASSET_STORE_DIR, a.hash);
+      let bytes; try { bytes = readFileSync(file); } catch { throw new Error(`asset ${String(a.hash).slice(0, 16)} is not on disk: a node hosts a game only with all of its assets`); }
+      if (bytes.length !== a.size || sha(bytes) !== a.hash) throw new Error(`asset ${String(a.hash).slice(0, 16)} changed on disk`);
+      return { url: pathToFileURL(file).href, type: a.type, hash: a.hash };
+    }) } : {}),
+    ...(load ? {} : { unloaded: true }) };
 }
 
 /**
