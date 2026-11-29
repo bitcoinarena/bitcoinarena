@@ -10,7 +10,7 @@ import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { RULED, shippedManifests, newestOf, nextBody } from '../manifest-v40.mjs';
+import { RULED, shippedManifests, newestOf, nextBody, oprBody } from '../manifest-v40.mjs';
 import { encodeManifest, manifestBodyId, gameIdOf, NO_PARENT } from '../../packages/arena-protocol/src/manifest.js';
 import { toHex } from '../../packages/arena-protocol/src/hash.js';
 
@@ -35,4 +35,16 @@ for (const game of Object.keys(RULED)) {
     + `const manifest = decodeManifest(fromHex(${JSON.stringify(hex)}));\n`
     + `export const GAME = Object.freeze({ ...APP, manifest, gameId: gameIdOf(manifest) });\n`);
   console.log(JSON.stringify({ game, gameId: toHex(gameIdOf(m)), dev: toHex(PUB), file }));
+}
+// ORANGE PILL RUN (kanban #3990): its first body (tools/manifest-v40.mjs oprBody, #3989) under the same devnet key, hosted through its own
+// registration (orange-pill-run/plugin/opr.js) - the day round's game on a devnet
+{
+  const body = oprBody(PUB), m = { ...body, signature: new Uint8Array(sign(null, Buffer.from(manifestBodyId(body)), KEY)) };
+  const hex = toHex(encodeManifest(m)), file = join(out, 'orange-pill-run.mjs');
+  writeFileSync(file, `// kanban #3990: Orange Pill Run's first body as a devnet game (tools/devnet-v40/make.mjs), game id ${toHex(gameIdOf(m))}\n`
+    + `import { oprRegistration } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/orange-pill-run/plugin/opr.js')).href)};\n`
+    + `import { decodeManifest } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/arena-protocol/src/manifest.js')).href)};\n`
+    + `import { fromHex } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/arena-protocol/src/hash.js')).href)};\n`
+    + `export const GAME = oprRegistration(decodeManifest(fromHex(${JSON.stringify(hex)})));\n`);
+  console.log(JSON.stringify({ game: 'orange-pill-run', gameId: toHex(gameIdOf(m)), dev: toHex(PUB), file }));
 }

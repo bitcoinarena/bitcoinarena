@@ -715,7 +715,24 @@ async function runner() {
           const ids = (published && published.contracts ? published.contracts : []).map((h) => { const c = decodeRoundContract(fromHex(h)); return { id: toHex(roundId(c)), start: Number(c.startTimeMs), close: Number(c.entryCloseMs), censusHeight: c.censusHeight }; });
           return send(answer.ok ? 201 : 409, { ok: !!answer.ok, why: answer.why || null, txid: published ? published.txid : null, rounds: ids });
         }
-        send(404, { why: 'GET /state, POST /open-free, POST /open-paid, POST /open-grid' });
+        // POST /open-day?game=&dayMs=&leadMs= (kanban #3990): a day round of a game whose manifest names the day shape (ruling 12010) - free, its
+        // run the template's, starting at the next multiple of the day (dayMs: a regtest devnet's short day; 86,400,000 the UTC day) at least
+        // leadMs ahead, its entry close round_end - (run + 2 x start deadline), so every seat closes it at the day's end
+        if (req.method === 'POST' && u.pathname === '/open-day') {
+          const { dayEntryCloseMs, dayShapeOf } = await import('../../arena-protocol/src/day-round.js');
+          const { START_DEADLINE_TICKS } = await import('../../arena-protocol/src/constants.js');
+          const g = u.searchParams.get('game') || 'orange-pill-run', reg = regs.find((x) => x.name === g);
+          const shape = reg && dayShapeOf(reg.manifest);
+          if (!shape) return send(409, { why: `${g} names no day shape in its manifest` });
+          const dayMs = BigInt(u.searchParams.get('dayMs') || 1800000), lead = BigInt(u.searchParams.get('leadMs') || 600000);
+          const start = ((BigInt(Date.now()) + lead) / dayMs + 1n) * dayMs;
+          const fields = { ...fieldsOf(g), blockTicks: shape.runTicks, startTimeMs: start, objectionWindowMs: 600000n, minScore: Number(reg.manifest.minScore || 0),
+            entryCloseMs: dayEntryCloseMs(start, { dayMs, runTicks: shape.runTicks, deadlineTicks: START_DEADLINE_TICKS }),
+            protocolVersion: Math.max(40, Number(reg.manifest.requiredProtocolVersion || 0)) };
+          const id = await open('day', { stakeMsat: 0n, committeeAtMs: start - lead / 2n, fields });
+          return send(201, state.rounds.find((r) => r.id === id));
+        }
+        send(404, { why: 'GET /state, POST /open-free, POST /open-paid, POST /open-grid, POST /open-day' });
       } catch (e) { send(500, { why: e.message }); }
     }).listen(PLAN.control, '127.0.0.1');
   } catch (e) {
@@ -1280,7 +1297,162 @@ async function liqCmd() {
   throw new Error('liq pegin | halt | claim | status');
 }
 
+// =====================================================================================================================
+// play-day [round] [--players n] [--attempts n] [--day-ms ms] (kanban #3990): a day round of Orange Pill Run played as the ruling says - entries
+// from entry_open once the seats hold the attested level, each an attempt with its index, each run in real time from its own join tick (its
+// batches sent as their ticks fall due, a first and a last mark), one run at a time per player; the provisional board during the day, then the
+// close at the day's end, each entry's signed results, and the board from every seat
+// =====================================================================================================================
+async function playDay() {
+  const { toHex, fromHex, sha256 } = await import('../../arena-protocol/src/hash.js');
+  const { decodeRoundContract, roundId, encodeEntryContract, entryId } = await import('../../arena-protocol/src/contracts.js');
+  const { signedBatchOf, batchId } = await import('../../arena-protocol/src/batch.js');
+  const { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } = await import('../../arena-protocol/src/checkpoint.js');
+  const { SIGNED_RECEIPT_BYTES } = await import('../../arena-protocol/src/receipt.js');
+  const { receiptsNeeded } = await import('../../arena-protocol/src/threshold.js');
+  const { cutSignedResults, splitSignedResult, decodePlayerResult, resultId } = await import('../../arena-protocol/src/result.js');
+  const { entryProofDigest, ENTRY_PROOF_HEADER } = await import('../../arena-protocol/src/entry-proof.js');
+  const { dayRoundOf, ticksGone } = await import('../../arena-protocol/src/day-round.js');
+  const { coreCandles } = await import('../../arena-protocol/src/day-level.js');
+  const { msForTicks } = await import('../../arena-protocol/src/tick.js');
+  const { GENESIS } = await import('../../arena-protocol/src/transcript.js');
+  const sim = await import('../../orange-pill-run/src/sim/index.js');
+  const { CORE } = await import('../../orange-pill-run/src/sim/core.js');
+  const { schnorr, secp256k1 } = await import('@noble/curves/secp256k1.js');
+  const { ed25519 } = await import('@noble/curves/ed25519.js');
+  const { default: WebSocket } = await import('ws');
+  const { randomBytes } = await import('node:crypto');
+  const t0 = Date.now(), rand = (n) => new Uint8Array(randomBytes(n)), z32 = new Uint8Array(32);
+  const args = process.argv.slice(3), opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
+  const P = Number(opt('--players', 3)), A = Number(opt('--attempts', 2));
+  let rid = args.find((a) => /^[0-9a-f]{64}$/.test(a));
+  if (!rid) {
+    // the opening waits for its beacon (minutes, past fetch's header timeout): asked once, then the runner's state read until the round is in it
+    const before = new Set(((await getJson(`http://127.0.0.1:${PLAN.control}/state`)).rounds || []).map((x) => x.id));
+    const asked = fetch(`http://127.0.0.1:${PLAN.control}/open-day?game=orange-pill-run&dayMs=${opt('--day-ms', 1800000)}`, { method: 'POST' }).then(async (r) => ({ status: r.status, j: await r.json() }), (e) => ({ status: 0, j: { why: e.message } }));
+    for (let n = 0; !rid && n < 240; n++) {
+      const st = await getJson(`http://127.0.0.1:${PLAN.control}/state`).catch(() => ({}));
+      const fresh = (st.rounds || []).find((x) => x.kind === 'day' && !before.has(x.id));
+      if (fresh) rid = fresh.id;
+      else { const a = await Promise.race([asked, wait(5000).then(() => null)]); if (a && a.status >= 300) throw new Error(`the runner opened no day round: ${a.j.why}`); if (a) await wait(5000); }
+    }
+    if (!rid) throw new Error('the runner opened no day round in 20 min');
+  }
+  const copies = await Promise.all(NODES.map(async (n) => { try { const x = await fetch(`${n}/round?id=${rid}`); return x.ok ? toHex(new Uint8Array(await x.arrayBuffer())) : `HTTP ${x.status}`; } catch (e) { return `down ${e.message}`; } }));
+  if (new Set(copies).size !== 1 || !/^[0-9a-f]+$/.test(copies[0])) throw new Error(`the seven nodes do not all hold round ${rid.slice(0, 16)}: ${copies.map((h) => h.slice(0, 12)).join(' ')}`);
+  const c = decodeRoundContract(fromHex(copies[0]));
+  const reg = (await registrations()).find((g) => toHex(g.gameId) === toHex(c.gameId));
+  const dr = reg && dayRoundOf(c, reg.manifest);
+  if (!dr || !dr.ok) throw new Error(`round ${rid.slice(0, 16)} is not a day round of a game this devnet hosts: ${dr ? dr.why : 'no such game'}`);
+  const d = dr.day, iso = (ms) => new Date(Number(ms)).toISOString();
+  say({ step: 'day round', id: rid, start: iso(d.startMs), entryOpen: iso(d.entryOpenMs), entryClose: iso(d.entryCloseMs), end: iso(d.endMs), runTicks: d.runTicks, attempts: d.attempts, players: P, attemptsEach: A });
+  // ---- THE LEVEL: the seats' attested day, its seed derived here by the same core ----
+  const untilMs = async (ms, what) => { const w = Number(ms) - Date.now(); if (w > 0) { if (what) say({ step: `waiting for ${what}`, seconds: Math.round(w / 1000) }); await wait(w); } };
+  await untilMs(d.entryOpenMs + 2000n, 'entry_open');
+  let board0 = null;
+  for (let n = 0; !(board0 && board0.level) && n < 120; n++) {
+    try { board0 = await (await fetch(`${NODES[0]}/day-board?round=${rid}`)).json(); } catch { board0 = null; }
+    if (!(board0 && board0.level)) await wait(5000);
+  }
+  if (!(board0 && board0.level)) throw new Error('node 1 holds no attested level for the day round');
+  const candles = coreCandles(board0.level.candles);
+  const mine = CORE.levelSeed(candles, rid);
+  say({ step: 'level held', seedHere: mine.seed, seedAtSeat: board0.level.seed, same: mine.seed === board0.level.seed, levelHash: board0.level.levelHash });
+  const L = sim.buildLevel(candles, mine.seed, 'opr-6');
+  const sayAt = (node, message) => new Promise((ok, no) => {
+    const ws = new WebSocket(`${node.replace(/^http/, 'ws')}/play`);
+    const t = setTimeout(() => { try { ws.close(); } catch { /* closed */ } no(new Error('no answer in 20 s')); }, 20000);
+    ws.on('open', () => ws.send(message));
+    ws.on('message', (m, bin) => { clearTimeout(t); ok(bin ? new Uint8Array(m) : m.toString()); ws.close(); });
+    ws.on('error', (e) => { clearTimeout(t); no(e); });
+  });
+  // ---- ONE ATTEMPT: its entry, its run in real time, its marks ----
+  const attempt = async (p, a, who) => {
+    const session = ed25519.utils.randomSecretKey();
+    const join = ticksGone(d.startMs, BigInt(Date.now())) + 60;
+    const entry = { roundId: fromHex(rid), playerPubkey: who.pub, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(rand(32)),
+      stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: join, worldSecret: z32, vssSharesRef: z32, stakePoint: new Uint8Array(33), feePreimage: z32,
+      stakeLockOutpoint: { txid: z32, outIdx: 0n }, feeLockOutpoint: { txid: z32, outIdx: 0n }, claimKeyAttestationRef: z32, attempt: a, ...(who.bot ? { bot: true } : {}) };
+    const eid = toHex(entryId(entry)), proof = toHex(ed25519.sign(entryProofDigest(entryId(entry)), session));
+    const took = await Promise.all(NODES.map(async (n) => { const r = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), headers: { [ENTRY_PROOF_HEADER]: proof } }); return { status: r.status, said: (await r.text()).slice(0, 140) }; }));
+    const ok = took.filter((x) => x.status < 300).length;
+    say({ step: 'entry', player: p, attempt: a, entry: eid.slice(0, 16), joinTick: join, took: ok, refused: took.filter((x) => x.status >= 300).map((x) => x.said).slice(0, 2) });
+    if (ok < receiptsNeeded(c.gameVerifySlots)) return { p, a, eid, entered: false };
+    // the run: player 0 the core's first scripted player, the others a press pattern of their own (each its own run)
+    const tape = [];
+    if (who.style === 'bot') { const cfg = { ...sim.BOT_CONFIGS[p % sim.BOT_CONFIGS.length] }, { log } = sim.recordLog(L, (w) => sim.botInput(w, cfg)); const res = sim.runLog(L, log, { maxSteps: d.runTicks });
+      for (let t = 0; t < res.steps; t++) tape.push(log.presses.some(([s, e]) => s <= t && t < e) ? 1 : 0); }
+    else { const every = 23 + 7 * p + 5 * a; for (let t = 0; t < d.runTicks; t++) tape.push(t % every < 9 ? 1 : 0); }
+    const st = CORE.start(0, {}, { runTicks: d.runTicks, level: { candles, seed: mine.seed } });
+    const hashAt = new Map();
+    let steps = 0;
+    // the run's end as the core sees it (the world done) - not result() per step, which replays the run for its bot score each time
+    for (; steps < tape.length; steps++) { CORE.step(st, [tape[steps], 0, 0, 0, 0]); if (steps + 1 === 60) hashAt.set(60, CORE.stateHash(st)); if (st.W.done) { steps++; break; } }
+    hashAt.set(steps, CORE.stateHash(st));
+    const local = CORE.result(st);
+    let prev = GENESIS, prevMark = NO_PREVIOUS, receipts = 0;
+    const refusals = [];
+    const sign = (m) => joinSigned(encodeCheckpoint(m), ed25519.sign(checkpointId(m), session));
+    for (let from = 0; from < steps;) {
+      const to = from === 0 ? Math.min(60, steps) : Math.min(steps, from + 600);
+      await untilMs(d.startMs + msForTicks(BigInt(join + to - 1)).ms, null);
+      const b = { roundId: fromHex(rid), entryId: fromHex(eid), previousHash: prev, firstTick: join + from, ticks: tape.slice(from, to).map((x) => [x, 0, 0, 0, 0]), liquidations: [], loads: [] };
+      const msgs = [signedBatchOf(b, (id) => ed25519.sign(id, session))];
+      prev = batchId(b);
+      if (hashAt.has(to)) { const m = { roundId: fromHex(rid), entryId: fromHex(eid), tick: join + to, stateHash: fromHex(hashAt.get(to)), inputChainHash: prev, previousHash: prevMark, sessionPubkey: entry.sessionPubkey };
+        msgs.push(sign(m)); prevMark = checkpointId(m); }
+      await Promise.all(NODES.map(async (n) => { for (const m of msgs) { let got; try { got = await sayAt(n, m); } catch (e) { got = `error ${e.message}`; }
+        if (got instanceof Uint8Array && got.length === SIGNED_RECEIPT_BYTES) receipts++;
+        else if (!(typeof got === 'string' && /^\d+$/.test(got)) && refusals.length < 3) refusals.push(`${n.slice(-4)} at ${from}: ${got instanceof Uint8Array ? `${got.length} bytes` : String(got).slice(0, 120)}`); } }));
+      from = to;
+    }
+    say({ step: 'run', player: p, attempt: a, entry: eid.slice(0, 16), ticks: steps, localOutcome: local.outcome, localScore: local.score, localBot: local.bot && local.bot.score, receipts, ...(refusals.length ? { refusals } : {}) });
+    // one run at a time: the next attempt joins at or after this one's end tick
+    await untilMs(d.startMs + msForTicks(BigInt(join + d.runTicks)).ms + 1000n, null);
+    return { p, a, eid, entered: true, local };
+  };
+  const players = Array.from({ length: P }, (_, p) => { let sk; do { sk = secp256k1.utils.randomSecretKey(); } while (secp256k1.getPublicKey(sk, true)[0] !== 0x02);
+    return { pub: schnorr.getPublicKey(sk), style: p === 0 ? 'bot' : 'pattern', bot: p === P - 1 && P > 2 }; });
+  // a refused attempt: index out of range at every seat
+  { const r = await Promise.all(NODES.map(async (n) => { const e = { roundId: fromHex(rid), playerPubkey: players[0].pub, sessionPubkey: ed25519.getPublicKey(ed25519.utils.randomSecretKey()), stakeCommitment: z32, stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
+      joinTick: ticksGone(d.startMs, BigInt(Date.now())) + 60, worldSecret: z32, vssSharesRef: z32, stakePoint: new Uint8Array(33), feePreimage: z32, stakeLockOutpoint: { txid: z32, outIdx: 0n }, feeLockOutpoint: { txid: z32, outIdx: 0n }, claimKeyAttestationRef: z32, attempt: d.attempts };
+    const resp = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(e) }); return resp.status; }));
+    say({ step: 'attempt index out of range', attempt: d.attempts, statuses: r }); }
+  const played = await Promise.all(players.map(async (who, p) => { const out = []; for (let a = 0; a < A; a++) { if (BigInt(Date.now()) >= d.entryCloseMs - 5000n) break; out.push(await attempt(p, a, who)); } return out; }));
+  const all = played.flat().filter((x) => x.entered);
+  // ---- THE BOARD DURING THE DAY: provisional, the same at every seat ----
+  const boards = async () => Promise.all(NODES.map(async (n) => { try { return await (await fetch(`${n}/day-board?round=${rid}`)).json(); } catch (e) { return { error: e.message }; } }));
+  const brief = (b) => (b && b.boards ? { final: b.final, players: b.boards.players.map((r) => `${r.rank}:${r.player.slice(0, 6)}:${r.score}:${r.outcome}`), automated: b.boards.automated.map((r) => `${r.rank}:${r.player.slice(0, 6)}:${r.score}:${r.botScore}`) } : b);
+  const during = await boards();
+  say({ step: 'board during the day', seats: during.map(brief), allSeatsAgree: new Set(during.map((b) => JSON.stringify(brief(b)))).size === 1 });
+  // ---- THE CLOSE AT THE DAY'S END: each entry's signed results; then the board from every seat ----
+  await untilMs(d.endMs + 30000n, 'the day\'s end (round_end)');
+  const needed = receiptsNeeded(c.gameVerifySlots);
+  const results = [];
+  for (const x of all) {
+    let signed = [];
+    for (const until = Date.now() + 15 * 60000; Date.now() < until;) {
+      signed = [];
+      for (const n of NODES) {
+        try { const r = await fetch(`${n}/results?round=${rid}&entry=${x.eid}`);
+          for (const one of cutSignedResults(new Uint8Array(await r.arrayBuffer()))) { const { body, signature } = splitSignedResult(one); const res = decodePlayerResult(body);
+            let ok = false; try { ok = schnorr.verify(signature, resultId(res), res.nodePubkey); } catch { ok = false; }
+            if (ok) signed.push({ signer: toHex(res.nodePubkey), outcome: res.outcome, score: Number(res.score) }); } } catch { /* asked again */ }
+      }
+      if (new Map(signed.map((s) => [s.signer, s])).size >= needed) break;
+      await wait(10000);
+    }
+    const by = [...new Map(signed.map((s) => [s.signer, s])).values()];
+    results.push({ player: x.p, attempt: x.a, entry: x.eid.slice(0, 16), signers: by.length, outcome: by[0] && by[0].outcome, score: by[0] && by[0].score, agree: by.every((s) => s.outcome === by[0].outcome && s.score === by[0].score),
+      local: `${x.local.outcome}/${x.local.score}` });
+  }
+  say({ step: 'signed results', results });
+  const after = await boards();
+  say({ step: 'board after the close', seats: after.map(brief), allSeatsAgree: new Set(after.map((b) => JSON.stringify(brief(b)))).size === 1, seconds: Math.round((Date.now() - t0) / 1000) });
+  if (!after.every((b) => b.final) || results.some((r) => r.signers < needed)) process.exitCode = 1;
+}
+
 const cmd = process.argv[2];
-const run = { up, runner, page, status, play, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
+const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
 if (!run) { console.error('devnet.mjs up | liquidity | status | play [round] [--game name] | replay [round entry] | down | new-game <dir> [name]     (DEVNET_DIR, DEVNET_BASE_PORT, BITCOIN_BIN, FEDIMINT_BIN)'); process.exit(2); }
 run().catch((e) => { console.error(`devnet ${cmd}: ${e.message}`); process.exit(1); });
