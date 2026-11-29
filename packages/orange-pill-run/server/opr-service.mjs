@@ -605,11 +605,20 @@ export function createOpr(o = {}) {
     const bad = logRefusal(body.log, { maxSteps: cfg.maxSteps, most: cfg.logPressesMost });
     if (bad) return reject(`malformed log: ${bad}`);
     if (body.log.v !== r.game_version) return reject(`wrong game version: the round plays ${r.game_version}`, { keepLog: true });
+    // A TOO-FAST RUN IS NOT REPLAYED TO ITS END (kanban #3954, ruling 2026-11-29): a run is too fast when its game time is longer than the
+    // time since its attempt started plus the slack, i.e. when it lasts fastCap steps or more. The replay stops there: a run that reaches
+    // fastCap is too fast whatever follows (the full replay's verdict), and a run that ends before it was replayed whole. A submit sent at once
+    // after POST /attempt cost a full replay (up to 10,800 steps, ~13 ms for a long log) and now costs about 60 steps; a refused run never
+    // costs more than an honest run of the same wall time. The refusal then names a lower bound of the game time, not its exact length
+    const fastCap = Math.floor(((t - a.started_ms + cfg.fastSlackMs) * 60) / 1000) + 1;
     let res;
-    try { res = sim.runLog(levelOf(r), body.log, { maxSteps: cfg.maxSteps }); } catch (e) { return reject(`the log does not replay (${String(e.message).slice(0, 80)})`, { keepLog: true }); }
+    try { res = sim.runLog(levelOf(r), body.log, { maxSteps: Math.min(cfg.maxSteps, Math.max(1, fastCap)) }); } catch (e) { return reject(`the log does not replay (${String(e.message).slice(0, 80)})`, { keepLog: true }); }
     if (!res || !Number.isSafeInteger(res.steps) || !Number.isFinite(res.total)) return reject('the log does not replay', { keepLog: true });
     const gameMs = (res.steps * 1000) / 60;
-    if (t - a.started_ms + cfg.fastSlackMs < gameMs) return reject(`submitted faster than the run's game time (${Math.round(gameMs / 1000)} s)`, { flags: { tooFast: true }, keepLog: true });
+    if (t - a.started_ms + cfg.fastSlackMs < gameMs) {
+      const length = res.steps >= fastCap ? `more than ${Math.floor((t - a.started_ms + cfg.fastSlackMs) / 1000)} s` : `${Math.round(gameMs / 1000)} s`;
+      return reject(`submitted faster than the run's game time (${length})`, { flags: { tooFast: true }, keepLog: true });
+    }
     const score = { total: res.total, parts: res.parts, clean: !!res.clean, finished: !!res.finished, steps: res.steps, deaths: res.deaths, timeS: res.timeS };
     // #3613 (feedback #449): the duplicate check and the bot signals read only what the replay used - presses that start before the run's end
     // (res.steps), each released at the end at most. A copied log with presses appended after the end, or its last release moved past it,
