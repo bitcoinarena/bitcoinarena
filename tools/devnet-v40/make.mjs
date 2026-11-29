@@ -5,7 +5,9 @@
 // version 1 of a family under a devnet developer key (a fixed test key, never a real developer's), signed here, so a devnet hosts and lists
 // them and its duty poster posts from their templates before the real versions are signed (ruling 12016 "WHEN TO SIGN"). Writes, per game,
 // <out>/<game>.mjs: a registration module (the app's own GAME with this manifest) for DEVNET_GAMES.
-//     node tools/devnet-v40/make.mjs <out dir>
+//     node tools/devnet-v40/make.mjs <out dir> [--nextblock-hosted <package dir>]
+// --nextblock-hosted (kanban #3980): Next Block's registration carries its hosted client and assets, as tools/hosted-nextblock/client.mjs built
+// them in <package dir> (its manifest names that client), under the name nextblock-hosted - a devnet's /open-paid?game=nextblock-hosted opens its rounds.
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -20,7 +22,8 @@ const PUB = new Uint8Array(createPublicKey(KEY).export({ type: 'spki', format: '
 // the registration of the version the body is built on (its installed cores): <app dir>/plugin/<app dir name>-v<version>.js
 const pluginOf = (game, version) => join(RULED[game].dir, 'plugin', `${RULED[game].dir.split('/').pop()}-v${version}.js`);
 
-const out = resolve(process.argv[2] || 'devnet-v40');
+const args = process.argv.slice(2), hk = args.indexOf('--nextblock-hosted'), hostedDir = hk >= 0 ? resolve(args.splice(hk, 2)[1]) : null;
+const out = resolve(args[0] || 'devnet-v40');
 mkdirSync(out, { recursive: true });
 for (const game of Object.keys(RULED)) {
   const newest = newestOf(await shippedManifests(game, ROOT));
@@ -33,7 +36,10 @@ for (const game of Object.keys(RULED)) {
     + `import { decodeManifest, gameIdOf } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/arena-protocol/src/manifest.js')).href)};\n`
     + `import { fromHex } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/arena-protocol/src/hash.js')).href)};\n`
     + `const manifest = decodeManifest(fromHex(${JSON.stringify(hex)}));\n`
-    + `export const GAME = Object.freeze({ ...APP, manifest, gameId: gameIdOf(manifest) });\n`);
+    + (game === 'nextblock' && hostedDir
+      ? `import { registrationOf } from ${JSON.stringify(pathToFileURL(join(ROOT, 'tools/hosted-nextblock/client.mjs')).href)};\n`
+        + `export const GAME = Object.freeze({ ...APP, name: 'nextblock-hosted', manifest, gameId: gameIdOf(manifest), ...registrationOf(${JSON.stringify(hostedDir)}) });\n`
+      : `export const GAME = Object.freeze({ ...APP, manifest, gameId: gameIdOf(manifest) });\n`));
   console.log(JSON.stringify({ game, gameId: toHex(gameIdOf(m)), dev: toHex(PUB), file }));
 }
 // ORANGE PILL RUN (kanban #3990): its first body (tools/manifest-v40.mjs oprBody, #3989) under the same devnet key, hosted through its own

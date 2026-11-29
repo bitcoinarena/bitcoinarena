@@ -25,7 +25,7 @@ import { seriesRoundIdOf } from '../../arena-protocol/src/contracts.js';
 import { agreedChain, httpProvider, headerSources } from './headers.js';
 import { fetchRound } from './join.js';
 import { explorerAgrees } from './explorer-check.js';
-import { chainAnchorFor } from './directory.js';
+import { chainAnchorsFor } from './directory.js';
 import { readWithOneRetry } from './reread.js';
 import { noteAdverts } from './seat-identity.js';
 import { bytesUpTo } from './reread.js';   // kanban #2740 reader, moved there for join.js fetchRound (kanban #3848)
@@ -120,7 +120,7 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
 }
 const chainReads = new Map();     // network:explorer -> the chain read under way
 async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
-  const anchor = anchorAt ? anchorAt.hash : chainAnchorFor(contract.networkId);
+  const anchor = anchorAt ? anchorAt.hash : chainAnchorsFor(contract.networkId);
   // A FEW SEATS, NOT EVERY ONE (headers.js headerSources): two must agree, two may be slow
   const picked = headerSources(nodes);
   const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
@@ -138,7 +138,8 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
     }
   }
   if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
-  const at = chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(anchor));
+  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
+  const at = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
   if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
   const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
   // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the

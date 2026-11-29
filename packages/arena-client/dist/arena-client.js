@@ -7535,6 +7535,15 @@ const BITCOIN_MAINNET_GENESIS = fromHex(
  * trusts because it is compiled into the client is what genesis is on mainnet. Chosen by the round's own network id
  * (arena-client directory.js chainAnchorFor), never by a page.
  */
+/**
+ * REGTEST'S GENESIS (kanban #3980), in hashing order (0f9188f1...466e2206 as bitcoind prints it): the same first block on every regtest chain.
+ * A regtest round is anchored to it as well as to mainnet's genesis (directory.js chainAnchorsFor): a browser can then play a round of a
+ * developer's own regtest devnet, where no other block can be known in advance. Regtest money is no money; mainnet and testnet4 rounds
+ * keep their one anchor.
+ */
+const REGTEST_GENESIS = fromHex(
+  '06226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f');
+
 const TESTNET4_ANCHOR = fromHex(
   '953419da5210a5bb0507b1bebb4b04e1580805ac6c35f7ebcfbd710000000000');
 const TESTNET4_ANCHOR_HEIGHT = 154000;
@@ -16079,7 +16088,9 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
   // an attacker supplies is no anchor - he would name a block of his own fork -
   // so this has to come from the client, and `BITCOIN_MAINNET_GENESIS` is one
   // that can never go stale or be argued with.
-  if (!(anchor instanceof Uint8Array) || anchor.length !== 32)
+  // (kanban #3980: a list of anchors - a regtest round's two, directory.js chainAnchorsFor - is a chain holding any one of them)
+  const anchors = Array.isArray(anchor) ? anchor : [anchor];
+  if (!anchors.length || anchors.some((a) => !(a instanceof Uint8Array) || a.length !== 32))
     return { ok: false, why: 'no anchor: a chain of headers that link and are mined is still only a chain of something' };
 
   if (!providers || providers.length < least)
@@ -16122,10 +16133,11 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
       // Checked per source, not only on the winner: a chain that does not hold
       // the anchor is not an inferior answer to the question, it is an answer
       // to a different one, and it must not be weighed at all.
-      if (!hashes.includes(toHex(anchor)))
-        return { at, ok: false, why: `this chain does not contain ${toHex(anchor)}, the block this client is anchored to`
+      const held = anchors.find((a) => hashes.includes(toHex(a)));
+      if (!held)
+        return { at, ok: false, why: `this chain does not contain ${anchors.map(toHex).join(' or ')}, the block this client is anchored to`
           + ` (it answered ${headers.length} headers, tip ${hashes[hashes.length - 1]})` };
-      return { at, ok: true, headers, work: seen.work, hashes };
+      return { at, ok: true, headers, work: seen.work, hashes, anchor: held };
     } catch (e) {
       // THE CAUSE, NOT ONLY "fetch failed" (M3.3-27): Node's fetch puts the
       // socket's own words - a reset, a closed keep-alive - in `cause`.
@@ -16253,6 +16265,7 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
       ok: true,
       ...(cut < best.hashes.length ? { split: best.hashes.length - cut } : {}),
       headers: best.headers.slice(0, cut),
+      anchor: best.anchor,
       work: best.work,
       from: best.at,
       agreed: good.length - forked.length,
@@ -23361,6 +23374,15 @@ function chainAnchorFor(networkId) {
   if (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4)) return TESTNET4_ANCHOR;
   return BITCOIN_MAINNET_GENESIS;
 }
+/**
+ * EVERY BLOCK A ROUND'S CHAIN MAY HOLD AS ITS ANCHOR (kanban #3980): chainAnchorFor's one - and for a regtest round also regtest's genesis
+ * (REGTEST_GENESIS, height 0 like mainnet's), so a page or a hosted client plays a round of a developer's own regtest devnet. Mainnet and
+ * testnet4 rounds: their one anchor, as before.
+ */
+function chainAnchorsFor(networkId) {
+  const one = chainAnchorFor(networkId);
+  return networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_REGTEST) ? [one, REGTEST_GENESIS] : [one];
+}
 
 async function discover({
   headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk,
@@ -23462,7 +23484,7 @@ async function discover({
   let reusedChain = !!chain;
   if (!chain) {
     chain = await agreedChain(headers, {
-      anchor: chainAnchorFor(networkId), ask,
+      anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
     });
     if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
@@ -23490,7 +23512,7 @@ async function discover({
     const bondWhy = bond.why, bondRefused = bond.refused;
     reusedChain = false;
     const fresh = await agreedChain(headers, {
-      anchor: chainAnchorFor(networkId), ask,
+      anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
     });
     if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
@@ -23652,7 +23674,7 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
 }
 const chainReads = new Map();     // network:explorer -> the chain read under way
 async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
-  const anchor = anchorAt ? anchorAt.hash : chainAnchorFor(contract.networkId);
+  const anchor = anchorAt ? anchorAt.hash : chainAnchorsFor(contract.networkId);
   // A FEW SEATS, NOT EVERY ONE (headers.js headerSources): two must agree, two may be slow
   const picked = headerSources(nodes);
   const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
@@ -23670,7 +23692,8 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
     }
   }
   if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
-  const at = chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(anchor));
+  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
+  const at = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
   if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
   const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
   // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the
@@ -52032,7 +52055,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          verifyPhrase: verifyPhrase, verifyAndRecord: verifyAndRecord,
          isVerified: isVerified, backupLine: backupLine, NO_BACKUP_LINE: NO_BACKUP_LINE,
          phraseFromSeed: phraseFromSeed, seedFromPhrase: seedFromPhrase, seedHexFromInput: seedHexFromInput, PHRASE_WORDS: PHRASE_WORDS,
-         fetchRound: fetchRound, bondProvider: bondProvider,
+         fetchRound: fetchRound, bondProvider: bondProvider, advertInTransaction: advertInTransaction,
          fetchRandomness: fetchRandomness, worldSeedFor: worldSeedFor,
          seedWordForEntry: seedWordForEntry, worldSeedWord: worldSeedWord, worldIsShared: worldIsShared, sharedWorldOf: sharedWorldOf,
          worldSlot: worldSlot, keyOnFreeSlot: keyOnFreeSlot,

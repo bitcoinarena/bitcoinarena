@@ -62,6 +62,15 @@ export const BITCOIN_MAINNET_GENESIS = fromHex(
  * trusts because it is compiled into the client is what genesis is on mainnet. Chosen by the round's own network id
  * (arena-client directory.js chainAnchorFor), never by a page.
  */
+/**
+ * REGTEST'S GENESIS (kanban #3980), in hashing order (0f9188f1...466e2206 as bitcoind prints it): the same first block on every regtest chain.
+ * A regtest round is anchored to it as well as to mainnet's genesis (directory.js chainAnchorsFor): a browser can then play a round of a
+ * developer's own regtest devnet, where no other block can be known in advance. Regtest money is no money; mainnet and testnet4 rounds
+ * keep their one anchor.
+ */
+export const REGTEST_GENESIS = fromHex(
+  '06226e46111a0b59caaf126043eb5bbf28c34f3a5e332a1fc7b2b73cf188910f');
+
 export const TESTNET4_ANCHOR = fromHex(
   '953419da5210a5bb0507b1bebb4b04e1580805ac6c35f7ebcfbd710000000000');
 export const TESTNET4_ANCHOR_HEIGHT = 154000;

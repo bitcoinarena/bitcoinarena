@@ -22,6 +22,7 @@ import { TWO_ZERO_VERSION } from '../packages/arena-protocol/src/constants.js';
 import { fromHex, toHex } from '../packages/arena-protocol/src/hash.js';
 import { donationSetId } from '../packages/arena-protocol/src/donation.js';
 import { DAY_LEVEL_VALUE_ID } from '../packages/arena-protocol/src/day-level.js';
+import { clientHash as nextblockHostedClient } from './hosted-nextblock/client.mjs';
 import { OPR_NAME, OPR_TITLE, OPR_CORE_HASH, OPR_CONFIG_HASH, OPR_RUN_TICKS, OPR_ATTEMPTS, OPR_DONATION_SET } from '../packages/orange-pill-run/plugin/opr.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -34,7 +35,10 @@ export const RULED = Object.freeze({
     info: { title: 'Next Block', icon: NONE, category: 'arcade', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.GAME },
     duty: [{ kind: DUTY_KIND.SERIES, roundMs: 90000n, entryMs: 45000n, lateJoinMs: 45000, players: 0, stakesSat: [0n, 100n], perDay: 960 }],
     // round facts (ruling 12031 on #3967): its shared-world config, as the frozen legacy table holds it for v7 bb29d429
-    roundFacts: { sharedWorld: [fromHex('2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d')], seatsPerTable: 0 } },
+    roundFacts: { sharedWorld: [fromHex('2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d')], seatsPerTable: 0 },
+    // ITS CLIENT IS THE HOSTED ONE (kanban #3980, §25B.3): the one HTML file a node serves at /play for its rounds, and nothing else - the core
+    // bundle and the marks v7 named are now that file's assets (tools/hosted-nextblock/client.mjs), loaded by hash
+    clients: [fromHex(nextblockHostedClient())] },
   // one table a minute per stake; the entry length as today (80 s from the table's start, duty-guard dayShape); more tables come on demand
   // through POST /h2h-want, never as a template number
   'rock-paper-scissors': { dir: 'packages/rock-paper-scissors',
@@ -106,7 +110,7 @@ export function newestOf(manifests) {
 export function nextBody(newest, ruled) {
   const { signature, ...body } = newest;
   const next = { ...body, version: newest.version + 1, parentManifestId: gameIdOf(newest), info: ruled.info, duty: ruled.duty,
-    ...(ruled.roundFacts ? { roundFacts: ruled.roundFacts } : {}),
+    ...(ruled.roundFacts ? { roundFacts: ruled.roundFacts } : {}), ...(ruled.clients ? { clients: ruled.clients } : {}),
     requiredProtocolVersion: Math.max(newest.requiredProtocolVersion || 0, TWO_ZERO_VERSION) };
   encodeManifestBody(next);   // held to the encoder's rules here, before anyone signs it
   return next;

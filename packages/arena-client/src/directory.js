@@ -30,9 +30,9 @@
 // as many chains as it is given - nothing fetches yet, and until something does,
 // a client is only as sure as the chain it was handed.
 import {
-  acceptAdvert, mostWork, chainWork, blockHashOf, BITCOIN_MAINNET_GENESIS, TESTNET4_ANCHOR,
+  acceptAdvert, mostWork, chainWork, blockHashOf, BITCOIN_MAINNET_GENESIS, TESTNET4_ANCHOR, REGTEST_GENESIS,
 } from '../../arena-protocol/src/chain.js';
-import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
+import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { agreedChain } from './headers.js';
 import { askForBond } from './bond.js';
@@ -237,6 +237,15 @@ export function chainAnchorFor(networkId) {
   if (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4)) return TESTNET4_ANCHOR;
   return BITCOIN_MAINNET_GENESIS;
 }
+/**
+ * EVERY BLOCK A ROUND'S CHAIN MAY HOLD AS ITS ANCHOR (kanban #3980): chainAnchorFor's one - and for a regtest round also regtest's genesis
+ * (REGTEST_GENESIS, height 0 like mainnet's), so a page or a hosted client plays a round of a developer's own regtest devnet. Mainnet and
+ * testnet4 rounds: their one anchor, as before.
+ */
+export function chainAnchorsFor(networkId) {
+  const one = chainAnchorFor(networkId);
+  return networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_REGTEST) ? [one, REGTEST_GENESIS] : [one];
+}
 
 export async function discover({
   headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk,
@@ -338,7 +347,7 @@ export async function discover({
   let reusedChain = !!chain;
   if (!chain) {
     chain = await agreedChain(headers, {
-      anchor: chainAnchorFor(networkId), ask,
+      anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
     });
     if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
@@ -366,7 +375,7 @@ export async function discover({
     const bondWhy = bond.why, bondRefused = bond.refused;
     reusedChain = false;
     const fresh = await agreedChain(headers, {
-      anchor: chainAnchorFor(networkId), ask,
+      anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
     });
     if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
