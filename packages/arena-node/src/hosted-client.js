@@ -35,12 +35,46 @@ export function connectOriginsOf(endpoint) {
   return [`${tls ? 'https' : 'http'}://${u.host}`, `${tls ? 'wss' : 'ws'}://${u.host}`];
 }
 
-/** The play page's content security policy: scripts, styles, images, media, fonts, workers from this node; connections to it and `peers`. */
-export function playCsp(peers = []) {
-  const connect = [...new Set(peers.flatMap(connectOriginsOf))].sort();
-  return ["default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'", "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:", "media-src 'self' blob:", "font-src 'self'", "worker-src 'self' blob:",
-    `connect-src ${['\'self\'', ...connect].join(' ')}`, "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"].join('; ');
+/** The origin of a node's own address (http(s) or ws(s) URL, or a bare host[:port] with `scheme`), as http(s)://host[:port], or null. */
+export function httpOriginOf(address, scheme = 'https') {
+  let u;
+  try { u = new URL(/^[a-z]+:\/\//i.test(String(address)) ? String(address) : `${scheme}://${address}`); } catch { return null; }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol) || u.username || u.password || !/^[A-Za-z0-9.[\]:-]+$/.test(u.host)) return null;
+  return `${u.protocol === 'https:' || u.protocol === 'wss:' ? 'https' : 'http'}://${u.host.toLowerCase()}`;
+}
+
+/**
+ * THE INLINE CODE OF A PINNED CLIENT, BY HASH (kanban #3975 ruling, card comment 12053): every <script> element without a src attribute and every
+ * <style> element of the file, in file order, as 'sha256-<base64>' of the exact text between its start tag and its end tag - what a browser
+ * hashes. Derived from the pinned bytes alone, so every node (and every prober comparing the header) gets the same list.
+ */
+export function inlineHashes(bytes, tag) {
+  const html = Buffer.from(bytes).toString('utf8');
+  const re = tag === 'script' ? /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi : /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi;
+  const out = [];
+  for (const m of html.matchAll(re)) {
+    if (tag === 'script' && /(^|\s)src\s*=/i.test(m[1])) continue;
+    out.push(`'sha256-${createHash('sha256').update(m[2], 'utf8').digest('base64')}'`);
+  }
+  return out;
+}
+
+/**
+ * The play page's content security policy (kanban #3975 ruling, comment 12053): no 'unsafe-inline', no 'unsafe-eval', no 'unsafe-hashes' - a
+ * hosted client shows other players' data, and with 'unsafe-inline' one unescaped string would be code with the entry's session key. Code,
+ * styles, images, media, fonts and workers only from this node's /asset/ (and its inline code by hash); connections to this node and `peers`
+ * (the round's committee endpoints). 'wasm-unsafe-eval' stays (WebAssembly builds). `origin` this node's own origin, `client` the pinned bytes.
+ */
+export function playCsp({ origin, client, peers = [] }) {
+  const own = httpOriginOf(origin);
+  if (!own) throw new Error('a play policy names this node\'s own origin');
+  const asset = `${own}/asset/`;
+  const mine = connectOriginsOf(own);
+  const connect = [...new Set(peers.flatMap(connectOriginsOf))].filter((o) => !mine.includes(o)).sort();
+  return ["default-src 'none'", ['script-src', asset, ...inlineHashes(client, 'script'), "'wasm-unsafe-eval'"].join(' '),
+    ['style-src', asset, ...inlineHashes(client, 'style')].join(' '),
+    `img-src ${asset} data: blob:`, `media-src ${asset} data: blob:`, `font-src ${asset} data: blob:`, `worker-src ${asset} blob:`,
+    `connect-src ${[...mine, ...connect].join(' ')}`, "frame-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'"].join('; ');
 }
 export const ASSET_CSP = "default-src 'none'; sandbox";
 
@@ -123,15 +157,16 @@ export function servingCheck({ contract, hosted, committeeOf, nodePubkey }) {
 /**
  * THE ANSWER OF GET /play/<round_id> (server.js): `contract` the round as this node holds it (null: none), `hosted` the games it hosts,
  * `committeeOf(role)` the roster's draw ({ ok, committee: [{ pubkey }], why }), `peersOf()` the committee's endpoints, `nodePubkey` and
- * `sign(digest)` this node's key, `nowSec` unix seconds. Answers { status, why } or { status: 200, headers, body }.
+ * `sign(digest)` this node's key, `nowSec` unix seconds, `origin` this node's own origin (its public address). Answers { status, why } or { status: 200, headers, body }.
  */
-export function playAnswer({ rid, contract, hosted, committeeOf, peersOf, nodePubkey, sign, nowSec }) {
+export function playAnswer({ rid, contract, hosted, committeeOf, peersOf, nodePubkey, sign, nowSec, origin }) {
   const s = servingCheck({ contract, hosted, committeeOf, nodePubkey });
   if (!s.ok) return { status: s.status, why: s.why };
   const client = s.client;
   let peers = []; try { peers = peersOf(); } catch { peers = []; }
+  let csp; try { csp = playCsp({ origin, client: client.bytes, peers }); } catch (e) { return { status: 503, why: `this node cannot name its own origin: ${e.message}` }; }
   const signed = servedHeader({ kind: SERVED_KIND.PLAY, subject: rid, bodyHash: Uint8Array.from(Buffer.from(client.hash, 'hex')), time: nowSec, nodeKey: nodePubkey, sign });
   return { status: 200, body: client.bytes, headers: { 'content-type': 'text/html; charset=utf-8', 'content-length': client.bytes.length,
-    'content-security-policy': playCsp(peers), 'cache-control': 'no-cache, no-transform', etag: `"${client.hash}"`, 'x-arena-client': client.hash,
+    'content-security-policy': csp, 'cache-control': 'no-cache, no-transform', etag: `"${client.hash}"`, 'x-arena-client': client.hash,
     [SERVED_HEADER]: signed, ...SERVED_COMMON } };
 }
