@@ -5129,7 +5129,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         { const put = await (window.ARENA_HANDOUT_DONE || Promise.resolve({ ok: true }));
           if (!put.ok && sent.ok) { sent.ok = false; sent.why = 'not accepted: ' + put.why; sent.entries = sent.entries.map((x) => ({ ...x, status: x.status === 201 ? 0 : x.status })); } }
         if (!sent.entries.some((x) => x.status === 201) || (sent.why && /not accepted/.test(sent.why))) {
-          if (early) { try { window.sessionStorage.setItem('arena.market.picks', JSON.stringify(readPicks().filter((x) => x.entryIdHex !== early))); } catch { /* this page only */ } }
+          // A REFUSED ORDER WHOSE STAKE IS LOCKED STAYS (kanban #4036, feedback #625: round 3e359774's order was refused here, its 50 sat lock held
+          // at six seats and in the federation - the pick was dropped, so after a reload My orders and Past orders had nothing and no line said
+          // the sats were on their way): kept under `notPlaced` with why, its line 'refund in transit' until its stake is back (market.js
+          // marketLines); a refused order with no stake lock (a free round) is dropped as before
+          { const why = String(sent.why || 'refused by the seats').slice(0, 200);
+            const eid = early || (stakeLock ? (() => { try { return ARENACLIENT.toHex(ARENACLIENT.entryId(entry)); } catch { return null; } })() : null);
+            if (eid && stakeLock) rememberPick(Object.assign(recordOf(eid, 'not placed'), { notPlaced: why }));
+            else if (early) { try { window.sessionStorage.setItem('arena.market.picks', JSON.stringify(readPicks().filter((x) => x.entryIdHex !== early))); } catch { /* this page only */ } } }
           window.ARENA_ORDER_BUSY_UNTIL = 0;
           if (early && window.ARENA_KEEP_SLOW_TX) window.ARENA_KEEP_SLOW_TX(early, performance.now() - (window.ARENA_ORDER_PRESSED_AT || t0));   // a refused order's log, kept
           tookEnd();
