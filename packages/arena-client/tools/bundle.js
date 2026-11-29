@@ -214,7 +214,7 @@ out += '         joinQuery: joinQuery, joinFromQuery: joinFromQuery,\n';
 out += '         verifyPhrase: verifyPhrase, verifyAndRecord: verifyAndRecord,\n';
 out += '         isVerified: isVerified, backupLine: backupLine, NO_BACKUP_LINE: NO_BACKUP_LINE,\n';
 out += '         phraseFromSeed: phraseFromSeed, seedFromPhrase: seedFromPhrase, seedHexFromInput: seedHexFromInput, PHRASE_WORDS: PHRASE_WORDS,\n';
-out += '         fetchRound: fetchRound, bondProvider: bondProvider,\n';
+out += '         fetchRound: fetchRound, bondProvider: bondProvider, advertInTransaction: advertInTransaction,\n';   // kanban #3980: the hosted client reads the census's bonds
 // THE SEED THE COMMITTEE WILL REPLAY THIS PLAYER WITH. Without it the page
 // cannot put its own core in the world its transcript is judged in, which is
 // exactly what it could not do before letter 36.

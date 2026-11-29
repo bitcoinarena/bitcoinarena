@@ -22,7 +22,7 @@
  * THROUGH A REFERRAL PROGRAM (kanban #675): FRONTEND_PK=<33-byte website key hex> - the entry names it as a page that came by a ?ref= link
  * does; at settlement the key is paid 10% of the nodes' fee on this stake (GET /referral-fees on the seats then counts it).
  */
-import { readFileSync, copyFileSync, appendFileSync, existsSync } from 'node:fs';
+import { readFileSync, copyFileSync, appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -56,6 +56,8 @@ import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { worldIsShared } from '../../arena-protocol/src/seed.js';
 import { sharedWorldOf } from '../../arena-protocol/src/known-game.js';
+import { holdManifest } from '../../arena-protocol/src/game-registry.js';
+import { decodeManifest } from '../../arena-protocol/src/manifest.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { ENTRY_PROOF_HEADER, entryProofDigest } from '../../arena-protocol/src/entry-proof.js';   // kanban #3921
 
@@ -310,6 +312,11 @@ try {
   const dealt = await dealHandout({ preimage: s.p, signerNodes: c.nodes, roundId: rid, playerPubkey: s.player,
     ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
     coefficients: Array.from({ length: needed - 1 }, () => scalarFrom32(rand(32)) % FIELD), needed, curve: feldmanGroup });
+  // A 2.0 GAME'S ROUND FACTS ARE ITS MANIFEST'S (kanban #3966/#3970): held as the page holds a manifest a seat served, so a shared-world round's
+  // entry names no world secret (sharedWorldOf reads the held entry; the frozen legacy table only knows the 1.9 ids) - kanban #3980
+  if (!sharedWorldOf(c.gameId).length) {
+    try { const r = await fetch(`${nodes[0]}/game-manifest?round=${env.ROUND}`); if (r.ok) holdManifest(decodeManifest(new Uint8Array(await r.arrayBuffer()))); } catch { /* the legacy table, as before */ }
+  }
   const session = ed25519.utils.randomSecretKey();
   const entry = { roundId: rid, playerPubkey: s.player, sessionPubkey: ed25519.getPublicKey(session),
     stakeCommitment: sha256(s.p), stakeMsat: STAKE, feeMsat: split.feeMsat, donationMsat: split.donationMsat, joinTick: 0,
@@ -430,7 +437,7 @@ try {
     // deadline - 900 ticks + 5 s from the stake seen - two seats signed FORFEIT at the door and the entry went VOID), as the page
     // sends it a second into the run; the rest after every seat holds the entry
     const early = [];
-    if (!env.NO_MARKS && Date.now() >= Number(c.startTimeMs)) for (const [m, kind] of msgs.slice(0, 2)) { let got; try { got = await sayAt(n, m); } catch (e) { got = `error ${e.message}`; } early.push(`${kind}: ${saidOf(got)}`); }
+    if (!env.NO_MARKS && !env.HOSTED_HANDOFF && Date.now() >= Number(c.startTimeMs)) for (const [m, kind] of msgs.slice(0, 2)) { let got; try { got = await sayAt(n, m); } catch (e) { got = `error ${e.message}`; } early.push(`${kind}: ${saidOf(got)}`); }
     signerNodes.push({ node: n, handout: h.status, entry: en.status, ...(en.status >= 300 ? { entryWhy: enWhy } : {}),
       lock: l.status, lockSaid: (await l.text()).trim().slice(0, 160), ...(early.length ? { early } : {}) });
   }
@@ -442,6 +449,14 @@ try {
   if (signerNodes.filter((x) => x.lock >= 200 && x.lock < 300).length < needed) throw new Error('fewer seats than needed took the lock');
   // NO_MARKS=1: IN THE ROUND AND NEVER PLAYED: not one mark is sent (tools/no-quorum-devnet.mjs)
   if (env.NO_MARKS && !env.REFUND_AT_EXPIRY) { log({ step: 'no marks sent' }); process.exit(0); }
+  // HOSTED_HANDOFF=<file> (kanban #3980, §25B.4): entered and staked here as the login page does, PLAYED ELSEWHERE - by a hosted client at a
+  // node's own address. Written to the file: what the page hands over (the round, the entry, the session key as WebCrypto's Ed25519 PKCS#8), and
+  // no mark is sent from here; the close, the settlement and the collect below run as for any run
+  if (env.HOSTED_HANDOFF) {
+    writeFileSync(env.HOSTED_HANDOFF, JSON.stringify({ round: toHex(rid), entry: toHex(eid), sessionKeyPkcs8: '302e020100300506032b657004220420' + toHex(session),
+      sessionPubkey: toHex(entry.sessionPubkey), startMs: Number(c.startTimeMs), gameId: toHex(c.gameId), nodes, at: Date.now() }) + '\n');
+    log({ step: 'handed to the hosted client', file: env.HOSTED_HANDOFF, startsInMs: Number(c.startTimeMs) - Date.now() });
+  }
   // REFUND_AT_EXPIRY=1 (with NO_MARKS, kanban #1044 B1 phase 4): an Arena lock nobody forfeits goes back to its player by the refund from its
   // expiration - the lock client's arenaRedeem { kind: 'refund' }. MINE_CMD "<bin> <args...>" mines blocks on a private chain meanwhile.
   async function refundAtExpiry() {
@@ -470,7 +485,7 @@ try {
   const waitMs = Number(c.startTimeMs) - Date.now() + 2000;
   if (waitMs > 0) { log({ step: 'waiting for the start', ms: waitMs }); await new Promise((ok) => setTimeout(ok, waitMs)); }
   const published = [];
-  for (const n of nodes) {
+  for (const n of (env.HOSTED_HANDOFF ? [] : nodes)) {
     const said = [];
     const sent = signerNodes.find((x) => x.node === n);
     for (const [m, kind] of msgs.slice(sent && sent.early ? 2 : 0)) {
