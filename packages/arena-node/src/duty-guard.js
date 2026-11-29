@@ -27,6 +27,9 @@ import { gameListing } from '../../arena-protocol/src/game-listing.js';
 import { stakeWithinCeiling, isTestNetwork } from '../../arena-protocol/src/census-health.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { verifyEd25519 } from './ed25519.js';
+import { dayEntryCloseMs, dayLengthFits } from '../../arena-protocol/src/day-round.js';
+import { START_DEADLINE_TICKS } from '../../arena-protocol/src/constants.js';
+import { GRID_SERIES_LEAD_MIN_MS } from '../../arena-protocol/src/series.js';
 
 const HOUR = 3600000;
 // THE DUTY'S APPS BY THE NAME THEIR MANIFESTS CARRY (GET /games `name`): a version is the same app only under the same developer key
@@ -86,9 +89,35 @@ export function dayShape(game, periodMs) {
 // one (§25A.2, census at the day's census height) - only when that version carries a duty template with the shape asked, and its committee can
 // be drawn. Nothing here names a game: what a round is (market, head-to-head, replayed) is its manifest's result type.
 /** A template shape as the day's grid takes it: its period, how long into a round its entry is taken, how many a day, its kind. */
-export function templateShapeOf(shape) {
+// A DAY SHAPE (kanban #3990 ruling 12090): one round a day, its period the day (`dayMs`: 86,400 s, a regtest devnet's shorter day), its entry
+// taken to round_end - (run_ticks x tick_ms + 2 x start_deadline) (day-round.js dayEntryCloseMs), so every seat's close is the day's end
+export function templateShapeOf(shape, { dayMs = DUTY_DAY_MS } = {}) {
+  if (shape.kind === DUTY_KIND.DAY) {
+    const entry = dayEntryCloseMs(0n, { dayMs: BigInt(dayMs), runTicks: shape.runTicks, deadlineTicks: START_DEADLINE_TICKS });
+    return { periodMs: Number(dayMs), entryAfterStartMs: Number(entry), perDay: 1, kind: shape.kind, runTicks: shape.runTicks };
+  }
   return { periodMs: Number(shape.roundMs), entryAfterStartMs: Number(shape.entryMs), perDay: Number(shape.perDay), kind: shape.kind };
 }
+
+/**
+ * THE DUTY'S CLOCK FOR A DAY ROUND (kanban #3990 ruling 12090 Q5): on every network but regtest the UTC day and the duty's own timeline as it
+ * stands (dayMs 86,400 s, rank r due r h into the posting day, nothing regular after 12:00, the committee 12 h before the day). A regtest
+ * network may name a day D that divides 86,400 s: the posting day is D long, rank r due r x D/24 into it, the committee
+ * max(D/2, a grid's 45 min + 1 min) before the day, regular posting only until 4 min before that committee time, the anchor D/8 back. A grid
+ * needs its 45 min of lead inside the day before, so the duty posts a D of at least 3,600 s (refused by name below that).
+ * -> { ok, clock: { dayMs, fallbackMs, postByMs, committeeLeadMs, anchorBackMs, pastCapStepMs } } | { ok: false, why }
+ */
+export function dayClockOf(networkId, dayMs = DUTY_DAY_MS) {
+  const D = Number(dayMs);
+  if (D === DUTY_DAY_MS) return { ok: true, clock: { dayMs: DUTY_DAY_MS, fallbackMs: HOUR, postByMs: DUTY_POST_BY_MS, committeeLeadMs: DUTY_DAY_COMMITTEE_LEAD_MS, anchorBackMs: 3 * HOUR, pastCapStepMs: DUTY_PAST_CAP_STEP_MS } };
+  if (!dayLengthFits(networkId, BigInt(D))) return { ok: false, why: `a day of ${D} ms is the UTC day's only, or a regtest day that divides 86,400 s and is at least 1,800 s` };
+  const lead = Math.max(D / 2, Number(GRID_SERIES_LEAD_MIN_MS) + 60000);
+  const postByMs = Math.min(D / 2, D - lead - 4 * 60000);
+  const fallbackMs = D / 24;
+  if (!(postByMs > (DUTY_DAY_RANK_CAP + 1) * fallbackMs)) return { ok: false, why: `a regtest day of ${D / 1000} s leaves no room to post before its grid's 45 min of lead: the duty posts a day of at least 3,600 s` };
+  return { ok: true, clock: { dayMs: D, fallbackMs, postByMs, committeeLeadMs: lead, anchorBackMs: D / 8, pastCapStepMs: Math.max(1000, Math.floor(fallbackMs / 20)) } };
+}
+const UTC_CLOCK = Object.freeze({ dayMs: 86400000, fallbackMs: HOUR, postByMs: 12 * HOUR, pastCapStepMs: 3 * 60000 });
 
 /**
  * THE NEWEST LISTED VERSION OF A FAMILY AND ITS SHAPE `shapeIndex` (kanban #3970). `entries` the census at the day's census height (listing,
@@ -104,8 +133,7 @@ export function pickTemplateVersion({ name, dev, catalog, entries, contract, sha
   const duty = listed.manifest && Array.isArray(listed.manifest.duty) ? listed.manifest.duty : null;
   if (!duty || !duty[shapeIndex]) return { ok: false, none: true, why: `${name} ${listed.version}, its newest listed version, names ${duty ? `no duty shape ${shapeIndex}` : 'no duty template'}` };
   const shape = duty[shapeIndex];
-  // A DAY ROUND (#3986, Orange Pill Run) is a shape of its own card: not posted by this poster yet
-  if (shape.kind === DUTY_KIND.DAY) return { ok: false, why: `${name} ${listed.version}: duty shape ${shapeIndex} is a day round, which this poster does not post yet (kanban #3986)` };
+  // A DAY ROUND (#3986, Orange Pill Run) is posted as any template shape (kanban #3990 ruling 12090): one round a day, templateShapeOf's times
   const h = hostsOf(entries || [], contract || {}, fromHexLocal(listed.id));
   if (!h.ok) return { ok: false, why: `${name} ${listed.version} is listed, but no committee can be drawn for it: ${h.why}` };
   return { ok: true, pick: listed, shape, have: h.have, need: h.need };
@@ -147,7 +175,9 @@ export function templateFieldsOf(entry, shape, { preferCore = '', h2h = {}, from
   if (!configs.length) return { ok: false, why: `${entry.name} ${entry.version}: its core ${c.hash.slice(0, 8)} names no config` };
   const curve = { rankNumerator: m.rankNumerator, rankDenominator: m.rankDenominator };
   if (isHeadToHead(m)) return { ok: true, fields: { ...h2h, gameId, simCoreHash: fromHex(c.hash), configHash: fromHex(configs[0]), minScore: Number(m.minScore), ...curve }, requiredProtocol: required };
-  return { ok: true, fields: { gameId, simCoreHash: fromHex(c.hash), ...curve }, configs, minScoreAtLeast: Number(m.minScore || 0), runTicksMax: Number(m.runTicksMax || 0), requiredProtocol: required };
+  // A DAY ROUND (kanban #3990): free, its run the shape's runTicks (day-round.js dayRoundOf holds both)
+  const day = shape && shape.kind === DUTY_KIND.DAY ? { blockTicks: shape.runTicks, minScore: Number(m.minScore || 0), stakeMsat: 0n } : {};
+  return { ok: true, fields: { gameId, simCoreHash: fromHex(c.hash), ...curve, ...day }, configs, minScoreAtLeast: Number(m.minScore || 0), runTicksMax: Number(m.runTicksMax || 0), requiredProtocol: required };
 }
 
 /**
@@ -397,18 +427,21 @@ export function emergencyPlan({ nowMs, mtpMs, day, shape, committeeLeadMs = DUTY
 }
 
 /** The day's post due from this machine: the duty order's rank, capped at `cap` - no more than `cap` hours into the day. */
-export function dayDueCapped({ nowMs, slot, rank, posted, cap = DUTY_DAY_RANK_CAP }) {
+// `clock` (kanban #3990): a day round's duty clock (dayClockOf); absent, the UTC day's as it stands
+export function dayDueCapped({ nowMs, slot, rank, posted, cap = DUTY_DAY_RANK_CAP, clock = null }) {
   if (!Number.isInteger(rank) || rank < 0 || posted) return false;
-  return Number(nowMs) >= dayDueFromMs(slot, rank, cap) && Number(nowMs) < dayStartMs(slot) + DUTY_POST_BY_MS;   // not after 12:00Z (#742)
+  const c = clock || UTC_CLOCK;
+  return Number(nowMs) >= dayDueFromMs(slot, rank, cap, clock) && Number(nowMs) < slot * c.dayMs + c.postByMs;   // not after 12:00Z (#742)
 }
 // PAST THE CAP, ONE STEP PER RANK INSIDE THE CAP'S HOUR (kanban #788, measured 2026-10-29 02:00-02:01Z: every node ranked 2 or more was due at
 // 02:00Z at once, and four seats published the 10-30 Up/Down day in the same minute - four fees, four grids every seat holds): rank cap + k is
 // due DUTY_PAST_CAP_STEP_MS x k into that hour, never later than one step before its end - still posted by cap + 1 hours whatever the rank.
 // A pass runs every minute and reads the mempool first, so the first node in that hour that posts is seen by the next before its step.
 export const DUTY_PAST_CAP_STEP_MS = 3 * 60000;
-export function dayDueFromMs(slot, rank, cap = DUTY_DAY_RANK_CAP) {
-  if (rank <= cap) return dayStartMs(slot) + rank * HOUR;
-  return dayStartMs(slot) + cap * HOUR + Math.min((rank - cap) * DUTY_PAST_CAP_STEP_MS, HOUR - DUTY_PAST_CAP_STEP_MS);
+export function dayDueFromMs(slot, rank, cap = DUTY_DAY_RANK_CAP, clock = null) {
+  const c = clock || UTC_CLOCK, at = slot * c.dayMs;
+  if (rank <= cap) return at + rank * c.fallbackMs;
+  return at + cap * c.fallbackMs + Math.min((rank - cap) * c.pastCapStepMs, c.fallbackMs - c.pastCapStepMs);
 }
 
 // THE EMERGENCY GRID'S WAIT FROM WHEN IT IS DUE, PER RANK (kanban #3338, feedback #388): the duty node at once, the next ranks 20 min apart

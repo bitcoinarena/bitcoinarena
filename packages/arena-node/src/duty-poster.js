@@ -262,11 +262,13 @@ export function posterOf({ series, templateOf, order }) {
 export function templateFamilies(catalog, legacy = {}) {
   const out = new Map();
   const shapes = new Map();   // `${dev}|${name}` -> the most shapes any version names
-  for (const g of (catalog || new Map()).values()) {
+  const kinds = new Map();    // `${dev}|${name}|${i}` -> the kind of shape i in the newest version naming it (kanban #3990: a DAY shape has its own clock)
+  for (const g of [...(catalog || new Map()).values()].sort((a, b) => a.version - b.version)) {
     const n = g.manifest && Array.isArray(g.manifest.duty) ? g.manifest.duty.length : 0;
     if (!n) continue;
     const k = `${g.dev}|${g.name}`;
     shapes.set(k, Math.max(shapes.get(k) || 0, n));
+    g.manifest.duty.forEach((d, i) => kinds.set(`${k}|${i}`, d && d.kind));
   }
   for (const [k, n] of shapes) {
     const [dev, name] = [k.slice(0, k.indexOf('|')), k.slice(k.indexOf('|') + 1)];
@@ -274,7 +276,7 @@ export function templateFamilies(catalog, legacy = {}) {
     const base = app || familyItemBase(name, dev);   // duty.js: the absence proofs read the same names (kanban #3970, ruling 12041)
     for (let i = app ? 1 : 0; i < n; i++) {
       const key = i ? `${base}-s${i}` : base;
-      out.set(key, { name, dev, shapeIndex: i, item: app ? `${app}-day-s${i}` : i ? `${base}-day-s${i}` : `${base}-day` });
+      out.set(key, { name, dev, shapeIndex: i, item: app ? `${app}-day-s${i}` : i ? `${base}-day-s${i}` : `${base}-day`, kind: kinds.get(`${k}|${i}`) });
     }
   }
   return out;
@@ -402,6 +404,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       // a legacy app this node posts (ARENA_DUTY_APPS) keeps its template's shape 0 as its own day; one it does not post is a family like any other
       const legacy = Object.fromEntries(Object.entries(out).filter(([a]) => apps.includes(a)).map(([a, d]) => [a, { name: guard.DUTY_APP_NAMES[a], dev: d }]));
       fams = templatesOn ? templateFamilies(cat, legacy) : new Map();
+      // a DAY shape's day (kanban #3990): the UTC day, or a regtest devnet's ARENA_DUTY_DAY_MS (dayClockOf refuses it anywhere else)
+      for (const f of fams.values()) if (f.kind === DUTY_KIND.DAY) f.dayMs = Number(env.ARENA_DUTY_DAY_MS || guard.DUTY_DAY_MS);
       for (const [k, f] of fams) out[k] = f.dev;
       devOf = out;
     } catch { /* the last */ }
@@ -532,14 +536,23 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     // absence proof's round at the seats and the client. An item named otherwise (ARENA_DUTY_ITEM_<APP>) posts rounds that are played but
     // prove nothing.
     const fam = fams.get(game);
-    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
+    // A DAY ROUND'S FAMILY (kanban #3990 ruling 12090): its own clock - the UTC day, or on regtest ARENA_DUTY_DAY_MS (a devnet's short day, Q5);
+    // no emergency grid (a day round starts at its day's start or not at all)
+    const dayFam = !!fam && fam.kind === DUTY_KIND.DAY;
+    let clock = null;
+    if (dayFam) {
+      const c = guard.dayClockOf(fromHex(nid), Number(env.ARENA_DUTY_DAY_MS || guard.DUTY_DAY_MS));
+      if (!c.ok) throw new Error(`${nameOf(game)}: ${c.why}`);
+      clock = c.clock;
+    }
+    const e = createDayDuty({ game, name: nameOf(game), role, template: !!fam, ...(clock ? { clock, emergencyOn: false } : {}), item: String((!fam && env[`ARENA_DUTY_ITEM_${game.toUpperCase()}`]) || (fam ? fam.item : `${game}-day`)), networkId: fromHex(nid),
       extraFields: extraOf,
       postedPrimary: async (slot) => { const p = engines.get(game); return !!p && (p.state().mine || []).some((x) => x.slot === slot && !x.emergency); },
       local: new Set([toHex(seat.nodeKey)]), dir: join(dir, role === 'backup' ? `${game}-backup` : game),
       chain: { view: chainView, widen, censusEntriesAt: async (h) => { const es = await censusEntriesAt(nid, h); remember(es); return es || null; }, seatUrls },
       chainCall: call, walletRpc: (m, p) => walletCall(wallet.wallet || '')(m, p), gridBase: gb.gridBase, openGrid: openGrid(game), postSeries, fedsNow,
       seatCatalog: gb.seatCatalog, devOf: new Proxy({}, { get: (_, k) => devOf[k] }), creator: { creatorSecret: nodeSecret }, stakeMsat: undefined, feeRate, maxFeeRate,
-      emergencyOn: env.ARENA_DUTY_EMERGENCY !== '0', seatsAgreeOn: async (hash) => gb.agreementOf(hash, await gb.seatChains()), canPay, fetchFn, say, now,
+      ...(clock ? {} : { emergencyOn: env.ARENA_DUTY_EMERGENCY !== '0' }), seatsAgreeOn: async (hash) => gb.agreementOf(hash, await gb.seatChains()), canPay, fetchFn, say, now,
       announce, publicSend: env.ARENA_DUTY_ESPLORA === '0' ? null : publicSend,
       // WHO A DAY MARKER IS FROM (kanban #1168): the creator of a series this seat holds or was announced; ARENA_DUTY_CREATORS the creator
       // keys (hex, comma-separated) the operator counts as duty posters beside the day's duty order - a runner whose key is not a census node
@@ -703,7 +716,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         if (!devOf[game]) { engines.delete(game); engines.delete(`${game}:backup`); continue; }   // an app this node does not host: the next node in order posts it
         try {
           catalogKept = (await gb.seatCatalog().catch(() => null)) || catalogKept; templates.set(game, dayTemplate({ held: seat.heldTemplates(), fits: fitsHeld, family: await familyOf(game, gb), networkId: fromHex(networkIdHex()), game, ownRelay: seat.endpoint ? reach(seat.endpoint) : self() }));
-          for (const role of ['primary', 'backup']) {
+          // A DAY ROUND HAS NO BACKUP GRID (kanban #3990): rank 2 posts the day when rank 1 has not, by the day's fallback
+          for (const role of (fams.get(game) || {}).kind === DUTY_KIND.DAY ? ['primary'] : ['primary', 'backup']) {
             const st = await engineFor(game, gb, role).look();
             if (st.error && (!lastError || st.error.atMs > lastError.atMs)) lastError = { ...st.error, app: game, role };
           }
