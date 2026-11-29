@@ -61,7 +61,10 @@ export function latestReleaseReader({ url = latestUrlFrom().url, fetcher = fetch
       const j = JSON.parse(body.toString('utf8'));
       // the assets' SHA-256 and where a node downloads them (auto update): both under the release key's signature
       return { latest: { version: String(j.version), tag: String(j.tag || ''), release: String(j.release || ''), commit: String(j.commit || ''),
-        assets: j.assets && typeof j.assets === 'object' ? j.assets : {}, download: j.download && typeof j.download === 'object' ? j.download : null }, why: null };
+        assets: j.assets && typeof j.assets === 'object' ? j.assets : {}, download: j.download && typeof j.download === 'object' ? j.download : null }, why: null,
+        // THE SIGNED BYTES THEMSELVES (kanban #3969, spec §25A.6): GET /release/latest.json hands them on as read, with their signature, so
+        // anyone checks them against the publisher's keys; never anything this node did not verify
+        signed: { body, sig: sig.toString('utf8') } };
     } catch (e) { return { latest: null, why: `the newest release could not be read: ${e.message}` }; }
   };
   return {

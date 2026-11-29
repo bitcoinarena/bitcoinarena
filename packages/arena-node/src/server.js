@@ -57,6 +57,8 @@ import { createReachSelf } from './reach-self.js';   // kanban #3932
 import { stepDecision } from './auto-step-out.js';   // kanban #3932
 import { addressRefusal, guardianEndpointRefusal } from './address-rules.js';   // kanban #3887
 import { latestReleaseReader } from './release-latest.js';
+import { bootstrapHints, BOOTSTRAP_FORMAT } from './bootstrap-hints.js';
+import { appBundle, isHtml, PAGE_HASHES_FILE } from './app-bundle.js';
 import { createGatewayWatch } from './gateway-watch.js';
 import { createHeldReads, withHeldLock } from './held-read.js';
 import { heldProofHeight, heldReadWindow, heldWindowOpen, HELD_CLAIM_PK, HELD_MIN_BLOCKS_LEFT } from '../../arena-protocol/src/held-proof.js';
@@ -6903,6 +6905,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const stageAsked = new Map();   // release -> { atMs, body }: the last decision, answered again for 60 s (kanban #1377)
   let stageBook = null;   // this seat's clock per fellow guardian for a staged update (update-stage.js, kanban #1169)
   const SEAT_STARTED_AT_MS = Date.now();   // since when this seat runs the release it runs (GET /release, kanban #1093 part 3)
+  // THE FRONTEND BUNDLE THIS NODE HOLDS (kanban #3969, app-bundle.js): arena.conf app_dir (ARENA_APP_DIR), else the release's own app/
+  const frontend = appBundle(process.env.ARENA_APP_DIR || fileURLToPath(new URL('../../../app/', import.meta.url)));
   const releaseHere = () => {
     if (releaseHereKept) return releaseHereKept;
     const read = (f) => { try { return readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8').trim(); } catch { return null; } };
@@ -10421,7 +10425,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #2901: the door counters and the short answer cache (see the dispatch above)
   // kanban #3057 (audit play r4-2-1, gap in #2743): GET /canonical and GET /replay/transcript rebuilt a whole run on the seat's thread for every
   // public request (10,800 one-tick batches decoded, checked and hashed each time); the same (round, entry) is answered from one answer per DOOR_CACHE_MS
-  const DOOR_CACHE = new Set(['/seating-batch', '/dkg-agreement', '/lock-namer', '/season-rounds', '/census', '/served', '/canonical', '/replay/transcript'])   // not /book-certificates: a fresh certificate must be read at once (book-sync);
+  const DOOR_CACHE = new Set(['/bootstrap', '/seating-batch', '/dkg-agreement', '/lock-namer', '/season-rounds', '/census', '/served', '/canonical', '/replay/transcript'])   // not /book-certificates: a fresh certificate must be read at once (book-sync);
   const DOOR_CACHE_MS = Number(process.env.ARENA_DOOR_CACHE_MS || 500);
   // kanban #2910 (measured 2026-11-16 ~19:45Z): GET /season-rounds (peers read 90 days of a game's season, paged) and GET /census (a round's census
   // evidence) held a seat's loop 1-3.2 s each, so a bot's handout reached that seat 3 s late and the round voided. Peers ask the same query again and
@@ -10431,7 +10435,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // (median) to 21 s, past the seats' 8 s wait, so each seat merged a different subset, its served root differed from the page's and the paid
   // purchase was refused (422 "the purchase paid the served list ..."). The answer is synchronous, so the first caller's answer is kept before the
   // next is read: the same query is computed once and handed to every seat asking within DOOR_SLOW_CACHE_MS.
-  const DOOR_SLOW_CACHE = new Set(['/season-rounds', '/census', '/served']);
+  const DOOR_SLOW_CACHE = new Set(['/season-rounds', '/census', '/served', '/bootstrap']);   // kanban #3969: /bootstrap reads no parameter
   const DOOR_SLOW_CACHE_MS = Number(process.env.ARENA_DOOR_SLOW_CACHE_MS || 60000);
   const doorCache = new Map();
   let doorCacheHits = 0;
@@ -10439,7 +10443,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // 3.79 MB answer with a junk &x=<n> each grew the seat by 1191 MB in ~5 s - a full copy per query text, up to 2048 for 60 s). A cached door's
   // key keeps only the parameters it reads, sorted, a game list in its sorted order; and the cache holds at most DOOR_CACHE_BYTES in all,
   // an answer over DOOR_CACHE_BODY_MOST not at all.
-  const DOOR_CACHE_PARAMS = { '/season-rounds': ['game', 'days', 'after', 'page'], '/census': ['round'],
+  const DOOR_CACHE_PARAMS = { '/bootstrap': [], '/season-rounds': ['game', 'days', 'after', 'page'], '/census': ['round'],
     '/served': ['from', 'to', 'finals', 'count', 'height', 'label', 'n'], '/canonical': ['round', 'entry'], '/replay/transcript': ['round', 'entry'],
     '/dkg-agreement': ['epoch'], '/seating-batch': ['rounds'], '/lock-namer': ['kind', 'outpoint', 'player'] };
   // THE KEY IS THE ID'S BYTES, NOT ITS SPELLING (kanban #3584, audit play a7-2-1, gap in #3057: the doors read an id with Buffer.from(x, 'hex'),
@@ -10526,7 +10530,67 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           mark = pubs.readPublisherMark(dirnamePath(rootDir), basenamePath(rootDir));
         } catch { /* a seat tree without the installer */ }
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
-        return res.end(JSON.stringify({ node: toHex(round.pubkey), version: r.version, commit: r.commit, publisher: mark.publisher, sums: mark.sums, bundle: null }));
+        const ab = frontend.held();   // kanban #3969: the bundle id of the frontend this node holds (§24C.2), null without one
+        return res.end(JSON.stringify({ node: toHex(round.pubkey), version: r.version, commit: r.commit, publisher: mark.publisher, sums: mark.sums, bundle: ab.ok ? ab.bundle : null }));
+      }
+      // THE FRONTEND'S HASH LIST (kanban #3969, spec §24C.2): the PAGE-SHA256SUMS of the bundle this node holds, byte for byte
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/release/page-hashes') {
+        const ab = frontend.held();
+        if (!ab.ok) return text(res, 404, ab.why);
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-length': ab.list.length, 'cache-control': 'public, max-age=300, no-transform', ...CORS });
+        return res.end(req.method === 'HEAD' ? undefined : ab.list);
+      }
+      // THE FRONTEND'S FILES (kanban #3969, spec §24C.2, §25A.7; owner rulings #3930 11980/11982): GET /app/ says which bundle this node holds;
+      // GET /app/<bundle id>/<path> serves a listed file, its bytes checked against its line, with the list's csp header and "no-transform".
+      // The bundle id is in the path, so a file never changes under its address: cached a year, immutable. An HTML file is an attachment:
+      // a node's address is never where the page is opened (the login is never on a node's page) - a check fetches the same bytes.
+      if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/app' || url.pathname === '/app/')) {
+        const ab = frontend.held();
+        if (!ab.ok) return text(res, 404, ab.why);
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=300', ...CORS });
+        return res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ format: 'arena-app/1', node: toHex(round.pubkey), version: releaseHere().version,
+          bundle: ab.bundle, files: ab.files.size, csp: ab.csp, hashes: '/release/page-hashes', base: `/app/${ab.bundle}/` }));
+      }
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/app/')) {
+        const m = /^\/app\/([0-9a-f]{64})\/(.+)$/.exec(url.pathname);
+        if (!m) return text(res, 404, 'a bundle file is /app/<bundle id>/<path>; GET /app/ names the bundle this node holds');
+        const ab = frontend.held();
+        if (!ab.ok) return text(res, 404, ab.why);
+        if (m[1] !== ab.bundle) return text(res, 404, `this node holds bundle ${ab.bundle}, not ${m[1]}`);
+        let path; try { path = decodeURIComponent(m[2]); } catch { return text(res, 404, 'that path is not one the bundle lists'); }
+        const f = frontend.file(path);
+        if (!f.ok) return text(res, f.status, f.why);
+        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': f.csp,
+          'cache-control': 'public, max-age=31536000, immutable, no-transform', 'x-content-type-options': 'nosniff', etag: `"${f.sha256}"`,
+          ...(isHtml(path) ? { 'content-disposition': `attachment; filename="${path.split('/').pop()}"` } : {}), ...CORS });
+        if (req.method === 'HEAD') return res.end();
+        const st = frontend.stream(f.abs);
+        st.on('error', () => res.destroy());
+        return st.pipe(res);
+      }
+      // THE NEWEST RELEASE ON OFFER, AS THIS NODE READ IT (kanban #3969, spec §25A.6 "release channel"): the followed publisher's signed
+      // latest.json and its signature (/release/latest.json.sig), byte for byte, only once this node verified them with that publisher's
+      // keys. An offer, not an authority: a reader takes a release on its signatures. The node reads its source at most once in 6 hours
+      // (release-latest.js), whatever is asked here, and never reads another node's - so no ask here makes traffic upstream.
+      if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/release/latest.json' || url.pathname === '/release/latest.json.sig')) {
+        let l; try { l = await latestReleaseFor(releaseHere().version); } catch (e) { l = { latest: null, why: e.message }; }
+        if (!l || !l.signed) return text(res, 404, `this node holds no verified newest release: ${(l && l.why) || 'none read yet'}`);
+        const sig = url.pathname.endsWith('.sig');
+        const body = sig ? Buffer.from(l.signed.sig, 'utf8') : l.signed.body;
+        res.writeHead(200, { 'content-type': sig ? 'text/plain; charset=utf-8' : 'application/json', 'content-length': body.length,
+          'cache-control': 'public, max-age=600', ...(l.publisher ? { 'x-arena-publisher': l.publisher.id } : {}), ...CORS });
+        return res.end(req.method === 'HEAD' ? undefined : body);
+      }
+      // BOOTSTRAP HINTS (kanban #3969, spec §25A.3 item 2): this node's census endpoints, at most 64, newest advertisements first, for a page
+      // that looks for nodes - trusted for nothing (the page checks the census itself). Answered from one answer a minute (DOOR_SLOW_CACHE).
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/bootstrap') {
+        const chainNow = fedRecords && fedRecords.censusNewestAt ? fedRecords.censusNewestAt() : null;
+        const now = chainNow && chainNow.entries.length ? { ok: true, height: chainNow.height, entries: chainNow.entries }
+          : fedRecords && fedRecords.censusNow ? fedRecords.censusNow() : { ok: false, why: 'this seat reads no census yet' };
+        if (!now.ok) return text(res, 503, now.why);
+        const nodes = bootstrapHints(now.entries, { announcedOf: (e) => addressBook.endpointOf(e) });
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=300', ...CORS });
+        return res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ format: BOOTSTRAP_FORMAT, node: toHex(round.pubkey), censusHeight: now.height, nodes }));
       }
       // MAY THIS GUARDIAN TAKE RELEASE ?version= NOW (kanban #1093 part 3): its updater asks before it fetches. Its federation's guardians are the
       // ones the census names (reserveGuardians); each fellow's GET /release says what it runs; update-stage.js decides: at most f on trial.
@@ -10920,6 +10984,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (req.method === 'GET' && url.pathname === '/owner/version') {
           const { version, commit } = releaseHere();
           let latest; try { latest = await latestReleaseFor(version); } catch (e) { latest = { latest: null, newer: false, why: e.message }; }
+          if (latest && latest.signed) { const { signed, ...rest } = latest; latest = rest; }   // kanban #3969: the bytes are GET /release/latest.json's
           return answer(200, { node: toHex(round.pubkey), version, commit, latest,
             protocols: SUPPORTED_PROTOCOL_VERSIONS, machine: machineOf({ chain }), update: 'bitcoinarena-install --update <new release> on this machine (checked, backed up, rolled back if it fails)' });
         }
