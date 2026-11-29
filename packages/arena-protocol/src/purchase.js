@@ -204,8 +204,18 @@ export function purchaseStands(p, { manifest, networkSet, gameSet, served, verif
   const line = (o) => `${typeof o.pk === 'string' ? o.pk : toHex(o.pk)}:${o.msat}`;
   if (got.length !== want.length || got.some((o, i) => line(o) !== line(want[i])))
     return no(`its outputs are not the split: it pays ${got.length} output(s), the split ${want.length}`);
+  const signed = purchaseSigned(p, verify);
+  return signed.ok ? { ok: true, id } : signed;
+}
+
+/**
+ * IS THE RECORD SIGNED BY ITS BUYER? (kanban #4020): the signature check purchaseStands ends with, on its own, so a seat asks it at its
+ * door, before it reads anything from other seats for the record. `verify(sig, digest, key)` BIP340. Answers { ok, id } or { ok: false, why }.
+ */
+export function purchaseSigned(p, verify) {
+  let id; try { id = purchaseId(p); } catch (e) { return { ok: false, why: `that purchase does not encode: ${e.message}` }; }
   let good = false;
   try { good = verify(p.signature, id, p.playerPubkey) === true; } catch { good = false; }
-  if (!good) return no('the buyer\'s signature does not verify');
+  if (!good) return { ok: false, why: 'the buyer\'s signature does not verify' };
   return { ok: true, id };
 }
