@@ -116,6 +116,9 @@ async function fund(sat) {
   say({ step: 'invoice', gateway: env.GATEWAY });
   const paid = await lncli(['payinvoice', '--force', '--fee_limit=50', r.invoice]);
   say({ step: 'paid', ok: /SUCCEEDED/.test(paid.out), out: (paid.out + paid.err).trim().slice(-160) });
+  // A PAYMENT LND CALLS FAILED IS OVER (kanban #4025: the gateway refused 39,600 sat in b18947f0, FAILURE_REASON_INCORRECT_PAYMENT_DETAILS, and
+  // the claim was awaited 240 s for nothing): no claim is awaited, the reason is the answer (exit 4). An lncli that did not say (a timeout) waits.
+  if (/Payment status: FAILED/.test(paid.out)) { say({ step: 'not paid', why: (/reason: (\S+)/.exec(paid.out) || [])[1] || 'FAILED' }); flush(); await new Promise((ok) => setTimeout(ok, 200)); process.exit(4); }
   // a claim that does not come in time is not lost: the operation is in the wallet and its next open resumes it (the keeper counts the balance)
   say({ step: 'receive', final: await bounded(lc.awaitReceive(r.operation), STEP_MS.claim, 'the claim'), balanceMsat: String(await lc.balanceMsat()) });
 }
