@@ -14,6 +14,11 @@ import { fromHex } from '../../arena-protocol/src/hash.js';
 
 /** The payments in that GET /reserves lists per federation (all of them with ?all=1). */
 export const RESERVES_LAST = 50;
+/**
+ * ... and at most this many, the newest, with ?all=1 (kanban #3949): the held total counts every unspent row, but the list stays
+ * within what a seat reads of another's answer (PEER_STATE_ANSWER_MAX_BYTES) - before, the rows were cut at the OLDEST 5000 under the list.
+ */
+export const RESERVES_ALL_LISTED = 5000;
 
 const isHex = (s, n) => typeof s === 'string' && s.length === n * 2 && /^[0-9a-f]+$/.test(s);
 
