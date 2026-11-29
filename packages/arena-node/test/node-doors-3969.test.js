@@ -69,7 +69,8 @@ test('#3969 the seat serves /app/, /release/page-hashes, /release/latest.json an
     const ph = await fetch(`${base}/release/page-hashes`);
     assert.equal(ph.status, 200); assert.deepEqual(Buffer.from(await ph.arrayBuffer()), list);
     const js = await fetch(`${base}/app/${bundle}/assets/app.js`);
-    assert.equal(js.status, 200); assert.equal(js.headers.get('content-security-policy'), csp);
+    // kanban #3996 ruling 12080 Q4: a place that sends headers sends the list's policy with frame-ancestors 'none' added
+    assert.equal(js.status, 200); assert.equal(js.headers.get('content-security-policy'), `${csp}; frame-ancestors 'none'`);
     assert.match(js.headers.get('cache-control'), /no-transform/);
     assert.equal(sha(Buffer.from(await js.arrayBuffer())), sha(files['assets/app.js']));
     const html = await fetch(`${base}/app/${bundle}/index.html`);

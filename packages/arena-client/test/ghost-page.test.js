@@ -33,7 +33,7 @@ test('loaded after the bundle, it puts the jslib\'s functions on ARENACLIENT, an
 
 test('the page loads it after the bundle and before Tick Tock\'s bridge', () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  const bundle = html.indexOf('<script src="arena-client.js"></script>'), ghosts = html.indexOf('<script src="games/nextblock/ghost-page.js"></script>');
-  const bridge = html.indexOf('<script src="games/nextblock/unity-page.js"></script>');
+  const bundle = html.indexOf('<script src="arena-client.js"></script>'), ghosts = html.indexOf('<script src="legacy/games/nextblock/ghost-page.js"></script>');
+  const bridge = html.indexOf('<script src="legacy/games/nextblock/unity-page.js"></script>');
   assert.ok(bundle > 0 && ghosts > bundle && bridge > ghosts, `order: bundle ${bundle}, ghosts ${ghosts}, bridge ${bridge}`);
 });

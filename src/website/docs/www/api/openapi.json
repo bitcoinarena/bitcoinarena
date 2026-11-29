@@ -378,7 +378,7 @@
      "Operators"
     ],
     "summary": "What differs per node, as data",
-    "description": "The one unlisted data file beside the bundle (spec \u00a724C.2, kanban #3996): {format: arena-app-config/1, node, version, bundle, endpoint, operator_id, operator_name, checker}. Read by a page as data and never run; operator_name and checker (the https copy of verify.html#check its page embeds) come from arena.conf operator_name= and checker_url=.\n\nAccess: none\n\nReturns: 200 JSON {format, node, version, bundle, endpoint, operator_id, operator_name, checker}\n\nSource: `packages/arena-node/src/server.js` line 0.",
+    "description": "The one unlisted data file beside the bundle (spec \u00a724C.2, kanban #3996): {format: arena-app-config/1, node, version, bundle, endpoint, operator_id, operator_name, checker}. Read by a page as data and never run; operator_name and checker (the https copy of verify.html#check its page embeds; default the main place's, https://arena-verify.github.io/verify.html#check) come from arena.conf operator_name= and checker_url=; frontend_pk (kanban #3996 ruling 12080 Q6, \u00a70A.8) is the 33-byte key (66 hex) the app names as the entry's frontend_pk - arena.conf frontend_pk=, else the key the node's own fee share is paid to, null for frontend_pk=none.\n\nAccess: none\n\nReturns: 200 JSON {format, node, version, bundle, endpoint, operator_id, operator_name, checker, frontend_pk}\n\nSource: `packages/arena-node/src/server.js` line 0.",
     "operationId": "get_app_config_json",
     "responses": {
      "200": {

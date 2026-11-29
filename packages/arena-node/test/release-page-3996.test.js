@@ -62,12 +62,13 @@ test('#3996 the csp line names every inline script, handler, style block and sty
   assert.deepEqual(h.scripts, [b64('let a = 1;'), b64('import "./y.js";'), b64('go("a")'), b64("const s = '<b onclick=\"no()\">';"), b64('if (a <!-- b) c(); // -->\n')].sort(),
     'a "<!--" inside a script is code, hashed with it');
   assert.deepEqual(h.styles, [b64('a{b:c}'), b64('color: red'), b64('margin:0')].sort());
-  const csp = bundleCsp({ 'index.html': Buffer.from(html), 'a.js': Buffer.from('<script>no()</script>; x.innerHTML = \'<i style="top:1px">\' + \'<i style="\' + v + \'">\';') });
+  // kanban #3996 ruling 12080 Q2 (12084): handlers and style attributes only under the legacy policy, which the app document carries while legacy/ exists
+  const { csp } = (() => { const c = bundleCsp({ 'index.html': Buffer.from(html), 'legacy/x.js': Buffer.from('1'), 'a.js': Buffer.from('<script>no()</script>; x.innerHTML = \'<i style="top:1px">\' + \'<i style="\' + v + \'">\';') }); return { csp: c.cspLegacy }; })();
   assert.match(csp, /^default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'/);
   assert.ok(csp.includes(b64('top:1px')), 'a style attribute a script writes as a literal');
   for (const x of [...h.scripts, ...h.styles]) assert.ok(csp.includes(x));
   assert.ok(!csp.includes(b64('no()')), 'a .js file is not HTML');
-  assert.match(csp, /form-action 'none'; base-uri 'none'; frame-ancestors 'none'$/);
+  assert.match(csp, /form-action 'none'; base-uri 'none'$/, 'no frame-ancestors in a policy a <meta> carries: a place that sends headers adds it');
   assert.ok(!/[\r\n]/.test(csp));
 });
 
@@ -111,7 +112,7 @@ test('#3996 the seat answers /release/sums, /release/sums.sigs, /release/pointer
   mkdirSync(join(dir, 'Build'));
   const files = { 'index.html': Buffer.from('<!doctype html><script>1</script>'), 'Build/app.js': Buffer.from('console.log(1)') };
   for (const [p, b] of Object.entries(files)) writeFileSync(join(dir, p), b);
-  const csp = bundleCsp(files);
+  const { csp } = bundleCsp(files);
   const list = pageHashesText({ csp, files });
   writeFileSync(join(dir, 'PAGE-SHA256SUMS'), list);
   const bundle = sha(list);
@@ -141,7 +142,7 @@ test('#3996 the seat answers /release/sums, /release/sums.sigs, /release/pointer
     assert.equal((await fetch(`${base}/release/pointer?publisher=${'f'.repeat(64)}`)).status, 404, 'another publisher has no pointer here');
     assert.equal((await fetch(`${base}/release/pointer`)).status, 400);
     const js = await fetch(`${base}/app/${bundle}/Build/app.js`);
-    assert.equal(js.status, 200); assert.equal(js.headers.get('content-security-policy'), csp);
+    assert.equal(js.status, 200); assert.equal(js.headers.get('content-security-policy'), `${csp}; frame-ancestors 'none'`);
     const cfg = await fetch(`${base}/app-config.json`);
     assert.equal(cfg.status, 200);
     const c = await cfg.json();

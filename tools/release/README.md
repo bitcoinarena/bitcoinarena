@@ -104,37 +104,63 @@ the list keeps updating from Bitcoin Arena's set as before and is asked once on 
 
 ## The frontend bundle: PAGE-SHA256SUMS and PAGE-POINTER (kanban #3996, spec §24C.2, §24C.4, §24C.5)
 
-Every release carries its page as one directory - the login and lobby page with everything it loads, Next Block's pinned WebGL client
-included - and a signed list of it. One command builds it from the release's source tag, before the archives:
+Every release carries its page as one directory - the login and lobby page with everything it loads - and a signed list of it. One
+command builds it from the release's source tag, before the archives:
 
     node tools/release/page-bundle.mjs <out> --version <version> --ref v<version> \
-         --publisher <publisher id> --seq <n> --place https://<main place>/ [--place https://<another place>/]
+         --publisher <publisher id> --seq <n> [--place https://<main place>/ --place https://<another place>/]
+
+Without `--place` the pointer names the main place, `https://arena-verify.github.io/` (the GitHub organisation arena-verify, which holds
+this one page and nothing else - kanban #3996 ruling 12080 Q5, name fixed in card comment 12085).
 
 It takes the commit's tracked files (`git archive`), the apps at the commits `apps.lock.json` pins (each file checked against
 `apps.files.json`), the WebGL client as `src/arena-ui/apps/nextblock.webgl-pin.json` pins it (downloaded from the app's release, each file
 checked), refuses a page whose `arena-client.js`, `blwp-core.js` or `arena-curve.js` is not the build of the commit's source (the curve is
-checked when `packages/arena-client` has its `npm ci`), and assembles the page with `tools/build-arena-page.mjs` (UI number = version). Then:
+checked when `packages/arena-client` has its `npm ci`), and assembles the page with `tools/build-arena-page.mjs` (UI number = version).
 
-- `<out>/app/` - the bundle: the listed files, plus `PAGE-SHA256SUMS` and `PAGE-POINTER`. `build-release.sh` puts it into every archive as
-  `app/`; the node serves it at `/app/<bundle id>/` (`app_dir=` in `arena.conf` names another).
-- `<out>/PAGE-SHA256SUMS` - `arena-page-hashes/1`, `csp <the Content-Security-Policy the bundle is served with>`, then
-  `<sha256>  <size>  <path>` per file, sorted by path. The **bundle id** is its SHA-256. The csp names every inline script, event handler,
-  `<style>` and style attribute of the bundle's HTML by hash.
+**Game code lies only under `legacy/`** (ruling 12080 Q1, #3978's 12083 (1)): game clients are the hoster's (§25B), not the frontend's. The
+one named, temporary exception is the in-page code of the frozen legacy game ids (#3967) that rounds below protocol 40 still play in the
+page - Next Block's WebGL client, the apps' page parts and the game cores - placed under `legacy/` and checked by hash when loaded (the
+client against its pins, a core against its sha256, each `<script>`/`<link>` of it by an `integrity` attribute the build writes). No client
+of a protocol-40 game is ever in the bundle; a page with game code outside `legacy/`, or loading anything from another origin (the
+analytics script is out, Q3), is refused. The first release after 40 is the only version written drops `legacy/` and its policy.
+
+**Two policies** (Q2 as amended by 12083 (1), Q4): `csp` - strict, for the entry documents (the verify page above all): no
+`'unsafe-eval'`, no `blob:` script or worker, no `'unsafe-hashes'`, inline `<script>`/`<style>` blocks by hash only, so a strict document
+has no handler or style attribute (the build refuses one by name). `csp-legacy` - for the documents under `legacy/` and the app document
+(`index.html`) for as long as `legacy/` exists: `'unsafe-eval'` (a checked core through `new Function`), `blob:` (the WebGL loader), handlers
+and style attributes by hash with `'unsafe-hashes'`. Every HTML document carries its policy as a `<meta http-equiv="Content-Security-Policy">`,
+the first element of its `<head>` - inside the hashed bytes, so a place that sends no headers (GitHub Pages, IPFS, a local file) serves the
+same protection. A node's `/app/<bundle id>/<path>` sends the same policy as a header with `frame-ancestors 'none'` added. A meta policy
+cannot forbid framing, so the verify page (#3998/#3999) must show no secret field unless it is the top document.
+
+Then:
+
+- `<out>/app/` - the bundle: the files `PAGE-SHA256SUMS` lists and nothing else - the directory the pointer's cid names. `build-release.sh`
+  puts it into every archive as `app/`, with `PAGE-SHA256SUMS` and `PAGE-POINTER` put in it for the node; the node serves it at
+  `/app/<bundle id>/` (`app_dir=` in `arena.conf` names another).
+- `<out>/PAGE-SHA256SUMS` - `arena-page-hashes/1`, `csp <policy>`, `csp-legacy <policy>` (only when files are under `legacy/`), then
+  `<sha256>  <size>  <path>` per file, sorted by path. The **bundle id** is its SHA-256.
 - `<out>/PAGE-POINTER` - `arena-page-pointer/1`, `publisher <id>`, `version <version>`, `seq <n, one higher every release>`,
   `place <https address>` (one or more, the first is the main place), `cid <the directory's CIDv1>`, `bundle <bundle id>`. The cid is what
-  `ipfs add -r --cid-version=1 <out>/app-without-the-two-files` gives (`tools/release/unixfs-cid.mjs`, held to kubo by a test).
+  `ipfs add -r --cid-version=1 <out>/app` gives (`tools/release/unixfs-cid.mjs`, held to kubo by a test).
 - `<out>/SHA256SUMS` - their two lines set. So the publisher's 2-of-3 signatures of `SHA256SUMS` cover the list and the pointer: no new
   signature, no new key. Sign after the archives are built, as above.
 
+The four release files - `SHA256SUMS`, `SHA256SUMS.sigs`, `PAGE-SHA256SUMS`, `PAGE-POINTER` - are served beside the directory under
+`release/` at a place that can (the main place does, #4000) and by every node; they authenticate by signature, not by the cid.
+
 The same tag gives the same `PAGE-SHA256SUMS` on any machine (no time, host, user or path in a file); a release whose bundle does not
 rebuild to its list is not a release. No operator bytes are in a listed file: what differs per node is its unlisted `/app-config.json`
-(`operator_name=` and `checker_url=` in `arena.conf`).
+(`operator_name=`, `checker_url=` - default the main place's `verify.html#check` - and `frontend_pk=` in `arena.conf`).
 
 What a node answers for the release it runs: `GET /release/running` (`{ version, publisher, sums, bundle }`), `GET /release/sums` and
 `/release/sums.sigs` (kept by the update that checked them), `GET /release/page-hashes`, `GET /release/pointer?publisher=<id>` (only a
 pointer of that publisher, naming the bundle the node holds, that is a line of the sums it serves), `GET /app/<bundle id>/<path>` and
-`GET /app-config.json`. The check by anyone: verify `sums.sigs` against a publisher key set you trust, find the hashes of
-`PAGE-SHA256SUMS` and `PAGE-POINTER` in the sums, fetch every listed path and compare size, SHA-256 and the csp header.
+`GET /app-config.json` - with `frontend_pk`, the 33-byte key (66 hex) an entry made through that node names as the bringing site's payout
+key (§0A.8): `frontend_pk=` in `arena.conf`, else the key the node's own fee share is paid to; `none` names no frontend. The check by anyone:
+verify `sums.sigs` against a publisher key set you trust, find the hashes of `PAGE-SHA256SUMS` and `PAGE-POINTER` in the sums, fetch every
+listed path and compare size, SHA-256 and the policy.
 
 ## Verify a release
 
