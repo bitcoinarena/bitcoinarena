@@ -9,11 +9,13 @@ import { readFileSync } from 'node:fs';
 test('a seat\'s duty poster names the short window on an RPS day only with ARENA_H2H_WINDOW=1, and createDayDuty puts the extra fields on the day\'s rounds', () => {
   const poster = readFileSync(new URL('../src/duty-poster.js', import.meta.url), 'utf8');
   // #1399: off unless ARENA_H2H_WINDOW=1 (the owner: other nodes must audit a 60 s result first), 600 s named outright when off, 5 s on a regtest
-  assert.ok(poster.includes("extraFields: (g) => (g !== 'rps' ? {} : env.ARENA_H2H_WINDOW !== '1' ? { objectionWindowMs: OBJECTION_WINDOW_MS }"));
-  assert.ok(poster.includes(": { objectionWindowMs: nid === toHex(NETWORK_ID_REGTEST) ? OBJECTION_WINDOW_H2H_REGTEST_MS : OBJECTION_WINDOW_H2H_MS }),"));
+  // kanban #3970: and every table game posted from its template (a TABLE_GRID shape), whatever its name
+  assert.ok(poster.includes("const extraOf = (g, b) => (g !== 'rps' && !(b && b.template && b.template.kind === DUTY_KIND.TABLE_GRID) ? {} : env.ARENA_H2H_WINDOW !== '1' ? { objectionWindowMs: OBJECTION_WINDOW_MS }"));
+  assert.ok(poster.includes(": { objectionWindowMs: networkIdHex() === toHex(NETWORK_ID_REGTEST) ? OBJECTION_WINDOW_H2H_REGTEST_MS : OBJECTION_WINDOW_H2H_MS });"));
+  assert.ok(poster.includes('extraFields: extraOf,'));
   const day = readFileSync(new URL('../src/duty-day.js', import.meta.url), 'utf8');
   assert.ok(day.includes('extraFields = () => ({}) } = o;'), 'none by default');
-  assert.ok(day.includes('fields: { ...base.fields, ...extraFields(game), censusHeight: base.censusHeight }'), 'over the template, under the census height');
+  assert.ok(day.includes('fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }'), 'over the template, under the census height');
 });
 
 // audit 5 (#1399): a seat's /standing names the round's own window close - a head-to-head round's 60 s, not a fixed 600 s

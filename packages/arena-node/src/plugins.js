@@ -92,9 +92,10 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
     // `sharedWorld`: the configs the game says make one world per round (a config's `worldShared`), which the engine's
     // seed asks of the round's game instead of a list of its own
     const installed = new Set([...p.cores.values()].flatMap((c) => [...c.configs.keys()]));
+    // held first (kanban #3970): sharedWorldOf reads the manifest's own round facts
+    holdManifest(p.manifest);   // kanban #3967: what the round checks read of a game is its signed manifest, not a compiled table
     const sharedWorld = [...new Set([...[...p.cores.values()].flatMap((c) => [...c.configs].filter(([, cfg]) => cfg && cfg.worldShared).map(([h]) => h)),
       ...sharedWorldOf(stands.gameId).filter((h) => installed.has(h))])];   // kanban #3371
-    holdManifest(p.manifest);   // kanban #3967: what the round checks read of a game is its signed manifest, not a compiled table
     out.set(id, Object.freeze({ name: p.name || p.manifest.gameName, gameId: stands.gameId, manifest: p.manifest, cores: p.cores,
       // kanban #3679: `kept` - a superseded version left unloaded at start: { unloaded, loadedMs }, changed once by loadKept
       kept: p.unloaded ? { unloaded: true, loadedMs: null } : null,

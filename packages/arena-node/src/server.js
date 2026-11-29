@@ -18051,6 +18051,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       lessAbsent: postingLessAbsent,
       // and the whole announced grid: its game and first close, so a marker counts only for its own app's day (kanban #1204 FED-C1)
       announcedOf: (idHex) => announced.get(String(idHex)) || null,
+      // every grid announced here, for the on-demand tables of POST /h2h-want (kanban #3970: a table published for a want is not published twice)
+      announcedList: () => [...announced.values()],
       ballotFor: ballotForDuty /* kanban #3218 */ });
   };
   // A SLOW BODY IS DROPPED (kanban #1724, #1794): a request not received whole within REQUEST_MS (120 s, ARENA_REQUEST_TIMEOUT_MS;
