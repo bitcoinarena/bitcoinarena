@@ -1334,7 +1334,7 @@ async function playDay() {
       const st = await getJson(`http://127.0.0.1:${PLAN.control}/state`).catch(() => ({}));
       const fresh = (st.rounds || []).find((x) => x.kind === 'day' && !before.has(x.id));
       if (fresh) rid = fresh.id;
-      else { const a = await Promise.race([asked, wait(5000).then(() => null)]); if (a && a.status >= 300) throw new Error(`the runner opened no day round: ${a.j.why}`); }
+      else { const a = await Promise.race([asked, wait(5000).then(() => null)]); if (a && a.status >= 300) throw new Error(`the runner opened no day round: ${a.j.why}`); if (a) await wait(5000); }
     }
     if (!rid) throw new Error('the runner opened no day round in 20 min');
   }
