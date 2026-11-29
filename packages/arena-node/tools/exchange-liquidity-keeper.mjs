@@ -185,7 +185,7 @@ async function main() {
         daySat: Number(env.KEEPER_DAY_SAT || 200000), log: (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o })) });
     } catch (e) { rows = [{ did: 'pass failed', why: e.message }]; }
     const t = `${stateFile}.tmp`; writeFileSync(t, JSON.stringify(state)); renameSync(t, stateFile);
-    console.log(JSON.stringify({ at: new Date().toISOString(), pass: rows.map((r) => `${String(r.federation || '').slice(0, 8)} ${r.heldSat ?? '?'} ${r.did}${r.why ? `: ${r.why}` : ''}`) }));
+    console.log(JSON.stringify({ at: new Date().toISOString(), pass: rows.map((r) => `${String(r.federation || '').slice(0, 8)} ${r.heldSat ?? '?'} ${r.did}${r.why ? `: ${r.why}` : ''}${r.signal ? ` [signal ${r.signal}]` : ''}`) }));
     if (cmd !== 'keep') break;
     await new Promise((ok) => setTimeout(ok, Number(env.KEEPER_EVERY_S || 300) * 1000));
   }
