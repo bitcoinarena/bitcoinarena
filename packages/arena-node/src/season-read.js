@@ -121,8 +121,15 @@ function entriesOf(round, rid, contract, { paid, market }) {
   // lockless cap and relayed to every seat) had no stake lock, read as payoutMsat null, and every seat refused to sign the round's season account -
   // the round never counted for the leaderboard payout or the board badge. An entry with no stake lock held here takes no seat and pays nothing:
   // it is left out of a paid round's account (and of perKey, so an unsigned copy under a victim's key no longer strips her identity)
-  const all = paid ? round.entriesOf(rid).filter(({ entryId }) => { const l = typeof round.stakeLock === 'function' ? round.stakeLock(entryId) : null; return !!(l && l.fields); })
-    : round.entriesOf(rid);
+  // ...AND ONLY A STAKE THIS SEAT COUNTED (kanban #3961, audit 2026-11-28 settle a9-3-1): in a round whose gate mints, a stake lock handed without
+  // its fee lock is kept, verified and never seen (pick a, stake-lock-signer-node.js) - no play, no place in the settlement (entriesOnRecord skips
+  // it). It had a lock row, read as payoutMsat null, and every seat refused to sign the settled round's account for good. The account now takes a
+  // paid round's entries by the settlement's own rule: a stake lock held AND the stake seen here.
+  const counted = (entryId) => {
+    const l = typeof round.stakeLock === 'function' ? round.stakeLock(entryId) : null;
+    return !!(l && l.fields) && (typeof round.stakeSeen !== 'function' || !!round.stakeSeen(entryId));
+  };
+  const all = paid ? round.entriesOf(rid).filter(({ entryId }) => counted(entryId)) : round.entriesOf(rid);
   const perKey = new Map(); for (const { entry } of all) { const k = hex(entry.playerPubkey); perKey.set(k, (perKey.get(k) || 0) + 1); }
   // A KEY'S SHARE ONCE PER ROUND (feedback #109): the settlement pays its shares per key, and a key may hold several entries of one paid round (a
   // fresh session key each) - the whole share was added to every entry of the key, and the season summed them: two winning entries booked

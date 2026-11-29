@@ -395,7 +395,8 @@ test('a real node: /badges and /badge-definitions serve the events it signed; /b
           .run(rid, eid, SEATS[s], resultId(r), joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), SECRETS[s])), 2);
       }
       for (let s = 0; s < 2; s++) db.prepare('INSERT INTO final_sigs (round_id, entry_id, run_id, signer_pubkey, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, ?)').run(rid, eid, run, SEATS[s], new Uint8Array(1), 3);
-      round.putStakeLock({ entryId: eid, roundId: rid, outpoint: { txid: b32(0xa0 + i), outIdx: 0 }, fields: { amountMsat: '96000' }, contractId: 'c' });
+      { round.putStakeLock({ entryId: eid, roundId: rid, outpoint: { txid: b32(0xa0 + i), outIdx: 0 }, fields: { amountMsat: '96000' }, contractId: 'c' });
+      round.putStakeSeen({ entryId: eid, paidMsat: 96000n, atMs: 1 }); }   // the stake counted, as the door writes it once its locks are verified (kanban #3961)
       if (identity) round.putLobbyName({ roundId: rid, playerPubkey: key, signature: new Uint8Array(64), identitySig: new Uint8Array(64), atMs: 5, held: 2 /* held by f + 1 seats (kanban #3054) */,
         record: encodeLobbyName({ roundId: rid, playerPubkey: key, identityPubkey: identity, name: 'alice', atMs: 5 }) });
     });
