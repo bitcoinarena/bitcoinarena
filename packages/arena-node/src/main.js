@@ -212,6 +212,8 @@ if (ln.given) options.lightning = ln.lightning;
 if (process.env.ARENA_CLOSE_AT_END === '1') options.closeAtEnd = true;
 // THE COMMITTEE'S PRICE FEED (§11): read BTC/USD every 5 s and lead / sign the attested price samples
 if (process.env.ARENA_PRICE_FEED === '1') options.priceFeed = true;
+// THE DAY LEVEL (kanban #3988): this seat reads and signs the day candles of the day rounds it sits on - with the feed, or on its own
+if (process.env.ARENA_PRICE_FEED === '1' || process.env.ARENA_DAY_LEVEL === '1') options.dayLevel = true;
 {
   const net = process.env.ARENA_DONATION_NETWORK;
   if (net && net !== 'regtest' && net !== 'testnet4') { console.error(`ARENA_DONATION_NETWORK is regtest or testnet4, not ${net}`); process.exit(2); }
