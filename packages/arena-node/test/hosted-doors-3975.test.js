@@ -98,7 +98,7 @@ test('#3975 GET /play: the client of a round of 40+ this node sits on, its polic
   const drawn = { ok: true, committee: [{ pubkey: new Uint8Array(32).fill(1) }, { pubkey: node }] };
   const peers = ['https://quiet-river-4821.trycloudflare.com', 'http://127.0.0.1:24011', 'wss://n3.example:8443/guardian', 'javascript:alert(1)', "https://x.example'; script-src *"];
   const ask = (over = {}) => playAnswer({ rid, contract, hosted, committeeOf: () => drawn, peersOf: () => peers, nodePubkey: node,
-    sign: (d) => schnorr.sign(d, secret), nowSec: 1795000000, ...over });
+    sign: (d) => schnorr.sign(d, secret), nowSec: 1795000000, origin: 'https://quiet-river-4821.trycloudflare.com', ...over });
   const a = ask();
   assert.equal(a.status, 200, a.why);
   assert.deepEqual(Buffer.from(a.body), h.client, 'the file its manifest names, byte for byte');
@@ -107,9 +107,11 @@ test('#3975 GET /play: the client of a round of 40+ this node sits on, its polic
   assert.equal(a.headers['set-cookie'], undefined, 'no cookie');
   assert.equal(a.headers['content-disposition'], undefined, 'the game is a page at the node (the frontend never is, #3969)');
   const csp = a.headers['content-security-policy'];
-  assert.equal(csp, playCsp(peers));
+  assert.equal(csp, playCsp({ origin: 'https://quiet-river-4821.trycloudflare.com', client: a.body, peers }));
   assert.match(csp, /^default-src 'none'; /);
-  assert.match(csp, /connect-src 'self' http:\/\/127\.0\.0\.1:24011 https:\/\/n3\.example:8443 https:\/\/quiet-river-4821\.trycloudflare\.com ws:\/\/127\.0\.0\.1:24011 wss:\/\/n3\.example:8443 wss:\/\/quiet-river-4821\.trycloudflare\.com;/);
+  // kanban #3975 ruling (12053): this node's own origin first, then the committee's (its own not twice)
+  assert.match(csp, /connect-src https:\/\/quiet-river-4821\.trycloudflare\.com wss:\/\/quiet-river-4821\.trycloudflare\.com http:\/\/127\.0\.0\.1:24011 https:\/\/n3\.example:8443 ws:\/\/127\.0\.0\.1:24011 wss:\/\/n3\.example:8443;/);
+  assert.doesNotMatch(csp, /'unsafe-inline'|'unsafe-eval'|'unsafe-hashes'|'self'/);
   assert.doesNotMatch(csp, /javascript|x\.example|script-src \*/, 'an endpoint that is not a plain URL adds nothing');
   assert.match(csp, /frame-ancestors 'none'/);
   const s = servedStands(a.headers[SERVED_HEADER], { kind: SERVED_KIND.PLAY, subject: rid, bodyHash: fromHex(sha(a.body)), node, verify: verifySchnorr });

@@ -10618,7 +10618,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let contract = null; try { contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { contract = null; }
         const a = playAnswer({ rid, contract, hosted, committeeOf: (role) => roster.committeeFor(rid, role),
           peersOf: () => [...new Set([...committeePeers(rid, 'game').peers, ...committeePeers(rid, 'settlement').peers])],
-          nodePubkey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret), nowSec: Math.floor(Date.now() / 1000) });
+          nodePubkey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret), nowSec: Math.floor(Date.now() / 1000),
+          // kanban #3975 ruling (12053): the policy names this node's own origin - its public address, else the Host it was asked by (a local seat)
+          origin: publicEndpoint ? publicEndpoint : `http://${String(req.headers.host || '')}` });
         if (a.status !== 200) return text(res, a.status, a.why);
         res.writeHead(200, a.headers);
         return res.end(req.method === 'HEAD' ? undefined : a.body);
