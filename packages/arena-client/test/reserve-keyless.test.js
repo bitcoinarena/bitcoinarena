@@ -138,8 +138,11 @@ test('a round\'s result is read from a seat that holds its players, not the firs
   const src = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   const at = src.indexOf('result: async (id) => {');
   const body = src.slice(at, src.indexOf('// A MARKET\'S CLIENT: place an order', at));
-  assert.match(body, /if \(!\(j\.players \|\| \[\]\)\.length\) \{ none = none \|\| \{ entries: \[\], match: null \}; continue; \}/);
-  assert.match(body, /return none;/);
+  // the seats are counted as votes since (kanban #947, f36db527ba: "the fullest a seat holds", return best || none; kanban #2329, 12fdc19e60: one
+  // vote per seat): a seat that answers no players is skipped and the others count; none is said only when no seat named an entry
+  assert.match(body, /if \(!j\.players\.length\) \{ empty = true; continue; \}/);
+  assert.match(body, /if \(got\.empty\) none = \{ entries: \[\], match: null \};/);
+  assert.match(body, /return best \|\| none;\n/);
   // the seats' answers as measured on round 1b995103: seven seats with no players ahead of the five that signed
   const answers = [...Array(7).fill({ players: [] }), { players: [{ entry: 'a', outcome: 'FAILED' }, { entry: 'b', outcome: 'DELIVERED' }] }];
   let none = null, got = null;
@@ -211,7 +214,8 @@ test('the order strip speaks to the player: no msat or inner steps, a refusal in
   assert.ok(strip.length > 500, 'the strip code is found');
   assert.ok(!/'Order not placed: ' \+ \(j\.why/.test(strip), 'the raw reason is not the line');
   assert.ok(!/return 'locking your stake: '/.test(strip), 'no inner step on the line');
-  assert.match(strip, /if \(j\.state === 'refused'\) \{ line = refusedWords\(j\.why\); cls = 'bad'; \}/);
+  // the refusal's sentence, then the round it was for (kanban #1485, 7ec761ef8b: the round's short id, so a report names it)
+  assert.match(strip, /if \(j\.state === 'refused'\) \{ line = refusedWords\(j\.why\) \+ \(j\.round \? ' \(round ' \+ String\(j\.round\)\.slice\(0, 8\) \+ '\)' : ''\); cls = 'bad'; \}/);
   for (const words of ['Your order came too late for this round. Tap again to play the next one.', 'Not enough sats in your wallet for this round.', ' Add some with Deposit or Get 300 sats.',
     " sat of your winnings arrive ' + pendingWhen() + '.'"]) assert.ok(strip.includes(words), words);   // #1391: the pending winnings are named, #1398: with their own window
   assert.ok(strip.includes("return mins <= 1 ? 'within about a minute' : 'within about ' + mins + ' minutes'; };"), 'when they arrive, from the seats\' window close');
