@@ -1,0 +1,38 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE 2.0 VERSIONS ON A DEVNET (kanban #3970): the bodies of tools/manifest-v40.mjs - the ruled info, duty template and round facts - as
+// version 1 of a family under a devnet developer key (a fixed test key, never a real developer's), signed here, so a devnet hosts and lists
+// them and its duty poster posts from their templates before the real versions are signed (ruling 12016 "WHEN TO SIGN"). Writes, per game,
+// <out>/<game>.mjs: a registration module (the app's own GAME with this manifest) for DEVNET_GAMES.
+//     node tools/devnet-v40/make.mjs <out dir>
+import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { RULED, shippedManifests, newestOf, nextBody } from '../manifest-v40.mjs';
+import { encodeManifest, manifestBodyId, gameIdOf, NO_PARENT } from '../../packages/arena-protocol/src/manifest.js';
+import { toHex } from '../../packages/arena-protocol/src/hash.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const KEY = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 0x3c)]), format: 'der', type: 'pkcs8' });
+const PUB = new Uint8Array(createPublicKey(KEY).export({ type: 'spki', format: 'der' }).subarray(-32));
+// the registration of the version the body is built on (its installed cores): <app dir>/plugin/<app dir name>-v<version>.js
+const pluginOf = (game, version) => join(RULED[game].dir, 'plugin', `${RULED[game].dir.split('/').pop()}-v${version}.js`);
+
+const out = resolve(process.argv[2] || 'devnet-v40');
+mkdirSync(out, { recursive: true });
+for (const game of Object.keys(RULED)) {
+  const newest = newestOf(await shippedManifests(game, ROOT));
+  const body = { ...nextBody(newest, RULED[game]), gameDevPubkey: PUB, version: 1, parentManifestId: NO_PARENT };
+  const m = { ...body, signature: new Uint8Array(sign(null, Buffer.from(manifestBodyId(body)), KEY)) };
+  const hex = toHex(encodeManifest(m));
+  const file = join(out, `${game}.mjs`);
+  writeFileSync(file, `// kanban #3970: ${game}'s 2.0 body as a devnet family (tools/devnet-v40/make.mjs), game id ${toHex(gameIdOf(m))}\n`
+    + `import { GAME as APP } from ${JSON.stringify(pathToFileURL(join(ROOT, pluginOf(game, newest.version))).href)};\n`
+    + `import { decodeManifest, gameIdOf } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/arena-protocol/src/manifest.js')).href)};\n`
+    + `import { fromHex } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/arena-protocol/src/hash.js')).href)};\n`
+    + `const manifest = decodeManifest(fromHex(${JSON.stringify(hex)}));\n`
+    + `export const GAME = Object.freeze({ ...APP, manifest, gameId: gameIdOf(manifest) });\n`);
+  console.log(JSON.stringify({ game, gameId: toHex(gameIdOf(m)), dev: toHex(PUB), file }));
+}

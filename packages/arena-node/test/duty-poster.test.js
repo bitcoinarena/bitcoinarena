@@ -567,3 +567,30 @@ test('kanban #1126: the Esplora sender tries mempool.space, then blockstream.inf
   await send('0200');
   assert.deepEqual(asked, ['https://a/api/tx', 'https://b/api/tx', 'https://b/api/tx'], 'a benched base is asked last');
 });
+
+// kanban #3970 (§25A.4): a day posted from a manifest's duty template writes exactly its shape - its round, its entry, how many a day - and
+// each stake of it as its own series in every federation; a family that is no legacy app has its own day duty and marker item
+test('kanban #3970: a template day posts every stake as its own table, the shape\'s period and count, and a template family runs its own duty', async () => {
+  const tpl = { periodMs: 90000, entryAfterStartMs: 45000, perDay: 960, kind: 1, stakesSat: [0n, 100n] };
+  const a = world({ local: [ORDER[0]] });
+  const seen = [];
+  a.opts.openGrid = async (kind, o2) => { seen.push({ kind, o2 }); return { ok: true, txid: 'e'.repeat(64), series: ['ab'.repeat(32), 'cd'.repeat(32)], lines: ['l1', 'l2'], rounds: o2.slots * 2 }; };
+  a.opts.gridBase = async (g, slot, o2 = {}) => ({ ok: true, fields: { gameId: fromHex(GID) }, version: 8, id: GID, censusHeight: a.tip - 6, censusHash: `hash-${a.tip - 6}`,
+    donationSetId: new Uint8Array(32), requiredProtocol: 40, template: tpl });
+  await createDayDuty(a.opts).look();
+  assert.equal(seen.length, 1);
+  const { kind, o2 } = seen[0];
+  assert.deepEqual(kind.tableFields.map((t) => [toHex(t.federationId), t.stakeMsat]), [[FED, 0n], [FED, 100000n]]);
+  assert.equal(kind.stakeMsat, undefined, 'no stake over the tables\' own');
+  assert.deepEqual([o2.slots, Number(o2.windowMs), Number(o2.entryAfterStartMs)], [960, 90000, 45000]);
+  // a family no legacy app is: its own item, no throw
+  const b = world({ local: [ORDER[0]], game: 't-stacker-cdcdcdcdcdcdcdcd' });
+  b.opts.template = true; b.opts.item = 't-stacker-cdcdcdcdcdcdcdcd-day'; b.opts.name = 'nextblock';   // the world's catalog: its rounds are the family's
+  b.opts.gridBase = a.opts.gridBase;
+  const got = [];
+  b.opts.openGrid = async (kind2, o3) => { got.push(o3); const s = o3.extraOutputs[0].script; return { ok: true, txid: 'f'.repeat(64), series: ['ab'.repeat(32)], lines: ['l'], rounds: o3.slots, tag: toHex(s.subarray(10, 14)) }; };
+  await createDayDuty(b.opts).look();
+  assert.equal(got.length, 1);
+  assert.equal(toHex(got[0].extraOutputs[0].script.subarray(10, 14)), tagOf('t-stacker-cdcdcdcdcdcdcdcd-day'));
+  assert.throws(() => createDayDuty({ ...b.opts, template: false }), /no day duty/);
+});

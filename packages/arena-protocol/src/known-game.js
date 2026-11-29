@@ -25,9 +25,19 @@ import { protocolVersionName } from './protocol-version.js';
 const isGameBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
 const kgEntry = (gameId) => (isGameBytes32(gameId) ? heldGame(gameId) : null);
 
-/** The configs (hex) the round's game shares one world under - a fact of its game id (legacy-game-facts.js), none for any other game. */
+// THE ROUND FACTS OF A GAME (kanban #3970, ruling 12031 on #3967): the held manifest's entry (game-registry.js entryOfManifest - a 2.0
+// manifest's signed round facts, a legacy one's frozen table entry), and only for a game whose manifest is not held here the frozen legacy
+// table by id, as before
+const factsOf = (gameId) => {
+  if (!isGameBytes32(gameId)) return null;
+  const held = heldGame(gameId);
+  if (held) return { sharedWorld: held.sharedWorld, seatsPerTable: held.seatsPerTable === true };
+  return LEGACY_GAME_FACTS[toHex(gameId)] || null;
+};
+
+/** The configs (hex) the round's game shares one world under - its manifest's round facts (factsOf), none for a game that names none. */
 export function sharedWorldOf(gameId) {
-  const f = isGameBytes32(gameId) ? LEGACY_GAME_FACTS[toHex(gameId)] : null;
+  const f = factsOf(gameId);
   return f && Array.isArray(f.sharedWorld) ? [...f.sharedWorld] : [];
 }
 
@@ -133,7 +143,7 @@ export function periodOfKnownGame(gameId) {
 export function tableAnchorOf(contract) {
   if (!contract || !(contract.seriesId instanceof Uint8Array) || !Number.isInteger(contract.roundIndex)) return null;
   if (!(Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= 2)) return null;
-  const known = contract.gameId instanceof Uint8Array ? LEGACY_GAME_FACTS[toHex(contract.gameId)] : null;
+  const known = factsOf(contract.gameId);   // kanban #3970: the manifest's signed seats per table, not the old table by id
   if (!known || known.seatsPerTable !== true) return null;
   const body = new Uint8Array(36); body.set(contract.seriesId, 0);      // round 0's id: H(series_id || 0), as contracts.js roundId
   return { anchorId: taggedHash(TAG.seriesRound, body), first: contract.roundIndex === 0 };
