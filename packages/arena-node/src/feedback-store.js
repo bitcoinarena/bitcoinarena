@@ -96,7 +96,7 @@ export const scrubKeys = (t) => {
   let s = String(t);
   for (const re of WALLET_KEYS) s = s.replace(re, '[removed]');
   for (const [a, b] of seedRunSpans(s).reverse()) {
-    const lead = /[#(]?\d{1,2}[ \t]*[.):-]?[ \t]*$/.exec(s.slice(0, a));
+    const lead = /[#(]?\d{1,2}(?:st|nd|rd|th)?[ \t]*[.):-]?[ \t]*$/i.exec(s.slice(0, a));
     s = s.slice(0, lead ? lead.index : a) + '[removed]' + s.slice(b);
   }
   return s;
