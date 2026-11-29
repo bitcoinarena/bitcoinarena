@@ -27,7 +27,7 @@ const out = resolve(args[0] || 'devnet-v40');
 mkdirSync(out, { recursive: true });
 for (const game of Object.keys(RULED)) {
   const newest = newestOf(await shippedManifests(game, ROOT));
-  const body = { ...nextBody(newest, RULED[game]), gameDevPubkey: PUB, version: 1, parentManifestId: NO_PARENT };
+  const body = { ...nextBody(newest, RULED[game], PUB), version: 1, parentManifestId: NO_PARENT };   // the devnet key, not the release set (#3989)
   const m = { ...body, signature: new Uint8Array(sign(null, Buffer.from(manifestBodyId(body)), KEY)) };
   const hex = toHex(encodeManifest(m));
   const file = join(out, `${game}.mjs`);

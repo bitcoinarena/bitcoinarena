@@ -103,7 +103,7 @@ test('#3980 the shell: a client file only by its pinned path or its hash, the ha
 const KEY = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 0x3c)]), format: 'der', type: 'pkcs8' });
 const PUB = new Uint8Array(createPublicKey(KEY).export({ type: 'spki', format: 'der' }).subarray(-32));
 async function devnetFamily() {
-  const body = { ...(await bodyOf('nextblock')), gameDevPubkey: PUB, version: 1, parentManifestId: NO_PARENT };
+  const body = { ...(await bodyOf('nextblock', undefined, PUB)), version: 1, parentManifestId: NO_PARENT };
   const m = decodeManifest(encodeManifest({ ...body, signature: new Uint8Array(edSign(null, Buffer.from(manifestBodyId(body)), KEY)) }));
   return { ...NEXTBLOCK_V7, name: 'nextblock-hosted', manifest: m, gameId: gameIdOf(m) };
 }

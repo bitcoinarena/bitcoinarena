@@ -955,6 +955,8 @@ export const TAG = {
   // Two tags: the digest a key signs is never the id of the signed object, or a signature could carry somewhere else.
   gameManifestBody: 'ARENA/v1/GameManifestBody',
   gameManifest: 'ARENA/v1/GameManifest',
+  // a game developer that is a KEY SET (kanban #3989, ruling 12109): its id, the 32 bytes a key-set manifest names as its developer
+  devKeySet: 'ARENA/v1/DevKeySet',
   // a federation record's id, the bytes its guardians sign (federation-record.js)
   federationRecord: 'ARENA/v1/FederationRecord',
   //: a game's description and website, signed by its developer key beside its manifest (game-info.js)

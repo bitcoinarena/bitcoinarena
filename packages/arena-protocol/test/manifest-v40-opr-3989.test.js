@@ -55,9 +55,11 @@ test('#3989 Orange Pill Run v1: its core and config, the ruled day shape, its in
   assert.deepEqual(dutyJson(b.duty), [{ kind: 'DAY', roundMs: '86400000', entryMs: '86400000', lateJoinMs: 0, players: 0, stakesSat: ['0'], perDay: 1,
     runTicks: 10800, attempts: 5, entryOpenAfterS: 600, levelValueId: toHex(DAY_LEVEL_VALUE_ID) }]);
   assert.deepEqual(factsJson(b.roundFacts), { sharedWorld: [OPR_CONFIG_HASH], seatsPerTable: 0 }, 'one level for every player of a round');
-  // the body as the tool hands it: no developer key yet (the signer's is put in, arena-donor sign), everything else the same
-  assert.equal(OPR_BODY.gameDevPubkey, undefined);
-  assert.equal(toHex(encodeManifestBody({ ...OPR_BODY, gameDevPubkey: PUB })), toHex(encodeManifestBody(b)));
+  // the body as the tool hands it: its developer the release key set, 2 of 3 (kanban #3989, ruling 12109), everything else the same
+  assert.equal(OPR_BODY.devKeySet.threshold, 2);
+  assert.deepEqual(OPR_BODY.devKeySet.keys.map(toHex), ['5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95',
+    '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e', 'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892']);
+  assert.equal(toHex(encodeManifestBody({ ...OPR_BODY, gameDevPubkey: PUB, devKeySet: undefined })), toHex(encodeManifestBody(b)));
   assert.equal(FIRST['orange-pill-run'].info.title, 'Orange Pill Run');
   assert.equal(RULED['orange-pill-run'], undefined, 'a first version, built on no placed manifest');
   // signed, it stands, reads back byte for byte and keeps its id

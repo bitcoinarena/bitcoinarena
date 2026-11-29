@@ -11,7 +11,8 @@ import { entryOfManifest } from '../src/game-registry.js';
 import { LEGACY_GAME_FACTS } from '../src/legacy-game-facts.js';
 import { TWO_ZERO_VERSION } from '../src/constants.js';
 import { toHex } from '../src/hash.js';
-import { RULED, shippedManifests, newestOf, nextBody } from '../../../tools/manifest-v40.mjs';
+import { RULED, shippedManifests, newestOf, nextBody, RELEASE_DEV_SET } from '../../../tools/manifest-v40.mjs';
+import { devKeySetId } from '../src/manifest.js';
 import { clientHash } from '../../../tools/hosted-nextblock/client.mjs';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -144,7 +145,10 @@ for (const [game, want] of Object.entries(RULING)) {
     const newest = newestOf(all), b = nextBody(newest, RULED[game]);
     assert.equal(b.gameName, game); assert.equal(b.version, newest.version + 1);
     assert.equal(toHex(b.parentManifestId), toHex(gameIdOf(newest)), 'its parent is the newest version');
-    assert.equal(toHex(b.gameDevPubkey), toHex(newest.gameDevPubkey), 'the same developer key');
+    // ITS DEVELOPER IS THE RELEASE KEY SET, 2 OF 3 (kanban #3989, ruling 12109), no longer the newest version's single key: its old key hands it over
+    assert.deepEqual(b.devKeySet, { threshold: 2, keys: RELEASE_DEV_SET.keys });
+    assert.equal(toHex(b.gameDevPubkey), toHex(devKeySetId(RELEASE_DEV_SET)));
+    assert.notEqual(toHex(b.gameDevPubkey), toHex(newest.gameDevPubkey));
     assert.equal(b.requiredProtocolVersion, TWO_ZERO_VERSION);
     assert.deepEqual(b.cores, newest.cores);
     // Next Block's 2.0 client is its hosted client (kanban #3980): the one HTML file, not v7's list; the others keep theirs until #3981
@@ -159,10 +163,10 @@ for (const [game, want] of Object.entries(RULING)) {
     assert.deepEqual((b.roundFacts ? b.roundFacts.sharedWorld : []).map(toHex), legacy.sharedWorld ? [...legacy.sharedWorld] : []);
     assert.equal(b.roundFacts ? b.roundFacts.seatsPerTable > 0 : false, legacy.seatsPerTable === true);
     if (legacy.seatsPerTable) assert.equal(b.roundFacts.seatsPerTable, newest.players);
-    const e = entryOfManifest({ ...b, signature: new Uint8Array(64) });
+    const e = entryOfManifest({ ...b, signatures: [{ index: 0, signature: new Uint8Array(64) }] });
     assert.deepEqual([e.sharedWorld, e.seatsPerTable], [legacy.sharedWorld ? [...legacy.sharedWorld] : [], legacy.seatsPerTable === true], 'the registry reads the same facts');
     // the body reads back whole, and its encoding is the one the dev client will sign
-    const back = decodeManifest(encodeManifest({ ...b, signature: new Uint8Array(64) }));
+    const back = decodeManifest(encodeManifest({ ...b, signatures: [{ index: 0, signature: new Uint8Array(64) }] }));
     assert.deepEqual(back.info, b.info); assert.deepEqual(back.duty, b.duty); assert.deepEqual(back.roundFacts, b.roundFacts);
     assert.equal(toHex(manifestBodyId(back)), toHex(manifestBodyId(b)));
   });
