@@ -112,15 +112,24 @@ async function watchGateway({ name, base, auth, fetcher, nowMs, federations, pre
       if (d.over) drops.push({ federation: id, unexplainedMsat: d.unexplainedMsat, over: true, fromMs: d.fromMs, toMs: d.toMs });
       // kanban #2865: e-cash that comes back nets the drops of this federation still held for the window, oldest first - an
       // out-and-back (the 11-15 gw-c cleanup: whole balance spent and received again) no longer stays red for 24 h
-      let back = BigInt(d.returnedMsat || '0');
+      const gross = BigInt(d.returnedMsat || '0');
+      let back = gross;
+      const netted = [];
       for (const x of drops) {
         if (back <= 0n || x.federation !== id || x.moved) continue;
         const left = BigInt(x.unexplainedMsat), take = back < left ? back : left;
+        if (take <= 0n) continue;
         x.unexplainedMsat = String(left - take); x.nettedMsat = String(BigInt(x.nettedMsat || '0') + take); back -= take;
         x.over = BigInt(x.unexplainedMsat) > BigInt(DROP_MSAT);
+        netted.push({ fromMs: x.fromMs, toMs: x.toMs, msat: String(take) });
       }
-      // kanban #2773: what is left of it is a rise nothing explains - kept for the window, a drop on another gateway may be its other end
-      if (back > BigInt(DROP_MSAT)) rises.push({ federation: id, msat: String(back), fromMs: d.fromMs, toMs: d.toMs });
+      // kanban #2773: what is left of it is a rise nothing explains - kept for the window, a drop on another gateway may be its other end.
+      // kanban #4039: the rise keeps the whole receive (grossMsat) and what it netted: a receive that is in truth another gateway's
+      // move (11-29 00:46Z: gw-c -> gw-a 300,213,248 msat, of which 53,388,441 first netted gw-a's own open drop) is matched by its
+      // whole amount in netMoves, and the drops it netted are judged again on their own
+      if (back > BigInt(DROP_MSAT) || (netted.length && gross > BigInt(DROP_MSAT))) {
+        rises.push({ federation: id, msat: String(back), fromMs: d.fromMs, toMs: d.toMs, ...(netted.length ? { grossMsat: String(gross), netted } : {}) });
+      }
     }
   }
   let dead = null;
