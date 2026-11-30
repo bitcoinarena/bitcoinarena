@@ -4536,6 +4536,17 @@ export class Round {
       .run(Buffer.from(roundId), String(txid), JSON.stringify(payouts));
   }
 
+  /** What a settlement txid moves, as this seat signed or took it (kanban #4040): its planSummary, kept once per txid. */
+  putSettlementSummary({ roundId, txid, summary }) {
+    this.db.prepare('INSERT OR IGNORE INTO lock_settlement_summaries (round_id, txid, summary) VALUES (?, ?, ?)')
+      .run(Buffer.from(roundId), String(txid), JSON.stringify(summary));
+  }
+
+  settlementSummary(roundIdBytes, txid) {
+    const r = this.db.prepare('SELECT summary FROM lock_settlement_summaries WHERE round_id = ? AND txid = ?').get(Buffer.from(roundIdBytes), String(txid));
+    return r ? JSON.parse(r.summary) : null;
+  }
+
   settlementPayoutKeys(roundIdBytes, txid) {
     const r = this.db.prepare('SELECT payouts FROM lock_settlement_payout_keys WHERE round_id = ? AND txid = ?').get(Buffer.from(roundIdBytes), String(txid));
     return r ? JSON.parse(r.payouts) : null;
