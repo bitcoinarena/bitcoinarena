@@ -35,7 +35,7 @@ import { presenceId } from '../../arena-protocol/src/match.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { feldmanGroup } from '../src/curve.js';
 import { lockFieldsToJson } from '../src/stake-lock-signer-node.js';
-import { attestedClaimKey } from '../../arena-client/src/join.js';
+import { attestedClaimKey, feeBpsForRound } from '../../arena-client/src/join.js';
 import { lockFromClient } from '../../arena-client/src/lock-result.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { decodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
@@ -66,6 +66,7 @@ import { SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 import { drivenTape, say as sayTo, bedFrom, GENESIS_HASH } from '../test/window-fixture.js';
 import { NEXTBLOCK_CORES } from '../../nextblock/plugin/truck-cores.js';
 const env = process.env;
+const MARKET = env.MARKET === '1';
 for (const k of [env.NODES ? 'NODES' : 'PORTS', 'INVITE_FILE', 'WASM_PKG', 'LNCLI', 'PAYER_DIR', 'PAYER_RPC'])
   if (!env[k]) { console.error(`${k} is needed`); process.exit(2); }
 const log = (o) => console.log(JSON.stringify({ at: new Date().toISOString(), ...o }, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
@@ -141,9 +142,13 @@ async function paidEntry(c, rid, roundHex, move, who, hosted = null) {
       throw new Error(`the round names federation ${toHex(c.federationId).slice(0, 8)}, this wallet pays into ${String(LockClient.federationIdOf(invite)).slice(0, 8)}: nothing paid`);
     const lc = await LockClient.join(invite, LockClient.federationIdOf(invite), toHex(rand(32)), memStore);
     const rule = JSON.parse(await lc.feeRule());
-    const gate = feeLockPays({ contract: c, fees: { ppm: BigInt(rule.fee_ppm), baseMsat: BigInt(rule.fee_base_msat) } });
+    // MARKET=1 (kanban #3981): a plain pick in a market (Up or Down) pays the market's own fee out of its stake and no developer or reserve
+    // outputs, as market-bot.mjs builds an order (join.js feeBpsForRound) - the rest of the entry is this tool's
+    const marketBps = MARKET ? feeBpsForRound({ ...c, id: rid }) : undefined;
+    const gate = feeLockPays({ contract: c, fees: { ppm: BigInt(rule.fee_ppm), baseMsat: BigInt(rule.fee_base_msat) }, ...(MARKET ? { feeBps: marketBps } : {}) });
     // WHAT THE ENTRY PAYS, AS THE PAGE'S JOIN (entry-locks.mjs): from protocol 11 a 4 % fee, 4 % to the developers, 2 % to the reserves
-    const split = await entrySplit({ c, roundHex: toHex(rid), nodes });
+    const split = MARKET ? (() => { const feeMsat = entryFeeMsat(STAKE, marketBps); return { feeMsat, donationMsat: 0n, netMsat: netStakeMsat({ stakeMsat: STAKE, feeMsat, donationMsat: 0n }), shares: [], reserveKey: null }; })()
+      : await entrySplit({ c, roundHex: toHex(rid), nodes });
     const net = split.netMsat;
     log({ step: 'joined', feeRule: rule, feeLock: gate.pays, netStakeMsat: net, feeMsat: split.feeMsat, donationMsat: split.donationMsat, reserveKey: split.reserveKey ? toHex(split.reserveKey).slice(0, 16) : null });
 
@@ -169,7 +174,7 @@ async function paidEntry(c, rid, roundHex, move, who, hosted = null) {
     const s = { p: scalar(), player: me.pubkey };
     s.point = feldmanGroup.pointFromScalar(scalarFrom32(s.p) % FIELD);
     const t2 = Date.now();
-    const locks = await lockEntry({ lc, c, split, stakePoint: s.point, player: s.player, claimPk: att.claimPk, gate, rand });
+    const locks = await lockEntry({ lc, c, split, stakePoint: s.point, player: s.player, claimPk: att.claimPk, gate, rand, ...(MARKET ? { expiry: Number(c.stakeExpiryBlocks) } : {}) });
     const lk = locks.stake;
     log({ step: 'locked', outpoint: `${toHex(lk.outpoint.txid)}:${lk.outpoint.outIdx}`, msat: net, ms: Date.now() - t2, ...(locks.txid ? { tx: locks.txid.slice(0, 16), donationOutputs: (locks.entryFields.donationOutpoints || []).length, reserveOutput: !!locks.entryFields.reserveOutpoint } : {}) });
     const fee = locks.fee, hand = fee ? fee.fields : null;
@@ -195,7 +200,9 @@ async function paidEntry(c, rid, roundHex, move, who, hosted = null) {
       ...locks.entryFields, claimKeyAttestationRef: att.ref };
     // THE HIDDEN MOVE (head-to-head.js): the entry commits to it; the move and salt are revealed after the entry close
     const hidden = hiddenMove(move, rand);
-    entry.commit = hosted ? fromHex(hosted.commit) : moveCommitment({ roundId: rid, sessionPubkey: entry.sessionPubkey, move: hidden.move, salt: hidden.salt });
+    // A MARKET'S PLAIN PICK (MARKET=1): the outcome index, shown by the page and not hidden - the hosted client's, or `move`
+    if (MARKET) entry.pick = hosted ? Number(hosted.pick) : move;
+    else entry.commit = hosted ? fromHex(hosted.commit) : moveCommitment({ roundId: rid, sessionPubkey: entry.sessionPubkey, move: hidden.move, salt: hidden.salt });
     const eid = entryId(entry);
     // MARKED BOT IN THE EXPLORER AS IT GOES OUT (kanban #2035): by the admin code, so the real-player count stays true
     const marking = markBot(entryKeys(eid, entry));
@@ -344,7 +351,7 @@ try {
   if (wait > 0) { log({ step: 'waiting for the entry close', ms: wait }); await new Promise((r) => setTimeout(r, wait)); }
   // BOTH AT ONCE, as two players' pages do (kanban #604, 2026-10-24 05:36Z: one after the other, P1's reveal waited 37 s on one seat
   // and P2's reached the seats after the reveal window - a FORFEIT the harness made); each seat's refusal is logged with its reason
-  await Promise.all([[env.HOSTED_STAKE_FILE ? null : p1, 'P1'], [p2, 'P2']].filter(([p]) => p).map(async ([p, who]) => {
+  await Promise.all([[env.HOSTED_STAKE_FILE ? null : p1, 'P1'], [p2, 'P2']].filter(([p]) => p && !MARKET).map(async ([p, who]) => {
     const t0 = Date.now();
     const said = (await revealAsPage({ c, roundIdHex: roundHex, entryIdHex: toHex(p.eid), move: p.hidden.move, salt: p.hidden.salt, nodes })).seats || [];
     log({ step: 'revealed', player: who, ms: Date.now() - t0, said: said.map((x) => x.status ?? x),
@@ -384,7 +391,7 @@ try {
   for (const [p, who] of [[p1, 'P1'], [p2, 'P2']].filter(([q]) => q)) {
     const before = await p.lc.balanceMsat();
     const mine = toHex(refundKeyOf(p.playerPubkey));
-    const at = st.moved.payouts.findIndex((x) => x.kind === 'qualifier' && String(x.pk).toLowerCase() === mine);
+    const at = st.moved.payouts.findIndex((x) => (x.kind === 'qualifier' || MARKET) && String(x.pk).toLowerCase() === mine);
     let payout = null;
     if (at >= 0) {
       const x = st.moved.payouts[at];

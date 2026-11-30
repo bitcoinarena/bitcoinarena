@@ -132,8 +132,9 @@ export const runTicksAt = (startMs) => (BigInt(startMs) >= RUN_82_FROM_MS ? RUN_
  * beat, and every heartbeat certificate said "heard 0". So from protocol 22 a round of its own (no caller-named committee time, no exact
  * entry close) starts this much later, so that the seating, and the minute of HEARTBEATs before it, come after the round is posted.
  */
+// `kind.seatItself` (kanban #3981): an exact entry close far enough ahead (a market on its grid, devnet.mjs) keeps this lead too
 export function selfSeatLeadMs({ contract, kind = {}, committee }) {
-  if (kind.committeeAtMs !== undefined || kind.entryCloseAtMs !== undefined) return 0n;
+  if (kind.committeeAtMs !== undefined || (kind.entryCloseAtMs !== undefined && !kind.seatItself)) return 0n;
   const c = { ...contract, ...(kind.fields || {}), startTimeMs: BigInt(committee) + MIN_ENTRY_WINDOW_MS };
   if (hasHeartbeats(c)) return SEATING_LEAD_MS + BEAT_LEAD_MS + 60000n;
   // kanban #3921: a 1.9-numbered round (27..39) has no heartbeat slot since the 22 rules are 40's, but it still seats itself - its seating

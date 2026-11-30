@@ -598,6 +598,8 @@ async function runner() {
       const g = regs.find((x) => x.name === name);
       if (!g) throw new Error(`this devnet hosts no game ${name}: ${regs.map((x) => x.name).join(', ')}`);
       if (g.name === 'nextblock') return {};
+      // A MARKET (kanban #3898, #3981): an attested game runs no game code - its game id, no core, no config, no run (tools/games-regtest.mjs MARKET_FIELDS)
+      if (!g.cores || !g.cores.size) return { gameId: g.gameId, simCoreHash: new Uint8Array(32), configHash: new Uint8Array(32), blockTicks: 0 };
       const [coreHash, core] = [...g.cores.entries()][0];
       return { gameId: g.gameId, simCoreHash: fromHex(coreHash), configHash: fromHex([...core.configs.keys()][0]), blockTicks: g.manifest.runTicksMax };
     };
@@ -683,9 +685,24 @@ async function runner() {
           // &censusHeight= (kanban #3896): a census at a later height than the first round's - bonds posted after `up` (the audit-only nodes, `devnet.mjs auditors`) are in it
           const ch = u.searchParams.get('censusHeight');
           // a game whose plugin names its round fields (RPS_ROUND_FIELDS: run length, start deadline, min score) gets them
-          const own = g === 'rock-paper-scissors' ? (await import('../../rock-paper-scissors/plugin/rock-paper-scissors.js')).RPS_ROUND_FIELDS : {};
+          // (its timing only, kanban #3981: the game, its core and its config are the hosted registration's - a 2.0 body built on v14 is not v1's game)
+          const own = g === 'rock-paper-scissors' ? (({ gameId, simCoreHash, configHash, ...timing }) => timing)((await import('../../rock-paper-scissors/plugin/rock-paper-scissors.js')).RPS_ROUND_FIELDS) : {};
           const fields = { ...(g ? { ...fieldsOf(g), ...own } : {}), ...(om ? { objectionWindowMs: BigInt(Math.max(5000, Math.min(Number(om), 3600000))) } : {}), ...(ch ? { censusHeight: Number(ch) } : {}) };
-          const id = await open('paid', { stakeMsat: BigInt(u.searchParams.get('stakeMsat') || stake), entryAfterStartMs: windowMs, ...(Object.keys(fields).length ? { fields } : {}) });
+          // A MARKET ON A PERIOD (kanban #3898, #3981): its entries close on its UTC grid - the end of its window (attested.js marketWindowOf), the
+          // first grid point at least &leadMs ahead (default: a whole period and 6 min - its WINDOW must open after the round's start, since a
+          // market is seated 120 s before the earlier of the two, seating.js seatingCloseMs) - and its locks run as long as its terms say it is
+          // settled by (lock-expiry.js)
+          const reg = g ? regs.find((x) => x.name === g) : null, period = reg && reg.manifest && typeof reg.manifest.roundPeriodMs === 'bigint' ? reg.manifest.roundPeriodMs : 0n;
+          const market = reg && (!reg.cores || !reg.cores.size) && period > 0n;
+          const marketKind = market ? await (async () => {
+            const { marketExpiryBlocks } = await import('../../arena-protocol/src/lock-expiry.js');
+            const lead = BigInt(Math.max(Number(period) + 360000, Number(u.searchParams.get('leadMs') || Number(period) + 540000)));
+            const closeAt = ((BigInt(Date.now()) + lead + period - 1n) / period) * period;
+            // AND ITS SEATING AFTER IT IS POSTED (round-2of2.mjs selfSeatLeadMs, kanban #3900): with an exact entry close a round got no seats' lead,
+            // started 45 s after it was opened and its seating had closed before any seat held it (measured on dn3981: "that round has no seats yet")
+            return { seatItself: true, entryCloseAtMs: closeAt, stakeExpiryFor: (c) => { const x = marketExpiryBlocks(c, reg.manifest.marketTerms); if (!x.ok) throw new Error(x.why); return x.blocks; } };
+          })() : {};
+          const id = await open('paid', { stakeMsat: BigInt(u.searchParams.get('stakeMsat') || stake), entryAfterStartMs: windowMs, ...marketKind, ...(Object.keys(fields).length ? { fields } : {}) });
           return send(201, state.rounds.find((r) => r.id === id));
         }
         // POST /open-grid?stakeMsat=&slots=&windowMs=&leadMs=&censusHeight= (kanban #1346, ARENA_GRID_REGTEST=1): a paid grid of series rounds - the
