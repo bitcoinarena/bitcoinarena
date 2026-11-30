@@ -33,7 +33,15 @@ export function dashboardData(round, { nowMs = Date.now(), roundsShown = 200, po
   const db = round.db;
   // WHAT EACH ROUND PAID THE PROTOCOL RESERVES: its rows under a federation's reserve key, as kept here
   const reserveKeyHexes = (reserveKeys || []).map((k) => String(k).toLowerCase());
-  const reserveRowsOf = reserveKeyHexes.length ? db.prepare(`SELECT amount_msat FROM donation_outputs WHERE round_id = ? AND recipient_pk IN (${reserveKeyHexes.map(() => '?').join(', ')})`) : null;
+  // READ ONCE, SUMMED PER ROUND (kanban #4049, measured on a copy of seat 7's store): asked per round, each ask walked every row of the reserve
+  // keys (the index is by key, not by round) - 2,363 rounds x ~4,750 rows, ~0.9 s of every read, on the loop
+  let reserveByRound = null;
+  if (reserveKeyHexes.length) {
+    reserveByRound = new Map();
+    for (const x of db.prepare(`SELECT round_id, amount_msat FROM donation_outputs WHERE recipient_pk IN (${reserveKeyHexes.map(() => '?').join(', ')})`).all(...reserveKeyHexes)) {
+      const k = hex(x.round_id); reserveByRound.set(k, (reserveByRound.get(k) || 0n) + BigInt(x.amount_msat));
+    }
+  }
   const me = hex(round.pubkey);
   const first = db.prepare('SELECT MIN(opened_ms) AS t FROM rounds').get();
   // THE ROUNDS WITH ENTRIES, newest first: the only rounds a fee can come from
@@ -90,7 +98,7 @@ export function dashboardData(round, { nowMs = Date.now(), roundsShown = 200, po
       stakeMsat: String(contract.stakeMsat), entries: r.n, checked: mine.length,
       settlement: s ? { state: s.state, madeMs: Number(s.made_ms), why: String(s.why || '').slice(0, 160) } : null,
       earned: s && s.state === 'ACCEPTED', gameVerifyMsat: String(gameVerify), settlementMsat: String(settlement), guardianMsat: String(guardian),
-      reservesMsat: reserveRowsOf ? String(reserveRowsOf.all(r.round_id, ...reserveKeyHexes).reduce((t, x) => t + BigInt(x.amount_msat), 0n)) : null });
+      reservesMsat: reserveByRound ? String(reserveByRound.get(hex(r.round_id)) || 0n) : null });
   }
   const checked = rounds.filter((r) => r.checked > 0);
   // TOTALS FOR THE DAY, THE MONTH, THE YEAR (UTC), earned only
