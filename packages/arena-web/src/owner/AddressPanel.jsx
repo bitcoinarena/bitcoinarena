@@ -9,7 +9,7 @@ import { Button } from '../design/components.jsx';
 import { addressRefusal, ADDRESS_HOW_TO } from '../../../arena-node/src/address-rules.js';   // kanban #3887
 
 /** Each way in: its name and icon. */
-export const MODE = Object.freeze({ quick: ['Quick tunnel', '⚡'], permanent: ['Your own domain', '🏷️'], workers: ['workers.dev name', '☁️'], tailscale: ['Tailscale Funnel', '🔗'], direct: ['Direct (open port)', '🔌'], tor: ['Tor', '🧅'] });
+export const MODE = Object.freeze({ quick: ['Quick tunnel', '⚡'], permanent: ['Your own domain', '🏷️'], workers: ['workers.dev name', '☁️'], tailscale: ['Tailscale Funnel', '🔗'], direct: ['Direct (local only)', '🔌'], tor: ['Tor', '🧅'] });
 const a0 = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
 export const running = (p) => !!(p && (p.state === 'running' || p.state === 'login'));
 /** What /owner/reach is asked for a mode: workers takes the Cloudflare token, permanent the hostname. */

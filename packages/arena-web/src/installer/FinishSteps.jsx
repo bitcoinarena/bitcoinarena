@@ -10,6 +10,7 @@
 import React from 'react';
 import { Msg } from './WizardSteps.jsx';
 import { ServiceProgress } from './SetupSteps.jsx';
+import { ADDRESS_HOW_TO } from '../../../arena-node/src/address-rules.js';   // kanban #3887 / #3891
 
 const said = (r, okText) => ({ ok: !!r.ok, text: r.ok ? okText : (r.why || 'failed') });
 const n = (x) => Number(x || 0).toLocaleString('en');
@@ -348,7 +349,7 @@ export class BondStep extends React.Component {
 /** How others reach the node, in the owner's words, for each way in. */
 export function reachLine(r) {
   const url = <code>{r.url || '(no name yet)'}</code>;
-  if (r.mode === 'direct') return <>directly at {url} (keep port {r.port} open and forwarded)</>;
+  if (r.mode === 'direct') return <>directly at {url} (local only — not advertised on public networks; put https on port 443 in front of port {r.port})</>;
   if (r.mode === 'permanent') return <>at {url} through your Cloudflare tunnel (the user service <code>arena-tunnel</code>)</>;
   if (r.mode === 'workers') return <>at {url}, your Worker on workers.dev, which forwards to your node's tunnel (the service <code>arena-workers</code> keeps it up to date)</>;
   if (r.mode === 'tailscale') return <>at {url} through Tailscale Funnel (Tailscale keeps it running; <code>tailscale funnel status</code> shows it)</>;
@@ -360,7 +361,7 @@ export function reachLine(r) {
 // (the dashboard, Finish - which then opens the dashboard), one card per part, links in a new window, the command line folded away
 const ext = (url, text) => <a href={url} target="_blank" rel="noopener noreferrer">{text || url}</a>;
 const ends = (x, k = 10) => (x ? `${String(x).slice(0, k)}…${String(x).slice(-6)}` : '');
-const REACH_NOTE = { direct: 'Directly, through your open port.', permanent: 'Your Cloudflare tunnel: a permanent name.', workers: 'Your Worker on workers.dev: a permanent name.',
+const REACH_NOTE = { direct: `Local only: http://IP:port is blocked by browsers on the https Arena page and is not advertised on public networks. ${ADDRESS_HOW_TO}`, permanent: 'Your Cloudflare tunnel: a permanent name.', workers: 'Your Worker on workers.dev: a permanent name.',
   tailscale: 'Tailscale Funnel: a permanent name.', quick: 'A temporary tunnel: the name changes when it restarts. Set up a permanent one later on your owner page.' };
 
 export const OWNER_SITE = 'https://testnet.bitcoinarena.io/owner/';

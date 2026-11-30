@@ -26,6 +26,7 @@ import { appsIn, appsView, chosenApps, hostedGameIdsOf, bondGamesOf } from './ap
 import { installService, installProgram } from './service.js';
 import { control, followTunnelNow, nodeOf } from './node-services.js';
 import { newerVersion } from '../../arena-node/src/release-latest.js';
+import { addressRefusal, ADDRESS_HOW_TO } from '../../arena-node/src/address-rules.js';   // kanban #3887 / #3891
 import { detectBitcoind, diskCheck, installCore, configureCore, coreArgs, syncStatus, freeCorePorts, NEEDS } from './bitcoind.js';
 import { createHash } from 'node:crypto';
 import * as reachKit from './reach.js';
@@ -751,15 +752,16 @@ const serviceRun = async (b) => {
       return { ok: true, owner: { mode, pubkey } };
     },
 
-    // REACH (ruling 7). The direct check first: its answer picks the default (direct when reached, else Funnel on a tailnet, else the permanent tunnel).
+    // REACH (kanban #3891, after #3887): direct (http://<ip>:<port>) is local-only and never the public default (browsers on the https
+    // Arena page block mixed content and #3887 refuses to advertise it). Tailscale Funnel on a tailnet, else the permanent tunnel.
     'POST /api/reach/direct': async (b) => {
       const port = Number(b.port) || seatPort;
       // the node's home: an installed node on this port answers the check itself (kanban #734)
       const r = await reach.checkDirect({ port, fetcher, home: state.home });
-      // not reached: a machine on a tailnet is pointed at Funnel (kanban #734); nothing is opened on the router either way
-      if (!r.reached) r.tailnet = await reach.tailnetName({ bin: tailscale, sh: tailscaleSh });
+      // always check tailnet so Funnel can be suggested instead of direct http://<ip>:<port> (kanban #734 / #3891)
+      r.tailnet = await reach.tailnetName({ bin: tailscale, sh: tailscaleSh });
       state.save({ direct: { ...r, atMs: Date.now() } });
-      return { ok: true, result: r, default: reach.defaultReach(r) };
+      return { ok: true, result: r, default: reach.defaultReach(r), howTo: ADDRESS_HOW_TO };
     },
     'POST /api/reach/login': async () => {
       if (login && !login.result) return { ok: true, url: login.url };
@@ -772,14 +774,17 @@ const serviceRun = async (b) => {
     },
     'POST /api/reach/save': async (b) => {
       const mode = String(b.mode || '');
-      if (!reach.REACH_MODES.includes(mode)) return { ok: false, why: 'direct, permanent, quick, tailscale or workers' };
+      if (!reach.REACH_MODES.includes(mode)) return { ok: false, why: 'permanent, tailscale, workers, quick or direct' };
       const was = state.read();
       const r = await (async () => {
         const s = state.read();
         const port = mode === 'direct' ? ((s.direct || {}).port || seatPort) : (Number(b.port) || seatPort);
         if (mode === 'direct') {
           if (!s.direct || !s.direct.reached) return { ok: false, why: s.direct ? `this machine is ${reach.notReachedText({ ...s.direct, port: s.direct.port || port })}` : 'test the direct connection first, or choose a tunnel' };
-          return { ok: true, reach: mark('reach', { reach: { mode, port, url: `http://${s.direct.address.includes(':') ? `[${s.direct.address}]` : s.direct.address}:${port}` } }).reach };
+          const url = `http://${s.direct.address.includes(':') ? `[${s.direct.address}]` : s.direct.address}:${port}`;
+          const refusal = addressRefusal(url);
+          return { ok: true, localOnly: true, warning: refusal ? refusal.why : `${url} is local-only and cannot be advertised on public networks`, howTo: (refusal && refusal.howTo) || ADDRESS_HOW_TO,
+            reach: mark('reach', { reach: { mode, port, url, localOnly: true } }).reach };
         }
         if (mode === 'quick') return { ok: true, reach: mark('reach', { reach: { mode, port, url: null } }).reach };
         // workers.dev (2026-10-18: "Implement workers dev tunnel"): the operator's own token, account and subdomain; the Worker itself

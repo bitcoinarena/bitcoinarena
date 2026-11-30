@@ -188,9 +188,10 @@ test('a fresh node through the wizard: chain, roles, seed asked back, owner boun
   assert.equal((await c.post('/api/reach/save', { mode: 'direct' })).json.ok, false, 'direct only once the seats reached it');
   const direct = (await c.post('/api/reach/direct', { port: seatPort })).json;
   assert.equal(direct.result.reached, true, JSON.stringify(direct.result));
-  assert.deepEqual([direct.result.address, direct.result.answers.length, direct.default], ['127.0.0.1', 2, 'direct'], 'two seats connected back: direct is the default');
+  assert.deepEqual([direct.result.address, direct.result.answers.length], ['127.0.0.1', 2], 'two seats connected back');
+  assert.ok(direct.default === 'permanent' || direct.default === 'tailscale', `direct http://IP is local-only, never the default (kanban #3891, got ${direct.default})`);
   const saved2 = (await c.post('/api/reach/save', { mode: 'direct' })).json;
-  assert.deepEqual([saved2.ok, saved2.reach.url], [true, `http://127.0.0.1:${seatPort}`]);
+  assert.deepEqual([saved2.ok, saved2.localOnly, saved2.reach.url], [true, true, `http://127.0.0.1:${seatPort}`]);
   const svc = (await c.post('/api/service', { boot: true })).json;
   assert.equal(svc.ok, true, svc.why);
   assert.match(svc.identity, /^[0-9a-f]{64,66}$/);
