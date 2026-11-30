@@ -24,7 +24,7 @@
  *   PORTS=<seven seat ports> INVITE_FILE=<federation invite> WASM_PKG=<dir with blwp_lock_client.js> LNCLI=<lncli>
  *   PAYER_DIR=<payer lnd dir> PAYER_RPC=<host:port> [ROUND=<id hex>] node tools/tn4-live-run.mjs
  */
-import { readFileSync, copyFileSync, appendFileSync } from 'node:fs';
+import { readFileSync, copyFileSync, appendFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -112,7 +112,7 @@ const regtestKey0 = (() => {
 const GAME_NAMED = env.RPS_GAME_ID && env.RPS_GAME_ID !== 'listed' ? String(env.RPS_GAME_ID).toLowerCase() : null;
 let GAME = GAME_NAMED || toHex(env.RPS_V1 ? RPS_GAME_ID : env.RPS_V2 ? RPS_GAME_ID_V2 : RPS_GAME_ID_V5);
 
-async function paidEntry(c, rid, roundHex, move, who) {
+async function paidEntry(c, rid, roundHex, move, who, hosted = null) {
   const STAKE = BigInt(c.stakeMsat);
   const log0 = log;
   const log1 = (o) => log0({ player: who, ...o });
@@ -185,7 +185,8 @@ async function paidEntry(c, rid, roundHex, move, who) {
     const dealt = await dealHandout({ preimage: s.p, signerNodes: c.nodes, roundId: rid, playerPubkey: s.player,
       ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e),
       coefficients: Array.from({ length: needed - 1 }, () => scalarFrom32(rand(32)) % FIELD), needed, curve: feldmanGroup });
-    const session = ed25519.utils.randomSecretKey();
+    // HOSTED (kanban #3981): the session key the login page handed over and the commit the hosted client asked for - the page's entry on its request
+    const session = hosted ? fromHex(hosted.session) : ed25519.utils.randomSecretKey();
     const entry = { roundId: rid, playerPubkey: s.player, sessionPubkey: ed25519.getPublicKey(session),
       stakeCommitment: sha256(s.p), stakeMsat: STAKE, feeMsat: split.feeMsat, donationMsat: split.donationMsat, joinTick: 0,
       // A SHARED-WORLD ROUND'S ENTRY NAMES NO WORLD SECRET, as the page's join writes it (join.js; found by the regtest run of
@@ -194,7 +195,7 @@ async function paidEntry(c, rid, roundHex, move, who) {
       ...locks.entryFields, claimKeyAttestationRef: att.ref };
     // THE HIDDEN MOVE (head-to-head.js): the entry commits to it; the move and salt are revealed after the entry close
     const hidden = hiddenMove(move, rand);
-    entry.commit = moveCommitment({ roundId: rid, sessionPubkey: entry.sessionPubkey, move: hidden.move, salt: hidden.salt });
+    entry.commit = hosted ? fromHex(hosted.commit) : moveCommitment({ roundId: rid, sessionPubkey: entry.sessionPubkey, move: hidden.move, salt: hidden.salt });
     const eid = entryId(entry);
     // MARKED BOT IN THE EXPLORER AS IT GOES OUT (kanban #2035): by the admin code, so the real-player count stays true
     const marking = markBot(entryKeys(eid, entry));
@@ -308,10 +309,24 @@ try {
   if (seated.signerNodes.length < receiptsNeeded(c.settlementSlots ?? c.gameVerifySlots)) throw new Error(`seated ${seated.signerNodes.length}, fewer than the round needs: nothing paid`);
   if (env.DRY) { log({ step: 'dry run: nothing paid' }); process.exit(0); }
   const moves = [Number(env.MOVE_1 ?? 0), Number(env.MOVE_2 ?? 2)];   // 0 rock, 1 paper, 2 scissors (the game's own numbering)
-  const p1 = await paidEntry(c, rid, roundHex, moves[0], 'P1');
+  // HOSTED_STAKE_FILE (kanban #3981, §25B.4): P1 is a hosted client's player - its move is chosen and hidden at the hoster, and this run is the login
+  // page that makes the entry on its stake request: it waits for the request (a JSON file { session: the session key's 32 secret bytes, commit }),
+  // makes P1's paid entry with exactly that session key and commit, says the entry in HOSTED_ENTRY_FILE, and never reveals P1 (the hosted client
+  // does, after the close). P2 is entered first, while the hosted client's player chooses.
+  let p1 = null, p2 = null;
+  const hostedP1 = async () => {
+    log({ step: 'waiting for the hosted client\'s stake request', file: env.HOSTED_STAKE_FILE });
+    while (!existsSync(env.HOSTED_STAKE_FILE)) { if (Date.now() > Number(c.entryCloseMs) - 30000) throw new Error('no stake request from the hosted client before the close'); await new Promise((r) => setTimeout(r, 500)); }
+    const asked = JSON.parse(readFileSync(env.HOSTED_STAKE_FILE, 'utf8'));
+    log({ step: 'stake request', commit: String(asked.commit).slice(0, 16) });
+    const p = await paidEntry(c, rid, roundHex, moves[0], 'P1', asked);
+    writeFileSync(env.HOSTED_ENTRY_FILE, JSON.stringify({ entry: toHex(p.eid) }));
+    return p;
+  };
+  if (env.HOSTED_STAKE_FILE) p2 = await paidEntry(c, rid, roundHex, moves[1], 'P2');
+  p1 = env.HOSTED_STAKE_FILE ? await hostedP1() : await paidEntry(c, rid, roundHex, moves[0], 'P1');
   // OPPONENT=<faucet>/opponent (kanban #2658, #2642): one player of ours against the house bot - the table is said to the faucet's opponent door
   // as the page says it (rps-opponent.mjs watches it and sits down), and only P1 is ours
-  let p2 = null;
   if (env.OPPONENT) {
     // A WANT LIVES 12 s AT THE FAUCET (faucet.js OPPONENT_WANT_MS) and the page says it again while it waits: so does this, every 4 s to the entry close
     // A TAPPED WANT, AS THE PAGE SENDS IT (kanban #2658, measured 2026-11-14 21:41Z: an untapped want waits for the seats' round-result to show one
@@ -321,7 +336,7 @@ try {
     const ask = async () => { const r = await fetch(env.OPPONENT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ round: roundHex, tap }) }); return { status: r.status, said: (await r.text()).slice(0, 120) }; };
     log({ step: 'opponent asked', ...(await ask()) });
     const again = setInterval(() => { if (Date.now() > Number(c.entryCloseMs)) clearInterval(again); else ask().catch(() => {}); }, 4000);
-  } else p2 = await paidEntry(c, rid, roundHex, moves[1], 'P2');
+  } else if (!p2) p2 = await paidEntry(c, rid, roundHex, moves[1], 'P2');
   const table = await (await fetch(`${nodes[0]}/api/round-result?round=${roundHex}`)).json().catch(() => null);
   log({ step: 'table', players: table && table.players ? table.players.length : null });
   // THE REVEALS after the entry close
@@ -329,7 +344,7 @@ try {
   if (wait > 0) { log({ step: 'waiting for the entry close', ms: wait }); await new Promise((r) => setTimeout(r, wait)); }
   // BOTH AT ONCE, as two players' pages do (kanban #604, 2026-10-24 05:36Z: one after the other, P1's reveal waited 37 s on one seat
   // and P2's reached the seats after the reveal window - a FORFEIT the harness made); each seat's refusal is logged with its reason
-  await Promise.all([[p1, 'P1'], [p2, 'P2']].filter(([p]) => p).map(async ([p, who]) => {
+  await Promise.all([[env.HOSTED_STAKE_FILE ? null : p1, 'P1'], [p2, 'P2']].filter(([p]) => p).map(async ([p, who]) => {
     const t0 = Date.now();
     const said = (await revealAsPage({ c, roundIdHex: roundHex, entryIdHex: toHex(p.eid), move: p.hidden.move, salt: p.hidden.salt, nodes })).seats || [];
     log({ step: 'revealed', player: who, ms: Date.now() - t0, said: said.map((x) => x.status ?? x),
