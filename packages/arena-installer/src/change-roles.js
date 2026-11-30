@@ -35,7 +35,25 @@ export function stateRolesFor(asked, had) {
   return out;
 }
 
-export async function changeRolesOnNode({ home, release, roles, custody, post = false, chainKit = { coinsOf, broadcast, seen: txSeen }, state = null, guardianOf = null, nowMs = Date.now() }) {
+/** How long a sent roles update is said as pending while the census does not carry it: past this it was dropped or overtaken (kanban #4043). */
+export const ROLES_PENDING_MS = 24 * 3600 * 1000;
+const sameRoles = (a, b) => JSON.stringify([...new Set(a || [])].sort()) === JSON.stringify([...new Set(b || [])].sort());
+
+/**
+ * A ROLES UPDATE SENT THAT THE CENSUS DOES NOT CARRY YET (kanban #4043): state.rolesUpdate while `advertised` (this node's census row,
+ * { roles, custody }) names other roles than it asked, and not older than ROLES_PENDING_MS. { txid, after, atMs } or null.
+ */
+export function rolesPendingOf(s, advertised, nowMs = Date.now()) {
+  const u = s && s.rolesUpdate;
+  if (!u || !u.txid || !u.after || !Array.isArray(u.after.roles)) return null;
+  if (advertised && sameRoles(advertised.roles, u.after.roles)) return null;
+  if (!(Number(u.atMs) > nowMs - ROLES_PENDING_MS)) return null;
+  return { txid: u.txid, after: { roles: [...u.after.roles].sort(), custody: !!u.after.custody }, atMs: Number(u.atMs) };
+}
+
+// `advertised`: this node's row of the census ({ roles, custody }, the seat's ownAdvertNow) - what it has (kanban #4043). The change is
+// planned against it, or against an update sent and not yet carried; state.json's roles only when the seat reads no census row
+export async function changeRolesOnNode({ home, release, roles, custody, post = false, chainKit = { coinsOf, broadcast, seen: txSeen }, state = null, guardianOf = null, nowMs = Date.now(), advertised = null }) {
   const st = state || nodeState(home);
   await resumeOpen(st, { chainKit });   // an action of the wallet sent before and not recorded: finished first (kanban #1165)
   const s = st.read();
@@ -49,11 +67,18 @@ export async function changeRolesOnNode({ home, release, roles, custody, post = 
   }
   if (!s.bond || !s.bond.txid) return { ok: false, why: 'this node has no bond whose advertisement could be updated: post its bond first' };
   const next = stateRolesFor(asked, had);
-  const before = { roles: advertRoles(had).sort(), custody: custodyNow };
+  const pending = rolesPendingOf(s, advertised, nowMs);
+  const before = { roles: pending ? pending.after.roles : advertised && Array.isArray(advertised.roles) ? [...new Set(advertised.roles)].sort() : advertRoles(had).sort(), custody: custodyNow };
   const after = { roles: advertRoles(next).sort(), custody: custodyNow };
   // relay alone (always named, 2026-10-26) serves no round: a node needs another role or custody
   if (!after.roles.filter((r) => r !== 'relay').length && !custodyNow) return { ok: false, why: 'a node with no role at all serves nothing: keep at least one' };
-  if (JSON.stringify(before) === JSON.stringify(after)) return { ok: false, why: 'those are the roles this node already advertises' };
+  if (JSON.stringify(before.roles) === JSON.stringify(after.roles)) {
+    if (pending) return { ok: false, why: `that change is sent already (${pending.txid.slice(0, 16)}…): the census carries it about 6 blocks after it is mined`, pending };
+    // the census is what the node has: state.json saying otherwise (an update that never counted) is set back to it, so the next games or
+    // address update does not advertise roles the owner never sees
+    if (post && advertised && !sameRoles(advertRoles(had), after.roles)) st.save({ roles: next });
+    return { ok: false, why: 'those are the roles this node already advertises' };
+  }
   const planOf = (s2, u) => ({ before, after, bond: `${s2.bond.txid}:${s2.bond.vout || 0}`, feeSats: String(u.fees.funding + u.fees.update), countsAfter: 6 });
   if (!post) {
     const built = await advertUpdateOf({ st, s, release, roles: next, guardianOf, nowMs, chainKit });
@@ -61,7 +86,9 @@ export async function changeRolesOnNode({ home, release, roles, custody, post = 
   }
   // AN ON-CHAIN ACTION (kanban #1165, onchain-action.js): built on the state and coins as they are once any open action is through, written
   // before it is sent; the roles recorded with it when it is
-  const r = await onchainAction({ state: st, kind: 'roles', key: JSON.stringify(after), chainKit,
+  // the key names what it changes from too, and a done one answers again only within ROLES_PENDING_MS (kanban #4043): the same change asked
+  // once more after an update the census never carried is sent again, not answered with the old txid while nothing changes
+  const r = await onchainAction({ state: st, kind: 'roles', key: JSON.stringify(advertised ? { before, after } : after), sameWithinMs: advertised ? ROLES_PENDING_MS : 0, nowMs: () => nowMs, chainKit,
     build: async (s2) => {
       if (!s2.bond || s2.bond.txid !== s.bond.txid) return { ok: false, why: 'the bond changed meanwhile: ask again' };
       const built = await advertUpdateOf({ st, s: s2, release, roles: next, guardianOf, nowMs, chainKit });

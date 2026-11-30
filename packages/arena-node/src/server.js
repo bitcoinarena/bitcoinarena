@@ -1693,6 +1693,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return devAttribute(rows, cfg.recipientPkHex);
     } catch { return null; }
   };
+  /**
+   * THIS NODE'S ROW OF THE CENSUS (kanban #4043): the advertisement in force for it, as GET /roles reads the census - its roles and whether
+   * it is guardian-capable; of several rows (one per bond output) the newest advertisement. null when the seat reads no census or the node
+   * is not in it.
+   */
+  const ownAdvertNow = () => {
+    try {
+      const cn = fedRecords && fedRecords.censusNewestAt ? fedRecords.censusNewestAt() : null;
+      const now = cn && cn.entries.length ? { ok: true, height: cn.height, entries: cn.entries } : fedRecords && fedRecords.censusNow ? fedRecords.censusNow() : { ok: false };
+      if (!now.ok) return null;
+      const me = toHex(round.pubkey);
+      const rows = (now.entries || []).filter((e) => e && e.pubkey && e.advert && toHex(e.pubkey) === me);
+      if (!rows.length) return null;
+      const newest = rows.reduce((a, b) => (BigInt(b.advert.timestamp || 0n) > BigInt(a.advert.timestamp || 0n) ? b : a));
+      return { roles: [...(newest.advert.roles || [])].sort(), custody: !!newest.advert.guardianCapable, height: now.height, advertAt: Number(newest.advert.timestamp || 0n) };
+    } catch { return null; }
+  };
   // THE OWNER ACTIONS A SEAT SET UP BY HAND SENT (kanban #1374): the last add-bond and roles change, kept in the store before they are broadcast,
   // so the same request again - a lost answer, a restart, a second click - answers the one sent (add-bond-wallet.js journal)
   const ownerJournal = {
@@ -12008,13 +12025,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // AN INSTALLED NODE (kanban #563): the advertisement update paid from its own wallet, the one the wizard funded
           if (process.env.ARENA_HOME) {
             try {
-              const { changeRolesOnNode } = await import('../../arena-installer/src/change-roles.js');
+              const { changeRolesOnNode, rolesPendingOf } = await import('../../arena-installer/src/change-roles.js');
               const args = body.args || {};
-              const r = await changeRolesOnNode({ home: process.env.ARENA_HOME, release: fileURLToPath(new URL('../../../', import.meta.url)), roles: args.roles, custody: args.custody, post: args.post === true });
+              // THE CENSUS'S ADVERTISEMENT IS WHAT THE NODE HAS (kanban #4043, node report #630: the page's switch said "Pay out winners" on
+              // from the census while the installer compared the change against its own state.json, so switching it off was refused as
+              // "already advertises" and nothing changed): the change is planned against this node's row of the census, and an update sent
+              // that the census does not carry yet is answered as pending
+              const advertised = ownAdvertNow();
+              if (args.pending === true) {
+                const { nodeState } = await import('../../arena-installer/src/state.js');
+                return answer(200, { ok: true, advertised, pending: rolesPendingOf(nodeState(process.env.ARENA_HOME).read(), advertised) });
+              }
+              const r = await changeRolesOnNode({ home: process.env.ARENA_HOME, release: fileURLToPath(new URL('../../../', import.meta.url)), roles: args.roles, custody: args.custody, post: args.post === true, advertised });
               if (!r.ok) return answer(400, r);
               if (r.update) console.log(`[roles] advertisement update ${r.update.txid}: ${r.plan.before.roles.join(',')} -> ${r.plan.after.roles.join(',')}`);
               return answer(200, { ok: true, plan: r.plan, update: r.update || null });
             } catch (e) { return answer(500, { ok: false, why: `the roles could not be changed: ${e.message}` }); }
+          }
+          if ((body.args || {}).pending === true) {
+            // kanban #4043: a seat set up by hand - its last roles change kept in the journal, pending while the census names other roles
+            const { rolesPendingOf } = await import('../../arena-installer/src/change-roles.js');
+            const advertised = ownAdvertNow();
+            let last = null; try { last = ownerJournal.last('roles'); } catch { last = null; }
+            let after = null; try { after = last && last.what ? JSON.parse(last.what) : null; } catch { after = null; }
+            return answer(200, { ok: true, advertised, pending: rolesPendingOf(last && after ? { rolesUpdate: { txid: last.txid, after, atMs: last.atMs } } : {}, advertised) });
           }
           const { bondCliFrom, changeRolesFromWallet } = await import('./add-bond-wallet.js');
           const w = bondCliFrom();
@@ -12577,6 +12611,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // where it answers now: its newest signed address announcement, when it moved off its advert (kanban #1866, #1888: the node bounty's witnesses)
           ...(() => { try { const at = addressBook.endpointOf(e); return at && String(at) !== String(e.advert.endpoint || '') ? { announced: String(at) } : {}; } catch { return {}; } })(),
           roles: [...(e.advert.roles || [])], guardianCapable: !!e.advert.guardianCapable, serving: e.advert.serving !== false,
+          // kanban #4043: when its advertisement was signed - a node with several bond outputs has a row each, and the newest says what it asked last
+          advertAt: (() => { try { return Number(e.advert.timestamp || 0n); } catch { return 0; } })(),
           custody: custody.get(toHex(e.pubkey)) || [],
           // ITS BOND AS THE CENSUS COUNTS IT (2026-10-20: "the bonds take a long time to show up, if they show up at all" - the health page
           // asked each node's /owner/bond, which a node right after a restart answers without one): every output summed, the latest maturity
