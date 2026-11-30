@@ -915,6 +915,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE ROUND'S CLAIM KEY, by round (33 bytes). Defaults to this signer node's own
   // DKG committee key - the key the settlement signer nodes hold for that round.
   claimKeyFor = null,
+  // kanban #4051: the claim key forms among the qualified set (ARENA_DKG_QUALIFIED=0 turns it off); `dkgTiming` { deadlineMs, stepMs } for tests
+  dkgQualified = process.env.ARENA_DKG_QUALIFIED !== '0', dkgTiming = null,
   // THE SIGNED DONATION SETS ITS OPERATOR HANDED THIS SIGNER NODE (M3.2 6e, §22A,
   // §27A.4), and any authority rotations: each checked here before it is ever
   // served. None by default: a signer node with none serves no set.
@@ -2518,6 +2520,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const dkg = new Dkg(round, {
     curve: poolCurve, random: (n) => new Uint8Array(randomBytes(n)),
     peers, fetcher: (u, o) => fetch(u, o),
+    // THE ROUND'S CLAIM KEY FORMS AMONG THE MEMBERS WHO DID THEIR PART (kanban #4051, ruling #4050 comment 12366): 5-of-|Q|, no signed byte changed
+    qualified: dkgQualified,
+    ...(dkgTiming || {}),
   });
   // THE PROTOCOL RESERVES' KEY OF EACH FEDERATION THIS NODE GUARDS (§27A.9.22026-10-16: custody
   // "A" - the federation's guardian seats hold a k-of-n key): the same DKG as a round's claim key, under the federation's own
@@ -3758,8 +3763,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             reserveSats: rec.reserveSats, exposureCapSats: rec.exposureCapSats, nominal: rec.nominal, bondMinSats: contract.bondMinSats || 50000n });
         } catch { guardianWeights = null; }
       }
+      // A MEMBER LEFT OUT OF THE CLAIM KEY EARNS NO SETTLEMENT SHARE OF THE ROUND'S FEE (kanban #4051, ruling #4050 comment 12366): every seat
+      // that holds the key holds the same Q, and only they sign the settlement; a key every member made leaves the list as it was
+      let settlementNodes = settle.ok ? settle.committee.map((e) => e.pubkey) : contract.nodes;
+      const q = dkg.qualifiedFor(contract.nodes);
+      if (q) { const out = new Set(q.leftOut.map(toHex)); settlementNodes = settlementNodes.filter((k) => !out.has(toHex(k))); }
       return { gameVerify: game.ok ? game.committee.map((e) => e.pubkey) : contract.nodes,
-        settlement: settle.ok ? settle.committee.map((e) => e.pubkey) : contract.nodes, guardian, gateway, liquidity, ...(liquidityWeights ? { liquidityWeights } : {}), ...(guardianWeights ? { guardianWeights } : {}), ...(gatewayWeights ? { gatewayWeights } : {}),
+        settlement: settlementNodes, guardian, gateway, liquidity, ...(liquidityWeights ? { liquidityWeights } : {}), ...(guardianWeights ? { guardianWeights } : {}), ...(gatewayWeights ? { gatewayWeights } : {}),
         conflicted: [...conflictsFor(rid).conflicted.keys()], ...(publisher ? { publisher } : {}), ...(guardianPayout ? { guardianPayout } : {}) };
     },
   });
@@ -14780,7 +14790,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/dkg-agreement') {
         const id = Buffer.from(url.searchParams.get('epoch') || '', 'hex');
         if (id.length !== 32) return text(res, 400, 'that is not an epoch id');
-        const said = dkg.agreementBytes(new Uint8Array(id));
+        // kanban #4051: `kind=confirm` asks for this node's share confirmation, which the qualified set's proposer reads
+        const said = url.searchParams.get('kind') === 'confirm' ? dkg.confirmationBytes(new Uint8Array(id)) : dkg.agreementBytes(new Uint8Array(id));
         if (!said.ok) return text(res, 409, said.why);
         res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
         return res.end(Buffer.from(said.bytes));
