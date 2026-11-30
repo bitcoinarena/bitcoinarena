@@ -17,6 +17,7 @@ import { signGatewaySeating, standingSeating, seatingEpochAt, paidSeatsOf, prove
 import { seatingRulesEpochOf } from '../../arena-protocol/src/constants.js';
 import { seatedOf as seatedOfRecord } from '../src/federation-records.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 
 const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const from = src.indexOf('const gatherSeatings = async () => {');
@@ -25,7 +26,8 @@ const body = src.slice(from, src.indexOf('\n    };\n', from) + 7);
 const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'gatewayWatches', 'ownSeatings', 'gatewaySeatings', 'signGatewaySeating', 'toHex', 'round', 'schnorr',
   'keepSeating', 'fedRecords', 'addressBook', 'fetch', 'jsonUpTo', 'PEER_LISTING_BYTES', 'standingSeating', 'schnorrVerify',
   // 2.0's gatherSeatings also judges each epoch by the record in force then and floors the peg-ins (its own helpers, the real ones)
-  'seatingEpochAt', 'paidSeatsOf', 'provedPegInsOf', 'seatedFeesOf', 'seatingRecordFor', 'seatingRulesActive', 'seatingRulesEpochOf', 'seatedOfRecord', 'seatingNetwork'];
+  'seatingEpochAt', 'paidSeatsOf', 'provedPegInsOf', 'seatedFeesOf', 'seatingRecordFor', 'seatingRulesActive', 'seatingRulesEpochOf', 'seatedOfRecord', 'seatingNetwork',
+  'dialEntryOf'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)
 const makeGather = new Function(...NAMES, `${body}\nreturn gatherSeatings;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -63,7 +65,7 @@ test('a seated guardian serving its gateway-seating signature to some seats only
     s.pass = makeGather(async () => TIP, 144, watches, s.own, s.standing, signGatewaySeating, toHex,
       { pubkey: s.g.pubkey, identity: { secret: s.g.secret }, db: { prepare: () => ({ run: () => {} }) } }, schnorr, () => {}, fedRecords,
       { endpointOf: (e) => e.advert.endpoint }, fetchFor(s.g.name), jsonUpTo, 1 << 22, standingSeating, verify,
-      seatingEpochAt, paidSeatsOf, provedPegInsOf, seatedFeesOf, seatingRecordFor, seatingRulesActive, seatingRulesEpochOf, seatedOfRecord, () => 'regtest');
+      seatingEpochAt, paidSeatsOf, provedPegInsOf, seatedFeesOf, seatingRecordFor, seatingRulesActive, seatingRulesEpochOf, seatedOfRecord, () => 'regtest', dialEntryOf);
   }
   for (const n of ['A', 'B', 'C', 'D']) await byName[n].pass();
   const k = `${fid}:${EPOCH}`;
