@@ -35,7 +35,7 @@ import { presenceId } from '../../arena-protocol/src/match.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { feldmanGroup } from '../src/curve.js';
 import { lockFieldsToJson } from '../src/stake-lock-signer-node.js';
-import { attestedClaimKey, feeBpsForRound } from '../../arena-client/src/join.js';
+import { attestedClaimKey } from '../../arena-client/src/join.js';
 import { lockFromClient } from '../../arena-client/src/lock-result.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { decodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
@@ -144,7 +144,9 @@ async function paidEntry(c, rid, roundHex, move, who, hosted = null) {
     const rule = JSON.parse(await lc.feeRule());
     // MARKET=1 (kanban #3981): a plain pick in a market (Up or Down) pays the market's own fee out of its stake and no developer or reserve
     // outputs, as market-bot.mjs builds an order (join.js feeBpsForRound) - the rest of the entry is this tool's
-    const marketBps = MARKET ? feeBpsForRound({ ...c, id: rid }) : undefined;
+    // (MARKET_FEE_BPS: the market's own rate - its terms' node fee and donation, Up or Down 2.0's 40 + 60; measured on dn3981b: the page's
+    // feeBpsForRound of a contract alone gave 10 %, and every seat said "1% of 100000 is 1000")
+    const marketBps = MARKET ? Number(env.MARKET_FEE_BPS || 100) : undefined;
     const gate = feeLockPays({ contract: c, fees: { ppm: BigInt(rule.fee_ppm), baseMsat: BigInt(rule.fee_base_msat) }, ...(MARKET ? { feeBps: marketBps } : {}) });
     // WHAT THE ENTRY PAYS, AS THE PAGE'S JOIN (entry-locks.mjs): from protocol 11 a 4 % fee, 4 % to the developers, 2 % to the reserves
     const split = MARKET ? (() => { const feeMsat = entryFeeMsat(STAKE, marketBps); return { feeMsat, donationMsat: 0n, netMsat: netStakeMsat({ stakeMsat: STAKE, feeMsat, donationMsat: 0n }), shares: [], reserveKey: null }; })()
