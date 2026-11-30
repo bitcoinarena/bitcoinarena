@@ -2,7 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // ZAPS AND TIPS (NIP-57): the request and receipt rules, the zap-taking Lightning address, the page's
 // client paying it, the receipt read back from the game's relay, and the developer's signed tip address beside a manifest.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, generateKeyPairSync, sign as edSign, verify as edVerify } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
@@ -29,6 +29,12 @@ const curve = { pointX: (s) => schnorr.getPublicKey(s), signSchnorr: (m, s) => s
 const verify = curve.verify;
 const keyPair = () => { const secret = schnorr.utils.randomSecretKey(); return { secret, pubkey: hex(schnorr.getPublicKey(secret)) }; };
 const RELAY = 'wss://relay.example';
+// kanban #3919: every server a test opens is closed when the file ends, also after a failed assertion skipped the test's own close - a zap
+// server left open (its receipt watch, an invoice's hour) held the arena-node run for 75 minutes after its last test
+const opened = new Set();
+const kept = (s) => { const close = s.close; let closing; s.close = () => (closing ??= close()); opened.add(s); return s; };   // closed once
+const serveZap = async (o) => kept(await serveZapAddresses(o));
+after(() => Promise.all([...opened].map((s) => s.close().catch(() => {}))));
 
 /** The Lightning node, standing in: invoices as BOLT11 bytes of what was asked; `settle(hash)` marks one paid. */
 function fakeLightning() {
@@ -104,7 +110,7 @@ test('the zap address answers a zap pay request, invoices under the request\'s h
   const server = keyPair();
   const published = [];
   const dir = mkdtempSync(join(tmpdir(), 'zap-'));
-  const z = await serveZapAddresses({ port: 0, publicHost: 'zap.example', names: ['bob'], secret: server.secret, curve, invoice: ln.invoice,
+  const z = await serveZap({ port: 0, publicHost: 'zap.example', names: ['bob'], secret: server.secret, curve, invoice: ln.invoice,
     lookup: ln.lookup, publish: async (e, relays) => published.push({ e, relays }), statePath: join(dir, 'state.json'), watchMs: 50 });
   const local = `http://127.0.0.1:${z.port}`;
   const pr = await (await fetch(`${local}/.well-known/lnurlp/bob`)).json();
@@ -124,7 +130,7 @@ test('the zap address answers a zap pay request, invoices under the request\'s h
   assert.match((await (await fetch(cb(21000, JSON.stringify({ ...request, content: 'x' })))).json()).reason, /not the hash of its own fields/);
   assert.match((await (await fetch(cb(21000, JSON.stringify(request), `&lnurl=${lnurlFor('https://other.example/x')}`))).json()).reason, /not this address/);
   // THE CALLBACK UNDER A PATH (measured live: publicBase https://host/zap): the request names the address's well-known URL
-  const based = await serveZapAddresses({ port: 0, publicHost: 'zap.example', publicBase: 'https://zap.example/zap', names: ['bob'], secret: server.secret, curve,
+  const based = await serveZap({ port: 0, publicHost: 'zap.example', publicBase: 'https://zap.example/zap', names: ['bob'], secret: server.secret, curve,
     invoice: ln.invoice, lookup: ln.lookup, publish: async () => {}, watchMs: 50 });
   const bpr = await (await fetch(`http://127.0.0.1:${based.port}/.well-known/lnurlp/bob`)).json();
   assert.equal(bpr.callback, 'https://zap.example/zap/lnurlp/bob/cb');
@@ -137,7 +143,7 @@ test('the zap address answers a zap pay request, invoices under the request\'s h
   assert.equal(z.pending.size, 1, 'only the zap waits for a receipt');
 
   await z.close();
-  const z2 = await serveZapAddresses({ port: 0, publicHost: 'zap.example', names: ['bob'], secret: server.secret, curve, invoice: ln.invoice,
+  const z2 = await serveZap({ port: 0, publicHost: 'zap.example', names: ['bob'], secret: server.secret, curve, invoice: ln.invoice,
     lookup: ln.lookup, publish: async (e, relays) => published.push({ e, relays }), statePath: join(dir, 'state.json'), watchMs: 50 });
   assert.equal(z2.pending.size, 1, 'a restart keeps the zap it still owes a receipt for');
   ln.payByRequest(said.pr);
@@ -154,7 +160,7 @@ test('a receipt goes to the game\'s relay once when the signed request names bot
   const ln = fakeLightning();
   const server = keyPair();
   const sent = [];
-  const z = await serveZapAddresses({ port: 0, publicHost: 'zap.example', names: ['bob'], secret: server.secret, curve, invoice: ln.invoice,
+  const z = await serveZap({ port: 0, publicHost: 'zap.example', names: ['bob'], secret: server.secret, curve, invoice: ln.invoice,
     lookup: ln.lookup, publish: async (e, relays) => sent.push(...relays), watchMs: 50 });
   const payer = keyPair(); const to = keyPair();
   // another client's request, signed as it is: the old host and the new one, side by side
@@ -173,9 +179,9 @@ test('a receipt goes to the game\'s relay once when the signed request names bot
 test('the page zaps a player from its own wallet, and reads the receipt and the player\'s address back from the relay', async () => {
   const ln = fakeLightning();
   const server = keyPair();
-  const relay = await startRelay({ port: 0 });
+  const relay = kept(await startRelay({ port: 0 }));
   const relayUrl = `ws://127.0.0.1:${relay.port}`;
-  const z = await serveZapAddresses({ port: 0, publicHost: 'zap.example', names: ['bob'], secret: server.secret, curve, invoice: ln.invoice,
+  const z = await serveZap({ port: 0, publicHost: 'zap.example', names: ['bob'], secret: server.secret, curve, invoice: ln.invoice,
     lookup: ln.lookup, publish: async (e, relays) => { for (const r of relays) await sendToRelay(r, [e]); }, watchMs: 50, allowPrivateRelays: true });   // a local relay (kanban #2454)
   const fetcher = (url, o) => fetch(String(url).replace('https://zap.example', `http://127.0.0.1:${z.port}`), o);
   const payer = keyPair(); const bob = keyPair();
