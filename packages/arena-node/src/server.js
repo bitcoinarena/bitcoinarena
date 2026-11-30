@@ -1010,6 +1010,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE ROUND'S CLAIM KEY, by round (33 bytes). Defaults to this signer node's own
   // DKG committee key - the key the settlement signer nodes hold for that round.
   claimKeyFor = null,
+  // kanban #4051: the claim key forms among the qualified set (ARENA_DKG_QUALIFIED=0 turns it off); `dkgTiming` { deadlineMs, stepMs } for tests
+  dkgQualified = process.env.ARENA_DKG_QUALIFIED !== '0', dkgTiming = null,
   // THE SIGNED DONATION SETS ITS OPERATOR HANDED THIS SIGNER NODE (M3.2 6e, §22A,
   // §27A.4), and any authority rotations: each checked here before it is ever
   // served. None by default: a signer node with none serves no set.
@@ -2739,6 +2741,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const dkg = new Dkg(round, {
     curve: poolCurve, random: (n) => new Uint8Array(randomBytes(n)),
     peers, fetcher: (u, o) => fetch(u, o),
+    // THE ROUND'S CLAIM KEY FORMS AMONG THE MEMBERS WHO DID THEIR PART (kanban #4051, ruling #4050 comment 12366): 5-of-|Q|, no signed byte changed
+    qualified: dkgQualified,
+    ...(dkgTiming || {}),
   });
   // THE PROTOCOL RESERVES' KEY OF EACH FEDERATION THIS NODE GUARDS (§27A.9.22026-10-16: custody
   // "A" - the federation's guardian seats hold a k-of-n key): the same DKG as a round's claim key, under the federation's own
@@ -4156,8 +4161,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             reserveSats: rec.reserveSats, exposureCapSats: rec.exposureCapSats, nominal: rec.nominal, ...pressureOf(rec), bondMinSats: contract.bondMinSats || 50000n });
         } catch { guardianWeights = null; }
       }
+      // A MEMBER LEFT OUT OF THE CLAIM KEY EARNS NO SETTLEMENT SHARE OF THE ROUND'S FEE (kanban #4051, ruling #4050 comment 12366): every seat
+      // that holds the key holds the same Q, and only they sign the settlement; a key every member made leaves the list as it was
+      let settlementNodes = settle.ok ? settle.committee.map((e) => e.pubkey) : contract.nodes;
+      const q = dkg.qualifiedFor(contract.nodes);
+      if (q) { const out = new Set(q.leftOut.map(toHex)); settlementNodes = settlementNodes.filter((k) => !out.has(toHex(k))); }
       return { gameVerify: game.ok ? game.committee.map((e) => e.pubkey) : contract.nodes,
-        settlement: settle.ok ? settle.committee.map((e) => e.pubkey) : contract.nodes, guardian, gateway, liquidity, ...(liquidityWeights ? { liquidityWeights } : {}), ...(guardianWeights ? { guardianWeights } : {}), ...(gatewayWeights ? { gatewayWeights } : {}),
+        settlement: settlementNodes, guardian, gateway, liquidity, ...(liquidityWeights ? { liquidityWeights } : {}), ...(guardianWeights ? { guardianWeights } : {}), ...(gatewayWeights ? { gatewayWeights } : {}),
         conflicted: [...conflictsFor(rid).conflicted.keys()], ...(publisher ? { publisher } : {}), ...(guardianPayout ? { guardianPayout } : {}),
         // AND THE ROUND'S AUDITORS (§13A.1, kanban #725, protocol 22): every auditor whose AUDIT this seat took in time and no valid objection
         // contradicted - the same set on every seat by the forwarding rule, read at settlement, after final_after, when no more is taken
@@ -10631,13 +10641,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // an answer over DOOR_CACHE_BODY_MOST not at all.
   const DOOR_CACHE_PARAMS = { '/bootstrap': [], '/season-rounds': ['game', 'days', 'after', 'page'], '/census': ['round'],
     '/served': ['from', 'to', 'finals', 'count', 'height', 'label', 'n'], '/canonical': ['round', 'entry'], '/replay/transcript': ['round', 'entry'],
-    '/dkg-agreement': ['epoch'], '/seating-batch': ['rounds'], '/lock-namer': ['kind', 'outpoint', 'player'] };
+    '/dkg-agreement': ['epoch', 'kind'], '/seating-batch': ['rounds'], '/lock-namer': ['kind', 'outpoint', 'player'] };
   // THE KEY IS THE ID'S BYTES, NOT ITS SPELLING (kanban #3584, audit play a7-2-1, gap in #3057: the doors read an id with Buffer.from(x, 'hex'),
   // which takes either letter case and stops at the first non-hex character, so 40 spellings of one entry id - case toggled, or <64 hex>z<n> -
   // were 40 keys and 40 rebuilds of one run, 11.3 s of the seat's thread on GET /canonical). An id parameter is kept as its 64 lowercase hex
   // digits, a lock outpoint as <lowercase txid>:<index as a number>, a list of round ids in lowercase; a value that is not one is never cached
   // (the doors refuse it, see doorId).
   const DOOR_CACHE_IDS = new Set(['round', 'entry', 'epoch', 'player']);
+  // kanban #4051: GET /dkg-agreement is keyed by its `kind` too - kind=confirm is a share confirmation, not the signed set
   const doorCacheValue = (name, v) => {
     if (DOOR_CACHE_IDS.has(name)) { const id = doorId(v); return id ? toHex(id) : null; }
     if (name === 'rounds') return String(v).toLowerCase().split(',').filter(Boolean).join(',');
@@ -17495,7 +17506,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/dkg-agreement') {
         const id = doorId(url.searchParams.get('epoch'));   // kanban #3584
         if (!id) return text(res, 400, 'that is not an epoch id');
-        const said = dkg.agreementBytes(new Uint8Array(id));
+        // kanban #4051: `kind=confirm` asks for this node's share confirmation, which the qualified set's proposer reads
+        const said = url.searchParams.get('kind') === 'confirm' ? dkg.confirmationBytes(new Uint8Array(id)) : dkg.agreementBytes(new Uint8Array(id));
         if (!said.ok) return text(res, 409, said.why);
         res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
         return res.end(Buffer.from(said.bytes));
