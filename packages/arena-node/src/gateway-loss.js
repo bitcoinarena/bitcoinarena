@@ -186,11 +186,26 @@ export function netMoves(gateways, { announced = [], tolMsat = DROP_MSAT, nearMs
   const live = gateways.filter((g) => g && !g.error && g.watch);
   const near = (a, b) => a.toMs + nearMs >= b.fromMs && b.toMs + nearMs >= a.fromMs;
   const close = (x, y) => { const d = big(x) - big(y); return (d < 0n ? -d : d) <= big(tolMsat); };
+  // kanban #4039: a rise matches a drop by what is left of it (the receive beyond the receiver's own drops it netted) or by the whole
+  // receive (grossMsat): then the receive was the other gateway's e-cash, and the receiver's drops it netted are restored (`restore`)
+  const riseFits = (r, amt) => (big(r.msat) > big(tolMsat) && close(r.msat, amt) ? 'rest'
+    : r.grossMsat != null && Array.isArray(r.netted) && r.netted.length && close(r.grossMsat, amt) ? 'gross' : null);
+  const changed = new Set();
+  const restore = (o, r) => {
+    for (const n of r.netted || []) {
+      const x = (o.watch.drops || []).find((y) => y.federation === r.federation && y.fromMs === n.fromMs && y.toMs === n.toMs && !y.moved);
+      if (!x) continue;   // out of the window by now
+      x.unexplainedMsat = String(big(x.unexplainedMsat) + big(n.msat));
+      const nb = big(x.nettedMsat) - big(n.msat); x.nettedMsat = String(nb > 0n ? nb : 0n);
+      x.over = big(x.unexplainedMsat) > DROP_MSAT;
+    }
+    r.restoredMsat = String((r.netted || []).reduce((s, n) => s + big(n.msat), 0n)); r.netted = [];
+    changed.add(o);
+  };
   const usedAnn = new Set(live.flatMap((g) => (g.watch.drops || []).filter((d) => d.moved && d.moved.key).map((d) => d.moved.key)));
   const annList = (Array.isArray(announced) ? announced : []).filter((m) => m && m.from && m.federation && m.msat != null && m.atMs != null);
   const out = [];
   for (const g of live) {
-    let changed = false;
     for (const d of g.watch.drops || []) {
       if (d.moved) { out.push(d.moved); continue; }
       if (!(big(d.unexplainedMsat) > 0n)) continue;
@@ -198,8 +213,13 @@ export function netMoves(gateways, { announced = [], tolMsat = DROP_MSAT, nearMs
       for (const o of live) {
         if (o === g || hit) continue;
         for (const r of o.watch.rises || []) {
-          if (r.movedFrom || r.federation !== d.federation || !near(d, r) || !close(r.msat, d.unexplainedMsat)) continue;
-          r.movedFrom = g.name; hit = { from: g.name, to: o.name, federation: d.federation, msat: d.unexplainedMsat, by: 'rise', riseMsat: String(r.msat) }; break;
+          if (r.movedFrom || r.federation !== d.federation || !near(d, r)) continue;
+          const how = riseFits(r, d.unexplainedMsat);
+          if (!how) continue;
+          r.movedFrom = g.name;
+          hit = { from: g.name, to: o.name, federation: d.federation, msat: d.unexplainedMsat, by: 'rise', riseMsat: String(how === 'gross' ? r.grossMsat : r.msat) };
+          if (how === 'gross') { hit.restoredMsat = (restore(o, r), r.restoredMsat); }
+          break;
         }
       }
       if (!hit) {
@@ -209,24 +229,33 @@ export function netMoves(gateways, { announced = [], tolMsat = DROP_MSAT, nearMs
             || !(Number(m.atMs) >= d.fromMs - nearMs && Number(m.atMs) <= d.toMs + nearMs)) continue;
           usedAnn.add(key); hit = { from: g.name, to: m.to || '?', federation: d.federation, msat: d.unexplainedMsat, by: 'announced', key };
           // the receive the announcement names is ours too: it explains nothing else
-          for (const o of live) if (o.name === m.to) for (const r of o.watch.rises || []) if (!r.movedFrom && r.federation === d.federation && near(d, r) && close(r.msat, d.unexplainedMsat)) { r.movedFrom = g.name; break; }
+          for (const o of live) {
+            if (o.name !== m.to) continue;
+            for (const r of o.watch.rises || []) {
+              if (r.movedFrom || r.federation !== d.federation || !near(d, r)) continue;
+              const how = riseFits(r, d.unexplainedMsat);
+              if (!how) continue;
+              r.movedFrom = g.name; if (how === 'gross') restore(o, r);
+              break;
+            }
+          }
           break;
         }
       }
       if (hit) {
         const left = big(d.unexplainedMsat) - big(hit.riseMsat ?? hit.msat);
         d.moved = hit; d.unexplainedMsat = String(left > big(tolMsat) ? left : 0n); d.over = big(d.unexplainedMsat) > DROP_MSAT; d.pending = false;
-        out.push(hit); changed = true;
+        out.push(hit); changed.add(g);
       } else if (d.over) {
         const p = d.toMs >= g.readAtMs;
-        if (p !== !!d.pending) { d.pending = p; changed = true; }
+        if (p !== !!d.pending) { d.pending = p; changed.add(g); }
       }
     }
-    if (changed) {
-      const w = gatewayWarning(g.name, { failures: g.watch.failures, drops: g.watch.drops || [], dead: g.watch.dead || null });
-      if (g.watch.error && w.level === 'ok') { w.level = 'warn'; w.text = `${g.name}: the payment log was not read (${g.watch.error})`; }
-      g.warning = w;
-    }
+  }
+  for (const g of changed) {
+    const w = gatewayWarning(g.name, { failures: g.watch.failures, drops: g.watch.drops || [], dead: g.watch.dead || null });
+    if (g.watch.error && w.level === 'ok') { w.level = 'warn'; w.text = `${g.name}: the payment log was not read (${g.watch.error})`; }
+    g.warning = w;
   }
   return out;
 }
