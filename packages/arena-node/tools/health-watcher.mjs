@@ -20,6 +20,7 @@
  *              tools/gateway-dead-notes.mjs writes) - red goes to the chat AND to the owner's Signal (HW_SIGNAL_TO), #2771 went unseen 6 days
  *              - a drop matched by the same e-cash arriving at another of ours (same federation, neighbouring readings) or announced in
  *              HW_GATEWAY_MOVES (ops/gateway-moves.json) is our own move: a plain "moved ... gw-c -> gw-b" line, not red (2026-11-21)
+ *              - a receive that first netted the receiver's own open drop is matched by its whole amount; that drop is judged again (#4039)
  *   FIX     what has a safe runbook, each behind guards and a rate limit, and rechecked on the next pass before it is ever done again:
  *           - a test host seat down two passes: restart that one unit (load1 < 12, :03-:08 of a quarter only - never across a seating,
  *             memory seat-roll-seating-window -, one seat per 10 min, the same seat once per hour; kanban #3551: never while the host is
@@ -33,8 +34,10 @@
  *
  *   node tools/health-watcher.mjs [--dry] [--once]       (env HW_DRY=1, HW_ONCE=1; the rest below in CONFIG)
  * --dry prints what it would fix or post and keeps its state apart (<state>.dry.json). Importing this file does nothing.
+ * Each pass is one JSON line on stdout (the journal: journalctl --user -u arena-health-watcher -o cat) and, with HW_LOG=<file>, in that
+ * file too (kanban #4039: ops/health-watcher.log).
  */
-import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, readdirSync, statSync, appendFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -708,6 +711,14 @@ export function topLine(ps, k = 4) {
   }).join(', ');
 }
 
+// kanban #4039: every pass goes to the journal (stdout) and, with HW_LOG set, to that file as well - the 11-28 restart dropped the
+// file (ops/health-watcher.log stopped at 11-28 07:16Z) and readers of it saw a stale log
+export function logLine(text, file = process.env.HW_LOG) {
+  console.log(text);
+  if (file) { try { appendFileSync(file, text.endsWith('\n') ? text : `${text}\n`); } catch (e) { console.log(JSON.stringify({ hw: 'log file not written', file, why: e.message })); } }
+}
+const say = (text) => logLine(text);
+
 export function loadState(path) { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return {}; } }
 export function saveState(path, st) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path + '.tmp', JSON.stringify(st, null, 1)); renameSync(path + '.tmp', path); }
 
@@ -735,8 +746,8 @@ async function main() {
     try {
       const r = await pass(io, cfg, loadState(cfg.statePath));
       saveState(cfg.statePath, r.state);
-      console.log(report(r, cfg));
-    } catch (e) { console.log(JSON.stringify({ hw: 'pass failed', at: new Date().toISOString(), why: e.stack || e.message })); }
+      say(report(r, cfg));
+    } catch (e) { say(JSON.stringify({ hw: 'pass failed', at: new Date().toISOString(), why: e.stack || e.message })); }
     if (cfg.once) break;
     await new Promise((ok) => setTimeout(ok, Math.max(30000, cfg.intervalMs - (Date.now() - t0))));
   }
