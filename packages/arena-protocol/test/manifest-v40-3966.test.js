@@ -14,6 +14,7 @@ import { toHex } from '../src/hash.js';
 import { RULED, shippedManifests, newestOf, nextBody, RELEASE_DEV_SET } from '../../../tools/manifest-v40.mjs';
 import { devKeySetId } from '../src/manifest.js';
 import { clientHash } from '../../../tools/hosted-nextblock/client.mjs';
+import { clientHash as hostedGameClient } from '../../../tools/hosted-games/client.mjs';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const KEY = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 0x39)]), format: 'der', type: 'pkcs8' });
@@ -151,8 +152,8 @@ for (const [game, want] of Object.entries(RULING)) {
     assert.notEqual(toHex(b.gameDevPubkey), toHex(newest.gameDevPubkey));
     assert.equal(b.requiredProtocolVersion, TWO_ZERO_VERSION);
     assert.deepEqual(b.cores, newest.cores);
-    // Next Block's 2.0 client is its hosted client (kanban #3980): the one HTML file, not v7's list; the others keep theirs until #3981
-    if (game === 'nextblock') assert.deepEqual(b.clients.map(toHex), [clientHash()]); else assert.deepEqual(b.clients, newest.clients);
+    // EACH 2.0 CLIENT IS ITS HOSTED CLIENT (kanban #3980, #3981): the one HTML file a node serves at /play, not the in-page list of the version before
+    assert.deepEqual(b.clients.map(toHex), [game === 'nextblock' ? clientHash() : hostedGameClient(game)]);
     assert.deepEqual(b.info, { title: want.title, icon: new Uint8Array(32), category: want.category, orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: want.liveCount });
     assert.equal(b.duty.length, 1, 'one shape');
     const s = b.duty[0];

@@ -31,6 +31,7 @@ import { fromHex, toHex } from '../packages/arena-protocol/src/hash.js';
 import { donationSetId } from '../packages/arena-protocol/src/donation.js';
 import { DAY_LEVEL_VALUE_ID } from '../packages/arena-protocol/src/day-level.js';
 import { clientHash as nextblockHostedClient } from './hosted-nextblock/client.mjs';
+import { clientHash as hostedGameClient } from './hosted-games/client.mjs';
 import { OPR_NAME, OPR_TITLE, OPR_CORE_HASH, OPR_CONFIG_HASH, OPR_RUN_TICKS, OPR_ATTEMPTS, OPR_DONATION_SET } from '../packages/orange-pill-run/plugin/opr.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -65,11 +66,16 @@ export const RULED = Object.freeze({
     info: { title: 'Rock Paper Scissors', icon: NONE, category: 'table', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.GAME },
     duty: [{ kind: DUTY_KIND.TABLE_GRID, roundMs: 60000n, entryMs: 80000n, lateJoinMs: 0, players: 2, stakesSat: [0n, 100n], perDay: 1440 }],
     // round facts: a table of two seats (the legacy table's seatsPerTable for v14 045c0d33), no shared world
-    roundFacts: { sharedWorld: [], seatsPerTable: 2 } },
+    roundFacts: { sharedWorld: [], seatsPerTable: 2 },
+    // ITS CLIENT IS THE HOSTED ONE (kanban #3981, §25B.3): the one HTML file a node serves at /play for its rounds - the move is chosen there and
+    // hidden in the stake request's commit (ruling 12093); v14's in-page clients are not named by the 2.0 version
+    clients: [fromHex(hostedGameClient('rock-paper-scissors'))] },
   // one market each 15 min (no round facts: the defaults - no shared world, no table), 100 sat (what a plain pick stakes; an order brings its own amount); no free market; entry closes at the start
   'btc-updown-15m': { dir: 'packages/btc-updown',
     info: { title: 'Up or Down', icon: NONE, category: 'market', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.VERSION },
-    duty: [{ kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 0n, lateJoinMs: 0, players: 0, stakesSat: [100n], perDay: 96 }] },
+    duty: [{ kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 0n, lateJoinMs: 0, players: 0, stakesSat: [100n], perDay: 96 }],
+    // ITS CLIENT IS THE HOSTED ONE (kanban #3981, §25B.3): the side is picked there and named in the stake request's pick (ruling 12093)
+    clients: [fromHex(hostedGameClient('btc-updown-15m'))] },
 });
 
 /**
