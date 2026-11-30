@@ -32,19 +32,86 @@ import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { peerEndpointRefusal } from './address-book.js';
 import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
-import { seriesId, isGridSeries } from '../../arena-protocol/src/series.js';
+import { seriesId, isGridSeries, seriesLeadIsValid } from '../../arena-protocol/src/series.js';
+import { seriesCreatorStands } from '../../arena-protocol/src/creator.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
 import { createGridBase, createDayDuty, DUTY_APPS } from './duty-day.js';
 import { buildGrid, publishGridTx, announceGrid, postSeriesLine } from './grid-build.js';
+import { parseSeriesLine } from './series-line.js';
 import * as guard from './duty-guard.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
-import { jsonUpTo, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES } from './peer-read.js';   // kanban #1723
+import { jsonUpTo, textUpTo, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES } from './peer-read.js';   // kanban #1723
+import { noRedirect } from './fetch-routes.js';   // kanban #3107, #3108, #4035
 
 export const DUTY_EVERY_MS = 60000;
 export const DUTY_VIEW_BLOCKS = 400;
+// kanban #4035: bounded peer /series-template read when a restarted node sees an on-chain or mempool day marker whose series line
+// it missed at POST /expected; matches series-pull.js PULL_LINE_BYTES (#3689)
+export const PEER_SERIES_LINE_BYTES = 256 * 1024;
+export const PEER_SERIES_MISS_MS = 60000;
+const PEER_SERIES_PER_PASS = 24;
+const PEER_SERIES_PASS_MS = 15000;
 const sats = (btc) => Math.round(Number(btc) * 1e8);
+
+/**
+ * VERIFY A PEER'S SERIES LINE FOR A KNOWN SERIES ID (kanban #4035): parses the line, checks it is a grid series with a valid lead,
+ * hashes to `expectedIdHex` (matching the on-chain/mempool publication output), and carries a valid creator Schnorr signature over that
+ * series id. Self-authenticating: a malicious peer cannot forge a duty creator's signature (#1168, #1204).
+ */
+export function verifiedSeriesInfo(line, expectedIdHex) {
+  const want = String(expectedIdHex || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(want)) return null;
+  let t; try { t = parseSeriesLine(String(line || '').trim()); } catch { return null; }
+  if (!isGridSeries(t)) return null;
+  if (toHex(seriesId(t)) !== want) return null;
+  if (!seriesLeadIsValid(t).ok) return null;
+  if (!seriesCreatorStands(t, t.creatorSignature || null, { verify: (sg, m, k) => schnorr.verify(sg, m, k), seriesIdOf: seriesId }).ok) return null;
+  if (!(t.creatorPubkey instanceof Uint8Array)) return null;
+  return { creator: toHex(t.creatorPubkey), gameId: t.gameId ? toHex(t.gameId) : null, firstCloseMs: Number(t.entryCloseMs) };
+}
+
+/**
+ * FETCH AND CRYPTOGRAPHICALLY VERIFY A SERIES LINE FROM CENSUS PEERS (kanban #4035): asks peers' GET /series-template?id= in bounded
+ * parallel batches and resolves as soon as any peer returns a line verified by verifiedSeriesInfo (aborting the rest of the batch).
+ */
+export async function fetchPeerSeriesInfo({ id, urls, fetchFn = fetch, timeoutMs = 5000, batchSize = 4, maxPeers = 12 }) {
+  const want = String(id || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(want)) return null;
+  const list = [...new Set((urls || []).filter(Boolean).map((u) => String(u).replace(/\/+$/, '')))].slice(0, maxPeers);
+  for (let i = 0; i < list.length; i += batchSize) {
+    const batch = list.slice(i, i + batchSize);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
+    if (timer.unref) timer.unref();
+    let found = null;
+    try {
+      found = await new Promise((resolve) => {
+        let left = batch.length, done = false;
+        const finish = (v) => { if (done) return; done = true; ac.abort(); resolve(v); };
+        for (const u of batch) {
+          (async () => {
+            try {
+              const r = await fetchFn(`${u}/series-template?id=${want}`, noRedirect({ signal: ac.signal }));
+              if (!r || !r.ok) { r?.body?.cancel?.().catch?.(() => {}); return null; }
+              const line = r.body === undefined && typeof r.text === 'function'
+                ? String(await r.text()).slice(0, PEER_SERIES_LINE_BYTES + 1)
+                : await textUpTo(r, PEER_SERIES_LINE_BYTES);
+              if (line.length > PEER_SERIES_LINE_BYTES) return null;
+              return verifiedSeriesInfo(line, want);
+            } catch { return null; }
+          })().then((info) => {
+            if (info) finish(info);
+            else if (--left === 0) finish(null);
+          });
+        }
+      });
+    } finally { clearTimeout(timer); }
+    if (found) return found;
+  }
+  return null;
+}
 
 /**
  * THE FEDERATIONS A DAY NAMES NOW (kanban #502/#549): `feds` (hex) as the seats' signed records list them - a DRAINING (or CRITICAL while
@@ -572,9 +639,14 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     return creators.get(String(idHex)) || (typeof seat.announcedCreatorOf === 'function' ? seat.announcedCreatorOf(String(idHex)) : null);
   };
   // WHAT A MARKER'S SERIES IS (kanban #1204 FED-C1): its creator, its game and when its first round closes - a day marker counts only
-  // for a series of its own app that plays the day it posts, so a copied id of yesterday's (or another app's) series does not
+  // for a series of its own app that plays the day it posts, so a copied id of yesterday's (or another app's) series does not.
+  // PEER FALLBACK ON RESTART (kanban #4035): a node restarted after another rank posted missed POST /expected and does not hold the
+  // series yet, so its first pass asks census peers for GET /series-template?id= and cryptographically verifies the signed line.
   let infos = new Map(), infosAt = -1;
-  const seriesInfoOf = (idHex) => {
+  const peerInfos = new Map(), peerMissed = new Map();
+  let peerFetches = 0, peerBudgetStartMs = 0;
+  const seriesInfoOf = async (idHex, { order = null } = {}) => {
+    const id = String(idHex || '').toLowerCase();
     const held = seat.heldTemplates();
     if (held.length !== infosAt) {
       infos = new Map();
@@ -582,9 +654,33 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         try { infos.set(toHex(seriesId(t)), { creator: toHex(t.creatorPubkey), gameId: t.gameId ? toHex(t.gameId) : null, firstCloseMs: Number(t.entryCloseMs) }); } catch { /* not a series */ } }
       infosAt = held.length;
     }
-    const h = infos.get(String(idHex)); if (h) return h;
-    const a = typeof seat.announcedOf === 'function' ? seat.announcedOf(String(idHex)) : null;
-    return a && a.creator ? { creator: String(a.creator), gameId: a.gameId || null, firstCloseMs: Number(a.firstCloseMs) } : null;
+    const h = infos.get(id); if (h) return h;
+    const a = typeof seat.announcedOf === 'function' ? seat.announcedOf(id) : null;
+    if (a && a.creator) return { creator: String(a.creator), gameId: a.gameId || null, firstCloseMs: Number(a.firstCloseMs) };
+    const cached = peerInfos.get(id); if (cached) return cached;
+    const missAt = peerMissed.get(id);
+    if (missAt !== undefined && now() - missAt < PEER_SERIES_MISS_MS) return null;
+    if (peerFetches >= PEER_SERIES_PER_PASS || (peerBudgetStartMs > 0 && Date.now() - peerBudgetStartMs >= PEER_SERIES_PASS_MS)) return null;
+    peerFetches++;
+    const mine = seat && seat.nodeKey ? toHex(seat.nodeKey) : '';
+    const ownUrls = new Set([self(), seat && seat.endpoint ? reach(seat.endpoint) : null, mine ? endpointOf.get(mine) : null].filter(Boolean));
+    // Prioritize the top duty-order ranks for this slot (e.g. rank 2 fallback poster) before general census seats
+    const priorityPeers = Array.isArray(order)
+      ? order.slice(0, guard.DUTY_DAY_RANK_CAP + 2).map((k) => endpointOf.get(toHex(k))).filter(Boolean)
+      : [];
+    const basePeers = lastSeats.length ? lastSeats : await seatUrls();
+    const peers = [...new Set([...priorityPeers, ...basePeers, ...endpointOf.values()])].filter((u) => u && !ownUrls.has(u));
+    if (!peers.length) return null;
+    const got = await fetchPeerSeriesInfo({ id, urls: peers, fetchFn });
+    if (got) {
+      peerMissed.delete(id);
+      peerInfos.set(id, got);
+      if (peerInfos.size > 2000) peerInfos.delete(peerInfos.keys().next().value);
+      return got;
+    }
+    peerMissed.set(id, now());
+    if (peerMissed.size > 2000) peerMissed.delete(peerMissed.keys().next().value);
+    return null;
   };
   // A POSTING EVERY SEAT REFUSES (kanban #3380): each series of it this seat holds names a config its core does not run (configRunByCore) -
   // the why, else null. Such a posting is no posting of the day: it holds no emergency grid back and takes no place under the cap
@@ -706,6 +802,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
   const pass = async () => {
     if (busy || !seat) return;
     busy = true;
+    peerFetches = 0;
+    peerBudgetStartMs = Date.now();
     try {
       wallet = await readWallet();
       if (setting === 'off') return;
@@ -749,7 +847,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
           const ms = (st.markers || []).filter((m) => m.slot === s);
           const postings = ms.map((m) => { const p = posterOf({ series: m.series, templateOf, order });
             const mine = (st.mine || []).some((x) => x.txid === m.txid);
-            const poster = p.poster || (mine ? node : null);
+            const poster = p.poster || m.creator || (mine ? node : null);
             const rank = poster ? order.findIndex((k) => toHex(k) === poster) : -1;
             return { txid: m.txid, height: m.height, emergency: !!m.emergency, role: e.role, poster, posterEndpoint: poster ? endpointOf.get(poster) || null : null,
               posterRank: rank >= 0 ? rank + 1 : null, fallback: rank > 0 }; });
