@@ -5766,7 +5766,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!refusedSeries.has(id)) {
         refusedSeries.add(id);
         console.error(`[series] ${id.slice(0, 16)} not written: this node does not host game ${game.slice(0, 16)} (ARENA_APPS; §0A.4)`);
-        if (t.gameId instanceof Uint8Array) for (let i = 0; i < ROUNDS_PER_SERIES; i++) rememberRefusedGame(toHex(roundIdOf(seriesRound(t, i))), game);
+        // as many rounds as the series derives (kanban #4047): a tail or a cut grid has fewer than 960, and deriving
+        // round <count> threw out of serve - the seat crash-looped on a grid entry of a game it does not host
+        if (t.gameId instanceof Uint8Array) {
+          for (let i = 0; i < ROUNDS_PER_SERIES; i++) {
+            let c; try { c = seriesRound(t, i); } catch { break; }
+            rememberRefusedGame(toHex(roundIdOf(c)), game);
+          }
+        }
       }
       return true;
     }
