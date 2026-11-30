@@ -107,9 +107,17 @@ test('#2623 the bot links from a posted code and reads the membership at once', 
   const s = openBountySeason();
   const c = s.makeCode(K(7));
   assert.equal(await linkFromText(s, {}, { platform: 'telegram', userId: '1', username: '@a', text: '/link' }), null);
-  const out = await linkFromText(s, { telegram: async () => ({ member: true }) }, { platform: 'telegram', userId: '1', username: '@a', text: `/link ${c.code}` });
+  const out = await linkFromText(s, { telegram: async () => ({ member: true }) }, { platform: 'telegram', userId: '1', username: '@a', text: `/link ${c.code}`, endMs: null });
   assert.equal(out.ok, true); assert.match(out.reply, /member/);
   assert.equal(s.flagsOf(K(7)).telegram, true);
+});
+
+test('#4042 after the bug bounty ended the bot still links but names no bonus or reward, and says there is no Season 4', async () => {
+  const s = openBountySeason();
+  const c = s.makeCode(K(8));
+  const out = await linkFromText(s, { telegram: async () => ({ member: true }) }, { platform: 'telegram', userId: '2', username: '@b', text: `/link ${c.code}` });
+  assert.equal(out.ok, true);
+  assert.doesNotMatch(out.reply, /\+20|%/); assert.match(out.reply, /ended on 29 November 2026 at 23:59:59 UTC/); assert.match(out.reply, /no Season 4/);
 });
 
 test('#2623 the live verifiers: Telegram member / left, Discord 200 / 404, X follows and the account id must match', async () => {

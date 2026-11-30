@@ -613,6 +613,8 @@ async function nodeFeedbackPanel() {
   const x = el('textarea', { rows: '2', maxlength: '4000', placeholder: 'What did you expect? (optional)', 'aria-label': 'What you expected' });
   const ln = el('input', { type: 'text', maxlength: '200', autocomplete: 'off', placeholder: 'Lightning address for a bounty (optional), e.g. you@walletofsatoshi.com', 'aria-label': 'Bounty Lightning address' });
   try { ln.value = localStorage.getItem('arena.feedback.ln') || ''; } catch {}
+  // THE BUG BOUNTY HAS ENDED (kanban #4042, the owner 2026-11-30: no Season 4): no bounty address, no node bounty, no bonus panel; feedback still goes in
+  if (bountyEnded()) { ln.value = ''; ln.hidden = true; }
   const lnSay = el('div', { cls: 'sub fbn-lnsay', role: 'status' });
   const say = el('p', { cls: 'sub', role: 'status' }), send = el('button', { type: 'button', cls: 'primary', text: 'Send node feedback' });
   const lnOk = (v) => !v || /^[a-z0-9._+-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v) || /^lnurl1[02-9ac-hj-np-z]+$/i.test(v);
@@ -633,7 +635,7 @@ async function nodeFeedbackPanel() {
   t.addEventListener('input', recount); recount();
   const levels = el('div', { cls: 'fbn-levels' });
   fetch(FEEDBACK_URL + '/rewards', { cache: 'no-store' }).then((r) => r.json()).then((j) => {
-    if (!j || !Array.isArray(j.levels)) return;
+    if (!j || bountyEnded() || !Array.isArray(j.levels)) return;
     const unit = j.network === 'mainnet' ? 'sats' : 'testnet sats';
     levels.append(el('div', { cls: 'sub', text: 'Rewards in ' + unit + ':' }), el('div', { cls: 'fbn-chips' }, ...j.levels.map((l) => { const c = el('span', { cls: 'fbn-chip' }, el('b', { text: Number(l.sats).toLocaleString('en-US') }), el('span', { text: ' ' + String(l.label).replace(/^Bug, /, '') })); if (l.example) c.title = l.example; return c; })));
     if (j.budget && Number(j.budget.weeklyBudgetSats) > 0) {
@@ -649,13 +651,14 @@ async function nodeFeedbackPanel() {
       + '#node-feedback .fbn-bar{height:8px;border-radius:4px;background:#21262d;overflow:hidden;margin:4px 0 10px}#node-feedback .fbn-fill{height:100%;background:#f7931a}'
       + '#node-feedback button.primary:disabled{opacity:.45;cursor:not-allowed}#node-feedback .fbn-shot{display:block;margin:6px 0}';
     document.head.append(st); }
+  if (bountyEnded()) box.append(el('p', { cls: 'sub', role: 'status', text: BOUNTY_ENDED_SAYS }));
   box.append(el('p', { cls: 'sub', text: 'Sent: your words, this node’s key and its release, signed with your owner key. Never your seed or a secret.' }),
     type, t, count, x, ln, lnSay, el('label', { cls: 'sub fbn-shot' }, el('span', { text: 'Screenshot (optional) ' }), shot), levels, say, send);
   // THE NODE BOUNTY'S TABLE AND CHECKLIST (kanban #1342, the owner 2026-11-08): shown only where the faucet answers `on` for this page's origin (the bounty is off
   // in public until the owner says so); the base, the bug levels on top, and this node's five conditions read live for its owner key
-  nodeBountyBlock(box, el);
+  if (!bountyEnded()) nodeBountyBlock(box, el);
   // kanban #2877: the Season 2 social panel and its rules, as the game page's Feedback has them, signed with the key this page reports with
-  nodeSocialPanel(box, el);
+  if (!bountyEnded()) nodeSocialPanel(box, el);
   send.onclick = async () => {
     const lnAddress = ln.value.trim();
     if (!lnOk(lnAddress)) { say.textContent = 'That is not a Lightning address (name@wallet.com) or an LNURL.'; ln.focus(); return; }
@@ -777,6 +780,10 @@ function nodeSocialPanel(box, el) {
   if (me) s2Post('social', {}).then((j) => { if (j && j.ok) show(j); }).catch(() => {});
   return wrap;
 }
+// THE END OF THE BUG BOUNTY (kanban #4042, #3895; the owner: it ended 2026-11-29 23:59:59 UTC, no Season 4, no new rewards)
+const BOUNTY_END_MS = Date.parse('2026-11-29T23:59:59Z');
+const bountyEnded = () => Date.now() > BOUNTY_END_MS;
+const BOUNTY_ENDED_SAYS = 'The Bitcoin Arena bug bounty ended on 29 November 2026 at 23:59:59 UTC. There will be no Season 4 and no new rewards. Feedback is still welcome, without rewards.';
 async function nodeBountyBlock(box, el) {
   // AT THE TOP, AND PRETTY (the owner 2026-11-10: "das ist zuviel wall of text, mach das grafischer", "Und das muss grafisch viel viel besser werden, mach das
   // hübsch", "und das ganz am anfang. Schreib auch, erster node feedback bekommt 10000 sats einmalig"; the rules: "1 tag online reicht", "npub muss nicht
