@@ -2,10 +2,10 @@
   "about": "What a node downloads of each app at its pinned commit (kanban #575): every file with its SHA-256. Written by tools/pin-apps.mjs from the apps' checkouts; never by hand.",
   "apps": {
     "arena-app-next-block": {
-      "commit": "8618a0a54d2577d765c6327f14cb85aa813ddc7c",
+      "commit": "82cd7010caaf080fb6a04b2f3ea10766f44ba6cd",
       "files": {
         "README.md": "7fc7113426fb4d9d22e36b8000a3693e669f40de4e020c5fb1bf89014dafc482",
-        "app.json": "25437366fa6144c85df39e10b1417a0d1aa08fe9f64d51bbafe3a81345b04731",
+        "app.json": "0834f53a4967c3c46e5df40d37de7ca22225f92a1bf25b183855109bf183e2c5",
         "brand/README.md": "78902bad98a184aca191062c5476e867baa96dd735d9f6c93808ef91c4e7f293",
         "brand/apple-touch-icon.png": "7fc49db0d64f86ca70395934dc2882444792525ccd73902027cb7874604950a5",
         "brand/favicon.ico": "704eb7107d8f3150da6bb5d6a650651112223a611954e2430bfd43198b16946b",
@@ -278,6 +278,7 @@
         "plugin/known-v4.js": "6d774cbd488e72a27027cddaafc5d6ab8c06921f27f0d1e429596e995db01f7f",
         "plugin/known-v7.js": "3467731a13689cdd0a5fa76e0a8bf888022bc19ae1ab42b825d99e500e56975b",
         "plugin/known-v8.js": "18a1d17bb271ea8d921e26f81a2aca591d0b892b9286a849c6cf66f90c97a6b1",
+        "plugin/known-v9.js": "9e6a218773cddfdc44e44259716ffea50b3f5c5194164b149f9aff360fddd465",
         "plugin/known.js": "b04bacea77a3c85d3c7d9296eca3d9f8815df64b006cf63ef9a158870216f691",
         "plugin/nextblock-manifest.js": "71244d6c0807ef9fcbcdadd6410e1f6d8a7791a90621483991289e226887fa9b",
         "plugin/nextblock-replay.html": "992da86d48821b14f28e1018f99a1b45f58960311b2817ceaa95bd898ca44eec",
@@ -288,6 +289,7 @@
         "plugin/nextblock-v6.js": "1e80910eb5adbbe504b32a14ac9c0edce7180777cbe4df84842ed463eb1403c8",
         "plugin/nextblock-v7.js": "4daf18b819e0f41bc453c1ceb07db4bffc7cc8666422c6ee6aac0c43acb8fe46",
         "plugin/nextblock-v8.js": "32c0de8a1e3c27ff0c5d41eccec4487aceb1db659a65e4d2b4234daaabbfed7f",
+        "plugin/nextblock-v9.js": "ac82d9032cd7688e448c6154cf5eb0dd640efc410094cc8844dde5a04200d003",
         "plugin/nextblock.js": "c05e7c97510ae09e5709edd386602cf29aff5cf97f8f046204ecf66f21827c39",
         "plugin/truck-cores.js": "0cb4289826fc50f0f06051918052eabead546f1fa98805bf412b5a696a462c03",
         "src/adapter.js": "670200f2aec9e46ec0e1fd194fb0731821b85b3d49a5b23cfe6e922b53cb4ff0",
@@ -366,6 +368,7 @@
         "tools/sign-manifest-v6.mjs": "f72f62024cc9d7b282df613e0a32dd87d8f4a22062bd7a91de8ef1b7724b4a59",
         "tools/sign-manifest-v7.mjs": "e0c6f00498b2cd4ccccd4d4904ef0a5e775ecf62866d116b10e1464a91c3c330",
         "tools/sign-manifest-v8.mjs": "f8fe9c94fc6c6dbca490affb49db157de23e0a58deb71fa309220e4aa8a3d861",
+        "tools/sign-manifest-v9.mjs": "c7213cf7206b64585cf1235f5fb9d508b95827259d34be19620384067c1946bf",
         "tools/sign-manifest.mjs": "c18e097a025ac8c89fb9065d56be8779f931ea543955d3f9806e48604db05e55",
         "tools/skyline-panorama.py": "5d9a923917bf23c65dc9b72ada38598b9616ece3841edd90d5a85df5cbebff19",
         "view/NextBlockParts.jsx": "a6c71df43959be6af36ba3a45dcaddedeea299c77cbc334f73ae74e40cab303f",
@@ -378,9 +381,9 @@
       ]
     },
     "arena-app-rock-paper-scissors": {
-      "commit": "25c77c8a43fe7b419f10c5de557dc42cb070ac9c",
+      "commit": "35263ea1c2439d1b09905aeb4e2a53e7acb7ba3d",
       "files": {
-        "app.json": "06b679fcc96f7d898eaec8fde0aa7cc935f9576c9c9eb52e784d979dcd421337",
+        "app.json": "0213d20753c0186cde0293be1cf54aca49a5b1035264d182ce81406d12402c9f",
         "brand/rps-icon.svg": "ae9a1a196e3c3194a269df00eaf94ddcfe22ededad568cd19bebb025b02d8f36",
         "client/index-v10.html": "425de5c639c7801a922b8ff817a70a2c5f6dfe56c51dc4f7372c0042862a8f59",
         "client/index-v11.html": "1208d4375f4d78c859e46880f2368463948e12055a4d9647242bf55bf82ab053",
@@ -411,6 +414,7 @@
         "plugin/rock-paper-scissors-v12.js": "cd669d53feb5ec552725d500cefc47224d93d2dd53b8878c814900b3edba638d",
         "plugin/rock-paper-scissors-v13.js": "9a2bc19be6daf9dff9a2f9133c9174230df878df8653e8d4e8251e29b0eb647c",
         "plugin/rock-paper-scissors-v14.js": "d0d542e1cf52631792d52ba304674f829fc3e73ef11d7cb7a4759e4fea23387b",
+        "plugin/rock-paper-scissors-v15.js": "d07493590b949c10d72d3bf81811d39ca12b99de788e86c405743a42b61de46e",
         "plugin/rock-paper-scissors-v2.js": "59eab819ac20bb6ff3fec7658ae34269a8dfb02c04e04f2cb1eb11460d36dea3",
         "plugin/rock-paper-scissors-v3.js": "ddfaf3312315302cd36ac6d910c162528f3832229beacff32f09b62cfd1000ea",
         "plugin/rock-paper-scissors-v4.js": "c31e3e2dab60e3a4c5cba671cadb7852c03342bf6b3f2ecf3df54305eb375013",
@@ -438,6 +442,7 @@
         "tools/sign-manifest-v12.mjs": "70823ebf0747d2da6bba139ae6f58acde74eb178aad6c47fb9cbdd2ebafb7e84",
         "tools/sign-manifest-v13.mjs": "7559c904e3e84a2c02515152f8e8bb75262bfdd6596f1318cc45be07e559b364",
         "tools/sign-manifest-v14.mjs": "bca2b80f6cfa167f5d76e0c3aa702fb968621a86adab297f0891c880a88e89e7",
+        "tools/sign-manifest-v15.mjs": "9005718ddd4bbc7fdf8cf8c9995e1bb5e2d72da8a49dac54871b1dae699181d7",
         "tools/sign-manifest-v3.mjs": "a14161fd69055e81f42f5436d80efbde6d7783fea9ebd36ff4a7cb160d376f33",
         "tools/sign-manifest-v4.mjs": "7160ec3067fb07533edd7430ae5bbe910b1d09edd0efdddfd76c58019711a33d",
         "tools/sign-manifest-v5.mjs": "c51c65dc93042966f07914d3b346cdfe9b7641232ddcd82c9b654a6b6a3c0370",
@@ -464,9 +469,9 @@
       "exec": []
     },
     "arena-app-up-or-down": {
-      "commit": "64c18882d5331aca49aea50878167f34b9dbac84",
+      "commit": "c92fbc7ee5261155a2d895a2735bd84a3408bc43",
       "files": {
-        "app.json": "a2bba8cec680f3d40dd12a70d9cfefd1989fd5b49962a5cb770ddbd9ca7c7183",
+        "app.json": "b4239090c6389fc1721ec9701e7ae3c3267a0b856daf54f4b947b37939805ef5",
         "brand/updown-icon.svg": "3b6d03a10e6e3173ad19cbfe6c3850b8c78d7c37fdd0f06ad25e1c4299a8ec4b",
         "client/index-v10.html": "8d596bc7173f4645f7d87426d056a30f42a9cb43d15cd1fe5f5b8b5d720a3ad9",
         "client/index-v11.html": "50362ea2e8dfee602363ae34676d5340ee8e7478b3a4d47d724417271262dea4",
@@ -523,6 +528,7 @@
         "plugin/btc-updown-v24.js": "e5b9873fd9bccfcd369f93f65c7565ab04a2a884a57a5b294532162a10f8abf8",
         "plugin/btc-updown-v25.js": "38bd87a71bac41480158f2a560b61c058a58be1305f0483ea5d8584d9b287567",
         "plugin/btc-updown-v26.js": "3966634db7a519455e137efaef9d51369f14c72537a5477a81cdb26312c0a4d4",
+        "plugin/btc-updown-v27.js": "670971bb75fa7ea24ecec3c165278384025bf6d08bdf6ae970ebd218207332a9",
         "plugin/btc-updown-v3.js": "94fa6c35b56e3729e90ed2bbe4eda70e1d854919020267ba811cb35903250d01",
         "plugin/btc-updown-v4.js": "3ad1f8437e7c0e3a2af7225ba37d3ae588c480dc9bebfc679483c047c052a784",
         "plugin/btc-updown-v5.js": "cfbe9b2e2033d3f1876b8313ded24711269346b6a0ed2cad2e04006440ac7a3f",
@@ -563,6 +569,7 @@
         "tools/sign-manifest-v24.mjs": "3492b2a767a8e421d0450d3111da7ea33afb646a191a077a6158b120fda2cae5",
         "tools/sign-manifest-v25.mjs": "16e0c7e50d29c9e1ae07092675e944776fbd0c28a31039fe6de6fbca6d823e85",
         "tools/sign-manifest-v26.mjs": "d7c436fc38eedf8e6d55f2bbb00135055a084cd15ae36e18e92be83c6f49bfc3",
+        "tools/sign-manifest-v27.mjs": "1853e3d161686baf2fb42fd2f8f672bda75a754a7d84aec3df5c2d2951f560a0",
         "tools/sign-manifest-v3.mjs": "fb1707802e157c8f39feb3fdabf50ce97fac6014f10a5cffe686e92f9072a431",
         "tools/sign-manifest-v4.mjs": "dd790671d0995ae30289fae5cb19077f1f259a03d14160149a20f8a48b05abc3",
         "tools/sign-manifest-v5.mjs": "c2afdf74fd994599467535125b7040679640a62e62a3b3e88ecc35e3dfda5b65",
