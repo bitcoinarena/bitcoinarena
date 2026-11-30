@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// ROCK PAPER SCISSORS AND UP OR DOWN AS HOSTED CLIENTS (kanban #3981, #3925 step 7, spec §25B.3, §25B.8): for each game the one HTML file a
+// node serves at GET /play/<round_id> for a round of protocol 40 or later, and the assets it loads by hash at GET /asset/<sha256> - the
+// package v2 of #3975, as tools/hosted-nextblock/client.mjs makes Next Block's.
+//
+// EACH CLIENT IS ONE HTML FILE AND FOUR SCRIPTS: the curve (lib/arena-curve.js: BIP-340 checks of the committee's certificates and results), the
+// client library (lib/arena-client.js, both frozen copies - LIBS below: the handoff, the round from the committee, the hidden move and its certified reveal, the market's terms),
+// the hosted client's own shared part (hosted.js: the handoff, the session key, the login page's confirmation window, the way back) and the
+// game's own script (rps.js, updown.js). Every script by hash: a script tag with its integrity, at /asset/<its sha256>. The page's look is an
+// inline <style>, which the node's play policy allows by its hash (hosted-client.js inlineHashes). So the file is derived from this tree
+// alone, and so is its hash - the one the game's 2.0 manifest names in clients[] (tools/manifest-v40.mjs).
+//
+//     node tools/hosted-games/client.mjs <game> [<out dir>]
+//   <game>: rock-paper-scissors | btc-updown-15m. Without <out dir>: prints the client's hash. With it: client.html, assets/<sha256>.js and
+//   hosted.json { client, assets: [{ hash, type, size, file }] } - a registration's clientUrls and assets read from it (registrationOf).
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+const b64 = (hex) => Buffer.from(hex, 'hex').toString('base64');
+/**
+ * The libraries every hosted client of this file loads first, in order. THE CLIENT LIBRARY AND THE CURVE ARE THE GAMES' OWN FROZEN COPIES
+ * (kanban #3980 ruling 12099 (4): "the app carries, as its own assets, the exact files of every library it uses ... pinned by hash in the
+ * app's own repository; a rebuild of the frontend bundle or of the node does not touch them and does not move the game's manifest id"):
+ * lib/ holds the page bundle and the curve as built at 2.0 commit c504cbddd with kanban #3981's changes (its signed-result reader among them), pinned here by hash. Taking a newer library is
+ * copying it there and moving these hashes - a new client, a new game version, on purpose.
+ */
+export const LIBS = Object.freeze([
+  ['curve', 'tools/hosted-games/lib/arena-curve.js', 'd8832a9024b75d11e24016d15629b8b4f344977cabc9829a9ee51a24aaab3f61'],
+  ['client', 'tools/hosted-games/lib/arena-client.js', '74049eb0a8c990cd1ce7486791fceb17d7e8f34b64583913af1ef0f8d6ccf9e0'],
+  ['hosted', 'tools/hosted-games/hosted.js', null]]);
+
+const STYLE = `:root{color-scheme:dark;--bg:#0b0e13;--panel:#141922;--line:#2a3242;--dim:#8b95a5;--btc:#f7931a;--win:#2fd38a;--loss:#ff5d5d;--draw:#9aa7ff}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:#e6edf3;font:15px/1.45 system-ui,-apple-system,sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0 12px}
+h1{margin:0;font-size:22px}
+button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid var(--line);background:#1a2130;color:inherit}
+button:disabled{opacity:.45;cursor:default}
+#back{font-size:13px;padding:6px 12px;background:transparent;color:var(--dim)}
+.chip{font:700 12px/1 system-ui;padding:6px 10px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+.chip.paid{color:var(--btc);border-color:#6b4310}.chip.free{color:var(--win);border-color:#1f5a43}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
+#who{font-size:12px;color:var(--dim);overflow-wrap:anywhere}#clock{color:var(--dim);margin:6px 0 0}
+.moves,.sides{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.sides{grid-template-columns:repeat(2,1fr)}
+.moves button,.sides button{padding:18px 6px;font-size:17px}.moves button.mine,.sides button.mine{border-color:var(--btc);color:var(--btc)}
+.table{display:grid;grid-template-columns:1fr 1fr;gap:10px;text-align:center}.table div{font-size:13px;color:var(--dim)}.table b{display:block;font-size:20px;color:#e6edf3;margin-top:4px}
+.verdict{text-align:center;font-size:22px;font-weight:700;margin:10px 0 0}.verdict.win{color:var(--win)}.verdict.loss{color:var(--loss)}.verdict.draw{color:var(--draw)}
+#price{font-size:28px;font-weight:700}#strike{color:var(--dim)}
+#say{color:var(--dim);margin:10px 0 0;white-space:pre-line}#say.bad{color:#ff8a80}`;
+
+/** Each game's hosted client: its title, the body it shows, its own script. */
+export const GAMES = Object.freeze({
+  'rock-paper-scissors': { title: 'Rock Paper Scissors', script: 'tools/hosted-games/rps.js', body: `<main>
+<header><h1>Rock Paper Scissors</h1><span id="stake" class="chip">…</span></header>
+<button id="back" type="button">Back to the lobby</button>
+<p id="who">Reading the round from its nodes …</p>
+<section class="card"><div class="moves"><button id="move-0" type="button">✊ Rock</button><button id="move-1" type="button">✋ Paper</button><button id="move-2" type="button">✌️ Scissors</button></div>
+<p id="clock"></p></section>
+<section class="card"><div class="table"><div>You<b id="mine">?</b></div><div>Opponent<b id="theirs">?</b></div></div><p id="verdict" class="verdict"></p></section>
+<p id="say">Loading …</p>
+</main>` },
+  'btc-updown-15m': { title: 'Up or Down', script: 'tools/hosted-games/updown.js', body: `<main>
+<header><h1>Up or Down</h1><span id="stake" class="chip">…</span></header>
+<button id="back" type="button">Back to the lobby</button>
+<p id="who">Reading the market from its nodes …</p>
+<section class="card"><div id="price">–</div><div id="strike"></div><p id="clock"></p></section>
+<section class="card"><div class="sides"><button id="side-0" type="button">▲ Up</button><button id="side-1" type="button">▼ Down</button></div></section>
+<section class="card"><div class="table"><div>Your pick<b id="mine">–</b></div><div>Outcome<b id="outcome">–</b></div></div><p id="verdict" class="verdict"></p></section>
+<p id="say">Loading …</p>
+</main>` },
+});
+
+/** The scripts of a game's client, in load order: [{ key, path, hash, bytes }]. */
+export function scriptsOf(game, root = ROOT) {
+  const g = GAMES[game];
+  if (!g) throw new Error(`no hosted client for ${game}: ${Object.keys(GAMES).join(', ')}`);
+  return [...LIBS, ['game', g.script, null]].map(([key, p, pinned]) => {
+    const bytes = readFileSync(join(root, p)), hash = sha(bytes);
+    if (pinned && hash !== pinned) throw new Error(`${p} is not the frozen library (sha-256 ${hash.slice(0, 16)}, pinned ${pinned.slice(0, 16)})`);
+    return { key, path: p, hash, bytes };
+  });
+}
+
+/** THE CLIENT'S BYTES (deterministic: the same tree gives the same file). */
+export function clientHtml(game, root = ROOT) {
+  const g = GAMES[game], s = scriptsOf(game, root);
+  const tag = (a) => `<script src="/asset/${a.hash}" integrity="sha256-${b64(a.hash)}"></script>`;
+  return Buffer.from(`<!doctype html>
+<!-- SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0 -->
+<!-- ${g.title}, the hosted client (kanban #3981): built by tools/hosted-games/client.mjs. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>${g.title}</title>
+<style>${STYLE}</style>
+</head>
+<body>
+${g.body}
+${s.map(tag).join('\n')}
+</body>
+</html>
+`, 'utf8');
+}
+
+/** The client's sha256 (hex): what the game's 2.0 manifest names in clients[]. */
+export const clientHash = (game, root = ROOT) => sha(clientHtml(game, root));
+
+/** THE PACKAGE'S FILES: the client and its scripts, written to `out` (assets/<hash>.js) with hosted.json. Answers { client, assets }. */
+export function buildPackage(game, out, root = ROOT) {
+  const html = clientHtml(game, root), s = scriptsOf(game, root);
+  mkdirSync(join(out, 'assets'), { recursive: true });
+  const assets = s.map((a) => { const file = `assets/${a.hash}.js`; writeFileSync(join(out, file), a.bytes); return { hash: a.hash, type: 'js', size: a.bytes.length, file }; });
+  writeFileSync(join(out, 'client.html'), html);
+  const hosted = { game, client: sha(html), assets };
+  writeFileSync(join(out, 'hosted.json'), JSON.stringify(hosted, null, 1) + '\n');
+  return hosted;
+}
+
+/** A registration's clientUrls and assets from a built package (plugins.js: each read and hashed again at the node's start). */
+export function registrationOf(out) {
+  const dir = resolve(out), hosted = JSON.parse(readFileSync(join(dir, 'hosted.json'), 'utf8'));
+  return { clientUrls: [pathToFileURL(join(dir, 'client.html')).href],
+    assets: hosted.assets.map((a) => ({ url: pathToFileURL(join(dir, a.file)).href, type: a.type, hash: a.hash })) };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [game, out] = process.argv.slice(2);
+  if (!GAMES[game]) { console.error(`usage: client.mjs <${Object.keys(GAMES).join(' | ')}> [<out dir>]`); process.exit(2); }
+  if (!out) { console.log(JSON.stringify({ game, client: clientHash(game) })); process.exit(0); }
+  const p = buildPackage(game, resolve(out));
+  console.log(JSON.stringify({ game, client: p.client, assets: p.assets.length, bytes: p.assets.reduce((n, a) => n + a.size, 0), out: resolve(out) }));
+}
