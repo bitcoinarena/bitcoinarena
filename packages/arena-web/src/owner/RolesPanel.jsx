@@ -17,6 +17,16 @@ export function switchesOf(mine) {
   const has = (r) => !!(mine && (mine.roles || []).includes(r));
   return { play: has('verify') || has('game'), settlement: has('settlement'), relay: true, custody: !!(mine && mine.guardianCapable) };
 }
+/**
+ * THIS NODE'S ROW OF THE CENSUS (kanban #4043): a node with several bond outputs has a row each in GET /roles; the newest advertisement
+ * (advertAt) is what it asked last. null when it is not in the census.
+ */
+export function mineOf(nodes, key) {
+  const rows = (nodes || []).filter((x) => x && x.node === key);
+  return rows.length ? rows.reduce((a, b) => (Number(b.advertAt || 0) > Number(a.advertAt || 0) ? b : a)) : null;
+}
+/** The switches an update sent and not carried by the census yet asks for (POST /owner/roles { pending }), as switchesOf reads a row. */
+export const pendingSwitchesOf = (pending) => (pending && pending.after ? switchesOf({ roles: pending.after.roles || [], guardianCapable: !!pending.after.custody }) : null);
 /** The switches the owner changed. */
 export const changedOf = (was, now) => SWITCHABLE.filter((k) => !!was[k] !== !!now[k]);
 /** What /owner/roles is asked for. */
@@ -45,7 +55,7 @@ export function gatewayWaitsFor(s) {
 export class RolesPanel extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { loaded: false, unread: false, mine: null, guardian: null, gateway: null, liquidity: null, was: {}, now: {}, step: 'idle', plan: null, message: null, ...(props.initial || {}) };
+    this.state = { loaded: false, unread: false, mine: null, pending: null, guardian: null, gateway: null, liquidity: null, was: {}, now: {}, step: 'idle', plan: null, message: null, ...(props.initial || {}) };
     this.undo = this.undo.bind(this); this.review = this.review.bind(this); this.confirm = this.confirm.bind(this); this.retry = this.retry.bind(this);
   }
   async componentDidMount() {
@@ -64,8 +74,15 @@ export class RolesPanel extends React.Component {
     if (!pub) { this.setState({ loaded: true, unread: true }); return; }
     // ?quiet=1: none is a 200 null, not a 404 in the browser's console at every load (the 2026.1.9.11 install test)
     const [guardian, gateway, liquidity] = await Promise.all([get('/guardian'), get('/gateway-claim?quiet=1'), get('/liquidity-claim?quiet=1')]);
-    const mine = pub && (pub.nodes || []).find((x) => x.node === this.props.node) || null;
+    const mine = mineOf(pub && pub.nodes, this.props.node);
     const was = switchesOf(mine);
+    // AN UPDATE SENT, NOT IN THE CENSUS YET (kanban #4043, node report #630: the switch showed a role the census did not, and switching it
+    // changed nothing): the seat says which roles its last update asked for while the census does not carry them; the switches show those,
+    // the tiles keep the census's state with Pending, until the census carries it
+    let pending = null;
+    if (mine && this.props.api.post && this.props.api.signed) {
+      try { const p = await this.props.api.post('/owner/roles', await this.props.api.signed('roles', { pending: true })); pending = p && p.ok && p.pending && p.pending.txid ? p.pending : null; } catch { pending = null; }
+    }
     // A GATEWAY THAT RUNS BUT HOLDS NO SEAT YET (kanban #563, measured on installer C 2026-10-21: its tile said "Off" and "Set up" while its
     // gatewayd waited for its federation): the node's own services say whether the gateway runs; its seat claim comes only after the peg-in
     let gatewayRuns = false;
@@ -75,10 +92,12 @@ export class RolesPanel extends React.Component {
     // WHAT THE GATEWAY WAITS FOR (2026-10-26, the owner on "Waiting - The routing fees of its federation": "What is it waiting for??" -
     // "Clarify what it is waiting for"): the founding with its count, then the peg-in with its confirmations (GET /setup-status)
     const setup = gatewayRuns ? await get('/setup-status') : null;
-    this.setState({ loaded: true, unread: false, mine, guardian, gateway, gatewayRuns, liquidity, setup, was, now: { ...was } });
+    this.setState({ loaded: true, unread: false, mine, pending, guardian, gateway, gatewayRuns, liquidity, setup, was, now: { ...(pendingSwitchesOf(pending) || was) } });
   }
+  /** What the switches start from: an update sent and not carried yet, else the census. */
+  target() { return pendingSwitchesOf(this.state.pending) || this.state.was; }
   toggle(k, on) { this.setState((s) => ({ now: { ...s.now, [k]: on }, step: 'idle', plan: null, message: null })); }
-  undo() { this.setState((s) => ({ now: { ...s.was }, step: 'idle', plan: null, message: null })); }
+  undo() { this.setState(() => ({ now: { ...this.target() }, step: 'idle', plan: null, message: null })); }
   async review() {
     this.setState({ step: 'checking', message: 'Checking…' });
     try {
@@ -90,9 +109,13 @@ export class RolesPanel extends React.Component {
   async confirm() {
     this.setState({ step: 'sending' });
     try {
-      const d = await this.props.api.post('/owner/roles', await this.props.api.signed('roles', { ...askOf(this.state.now), post: true }));
+      const ask = askOf(this.state.now);
+      const d = await this.props.api.post('/owner/roles', await this.props.api.signed('roles', { ...ask, post: true }));
+      // the same change sent already (a lost answer, a second click): the seat names it as pending
+      if (d && !d.ok && d.pending && d.pending.txid) return this.setState({ step: 'sent', pending: d.pending, txid: d.pending.txid, message: null });
       if (!d || !d.ok) return this.setState({ step: 'review', message: (d && d.why) || 'not sent' });
-      this.setState({ step: 'sent', txid: d.update && d.update.txid, message: null });
+      const txid = d.update && d.update.txid;
+      this.setState({ step: 'sent', txid, message: null, pending: txid ? { txid, after: { roles: [...ask.roles, 'relay'].filter((r, i, a) => a.indexOf(r) === i).sort(), custody: ask.custody }, atMs: Date.now() } : this.state.pending });
     } catch (e) { this.setState({ step: 'review', message: e.message }); }
   }
   tiles() {
@@ -115,11 +138,15 @@ export class RolesPanel extends React.Component {
     ].map(([k, icon, name, highlight, does, label, onOther, section]) => ({ k, icon, name, highlight, does, label, onOther, section, mine }));
   }
   render() {
-    const { loaded, unread, mine, was, now, step, plan, message } = this.state;
+    const { loaded, unread, mine, was, now, step, plan, message, pending } = this.state;
     if (!loaded) return <p className="sub">reading this node's roles…</p>;
     if (unread) return <div><p className="warn">Couldn't load the roles. The node may be restarting.</p><Button primary onClick={this.retry}>Try again</Button></div>;
-    const changed = changedOf(was, now);
+    const target = this.target();
+    const changed = changedOf(target, now);
     const sent = step === 'sent';
+    // the roles an update sent and not carried yet changes: Pending on their tiles, the switches held until the census carries it
+    const pendingKeys = pending ? changedOf(was, target) : [];
+    const held = sent || pendingKeys.length > 0;
     return (
       <div>
         <div className="tiles">
@@ -127,12 +154,13 @@ export class RolesPanel extends React.Component {
             const switchable = SWITCHABLE.includes(t.k);
             const on = switchable ? !!was[t.k] || !!t.onOther : t.onOther;
             const state = changed.includes(t.k) ? 'changed' : on ? 'on' : null;
+            const waits = pendingKeys.includes(t.k);
             const footer = switchable
-              ? (mine ? [<span key="s" />, <Switch key="w" id={`rl-${t.k}`} label={t.name} checked={!!now[t.k]} disabled={sent} onChange={(v) => this.toggle(t.k, v)} />]
+              ? (mine ? [<span key="s" className="sub">{waits ? (target[t.k] ? 'Turning on…' : 'Turning off…') : ''}</span>, <Switch key="w" id={`rl-${t.k}`} label={t.name} checked={!!now[t.k]} disabled={held} onChange={(v) => this.toggle(t.k, v)} />]
                 : <span className="sub">Changeable once the bond counts</span>)
               : <a className="go" href={`#${String(t.section).split(':')[0]}`} onClick={goTo(t.section)}>{on ? 'Manage' : 'Set up'} →</a>;
             return <Tile key={t.k} id={`tile-${t.k}`} icon={t.icon} name={t.name} highlight={t.highlight} does={t.does} state={state}
-              pill={sent && changed.includes(t.k) ? 'Saving…' : t.label || (on ? 'On' : 'Off')} pillTone={(sent && changed.includes(t.k)) || t.label === 'Waiting' ? 'wait' : on ? 'on' : null} footer={footer} />;
+              pill={waits ? `${on ? 'On' : 'Off'} · pending` : sent && changed.includes(t.k) ? 'Saving…' : t.label || (on ? 'On' : 'Off')} pillTone={waits || (sent && changed.includes(t.k)) || t.label === 'Waiting' ? 'wait' : on ? 'on' : null} footer={footer} />;
           })}
         </div>
         <SaveBar open={changed.length > 0} label={`${changed.length} change${changed.length === 1 ? '' : 's'} not saved`}
@@ -143,6 +171,7 @@ export class RolesPanel extends React.Component {
             ? [<Button key="u" onClick={this.undo}>Undo</Button>, <Button key="c" primary onClick={this.confirm}>Confirm</Button>]
             : [<Button key="u" onClick={this.undo}>Undo</Button>, <Button key="r" primary disabled={step === 'checking'} onClick={this.review}>Review changes</Button>]}
         </SaveBar>
+        {pendingKeys.length ? <p className="sub" id="roles-pending">Update sent ({String(pending.txid).slice(0, 12)}…): {pendingKeys.map((k) => `${this.tiles().find((t) => t.k === k).name} ${target[k] ? 'on' : 'off'}`).join(', ')}. The census shows it about 6 blocks after it is mined; until then your node keeps the roles marked here, and the switches wait.</p> : null}
         {mine ? null : <p className="sub">Your node isn't in the census yet. You can change roles once its bond counts.</p>}
       </div>
     );
