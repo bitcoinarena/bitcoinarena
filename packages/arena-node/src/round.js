@@ -2938,6 +2938,22 @@ export class Round {
       .run(Buffer.from(epochId), Buffer.from(dealer), Buffer.from(bytes), this.now()).changes > 0;
   }
 
+  /**
+   * THE SET THIS NODE SIGNED FOR AN EPOCH (kanban #4051): written once - INSERT OR IGNORE - and the one kept is answered, so two
+   * callers racing to sign two sets both get the first one back.
+   */
+  keepDkgSignedSet(epochIdBytes, bytes) {
+    durably(this.db, () => this.db.prepare('INSERT OR IGNORE INTO dkg_signed_sets (epoch_id, bytes, at_ms) VALUES (?, ?, ?)')
+      .run(Buffer.from(epochIdBytes), Buffer.from(bytes), this.now()));
+    return this.dkgSignedSet(epochIdBytes);
+  }
+
+  /** The signed set this node keeps for an epoch, or null. */
+  dkgSignedSet(epochIdBytes) {
+    const row = this.db.prepare('SELECT bytes FROM dkg_signed_sets WHERE epoch_id = ?').get(Buffer.from(epochIdBytes));
+    return row ? new Uint8Array(row.bytes) : null;
+  }
+
   /** Every contribution this node accepted for an epoch, in dealer order. */
   contributionsOf(epochIdBytes) {
     return this.db.prepare(
