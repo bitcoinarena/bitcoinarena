@@ -16974,6 +16974,47 @@ const KNOWN_GOOD_GAMES = Object.freeze({
     gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
     requiredProtocolVersion: 11,
   }),
+  // ROCK PAPER SCISSORS VERSION 15 (kanban #4044, spec ruling 12268 on #4038): manifest version 15, parent 045c0d33 - version 14 in every term under a
+  // new id, so its committees are drawn only among nodes that advertise it; one committee and one key per table, as version 14
+  'bb105b55f0c539ab3bd943486c93d589ba59fbe2f024c6e8f08379385998bec0': Object.freeze({
+    name: 'rock-paper-scissors',
+    requiredProtocolVersion: 2,
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+
+  // UP/DOWN VERSION 27 (kanban #4044, spec ruling 12268 on #4038): manifest version 27, parent f8df58ed - version 26 in every term under a new id
+  '264ff2c6f75c52d064ada6a4f111c937aad2708f5c0cf9b381de29228894680a': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
+      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+    requiredProtocolVersion: 2,
+  }),
+
+  // NEXT BLOCK VERSION 9 (kanban #4044, spec ruling 12268 on #4038): manifest version 9, parent b6f824f7 - version 8 in every term under a new id, with
+  // version 8's rules
+  '9db73c4e7bc71b2ed191997120a695a62095e4c48429fc7f673513e508bbd5f2': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '7d1970426bc7146ef2cddcf2d4ad1aa1e53647a9dbef3bc1cfc319aae161fca7': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 11,
+  }),
+
 });
 
 // ---- arena-protocol/src/known-game.js
