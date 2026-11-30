@@ -40,7 +40,9 @@ import { createGridBase, createDayDuty, DUTY_APPS } from './duty-day.js';
 import { buildGrid, publishGridTx, announceGrid, postSeriesLine } from './grid-build.js';
 import * as guard from './duty-guard.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
-import { jsonUpTo, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES } from './peer-read.js';   // kanban #1723
+import { jsonUpTo, textUpTo, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES } from './peer-read.js';   // kanban #1723
+import { parseSeriesLine } from './series-line.js';   // kanban #4035
+import { seriesCreatorStands } from '../../arena-protocol/src/creator.js';   // kanban #4035
 
 export const DUTY_EVERY_MS = 60000;
 export const DUTY_VIEW_BLOCKS = 400;
@@ -302,6 +304,76 @@ export function wantDue({ nowMs, rank, wantAtMs, covering = [], lastOwnMs = 0, a
   const ahead = covering.find((c) => Number(c.lastCloseMs) > nowMs + aheadMs);
   if (ahead) return { due: false, why: `an on-demand table already runs to ${new Date(Number(ahead.lastCloseMs)).toISOString()}` };
   return { due: true, why: null };
+}
+
+/**
+ * A SERIES LINE READ FROM THE SEATS (kanban #4035, measured on the #4031 devnet 2026-11-29: rank 1 of the day stopped, rank 2 posted the day
+ * at 20:02:37Z and announced it to every seat that was up; rank 1, restarted at 20:02:58Z, held neither the line (its seat takes a series
+ * only once the view passes the publication's beacon) nor the announcement (it was down when it went out). Rank 2's marker read UNREAD, and
+ * rank 1 posted the day a second time at 20:03:29Z: two day rounds for one day at all 7 seats). Whether a day is posted is read from the
+ * chain and the seats, not from what this process remembers: a series id a marker publishes and this node holds no line of is asked of the
+ * seats (GET /series-template?id=, which serves the lines announced there too). A line is believed only when it hashes to the id asked for
+ * and carries its creator's signature over that id - what POST /expected checks - so a seat cannot make up a poster. A line found is kept;
+ * one no seat has is asked again after `retryMs`. -> async (idHex) => { creator, gameId, firstCloseMs, lastCloseMs, slots, committeeTimeMs } | null
+ */
+export const PEER_LINE_RETRY_MS = 60000, PEER_LINE_SEATS = 8, PEER_LINE_BYTES = 256 * 1024;
+export function peerSeriesInfoReader({ seatUrls, fetchFn = fetch, now = Date.now, retryMs = PEER_LINE_RETRY_MS, seats = PEER_LINE_SEATS, timeoutMs = 5000 }) {
+  const kept = new Map();   // id -> { atMs, info }
+  const infoOfLine = (line, id) => {
+    let t; try { t = parseSeriesLine(String(line).trim()); } catch { return null; }
+    try { if (toHex(seriesId(t)) !== id) return null; } catch { return null; }
+    if (!(t.creatorPubkey instanceof Uint8Array)) return null;
+    const cr = seriesCreatorStands(t, t.creatorSignature || null, { verify: (sg, m, k) => schnorr.verify(sg, m, k), seriesIdOf: seriesId });
+    if (!cr.ok) return null;
+    const count = Number(t.seriesCount || 1), period = t.seriesPeriodMs !== undefined && t.seriesPeriodMs !== null ? BigInt(t.seriesPeriodMs) : 0n;
+    return { creator: toHex(t.creatorPubkey), gameId: t.gameId ? toHex(t.gameId) : null, firstCloseMs: Number(t.entryCloseMs),
+      lastCloseMs: Number(BigInt(t.entryCloseMs) + BigInt(Math.max(0, count - 1)) * period), slots: count, committeeTimeMs: Number(t.committeeTimeMs) };
+  };
+  return async (idHex) => {
+    const id = String(idHex || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(id)) return null;
+    const k = kept.get(id);
+    if (k && (k.info || now() - k.atMs < retryMs)) return k.info;
+    let info = null;
+    let urls = []; try { urls = (await seatUrls()) || []; } catch { urls = []; }
+    for (const u of urls.slice(0, seats)) {
+      try {
+        const r = await fetchFn(`${u}/series-template?id=${id}`, { signal: AbortSignal.timeout(timeoutMs) });
+        if (!r || !r.ok) { r?.body?.cancel?.().catch(() => {}); continue; }
+        const line = r.body === undefined && typeof r.text === 'function' ? await r.text() : await textUpTo(r, PEER_LINE_BYTES);
+        if (line.length > PEER_LINE_BYTES) continue;
+        info = infoOfLine(line, id);
+        if (info) break;
+      } catch { /* that seat says nothing */ }
+    }
+    kept.set(id, { atMs: now(), info });
+    if (kept.size > 5000) kept.delete(kept.keys().next().value);
+    return info;
+  };
+}
+
+/**
+ * THE ON-DEMAND TABLES THE OTHER SEATS WERE TOLD OF (kanban #4035): `listings` their GET /expected lists, `local` the series this seat holds as
+ * announced, `order` today's duty order (keys). A series counts only once its line, read from the seats (`peerInfo`, peerSeriesInfoReader:
+ * hash and creator signature checked), names a creator in that order and its last round is still ahead. Its announcement time is no seat's
+ * word: its committee time less `leadMs`, the lead every want's table is published at. -> [{ series, gameId, slots, lastCloseMs, announcedAtMs }]
+ */
+export async function peerTablesOf({ listings = [], local = [], order = [], nowMs, peerInfo, leadMs, maxSlots, most = 64 }) {
+  const inOrder = new Set((order || []).map((k) => (k instanceof Uint8Array ? toHex(k) : String(k).toLowerCase())));
+  if (!inOrder.size) return [];
+  const known = new Set((local || []).map((x) => String(x).toLowerCase()));
+  const ids = new Set();
+  for (const list of listings) for (const e of Array.isArray(list) ? list : []) {
+    const id = String((e && e.series) || '').toLowerCase();
+    if (/^[0-9a-f]{64}$/.test(id) && !known.has(id) && Number(e.lastCloseMs) > nowMs && Number(e.slots) <= maxSlots) ids.add(id);
+  }
+  const out = [];
+  for (const id of [...ids].slice(0, most)) {
+    let info = null; try { info = await peerInfo(id); } catch { info = null; }
+    if (!info || !inOrder.has(String(info.creator).toLowerCase()) || !(info.lastCloseMs > nowMs) || !(info.slots <= maxSlots)) continue;
+    out.push({ series: id, gameId: info.gameId, slots: info.slots, lastCloseMs: info.lastCloseMs, announcedAtMs: info.committeeTimeMs - leadMs, creator: info.creator });
+  }
+  return out;
 }
 
 /**
@@ -584,8 +656,11 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     }
     const h = infos.get(String(idHex)); if (h) return h;
     const a = typeof seat.announcedOf === 'function' ? seat.announcedOf(String(idHex)) : null;
-    return a && a.creator ? { creator: String(a.creator), gameId: a.gameId || null, firstCloseMs: Number(a.firstCloseMs) } : null;
+    if (a && a.creator) return { creator: String(a.creator), gameId: a.gameId || null, firstCloseMs: Number(a.firstCloseMs) };
+    // NEITHER HELD NOR ANNOUNCED HERE (kanban #4035: a restart lost the announcement, the seat takes the line only past its beacon): the seats' line
+    return peerInfo(idHex);
   };
+  const peerInfo = peerSeriesInfoReader({ seatUrls, fetchFn, now });
   // A POSTING EVERY SEAT REFUSES (kanban #3380): each series of it this seat holds names a config its core does not run (configRunByCore) -
   // the why, else null. Such a posting is no posting of the day: it holds no emergency grid back and takes no place under the cap
   const seriesRefused = async (ids) => {
@@ -656,6 +731,18 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     }
     if (changed) keepWants();
   };
+  // THE TABLES THE OTHER SEATS WERE TOLD OF (kanban #4035): a table another node of the order published for a want while this one was down was
+  // announced to the seats that were up, not to this one - so a restart published a second table for the same want. Each seat's GET /expected
+  // names the series; each one counts only once its line, read from the seats (peerInfo: hash and creator signature checked), names a creator
+  // in today's duty order. Its announcement time is not the seat's word: its committee time less the lead every want's table is published at.
+  const peerTables = async (order, nowMs) => {
+    if (!(order || []).length) return [];
+    const local = (typeof seat.announcedList === 'function' ? seat.announcedList() : []).map((a) => String(a && a.series));
+    const listings = [];
+    const urls = (await seatUrls()).filter((u) => u !== self()).slice(0, PEER_LINE_SEATS);
+    await Promise.all(urls.map(async (u) => { try { listings.push((await seatJson(`${u}/expected`, 5000, PEER_LISTING_BYTES)).expected || []); } catch { /* that seat says nothing */ } }));
+    return peerTablesOf({ listings, local, order, nowMs, peerInfo, leadMs: WANT_LEAD_MS, maxSlots: WANT_SLOTS });
+  };
   const wantPass = async () => {
     await postConfirmed();
     const tables = games().filter((g) => devOf[g] && isTableFamily(g));
@@ -666,7 +753,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     const rank = seat && seat.nodeKey ? order.findIndex((k) => toHex(k) === toHex(seat.nodeKey)) : -1;
     if (!(rank >= 0 && rank < DUTY_PROOF_RANKS)) { for (const g of tables) wantSaid[g] = { atMs: String(now()), due: false, why: rank < 0 ? 'not in today\'s duty order' : `rank ${rank + 1}` }; return; }
     const wants = await readWants();
-    const announced = typeof seat.announcedList === 'function' ? seat.announcedList() : [];
+    const announced = [...(typeof seat.announcedList === 'function' ? seat.announcedList() : []), ...(await peerTables(order, now()))];
     for (const game of tables) {
       const ids = await familyOf(game, gridBaseOf());
       const wantAtMs = Math.max(0, ...[...ids].map((id) => wants.get(id) || 0));
