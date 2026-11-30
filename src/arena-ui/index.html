@@ -11012,6 +11012,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // this lobby's own state at each read - what it shows is that, and what it presses comes back here (ARENA_LOBBY_ACT)
       // WHILE UNITY'S MENU ASKS (kanban #607): each ask is the title screen showing; arena-unity-menu draws the build line and Donate over it
       window.ARENA_LOBBY_VIEW = () => { window.ARENA_UNITY_MENU_AT = Date.now(); return unityLobbyView({ me, lobbyNow, closedRounds, lobbyViewRow, refused, unanswered, askedNodes, failedNodes, named }); };
+      // kanban #3805 (feedback #586): AND WHAT A PAID ENTRY TAKES, before PLAY - Unity's rows say "PAID · 100 sats" and nothing more, so the
+      // split (stake, node fee, the developers' and reserves' part) and what a refund returns ride as a line Unity draws under the rows, kept
+      // among its three (ARENA_WITH_STAKE_COST). The rows are the ones the view just read (its lobbyNow wrote ARENA_LOBBY); the donation the
+      // join would write for each, as the lobby's warm quotes ask it
+      { const plainView = window.ARENA_LOBBY_VIEW;
+        window.ARENA_LOBBY_VIEW = () => {
+          const view = plainView();
+          try {
+            const idOf = new Map((window.ARENA_LOBBY || []).filter((r) => r && !r.free && r.raw && r.raw.contract && !closedRounds.has(r.id)).map((r) => [r.raw.contract, r.id]));
+            const line = window.ARENA_STAKE_COST_LINE ? window.ARENA_STAKE_COST_LINE([...idOf.keys()], (c) => ARENACLIENT.depositDonationMsat({ roundIdHex: idOf.get(c),
+              stake: BigInt(c.stakeMsat || 0), settingsBps: donationBps(), storage: window.sessionStorage })) : '';
+            return window.ARENA_WITH_STAKE_COST ? window.ARENA_WITH_STAKE_COST(view, line) : view;
+          } catch (e) { return view; }
+        }; }
       if (!window.ARENA_UNITY_MENU_TIMER) window.ARENA_UNITY_MENU_TIMER = setInterval(() => {
         document.body.classList.toggle('arena-unity-menu', Date.now() - (window.ARENA_UNITY_MENU_AT || 0) < 2500);
       }, 1000);
@@ -12354,7 +12368,64 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       try { for (const k of JSON.parse(window.ARENA_BROWSER_STORE().getItem('arena.result.said') || '[]')) said.add(k); } catch { /* none kept */ }
       const sats = (msat) => { try { return (BigInt(msat || 0) / 1000n).toLocaleString('en-US') + ' sat'; } catch { return '? sat'; } };
       const big = (v) => { try { return BigInt(v || 0); } catch { return 0n; } };
-      window.ARENA_ROUND_RESULT_LINE = (look, creditedMsat) => {
+      // kanban #3805 (feedback #586): a 100 sat Tick Tock entry said "your 94 sat stake came back" and nothing before PLAY said where the
+      // other 6 sat go. A protocol-11 game entry is a 90 sat stake lock, a 4 sat node-fee lock and 6 sat to the developers and the reserves,
+      // paid as outputs of the lock's own transaction (page-lock.js lockStake): a refund brings the two locks back, never those outputs.
+      // WHAT ONE PAID ENTRY TAKES, as the join splits it (index.html's join: the developers' and the reserves' part of a protocol-11 round,
+      // none beside a protocol-27 round's fee lock, else the donation Settings chose) - page-lock.js entryBreakdown's numbers. null for a market.
+      window.ARENA_ENTRY_COST = (round, chosenDonationMsat) => {
+        const C = window.ARENACLIENT;
+        if (!round || !C || !C.entryBreakdown || (C.marketForRound && C.marketForRound(round))) return null;
+        const gifts = !!(C.roundGiftsInFee && C.roundGiftsInFee(round));
+        const reserves = !gifts && !!(C.roundPaysReserves && C.roundPaysReserves(round)) && !!C.reservesDonationForRound;
+        const donation = gifts ? 0n : reserves ? big(C.reservesDonationForRound(round).donationMsat) : big(chosenDonationMsat);
+        const b = C.entryBreakdown(round, donation);
+        return { entryMsat: b.stakeMsat, lockMsat: b.lockMsat, feeMsat: b.feeMsat, donationMsat: b.donationMsat, gifts, reserves };
+      };
+      const donationWords = (reserves) => (reserves ? 'to the developers and the reserves' : 'donation');
+      // "100 sat = 90 sat stake + 4 sat node fee + 6 sat to the developers and the reserves"
+      window.ARENA_ENTRY_COST_WORDS = (c) => {
+        if (!c) return '';
+        const parts = [sats(c.lockMsat) + ' stake'];
+        if (big(c.feeMsat) > 0n) parts.push(sats(c.feeMsat) + (c.gifts ? ' fee (nodes, developers, reserves)' : ' node fee'));
+        if (big(c.donationMsat) > 0n) parts.push(sats(c.donationMsat) + ' ' + donationWords(c.reserves));
+        return sats(c.entryMsat) + ' = ' + parts.join(' + ');
+      };
+      // THE STAKE DIALOG'S LINE (Tick Tock's lobby rows say "PAID · 100 sats" and no more): every paid stake the lobby offers, split, and
+      // what a refund brings back. `rounds` the lobby's paid rounds (their contracts), `donationOf(round)` the donation the join would write.
+      window.ARENA_STAKE_COST_LINE = (rounds, donationOf) => {
+        const by = new Map();
+        for (const r of rounds || []) {
+          let c = null; try { c = window.ARENA_ENTRY_COST(r, donationOf ? donationOf(r) : 0n); } catch { c = null; }
+          if (c && c.entryMsat > 0n && !by.has(String(c.entryMsat))) by.set(String(c.entryMsat), c);
+        }
+        if (!by.size) return '';
+        const all = [...by.values()].sort((a, b) => (a.entryMsat < b.entryMsat ? -1 : a.entryMsat > b.entryMsat ? 1 : 0));
+        const paidAtLock = all.find((c) => c.donationMsat > 0n);
+        const back = paidAtLock ? ' · a refund returns the stake and the node fee; the ' + (paidAtLock.reserves ? 'developers’ and reserves’ part' : 'donation')
+            + ' is paid when the stake is locked and does not come back'
+          : ' · a refund returns all of it';
+        return 'Paid entry: ' + all.map(window.ARENA_ENTRY_COST_WORDS).join('; ') + back;
+      };
+      // THE LINE AMONG UNITY'S THREE (DailyLobby.CollectLines draws the first three non-empty collect lines): after at most two of the collect's
+      // own, so a failed or uncollectable record still comes first and the cost line is never the one cut
+      window.ARENA_WITH_STAKE_COST = (view, line) => {
+        if (!view || !line) return view;
+        const lines = (view.collect || []).filter((c) => c && c.text);
+        return Object.assign({}, view, { collect: lines.slice(0, 2).concat([{ text: line, kind: 'cost' }], lines.slice(2)) });
+      };
+      // WHAT A RECORD'S ENTRY TOOK, off the locks this page made for it (the stake lock, its fee lock, the donation outputs of that
+      // transaction): the numbers the refund line names. null when the record keeps no lock.
+      window.ARENA_ENTRY_TAKEN = (rec) => {
+        const sl = rec && rec.stakeLock;
+        if (!sl || !sl.fields) return null;
+        const lockMsat = big(sl.fields.amountMsat), feeMsat = sl.feeLock && sl.feeLock.fields ? big(sl.feeLock.fields.amountMsat) : 0n;
+        const donationMsat = (sl.donations || []).reduce((t, d) => t + big(d && d.amountMsat), 0n);
+        const round = rec.round || null, C = window.ARENACLIENT;
+        const reserves = !!(round && C && C.roundPaysReserves && C.roundPaysReserves(round) && !(C.roundGiftsInFee && C.roundGiftsInFee(round)));
+        return { entryMsat: lockMsat + feeMsat + donationMsat, lockMsat, feeMsat, donationMsat, reserves };
+      };
+      window.ARENA_ROUND_RESULT_LINE = (look, creditedMsat, taken) => {
         if (!look) return '';
         const pay = big(look.payoutMsat), stake = big(look.stakeMsat), refund = big(look.refundMsat), got = big(creditedMsat);
         const st = look.stake || {}, po = look.payout || {};
@@ -12366,18 +12437,39 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // kanban #3667 (feedback #457): "your 99 sat stake came back · +100 sat into your wallet" - the stake lock (the order less its fee lock)
         // and everything credited for the round in one sentence. When more than the stake came back (stake + fee lock), the whole order is said:
         // one amount, the one the wallet history shows
-        else if (stake > 0n && got > stake) what = (st.refused ? 'Your entry was not taken: your ' : 'No payout this round: your ') + sats(got) + ' order came back in full';
-        else if (stake > 0n && st.refused) what = 'Your entry was not taken: your ' + sats(stake) + ' stake came back';
-        else if (stake > 0n) what = 'No payout this round: your ' + sats(stake) + ' stake came back';
-        else if (refund > 0n) what = 'Your ' + sats(refund) + ' lock came back after its expiry';
+        // kanban #3805 (feedback #586): with the record's own locks (`taken`, ARENA_ENTRY_TAKEN) a stake and fee lock that came back are said
+        // as the two they are, "in full" only when nothing else was taken, and what did not come back is named with its reason
+        const t = taken && big(taken.entryMsat) > 0n ? taken : null;
+        const both = t && big(t.feeMsat) > 0n ? big(t.lockMsat) + big(t.feeMsat) : null;
+        const split = both !== null ? 'your ' + sats(t.lockMsat) + ' stake and ' + sats(t.feeMsat) + ' node fee came back' : null;
+        let back = null;
+        if (pay > 0n) what = 'You won: ' + sats(pay) + ' payout' + (stake > 0n ? ' and your ' + sats(stake) + ' stake back' : '');
+        // kanban #2913 (feedback #178): what came back is named as what it was - the fee lock (look.stake.fee: the round's 4 % node fee locked
+        // beside the stake, returned) is not "your stake"; said "your 4 sat stake came back" while the 90 sat stake was still in the federation
+        else if (stake > 0n && st.fee) what = (st.refused ? 'Your entry was not taken: your ' : 'Your ') + sats(stake) + ' fee lock came back';
+        // kanban #3667 (feedback #457): "your 99 sat stake came back · +100 sat into your wallet" - the stake lock (the order less its fee lock)
+        // and everything credited for the round in one sentence. When more than the stake came back (stake + fee lock), the whole order is said:
+        // one amount, the one the wallet history shows
+        else if (stake > 0n && got > stake) { back = got; what = (st.refused ? 'Your entry was not taken: ' : 'No payout this round: ')
+          + (t && got < big(t.entryMsat) && got === both ? split : 'your ' + sats(got) + ' order came back in full'); }
+        else if (stake > 0n) { back = stake; what = (st.refused ? 'Your entry was not taken: ' : 'No payout this round: ')
+          + (stake === both ? split : 'your ' + sats(stake) + ' stake came back'); }
+        else if (refund > 0n) { back = refund; what = 'Your ' + sats(refund) + ' lock came back after its expiry'; }
         else if (look.final && st.state === 'lost' && (!po.state || po.state === 'none')) what = 'You lost this round: no payout, the stake went to the round\u2019s pool';
         else return '';
-        return what + (got > 0n ? ' \u00b7 +' + sats(got) + ' into your wallet' : '');
+        let kept = '';
+        if (back !== null && t) {
+          if (both !== null && back < both && back <= big(t.lockMsat)) kept += ' \u00b7 your ' + sats(t.feeMsat) + ' node fee lock is collected on its own';
+          if (big(t.donationMsat) > 0n) kept += ' \u00b7 of your ' + sats(t.entryMsat) + ' entry, ' + sats(t.donationMsat) + ' ' + donationWords(t.reserves)
+            + ' was paid when the stake was locked and does not come back';
+        }
+        return what + (got > 0n ? ' \u00b7 +' + sats(got) + ' into your wallet' : '') + kept;
       };
       window.ARENA_ROUND_RESULT = (rec, look, creditedMsat) => {
         try {
           if (!rec || !rec.own || !look) return;
-          const line = window.ARENA_ROUND_RESULT_LINE(look, creditedMsat);
+          let taken = null; try { taken = window.ARENA_ENTRY_TAKEN(rec); } catch { taken = null; }   // kanban #3805
+          const line = window.ARENA_ROUND_RESULT_LINE(look, creditedMsat, taken);
           if (!line) return;
           const key = rec.roundIdHex.slice(0, 16) + '.' + (rec.order || 0) + '.' + String(creditedMsat || 0);
           if (said.has(key)) return;
