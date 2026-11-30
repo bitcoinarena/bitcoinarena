@@ -698,7 +698,8 @@ export class WinningsSend {
     // lower-hash replace, and an unsigned ask (anyone at the door) could set it - a stranger's commit and a share over a made-up list pinned
     // each seat's own attempt 1, so two seats that kept different ones never met on one hash and the re-send never reached the threshold.
     // Attempt N+1 exists only through /resend-sends, which takes it only from a seat of the round (#1154); attempt 0 keeps the unsigned bucket.
-    if (row.attempt > 0 && !own && !header) return refuse('this signer node draws a nonce pair for a re-send only for a seat of the round: sign the ask', 403);
+    // (a protocol-27 re-send is S's MuSig2 below, before this guard: its nonce is fresh per ask and spent only on exactly S's list, kanban #1806;
+    // its own pass and its peers ask unsigned, so the guard here refused every S-only re-send, the seat's own commit included - kanban #3919)
     let asker = null;
     if (own) asker = this.ownKey();
     else if (header) {
@@ -715,6 +716,7 @@ export class WinningsSend {
     if (!message) return refuse('this signer node cannot rebuild that message');
     const key = `${kind}:${toHex(roundIdBytes)}:${entryHex}:${row.attempt}`;
     if (built.named) return this.#commitNamed(built, key, message);   // protocol 27: S's MuSig2 nonces (2.0)
+    if (row.attempt > 0 && !own && !header) return refuse('this signer node draws a nonce pair for a re-send only for a seat of the round: sign the ask', 403);
     // A FRESH PAIR FOR EVERY ASK (kanban #2011, the forfeit's #1521): a list from outside spends only the pair its own commit drew; a pair that signed a
     // list is spent (kanban #1074) and never signs another. A full pool refuses no commit (nonce-pool.js); `own` the pair of this seat's own signing.
     // ...AND THE CAP IS EACH ASKER'S OWN (kanban #2308, #2322): one shared cap let a stranger refill the door every keptMs (2 asks a second a
