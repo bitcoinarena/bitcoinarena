@@ -515,6 +515,15 @@ export function decodeAgreement(bytes) {
 /** What a signer node signs. */
 export const agreementId = (a) => taggedHash(TAG.dkgAgreement, encodeAgreement(a));
 
+/**
+ * A SHARE CONFIRMATION (kanban #4051, ruling #4050 comment 12366): the same body as an agreement - the epoch, who says it, and the
+ * (dealer, contribution id) set it holds and opened its own share of - signed under its own tag, so it can never be counted as the one
+ * set a seat signs for an epoch's key. A seat may confirm a growing set as dealings arrive; the qualified set's proposer leaves out every
+ * member whose confirmation does not cover the set it proposes (a seat on the old code never confirms and is left out like an absent one).
+ */
+export const DKG_CONFIRMATION_TAG = 'ARENA/v1/DkgShareConfirmation';
+export const confirmationId = (a) => taggedHash(DKG_CONFIRMATION_TAG, encodeAgreement(a));
+
 /** A signed statement on the wire: the agreement, then its 64-byte signature. */
 export function splitSignedAgreement(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length <= AGREEMENT_SIGNATURE_BYTES)
