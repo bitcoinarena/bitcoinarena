@@ -429,20 +429,27 @@ export async function doCpfp(io, st, pc, txid, nowMs, { plan = false } = {}) {
   const p = st.pubs[txid];
   // a bump that cannot be made is said in the alert's line for this tx (and counts as a try: once per HW_CPFP_GAP_MIN)
   const fail = (why) => { if (!plan) { p.bumpErr = why; p.bumps = [...(p.bumps || []), { atMs: nowMs, ok: false, why }]; } return { ok: false, text: `${txid.slice(0, 8)}: ${why}` }; };
-  const W = [`-rpcwallet=${pc.wallet}`];
+  // kanban #4052: HW_POSTING_WALLET may name several wallets (comma list) - the duty postings come from blwp-tn4-bonds, the bonds from
+  // fed2-bonds (2026-11-30 21:28Z: 35ffca50/0fbec041 failed "no change of the posting wallet" with only fed2-bonds named); the child is
+  // signed by the wallet that owns the change
+  const wallets = String(pc.wallet || '').split(',').map((w) => w.trim()).filter(Boolean);
+  let W = [`-rpcwallet=${wallets[0]}`];
   // a child in the public mempool already (another bump, by hand or by the chain helper): not a second one
   const [kids] = await io.chainCalls('public', [['getmempooldescendants', txid]]);
   let kid = []; try { kid = JSON.parse(kids.out); } catch { /* not in the public mempool */ }
   if (kids.ok && kid.length) return fail(`has a child in the public mempool already (${String(kid[0]).slice(0, 8)})`);
   // the change: a wallet output of the publication still unspent on our branch
   let change = null;
-  for (const o of (p.vout || []).filter((v) => v.address && v.sat > 0)) {
-    const [mine, utxo] = await io.chainCalls('ours', [[...W, 'getaddressinfo', o.address], ['gettxout', txid, String(o.n), 'true']]);
-    let isMine = false; try { isMine = JSON.parse(mine.out).ismine === true; } catch { /* no */ }
-    if (isMine && utxo.ok && String(utxo.out).trim()) { change = o; break; }
-    if (isMine) return fail('its change is spent already (bump the spender)');
+  outs: for (const o of (p.vout || []).filter((v) => v.address && v.sat > 0)) {
+    for (const w of wallets) {
+      const Ww = [`-rpcwallet=${w}`];
+      const [mine, utxo] = await io.chainCalls('ours', [[...Ww, 'getaddressinfo', o.address], ['gettxout', txid, String(o.n), 'true']]);
+      let isMine = false; try { isMine = JSON.parse(mine.out).ismine === true; } catch { /* no */ }
+      if (isMine && utxo.ok && String(utxo.out).trim()) { change = o; W = Ww; break outs; }
+      if (isMine) return fail('its change is spent already (bump the spender)');
+    }
   }
-  if (!change) return fail('no change of the posting wallet');
+  if (!change) return fail(`no change of the posting wallet (${wallets.join(', ')})`);
   // the package on the public chain: its mempool entry's ancestors, else the publication alone (sent as a package)
   const [entry, est, info] = await io.chainCalls('public', [['getmempoolentry', txid], ['estimatesmartfee', '2'], ['getmempoolinfo']]);
   let ancVsize = p.vsize, ancFee = p.fee, inPool = false;
