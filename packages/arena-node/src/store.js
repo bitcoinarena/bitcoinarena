@@ -1234,6 +1234,14 @@ export function openStore(path = ':memory:') {
       payouts      TEXT NOT NULL,
       PRIMARY KEY (round_id, txid)
     );
+    -- WHAT A SETTLEMENT TXID THIS SEAT SIGNED OR TOOK MOVES (kanban #4040): its summary (GET /lock-settlement "moved") as signed, kept with the txid. A
+    -- fallback claim's plan is not rebuilt once its locks are spent and its FINALs came in, so "moved" is read from here when the rebuild misses
+    CREATE TABLE IF NOT EXISTS lock_settlement_summaries (
+      round_id     BLOB NOT NULL,
+      txid         TEXT NOT NULL,
+      summary      TEXT NOT NULL,
+      PRIMARY KEY (round_id, txid)
+    );
     -- A LATE LOSER'S SECOND SETTLEMENT (§13A, RULED 2026-09-24, slice C3b-1): one per (round, entry), never a second
     -- row under the round's key - an entry the round's settlement left out while it was in its re-run window, which
     -- then ended FAILED or FORFEIT. The same intent and state as the round's own settlement row.
