@@ -110,7 +110,7 @@ const { lc, fed, openMs, flush } = await bounded(openWallet({ readOnly: cmd === 
 const shelf = join(POOL, fed);
 mkdirSync(shelf, { recursive: true, mode: 0o700 });
 const ready = (msat) => readdirSync(shelf).filter((f) => f.startsWith(`${msat}-`) && f.endsWith('.json')).length;
-async function fund(sat) {
+async function fund(sat, inKeep = false) {
   for (const k of ['GATEWAY', 'FAUCET_LNCLI', 'PAYER']) if (!env[k]) throw new Error(`${k} is needed`);
   const r = JSON.parse(await bounded(lc.receive(String(BigInt(sat) * 1000n), env.GATEWAY), STEP_MS.invoice, 'the invoice'));
   say({ step: 'invoice', gateway: env.GATEWAY });
@@ -118,7 +118,14 @@ async function fund(sat) {
   say({ step: 'paid', ok: /SUCCEEDED/.test(paid.out), out: (paid.out + paid.err).trim().slice(-160) });
   // A PAYMENT LND CALLS FAILED IS OVER (kanban #4025: the gateway refused 39,600 sat in b18947f0, FAILURE_REASON_INCORRECT_PAYMENT_DETAILS, and
   // the claim was awaited 240 s for nothing): no claim is awaited, the reason is the answer (exit 4). An lncli that did not say (a timeout) waits.
-  if (/Payment status: FAILED/.test(paid.out)) { say({ step: 'not paid', why: (/reason: (\S+)/.exec(paid.out) || [])[1] || 'FAILED' }); flush(); await new Promise((ok) => setTimeout(ok, 200)); process.exit(4); }
+  // In `keep` a refused payment is not the end of the run (kanban #4034 follow-up, 2026-11-30 03:40Z: the b18947f0 pool unit exited 4 every pass
+  // while no gateway held 3,000 sat of e-cash there, and systemd restarted it 200 times): keep backs off and asks again (FAUCET_FUND_BACKOFF_MS).
+  if (/Payment status: FAILED/.test(paid.out)) {
+    const why = (/reason: (\S+)/.exec(paid.out) || [])[1] || 'FAILED';
+    say({ step: 'not paid', why }); flush();
+    if (inKeep) throw Object.assign(new Error(`not paid: ${why}`), { notPaid: why });
+    await new Promise((ok) => setTimeout(ok, 200)); process.exit(4);
+  }
   // a claim that does not come in time is not lost: the operation is in the wallet and its next open resumes it (the keeper counts the balance)
   say({ step: 'receive', final: await bounded(lc.awaitReceive(r.operation), STEP_MS.claim, 'the claim'), balanceMsat: String(await lc.balanceMsat()) });
 }
@@ -135,14 +142,19 @@ if (cmd === 'fund') await fund(a1).catch((e) => (e.timeoutOf ? (flush(), stop(e)
 else if (cmd === 'mint') { for (let i = 0; i < Number(a1); i++) await mint(BigInt(a2)).catch((e) => (e.timeoutOf ? (flush(), stop(e)) : Promise.reject(e))); }
 else if (cmd === 'keep') {
   const want = Number(a1), msat = BigInt(a2), fundSat = Number(a3 || 0);
+  const backoffMs = Number(env.FAUCET_FUND_BACKOFF_MS || 600000);
   for (;;) {
+    let waitMs = 20000;
     try {
       if (ready(msat) < want) {
-        if (BigInt(await lc.balanceMsat()) < msat + 10000n) { if (fundSat > 0) await fund(fundSat); else say({ step: 'short', balanceMsat: String(await lc.balanceMsat()) }); }
+        if (BigInt(await lc.balanceMsat()) < msat + 10000n) { if (fundSat > 0) await fund(fundSat, true); else say({ step: 'short', balanceMsat: String(await lc.balanceMsat()) }); }
         if (BigInt(await lc.balanceMsat()) >= msat + 10000n) { await mint(msat); continue; }
       }
-    } catch (e) { say({ step: 'error', why: String(e && e.message ? e.message : e).slice(0, 200) }); }
-    await new Promise((ok) => setTimeout(ok, 20000));
+    } catch (e) {
+      say({ step: 'error', why: String(e && e.message ? e.message : e).slice(0, 200) });
+      if (e && (e.notPaid || e.timeoutOf)) { waitMs = backoffMs; say({ step: 'backoff', s: Math.round(waitMs / 1000), ready: ready(msat) }); }
+    }
+    await new Promise((ok) => setTimeout(ok, waitMs));
   }
 } else if (cmd !== 'balance') { console.error('balance | fund <sat> | mint <count> <msat> | keep <count> <msat> <fundSat>'); process.exit(2); }
 say({ step: 'balance', balanceMsat: String(await lc.balanceMsat()) });
