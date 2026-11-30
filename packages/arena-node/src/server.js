@@ -160,7 +160,7 @@ import { levelDayOf, coreCandles } from '../../arena-protocol/src/day-level.js';
 import { replay } from './replay.js';
 import { matchOf } from './match.js';
 import { matchProofId, presenceId, PRESENCE_MS } from '../../arena-protocol/src/match.js';
-import { dashboardData, dashboardHtml } from './dashboard.js';
+import { dashboardData, dashboardHtml, keptPools, warmPools } from './dashboard.js';
 import { season, seasonWindow, mergeSeasonAccounts, mergeSignedSeasonAccounts, seasonRoundsToJson, seasonRoundsFromJson, SEASON_NETWORK_AGREE,
   SEASON_NETWORK_UNCHECKED, SEASON_DAYS_MAX, DAY_MS } from '../../arena-protocol/src/season.js';
 import { seasonRounds, seasonRoundOf, signedSeasonRoundsJson } from './season-read.js';
@@ -7104,12 +7104,22 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   { const run = () => marketEarnings.pass().catch((e) => console.log(`[market-earnings] ${e.message}`));
     setTimeout(run, 90000).unref(); setInterval(run, 300000).unref(); }
   // the dashboard's pools: the settlement's own (census committees and the round federation's guardians)
-  const dashboardPools = (rid, contract) => {
+  // the committees kept per round once drawn, the guardian pool asked on every read from the census entries it reads (kanban #4049, dashboard.js
+  // keptPools); every pool not kept is asked off the loop in slices before a read (warmPools)
+  const dashboardPools = keptPools((rid, contract) => {
     const game = roster.committeeFor(rid, 'game'); const settle = roster.committeeFor(rid, 'settlement');
     let guardian = []; try { const g = roster.guardiansFor(rid); if (g.ok) guardian = g.guardians; } catch { guardian = []; }
-    return { gameVerify: game.ok ? game.committee.map((e) => e.pubkey) : contract.nodes,
-      settlement: settle.ok ? settle.committee.map((e) => e.pubkey) : contract.nodes, guardian };
-  };
+    let census = null; try { census = roster.censusFor(rid); } catch { census = null; }
+    const fid = contract.federationId instanceof Uint8Array ? toHex(contract.federationId) : null;
+    const guardianCensus = census && census.ok && fid ? { ok: true, entries: (census.entries || [])
+      .filter((e) => ((e.advert && e.advert.guardianOf) || []).some((x) => toHex(x.federationId) === fid)) } : null;
+    return { final: game.ok && settle.ok && !!guardianCensus, guardianCensus, pools: { gameVerify: game.ok ? game.committee.map((e) => e.pubkey) : contract.nodes,
+      settlement: settle.ok ? settle.committee.map((e) => e.pubkey) : contract.nodes, guardian } };
+  }, { fresh: (rid, contract, got) => {
+    let guardian = []; try { const g = roster.guardiansFor(rid, { census: got.guardianCensus }); if (g.ok) guardian = g.guardians; } catch { guardian = []; }
+    return { ...got.pools, guardian };
+  } });
+  let dashboardWarming = null;   // one warm-up at a time, shared by the reads that arrive while it runs
   // THE STORE'S KEPT OPEN LIST (Round.openHeld, kanban #742): one list, the same id objects while their rounds stay open
   // A SERIES WHOSE CENSUS BLOCK IS OFF THIS NODE'S CHAIN (kanban #786, measured 10-28: seat 2 held 105 series, among them the
   // 8 grids of 10-28 00:00 and the 10-29 postings of the private branch, 1,222 and 449 rounds each, every one decoded, swept and
@@ -12501,6 +12511,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return res.end(uptimeKept.body);
       }
       if (req.method === 'GET' && url.pathname === '/dashboard.json') {
+        if (!dashboardKept || Date.now() - dashboardKept.at > 30000)
+          await (dashboardWarming ||= warmPools(round, dashboardPools).catch(() => 0).finally(() => { dashboardWarming = null; }));
         const nowMs = Date.now();
         if (!dashboardKept || nowMs - dashboardKept.at > 30000) dashboardKept = { at: nowMs, body: JSON.stringify({ network: (() => { try { const nid = chainNetworkId(); return nid ? networkOf(typeof nid === 'string' ? fromHex(nid) : nid) : null; } catch { return null; } })(), ...dashboardData(round, { nowMs, poolsFor: dashboardPools, marketRows: marketEarnings.rows(), hosts: hosts ? hosts.snapshot() : null, devClient: devClientSnapshot(devClientDir), devClients: devClients ? devClients.list({ attribute: devAttribute }) : null, apps: hosted, matchFor: (rid) => matchOf(round, hosted, rid), reserveKeys: [...reserveKeys.values()].map(toHex) }), release: releaseHere() }) };
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
