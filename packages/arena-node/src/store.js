@@ -640,6 +640,15 @@ export function openStore(path = ':memory:') {
       PRIMARY KEY (epoch_id, dealer)
     );
 
+    -- THE ONE SET THIS NODE SIGNED FOR AN EPOCH'S KEY (kanban #4051, ruling #4050 comment 12366): the
+    -- signed agreement over the qualified set Q it combines, written once and never replaced, so a
+    -- restart can never sign a second set for the same round's key.
+    CREATE TABLE IF NOT EXISTS dkg_signed_sets (
+      epoch_id   BLOB PRIMARY KEY,
+      bytes      BLOB NOT NULL,
+      at_ms      INTEGER NOT NULL
+    );
+
     -- Sparse, because a liquidation is rare, and keyed the same way so a
     -- repeat cannot double a strike.
     CREATE TABLE IF NOT EXISTS liquidations (
