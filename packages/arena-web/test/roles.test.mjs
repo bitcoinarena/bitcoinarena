@@ -46,7 +46,7 @@ test('what it does: read from the seat, a switch flipped and counted, Review ask
   assert.match(renderToStaticMarkup(c.render()), /Fee <b>612 sat<\/b>/);
   await c.confirm();
   assert.equal(c.state.step, 'sent');
-  assert.deepEqual(posts, [{ roles: ['game', 'verify', 'relay'], custody: true, post: false }, { roles: ['game', 'verify', 'relay'], custody: true, post: true }]);
+  assert.deepEqual(posts.filter((a) => !a.pending), [{ roles: ['game', 'verify', 'relay'], custody: true, post: false }, { roles: ['game', 'verify', 'relay'], custody: true, post: true }]);   // kanban #4043: the pending ask aside
   const d = driven(api); await d.componentDidMount(); d.toggle('play', false); d.undo();
   assert.deepEqual(changedOf(d.state.was, d.state.now), []);
 });
