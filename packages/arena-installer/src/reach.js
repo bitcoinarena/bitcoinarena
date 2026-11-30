@@ -24,7 +24,7 @@ import { quickTunnelName } from './tunnel.js';
 
 /** The node's port for connections from outside (ruling 7: "make up a default port"). */
 export const DEFAULT_NODE_PORT = port(8470);   // + ARENA_PORT_OFFSET (instance.js)
-export const REACH_MODES = Object.freeze(['direct', 'permanent', 'quick', 'tailscale', 'workers']);
+export const REACH_MODES = Object.freeze(['permanent', 'tailscale', 'workers', 'quick', 'direct']);
 /** The modes that run a cloudflared tunnel as a service of the node (Tailscale Funnel is kept by tailscaled itself; workers.dev forwards
  * to a quick tunnel). */
 export const tunnelMode = (mode) => mode === 'permanent' || mode === 'quick' || mode === 'workers';
@@ -122,9 +122,10 @@ async function firewallTool(sh) {
   return null;
 }
 
-/** The default way, by ruling 7: direct when it was reached, else Tailscale Funnel on a machine that is on a tailnet (kanban #734), else
- * the permanent tunnel. */
-export const defaultReach = (direct) => (direct && direct.reached ? 'direct' : direct && direct.tailnet ? 'tailscale' : 'permanent');
+/** The default way (kanban #3891, after #3887): never "direct" (http://<ip>:<port> cannot be advertised on public networks, because
+ * browsers on the https Arena page block mixed content). Tailscale Funnel on a machine that is on a tailnet (kanban #734), else the
+ * permanent Cloudflare tunnel. */
+export const defaultReach = (direct) => (direct && direct.tailnet ? 'tailscale' : 'permanent');
 
 /** This machine's tailnet name when Tailscale runs and is logged in, else null (asks nothing of the tailnet, opens nothing). */
 export async function tailnetName({ bin = 'tailscale', sh = run } = {}) {
