@@ -328,23 +328,35 @@ export function loadSays(fed) {
  * federations, number of federations we have and total health before we will stop accepting deposits ... green/yellow/red
  * ... Show the total possible capacity"). From the verified statuses (federationStatuses), the ones with a signed cap:
  *   reserveSats  every federation's signed reserve, summed (the funds held)
- *   capSats      every federation's exposure cap, summed (the possible capacity)
+ *   capSats      the OPEN federations' exposure caps, summed (the possible capacity) - ONE SUM FOR EVERY SURFACE (kanban #3788, feedback
+ *                #574: the wallet's Federations box said 450,000 sat while the Health caps of the open federations made 400,000 - a
+ *                federation that takes no deposit any more, DRAINING, CRITICAL, HALTED or CLOSED, was counted as capacity)
  *   freeSats     what OPEN federations can still take before each reaches load 1 - where a deposit stops (§23A.3, ruled A:
  *                on mainnet; a test network shows and refuses nothing)
- *   load         reserve / cap over all of them; band green below 0.7, yellow from 0.7, red from 0.9 (Move is offered there)
+ *   load         the OPEN federations' reserve / their cap; band green below 0.7, yellow from 0.7, red from 0.9 (Move is offered there)
  */
 export function custodySummary(statuses, { networkTest = false } = {}) {
   const list = [...(statuses || [])].filter((f) => f && f.status !== 'unverified' && f.exposureCapSats !== undefined);
-  let reserve = 0n, cap = 0n, free = 0n;
+  let reserve = 0n, openReserve = 0n, cap = 0n, free = 0n;
   for (const f of list) {
     const r = BigInt(f.reserveSats || 0), c = BigInt(f.exposureCapSats || 0);
-    reserve += r; cap += c;
-    if (f.status === 'OPEN' && c > r) free += c - r;
+    reserve += r;
+    if (f.status !== 'OPEN') continue;
+    openReserve += r; cap += c;
+    if (c > r) free += c - r;
   }
-  const load = cap > 0n ? Number((reserve * 10000n) / cap) / 10000 : null;
+  const load = cap > 0n ? Number((openReserve * 10000n) / cap) / 10000 : null;
   const band = load === null ? 'unknown' : load >= 0.9 ? 'red' : load >= 0.7 ? 'yellow' : 'green';
   return { federations: list.length, open: list.filter((f) => f.status === 'OPEN').length, reserveSats: String(reserve), capSats: String(cap),
     freeSats: String(free), load, band, networkTest };
+}
+
+/** What the possible capacity counts, said the same way wherever the sum is shown (kanban #3788). */
+export function capacitySays(c) {
+  const sat = (x) => `${Number(BigInt(x || 0)).toLocaleString('en-US')} sat`;
+  const n = c && c.open ? c.open : 0;
+  return `Possible capacity, what the guardians' bonds of the ${n} open federation${n === 1 ? '' : 's'} cover: ${sat(c && c.capSats)}.`
+    + (c && c.federations > n ? ` A federation that takes no deposit (draining, critical, halted or closed) is not counted.` : '');
 }
 
 /** The deposit screen's line and its tooltip for a custodySummary. */
@@ -353,11 +365,11 @@ export function custodySays(c) {
   const sat = (x) => `${Number(BigInt(x)).toLocaleString('en-US')} sat`;
   const pct = c.load === null ? '-' : `${Math.round(c.load * 100)} %`;
   const line = `${c.federations} federation${c.federations === 1 ? '' : 's'} · ${sat(c.reserveSats)} held · health ${pct} · capacity ${sat(c.capSats)} (${sat(c.freeSats)} free)`;
-  const tip = `Funds held in all federations: ${sat(c.reserveSats)}. Possible capacity, what the guardians' bonds cover: ${sat(c.capSats)}. `
+  const tip = `Funds held in all federations: ${sat(c.reserveSats)}. ${capacitySays(c)} `
     + `Still free before deposits stop: ${sat(c.freeSats)}. A federation takes no deposit once its load reaches 100 % (its funds equal its cover). `
     + `Green below 70 %, yellow from 70 %, red from 90 % (Move is offered there).`
     + (c.networkTest ? ' This is a test network: the load is shown, and no deposit is refused for it.' : '');
-  return { line, tip, band: c.band };
+  return { line, tip, band: c.band, capacity: capacitySays(c) };
 }
 
 /** The sentence a page shows when Move is offered (moveOffer's answer), else ''. */
