@@ -323,7 +323,7 @@ export function createDayDuty(o) {
     const all = [...((await seatCatalog().catch(() => null)) || new Map()).values()].filter((g) => g.name === appName && (!devOf[game] || g.dev === devOf[game]));
     return new Set(all.map((g) => String(g.id)));
   };
-  const creatorOfMarker = async (m) => {
+  const creatorOfMarker = async (m, order = null) => {
     const key = `${m.txid}:${m.slot}:${m.tag}`;
     if (creatorOfTx.has(key)) return creatorOfTx.get(key);
     if (typeof creatorOf !== 'function' && typeof seriesInfoOf !== 'function') return null;
@@ -332,7 +332,7 @@ export function createDayDuty(o) {
     for (const id of m.series || []) {
       let c = null;
       if (typeof seriesInfoOf === 'function') {
-        let info = null; try { info = await seriesInfoOf(id); } catch { info = null; }
+        let info = null; try { info = await seriesInfoOf(id, { order }); } catch { info = null; }
         if (!info || !info.creator) continue;
         if (!(Number(info.firstCloseMs) >= day.startMs && Number(info.firstCloseMs) < day.endMs)) continue;
         if (info.gameId) { if (!family) family = await allFamilyIds(); if (family.size && !family.has(String(info.gameId))) continue; }
@@ -349,12 +349,17 @@ export function createDayDuty(o) {
   /** The markers with their standing (MARKER) and whether they count, by the duty order of each one's day (`orders`: { slot: { order } }). */
   const standingOf = async (markers, orders) => {
     const own = new Map();
-    const out = [];
-    for (const m of markers) {
+    const out = new Array(markers.length);
+    // Resolve newest slots first (kanban #4035) so spam markers on an older active slot cannot spend the pass's peer-lookup budget before today's slot
+    const indices = markers.map((_, i) => i).sort((a, b) => (markers[b].slot - markers[a].slot) || (a - b));
+    for (const i of indices) {
+      const m = markers[i];
       if (!own.has(m.slot)) own.set(m.slot, ownTxids(m.slot));
       const isOwn = own.get(m.slot).has(m.txid);
-      const creator = isOwn ? null : await creatorOfMarker(m);
       const order = orders && orders[m.slot] ? orders[m.slot].order : null;
+      const active = !!(orders && Object.prototype.hasOwnProperty.call(orders, m.slot));
+      // Only active days (those with an order or a trusted runner on an active slot) need seriesInfoOf lookup (kanban #4035)
+      const creator = isOwn || (!(order && order.length) && !(trusted.size && active)) ? null : await creatorOfMarker(m, order);
       let standing = markerStanding({ own: isOwn, creator, order, trusted });
       // A DUTY POSTER COUNTS ONLY FROM ITS OWN HOUR (kanban #1219, audit 3 #1210 FIXES-12): any census node is in the duty order, so a node of
       // rank 9 posting its own grid of the day at 00:00Z, before the nodes whose hour it is, read as the day posted at every node. A primary
@@ -368,7 +373,7 @@ export function createDayDuty(o) {
         const seen = seenAt.get(m.txid);
         if (seen !== undefined && seen < dueMs - MARKER_EARLY_SLACK_MS) standing = MARKER.FOREIGN;
       }
-      out.push({ ...m, creator, standing, counts: markerCounts(standing) });
+      out[i] = { ...m, creator, standing, counts: markerCounts(standing) };
     }
     return out;
   };
@@ -749,12 +754,15 @@ export function createDayDuty(o) {
     busy = true;
     seen.wouldPost = [];
     try {
-      const view = await chain.view();
-      const idx = chainIndex(view);
+      let view = await chain.view();
+      let idx = chainIndex(view);
       // every fee raise a crash left half done is settled first: "posted" and the verdicts read the posting's real txid (kanban #1168)
       for (const s of [daySlotOf(now()) - 1, daySlotOf(now())]) for (const k of keptOf(s)) { try { await settleBump(k); } catch (e) { fail(`fee raise of ${k.txid}: ${e.message}`); } }
       await postKept(idx);
       const mempool = await mempoolMarkers();
+      // Refresh chain view if a new block arrived during postKept/mempoolMarkers so a tx confirming between view and mempool is not missed (kanban #4035)
+      view = await chain.view();
+      idx = chainIndex(view);
       const nowMs = now(), slot = daySlotOf(nowMs);
       // EVERY DAY THE STATUS NAMES: yesterday's duty (today's rounds) and today's (the next 24 h), each with its order
       seen.orders = {};
