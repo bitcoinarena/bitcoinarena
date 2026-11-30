@@ -27,8 +27,9 @@ import { roundId } from '../../arena-protocol/src/contracts.js';
 import { bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { contractFor, opts } from './window-fixture.js';
 import { HOSTED } from './plugins/hosted.js';
-import { confirmCheck, confirmWords, handoffEntersInGame, handoffMake, handoffEncode, handoffDecode, handoffCheck, CONFIRM_REQUEST, CONFIRM_ANSWER, CONFIRM_READY }
+import { confirmCheck, confirmWords, handoffEntersInGame, handoffMake, handoffEncode, handoffDecode, handoffCheck, handoffSignedResult, CONFIRM_REQUEST, CONFIRM_ANSWER, CONFIRM_READY }
   from '../../arena-client/src/handoff.js';
+import { encodePlayerResult, resultId, joinSignedResult } from '../../arena-protocol/src/result.js';
 import { moveCommitment } from '../../arena-client/src/head-to-head.js';
 
 const ROOT = new URL('../../../', import.meta.url).pathname;
@@ -222,4 +223,27 @@ test('#3981 the confirmation page takes a free round\'s stake request and says i
   assert.match(page, /Promise\.resolve\(\)\.then\(\(\) => window\.ARENA_HOSTED_LOOK\(id, c\)\)/);
   const bundle = readFileSync(join(ROOT, 'src/arena-ui/arena-client.js'), 'utf8');
   assert.match(bundle, /handoffEntersInGame: handoffEntersInGame/, 'the page bundle carries the rule');
+});
+
+test('#3981 the result as the committee signs it: one result signed by five nodes is final, though each node\'s record names its own key', async () => {
+  // measured on dn3981: a hosted RPS win read "signed by 1 of the 5 nodes the result needs" while all seven seats had signed it - each record's
+  // id covers its node key, and the reader grouped the records by that id
+  const round = 'ab'.repeat(32), entry = 'cd'.repeat(32);
+  const keys = Array.from({ length: 7 }, (_, i) => new Uint8Array(32).fill(i + 1));
+  const committee = keys.map((k, i) => ({ node: toHex(schnorr.getPublicKey(k)), endpoint: `ws://127.0.0.1:${100 + i}` }));
+  const recordOf = (k, outcome = 'DELIVERED') => {
+    const r = { roundId: fromHex(round), playerPubkey: new Uint8Array(32).fill(9), outcome, score: 2, transcriptHash: new Uint8Array(32).fill(3),
+      simCoreHash: new Uint8Array(32).fill(4), nodePubkey: schnorr.getPublicKey(k) };
+    return joinSignedResult(encodePlayerResult(r), schnorr.sign(resultId(r), k));
+  };
+  const said = new Map(committee.map((c, i) => [`http://127.0.0.1:${100 + i}`, i < 5 ? recordOf(keys[i]) : i === 5 ? recordOf(keys[i], 'FAILED') : null]));
+  const fetcher = async (u) => { const b = said.get(new URL(u).origin); return b ? new Response(b) : new Response('', { status: 404 }); };
+  const verify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
+  const got = await handoffSignedResult({ roundId: round, entryId: entry, committee, verify, fetcher });
+  assert.deepEqual([got.ok, got.final, got.outcome, got.score, got.signers.length, got.needed], [true, true, 'DELIVERED', 2, 5, 5]);
+  assert.deepEqual(new Set(got.signers), new Set(committee.slice(0, 5).map((c) => c.node)));
+  // a record signed by another key than the one it names counts for nobody
+  said.set('http://127.0.0.1:104', (() => { const b = recordOf(keys[4]); b.set(schnorr.sign(new Uint8Array(32), keys[0]), b.length - 64); return b; })());
+  const four = await handoffSignedResult({ roundId: round, entryId: entry, committee, verify, fetcher });
+  assert.deepEqual([four.ok, four.final, four.signers.length], [true, false, 4]);
 });
