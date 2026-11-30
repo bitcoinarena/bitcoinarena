@@ -5,6 +5,7 @@ import { signGatewaySeating, standingSeating, seatingEpochAt, paidSeatsOf, prove
 import { seatingRulesEpochOf } from '../../arena-protocol/src/constants.js';
 import { seatedOf as seatedOfRecord } from '../src/federation-records.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { dialEntryOf } from '../../arena-protocol/src/address-announcement.js';
 export { standingSeating };
 const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const from = src.indexOf('const gatherSeatings = async () => {');
@@ -12,7 +13,8 @@ const body = src.slice(from, src.indexOf('\n    };\n', from) + 7);
 const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'gatewayWatches', 'ownSeatings', 'gatewaySeatings', 'signGatewaySeating', 'toHex', 'round', 'schnorr',
   'keepSeating', 'fedRecords', 'addressBook', 'fetch', 'jsonUpTo', 'PEER_LISTING_BYTES', 'standingSeating', 'schnorrVerify',
   // 2.0's gatherSeatings also judges each epoch by the record in force then and floors the peg-ins (its own helpers, the real ones)
-  'seatingEpochAt', 'paidSeatsOf', 'provedPegInsOf', 'seatedFeesOf', 'seatingRecordFor', 'seatingRulesActive', 'seatingRulesEpochOf', 'seatedOfRecord', 'seatingNetwork'];
+  'seatingEpochAt', 'paidSeatsOf', 'provedPegInsOf', 'seatedFeesOf', 'seatingRecordFor', 'seatingRulesActive', 'seatingRulesEpochOf', 'seatedOfRecord', 'seatingNetwork',
+  'dialEntryOf'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)
 const makeGather = new Function(...NAMES, `${body}\nreturn gatherSeatings;`);
 export const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 export const fid = 'f0'.repeat(32);
@@ -54,7 +56,7 @@ export function world({ dServesTo, seatNames = ['S1', 'S2'], junkFrom = null, do
     s.pass = makeGather(async () => TIP, 144, watches, s.own, s.standing, signGatewaySeating, toHex,
       { pubkey: s.g.pubkey, identity: { secret: s.g.secret }, db: { prepare: () => ({ run: () => {} }) } }, schnorr, keep, fedRecords,
       { endpointOf: (e) => e.advert.endpoint }, fetchFor(s.g.name), jsonUpTo, 1 << 22, standingSeating, verify,
-      seatingEpochAt, paidSeatsOf, provedPegInsOf, seatedFeesOf, seatingRecordFor, seatingRulesActive, seatingRulesEpochOf, seatedOfRecord, () => 'regtest');
+      seatingEpochAt, paidSeatsOf, provedPegInsOf, seatedFeesOf, seatingRecordFor, seatingRulesActive, seatingRulesEpochOf, seatedOfRecord, () => 'regtest', dialEntryOf);
   };
   for (const s of seats) build(s);
   // a restart: the maps reloaded from the seat's database as server.js does at start (JSON.parse of the kept body)
