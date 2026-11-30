@@ -38,7 +38,8 @@ export class WithdrawPanel extends React.Component {
     const have = (s) => this.split ? `${props.fed ? `Federation ${props.fed}` : 'This federation'} holds ${s}` : `You have ${s}`;
     this.state = { usable: k > 0, invoice: '', chosen: null, chosenText: '', status: null,
       amount: k > 0
-        ? `${have(sats(k))}. Make an invoice in your own wallet for a little less (the Lightning fee comes off) and paste it here - the exact most is being read.`
+        // A SENTENCE THAT READS (kanban #3793, feedback #540: "...paste it here - the exact most is being read." was garbled)
+        ? `${have(sats(k))}. Make an invoice in your own wallet for a little less than that (the Lightning fee comes off) and paste it here. Checking the exact amount you can withdraw …`
         : 'You can withdraw up to … sat (checking). Make an invoice in your own wallet for any amount up to that and paste it here.' };
   }
   set(u) { if (!this.gone) this.setState(u); }
