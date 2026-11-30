@@ -9,10 +9,10 @@ import { buildLevel } from "../../src/sim/level.js";
 import { newWorld, stepWorld } from "../../src/sim/world.js";
 import { botInput, BOT_CONFIGS } from "../../src/sim/bot.js";
 import { resultOf, validateLog } from "../../src/sim/replay.js";
-import { fit, drawWorld, view, usd } from "./render.js";
+import { fit, drawWorld, view } from "./render.js";
 import { makeApi } from "./api.js";
 import { createEntry, entryOf } from "./entry.js";
-import { introModel, resultModel, entryLine, myBest, boardRows, fmtSats, fmtTime, usedOf, isFree } from "./screens.js";
+import { introModel, resultModel, entryLine, myBest, boardRows, fmtSats, fmtTime, usedOf, isFree, chartPrice } from "./screens.js";
 import { RULES, RULES_TITLE, hintText } from "./rules.js";
 import { makeAudio, snapWorld, worldEvents } from "./audio.js";
 import { makeClock, snapMovers, drawBetween } from "./frameloop.js";
@@ -238,10 +238,11 @@ function showIntro() {
   if (api && Date.now() - S.at > 5000) refresh().then(paintIntro).catch(() => {});
 }
 function paintPractice() {
-  const cs = DAY.candles, open = cs[0][1], lastC = cs[cs.length - 1][4], ch = (lastC - open) / open * 100, el = $("iPrice"); el.textContent = "";
+  // the chart's own day, as the run's price line says it (kanban #3793, feedback #518): no more "24 h", which read as today's live price
+  const p = chartPrice(DAY.candles), el = $("iPrice"); el.textContent = ""; if (!p) return;
   const bb = document.createElement("b"), sp = document.createElement("span"), sm = document.createElement("small");
-  bb.textContent = "BTC " + usd(lastC); sp.className = ch >= 0 ? "up" : "dn"; sp.textContent = (ch >= 0 ? "▲ " : "▼ ") + Math.abs(ch).toFixed(1) + "% in 24 h";
-  sm.textContent = "practice chart · " + (DAY.source || "Coinbase BTC-USD");
+  bb.textContent = "BTC " + p.usd; sp.className = p.up ? "up" : "dn"; sp.textContent = p.move + (p.day ? " on " + p.day : "");
+  sm.textContent = "practice chart" + (p.day ? " of " + p.day : "") + " · " + (DAY.source || "Coinbase BTC-USD");
   el.append(bb, sp, sm);
 }
 // the intro's board and counters live: read again every 15 s while the intro is open (#3251, owner 2026-11-22)
