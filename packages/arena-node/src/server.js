@@ -9238,11 +9238,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // cap: refusing past one would let fake grids of a hosted game crowd out the honest ones; bounding the count needs the chain's word (open on #1378)
     if (!game) return { ok: false, code: 404, why: 'this seat does not host that grid\'s game' };
     if (lastClose > Date.now() + EXPECTED_AHEAD_MS) return { ok: false, code: 409, why: `that grid's last round closes more than ${EXPECTED_AHEAD_MS / 3600000} h from now` };
+    const { seriesCutFrom: _cut, ...clean } = t; void _cut;
     const e = { game: game ? String(game.name) : toHex(t.gameId).slice(0, 16), gameId: toHex(t.gameId), series: id,
       firstWindowMs: Number(t.entryCloseMs - period), firstCloseMs: Number(t.entryCloseMs), lastCloseMs: lastClose, slots: count,
       committeeTimeMs: Number(t.committeeTimeMs), federation: t.federationId ? toHex(t.federationId) : '',
       // ITS CREATOR, whose signature over the series id was checked above: who a day marker of its publication is from (kanban #1168)
       creator: t.creatorPubkey instanceof Uint8Array ? toHex(t.creatorPubkey) : null,
+      // THE VERIFIED SIGNED LINE (kanban #4035): served at GET /series-template?id= before the series is held so a restarted duty
+      // poster that missed POST /expected can read and verify who posted a standing on-chain or mempool day marker
+      line: seriesLineOf(clean, encodeRoundContract),
       publication: { txid: toHex(Uint8Array.from(tx.txid).reverse()), height: null }, announcedAtMs: Date.now(),
       // THE COINS IT SPENDS: a later announcement of this grid that spends one of them is a fee raise of it (kanban #3740)
       inputs: tx.inputs.map((i) => `${toHex(Uint8Array.from(i.previousTxid).reverse())}:${i.previousVout}`) };
@@ -13621,9 +13625,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const want = String(url.searchParams.get('id') || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(want)) return text(res, 400, 'GET /series-template?id=<the series id, 64 hex>');
         const t = series.find((x) => { try { return toHex(seriesId(x)) === want; } catch { return false; } });
-        if (!t) return text(res, 404, 'this node holds no such series');
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', ...CORS });
-        return res.end(seriesLineOf(t, encodeRoundContract));
+        if (t) {
+          res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', ...CORS });
+          return res.end(seriesLineOf(t, encodeRoundContract));
+        }
+        // AN ANNOUNCED GRID'S LINE (kanban #4035): served before the series is held in `series` so a restarted duty poster can verify
+        // a standing on-chain or mempool day marker on its first pass
+        const a = announced.get(want);
+        if (a && typeof a.line === 'string' && a.lastCloseMs > Date.now()) {
+          res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', ...CORS });
+          return res.end(a.line);
+        }
+        return text(res, 404, 'this node holds no such series');
       }
       if (req.method === 'GET' && url.pathname === '/series') {
         const nowMs = round.now();
