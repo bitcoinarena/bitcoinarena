@@ -6866,9 +6866,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const fidHex = ctx.round && ctx.round.federationId ? ARENACLIENT.toHex(ctx.round.federationId) : '';
       const part = window.ARENA_WALLET_BALANCE && (window.ARENA_WALLET_BALANCE.parts || []).find((x) => x.federation === fidHex);
       const knownSat = part ? Number(part.sats) : null;
-      window.ARENA_WITHDRAW_SAID = { atMs: Date.now(), knownSat, exact: null };
+      // THE OTHER FEDERATIONS' MONEY, SAID BESIDE IT (kanban #3785, feedback #566: "You have 2,861 sat" while the wallet held 3,011 - the 150 sat
+      // in a second federation were left out without a word): a withdraw sends from this one federation, so the others are named with their sats
+      const fed = fidHex.slice(0, 8);
+      const others = ((window.ARENA_WALLET_BALANCE && window.ARENA_WALLET_BALANCE.parts) || [])
+        .filter((x) => x !== part && Number(x.sats) > 0 && !(fidHex && String(x.federation).slice(0, 16) === fidHex.slice(0, 16)))
+        .map((x) => ({ federation: String(x.federation).slice(0, 8), sats: Number(x.sats) }));
+      window.ARENA_WITHDRAW_SAID = { atMs: Date.now(), knownSat, others, exact: null };
       const lockClient = async () => { const wasm = await window.ARENA_LOCK_WASM(); await wasm.default(); return wasm.LockClient; };
-      window.ArenaWithdraw.open(panel, { knownSat,
+      window.ArenaWithdraw.open(panel, { knownSat, fed, others,
         readExact: async () => {
           // NO FEDERATION CHOSEN YET (kanban #2969, feedback #316): before a game or round is open the read failed as "All gateways failed to respond"
           if (!fidHex) throw Object.assign(new Error('No federation is chosen yet. Open a game first - your balance is read in the federation it plays in.'), { plain: true });
