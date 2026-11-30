@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A SEAT FILES A NAMED CLAIM'S OFFENCE (§5A.3 rows (a), (b), protocol 27, kanban #1044 B1, rulings #1131 4, #1135 2). The seat reads its federation's
+// A SEAT FILES A NAMED CLAIM'S OFFENCE (§5A.3 rows (a), (b), the Arena lock: protocol 40 since #3921, kanban #1044 B1, rulings #1131 4, #1135 2). The seat reads its federation's
 // signed sessions from the round's funding floor (session-export) and has the stake-lock tool read them offline (arena-claim-read); a claim of a lock
 // its own acked body claims, under another body, is filed against each named signer but itself (row a); a forfeit of a lock whose entry a named signer
 // signed as lost is filed against that signer (row b). The federation here is the tool's answers as it prints them; the round store is held in memory.
@@ -30,7 +30,7 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const seats = [1, 2, 3, 4, 5, 6, 7].map((n) => { const secret = b32(0x40 + n); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
 const committee = seats.map((s) => s.pubkey);
 const contract = {
-  protocolVersion: 27, networkId: NETWORK_ID_REGTEST, configHash: b32(0x43), censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, gameId: NEXTBLOCK_GAME_ID,
+  protocolVersion: 40, networkId: NETWORK_ID_REGTEST, configHash: b32(0x43), censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, gameId: NEXTBLOCK_GAME_ID,
   simCoreHash: b32(1), startTimeMs: 60500n, entryCloseMs: 2000n, objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT',
   federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: [], donationSetId: donationSetId(TEST_DONATION_SET_REGTEST.recipients), censusHeight: 900000,
   censusRoot: b32(2), committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 100000n, bondMinSats: 50000n, blockTicks: 600, exposureReference: 1000,
@@ -151,8 +151,8 @@ test('the funding floor is the federation\'s session count when the round comes 
   assert.deepEqual(await s.noteFundingFloor(RID, contract), [FID]);
   assert.deepEqual(await s.noteFundingFloor(RID, contract), []);
   assert.deepEqual([kept.get(FID), asked.filter((a) => a[0] === 'count').length], [7, 1]);
-  // a round below protocol 27 keeps none
-  assert.deepEqual(await s.noteFundingFloor(RID, { ...contract, protocolVersion: 26 }), []);
+  // a round below the Arena lock's version 40 keeps none (kanban #3921: 27..39 lock stock LNv2 as on 1.9)
+  assert.deepEqual(await s.noteFundingFloor(RID, { ...contract, protocolVersion: 39 }), []);
 });
 
 test('a seat\'s judge holds a filed row (b) on its own reading of the proof\'s sessions, and cannot say without a claim reader', async () => {
