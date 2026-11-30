@@ -3,6 +3,7 @@
 // CONTRIBUTION AGREEMENTS (spec §27A.4.2, kanban #1346): the records and the reader of his vested share.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { taggedHash, toHex } from '../src/hash.js';
 import {
   MILESTONES, REFERENCE_AGREEMENT, RETENTION_BLOCKS, T4_WINDOW_BLOCKS, agreementStands,
@@ -11,7 +12,8 @@ import {
   baseVestedBps, contributionShare, contributionShares, factsFromSeasonRounds, contributionScaleOf,
 } from '../src/contribution.js';
 
-const key33 = (i) => Uint8Array.of(0x02, ...taggedHash('TEST/c-rk', Uint8Array.of(i)));
+// a real curve point: a donation recipient key is one since #1675 (434e94378), a 0x02 prefix on any 32 bytes is not
+const key33 = (i) => secp256k1.getPublicKey(taggedHash('TEST/c-rk', Uint8Array.of(i)), true);
 const k32 = (s, i) => taggedHash(`TEST/${s}`, Uint8Array.of(i));
 const k33 = (s, i) => Uint8Array.of(0x03, ...k32(s, i));
 const SITE = [k33('site', 1), k33('site', 2)], PROJECT = k33('project', 0);
