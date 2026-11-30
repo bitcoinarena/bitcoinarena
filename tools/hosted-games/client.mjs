@@ -27,12 +27,12 @@ const b64 = (hex) => Buffer.from(hex, 'hex').toString('base64');
  * The libraries every hosted client of this file loads first, in order. THE CLIENT LIBRARY AND THE CURVE ARE THE GAMES' OWN FROZEN COPIES
  * (kanban #3980 ruling 12099 (4): "the app carries, as its own assets, the exact files of every library it uses ... pinned by hash in the
  * app's own repository; a rebuild of the frontend bundle or of the node does not touch them and does not move the game's manifest id"):
- * lib/ holds the page bundle and the curve as built at 2.0 commit c504cbddd + kanban #3981, pinned here by hash. Taking a newer library is
+ * lib/ holds the page bundle and the curve as built at 2.0 commit c504cbddd with kanban #3981's changes (its signed-result reader among them), pinned here by hash. Taking a newer library is
  * copying it there and moving these hashes - a new client, a new game version, on purpose.
  */
 export const LIBS = Object.freeze([
   ['curve', 'tools/hosted-games/lib/arena-curve.js', 'd8832a9024b75d11e24016d15629b8b4f344977cabc9829a9ee51a24aaab3f61'],
-  ['client', 'tools/hosted-games/lib/arena-client.js', 'cfbb59a01a8bb1d16ed259bb91251ea78db2e87ec902f301ff3107521109d04a'],
+  ['client', 'tools/hosted-games/lib/arena-client.js', '74049eb0a8c990cd1ce7486791fceb17d7e8f34b64583913af1ef0f8d6ccf9e0'],
   ['hosted', 'tools/hosted-games/hosted.js', null]]);
 
 const STYLE = `:root{color-scheme:dark;--bg:#0b0e13;--panel:#141922;--line:#2a3242;--dim:#8b95a5;--btc:#f7931a;--win:#2fd38a;--loss:#ff5d5d;--draw:#9aa7ff}
