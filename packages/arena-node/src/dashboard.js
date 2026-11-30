@@ -33,7 +33,15 @@ export function dashboardData(round, { nowMs = Date.now(), roundsShown = 200, po
   const db = round.db;
   // WHAT EACH ROUND PAID THE PROTOCOL RESERVES: its rows under a federation's reserve key, as kept here
   const reserveKeyHexes = (reserveKeys || []).map((k) => String(k).toLowerCase());
-  const reserveRowsOf = reserveKeyHexes.length ? db.prepare(`SELECT amount_msat FROM donation_outputs WHERE round_id = ? AND recipient_pk IN (${reserveKeyHexes.map(() => '?').join(', ')})`) : null;
+  // READ ONCE, SUMMED PER ROUND (kanban #4049, measured on a copy of seat 7's store): asked per round, each ask walked every row of the reserve
+  // keys (the index is by key, not by round) - 2,363 rounds x ~4,750 rows, ~0.9 s of every read, on the loop
+  let reserveByRound = null;
+  if (reserveKeyHexes.length) {
+    reserveByRound = new Map();
+    for (const x of db.prepare(`SELECT round_id, amount_msat FROM donation_outputs WHERE recipient_pk IN (${reserveKeyHexes.map(() => '?').join(', ')})`).all(...reserveKeyHexes)) {
+      const k = hex(x.round_id); reserveByRound.set(k, (reserveByRound.get(k) || 0n) + BigInt(x.amount_msat));
+    }
+  }
   const me = hex(round.pubkey);
   const first = db.prepare('SELECT MIN(opened_ms) AS t FROM rounds').get();
   // THE ROUNDS WITH ENTRIES, newest first: the only rounds a fee can come from
@@ -90,7 +98,7 @@ export function dashboardData(round, { nowMs = Date.now(), roundsShown = 200, po
       stakeMsat: String(contract.stakeMsat), entries: r.n, checked: mine.length,
       settlement: s ? { state: s.state, madeMs: Number(s.made_ms), why: String(s.why || '').slice(0, 160) } : null,
       earned: s && s.state === 'ACCEPTED', gameVerifyMsat: String(gameVerify), settlementMsat: String(settlement), guardianMsat: String(guardian),
-      reservesMsat: reserveRowsOf ? String(reserveRowsOf.all(r.round_id, ...reserveKeyHexes).reduce((t, x) => t + BigInt(x.amount_msat), 0n)) : null });
+      reservesMsat: reserveByRound ? String(reserveByRound.get(hex(r.round_id)) || 0n) : null });
   }
   const checked = rounds.filter((r) => r.checked > 0);
   // TOTALS FOR THE DAY, THE MONTH, THE YEAR (UTC), earned only
@@ -189,6 +197,62 @@ export function dashboardData(round, { nowMs = Date.now(), roundsShown = 200, po
     devClient: devClient || null,
     devClients: devClients || null,
   };
+}
+
+// THE POOLS KEPT, AND READ OFF THE LOOP (kanban #4049, measured 2026-11-30): every GET /dashboard.json asked the census committees of
+// every paying round this seat signed a result in - on seat 7 ~2,360 rounds, each a census derivation past the roster's bounded caches -
+// and held the loop 7-18 s per call (6.4-18.5 s, 76 calls in 7 h: the owner page reads it every 5 min); on a copy of its store 95 % of
+// the handler was dashboardPools -> committeeFor -> censusFor. A round's committees cannot change once drawn (its census root is in the
+// contract, its seed is the beacon's, its seating is certified), so a drawn answer is kept per round; one that is not drawn yet (no
+// chain view, no beacon) is never kept and is asked again on the next read, as before. The answer bytes are the same.
+// A ROUND'S GUARDIAN POOL IS NOT FIXED (§23A.6: a draining predecessor's guardians are paid until its record closes; the seated ones are the
+// record store's), so it is asked on every read, from the part of the census it reads, kept with the committees.
+// `poolsOf(rid, contract)` -> { pools, final, ...kept }; `fresh(rid, contract, kept)` -> the pools of a kept round on this read.
+export function keptPools(poolsOf, { fresh = (rid, contract, got) => got.pools, max = 50000 } = {}) {
+  const kept = new Map();
+  const poolsFor = (rid, contract) => {
+    const k = hex(rid);
+    const had = kept.get(k);
+    if (had) return fresh(rid, contract, had);
+    const got = poolsOf(rid, contract);
+    if (!got) return null;
+    if (got.final) { kept.set(k, got); if (kept.size > max) kept.delete(kept.keys().next().value); }
+    return got.pools;
+  };
+  poolsFor.has = (rid) => kept.has(hex(rid));
+  poolsFor.size = () => kept.size;
+  return poolsFor;
+}
+
+// THE ROUNDS WHOSE POOLS dashboardData ASKS: a paying round with entries, its contract naming nodes, in which this seat signed a result -
+// ordered by what their census is read from (network, height, series), so the roster's bounded census cache serves neighbours in a row
+export function poolRounds(round) {
+  const db = round.db;
+  const mine = new Set(db.prepare('SELECT DISTINCT round_id FROM results WHERE node_pubkey = ?').all(Buffer.from(round.pubkey)).map((x) => hex(x.round_id)));
+  const out = [];
+  for (const r of db.prepare('SELECT r.round_id, r.contract FROM rounds r WHERE r.round_id IN (SELECT DISTINCT round_id FROM entries)').all()) {
+    if (!mine.has(hex(r.round_id))) continue;
+    let contract;
+    try { contract = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
+    if (!(contract.stakeMsat > 0n) || !Array.isArray(contract.nodes)) continue;
+    const series = contract.seriesId instanceof Uint8Array ? hex(contract.seriesId) : '';
+    out.push({ rid: new Uint8Array(r.round_id), contract, key: `${contract.networkId ? hex(contract.networkId) : ''}:${String(contract.censusHeight).padStart(12, '0')}:${series}` });
+  }
+  return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+// EVERY POOL NOT KEPT YET, ASKED IN SLICES OF AT MOST `sliceMs` ON THE LOOP (one census derivation is the smallest step), yielding between
+// slices so the seat's other doors and timers run; `poolsFor` a keptPools. Resolves with how many it asked.
+export async function warmPools(round, poolsFor, { sliceMs = 25 } = {}) {
+  let asked = 0;
+  let t0 = performance.now();
+  for (const { rid, contract } of poolRounds(round)) {
+    if (poolsFor.has(rid)) continue;
+    try { poolsFor(rid, contract); } catch { /* dashboardData falls back to the contract's own nodes, as before */ }
+    asked++;
+    if (performance.now() - t0 >= sliceMs) { await new Promise((r) => setImmediate(r)); t0 = performance.now(); }
+  }
+  return asked;
 }
 
 /** The page: one HTML document that reads /dashboard.json and hands it to the React dashboard beside it (/dashboard/react.js, kanban #564: no fall backs). */
