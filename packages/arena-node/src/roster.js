@@ -676,8 +676,10 @@ export class Roster {
    * federation among the ones they guard (one node is one guardian, §23A.2), by node key. None named: an empty list, and
    * the fee table keeps its two pools.
    */
-  guardiansFor(roundIdBytes) {
-    const census = this.censusFor(roundIdBytes);
+  // `census`: the part of this round's census the pool reads (its entries advertising a federation), kept by a caller that asked it before
+  // (the dashboard, kanban #4049) - the census is fixed per round, the seated and draining guardians are read here on every ask
+  guardiansFor(roundIdBytes, { census: given = null } = {}) {
+    const census = given || this.censusFor(roundIdBytes);
     if (!census.ok) return census;
     const contract = this.#held(roundIdBytes);
     const fid = toHex(contract.federationId);
