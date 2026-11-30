@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bitcoin Arena: bug bounty, Season 3 (ends 29 Nov 2026)</title>
-<meta name="description" content="The Bitcoin Arena bug bounty ends on 29 November 2026 at 23:59 UTC. The Season 3 rules until then, and the log of every payout.">
-<meta property="og:title" content="Bitcoin Arena: bug bounty, Season 3 (ends 29 Nov 2026)">
-<meta property="og:description" content="The Bitcoin Arena bug bounty ends on 29 November 2026 at 23:59 UTC. The rules until then, and the log of every payout.">
+<title>Bitcoin Arena: the bug bounty has ended</title>
+<meta name="description" content="The Bitcoin Arena bug bounty ended on 29 November 2026 at 23:59:59 UTC. There is no Season 4 and no new rewards. Feedback is still welcome. The log of every payout.">
+<meta property="og:title" content="Bitcoin Arena: the bug bounty has ended">
+<meta property="og:description" content="The Bitcoin Arena bug bounty ended on 29 November 2026 at 23:59:59 UTC. No Season 4, no new rewards; feedback is still welcome.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://bitcoinarena.io/bounty/">
 <meta property="og:image" content="https://testnet.bitcoinarena.io/arena-og.png">
@@ -29,7 +29,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
 <script>/* kanban #3895: THE BUG BOUNTY ENDS (the owner 2026-11-27): 2026-11-29 23:59:59 UTC. Before it the page is the bounty as it ran; from then
    on the same address says it has ended and shows no reward table, no node bounty, no bonus and no claim step (html.bounty-ended) */
 window.ARENA_BOUNTY_END_MS = Date.parse('2026-11-29T23:59:59Z');
-if (Date.now() > window.ARENA_BOUNTY_END_MS) document.documentElement.classList.add('bounty-ended');</script>
+/* kanban #4042 (the owner 2026-11-30: no Season 4): the ended state always, whatever the viewer's clock says */
+document.documentElement.classList.add('bounty-ended');</script>
 <style>
   :root { --bg: #0d1117; --panel: #161b22; --line: #30363d; --text: #e6edf3; --dim: #8b949e; --btc: #f7931a; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; padding: 32px 16px 56px; }
@@ -124,10 +125,10 @@ function arenaPotBanner(s) {
 <main>
   <div class="end-note bounty-live" id="bounty-ends" role="status"><p>The Bitcoin Arena bug bounty ends on Sunday, 29 November 2026 at 23:59 UTC.</p><p>Reports sent before then are reviewed and rewarded under the current rules. After that, feedback is still welcome but no longer earns sats.</p></div>
   <section class="hero bounty-over" id="bounty-ended">
-    <div class="tag">Bug bounty &middot; ended</div>
+    <div class="tag">Bug bounty &middot; ended &middot; no Season 4</div>
     <h1>The bug bounty has ended.</h1>
-    <p class="lead">The Bitcoin Arena bug bounty ended on 29 November 2026. Thank you to everyone who tested and reported.</p>
-    <p class="when">Feedback is still welcome, but no longer earns sats. Use the Feedback function at the bottom of the game page.</p>
+    <p class="lead">The Bitcoin Arena bug bounty ended on 29 November 2026 at 23:59:59 UTC. There will be no Season 4 and no new rewards.</p>
+    <p class="when">Feedback is still welcome, without rewards: use the Feedback function at the bottom of the game page. Thank you to everyone who tested and reported.</p>
     <a class="go" href="https://testnet.bitcoinarena.io/">Play a round</a>
   </section>
   <div class="bounty-live">
@@ -143,7 +144,7 @@ function arenaPotBanner(s) {
 
 <script>/* kanban #3342: the countdown to the end of Season 3 (2026-11-29 17:00 UTC; the faucet's nextSeasonMs when it answers) */
 (function () { var el = document.getElementById('season-ends'); if (!el) return; var end = Date.parse(el.getAttribute('data-end')), t = null;
-  function draw() { var left = end - Date.now(); if (!(left > 0)) { el.textContent = 'The bug bounty has ended (29 Nov 2026, 23:59 UTC).'; document.documentElement.classList.add('bounty-ended'); if (t) clearInterval(t); return; }
+  function draw() { var left = end - Date.now(); if (!(left > 0)) { el.textContent = 'The bug bounty has ended (29 Nov 2026, 23:59:59 UTC).'; document.documentElement.classList.add('bounty-ended'); if (t) clearInterval(t); return; }
     var m = Math.floor(left / 60000), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mi = m % 60;
     el.textContent = 'Ends in ' + (d ? d + ' d ' + h + ' h' : h ? h + ' h ' + mi + ' min' : Math.max(1, mi) + ' min') + ' (29 Nov 2026, 23:59 UTC)'; }
   window.arenaSeasonEnd = function () { /* kanban #3895: the end is the bounty's (2026-11-29 23:59:59 UTC), not the faucet's season boundary */ };
