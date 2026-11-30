@@ -41,6 +41,7 @@
 // One scope with the rest of the page bundle (tools/bundle.js): every top-level name here starts with handoff/HANDOFF or confirm/CONFIRM.
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
 import { hostingOriginOf } from '../../arena-protocol/src/hosting-origin.js';
 import { checkHostingReady } from '../../arena-protocol/src/hosting.js';
 import { provenKeyAt } from './seat-identity.js';
@@ -59,6 +60,17 @@ export const HANDOFF_FRAGMENT = 'arena-handoff';
 /** Where the page keeps its handoff records (its own origin's storage; no secret in them). */
 export const HANDOFF_STORE_KEY = 'arena.handoff.v1';
 const HANDOFF_KEEP = 16;
+
+/**
+ * WHETHER A GAME'S ENTRY IS CHOSEN IN THE GAME (kanban #3981; #3978 ruling 12083 (3), ruling 12093): a head-to-head game's entry carries the
+ * commit of a move made in the game (§17A), a market's the side picked in it (§0A.7a) - so the page hands the player over "looking" (no entry
+ * yet) and makes the entry on the hosted client's stake request. Read from the game's signed manifest - its result type - never from its
+ * category, which is a label and never a rule. Any other game is entered here before the handoff (§25B.4).
+ */
+export function handoffEntersInGame(manifest) {
+  const t = manifest && Number(manifest.resultType);
+  return t === RESULT_TYPE.HEAD_TO_HEAD || t === RESULT_TYPE.ATTESTED;
+}
 
 /** Whether a round (its contract, or its protocol version) is hosted by its nodes: protocol 40 or later (kanban #3921, §25B). */
 export function handoffHostedRound(contractOrVersion) {
@@ -404,7 +416,10 @@ export async function handoffSignedResult({ roundId, entryId, committee, verify,
         const id = resultId(res);
         let ok = false; try { ok = verify(signature, id, res.nodePubkey) === true; } catch { ok = false; }
         if (!ok) continue;
-        const k = toHex(id);
+        // ONE RESULT, SIGNED BY MANY (kanban #3981, measured on dn3981: a hosted RPS win read "signed by 1 of the 5 nodes" while all seven had
+        // signed it): each node's record names its own key, so its result id is its own - the records are grouped by what they say, the
+        // result with no node key, and each signature is checked over its own record's id
+        const k = toHex(resultId({ ...res, nodePubkey: new Uint8Array(32) }));
         const g = byId.get(k) || { outcome: res.outcome, score: res.score, signers: new Set() };
         g.signers.add(node); byId.set(k, g);
       }
@@ -581,7 +596,8 @@ export const CONFIRM_PRICE_SCALE = 100000;
 const OPTIONAL = Symbol('optional');
 const optional = (check) => Object.assign((x) => check(x), { [OPTIONAL]: true });
 const CONFIRM_FIELDS = Object.freeze({
-  stake: { game: (x) => !!handoffHex(x, 32), stake: confirmPositive, session: (x) => !!handoffHex(x, 32),
+  // a free round's stake is 0 (kanban #3981): its entry is still the page's to make - the player's key, the identity, the seats
+  stake: { game: (x) => !!handoffHex(x, 32), stake: (x) => Number.isSafeInteger(x) && x >= 0, session: (x) => !!handoffHex(x, 32),
     commit: optional((x) => typeof x === 'string' && /^[0-9a-fA-F]{64}$/.test(x)),
     pick: optional((x) => Number.isSafeInteger(x) && x >= 0 && x < 256) },
   order: { side: (x) => x === 0 || x === 1, price: (x) => Number.isInteger(x) && x >= 1 && x < CONFIRM_PRICE_SCALE, size: confirmPositive,
@@ -656,7 +672,8 @@ export function confirmWords(request, { title = 'this game', outcomes = [], feeB
     return `${title} asks to place an order in round ${request.round.slice(0, 8)}: buy ${side}, ${request.size.toLocaleString('en-US')} shares at a price of at most ${price}, ${until}.\nThe most you can lose: ${sat(confirmOrderMost({ size: request.size, price: request.price, feeBps }))}.`;
   }
   if (request.kind === 'stake') {
-    const head = `${title} asks to enter round ${request.round.slice(0, 8)} with a stake of ${sat(request.stake)} from your wallet.`;
+    const head = request.stake > 0 ? `${title} asks to enter round ${request.round.slice(0, 8)} with a stake of ${sat(request.stake)} from your wallet.`
+      : `${title} asks to enter round ${request.round.slice(0, 8)}, a free round: nothing is staked.`;
     // A PICK IS NOT HIDDEN (ruling 12093): the page names it in its own words, the outcome's label from the game's signed terms
     if (request.pick !== undefined) return `${head}\nYour pick: ${outcomes[request.pick] !== undefined ? outcomes[request.pick] : `outcome ${request.pick}`}.`;
     if (request.commit !== undefined) return `${head}\nYour choice was made in the game and is not shown here.`;

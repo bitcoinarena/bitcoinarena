@@ -51668,6 +51668,7 @@ function provisionallyFinal(signedBy, { committee, needed = RESULTS_FOR_FINAL } 
 
 
 
+
 const HANDOFF_VERSION = 1;
 /** How long the notice stands before the page navigates (§25B.1: at least 2 seconds, skippable after that). */
 const HANDOFF_NOTICE_MS = 2000;
@@ -51681,6 +51682,17 @@ const HANDOFF_FRAGMENT = 'arena-handoff';
 /** Where the page keeps its handoff records (its own origin's storage; no secret in them). */
 const HANDOFF_STORE_KEY = 'arena.handoff.v1';
 const HANDOFF_KEEP = 16;
+
+/**
+ * WHETHER A GAME'S ENTRY IS CHOSEN IN THE GAME (kanban #3981; #3978 ruling 12083 (3), ruling 12093): a head-to-head game's entry carries the
+ * commit of a move made in the game (§17A), a market's the side picked in it (§0A.7a) - so the page hands the player over "looking" (no entry
+ * yet) and makes the entry on the hosted client's stake request. Read from the game's signed manifest - its result type - never from its
+ * category, which is a label and never a rule. Any other game is entered here before the handoff (§25B.4).
+ */
+function handoffEntersInGame(manifest) {
+  const t = manifest && Number(manifest.resultType);
+  return t === RESULT_TYPE.HEAD_TO_HEAD || t === RESULT_TYPE.ATTESTED;
+}
 
 /** Whether a round (its contract, or its protocol version) is hosted by its nodes: protocol 40 or later (kanban #3921, §25B). */
 function handoffHostedRound(contractOrVersion) {
@@ -52026,7 +52038,10 @@ async function handoffSignedResult({ roundId, entryId, committee, verify, fetche
         const id = resultId(res);
         let ok = false; try { ok = verify(signature, id, res.nodePubkey) === true; } catch { ok = false; }
         if (!ok) continue;
-        const k = toHex(id);
+        // ONE RESULT, SIGNED BY MANY (kanban #3981, measured on dn3981: a hosted RPS win read "signed by 1 of the 5 nodes" while all seven had
+        // signed it): each node's record names its own key, so its result id is its own - the records are grouped by what they say, the
+        // result with no node key, and each signature is checked over its own record's id
+        const k = toHex(resultId({ ...res, nodePubkey: new Uint8Array(32) }));
         const g = byId.get(k) || { outcome: res.outcome, score: res.score, signers: new Set() };
         g.signers.add(node); byId.set(k, g);
       }
@@ -52203,7 +52218,8 @@ const CONFIRM_PRICE_SCALE = 100000;
 const OPTIONAL = Symbol('optional');
 const optional = (check) => Object.assign((x) => check(x), { [OPTIONAL]: true });
 const CONFIRM_FIELDS = Object.freeze({
-  stake: { game: (x) => !!handoffHex(x, 32), stake: confirmPositive, session: (x) => !!handoffHex(x, 32),
+  // a free round's stake is 0 (kanban #3981): its entry is still the page's to make - the player's key, the identity, the seats
+  stake: { game: (x) => !!handoffHex(x, 32), stake: (x) => Number.isSafeInteger(x) && x >= 0, session: (x) => !!handoffHex(x, 32),
     commit: optional((x) => typeof x === 'string' && /^[0-9a-fA-F]{64}$/.test(x)),
     pick: optional((x) => Number.isSafeInteger(x) && x >= 0 && x < 256) },
   order: { side: (x) => x === 0 || x === 1, price: (x) => Number.isInteger(x) && x >= 1 && x < CONFIRM_PRICE_SCALE, size: confirmPositive,
@@ -52278,7 +52294,8 @@ function confirmWords(request, { title = 'this game', outcomes = [], feeBps = 10
     return `${title} asks to place an order in round ${request.round.slice(0, 8)}: buy ${side}, ${request.size.toLocaleString('en-US')} shares at a price of at most ${price}, ${until}.\nThe most you can lose: ${sat(confirmOrderMost({ size: request.size, price: request.price, feeBps }))}.`;
   }
   if (request.kind === 'stake') {
-    const head = `${title} asks to enter round ${request.round.slice(0, 8)} with a stake of ${sat(request.stake)} from your wallet.`;
+    const head = request.stake > 0 ? `${title} asks to enter round ${request.round.slice(0, 8)} with a stake of ${sat(request.stake)} from your wallet.`
+      : `${title} asks to enter round ${request.round.slice(0, 8)}, a free round: nothing is staked.`;
     // A PICK IS NOT HIDDEN (ruling 12093): the page names it in its own words, the outcome's label from the game's signed terms
     if (request.pick !== undefined) return `${head}\nYour pick: ${outcomes[request.pick] !== undefined ? outcomes[request.pick] : `outcome ${request.pick}`}.`;
     if (request.commit !== undefined) return `${head}\nYour choice was made in the game and is not shown here.`;
@@ -52410,6 +52427,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins, provenHostingOrigins: provenHostingOrigins,
          handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
          HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffWayBack: handoffWayBack, handoffSessionSecret: handoffSessionSecret, handoffSessionPkcs8: handoffSessionPkcs8, HANDOFF_SESSION_TAG: HANDOFF_SESSION_TAG, handoffReturnedVia: handoffReturnedVia, handoffRecordToResume: handoffRecordToResume, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,
+         handoffEntersInGame: handoffEntersInGame,
          ecashTransferStep: ecashTransferStep, readEcashTransfer: readEcashTransfer, moveEcashTransfer: moveEcashTransfer, ecashTransferMsatInFlight: ecashTransferMsatInFlight, ecashFaceValue: ecashFaceValue,
          sendKeptEcash: sendKeptEcash, recoverEcashIntent: recoverEcashIntent, receiveKeptEcash: receiveKeptEcash, advanceEcashExchange: advanceEcashExchange, exchangeEcashInto: exchangeEcashInto, resumeEcashExchanges: resumeEcashExchanges,
          ECASH_PENDING_PREFIX: ECASH_PENDING_PREFIX, ECASH_EXCHANGE_PREFIX: ECASH_EXCHANGE_PREFIX, ECASH_TRANSFER_STATES: ECASH_TRANSFER_STATES,
