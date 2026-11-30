@@ -43,7 +43,7 @@ const ROUND = { networkId: b32(0x4e), configHash: b32(0x43), censusConfirmations
   federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: [], donationSetId: b32(0xd0), censusHeight: 900000, censusRoot: b32(2),
   committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 100000n, bondMinSats: 50000n, blockTicks: 9000,
   exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1,
-  rankNumerator: 3, rankDenominator: 4, nodes: SEATS, protocolVersion: 27 };
+  rankNumerator: 3, rankDenominator: 4, nodes: SEATS, protocolVersion: 40 };   // kanban #3921: auditors and the Arena lock are 2.0's version 40; 27..39 run as on 1.9
 const seatKeys = (extra = []) => new Set([...SEATS, ...extra].map((k) => toHex(refundKeyOf(k))));
 const donationKeys = new Set([toHex(NET_KEY)]);
 
