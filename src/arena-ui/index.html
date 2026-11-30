@@ -9742,10 +9742,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const ARRIVING_KEY = 'arena.arriving';
       const arrivingAll = () => { try { return JSON.parse(vault().getItem(ARRIVING_KEY) || '{}') || {}; } catch { return {}; } };
       const arrivingPut = (all) => { try { vault().setItem(ARRIVING_KEY, JSON.stringify(all)); } catch { /* this page only */ } };
+      // THE SAME REASON AGAIN KEEPS ITS TIMES (kanban #3779, feedback #508: "100 arriving - merging in 100 sat from this browser's other tab - expected by
+      // 19:56 UTC" at 19:55Z, twenty minutes after the Move, the ETA moving on with every merge pass): a reason noted again while the money it named is
+      // still seen arriving (`sats`, set by ARENA_ARRIVING_LINE, dropped once it landed) keeps its "since" and its ETA - past it, the line says late
       window.ARENA_NOTE_ARRIVING = (fedHex, why, etaMs) => {
-        const all = arrivingAll(); const f = String(fedHex).toLowerCase().slice(0, 16);
-        all[f] = { why: String(why).slice(0, 160), sinceMs: Date.now(), etaMs: Date.now() + Math.max(5000, Number(etaMs) || 30000) };
+        const all = arrivingAll(); const f = String(fedHex).toLowerCase().slice(0, 16); const w = String(why).slice(0, 160);
+        const was = all[f];
+        if (was && was.why === w && Number(was.sats) > 0) return;
+        all[f] = { why: w, sinceMs: Date.now(), etaMs: Date.now() + Math.max(5000, Number(etaMs) || 30000) };
         arrivingPut(all);
+      };
+      // A KEPT MERGE COPY, NOTED ONLY WHEN THIS PASS RECEIVES IT (kanban #3779): one another receive holds (its claim, receivingAtMs, under
+      // ECASH_RECEIVE_CLAIM_MS = 5 min) is received by nothing here - it was noted all the same, on every pass, and said "merging in" for good
+      window.ARENA_NOTE_MERGE_ARRIVING = (fedHex, rec) => {
+        if (!rec || rec.state !== 'kept') return false;
+        if (rec.receivingAtMs && Date.now() - Number(rec.receivingAtMs) < 300000) return false;
+        window.ARENA_NOTE_ARRIVING(fedHex, 'merging in ' + Math.round(Number(rec.msat) / 1000).toLocaleString('en-US') + ' sat from ' + (/another tab/.test(String(rec.from)) ? 'this browser\'s other tab' : 'your other wallet ' + String(rec.from).slice(0, 8)), 30000);
+        return true;
       };
       // the balance's parts as read: a record kept while its federation is issuing, made for one that issues for no reason this page noted,
       // dropped once it has landed. Answers one line for the wallet screen (empty when nothing arrives)
@@ -9975,7 +9988,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               if (rec.to && rec.to !== cur.slice(0, 16) && Date.now() - Number(rec.at || 0) < 120000) continue;
               let before = null; try { before = BigInt(await main.balanceMsat()); } catch { before = null; }
               // EACH KEPT COPY ON ITS OWN: one the federation does not take (or a receive that throws) no longer stops the others, and is named
-              if (window.ARENA_NOTE_ARRIVING) window.ARENA_NOTE_ARRIVING(fedHex, 'merging in ' + Math.round(Number(rec.msat) / 1000).toLocaleString('en-US') + ' sat from ' + (/another tab/.test(String(rec.from)) ? 'this browser\'s other tab' : 'your other wallet ' + String(rec.from).slice(0, 8)), 30000);
+              if (window.ARENA_NOTE_MERGE_ARRIVING) window.ARENA_NOTE_MERGE_ARRIVING(fedHex, rec);   // kanban #3779: not for a copy another receive holds
               const step = (x) => { try { if (window.ARENA_TX_STEP) window.ARENA_TX_STEP(x); } catch { /* not kept */ } };
               const recvAt = performance.now();
               step('-> merge receive ' + Math.round(Number(rec.msat) / 1000) + ' sat');
