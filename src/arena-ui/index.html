@@ -1928,7 +1928,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_BOUNTY_END_MS = Date.parse('2026-11-29T23:59:59Z');
     const bountyEnded = () => Date.now() > window.ARENA_BOUNTY_END_MS;
     const bountyForm = () => window.ARENA_BOUNTY_ON === true && !bountyEnded();
-    const BOUNTY_ENDED_SAYS = 'The Bitcoin Arena bug bounty ended on 29 November 2026. Feedback is still welcome, but no longer earns sats.';
+    const BOUNTY_ENDED_SAYS = 'The Bitcoin Arena bug bounty ended on 29 November 2026 at 23:59:59 UTC. There will be no Season 4 and no new rewards. Feedback is still welcome, without rewards.';   // kanban #4042
     const BOUNTY_ENDS_SAYS = 'The bug bounty ends on 29 Nov 2026, 23:59 UTC.';
     // THE BOUNTY'S RULES, SAID WHEREVER IT IS ON (the owner 2026-11-07: "nach severity gezahlt ... nur fuer ernstgemeinte submissions ... Duplikate werden nicht gezaehlt ...
     // das dev team sich jede submission erst ansieht")
