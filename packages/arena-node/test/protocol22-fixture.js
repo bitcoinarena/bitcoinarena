@@ -5,7 +5,7 @@
 // key by their own DKGs) and an eighth daemon that is no seat of the round and the one node that may audit it; a winner with a secret
 // of its own; and the money the round owes, from the rules alone.
 import assert from 'node:assert/strict';
-import { schnorr } from '@noble/curves/secp256k1.js';
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { lockRound } from './lock-round-fixture.js';
 import { CLOCK } from './block-clock.js';
 import { assumeAssigned } from './assignment.js';
@@ -28,7 +28,8 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 
 export const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;   // the protocol devs: dev a 6667, dev b 3333
 export const ROUND = { protocolVersion: AUDITOR_VERSION, donationSetId: donationSetId(NETWORK) };
-export const WEBSITE = Uint8Array.from([0x02, ...sha256(new TextEncoder().encode('the website that brought the winner'))]);
+// a real curve point: an entry's website payout key is one since 3d84c2ca5 (kanban #1489 wf1489-settle-2); 0x02 on any 32 bytes is not
+export const WEBSITE = secp256k1.getPublicKey(sha256(new TextEncoder().encode('the website that brought the winner')), true);
 export const key = (o) => `${toHex(o.txid)}:${o.outIdx}`;
 export const str = (x) => (typeof x === 'bigint' ? String(x) : x);
 
