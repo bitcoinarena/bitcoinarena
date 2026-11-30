@@ -9709,6 +9709,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           }
         }
         if (!c || typeof c.sendAllEcash !== 'function') return reply({ ok: false, why: 'that tab has no wallet open in federation ' + m.fed.slice(0, 8) + ' and no invite to open one' });
+        // A HANDOVER IS COUNTED, BEFORE AND AFTER (kanban #3807, feedback #591): this tab's ARENA_SUM_BALANCES reads each wallet and writes its
+        // remembered balance (arena.wallet.known.<fed>.<phrase>) after an await - a sum that read 2,811 sat in 337ae01a before this send wrote them back
+        // after the line below removed them, and the asking tab counted the same sats twice (its own wallet's 2,678 + 2,811 "merging"). A sum
+        // whose read overlapped a handover reads again, and writes nothing it read before one
+        const handoverMark = () => { window.ARENA_HANDOVER_GEN = (window.ARENA_HANDOVER_GEN || 0) + 1; };
+        handoverMark();
         try {
           // KEPT BEFORE IT LEAVES THE WALLET (kanban #1149): the record first, the send tagged with it, the string written after
           const L = vault();
@@ -9717,10 +9723,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (!sent.sent) return reply(sent.nothing ? { ok: true, msat: '0' } : { ok: false, why: 'that tab could not send its notes: ' + sent.why });
           if (sent.memoryOnly) return reply({ ok: false, why: 'that tab could not keep its notes: ' + sent.why });
           L.removeItem('arena.wallet.known.' + m.fed.slice(0, 16) + '.' + cur.slice(0, 16));
+          handoverMark();   // in the same step as the removal: no sum's write can fall between them
           console.log('[arena] handed ' + sent.msat + ' msat in federation ' + m.fed.slice(0, 8) + ' over to this browser\'s other tab');
           reply({ ok: true, msat: String(sent.msat) });
           if (window.ARENA_SUM_BALANCES) window.ARENA_SUM_BALANCES();
         } catch (e) { reply({ ok: false, why: 'that tab could not send its notes: ' + (e && e.message ? e.message : e) }); }
+        finally { handoverMark(); }
       });
       window.ARENA_ASK_HANDOVER = (phrase16, fed, to16, ms = 45000) => new Promise((done) => {
         if (!handover) { done({ ok: false, why: 'this browser has no channel between tabs' }); return; }
@@ -10334,11 +10342,21 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // issued is said beside it, and read again until it has landed
           let sum = 0n, arriving = 0n; const parts = []; const readMsat = new Map();
           for (const [fid, c] of window.ARENA_WALLETS) {
-            try { const m = BigInt(await c.balanceMsat()); const i = ARENACLIENT.issuingMsat ? await ARENACLIENT.issuingMsat(c) : 0n; sum += m; arriving += i; readMsat.set(fid, m);
+            try {
+              // READ AGAIN WHEN A HANDOVER RAN DURING THE READ (kanban #3807): this tab may hand a wallet's notes to another tab while the read awaits;
+              // what was read before that send is neither summed nor remembered
+              let m = 0n, i = 0n, gen = null;
+              for (let tries = 0; tries < 3; tries++) {
+                gen = window.ARENA_HANDOVER_GEN || 0;
+                m = BigInt(await c.balanceMsat()); i = ARENACLIENT.issuingMsat ? BigInt(await ARENACLIENT.issuingMsat(c)) : 0n;
+                if ((window.ARENA_HANDOVER_GEN || 0) === gen) break;
+              }
+              const fresh = (window.ARENA_HANDOVER_GEN || 0) === gen;
+              sum += m; arriving += i; readMsat.set(fid, m);
               parts.push({ federation: fid, sats: Number(m / 1000n), arriving: Number(i / 1000n) });
               // remembered for this phrase too: should a tab later use another phrase, this money counts in its total from the first read
               try { const ph = ((window.sessionStorage && sessionStorage.getItem('arena.player.seed')) || '').slice(0, 16);
-                if (/^[0-9a-f]{16}$/.test(ph)) { const kk = 'arena.wallet.known.' + fid.slice(0, 16) + '.' + ph; if (m > 0n) vault().setItem(kk, String(m)); else vault().removeItem(kk); } } catch { /* not kept */ } }
+                if (fresh && /^[0-9a-f]{16}$/.test(ph)) { const kk = 'arena.wallet.known.' + fid.slice(0, 16) + '.' + ph; if (m > 0n) vault().setItem(kk, String(m)); else vault().removeItem(kk); } } catch { /* not kept */ } }
             catch (e) { console.log('[arena] the balance in federation ' + fid.slice(0, 16) + ' could not be read: ' + (e && e.message ? e.message : e)); }
           }
           // THE OTHER WALLETS' MONEY IN THE TOTAL BEFORE IT IS MERGED (the owner 19:3xZ: "The total balance should always show the full balance even if
