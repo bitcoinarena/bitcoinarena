@@ -852,6 +852,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE MARKET ORDER BOOK'S BATCHES: the interval - 0.5 s, measured to hold (order-book.js BATCH_MS) -
   // and whether this seat leads its batches on its own clock: on by default; a test that drives `orderBook.lead` turns it off
   orderBatchMs = Number(BATCH_MS), orderBatchTimer = true,
+  // whether attested/market rounds sweep settlement on their own timer: on by default; a test that drives `settlements.settle` turns it off (#3774)
+  attestedSettleTimer = true,
   // THE COMMITTEE'S PRICE FEED (§11): off by default (a harness seat reads no exchange); `true` reads Coinbase
   // every 5 s and leads/signs the attested samples of the price rounds it holds; `{ readPrice }` injects the reader
   priceFeed = false,
@@ -1327,7 +1329,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const attestedTurnAt = new Map();   // round hex -> the height its turn can come
   const handOnDeadline = new Map();   // round hex -> its market deadline (ms) or null (kanban #2423)
   const settleAttestedSoon = () => {
-    if (attestedSweep || !settlements) return;
+    if (!attestedSettleTimer || attestedSweep || !settlements) return;
     let sweeping = false;
     attestedSweep = setInterval(async () => {
       // one sweep at a time: a sweep still settling is not started again on top of itself
