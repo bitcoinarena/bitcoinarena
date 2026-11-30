@@ -346,3 +346,25 @@ test('#2773 an unconfirmed publication for later (tomorrow\'s series published t
     assert.equal(pubAlerts(w).length, 1, alertedAt);
   }
 });
+
+test('#4052 HW_POSTING_WALLET names several wallets: the child is signed by the one that owns the change; only another named - refused', async () => {
+  const wrap = (w, owner) => {
+    const inner = w.io.chainCalls; w.signedBy = [];
+    w.io.chainCalls = async (name, calls) => {
+      const out = await inner(name, calls);
+      return calls.map((c, i) => {
+        const wal = (c.find((x) => String(x).startsWith('-rpcwallet=')) || '').slice(11);
+        if (c.includes('getaddressinfo')) return { ok: true, out: JSON.stringify({ ismine: wal === owner }) };
+        if (c.includes('signrawtransactionwithwallet')) w.signedBy.push(wal);
+        return out[i];
+      });
+    };
+  };
+  const w = makeWorld(); wrap(w, 'blwp-tn4-bonds');
+  const { r } = await go(w, {}, CFG({ HW_POSTING_WALLET: 'fed2-bonds,blwp-tn4-bonds' }));
+  assert.match(r.did.find((x) => x.kind === 'cpfp' && x.txid === NB).why, /^fde7abcc child/);
+  assert.ok(w.signedBy.length && w.signedBy.every((x) => x === 'blwp-tn4-bonds'), JSON.stringify(w.signedBy));
+  const w2 = makeWorld(); wrap(w2, 'blwp-tn4-bonds');
+  const r2 = (await go(w2, {}, CFG({ HW_POSTING_WALLET: 'fed2-bonds' }))).r;
+  assert.match(r2.did.find((x) => x.kind === 'cpfp' && x.txid === NB).why, /no change of the posting wallet \(fed2-bonds\)/);
+});
