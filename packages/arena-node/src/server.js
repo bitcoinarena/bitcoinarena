@@ -9245,7 +9245,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       creator: t.creatorPubkey instanceof Uint8Array ? toHex(t.creatorPubkey) : null,
       publication: { txid: toHex(Uint8Array.from(tx.txid).reverse()), height: null }, announcedAtMs: Date.now(),
       // THE COINS IT SPENDS: a later announcement of this grid that spends one of them is a fee raise of it (kanban #3740)
-      inputs: tx.inputs.map((i) => `${toHex(Uint8Array.from(i.previousTxid).reverse())}:${i.previousVout}`) };
+      inputs: tx.inputs.map((i) => `${toHex(Uint8Array.from(i.previousTxid).reverse())}:${i.previousVout}`),
+      // ITS SIGNED LINE (kanban #4035): served at GET /series-template, so a node that was down when the grid was announced reads who posted
+      // the day from the seats that were up (the reader checks the hash and the creator signature itself)
+      line: seriesLineOf(t, encodeRoundContract) };
     // ONE PUBLICATION REPLACES ANOTHER ONLY ON BETTER EVIDENCE (kanban #3740, audit gossip r2-2: the series line is public, the door is open,
     // and the transaction is only parsed - a stranger re-posted the line with made-up bytes carrying the publication output, and since #1126
     // every seat named a txid that never confirms, the honest grid "publication unconfirmed" until its last close). A fee raise (#1126) still
@@ -13621,6 +13624,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const want = String(url.searchParams.get('id') || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(want)) return text(res, 400, 'GET /series-template?id=<the series id, 64 hex>');
         const t = series.find((x) => { try { return toHex(seriesId(x)) === want; } catch { return false; } });
+        // A GRID ANNOUNCED HERE (kanban #4035): its line as POST /expected took it (creator signature checked), while this seat holds it not yet
+        const ann = t ? null : announced.get(want);
+        if (!t && ann && typeof ann.line === 'string' && ann.line) {
+          res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...CORS });
+          return res.end(ann.line);
+        }
         if (!t) return text(res, 404, 'this node holds no such series');
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', ...CORS });
         return res.end(seriesLineOf(t, encodeRoundContract));
