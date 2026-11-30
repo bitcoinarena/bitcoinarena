@@ -9099,7 +9099,45 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // a blob of the checked bytes - is the 1.9 line's (rounds below 40 are played in the frontend as before, kanban #3921) and is never handed one
     const rowHosted = (r) => { const c = r && (r.contract || (r.raw && r.raw.contract)); return !!(c && ARENACLIENT.handoffHostedRound && ARENACLIENT.handoffHostedRound(c)); };
     // ANOTHER GAME'S OWN CLIENT, BY ITS MANIFEST'S HASH: fetched, hashed, run from its checked bytes only
+    // A GAME PLAYED ONLY AT ITS NODES (kanban #3981, §25B.8 "the page has no game parts"): a 2.0 version whose entry is chosen in its game (a
+    // head-to-head move, a market's side - its signed manifest's result type, handoffEntersInGame) names only its hosted client, so nothing of it
+    // runs here. This page lists its open rounds and PLAY hands the player to the round's hoster (ARENA_LOBBY_ACT.join -> ARENA_HOSTED_LOOK).
+    function hostedGameLobby(game) {
+      const el = document.getElementById('arena-games');
+      window.ArenaText.say(el.querySelector('h2'), game.title || game.name);
+      window.ArenaText.say(el.querySelector('.why'), 'Its rounds are played at one of their nodes. Pick a round: you go there to make your choice, and you confirm the stake here.');
+      const list = el.querySelector('.list'); list.textContent = '';
+      const rows = document.createElement('div'); rows.id = 'arena-hosted-rows'; list.append(rows);
+      const line = document.createElement('p'); line.id = 'arena-hosted-join'; list.append(line);
+      el.classList.add('show');
+      document.body.classList.add('arena-picking');
+      const bootEl = document.getElementById('boot'); if (bootEl && bootEl.parentNode) bootEl.remove();
+      const id = String(game.id).toLowerCase();
+      let shown = '';
+      const paint = () => {
+        const open = (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ARENACLIENT.toHex(r.contract.gameId) === id && Number(r.entryCloseMs) > Date.now() + 3000)
+          .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs)).slice(0, 12);
+        const key = open.map((r) => r.id).join(',');
+        if (key !== shown) {
+          shown = key; rows.textContent = '';
+          if (!open.length) { const p = document.createElement('p'); p.textContent = 'No round of this game is open on its nodes right now.'; rows.append(p); }
+          for (const r of open) {
+            const b = document.createElement('button'); b.type = 'button'; b.className = 'arena-hosted-row'; b.dataset.round = r.id;
+            b.textContent = (r.line || ('Round ' + r.id.slice(0, 8))) + ' · ' + (r.free ? 'free' : ARENACLIENT.lobbyStakeSats(r).toLocaleString('en-US') + ' sat') + ' · Play';
+            b.onclick = () => { window.ARENA_LOBBY_ACT.join(r.id); };
+            rows.append(b);
+          }
+        }
+        const j = window.ARENA_JOIN;
+        line.textContent = j && j.round && shown.includes(j.round) ? (j.state === 'refused' ? 'Not entered: ' + j.why : j.stage || '') : '';
+      };
+      paint(); setInterval(paint, 1000);
+      console.log('[arena] #3981 ' + (game.name || id.slice(0, 8)) + ' is played at its nodes: its rounds listed here, no client in this page');
+      return new Promise(() => {});
+    }
+    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;
     async function loadTheGameClient(game) {
+      if (game && game.manifest && Number(game.manifest.requiredProtocolVersion || 0) >= 40 && ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(game.manifest)) return hostedGameLobby(game);
       window.ARENA_CLIENT_SAYS_JOIN = false;   // set again by a client that says its orders' progress itself
       const digest = (b) => crypto.subtle.digest('SHA-256', b);
       const t0 = Date.now();
@@ -11546,6 +11584,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               const still = window.ARENA_JOIN;
               if (!(still && still.state === 'joining' && still.round !== id)) window.ARENA_JOIN = { state: 'refused', stage: '', round: id, kindKnown: false, why: 'too late for this round - tap again for the next one' };
               return answer(false, 'too-late', { leftMs: closeAt - Date.now() });
+            } }
+          // A ROUND WHOSE ENTRY IS CHOSEN IN ITS GAME, HOSTED BY ITS NODES (kanban #3981; #3978 ruling 12083 (3), ruling 12093): a head-to-head move or
+          // a market's side is chosen in the game's hosted client, so PLAY hands the player to the round's hoster "looking" (ARENA_HOSTED_LOOK: no
+          // entry yet) and the entry is made here when that client asks for it (the confirmation page sets ARENA_STAKE_ASKED or a confirmed
+          // ARENA_PICK_CHOSEN, and its join comes back through here to the in-page entry below). Which games: by their signed manifest's result type.
+          { const c = (r.raw && r.raw.contract) || r.contract || ((window.ARENA_LOBBY_ROWS || []).find((x) => x.id === id) || {}).contract || null;
+            const g = c && c.gameId ? (window.ARENA_GAMES_FULL || []).find((x) => x && String(x.id).toLowerCase() === ARENACLIENT.toHex(c.gameId)) : null;
+            const asked = (window.ARENA_STAKE_ASKED && window.ARENA_STAKE_ASKED.round === id) || (window.ARENA_PICK_CHOSEN && window.ARENA_PICK_CHOSEN.confirmed && window.ARENA_PICK_CHOSEN.round === id);
+            if (c && !asked && ARENACLIENT.handoffHostedRound && ARENACLIENT.handoffHostedRound(c) && g && ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(g.manifest)) {
+              const look = window.ARENA_JOIN = { state: 'joining', why: '', stage: 'handing the round to its node', round: id, kindKnown: true, free: !!r.free, stakeSats: Number(r.stakeSats) || 0, next: !!next };
+              console.log('[arena] #3981 round ' + String(id).slice(0, 16) + ': its entry is chosen in the game - handed to its node looking, the entry made here on its request');
+              Promise.resolve().then(() => window.ARENA_HOSTED_LOOK(id, c)).then((x) => {
+                if (window.ARENA_JOIN !== look) return;
+                if (x && x.ok) { look.state = 'hosted'; look.stage = 'hosted by node ' + x.hoster.node.slice(0, 8); return; }
+                look.state = x && x.stayed ? 'hosted' : 'refused'; look.stage = x && x.stayed ? 'you stayed on this page' : ''; look.why = x && x.stayed ? '' : String((x && x.why) || 'no node of the round hosts it');
+              }).catch((e) => { if (window.ARENA_JOIN === look) { look.state = 'refused'; look.stage = ''; look.why = e && e.message ? e.message : String(e); } });
+              return answer(true, 'hosted-look');
             } }
           // ANOTHER TAB OF THIS BROWSER IS IN A PAID RUN: this paid join is refused by name (see ARENA_PAID_RUN_ELSEWHERE)
           if (!r.free && window.ARENA_PAID_RUN_ELSEWHERE) {
