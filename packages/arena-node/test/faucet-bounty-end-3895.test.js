@@ -109,3 +109,16 @@ test('#3895 the faucet: a report approved past the weekly Season 3 boundary coun
     const s2 = await j('/feedback/season'); assert.equal(s2.season, 3); assert.equal(s2.usedSats, 750);
   }, { FAUCET_BOUNTY_S2_START: new Date(now - 30 * 86400000).toISOString(), FAUCET_BOUNTY_S2_END: s2End, FAUCET_BOUNTY_LAST_SEASON: `3:${endIso}` });
 });
+
+test('#4042 after the end GET /feedback/rewards names no reward level, node bounty or budget, even toward the bounty origin; before it, it does', async () => {
+  const o = { headers: { origin: 'https://testnet.bitcoinarena.io' } };
+  await withFaucet(new Date(Date.now() - 3600000).toISOString().replace(/\.\d+Z$/, 'Z'), async ({ j, endMs }) => {
+    const r = await j('/feedback/rewards', o);
+    assert.equal(r.on, false, JSON.stringify(r)); assert.equal(r.ended, true); assert.equal(r.bountyEndMs, endMs);
+    assert.equal(r.levels, undefined); assert.equal(r.nodeBaseSats, undefined); assert.equal(r.budget, undefined);
+  });
+  await withFaucet(new Date(Date.now() + 3600000).toISOString().replace(/\.\d+Z$/, 'Z'), async ({ j }) => {
+    const r = await j('/feedback/rewards', o);
+    assert.equal(r.on, true, JSON.stringify(r)); assert.ok(Array.isArray(r.levels) && r.levels.length);
+  });
+});
