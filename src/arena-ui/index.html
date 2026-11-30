@@ -6516,14 +6516,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const box = document.getElementById('arena-move'); if (!box) return;
       const seed = typeof walletSeed === 'function' ? walletSeed() : null;
       if (!seed) { say('Create your wallet first: Settings \u2192 Wallet.'); return; }
-      const bal = window.ARENA_WALLET_BALANCE, parts = bal && Array.isArray(bal.parts) ? bal.parts : [];
-      const loads = window.ARENA_FED_LOADS || new Map();
-      const ids = [...new Set([...parts.map((p) => String(p.federation).toLowerCase()), ...[...loads.keys()].map((k) => String(k).toLowerCase())])];
-      const feds = ids.map((id) => {
-        const st = loads.get(id) || {}, p = parts.find((x) => String(x.federation).toLowerCase() === id), sats = p ? Number(p.sats) || 0 : 0;
-        return { id, sats, invite: st.invite || null, label: 'Federation ' + id.slice(0, 8) + (st.status && st.status !== 'OPEN' ? ' (' + st.status.toLowerCase() + ')' : ''),
-          from: sats > 0 && !!st.invite && st.status !== 'HALTED', to: !!st.invite && st.status === 'OPEN' && !(st.allows && st.allows.deposit === false) };
-      });
+      // EACH FEDERATION AS THE BALANCE READS IT NOW - at the open and again after a Move (kanban #3786)
+      const fedsNow = () => {
+        const bal = window.ARENA_WALLET_BALANCE, parts = bal && Array.isArray(bal.parts) ? bal.parts : [];
+        const loads = window.ARENA_FED_LOADS || new Map();
+        const ids = [...new Set([...parts.map((p) => String(p.federation).toLowerCase()), ...[...loads.keys()].map((k) => String(k).toLowerCase())])];
+        return ids.map((id) => {
+          const st = loads.get(id) || {}, p = parts.find((x) => String(x.federation).toLowerCase() === id), sats = p ? Number(p.sats) || 0 : 0;
+          return { id, sats, invite: st.invite || null, label: 'Federation ' + id.slice(0, 8) + (st.status && st.status !== 'OPEN' ? ' (' + st.status.toLowerCase() + ')' : ''),
+            from: sats > 0 && !!st.invite && st.status !== 'HALTED', to: !!st.invite && st.status === 'OPEN' && !(st.allows && st.allows.deposit === false) };
+        });
+      };
+      let feds = fedsNow();
       const inviteOf = (id) => (feds.find((f) => f.id === id) || {}).invite;
       const lockClient = async () => { const wasm = await window.ARENA_LOCK_WASM(); await wasm.default(); return wasm.LockClient; };
       say('');
@@ -6533,7 +6537,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         canOf: async (id) => ARENACLIENT.moveCanMsat({ from: { federation: id, invite: inviteOf(id) }, seed, LockClient: await lockClient(), storage: vault() }),
         move: async ({ from, to, amountMsat, onStep }) => ARENACLIENT.movePlayerWallet({ from: { federation: from, invite: inviteOf(from) }, to: { federation: to, invite: inviteOf(to) },
           seed, LockClient: await lockClient(), storage: vault(), amountMsat, gateways: window.ARENA_LEDGER_GATEWAYS || [], onState: onStep }),
-        onMoved: () => { paintHistory(); if (window.ARENA_SUM_BALANCES) window.ARENA_SUM_BALANCES(); else if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); } });
+        // AFTER A MOVE, ONE BALANCE FOR EVERY VIEW OF IT (kanban #3786, feedback #521: "Moved 100 sat", yet the Federations tab kept 337ae01a 3,000 /
+        // b18947f0 0 until the wallet was closed and opened again, and this window's From still said 3,000 sats beside "All it can send after the fees:
+        // 2,900"): the sum asked here was often one already running - read before the move - and nothing painted the split again. Now a sum started
+        // after the move is waited for, the split painted from it, and the window handed the same federations' sats
+        onMoved: async () => {
+          paintHistory();
+          try { if (window.ARENA_SUM_FRESH) await window.ARENA_SUM_FRESH(); else if (window.ARENA_SUM_BALANCES) await window.ARENA_SUM_BALANCES(); else if (window.ARENA_READ_BALANCE) await window.ARENA_READ_BALANCE(); }
+          catch (e) { console.log('[arena] the balance after the move could not be read: ' + (e && e.message ? e.message : e)); }
+          if (window.ARENA_REPAINT_SPLIT) window.ARENA_REPAINT_SPLIT();
+          if (typeof paintMoney === 'function') { try { paintMoney(); } catch { /* painted on the next pass */ } }
+          feds = fedsNow();
+          return feds;
+        } });
     }
     window.ARENA_OPEN_MOVE = openMove;
     // THE WALLET BAR OVER A GAME'S OWN CLIENT: the balance this wallet reads, and the page's one Deposit and
@@ -10417,6 +10433,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           }
         } finally { window.ARENA_BALANCE_TRIED = true; if (window.ARENA_PAINT_SETTINGS) window.ARENA_PAINT_SETTINGS(); }
       })().finally(() => { summing = null; }));
+      // A SUM THAT BEGINS NOW (kanban #3786): ARENA_SUM_BALANCES answers a sum already running, whose reads may be from before what just happened
+      // (a Move); this one waits for that and starts its own
+      window.ARENA_SUM_FRESH = () => (summing ? summing.then(() => window.ARENA_SUM_BALANCES(), () => window.ARENA_SUM_BALANCES()) : window.ARENA_SUM_BALANCES());
       // A HELD FEDERATION'S FUNDS ONCE ITS STATUS IS KNOWN (measured 2026-10-18 on live UI 220: the statuses landed
       // ~15 s after the page's first sum, which could open no wallet without them - 2,500 sat in federation b18947f0 stayed out of
       // the balance, 53 sat shown for 2,553 held, until some later read): when the statuses land and a held federation has no wallet
