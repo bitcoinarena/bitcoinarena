@@ -330,6 +330,17 @@ try {
     writeFileSync(env.HOSTED_ENTRY_FILE, JSON.stringify({ entry: toHex(p.eid) }));
     return p;
   };
+  // A MARKET TAKES NO PICK BEFORE ITS WINDOW (attested.js marketWindowOf: entry close - period; measured on dn3981b: "that market opens at ...
+  // it takes no pick before its window"): nothing is paid before it opens
+  if (MARKET) {
+    const { marketWindowOf } = await import('../../arena-protocol/src/attested.js');
+    const period = BigInt(env.MARKET_PERIOD_MS || 900000);
+    const w = marketWindowOf(c, { roundPeriodMs: period, gameName: 'market' });
+    if (w.ok && w.window && Date.now() < Number(w.window.startMs) + 2000) {
+      log({ step: 'waiting for the market window', opensAt: new Date(Number(w.window.startMs)).toISOString() });
+      await new Promise((r) => setTimeout(r, Number(w.window.startMs) + 2000 - Date.now()));
+    }
+  }
   if (env.HOSTED_STAKE_FILE) p2 = await paidEntry(c, rid, roundHex, moves[1], 'P2');
   p1 = env.HOSTED_STAKE_FILE ? await hostedP1() : await paidEntry(c, rid, roundHex, moves[0], 'P1');
   // OPPONENT=<faucet>/opponent (kanban #2658, #2642): one player of ours against the house bot - the table is said to the faucet's opponent door
