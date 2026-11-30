@@ -99,3 +99,49 @@ test('a pool that is not drawn yet (no chain view, no beacon) is never kept: ask
   await warmPools(round, kept);
   assert.equal(kept.size(), ROUNDS, 'kept once drawn');
 });
+
+test('what each round paid the reserves is read once, not walked per round: same figures, and a read in bounded time (kanban #4049)', () => {
+  const round = new Round(openStore(), () => NOW, { plugins: HOSTED });
+  const db = round.db; const me = round.pubkey;
+  const RES = 'ab'.repeat(32); const OTHER = 'cd'.repeat(32);
+  const N = 400;
+  const ids = [];
+  const addRound = db.prepare('INSERT INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)');
+  const addEntry = db.prepare('INSERT INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)');
+  const addResult = db.prepare('INSERT INTO results (round_id, entry_id, node_pubkey, result_id, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, ?)');
+  const addOut = db.prepare(`INSERT INTO donation_outputs (outpoint, entry_id, round_id, federation_id, recipient_pk, amount_msat, contract_id, verified_ms)
+    VALUES (?, ?, ?, ?, ?, ?, 'c', ?)`);
+  db.exec('BEGIN');
+  for (let i = 0; i < N; i++) {
+    const contract = { ...contractFor([me, b32(0x44)], 3000n, ['wss://r.example']), stakeMsat: 0n, startTimeMs: BigInt(NOW - 86400000 + i) };
+    const rid = roundId(contract); ids.push(rid);
+    addRound.run(rid, encodeRoundContract(contract), NOW - 3600000);
+    const e = { roundId: rid, playerPubkey: b32(0x51), sessionPubkey: b32(0x60), stakeCommitment: b32(0x70), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0,
+      worldSecret: b32(0), vssSharesRef: b32(0x80), stakePoint: Uint8Array.from([2, ...b32(0x90)]), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0xa0), outIdx: 0n },
+      feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0) };
+    addEntry.run(entryId(e), rid, encodeEntryContract(e), NOW - 3000000 + i);
+    addResult.run(rid, entryId(e), me, b32(0xc0), Buffer.from('a row this seat signed'), NOW - 2000000);
+  }
+  for (let j = 0; j < 30000; j++) {
+    const rid = ids[(j * 7) % (N - 10)];   // the last 10 rounds paid nothing
+    addOut.run(`o${j}`, b32(1), rid, b32(2), j % 6 ? RES : OTHER, String(1000 + j), NOW - j);
+  }
+  db.exec('COMMIT');
+  const t = performance.now();
+  const d = dashboardData(round, { nowMs: NOW, reserveKeys: [RES], roundsShown: N });
+  const took = performance.now() - t;
+  // the figures as the per-round read gave them
+  const per = db.prepare('SELECT amount_msat FROM donation_outputs WHERE round_id = ? AND recipient_pk = ?');
+  assert.equal(d.rounds.length, N);
+  let paid = 0;
+  for (const rid of ids) {
+    const want = String(per.all(rid, RES).reduce((x, y) => x + BigInt(y.amount_msat), 0n));
+    const r = d.rounds.find((x) => x.id === Buffer.from(rid).toString('hex'));
+    assert.equal(r.reservesMsat, want);
+    if (want !== '0') paid++;
+  }
+  assert.ok(paid > N / 2, `${paid} rounds paid the reserve key`);
+  for (const rid of ids.slice(N - 10)) assert.equal(d.rounds.find((x) => x.id === Buffer.from(rid).toString('hex')).reservesMsat, '0', 'a round that paid nothing says 0');
+  assert.equal(dashboardData(round, { nowMs: NOW, roundsShown: N }).rounds[0].reservesMsat, null, 'no reserve key: null, as before');
+  assert.ok(took < 300, `the read took ${took.toFixed(0)} ms`);
+});
