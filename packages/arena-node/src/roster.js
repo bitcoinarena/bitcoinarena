@@ -691,11 +691,27 @@ export class Roster {
     // derived on the private branch of 10-22; read back after the chain left that branch, it stood for a root the chain no longer gives,
     // and the series stayed held, written and listed): a census kept before another block took that height is not read back
     const storeKey = atBlock && atBlock.header instanceof Uint8Array ? `${kept.replace(/:committed$/, ':round')}:${toHex(blockHashOf(atBlock.header))}` : null;
+    const rootIsOwn = (c) => c && c.root instanceof Uint8Array && contract.censusRoot instanceof Uint8Array
+      && c.root.length === 32 && contract.censusRoot.length === 32 && c.root.every((b, i) => b === contract.censusRoot[i]);
     const stored = asRoundsOwn && storeKey ? readKeptCensus(this.round, storeKey) : null;
-    if (stored && stored.root instanceof Uint8Array && contract.censusRoot instanceof Uint8Array
-        && stored.root.length === 32 && stored.root.every((b, i) => b === contract.censusRoot[i])) {
+    if (rootIsOwn(stored)) {
       if (memKey) this.censuses.set(memKey, stored);
       return stored;
+    }
+    // AND A SERIES ROUND'S CENSUS KEPT UNDER THE KEY BEFORE #3964 (kanban #4046, measured on the 2026-11-30 roll to 5b6104980): every
+    // seat's store held its series' censuses under `series:<id>:<view start>:<census height>:round:<block>` (seat 7: 772 rows), and the
+    // key #3964 added the read fields to found none of them - each restart onto the new key derived every held series' census again,
+    // 20-30 min at ~100 % CPU before /roles answered under 2 s. A row under the old key is taken ONLY as the new key's is: when its root
+    // is this round's own census_root, so a census a posted contract left there (#3964's attack) is never taken for a held round naming
+    // another root. Taken, it is kept under the new key, so the old row is read once.
+    if (asRoundsOwn && storeKey && contract.seriesId instanceof Uint8Array) {
+      const legacy = readKeptCensus(this.round, `series:${toHex(contract.seriesId)}:${view.firstHeight}:${contract.censusHeight}${keysName ? `:keys${keysName}` : ''}:round:${toHex(blockHashOf(atBlock.header))}`);
+      if (rootIsOwn(legacy)) {
+        if (memKey) this.censuses.set(memKey, legacy);
+        if (this.censuses.size > Roster.CENSUS_KEPT) this.censuses.delete(this.censuses.keys().next().value);
+        keepCensus(this.round, storeKey, legacy);
+        return legacy;
+      }
     }
 
     // PICK B (old-series.js): series 3cfbe516's census is read as its publisher read it, from 154152
