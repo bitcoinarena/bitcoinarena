@@ -13,12 +13,17 @@ import { openBountySeason, LINK_CODE_RE } from '../src/bounty-season.js';
 import { verifiersFromEnv, xSearch, xSessionFromChrome, X_ACCOUNT } from '../src/bounty-verify.js';
 
 const NAMES = { telegram: 'Telegram', discord: 'Discord', x: 'X' };
+// THE BUG BOUNTY HAS ENDED (kanban #4042, the owner 2026-11-30: no Season 4, no new rewards): after the end no reply names a bonus or a reward
+export const BOUNTY_END_MS = Date.parse('2026-11-29T23:59:59Z');
+export const BOUNTY_ENDED_REPLY = 'The Bitcoin Arena bug bounty ended on 29 November 2026 at 23:59:59 UTC. There will be no Season 4 and no new rewards or bonuses. Feedback is still welcome, without rewards.';
+
 /** ONE POSTED CODE: link it, read the membership at once, and the words the bot answers with. */
-export async function linkFromText(S2, verifiers, { platform, userId, username, text, nowMs = Date.now() }) {
+export async function linkFromText(S2, verifiers, { platform, userId, username, text, nowMs = Date.now(), endMs = BOUNTY_END_MS }) {
   if (!LINK_CODE_RE.test(String(text || ''))) return null;
   const r = S2.redeem(text, { platform, userId, username, nowMs });
   if (!r.ok) return { ok: false, reply: `Not linked: ${r.why}.` };
   const flags = await S2.verify(r.pubkey, { [platform]: verifiers[platform] }, { cause: 'link' });
+  if (Number.isFinite(endMs) && nowMs > endMs) return { ok: true, pubkey: r.pubkey, reply: `${NAMES[platform]} linked to your report key. ${BOUNTY_ENDED_REPLY}` };
   const said = platform === 'x' ? (flags.x ? 'you follow @bitcoinarena_io: +25% on confirmed reports' : 'you do not follow @bitcoinarena_io yet - follow, then press Check again in My feedback')
     : flags[platform] ? 'you are a member: +50% on confirmed reports, and you are in the season draw with a confirmed report' : 'you are not a member yet - join, then press Check again in My feedback';
   return { ok: true, pubkey: r.pubkey, reply: `${NAMES[platform]} linked to your report key; ${said}.` };

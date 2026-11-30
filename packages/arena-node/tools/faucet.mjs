@@ -1259,6 +1259,9 @@ createServer((req, res) => {
     return send(200, out.sort((a, b) => a.number - b.number).map((x) => x.row));
   }
   if (path === '/feedback/rewards' && req.method === 'GET') {
+    // THE BUG BOUNTY HAS ENDED (kanban #4042, the owner 2026-11-30: no Season 4): after FAUCET_BOUNTY_END no page is told a reward level, a node
+    // bounty or a budget, whatever its origin - feedback still goes in, and My feedback (/feedback/mine) still shows rewards for earlier reports
+    if (bountyOver()) return send(200, { ok: true, on: false, ended: true, bountyEndMs: BOUNTY_END_MS });
     // the amounts only toward the private page's origin (the owner 2026-11-07: "Den bounty Funktion ausmachen bis ich es sage und nur auf einer privaten URL aktivieren")
     if (!(bountyOn() && BOUNTY_ORIGINS.includes(String(req.headers.origin || '')))) return send(200, { ok: true, on: false });
     // AND HOW FAR THIS WEEK'S BUDGET IS (the owner 2026-11-10: "das wird im Fenster angezeigt wie weit wir schon sind"): approved this week of the weekly budget
