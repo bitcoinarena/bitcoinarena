@@ -9,6 +9,8 @@ import { readdirSync, existsSync } from 'node:fs';
 import { holdManifest, heldGames, setListingCensus } from '../../arena-protocol/src/game-registry.js';
 import { fromHex } from '../../arena-protocol/src/hash.js';
 
+// every manifest held here, for a test that also holds them in the BUILT bundle's own registry (bundle-shim-1447.mjs, kanban #3919)
+export const HELD_MANIFESTS = [];
 const dirs = ['nextblock/plugin', 'rock-paper-scissors/plugin', 'btc-updown/plugin', 'hello-world/plugin',
   'arena-node/test/plugins/market', 'arena-node/test/plugins/updown', 'arena-node/test/plugins/rps', 'arena-node/test/plugins/tally']
   .map((d) => new URL(`../../${d}/`, import.meta.url)).filter((u) => existsSync(u));
@@ -16,10 +18,11 @@ for (const u of dirs) for (const f of readdirSync(u).filter((x) => x.endsWith('.
   let mod; try { mod = await import(new URL(f, u).href); } catch { continue; }
   for (const [k, v] of Object.entries(mod)) {
     try {
-      if (/MANIFEST.*_HEX$/.test(k) && typeof v === 'string') holdManifest(v);
-      else if (k === 'KNOWN_GAME' && v && typeof v.manifestHex === 'string') holdManifest(v.manifestHex);
-      else if (v && typeof v === 'object' && v.manifest && v.manifest.gameDevPubkey) holdManifest(v.manifest);
-      else if (v && typeof v === 'object' && v.registration && v.registration.manifest) holdManifest(v.registration.manifest);
+      const m = /MANIFEST.*_HEX$/.test(k) && typeof v === 'string' ? v
+        : k === 'KNOWN_GAME' && v && typeof v.manifestHex === 'string' ? v.manifestHex
+          : v && typeof v === 'object' && v.manifest && v.manifest.gameDevPubkey ? v.manifest
+            : v && typeof v === 'object' && v.registration && v.registration.manifest ? v.registration.manifest : null;
+      if (m !== null) { holdManifest(m); HELD_MANIFESTS.push(m); }
     } catch { /* not a manifest of this build */ }
   }
 }
