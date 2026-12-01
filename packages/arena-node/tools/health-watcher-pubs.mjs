@@ -354,7 +354,9 @@ export function assessPubs(f, st, pc, problems, fixes, nowMs) {
     // CPFP on the public chain: once in the public mempool (or with its parents there), our change unspent, rate-limited; at once when
     // the public chain refused the tx alone for its fee (it goes as a package with its child)
     const feeRefused = pub.s === 'missing' && /fee/.test((p.sendErr && p.sendErr.public) || '');
-    if ((pubLate || feeRefused) && !p.orphan && pc.cpfp && p.hex && ours.s !== 'missing') {
+    // a CPFP child of ours is never bumped itself (kanban #4058, 2026-12-01 05:18Z: "cpfp 9fcce910 FAILED: no change of the posting
+    // wallet" every pass - 9fcce910 was this watcher's own child of 34af4eb7): its parent's next bump, or miner C, moves the package
+    if ((pubLate || feeRefused) && !p.orphan && !p.child && pc.cpfp && p.hex && ours.s !== 'missing') {
       const b = p.bumps || [];
       if (b.length < pc.cpfpMax && (!b.length || nowMs - b[b.length - 1].atMs >= pc.cpfpGapMs) && !(p.parentOf && st.pubs[p.parentOf])) bumps.push(txid);
     }
