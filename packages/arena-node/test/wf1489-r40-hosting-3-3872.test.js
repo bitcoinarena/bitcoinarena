@@ -46,25 +46,28 @@ test('r40-hosting-3: each unattended version of a hosted game writes the same cl
   const VERSIONS = 6;
   const v = [game({ version: 1 })];
   for (let i = 2; i <= VERSIONS; i++) v.push(game({ version: i, parent: v[i - 2].gameId }));
-  // C: any network seat listing the developer's versions v2..vN
-  const c = await serve(openStore(), { plugins: v.slice(1).map((g, i) => (i === 0 ? { ...g, ancestors: [v[0].manifest] } : g)), port: 0 });
+  // C2..CN: network seats, Ck listing the developer's versions v2..vk - kanban #4019: the sweep takes a family's head only, so the versions
+  // arrive one head at a time (the hour between takes set to 0 here)
+  const cs = [];
+  for (let k = 2; k <= VERSIONS; k++) cs.push(await serve(openStore(), { plugins: v.slice(1, k).map((g, i) => (i === 0 ? { ...g, ancestors: [v[0].manifest] } : g)), port: 0 }));
+  const c = { close: async () => { for (const x of cs) await x.close(); } };
   const dir = mkdtempSync(join(tmpdir(), 'wf1489-r40-hosting-3-b-'));
   const secret = ownerSecretFromSeed(new Uint8Array(32).fill(9));
   const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
-  process.env.ARENA_AUTO_UPDATE_MS = '300';
+  process.env.ARENA_AUTO_UPDATE_MS = '300'; process.env.ARENA_AUTO_UPDATE_FAMILY_MS = '0';
   const b = await serve(openStore(), { plugins: [v[0]], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
-  delete process.env.ARENA_AUTO_UPDATE_MS;
+  delete process.env.ARENA_AUTO_UPDATE_MS; delete process.env.ARENA_AUTO_UPDATE_FAMILY_MS;
   try {
     const B = `http://127.0.0.1:${b.port}`;
     const node = (await (await fetch(`${B}/owner`)).json()).node;
     const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
-    const st = await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources: [`http://127.0.0.1:${c.port}`] })) });
-    assert.equal(st.status, 200);
     const want = new Set(v.slice(1).map((g) => toHex(g.gameId)));
     let ids = [];
-    for (let i = 0; i < 150 && ids.filter((x) => want.has(x)).length < VERSIONS - 1; i++) {
-      await new Promise((ok) => setTimeout(ok, 100));
-      ids = (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id);
+    const all = async () => (await (await fetch(`${B}/games?family=${toHex(v[0].manifest.gameDevPubkey)}&name=fill`)).json()).games.map((g) => g.id);
+    for (let k = 2; k <= VERSIONS; k++) {
+      const st = await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources: [`http://127.0.0.1:${cs[k - 2].port}`] })) });
+      assert.equal(st.status, 200);
+      for (let i = 0; i < 150 && !ids.includes(toHex(v[k - 1].gameId)); i++) { await new Promise((ok) => setTimeout(ok, 100)); ids = await all(); }
     }
     const taken = ids.filter((x) => want.has(x)).length;
     assert.equal(taken, VERSIONS - 1, `the seat took the developer's versions unattended (${taken} of ${VERSIONS - 1})`);

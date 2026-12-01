@@ -409,6 +409,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null }
   const cutBelow = cutEntry !== null;
   add('its earlier versions are read up to a bound', true, cutBelow ? `the newest ${ancestors.length} of ${carried}` : `${carried}`);
   let cut = null;
+  const heldBelow = [];   // kanban #4019: held versions the checked chain stands on (a window's oldest entry's parent this node holds)
   const parentFrom = (id) => known.get(toHex(id)) || parentOf(id) || (cut && toHex(id) === cut.id ? cut.stub : null);
   for (const [i, h] of ancestors.entries()) {
     let a;
@@ -420,6 +421,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null }
       cut = { id: toHex(a.parentManifestId), stub: { gameDevPubkey: a.gameDevPubkey, version: a.version - 1 } };
     const s = manifestStands(a, { verify: verifyRest, parentOf: parentFrom });
     if (!add(`its version ${a.version} stands`, s.ok, s.ok ? '' : s.why)) return out(`its version ${a.version} does not stand: ${s.why}`);
+    if (a.version > 1 && !known.has(toHex(a.parentManifestId)) && parentOf(a.parentManifestId)) heldBelow.push(toHex(a.parentManifestId));
     known.set(aid, a);
   }
   const stands = manifestStands(manifest, { verify: verifyRest, parentOf: parentFrom });
@@ -498,7 +500,30 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null }
   // refuse the game - a package with none, or with an unsigned one, installs the same game (the id is the manifest's)
   const info = pkg.info ? gameInfoStands(pkg.info, { gameId: gameIdOf(manifest), manifest, verify }) : null;
   if (pkg.info) add('its description and website are signed by its developer', info.ok, info.ok ? '' : info.why);
-  return out(null, { ...who, info: info && info.ok ? { description: info.description, website: info.website, signed: true } : null });
+  // kanban #4019 (2): the versions its chain was checked through (oldest first, the main manifest's parent last) and the cut below them, if
+  // any - so a seat's automatic update can take a family's head over the versions in between it never held
+  return out(null, { ...who, chain: [...new Set([...heldBelow, ...known.keys()])], cut: cut ? { id: cut.id, devKey: toHex(cut.stub.gameDevPubkey), version: cut.stub.version } : null, info: info && info.ok ? { description: info.description, website: info.website, signed: true } : null });
+}
+
+/**
+ * A FAMILY'S HEAD OVER THE VERSIONS IN BETWEEN (kanban #4019, ruling 12447 (2)): a seat's automatic update takes the newest version of a family
+ * it hosts, never the versions in between, so the head's parent need not be the installed version. `next` is checkPackage's report: its chain
+ * (each step checked to stand on the one before) must pass through the installed version, or - when the package carried more than the window
+ * it checks - its cut must be the installed developer's at the installed version or later. The same developer, the same name, a higher
+ * version. A direct child is checkUpdate's.
+ */
+export function checkHeadUpdate(installed, next) {
+  if (!installed || !next) return { ok: false, why: 'an update names the game it replaces' };
+  if (next.parent === installed.gameId) return checkUpdate(installed, next);
+  if (installed.devKey !== next.devKey) return { ok: false, why: `that version is signed by another developer (${String(next.devKey).slice(0, 16)}) than the installed one's (${installed.devKey.slice(0, 16)})` };
+  const chain = Array.isArray(next.chain) ? next.chain : [];
+  const through = chain.includes(installed.gameId)
+    || (!!next.cut && next.cut.devKey === installed.devKey && Number(next.cut.version) >= installed.version);
+  if (!through) return { ok: false, why: `that version's chain does not pass through the installed ${installed.gameId.slice(0, 16)}: it is no later version of this game` };
+  if (!(next.version > installed.version)) return { ok: false, why: `that is version ${next.version}, not newer than the installed ${installed.version}` };
+  if (typeof installed.name === 'string' && typeof next.name === 'string' && installed.name !== next.name)
+    return { ok: false, why: `that version names the game "${String(next.name).slice(0, 40)}", not the installed "${installed.name.slice(0, 40)}": a game keeps its name across versions` };
+  return { ok: true, skipped: true };
 }
 
 /** AN UPDATE IS THE SAME DEVELOPER'S NEXT VERSION OF THE GAME IT REPLACES: its parent is that game, its version higher. */

@@ -111,11 +111,14 @@ export function markTrialPassed(at, pkg) {
   try { writeFileSync(join(at, TRIAL_MARK_FILE), JSON.stringify({ key })); return true; } catch { return false; }
 }
 // `trialedAt` (kanban #3679): the installed directory whose kept mark may stand for the trial; any other caller always runs it
-export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = null } = {}) {
+// `accept` (kanban #4019): the caller's own verdict on the checked package (an update's), asked before any core is trialed - a version that is
+// no update of what it would replace costs no trial run
+export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = null, accept = null } = {}) {
   // kanban #3872: an installed package.json keeps no bodies; with its directory named, they are read back from its files (then checked by hash)
   if (trialedAt) { try { pkg = withBodiesFromDisk(trialedAt, pkg); } catch (e) { return { ok: false, why: `its files on disk: ${e.message}`, checks: [] }; } }
   const r = checkPackage(pkg, { verify, want, parentOf });
   if (!r.ok) return r;
+  if (typeof accept === 'function') { const why = accept(r); if (why) return { ...r, ok: false, why, checked: true }; }
   const manifest = decodeManifest(fromHex(String(pkg.manifest)));
   if (trialMarked(trialedAt, pkg)) {
     for (const c of pkg.cores) r.checks.push({ check: `core ${c.hash.slice(0, 12)}… runs in the sandbox`, ok: true, detail: 'its trial passed at an earlier start of this seat, under the same trial' });
