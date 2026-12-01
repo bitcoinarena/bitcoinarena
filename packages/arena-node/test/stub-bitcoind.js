@@ -23,6 +23,8 @@ export async function stubBitcoind(seen, tip, committeeSec) {
     getblock: ([hash]) => { const b = view.blocks[parseInt(hash, 16) - view.firstHeight]; return toHex(Uint8Array.from([...b.header, ...compact(b.transactions.length), ...b.transactions.flatMap((t) => [...t])])); },
     gettxout: ([txid, vout]) => { const o = outputs.has(txid) ? outputs.get(txid).outputs[vout] : null; if (!o) return null; return { value: Number(o.value) / 1e8, scriptPubKey: { hex: toHex(o.script) } }; },
     testmempoolaccept: () => [{ allowed: true }],
+    // the arbiter reads a transaction's txid off bitcoind before it records and broadcasts it (arbiter.js txidOf, since f15c4d73e, kanban #1232)
+    decoderawtransaction: ([hex]) => { const t = parseTransaction(fromHex(hex)); return { txid: toHex([...t.txid].reverse()) }; },
     sendrawtransaction: ([hex]) => { sent.push(hex); return 'cd'.repeat(32); },
   };
   const server = createServer((req, res) => {
