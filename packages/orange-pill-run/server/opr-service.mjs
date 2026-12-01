@@ -241,9 +241,21 @@ export function createOpr(o = {}) {
   // sign-in (its auth_seen row) and every wallet or X ask (ln_checks, x_checks), none of which is on any board - so a stranger's free signed
   // GET /me before each unsigned GET /board rebuilt the board every time, as before #3354. Those bookkeeping writes go through sideRun and are
   // taken off: storeState() moves only with a write the public answers may read
+  // ONLY WRITES THE KEPT ANSWERS SHOW MOVE IT (kanban #3768, follow-up of #3737): every other write a stranger makes for free still moved it - a
+  // fresh key's POST /name (its name is on no board), its POST /attempt (a free round's run, a paid round's unpaid one), a refused, late or unpaid
+  // submit, an entry that was never paid - so one such write before each unsigned GET /board, /rounds or /replay/<id> still rebuilt the board
+  // every time. Those writes run quietly() and are taken off as well. What the kept answers show: the scored runs (rows, ranks, best runs), the
+  // names and paid-attempt counts of board rows, the paid entries (the pot) and the rounds themselves - a write of any of these, and any write
+  // not named quiet here, still drops them at once. The kept board's flags and review fields are on no public answer
   let sideChanges = 0;
+  const totalChanges = () => q('SELECT total_changes() AS n').get().n;
+  const quietly = (fn) => { const n0 = totalChanges(); try { return fn(); } finally { sideChanges += totalChanges() - n0; } };
   const sideRun = (sql, ...args) => { const r = q(sql).run(...args); sideChanges += Number(r.changes) || 0; return r; };
-  const storeState = () => q('SELECT total_changes() AS n').get().n - sideChanges;
+  const storeState = () => totalChanges() - sideChanges;
+  // a key with a scored run (of round `round`, or of any): its name and its paid attempts are on a board (#3768)
+  const hasScored = (player, round = null) => !!(round == null
+    ? q("SELECT 1 FROM attempts WHERE player = ? AND state = 'scored' LIMIT 1").get(player)
+    : q("SELECT 1 FROM attempts WHERE round = ? AND player = ? AND state = 'scored' LIMIT 1").get(round, player));
   const roundRow = (id) => q('SELECT * FROM rounds WHERE id = ?').get(String(id));
   const levels = new Map();   // round id -> built level
   const levelOf = (r) => { let L = levels.get(r.id); if (!L) { L = sim.buildLevel(J(r.candles), J(r.seed), r.game_version); levels.set(r.id, L); } return L; };
@@ -447,9 +459,13 @@ export function createOpr(o = {}) {
     if (isFree(r)) {   // FREE (kanban #3273): started and paid at once - no invoice, lnd is never asked
       const id = randomBytes(16).toString('hex');
       const token = randomBytes(32).toString('hex');
-      q(`INSERT INTO attempts (id, round, player, ip, ip_key, created_ms, started_ms, paid_ms, token, deadline_ms, state)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started')`).run(id, r.id, player, ip, ik, t, t, t, token, deadline);
-      q('INSERT INTO players (pubkey, seen_ms) VALUES (?, ?) ON CONFLICT (pubkey) DO UPDATE SET seen_ms = excluded.seen_ms').run(player, t);
+      // kanban #3768: a free round has no pot, so the new paid attempt shows only as the attempt count of the key's board row - none without a scored run
+      const write = () => {
+        q(`INSERT INTO attempts (id, round, player, ip, ip_key, created_ms, started_ms, paid_ms, token, deadline_ms, state)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started')`).run(id, r.id, player, ip, ik, t, t, t, token, deadline);
+        q('INSERT INTO players (pubkey, seen_ms) VALUES (?, ?) ON CONFLICT (pubkey) DO UPDATE SET seen_ms = excluded.seen_ms').run(player, t);
+      };
+      if (hasScored(player, r.id)) write(); else quietly(write);
       return { ok: true, attempt: id, state: 'started', paid: true, free: true, sats: 0, token, startedMs: t, deadlineMs: deadline, level: levelFor(r) };
     }
     if (!invoices) return { ok: false, why: 'the entry invoice could not be made - try again in a minute' };
@@ -464,9 +480,11 @@ export function createOpr(o = {}) {
     if (ipFull(r, ik, { first })) return { ok: false, why: IP_FULL };
     const id = randomBytes(16).toString('hex');
     const token = randomBytes(32).toString('hex');
-    q(`INSERT INTO attempts (id, round, player, ip, ip_key, invoice, paid_hash, invoice_expires_ms, created_ms, started_ms, token, deadline_ms, state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`).run(id, r.id, player, ip, ik, inv.invoice, inv.hash, t + invoiceSeconds * 1000, t, t, token, deadline);
-    q('INSERT INTO players (pubkey, seen_ms) VALUES (?, ?) ON CONFLICT (pubkey) DO UPDATE SET seen_ms = excluded.seen_ms').run(player, t);
+    quietly(() => {   // kanban #3768: an unpaid entry is in no pot and on no row; its payment (settle) is the write that shows
+      q(`INSERT INTO attempts (id, round, player, ip, ip_key, invoice, paid_hash, invoice_expires_ms, created_ms, started_ms, token, deadline_ms, state)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`).run(id, r.id, player, ip, ik, inv.invoice, inv.hash, t + invoiceSeconds * 1000, t, t, token, deadline);
+      q('INSERT INTO players (pubkey, seen_ms) VALUES (?, ?) ON CONFLICT (pubkey) DO UPDATE SET seen_ms = excluded.seen_ms').run(player, t);
+    });
     return { ok: true, attempt: id, state: 'pending-entry', invoice: inv.invoice, sats: r.entry_sats, expiresMs: t + invoiceSeconds * 1000,
       token, startedMs: t, deadlineMs: deadline, level: levelFor(r) };
   }
@@ -502,7 +520,7 @@ export function createOpr(o = {}) {
           if (next === 'scored' && r.state === 'listed') refreshLists(r.id);
         }
       } else if (t > payBy + 5000 && a.state !== 'rejected') {   // the invoice expired at payBy: not paid (or not in full, or too late) for good
-        q("UPDATE attempts SET state = 'unpaid', why = 'entry not paid - this run does not count' WHERE id = ? AND state = ? AND paid_ms IS NULL").run(a.id, a.state);
+        sideRun("UPDATE attempts SET state = 'unpaid', why = 'entry not paid - this run does not count' WHERE id = ? AND state = ? AND paid_ms IS NULL", a.id, a.state);   // #3768: on no answer
       }
       return q('SELECT * FROM attempts WHERE id = ?').get(a.id);
     }
@@ -510,7 +528,7 @@ export function createOpr(o = {}) {
       const deadline = Math.min(t + cfg.submitMs, r.end_ms);
       q("UPDATE attempts SET state = 'started', started_ms = ?, paid_ms = ?, token = ?, deadline_ms = ? WHERE id = ? AND state = 'invoiced'").run(t, t, randomBytes(32).toString('hex'), deadline, a.id);
     } else if (l.state === 'CANCELED' || (l.state !== 'SETTLED' && t > a.invoice_expires_ms + 60000)) {
-      q("UPDATE attempts SET state = 'expired' WHERE id = ? AND state = 'invoiced'").run(a.id);
+      sideRun("UPDATE attempts SET state = 'expired' WHERE id = ? AND state = 'invoiced'", a.id);   // #3768: on no answer
     }
     return q('SELECT * FROM attempts WHERE id = ?').get(a.id);
   }
@@ -558,7 +576,16 @@ export function createOpr(o = {}) {
       auto: Array.isArray(t.auto) ? t.auto.slice(0, 6).map(telOne) : undefined, dc: telOne(t.dc), dpr: telOne(t.dpr) } : undefined;
     const s2 = JSON.stringify({ ...rest, ua: String(rest.ua || '').slice(0, 160), t: tt }); if (s2.length <= 2000) return s2;
     const s3 = JSON.stringify({ t: tt }); return s3.length <= 2000 ? s3 : '{}'; };
-  function submit(player, body = {}, { ip = null } = {}) {
+  // A SUBMIT SHOWS ONLY AS A SCORED RUN (kanban #3768): a refused run, one sent after its deadline and one kept waiting for its entry ('awaiting')
+  // are on no board; what else such a submit writes (the run's own row, dropped refused logs, the copied / nearCopied counts of other runs' flags)
+  // is on no public answer either. So the writes of a submit that did not score are taken off the kept answers' stamp; a scored one drops them
+  function submit(player, body = {}, opts = {}) {
+    const n0 = totalChanges();
+    const out = submitRun(player, body, opts);
+    if (!(out && out.ok && out.state === 'scored')) sideChanges += totalChanges() - n0;
+    return out;
+  }
+  function submitRun(player, body = {}, { ip = null } = {}) {
     const t = now();
     const a = q('SELECT * FROM attempts WHERE id = ?').get(String(body.attempt || ''));
     const tok = String(body.token || '');
@@ -1006,7 +1033,7 @@ export function createOpr(o = {}) {
       }
       for (const a of q(`SELECT * FROM attempts WHERE state IN ('invoiced', 'pending', 'awaiting') OR (state = 'rejected' AND paid_ms IS NULL AND paid_hash IS NOT NULL AND deadline_ms > ?)
           ORDER BY created_ms LIMIT 100`).all(now() - 60000)) await settle(a);
-      q("UPDATE attempts SET state = 'timeout', why = 'not submitted in time' WHERE state = 'started' AND deadline_ms < ?").run(now());
+      sideRun("UPDATE attempts SET state = 'timeout', why = 'not submitted in time' WHERE state = 'started' AND deadline_ms < ?", now());   // #3768: on no answer (paid_ms stays)
       for (const r of q(`SELECT * FROM rounds WHERE ${LIVE} AND end_ms <= ?`).all(now())) close(r, now());
       // the ceiling of every round that has a level and may still be listed or rebuilt (in the background); a round's lists wait for its own
       for (const r of q("SELECT * FROM rounds WHERE ceiling IS NULL AND seed IS NOT NULL AND state IN ('posting', 'ready', 'closed', 'listed') AND end_ms > ? ORDER BY start_ms DESC LIMIT 3").all(now() - 8 * DAY_MS)) ensureCeiling(r);
@@ -1183,7 +1210,10 @@ export function createOpr(o = {}) {
         if (!/^[A-Za-z0-9 _.-]{2,20}$/.test(n)) return send(400, { ok: false, why: 'a name is 2 to 20 letters, digits, space, _ . -' });
         const taken = nameRefusal(me, n);
         if (taken) return send(409, { ok: false, why: taken });
-        q('INSERT INTO players (pubkey, name, seen_ms) VALUES (?, ?, ?) ON CONFLICT (pubkey) DO UPDATE SET name = excluded.name').run(me, n, now());
+        // kanban #3768: a name shows only on a key with a scored run, and only when it changed; a later scored run is a write that shows it
+        const was = q('SELECT name FROM players WHERE pubkey = ?').get(me);
+        const save = () => q('INSERT INTO players (pubkey, name, seen_ms) VALUES (?, ?, ?) ON CONFLICT (pubkey) DO UPDATE SET name = excluded.name').run(me, n, now());
+        if (!(was && was.name === n) && hasScored(me)) save(); else quietly(save);
         return send(200, { ok: true, name: n });
       }
       if (req.method === 'POST' && (path === '/x' || path === '/lnaddress' || path === '/claim')) { const { code, ...out } = NO_PRIZE; return send(code, out); }   // kanban #3927
