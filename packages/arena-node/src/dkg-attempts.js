@@ -147,6 +147,8 @@ export function proposalValid(p, { epochId, S, t, verify }) {
   if (dealers.length < t) return { ok: false, why: `Q has ${dealers.length} members and the key needs ${t}` };
   if (!is(p.claimPk, 33)) return { ok: false, why: 'no claim key' };
   const need = abandonsNeeded(S.length, t);
+  // the proof is exactly what it needs: a proposal padded with ABANDONs would only cost every seat a signature check each
+  if (p.abandons.length > need * p.k) return { ok: false, why: `attempt ${p.k} carries ${p.abandons.length} ABANDONs and its proof is ${need * p.k}` };
   for (let j = 0; j < p.k; j++) {
     const by = new Set();
     for (const a of p.abandons) {
