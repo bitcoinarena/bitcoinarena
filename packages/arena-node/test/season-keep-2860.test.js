@@ -50,8 +50,12 @@ test('#2860 GET /season-rounds and /season are kept 5 minutes: the same bytes 4 
     assert.equal(rounds(await get(q)), rounds(first), '4 minutes later: the same signed rounds, from the keep (the head names the asked window)');
     assert.equal(await get(qs), firstS);
     mock.timers.setTime(t0 + 6 * 60000);
+    // kanban #3702: 6 minutes later the keep is answered at once and read and signed again behind the answer; the next ask carries the new round
+    assert.equal(rounds(await get(q)), rounds(first), '6 minutes later: the kept rounds at once');
+    await new Promise((r) => setTimeout(r, 200));
+    mock.timers.setTime(t0 + 6 * 60000 + 61000);   // past the door cache (DOOR_SLOW_CACHE_MS, 60 s), inside the new keep
     const again = await get(q);
-    assert.notEqual(rounds(again), rounds(first), '6 minutes later: read and signed again (the new round is in it)');
+    assert.notEqual(rounds(again), rounds(first), 'read and signed again behind it (the new round is in it)');
     assert.equal(JSON.parse(again).rounds.length, JSON.parse(first).rounds.length + 1);
   } finally { mock.timers.reset(); await a.close?.(); }
 });
