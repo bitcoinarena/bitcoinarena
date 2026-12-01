@@ -51,6 +51,9 @@ test('build-release.sh archives the apps\' pins, not the apps, and arena-sdk wit
   assert.match(archive, / packages\/arena-donor\/src\/manifest-sign\.js /, 'the archive carries manifest-sign');
   const loop = lines.find((l) => /^for p in arena-node /.test(l));
   assert.ok(loop.split(/[\s;]+/).includes('arena-sdk'), 'arena-sdk\'s tests and node_modules link are dropped');
+  // the seat's arena-client/src imports @noble (sync-crypto.js, #3994): linked to arena-node's dependencies, a copy on Windows (kanban #3919)
+  assert.match(sh, /\nln -s \.\.\/arena-node\/node_modules "\$STAGE\/packages\/arena-client\/node_modules"\n/);
+  assert.match(sh, /rm "\$STAGE\/packages\/arena-client\/node_modules"; cp -R "\$STAGE\/packages\/arena-node\/node_modules" "\$STAGE\/packages\/arena-client\/node_modules"/);
   assert.match(sh, /rm "\$STAGE\/packages\/node_modules\/arena-sdk"; cp -R "\$STAGE\/packages\/arena-sdk" "\$STAGE\/packages\/node_modules\/arena-sdk"/, 'Windows: a copy, not a link');
 });
 

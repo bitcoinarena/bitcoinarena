@@ -33,10 +33,15 @@ function releaseFrom(dir) {
   // and Next Block as a node has it once fetched (kanban #575: no app is tracked here; tools/fetch-apps.mjs placed it at its pin)
   cpSync(join(REPO, 'packages/nextblock'), join(dir, 'packages/nextblock'), { recursive: true });
   symlinkSync(join(REPO, 'packages/arena-node/node_modules'), join(dir, 'packages/arena-node/node_modules'));
+  // and arena-client/src's, as build-release.sh links it (kanban #3919: the seat imports arena-client/src/sync-crypto.js since #3994)
+  symlinkSync(join(REPO, 'packages/arena-node/node_modules'), join(dir, 'packages/arena-client/node_modules'));
   return dir;
 }
 
 /** systemctl --user, played: start runs the unit's ExecStart in its WorkingDirectory (with its EnvironmentFile, an older unit's); stop kills it. */
+// the tests that play systemd say so (kanban #3919): on a Mac the default platform read the seat's release from that machine's own launchd
+// agent (~/Library/LaunchAgents/io.bitcoin-arena.node.plist), not from the unit the test wrote
+const LINUX = 'linux';
 function fakeSystemd(env) {
   const running = new Map();
   const unitFile = (u) => readFileSync(join(unitDir(env), u), 'utf8');
@@ -90,7 +95,7 @@ test('an update keeps the node, its settings and data; a broken release is rolle
 
   // to 0.1.1: the same node, the same settings - moved into arena.conf - its database and owner kept, a backup taken
   const told = [];
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, progress: (p) => told.push(p) });
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, platform: LINUX, nowMs: () => 0, progress: (p) => told.push(p) });
   assert.equal(up.ok, true, up.why);
   // ITS PROGRESS (kanban #706): each real step in order, never backwards, and Done at 100 %
   const steps = [...new Set(told.map((p) => p.step).filter(Boolean))];
@@ -115,7 +120,7 @@ test('an update keeps the node, its settings and data; a broken release is rolle
 
   // to a release that does not start: rolled back to 0.1.1 by itself, and said why
   const badTold = [];
-  const bad = await updateNode({ home, newRelease: broken, port, env, sh: sys.sh, nowMs: () => 0, waitMs: 8000, progress: (p) => badTold.push(p) });
+  const bad = await updateNode({ home, newRelease: broken, port, env, sh: sys.sh, platform: LINUX, nowMs: () => 0, waitMs: 8000, progress: (p) => badTold.push(p) });
   assert.deepEqual([bad.ok, bad.rolledBack, bad.restored], [false, true, true]);
   // the failure said at the step it failed at - not the going back after it - with why, and that the old release runs again
   assert.ok(badTold.some((p) => /^Going back to /.test(p.step)), 'the rollback is a step');
@@ -127,8 +132,8 @@ test('an update keeps the node, its settings and data; a broken release is rolle
   const after = await waitHealthy({ port, waitMs: 30000, everyMs: 300 });
   assert.deepEqual([after.ok, after.identity], [true, first.identity], 'and the same node answers from it');
 
-  assert.equal((await updateNode({ home, newRelease: v2, port, env, sh: sys.sh })).why, 'that release is the one running');
-  assert.match((await updateNode({ home: join(root, 'nothing'), newRelease: v1, port, env, sh: sys.sh })).why, /no node is installed/);
+  assert.equal((await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, platform: LINUX })).why, 'that release is the one running');
+  assert.match((await updateNode({ home: join(root, 'nothing'), newRelease: v1, port, env, sh: sys.sh, platform: LINUX })).why, /no node is installed/);
 });
 
 test('updates wait out a market seating window; a backup copies only the node\'s files', () => {
@@ -559,7 +564,7 @@ test('a healthy update removes the releases older than the one it came from', as
   writeFileSync(join(unitDir(env), UNIT), legacySeatUnit({ node: process.execPath, release: v1, home, port }));
   await sys.sh('systemctl', ['--user', 'start', UNIT]);
   assert.equal((await waitHealthy({ port, waitMs: 60000, everyMs: 300 })).ok, true);
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0 });
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, platform: LINUX, nowMs: () => 0 });
   assert.equal(up.ok, true, up.why);
   assert.deepEqual(up.pruned, ['arena-node-0.1.0-linux-x64']);
   assert.ok(!existsSync(v0), 'the release before the one it came from is gone');

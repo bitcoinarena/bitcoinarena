@@ -130,7 +130,8 @@ test('a 1.9.7 node updated by this release\'s update.js: its home stays ~/.arena
     assert.ok(!existsSync(join(H, '.bitcoinarena')), 'no new folder beside it');
     const conf = readFileSync(join(home, 'arena.conf'), 'utf8');
     assert.match(conf, /^public_url=https:\/\/arena-node-3fa9c1\.me\.workers\.dev$/m, 'the workers.dev address is an address, not a release folder');
-    assert.match(conf, new RegExp(`^apps=${v2}/apps/nextblock\\.js$`, 'm'));
+    // the moved path first, then what the release hosts beside it (kanban #3935, 76b950d13: every node hosts every game unless its operator takes one out)
+    assert.match(conf, new RegExp(`^apps=${v2}/apps/nextblock\\.js(,${v2}/[^,\\n]+)*$`, 'm'));
     // the services: the same names, the seat moved, the updater untouched - it runs <home>/bin/arenanode, which runs bitcoinarena now
     assert.deepEqual(readdirSync(units).sort(), ['arena-node.service', 'arena-updater.service']);
     assert.match(readFileSync(join(units, UNIT), 'utf8'), new RegExp(`WorkingDirectory=${v2}/packages/arena-node`));

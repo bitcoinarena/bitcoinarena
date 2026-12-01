@@ -18,9 +18,9 @@
 //
 // Every script names the services it acts on, so a user can read what it does. A node without custody also gets "add custody": it opens
 // the installer's custody screens again (arena-install --add-custody, wizard.js beginAddCustody).
-import { mkdirSync, writeFileSync, chmodSync, accessSync, constants, existsSync, lstatSync, readFileSync, rmSync, symlinkSync, appendFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, chmodSync, accessSync, constants, existsSync, lstatSync, readFileSync, rmSync, symlinkSync, appendFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { UNIT, BRIDGE_UNIT, TUNNEL_UNIT, LAUNCHD_LABEL, WINDOWS_TASK, startupDir, unitName } from './service.js';
 import { named, INSTANCE } from './instance.js';
 import { SERVICES } from './node-services.js';
@@ -214,7 +214,10 @@ export function writeCommand({ home, release, node, platform = process.platform,
   const H = env.HOME;
   if (!H && !pathDirs) return { name, file, link: null, dir: null, note: `run it as ${file}`, legacy };
   const local = join(H || homedir(), '.local', 'bin');
-  const dirs = pathDirs || (platform === 'darwin' && process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin', local] : [local]);
+  // the machine's PATH folders only for this user's own home (kanban #3919: a test's HOME on a Mac linked bitcoinarena and arenanode in
+  // /opt/homebrew/bin to a temp folder - the machine's real command replaced; another HOME gets its own ~/.local/bin only)
+  const ownHome = (() => { try { return H === userInfo().homedir; } catch { return true; } })();   // the account's home, not $HOME
+  const dirs = pathDirs || (platform === 'darwin' && process.platform === 'darwin' && ownHome ? ['/opt/homebrew/bin', '/usr/local/bin', local] : [local]);
   const linkTo = (d, n, f) => { const link = join(d, n); if (!ours(link)) return null; rmSync(link, { force: true }); symlinkSync(f, link); return link; };
   for (const d of dirs) {
     if (d === local) mkdirSync(d, { recursive: true });
@@ -241,17 +244,25 @@ export function writeCommand({ home, release, node, platform = process.platform,
  * first run of this release's command then writes both (bin/bitcoinarena.mjs, ensureCommand) - the auto update service, which runs
  * through <home>/bin/arenanode, starts again within seconds of the update and does it.
  */
-export function commandBehind({ home, release, platform = process.platform }) {
+export function commandBehind({ home, release, platform = process.platform }) { return behindAs({ home, release, platform }) !== null; }
+/** commandBehind's release as the old command names it (the folder the node knows), or null when it is not behind. */
+function behindAs({ home, release, platform }) {
   const ext = platform === 'win32' ? '.cmd' : '';
   let t;
-  try { t = readFileSync(join(home, 'bin', `${legacyCommandName()}${ext}`), 'utf8'); } catch { return false; }
-  if (t.includes(SHIM_MARK)) return false;
+  try { t = readFileSync(join(home, 'bin', `${legacyCommandName()}${ext}`), 'utf8'); } catch { return null; }
+  if (t.includes(SHIM_MARK) || !/arenanode\.mjs/.test(t)) return null;
   const slashes = (x) => String(x).replace(/\\/g, '/');
-  return /arenanode\.mjs/.test(t) && slashes(t).includes(slashes(release));
+  if (slashes(t).includes(slashes(release))) return release;
+  // THE SAME FOLDER BY ANOTHER NAME (kanban #3919): `release` is the running file's real path, the command names the release as it was
+  // written - on a Mac a home under /var/folders is /private/var/folders to the running file, a home reached through a link the same - so the
+  // folder the command names is compared by its real path too, and the command is written again with the name the node knows
+  const named = /["']([^"']*?)[\\/]packages[\\/]arena-installer[\\/]bin[\\/]arenanode\.mjs["']/.exec(t);
+  const real = (x) => { try { return slashes(realpathSync(x)); } catch { return null; } };
+  return named && real(named[1]) !== null && real(named[1]) === real(release) ? named[1] : null;
 }
 /** The command written when commandBehind says so: { written: writeCommand's answer }, { why } or null. Never throws: the command runs either way. */
 export function ensureCommand({ home, release, node = process.execPath, platform = process.platform, env = process.env }) {
-  try { return commandBehind({ home, release, platform }) ? { written: writeCommand({ home, release, node, platform, env, run: null }) } : null; } catch (e) { return { why: e.message }; }
+  try { const as = behindAs({ home, release, platform }); return as !== null ? { written: writeCommand({ home, release: as, node, platform, env, run: null }) } : null; } catch (e) { return { why: e.message }; }
 }
 
 /**

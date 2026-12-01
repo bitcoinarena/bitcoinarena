@@ -78,6 +78,10 @@ for p in arena-node arena-protocol arena-installer arena-sdk; do
   [ -L "$STAGE/packages/$p/node_modules" ] && rm "$STAGE/packages/$p/node_modules"
 done
 ln -s ../arena-node/node_modules "$STAGE/packages/arena-installer/node_modules"
+# AND arena-client/src's (kanban #3919): the seat imports arena-client/src/sync-crypto.js since #3994 (main.js, oprfKeyPair), which imports
+# @noble/curves and @noble/hashes - with no node_modules beside arena-client/src a seat from the archive stopped at "Cannot find package
+# '@noble/curves'" (measured by arena-installer/test/update.test.js on the MacBook)
+ln -s ../arena-node/node_modules "$STAGE/packages/arena-client/node_modules"
 # (Windows: the link is replaced by a copy once the dependencies are in (step 3) - a .zip carries no symlink, Expand-Archive made an
 # empty folder of it and the installer stopped at "Cannot find package '@noble/curves'": measured in the Windows VM, rc.10)
 git -C "$ROOT" rev-parse "$REF" > "$STAGE/COMMIT"
@@ -184,6 +188,7 @@ if [ -f "$STAGE/runtime/custody/fedimintd$EXE" ]; then
 fi
 
 if [ "$OS" = windows ]; then rm "$STAGE/packages/arena-installer/node_modules"; cp -R "$STAGE/packages/arena-node/node_modules" "$STAGE/packages/arena-installer/node_modules"; fi
+if [ "$OS" = windows ]; then rm "$STAGE/packages/arena-client/node_modules"; cp -R "$STAGE/packages/arena-node/node_modules" "$STAGE/packages/arena-client/node_modules"; fi
 # (and the apps' arena-sdk, a link the .zip would lose too: a copy of the folder - kanban #569)
 # one folder deeper than the link it replaces, so its ../../arena-node and ../../arena-protocol go one more up (kanban #808, measured 2026-10-31 in the Windows VM: "Cannot find module packages/node_modules/arena-node/src/core-hash.js", the seat never started)
 if [ "$OS" = windows ]; then rm "$STAGE/packages/node_modules/arena-sdk"; cp -R "$STAGE/packages/arena-sdk" "$STAGE/packages/node_modules/arena-sdk"
