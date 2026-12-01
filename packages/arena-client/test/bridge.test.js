@@ -89,8 +89,9 @@ test('the bridge answers nothing at all before a session exists', () => {
 });
 
 test('a live run tells the game nothing has ended', async () => {
-  const { node, client } = await playing();
+  // the bridge first: a bridge that cannot load must not leave a node and a client open, which held the test process for good (kanban #3919)
   const { Module, library, read } = bridge();
+  const { node, client } = await playing();
   try {
     Module.arenaNet = { seen: 120, client, error: '' };
     assert.equal(library.ArenaNetEnded(), 0, 'a live run was reported as over');
@@ -111,8 +112,9 @@ test('a live run tells the game nothing has ended', async () => {
  * steering a round that could not be settled.
  */
 test('a socket-up VOID reaches the bytes C# reads', async () => {
-  const { node, client } = await playing();
+  // the bridge first: a bridge that cannot load must not leave a node and a client open, which held the test process for good (kanban #3919)
   const { Module, library, read } = bridge();
+  const { node, client } = await playing();
   try {
     Module.arenaNet = { seen: BLOCK_TICKS + 1, client, error: '' };
     // TWICE THE ROUND, so the hold fills whatever the round's length is. It
