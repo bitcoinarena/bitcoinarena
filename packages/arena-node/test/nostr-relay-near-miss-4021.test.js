@@ -20,8 +20,9 @@ const sign = (k, { kind, content = '', tags = [], created_at = Math.floor(Date.n
   e.sig = hex(schnorr.sign(Uint8Array.from(Buffer.from(e.id, 'hex')), k.sk));
   return e;
 };
-const client = async (port) => {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+// kanban #4028: each party from its own address (the relay trusts 127.0.0.1 as its proxy): the stranger's idle filters are charged to his address
+const client = async (port, ip) => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}`, ip ? { headers: { 'x-forwarded-for': ip } } : {});
   await new Promise((r, j) => { ws.on('open', r); ws.on('error', j); });
   const inbox = [];
   ws.on('message', (m) => inbox.push(JSON.parse(String(m))));
@@ -36,24 +37,24 @@ const strangerEvents = () => Array.from({ length: EVENTS }, (_, i) => sign(keyOf
   kind: 24133, content: `x${i}`, tags: VALUES.map((v) => ['p', v]) }));
 
 async function run({ flood }) {
-  const r = await startRelay({ port: 0 });
+  const r = await startRelay({ port: 0, trustProxy: ['127.0.0.1'] });
   const socks = [];
   try {
     if (flood) {
       // 100 idle sockets x 20 subscriptions of {kinds:[1], '#p': VALUES}: each charged 200 values, 400,000 in all (the relay-wide budget)
       for (let s = 0; s < SOCKETS; s++) {
-        const c = await client(r.port); socks.push(c);
+        const c = await client(r.port, '203.0.113.7'); socks.push(c);
         for (let q = 0; q < REQS; q++) c.send(['REQ', `q${q}`, { kinds: [1], '#p': VALUES }]);
       }
       for (const c of socks) for (let q = 0; q < REQS; q++) assert.ok(await c.next((m) => m[0] === 'EOSE' && m[1] === `q${q}`), 'the idle subscription is kept');
     }
     // an honest subscriber whose filter matches every one of the events (#2998 may make room for it by closing one idle subscription)
-    const fan = await client(r.port);
+    const fan = await client(r.port, '192.0.2.10');
     fan.send(['REQ', 'all', { kinds: [24133], '#p': VALUES }]);
     assert.ok(await fan.next((m) => m[0] === 'EOSE' && m[1] === 'all'), 'the honest subscription is kept');
     const evs = strangerEvents();
-    const senders = []; for (let i = 0; i < SENDERS; i++) senders.push(await client(r.port));
-    const honest = await client(r.port);
+    const senders = []; for (let i = 0; i < SENDERS; i++) senders.push(await client(r.port, `198.51.100.${i + 1}`));
+    const honest = await client(r.port, '192.0.2.200');
     await new Promise((res) => setTimeout(res, 50));
     evs.forEach((e, i) => senders[i % SENDERS].send(['EVENT', e]));
     const t0 = Date.now();
