@@ -32,7 +32,9 @@ const reveal = (w, played, move, salt, seats = w.nodes) => Promise.all(seats.map
 const shutDoor = (d, playerKey) => {
   const real = d.round.enter;
   d.round.enter = function (contract, ...more) {
-    if (!more.length && toHex(contract.playerPubkey) === toHex(playerKey)) throw new Error('entry refused: the backup rule');
+    // the door's own call: since #3824 (f70802583) it hands the entry proof ({ proof }); a peer's copy comes { accepted }, a held stake lock { stakeLockHeld } (kanban #3919)
+    const o = more[0] || {};
+    if (!o.accepted && !o.stakeLockHeld && toHex(contract.playerPubkey) === toHex(playerKey)) throw new Error('entry refused: the backup rule');
     return real.call(this, contract, ...more);
   };
 };
