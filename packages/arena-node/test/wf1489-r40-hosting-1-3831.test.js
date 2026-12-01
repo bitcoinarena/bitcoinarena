@@ -65,13 +65,17 @@ test('r40-hosting-1: a developer\'s stream of signed versions makes the seat pay
     assert.equal(st.status, 200);
     const want = new Set(v.map((g) => toHex(g.gameId)));
     let ids = [];
-    for (let i = 0; i < 100 && ids.filter((x) => want.has(x)).length < VERSIONS; i++) {
+    const headId = toHex(v[VERSIONS - 1].gameId);
+    for (let i = 0; i < 100 && !ids.includes(headId); i++) {
       await new Promise((ok) => setTimeout(ok, 100));
       ids = (await (await fetch(`${B}/games`)).json()).games.map((g) => g.id);
     }
     // what server.js hands createAdvertSelf as hostedGames(): every hosted game id (the /games ids)
-    const taken = v.map((g) => toHex(g.gameId)).filter((x) => ids.includes(x));
-    assert.equal(taken.length, VERSIONS, `the seat took the developer's versions unattended (${taken.length} of ${VERSIONS})`);
+    // kanban #4019 (ruling 12447): the sweep takes the family's head only - the versions in between are never taken; the advertisement check
+    // below still meets the stream as it would arrive (one take per family per hour at most)
+    assert.ok(ids.includes(headId), 'the seat took the developer\'s newest version unattended');
+    assert.deepEqual(v.slice(1, VERSIONS - 1).map((g) => toHex(g.gameId)).filter((x) => ids.includes(x)), [], 'none of the versions in between');
+    const taken = v.map((g) => toHex(g.gameId)).filter((x) => want.has(x));
 
     // THE SEAT'S OWN ADVERTISEMENT CHECK, every 10 min (server.js selfRun), as versions arrive: the census entry names what was advertised
     // before; after a paid update is mined (testnet4 ~10 min a block) `last` is the update it posted (.advert-self.json)
