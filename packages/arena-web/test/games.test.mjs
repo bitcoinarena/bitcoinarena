@@ -75,3 +75,9 @@ test('the taps: the tile picks the game; a chip, the leaderboard and the tip ope
   const e2 = ev(); tip.props.onClick(e2); assert.equal(e2.stopped, true);
   assert.deepEqual(did, [['choose', 'rps'], ['chip', 'nodes'], ['chip', 'players'], ['chip', 'rounds'], ['season', 'rps'], ['tip', 'dev@rps.example']]);
 });
+
+test('kanban #4045: the nodes chip counts the page\'s steady hosts and says so; without them, the nodes that answered', () => {
+  const h = html({ tiles: [{ ...nb, nodes: ['n1'], hostNodes: ['n1', 'n2', 'n3'] }] });
+  assert.match(h, /title="3 nodes host this game \(each that listed it now or in the last 30 minutes\)"[^>]*>.*?3<span class="word"> nodes<\/span>/);
+  assert.match(html({ tiles: [nb] }), /title="1 node"[^>]*>.*?1<span class="word"> node<\/span>/);
+});
