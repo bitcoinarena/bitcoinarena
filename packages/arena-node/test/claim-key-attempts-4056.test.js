@@ -405,3 +405,20 @@ test('a seating close in the future: D is seating close + 30 s - nothing signed 
   await settle(c, { steps: 2, stepMs: 1000, runOpts: { seatingCloseMs } });
   oneKey(c, 7);
 });
+
+test('bounds: a proposal padded with ABANDONs beyond its proof, and a push longer than a proposer\'s, are refused before their signatures are checked', async () => {
+  const c = committee();
+  await c.runAll();
+  const S = [...c.nodes].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
+  const sk = (i) => c.dkgs[i].round.identity.secret;
+  const epochId = c.epoch();
+  const abandons = [1, 2, 3, 4].map((r) => makeAbandon({ epochId, k: 0, signer: c.nodes[c.byRank[r]] }, (d) => schnorr.sign(d, sk(c.byRank[r]))));
+  const q = c.dkgs[0].round.contributionsOf(epochId).slice(0, 5).map((r) => ({ dealer: new Uint8Array(r.dealer), id: rand(32) }));
+  const mk = (n) => makeProposal({ epochId, k: 1, proposer: c.nodes[c.byRank[1]], q, claimPk: Uint8Array.from([0x02, ...rand(32)]),
+    abandons: abandons.slice(0, n).map((a) => ({ k: 0, signer: a.signer, sig: a.sig })) }, (d) => schnorr.sign(d, sk(c.byRank[1])));
+  assert.equal(proposalValid(mk(3), { epochId, S, t: 5, verify }).ok, true);
+  assert.match(proposalValid(mk(4), { epochId, S, t: 5, verify }).why, /carries 4 ABANDONs and its proof is 3/);
+  const long = JSON.stringify({ from: null, messages: Array.from({ length: 9 }, () => ({})), dealings: [] });
+  const said = await c.dkgs[0].answerProposal(epochId, long);
+  assert.equal(said.ok, false); assert.match(said.why, /not a proposer's push/);
+});

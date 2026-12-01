@@ -835,6 +835,9 @@ export class Dkg {
     if (!held || !held.mine) return { ok: false, why: 'this node has dealt nothing for that committee' };
     if (!this.qualifiedEpoch(epochIdBytes, held)) return { ok: false, why: 'that key is not agreed by attempts' };
     if (typeof text !== 'string' || text.length > (1 << 20)) return { ok: false, why: 'not an attempt bundle' };
+    // a push is a proposal, the proposer's SIGN and at most one SIGN of each member: anything longer is refused before a signature is checked
+    try { const o = JSON.parse(text); if (!o || !Array.isArray(o.messages) || o.messages.length > held.signerNodes.length + 1) return { ok: false, why: 'not a proposer\'s push' }; }
+    catch { return { ok: false, why: 'not an attempt bundle' }; }
     if (!held.share) await this.finishAttempts(epochIdBytes, held, [], { extra: text });
     return this.attemptsBytes(epochIdBytes);
   }
