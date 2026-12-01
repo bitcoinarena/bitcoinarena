@@ -122,7 +122,9 @@ fi
 
 # 3. the npm dependencies, pinned (pure JavaScript: the same files for every architecture)
 ( cd "$STAGE/packages/arena-node" && npm install --omit=dev --no-audit --no-fund --no-package-lock --ignore-scripts \
-    @noble/curves@2.4.0 @noble/hashes@2.4.0 ws@8.21.3 bcryptjs@3.0.3 >/dev/null )   # bcryptjs: the gateway's admin password hash (gateway.js)
+    @noble/curves@2.4.0 @noble/hashes@2.4.0 ws@8.21.3 bcryptjs@3.0.3 acorn@8.14.0 >/dev/null )   # bcryptjs: the gateway's admin password hash (gateway.js)
+# acorn (kanban #3919): the market code check (market-test.js, market-reader.js, proposals.js: a socket's init code) imports it - without it
+# the owner's market test and every proposal with init code failed in a release with "Cannot find package 'acorn'"
 
 # 3b. THE CUSTODY BINARIES: gatewayd, fedimintd, fedimint-cli, fedimint-dbtool and arena-stake-lock (kanban #824: every node reads the locks of a round it signs) of the
 # patched fork, built on the test host by tools/release/custody-build.sh (stripped; Linux against glibc 2.31), pinned here by SHA-256 and fetched from this repo's
