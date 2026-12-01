@@ -8,6 +8,8 @@
 //   OPR_ENTRY_SATS (0: free rounds, kanban #3273): the entry of a round made from now on
 //   OPR_LNCLI, OPR_LND=<lnddir>|<rpc host:port>, OPR_LN_NETWORK (testnet4): the lnd that makes and reads the entry invoices (optional: free rounds need none)
 //   OPR_BITCOIN_CLI, OPR_BITCOIN_DATADIR, OPR_BITCOIN_CHAIN (optional), OPR_WALLET (arena-opr), OPR_FEE_RATE (sat/vB, 1),
+//   OPR_BITCOIN_RPCPORT, OPR_BITCOIN_RPCCONNECT, OPR_BITCOIN_RPCCOOKIEFILE (optional, kanban #4062): bitcoin-cli's -rpcport (1-65535), -rpcconnect
+//     (a host) and -rpccookiefile on every call, for a bitcoind whose RPC is set on its command line, not in the datadir; unset: none; bad: no start
 //   OPR_PENDING_FILE (miner C's list), OPR_CONFIRMATIONS (1); OPR_CHAIN=off opens rounds without a post (local runs only)
 //   FAUCET_BOT_X_HANDLES (the bot list; the bug bounty's book is not read here since #3381 - OPR_S2_DB is ignored),
 //   OPR_X_PORT (the logged-in X browser's debug port: the game's own X handle lookup, kanban #3331; unset: no X check)
@@ -38,6 +40,7 @@ const xLookup = env.OPR_X_PORT ? await (async () => { const v = await import('..
   return v.xByName({ session: () => v.xSessionFromChrome({ port: Number(env.OPR_X_PORT) }) }); })() : null;
 const invoices = !env.OPR_LNCLI || !env.OPR_LND ? null : lncliInvoices({ lncli: env.OPR_LNCLI, lnd: env.OPR_LND, network: env.OPR_LN_NETWORK || 'testnet4' });
 const chain = env.OPR_CHAIN === 'off' ? null : bitcoinCliChain({ cli: env.OPR_BITCOIN_CLI, datadir: env.OPR_BITCOIN_DATADIR || null, chain: env.OPR_BITCOIN_CHAIN || null,
+  rpcport: env.OPR_BITCOIN_RPCPORT || null, rpcconnect: env.OPR_BITCOIN_RPCCONNECT || null, rpccookiefile: env.OPR_BITCOIN_RPCCOOKIEFILE || null,
   wallet: env.OPR_WALLET, pendingFile: env.OPR_PENDING_FILE || null, feeRate: Number(env.OPR_FEE_RATE || 1), log });
 
 const alert = (text) => {
