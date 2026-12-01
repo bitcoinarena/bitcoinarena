@@ -770,7 +770,7 @@ export const RESERVE_ENTRY_MARKER = 0xae;
 /** The byte that says the entry is a bot's (kanban #581), last of all - no payload. */
 export const BOT_MARKER = 0xaf;
 /** The byte before the copied-run rule's hash an entry names (§13D, protocol 39): never a donation list's first byte. */
-export const COPIED_RUN_ENTRY_MARKER = 0xb0;
+export const COPIED_RUN_ENTRY_MARKER = 0xb1;
 export const ENTRY_ITEMS_MAX = 8;
 
 /** The byte before an entry's pick: never the first byte of a donation list (its count < 256 starts with 0). */

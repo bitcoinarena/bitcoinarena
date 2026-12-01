@@ -3824,7 +3824,7 @@ play for.
 **AS BUILT (2026-11-24, kanban #3612).** `arena-protocol/src/copied-run.js`
 (the rule, pure: `changeList`, `sharedChanges`; rule text v2),
 `COPIED_RUN_VERSION = 39` in `constants.js`, the
-Entry Contract field `copiedRunRule` after marker `0xb0` (written only
+Entry Contract field `copiedRunRule` after marker `0xb1` (written only
 when named, so every other entry keeps its bytes and id), the door in
 `round.js`, the close, re-run and objection door through
 `Verifier.copiedRunOf` (`verify.js`, `server.js`), and the page's join
