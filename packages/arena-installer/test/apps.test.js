@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,25 +16,30 @@ import { createWizard } from '../src/wizard.js';
 import { envForRelease } from '../src/update.js';
 
 const RELEASE = resolve(fileURLToPath(import.meta.url), '../../../..');
-const reg = (app, ...files) => files.map((f) => join(RELEASE, 'packages', app, 'plugin', f));
-const NEXTBLOCK = reg('nextblock', 'nextblock.js', 'nextblock-v2.js', 'nextblock-v3.js', 'nextblock-v4.js', 'nextblock-v5.js', 'nextblock-v6.js');
-const RPS = reg('rock-paper-scissors', 'rock-paper-scissors.js', 'rock-paper-scissors-v2.js', 'rock-paper-scissors-v3.js', 'rock-paper-scissors-v4.js', 'rock-paper-scissors-v5.js');
-const UPDOWN = reg('btc-updown', 'btc-updown.js', ...Array.from({ length: 23 }, (_, i) => `btc-updown-v${i + 2}.js`));   // app.json lists v2..v24 (v20 since the installer walk of d3b3ddf6: v21's parent)
+// EACH APP'S REGISTRATIONS AS ITS OWN app.json LISTS THEM (kanban #3919): since #575 the apps are their own repositories, placed at the
+// apps.lock.json pin (tools/fetch-apps.mjs); every new version moves the count, so the expected lists are read from the placed app.json
+// and the test holds what the installer does with them - Next Block first, then by title, each registration absolute and present
+const appJson = (app) => JSON.parse(readFileSync(join(RELEASE, 'packages', app, 'app.json'), 'utf8'));
+const reg = (app) => appJson(app).registrations.map((f) => join(RELEASE, 'packages', app, f));
+const NEXTBLOCK = reg('nextblock');
+const RPS = reg('rock-paper-scissors');
+const UPDOWN = reg('btc-updown');
 
 test('the release\'s apps: Next Block first, then by title, each with every registration it hosts, absolute', () => {
   const apps = appsIn(RELEASE);
   assert.deepEqual(apps.map((a) => [a.id, a.title, a.short, a.registrations.length]), [
-    ['nextblock', 'Tick Tock, Next Block', 'Next Block', 6],
-    ['btc-updown', 'Bitcoin Up or Down', 'Up or Down', 24],
-    ['rock-paper-scissors', 'Rock Paper Scissors', 'Rock Paper Scissors', 5]]);
+    ['nextblock', 'Tick Tock, Next Block', 'Next Block', NEXTBLOCK.length],
+    ['btc-updown', 'Bitcoin Up or Down', 'Up or Down', UPDOWN.length],
+    ['rock-paper-scissors', 'Rock Paper Scissors', 'Rock Paper Scissors', RPS.length]]);
+  assert.ok([NEXTBLOCK, UPDOWN, RPS].every((l) => l.length > 0 && l.every((f) => existsSync(f))), 'every registration an app lists is in the release');
   assert.deepEqual([apps[0].registrations, apps[1].registrations, apps[2].registrations], [NEXTBLOCK, UPDOWN, RPS]);
-  assert.deepEqual(appsView(apps).map((a) => a.versions), [6, 24, 5]);
+  assert.deepEqual(appsView(apps).map((a) => a.versions), [NEXTBLOCK.length, UPDOWN.length, RPS.length]);
   assert.deepEqual(appsIn(join(RELEASE, 'none')), [], 'no release folder: no apps');
 });
 
 test('ARENA_APPS: the chosen apps\' registrations, comma-joined; an unknown app refused by name; all chosen when none was saved', () => {
   assert.equal(appsEnvValue(RELEASE, ['rock-paper-scissors', 'nextblock']), [...NEXTBLOCK, ...RPS].join(','));
-  assert.equal(appsEnvValue(RELEASE, ['nextblock', 'btc-updown', 'rock-paper-scissors']).split(',').length, 35);   // (v20 back in the Up/Down app's list, Next Block's v6 in its own)
+  assert.equal(appsEnvValue(RELEASE, ['nextblock', 'btc-updown', 'rock-paper-scissors']).split(',').length, NEXTBLOCK.length + UPDOWN.length + RPS.length);
   assert.throws(() => appsEnvValue(RELEASE, ['nextblock', 'chess']), /no app chess in this release/);
   const apps = appsIn(RELEASE);
   assert.deepEqual(chosenApps({}, apps), ['nextblock', 'btc-updown', 'rock-paper-scissors']);
@@ -78,9 +83,9 @@ test('the door: the release\'s apps in the state, all on; at least one, no unkno
   const s = await go('GET', '/api/state');
   assert.equal(s.step, 'apps');
   assert.deepEqual(s.appInfo, [
-    { id: 'nextblock', title: 'Tick Tock, Next Block', short: 'Next Block', versions: 6 },
-    { id: 'btc-updown', title: 'Bitcoin Up or Down', short: 'Up or Down', versions: 24 },
-    { id: 'rock-paper-scissors', title: 'Rock Paper Scissors', short: 'Rock Paper Scissors', versions: 5 }]);
+    { id: 'nextblock', title: 'Tick Tock, Next Block', short: 'Next Block', versions: NEXTBLOCK.length },
+    { id: 'btc-updown', title: 'Bitcoin Up or Down', short: 'Up or Down', versions: UPDOWN.length },
+    { id: 'rock-paper-scissors', title: 'Rock Paper Scissors', short: 'Rock Paper Scissors', versions: RPS.length }]);
   assert.deepEqual(s.apps, ['nextblock', 'btc-updown', 'rock-paper-scissors'], 'all chosen at first');
   assert.deepEqual(await go('POST', '/api/apps', { apps: [] }), { ok: false, why: 'choose at least one app: Next Block, Up or Down, Rock Paper Scissors' });
   assert.deepEqual(await go('POST', '/api/apps', { apps: ['nextblock', 'chess'] }), { ok: false, why: 'no app chess in this release' });
@@ -88,11 +93,12 @@ test('the door: the release\'s apps in the state, all on; at least one, no unkno
   const saved = await go('POST', '/api/apps', { apps: ['rock-paper-scissors', 'nextblock', 'nextblock'] });
   assert.deepEqual([saved.ok, saved.apps], [true, ['rock-paper-scissors', 'nextblock']]);
   // the games its bond names: every version of the chosen apps, sorted (2026-10-25: "the newest versions of games")
-  assert.equal(saved.hostedGames.length, 11, 'Next Block 6 versions + Rock Paper Scissors 5');
+  assert.equal(saved.hostedGames.length, NEXTBLOCK.length + RPS.length, 'every version of Next Block and Rock Paper Scissors');
   assert.deepEqual(saved.hostedGames, [...saved.hostedGames].sort());
   assert.deepEqual(state.read().apps, ['rock-paper-scissors', 'nextblock']);
   const after = await go('GET', '/api/state');
-  assert.deepEqual([after.step, after.apps, Boolean(after.done.apps)], ['seed', ['rock-paper-scissors', 'nextblock'], true]);
+  // the ids hosted, in the release's order (kanban #3935, 76b950d13: every app of the release less the ones opted out)
+  assert.deepEqual([after.step, after.apps, Boolean(after.done.apps)], ['seed', ['nextblock', 'rock-paper-scissors'], true]);
 });
 
 test('an update moves every app registration to the new release, not only the last one', () => {
