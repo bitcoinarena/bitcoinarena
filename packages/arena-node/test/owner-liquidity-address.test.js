@@ -18,14 +18,15 @@ test('on a running seat: the owner\'s signed ask reaches the provider service an
   let asked = 0;
   const prov = http.createServer((q, s) => { if (q.method === 'POST' && q.url === '/new-address') { asked++; s.writeHead(200, { 'content-type': 'application/json' }); return s.end(JSON.stringify({ ok: true, address: `tb1pnew${asked}` })); } s.writeHead(404); s.end(); });
   await new Promise((ok) => prov.listen(0, '127.0.0.1', ok));
-  const was = process.env.ARENA_LIQUIDITY_PROVIDER_URL;
+  const was = process.env.ARENA_LIQUIDITY_PROVIDER_URL, wasHome = process.env.ARENA_HOME;
   const s = await joinedWithLock({ owner: { store } });
   try {
     const base = `http://127.0.0.1:${s.d.port}`;
     const node = (await (await fetch(`${base}/owner`)).json()).node;
     const req = (k) => signOwnerRequest({ node, action: 'liquidity/new-address', args: {}, secret: k, sign: (m, x) => schnorr.sign(m, x), pubkeyOf: (x) => schnorr.getPublicKey(x) });
     const post = (body) => fetch(`${base}/owner/liquidity/new-address`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    delete process.env.ARENA_LIQUIDITY_PROVIDER_URL;
+    // no provider URL and no installed node (ARENA_HOME, which the test runner sets: kanban #3919) - else the installer's provider port is asked
+    delete process.env.ARENA_LIQUIDITY_PROVIDER_URL; delete process.env.ARENA_HOME;
     const none = await post(req(secret));
     assert.equal(none.status, 501); assert.match((await none.json()).why, /runs no liquidity provider service/);
     process.env.ARENA_LIQUIDITY_PROVIDER_URL = `http://127.0.0.1:${prov.address().port}`;
@@ -36,6 +37,7 @@ test('on a running seat: the owner\'s signed ask reaches the provider service an
     assert.equal(asked, 1);
   } finally {
     if (was === undefined) delete process.env.ARENA_LIQUIDITY_PROVIDER_URL; else process.env.ARENA_LIQUIDITY_PROVIDER_URL = was;
+    if (wasHome === undefined) delete process.env.ARENA_HOME; else process.env.ARENA_HOME = wasHome;
     await s.d.close(); prov.close();
   }
 });

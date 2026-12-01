@@ -108,6 +108,8 @@ export function drawInto(element, kind, props) {
   element._react.render(<C {...props} />);
   return element._react;
 }
+// mountPublishers too (kanban #3919: #3929 added the Release publishers panel but not its mount, so owner.html's publishersPanel() threw inside
+// releasePanel() and the panel never showed)
 // mountRounds too (kanban #728, found by owner-react-door.test: #715 left it out, so owner.html's roundsPanel() threw and every panel
 // mounted after it - the Bond section among them - stayed empty)
-if (typeof window !== 'undefined') window.ArenaOwner = { areaInto, drawInto, mountKeySwitch, mountRounds, mountContributions, mountBondAnswer, mountPlea, mountLeave, mountStart, mountMessage, mountRoles, mountServices, mountAddress, mountReachCheck, mountSetup, mountBond, mountCustody, mountLiquidity, mountStanding, mountOutsideReach, mountUptime, mountRelease, mountApps, mountNetworkApps, mountNetwork, needsInto };
+if (typeof window !== 'undefined') window.ArenaOwner = { areaInto, drawInto, mountKeySwitch, mountRounds, mountContributions, mountBondAnswer, mountPlea, mountLeave, mountStart, mountMessage, mountRoles, mountServices, mountAddress, mountReachCheck, mountSetup, mountBond, mountCustody, mountLiquidity, mountStanding, mountOutsideReach, mountUptime, mountRelease, mountPublishers, mountApps, mountNetworkApps, mountNetwork, needsInto };

@@ -12,13 +12,14 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { ownerSecretFromSeed, signOwnerRequest } from '../src/owner.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { joinedWithLock } from './lock-fixture.js';
+import { serviceFile } from '../../arena-installer/src/node-services.js';
 
 test('on a running seat: the owner\'s signed ask answers every service of the node, no local paths; another key refused', async () => {
   const secret = ownerSecretFromSeed(new Uint8Array(32).fill(7));
   const ownerRec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
   const store = { read: () => ownerRec, write: (o) => Object.assign(ownerRec, o), writeCode: () => {} };
   const root = mkdtempSync(join(tmpdir(), 'owner-services-'));
-  const was = { home: process.env.ARENA_HOME, xdg: process.env.XDG_CONFIG_HOME };
+  const was = { home: process.env.ARENA_HOME, xdg: process.env.XDG_CONFIG_HOME, user: process.env.HOME };
   const s = await joinedWithLock({ owner: { store } });
   try {
     const base = `http://127.0.0.1:${s.d.port}`;
@@ -36,9 +37,10 @@ test('on a running seat: the owner\'s signed ask answers every service of the no
     const home = join(root, 'home'); mkdirSync(home, { recursive: true });
     writeFileSync(join(home, 'arena.conf'), `port=${s.d.port}\nroles=verify\n`);
     writeFileSync(join(home, 'state.json'), '{}');
-    process.env.XDG_CONFIG_HOME = join(root, 'config');
-    mkdirSync(join(root, 'config', 'systemd', 'user'), { recursive: true });
-    writeFileSync(join(root, 'config', 'systemd', 'user', 'arena-node.service'), '[Service]\n');
+    // the unit where this system looks: under XDG_CONFIG_HOME, a launchd agent under HOME (kanban #3919: on a Mac that runs an installed
+    // node the rows were that node's own agents in ~/Library/LaunchAgents, tor first)
+    process.env.XDG_CONFIG_HOME = join(root, 'config'); process.env.HOME = root;
+    { const f = serviceFile('node', { home }); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, '[Service]\n'); }
     process.env.ARENA_HOME = home;
     assert.equal((await post(req(ownerSecretFromSeed(new Uint8Array(32).fill(9))))).status, 403, 'another key: refused');
     const r = await post(req(secret));
@@ -65,7 +67,7 @@ test('on a running seat: the owner\'s signed ask answers every service of the no
     assert.equal(g2.fix, undefined);
   } finally {
     delete process.env.ARENA_GATEWAY_PORT;
-    for (const [k, v] of [['ARENA_HOME', was.home], ['XDG_CONFIG_HOME', was.xdg]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    for (const [k, v] of [['ARENA_HOME', was.home], ['XDG_CONFIG_HOME', was.xdg], ['HOME', was.user]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     await s.d.close(); rmSync(root, { recursive: true, force: true });
   }
 });
