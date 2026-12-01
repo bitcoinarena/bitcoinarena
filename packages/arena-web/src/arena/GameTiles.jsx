@@ -31,9 +31,9 @@ const own = (fn) => ({
 
 class Chip extends React.Component {
   render() {
-    const { n, word, shown = word, kind, idle, onOpen } = this.props;
+    const { n, word, shown = word, kind, idle, onOpen, tip = `${n} ${word}` } = this.props;
     return (
-      <span className={`chip${idle ? ' idle' : ''} opens`} title={`${n} ${word}`} aria-label={`${n} ${word}`} role="button" tabIndex={0} {...own(onOpen)}>
+      <span className={`chip${idle ? ' idle' : ''} opens`} title={tip} aria-label={`${n} ${word}`} role="button" tabIndex={0} {...own(onOpen)}>
         <i /><svg className="ico" viewBox="0 0 16 16" aria-hidden="true">{ICONS[kind]}</svg>{countText(n)}<span className="word">{` ${shown}`}</span>
       </span>);
   }
@@ -64,7 +64,11 @@ export class GameTile extends React.Component {
   }
   render() {
     const g = this.props.game; const kind = kindOf(g); const { src, noIcon, info } = this.state;
-    const live = g.live || { rounds: 0, players: 0 }; const nodes = (g.nodes || []).length;
+    const live = g.live || { rounds: 0, players: 0 };
+    // THE NODES THAT HOST IT, STEADY ACROSS READS (kanban #4045): the page's hostNodes - this read's answers and the hosts seen in the last 30 min
+    // that missed it - not only the seats that answered this one read; a page without it still counts those
+    const steady = Array.isArray(g.hostNodes); const nodes = (steady ? g.hostNodes : (g.nodes || [])).length;
+    const nodesTip = steady ? `${nodes} ${plural(nodes, 'node')} host this game (each that listed it now or in the last 30 minutes)` : undefined;
     const chip = (k) => () => this.props.onChip && this.props.onChip(g, k);
     return (
       <button type="button" className={`tile game ${kind === 'market' ? 'market' : 'play-game'}`} data-game={g.id} onClick={() => this.props.onChoose && this.props.onChoose(g)}>
@@ -76,7 +80,7 @@ export class GameTile extends React.Component {
         {info ? <div className="desc">{info.description}</div> : <div className="desc none">No signed description.</div>}
         {info ? this.signed(info) : <div className="signed" />}
         <div className="stats">
-          <Chip n={nodes} word={plural(nodes, 'node')} kind="nodes" idle={false} onOpen={chip('nodes')} />
+          <Chip n={nodes} word={plural(nodes, 'node')} tip={nodesTip} kind="nodes" idle={false} onOpen={chip('nodes')} />
           <Chip n={live.players} word={plural(live.players, 'player')} kind="players" idle={!live.players} onOpen={chip('players')} />
           <Chip n={live.rounds} word={plural(live.rounds, 'live round')} shown={plural(live.rounds, 'round')} kind="rounds" idle={!live.rounds} onOpen={chip('rounds')} />
         </div>
