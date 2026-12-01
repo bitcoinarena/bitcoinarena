@@ -23,6 +23,9 @@ import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
 const START_DEADLINE = 300, BLOCK_TICKS = 600;
+// kanban #4056 (ruling #4055 (5)): a paying round's claim key must stand 30 s before its entry close, or the round is VOID and its seats
+// attest no key for it - so the round ends this much later than the key the fixture makes (the fixtures' clock skips: no real wait)
+const KEY_LEAD_MS = 35000;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE };
 const ROCK = 0, SCISSORS = 2;
@@ -40,7 +43,7 @@ const shutDoor = (d, playerKey) => {
 };
 
 test('#1489 sm1-round-2: a seat restarted past a head-to-head round\'s end signs what the threshold signs, not VOID over the entries it alone holds', async () => {
-  const w = await lockRound({ n: 7, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+  const w = await lockRound({ n: 7, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 + KEY_LEAD_MS });
   let back = null;
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);

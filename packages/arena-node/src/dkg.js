@@ -27,6 +27,10 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { scalarFrom32, scalarTo32, FIELD } from '../../arena-protocol/src/shares.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import {
+  DKG_ATTEMPT_WINDOW_MS, DKG_DEADLINE_AFTER_SEATING_MS, abandonsNeeded, proposerOf, makeAbandon, makeSign, makeProposal,
+  encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies,
+} from './dkg-attempts.js';
 
 const same = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array
   && a.length === b.length && a.every((v, i) => v === b[i]);
@@ -62,9 +66,13 @@ export function runAgainIn(said, { waitMs, had = -1, everyMs = 1000, maxMs = 300
  * and its own share, and it signs one set per epoch (kept on disk). The attestation of (round_id, claim_pk) is unchanged.
  * DKG_DEADLINE_MS from this node's first run of an epoch; each proposer after the first gets its turn DKG_PROPOSER_STEP_MS later.
  */
-export const DKG_DEADLINE_MS = Number(process.env.ARENA_DKG_DEADLINE_MS || 20000);
+// kanban #4056: a seat's run names the round's seating close (D = it + 30 s, makeClaimKey); a caller that names none (a test driving Dkg
+// directly) gets D at its first run - as a key started late - unless it sets this
+export const DKG_DEADLINE_MS = Number(process.env.ARENA_DKG_DEADLINE_MS || 0);
 export const DKG_PROPOSER_STEP_MS = Number(process.env.ARENA_DKG_PROPOSER_STEP_MS || 10000);
-const setKeyOf = (held) => held.map((h) => `${toHex(h.dealer)}:${toHex(h.id)}`).join(',');
+// kanban #4056: a key whose run began after its deadline (a table's, made when a player first asks) - attempt 0's proposer waits this long
+// for every dealing before it proposes with fewer
+export const DKG_LATE_DEAL_MS = Number(process.env.ARENA_DKG_LATE_DEAL_MS || 10000);
 
 /**
  * EVERY ASK OF A PEER IS BOUNDED, IN TIME AND IN BYTES (kanban #2541, wf1489 r13 gossip-1): run() asked each peer of both committees
@@ -122,12 +130,17 @@ export class Dkg {
    * the other signer nodes, injected the way `Payouts` injects them.
    */
   constructor(round, { curve, random, peers = [], fetcher = null, epochOf = epochId, thresholdOf = receiptsNeeded,
-    qualified = false, deadlineMs = DKG_DEADLINE_MS, stepMs = DKG_PROPOSER_STEP_MS, now = () => Date.now() } = {}) {
+    qualified = false, deadlineMs = DKG_DEADLINE_MS, stepMs = DKG_PROPOSER_STEP_MS, windowMs = DKG_ATTEMPT_WINDOW_MS,
+    lateMs = DKG_LATE_DEAL_MS, now = () => Date.now() } = {}) {
     this.round = round;
     // A ROUND COMMITTEE'S KEY FORMS AMONG ITS QUALIFIED SET (kanban #4051): on for the round's claim key, off for a federation's reserve key
     this.qualified = qualified;
     this.deadlineMs = deadlineMs;
     this.stepMs = stepMs;
+    this.windowMs = windowMs;             // kanban #4056: each attempt's window (ruling #4055: 20 s)
+    this.lateMs = lateMs;
+    this.timing = new Map();              // epoch hex -> { seatingCloseMs, voidAtMs } the caller named (run's opts)
+    this.attemptEvidence = new Map();     // epoch hex -> the equivocations already logged
     this.now = now;
     this.started = new Map();             // epoch hex -> when this node first ran it (ms)
     this.atDeadline = new Map();          // epoch hex -> the dealers (hex) whose dealing this node held at its deadline
@@ -321,7 +334,7 @@ export class Dkg {
         ok: true, already: true, signerNode: held.signerNodeNo,
         groupPublicKey: held.groupPubkey, negated: held.negated,
       };
-    if (this.qualifiedEpoch(where.epochId, held)) return this.finishQualified(where.epochId, held, peers);
+    if (this.qualifiedEpoch(where.epochId, held)) return this.finishAttempts(where.epochId, held, peers);
 
     const stored = this.round.contributionsOf(where.epochId);
     const contributions = stored.map((r) => decodeContribution(r.bytes));
@@ -406,17 +419,9 @@ export class Dkg {
   agreementBytes(epochIdBytes) {
     const held = this.round.epoch(epochIdBytes);
     if (!held) return { ok: false, why: 'this node has dealt nothing for that committee' };
-    // kanban #4051: the one set this node signed for the epoch; the whole committee's, signed on the ask, only before its deadline
-    if (this.qualifiedEpoch(epochIdBytes, held)) {
-      const kept = this.round.dkgSignedSet(epochIdBytes);
-      if (kept) return { ok: true, bytes: kept };
-      // kanban #4054: past its deadline this node signs no set on an ask, so the answer needs no read of the contributions
-      if (this.pastDeadline(toHex(epochIdBytes))) return { ok: false, why: 'this node has signed no set for its key yet, and its DKG deadline has passed' };
-      const all = this.round.contributionsOf(epochIdBytes);
-      if (all.length === held.signerNodes.length && !this.pastDeadline(toHex(epochIdBytes)))
-        return { ok: true, bytes: this.signSet(epochIdBytes, all.map((r) => decodeContribution(r.bytes))) };
-      return { ok: false, why: `this node holds ${all.length} of the committee's ${held.signerNodes.length} contributions and has signed no set for its key yet` };
-    }
+    // kanban #4056 (ruling #4055): a round committee's key is agreed by numbered attempts (GET /dkg-attempts); no set is signed on an ask
+    if (this.qualifiedEpoch(epochIdBytes, held))
+      return { ok: false, why: 'this node agrees its claim key by numbered attempts (kanban #4056) and signs no set on an ask: GET /dkg-attempts' };
     const stored = this.round.contributionsOf(epochIdBytes);
     if (stored.length !== held.signerNodes.length)
       return { ok: false, why: `this node holds ${stored.length} of the committee's ${held.signerNodes.length} contributions and has combined nothing yet` };
@@ -482,9 +487,34 @@ export class Dkg {
   /** The dealers (hex) of the set this node signed for a qualified epoch, or null (no set, or not such an epoch). */
   qualifiedDealers(epochIdBytes, held = this.round.epoch(epochIdBytes)) {
     if (!this.qualifiedEpoch(epochIdBytes, held)) return null;
+    // kanban #4056: the Q of the attempt the share was kept from
+    const formed = this.round.dkgAttempts(epochIdBytes).find((r) => r.kind === 'formed');
+    if (formed) { try { return new Set(JSON.parse(formed.text).q); } catch { return null; } }
     const kept = this.round.dkgSignedSet(epochIdBytes);
     if (!kept) return null;
     try { return new Set(splitSignedAgreement(kept).agreement.held.map((h) => toHex(h.dealer))); } catch { return null; }
+  }
+
+  /** The DKG deadline D of a committee's key on this node's clock (ms, kanban #4056), or null before its first run or for a key not agreed by attempts. */
+  deadlineAt(signerNodes) {
+    const where = this.epochFor(signerNodes);
+    if (!where.ok) return null;
+    const id = toHex(where.epochId);
+    const held = this.round.epoch(where.epochId);
+    if (!this.qualifiedEpoch(where.epochId, held)) return null;
+    const startText = this.round.dkgAttempts(where.epochId).find((r) => r.kind === 'start');
+    const start = startText ? Number(startText.text) : this.started.get(id);
+    if (!Number.isFinite(start)) return null;
+    const tm = this.timing.get(id) || {};
+    return Math.max(Number.isFinite(tm.seatingCloseMs) ? tm.seatingCloseMs + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs, start);
+  }
+
+  /** When this node kept its share of a committee's key from an attempt (ms, kanban #4056), or null (no share, or one made otherwise). */
+  formedAtMs(signerNodes) {
+    const where = this.epochFor(signerNodes);
+    if (!where.ok) return null;
+    const formed = this.round.dkgAttempts(where.epochId).find((r) => r.kind === 'formed');
+    return formed ? formed.atMs : null;
   }
 
   /**
@@ -543,163 +573,286 @@ export class Dkg {
   }
 
   /**
-   * FINISH AMONG THE QUALIFIED SET (kanban #4051, ruling #4050 comment 12366).
+   * FINISH BY NUMBERED ATTEMPTS (kanban #4056, ruling #4055 comment 12407; it replaces #4051's one-set-per-epoch, whose seats that signed
+   * the whole committee's set early could never countersign a smaller Q - live, keys stuck at 4 of 5).
    *
-   * Before this node's deadline: holding every member's dealing, it signs the whole committee's set (as before, so a committee where all
-   * dealt forms the same key, and seats on the old code still finish with it). From its deadline: the members whose dealing it held then,
-   * by rank (the committee's sorted order), are the proposers - the k-th one's turn comes k * stepMs after the deadline. In its turn a
-   * proposer signs Q: the members whose dealing it holds and whose share confirmation covers all of Q; a seat countersigns the set of the
-   * lowest-ranked proposer whose turn has come if it holds every dealing of that set with the same id and is in it. Each seat signs one set
-   * per epoch. A share is kept once t members of the set signed it - and two sets can never both reach t, as t is over half of S.
+   * D: the seating close + 30 s when the caller names the seating close (run's `seatingCloseMs`), else this node's first run + deadlineMs;
+   * a key whose run began after that (a table's key is made when a player first asks) counts D from its first run, and attempt 0's
+   * proposer then waits up to lateMs for every dealing. Before D nothing is signed. Attempt k's window is [D + kW, D + (k+1)W).
+   * In each run, in this order: (1) every attempt whose window ended that this node did not sign gets its ABANDON; (2) the proposer of
+   * the current attempt proposes Q = every member whose dealing it holds, once it holds |S| - t + 1 ABANDONs of every earlier attempt;
+   * (3) the newest valid proposal is signed if this node is in its Q, holds every dealing of it with the named id (a missing one taken
+   * from the proposer's bundle by that id), the claim key is the sum of them, and it neither abandoned that attempt nor signed a later
+   * one; (4) a share is kept when t members of Q signed the proposal this node signed - an ABANDON and a SIGN of one attempt by one seat
+   * is an equivocation and that SIGN is not counted. After `voidAtMs` (entry close - 30 s, paying rounds) nothing more is signed.
    */
-  async finishQualified(epochIdBytes, held, peers) {
+  async finishAttempts(epochIdBytes, held, peers, { extra = null } = {}) {
     const id = toHex(epochIdBytes);
     const now = this.now();
     if (!this.started.has(id)) Dkg.keep(this.started, id, now, 4096);
-    const start = this.started.get(id);
-    const past = now >= start + this.deadlineMs;
+    // THE FIRST RUN, KEPT ON DISK: a restarted seat counts its attempts from the same start, not from a fresh one
+    const startText = this.round.keepDkgAttempt(epochIdBytes, 'start', 0, String(this.started.get(id)));
+    const start = Number.isFinite(Number(startText)) ? Number(startText) : this.started.get(id);
+    const tm = this.timing.get(id) || {};
+    const ref = Number.isFinite(tm.seatingCloseMs) ? tm.seatingCloseMs + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs;
+    const late = ref <= start;
+    const D = Math.max(ref, start);
+    const W = this.windowMs;
     const S = held.signerNodes;
     const n = S.length;
     const t = decodeContribution(held.mine).commitments.length;
-    const meHex = toHex(this.round.pubkey);
+    const me = this.round.pubkey;
+    const meHex = toHex(me);
     const members = new Set(S.map(toHex));
-    const stored = this.round.contributionsOf(epochIdBytes);
+    const verify = (sig, digest, key) => this.verifyKept(sig, digest, key);
+    const signHere = (digest) => schnorr.sign(digest, this.round.identity.secret);
+    const storedNow = () => this.round.contributionsOf(epochIdBytes);
+    let stored = storedNow();
+    if (now < D)
+      return { ok: false, have: stored.length, of: n, nextInMs: D - now,
+        why: `${stored.length} of the committee's ${n} signer nodes have contributed; nothing is signed before the DKG deadline, in ${D - now} ms` };
+    const voidAt = tm.voidAtMs;
+    const voided = Number.isFinite(voidAt) && now >= voidAt;
+
+    // THIS NODE'S OWN MESSAGES, from disk (a restart signs nothing that contradicts them)
+    const mine = { proposal: new Map(), sign: new Map(), abandon: new Map(), seen: new Map() };
+    for (const r of this.round.dkgAttempts(epochIdBytes)) {
+      if (r.kind === 'formed' || r.kind === 'start') continue;
+      try { if (mine[r.kind]) mine[r.kind].set(r.k, decodeAttemptMessage(r.text)); } catch { /* not ours to read */ }
+    }
+    // keep one of this node's messages, the refusals checked against what is on disk right before the write
+    const keepMine = (m) => {
+      const rows = this.round.dkgAttempts(epochIdBytes);
+      const has = (kind, k) => rows.some((r) => r.kind === kind && (k === undefined || r.k === k));
+      if (m.kind === 'sign' && (has('abandon', m.k) || rows.some((r) => r.kind === 'sign' && r.k >= m.k))) return null;
+      if (m.kind === 'abandon' && has('sign', m.k)) return null;
+      const text = this.round.keepDkgAttempt(epochIdBytes, m.kind, m.k, encodeAttemptMessage(m));
+      if (!text) return null;
+      const kept = decodeAttemptMessage(text);
+      mine[m.kind].set(m.k, kept);
+      return kept;
+    };
+
+    // EVERY SEAT'S MESSAGES: this node's and each peer's bundle, asked side by side and bounded (kanban #2541)
+    const pool = { proposals: new Map(), signs: new Map(), abandons: new Map() };
+    const seenEq = this.attemptEvidence.get(id) || Dkg.keep(this.attemptEvidence, id, new Set(), 4096);
+    let messages = 0;
+    const takeMsg = (m) => {
+      if (!m || toHex(m.epochId) !== id) return;
+      if (m.kind === 'proposal') {
+        if (pool.proposals.has(m.k) || !proposalValid(m, { epochId: epochIdBytes, S, t, verify }).ok) return;
+        pool.proposals.set(m.k, m); messages++; return;
+      }
+      const who = toHex(m.signer);
+      if (!members.has(who) || !messageVerifies(m, verify)) return;
+      const map = m.kind === 'sign' ? pool.signs : pool.abandons;
+      if (!map.has(m.k)) map.set(m.k, new Map());
+      const at = map.get(m.k);
+      const had = at.get(who);
+      if (had) {
+        if (m.kind === 'sign' && toHex(had.proposal) !== toHex(m.proposal) && !seenEq.has(`${who}:${m.k}:two`)) {
+          seenEq.add(`${who}:${m.k}:two`);
+          console.log(`[claim-key] ${id.slice(0, 16)}: ${who.slice(0, 16)} signed two proposals of attempt ${m.k} - an equivocation (kanban #4056)`);
+        }
+        return;
+      }
+      at.set(who, m); messages++;
+    };
+    for (const kind of ['proposal', 'seen', 'sign', 'abandon']) for (const m of mine[kind].values()) takeMsg(m);
+    // a proposer's push (answerProposal) is read as the one bundle, and nobody is asked
+    const bundles = extra !== null ? [{ status: 'fulfilled', value: { ok: true, text: () => extra } }]
+      : await Promise.allSettled(peers.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`)));
+    const relayed = [];
+    const answered = new Set([meHex]);    // the members taking part in attempts now: a proposal's Q is among them (ruling 4)
+    for (const a of bundles) {
+      try {
+        if (a.status !== 'fulfilled' || !a.value.ok) continue;
+        const b = decodeBundle(a.value.text());
+        if (b.from && members.has(b.from)) answered.add(b.from);
+        for (const m of b.messages) takeMsg(m);
+        relayed.push(...b.dealings);
+      } catch { /* a seat that does not answer is waited for, by name */ }
+    }
+
+    // A DEALING A PROPOSAL NAMES AND THIS NODE LACKS is taken from the proposer's bundle - only by the id the signed proposal names
+    // (kanban #3852: a contribution is never kept because somebody handed it over; here the proposal binds its bytes)
+    const named = new Map();
+    for (const p of pool.proposals.values()) for (const h of p.q) named.set(`${toHex(h.dealer)}:${toHex(h.id)}`, true);
+    if (relayed.length && named.size) {
+      const holds = new Set(stored.map((r) => toHex(r.dealer)));
+      for (const bytes of relayed) {
+        let c; try { c = decodeContribution(bytes); } catch { continue; }
+        if (holds.has(toHex(c.from)) || !named.has(`${toHex(c.from)}:${toHex(contributionId(c))}`)) continue;
+        const took = await this.take(encodeContribution(c));
+        if (took.ok) holds.add(toHex(c.from));
+      }
+      stored = storedNow();
+    }
     const decoded = stored.map((r) => decodeContribution(r.bytes));
     const idOf = new Map(decoded.map((c) => [toHex(c.from), toHex(contributionId(c))]));
-    if (past && !this.atDeadline.has(id)) Dkg.keep(this.atDeadline, id, new Set(idOf.keys()), 4096);
 
-    let signed = this.round.dkgSignedSet(epochIdBytes);
-    if (!signed && stored.length === n && !past) signed = this.signSet(epochIdBytes, decoded);
-
-    // EVERY MEMBER'S SIGNED SET: this node's and each peer's, asked side by side and bounded (kanban #2541)
-    const sets = new Map();               // signer hex -> { key, held }
-    const takeSet = (st) => {
-      const a = st && st.agreement;
-      if (!a || !same(a.epochId, epochIdBytes) || !members.has(toHex(a.signerNode))) return;
-      if (!this.verifyKept(st.signature, agreementId(a), a.signerNode)) return;
-      sets.set(toHex(a.signerNode), { key: setKeyOf(a.held), held: a.held });
-      return true;
-    };
-    if (signed) takeSet(splitSignedAgreement(signed));
-    const ask = (q, to = peers) => Promise.allSettled(to.map((peer) =>
-      askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-agreement?epoch=${id}${q}`)));
-    // A PEER'S SIGNED SET IS ASKED FOR ONCE (kanban #4054): a seat signs one set per epoch and keeps it, so the set a peer answered and that
-    // verified is the one it will answer again; each run took it again from every peer, one ask per peer a second for as long as the key
-    // waited. The answers kept here are read as if asked; only the peers that have not answered with one are asked.
-    const done = this.peersDone.get(id) || Dkg.keep(this.peersDone, id, { told: new Set(), got: new Set() }, 4096);
-    if (!done.sets) done.sets = new Map();   // peer url -> the signed set bytes it answered
-    for (const bytes of done.sets.values()) takeSet(splitSignedAgreement(bytes));
-    const toAsk = peers.filter((peer) => !done.sets.has(peer));
-    for (const [i, a] of (await ask('', toAsk)).entries()) {
-      try { if (a.status === 'fulfilled' && a.value.ok && takeSet(splitSignedAgreement(a.value.bytes))) done.sets.set(toAsk[i], a.value.bytes); } catch { /* waited for, by name */ }
+    // AN ABANDON AND A SIGN OF ONE ATTEMPT BY ONE SEAT: the equivocation (ruling 3) - that SIGN never counts
+    const equivocated = (who, k) => !!(pool.abandons.get(k) && pool.abandons.get(k).has(who));
+    for (const [k, by] of pool.signs) for (const who of by.keys()) if (equivocated(who, k) && !seenEq.has(`${who}:${k}`)) {
+      seenEq.add(`${who}:${k}`);
+      console.log(`[claim-key] ${id.slice(0, 16)}: ${who.slice(0, 16)} signed attempt ${k} after its ABANDON(${k}) - an equivocation, its signature is not counted (kanban #4056)`);
     }
 
-    // A SET THIS NODE MAY SIGN: S members only, at least t, itself among them, every dealing held with the same id, one degree for all
-    const signable = (heldSet) => {
-      const dealers = heldSet.map((h) => toHex(h.dealer));
-      if (dealers.length < t || !dealers.includes(meHex) || dealers.some((d) => !members.has(d))) return false;
-      if (heldSet.some((h) => idOf.get(toHex(h.dealer)) !== toHex(h.id))) return false;
-      return decoded.filter((c) => dealers.includes(toHex(c.from))).every((c) => c.commitments.length === t);
-    };
-    let turnInMs = null;
-    if (!signed && past) {
-      const snap = this.atDeadline.get(id);
-      const order = S.map(toHex).filter((h) => snap.has(h));
-      const turnsPassed = Math.floor((now - start - this.deadlineMs) / this.stepMs);
-      for (const [k, who] of order.entries()) {
-        if (k > turnsPassed) { turnInMs = start + this.deadlineMs + k * this.stepMs - now; break; }
-        if (who === meHex) {
-          const q = await this.proposeQ(epochIdBytes, { order, idOf, decoded, sets, t, ask });
-          if (q) { signed = this.signSet(epochIdBytes, decoded.filter((c) => q.includes(toHex(c.from)))); takeSet(splitSignedAgreement(signed)); }
-          break;
+    const cur = Math.floor((now - D) / W);
+    let proposedNow = null;
+    if (!voided) {
+      // (1) EVERY ATTEMPT WHOSE WINDOW ENDED, NOT SIGNED HERE: ABANDON
+      for (let j = 0; j < cur; j++)
+        if (!mine.sign.has(j) && !mine.abandon.has(j)) { const a = keepMine(makeAbandon({ epochId: epochIdBytes, k: j, signer: me }, signHere)); if (a) takeMsg(a); }
+
+      // (2) THE PROPOSER OF THE CURRENT ATTEMPT PROPOSES, with the proof that every earlier attempt is dead
+      if (toHex(proposerOf(S, cur)) === meHex && !mine.proposal.has(cur) && !mine.abandon.has(cur) && !pool.proposals.has(cur)) {
+        const need = abandonsNeeded(n, t);
+        let proof = [];
+        for (let j = 0; j < cur && proof; j++) {
+          const by = pool.abandons.get(j);
+          if (!by || by.size < need) proof = null;
+          else proof.push(...[...by.values()].slice(0, need).map((a) => ({ k: j, signer: a.signer, sig: a.sig })));
         }
-        const said = sets.get(who);
-        if (!said) continue;              // a proposer that said nothing: the next one's turn comes
-        if (signable(said.held)) { signed = this.signSet(epochIdBytes, decoded.filter((c) => said.held.some((h) => same(h.dealer, c.from)))); takeSet(splitSignedAgreement(signed)); }
-        break;                            // a lower-ranked proposal this node cannot sign: it signs no other
+        const waitLate = late && cur === 0 && decoded.length < n && now < D + this.lateMs;
+        // Q: every member whose dealing this node holds and verified - and that takes part (answered its GET /dkg-attempts now): a member
+        // dead from D, or on code older than the attempts, is left out (ruling 2 + 4)
+        const q = decoded.filter((c) => members.has(toHex(c.from)) && answered.has(toHex(c.from)));
+        if (proof && !waitLate && q.length >= t && q.some((c) => toHex(c.from) === meHex) && q.every((c) => c.commitments.length === t)) {
+          const key = groupKeyOf(q, this.curve);
+          if (key.ok) {
+            const p = keepMine(makeProposal({ epochId: epochIdBytes, k: cur, proposer: me, q: q.map((c) => ({ dealer: c.from, id: contributionId(c) })),
+              claimPk: key.groupPublicKey, abandons: proof }, signHere));
+            if (p) { takeMsg(p); proposedNow = p; }
+          }
+        }
+      }
+
+      // (3) THE NEWEST VALID PROPOSAL IS THE CURRENT ATTEMPT: signed once, if this node may
+      const newest = [...pool.proposals.keys()].sort((a, b) => b - a)[0];
+      if (newest !== undefined && !mine.sign.has(newest) && !mine.abandon.has(newest) && ![...mine.sign.keys()].some((j) => j > newest)) {
+        const p = pool.proposals.get(newest);
+        const qd = p.q.map((h) => toHex(h.dealer));
+        const qc = decoded.filter((c) => qd.includes(toHex(c.from)));
+        const holdsAll = qd.includes(meHex) && p.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id)) && qc.length === qd.length
+          && qc.every((c) => c.commitments.length === t);
+        const key = holdsAll ? groupKeyOf(qc, this.curve) : null;
+        if (key && key.ok && toHex(key.groupPublicKey) === toHex(p.claimPk)) {
+          this.round.keepDkgAttempt(epochIdBytes, 'seen', newest, encodeAttemptMessage(p));
+          mine.seen.set(newest, p);
+          const s = keepMine(makeSign({ epochId: epochIdBytes, k: newest, signer: me, proposal: p.digest }, signHere));
+          if (s) takeMsg(s);
+        }
+      }
+
+      // A NEW PROPOSAL IS PUSHED: each peer answers it at once (POST /dkg-attempts - its own SIGN, or nothing it may sign), with the
+      // dealings it names and this node's SIGN, so a committee whose members all hold everything forms in the proposer's own run
+      if (proposedNow && extra === null && peers.length) {
+        const named = new Set(proposedNow.q.map((h) => toHex(h.dealer)));
+        const body = encodeBundle({ from: me, messages: [proposedNow, ...(mine.sign.has(proposedNow.k) ? [mine.sign.get(proposedNow.k)] : [])],
+          dealings: stored.filter((r) => named.has(toHex(r.dealer))).map((r) => new Uint8Array(r.bytes)) });
+        const answers = await Promise.allSettled(peers.map((peer) =>
+          askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body })));
+        for (const a of answers) {
+          try { if (a.status === 'fulfilled' && a.value.ok) for (const m of decodeBundle(a.value.text()).messages) takeMsg(m); } catch { /* asked again next run */ }
+        }
+        // AND WHEN t OF Q SIGNED IT, THE SIGNATURES GO OUT TOO (each signed by its seat, so relaying them is safe): every member that
+        // signed keeps its share now instead of on its next run
+        const by = pool.signs.get(proposedNow.k) || new Map();
+        const signs = [...by.entries()].filter(([who, x]) => named.has(who) && toHex(x.proposal) === toHex(proposedNow.digest) && !equivocated(who, proposedNow.k));
+        if (signs.length >= t) {
+          const all = encodeBundle({ from: me, messages: [proposedNow, ...signs.map(([, x]) => x)] });
+          await Promise.allSettled(peers.map((peer) =>
+            askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body: all })));
+        }
       }
     }
 
-    if (!signed) {
-      const nextInMs = past ? (turnInMs === null ? this.stepMs : turnInMs) : start + this.deadlineMs - now;
-      return { ok: false, have: stored.length, of: n, nextInMs,
-        why: past ? `${stored.length} of the committee's ${n} signer nodes have contributed and no qualified set this node can sign was proposed yet`
-          : `${stored.length} of the committee's ${n} signer nodes have contributed; this node waits for the rest until its DKG deadline` };
-    }
-
-    const mineSet = splitSignedAgreement(signed).agreement.held;
-    const key = setKeyOf(mineSet);
-    const q = new Set(mineSet.map((h) => toHex(h.dealer)));
-    const agreeing = [...sets.entries()].filter(([who, x]) => x.key === key && q.has(who)).length;
-    if (agreeing < t) {
-      // THE SAME WORDS AS THE WHOLE COMMITTEE'S CHECK when two members hold two deals of one dealer (dkg-equivocation.test.js)
-      const mine = new Map(mineSet.map((h) => [toHex(h.dealer), toHex(h.id)]));
-      const differ = new Set();
-      for (const x of sets.values()) for (const h of x.held) { const m = mine.get(toHex(h.dealer)); if (m !== undefined && m !== toHex(h.id)) differ.add(toHex(h.dealer).slice(0, 16)); }
-      if (differ.size)
-        return { ok: false, why: `the signer nodes hold different contribution sets - they differ on the deal of ${[...differ].join(', ')}: `
-          + 'a dealer sent different contributions to different signer nodes, and combining would split the committee onto different keys' };
-      return { ok: false, have: stored.length, of: n, agreeing,   // kanban #4054: the count runAgainIn backs off on
-        why: `${agreeing} of the ${q.size} members of the qualified set have signed it, and ${t} must before a share is kept` };
-    }
-
-    const qContributions = decoded.filter((c) => q.has(toHex(c.from)));
-    const qStored = stored.filter((r) => q.has(toHex(r.dealer)));
-    const opened = [];
-    for (const [i, c] of qContributions.entries()) {
-      const k = `${id}:${Buffer.from(qStored[i].bytes).toString('base64')}`;
-      let one = this.openedKept.get(k);
-      if (!one) {
-        one = await openMyContribution(c, { pubkey: this.round.pubkey, secret: this.round.identity.secret, curve: this.curve });
-        if (one.ok) Dkg.keep(this.openedKept, k, one, 4096);
+    // (4) A SHARE: t members of Q signed the proposal this node signed
+    const signedK = [...mine.sign.keys()].sort((a, b) => b - a)[0];
+    let agreeing = 0;
+    let p = null;
+    if (signedK !== undefined) {
+      p = pool.proposals.get(signedK) || mine.seen.get(signedK) || mine.proposal.get(signedK) || null;
+      if (p) {
+        const qd = new Set(p.q.map((h) => toHex(h.dealer)));
+        const by = pool.signs.get(signedK) || new Map();
+        agreeing = [...by.entries()].filter(([who, s]) => qd.has(who) && toHex(s.proposal) === toHex(p.digest) && !equivocated(who, signedK)).length;
+        if (agreeing >= t) {
+          const qContributions = decoded.filter((c) => qd.has(toHex(c.from)));
+          const qStored = stored.filter((r) => qd.has(toHex(r.dealer)));
+          const opened = [];
+          for (const [i, c] of qContributions.entries()) {
+            const k = `${id}:${Buffer.from(qStored[i].bytes).toString('base64')}`;
+            let one = this.openedKept.get(k);
+            if (!one) {
+              one = await openMyContribution(c, { pubkey: me, secret: this.round.identity.secret, curve: this.curve });
+              if (one.ok) Dkg.keep(this.openedKept, k, one, 4096);
+            }
+            if (!one.ok) return { ok: false, why: `a stored contribution no longer opens: ${one.why}` };
+            opened.push(one);
+          }
+          const combined = combineShares({ opened, signerNodes: S.filter((k) => qd.has(toHex(k))), contributions: qContributions, curve: this.curve });
+          if (!combined.ok) return combined;
+          if (toHex(combined.groupPublicKey) !== toHex(p.claimPk)) return { ok: false, why: 'the combined key is not the one the proposal names' };
+          this.round.keepDkgAttempt(epochIdBytes, 'formed', signedK, JSON.stringify({ k: signedK, q: [...qd] }));
+          this.round.putEpoch({
+            epochId: epochIdBytes, signerNodes: S,
+            share: scalarTo32(combined.share), signerNodeNo: combined.signerNode,
+            groupPubkey: combined.groupPublicKey, negated: combined.negated,
+          });
+          console.log(`[claim-key] ${id.slice(0, 16)}: the key formed in attempt ${signedK} among ${qd.size} of the committee's ${n} (threshold ${t}, ${agreeing} signed)`
+            + (qd.size < n ? `; left out: ${S.filter((k) => !qd.has(toHex(k))).map((k) => toHex(k).slice(0, 16)).join(', ')}` : ''));
+          return { ok: true, signerNode: combined.signerNode, groupPublicKey: combined.groupPublicKey, negated: combined.negated, qualified: qd.size, of: n, attempt: signedK };
+        }
       }
-      if (!one.ok) return { ok: false, why: `a stored contribution no longer opens: ${one.why}` };
-      opened.push(one);
     }
-    const combined = combineShares({ opened, signerNodes: S.filter((k) => q.has(toHex(k))), contributions: qContributions, curve: this.curve });
-    if (!combined.ok) return combined;
-    this.round.putEpoch({
-      epochId: epochIdBytes, signerNodes: S,
-      share: scalarTo32(combined.share), signerNodeNo: combined.signerNode,
-      groupPubkey: combined.groupPublicKey, negated: combined.negated,
-    });
-    if (q.size < n) console.log(`[claim-key] ${id.slice(0, 16)}: the key formed among ${q.size} of the committee's ${n} (threshold ${t}); left out: `
-      + S.filter((k) => !q.has(toHex(k))).map((k) => toHex(k).slice(0, 16)).join(', '));
-    return { ok: true, signerNode: combined.signerNode, groupPublicKey: combined.groupPublicKey, negated: combined.negated, qualified: q.size, of: n };
+
+    if (voided)
+      return { ok: false, void: true, have: stored.length, of: n, agreeing: messages,
+        why: `no claim key with ${t} signatures by 30 s before the entry close: the round is VOID and takes no stake (attempt ${Math.max(cur, 0)})` };
+    const nextInMs = D + (cur + 1) * W - now;
+    const why = signedK !== undefined && p
+      ? `attempt ${signedK}: ${agreeing} of the ${p.q.length} members of its Q have signed it, and ${t} must before a share is kept`
+      : pool.proposals.size
+        ? `attempt ${cur}: ${stored.length} of the committee's ${n} signer nodes have contributed and this node cannot sign the newest proposal (attempt ${Math.max(...pool.proposals.keys())})`
+        : `attempt ${cur}: ${stored.length} of the committee's ${n} signer nodes have contributed and no proposal of the current attempt arrived yet`;
+    // kanban #4054: `agreeing` (every message held) is the progress runAgainIn backs off on; the next window is the latest next run
+    return { ok: false, have: stored.length, of: n, agreeing: messages, nextInMs, attempt: cur, why };
   }
 
   /**
-   * THE PROPOSER'S Q (kanban #4051): the members whose dealing it held at its deadline, less every member whose share confirmation - its signed
-   * set or its confirmation - does not cover all of Q, until nothing changes. null when that leaves fewer than t or not this node.
+   * A PROPOSER'S PUSH (POST /dkg-attempts, kanban #4056): its bundle - the proposal, its SIGN and the dealings the proposal names - read as if
+   * this node had asked for it, and answered with this node's own messages (its SIGN, when it may sign). It signs by the same rules as a run.
    */
-  async proposeQ(epochIdBytes, { order, idOf, decoded, sets, t, ask }) {
-    const meHex = toHex(this.round.pubkey);
-    const covers = new Map();             // member hex -> Map(dealer hex -> contribution id hex) it confirmed
-    covers.set(meHex, idOf);
-    for (const [who, x] of sets) covers.set(who, new Map(x.held.map((h) => [toHex(h.dealer), toHex(h.id)])));
-    for (const a of await ask('&kind=confirm')) {
-      try {
-        if (a.status !== 'fulfilled' || !a.value.ok) continue;
-        const st = splitSignedAgreement(a.value.bytes);
-        const c = st.agreement;
-        const who = toHex(c.signerNode);
-        if (!same(c.epochId, epochIdBytes) || who === meHex || !order.includes(who)) continue;
-        // a confirmation, or a seat on the old code's agreement over the whole committee
-        if (!this.verifyKept(st.signature, confirmationId(c), c.signerNode) && !this.verifyKept(st.signature, agreementId(c), c.signerNode)) continue;
-        const m = new Map(c.held.map((h) => [toHex(h.dealer), toHex(h.id)]));
-        const had = covers.get(who);
-        if (!had || m.size > had.size) covers.set(who, m);
-      } catch { /* a member that does not answer is left out */ }
+  async answerProposal(epochIdBytes, text) {
+    const held = this.round.epoch(epochIdBytes);
+    if (!held || !held.mine) return { ok: false, why: 'this node has dealt nothing for that committee' };
+    if (!this.qualifiedEpoch(epochIdBytes, held)) return { ok: false, why: 'that key is not agreed by attempts' };
+    if (typeof text !== 'string' || text.length > (1 << 20)) return { ok: false, why: 'not an attempt bundle' };
+    // a push is a proposal, the proposer's SIGN and at most one SIGN of each member: anything longer is refused before a signature is checked
+    try { const o = JSON.parse(text); if (!o || !Array.isArray(o.messages) || o.messages.length > held.signerNodes.length + 1) return { ok: false, why: 'not a proposer\'s push' }; }
+    catch { return { ok: false, why: 'not an attempt bundle' }; }
+    if (!held.share) await this.finishAttempts(epochIdBytes, held, [], { extra: text });
+    return this.attemptsBytes(epochIdBytes);
+  }
+
+  /** This node's attempt messages for an epoch, as GET /dkg-attempts serves them, with the dealings of its newest proposal (kanban #4056). */
+  attemptsBytes(epochIdBytes) {
+    const held = this.round.epoch(epochIdBytes);
+    if (!held || !held.mine) return { ok: false, why: 'this node has dealt nothing for that committee' };
+    if (!this.qualifiedEpoch(epochIdBytes, held)) return { ok: false, why: 'that key is not agreed by attempts' };
+    const messages = []; let newest = null;
+    for (const r of this.round.dkgAttempts(epochIdBytes)) {
+      if (r.kind === 'formed' || r.kind === 'seen' || r.kind === 'start') continue;
+      try { const m = decodeAttemptMessage(r.text); messages.push(m); if (m.kind === 'proposal' && (!newest || m.k > newest.k)) newest = m; } catch { /* skipped */ }
     }
-    let q = order.filter((h) => idOf.has(h));
-    for (let changed = true; changed;) {
-      changed = false;
-      const keep = q.filter((m) => { const c = covers.get(m); return !!c && q.every((d) => c.get(d) === idOf.get(d)); });
-      if (keep.length !== q.length) { q = keep; changed = true; }
+    let dealings = [];
+    if (newest) {
+      const named = new Set(newest.q.map((h) => toHex(h.dealer)));
+      dealings = this.round.contributionsOf(epochIdBytes).filter((r) => named.has(toHex(r.dealer))).map((r) => new Uint8Array(r.bytes));
     }
-    if (q.length < t || !q.includes(meHex)) return null;
-    if (decoded.filter((c) => q.includes(toHex(c.from))).some((c) => c.commitments.length !== t)) return null;
-    return q;
+    return { ok: true, text: encodeBundle({ from: this.round.pubkey, messages, dealings }) };
   }
 
   /**
@@ -770,6 +923,14 @@ export class Dkg {
     const bytes = encodeContribution(dealt.contribution);
     const id = toHex(dealt.contribution.epochId);
     if (!this.started.has(id)) Dkg.keep(this.started, id, this.now(), 4096);   // the DKG deadline counts from here (kanban #4051)
+    // kanban #4056: the round's seating close (D = it + 30 s) and void time (entry close - 30 s), when the caller names them
+    if (Number.isFinite(opts.seatingCloseMs) || Number.isFinite(opts.voidAtMs)) {
+      const was = this.timing.get(id) || {};
+      Dkg.keep(this.timing, id, {
+        seatingCloseMs: Number.isFinite(was.seatingCloseMs) ? was.seatingCloseMs : opts.seatingCloseMs,
+        voidAtMs: Number.isFinite(opts.voidAtMs) ? opts.voidAtMs : undefined,
+      }, 4096);
+    }
 
     // THE PEERS OF THIS COMMITTEE, when the caller names them: a daemon on many
     // rounds has one committee per round, read from each round's own census.
