@@ -17,6 +17,7 @@
 // Every event's id is recomputed and its signature checked (BIP-340) before anything is kept or passed on.
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -231,11 +232,171 @@ export function matchesCompiled(c, e, tagSets) {
   return true;
 }
 
+// AN EVENT IS CHECKED ONLY AGAINST THE FILTERS THAT NAME ONE OF ITS OWN VALUES (kanban #3953, audit nostr a9-2-1, the gap in #2715/#1752 after
+// #2839): the fan-out ran matchesCompiled on every kept filter of every socket, so one event cost about the relay's total kept values (up to
+// SUB_VALUES_TOTAL = 400,000 lookups). One stranger's 100 idle sockets of never-matching {kinds:[24133], '#p': 198 values} REQs and fresh-key
+// ephemeral events with 199 `p` tags held the relay ~7.5 ms per event, ~1.5 s per second of the verify budget. Kept filters are now indexed:
+//   - a filter with #<letter> conditions is posted under every value of every one of its letters, and an event counts, per filter, the
+//     letters it hits (a bit each) by walking only its own tag values; the filter's ids, authors, kinds, since and until are checked once,
+//     at its first hit, and a filter that fails them is skipped for the rest of that event;
+//   - one without tags under its ids, else its authors, else its kinds, else in `any` (it may match every event).
+// An event's fan-out then costs its own tag values plus the posting entries those values reach - the kept filters that share a value with
+// it - not every value kept on the relay. Who gets what is unchanged: a filter matches exactly when matchesCompiled says so (NIP-01).
+// THE SUBSCRIPTIONS THAT WASTE THE MOST FAN-OUT WORK GIVE WAY (kanban #4021, ruling 2026-11-29 on #3953): idle filters may copy the tag values
+// of a stranger's own events and ask for another kind - 2,000 of {kinds:[1], '#p': the same 198 values} against kind-24133 events carrying those
+// tags reached all 2,000 on every event and never matched (an honest REQ waited 1265 ms against 411 ms without them). Every posting entry an event
+// walks is counted to its subscription; one the event does not match keeps the count as its near misses of this window (FANOUT_WINDOW_MS). Past
+// FANOUT_WASTE near misses held by the relay's open subscriptions, the subscriptions with the most are CLOSED, worst first, until half of it is
+// left (as #2998 makes room in the value budget). A subscription the event matches is charged nothing for it, so one that gets what reaches
+// it stays open however many events it gets; the event's sender is not charged either (the ruling: that would charge honest senders too).
+export const FANOUT_WASTE = 500000, FANOUT_WINDOW_MS = 10000;   // ~5 ms of the relay's loop per 10 s on near misses before anyone gives way
+// THE BUDGET IS CHARGED TO THE ADDRESS, OVER TIME, AND CLOSING GIVES NOTHING BACK (kanban #4028, ruling 2026-12-01, card comment 12445; a relay's
+// own defence, not a rule of the network): with #4021 alone a stranger who closed his idle subscriptions before any became the worst and opened
+// fresh ones was never closed - a reopened subscription started at zero and closing gave its count back (the same for #2998's values), and
+// sockets are free. Now the unit charged is the remote address (IPv4; IPv6 by its /64), through a proxy only the address a TRUSTED proxy reports
+// (trustProxy / ARENA_RELAY_TRUST_PROXY; otherwise every client is the proxy's one address). Near misses are added to the address's count when
+// they happen and stay there when the subscription closes or the socket ends; the window slides (FANOUT_STEPS steps of FANOUT_WINDOW_MS), so
+// nothing is forgiven at once. An address over its share (FANOUT_ADDRESS_SHARE of FANOUT_WASTE: 50,000 in 10 s) has ALL its subscriptions CLOSED
+// "rate-limited" and its REQs refused for a cool-down (FANOUT_COOL_MS, doubling on each repeat within FANOUT_COOL_REPEAT_MS, at most
+// FANOUT_COOL_MAX_MS). Only when the relay's whole budget is past while no address is over its share (many addresses at once) does #4021 run as
+// before, worst first across all, and then the reason names the filter ("rate-limited: narrow the filter"). Not taken (the ruling): sparing a
+// subscription that matched an event in the window - the sender of the events can make each of his idle filters match one cheap event.
+// For third-party clients (the relay's documentation): a filter that names values many events share, without your own key or an event id,
+// costs the relay work on every such event and is the first to be closed when the relay is under load.
+/** kanban #4028: the ruling's sentence for third-party clients, on the relay's own page */
+export const FILTER_NOTE = 'A filter that names values many events share, without your own key or an event id, costs the relay work on every such event and is the first to be closed when the relay is under load.';
+export const FANOUT_STEPS = 10, FANOUT_ADDRESS_SHARE = 0.1, FANOUT_COOL_MS = 30000, FANOUT_COOL_MAX_MS = 600000, FANOUT_COOL_REPEAT_MS = 600000;
+/** kanban #4028: an IP address without its zone, brackets or IPv4-mapped prefix ('' when it is none) */
+export function plainIp(ip) {
+  let a = String(ip ?? '').trim().toLowerCase();
+  if (a.startsWith('[') && a.includes(']')) a = a.slice(1, a.indexOf(']'));
+  const pct = a.indexOf('%'); if (pct >= 0) a = a.slice(0, pct);
+  const m = a.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/); if (m) a = m[1];
+  return isIP(a) ? a : '';
+}
+/** kanban #4028: the unit a near miss is charged to - an IPv4 address as it is, an IPv6 address by its /64 */
+export function addressKey(ip) {
+  const a = plainIp(ip);
+  if (!a) return 'unknown';
+  if (isIP(a) === 4) return a;
+  const half = (x) => (x ? x.split(':') : []).flatMap((g) => {
+    if (!g.includes('.')) return [g];
+    const o = g.split('.').map(Number);
+    return [((o[0] << 8) | o[1]).toString(16), ((o[2] << 8) | o[3]).toString(16)];
+  });
+  const [h, t] = a.includes('::') ? a.split('::').map(half) : [half(a), []];
+  const groups = a.includes('::') ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
+  return `${groups.slice(0, 4).map((g) => parseInt(g || '0', 16).toString(16)).join(':')}::/64`;
+}
+/** kanban #4028: the client's address - the socket's peer, or, when that peer is a trusted proxy, the address it reports in `proxyHeader`
+ *  (a list such as X-Forwarded-For is read from the right, past the trusted proxies in it) */
+export function clientAddress(remote, headers = {}, { trustProxy = [], proxyHeader = 'x-forwarded-for' } = {}) {
+  const peer = plainIp(remote);
+  const trusted = new Set([...(trustProxy || [])].map(plainIp).filter(Boolean));
+  if (!peer || !trusted.has(peer)) return peer;
+  const raw = headers && headers[String(proxyHeader).toLowerCase()];
+  const list = (Array.isArray(raw) ? raw.join(',') : String(raw ?? '')).split(',').map((x) => plainIp(x)).filter((x) => x !== null);
+  for (let i = list.length - 1; i >= 0; i--) { if (!list[i]) return peer; if (!trusted.has(list[i])) return list[i]; }
+  return peer;
+}
+// kanban #4028: a count over a sliding window of `n` steps
+const ring = (n = FANOUT_STEPS) => ({ at: -1, b: new Array(n).fill(0), sum: 0 });
+const slideTo = (r, step) => {
+  if (r.at === step) return r;
+  const n = r.b.length;
+  if (r.at < 0 || step < r.at || step - r.at >= n) { r.b.fill(0); r.sum = 0; } else for (let s = r.at + 1; s <= step; s++) { const i = s % n; r.sum -= r.b[i]; r.b[i] = 0; }
+  r.at = step;
+  return r;
+};
+const ringAdd = (r, now, x, at = now) => { slideTo(r, now); if (now - at < r.b.length && at <= now) { r.b[at % r.b.length] += x; r.sum += x; } };
+const TAG_BITS_MOST = 30;   // a filter's letters as bits of one number; filterRefusal allows TAG_KEYS_MOST (8)
+export function liveIndex() {
+  const byId = new Map(), byAuthor = new Map(), byKind = new Map(), byTag = new Map(), any = new Set();
+  const put = (m, k, x) => { let s = m.get(k); if (!s) m.set(k, (s = new Set())); s.add(x); };
+  const pull = (m, k, x) => { const s = m.get(k); if (s && s.delete(x) && !s.size) m.delete(k); };
+  let epoch = 0;
+  // the filter's conditions other than its tags, once per event
+  const singles = (c, e) => (!c.ids || c.ids.has(e.id)) && (!c.authors || c.authors.has(e.pubkey)) && (!c.kinds || c.kinds.has(e.kind))
+    && (c.since === undefined || e.created_at >= c.since) && (c.until === undefined || e.created_at <= c.until);
+  // where one filter is posted: [map, key, entry, letter] (map null: `any`), kept on the subscription so remove() undoes add() exactly
+  const postings = (f) => {
+    const { c } = f, out = [];
+    if (c.tags.length > TAG_BITS_MOST) { out.push([null, null, f]); return out; }   // not reached past filterRefusal: checked in full
+    if (c.tags.length) {
+      c.tags.forEach(([letter, want], i) => {
+        const p = { f, bit: 1 << i };
+        let m = byTag.get(letter);
+        for (const v of want) out.push([m || (m = new Map()), v, p, letter]);
+      });
+      return out;
+    }
+    const [m, vals] = c.ids ? [byId, c.ids] : c.authors ? [byAuthor, c.authors] : c.kinds ? [byKind, c.kinds] : [null, null];
+    if (!m) { out.push([null, null, f]); return out; }
+    for (const v of vals) out.push([m, v, f]);
+    return out;
+  };
+  return {
+    /** keeps a subscription's filters (its compiled array; `sub.o`, `sub.sid` say whose) */
+    add(sub) {
+      sub.posted = [];
+      for (const c of sub) {
+        const f = { c, sub, full: c.tags.length > TAG_BITS_MOST ? 0 : (2 ** c.tags.length) - 1, epoch: 0, mask: 0, dead: false };
+        for (const [m, k, x, letter] of postings(f)) {
+          if (!m) any.add(x);
+          else { if (letter !== undefined && !byTag.has(letter)) byTag.set(letter, m); put(m, k, x); }
+          sub.posted.push([m, k, x, letter]);
+        }
+      }
+    },
+    remove(sub) {
+      for (const [m, k, x, letter] of sub.posted || []) {
+        if (!m) { any.delete(x); continue; }
+        pull(m, k, x);
+        if (letter !== undefined && !m.size && byTag.get(letter) === m) byTag.delete(letter);
+      }
+      sub.posted = [];
+    },
+    /** the subscriptions an event matches, each once; `missed` (an array, optional) is given the subscriptions the event reached but did not
+     * match, each once, with `sub.touches` the posting entries of theirs it walked (kanban #4021: the fan-out work they cost for nothing) */
+    matching(e, tagSets, missed) {
+      const ep = ++epoch, hits = [], touched = [];
+      const touch = (sub) => { if (sub.touchEpoch !== ep) { sub.touchEpoch = ep; sub.touches = 0; touched.push(sub); } sub.touches++; };
+      const hit = (f) => { f.dead = true; if (f.sub.hitEpoch !== ep) { f.sub.hitEpoch = ep; hits.push(f.sub); } };
+      const first = (f) => {   // the filter's first touch in this event: are its other conditions met?
+        if (f.epoch === ep) return !f.dead;
+        f.epoch = ep; f.mask = 0;
+        f.dead = f.sub.hitEpoch === ep || !singles(f.c, e);   // a subscription is sent an event once
+        return !f.dead;
+      };
+      const whole = (f) => { touch(f.sub); if (first(f) && matchesCompiled(f.c, e, tagSets)) hit(f); };
+      for (const f of any) whole(f);
+      for (const [m, k] of [[byId, e.id], [byAuthor, e.pubkey], [byKind, e.kind]]) {
+        const s = m.get(k); if (s) for (const f of s) whole(f);
+      }
+      for (const [letter, have] of tagSets) {
+        const m = byTag.get(letter); if (!m) continue;
+        for (const v of have) {
+          const s = m.get(v); if (!s) continue;
+          for (const p of s) {
+            const { f } = p;
+            touch(f.sub);
+            if (!first(f)) continue;
+            f.mask |= p.bit;
+            if (f.mask === f.full) hit(f);
+          }
+        }
+      }
+      if (missed) for (const s of touched) if (s.hitEpoch !== ep) missed.push(s);
+      return hits;
+    },
+  };
+}
+
 /**
- * THE RELAY: `{ port, host, dbPath }` ('' or ':memory:' keeps nothing on disk). Answers { port, close(), events() }.
+ * THE RELAY:`{ port, host, dbPath }` ('' or ':memory:' keeps nothing on disk). Answers { port, close(), events() }.
  */
 export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memory:', kinds = RELAY_KINDS, name = 'Bitcoin Arena relay',
-  limits = {}, keep = [], standing = () => [], now = () => Date.now(), pow = false, description = 'The game\'s own relay: profiles, relay lists, encrypted game seeds (NIP-78), remote signing (NIP-46), wallet connect (NIP-47), the nodes\' signed round results (kind 30762) and their badges (NIP-58: kinds 30009 and 8), and zap receipts (NIP-57: kind 9735). Nothing else is kept.' } = {}) {
+  limits = {}, keep = [], standing = () => [], now = () => Date.now(), pow = false, trustProxy = [], proxyHeader = 'x-forwarded-for', description = 'The game\'s own relay: profiles, relay lists, encrypted game seeds (NIP-78), remote signing (NIP-46), wallet connect (NIP-47), the nodes\' signed round results (kind 30762) and their badges (NIP-58: kinds 30009 and 8), and zap receipts (NIP-57: kind 9735). Nothing else is kept.' } = {}) {
   const db = new DatabaseSync(dbPath || ':memory:');
   db.exec(`CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, pubkey TEXT, kind INTEGER, created_at INTEGER, d TEXT, json TEXT);
     CREATE INDEX IF NOT EXISTS ev_author ON events (pubkey, kind, d);
@@ -364,7 +525,10 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   const lim = { authorEvents: AUTHOR_EVENTS, authorBytes: AUTHOR_BYTES, totalEvents: TOTAL_EVENTS, totalBytes: TOTAL_BYTES, logShare: LOG_SHARE, totalSlowBytes: TOTAL_SLOW_BYTES,
     seedEvents: SEED_EVENTS, seedBytes: SEED_BYTES, verifyBurst: VERIFY_BURST, verifyPerS: VERIFY_PER_S,
     verifyStandingBurst: VERIFY_STANDING_BURST, verifyStandingPerS: VERIFY_STANDING_PER_S, verifyCleanBurst: VERIFY_CLEAN_BURST, verifyCleanPerS: VERIFY_CLEAN_PER_S,
-    badSigsPerSocket: BAD_SIGS_PER_SOCKET, keepSigsKept: KEEP_SIGS_KEPT, wsBudget: WS_BUDGET, wsMessageMs: WS_MESSAGE_MS, ...limits };
+    badSigsPerSocket: BAD_SIGS_PER_SOCKET, keepSigsKept: KEEP_SIGS_KEPT, wsBudget: WS_BUDGET, wsMessageMs: WS_MESSAGE_MS,
+    fanoutWaste: FANOUT_WASTE, fanoutWindowMs: FANOUT_WINDOW_MS, fanoutCoolMs: FANOUT_COOL_MS, fanoutCoolMaxMs: FANOUT_COOL_MAX_MS,
+    fanoutCoolRepeatMs: FANOUT_COOL_REPEAT_MS, ...limits };   // kanban #4021: fanoutWaste, fanoutWindowMs; #4028: fanoutAddressWaste, the cool-down
+  if (!(lim.fanoutAddressWaste > 0)) lim.fanoutAddressWaste = Math.floor(lim.fanoutWaste * FANOUT_ADDRESS_SHARE);   // kanban #4028: 50,000
   // THE UNFINISHED MESSAGES OF ALL SOCKETS TOGETHER (kanban #3691, bypass audit wf_12229180-099, the twin of #2075 in the seat): a socket may send
   // a message of up to maxPayload (128 KiB), and with no cap on sockets per address (the tunnel) N sockets that each sent most of a frame and
   // never its end held N x 128 KiB for as long as they stayed open. Every socket's bytes since its last whole message now count against
@@ -433,13 +597,28 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   // (kept_ms has no index) on every call, so 90,000 parked free seeds made each write into a full pool ~20x slower on the relay's one loop
   const clients = new Set();
   let subValuesHeld = 0;   // kanban #2839: the values all kept subscriptions hold
+  const live = liveIndex();   // kanban #3953: every kept subscription's filters, by the values they name
+  let clientSeq = 0, subSeq = 0;   // kanban #3953: the fan-out's order stays the sockets' and then their subscriptions' order
+  // kanban #4021: the open subscriptions with near misses in the window (sub.wasteRing each), and their sum (openWaste); kanban #4028: by
+  // address too (addrs: each address's sockets, the values its open subscriptions hold, its near misses and the values of its closed
+  // subscriptions still in the window, its cool-down) - an address's counts are not given back when a subscription or socket closes
+  const wasters = new Set(), openWaste = ring(), addrs = new Map();
+  const stepNow = () => Math.floor(now() / Math.max(1, Math.floor(lim.fanoutWindowMs / FANOUT_STEPS)));
+  const addrOf = (key) => { let a = addrs.get(key); if (!a) addrs.set(key, (a = { key, conns: new Set(), held: 0, near: ring(), ghost: ring(), coolUntil: 0, coolMs: 0, trippedAt: -Infinity })); return a; };
+  const addrWeight = (a) => a.held + slideTo(a.ghost, stepNow()).sum;   // kanban #4028: #2998's values, charged to the address over the window
+  const unwaste = (s) => {   // a closed subscription's near misses leave the relay-wide open count (#4021), never its address's (#4028)
+    if (!wasters.delete(s)) return;
+    const st = stepNow(); slideTo(s.wasteRing, st); slideTo(openWaste, st);
+    for (let i = 0; i < s.wasteRing.b.length; i++) { openWaste.b[i] -= s.wasteRing.b[i]; openWaste.sum -= s.wasteRing.b[i]; }
+  };
+  const proxyOpts = { trustProxy: Array.isArray(trustProxy) ? trustProxy : String(trustProxy || '').split(',').map((x) => x.trim()).filter(Boolean), proxyHeader };
   const info = { name, description, supported_nips: [1, 11, 42, 46, 47, 57, 58, 65, 78], software: 'arena-node/nostr-relay', version: '1',
     limitation: { max_message_length: MAX_EVENT_BYTES, max_subscriptions: MAX_SUBS, max_filters: MAX_FILTERS, max_limit: MAX_LIMIT }, kinds };
   const server = createServer((req, res) => {
     // NIP-11: the information document; anything else is a short page
     res.writeHead(200, { 'content-type': /nostr\+json/.test(req.headers.accept || '') ? 'application/nostr+json' : 'text/plain; charset=utf-8',
       'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET' });
-    res.end(/nostr\+json/.test(req.headers.accept || '') ? JSON.stringify(info) : `${name}: a Nostr relay (wss). ${description}\n`);
+    res.end(/nostr\+json/.test(req.headers.accept || '') ? JSON.stringify(info) : `${name}: a Nostr relay (wss). ${description}\n${FILTER_NOTE}\n`);
   });
   // kanban #1871: no automatic pong - the ws library queued one per ping outside every backlog check; the relay answers pings itself below
   const wss = new WebSocketServer({ server, maxPayload: MAX_EVENT_BYTES * 2, autoPong: false });
@@ -660,10 +839,14 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   // (an answer being read) only when nothing held is left.
   const backlog = () => { let n = 0; for (const o of clients) n += o.ws.bufferedAmount; return n; };
   let queued = 0;
+  const nowMs = now;
   const recount = setInterval(() => {
     const now = Date.now();
     queued = 0;
     for (const o of clients) { const b = o.ws.bufferedAmount; queued += b; if (b > 0) { if (!o.heldSince) o.heldSince = now; } else o.heldSince = 0; }
+    // kanban #4028: an address with no socket, nothing in the window and no cool-down (nor one to double) is forgotten
+    const st = stepNow(), t = nowMs();
+    for (const [k, a] of addrs) if (!a.conns.size && !slideTo(a.near, st).sum && !slideTo(a.ghost, st).sum && a.coolUntil <= t && t - a.trippedAt > lim.fanoutCoolRepeatMs) addrs.delete(k);
   }, 1000);
   recount.unref?.();
   const before = (x, y) => (x.heldSince && y.heldSince ? x.heldSince < y.heldSince || (x.heldSince === y.heldSince && x.ws.bufferedAmount > y.ws.bufferedAmount)
@@ -709,9 +892,17 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   wss.on('connection', (ws, req) => {
     if (req && req.socket) wsMessages.watch(ws, req.socket);   // kanban #3691
     const subs = new Map();
-    const c = { ws, subs, held: 0, badSigs: 0 };   // kanban #3145: badSigs, this socket's refused signatures
+    const c = { ws, subs, held: 0, badSigs: 0, seq: ++clientSeq };   // kanban #3145: badSigs, this socket's refused signatures
+    // kanban #4028: the address this socket is charged to (a trusted proxy's report of it, else the peer)
+    c.addr = addrOf(addressKey(clientAddress(req && req.socket && req.socket.remoteAddress, req && req.headers, proxyOpts)));
+    c.addr.conns.add(c);
     // kanban #2839: every change of a kept subscription goes through these two, so the charges are given back on CLOSE, a cut and the close
-    const dropSub = (sid) => { const had = subs.get(sid); if (!had) return; subs.delete(sid); c.held -= had.charge || 0; subValuesHeld -= had.charge || 0; };
+    const dropSub = (sid) => {
+      const had = subs.get(sid); if (!had) return;
+      subs.delete(sid); live.remove(had); unwaste(had);
+      c.held -= had.charge || 0; subValuesHeld -= had.charge || 0; c.addr.held -= had.charge || 0;
+      ringAdd(c.addr.ghost, stepNow(), had.charge || 0, had.namedStep);   // kanban #4028: its values stay charged to the address for the window
+    };
     c.dropSub = dropSub;
     clients.add(c);
     let budget = 60, pings = PINGS, refill = setInterval(() => { budget = Math.min(60, budget + 20); pings = PINGS; }, 10000);
@@ -729,7 +920,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
       queued += d.length + 2;
       if (queued > lim.totalSlowBytes) shed();
     });
-    ws.on('close', () => { clients.delete(c); clearInterval(refill); for (const sid of [...subs.keys()]) dropSub(sid); });
+    ws.on('close', () => { clients.delete(c); clearInterval(refill); for (const sid of [...subs.keys()]) dropSub(sid); c.addr.conns.delete(c); });
     // kanban #1470, #1726, #1796, #1833: a frame ws itself refuses (over maxPayload, a text frame that is not UTF-8, a reserved bit set, a bad
     // opcode) never reaches 'message' - ws emits 'error' on this socket and closes it. Without a listener the EventEmitter throws and the relay
     // process ends for every player; with one, only this socket goes.
@@ -896,7 +1087,37 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
         }
         send(['OK', e.id, true, '']);
         const tagSets = eventTagSets(e);   // kanban #1752: once per event; each filter was compiled at its REQ
-        for (const o of clients) for (const [sid, fs] of o.subs) if (fs.some((c) => matchesCompiled(c, e, tagSets))) fanOut(o, sid, e);
+        // kanban #3953: only the filters that name one of the event's values are looked at (liveIndex), in the order the sockets came and
+        // then their subscriptions; one cut on the way (too slow, shed) is not sent to, as before
+        const missed = [];
+        const hits = live.matching(e, tagSets, missed).sort((x, y) => x.o.seq - y.o.seq || x.seq - y.seq);
+        for (const s of hits) if (clients.has(s.o) && s.o.subs.get(s.sid) === s) fanOut(s.o, s.sid, e);
+        // kanban #4021: the subscriptions this event reached and did not match keep its work as near misses (a match is charged nothing);
+        // kanban #4028: charged to their address too, where closing gives nothing back, over a sliding window
+        const st = stepNow(), over = new Set();
+        for (const s of missed) {
+          if (!clients.has(s.o) || s.o.subs.get(s.sid) !== s) continue;
+          if (!wasters.has(s)) { wasters.add(s); s.wasteRing = ring(); }
+          ringAdd(s.wasteRing, st, s.touches); ringAdd(openWaste, st, s.touches); ringAdd(s.o.addr.near, st, s.touches);
+          if (s.o.addr.near.sum > lim.fanoutAddressWaste) over.add(s.o.addr);
+        }
+        // kanban #4028: an address over its share has ALL its subscriptions closed and its REQs refused for a cool-down
+        for (const a of over) {
+          const t = now();
+          a.coolMs = a.coolMs && t - a.trippedAt <= lim.fanoutCoolRepeatMs ? Math.min(lim.fanoutCoolMaxMs, a.coolMs * 2) : lim.fanoutCoolMs;
+          a.trippedAt = t; a.coolUntil = t + a.coolMs;
+          const why = `rate-limited: this address's subscriptions cost the relay's fan-out too many near misses; new subscriptions are refused for ${Math.ceil(a.coolMs / 1000)} s`;
+          for (const x of [...a.conns]) for (const sid of [...x.subs.keys()]) { x.dropSub(sid); if (x.ws.readyState === 1) queue(x, JSON.stringify(['CLOSED', sid, why])); }
+        }
+        // kanban #4021 (as before, and by #4028 only when no single address is over its share): past lim.fanoutWaste near misses held by
+        // open subscriptions, the ones with the most are CLOSED, worst first, until half of it is left
+        if (slideTo(openWaste, st).sum > lim.fanoutWaste) {
+          for (const s of [...wasters].sort((x, y) => slideTo(y.wasteRing, st).sum - slideTo(x.wasteRing, st).sum)) {
+            if (openWaste.sum <= lim.fanoutWaste / 2) break;
+            s.o.dropSub(s.sid);
+            if (s.o.ws.readyState === 1) queue(s.o, JSON.stringify(['CLOSED', s.sid, 'rate-limited: narrow the filter - the relay\'s fan-out is full of near misses and the subscriptions that waste the most of it give way first']));
+          }
+        }
         return undefined;
       }
       if (m[0] === 'REQ') {
@@ -905,6 +1126,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
         if (!sid || sid.length > 64) return send(['CLOSED', sid, 'invalid: subscription id']);
         if (!filters.length || filters.length > MAX_FILTERS) return send(['CLOSED', sid, `invalid: 1 to ${MAX_FILTERS} filters`]);
         { const bad = filters.map(filterRefusal).find(Boolean); if (bad) return send(['CLOSED', sid, `invalid: ${bad}`]); }   // kanban #1470
+        if (c.addr.coolUntil > now()) { dropSub(sid); return send(['CLOSED', sid, `rate-limited: this address's subscriptions cost the relay's fan-out too many near misses; try again in ${Math.ceil((c.addr.coolUntil - now()) / 1000)} s`]); }   // kanban #4028
         if (!subs.has(sid) && subs.size >= MAX_SUBS) return send(['CLOSED', sid, `blocked: at most ${MAX_SUBS} subscriptions`]);
         { const compiled = filters.map(compileFilter);   // kanban #1752: Sets, built once
           const charge = valuesOf(compiled), was = subs.has(sid) ? (subs.get(sid).charge || 0) : 0;
@@ -912,9 +1134,16 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
           // 199 tag values each, held the relay-wide budget and every later REQ - a player's Nostr-login seed query - was CLOSED). When the relay's
           // total is full, the largest subscription of the socket holding the most values is CLOSED to make room - only of a socket that holds more
           // than this one would after the REQ, so a socket never pushes out one lighter than itself, and many heavy sockets cannot hold a light one out.
+          // kanban #4028: the address is charged, not the socket - another address weighs what its open subscriptions hold plus the values of
+          // the ones it closed inside the window (closing gives nothing back), and the heaviest address above this one's gives way first; among
+          // this address's own sockets the heaviest socket above this one does, as before
           while (c.held - was + charge <= SUB_VALUES_PER_SOCKET && subValuesHeld - was + charge > SUB_VALUES_TOTAL) {
-            let o = null; for (const x of clients) if (x !== c && x.subs.size && (!o || x.held > o.held)) o = x;
-            if (!o || o.held <= c.held - was + charge) break;
+            const mine = addrWeight(c.addr) - was + charge;
+            let oa = null, ow = -1; for (const a of addrs.values()) if (a !== c.addr && a.held > 0) { const w = addrWeight(a); if (w > ow) { oa = a; ow = w; } }
+            let o = null;
+            if (oa && ow > mine) { for (const x of oa.conns) if (x.subs.size && (!o || x.held > o.held)) o = x; }
+            else { for (const x of c.addr.conns) if (x !== c && x.subs.size && (!o || x.held > o.held)) o = x; if (o && o.held <= c.held - was + charge) o = null; }
+            if (!o) break;
             let vs = null, vc = -1; for (const [k, v] of o.subs) if ((v.charge || 0) > vc) { vs = k; vc = v.charge || 0; }
             o.dropSub(vs);
             if (o.ws.readyState === 1) queue(o, JSON.stringify(['CLOSED', vs, 'blocked: the relay is full of subscription values: the heaviest give way first']));
@@ -923,7 +1152,8 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
             dropSub(sid);
             return send(['CLOSED', sid, `blocked: too many subscription values (at most ${SUB_VALUES_PER_SOCKET} per connection)`]);
           }
-          dropSub(sid); compiled.charge = charge; subs.set(sid, compiled); c.held += charge; subValuesHeld += charge; }
+          dropSub(sid); compiled.charge = charge; compiled.o = c; compiled.sid = sid; compiled.seq = ++subSeq; compiled.namedStep = stepNow();
+          subs.set(sid, compiled); live.add(compiled); c.held += charge; subValuesHeld += charge; c.addr.held += charge; }
         // A SOCKET THAT DOES NOT READ IS NOT READ FOR (kanban #3952): stored() ran before the send loop's backlog check, so a socket that
         // never read paid its full parse on every REQ; past SLOW_BYTES unsent nothing is read and the subscription ends
         if (ws.bufferedAmount > SLOW_BYTES) { dropSub(sid); return send(['CLOSED', sid, 'error: too slow, read what was sent first']); }
