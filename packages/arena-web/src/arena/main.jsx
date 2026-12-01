@@ -33,6 +33,8 @@ export function drawTiles(list, props) {
   list.append(host);
   const root = createRoot(host);
   root.render(<GameTiles {...props} />);
+  // drawn again with the same props after the page changed a tile in place (kanban #4045: a node count grown by the seats asked again)
+  root.redraw = () => root.render(<GameTiles {...props} />);
   return root;
 }
 if (typeof window !== 'undefined') window.ArenaGames = { drawTiles };
