@@ -290,6 +290,14 @@ export const ROUND_CLOCK_VERSION = 39;
 /** Whether a round of protocol version `v` times its runs by the round clock from the join tick (kanban #3704). */
 export const timesByRoundClock = (v) => Number.isInteger(v) && v >= ROUND_CLOCK_VERSION;
 /**
+ * 2026.0.39 - §13D COPIED RUN (spec ruling kanban #3615, 2026-11-24; #3612): in a shared-world round an entry that joined later and replays an
+ * earlier joiner's inputs (relative to each join tick, its first 32 input changes the same: #3663) is signed FORFEIT, score 0
+ * (copied-run.js). Only a round written at 39 or later with a shared-world config; every round below closes byte for byte as before. An entry
+ * into such a round names the rule's hash (contracts.js `copiedRunRule`). The round creators write 39 only once every seat of the network
+ * runs a build that lists it, as for 38.
+ */
+export const COPIED_RUN_VERSION = 39;
+/**
  * 2026.0.2 - A ROUND CONTRACT THAT DOES NOT NAME ITS DRAW (RULED 2026-10-13, path 1: "The contract stops
  * naming the draw. The node list leaves the hashed contract bytes. Seats and the page work out who serves from the census
  * and the beacon ... Thresholds count the 7 seated nodes"). Measured 2026-10-13 00:28Z: with federation B's 7 bonds the
