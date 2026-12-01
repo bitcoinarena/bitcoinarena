@@ -178,7 +178,8 @@ import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { servedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
-import { checkUpdate, boundedAncestors, MAX_PACKAGE_ANCESTORS } from './plugin-check.js';
+import { checkUpdate, checkHeadUpdate, boundedAncestors, MAX_PACKAGE_ANCESTORS } from './plugin-check.js';
+import { idleVersions } from './version-idle.js';   // kanban #4019: which older versions GET /games still lists
 import { machineOf } from './machine.js';
 import { createMarketEarnings } from './market-earnings.js';
 import { stepLog } from './step-log.js';
@@ -1791,7 +1792,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // and replayOrder read them with r.json() / r.arrayBuffer(), so one committee seat answering tens of MB was buffered whole by every honest seat on
   // every pass. An EntryContract is a few hundred bytes; a handout is never larger than a body POST /handout takes (BODY_MOST).
   const ENTRY_MAX_BYTES = 64 * 1024, PAYOUT_ADDRESS_MAX_BYTES = 64 * 1024, HANDOUT_MAX_BYTES = BODY_MOST;
-  async function takeGame({ game, from, replaces = null }) {
+  async function takeGame({ game, from, replaces = null, head = false }) {
     if (!pluginsDir) return { ok: false, status: 409, why: 'this seat keeps no installed games (no plugins directory)' };
     from = String(from || '').replace(/\/+$/, '');
     if (!/^[0-9a-f]{64}$/.test(game) || !/^https?:\/\//.test(from)) return { ok: false, status: 400, why: 'name a game id and the seat to take it from' };
@@ -1802,15 +1803,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { const r = await fetch(`${from}/plugin?game=${game}&v=2`, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(`${r.status} ${(await textUpTo(r, 4096).catch(() => '')).slice(0, 300).trim()}`); pkg = await jsonUpTo(r, PEER_PACKAGE_BYTES); }
     catch (e) { return { ok: false, status: 502, why: `that seat did not hand the game over: ${e.message}` }; }
     try { pkg = await withAssetsFrom(pkg, from); } catch (e) { return { ok: false, status: 502, why: `that seat did not hand the game's assets over: ${e.message}` }; }
-    return adoptPackage(pkg, { game, from, replaces });
+    return adoptPackage(pkg, { game, from, replaces, head });
   }
   // A PACKAGE TAKEN IN: checked (plugin-check.js and the trial run), an update checked against the version it replaces, kept on disk and
   // running at once - one fetched from another seat, or a version its developer signed in the owner page (an app's new split, app-version.js)
-  async function adoptPackage(pkg, { game, from, replaces = null }) {
+  // `head` (kanban #4019): the automatic update's take of a family's head, which may skip versions this seat never held; an owner's update
+  // by hand stays the installed version's direct child (checkUpdate)
+  async function adoptPackage(pkg, { game, from, replaces = null, head = false }) {
     // a package the checks cannot even read is refused, never thrown out of an autoUpdate sweep (kanban #2307, refute of #1814)
     let v;
     // kanban #3975: a v2 package is taken in only with every asset's body (assets 'all'); a v1 one only when its clients name no asset
-    try { v = verifyPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent, assets: pkg && pkg.format === PACKAGE_FORMAT_V2 ? 'all' : 'listed' }); } catch (e) { v = { ok: false, why: `that package does not read: ${e.message}` }; }
+    // kanban #4019 (1): `hosting` - from protocol 40 every listed client and referenced asset must be here; (2): an update may be the family's
+    // head over versions this seat never held (checkHeadUpdate), judged before any trial
+    const updateOf = head ? checkHeadUpdate : checkUpdate;
+    const accept = replaces !== null ? (r) => { const u = updateOf(installedInfo(replaces), r); return u.ok ? null : u.why; } : null;
+    try { v = verifyPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent, assets: pkg && pkg.format === PACKAGE_FORMAT_V2 ? 'all' : 'listed', hosting: true, accept }); } catch (e) { v = { ok: false, why: `that package does not read: ${e.message}` }; }
     if (!v.ok) { console.log(`[plugins] refused ${game.slice(0, 16)} from ${from}: ${v.why}`); return { ...v, status: 422 }; }
     // A MARKET FROM THE OWNER'S FORM (kanban #920): this seat's own check of its code and hosts, whoever handed it over, and at most MARKETS_PER_DEV from one developer
     const market = await marketRefused(decodeManifest(fromHex(String(pkg.manifest))));
@@ -1818,10 +1825,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // the package kept with its whole chain, so it stands at the next start even once its old version is removed
     // and only the earlier versions the check read, at most MAX_PACKAGE_ANCESTORS and the cut marker (kanban #2332, #2346): never the
     // raw array a peer sent - entries below the cut were not decoded, and kept they would be re-served (chainOf) and re-read at every start
-    if (replaces !== null) { const old = hosted.get(replaces); pkg = { ...pkg, ancestors: chainHex(old, [old.manifest]) }; }
+    // kanban #4019: a head taken over versions in between keeps the chain it was checked on (it passes through the replaced version or its cut)
+    if (replaces !== null && v.parent === replaces) { const old = hosted.get(replaces); pkg = { ...pkg, ancestors: chainHex(old, [old.manifest]) }; }
     else pkg = { ...pkg, ancestors: boundedAncestors(pkg.ancestors) };
     if (replaces !== null) {
-      const u = checkUpdate(installedInfo(replaces), v);
+      const u = updateOf(installedInfo(replaces), v);
       if (!u.ok) { console.log(`[plugins] refused update ${game.slice(0, 16)} of ${replaces.slice(0, 16)}: ${u.why}`); return { ...v, ok: false, status: 422, checked: true, why: u.why }; }
     }
     // NAMED BY ITS SIGNED MANIFEST, TITLED AS THE VERSION IT REPLACES (kanban #1541): never by what the serving seat wrote
@@ -1863,6 +1871,45 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // dev eingeloggt ist"): the developer's browser signs the app's next version (app-version.js) - the key never reaches a node - and this
   // node, on its owner's signed request, takes it as any update is taken (adoptPackage: the developer's signature, its parent, a higher
   // version, the set its manifest names). Only the newest version of an app.
+  // WHAT GET /games LISTS, PER FAMILY (kanban #4019, ruling 12447 (2)): a family is a game's versions held here - linked by their parents
+  // (another developer only through a handover the version was checked on) and by developer and name. Listed: the newest LISTED_PER_FAMILY
+  // versions of each family and every older one #3706 does not yet let go (a round open, posted, inside its objection window or not yet
+  // settled, a series naming it: version-idle.js). The rest are held - package, manifest and round data stay - and not listed; ?family=
+  // answers them. Read again at most every LISTED_KEEP_MS, or at once when the versions held change.
+  const LISTED_PER_FAMILY = 4, LISTED_KEEP_MS = 10000;
+  let listedKept = null;
+  const hostedFamilies = () => {
+    const ids = [...hosted.keys()], up = new Map(ids.map((id) => [id, id]));
+    const find = (x) => { while (up.get(x) !== x) { up.set(x, up.get(up.get(x))); x = up.get(x); } return x; };
+    const join = (a, b) => { const x = find(a), y = find(b); if (x !== y) up.set(x, y); };
+    const byDev = new Map();
+    for (const id of ids) {
+      const m = hosted.get(id).manifest, p = toHex(m.parentManifestId);
+      if (up.has(p) && hosted.get(p).manifest.gameName === m.gameName) join(id, p);
+      const k = `${toHex(m.gameDevPubkey)}|${m.gameName}`;
+      if (byDev.has(k)) join(id, byDev.get(k)); else byDev.set(k, id);
+    }
+    for (const [old, now] of superseded) if (up.has(old) && up.has(now)) join(old, now);
+    const fams = new Map();
+    for (const id of ids) { const r = find(id); if (!fams.has(r)) fams.set(r, []); fams.get(r).push(id); }
+    const v = (id) => hosted.get(id).manifest.version;
+    return [...fams.values()].map((f) => f.sort((a, b) => v(b) - v(a) || (a < b ? -1 : 1)));   // newest first
+  };
+  const listedVersions = () => {
+    const now = Date.now();
+    if (listedKept && listedKept.size === hosted.size && now - listedKept.at < LISTED_KEEP_MS && [...listedKept.ids].every((id) => hosted.has(id))) return listedKept.listed;
+    const fams = hostedFamilies(), listed = new Set(), older = [];
+    for (const f of fams) { f.slice(0, LISTED_PER_FAMILY).forEach((id) => listed.add(id)); older.push(...f.slice(LISTED_PER_FAMILY)); }
+    if (older.length) {
+      let named = new Set();
+      try { named = new Set((series || []).map((t) => { try { return toHex(t.gameId); } catch { return null; } }).filter(Boolean)); } catch { /* none */ }
+      let idle;
+      try { idle = idleVersions(round.db, older, { seriesGameIds: named }).idle; } catch { idle = new Set(); }   // unreadable: every older one stays listed
+      for (const id of older) if (!idle.has(id)) listed.add(id);
+    }
+    listedKept = { at: now, size: hosted.size, ids: new Set(hosted.keys()), listed };
+    return listed;
+  };
   const newerHosted = (g) => [...hosted.values()].some((x) => x.name === g.name && toHex(x.manifest.gameDevPubkey) === toHex(g.manifest.gameDevPubkey) && x.manifest.version > g.manifest.version);
   const appDevKeys = createAppDevKeys(appDevKeysDir);
   // A NEW SPLIT SIGNED HERE, with a developer key the owner installed (kanban #582: "wenn ein private key eines game devs auf dem Node
@@ -1927,6 +1974,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const TRIAL_REFUSED_MS = 24 * 3600000, TRIAL_REFUSED_MAX = 4096;
   const trialRefused = new Map();
   const refusedByTrial = (id) => { const at = trialRefused.get(id); if (at === undefined) return false; if (Date.now() - at < TRIAL_REFUSED_MS) return true; trialRefused.delete(id); return false; };
+  // kanban #4019: when each version was taken by the sweep (its family waits AUTO_FAMILY_MS for the next take), and the versions refused as no
+  // update of the family's head (kept like the trial's verdict: the verdict is on that id's checked chain)
+  const AUTO_FAMILY_MS = Number(process.env.ARENA_AUTO_UPDATE_FAMILY_MS || 3600000), AUTO_FAMILY_TRIES = 3;
+  const autoTakenAt = new Map(), notUpdates = new Map();
+  const notAnUpdate = (id) => { const at = notUpdates.get(id); if (at === undefined) return false; if (Date.now() - at < TRIAL_REFUSED_MS) return true; notUpdates.delete(id); return false; };
   const autoUpdate = async () => {
     if (autoUpdating) return;
     autoUpdating = true;
@@ -1935,43 +1987,35 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const autoUpdateSweep = async () => {
     if (!owner || !pluginsDir) return;
     // EACH VERSION ONCE PER SWEEP, AND ONE TRIAL PER HOSTED GAME PER SWEEP (kanban #1880, #1913): every source and every line
-    const seen = new Set(), trialedParent = new Set();
+    const seen = new Set();
     // ALWAYS ON (2026-10-26, the owner on the Apps section's switch "Update apps automatically": "Should always be enabled")
     const set = owner.storeSettings();
     // NAMED SOURCES, ELSE THE NETWORK'S OWN SEATS (found by this seat, not typed in)
     const sources = set.sources.length ? set.sources : networkSeats();
+    // THE HEAD OF A FAMILY ONLY, AT MOST ONE TAKE PER FAMILY PER HOUR (kanban #4019, ruling 12447 (2)): the sweep took every next version a
+    // developer signed, one per hosted game per sweep, so ~130 small versions of one game published in a row were 130 takes, each kept and
+    // listed. Now a family hosted here (its newest version: developer through verified handovers, and name) takes only the newest version
+    // the answering seats name - the versions in between are never taken - and at most one automatic take per family per AUTO_FAMILY_MS
+    // (a newer head inside the hour is taken at the next). A new version is never refused because older ones exist.
+    const familyHeads = [...hosted.entries()].filter(([id, g]) => !superseded.has(id) && !newerHosted(g)).map(([id, g]) => ({ id, manifest: g.manifest }));
+    const offers = new Map();
     for (const from of sources) {
       let got; try { got = await jsonUpTo(await fetch(`${from}/games`, { signal: AbortSignal.timeout(10000) }), PEER_LISTING_BYTES); } catch { got = { games: [] }; }   // bounded (kanban #1540, #1553)
-      // A LISTING IS A SEAT'S CLAIM, CHECKED HERE BEFORE ANY /plugin IS ASKED (kanban #1552, #1553): the listed manifest must stand
-      // (its developer signed it, its parent the hosted one), the game asked for is the manifest's own id - never the id the listing
-      // names beside it - each parent is tried once per source per sweep, and a source whose /plugin fails once is not asked again this sweep
-      const tried = new Set();
+      // A LISTING IS A SEAT'S CLAIM, CHECKED HERE BEFORE ANY /plugin IS ASKED (kanban #1552, #1553): the listed manifest must be its
+      // developer's (one key, or a key set's threshold), the game asked for is the manifest's own id - never the id the listing names beside it.
+      // kanban #4019: the offers of every source are gathered first; what is taken is decided per family below
       for (const g of listedGames(got)) {
         if (typeof g?.id !== 'string' || hosted.has(g.id)) continue;
         const gid = g.id.toLowerCase();
-        if (seen.has(gid) || refusedByTrial(gid)) continue;   // kanban #1880, #1913
+        if (seen.has(gid) || refusedByTrial(gid) || notAnUpdate(gid)) continue;   // kanban #1880, #1913, #4019
         let m; try { m = decodeManifest(fromHex(String(g?.manifest || ''))); } catch { continue; }
-        const parent = toHex(m.parentManifestId);
-        if (!hosted.has(parent) || superseded.has(parent) || tried.has(parent) || trialedParent.has(parent)) continue;
         let id; try { id = toHex(gameIdOf(m)); } catch { continue; }
-        // the game asked for is the manifest's own id (kanban #1553) - a listing naming another id beside it is not asked at all (#1552)
-        if (id !== g.id || hosted.has(id)) continue;
-        const st = manifestStands(m, { verify: verifyEd25519, parentOf: hostedParent });
-        if (!st.ok) continue;
-        // kanban #3989: a version of another developer is taken only with its handover by the hosted parent's (manifestStands checked it)
-        const u = checkUpdate(installedInfo(parent), { name: m.gameName, devKey: toHex(m.gameDevPubkey), parent, version: m.version, handover: st.handover === true });
-        if (!u.ok) continue;
-        tried.add(parent);
-        // one source's package never ends the sweep for the sources after it (kanban #2307)
-        let r; try { r = await takeGame({ game: id, from, replaces: parent }); } catch (e) { r = { ok: false, status: 422, why: e.message }; }
-        // a version that reached the trial (taken or refused by it) is done for this sweep, and so is its parent's one trial;
-        // one a seat did not hand over, or handed other bytes for, may still come whole from the next source (kanban #1880, #1913)
-        // (kanban #2058, #2078) and so is one that passed the checks and was refused after them - it does not load, or is no update of its
-        // parent: `checked`. Its not loading is a verdict on the checked bytes, kept like the trial's
-        if (r.ok || r.trial || r.retry || r.checked) { seen.add(id); trialedParent.add(parent); }
-        if (r.trial || r.loads === false) { if (trialRefused.size >= TRIAL_REFUSED_MAX) trialRefused.delete(trialRefused.keys().next().value); trialRefused.set(id, Date.now()); }
-        console.log(`[plugins] automatic update of ${parent.slice(0, 16)} from ${from}: ${r.ok ? 'taken' : r.why}`);
-        if (!r.ok && r.status === 502) break;
+        if (id !== g.id || hosted.has(id)) continue;   // kanban #1553
+        const o = offers.get(id);
+        if (o) { if (!o.froms.includes(from)) o.froms.push(from); continue; }
+        if (!familyHeads.some((h) => h.manifest.gameName === m.gameName && m.version > h.manifest.version)) continue;   // nobody's newer version here
+        if (!developerSigned(m, verifyEd25519).ok) continue;
+        offers.set(id, { id, m, dev: toHex(m.gameDevPubkey), parent: toHex(m.parentManifestId), froms: [from] });
       }
       // AND EACH INSTALLED NETWORK: a newer package of it at a source seat - another package id, the same
       // federation - is taken as an update would be (checked, tried, never a lower donation serial). A package naming ANOTHER
@@ -1986,6 +2030,42 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         const r = await takeNetwork({ network: nid, from, update: true, auto: true });
         console.log(`[networks] automatic update of ${nid.slice(0, 16)} from ${from}: ${r.ok ? `taken (package ${String(r.id).slice(0, 16)})` : r.why}`);
+      }
+    }
+    // kanban #4019: per family, its head as the answering seats name it - the newest version of the family's own developer first, then a
+    // newer one by another developer (only a handover makes it the family's: checkHeadUpdate, before any trial) - at most AUTO_FAMILY_TRIES
+    // candidates and one trial per family per sweep (#1880, #1913); a source that fails to hand it over gives way to the next that lists it
+    for (const h of familyHeads) {
+      if (!hosted.has(h.id) || superseded.has(h.id)) continue;
+      const lastTake = autoTakenAt.get(h.id);
+      if (lastTake !== undefined && Date.now() - lastTake < AUTO_FAMILY_MS) continue;
+      const dev = toHex(h.manifest.gameDevPubkey);
+      const cands = [...offers.values()].filter((o) => o.m.gameName === h.manifest.gameName && o.m.version > h.manifest.version && !seen.has(o.id))
+        .sort((x, y) => (y.dev === dev) - (x.dev === dev) || y.m.version - x.m.version || (x.id < y.id ? -1 : 1));
+      let tries = 0, done = false;
+      for (const o of cands) {
+        if (done || tries >= AUTO_FAMILY_TRIES) break;
+        // a direct child of the head is held to its parent here, as before (kanban #1552, #1553, #3989), without a fetch
+        if (o.parent === h.id) {
+          const st = manifestStands(o.m, { verify: verifyEd25519, parentOf: hostedParent });
+          if (!st.ok) continue;
+          const u = checkUpdate(installedInfo(h.id), { name: o.m.gameName, devKey: o.dev, parent: o.parent, version: o.m.version, handover: st.handover === true });
+          if (!u.ok) continue;
+        }
+        tries++;
+        for (const from of o.froms) {
+          // one source's package never ends the sweep for the sources after it (kanban #2307)
+          let r; try { r = await takeGame({ game: o.id, from, replaces: h.id, head: true }); } catch (e) { r = { ok: false, status: 422, why: e.message }; }
+          // a version that reached the checks (taken, refused by the trial, does not load, no update of the head) is done for this sweep;
+          // one a seat did not hand over, or handed other bytes for, may still come whole from the next source (kanban #1880, #1913, #2058, #2078)
+          if (r.ok || r.trial || r.retry || r.checked) seen.add(o.id);
+          if (r.trial || r.loads === false) { if (trialRefused.size >= TRIAL_REFUSED_MAX) trialRefused.delete(trialRefused.keys().next().value); trialRefused.set(o.id, Date.now()); }
+          else if (!r.ok && r.checked) { if (notUpdates.size >= TRIAL_REFUSED_MAX) notUpdates.delete(notUpdates.keys().next().value); notUpdates.set(o.id, Date.now()); }
+          console.log(`[plugins] automatic update of ${h.id.slice(0, 16)} (${h.manifest.gameName} v${h.manifest.version}) to v${o.m.version} from ${from}: ${r.ok ? 'taken' : r.why}`);
+          if (r.ok) { autoTakenAt.set(o.id, Date.now()); if (autoTakenAt.size > TRIAL_REFUSED_MAX) autoTakenAt.delete(autoTakenAt.keys().next().value); }
+          if (r.ok || r.trial || r.loads === false) done = true;   // one trial per family per sweep
+          if (r.ok || r.trial || r.retry || r.checked) break;
+        }
       }
     }
   };
@@ -9760,7 +9840,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       },
       pubkey: round.pubkey, secret: round.identity.secret,
       mine: () => [guardian, guardianNext].filter((g) => g && g.dataDir).map((g) => entryOf(g.dataDir)).filter(Boolean),
-      hostedGames: () => [...new Set([...hosted.values()].filter((h) => h && h.gameId).map((h) => toHex(h.gameId)))],
+      // kanban #4019: the versions it serves - the ones GET /games lists - not everything it has ever held
+      hostedGames: () => { const listed = listedVersions(); return [...new Set([...hosted.values()].filter((h) => h && h.gameId && listed.has(toHex(h.gameId))).map((h) => toHex(h.gameId)))]; },
+      servedOnly: true,
       selfFile,
       ownerRoles: () => ownerJournal.last('roles'),   // kanban #2182: the owner's roles change still unconfirmed is built on
       // one UTXO scan per bitcoind on this machine: the lock beside the seats' stores (their stores' parent), or where named
@@ -13149,7 +13231,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return res.end(JSON.stringify({ node: toHex(round.pubkey), atMs: ng.atMs, seats: ng.seats, games }));
       }
       if (req.method === 'GET' && url.pathname === '/games') {
-        const games = [...hosted.values()].map((p) => ({ id: toHex(p.gameId), name: p.name, title: p.title || p.name,
+        // kanban #4019: per family the newest 4 versions and the older ones still in use (listedVersions); ?family=<developer>&name=<name>
+        // answers every version held of the family that has a version of that developer and name
+        const famDev = String(url.searchParams.get('family') || '').toLowerCase(), famName = url.searchParams.get('name');
+        let rows;
+        if (famDev || famName !== null) {
+          if (!/^[0-9a-f]{64}$/.test(famDev) || !famName) return text(res, 400, 'name a family: ?family=<developer key, 64 hex>&name=<game name>');
+          const fam = hostedFamilies().find((f) => f.some((id) => { const m = hosted.get(id).manifest; return toHex(m.gameDevPubkey) === famDev && m.gameName === famName; }));
+          rows = (fam || []).map((id) => hosted.get(id));
+        } else { const listed = listedVersions(); rows = [...hosted.entries()].filter(([id]) => listed.has(id)).map(([, p]) => p); }
+        const games = rows.map((p) => ({ id: toHex(p.gameId), name: p.name, title: p.title || p.name,
           icon: p.icon ? `game-icon?game=${toHex(p.gameId)}` : null, attested: p.manifest.resultType === RESULT_TYPE.ATTESTED,
           // ITS KIND, VERSION AND SIGNED INFO: what the network store lists; the info's signature travels with it,
           // so a reader checks it against the manifest's developer key rather than taking it from this seat
