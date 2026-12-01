@@ -353,3 +353,16 @@ test('#4052 HW_POSTING_WALLET names several wallets: the child is signed by the 
   const r2 = (await go(w2, {}, CFG({ HW_POSTING_WALLET: 'fed2-bonds' }))).r;
   assert.match(r2.did.find((x) => x.kind === 'cpfp' && x.txid === NB).why, /no change of the posting wallet \(fed2-bonds\)/);
 });
+
+test('#4058 a CPFP child is never bumped itself: its parent is (2026-12-01 05:18Z "cpfp 9fcce910 FAILED: no change of the posting wallet" - 9fcce910 was the watcher\'s own child of 34af4eb7)', async () => {
+  const w = makeWorld();
+  let { r, st } = await go(w, {}, CFG({ HW_CPFP_GAP_MIN: '1' }));
+  const kids = Object.keys(st.pubs).filter((t) => st.pubs[t].child);
+  assert.equal(kids.length, 3, 'three children made and tracked');
+  // an hour and more later, still unmined on the public chain: the children are late too
+  const tried = [];
+  for (let i = 0; i < 25; i++) { ({ r, st } = await go(w, st, CFG({ HW_CPFP_GAP_MIN: '1' }))); tried.push(...r.did.filter((x) => x.kind === 'cpfp').map((x) => x.txid)); }
+  assert.deepEqual(tried.filter((t) => kids.includes(t)), [], 'no cpfp on a child');
+  const childIds = Object.keys(st.pubs).filter((t) => st.pubs[t].child).map((t) => t.slice(0, 8));
+  assert.ok(Object.values(st.pubs).filter((p) => p.child).every((p) => !childIds.includes(p.source.replace('cpfp child of ', ''))), 'no child of a child');
+});
