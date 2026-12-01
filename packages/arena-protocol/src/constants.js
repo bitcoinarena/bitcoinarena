@@ -25,9 +25,10 @@ export const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 27, 28, 29, 30, 31, 33, 35, 36, 37, 38]);
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 27, 28, 29, 30, 31, 33, 35, 36, 37, 38, 39]);
 // 37 (kanban #3882 and the other rulings of 2026-11-28): gated on the round's own version; round creators write 37 only once the page and every seat list it.
 // 38 (kanban #3948): the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION); written only once every seat lists it.
+// 39 (kanban #3864): one committee-certified price sample per tick (CERTIFIED_SAMPLE_VERSION); written only once every seat lists it.
 /** The last BLWP/v1 tags become ARENA/v1 at one point per network (tag-switch.js, kanban #525). */
 export const TAG_SWITCH_VERSION = 18;
 /** A node's bond outputs count as their sum: the round's floor is applied to it (census.js nodeBonds, kanban #544). */
@@ -147,6 +148,26 @@ export const latePaysNoPublisher = (c) => !!c && Number.isInteger(c.protocolVers
 export const KIND_BY_CERTIFICATE_VERSION = 38;
 /** Whether a market round of protocol version `v` takes its kind from the certified order batches only (kanban #3948). */
 export const kindByCertificate = (v) => Number.isInteger(v) && v >= KIND_BY_CERTIFICATE_VERSION;
+/**
+ * 2026.0.39 - THE CERTIFIED PRICE SAMPLE (kanban #3864, audit #1489 r30-attest-1; spec §11, ruling comment 11911).
+ * In protocol 5..38 any threshold-sized subset of committee readings stood, letting a modified player client pick
+ * the five lowest or five highest readings per tick and steer the median within the honest spread. From 39:
+ *   1. each tick has ONE committee-certified sample (leader rank (t / interval) mod n at SERVE_AFTER_MS builds from
+ *      all readings it holds >= threshold, sorted by key, and signs H(round_id, tick, readings' ids));
+ *   2. another seat countersigns only if every reading verifies under a distinct committee key, the set contains
+ *      every reading of that tick this seat itself holds, and it has signed no other sample for that tick;
+ *   3. leader + countersignatures >= threshold certifies the sample; price is the lower-middle median of that set;
+ *   4. a silent leader is passed over after the wait window and the next rank builds and leads it;
+ *   5. signing two different samples for the same (round_id, tick) is slashable equivocation;
+ *   6. batches carry kind 4 (certified sample) and kind 5 (certified tape); kind 2/3 player-assembled samples are refused.
+ * Rounds of protocol 5..38 keep the documented subset rule byte for byte.
+ */
+export const CERTIFIED_SAMPLE_VERSION = 39;
+/** Whether a price round of protocol version `v` (or contract `c`) requires committee-certified price samples (kanban #3864). */
+export const certifiesPrices = (c) => {
+  const v = typeof c === 'number' ? c : (c && c.protocolVersion);
+  return Number.isInteger(v) && v >= CERTIFIED_SAMPLE_VERSION;
+};
 /** Whether a round counts census_min_nodes at the role floor (kanban #3855): its contract names protocol version 36 or later. */
 export const countsAtRoleFloor = (c) => !!c && Number.isInteger(c.protocolVersion) && c.protocolVersion >= CENSUS_ROLE_FLOOR_VERSION;
 /**
@@ -491,6 +512,9 @@ export const TYPE_LOCK_SET_CERTIFICATE = 0x51;
  * used on neither line. Written at REVEAL_SET_VERSION, which no build speaks yet (it is not in SUPPORTED_PROTOCOL_VERSIONS): prepared, not rolled. */
 export const TYPE_REVEAL_SET = 0x52;
 export const TYPE_REVEAL_SET_CERTIFICATE = 0x53;
+/** THE CERTIFIED PRICE SAMPLE AND TAPE OF A TICK (protocol 39, kanban #3864, price-sample.js). 0x54, 0x55 are used on neither line. */
+export const TYPE_CERTIFIED_PRICE_SAMPLE = 0x54;
+export const TYPE_CERTIFIED_PRICE_TAPE = 0x55;
 // A GUARDIAN'S COPY OF A HALTED FEDERATION'S SPENT-NOTE SET (§23A.5 liquidation step 1); 0x23 is the
 // ballot's, 0x24 and 0x25 absence and departure
 export const TYPE_SPENT_SET = 0x26;
@@ -717,6 +741,9 @@ export const TAG = {
   // seat alone; nobody signs anyone else's price
   priceReading: 'ARENA/v1/PriceReading',
   priceTapeReading: 'ARENA/v1/PriceTapeReading',
+  // protocol 39 (kanban #3864): ONE committee-certified price sample (and tape) per tick
+  certifiedPriceSample: 'ARENA/v1/CertifiedPriceSample',
+  certifiedPriceTape: 'ARENA/v1/CertifiedPriceTape',
   // THE BALLOT (§27A.7.2-3): a proposal's body the proposer signs, its id, and what a bond key signs to vote
   configProposalBody: 'ARENA/v1/ConfigProposalBody',
   configProposal: 'ARENA/v1/ConfigProposal',

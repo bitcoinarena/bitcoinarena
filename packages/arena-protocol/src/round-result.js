@@ -89,7 +89,7 @@ export function roundResultStands({ result, sigs, committee, threshold, verify }
  */
 export function frontOfRun(batches) {
   const samples = [];
-  for (const b of batches || []) for (const a of b.attests || []) if (a && (a[1] === 0 || a[1] === 2) && Number.isInteger(a[2]) && a[2] > 0) samples.push({ tick: a[0], cents: a[2] });
+  for (const b of batches || []) for (const a of b.attests || []) if (a && (a[1] === 0 || a[1] === 2 || a[1] === 4) && Number.isInteger(a[2]) && a[2] > 0) samples.push({ tick: a[0], cents: a[2] });
   if (!samples.length) return { front: FRONT.FLAT, frontOpenCents: 0, frontCloseCents: 0, frontMode: 2 };
   samples.sort((x, y) => x.tick - y.tick);
   const open = samples[0].cents, close = samples[samples.length - 1].cents;

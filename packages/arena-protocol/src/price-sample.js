@@ -11,7 +11,10 @@
 // The signatures sit BESIDE the object, as for a checkpoint receipt, so an id never changes when it is signed.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
-import { PROTOCOL_VERSION, speaksVersion, TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TAG } from './constants.js';
+import {
+  PROTOCOL_VERSION, CERTIFIED_SAMPLE_VERSION, speaksVersion,
+  TYPE_PRICE_SAMPLE, TYPE_PRICE_TAPE, TYPE_CERTIFIED_PRICE_SAMPLE, TYPE_CERTIFIED_PRICE_TAPE, TAG,
+} from './constants.js';
 import { ticksForMs } from './tick.js';
 
 /** One sample every 5 s of round time (§11); the tape before the start is 64 of them. */
@@ -202,6 +205,295 @@ export function priceTapeStands5({ roundId, tick = 0, tapes, committee, threshol
 /** Sample k of a run (k = 0, 1, ... every 5 s of round time) is applied at this tick - the network's tick rate (tick.js). */
 export const sampleTick = (k) => Number(ticksForMs(BigInt(k) * BigInt(PRICE_SAMPLE_EVERY_MS)).ticks);
 
+/** Sample index k for tick t: the k with sampleTick(k) <= t < sampleTick(k + 1) (exact inverse of sampleTick). */
+export function sampleIndexForTick(tick) {
+  if (!Number.isInteger(tick) || tick < 0) throw new Error('a tick is a non-negative integer');
+  const step = sampleTick(1);
+  let k = Math.floor(tick / step);
+  while (k > 0 && sampleTick(k) > tick) k--;
+  while (sampleTick(k + 1) <= tick) k++;
+  return k;
+}
+
+/**
+ * The committee rank that leads certification for sample index `k` (or 0 for the tape):
+ * `(k + attempt) mod n` where `attempt = 0` is the primary leader and `attempt >= 1` is pass-over.
+ */
+export function sampleLeaderIndex(k, committeeSize, attempt = 0) {
+  if (!Number.isInteger(k) || k < 0) throw new Error('a sample index is a non-negative integer');
+  if (!Number.isInteger(committeeSize) || committeeSize < 1) throw new Error('a committee has at least one seat');
+  if (!Number.isInteger(attempt) || attempt < 0) throw new Error('an attempt is a non-negative integer');
+  return (k + attempt) % committeeSize;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// PROTOCOL 39 (kanban #3864, RULED 2026-11-28 comment 11911): ONE COMMITTEE-CERTIFIED PRICE SAMPLE PER TICK.
+// Leader for tick t (sample index k): rank k mod n. At serve time (SERVE_AFTER_MS), builds the sample from ALL readings of t
+// it holds (>= threshold), sorted canonically by committee key, and signs H(round_id, tick, sorted (key, reading_id) pairs).
+// Another seat countersigns only if every reading verifies under a distinct committee key, the set contains every reading of
+// tick t that seat holds, and it has signed no other sample for tick t. Threshold (leader + countersignatures) certifies the
+// sample; its price is the lower-middle median of exactly that set. Signing two different samples for one tick is slashable
+// equivocation (slash.js TWO_CERTIFIED_SAMPLES). The pre-start 64-price tape follows the same rule (rank 0, certified tape).
+// ---------------------------------------------------------------------------------------------------------------------------
+
+const cmp32 = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+
+/** Canonical encoding of a certified price sample's signed body: round_id, tick, and sorted (key, readingId) pairs. */
+export function encodeCertifiedPriceSample({ roundId, tick, readings, entries }) {
+  if (!isBytes32(roundId)) throw new Error('a certified price sample names its 32-byte round');
+  if (!Number.isInteger(tick) || tick < 0) throw new Error('a certified price sample names its tick');
+  const src = Array.isArray(entries) ? entries : readings;
+  if (!Array.isArray(src) || !src.length) throw new Error('a certified price sample carries its readings');
+  const norm = src.map((x) => {
+    const key = readingBytes(x && x.key);
+    if (!isBytes32(key)) throw new Error('a reading of a certified sample names a 32-byte key');
+    const rid = x && x.readingId !== undefined
+      ? readingBytes(x.readingId)
+      : priceReadingId({ roundId, tick, priceCents: x.priceCents });
+    if (!isBytes32(rid)) throw new Error('a reading id is 32 bytes');
+    return { key, rid, keyHex: toHex(key) };
+  }).sort((a, b) => cmp32(a.key, b.key));
+  for (let i = 1; i < norm.length; i++) {
+    if (norm[i - 1].keyHex === norm[i].keyHex) throw new Error('each committee key appears once in a certified sample');
+  }
+  const w = new Writer();
+  w.u8(TYPE_CERTIFIED_PRICE_SAMPLE);
+  w.u16(CERTIFIED_SAMPLE_VERSION);
+  w.bytes32(roundId);
+  w.u32(tick);
+  w.vec(norm, (x, ww) => { ww.bytes32(x.key); ww.bytes32(x.rid); });
+  return w.finish();
+}
+
+export function decodeCertifiedPriceSample(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_CERTIFIED_PRICE_SAMPLE) throw new Error('not a certified price sample');
+  const v = r.u16();
+  if (v !== CERTIFIED_SAMPLE_VERSION || !speaksVersion(v)) throw new Error(`certified price sample version ${v}`);
+  const roundId = r.bytes32();
+  const tick = r.u32();
+  const entries = r.vec((rr) => ({ key: rr.bytes32(), readingId: rr.bytes32() }));
+  r.end();
+  if (!entries.length) throw new Error('a certified price sample carries its readings');
+  for (let i = 1; i < entries.length; i++) {
+    if (cmp32(entries[i - 1].key, entries[i].key) >= 0) throw new Error('a certified price sample\'s keys are ascending and unique');
+  }
+  return { roundId, tick, entries };
+}
+
+export const certifiedPriceSampleId = (s) => taggedHash(
+  TAG.certifiedPriceSample,
+  s instanceof Uint8Array ? (decodeCertifiedPriceSample(s), s) : encodeCertifiedPriceSample(s),
+);
+
+/** One seat's signature over a certified price sample, as portable slash evidence (exact shape of encodeSignedLockSet). */
+export function encodeSignedCertifiedPriceSample({ sample, sig }) {
+  const sampleBytes = sample instanceof Uint8Array ? (decodeCertifiedPriceSample(sample), sample) : encodeCertifiedPriceSample(sample);
+  const s = readingBytes(sig);
+  if (s.length !== 64) throw new Error('a certified price sample signature is 64 bytes');
+  const w = new Writer();
+  w.u16(sampleBytes.length); w.bytes(sampleBytes); w.bytes(s, 64);
+  return w.finish();
+}
+
+export function decodeSignedCertifiedPriceSample(bytes) {
+  const r = new Reader(bytes);
+  const sampleBytes = r.bytes(r.u16());
+  const sample = decodeCertifiedPriceSample(sampleBytes);
+  const sig = r.bytes(64);
+  r.end();
+  return { sample, sampleBytes, sig };
+}
+
+/** Canonical encoding of a certified price tape's signed body: round_id, tick, and sorted (key, tapeReadingId) pairs. */
+export function encodeCertifiedPriceTape({ roundId, tick = 0, tapes, entries }) {
+  if (!isBytes32(roundId)) throw new Error('a certified price tape names its 32-byte round');
+  if (!Number.isInteger(tick) || tick < 0) throw new Error('a certified price tape names its tick');
+  const src = Array.isArray(entries) ? entries : tapes;
+  if (!Array.isArray(src) || !src.length) throw new Error('a certified price tape carries its tape readings');
+  const norm = src.map((x) => {
+    const key = readingBytes(x && x.key);
+    if (!isBytes32(key)) throw new Error('a reading of a certified tape names a 32-byte key');
+    const rid = x && x.readingId !== undefined
+      ? readingBytes(x.readingId)
+      : priceTapeReadingId({ roundId, tick, prices: x.prices });
+    if (!isBytes32(rid)) throw new Error('a tape reading id is 32 bytes');
+    return { key, rid, keyHex: toHex(key) };
+  }).sort((a, b) => cmp32(a.key, b.key));
+  for (let i = 1; i < norm.length; i++) {
+    if (norm[i - 1].keyHex === norm[i].keyHex) throw new Error('each committee key appears once in a certified tape');
+  }
+  const w = new Writer();
+  w.u8(TYPE_CERTIFIED_PRICE_TAPE);
+  w.u16(CERTIFIED_SAMPLE_VERSION);
+  w.bytes32(roundId);
+  w.u32(tick);
+  w.vec(norm, (x, ww) => { ww.bytes32(x.key); ww.bytes32(x.rid); });
+  return w.finish();
+}
+
+export function decodeCertifiedPriceTape(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_CERTIFIED_PRICE_TAPE) throw new Error('not a certified price tape');
+  const v = r.u16();
+  if (v !== CERTIFIED_SAMPLE_VERSION || !speaksVersion(v)) throw new Error(`certified price tape version ${v}`);
+  const roundId = r.bytes32();
+  const tick = r.u32();
+  const entries = r.vec((rr) => ({ key: rr.bytes32(), readingId: rr.bytes32() }));
+  r.end();
+  if (!entries.length) throw new Error('a certified price tape carries its tape readings');
+  for (let i = 1; i < entries.length; i++) {
+    if (cmp32(entries[i - 1].key, entries[i].key) >= 0) throw new Error('a certified price tape\'s keys are ascending and unique');
+  }
+  return { roundId, tick, entries };
+}
+
+export const certifiedPriceTapeId = (t) => taggedHash(
+  TAG.certifiedPriceTape,
+  t instanceof Uint8Array ? (decodeCertifiedPriceTape(t), t) : encodeCertifiedPriceTape(t),
+);
+
+/** One seat's signature over a certified price tape, as portable slash evidence. */
+export function encodeSignedCertifiedPriceTape({ tape, sig }) {
+  const tapeBytes = tape instanceof Uint8Array ? (decodeCertifiedPriceTape(tape), tape) : encodeCertifiedPriceTape(tape);
+  const s = readingBytes(sig);
+  if (s.length !== 64) throw new Error('a certified price tape signature is 64 bytes');
+  const w = new Writer();
+  w.u16(tapeBytes.length); w.bytes(tapeBytes); w.bytes(s, 64);
+  return w.finish();
+}
+
+export function decodeSignedCertifiedPriceTape(bytes) {
+  const r = new Reader(bytes);
+  const tapeBytes = r.bytes(r.u16());
+  const tape = decodeCertifiedPriceTape(tapeBytes);
+  const sig = r.bytes(64);
+  r.end();
+  return { tape, tapeBytes, sig };
+}
+
+/**
+ * A CERTIFIED PRICE SAMPLE STANDS (protocol 39, kanban #3864) when:
+ *   1. every reading verifies under a distinct key of `committee` and there are at least `threshold` of them (priceSampleStands5), AND
+ *   2. at least `threshold` distinct keys of `committee` signed certifiedPriceSampleId({ roundId, tick, readings }).
+ * Its price is the lower-middle median of exactly that certified set.
+ */
+export function certifiedPriceSampleStands({ roundId, tick, readings, sigs, committee, threshold, verify }) {
+  if (!isBytes32(roundId)) return { ok: false, why: 'no 32-byte round to check' };
+  if (!Number.isInteger(tick) || tick < 0) return { ok: false, why: 'a certified sample names its tick' };
+  const r = priceSampleStands5({ roundId, tick, readings, committee, threshold, verify });
+  if (!r.ok) return r;
+  let id;
+  try { id = certifiedPriceSampleId({ roundId, tick, readings }); } catch (e) { return { ok: false, why: e.message }; }
+  const c = priceAttestationStands({ id, sigs, committee, threshold, verify });
+  if (!c.ok) return { ok: false, why: `the certified sample at tick ${tick} lacks committee certification: ${c.why}` };
+  return { ok: true, id, priceCents: r.priceCents, count: r.count, signed: r.signed, certSigners: c.signed };
+}
+
+/** A CERTIFIED PRICE TAPE STANDS (protocol 39, kanban #3864): same rule over the 64-price tape readings. */
+export function certifiedPriceTapeStands({ roundId, tick = 0, tapes, sigs, committee, threshold, verify }) {
+  if (!isBytes32(roundId)) return { ok: false, why: 'no 32-byte round to check' };
+  if (!Number.isInteger(tick) || tick < 0) return { ok: false, why: 'a certified tape names its tick' };
+  const r = priceTapeStands5({ roundId, tick, tapes, committee, threshold, verify });
+  if (!r.ok) return r;
+  let id;
+  try { id = certifiedPriceTapeId({ roundId, tick, tapes }); } catch (e) { return { ok: false, why: e.message }; }
+  const c = priceAttestationStands({ id, sigs, committee, threshold, verify });
+  if (!c.ok) return { ok: false, why: `the certified tape at tick ${tick} lacks committee certification: ${c.why}` };
+  return { ok: true, id, prices: r.prices, count: r.count, signed: r.signed, certSigners: c.signed };
+}
+
+/**
+ * Given two conflicting certified price samples for the same (roundId, tick), find every seat that signed both
+ * and return portable signed evidence pairs `{ key, a, b }` for slash.js twoCertifiedSamplesProof / slashHoldsOnTwoCertifiedSamples.
+ */
+export function findCertifiedSampleEquivocation(certA, certB, { verify } = {}) {
+  if (typeof verify !== 'function') return { ok: false, why: 'checking equivocation needs a verifier, and none was injected' };
+  if (!certA || !certB) return { ok: false, why: 'two certified samples are needed' };
+  let bytesA, bytesB, idA, idB;
+  try {
+    bytesA = encodeCertifiedPriceSample({ roundId: certA.roundId, tick: certA.tick, readings: certA.readings, entries: certA.entries });
+    bytesB = encodeCertifiedPriceSample({ roundId: certB.roundId, tick: certB.tick, readings: certB.readings, entries: certB.entries });
+    idA = certifiedPriceSampleId(bytesA);
+    idB = certifiedPriceSampleId(bytesB);
+  } catch (e) { return { ok: false, why: e.message }; }
+  if (toHex(certA.roundId) !== toHex(certB.roundId)) return { ok: false, why: 'those certified samples are for different rounds' };
+  if (certA.tick !== certB.tick) return { ok: false, why: 'those certified samples are for different ticks' };
+  if (toHex(idA) === toHex(idB)) return { ok: false, why: 'those are the same certified sample' };
+  const verifiedMap = (sigs, id) => {
+    const m = new Map();
+    for (const s of sigs || []) {
+      const k = readingKeyHex(s && s.key);
+      if (!/^[0-9a-f]{64}$/.test(k) || m.has(k)) continue;
+      const sig = readingBytes(s.signature ?? s.sig);
+      if (sig.length !== 64) continue;
+      let ok = false;
+      try { ok = !!verify(sig, id, fromHex(k)); } catch { ok = false; }
+      if (ok) m.set(k, sig);
+    }
+    return m;
+  };
+  const mapA = verifiedMap(certA.sigs, idA);
+  const mapB = verifiedMap(certB.sigs, idB);
+  const offenders = [];
+  for (const [k, sigA] of mapA) {
+    const sigB = mapB.get(k);
+    if (!sigB) continue;
+    offenders.push({
+      key: fromHex(k),
+      a: encodeSignedCertifiedPriceSample({ sample: bytesA, sig: sigA }),
+      b: encodeSignedCertifiedPriceSample({ sample: bytesB, sig: sigB }),
+    });
+  }
+  if (!offenders.length) return { ok: false, why: 'no signer verified on both certified samples' };
+  offenders.sort((x, y) => cmp32(x.key, y.key));
+  return { ok: true, offenders };
+}
+
+/** Twin of findCertifiedSampleEquivocation for certified price tapes. */
+export function findCertifiedTapeEquivocation(certA, certB, { verify } = {}) {
+  if (typeof verify !== 'function') return { ok: false, why: 'checking equivocation needs a verifier, and none was injected' };
+  if (!certA || !certB) return { ok: false, why: 'two certified tapes are needed' };
+  let bytesA, bytesB, idA, idB;
+  try {
+    bytesA = encodeCertifiedPriceTape({ roundId: certA.roundId, tick: certA.tick ?? 0, tapes: certA.tapes || certA.readings, entries: certA.entries });
+    bytesB = encodeCertifiedPriceTape({ roundId: certB.roundId, tick: certB.tick ?? 0, tapes: certB.tapes || certB.readings, entries: certB.entries });
+    idA = certifiedPriceTapeId(bytesA);
+    idB = certifiedPriceTapeId(bytesB);
+  } catch (e) { return { ok: false, why: e.message }; }
+  if (toHex(certA.roundId) !== toHex(certB.roundId)) return { ok: false, why: 'those certified tapes are for different rounds' };
+  if ((certA.tick ?? 0) !== (certB.tick ?? 0)) return { ok: false, why: 'those certified tapes are for different ticks' };
+  if (toHex(idA) === toHex(idB)) return { ok: false, why: 'those are the same certified tape' };
+  const verifiedMap = (sigs, id) => {
+    const m = new Map();
+    for (const s of sigs || []) {
+      const k = readingKeyHex(s && s.key);
+      if (!/^[0-9a-f]{64}$/.test(k) || m.has(k)) continue;
+      const sig = readingBytes(s.signature ?? s.sig);
+      if (sig.length !== 64) continue;
+      let ok = false;
+      try { ok = !!verify(sig, id, fromHex(k)); } catch { ok = false; }
+      if (ok) m.set(k, sig);
+    }
+    return m;
+  };
+  const mapA = verifiedMap(certA.sigs, idA);
+  const mapB = verifiedMap(certB.sigs, idB);
+  const offenders = [];
+  for (const [k, sigA] of mapA) {
+    const sigB = mapB.get(k);
+    if (!sigB) continue;
+    offenders.push({
+      key: fromHex(k),
+      a: encodeSignedCertifiedPriceTape({ tape: bytesA, sig: sigA }),
+      b: encodeSignedCertifiedPriceTape({ tape: bytesB, sig: sigB }),
+    });
+  }
+  if (!offenders.length) return { ok: false, why: 'no signer verified on both certified tapes' };
+  offenders.sort((x, y) => cmp32(x.key, y.key));
+  return { ok: true, offenders };
+}
+
 /** The tape's unit is 256 a dollar (batch.js); a signed price is in cents. One rule, rounded half up, on both sides. */
 export const centsToTapeUnits = (c) => Math.floor((c * 256 + 50) / 100);
 
@@ -211,34 +503,82 @@ export const centsToTapeUnits = (c) => Math.floor((c * 256 + 50) / 100);
  * the tape's unit. `require`: also refuse a sample or a tape that carries no attestation (a round whose contract names a
  * feed - slice 3). Answers { ok, attested: n } or { ok: false, why }.
  *
- * `median` (protocol 5, - the ROUND's version says it, constants.js mediansPrices): the batch's prices are kind 2
+ * `median` (protocol 5..38 - the ROUND's version says it, constants.js mediansPrices): the batch's prices are kind 2
  * samples [tick, 2, cents, [[key, cents, sig]]] and a kind 3 tape [tick, 3, prices, [[key, prices, sig]]] - the seats' own
  * signed readings - and each stands by priceSampleStands5 / priceTapeStands5, its stated price only when it IS the median of
- * them. A round of protocol 5 refuses a proposed-and-countersigned price (kinds 0 and 1), and a round below it refuses the
- * readings (kinds 2 and 3): one round, one scheme. Without `median` this is the check it always was.
+ * them.
+ *
+ * `certified` (protocol 39+, kanban #3864 - constants.js certifiesPrices): the batch's prices are kind 4 certified samples
+ * [tick, 4, cents, readings, certSigs] and a kind 5 certified tape [tick, 5, prices, tapeReadings, certSigs]. Player-assembled
+ * kind 2 / kind 3 samples and proposed kind 0 / kind 1 samples are refused.
  */
-export function checkBatchPrices({ batch, roundId, committee, threshold, verify, require = false, median = false }) {
+export function checkBatchPrices({ batch, roundId, committee, threshold, verify, require = false, median = false, certified = false }) {
   const attests = batch.attests || [];
   const at = (list, tick) => (list || []).filter((x) => x[0] === tick);
-  const isTape = (kind) => kind === 1 || kind === 3;
-  for (const [tick, kind, cents, sigs] of attests) {
-    if ((kind === 2 || kind === 3) !== !!median)
-      return { ok: false, why: median ? `the ${isTape(kind) ? 'tape' : 'sample'} at tick ${tick} is a price one seat proposed: a round of protocol 5 plays the median of the committee's own signed readings`
-        : `the ${isTape(kind) ? 'tape' : 'sample'} at tick ${tick} is a median of signed readings, a protocol 5 price: this round plays the committee's attested prices` };
+  const isTape = (kind) => kind === 1 || kind === 3 || kind === 5;
+  for (const [tick, kind, cents, sigs, certSigs] of attests) {
     let prices;   // what the batch must have played at that tick, in cents
-    if (kind === 2 || kind === 3) {
-      const s = kind === 2
-        ? priceSampleStands5({ roundId, tick, readings: (sigs || []).map(([key, priceCents, signature]) => ({ key, priceCents, signature })), committee, threshold, verify })
-        : priceTapeStands5({ roundId, tick, tapes: (sigs || []).map(([key, ps, signature]) => ({ key, prices: ps, signature })), committee, threshold, verify });
-      if (!s.ok) return { ok: false, why: `the ${kind === 2 ? 'sample' : 'tape'} at tick ${tick} does not stand: ${s.why}` };
-      if (kind === 2 ? s.priceCents !== cents : !Array.isArray(cents) || cents.some((p, i) => p !== s.prices[i]))
-        return { ok: false, why: `the ${kind === 2 ? `sample at tick ${tick} names ${cents} cents; the median of its readings is ${s.priceCents}` : `tape at tick ${tick} is not the median of its readings`}` };
-      prices = kind === 2 ? s.priceCents : s.prices;
+    if (certified) {
+      if (kind !== 4 && kind !== 5) {
+        return {
+          ok: false,
+          why: kind === 2 || kind === 3
+            ? `the ${isTape(kind) ? 'tape' : 'sample'} at tick ${tick} is a player-assembled protocol 5 reading set: a round of protocol ${CERTIFIED_SAMPLE_VERSION} requires a committee-certified ${isTape(kind) ? 'tape' : 'sample'}`
+            : `the ${isTape(kind) ? 'tape' : 'sample'} at tick ${tick} is a price one seat proposed: a round of protocol ${CERTIFIED_SAMPLE_VERSION} plays committee-certified prices`,
+        };
+      }
+      const s = kind === 4
+        ? certifiedPriceSampleStands({
+            roundId, tick,
+            readings: (sigs || []).map(([key, priceCents, signature]) => ({ key, priceCents, signature })),
+            sigs: (certSigs || []).map(([key, signature]) => ({ key, signature })),
+            committee, threshold, verify,
+          })
+        : certifiedPriceTapeStands({
+            roundId, tick,
+            tapes: (sigs || []).map(([key, ps, signature]) => ({ key, prices: ps, signature })),
+            sigs: (certSigs || []).map(([key, signature]) => ({ key, signature })),
+            committee, threshold, verify,
+          });
+      if (!s.ok) return { ok: false, why: `the certified ${kind === 4 ? 'sample' : 'tape'} at tick ${tick} does not stand: ${s.why}` };
+      if (kind === 4 ? s.priceCents !== cents : !Array.isArray(cents) || cents.some((p, i) => p !== s.prices[i])) {
+        return {
+          ok: false,
+          why: kind === 4
+            ? `the certified sample at tick ${tick} names ${cents} cents; the median of its certified set is ${s.priceCents}`
+            : `the certified tape at tick ${tick} is not the median of its certified readings`,
+        };
+      }
+      prices = kind === 4 ? s.priceCents : s.prices;
     } else {
-      const id = kind === 0 ? priceSampleId({ roundId, tick, priceCents: cents }) : priceTapeId({ roundId, tick, prices: cents });
-      const s = priceAttestationStands({ id, sigs: sigs.map(([key, signature]) => ({ key, signature })), committee, threshold, verify });
-      if (!s.ok) return { ok: false, why: `the ${kind === 0 ? 'sample' : 'tape'} at tick ${tick} is not attested: ${s.why}` };
-      prices = cents;
+      if (kind === 4 || kind === 5) {
+        return {
+          ok: false,
+          why: `the ${isTape(kind) ? 'tape' : 'sample'} at tick ${tick} is a certified price (protocol ${CERTIFIED_SAMPLE_VERSION}): this round plays ${median ? 'protocol 5 medians' : 'the committee\'s attested prices'}`,
+        };
+      }
+      if ((kind === 2 || kind === 3) !== !!median) {
+        return {
+          ok: false,
+          why: median
+            ? `the ${isTape(kind) ? 'tape' : 'sample'} at tick ${tick} is a price one seat proposed: a round of protocol 5 plays the median of the committee's own signed readings`
+            : `the ${isTape(kind) ? 'tape' : 'sample'} at tick ${tick} is a median of signed readings, a protocol 5 price: this round plays the committee's attested prices`,
+        };
+      }
+      if (kind === 2 || kind === 3) {
+        const s = kind === 2
+          ? priceSampleStands5({ roundId, tick, readings: (sigs || []).map(([key, priceCents, signature]) => ({ key, priceCents, signature })), committee, threshold, verify })
+          : priceTapeStands5({ roundId, tick, tapes: (sigs || []).map(([key, ps, signature]) => ({ key, prices: ps, signature })), committee, threshold, verify });
+        if (!s.ok) return { ok: false, why: `the ${kind === 2 ? 'sample' : 'tape'} at tick ${tick} does not stand: ${s.why}` };
+        if (kind === 2 ? s.priceCents !== cents : !Array.isArray(cents) || cents.some((p, i) => p !== s.prices[i]))
+          return { ok: false, why: `the ${kind === 2 ? `sample at tick ${tick} names ${cents} cents; the median of its readings is ${s.priceCents}` : `tape at tick ${tick} is not the median of its readings`}` };
+        prices = kind === 2 ? s.priceCents : s.prices;
+      } else {
+        const id = kind === 0 ? priceSampleId({ roundId, tick, priceCents: cents }) : priceTapeId({ roundId, tick, prices: cents });
+        const s = priceAttestationStands({ id, sigs: sigs.map(([key, signature]) => ({ key, signature })), committee, threshold, verify });
+        if (!s.ok) return { ok: false, why: `the ${kind === 0 ? 'sample' : 'tape'} at tick ${tick} is not attested: ${s.why}` };
+        prices = cents;
+      }
     }
     if (!isTape(kind)) {
       const played = at(batch.samples, tick);

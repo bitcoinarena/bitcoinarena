@@ -3610,6 +3610,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     ...(priceFeed && typeof priceFeed === 'object' && priceFeed.readPrice ? { readPrice: priceFeed.readPrice } : {}),
     peersFor: (rid) => { const picked = roster.committeeFor(rid, 'settlement'); return picked.ok ? peerEndpointsOf(picked.committee, round.pubkey) : (dkg.peers || []); } });
   let priceTimeout = null;
+  let priceCertTimer = null;
   // ENFORCED (§11): where this seat runs the feed, a price round's batches carry only attested prices
   const feedFor = (contractBytes) => { if (!priceFeed) return false; try { return priceRound(decodeRoundContract(new Uint8Array(contractBytes))); } catch { return false; } };
   round.pricesRequired = feedFor;
@@ -3623,6 +3624,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (priceTimeout.unref) priceTimeout.unref();
     };
     schedulePrices();
+    // Protocol 39 (kanban #3864): run certification / pass-over between 5 s beats so SERVE_AFTER_MS and CERT_LEADER_WAIT_MS land before the tick
+    priceCertTimer = setInterval(() => { prices.certify().catch(() => {}); }, 1000);
+    if (priceCertTimer.unref) priceCertTimer.unref();
   }
   // THE FEED LETS GO OF ITS FINISHED ROUNDS (kanban #742): looked at once a minute, on every seat - a seat without the feed
   // still holds what the committee posts to it - and the sizes held logged at most every 10 minutes (price-feed.js tidy)
@@ -12750,10 +12754,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       // POST /price-reading (protocol 5): a committee seat's own signed reading - every seat posts its own, nobody
       // proposes a price, and a sample is the median of the readings (price-feed.js)
-      if (req.method === 'POST' && (url.pathname === '/price-sign' || url.pathname === '/price-attested' || url.pathname === '/price-reading')) {
+      // POST /price-cert-sign & POST /price-cert (protocol 39, kanban #3864): countersign and distribute the committee-certified sample
+      if (req.method === 'POST' && (url.pathname === '/price-sign' || url.pathname === '/price-attested' || url.pathname === '/price-reading' || url.pathname === '/price-cert-sign' || url.pathname === '/price-cert')) {
         let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch { return text(res, 400, 'that body is not JSON'); }
-        const got = url.pathname === '/price-sign' ? prices.sign(body) : url.pathname === '/price-reading' ? prices.reading(body) : prices.hold(body);
-        if (!got.ok) return text(res, got.status || 409, got.why);
+        const got = url.pathname === '/price-sign' ? prices.sign(body)
+          : url.pathname === '/price-reading' ? prices.reading(body)
+          : url.pathname === '/price-cert-sign' ? prices.countersign(body)
+          : url.pathname === '/price-cert' ? prices.holdCertified(body)
+          : prices.hold(body);
+        if (!got.ok) {
+          if (url.pathname === '/price-cert-sign' && got.certified) {
+            res.writeHead(got.status || 409, { 'content-type': 'application/json', ...CORS });
+            return res.end(JSON.stringify(got));
+          }
+          return text(res, got.status || 409, got.why);
+        }
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got));
       }
@@ -15669,6 +15684,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (marketsTimer) clearInterval(marketsTimer);
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
+        if (priceCertTimer) { clearInterval(priceCertTimer); priceCertTimer = null; }
         clearInterval(priceTidy);
         clearInterval(lockSetTimer);
         clearTimeout(attestedBoot);
