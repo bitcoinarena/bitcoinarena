@@ -20,6 +20,7 @@ const { toHex } = await import('../../arena-protocol/src/hash.js');
 const { serve } = await import('../src/server.js');
 const { openStore } = await import('../src/store.js');
 const { unitName } = await import('../../arena-installer/src/service.js');
+const { serviceFile, serviceName } = await import('../../arena-installer/src/node-services.js');
 if (homeAtLoad.was === undefined) delete process.env.ARENA_HOME; else process.env.ARENA_HOME = homeAtLoad.was;
 rmSync(homeAtLoad.empty, { recursive: true, force: true });
 
@@ -73,11 +74,14 @@ test('a node set up by hand: its own services started, stopped, restarted and ke
 
 test('an installed node: the installer\'s gateway, tunnel (its address) and Bitcoin Core handed to its service control and boot setting; the seat restart only', async () => {
   const root = mkdtempSync(join(tmpdir(), 'svc-installed-'));
-  const was = { home: process.env.ARENA_HOME, xdg: process.env.XDG_CONFIG_HOME };
+  const was = { home: process.env.ARENA_HOME, xdg: process.env.XDG_CONFIG_HOME, user: process.env.HOME };
   const home = join(root, 'home'); mkdirSync(home, { recursive: true });
-  const units = join(root, 'config', 'systemd', 'user'); mkdirSync(units, { recursive: true });
-  for (const id of ['node', 'gateway', 'tunnel']) writeFileSync(join(units, unitName(id)), '[Service]\nExecStart=/bin/true\n');
-  process.env.XDG_CONFIG_HOME = join(root, 'config');
+  // the service files where this system looks: systemd units under XDG_CONFIG_HOME, launchd agents under HOME (kanban #3919: on a Mac
+  // that runs an installed node the services were that node's own agents in ~/Library/LaunchAgents)
+  process.env.XDG_CONFIG_HOME = join(root, 'config'); process.env.HOME = root;
+  for (const id of ['node', 'gateway', 'tunnel']) { const f = serviceFile(id, { home }); mkdirSync(join(f, '..'), { recursive: true }); writeFileSync(f, process.platform === 'darwin'
+    ? `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>Label</key><string>${serviceName(id)}</string><key>ProgramArguments</key><array><string>/usr/bin/true</string></array></dict></plist>\n`
+    : '[Service]\nExecStart=/bin/true\n'); }
   process.env.ARENA_HOME = home;
   const s = await seatAt(join(home, 'node.db'));
   writeFileSync(join(home, 'arena.conf'), `port=${s.d.port}\nroles=verify\n`);
@@ -92,13 +96,13 @@ test('an installed node: the installer\'s gateway, tunnel (its address) and Bitc
     assert.deepEqual((await s.row('announcements')).controls, ['stop', 'restart'], 'the node\'s own, on an installed node too');
     const stop = await s.ask('/owner/service', 'service', { id: 'gateway', action: 'stop' });
     assert.ok([200, 409].includes(stop.status));
-    if (stop.status === 409) assert.match(String(stop.j.why), new RegExp(unitName('gateway').replace('.', '\\.')), 'handed to systemctl as its unit');
+    if (stop.status === 409) assert.match(String(stop.j.why), new RegExp(serviceName('gateway').replace(/\./g, '\\.')), 'handed to systemctl (launchctl) as its unit');
     const addr = await s.ask('/owner/service', 'service', { id: 'address', action: 'boot-on' });
-    assert.ok(addr.status === 200 || /t563x|not found|No such/i.test(String(addr.j.why)), 'the address is the tunnel\'s unit');
+    assert.ok(addr.status === 200 || /t563x|not found|No such/i.test(String(addr.j.why)), `the address is the tunnel's unit: ${JSON.stringify(addr.j)}`);
     const seat = await s.ask('/owner/service', 'service', { id: 'node', action: 'stop' });
     assert.deepEqual([seat.status, /restart only/.test(seat.j.why)], [409, true]);
   } finally {
-    for (const [k, v] of [['ARENA_HOME', was.home], ['XDG_CONFIG_HOME', was.xdg]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    for (const [k, v] of [['ARENA_HOME', was.home], ['XDG_CONFIG_HOME', was.xdg], ['HOME', was.user]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
     await s.d.close(); rmSync(root, { recursive: true, force: true });
   }
 });
