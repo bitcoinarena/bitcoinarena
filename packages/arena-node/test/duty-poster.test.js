@@ -18,7 +18,7 @@ import { dutyDrawOrder, dutyMarkerOutput, backupMarkerOutput, dayStartMs, itemTa
   DUTY_BACKUP_COMMITTEE_LEAD_MS } from '../../arena-protocol/src/duty.js';
 import { serializeUnsigned } from '../src/fund-at-rate.js';
 import { createDayDuty, createGridBase } from '../src/duty-day.js';
-import { walletVerdict, dutySetting, planFederations, posterOf, dayTemplate, DUTY_TEMPLATE, esploraSender } from '../src/duty-poster.js';
+import { walletVerdict, dutySetting, planFederations, posterOf, dayTemplate, DUTY_TEMPLATE, RPS_TICKS, esploraSender } from '../src/duty-poster.js';
 import { catalogOf } from '../src/duty-guard.js';
 
 const H = 3600000, MIN = 60000;
@@ -429,7 +429,7 @@ test('the day\'s template is the last one this node holds of the app, else the b
   const t = dayTemplate({ held, family: new Set([GID]), networkId: NETWORK_ID_TESTNET4, game: 'rps' });
   assert.equal(t.from, 'held'); assert.equal(t.contract.protocolVersion, 16); assert.equal(t.contract.creatorPubkey, undefined); assert.equal(t.contract.censusRoot, undefined);
   const b = dayTemplate({ held: [], family: new Set(), networkId: NETWORK_ID_TESTNET4, game: 'rps', ownRelay: 'https://n.example' });
-  assert.equal(b.from, 'built-in'); assert.equal(b.contract.blockTicks, 600); assert.deepEqual(b.contract.publicationRelays, ['https://n.example']);
+  assert.equal(b.from, 'built-in'); assert.equal(b.contract.blockTicks, RPS_TICKS.blockTicks); assert.deepEqual(b.contract.publicationRelays, ['https://n.example']);
   assert.equal(DUTY_TEMPLATE.stakeMsat, 100000n);
   void catalogOf;
 });
