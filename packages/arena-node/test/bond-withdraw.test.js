@@ -20,7 +20,7 @@ test('the node\'s bond from a census entry, its lock said plainly, and its recov
   const nodeSecret = new Uint8Array(32).fill(5);
   const nodeKey = schnorr.getPublicKey(nodeSecret);
   const seed = new Uint8Array(32).fill(6);
-  const built = buildBond({ wallet: walletOf(seed), nodeSecret, coins: [{ txid: '33'.repeat(32), vout: 0, sats: 60000 }], tip: 156900,
+  const built = buildBond({ wallet: walletOf(seed), nodeSecret, coins: [{ txid: '33'.repeat(32), vout: 0, sats: 75000 }]   /* kanban #3936: the 15,000 sat fee reserve */, tip: 156900,
     operatorId: 'op-test', roles: ['verify'], endpoint: 'https://node.example.com', payoutPubkey: payoutKeyOf(seed) });
   const tx = parseTransaction(fromHex(built.bond.hex));
   // the census's entry for it: the txid as the chain's bytes, vout, height, amount, advertisement
