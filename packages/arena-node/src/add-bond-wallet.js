@@ -302,13 +302,16 @@ function sendUpdateFromWallet({ cli, rt, secret, bond, advert, post, keep = () =
  * THE SEAT'S ADVERTISEMENT AFTER ITS OWN CHECK: `now` the advertisement in force; guardian_of as asked; the games hosted = those it names
  * and `hostedGames` (32-byte ids), sorted, none removed. Answers { same } when nothing would change, else { advert, before, after, addedGames }.
  */
-export function ownAdvertAfter(now, { guardianOf, hostedGames = null, nowMs = Date.now() }) {
+// `servedOnly` (kanban #4019, ruling 12447): the games named are exactly `hostedGames` - the versions the seat serves (its GET /games listing) -
+// so a version it no longer lists leaves the advertisement with the next update; a call naming no game keeps what is named
+export function ownAdvertAfter(now, { guardianOf, hostedGames = null, servedOnly = false, nowMs = Date.now() }) {
   const key = (gs) => (gs || []).map((g) => `${toHex(g.federationId)}:${toHex(g.guardianKey)}`).sort().join(',');
   const before = key(now.guardianOf), after = key(guardianOf);
   const had = (now.hostedGames || []).map(toHex);
-  const games = [...new Set([...had, ...(hostedGames || []).map(toHex)])].sort();
-  const addedGames = games.filter((g) => !had.includes(g));
-  if (before === after && !addedGames.length) return { same: true };
+  const exact = servedOnly && Array.isArray(hostedGames) && hostedGames.length > 0;
+  const games = [...new Set([...(exact ? [] : had), ...(hostedGames || []).map(toHex)])].sort();
+  const addedGames = games.filter((g) => !had.includes(g)), droppedGames = had.filter((g) => !games.includes(g));
+  if (before === after && !addedGames.length && !droppedGames.length) return { same: true };
   return { advert: { ...now, guardianOf: (guardianOf || []).map((g) => ({ federationId: g.federationId, guardianKey: g.guardianKey })),
     hostedGames: games.map((g) => fromHex(g)), timestamp: BigInt(nowMs) }, before, after, addedGames };
 }
@@ -318,7 +321,7 @@ export function ownAdvertAfter(now, { guardianOf, hostedGames = null, nowMs = Da
 // removed - in the same update as the guardians, so a new game version counts once that update does
 // `keep`: the guardians the advertisement names stay, those in `guardianOf` added or their keys made current (a seat's own check, kanban #741:
 // one read of the chain answers both the advertisement in force and the update, where the check read it twice); `scan` as regtest takes it
-export async function guardianOfFromWallet({ cli, wallet, network = 'testnet4', secret, guardianOf, hostedGames = null, post = false, keep = false, scan = null, ownerRoles = null }) {
+export async function guardianOfFromWallet({ cli, wallet, network = 'testnet4', secret, guardianOf, hostedGames = null, servedOnly = false, post = false, keep = false, scan = null, ownerRoles = null }) {
   const { regtest } = await import('../tools/regtest-bond.mjs');
   const rt = regtest(cli, { network, wallet: wallet || 'arena', scan });
   const bonds = rt.bondsOf(secret);
@@ -331,7 +334,7 @@ export async function guardianOfFromWallet({ cli, wallet, network = 'testnet4', 
     for (const e of guardianOf || []) want.set(toHex(e.federationId), e);
     guardianOf = [...want.values()];
   }
-  const next = ownAdvertAfter(now, { guardianOf, hostedGames });
+  const next = ownAdvertAfter(now, { guardianOf, hostedGames, servedOnly });
   if (next.same) return { ok: false, same: true, why: 'the advertisement names these guardians and games already' };
   const { advert, before, after, addedGames } = next;
   const sent = sendUpdateFromWallet({ cli, rt, secret, bond, advert, post });

@@ -13,6 +13,7 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { decodeManifest, gameIdOf, manifestStands, developerSigned, hasKeySet } from '../../arena-protocol/src/manifest.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { gameInfoStands } from '../../arena-protocol/src/game-info.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 
 export const fromBase64 = (s) => (typeof Buffer !== 'undefined' ? new Uint8Array(Buffer.from(String(s || ''), 'base64'))
   : Uint8Array.from(atob(String(s || '')), (c) => c.charCodeAt(0)));
@@ -444,7 +445,10 @@ export const MAX_PACKAGE_CORES = 32;   // kanban #2824
 // and takes only a manifest of at most MAX_MANIFEST_BYTES encoded - 512 hashes' room; the largest real one (Next Block, 5 cores) is far below it.
 export const MAX_MANIFEST_BYTES = 16384;
 // `assets` (kanban #3975): 'listed' (default), 'all' (a package taken in to host: every asset's body here) or 'none' (to judge) - assetsRefusal
-export function checkPackage(pkg, { verify, want = null, parentOf = () => null, assets = 'listed' } = {}) {
+// `hosting` (kanban #4019, ruling 12447 (1)): the package is taken in to host. For a manifest that requires protocol 40 or later it must then
+// hold EVERY client the manifest lists and every asset those clients reference (the closure of #3975) - none missing, none more, each hashing
+// to its name - since from 40 a seat that hosts a game serves its client to players (§25B.3). A manifest below 40 is checked as before.
+export function checkPackage(pkg, { verify, want = null, parentOf = () => null, assets = 'listed', hosting = false } = {}) {
   const checks = [], findings = [];
   const add = (check, ok, detail = '') => { checks.push({ check, ok, detail }); return ok; };
   const out = (why, extra = {}) => ({ ok: !why, why: why || null, checks, findings, ...extra });
@@ -488,6 +492,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
   const cutBelow = cutEntry !== null;
   add('its earlier versions are read up to a bound', true, cutBelow ? `the newest ${ancestors.length} of ${carried}` : `${carried}`);
   let cut = null;
+  const heldBelow = [];   // kanban #4019: held versions the checked chain stands on (a window's oldest entry's parent this node holds)
   const parentFrom = (id) => known.get(toHex(id)) || parentOf(id) || (cut && toHex(id) === cut.id ? cut.stub : null);
   for (const [i, h] of ancestors.entries()) {
     let a;
@@ -499,6 +504,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
       cut = { id: toHex(a.parentManifestId), stub: { gameDevPubkey: a.gameDevPubkey, version: a.version - 1 } };
     const s = manifestStands(a, { verify: verifyRest, parentOf: parentFrom });
     if (!add(`its version ${a.version} stands`, s.ok, s.ok ? '' : s.why)) return out(`its version ${a.version} does not stand: ${s.why}`);
+    if (a.version > 1 && !known.has(toHex(a.parentManifestId)) && parentOf(a.parentManifestId)) heldBelow.push(toHex(a.parentManifestId));
     known.set(aid, a);
   }
   const stands = manifestStands(manifest, { verify: verifyRest, parentOf: parentFrom });
@@ -572,15 +578,49 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
     if (!add(`client ${String(k.hash).slice(0, 12)}… is a client its manifest names`, h === k.hash && clientsNamed.has(k.hash)))
       return out(`client ${String(k.hash).slice(0, 16)}: it is not a client its manifest names`, who);
   }
+  // kanban #4019 (1): from protocol 40, a package taken in to host holds every listed client once and the exact closure of their assets
+  const hostsClients = hosting && Number.isInteger(manifest.requiredProtocolVersion) && manifest.requiredProtocolVersion >= TWO_ZERO_VERSION;
+  if (hostsClients) {
+    const carried = new Set();
+    for (const k of pkg.clients || []) {
+      if (!add(`client ${String(k.hash).slice(0, 12)}… is carried once`, !carried.has(k.hash))) return out(`client ${String(k.hash).slice(0, 16)} is in the package twice`, who);
+      carried.add(k.hash);
+    }
+    const missing = [...clientsNamed].filter((h) => !carried.has(h));
+    if (!add('it carries every client its manifest lists (protocol 40)', !missing.length, missing.length ? `missing ${missing[0].slice(0, 16)}… and ${missing.length - 1} more` : `${clientsNamed.size}`))
+      return out(`its manifest lists client ${missing[0].slice(0, 16)}, which the package does not carry: from protocol ${TWO_ZERO_VERSION} a seat hosts a game only with every client it serves`, who);
+  }
   // kanban #3975: a v2 package's assets, held to the clients just checked
-  { const why = assetsRefusal(pkg, (pkg.clients || []).map((k) => fromBase64(k.body)), assets, add); if (why) return out(why, who); }
+  { const why = assetsRefusal(pkg, (pkg.clients || []).map((k) => fromBase64(k.body)), hostsClients ? 'all' : assets, add); if (why) return out(why, who); }
   if (findings.length) return out(`the scan refuses it: ${findings.map((f) => `${f.rule} (line ${f.line})`).join('; ')}`, who);
   // ITS DESCRIPTION AND WEBSITE: shown when its developer key signed them for this game id; never a reason to
   // refuse the game - a package with none, or with an unsigned one, installs the same game (the id is the manifest's)
   const info = pkg.info ? gameInfoStands(pkg.info, { gameId: gameIdOf(manifest), manifest, verify }) : null;
   if (pkg.info) add('its description and website are signed by its developer', info.ok, info.ok ? '' : info.why);
   // `handover` (kanban #3989): another developer than its parent's, handed over by the parent's - checkUpdate takes it as an update only then
-  return out(null, { ...who, handover: stands.handover === true, info: info && info.ok ? { description: info.description, website: info.website, signed: true } : null });
+  // kanban #4019 (2): the versions its chain was checked through (oldest first, the main manifest's parent last) and the cut below them, if
+  // any - so a seat's automatic update can take a family's head over the versions in between it never held
+  return out(null, { ...who, chain: [...new Set([...heldBelow, ...known.keys()])], cut: cut ? { id: cut.id, devKey: toHex(cut.stub.gameDevPubkey), version: cut.stub.version } : null, handover: stands.handover === true, info: info && info.ok ? { description: info.description, website: info.website, signed: true } : null });
+}
+
+/**
+ * A FAMILY'S HEAD OVER THE VERSIONS IN BETWEEN (kanban #4019, ruling 12447 (2)): a seat's automatic update takes the newest version of a family
+ * it hosts, never the versions in between, so the head's parent need not be the installed version. `next` is checkPackage's report: its chain
+ * (each step checked to stand on the one before, another developer only by a handover) must pass through the installed version, or - when the
+ * package carried more than the window it checks - its cut must be the installed developer's at the installed version or later. Same name, a
+ * higher version. A direct child is checkUpdate's.
+ */
+export function checkHeadUpdate(installed, next) {
+  if (!installed || !next) return { ok: false, why: 'an update names the game it replaces' };
+  if (next.parent === installed.gameId) return checkUpdate(installed, next);
+  const chain = Array.isArray(next.chain) ? next.chain : [];
+  const through = chain.includes(installed.gameId)
+    || (!!next.cut && next.cut.devKey === installed.devKey && Number(next.cut.version) >= installed.version);
+  if (!through) return { ok: false, why: `that version's chain does not pass through the installed ${installed.gameId.slice(0, 16)}: it is no later version of this game` };
+  if (!(next.version > installed.version)) return { ok: false, why: `that is version ${next.version}, not newer than the installed ${installed.version}` };
+  if (typeof installed.name === 'string' && typeof next.name === 'string' && installed.name !== next.name)
+    return { ok: false, why: `that version names the game "${String(next.name).slice(0, 40)}", not the installed "${installed.name.slice(0, 40)}": a game keeps its name across versions` };
+  return { ok: true, skipped: true };
 }
 
 /** AN UPDATE IS THE SAME DEVELOPER'S NEXT VERSION OF THE GAME IT REPLACES: its parent is that game, its version higher. */
