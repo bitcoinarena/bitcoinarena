@@ -85,8 +85,9 @@ test('every way of naming a round badly is refused by name', () => {
     /two independent sources/);
   assert.match(why(`?round=${id}&node=http://a.test,http://b.test&advert=${ADVERT}`),
     /nowhere to ask for the bond/);
-  assert.match(why(`?round=${id}&node=http://a.test,http://b.test&bond=http://c.test`),
-    /no signed advertisement/);
+  // no advert named is no refusal since kanban #3968 (dcf0a289e): the bond's witness carries the advertisement
+  assert.equal(why(`?round=${id}&node=http://a.test,http://b.test&bond=http://c.test`), 'accepted');
+  assert.equal(joinQuery(`?round=${id}&node=http://a.test,http://b.test&bond=http://c.test`).advert, null);
   assert.match(why(`?round=${id}&node=http://a.test,http://b.test&bond=http://c.test&advert=xy`),
     /64 signed bytes or a place/);
   const twoPaths = joinQuery(`?round=${id}&node=https://h.test/blwp-a,https://h.test/blwp-b`
