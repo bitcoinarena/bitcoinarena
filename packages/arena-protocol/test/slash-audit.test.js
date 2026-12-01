@@ -71,7 +71,7 @@ test('valid: the AUDIT vouched for the run a valid objection contradicted - AUDI
   assert.throws(() => decodeAuditSlashProof(encodeSlashProof({ roundId: ROUND, playerPubkey: b32(1), nodePubkey: b32(2), transcriptHash: b32(3), signedResultId: b32(4), bondTxid: b32(5), bondVout: 0 })), /not a slash proof against an AUDIT/);
   // AS PUBLISHED: the proof, the AUDIT, its signature, its rows - split back to the same, and a stream of two cut in two
   const record = joinAuditSlashEvidence(body, audit.bytes, audit.signature, ROWS);
-  assert.equal(record.length, AUDIT_SLASH_PROOF_BYTES + AUDIT_BYTES + 64 + 2 + 2 * 64);
+  assert.equal(record.length, AUDIT_SLASH_PROOF_BYTES + 2 + AUDIT_BYTES + 64 + 2 + 2 * 64);   // the AUDIT's length before it since bf80ebe47 (kanban #3911, #3905, ruled 2026-11-28)
   const split = splitAuditSlashEvidence(record);
   assert.deepEqual(split.proof, proof);
   assert.deepEqual(split.rows.map((x) => toHex(x.runId)), ROWS.map((x) => toHex(x.runId)));
