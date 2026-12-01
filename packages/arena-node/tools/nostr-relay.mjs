@@ -43,6 +43,11 @@ const refresh = async () => { if (!standingSeats.length) return; try { const s =
   console.log(JSON.stringify({ at: new Date().toISOString(), step: 'standing', identities: standing.size })); } catch (e) { console.log(JSON.stringify({ step: 'standing not read', why: String(e.message).slice(0, 120) })); } };
 refresh().catch(() => {});   // not awaited: the relay serves at once, standing fills in
 setInterval(() => { refresh().catch(() => {}); }, 600000).unref();
-const r = await startRelay({ port: Number(port), host: process.env.RELAY_HOST || '127.0.0.1', dbPath, keep, standing: () => standing, pow: process.env.ARENA_RELAY_POW !== '0' });
-console.log(JSON.stringify({ at: new Date().toISOString(), step: 'up', port: r.port, db: dbPath }));
+// kanban #4028: near misses are charged to the client's address. Behind a proxy (the Cloudflare tunnel) every client is the proxy's address
+// unless the proxy is trusted: ARENA_RELAY_TRUST_PROXY (comma list of the proxy's own addresses, e.g. 127.0.0.1,::1) and the header it
+// reports the client in, ARENA_RELAY_PROXY_HEADER (default x-forwarded-for; cf-connecting-ip behind cloudflared)
+const trustProxy = String(process.env.ARENA_RELAY_TRUST_PROXY || '').split(',').map((x) => x.trim()).filter(Boolean);
+const proxyHeader = String(process.env.ARENA_RELAY_PROXY_HEADER || 'x-forwarded-for').trim().toLowerCase();
+const r = await startRelay({ port: Number(port), host: process.env.RELAY_HOST || '127.0.0.1', dbPath, keep, standing: () => standing, pow: process.env.ARENA_RELAY_POW !== '0', trustProxy, proxyHeader });
+console.log(JSON.stringify({ at: new Date().toISOString(), step: 'up', port: r.port, db: dbPath, trustProxy, proxyHeader: trustProxy.length ? proxyHeader : null }));
 for (const s of ['SIGINT', 'SIGTERM']) process.on(s, async () => { await r.close(); process.exit(0); });
