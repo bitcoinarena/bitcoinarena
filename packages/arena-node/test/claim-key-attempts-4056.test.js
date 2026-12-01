@@ -41,7 +41,7 @@ function committee({ size = 7, opts = {} } = {}) {
   const extra = new Map();              // index -> extra messages its bundle serves (a seat that misbehaves)
   const fetcherOf = (from) => async (url, o = {}) => {
     const u = new URL(url); const i = Number(u.hostname.slice(1)); const method = o.method || 'GET';
-    if (dead.has(i) || !c.reach(from, i, u.pathname)) return new Response('no answer', { status: 503 });
+    if (dead.has(i) || !c.reach(from, i, u.pathname, method)) return new Response('no answer', { status: 503 });
     const d = dkgs[i];
     const epoch = fromHex(u.searchParams.get('epoch'));
     if (u.pathname === '/dkg' && method === 'POST') {
@@ -51,6 +51,10 @@ function committee({ size = 7, opts = {} } = {}) {
     if (u.pathname === '/dkg') {
       const held = d.round.epoch(epoch);
       return held && held.mine ? new Response(held.mine) : new Response('none', { status: 404 });
+    }
+    if (u.pathname === '/dkg-attempts' && method === 'POST') {
+      const a = await d.answerProposal(epoch, String(o.body));
+      return a.ok ? new Response(a.text) : new Response(a.why, { status: 409 });
     }
     if (u.pathname === '/dkg-attempts') {
       const a = d.attemptsBytes(epoch);
@@ -194,9 +198,10 @@ test('the proposer of attempt 0 drops after D: six ABANDON(0), attempt 1 by rank
 async function liveCase(c) {
   const R = c.byRank;
   const knows = new Set([R[6], R[0], R[2], R[3]]);
-  c.reach = (from, to, door) => {
+  c.reach = (from, to, door, method) => {
     if (door === '/dkg') return !((to === R[6] && !knows.has(from)) || (from === R[6] && !knows.has(to)));
-    if (door === '/dkg-attempts' && to === R[0]) return knows.has(from);
+    // rank 0's proposal reaches only those four: their asks of it, and its push to them
+    if (door === '/dkg-attempts' && (to === R[0] || (from === R[0] && method === 'POST'))) return knows.has(from) && knows.has(to);
     return true;
   };
   await settle(c, { steps: 2, stepMs: 1000 });
@@ -241,9 +246,10 @@ test('a seat that signed ABANDON(0) and then signs attempt 0 is refused by its p
   const R = c.byRank;
   // as the live case, but rank 0 stays up: ranks 0, 2, 3, 6 sign attempt 0 (4 of 5); ranks 1, 4, 5 never reach the proposal
   const knows = new Set([R[6], R[0], R[2], R[3]]);
-  c.reach = (from, to, door) => {
+  c.reach = (from, to, door, method) => {
     if (door === '/dkg') return !((to === R[6] && !knows.has(from)) || (from === R[6] && !knows.has(to)));
-    if (door === '/dkg-attempts' && to === R[0]) return knows.has(from);
+    // rank 0's proposal reaches only those four: their asks of it, and its push to them
+    if (door === '/dkg-attempts' && (to === R[0] || (from === R[0] && method === 'POST'))) return knows.has(from) && knows.has(to);
     return true;
   };
   await settle(c, { steps: 2, stepMs: 1000 });
@@ -297,7 +303,8 @@ test('four signed + one dead + two abandoned: attempt 0 can never be left; VOID 
   const R = c.byRank;
   const voidAtMs = c.clock.now + DEADLINE + 3 * WINDOW;
   // rank 0's proposal reaches ranks 1, 2, 3 only; rank 4 dies at D; ranks 5, 6 never see a proposal
-  c.reach = (from, to, door) => !(door === '/dkg-attempts' && to === R[0] && ![R[1], R[2], R[3]].includes(from));
+  const sees = [R[0], R[1], R[2], R[3]];
+  c.reach = (from, to, door, method) => !(door === '/dkg-attempts' && (to === R[0] || (from === R[0] && method === 'POST')) && !(sees.includes(from) && sees.includes(to)));
   await settle(c, { steps: 2, stepMs: 1000, runOpts: { voidAtMs } });
   c.clock.now += DEADLINE;
   c.dead.add(R[4]);

@@ -66,7 +66,9 @@ export function runAgainIn(said, { waitMs, had = -1, everyMs = 1000, maxMs = 300
  * and its own share, and it signs one set per epoch (kept on disk). The attestation of (round_id, claim_pk) is unchanged.
  * DKG_DEADLINE_MS from this node's first run of an epoch; each proposer after the first gets its turn DKG_PROPOSER_STEP_MS later.
  */
-export const DKG_DEADLINE_MS = Number(process.env.ARENA_DKG_DEADLINE_MS || DKG_DEADLINE_AFTER_SEATING_MS);
+// kanban #4056: a seat's run names the round's seating close (D = it + 30 s, makeClaimKey); a caller that names none (a test driving Dkg
+// directly) gets D at its first run - as a key started late - unless it sets this
+export const DKG_DEADLINE_MS = Number(process.env.ARENA_DKG_DEADLINE_MS || 0);
 export const DKG_PROPOSER_STEP_MS = Number(process.env.ARENA_DKG_PROPOSER_STEP_MS || 10000);
 // kanban #4056: a key whose run began after its deadline (a table's, made when a player first asks) - attempt 0's proposer waits this long
 // for every dealing before it proposes with fewer
@@ -493,6 +495,20 @@ export class Dkg {
     try { return new Set(splitSignedAgreement(kept).agreement.held.map((h) => toHex(h.dealer))); } catch { return null; }
   }
 
+  /** The DKG deadline D of a committee's key on this node's clock (ms, kanban #4056), or null before its first run or for a key not agreed by attempts. */
+  deadlineAt(signerNodes) {
+    const where = this.epochFor(signerNodes);
+    if (!where.ok) return null;
+    const id = toHex(where.epochId);
+    const held = this.round.epoch(where.epochId);
+    if (!this.qualifiedEpoch(where.epochId, held)) return null;
+    const startText = this.round.dkgAttempts(where.epochId).find((r) => r.kind === 'start');
+    const start = startText ? Number(startText.text) : this.started.get(id);
+    if (!Number.isFinite(start)) return null;
+    const tm = this.timing.get(id) || {};
+    return Math.max(Number.isFinite(tm.seatingCloseMs) ? tm.seatingCloseMs + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs, start);
+  }
+
   /** When this node kept its share of a committee's key from an attempt (ms, kanban #4056), or null (no share, or one made otherwise). */
   formedAtMs(signerNodes) {
     const where = this.epochFor(signerNodes);
@@ -570,7 +586,7 @@ export class Dkg {
    * one; (4) a share is kept when t members of Q signed the proposal this node signed - an ABANDON and a SIGN of one attempt by one seat
    * is an equivocation and that SIGN is not counted. After `voidAtMs` (entry close - 30 s, paying rounds) nothing more is signed.
    */
-  async finishAttempts(epochIdBytes, held, peers) {
+  async finishAttempts(epochIdBytes, held, peers, { extra = null } = {}) {
     const id = toHex(epochIdBytes);
     const now = this.now();
     if (!this.started.has(id)) Dkg.keep(this.started, id, now, 4096);
@@ -579,7 +595,7 @@ export class Dkg {
     const start = Number.isFinite(Number(startText)) ? Number(startText) : this.started.get(id);
     const tm = this.timing.get(id) || {};
     const ref = Number.isFinite(tm.seatingCloseMs) ? tm.seatingCloseMs + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs;
-    const late = ref < start;
+    const late = ref <= start;
     const D = Math.max(ref, start);
     const W = this.windowMs;
     const S = held.signerNodes;
@@ -643,8 +659,9 @@ export class Dkg {
       at.set(who, m); messages++;
     };
     for (const kind of ['proposal', 'seen', 'sign', 'abandon']) for (const m of mine[kind].values()) takeMsg(m);
-    const bundles = await Promise.allSettled(peers.map((peer) =>
-      askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`)));
+    // a proposer's push (answerProposal) is read as the one bundle, and nobody is asked
+    const bundles = extra !== null ? [{ status: 'fulfilled', value: { ok: true, text: () => extra } }]
+      : await Promise.allSettled(peers.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`)));
     const relayed = [];
     const answered = new Set([meHex]);    // the members taking part in attempts now: a proposal's Q is among them (ruling 4)
     for (const a of bundles) {
@@ -682,6 +699,7 @@ export class Dkg {
     }
 
     const cur = Math.floor((now - D) / W);
+    let proposedNow = null;
     if (!voided) {
       // (1) EVERY ATTEMPT WHOSE WINDOW ENDED, NOT SIGNED HERE: ABANDON
       for (let j = 0; j < cur; j++)
@@ -705,7 +723,7 @@ export class Dkg {
           if (key.ok) {
             const p = keepMine(makeProposal({ epochId: epochIdBytes, k: cur, proposer: me, q: q.map((c) => ({ dealer: c.from, id: contributionId(c) })),
               claimPk: key.groupPublicKey, abandons: proof }, signHere));
-            if (p) takeMsg(p);
+            if (p) { takeMsg(p); proposedNow = p; }
           }
         }
       }
@@ -724,6 +742,28 @@ export class Dkg {
           mine.seen.set(newest, p);
           const s = keepMine(makeSign({ epochId: epochIdBytes, k: newest, signer: me, proposal: p.digest }, signHere));
           if (s) takeMsg(s);
+        }
+      }
+
+      // A NEW PROPOSAL IS PUSHED: each peer answers it at once (POST /dkg-attempts - its own SIGN, or nothing it may sign), with the
+      // dealings it names and this node's SIGN, so a committee whose members all hold everything forms in the proposer's own run
+      if (proposedNow && extra === null && peers.length) {
+        const named = new Set(proposedNow.q.map((h) => toHex(h.dealer)));
+        const body = encodeBundle({ from: me, messages: [proposedNow, ...(mine.sign.has(proposedNow.k) ? [mine.sign.get(proposedNow.k)] : [])],
+          dealings: stored.filter((r) => named.has(toHex(r.dealer))).map((r) => new Uint8Array(r.bytes)) });
+        const answers = await Promise.allSettled(peers.map((peer) =>
+          askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body })));
+        for (const a of answers) {
+          try { if (a.status === 'fulfilled' && a.value.ok) for (const m of decodeBundle(a.value.text()).messages) takeMsg(m); } catch { /* asked again next run */ }
+        }
+        // AND WHEN t OF Q SIGNED IT, THE SIGNATURES GO OUT TOO (each signed by its seat, so relaying them is safe): every member that
+        // signed keeps its share now instead of on its next run
+        const by = pool.signs.get(proposedNow.k) || new Map();
+        const signs = [...by.entries()].filter(([who, x]) => named.has(who) && toHex(x.proposal) === toHex(proposedNow.digest) && !equivocated(who, proposedNow.k));
+        if (signs.length >= t) {
+          const all = encodeBundle({ from: me, messages: [proposedNow, ...signs.map(([, x]) => x)] });
+          await Promise.allSettled(peers.map((peer) =>
+            askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body: all })));
         }
       }
     }
@@ -779,6 +819,19 @@ export class Dkg {
         : `attempt ${cur}: ${stored.length} of the committee's ${n} signer nodes have contributed and no proposal of the current attempt arrived yet`;
     // kanban #4054: `agreeing` (every message held) is the progress runAgainIn backs off on; the next window is the latest next run
     return { ok: false, have: stored.length, of: n, agreeing: messages, nextInMs, attempt: cur, why };
+  }
+
+  /**
+   * A PROPOSER'S PUSH (POST /dkg-attempts, kanban #4056): its bundle - the proposal, its SIGN and the dealings the proposal names - read as if
+   * this node had asked for it, and answered with this node's own messages (its SIGN, when it may sign). It signs by the same rules as a run.
+   */
+  async answerProposal(epochIdBytes, text) {
+    const held = this.round.epoch(epochIdBytes);
+    if (!held || !held.mine) return { ok: false, why: 'this node has dealt nothing for that committee' };
+    if (!this.qualifiedEpoch(epochIdBytes, held)) return { ok: false, why: 'that key is not agreed by attempts' };
+    if (typeof text !== 'string' || text.length > (1 << 20)) return { ok: false, why: 'not an attempt bundle' };
+    if (!held.share) await this.finishAttempts(epochIdBytes, held, [], { extra: text });
+    return this.attemptsBytes(epochIdBytes);
   }
 
   /** This node's attempt messages for an epoch, as GET /dkg-attempts serves them, with the dealings of its newest proposal (kanban #4056). */

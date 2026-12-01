@@ -2835,7 +2835,7 @@ export class Round {
 
   /**
    * ONE OF THIS NODE'S ATTEMPT MESSAGES FOR AN EPOCH (kanban #4056): written once per (kind, k) - INSERT OR IGNORE - and the one kept is
-   * answered. `kind` 'proposal' | 'sign' | 'abandon' | 'formed'.
+   * answered. `kind` 'proposal' | 'sign' | 'abandon' (its own messages), 'seen' (a proposal it signed), 'formed', 'start' (its attempt clock).
    */
   keepDkgAttempt(epochIdBytes, kind, k, text) {
     durably(this.db, () => this.db.prepare('INSERT OR IGNORE INTO dkg_attempts (epoch_id, kind, k, bytes, at_ms) VALUES (?, ?, ?, ?, ?)')

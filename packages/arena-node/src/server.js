@@ -2523,6 +2523,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     peers, fetcher: (u, o) => fetch(u, o),
     // THE ROUND'S CLAIM KEY FORMS AMONG THE MEMBERS WHO DID THEIR PART (kanban #4051, ruling #4050 comment 12366): 5-of-|Q|, no signed byte changed
     qualified: dkgQualified,
+    // kanban #4056: the attempts' clock is the seat's own (its round store's), the one the contract's seating and entry close are read on
+    now: () => Number(round.now()),
     ...(dkgTiming || {}),
   });
   // THE PROTOCOL RESERVES' KEY OF EACH FEDERATION THIS NODE GUARDS (§27A.9.22026-10-16: custody
@@ -4412,9 +4414,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
    * One place, so the key a signer node attests (/claim-key) and the key it checks a
    * lock against (/lock) cannot be two keys.
    */
+  // a paying round's key that formed only from 30 s before its entry close is not its key while it still takes entries (ruling #4055 (5));
+  // after the close no entry and no lock can come, and the key is the committee's for what follows (a forfeit, a settlement)
   function claimKeyVoid(row) {
     const c = decodeRoundContract(new Uint8Array(row.contract));
-    const formedAt = c.stakeMsat > 0n ? dkg.formedAtMs(c.nodes) : null;
+    if (!(c.stakeMsat > 0n) || Number(round.now()) >= Number(c.entryCloseMs)) return false;
+    const formedAt = dkg.formedAtMs(c.nodes);
     return formedAt !== null && formedAt >= Number(c.entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
   }
   function claimKeyOf(rid) {
@@ -4600,7 +4605,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   /**
    * THE CLAIM KEY'S CLOCK FROM THE ROUND (kanban #4056, ruling #4055): its DKG deadline D is the seating close + 30 s, and for a paying round
    * no attempt is signed from 30 s before the entry close - a paying round with no key by then is VOID and takes no stake. A free round
-   * takes no stake, so its key is not cut off.
+   * takes no stake, so its key is not cut off; nor is a run started for a round already past that time (a table's later ask, a key asked
+   * for again after the entries closed): that round is VOID by claimKeyVoid whatever forms, and the committee's key serves its next rounds.
    */
   function claimKeyTiming(contract) {
     const out = {};
@@ -4608,7 +4614,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       let w = null; try { const m = marketWindowFor(contract); w = m && m.window ? m.window : null; } catch { w = null; }
       out.seatingCloseMs = Number(seatingCloseMs(contract, w));
     } catch { /* no seating close: the deadline counts from the first run */ }
-    if (contract.stakeMsat > 0n) out.voidAtMs = Number(contract.entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
+    const voidAtMs = Number(contract.entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
+    if (contract.stakeMsat > 0n && Number(round.now()) < voidAtMs) out.voidAtMs = voidAtMs;
     return out;
   }
   function makeClaimKey(rid) {
@@ -9012,7 +9019,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #2901: the door counters and the short answer cache (see the dispatch above)
   // kanban #3057 (audit play r4-2-1, gap in #2743): GET /canonical and GET /replay/transcript rebuilt a whole run on the seat's thread for every
   // public request (10,800 one-tick batches decoded, checked and hashed each time); the same (round, entry) is answered from one answer per DOOR_CACHE_MS
-  const DOOR_CACHE = new Set(['/seating-batch', '/dkg-agreement', '/dkg-attempts', '/lock-namer', '/season-rounds', '/census', '/served', '/canonical', '/replay/transcript'])   // not /book-certificates: a fresh certificate must be read at once (book-sync);
+  const DOOR_CACHE = new Set(['/seating-batch', '/dkg-agreement', '/lock-namer', '/season-rounds', '/census', '/served', '/canonical', '/replay/transcript'])   // not /book-certificates: a fresh certificate must be read at once (book-sync);
   const DOOR_CACHE_MS = Number(process.env.ARENA_DOOR_CACHE_MS || 500);
   // kanban #2910 (measured 2026-11-16 ~19:45Z): GET /season-rounds (peers read 90 days of a game's season, paged) and GET /census (a round's census
   // evidence) held a seat's loop 1-3.2 s each, so a bot's handout reached that seat 3 s late and the round voided. Peers ask the same query again and
@@ -14821,6 +14828,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
 
       // THIS SIGNER NODE'S MESSAGES OF THE CLAIM KEY'S NUMBERED ATTEMPTS (kanban #4056, ruling #4055): its proposals, SIGNs and ABANDONs,
       // and the dealings its newest proposal names - every one signed or named by id, so a peer checks them itself
+      if (req.method === 'POST' && url.pathname === '/dkg-attempts') {
+        const id = Buffer.from(url.searchParams.get('epoch') || '', 'hex');
+        if (id.length !== 32) return text(res, 400, 'that is not an epoch id');
+        const said = await dkg.answerProposal(new Uint8Array(id), Buffer.from(await read(req)).toString('utf8'));
+        if (!said.ok) return text(res, 409, said.why);
+        res.writeHead(200, { 'content-type': 'application/json', ...CORS });
+        return res.end(said.text);
+      }
       if (req.method === 'GET' && url.pathname === '/dkg-attempts') {
         const id = Buffer.from(url.searchParams.get('epoch') || '', 'hex');
         if (id.length !== 32) return text(res, 400, 'that is not an epoch id');
