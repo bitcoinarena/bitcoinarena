@@ -36,15 +36,21 @@ const same = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array
  * runs, one a second, waiting for a committee member that never dealt). `said` is run()'s answer; `waitMs` the last wait, `had` the
  * contributions held at the last run short of some. With every contribution in (or no count at all) the next run is in `everyMs`; short
  * of one, a run that added a peer or a contribution goes back to `everyMs`, one that added nothing doubles the wait, up to `maxMs`.
+ *
+ * STUCK PAST THE COUNT BACKS OFF TOO (kanban #4054, measured 2026-12-01 on the Beelink seats: 1,350-4,200 GET /dkg-agreement a minute per seat,
+ * 47-57 % CPU; the seat logs: "no key after 3944 runs - 4 of the 5 members of the qualified set have signed it", "no key after 1428 runs - 7 of
+ * the committee's 7 signer nodes have contributed and no qualified set this node can sign was proposed yet"). Every contribution held but no
+ * share was "no count" and ran every second until the entry closed, each run asking every peer. Now any run that kept no share is progress
+ * only if it held more contributions or more signatures of its set (`agreeing`), or reached a peer; otherwise the wait doubles the same way.
  */
 export function runAgainIn(said, { waitMs, had = -1, everyMs = 1000, maxMs = 30000 }) {
-  const short = !!said && typeof said.have === 'number' && said.have < said.of;
-  if (!short) return { waitMs: everyMs, had };
-  const moved = (said.moved || 0) > 0 || said.have > had;
+  if (!said || said.ok) return { waitMs: everyMs, had };
+  const count = (typeof said.have === 'number' ? said.have : 0) + (typeof said.agreeing === 'number' ? said.agreeing : 0);
+  const moved = (said.moved || 0) > 0 || count > had;
   const next = moved ? everyMs : Math.min(Math.max(waitMs, everyMs) * 2, maxMs);
   // A DEADLINE OR A PROPOSER'S TURN COMING (kanban #4051): the run is not later than it, however long nothing arrived
-  if (said && Number.isFinite(said.nextInMs)) return { waitMs: Math.min(next, Math.max(everyMs, Math.ceil(said.nextInMs))), had: said.have };
-  return { waitMs: next, had: said.have };
+  if (Number.isFinite(said.nextInMs)) return { waitMs: Math.min(next, Math.max(everyMs, Math.ceil(said.nextInMs))), had: count };
+  return { waitMs: next, had: count };
 }
 
 /**
@@ -379,7 +385,7 @@ export class Dkg {
         return was !== undefined ? was : Dkg.keep(this.verifiedKept, k, schnorr.verify(sig, digest, key), 4096);
       },
     });
-    if (!agreed.ok) return { ok: false, why: agreed.why };
+    if (!agreed.ok) return { ok: false, why: agreed.why, agreeing: statements.length };   // kanban #4054: progress for runAgainIn
 
     this.round.putEpoch({
       epochId: where.epochId, signerNodes: held.signerNodes,
@@ -404,6 +410,8 @@ export class Dkg {
     if (this.qualifiedEpoch(epochIdBytes, held)) {
       const kept = this.round.dkgSignedSet(epochIdBytes);
       if (kept) return { ok: true, bytes: kept };
+      // kanban #4054: past its deadline this node signs no set on an ask, so the answer needs no read of the contributions
+      if (this.pastDeadline(toHex(epochIdBytes))) return { ok: false, why: 'this node has signed no set for its key yet, and its DKG deadline has passed' };
       const all = this.round.contributionsOf(epochIdBytes);
       if (all.length === held.signerNodes.length && !this.pastDeadline(toHex(epochIdBytes)))
         return { ok: true, bytes: this.signSet(epochIdBytes, all.map((r) => decodeContribution(r.bytes))) };
@@ -570,12 +578,20 @@ export class Dkg {
       if (!a || !same(a.epochId, epochIdBytes) || !members.has(toHex(a.signerNode))) return;
       if (!this.verifyKept(st.signature, agreementId(a), a.signerNode)) return;
       sets.set(toHex(a.signerNode), { key: setKeyOf(a.held), held: a.held });
+      return true;
     };
     if (signed) takeSet(splitSignedAgreement(signed));
-    const ask = (q) => Promise.allSettled(peers.map((peer) =>
+    const ask = (q, to = peers) => Promise.allSettled(to.map((peer) =>
       askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-agreement?epoch=${id}${q}`)));
-    for (const a of await ask('')) {
-      try { if (a.status === 'fulfilled' && a.value.ok) takeSet(splitSignedAgreement(a.value.bytes)); } catch { /* waited for, by name */ }
+    // A PEER'S SIGNED SET IS ASKED FOR ONCE (kanban #4054): a seat signs one set per epoch and keeps it, so the set a peer answered and that
+    // verified is the one it will answer again; each run took it again from every peer, one ask per peer a second for as long as the key
+    // waited. The answers kept here are read as if asked; only the peers that have not answered with one are asked.
+    const done = this.peersDone.get(id) || Dkg.keep(this.peersDone, id, { told: new Set(), got: new Set() }, 4096);
+    if (!done.sets) done.sets = new Map();   // peer url -> the signed set bytes it answered
+    for (const bytes of done.sets.values()) takeSet(splitSignedAgreement(bytes));
+    const toAsk = peers.filter((peer) => !done.sets.has(peer));
+    for (const [i, a] of (await ask('', toAsk)).entries()) {
+      try { if (a.status === 'fulfilled' && a.value.ok && takeSet(splitSignedAgreement(a.value.bytes))) done.sets.set(toAsk[i], a.value.bytes); } catch { /* waited for, by name */ }
     }
 
     // A SET THIS NODE MAY SIGN: S members only, at least t, itself among them, every dealing held with the same id, one degree for all
@@ -623,7 +639,8 @@ export class Dkg {
       if (differ.size)
         return { ok: false, why: `the signer nodes hold different contribution sets - they differ on the deal of ${[...differ].join(', ')}: `
           + 'a dealer sent different contributions to different signer nodes, and combining would split the committee onto different keys' };
-      return { ok: false, why: `${agreeing} of the ${q.size} members of the qualified set have signed it, and ${t} must before a share is kept` };
+      return { ok: false, have: stored.length, of: n, agreeing,   // kanban #4054: the count runAgainIn backs off on
+        why: `${agreeing} of the ${q.size} members of the qualified set have signed it, and ${t} must before a share is kept` };
     }
 
     const qContributions = decoded.filter((c) => q.has(toHex(c.from)));
