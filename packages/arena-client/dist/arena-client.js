@@ -32975,6 +32975,40 @@ function claimKeyIsAttested({ roundId, claimPk, signatures, signerNodes, settlem
   return { ok: true, attested: counted.size, needed, ref: claimKeyAttestationRef({ roundId, claimPk, signatures: valid }) };
 }
 
+/** One signed claim key as a seat's GET /claim-key serves it: 1 type + 2 version + 32 round + 33 key + 32 signer node, then 64 signature bytes. */
+const SIGNED_ATTESTATION_BYTES = 100 + ATTESTATION_SIGNATURE_BYTES;
+
+/**
+ * TWO CLAIM KEYS SIGNED FOR ONE ROUND BY ONE SEAT (kanban #4051, ruling #4050 comment 12366): a seat signs for one claim key per round,
+ * and two valid attestations of the same round by the same signer over different keys prove it equivocated - the two-views proof shape
+ * (two signed statements, each verifying under the signer's own key, that cannot both be honest). `a` and `b` are { attestation (decoded),
+ * signature } or the bytes a seat's GET /claim-key serves. Answers { ok: true, signer, roundId, keys } or { ok: false, why }.
+ */
+function claimKeyEquivocation(a, b, { verify } = {}) {
+  if (typeof verify !== 'function') return { ok: false, why: 'checking an equivocation needs a verifier, and none was injected' };
+  const read = (x) => {
+    if (x instanceof Uint8Array) {
+      if (x.length !== SIGNED_ATTESTATION_BYTES) throw new Error(`${x.length} bytes is not one signed claim key`);
+      const body = x.subarray(0, x.length - ATTESTATION_SIGNATURE_BYTES);
+      return { attestation: decodeClaimKeyAttestation(body), signature: x.subarray(body.length) };
+    }
+    return x;
+  };
+  let one, two;
+  try { one = read(a); two = read(b); } catch (e) { return { ok: false, why: e.message }; }
+  if (!one || !two || !one.attestation || !two.attestation) return { ok: false, why: 'two attestations are needed' };
+  const [x, y] = [one.attestation, two.attestation];
+  if (toHex(x.roundId) !== toHex(y.roundId)) return { ok: false, why: 'the two attestations are for two rounds' };
+  if (toHex(x.signerNodePubkey) !== toHex(y.signerNodePubkey)) return { ok: false, why: 'the two attestations are by two signers' };
+  if (toHex(x.claimPk) === toHex(y.claimPk)) return { ok: false, why: 'the two attestations name the same claim key' };
+  for (const s of [one, two]) {
+    let good = false;
+    try { good = !!verify(s.signature, claimKeyAttestationId(s.attestation), s.attestation.signerNodePubkey); } catch { good = false; }
+    if (!good) return { ok: false, why: 'an attestation does not verify under its signer\'s key' };
+  }
+  return { ok: true, signer: x.signerNodePubkey, roundId: x.roundId, keys: [x.claimPk, y.claimPk] };
+}
+
 // ---- arena-client/src/join.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -52405,6 +52439,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          reconcileKeptLock: reconcileKeptLock, bindLockEntry: bindLockEntry, lockRecordOf: lockRecordOf, collectState: collectState, forfeitCheck: forfeitCheck, settlementAgreement: settlementAgreement, useWalletGate: useWalletGate,
          roundEndMs: roundEndMs,
          ledgerRows: ledgerRows, ledgerReadSavedStakes: ledgerReadSavedStakes, ledgerHistory: ledgerHistory,
+         movesInFlight: movesInFlight,   // kanban #3561: the page counts a move on its way in the balance (index.html); never exported until #3919
          depositChoices: depositChoices, withdrawChoices: withdrawChoices, invoiceAmountMsat: invoiceAmountMsat, playerWithdrawable: playerWithdrawable, pendingDeposits: pendingDeposits, resumeDeposits: resumeDeposits, restOfFeesMsat: restOfFeesMsat, restInvoiceMsat: restInvoiceMsat, REST_FLOOR_MSAT: REST_FLOOR_MSAT, ceilNote: ceilNote, roundsDepositMsat: roundsDepositMsat, recordDonation: recordDonation, recordReceived: recordReceived, collectIntoPlayerWallet: collectIntoPlayerWallet, donationCostMsat: donationCostMsat, depositOffer: depositOffer, settingsDepositOffer: settingsDepositOffer, issuingMsat: issuingMsat, awaitIssued: awaitIssued, DEPOSIT_INSUFFICIENT: DEPOSIT_INSUFFICIENT,
          findLock: findLock, refundStake: refundStake, forfeitOf: forfeitOf, redeemStake: redeemStake,
          settlementOf: settlementOf, redeemPayout: redeemPayout, payoutLine: payoutLine,
