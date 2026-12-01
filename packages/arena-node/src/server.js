@@ -254,7 +254,8 @@ import { createEntryRelay, RELAY_HEADER, lookAtMembers, seatView, LOCKS_MAX_BYTE
 import { bytesUpTo } from './peer-read.js';
 import { peerBody, peerJsonUpTo } from './peer-body.js';
 import { seatingAgent, MAX_PRESENTS_PER_BATCH, PRESENT_BYTES } from './seating-agent.js';
-import { decodeSeatingCertificate, encodeSeatingCertificate } from '../../arena-protocol/src/seating.js';
+import { decodeSeatingCertificate, encodeSeatingCertificate, seatingCloseMs } from '../../arena-protocol/src/seating.js';
+import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS } from './dkg-attempts.js';
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
 import { donationSetId, donationOutputsExpected, encodeDonationSet, vestedShares, vestedSetsNear } from '../../arena-protocol/src/donation.js';
@@ -4411,11 +4412,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
    * One place, so the key a signer node attests (/claim-key) and the key it checks a
    * lock against (/lock) cannot be two keys.
    */
+  function claimKeyVoid(row) {
+    const c = decodeRoundContract(new Uint8Array(row.contract));
+    const formedAt = c.stakeMsat > 0n ? dkg.formedAtMs(c.nodes) : null;
+    return formedAt !== null && formedAt >= Number(c.entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
+  }
   function claimKeyOf(rid) {
     try {
       if (claimKeyFor) return claimKeyFor(rid);
       const r = round.get(rid);
       const held = r ? dkg.signerNodeFor(decodeRoundContract(new Uint8Array(r.contract)).nodes) : null;
+      // A PAYING ROUND WHOSE KEY FORMED ONLY AFTER ITS VOID TIME (kanban #4056, ruling #4055 (5)): VOID - no key is attested or locked to for it
+      if (held && held.ok && claimKeyVoid(r)) return null;
       if (held && held.ok) return held.pool.groupPublicKey;
       // ASKED FOR A KEY THIS SIGNER NODE DOES NOT HOLD, IT MAKES IT AGAIN (kanban #2869, measured 2026-11-15 23:46Z, round ac3f97a3: second-host seats 4
       // and 5 refused a market order's locks with "this signer node holds no claim key for that round" - their run had ended "no key after 30
@@ -4589,6 +4597,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       makeClaimKey(rid);
     } catch { /* the next ask */ }
   }
+  /**
+   * THE CLAIM KEY'S CLOCK FROM THE ROUND (kanban #4056, ruling #4055): its DKG deadline D is the seating close + 30 s, and for a paying round
+   * no attempt is signed from 30 s before the entry close - a paying round with no key by then is VOID and takes no stake. A free round
+   * takes no stake, so its key is not cut off.
+   */
+  function claimKeyTiming(contract) {
+    const out = {};
+    try {
+      let w = null; try { const m = marketWindowFor(contract); w = m && m.window ? m.window : null; } catch { w = null; }
+      out.seatingCloseMs = Number(seatingCloseMs(contract, w));
+    } catch { /* no seating close: the deadline counts from the first run */ }
+    if (contract.stakeMsat > 0n) out.voidAtMs = Number(contract.entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
+    return out;
+  }
   function makeClaimKey(rid) {
     if (claimKeyFor || !dkg.canDeal) return;
     const row = round.get(rid);
@@ -4621,7 +4643,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (shuttingDown) { claimKeyRuns.delete(key); return; }
       let said;
       // the threshold of the round's settlement slots, not of how many nodes it names (kanban #675)
-      try { said = await dkg.run(signerNodes, peersOf(), { needed: roundThreshold(contract.settlementSlots) }); } catch (e) { said = { ok: false, why: e.message }; }
+      try { said = await dkg.run(signerNodes, peersOf(), { needed: roundThreshold(contract.settlementSlots), ...claimKeyTiming(contract) }); } catch (e) { said = { ok: false, why: e.message }; }
       tries++;
       if (dkg.signerNodeFor(signerNodes).ok) {
         claimKeyRuns.delete(key);
@@ -8990,7 +9012,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #2901: the door counters and the short answer cache (see the dispatch above)
   // kanban #3057 (audit play r4-2-1, gap in #2743): GET /canonical and GET /replay/transcript rebuilt a whole run on the seat's thread for every
   // public request (10,800 one-tick batches decoded, checked and hashed each time); the same (round, entry) is answered from one answer per DOOR_CACHE_MS
-  const DOOR_CACHE = new Set(['/seating-batch', '/dkg-agreement', '/lock-namer', '/season-rounds', '/census', '/served', '/canonical', '/replay/transcript'])   // not /book-certificates: a fresh certificate must be read at once (book-sync);
+  const DOOR_CACHE = new Set(['/seating-batch', '/dkg-agreement', '/dkg-attempts', '/lock-namer', '/season-rounds', '/census', '/served', '/canonical', '/replay/transcript'])   // not /book-certificates: a fresh certificate must be read at once (book-sync);
   const DOOR_CACHE_MS = Number(process.env.ARENA_DOOR_CACHE_MS || 500);
   // kanban #2910 (measured 2026-11-16 ~19:45Z): GET /season-rounds (peers read 90 days of a game's season, paged) and GET /census (a round's census
   // evidence) held a seat's loop 1-3.2 s each, so a bot's handout reached that seat 3 s late and the round voided. Peers ask the same query again and
@@ -14795,6 +14817,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!said.ok) return text(res, 409, said.why);
         res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
         return res.end(Buffer.from(said.bytes));
+      }
+
+      // THIS SIGNER NODE'S MESSAGES OF THE CLAIM KEY'S NUMBERED ATTEMPTS (kanban #4056, ruling #4055): its proposals, SIGNs and ABANDONs,
+      // and the dealings its newest proposal names - every one signed or named by id, so a peer checks them itself
+      if (req.method === 'GET' && url.pathname === '/dkg-attempts') {
+        const id = Buffer.from(url.searchParams.get('epoch') || '', 'hex');
+        if (id.length !== 32) return text(res, 400, 'that is not an epoch id');
+        const said = dkg.attemptsBytes(new Uint8Array(id));
+        if (!said.ok) return text(res, 409, said.why);
+        res.writeHead(200, { 'content-type': 'application/json', ...CORS });
+        return res.end(said.text);
       }
 
       if (req.method === 'GET' && url.pathname === '/committee') {
