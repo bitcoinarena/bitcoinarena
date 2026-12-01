@@ -1048,7 +1048,9 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         if (w.closed && !w.late && !w.joins && !mySignature(w.t.rid, w.role)) { joinLate(w, sigs, { everyOther: true }); for (const s of sigs) keepSig(w, s); }
         if (w.closed && !w.late) {
           // A SEATING THAT CAN NEVER STAND (kanban #738): the PRESENTs the others held at the close are taken late, here only
-          if (canNeverStand(w)) for (const a of said) { const once = new Set(); for (const p of presentsIn(a, w.role)) takePresent(p, { afterClose: true, once }); }
+          // (kanban #3919: asked as #738 asks it, before #2140's PRESENTs-held filter - below 22 that filter needs the very PRESENTs this takes, so a
+          // seat that signed the seating of 5 never read the other two and never re-signed; a seating no PRESENT can be read for still moves nothing)
+          if (canNeverStand(w, { late: true })) for (const a of said) { const once = new Set(); for (const p of presentsIn(a, w.role)) takePresent(p, { afterClose: true, once }); }
           signMine(w); resign(w); await certify(w);
         }
         // THE SAME READ CONFIRMS WHAT IT LEFT HELD (kanban #2321, wf1489 a45 refute 5 s2): the drawn seats' certificates are in these answers already, so
@@ -1364,7 +1366,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
   const withheldOf = (w) => new Set(db.prepare('SELECT node FROM seat_withheld WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node));
   const seatsWithheld = (list, withheld) => list.some((k) => withheld.has(k));
   /** The member of this node's seating that signed a seating not before it, and that seating's id (kanban #738), or null while it may still stand. */
-  function canNeverStand(w) {
+  function canNeverStand(w, { late = false } = {}) {
     if (db.prepare('SELECT 1 FROM seat_certs WHERE round_id = ? AND role = ?').get(w.t.rid, w.role)) return null;
     const signed = mySignature(w.t.rid, w.role);
     if (!signed) return null;
@@ -1376,7 +1378,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // AND BELOW PROTOCOL 22 A SEATING THE SEATS CANNOT MEET ON IS NONE EITHER (kanban #2140, wf1489 a44 refute-3): a signature over a later seating that
     // seats a drawn node whose PRESENT this node does not hold (one dead above the reserve) named a #738 move that resign could never make - no candidate
     // seats it - and the round stood uncertified. Such a signer is judged by withholdersOf instead, which counts no signature over that seating
-    const presentsHeld = seatingListsPresent(w.t.contract) ? null
+    // (kanban #3919: not for the late take below the close - `late` - since the PRESENTs of such a seating are what this node reads late, kanban #738)
+    const presentsHeld = seatingListsPresent(w.t.contract) || late ? null
       : new Set(db.prepare('SELECT node FROM seat_presents WHERE round_id = ? AND role = ?').all(w.t.rid, w.role).map((r) => r.node));
     for (const r of db.prepare('SELECT node, seating FROM seat_sigs WHERE round_id = ? AND role = ? AND seating != ? AND node != ?').all(w.t.rid, w.role, id, me)) {
       if (!signed.seated.includes(r.node)) continue;
