@@ -619,7 +619,9 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+// 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
+// copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
 // 40 runs it too (cumulative), until market_kind (#1425) fixes the kind in the round contract. Written only once every seat lists it.
 
@@ -869,6 +871,26 @@ const KIND_BY_CERTIFICATE_VERSION = 38;
 const kindByCertificate = (v) => Number.isInteger(v) && v >= KIND_BY_CERTIFICATE_VERSION;
 /** Whether a market round of protocol version `v` is a pool once it holds a backed plain pick, orders or not (kanban #3854). */
 const poolsFirst = (v) => Number.isInteger(v) && v >= POOL_FIRST_VERSION;
+/**
+ * 2026.0.39 - A RUN IS TIMED BY THE ROUND CLOCK FROM ITS JOIN TICK (RULED 2026-11-25, kanban #3704 (b), audit #3680). Tick t of an entry is due
+ * at start_time + t x tick_ms (t >= join_tick); the start window's origin and the door's walk-away are start_time + join_tick x tick_ms, never
+ * the moment a seat saw the stake held (#2826 / #3568 timed it from there: a late-join entry locking 44 s after the start played ~49 s behind
+ * the round and was receipted). A mark more than MARK_LAG_TICKS plus the start deadline behind that clock is not receipted, in free rounds
+ * too; a stake a seat sees held only after join_tick + start_deadline on the round clock makes the entry ENTRY_VOID there. It changes which
+ * marks seats receipt, so rounds below 39 keep today's rules byte for byte; the round creators write 39 only once every seat (and the page)
+ * runs a build that lists it.
+ */
+const ROUND_CLOCK_VERSION = 39;
+/** Whether a round of protocol version `v` times its runs by the round clock from the join tick (kanban #3704). */
+const timesByRoundClock = (v) => Number.isInteger(v) && v >= ROUND_CLOCK_VERSION;
+/**
+ * 2026.0.39 - §13D COPIED RUN (spec ruling kanban #3615, 2026-11-24; #3612): in a shared-world round an entry that joined later and replays an
+ * earlier joiner's inputs (relative to each join tick, its first 32 input changes the same: #3663) is signed FORFEIT, score 0
+ * (copied-run.js). Only a round written at 39 or later with a shared-world config; every round below closes byte for byte as before. An entry
+ * into such a round names the rule's hash (contracts.js `copiedRunRule`). The round creators write 39 only once every seat of the network
+ * runs a build that lists it, as for 38.
+ */
+const COPIED_RUN_VERSION = 39;
 /**
  * 2026.0.2 - A ROUND CONTRACT THAT DOES NOT NAME ITS DRAW (RULED 2026-10-13, path 1: "The contract stops
  * naming the draw. The node list leaves the hashed contract bytes. Seats and the page work out who serves from the census
@@ -2966,6 +2988,15 @@ function encodeEntryContract(e) {
     w.u8(ATTEMPT_ENTRY_MARKER);
     w.u8(e.attempt);
   }
+  // THE COPIED-RUN RULE THE PLAYER ACCEPTS (§13D, kanban #3615/#3612, protocol 39): on a round written at 39 or later with a shared-world
+  // config the entry names the rule's hash (copied-run.js COPIED_RUN_RULE_HASH), as §13B binds equivocation_rule_hash, so its player
+  // accepted it before staking. WRITTEN ONLY WHEN NAMED, after the reserve lock (and a day round's attempt) and before the bot mark, after its own marker: every other
+  // entry keeps exactly its bytes and its id.
+  if (e.copiedRunRule !== undefined && e.copiedRunRule !== null) {
+    if (!(e.copiedRunRule instanceof Uint8Array) || e.copiedRunRule.length !== 32) throw new Error('an entry names the copied-run rule by its 32-byte hash');
+    w.u8(COPIED_RUN_ENTRY_MARKER);
+    w.bytes32(e.copiedRunRule);
+  }
   if (e.bot !== undefined && e.bot !== null && e.bot !== false) {
     if (e.bot !== true) throw new Error('an entry is a bot\'s (true) or not');
     w.u8(BOT_MARKER);
@@ -2992,6 +3023,8 @@ const RESERVE_ENTRY_MARKER = 0xae;
 const ATTEMPT_ENTRY_MARKER = 0xb0;
 /** The byte that says the entry is a bot's (kanban #581), last of all - no payload. */
 const BOT_MARKER = 0xaf;
+/** The byte before the copied-run rule's hash an entry names (§13D, protocol 39): never a donation list's first byte. */
+const COPIED_RUN_ENTRY_MARKER = 0xb1;
 const ENTRY_ITEMS_MAX = 8;
 
 /** The byte before an entry's pick: never the first byte of a donation list (its count < 256 starts with 0). */
@@ -3042,7 +3075,7 @@ function decodeEntryContract(bytes) {
   };
   // the tail markers after the pick/move section: the federation, then the operator - either may stand alone
   // the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
-  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === BOT_MARKER;
+  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === BOT_MARKER;
   if (r.at < bytes.length && bytes[r.at] !== PICK_MARKER && bytes[r.at] !== COMMIT_MARKER && !tail(bytes[r.at])) {
     e.donationOutpoints = r.vec(readOutpoint);
     if (!e.donationOutpoints.length) throw new Error('an empty list of donation outpoints is not written: these bytes are not an entry\'s one encoding');
@@ -3086,8 +3119,12 @@ function decodeEntryContract(bytes) {
     r.u8();
     e.attempt = r.u8();
   }
+  if (r.at < bytes.length && bytes[r.at] === COPIED_RUN_ENTRY_MARKER) {
+    r.u8();
+    e.copiedRunRule = r.bytes32();
+  }
   if (r.at < bytes.length) {
-    if (r.u8() !== BOT_MARKER) throw new Error('these bytes carry something after the entry that is neither its federation, its operator, its website, its items, its reserve lock nor the bot mark');
+    if (r.u8() !== BOT_MARKER) throw new Error('these bytes carry something after the entry that is neither its federation, its operator, its website, its items, its reserve lock nor the bot mark (nor the copied-run rule before it)');
     e.bot = true;
   }
   r.end();
@@ -32817,6 +32854,102 @@ function worldSecretFits(contract, worldSecret, sharedWorld) {
   return { ok: true };
 }
 
+// ---- arena-protocol/src/copied-run.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// §13D COPIED RUN (spec rulings kanban #3615 and #3663, 2026-11-24; #3612, feedback #445).
+//
+// In a shared world (§12: one world per round) the same inputs relative to the join tick are the same run and the same
+// score, so a player who joins later and replays an earlier joiner's inputs takes a place he did not play for.
+//
+// THE MEASURE IS INPUT CHANGES (#3663): each entry's stream is reduced to its change list - (t - joinTick, word) for every
+// tick whose word (the tick's five input values) differs from the word at the tick before; the first tick compares with "no
+// input" (all five 0). A held key is one change when pressed and one when released; idle stretches add nothing; a release is a
+// change like any other. The LATER entry (larger joinTick) forfeits - FORFEIT, score 0, the §13B stake path - when its change
+// list and an earlier joiner's share a common prefix of at least COPIED_RUN_MIN_CHANGES changes: the same relative tick and the
+// same word for each, starting with the first change of both. That covers an exact copy, a copy that stops early, one that plays
+// on after the earlier run ends, and copy-then-deviate; two honest players holding throttle from their join are 1 change each.
+// Equal join ticks: neither forfeits (neither could have read the other). The earlier entry is never touched.
+//
+// ONLY ON A SHARED-WORLD CONFIG, AND ONLY FOR A ROUND WRITTEN AT COPIED_RUN_VERSION OR LATER: under per-player worlds the same
+// inputs play another world, and a round written before the rule closes exactly as it did (the scheme is the round's, never
+// the seat's). The rule is bound into the Entry Contract (contracts.js `copiedRunRule`), as §13B's equivocation_rule_hash: an
+// entry into such a round names this rule's hash, so its player accepted it before staking.
+//
+// Pure: no store, no core, no clock. Every seat of a committee runs this over the canonical transcripts it holds (§13C).
+
+
+
+
+/** The fewest shared input changes before anything is decided (#3663). */
+const COPIED_RUN_MIN_CHANGES = 32;
+
+const COPIED_RUN_RULE_TEXT = 'ARENA rule copied-run v2 (§13D, kanban #3615 and #3663, RULED 2026-11-24): in a shared-world round each '
+  + 'entry\'s inputs are reduced to their change list, (tick - joinTick, word) for every tick whose five input values differ from the tick '
+  + 'before (the first tick compared with no input; a release is a change). An entry whose change list shares a common prefix of at least '
+  + `${COPIED_RUN_MIN_CHANGES} changes (same relative tick, same word, from the first change of both) with that of an entry that joined at an `
+  + 'earlier tick forfeits (FORFEIT, score 0, its stake as §13B). Equal join ticks: neither forfeits. The earlier entry is never touched.';
+/** The hash an entry into a round under §13D names (contracts.js `copiedRunRule`). */
+const COPIED_RUN_RULE_HASH = ruleHash(COPIED_RUN_RULE_TEXT);
+
+/** Whether §13D governs a round: written at COPIED_RUN_VERSION or later AND its config shares one world (its game says which). */
+function copiedRunApplies(contract, sharedWorld) {
+  const v = Number(contract && contract.protocolVersion);
+  return Number.isInteger(v) && v >= COPIED_RUN_VERSION && worldIsShared(contract, sharedWorld || []);
+}
+
+const NO_INPUT = [0, 0, 0, 0, 0];
+const sameWord = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
+
+/**
+ * A STREAM'S CHANGE LIST: `[[rel, word], ...]` for every tick whose word differs from the tick before, rel = tick - joinTick.
+ * `rows` are the five-word rows from `firstTick` on, contiguous; the tick before the first is "no input".
+ */
+function changeList(joinTick, firstTick, rows) {
+  const out = [];
+  let prev = NO_INPUT;
+  for (let i = 0; i < rows.length; i++) {
+    if (!sameWord(rows[i], prev)) out.push([firstTick + i - joinTick, rows[i]]);
+    prev = rows[i];
+  }
+  return out;
+}
+
+/** A run as the rule reads it: `{ joinTick, changes }`, from a flattened transcript (transcript.js flatten). */
+function runInputs(joinTick, flat) {
+  return { joinTick, changes: changeList(joinTick, flat.firstTick, flat.ticks) };
+}
+
+/** THE COMMON PREFIX OF TWO CHANGE LISTS, in changes: same relative tick and same word, from the first change of both. */
+function sharedChanges(a, b) {
+  const n = Math.min(a.changes.length, b.changes.length);
+  let k = 0;
+  while (k < n && a.changes[k][0] === b.changes[k][0] && sameWord(a.changes[k][1], b.changes[k][1])) k++;
+  return k;
+}
+
+/** DOES `later` COPY `earlier`? `{ copied, changes, why }`. Only a later join can copy. */
+function copiedRun(earlier, later) {
+  if (!(later.joinTick > earlier.joinTick)) return { copied: false, changes: 0, why: 'not a later join: neither could have read the other' };
+  const k = sharedChanges(earlier, later);
+  if (k >= COPIED_RUN_MIN_CHANGES) return { copied: true, changes: k, why: `its first ${k} input changes are the earlier run's, tick for tick` };
+  return { copied: false, changes: k, why: `${k} shared input changes, under ${COPIED_RUN_MIN_CHANGES}` };
+}
+
+/**
+ * THE EARLIER ENTRY A RUN COPIES, among a round's other runs: the first (by join tick, then entry id) whose shared prefix
+ * reaches the minimum, or null. `others` are `{ entryId (hex), run }`.
+ */
+function copiedRunOf(run, others) {
+  const sorted = [...others].filter((o) => o.run.joinTick < run.joinTick)
+    .sort((x, y) => x.run.joinTick - y.run.joinTick || (x.entryId < y.entryId ? -1 : x.entryId > y.entryId ? 1 : 0));
+  for (const o of sorted) {
+    const c = copiedRun(o.run, run);
+    if (c.copied) return { of: o.entryId, changes: c.changes, why: c.why };
+  }
+  return null;
+}
+
 // ---- arena-protocol/src/series-line.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -33050,6 +33183,7 @@ function claimKeyEquivocation(a, b, { verify } = {}) {
 // whole - a gzip body that inflates to ~100 MB held the paid join and froze the tab. Over the bound = that seat said nothing.
 
 const PAID_JOIN_ANSWER_BYTES_MAX = 8 * 1024 * 1024;   // kanban #3753 (seat-identity.js reads sourceKey from here, inside its functions only)
+
 
 
 
@@ -34387,6 +34521,8 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
     ...(pick !== undefined && pick !== null ? { pick } : {}),
     // AND THE ORDER, after the pick (protocol contracts.js ORDER_MARKER): its limit price and expiry
     ...(order ? { limitPrice, orderExpiryMs } : {}),
+    // THE COPIED-RUN RULE (§13D, kanban #3612): on a shared-world round of protocol 39 or later the player accepts it before staking, by its hash
+    ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: COPIED_RUN_RULE_HASH } : {}),
     // A BOT'S ENTRY (kanban #581: a market maker script, never a player): marked, so the leaderboard and its payouts leave it out
     ...(bot === true ? { bot: true } : {}),
     stakeMsat: stakeOf(round),

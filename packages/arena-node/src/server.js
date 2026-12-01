@@ -244,7 +244,7 @@ import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/sr
 import { hostOf, payoutAddressRefusal, lnurlPublicFetch } from './public-fetch.js';
 import { WinningsSend, sendPlanToJson, decodeNamedResendList } from './winnings-send.js';
 import { PLAN_ASK, SEND_PLAN_ASK_HEADER, sendPlanAskHeaders, checkSendPlanAsk } from './send-plan-ask.js';
-import { objectionWindowAllowed, mediansAllBonds } from '../../arena-protocol/src/constants.js';   // kanban #1398
+import { objectionWindowAllowed, mediansAllBonds, timesByRoundClock } from '../../arena-protocol/src/constants.js';   // kanban #1398
 import { settledListDigest } from '../../arena-protocol/src/settled-list.js';   // kanban #2108, #2123
 import { TYPE_SETTLEMENT_ACK, TYPE_CHECKPOINT, TYPE_INPUT_BATCH, TYPE_SIGNED_INPUT_BATCH, SIGNED_INPUT_BATCH_WIRE_BYTE, TYPE_HALT_ABANDONED_PROOF, STAKE_NOT_SEEN, takesAnyFederation, networkOf, TYPE_RERUN_RESULT, TYPE_AUDIT_SLASH_PROOF, TYPE_ABANDONED_PROOF, TYPE_THEFT_PROOF, TYPE_BOUND_PROOF, SUPPORTED_PROTOCOL_VERSIONS, GATEWAY_SEAT_VERSION, LIQUIDITY_VERSION, PRESSURE_WEIGHT_VERSION, AUDITOR_VERSION, seatingRulesEpochOf, runsTwoZeroRule } from '../../arena-protocol/src/constants.js';
 import { splitSigned, decodeCheckpoint, checkpointId, encodeCheckpoint, joinSigned } from '../../arena-protocol/src/checkpoint.js';
@@ -7298,7 +7298,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (round.hasResult(held.roundId, entryId, round.pubkey) || round.firstMarkHeld(held.roundId, entryId)) continue;
           const seen = round.stakeSeen(entryId);
           if (!seen) continue;
-          const door = Math.max(Number(c.startTimeMs), seen.seenMs) + deadlineMs + DOOR_GRACE_MS;
+          // FROM 2026.0.39 THE DOOR OPENS ON THE ROUND CLOCK AT THE JOIN TICK, never at the stake-seen moment; an entry this seat holds
+          // ENTRY_VOID (its stake seen after that deadline) is no walk-away (RULED 2026-11-25, kanban #3704, #3680)
+          let door;
+          if (timesByRoundClock(c.protocolVersion)) {
+            if (round.entryVoid(entryId)) continue;
+            let joinTick; try { joinTick = decodeEntryContract(round.entry(entryId)).joinTick; } catch { continue; }
+            door = Number(c.startTimeMs) + Number(msForTicks(Number(joinTick)).ms) + deadlineMs + DOOR_GRACE_MS;
+          } else door = Math.max(Number(c.startTimeMs), seen.seenMs) + deadlineMs + DOOR_GRACE_MS;
           if (nowMs < door) continue;
           const key = `${toHex(held.roundId)}:${toHex(entryId)}`;
           if (nowMs - (doorTried.get(key) || 0) < 15000) continue;
@@ -17493,6 +17500,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // holding the proof of two chains takes no objection against that entry; the proof, not a replay, decided it.
         const forkHere = round.provenFork(rid, eid);
         if (forkHere) return text(res, 422, `that entry forfeited by §13B: this seat holds the proof that the player signed two chains (at tick ${forkHere.tick}), which no replay contradicts`);
+        // AND A COPIED RUN (§13D, kanban #3612): its FORFEIT is the canonical transcripts', which a replay of its own inputs would "contradict"
+        // - refused at the door, as §13B, before any replay
+        { let copy = null;
+          try { copy = round.copiedRun(new Uint8Array(rid), new Uint8Array(eid)); } catch { copy = null; }
+          if (copy) return text(res, 422, `that entry forfeited by §13D: its run copies entry ${copy.of.slice(0, 16)} (${copy.why}), which no replay contradicts`); }
         // THE RUN IT IS FILED AGAINST: the agreed re-run's while that one stands, else the run the committee signed.
         let standing = null;
         try { standing = resultFinality(round, rid, eid); } catch { standing = null; }
