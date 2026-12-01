@@ -30,7 +30,8 @@ function node({ bond = { txid: '77'.repeat(32), vout: 0, sats: '50000', maturity
     ...(bond ? { bond } : {}), ...(bonds ? { bonds } : {}) });
   return { state, nodeSecret };
 }
-const kit = (sent, coins = [{ txid: '5a'.repeat(32), vout: 1, sats: 40000 }]) => ({ coinsOf: async () => ({ tip: 157070, coins }),
+// kanban #3936 (5c7cd4794): every bond keeps 15,000 sat in the wallet for advertisement updates, so each funding coin carries 15,000 sat more
+const kit = (sent, coins = [{ txid: '5a'.repeat(32), vout: 1, sats: 55000 }]) => ({ coinsOf: async () => ({ tip: 157070, coins }),
   broadcast: async (_c, hex) => { sent.push(hex); return toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txid).reverse()); } });
 
 test('an old state file with a single bond still reads as one output; bonds[] when there is one', () => {
@@ -51,7 +52,7 @@ test('+32,000 sat: the plan names the amount, the fees, the new total and the ma
   assert.equal(p.maturity, 157070 + 1 + 144 + 144, 'its own lock: the next block, the offset, the slack');
   assert.equal(BigInt(p.fees.total), BigInt(p.fees.funding) + BigInt(p.fees.bond));
   assert.ok(BigInt(p.fees.total) > 0n);
-  assert.equal(BigInt(p.changeSats), 40000n - 32000n - 330n - BigInt(p.fees.total), 'the rest of the coin back to the wallet');
+  assert.equal(BigInt(p.changeSats), 55000n - 32000n - 330n - BigInt(p.fees.total), 'the rest of the coin back to the wallet');
   assert.equal(p.countsAfter, 6);
   assert.deepEqual(p.outputs.map((o) => o.txid), ['77'.repeat(32)]);
   console.log('  plan:', JSON.stringify({ addSats: p.addSats, totalSats: p.totalSats, fees: p.fees.total, maturity: p.maturity }));
@@ -114,15 +115,15 @@ test('the first bond after "I\'ll post it later": the address and what to send, 
   assert.equal(p.ok, true, p.why);
   assert.equal(sent.length, 0, 'the plan sends nothing');
   assert.match(p.plan.address, /^tb1p/);
-  assert.deepEqual([p.plan.bondSats, p.plan.needSats, p.plan.walletSats, p.plan.confirmingSats, p.plan.shortSats, p.plan.enough], ['60000', 62000, 20000, 20000, 42000, false]);
+  assert.deepEqual([p.plan.bondSats, p.plan.needSats, p.plan.walletSats, p.plan.confirmingSats, p.plan.shortSats, p.plan.enough], ['60000', 77000, 20000, 20000, 57000, false]);
   assert.equal(p.plan.minimumWhy, 'the network\'s bond target', 'the seats\' minimum, kept');
   await firstBond({ state, chainKit: few, askMinimum, nowMs: 2000 });
   assert.equal(asked.length, 1, 'the minimum asked again only after 10 minutes');
   const short = await firstBond({ state, chainKit: few, askMinimum, post: true, nowMs: 3000 });
   assert.equal(short.ok, false);
-  assert.match(short.why, /the wallet holds 20000 sat: send 42000 sat more to tb1p/);
+  assert.match(short.why, /the wallet holds 20000 sat: send 57000 sat more to tb1p/);
   assert.equal(sent.length, 0);
-  const r = await firstBond({ state, chainKit: kit(sent, [{ txid: '5a'.repeat(32), vout: 1, sats: 70000, height: 157060 }]), askMinimum, post: true, nowMs: 4000 });
+  const r = await firstBond({ state, chainKit: kit(sent, [{ txid: '5a'.repeat(32), vout: 1, sats: 85000, height: 157060 }]), askMinimum, post: true, nowMs: 4000 });   // kanban #3936: 15,000 sat more, the fee reserve the bond leaves in the wallet
   assert.equal(r.ok, true, r.why);
   assert.equal(sent.length, 2, 'the funding, then the bond');
   const bondTx = parseTransaction(fromHex(sent[1]));
@@ -180,7 +181,7 @@ test('the first bond on a custody node starts its agent, as the wizard does; a p
   assert.deepEqual([started.length, r.agent.ok, !!custody.read().custodyAgent.installedMs], [1, true, true]);
   const plain = node({ bond: null }).state;
   plain.save({ done: { service: 1 } });
-  const p = await firstBond({ state: plain, chainKit: kit([], [{ txid: '5a'.repeat(32), vout: 1, sats: 60000, height: 157000 }]), startAgent, post: true });
+  const p = await firstBond({ state: plain, chainKit: kit([], [{ txid: '5a'.repeat(32), vout: 1, sats: 75000, height: 157000 }]), startAgent, post: true });   // kanban #3936: 15,000 sat more, the fee reserve the bond leaves in the wallet
   assert.equal(p.ok, true, p.why);
   assert.deepEqual([started.length, p.agent], [1, null]);
 });
