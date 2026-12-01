@@ -1875,8 +1875,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // (another developer only through a handover the version was checked on) and by developer and name. Listed: the newest LISTED_PER_FAMILY
   // versions of each family and every older one #3706 does not yet let go (a round open, posted, inside its objection window or not yet
   // settled, a series naming it: version-idle.js). The rest are held - package, manifest and round data stay - and not listed; ?family=
-  // answers them. Read again at most every LISTED_KEEP_MS, or at once when the versions held change.
-  const LISTED_PER_FAMILY = 4, LISTED_KEEP_MS = 10000;
+  // answers them. Read again at most every LISTED_KEEP_MS, or at once when the versions held change. THE READ IS SMALL (kanban #4019, the
+  // roll of 2026-12-01: on 1.9 seat 7 it held the loop 42 s per GET /games and the seat went unreachable): idleVersions reads only the open,
+  // recent and unsettled rounds, not every round of each older version, and its answer is kept a minute - a version leaves the listing a
+  // day after its last round at the soonest, so a minute late is nothing.
+  const LISTED_PER_FAMILY = 4, LISTED_KEEP_MS = 60000;
   let listedKept = null;
   const hostedFamilies = () => {
     const ids = [...hosted.keys()], up = new Map(ids.map((id) => [id, id]));
