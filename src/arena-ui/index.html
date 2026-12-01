@@ -8303,9 +8303,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         picked = kind === 'rounds' ? { g, choose: typeof choose === 'function' ? choose : null } : null;
         pop.classList[kind === 'rounds' ? 'add' : 'remove']('rounds');
         if (kind === 'nodes') {
-          const nodes = g.nodes || [];
+          // the tile's count (kanban #4045): the nodes that host the game, steady across reads - else, from an older tile, those that answered
+          const steady = Array.isArray(g.hostNodes);
+          const nodes = steady ? g.hostNodes : (g.nodes || []);
           window.ArenaText.say(title, nodes.length + ' node' + (nodes.length === 1 ? '' : 's') + ' · ' + name);
-          const head = [{ note: 'The nodes that answered for this game. Each one runs its own public dashboard.' }, { legend: true }];
+          const head = [{ note: steady ? 'The nodes that host this game: each one that listed it when this page asked, and in the last 30 minutes. Each one runs its own public dashboard.'
+            : 'The nodes that answered for this game. Each one runs its own public dashboard.' }, { legend: true }];
           drawBlocks(head);
           pop.classList.add('show');
           const roles = await rolesOf(g);
@@ -8832,6 +8835,44 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (why && window.ArenaText) window.ArenaText.say(why, 'No game called "' + String(named).slice(0, 64) + '" is on the nodes - choose one below.');
     }
     window.ARENA_UNKNOWN_GAME = unknownGameNamed;
+    // THE NODES THAT HOST A GAME, STEADY ACROSS READS (kanban #4045, feedback #541: the tiles said 14, 1, 11 and 15 nodes within half an hour;
+    // measured on UI 769 2026-12-01: six fresh loads said 14, 12, 12, 11, 13, 13 - each the seats that answered GET /games before the three
+    // quarters + 500 ms cut of kanban #3289, the others dropped from the count at once). A tile counts the lobby's addresses that list ANY
+    // version of its game: this read's answers, plus each address this browser saw list it in the last HOSTS_KEEP_MS that did not answer this
+    // time. An address that answered and no longer lists the game is dropped at once; one no longer in the lobby's list too. One entry per
+    // address, so a seat cannot grow the count by naming new keys. Pure: the page keeps `kept` in its browser store.
+    const HOSTS_KEEP_MS = 30 * 60 * 1000;
+    function steadyHosts({ tiles, games, lobby, kept, nowMs, keepMs = HOSTS_KEEP_MS }) {
+      const norm = (n) => String(n).replace(/\/+$/, '');
+      const order = [...new Set((lobby || []).map(norm))], inLobby = new Set(order);
+      const byId = new Map((games || []).map((g) => [String(g && g.id).toLowerCase(), g]));
+      const answered = new Set(); for (const g of games || []) for (const n of (g && g.nodes) || []) answered.add(norm(n));
+      const out = {}, hosts = new Map();
+      for (const t of tiles || []) {
+        const key = String(t.devKey || '') + ':' + String(t.name || '');
+        const now = new Set();
+        for (const id of (Array.isArray(t.versions) && t.versions.length ? t.versions : [t.id])) { const g = byId.get(String(id).toLowerCase()); if (g) for (const n of g.nodes || []) now.add(norm(n)); }
+        const was = kept && kept[key] && typeof kept[key] === 'object' ? kept[key] : {};
+        const rec = {};
+        for (const [n, at] of Object.entries(was)) {
+          if (!inLobby.has(n) || answered.has(n)) continue;   // answered this read: what it lists now decides
+          const a = Number(at); if (Number.isFinite(a) && a <= nowMs && nowMs - a < keepMs) rec[n] = a;
+        }
+        for (const n of now) if (inLobby.has(n)) rec[n] = nowMs;
+        out[key] = rec;
+        hosts.set(t.id, order.filter((n) => Object.prototype.hasOwnProperty.call(rec, n)));
+      }
+      return { kept: out, hosts };
+    }
+    window.ARENA_STEADY_HOSTS = steadyHosts;
+    // the browser's record around steadyHosts: sets each tile's hostNodes (the tile's chip and the nodes list read it)
+    function keepHosts(tiles, games, lobby) {
+      let kept = {}; try { kept = JSON.parse(window.ARENA_BROWSER_STORE().getItem('arena.game-hosts') || '{}') || {}; } catch { kept = {}; }
+      const r = steadyHosts({ tiles, games, lobby, kept, nowMs: Date.now() });
+      for (const t of tiles) t.hostNodes = r.hosts.get(t.id) || [];
+      try { window.ARENA_BROWSER_STORE().setItem('arena.game-hosts', JSON.stringify(r.kept)); } catch { /* this read only */ }
+      return r;
+    }
     async function chooseTheGame(nodes) {
       if (window.ARENA_OPR_PAGE) return window.ARENA_OPR_START();
       if (!ARENACLIENT.fetchGames) return null;
@@ -8885,6 +8926,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // ONE TILE PER GAME: its versions (2026.0.1, 2026.0.2) are one tile - the newest with a live round; a link
       // naming a version's id still opens that version
       const tiles = ARENACLIENT.oneTilePerGame ? ARENACLIENT.oneTilePerGame(got.games) : got.games;
+      try { keepHosts(tiles, got.games, nodes); } catch (e) { console.warn('[arena] #4045 hosts: ' + ((e && e.message) || e)); }
       let game = named ? (got.games.find((g) => g.id === String(named).toLowerCase()) || tiles.find((g) => g.name === named)) : null;
       // AN OLD VERSION'S LINK OPENS THE GAME AS IT IS NOW (kanban #1132, the owner 2026-11-05 ~06:28Z on a phone, UI 540: Up/Down said "No window
       // is open" all through an open window - "I think it's the browser"): the tab's link named an Up/Down version by its id, the seats run their
@@ -8913,12 +8955,26 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         game = await new Promise((chosen) => {
           // THE TILES IN REACT (kanban #564, packages/arena-web GameTiles): drawn by the Arena page's bundle, the page's checks and taps
           // handed in; the page's own drawing is gone (2026-10-21: "no fall backs")
-          window.ArenaGames.drawTiles(list, { tiles,
+          const drawn = window.ArenaGames.drawTiles(list, { tiles,
             verifyInfo: (g) => (ARENACLIENT.checkedGameInfoOfTile || ARENACLIENT.checkedGameInfo)(g, pageEd25519Verify),
             routed: window.ARENA_ROUTED_URL || null, onChoose: (g) => chosen(g),
             onChip: (g, kind) => { if (window.ARENA_CHIP_LIST) window.ARENA_CHIP_LIST(g, kind, chosen); },
             onSeason: (g) => { if (window.ARENA_SEASON) window.ARENA_SEASON.open(g); },
             onTip: window.ARENA_ZAP ? (g, info) => window.ARENA_ZAP.open({ title: 'Tip the developer of ' + (g.title || g.name), address: info.lightning }) : null });
+          // THE SEATS PAST THE CUT, ASKED AGAIN BEHIND THE TILES (kanban #4045): the read above stops 500 ms after three quarters of the seats
+          // answered (kanban #3289, so the screen comes up fast); the rest are asked once more with the full wait, and a tile's count grows by
+          // those that list its game - so a fresh browser's count is the hosts, not who was fast this time
+          { const answered = new Set(); for (const g of got.games) for (const n of g.nodes || []) answered.add(String(n).replace(/\/+$/, ''));
+            const late = [...new Set(nodes.map((n) => String(n).replace(/\/+$/, '')))].filter((n) => !answered.has(n));
+            if (late.length && drawn && typeof drawn.redraw === 'function') {
+              ARENACLIENT.fetchGames({ nodes: late, answerMs: 8000 }).then((more) => {
+                if (!more || !(more.games && more.games.length)) return;
+                const before = tiles.map((t) => (t.hostNodes || []).length).join();
+                keepHosts(tiles, more.games, nodes);
+                console.log('[arena] #4045 ' + late.length + ' seat(s) past the cut asked again: hosts ' + before + ' -> ' + tiles.map((t) => (t.hostNodes || []).length).join());
+                if (tiles.map((t) => (t.hostNodes || []).length).join() !== before) drawn.redraw();
+              }, () => {});
+            } }
           // THE ORANGE PILL RUN AS A TILE (owner 2026-11-22: "Bau es ein als App"): not a node-hosted game, so not in the seats' list - one tile of
           // its own at the end of Games, on the testnet stage only (the game is stage-only until the owner says so); a tap opens ?game=orange-pill-run
           // kanban #3328 (owner 2026-11-22): the tile on testnet.bitcoinarena.io too, not only on the stage
@@ -8926,6 +8982,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const addOpr = () => {
               const grid = list.querySelector('section.group .grid'); if (!grid || grid.querySelector('[data-game="orange-pill-run"]')) return !!grid;
               const t = document.createElement('button'); t.type = 'button'; t.className = 'tile game play-game'; t.dataset.game = 'orange-pill-run';
+              // NO NODE COUNT, SAID (kanban #4045, feedback #541: the tile showed no nodes chip without a word): no node hosts this game - its daily round
+              // is run by the site itself (GET /api/opr/round) - so the tile has no nodes chip, and its title says why
+              t.title = 'Orange Pill Run is not hosted by nodes: its daily round is run by bitcoinarena.io itself, so this tile has no node count.';
               t.innerHTML = '<span class="play">Play →</span><div class="head"><div class="logo"><svg viewBox="0 0 64 64" width="100%" height="100%" aria-hidden="true">'
                 + '<rect x="6" y="22" width="52" height="20" rx="10" fill="#f7931a"/><rect x="32" y="22" width="26" height="20" rx="10" fill="#fff6dc"/><rect x="30" y="22" width="6" height="20" fill="#f7931a"/>'
                 + '<path d="M14 54 L24 44 L32 48 L44 34 L56 38" stroke="#4ade80" stroke-width="3" fill="none" stroke-linecap="round"/></svg></div><div><div class="name">Orange Pill Run</div>'
