@@ -2046,6 +2046,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // query's cache key - read again at most every SEASON_GAMES_KEEP_MS (one decode of every joined round's game id)
   const SEASON_GAMES_KEEP_MS = 60000;
   const seasonRaw = new Map();   // kanban #2725: one read per stored game set, apart from the per-query answers
+  const seasonRoundsReading = new Set();   // kanban #3702: the GET /season-rounds sets being read again behind a kept answer
   // READ ON FROM THE LAST ENTRY SEEN, NOT FROM THE START (kanban #2859, profiled on testnet4 seat 7 2026-11-15: the whole read - every
   // round row of 200k scanned for an entry, 1,568 contracts decoded - was ~1 s, every 60 s): each look reads only the entries stored
   // since (by rowid) and decodes the contract of a round not seen yet; an entry whose round is not stored yet is looked at again next
@@ -11384,8 +11385,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const paged = url.searchParams.get('page') === '1';
         const after = String(url.searchParams.get('after') || '').toLowerCase();
         if (paged && after !== '' && !/^[0-9a-f]{64}$/.test(after)) return text(res, 400, 'a page of a season\'s rounds starts after a round id in hex');
-        let kept = seasonRaw.get(q);
-        if (!kept || Date.now() - kept.at > SEASON_KEEP_MS) {
+        const readRounds = () => {
           const wMax = seasonWindow({ nowMs: Date.now(), days: SEASON_DAYS_MAX });
           const read = ids.length ? seasonRounds(round, { games: new Set(ids), fromMs: wMax.fromMs, toMs: wMax.toMs, isMarket: (c) => !!attestedOf(c) }) : [];
           // SIGNED (kanban #1153): each round's contract and this seat's signature over its settled account - what a payout and a badge count on
@@ -11393,8 +11393,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // PAGES (kanban #2273): the same rounds in round-id order, each one's JSON once, so a page is a slice by bytes; each with its start, so
           // a shorter window is a filter of this one read (kanban #2725)
           const all = rounds.map((x) => ({ id: String(x.roundId), startMs: Number(x.startMs), json: JSON.stringify(x) })).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-          kept = { at: Date.now(), all };
-          seasonRaw.set(q, kept); if (seasonRaw.size > 32) seasonRaw.delete(seasonRaw.keys().next().value);
+          const made = { at: Date.now(), all };
+          seasonRaw.delete(q); seasonRaw.set(q, made); if (seasonRaw.size > 32) seasonRaw.delete(seasonRaw.keys().next().value);
+          return made;
+        };
+        // THE LAST READ AT ONCE, THE NEXT ONE BEHIND IT (kanban #3702, measured 2026-12-01 after the roll: Up/Down and RPS boards differed between
+        // seats, RPS "answered by 7-11 of 17"). With every seat answering, 2,702 of 2,716 RPS rounds over 90 days agree; but a seat's read here
+        // (the store, every round signed) held its loop 3-6 s on seat 7 and 6-14 s were measured from outside, past the asker's 8 s
+        // (SEASON_PEER_TIMEOUT_MS) - so whether a seat counted as answered was whether its 5-minute keep happened to be warm, and each seat's board
+        // merged another set of seats. A keep older than SEASON_KEEP_MS but within SEASON_STALE_MS is answered at once, as the board is (#3289),
+        // and read again once the answer is out; only a seat with no read of that set yet (just started) reads on the request.
+        let kept = seasonRaw.get(q);
+        if (!kept || Date.now() - kept.at > SEASON_STALE_MS) kept = readRounds();
+        else if (Date.now() - kept.at > SEASON_KEEP_MS && !seasonRoundsReading.has(q)) {
+          seasonRoundsReading.add(q);
+          // once this answer is out (a page is up to 2 MB: more than one write, and the read would hold the rest behind it)
+          const again = () => setImmediate(() => { try { readRounds(); } catch (e) { console.error(`[season] season rounds not read again: ${e.message}`); } finally { seasonRoundsReading.delete(q); } });
+          res.once('close', again);
         }
         const head = { node: toHex(round.pubkey), game: { ids }, days: w.days, fromMs: w.fromMs, toMs: w.toMs, roundKeys: true, signed: true };
         const byId = kept.all.filter((x) => x.startMs >= w.fromMs && x.startMs < w.toMs);
