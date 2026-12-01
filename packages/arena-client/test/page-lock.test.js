@@ -2376,7 +2376,8 @@ test('the join-funding deposit asks the federation\'s seated gateways before the
   const { useSeatedGateways } = await import('../src/page-lock.js');
   const F = toHex(TEST_FEDERATION_ID);
   const looked = [];
-  useSeatedGateways(async (fid) => { looked.push(fid); return fid === F ? ['https://seat-1', 'https://seat-2'] : []; });
+  // kanban #3183 (4ed19ce4c): seated only where two seats' answers name it
+  useSeatedGateways(async (fid) => { looked.push(fid); const l = fid === F ? ['https://seat-1', 'https://seat-2'] : []; return { answers: [l, l] }; });
   try {
     const { LockClient, log } = lockClient();
     // kanban #3029: a seated gateway is one the federation lists (the lock client's gateways()); one it does not list is not taken first
@@ -2437,7 +2438,8 @@ test('a wallet is packed in place: nothing is lost, it takes under a third of th
 // the round's settlement seats' node keys in the contract's order, its threshold and its round, its id checked here against the fields.
 test('a protocol-27 round: one arenaLockSubmit with stake, fee and donations, no claim key, the lock JSON the seats are handed names the seats', async () => {
   const DEVS = [{ recipientPk: pointKey(2, 0xa1), shareBps: 6667, label: 'dev a' }, { recipientPk: pointKey(3, 0xb2), shareBps: 3333, label: 'dev b' }];   // curve points (kanban #1675)
-  const round27 = { ...round, stakeMsat: 100000n, protocolVersion: 27 };
+  // ruling #3921 (187cb0b0b, RULED 2026-11-28): the Arena lock is version 40; 27..39 lock as on 1.9, to a claim key (kanban #3919)
+  const round27 = { ...round, stakeMsat: 100000n, protocolVersion: 40 };
   const rid27 = b32(0x27);
   const go = async (arena, extra = {}) => {
     const { LockClient, log } = lockClient({ feeRule: RULE, both: true, donations: true, submit: true, arena });

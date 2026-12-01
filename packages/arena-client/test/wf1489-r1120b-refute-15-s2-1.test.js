@@ -13,15 +13,17 @@ const FID_TO = 'a1'.repeat(32), FID_FROM = 'b1'.repeat(32);
 const OWN = 'https://seat-3-own-gateway.example/';
 // most-listed first: the honest gateways every guardian lists, then the one only seat 3's guardian lists
 const LISTED = ['https://gw-a.example/', 'https://gw-b.example/', 'https://gw-c.example/', OWN];
+// every gateway free: since #1324 a swap leg goes only through a gateway whose fees the wallet reads at or under the cap (kanban #3919)
+const gatewayFees = async () => JSON.stringify({ send: { ppm: 0, baseMsat: 0 }, receive: { ppm: 0, baseMsat: 0 } });
 
 test('a gateway only one guardian lists, named seated by that one seat, does not lead the swap or a deposit', async () => {
   pl.useSeatedGateways(async () => [OWN]);   // seat 3's GET /gateway-seats answer, the first the page reads
   try {
     const paid = [], recv = [];
     let bal = 1_000_000n;
-    const from = { balanceMsat: async () => String(bal), gateways: async () => JSON.stringify(LISTED),
+    const from = { balanceMsat: async () => String(bal), gateways: async () => JSON.stringify(LISTED), gatewayFees,
       withdraw: async (inv, gw) => { paid.push(gw); bal -= 50_000n; return JSON.stringify({ state: 'Success', preimage: '00'.repeat(32) }); } };
-    const to = { gateways: async () => JSON.stringify(LISTED),
+    const to = { gateways: async () => JSON.stringify(LISTED), gatewayFees,
       receive: async (m, gw) => { recv.push(gw); return JSON.stringify({ invoice: 'lntb500n1x', operation: 'op1' }); }, awaitReceive: async () => 'Claimed' };
     pl.noteClientFederation(from, FID_FROM); pl.noteClientFederation(to, FID_TO);
     const got = await pl.swapForRound({ from, to, amountMsat: 50_000n, gateways: [] });
