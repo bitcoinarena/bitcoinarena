@@ -131,7 +131,9 @@ test('through the agent: each seated node hands its presig with its signature, t
     peers.set('seat-0', { ...a, deaf: !!tamper }); peers.set('seat-1', { ...b, tamper });
     seat.now = Number(contract.startTimeMs) - 150000;
     await a.agent.tick(); await b.agent.tick();
-    seat.now = Number(contract.startTimeMs) - 100000;
+    // past the close (start - 120 s) but inside SILENT_AFTER_MS (20 s): at close + 20 s the first seat to tick found the other silent and re-signed
+    // the seating of 1 past it (§5A.7 RULED 2026-11-07, kanban #1314/#1332), so no certificate of the two formed (kanban #3919)
+    seat.now = Number(contract.startTimeMs) - 115000;
     for (let i = 0; i < 4; i++) { await a.agent.tick(); await b.agent.tick(); }
     const cert = a.agent.certOf(a.rid, 'settlement');
     if (tamper) {
