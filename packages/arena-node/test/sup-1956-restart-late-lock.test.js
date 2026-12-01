@@ -25,6 +25,9 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { lockFieldsToJson } from '../src/stake-lock-signer-node.js';
 
 const START_DEADLINE = 300, BLOCK_TICKS = 600;
+// kanban #4056 (ruling #4055 (5)): a paying round's claim key must stand 30 s before its entry close, or the round is VOID and its seats
+// attest no key for it - so the round ends this much later than the key the fixture makes (the fixtures' clock skips: no real wait)
+const KEY_LEAD_MS = 35000;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE };
 const ROCK = 0, PAPER = 1, SCISSORS = 2;
@@ -38,7 +41,7 @@ const pause = (ms) => new Promise((go) => setTimeout(go, ms));
 
 
 test('#1956 (1.9) #1598 refute b s2-2: a seat that served the honest move restarts, says "not served", and the chosen late lock is kept', async () => {
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], entryCloseGraceMs: 15000 }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], entryCloseGraceMs: 15000 }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 + KEY_LEAD_MS });
   let again = null;
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);

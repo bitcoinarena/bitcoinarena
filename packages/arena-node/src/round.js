@@ -2948,6 +2948,23 @@ export class Round {
     return this.dkgSignedSet(epochIdBytes);
   }
 
+  /**
+   * ONE OF THIS NODE'S ATTEMPT MESSAGES FOR AN EPOCH (kanban #4056): written once per (kind, k) - INSERT OR IGNORE - and the one kept is
+   * answered. `kind` 'proposal' | 'sign' | 'abandon' (its own messages), 'seen' (a proposal it signed), 'formed', 'start' (its attempt clock).
+   */
+  keepDkgAttempt(epochIdBytes, kind, k, text) {
+    durably(this.db, () => this.db.prepare('INSERT OR IGNORE INTO dkg_attempts (epoch_id, kind, k, bytes, at_ms) VALUES (?, ?, ?, ?, ?)')
+      .run(Buffer.from(epochIdBytes), kind, k, Buffer.from(String(text), 'utf8'), this.now()));
+    const row = this.db.prepare('SELECT bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? AND kind = ? AND k = ?').get(Buffer.from(epochIdBytes), kind, k);
+    return row ? Buffer.from(row.bytes).toString('utf8') : null;
+  }
+
+  /** Every attempt message this node keeps for an epoch: [{ kind, k, text, atMs }], by k. */
+  dkgAttempts(epochIdBytes) {
+    return this.db.prepare('SELECT kind, k, bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? ORDER BY k, kind').all(Buffer.from(epochIdBytes))
+      .map((r) => ({ kind: r.kind, k: Number(r.k), text: Buffer.from(r.bytes).toString('utf8'), atMs: Number(r.at_ms) }));
+  }
+
   /** The signed set this node keeps for an epoch, or null. */
   dkgSignedSet(epochIdBytes) {
     const row = this.db.prepare('SELECT bytes FROM dkg_signed_sets WHERE epoch_id = ?').get(Buffer.from(epochIdBytes));

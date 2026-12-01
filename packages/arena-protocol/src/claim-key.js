@@ -113,10 +113,13 @@ export function claimKeyIsAttested({ roundId, claimPk, signatures, signerNodes, 
 export const SIGNED_ATTESTATION_BYTES = 100 + ATTESTATION_SIGNATURE_BYTES;
 
 /**
- * TWO CLAIM KEYS SIGNED FOR ONE ROUND BY ONE SEAT (kanban #4051, ruling #4050 comment 12366): a seat signs for one claim key per round,
- * and two valid attestations of the same round by the same signer over different keys prove it equivocated - the two-views proof shape
- * (two signed statements, each verifying under the signer's own key, that cannot both be honest). `a` and `b` are { attestation (decoded),
- * signature } or the bytes a seat's GET /claim-key serves. Answers { ok: true, signer, roundId, keys } or { ok: false, why }.
+ * TWO CLAIM KEYS SIGNED FOR ONE ROUND BY ONE SEAT (kanban #4051; CORRECTED by ruling #4055 comment 12407 (6), kanban #4056): a seat may
+ * legitimately sign two keys for one round - across the claim key's numbered attempts, with the ABANDON proof that the earlier one is
+ * dead - and the attestation's bytes carry no attempt number, so two attestations alone cannot tell that from an equivocation. They are
+ * therefore NOT a slashing proof (until the attempt number goes into the attested bytes, a protocol version ruled then). This still checks
+ * the pair - same round, same signer, two keys, both signatures valid - and answers { ok: false, doubleSigned: true, proof: false, ... }
+ * for it; the attempts' own equivocation (a SIGN after an ABANDON of one attempt) is arena-node dkg-attempts.js attemptEquivocation.
+ * `a` and `b` are { attestation (decoded), signature } or the bytes a seat's GET /claim-key serves.
  */
 export function claimKeyEquivocation(a, b, { verify } = {}) {
   if (typeof verify !== 'function') return { ok: false, why: 'checking an equivocation needs a verifier, and none was injected' };
@@ -140,5 +143,6 @@ export function claimKeyEquivocation(a, b, { verify } = {}) {
     try { good = !!verify(s.signature, claimKeyAttestationId(s.attestation), s.attestation.signerNodePubkey); } catch { good = false; }
     if (!good) return { ok: false, why: 'an attestation does not verify under its signer\'s key' };
   }
-  return { ok: true, signer: x.signerNodePubkey, roundId: x.roundId, keys: [x.claimPk, y.claimPk] };
+  return { ok: false, doubleSigned: true, proof: false, signer: x.signerNodePubkey, roundId: x.roundId, keys: [x.claimPk, y.claimPk],
+    why: 'two claim keys signed for one round are no equivocation proof: numbered attempts may sign two with the ABANDON proof (ruling #4055 (6))' };
 }
