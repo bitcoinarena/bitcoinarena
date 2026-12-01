@@ -52,6 +52,7 @@ function committee(kinds) {
     if (u.pathname === '/dkg-attempts') {
       // kanban #4056: a seat on code older than the attempts has no such door
       if (kinds[i] === 'old') return new Response('no such door', { status: 404 });
+      if (method === 'POST') { const a = await d.answerProposal(epoch, String(opts.body)); return a.ok ? new Response(a.text) : new Response(a.why, { status: 409 }); }
       const a = d.attemptsBytes(epoch);
       return a.ok ? new Response(a.text) : new Response(a.why, { status: 409 });
     }

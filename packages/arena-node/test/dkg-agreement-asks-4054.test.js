@@ -47,6 +47,7 @@ function committee(kinds) {
     if (u.pathname === '/dkg-attempts') {
       asks.push({ from, to: i, kind: 'attempts' });
       if (kinds[i] === 'mute') return new Response('no answer', { status: 503 });
+      if (method === 'POST') { const a = await d.answerProposal(epoch, String(opts.body)); return a.ok ? new Response(a.text) : new Response(a.why, { status: 409 }); }
       const a = d.attemptsBytes(epoch);
       return a.ok ? new Response(a.text) : new Response(a.why, { status: 409 });
     }
@@ -71,7 +72,8 @@ test('a stuck committee (3 of 7 never answer, Q of 4) asks each peer once a run,
   const c = committee(['new', 'new', 'new', 'new', 'mute', 'mute', 'mute']);
   for (let i = 0; i < 7; i++) await c.dkgs[i].run(c.nodes, c.peersOf(i), K5);
   c.clock.now += DEADLINE + 1000;
-  for (let i = 0; i < 7; i++) await c.dkgs[i].run(c.nodes, c.peersOf(i), K5);
+  // the three dealt and are gone from here on (a seat whose door is shut but which still runs could propose a Q of 5 and push it)
+  for (let i = 0; i < 4; i++) await c.dkgs[i].run(c.nodes, c.peersOf(i), K5);
   let w = { waitMs: 1000 };
   const before = c.asks.length;
   const waits = [];
