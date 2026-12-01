@@ -29,11 +29,22 @@ const rand = (n) => new Uint8Array(randomBytes(n));
 const curve = { ...feldmanGroup, tweakPoint };
 const FUNDED = { funded: () => true };
 
+// kanban #4056 (ruling #4055): nothing is signed before the DKG deadline - a short one here, and the runs go on past it
+const DEADLINE_MS = 1500;
+const pastDeadline = () => new Promise((r) => setTimeout(r, DEADLINE_MS + 100));
+// each attempt step goes through a peer's GET /dkg-attempts, which a door answers from a copy up to 500 ms old (DOOR_CACHE, kanban #2901)
+async function runsUntilHeld(c, passes = 10) {
+  for (let p = 0; p < passes && !c.nodes.every((node) => node.dkg.signerNodeFor(c.signerNodes).ok); p++) {
+    for (const node of c.nodes) await node.dkg.run(c.signerNodes);
+    await new Promise((r) => setTimeout(r, 600));
+  }
+}
+
 /** `n` daemons, each on its own store and its own port, told about each other. */
 async function daemons(n = SHARES_TOTAL) {
   const nodes = [];
   for (let i = 0; i < n; i++)
-    nodes.push(await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, poolCurve: curve }));
+    nodes.push(await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...FUNDED, poolCurve: curve, dkgTiming: { deadlineMs: DEADLINE_MS } }));
   for (const node of nodes)
     node.dkg.peers = nodes.filter((o) => o !== node).map((o) => `http://127.0.0.1:${o.port}`);
   const signerNodes = nodes.map((x) => x.round.pubkey);
@@ -60,6 +71,8 @@ test('every daemon deals once, keeps one share, and they all name the same key',
     // again, which is harmless: the deal is made once and the contributions
     // are keyed by dealer.
     for (const node of c.nodes) await node.dkg.run(c.signerNodes);
+    await pastDeadline();
+    await runsUntilHeld(c);
 
     const held = c.nodes.map((node) => node.dkg.signerNodeFor(c.signerNodes));
     for (const h of held) assert.equal(h.ok, true, h.why);
@@ -108,6 +121,8 @@ test('five of the seven sign under the key they made, and four do not', async ()
   try {
     for (const node of c.nodes) await node.dkg.run(c.signerNodes);
     for (const node of c.nodes) await node.dkg.run(c.signerNodes);
+    await pastDeadline();
+    await runsUntilHeld(c);
     const held = c.nodes.map((node) => node.dkg.signerNodeFor(c.signerNodes));
     for (const h of held) assert.equal(h.ok, true, h.why);
     const groupPublicKey = held[0].pool.groupPublicKey;
