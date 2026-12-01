@@ -1100,6 +1100,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const SEASON_PEER_ROUNDS_MAX = 25000;
   const SEASON_PEER_ANSWER_BYTES = 48 * 1024 * 1024;
   const SEASON_PEER_READ_MS = 4 * SEASON_PEER_TIMEOUT_MS;
+  // the most ids one GET /season-rounds names (seasonQuery's `list`); a game with more versions is asked in groups (kanban #3702)
+  const SEASON_IDS_PER_ASK = 16;
   // THE NODE'S OPEN MUSIG2 SESSIONS: session id -> its message, tweak and secret nonce, each signed once
   const musigNodeSessions = new Map();
   let fedRecords = null;                       // federation-records.js, set once the roster and the invites are known
@@ -2238,12 +2240,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // the seat counts as not answered, before anything is verified - so one seat costs at most one verify per round it was
           // drawn for (a draw is the contract's, and only a real round's draw names it). The totals are checked before a page is
           // taken. A seat whose later page does not come in time (its own timeout, or the whole-seat limit) keeps what it read.
+          // AT MOST SEASON_IDS_PER_ASK IDS AN ASK (kanban #3702, feedback #466): a seat reads a comma list of at most 16 ids (seasonQuery); a game
+          // with more versions (Up/Down hosts 27) was asked in one list, every seat answered 404 "hosts no game by that name", and the network
+          // board merged this seat's rounds alone - "from 1 of the N nodes asked", every round left out. Each group is read in its own pages
+          // (its own cursor), into one answer of the seat: the same node, the same totals and the same whole-seat limit over all groups
           const list = []; const seen = new Set(); let after = '', bytes = 0, node = null, first = true;
           const whole = AbortSignal.timeout(SEASON_PEER_READ_MS);   // every page of one seat within this, each within its own timeout
+          const groups = []; for (let g = 0; g < ids.length; g += SEASON_IDS_PER_ASK) groups.push(ids.slice(g, g + SEASON_IDS_PER_ASK));
+          let full = false;
+          for (const group of groups) {
+          if (full) break;
+          after = '';   // each group its own cursor; `seen` spans them all (a round handed on in two groups is handed on twice)
           for (;;) {
             let t;
             try {
-              const r = await seasonFetch(`${seats[i]}/season-rounds?game=${ids.join(',')}&days=${days}&page=1&after=${after}`, { signal: AbortSignal.any([whole, AbortSignal.timeout(SEASON_PEER_TIMEOUT_MS)]) });
+              const r = await seasonFetch(`${seats[i]}/season-rounds?game=${group.join(',')}&days=${days}&page=1&after=${after}`, { signal: AbortSignal.any([whole, AbortSignal.timeout(SEASON_PEER_TIMEOUT_MS)]) });
               if (!r.ok) throw new Error(`${r.status}`);
               t = await textUpTo(r, PEER_LISTING_BYTES);
             } catch (e) {
@@ -2265,13 +2276,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               if (sigs !== undefined && (!Array.isArray(sigs) || sigs.length > 1
                 || (sigs.length === 1 && (!node || !sigs[0] || String(sigs[0].node || '').toLowerCase() !== node)))) throw new Error('a signature that is not the seat\'s own');
             }
-            if (bytes + t.length > SEASON_PEER_ANSWER_BYTES) break;
+            if (bytes + t.length > SEASON_PEER_ANSWER_BYTES) { full = true; break; }
             bytes += t.length;
             list.push(...j.rounds.slice(0, SEASON_PEER_ROUNDS_MAX - list.length));
             const nx = typeof j.next === 'string' ? j.next.toLowerCase() : null;
             // a page that is the last, or a cursor that does not rise (a loop), or the totals reached: what was read is the answer
-            if (!nx || !/^[0-9a-f]{64}$/.test(nx) || nx <= after || list.length >= SEASON_PEER_ROUNDS_MAX || bytes >= SEASON_PEER_ANSWER_BYTES) break;
+            if (list.length >= SEASON_PEER_ROUNDS_MAX || bytes >= SEASON_PEER_ANSWER_BYTES) { full = true; break; }
+            if (!nx || !/^[0-9a-f]{64}$/.test(nx) || nx <= after) break;
             after = nx;
+          }
           }
           answers[i] = { seat: seats[i], node, rounds: seasonRoundsFromJson(list) };
         } catch { /* missing: no answer in time, or none that reads */ }
