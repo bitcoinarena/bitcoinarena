@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #4019 (ruling 12447 (2), follow-up of #3944), the 1.9 port: a seat's automatic update takes only a family's HEAD, at most once per
+// family per hour; GET /games lists per family the newest 4 versions held and every older one still in use (#3706), the rest held and
+// answered by ?family=; nothing is deleted. (Part (1) arrives with protocol 40 and is 2.0's.) TEST keys only.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, writeFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { openStore } from '../src/store.js';
+import { serve } from '../src/server.js';
+import { ownerSecretFromSeed, signOwnerRequest } from '../src/owner.js';
+import { signManifest } from '../../arena-donor/src/manifest-sign.js';
+import { testDevKey, testDonationSet } from './plugins/sign.js';
+import { RESULT_TYPE, PAYOUT_RULE, NO_PARENT, gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { donationSetId } from '../../arena-protocol/src/donation.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
+
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+const dir0 = mkdtempSync(join(tmpdir(), 'games-family-4019-'));
+const SRC = `export const DECIDE = { name: 'fam', decide(moves) { const out = {}; const best = Math.max(...moves.map((m) => m.move));
+  const winners = moves.filter((m) => m.move === best).length; for (const m of moves) out[m.key] = winners === moves.length ? 'DRAW' : m.move === best ? 'WIN' : 'LOSS'; return out; } };\n`;
+const FILE = join(dir0, 'decide-fam.mjs'); writeFileSync(FILE, SRC);
+const HASH = sha(Buffer.from(SRC)), CFG = '33'.repeat(32);
+const DEV = testDevKey('games family 4019');
+const SET = testDonationSet('games family 4019');
+const bodyOf = (version, parent) => ({ gameName: 'famgame', version, parentManifestId: parent, resultType: RESULT_TYPE.HEAD_TO_HEAD,
+  cores: [{ hash: Buffer.from(HASH, 'hex'), configs: [Buffer.from(CFG, 'hex')] }], runTicksMax: 0, roundPeriodMs: 0n, payoutRule: PAYOUT_RULE.RANK_CURVE,
+  rankNumerator: 3, rankDenominator: 4, minScore: 2, clients: [], gameDonationSetId: donationSetId(SET), players: 2, moveCount: 3,
+  revealWindowMs: 60000n, gameDevPubkey: DEV.pubkey });
+// a family v1..vN, each a plugin a seat hosts with its chain
+function family(n) {
+  const out = [];
+  let parent = NO_PARENT;
+  for (let v = 1; v <= n; v++) {
+    const manifest = signManifest(bodyOf(v, parent), DEV);
+    out.push({ name: 'famgame', manifest, gameId: gameIdOf(manifest), donationSet: SET, clientUrls: [], ancestors: out.map((x) => x.manifest),
+      cores: new Map([[HASH, { name: 'fam', hash: HASH, url: pathToFileURL(FILE).href, configs: new Map([[CFG, {}]]) }]]) });
+    parent = out[out.length - 1].gameId;
+  }
+  return out;
+}
+
+async function seat(plugins, extra = {}) { return serve(openStore(), { plugins, port: 0, ...extra }); }
+const listed = async (base, q = '') => (await (await fetch(`${base}/games${q}`)).json()).games.filter((g) => g.name === 'famgame').map((g) => g.version).sort((a, b) => a - b);
+
+test('(2) with 130 versions of one family offered, a seat takes the head once, lists 4, and a second head inside the hour waits; nothing is removed', { timeout: 170000 }, async () => {
+  const fam = family(131);
+  const c = await seat(fam.slice(0, 130));        // the source: v1..v130
+  const d = await seat(fam.slice(0, 131));        // later: v131 appears
+  const C = `http://127.0.0.1:${c.port}`, D = `http://127.0.0.1:${d.port}`;
+  const dir = mkdtempSync(join(tmpdir(), 'games-family-4019-b-'));
+  const secret = ownerSecretFromSeed(new Uint8Array(32).fill(41));
+  const rec = { pubkey: toHex(schnorr.getPublicKey(secret)), claimedAtMs: 1 };
+  process.env.ARENA_AUTO_UPDATE_MS = '300';
+  const b = await seat([fam[0]], { pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
+  delete process.env.ARENA_AUTO_UPDATE_MS;
+  try {
+    const B = `http://127.0.0.1:${b.port}`;
+    const onC = await listed(C);
+    console.log('  source lists', JSON.stringify(onC));
+    assert.deepEqual(onC, [127, 128, 129, 130], 'the source lists the newest 4 of its 130');
+    assert.equal((await listed(C, `?family=${toHex(DEV.pubkey)}&name=famgame`)).length, 130, '?family= answers all it holds');
+    const node = (await (await fetch(`${B}/owner`)).json()).node;
+    const req = (action, args) => signOwnerRequest({ node, action, args, secret, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) });
+    const settings = async (sources) => assert.equal((await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources })) })).status, 200);
+    await settings([C]);
+    let onB = [];
+    for (let i = 0; i < 150 && !onB.includes(130); i++) { await new Promise((ok) => setTimeout(ok, 200)); onB = await listed(B); }
+    await new Promise((ok) => setTimeout(ok, 1500));   // more sweeps: nothing in between is taken
+    onB = await listed(B, `?family=${toHex(DEV.pubkey)}&name=famgame`);
+    console.log('  seat B holds', JSON.stringify(onB));
+    assert.deepEqual(onB, [1, 130], 'the head is taken once over the 128 versions in between, none of which is taken');
+    // a newer head inside the hour waits for the next take
+    await settings([D]);
+    await new Promise((ok) => setTimeout(ok, 2500));
+    onB = await listed(B, `?family=${toHex(DEV.pubkey)}&name=famgame`);
+    assert.deepEqual(onB, [1, 130], 'v131 inside the hour waits');
+    assert.deepEqual(readdirSync(dir).filter((x) => x.startsWith('.removed')), [], 'nothing under the package store is removed');
+    assert.ok(readdirSync(dir).includes(toHex(fam[129].gameId)), 'the head is kept on disk');
+  } finally { await b.close(); await c.close(); await d.close(); }
+});
+
+test('(2) GET /games: a version with an open round stays listed although it is the 9th newest; ?family= answers all held', { timeout: 60000 }, async () => {
+  const fam = family(9);
+  const db = openStore();
+  // an open round of v1 (the 9th newest), as the store keeps it: its contract names the game at byte 36
+  const contract = Buffer.concat([Buffer.from([1, 0, 1]), Buffer.alloc(32, 7), Buffer.from(toHex(fam[0].gameId), 'hex'), Buffer.alloc(64)]);
+  const cols = db.prepare('PRAGMA table_info(rounds)').all(), row = { round_id: Buffer.alloc(32, 9), contract, state: 0, opened_ms: Date.now(), closed_ms: null };
+  for (const c of cols) if (!(c.name in row) && c.notnull && c.dflt_value === null) row[c.name] = /INT/i.test(c.type) ? 0 : /BLOB/i.test(c.type) ? Buffer.alloc(1) : 'x';
+  const k = Object.keys(row); db.prepare(`INSERT INTO rounds (${k.join(', ')}) VALUES (${k.map(() => '?').join(', ')})`).run(...k.map((x) => row[x]));
+  const s = await serve(db, { plugins: fam, port: 0 });
+  const s2 = await seat(fam);
+  try {
+    const A = `http://127.0.0.1:${s.port}`, A2 = `http://127.0.0.1:${s2.port}`;
+    assert.deepEqual(await listed(A), [1, 6, 7, 8, 9], 'the newest 4 and the 9th newest with its open round');
+    assert.deepEqual(await listed(A2), [6, 7, 8, 9], 'without a round: the newest 4');
+    assert.deepEqual(await listed(A, `?family=${toHex(DEV.pubkey)}&name=famgame`), [1, 2, 3, 4, 5, 6, 7, 8, 9], '?family= answers all held');
+    assert.equal((await fetch(`${A}/games?family=xyz&name=famgame`)).status, 400);
+  } finally { await s.close(); await s2.close(); }
+});
