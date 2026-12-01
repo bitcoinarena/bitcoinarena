@@ -2051,7 +2051,11 @@ export class Verifier {
           const key = hex(r.nodePubkey);
           if (tried.has(key)) continue;
           tried.add(key);
-          if (this.round.hasResult(roundIdBytes, entryIdBytes, r.nodePubkey)) continue;
+          // A KEY WHOSE RESULT IS HELD costs nothing more - unless the record is a DIFFERENT result about the same transcript (kanban #3919):
+          // #1634's skip of every held key dropped a signer's second result before #storePeerResult could file it (5A.3 row 1, kanban #986),
+          // so no TWO_RESULTS proof ever formed. Comparing ids and transcript hashes costs no signature; only such a record goes on to the checks
+          const had = this.round.heldResult(roundIdBytes, entryIdBytes, r.nodePubkey);
+          if (had && !this.#mayBeSecond(had, r)) continue;
           // THE CHEAP CHECKS FIRST, THEN THE TIE (kanban #2072, #1489 v1-refute-32-s4): round, player, committee key and
           // signature are checked here before a record may cost a peer ask, as signersNaming does - every peer result tied to
           // this entry, whatever this seat holds of the player's other entries (kanban #1918)
@@ -2898,6 +2902,12 @@ export class Verifier {
   }
 
   /** A checked peer result stored under this entry (#gather stores it only once it is tied to the entry, kanban #1802, #2072). */
+  /** Whether a peer's record `r` (decoded) may be a signer's second result beside the one held, `had`: another id, the same transcript. */
+  #mayBeSecond(had, r) {
+    if (hex(had.resultId) === hex(resultId(r))) return false;
+    try { return hex(decodePlayerResult(splitSignedResult(had.bytes).body).transcriptHash) === hex(r.transcriptHash); } catch { return false; }
+  }
+
   #storePeerResult(roundIdBytes, entryIdBytes, { result, id, record }) {
     const kept = this.round.putResult(roundIdBytes, entryIdBytes, result.nodePubkey, id, record) === 1;
     if (!kept) this.#noteSecondResult(roundIdBytes, entryIdBytes, result, id, record);   // 5A.3 row 1, kanban #986
