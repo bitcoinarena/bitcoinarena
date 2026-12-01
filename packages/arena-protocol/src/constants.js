@@ -25,7 +25,9 @@ export const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+// 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
+// copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
 // 40 runs it too (cumulative), until market_kind (#1425) fixes the kind in the round contract. Written only once every seat lists it.
 
@@ -275,6 +277,26 @@ export const KIND_BY_CERTIFICATE_VERSION = 38;
 export const kindByCertificate = (v) => Number.isInteger(v) && v >= KIND_BY_CERTIFICATE_VERSION;
 /** Whether a market round of protocol version `v` is a pool once it holds a backed plain pick, orders or not (kanban #3854). */
 export const poolsFirst = (v) => Number.isInteger(v) && v >= POOL_FIRST_VERSION;
+/**
+ * 2026.0.39 - A RUN IS TIMED BY THE ROUND CLOCK FROM ITS JOIN TICK (RULED 2026-11-25, kanban #3704 (b), audit #3680). Tick t of an entry is due
+ * at start_time + t x tick_ms (t >= join_tick); the start window's origin and the door's walk-away are start_time + join_tick x tick_ms, never
+ * the moment a seat saw the stake held (#2826 / #3568 timed it from there: a late-join entry locking 44 s after the start played ~49 s behind
+ * the round and was receipted). A mark more than MARK_LAG_TICKS plus the start deadline behind that clock is not receipted, in free rounds
+ * too; a stake a seat sees held only after join_tick + start_deadline on the round clock makes the entry ENTRY_VOID there. It changes which
+ * marks seats receipt, so rounds below 39 keep today's rules byte for byte; the round creators write 39 only once every seat (and the page)
+ * runs a build that lists it.
+ */
+export const ROUND_CLOCK_VERSION = 39;
+/** Whether a round of protocol version `v` times its runs by the round clock from the join tick (kanban #3704). */
+export const timesByRoundClock = (v) => Number.isInteger(v) && v >= ROUND_CLOCK_VERSION;
+/**
+ * 2026.0.39 - §13D COPIED RUN (spec ruling kanban #3615, 2026-11-24; #3612): in a shared-world round an entry that joined later and replays an
+ * earlier joiner's inputs (relative to each join tick, its first 32 input changes the same: #3663) is signed FORFEIT, score 0
+ * (copied-run.js). Only a round written at 39 or later with a shared-world config; every round below closes byte for byte as before. An entry
+ * into such a round names the rule's hash (contracts.js `copiedRunRule`). The round creators write 39 only once every seat of the network
+ * runs a build that lists it, as for 38.
+ */
+export const COPIED_RUN_VERSION = 39;
 /**
  * 2026.0.2 - A ROUND CONTRACT THAT DOES NOT NAME ITS DRAW (RULED 2026-10-13, path 1: "The contract stops
  * naming the draw. The node list leaves the hashed contract bytes. Seats and the page work out who serves from the census

@@ -17,8 +17,9 @@ test('#3897: 2.0 speaks 33, 34, 35 and 36 (the rollout plan of the 2.0 release)'
   assert.equal(speaksVersion(37), true);
   // 38 joined with kanban #3948 (the kind fixed by the first certified order batch, 1.9's number): spoken, written only with its rollout
   assert.equal(speaksVersion(38), true);
-  assert.equal(speaksVersion(39), false);
-  assert.deepEqual([...SUPPORTED_PROTOCOL_VERSIONS].sort((a, b) => a - b).slice(-7), [33, 34, 35, 36, 37, 38, 40]);   // 40: kanban #3921
+  // 39 joined with kanban #3680 and #3612 (the round clock, the copied run; 1.9's number): spoken, written only with its rollout
+  assert.equal(speaksVersion(39), true);
+  assert.deepEqual([...SUPPORTED_PROTOCOL_VERSIONS].sort((a, b) => a - b).slice(-8), [33, 34, 35, 36, 37, 38, 39, 40]);   // 40: kanban #3921
 });
 
 test('#3897: each version gates on the round\'s own version (#3743 #3762 #3800 at 34, #3854 at 35)', () => {

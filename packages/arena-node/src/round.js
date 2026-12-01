@@ -22,12 +22,13 @@ import { LATE_JOIN_LAST_ENTRY_MS, entryItemDigest } from '../../arena-protocol/s
 /** How long after a round's entry close an entry new to a seat is still taken (kanban #1216). */
 export const ENTRY_CLOSE_GRACE_MS = 15000n;
 import { LATE_JOIN_MS } from '../../arena-protocol/src/series.js';
-import { ticksForMs } from '../../arena-protocol/src/tick.js';
+import { ticksForMs, msForTicks } from '../../arena-protocol/src/tick.js';
 // kanban #2826: how far (2 price sample periods of 5 s) a live mark may lag this seat's clock for its run and still be receipted
 export const MARK_LAG_TICKS = 600;
 import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
 import { worldSecretFits } from '../../arena-protocol/src/seed.js';
-import { encodeTranscript, transcriptHash, checkTranscript, GENESIS } from '../../arena-protocol/src/transcript.js';
+import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunOf, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612
+import { encodeTranscript, decodeTranscript, transcriptHash, checkTranscript, GENESIS, flatten } from '../../arena-protocol/src/transcript.js';
 import {
   decodeCheckpoint, checkpointId, NO_PREVIOUS, splitSigned, encodeCheckpoint, joinSigned,
 } from '../../arena-protocol/src/checkpoint.js';
@@ -39,7 +40,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds } from '../../arena-protocol/src/entry-proof.js';
-import { namesNoDraw, mediansPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -851,6 +852,14 @@ export class Round {
     // which configs share one world is the round's game's to say
     { const game = pluginForRound(asks, this.plugins);
       const fits = worldSecretFits(asks, contract.worldSecret, game.ok ? [...game.plugin.sharedWorld] : []); if (!fits.ok) throw new Error(fits.why);
+      // AND THE COPIED-RUN RULE, ACCEPTED BEFORE STAKING (§13D, kanban #3615/#3612): an entry into a round written at protocol 39 or later
+      // with a shared-world config names the rule's hash (as §13B binds equivocation_rule_hash); an entry into any other round names none,
+      // so every entry keeps one encoding and a rule a round does not run is never signed for.
+      { const governs = copiedRunApplies(asks, game.ok ? [...game.plugin.sharedWorld] : []);
+        const named = contract.copiedRunRule instanceof Uint8Array;
+        if (governs && !(named && Buffer.from(contract.copiedRunRule).equals(Buffer.from(COPIED_RUN_RULE_HASH))))
+          throw new Error(`that round is a shared world at protocol ${asks.protocolVersion}: its entry names the copied-run rule (§13D) by its hash, and that one ${named ? 'names another' : 'names none'}`);
+        if (!governs && named) throw new Error('that entry names the copied-run rule (§13D), and its round does not run it: only a shared-world round of protocol 39 or later does'); }
       // THE PICK (§0A.7a): an entry into an attested round backs one of its game's outcomes, by index; an entry
       // into a replayed round backs none - its result is its run
       const picked = contract.pick !== undefined && contract.pick !== null;
@@ -1810,7 +1819,21 @@ export class Round {
     // origin, §15: max(joinTick, the tick the player had reached)). The stricter of the two clocks decides. An honest client's ticks
     // run with the round's time from its join (the start window counts on that), so a slow first mark is a later tick, not a lag; an
     // entry with no stake seen here (a free round) keeps the first-mark clock alone.
-    if (round.state === OPEN && head.tick !== null) {
+    // FROM 2026.0.39 (RULED 2026-11-25, kanban #3704, audit #3680): ONE CLOCK, THE ROUND'S. Tick t is due at start_time + t x tick_ms; a mark
+    // more than MARK_LAG_TICKS plus the start deadline behind it is not receipted - staked or free - and an entry whose stake this seat saw
+    // only after its start deadline is ENTRY_VOID here and receipts nothing. Rounds below 39 keep the two clocks below.
+    let rcNow = null; try { rcNow = decodeRoundContract(new Uint8Array(round.contract)); } catch { rcNow = null; }
+    if (rcNow && timesByRoundClock(rcNow.protocolVersion)) {
+      if (this.#lateStakeVoid(c.entryId))
+        throw new Error('this signer node holds the entry ENTRY_VOID: its stake was seen held only after its start deadline on the round clock (2026.0.39)');
+      if (round.state === OPEN) {
+        const since = BigInt(this.now()) - rcNow.startTimeMs;
+        const behind = since > 0n ? Number(ticksForMs(since).ticks) - c.tick : 0;
+        const bound = MARK_LAG_TICKS + startDeadlineOf(rcNow);
+        if (behind > bound)
+          throw new Error(`the mark at tick ${c.tick} is ${behind} ticks behind the round's clock (more than ${MARK_LAG_TICKS} + the start deadline, ${bound}): not receipted here`);
+      }
+    } else if (round.state === OPEN && head.tick !== null) {
       const now = BigInt(this.now());
       const behindSince = (fromMs, fromTick) => {
         const since = now - BigInt(fromMs);
@@ -1929,6 +1952,46 @@ export class Round {
     if (!ok.ok)
       throw new Error(`the stored transcript is broken at ${ok.in} ${ok.at}: ${ok.why}`);
     return { bytes: encodeTranscript(t), hash: transcriptHash(t), ticks: ok.ticks };
+  }
+
+  /**
+   * §13D COPIED RUN (kanban #3615, RULED 2026-11-24; #3612): the earlier entry this entry's run copies, `{ of (hex), words, why }`, or null.
+   * Only on a round the rule governs (protocol 39 or later, a shared-world config: copied-run.js copiedRunApplies) - null on every other,
+   * so those close, re-run and settle byte for byte as before. Read over the canonical transcripts this seat holds (§13C): this entry's
+   * (`canonical` when the caller has it) and each earlier-joined entry's; an entry with none here is not compared. The close and the re-run
+   * (verify.js), the objection door (server.js) and the settlement (settlement.js: never back to the copier) ask this one function.
+   */
+  copiedRun(roundIdBytes, entryIdBytes, canonical = null) {
+    const row = this.get(roundIdBytes);
+    if (!row) return null;
+    const contract = decodeRoundContract(new Uint8Array(row.contract));
+    const found = pluginForRound(contract, this.plugins);
+    if (!found.ok || !found.plugin || !copiedRunApplies(contract, [...(found.plugin.sharedWorld || [])])) return null;
+    const entries = this.entriesOf(roundIdBytes);
+    const me = entries.find((e) => toHex(e.entryId) === toHex(entryIdBytes));
+    if (!me) return null;
+    if (!this.copiedRuns) this.copiedRuns = new Map();
+    const runOfEntry = (e, given) => {
+      let t = given;
+      try { if (!t) t = this.canonicalTranscript(roundIdBytes, e.entryId); } catch { return null; }
+      const key = `${toHex(roundIdBytes)}:${toHex(e.entryId)}:${toHex(t.hash)}`;
+      let run = this.copiedRuns.get(key);
+      if (!run) {
+        try { run = runInputs(e.entry.joinTick, flatten(decodeTranscript(t.bytes))); } catch { return null; }
+        this.copiedRuns.set(key, run);
+        if (this.copiedRuns.size > 256) this.copiedRuns.delete(this.copiedRuns.keys().next().value);
+      }
+      return run;
+    };
+    const mine = runOfEntry(me, canonical);
+    if (!mine) return null;
+    const others = [];
+    for (const e of entries) {
+      if (toHex(e.entryId) === toHex(entryIdBytes) || !(e.entry.joinTick < me.entry.joinTick)) continue;
+      const run = runOfEntry(e, null);
+      if (run) others.push({ entryId: toHex(e.entryId), run });
+    }
+    return copiedRunOf(mine, others);
   }
 
   /**
@@ -2709,6 +2772,8 @@ export class Round {
    * join tick IS when it can drive: those keep the old origin exactly.
    */
   startWindowOrigin(entryIdBytes, joined, contract) {
+    // FROM 2026.0.39 THE ROUND CLOCK AT THE JOIN TICK, never the stake-seen tick (RULED 2026-11-25, kanban #3704, #3680)
+    if (contract && timesByRoundClock(contract.protocolVersion)) return { originTick: joined.joinTick, originName: 'join' };
     const reached = this.stakeSeenTick(entryIdBytes);
     if (reached === null) return { originTick: joined.joinTick, originName: 'join' };
     // never before the join: a stake cannot be held before the entry that names it
@@ -2737,6 +2802,34 @@ export class Round {
     } catch { reached = 0; }
     this.db.prepare('INSERT OR IGNORE INTO stake_seen_tick (entry_id, tick, seen_ms) VALUES (?, ?, ?)')
       .run(Buffer.from(entryId), reached, this.now());
+    this.#lateStakeVoid(entryId);
+  }
+
+  /**
+   * A STAKE SEEN HELD ONLY AFTER THE ENTRY'S START DEADLINE ON THE ROUND CLOCK IS ENTRY_VOID HERE (2026.0.39, RULED 2026-11-25, kanban #3704,
+   * audit #3680): the deadline is start_time + (join_tick + start_deadline) x tick_ms; the seat's stake-seen time is the one stake_seen holds.
+   * The run does not play behind everybody; the stake goes back by forfeit or expiry (§23.2). Only a staked round whose entries play marks
+   * (a head-to-head or attested round has no start deadline), only from version 39. Answers whether it is that Void.
+   */
+  #lateStakeVoid(entryIdBytes) {
+    try {
+      const e = this.db.prepare('SELECT round_id, contract FROM entries WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+      const seen = this.stakeSeen(entryIdBytes);
+      if (!e || !seen) return false;
+      const roundId = new Uint8Array(e.round_id);
+      const row = this.get(roundId);
+      if (!row) return false;
+      const rc = decodeRoundContract(new Uint8Array(row.contract));
+      if (!timesByRoundClock(rc.protocolVersion) || !(rc.stakeMsat > 0n) || this.#neverReceipted(roundId)) return false;
+      const joinTick = decodeEntryContract(new Uint8Array(e.contract)).joinTick;
+      const deadlineMs = rc.startTimeMs + msForTicks(Number(joinTick) + startDeadlineOf(rc)).ms;
+      if (BigInt(seen.seenMs) <= deadlineMs) return false;
+      if (!this.entryVoid(entryIdBytes)) {
+        this.putEntryVoid({ entryId: Buffer.from(entryIdBytes), roundId: Buffer.from(roundId), firstMark: new Uint8Array(0), evidenceKind: 'late-stake',
+          why: `the stake was seen held here at ${seen.seenMs}, after the entry's start deadline ${deadlineMs} on the round clock (2026.0.39)` });
+      }
+      return true;
+    } catch { return false; }
   }
 
   /** The tick the player had reached when this node saw the stake held, or null if it never did. */
