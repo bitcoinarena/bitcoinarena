@@ -196,7 +196,9 @@ test('the merge runs four wallets at a time with short waits, and an order waits
   const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   assert.match(page, /MERGE_AT_ONCE = 4, MERGE_OPEN_MS = 10000, MERGE_LOCK_MS = 8000, MERGE_RECEIVE_MS = 20000/);
   assert.match(page, /Array\.from\(\{ length: Math\.min\(MERGE_AT_ONCE, mergeQueue\.length\) \}/);
-  assert.match(page, /ARENA_MERGE_NOW\(plan\.mergeFirst, 12000,/);
+  // the join's merge-first step asks the merge forced, 35 s (e7d9ba712, measured from the reports UI 759: a 12 s ask left a wallet that opened
+  // in 1.3 s later barred and the join refused)
+  assert.match(page, /ARENA_MERGE_NOW\(plan\.mergeFirst, 35000, \{[^\n]*force: true \}\)/);
   assert.doesNotMatch(page, /did not open in 30 s/);
 });
 

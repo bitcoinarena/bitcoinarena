@@ -61,7 +61,8 @@ test('the join refuses on "donation set in force" at its donation-set step, befo
   assert.ok(step > 0 && lock > step, 'the join has no donation-set step ahead of its lock');
   assert.ok(refusal > step && refusal < lock, 'no refusal on "donation set in force" between the donation-set step and the lock');
   const branch = PAGE.slice(refusal, PAGE.indexOf('else { window.ARENA_DONATION_SET_WHY', refusal));
-  assert.match(branch, /window\.ARENA_JOIN_REFUSED = 'the signer nodes refuse this round: '/);
+  // "seat", never "signer node", in player copy (kanban #3538, the owner 2026-11-24)
+  assert.match(branch, /window\.ARENA_JOIN_REFUSED = 'the seats refuse this round: '/);
   assert.match(branch, /return;/);
 });
 
