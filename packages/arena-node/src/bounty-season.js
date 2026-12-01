@@ -192,10 +192,16 @@ export function openBountySeason(path = ':memory:', { lastSeason = null, startMs
     INSERT OR IGNORE INTO key_accounts (pubkey, platform, user_id) SELECT pubkey, platform, user_id FROM links;
     INSERT OR IGNORE INTO key_accounts (pubkey, platform, user_id) SELECT pubkey, platform, user_id FROM checks;
     INSERT OR IGNORE INTO key_accounts (pubkey, platform, user_id) SELECT c.pubkey, u.platform, u.user_id FROM link_code_uses u JOIN link_codes c ON c.code = u.code WHERE u.user_id IS NOT NULL;
-    CREATE TRIGGER IF NOT EXISTS key_accounts_add AFTER INSERT ON links BEGIN
-      INSERT OR IGNORE INTO key_accounts (pubkey, platform, user_id) VALUES (new.pubkey, new.platform, new.user_id); END;
-    CREATE TRIGGER IF NOT EXISTS key_accounts_move AFTER UPDATE OF pubkey, user_id ON links BEGIN
-      INSERT OR IGNORE INTO key_accounts (pubkey, platform, user_id) VALUES (new.pubkey, new.platform, new.user_id); END;`);
+    DROP TRIGGER IF EXISTS key_accounts_add; DROP TRIGGER IF EXISTS key_accounts_move;
+    CREATE TRIGGER key_accounts_add AFTER INSERT ON links BEGIN
+      INSERT INTO key_accounts (pubkey, platform, user_id) SELECT new.pubkey, new.platform, new.user_id
+        WHERE NOT EXISTS (SELECT 1 FROM key_accounts WHERE pubkey = new.pubkey AND platform = new.platform AND user_id = new.user_id); END;
+    CREATE TRIGGER key_accounts_move AFTER UPDATE OF pubkey, user_id ON links BEGIN
+      INSERT INTO key_accounts (pubkey, platform, user_id) SELECT new.pubkey, new.platform, new.user_id
+        WHERE NOT EXISTS (SELECT 1 FROM key_accounts WHERE pubkey = new.pubkey AND platform = new.platform AND user_id = new.user_id); END;`);
+  // NO CONFLICT IN THE TRIGGER (as link_names, kanban #2645; #3919): redeem's upsert ON CONFLICT DO UPDATE overrides a trigger's OR IGNORE, so the
+  // same account linked again to the same key threw "UNIQUE constraint failed: key_accounts..."; a store opened before keeps its old triggers, so
+  // both are dropped and made again
   const accountsOf = db.prepare('SELECT user_id FROM key_accounts WHERE pubkey = ? AND platform = ?');
 
   /** A ONE-TIME LINK CODE for a reporter's key (signed in with it): 24 hours, used once, at most LINK_CODES_OPEN_MOST open at a time. */
