@@ -193,7 +193,9 @@ test('Move: all of federation X by default, or an amount; never more than X can 
 test('a swap\'s two legs try each one\'s own federation\'s seated gateways before its list', async () => {
   const { useSeatedGateways, noteClientFederation } = await import('../src/page-lock.js');
   const FROM = 'a1'.repeat(32), TO = 'b2'.repeat(32);
-  useSeatedGateways(async (fid) => (fid === TO ? ['https://seat-to'] : fid === FROM ? ['https://seat-from'] : []));
+  // kanban #3183 (4ed19ce4c): a gateway is seated only where two seats' answers name it - each federation's two seats name its own
+  const two = (l) => ({ answers: [l, l] });
+  useSeatedGateways(async (fid) => (fid === TO ? two(['https://seat-to']) : fid === FROM ? two(['https://seat-from']) : two([])));
   try {
     // kanban #3029: a seated gateway is one its federation lists (the lock client's gateways()), so each federation's list names its seat
     const to = wallet(0n, { base: 0, ppm: 0 }), from = wallet(500000n, { base: 0, ppm: 0 });
