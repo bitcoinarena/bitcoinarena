@@ -161,6 +161,13 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
     assumeAssigned(d.round, rid, c.nodes);
   }
   for (let pass = 0; pass < 2; pass++) for (const d of nodes) await d.dkg.run(c.nodes);
+  // kanban #4056 (ruling #4055): nothing is signed before the DKG deadline, the round's seating close + 30 s - for a round seated ahead
+  // (a market seats 120 s before its window) the fixtures' clock skips to it, and the members run again
+  if (!nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
+    const at = Math.max(0, ...nodes.map((d) => d.dkg.deadlineAt(c.nodes) || 0));
+    if (at > testNow()) skipTo(at + 1);
+    for (let pass = 0; pass < 4 && !nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok); pass++) for (const d of nodes) await d.dkg.run(c.nodes);
+  }
   const held = a.dkg.signerNodeFor(c.nodes);
   assert.equal(held.ok, true, held.why);
   // THE ROUND'S OWN BEACON (RULED 2026-09-25): the block of the bonded chain the node replays from - the players seed their
