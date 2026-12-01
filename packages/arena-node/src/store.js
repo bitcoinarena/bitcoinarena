@@ -645,6 +645,18 @@ export function openStore(path = ':memory:') {
       at_ms      INTEGER NOT NULL
     );
 
+    -- THIS NODE'S OWN MESSAGES OF THE CLAIM KEY'S NUMBERED ATTEMPTS (kanban #4056, ruling #4055 comment 12407): its proposal,
+    -- its SIGN and its ABANDON of each attempt (kind, k), and 'formed' for the attempt its share was kept from. Written once
+    -- each - INSERT OR IGNORE - so a restart can never sign attempt k after ABANDON(k), nor two proposals of one attempt.
+    CREATE TABLE IF NOT EXISTS dkg_attempts (
+      epoch_id   BLOB NOT NULL,
+      kind       TEXT NOT NULL,
+      k          INTEGER NOT NULL,
+      bytes      BLOB NOT NULL,
+      at_ms      INTEGER NOT NULL,
+      PRIMARY KEY (epoch_id, kind, k)
+    );
+
     -- Sparse, because a liquidation is rare, and keyed the same way so a
     -- repeat cannot double a strike.
     CREATE TABLE IF NOT EXISTS liquidations (
