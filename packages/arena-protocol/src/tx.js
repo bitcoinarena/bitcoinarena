@@ -69,6 +69,33 @@ function readSlice(bytes, at, what) {
   return { bytes: bytes.subarray(next, end), next: end };
 }
 
+// ONE PARSE PER RAW TRANSACTION, SHARED BY EVERY READER OF THE SAME BLOCKS (kanban #4063, measured 2026-12-02 on a live seat's chain: the
+// census of one height parsed every transaction of its ~8,300-block view again in newestUpdates, and a posted series derives seven such
+// censuses - 115 s of processor a posting on a Beelink seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
+// block); the same bytes parse to the same transaction, so a kept parse is the parse. Nothing writes a parse or its raw in place.
+const PARSED_KEPT = new WeakMap();
+export function parseTransactionKept(raw) {
+  if (!(raw instanceof Uint8Array)) return parseTransaction(raw);
+  let tx = PARSED_KEPT.get(raw);
+  if (!tx) { tx = parseTransaction(raw); PARSED_KEPT.set(raw, tx); }
+  return tx;
+}
+
+// AN ANSWER ABOUT ONE BLOCK'S TRANSACTIONS, KEPT WITH ITS LIST (kanban #4063): a pure reading of a block's transactions (its merkle root, the
+// bonds it pays the marker for, the advertisement updates it carries) is read once per list object, under a name (`slot`). Kept only while the
+// list holds the very raws it was read from (same length, each the same object), so a list changed in place is read again.
+const BLOCK_KEPT = new WeakMap();
+export function keptForBlock(transactions, slot, compute) {
+  if (!Array.isArray(transactions)) return compute();
+  let k = BLOCK_KEPT.get(transactions);
+  if (!k || k.raws.length !== transactions.length || k.raws.some((r, i) => r !== transactions[i])) {
+    k = { raws: transactions.slice(), slots: new Map() };
+    BLOCK_KEPT.set(transactions, k);
+  }
+  if (!k.slots.has(slot)) k.slots.set(slot, compute());
+  return k.slots.get(slot);
+}
+
 /**
  * Parses a transaction and computes its txid.
  *
