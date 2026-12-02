@@ -103,6 +103,22 @@ test('#4064 a host that fails at connect cools down, doubling; a connection that
   await assert.rejects(d.dial({ host: 'down.test', port }), { code: 'EARENA_DIAL_COOLING' });
 });
 
+test('#4064 review: dials in flight when a cool-down begins do not lengthen it - one blip under a burst is the first step, not the longest', async () => {
+  const port = await closedPort();
+  const d = createPeerDialer({ proxies: 'off', lookup: lookupLocal(), log: () => {}, limits: { hostPerSecond: 100, coolAfter: 3, coolFirstMs: 300, coolMostMs: 60000, reportMs: 0 } });
+  // 16 dials at once, all refused: before the fix each failure past the third doubled the cool-down (300 ms x 2^13 -> the 60 s ceiling)
+  const res = await Promise.allSettled(Array.from({ length: 16 }, () => d.dial({ host: 'blip.test', port })));
+  assert.equal(res.filter((r) => r.status === 'rejected' && r.reason.code === 'ECONNREFUSED').length, 16);
+  const left = d.status().throttled[0].coolUntilMs - Date.now();
+  assert.ok(left > 0 && left <= 300, `cooling ${left} ms, the first step of 300 ms`);
+  assert.equal(d.status().throttled[0].fails, 16, 'every failure is counted');
+  await sleep(330);
+  // the next failure after the cool-down passed is the next step: twice as long
+  await assert.rejects(d.dial({ host: 'blip.test', port }), { code: 'ECONNREFUSED' });
+  const left2 = d.status().throttled[0].coolUntilMs - Date.now();
+  assert.ok(left2 > 300 && left2 <= 600, `then ${left2} ms, twice the first`);
+});
+
 test('#4064 a host dialed often is reported with what came of the dials and the code that opened them', async () => {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise((ok) => wss.once('listening', ok));
