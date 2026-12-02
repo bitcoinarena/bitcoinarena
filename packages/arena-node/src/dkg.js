@@ -24,13 +24,39 @@ import {
   contributionSetOf, encodeAgreement, agreementId, splitSignedAgreement, agreementHolds, confirmationId, contributionId,
 } from '../../arena-protocol/src/dkg.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { createHash } from 'node:crypto';
 import { scalarFrom32, scalarTo32, FIELD } from '../../arena-protocol/src/shares.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import {
   DKG_ATTEMPT_WINDOW_MS, DKG_DEADLINE_AFTER_SEATING_MS, abandonsNeeded, proposerOf, makeAbandon, makeSign, makeProposal,
-  encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies,
+  encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies, abandonDigest,
 } from './dkg-attempts.js';
+
+/**
+ * EACH ATTEMPT MESSAGE CHECKED ONCE PER EPOCH, AND NO RUN HOLDS THE LOOP (kanban #4067, profiled live 2026-12-02 20:0xZ after the acd63cc74
+ * roll: b1/b3 at ~95 % CPU, event-loop holds of 13 s, m2/m7 up to 6.6 s, 8,394 of 11,114 busy samples in verifyKept). A committee whose key
+ * does not form goes on by attempts, one every 20 s, and each seat signs ABANDON of each: the live seats held up to 2,604 of them for one
+ * epoch (b3), 48,055 over 126 such epochs. Every run read each peer's whole bundle and checked every signature in it again through ONE cache
+ * of 4,096 entries, oldest dropped first - more distinct signatures than that in the stuck epochs alive together, so every entry was gone
+ * before it was asked again and each run re-checked all of them on the loop, in one stretch. Now: a check is kept per epoch (its own
+ * signatures, its peers', the ABANDONs a proposal carries), a whole epoch is dropped when its key forms, when it was not run for
+ * ATTEMPT_CHECKS_IDLE_MS, or - least recently run first - when more than ATTEMPT_CHECK_EPOCHS epochs or ATTEMPT_CHECKS_MOST checks are kept;
+ * an epoch past ATTEMPT_CHECKS_PER_EPOCH checks keeps what it has and checks the rest each time (nothing churns). And a run hands the loop
+ * back every ATTEMPT_SLICE_MS while it reads messages or writes its ABANDONs. What is signed or accepted is unchanged: a kept answer is
+ * schnorr.verify's own for those exact bytes.
+ */
+export const ATTEMPT_SLICE_MS = 8;
+export const ATTEMPT_CHECKS_PER_EPOCH = 65536;
+export const ATTEMPT_CHECK_EPOCHS = 512;
+export const ATTEMPT_CHECKS_MOST = 262144;
+export const ATTEMPT_CHECKS_IDLE_MS = 15 * 60 * 1000;
+const yieldLoop = () => new Promise((resolve) => setImmediate(resolve));
+/** A run's slicer: `await slice()` hands the loop back once ATTEMPT_SLICE_MS of work went by since the last time. */
+const slicer = () => {
+  let since = performance.now();
+  return async () => { if (performance.now() - since < ATTEMPT_SLICE_MS) return; await yieldLoop(); since = performance.now(); };
+};
 
 const same = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array
   && a.length === b.length && a.every((v, i) => v === b[i]);
@@ -162,6 +188,10 @@ export class Dkg {
     // A PEER'S SIGNED AGREEMENT, CHECKED ONCE (kanban #786, profiled 2026-10-29 20:25Z on test host seat 1: agreementHolds took 6.5 % - each
     // second's finish verified every peer's same signature again): a signature check is a function of its bytes alone
     this.verifiedKept = new Map();        // signature:digest:key hex -> true / false
+    // kanban #4067: the attempt messages' checks, per epoch: epoch hex -> { seen: Map(sha256(sig|digest|key) -> bool), at: last run (ms) },
+    // in the order the epochs were last run
+    this.attemptChecks = new Map();
+    this.attemptChecksHeld = 0;
     // WHICH PEERS ARE DONE FOR AN EPOCH (kanban #791, measured 2026-10-30 01:3xZ on second-host seat 3: 25,000 /dkg requests served and
     // 39,000 sent a minute - a committee one member never deals to is run every second until its entry closes, up to 5,878 runs a
     // key, and every run posted this node's contribution to each peer again and fetched each peer's again): a peer that took this
@@ -563,13 +593,57 @@ export class Dkg {
     return Dkg.keep(this.agreementKept, kk, { ok: true, bytes });
   }
 
-  verifyKept(sig, digest, key) {
-    const k = `${toHex(sig)}:${toHex(digest)}:${toHex(key)}`;
-    const was = this.verifiedKept.get(k);
+  /** An epoch's attempt checks, made the most recently run; epochs idle too long, or past the bounds, dropped whole (kanban #4067). */
+  attemptChecksOf(id) {
+    const now = Date.now();              // memory kept, by the host's clock (a test's moved clock is no reason to drop it)
+    let e = this.attemptChecks.get(id);
+    if (e) this.attemptChecks.delete(id);
+    else e = { seen: new Map(), at: now };
+    e.at = now;
+    this.attemptChecks.set(id, e);
+    for (const [k, x] of this.attemptChecks) {
+      if (k === id) break;
+      const over = this.attemptChecks.size > ATTEMPT_CHECK_EPOCHS || this.attemptChecksHeld > ATTEMPT_CHECKS_MOST;
+      if (!over && now - x.at < ATTEMPT_CHECKS_IDLE_MS) break;
+      this.dropAttemptChecks(k);
+    }
+    return e;
+  }
+
+  dropAttemptChecks(id) {
+    const e = this.attemptChecks.get(id);
+    if (!e) return;
+    this.attemptChecksHeld -= e.seen.size;
+    this.attemptChecks.delete(id);
+  }
+
+  /** One signature check of an attempt message, kept in its epoch's checks (`checks`, attemptChecksOf) by the exact bytes checked. */
+  verifyKept(sig, digest, key, checks = null) {
+    const k = createHash('sha256').update(sig).update(digest).update(key).digest('base64');
+    const seen = checks ? checks.seen : this.verifiedKept;
+    const was = seen.get(k);
     if (was !== undefined) return was;
     let good = false;
     try { good = schnorr.verify(sig, digest, key); } catch { good = false; }
-    return Dkg.keep(this.verifiedKept, k, good, 4096);
+    if (!checks) return Dkg.keep(this.verifiedKept, k, good, 4096);
+    if (seen.size < ATTEMPT_CHECKS_PER_EPOCH) { seen.set(k, good); this.attemptChecksHeld++; }
+    return good;
+  }
+
+  /**
+   * A PROPOSAL'S ABANDON PROOF CHECKED A SLICE AT A TIME (kanban #4067): a proposal of attempt k carries up to |S| - t + 1 ABANDONs of every
+   * earlier attempt, each a signature proposalValid checks in one stretch. Only for a proposal by its attempt's proposer whose own signature
+   * holds (proposalValid checks nothing more of any other), and only the ABANDONs proposalValid would check; their answers kept, so its own
+   * check then finds them.
+   */
+  async warmProof(p, { epochIdBytes, S, members, verify, slice }) {
+    if (!p || p.kind !== 'proposal' || !Array.isArray(p.abandons) || !p.abandons.length) return;
+    if (toHex(p.epochId) !== toHex(epochIdBytes) || toHex(p.proposer) !== toHex(proposerOf(S, p.k)) || !messageVerifies(p, verify)) return;
+    for (const a of p.abandons) {
+      if (!(a.k < p.k) || !members.has(toHex(a.signer))) continue;
+      try { verify(a.sig, abandonDigest({ epochId: epochIdBytes, k: a.k, signer: a.signer }), a.signer); } catch { /* proposalValid says */ }
+      await slice();
+    }
   }
 
   /**
@@ -604,7 +678,9 @@ export class Dkg {
     const me = this.round.pubkey;
     const meHex = toHex(me);
     const members = new Set(S.map(toHex));
-    const verify = (sig, digest, key) => this.verifyKept(sig, digest, key);
+    const checks = this.attemptChecksOf(id);
+    const verify = (sig, digest, key) => this.verifyKept(sig, digest, key, checks);
+    const slice = slicer();
     const signHere = (digest) => schnorr.sign(digest, this.round.identity.secret);
     const storedNow = () => this.round.contributionsOf(epochIdBytes);
     let stored = storedNow();
@@ -621,10 +697,10 @@ export class Dkg {
       try { if (mine[r.kind]) mine[r.kind].set(r.k, decodeAttemptMessage(r.text)); } catch { /* not ours to read */ }
     }
     // keep one of this node's messages, the refusals checked against what is on disk right before the write
+    // (kanban #4067: those two rows asked for by key - reading every row of the epoch before each ABANDON was quadratic in the attempts)
     const keepMine = (m) => {
-      const rows = this.round.dkgAttempts(epochIdBytes);
-      const has = (kind, k) => rows.some((r) => r.kind === kind && (k === undefined || r.k === k));
-      if (m.kind === 'sign' && (has('abandon', m.k) || rows.some((r) => r.kind === 'sign' && r.k >= m.k))) return null;
+      const has = (kind, k) => this.round.hasDkgAttempt(epochIdBytes, kind, k);
+      if (m.kind === 'sign' && (has('abandon', m.k) || this.round.newestDkgAttempt(epochIdBytes, 'sign') >= m.k)) return null;
       if (m.kind === 'abandon' && has('sign', m.k)) return null;
       const text = this.round.keepDkgAttempt(epochIdBytes, m.kind, m.k, encodeAttemptMessage(m));
       if (!text) return null;
@@ -658,7 +734,16 @@ export class Dkg {
       }
       at.set(who, m); messages++;
     };
-    for (const kind of ['proposal', 'seen', 'sign', 'abandon']) for (const m of mine[kind].values()) takeMsg(m);
+    // each message taken in turn, the loop handed back between them (kanban #4067); a proposal's ABANDON proof checked a slice at a time first
+    const warm = { epochIdBytes, S, members, verify, slice };
+    const takeEach = async (list) => {
+      for (const m of list) {
+        if (m && m.kind === 'proposal' && toHex(m.epochId) === id && !pool.proposals.has(m.k)) await this.warmProof(m, warm);
+        takeMsg(m);
+        await slice();
+      }
+    };
+    for (const kind of ['proposal', 'seen', 'sign', 'abandon']) await takeEach(mine[kind].values());
     // a proposer's push (answerProposal) is read as the one bundle, and nobody is asked
     const bundles = extra !== null ? [{ status: 'fulfilled', value: { ok: true, text: () => extra } }]
       : await Promise.allSettled(peers.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`)));
@@ -669,7 +754,7 @@ export class Dkg {
         if (a.status !== 'fulfilled' || !a.value.ok) continue;
         const b = decodeBundle(a.value.text());
         if (b.from && members.has(b.from)) answered.add(b.from);
-        for (const m of b.messages) takeMsg(m);
+        await takeEach(b.messages);
         relayed.push(...b.dealings);
       } catch { /* a seat that does not answer is waited for, by name */ }
     }
@@ -703,7 +788,11 @@ export class Dkg {
     if (!voided) {
       // (1) EVERY ATTEMPT WHOSE WINDOW ENDED, NOT SIGNED HERE: ABANDON
       for (let j = 0; j < cur; j++)
-        if (!mine.sign.has(j) && !mine.abandon.has(j)) { const a = keepMine(makeAbandon({ epochId: epochIdBytes, k: j, signer: me }, signHere)); if (a) takeMsg(a); }
+        if (!mine.sign.has(j) && !mine.abandon.has(j)) {
+          const a = keepMine(makeAbandon({ epochId: epochIdBytes, k: j, signer: me }, signHere));
+          if (a) takeMsg(a);
+          await slice();
+        }
 
       // (2) THE PROPOSER OF THE CURRENT ATTEMPT PROPOSES, with the proof that every earlier attempt is dead
       if (toHex(proposerOf(S, cur)) === meHex && !mine.proposal.has(cur) && !mine.abandon.has(cur) && !pool.proposals.has(cur)) {
@@ -754,7 +843,7 @@ export class Dkg {
         const answers = await Promise.allSettled(peers.map((peer) =>
           askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body })));
         for (const a of answers) {
-          try { if (a.status === 'fulfilled' && a.value.ok) for (const m of decodeBundle(a.value.text()).messages) takeMsg(m); } catch { /* asked again next run */ }
+          try { if (a.status === 'fulfilled' && a.value.ok) await takeEach(decodeBundle(a.value.text()).messages); } catch { /* asked again next run */ }
         }
         // AND WHEN t OF Q SIGNED IT, THE SIGNATURES GO OUT TOO (each signed by its seat, so relaying them is safe): every member that
         // signed keeps its share now instead of on its next run
@@ -796,6 +885,7 @@ export class Dkg {
           if (!combined.ok) return combined;
           if (toHex(combined.groupPublicKey) !== toHex(p.claimPk)) return { ok: false, why: 'the combined key is not the one the proposal names' };
           this.round.keepDkgAttempt(epochIdBytes, 'formed', signedK, JSON.stringify({ k: signedK, q: [...qd] }));
+          this.dropAttemptChecks(id);        // kanban #4067: a formed key is never run again
           this.round.putEpoch({
             epochId: epochIdBytes, signerNodes: S,
             share: scalarTo32(combined.share), signerNodeNo: combined.signerNode,
