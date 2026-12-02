@@ -5799,6 +5799,33 @@ function readSlice(bytes, at, what) {
   return { bytes: bytes.subarray(next, end), next: end };
 }
 
+// ONE PARSE PER RAW TRANSACTION, SHARED BY EVERY READER OF THE SAME BLOCKS (kanban #4063, measured 2026-12-02 on a live seat's chain: the
+// census of one height parsed every transaction of its ~8,300-block view again in newestUpdates, and a posted series derives seven such
+// censuses - 115 s of processor a posting on a Beelink seat, the loop held ~2 min). Kept with the raw bytes (a WeakMap: they go with the
+// block); the same bytes parse to the same transaction, so a kept parse is the parse. Nothing writes a parse or its raw in place.
+const PARSED_KEPT = new WeakMap();
+function parseTransactionKept(raw) {
+  if (!(raw instanceof Uint8Array)) return parseTransaction(raw);
+  let tx = PARSED_KEPT.get(raw);
+  if (!tx) { tx = parseTransaction(raw); PARSED_KEPT.set(raw, tx); }
+  return tx;
+}
+
+// AN ANSWER ABOUT ONE BLOCK'S TRANSACTIONS, KEPT WITH ITS LIST (kanban #4063): a pure reading of a block's transactions (its merkle root, the
+// bonds it pays the marker for, the advertisement updates it carries) is read once per list object, under a name (`slot`). Kept only while the
+// list holds the very raws it was read from (same length, each the same object), so a list changed in place is read again.
+const BLOCK_KEPT = new WeakMap();
+function keptForBlock(transactions, slot, compute) {
+  if (!Array.isArray(transactions)) return compute();
+  let k = BLOCK_KEPT.get(transactions);
+  if (!k || k.raws.length !== transactions.length || k.raws.some((r, i) => r !== transactions[i])) {
+    k = { raws: transactions.slice(), slots: new Map() };
+    BLOCK_KEPT.set(transactions, k);
+  }
+  if (!k.slots.has(slot)) k.slots.set(slot, compute());
+  return k.slots.get(slot);
+}
+
 /**
  * Parses a transaction and computes its txid.
  *
@@ -7572,6 +7599,32 @@ const tsOf = (a) => { try { return a && a.timestamp !== undefined && a.timestamp
 // `signedOwn` (kanban #2994): the outputs whose creation body the node signed (deriveCensus); a creation body outside it sets no timestamp -
 // measured before, a stranger's unsigned body with timestamp 2^62 on a dust output to the node's key made every later signed update "not
 // newer". Without it every creation body counts, as before.
+// kanban #4063: the transactions of one block newestUpdates reads, in order - an update payload's (its reading, kept only when it is an
+// update) and a marker-paying transaction's committed bodies - exactly what the loop below read of each, without the per-call checks
+function updatesInBlock(transactions, network) {
+  const out = [];
+  transactions.forEach((raw, position) => {
+    let tx;
+    try { tx = parseTransactionKept(raw); } catch { return; }
+    const commitments = commitmentsOf(tx);
+    if (!commitments.some((c) => readAdvertUpdatePayload(c))) {
+      if (!paysBondMarker(tx, network)) return;
+      const bodies = [];
+      for (const item of witnessRunsOf(tx)) {
+        let body, signature, advert, id;
+        try { ({ body, signature } = splitSignedAdvert(item)); advert = decodeAdvert(body); id = advertId(advert); } catch { continue; }
+        if (!commitments.some((c) => c.length === 32 && sameUpdateBytes(c, id))) continue;
+        bodies.push({ advert, id, signature });
+      }
+      if (bodies.length) out.push({ position, raw, tx, update: false, bodies });
+      return;
+    }
+    const read = readAdvertUpdate(tx, { network });
+    if (read.ok) out.push({ position, raw, tx, update: true, read });
+  });
+  return out;
+}
+
 function newestUpdates(view, entries, { atHeight, network = 'regtest', verify, signedOwn = null } = {}) {
   const found = new Map();
   // NO LIST OF BONDS, NOTHING TO UPDATE: measured before, a missing list threw on entries.map.
@@ -7592,38 +7645,37 @@ function newestUpdates(view, entries, { atHeight, network = 'regtest', verify, s
   view.blocks.forEach((block, i) => {
     const height = view.firstHeight + i;
     if (height > atHeight) return;
-    (block.transactions || []).forEach((raw, position) => {
-      let tx;
-      try { tx = parseTransaction(raw); } catch { return; }
-      const commitments = commitmentsOf(tx);
-      if (!commitments.some((c) => readAdvertUpdatePayload(c))) {
+    // WHAT EACH BLOCK CARRIES, READ ONCE PER BLOCK AND NETWORK (kanban #4063, measured 2026-12-02 on a live testnet4 seat's ~8,300-block
+    // view: this loop parsed and hashed every transaction and decoded every bond body again for each census - 3.8 s of a 8.7 s derivation
+    // on a MacBook). Only the transactions this rule reads are kept: the ones carrying an update payload (their reading, when it is one),
+    // and those paying the bond marker (their committed bodies). What follows - which node, which entry, whose signature - is per call.
+    const carried = keptForBlock(block.transactions || [], `updates:${network}`, () => updatesInBlock(block.transactions || [], network));
+    for (const c of carried) {
+      const { position, raw, tx } = c;
+      if (!c.update) {
         // a creation body of the node's key on an output that is not an entry here (kanban #3179, #3184): history only
-        if (!nodes.size || !paysBondMarker(tx, network)) return;
-        for (const item of witnessRunsOf(tx)) {
-          let body, signature, advert, id;
-          try { ({ body, signature } = splitSignedAdvert(item)); advert = decodeAdvert(body); id = advertId(advert); } catch { continue; }
-          if (!commitments.some((c) => c.length === 32 && sameUpdateBytes(c, id))) continue;
+        if (!nodes.size) continue;
+        for (const { advert, id, signature } of c.bodies) {
           if (!(advert.nodePubkey instanceof Uint8Array) || !nodes.has(nodeOf(advert.nodePubkey))) continue;
           if (ownKeys.has(`${Array.from(tx.txid).join(',')}:${advert.bondVout}`)) continue;   // an entry's own body: its event below
           if (!signedBy(signature, id, advert.nodePubkey)) continue;
           events.push({ height, position, ts: tsOf(advert), node: nodeOf(advert.nodePubkey), seen: true });
         }
-        return;
+        continue;
       }
-      const read = readAdvertUpdate(tx, { network });
-      if (!read.ok) return;
+      const read = c.read;
       const key = `${Array.from(read.bondTxid).join(',')}:${read.bondVout}`;
       const e = want.get(key);
       if (!e || !sameUpdateBytes(read.nodePubkey, e.pubkey) || height < e.height) {
         // an update of an output that is not this node's entry here (kanban #3179, #3184): history only
-        if (!nodes.has(nodeOf(read.nodePubkey)) || !signedBy(read.signature, read.advertId, read.nodePubkey)) return;
+        if (!nodes.has(nodeOf(read.nodePubkey)) || !signedBy(read.signature, read.advertId, read.nodePubkey)) continue;
         events.push({ height, position, ts: tsOf(read.advert), node: nodeOf(read.nodePubkey), seen: true });
-        return;
+        continue;
       }
-      if (!signedBy(read.signature, read.advertId, read.nodePubkey)) return;
+      if (!signedBy(read.signature, read.advertId, read.nodePubkey)) continue;
       events.push({ height, position, ts: tsOf(read.advert), node: nodeOf(read.nodePubkey), key,
         update: { advert: read.advert, advertId: read.advertId, txid: read.txid, height, position, raw } });
-    });
+    }
   });
   for (const e of entries) {
     const pk = e.pubkey || (e.advert && e.advert.nodePubkey);
@@ -9585,15 +9637,10 @@ function donationKeysFor(network) {
 // blocks again, and decoded every advertisement again, though the blocks themselves are kept, one copy shared by every view): a
 // transaction's parse, its txid in hex and the advertisement it commits to are kept with its raw bytes (a WeakMap: they go with the
 // block). The same bytes parse to the same transaction, so a kept answer is the answer.
-const parsedKept = new WeakMap();
+// (kanban #4063: the parse is now kept in tx.js, one cache for every reader of the same blocks - newestUpdates parsed them all again.)
 const txidHexKept = new WeakMap();
 const advertKept = new WeakMap();
-function parsedTx(raw) {
-  if (!(raw instanceof Uint8Array)) return parseTransaction(raw);
-  let tx = parsedKept.get(raw);
-  if (!tx) { tx = parseTransaction(raw); parsedKept.set(raw, tx); }
-  return tx;
-}
+const parsedTx = parseTransactionKept;
 function txidHexOf(tx) {
   let h = txidHexKept.get(tx);
   if (h === undefined) { h = toHex(tx.txid); txidHexKept.set(tx, h); }
@@ -10061,6 +10108,13 @@ const stampOf = (v) => `${v.firstHeight}:${v.blocks.length}:${v.tipHeight}`;
  * The work is returned so competing views can be compared, which is 25.1's
  * rule: "block headers from several independent sources, MOST WORK WINS".
  */
+function merkleKept(txs) {
+  return keptForBlock(txs, 'merkle', () => {
+    const ids = txs.map((raw) => parsedTx(raw).txid);
+    return { count: ids.length, root: ids.length ? blockMerkleRoot(ids) : null };
+  });
+}
+
 function chainViewOf(view) {
   if (!view || !Array.isArray(view.blocks) || !view.blocks.length)
     return { ok: false, why: 'a chain view is at least one block' };
@@ -10083,13 +10137,16 @@ function chainViewOf(view) {
   const blocks = [];
   for (let i = 0; i < view.blocks.length; i++) {
     const height = view.firstHeight + i;
-    let ids;
-    try { ids = view.blocks[i].transactions.map((raw) => parsedTx(raw).txid); }
-    catch (e) { return { ok: false, why: `block ${height} carries something that is not a transaction: ${e.message}` }; }
+    // THE ROOT OF A BLOCK'S TRANSACTIONS, READ ONCE PER LIST (kanban #4063: every census of a ~8,300-block view hashed every transaction's
+    // merkle tree again - 0.9 s of each derivation on a MacBook). Compared with this header's claim on every call, as before.
+    let read;
+    try {
+      read = merkleKept(view.blocks[i].transactions);
+    } catch (e) { return { ok: false, why: `block ${height} carries something that is not a transaction: ${e.message}` }; }
 
     const claimed = merkleRootOf(view.blocks[i].header);
-    if (ids.length) {
-      const root = blockMerkleRoot(ids);
+    if (read.count) {
+      const root = read.root;
       if (!root.every((b, k) => b === claimed[k]))
         return {
           ok: false,
@@ -10227,6 +10284,96 @@ function bestChainView(views) {
  * and reading it would make the answer depend on when a node happened to ask.
  */
 function chainFactsAt(blocks, censusHeight) {
+  const kept = chainFactsKept(blocks, censusHeight);
+  if (kept) return kept;
+  return chainFactsRead(blocks, censusHeight);
+}
+
+// THE SAME FACTS, READ ONCE PER CHAIN AND KEPT AS IT GROWS (kanban #4063, measured 2026-12-02: a live testnet4 seat's census reads every block
+// from 156,036 - ~8,300 blocks, 88,000 transactions - and chainFactsAt built its three maps over all of them twice per census, every census
+// height again; a posted series derives seven, and with newestUpdates and the merkle checks a posting held a Beelink seat's loop ~2 min).
+// A view of consecutive heights is read into one index per first block, extended block by block as later heights are asked, and answered at
+// any height it covers by the heights it holds: created where the first copy of a txid appeared, spent at the last spend at or below the
+// height - what reading the blocks up to that height gives. The blocks are compared by their transaction lists (the very objects, shared
+// by every view of the block cache), so a view on another branch is another index. At most FACTS_LINEAGES are kept.
+const FACTS_LINEAGES = 3;
+const factsKept = [];
+function chainFactsKept(blocks, censusHeight) {
+  if (!Array.isArray(blocks) || !blocks.length || !Number.isInteger(censusHeight)) return null;
+  const first = blocks[0] && blocks[0].height;
+  if (!Number.isInteger(first)) return null;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.height !== first + i || !Array.isArray(b.transactions)) return null;
+  }
+  const n = Math.max(0, Math.min(blocks.length, censusHeight - first + 1));
+  let state = null;
+  for (const s of factsKept) {
+    if (s.first !== first) continue;
+    const upTo = Math.min(n, s.txs.length);
+    let i = 0;
+    while (i < upTo && s.txs[i] === blocks[i].transactions) i++;
+    if (i === upTo) { state = s; break; }
+  }
+  if (!state) {
+    state = { first, txs: [], created: new Map(), spent: new Map() };
+    factsKept.push(state);
+    while (factsKept.length > FACTS_LINEAGES) factsKept.shift();
+  } else { factsKept.splice(factsKept.indexOf(state), 1); factsKept.push(state); }
+  try {
+    for (let i = state.txs.length; i < n; i++) {
+      const block = blocks[i];
+      const height = block.height;
+      for (const raw of block.transactions) {
+        const tx = parsedTx(raw);
+        const txid = txidHexOf(tx);
+        if (!state.created.has(txid)) state.created.set(txid, { height, outputs: tx.outputs });
+        for (const input of tx.inputs) {
+          const key = `${toHex(input.previousTxid)}:${input.previousVout}`;
+          const had = state.spent.get(key);
+          if (had === undefined) state.spent.set(key, height);
+          else if (Array.isArray(had)) had.push(height);
+          else state.spent.set(key, [had, height]);
+        }
+      }
+      state.txs.push(block.transactions);
+    }
+  } catch (e) {
+    // a block that does not parse: this index is dropped (it may hold part of that block) and the error is the caller's, as before
+    const at = factsKept.indexOf(state);
+    if (at >= 0) factsKept.splice(at, 1);
+    throw e;
+  }
+  return chainFactsIndexedAt(state, first + n - 1);
+}
+function chainFactsIndexedAt(state, top) {
+  const createdOf = (key) => {
+    if (typeof key !== 'string') return null;
+    const at = key.lastIndexOf(':');
+    if (at < 0) return null;
+    const rec = state.created.get(key.slice(0, at));
+    if (!rec || rec.height > top) return null;
+    const vs = key.slice(at + 1);
+    const v = Number(vs);
+    if (!Number.isInteger(v) || v < 0 || String(v) !== vs || v >= rec.outputs.length) return null;
+    return { height: rec.height, output: rec.outputs[v] };
+  };
+  const spentOf = (key) => {
+    const had = state.spent.get(key);
+    if (had === undefined) return undefined;
+    if (!Array.isArray(had)) return had <= top ? had : undefined;
+    for (let i = had.length - 1; i >= 0; i--) if (had[i] <= top) return had[i];
+    return undefined;
+  };
+  return {
+    createdAt: { get: (k) => { const r = createdOf(k); return r ? r.height : undefined; }, has: (k) => createdOf(k) !== null },
+    spentAt: { get: (k) => spentOf(k), has: (k) => spentOf(k) !== undefined },
+    outputAt: { get: (k) => { const r = createdOf(k); return r ? r.output : undefined; }, has: (k) => createdOf(k) !== null },
+  };
+}
+
+/** chainFactsAt as it always read: every block at or below the height, three maps. Kept for views that are not consecutive heights. */
+function chainFactsRead(blocks, censusHeight) {
   const createdAt = new Map();
   const spentAt = new Map();
   // AND THE OUTPUT ITSELF, for a caller that wants the script without going
@@ -10265,6 +10412,39 @@ function chainFactsAt(blocks, censusHeight) {
  * running". So a transaction answers this about itself, and SCAN and RESOLVE
  * ask it the same way rather than two ways.
  */
+/**
+ * A VIEW'S BLOCKS READ AHEAD, A SLICE AT A TIME (kanban #4063): what a census reads of each block - its merkle root, the bonds it pays the
+ * marker for, the advertisement updates it carries, and the chain facts up to it - read for at most `budgetMs` from block `at` of a view
+ * (`{ firstHeight, blocks }`), so the first census of a view read after a restart finds them kept instead of holding the loop for all of
+ * them. The same readings a census makes, kept where it keeps them; nothing a census answers depends on whether they were read ahead.
+ * Returns the next block to read (`view.blocks.length` when done).
+ */
+const WARM_WRAPPED = new WeakMap();
+function censusReadsStep(view, network, at = 0, budgetMs = 15, now = () => Date.now()) {
+  if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return 0;
+  const blocks = view.blocks;
+  const t0 = now();
+  let i = at;
+  try {
+    while (i < blocks.length) {
+      const txs = blocks[i] && blocks[i].transactions;
+      if (!Array.isArray(txs)) return blocks.length;
+      merkleKept(txs);
+      keptForBlock(txs, `candidates:${network}`, () => candidatesInBlock({ transactions: txs }, network));
+      keptForBlock(txs, `updates:${network}`, () => updatesInBlock(txs, network));
+      i++;
+      if (now() - t0 >= budgetMs) break;
+    }
+    let wrapped = WARM_WRAPPED.get(view);
+    if (!wrapped || wrapped.length !== blocks.length) {
+      wrapped = blocks.map((b, k) => ({ height: view.firstHeight + k, transactions: b.transactions }));
+      WARM_WRAPPED.set(view, wrapped);
+    }
+    if (i > 0) chainFactsKept(wrapped, view.firstHeight + i - 1);
+  } catch { return blocks.length; }   // a block that does not parse: the census says so when it reads it
+  return i;
+}
+
 /** The advertisement a bond transaction commits to (raw bytes or parsed), or null - as SCAN reads it. */
 function advertInTransaction(raw) {
   try { return committedAdvertIn(raw instanceof Uint8Array ? parsedTx(raw) : raw); } catch { return null; }
@@ -10329,40 +10509,47 @@ function candidatesIn(blocks, censusHeight, network) {
   const found = [];
   for (const block of blocks) {
     if (block.height > censusHeight) continue;
-    for (const raw of block.transactions) {
-      let tx;
-      try { tx = parsedTx(raw); } catch { continue; }
-      // THIS NETWORK'S BONDS BY ITS MARKER, AND THE ANCESTOR'S BY ITS OWN (spec 0A.9): a bond the BLWP
-      // network's operators posted is found, read by the ancestor's layout and id, and counts here only once its
-      // operator re-affirmed it for this network (deriveCensus)
-      let ancestor = false;
-      if (!paysBondMarker(tx, network)) {
-        if (!paysMarkerProgram(tx, ancestorMarker(network))) continue;
-        ancestor = true;
-      }
-
-      const advert = ancestor ? committedAncestorAdvertIn(tx) : committedAdvertIn(tx);
-      if (!advert) continue;
-      // THE BODY NAMES THE OUTPOINT, and a body that names an output this
-      // transaction does not have has named no outpoint at all - there is
-      // nothing for RESOLVE to read and nothing to exclude by name.
-      if (!tx.outputs[advert.bondVout]) continue;
-
-      // NO AMOUNT. The scan used to copy the output's value in beside the
-      // outpoint, and measured, nothing ever read it: RESOLVE takes
-      // `output.valueSats` off the funding transaction itself and overwrites
-      // the field before the floor is applied or a leaf is hashed. A number
-      // carried along that no rule consults is one a later caller can start
-      // trusting, so the scan stops writing one.
-      found.push({
-        txid: tx.txid,
-        vout: advert.bondVout,
-        pubkey: advert.nodePubkey,
-        roles: advert.roles,
-        hostedGames: advert.hostedGames,
-        ...(ancestor ? { ancestor: true } : {}),
-      });
+    // ONE READING PER BLOCK AND NETWORK (kanban #4063): what a block's transactions pay the marker for does not change; each entry is a
+    // fresh object per census, as before
+    for (const c of keptForBlock(block.transactions, `candidates:${network}`, () => candidatesInBlock(block, network))) found.push({ ...c });
+  }
+  return found;
+}
+function candidatesInBlock(block, network) {
+  const found = [];
+  for (const raw of block.transactions) {
+    let tx;
+    try { tx = parsedTx(raw); } catch { continue; }
+    // THIS NETWORK'S BONDS BY ITS MARKER, AND THE ANCESTOR'S BY ITS OWN (spec 0A.9): a bond the BLWP
+    // network's operators posted is found, read by the ancestor's layout and id, and counts here only once its
+    // operator re-affirmed it for this network (deriveCensus)
+    let ancestor = false;
+    if (!paysBondMarker(tx, network)) {
+      if (!paysMarkerProgram(tx, ancestorMarker(network))) continue;
+      ancestor = true;
     }
+
+    const advert = ancestor ? committedAncestorAdvertIn(tx) : committedAdvertIn(tx);
+    if (!advert) continue;
+    // THE BODY NAMES THE OUTPOINT, and a body that names an output this
+    // transaction does not have has named no outpoint at all - there is
+    // nothing for RESOLVE to read and nothing to exclude by name.
+    if (!tx.outputs[advert.bondVout]) continue;
+
+    // NO AMOUNT. The scan used to copy the output's value in beside the
+    // outpoint, and measured, nothing ever read it: RESOLVE takes
+    // `output.valueSats` off the funding transaction itself and overwrites
+    // the field before the floor is applied or a leaf is hashed. A number
+    // carried along that no rule consults is one a later caller can start
+    // trusting, so the scan stops writing one.
+    found.push({
+      txid: tx.txid,
+      vout: advert.bondVout,
+      pubkey: advert.nodePubkey,
+      roles: advert.roles,
+      hostedGames: advert.hostedGames,
+      ...(ancestor ? { ancestor: true } : {}),
+    });
   }
   return found;
 }
@@ -10512,6 +10699,7 @@ function scanCensus(view, { contract, candidates }) {
  * committing to two bodies would be one operator advertising twice, not an
  * ambiguity to settle here.
  */
+const witnessBodiesKept = new WeakMap();
 function resolveBody(seen, entry, verifyAdvert) {
   // an ancestor's bond (scan found it by the ancestor's marker) is read by the ancestor's layout and id (ancestor.js)
   const ancestor = !!entry.ancestor;
@@ -10538,14 +10726,19 @@ function resolveBody(seen, entry, verifyAdvert) {
   // its author's, and the gap was named in `unchecked` instead. Naming a gap
   // is right when nothing can close it; it is not right once a caller can.
   const offered = [];
-  const read = (bytes) => {
+  const read = (bytes, into = offered) => {
     try {
       const { body, signature } = splitSignedAdvert(bytes);
       const advert = ancestor ? decodeAncestorAdvert(body) : decodeAdvert(body);
-      offered.push({ advert, signature, id: ancestor ? ancestorAdvertId(body) : advertId(advert) });
+      into.push({ advert, signature, id: ancestor ? ancestorAdvertId(body) : advertId(advert) });
     } catch { /* not a signed body; most witness items are not */ }
   };
-  for (const item of witnessRunsOf(tx)) read(item);
+  // THE WITNESS'S BODIES DECODED ONCE PER TRANSACTION (kanban #4063: every census decoded every bond's body again), per layout
+  let kept = witnessBodiesKept.get(tx);
+  if (!kept) { kept = {}; witnessBodiesKept.set(tx, kept); }
+  const layout = ancestor ? 'ancestor' : 'own';
+  if (!kept[layout]) { const list = []; for (const item of witnessRunsOf(tx)) read(item, list); kept[layout] = list; }
+  offered.push(...kept[layout]);
   if (seen.signedAdvert) read(seen.signedAdvert);
 
   const taken = offered.find((o) =>
@@ -23951,20 +24144,44 @@ async function refundStake({ round, roundId, invite, seed, curve, LockClient, st
 // `lock`: 'stake', or 'fee' - a market order's fee lock, which the seats return whole for an order the book
 // never filled and claim at resolution for one it did
 // `check` (kanban #1163, forfeitCheck): an answer whose signature does not verify here is no forfeit - the next signer node is asked
+// EVERY SEAT AT ONCE, ONE ASK PER SOURCE (kanban #3745, audit client-a8-2-1; the #3060 bound of handRefusedLock): the seats were asked one
+// after another, SEAT_READ_MS each, and only exact spellings were folded - a link naming one box under nine paths that takes GET /forfeit and
+// never answers held every look of the record 9 x 15 s, past COLLECT_RECORD_MS, on every pass: the stake owed by forfeit never came back by
+// itself, not even after its expiry. Now each seat URL (its spellings with and without trailing slashes once) is asked at once, each bounded by
+// SEAT_READ_MS, so one ask of the forfeit takes at most SEAT_READ_MS however many paths the link names. With `check`, the first answer that
+// verifies is the forfeit (whoever gave it: the signature is checked here, and the others are let go); without one, the first in the list's
+// order that answered, as before.
 async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock = 'stake', check = null } = {}) {
-  const refused = [];
   const verified = async (j) => { if (typeof check !== 'function') return true; const v = await check(j); return v !== false; };
-  for (const node of [...new Set(nodes || [])]) {
+  const done = new AbortController();
+  const signal = () => (AbortSignal.any ? AbortSignal.any([done.signal, AbortSignal.timeout(SEAT_READ_MS)]) : AbortSignal.timeout(SEAT_READ_MS));
+  const seats = [];
+  { const seen = new Set(); for (const n of nodes || []) { const k = String(n).replace(/\/+$/, ''); if (!seen.has(k)) { seen.add(k); seats.push(n); } } }   // the first spelling asks
+  let settle = null;
+  const first = new Promise((ok) => { settle = ok; });
+  const asks = seats.map(async (node) => {
     try {
-      const r = await fetcher(`${String(node).replace(/\/+$/, '')}/forfeit?round=${toHex(roundId)}&entry=${entryId}${lock === 'fee' ? '&lock=fee' : ''}`, { signal: AbortSignal.timeout(SEAT_READ_MS) });
-      if (!r.ok) { refused.push(`${node}: ${r.status} ${(await r.text()).trim()}`); continue; }
+      const r = await fetcher(`${String(node).replace(/\/+$/, '')}/forfeit?round=${toHex(roundId)}&entry=${entryId}${lock === 'fee' ? '&lock=fee' : ''}`, { signal: signal() });
+      if (!r.ok) return { said: `${node}: ${r.status} ${(await r.text()).trim()}` };
       const j = await readJsonUpTo(r, SEAT_ANSWER_BYTES_MAX);   // kanban #3834
-      if (!/^[0-9a-f]{128}$/.test(String(j.signature))) { refused.push(`${node}: answered no signature`); continue; }
-      if (!(await verified(j))) { refused.push(`${node}: its forfeit's signature does not verify`); continue; }
-      return { ok: true, signature: j.signature, contractId: j.contractId, claimPk: j.claimPk, from: node };
-    } catch (e) { refused.push(`${node}: ${e.message}`); }
-  }
-  return { ok: false, why: `no seat gave a forfeit of this lock: ${refused.join('; ')}`, refused };
+      if (!/^[0-9a-f]{128}$/.test(String(j.signature))) return { said: `${node}: answered no signature` };
+      if (!(await verified(j))) return { said: `${node}: its forfeit's signature does not verify` };
+      const got = { ok: true, signature: j.signature, contractId: j.contractId, claimPk: j.claimPk, from: node };
+      if (typeof check === 'function') settle(got);
+      return { got };
+    } catch (e) { return { said: `${node}: ${e.message}` }; }
+  });
+  const all = Promise.all(asks).then((said) => {
+    const got = said.find((x) => x.got);
+    return got ? got.got : null;
+  });
+  try {
+    const got = await Promise.race([first, all]);
+    if (got) return got;
+    const said = await Promise.all(asks);
+    const refused = said.map((x) => x.said).filter(Boolean);
+    return { ok: false, why: `no seat gave a forfeit of this lock: ${refused.join('; ')}`, refused };
+  } finally { done.abort(); }
 }
 
 /**
