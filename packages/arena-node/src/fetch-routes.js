@@ -13,6 +13,7 @@
 //                                did not resolve (ENOTFOUND) is not dialed again for as long
 //   ARENA_FETCH_KEEPALIVE_MS     how long an idle connection to a peer is kept for its next request (default 30 000; 0 = Node's own 4 s)
 import { dialConnect } from './dial-guard.js';   // kanban #3133: every connection this process opens checks where a name resolves
+import { windowCounts } from './peer-dial.js';   // kanban #4064
 
 export function parseRoutes(text) {
   return String(text || '').split(',').map((x) => x.trim()).filter(Boolean).map((x) => {
@@ -42,7 +43,24 @@ export const PEER_REDIRECT = 'error';
 export const noRedirect = (init) => (init && init.redirect ? init : { ...(init || {}), redirect: PEER_REDIRECT });
 
 /** A fetch that routes, caps the requests in flight per origin, and times out a request that brings no signal. */
-export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 30000, dispatcher = null } = {}) {
+// WHICH CODE ASKS A LANE SO OFTEN (kanban #4064: a seat opened 330-410 connections a second to one peer host and its log could not say which
+// loop asked): every LANE_REPORT_MS a lane asked LANE_REPORT_FROM times or more is logged with its failures and the call sites that asked.
+export const LANE_REPORT_MS = 60000;
+export const LANE_REPORT_FROM = 300;
+
+export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 30000, dispatcher = null, reportMs = LANE_REPORT_MS, reportFrom = LANE_REPORT_FROM, log = (l) => console.log(l) } = {}) {
+  const report = windowCounts();
+  let reportTimer = null;
+  const startReport = () => {
+    if (reportTimer || !(reportMs > 0)) return;
+    reportTimer = setInterval(() => {
+      for (const r of report.take('requests', reportFrom)) {
+        const sites = r.sites.length ? `; asked from ${r.sites.map(([x, n]) => `${x} (${n})`).join(', ')}` : '';
+        log(`[fetch] ${r.key} in ${Math.round(reportMs / 1000)} s: ${r.n.requests} request(s), ${r.n.failed || 0} failed, ${r.n.aborted || 0} timed out or aborted${sites} (kanban #4064)`);
+      }
+    }, reportMs);
+    if (reportTimer.unref) reportTimer.unref();
+  };
   const lanes = new Map();   // lane -> { busy, waiting: [{ go, abort }] }
   // ONE LANE PER SEAT, NOT PER HOST (measured 2026-10-13 ~20:45Z: the 7 test host seats answer behind one host,
   // tn4.bitcoin-arena.io/guardian-N, so a second-host seat had 8 requests in flight to all seven together; over the ship's link the queue
@@ -87,11 +105,13 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
       unresolved.delete(host);
     }
     const opts = init && init.signal ? init : { ...init, signal: AbortSignal.timeout(timeoutMs) };
+    startReport(); report.add(lane, 'requests'); report.site(lane);   // kanban #4064
     const done = await take(lane, opts.signal);
     try {
       const d = dispatcher && !opts.dispatcher ? await dispatcher() : null;
       return await inner(typeof input === 'string' || input instanceof URL ? url : new Request(url, input), d ? { ...opts, dispatcher: d } : opts);
     } catch (e) {
+      report.add(lane, opts.signal && opts.signal.aborted ? 'aborted' : 'failed');   // kanban #4064
       const code = host && notFound(e);
       if (code) unresolved.set(host, { untilMs: Date.now() + timeoutMs, code });
       throw e;
