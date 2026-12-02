@@ -60,7 +60,7 @@ const HOSTS_KEPT_MOST = 4096;
 // NO CONNECTION STORM TO ONE HOST EITHER (kanban #4064, measured 2026-12-02 on a home seat of release 2026.1.9.30: ~4.5 min after its start the
 // seat opened 330-410 new TCP connections a second, all to the one host 21 census seats sit behind, until it was stopped; the home router keeps
 // each one 120 s in its connection table, the table (16,384) filled and every device behind it lost the internet). Every direct dial to a public host now
-//   - waits its turn: at most HOST_OPENS_PER_SECOND new connections a second to one host:port (a burst of twice that), a dial waiting longer
+//   - waits its turn: at most HOST_OPENS_PER_SECOND new connections a second to one host:port (a burst of HOST_BURST_SECONDS times that), a dial waiting longer
 //     than HOST_OPEN_WAIT_MS - or finding HOST_WAITING_MOST dials already waiting - fails without a socket (EARENA_DIAL_LIMITED);
 //   - is not made while its host cools down: after COOL_AFTER failures at connect in a row the host is not dialed directly for COOL_FIRST_MS,
 //     doubling up to COOL_MOST_MS while the failures go on (EARENA_DIAL_COOLING; a fallback path, capped as before, may still carry it);
@@ -69,6 +69,11 @@ const HOSTS_KEPT_MOST = 4096;
 // And every DIAL_REPORT_MS a host that took DIAL_REPORT_FROM dials or more in that time is logged with its counts and the call sites that asked.
 export const DIRECT_ATTEMPT_MS = 2000;
 export const HOST_OPENS_PER_SECOND = 8;
+// THE BURST COVERS A COLD LOCK-SET WINDOW (review of #4064, measured on a 21-seat stand-in for the funnel host: with a burst of 16, a lock-set
+// window that found no idle connection - 21 seats behind the one name, each pulled at once - had 18-20 of 21 answered inside its 3 s, against
+// 20-21 without the ceiling). 4 s of the rate (32) opens a whole window's connections at once; what fills a router's table is the rate held for
+// minutes (an entry stays 120 s), and that stays 8 a second.
+export const HOST_BURST_SECONDS = 4;
 export const HOST_OPEN_WAIT_MS = 10000;
 export const HOST_WAITING_MOST = 64;
 export const COOL_AFTER = 3;
@@ -250,7 +255,7 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
   const envNum = (k, d) => { const n = Number(env && env[k]); return Number.isFinite(n) && n > 0 ? n : d; };
   const L = { perMinute: FALLBACK_PER_MINUTE, hostPerMinute: FALLBACK_HOST_PER_MINUTE, inFlight: FALLBACK_IN_FLIGHT, holdMs: FALLBACK_HOLD_MS, rememberMs: FALLBACK_REMEMBER_MS, directRetryMs: DIRECT_RETRY_MS,
     // kanban #4064: the operator may move the ceiling and the attempt time (ARENA_DIAL_HOST_PER_SECOND, ARENA_DIAL_ATTEMPT_MS)
-    hostPerSecond: envNum('ARENA_DIAL_HOST_PER_SECOND', HOST_OPENS_PER_SECOND), openWaitMs: HOST_OPEN_WAIT_MS, waitingMost: HOST_WAITING_MOST,
+    hostPerSecond: envNum('ARENA_DIAL_HOST_PER_SECOND', HOST_OPENS_PER_SECOND), burstSeconds: HOST_BURST_SECONDS, openWaitMs: HOST_OPEN_WAIT_MS, waitingMost: HOST_WAITING_MOST,
     attemptMs: Math.max(10, envNum('ARENA_DIAL_ATTEMPT_MS', DIRECT_ATTEMPT_MS)), coolAfter: COOL_AFTER, coolFirstMs: COOL_FIRST_MS, coolMostMs: COOL_MOST_MS,
     reportMs: DIAL_REPORT_MS, reportFrom: DIAL_REPORT_FROM, ...limits };
   const sessions = new Map();
@@ -266,13 +271,13 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
   const gateOf = (key) => {
     let g = gates.get(key);
     if (!g) {
-      g = { tokens: 2 * L.hostPerSecond, atMs: nowMs(), waiting: [], timer: null, fails: 0, coolMs: 0, coolUntilMs: 0, lastError: '' };
+      g = { tokens: L.burstSeconds * L.hostPerSecond, atMs: nowMs(), waiting: [], timer: null, fails: 0, coolMs: 0, coolUntilMs: 0, lastError: '' };
       gates.set(key, g);
       if (gates.size > HOSTS_KEPT_MOST) for (const [k, x] of gates) if (k !== key && !x.waiting.length && !x.timer && nowMs() >= x.coolUntilMs) { gates.delete(k); if (gates.size <= HOSTS_KEPT_MOST) break; }
     }
     return g;
   };
-  const refill = (g) => { const now = nowMs(); g.tokens = Math.min(2 * L.hostPerSecond, g.tokens + Math.max(0, now - g.atMs) * L.hostPerSecond / 1000); g.atMs = now; };
+  const refill = (g) => { const now = nowMs(); g.tokens = Math.min(L.burstSeconds * L.hostPerSecond, g.tokens + Math.max(0, now - g.atMs) * L.hostPerSecond / 1000); g.atMs = now; };
   const limitedError = (key, why) => Object.assign(new Error(`${key}: not dialed - ${why} (kanban #4064)`), { code: 'EARENA_DIAL_LIMITED' });
   function release(g) {
     if (g.timer || !g.waiting.length) return;
@@ -303,7 +308,7 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
     const g = gateOf(key);
     g.fails++; g.lastError = String((e && (e.code || e.message)) || '');
     // ONE STEP PER COOL-DOWN (review of #4064): the dials already in flight when a cool-down began fail one after another; each of them doubled
-    // it, so one blip of the host under a burst of 16 dials put it - and every seat behind it - out of reach for the full 60 s at once. A failure
+    // it, so one blip of the host under a burst of dials put it - and every seat behind it - out of reach for the full 60 s at once. A failure
     // while the host cools down counts, it does not lengthen the cool-down; the next one after it passed doubles it.
     if (g.fails >= L.coolAfter && nowMs() >= g.coolUntilMs) {
       g.coolMs = g.coolMs ? Math.min(L.coolMostMs, g.coolMs * 2) : L.coolFirstMs;
