@@ -57,6 +57,57 @@ export const FALLBACK_HOLD_MS = 60000;
 export const DETECT_EVERY_MS = 10 * 60000;
 const HOSTS_KEPT_MOST = 4096;
 
+// NO CONNECTION STORM TO ONE HOST EITHER (kanban #4064, measured 2026-12-02 on a home seat of release 2026.1.9.30: ~4.5 min after its start the
+// seat opened 330-410 new TCP connections a second, all to the one host 21 census seats sit behind, until it was stopped; the home router keeps
+// each one 120 s in its connection table, the table (16,384) filled and every device behind it lost the internet). Every direct dial to a public host now
+//   - waits its turn: at most HOST_OPENS_PER_SECOND new connections a second to one host:port (a burst of twice that), a dial waiting longer
+//     than HOST_OPEN_WAIT_MS - or finding HOST_WAITING_MOST dials already waiting - fails without a socket (EARENA_DIAL_LIMITED);
+//   - is not made while its host cools down: after COOL_AFTER failures at connect in a row the host is not dialed directly for COOL_FIRST_MS,
+//     doubling up to COOL_MOST_MS while the failures go on (EARENA_DIAL_COOLING; a fallback path, capped as before, may still carry it);
+//   - gives each resolved address DIRECT_ATTEMPT_MS before the next one is tried (Node's own 250 ms gave up on a slow handshake and dialed the
+//     next address: three SYNs for one connection to a host with three IPv4 addresses).
+// And every DIAL_REPORT_MS a host that took DIAL_REPORT_FROM dials or more in that time is logged with its counts and the call sites that asked.
+export const DIRECT_ATTEMPT_MS = 2000;
+export const HOST_OPENS_PER_SECOND = 8;
+export const HOST_OPEN_WAIT_MS = 10000;
+export const HOST_WAITING_MOST = 64;
+export const COOL_AFTER = 3;
+export const COOL_FIRST_MS = 2000;
+export const COOL_MOST_MS = 60000;
+export const DIAL_REPORT_MS = 60000;
+export const DIAL_REPORT_FROM = 120;
+
+const OWN_FRAMES = /peer-dial\.js|fetch-routes\.js|dial-guard\.js|node:internal|node:_http|node:net|node:tls|node_modules[\\/]ws[\\/]|\(node:|^\s*at new Promise|<anonymous>/;
+/** The first two stack frames outside the dialing code (`file:line < file:line`), for the reports: which code asked for the connection
+ *  (two, as most peer reads go through a helper such as peer-read.js, and the frame under it names the loop). */
+export function callerOf(stack = new Error().stack) {
+  const out = [];
+  for (const l of String(stack || '').split('\n').slice(1)) {
+    if (OWN_FRAMES.test(l)) continue;
+    const m = /([^\s/\\()]+\.m?js):(\d+):\d+\)?\s*$/.exec(l);
+    if (m) { out.push(`${m[1]}:${m[2]}`); if (out.length === 2) break; }
+  }
+  return out.length ? out.join(' < ') : 'unknown';
+}
+
+/** Counts per key over a window, with the call sites sampled (`every`th call) - one per host or lane (kanban #4064). */
+export function windowCounts({ every = 16 } = {}) {
+  const rows = new Map();
+  const rowOf = (k) => { let r = rows.get(k); if (!r) { r = { n: {}, sites: new Map(), seen: 0 }; rows.set(k, r); if (rows.size > HOSTS_KEPT_MOST) rows.delete(rows.keys().next().value); } return r; };
+  return {
+    add(k, what, n = 1) { const r = rowOf(k); r.n[what] = (r.n[what] || 0) + n; },
+    site(k, stack) { const r = rowOf(k); if (r.seen++ % every !== 0) return; const s = callerOf(stack === undefined ? new Error().stack : stack); r.sites.set(s, (r.sites.get(s) || 0) + 1); },
+    /** The rows whose `what` count reached `from`, and the window started anew. */
+    take(what, from) {
+      const out = [];
+      for (const [k, r] of rows) if ((r.n[what] || 0) >= from) out.push({ key: k, n: { ...r.n }, sites: [...r.sites].sort((a, b) => b[1] - a[1]).slice(0, 4) });
+      rows.clear();
+      return out.sort((a, b) => (b.n[what] || 0) - (a.n[what] || 0));
+    },
+  };
+}
+const sitesText = (sites) => sites.length ? `; asked from ${sites.map(([s, n]) => `${s} (${n})`).join(', ')}` : '';
+
 // a failure at connect, before a byte of the request went out: the only kind retried through a fallback
 const CONNECT_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ENETDOWN', 'EPIPE', 'ECONNABORTED',
   'EADDRNOTAVAIL', 'EARENA_CONNECT_TIMEOUT', 'ERR_SOCKET_CONNECTION_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
@@ -196,14 +247,82 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
   detect = (o) => detectProxies(o), publicResolve = null, relays: relaysGiven = () => [], openRelay = null, relayMs = FALLBACK_CONNECT_MS, directMs = DIRECT_CONNECT_MS, fallbackMs = FALLBACK_CONNECT_MS, log = (l) => console.log(l), limits = {} } = {}) {
   const conf = parseFallbackProxies(proxies);
   let relays = relaysGiven;
-  const L = { perMinute: FALLBACK_PER_MINUTE, hostPerMinute: FALLBACK_HOST_PER_MINUTE, inFlight: FALLBACK_IN_FLIGHT, holdMs: FALLBACK_HOLD_MS, rememberMs: FALLBACK_REMEMBER_MS, directRetryMs: DIRECT_RETRY_MS, ...limits };
+  const envNum = (k, d) => { const n = Number(env && env[k]); return Number.isFinite(n) && n > 0 ? n : d; };
+  const L = { perMinute: FALLBACK_PER_MINUTE, hostPerMinute: FALLBACK_HOST_PER_MINUTE, inFlight: FALLBACK_IN_FLIGHT, holdMs: FALLBACK_HOLD_MS, rememberMs: FALLBACK_REMEMBER_MS, directRetryMs: DIRECT_RETRY_MS,
+    // kanban #4064: the operator may move the ceiling and the attempt time (ARENA_DIAL_HOST_PER_SECOND, ARENA_DIAL_ATTEMPT_MS)
+    hostPerSecond: envNum('ARENA_DIAL_HOST_PER_SECOND', HOST_OPENS_PER_SECOND), openWaitMs: HOST_OPEN_WAIT_MS, waitingMost: HOST_WAITING_MOST,
+    attemptMs: Math.max(10, envNum('ARENA_DIAL_ATTEMPT_MS', DIRECT_ATTEMPT_MS)), coolAfter: COOL_AFTER, coolFirstMs: COOL_FIRST_MS, coolMostMs: COOL_MOST_MS,
+    reportMs: DIAL_REPORT_MS, reportFrom: DIAL_REPORT_FROM, ...limits };
   const sessions = new Map();
   const via = new Map();     // host:port -> { proxy, sinceMs, untilMs, nextDirectMs, directError, dials }
   const held = new Map();    // host:port -> untilMs: every fallback failed too
   const directSeen = new Map();   // host:port -> when a direct re-try last connected (a fallback dial finishing after it is not remembered)
   let recent = []; const hostRecent = new Map(); let inFlight = 0;
-  const counts = { direct: 0, fallback: 0, fallbackFailed: 0, limited: 0, backDirect: 0 };
+  const counts = { direct: 0, fallback: 0, fallbackFailed: 0, limited: 0, backDirect: 0, directFailed: 0, hostLimited: 0, cooling: 0 };
   let found = null, foundAt = -Infinity, finding = null;
+
+  // ONE GATE PER HOST:PORT (kanban #4064): a token bucket for new direct connections, the dials waiting for a token, and the cool-down
+  const gates = new Map();   // key -> { tokens, atMs, waiting: [{ ok, no, t }], timer, fails, coolMs, coolUntilMs, lastError }
+  const gateOf = (key) => {
+    let g = gates.get(key);
+    if (!g) {
+      g = { tokens: 2 * L.hostPerSecond, atMs: nowMs(), waiting: [], timer: null, fails: 0, coolMs: 0, coolUntilMs: 0, lastError: '' };
+      gates.set(key, g);
+      if (gates.size > HOSTS_KEPT_MOST) for (const [k, x] of gates) if (k !== key && !x.waiting.length && !x.timer && nowMs() >= x.coolUntilMs) { gates.delete(k); if (gates.size <= HOSTS_KEPT_MOST) break; }
+    }
+    return g;
+  };
+  const refill = (g) => { const now = nowMs(); g.tokens = Math.min(2 * L.hostPerSecond, g.tokens + Math.max(0, now - g.atMs) * L.hostPerSecond / 1000); g.atMs = now; };
+  const limitedError = (key, why) => Object.assign(new Error(`${key}: not dialed - ${why} (kanban #4064)`), { code: 'EARENA_DIAL_LIMITED' });
+  function release(g) {
+    if (g.timer || !g.waiting.length) return;
+    refill(g);
+    const t = setTimeout(() => {
+      g.timer = null; refill(g);
+      while (g.waiting.length && g.tokens >= 1) { g.tokens -= 1; const w = g.waiting.shift(); clearTimeout(w.t); w.ok(); }
+      release(g);
+    }, Math.max(1, Math.ceil((1 - g.tokens) * 1000 / L.hostPerSecond)));
+    if (t.unref) t.unref();
+    g.timer = t;
+  }
+  /** Resolves when this dial may open a connection to `key`; rejects (no socket made) when it waited too long or too many wait. */
+  function turn(key) {
+    const g = gateOf(key); refill(g);
+    if (!g.waiting.length && g.tokens >= 1) { g.tokens -= 1; return null; }
+    if (g.waiting.length >= L.waitingMost) { counts.hostLimited++; report.add(key, 'limited'); return Promise.reject(limitedError(key, `${g.waiting.length} dials already wait for it`)); }
+    return new Promise((ok, no) => {
+      const w = { ok, no, t: null };
+      w.t = setTimeout(() => { const i = g.waiting.indexOf(w); if (i >= 0) g.waiting.splice(i, 1); counts.hostLimited++; report.add(key, 'limited');
+        no(limitedError(key, `more than ${L.hostPerSecond} new connections a second asked of it for ${L.openWaitMs} ms`)); }, L.openWaitMs);
+      if (w.t.unref) w.t.unref();
+      g.waiting.push(w); release(g);
+    });
+  }
+  const cooled = (g) => nowMs() < g.coolUntilMs;
+  function directFailed(key, e) {
+    const g = gateOf(key);
+    g.fails++; g.lastError = String((e && (e.code || e.message)) || '');
+    if (g.fails >= L.coolAfter) {
+      g.coolMs = g.coolMs ? Math.min(L.coolMostMs, g.coolMs * 2) : L.coolFirstMs;
+      g.coolUntilMs = nowMs() + g.coolMs;
+    }
+  }
+  function directOk(key) { const g = gates.get(key); if (g) { g.fails = 0; g.coolMs = 0; g.coolUntilMs = 0; } }
+
+  // THE REPORT (kanban #4064): a host that took DIAL_REPORT_FROM dials or more in a window is logged with what came of them and who asked
+  const report = windowCounts();
+  let reportTimer = null;
+  const startReport = () => {
+    if (reportTimer || !(L.reportMs > 0)) return;
+    reportTimer = setInterval(() => {
+      for (const r of report.take('dials', L.reportFrom)) {
+        const n = r.n; const fails = Object.entries(n).filter(([k]) => k.startsWith('fail:')).map(([k, v]) => `${k.slice(5)} ${v}`).join(', ');
+        log(`[peer-dial] ${r.key} in ${Math.round(L.reportMs / 1000)} s: ${n.dials} dial(s), ${n.connected || 0} connected, ${n.failed || 0} failed${fails ? ` (${fails})` : ''}, `
+          + `${n.limited || 0} past the ceiling of ${L.hostPerSecond}/s, ${n.cooling || 0} in a cool-down${sitesText(r.sites)} (kanban #4064)`);
+      }
+    }, L.reportMs);
+    if (reportTimer.unref) reportTimer.unref();
+  };
 
   const resolver = publicResolve || ((h) => new Promise((ok) => { try { const r = new Resolver({ timeout: 3000, tries: 1 }); r.setServers(['1.1.1.1', '8.8.8.8']); r.resolve4(h, (e, a) => ok(e ? [] : a)); } catch { ok([]); } }));
 
@@ -223,9 +342,10 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
 
   function directSocket(t, ms = directMs) {
     const host = strip(t.host);
-    if (!t.tls) return settle(net.connect({ host, port: t.port, lookup }), 'connect', ms, `${host}:${t.port}`);
+    const autoSelectFamilyAttemptTimeout = L.attemptMs;   // kanban #4064: one connection, one attempt per address that answers within it
+    if (!t.tls) return settle(net.connect({ host, port: t.port, lookup, autoSelectFamilyAttemptTimeout }), 'connect', ms, `${host}:${t.port}`);
     const servername = t.servername || (net.isIP(host) ? undefined : host);
-    const s = tls.connect({ ...(t.tlsOptions || {}), host, port: t.port, servername, lookup, ALPNProtocols: t.alpn, session: servername ? sessions.get(servername) : undefined });
+    const s = tls.connect({ ...(t.tlsOptions || {}), host, port: t.port, servername, lookup, autoSelectFamilyAttemptTimeout, ALPNProtocols: t.alpn, session: servername ? sessions.get(servername) : undefined });
     if (servername) s.on('session', (x) => { sessions.set(servername, x); if (sessions.size > 256) sessions.delete(sessions.keys().next().value); });
     return settle(s, 'secureConnect', ms, `${host}:${t.port}`);
   }
@@ -324,7 +444,8 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
     const host = strip(t.host); const port = Number(t.port);
     t = { ...t, host, port };
     const key = `${host}:${port}`;
-    const eligible = !conf.off && fallbackEligible(host, { operator: operator() });
+    const publicHost = fallbackEligible(host, { operator: operator() });   // kanban #4064: the gate below is for public hosts only
+    const eligible = !conf.off && publicHost;
     if (t.noRelay) { const v0 = via.get(key); if (v0 && v0.proxy.kind === 'relay') via.delete(key); }
     const now = nowMs();
     const v = eligible ? via.get(key) : null;
@@ -333,9 +454,27 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
       try { return await throughFallback(key, t, Object.assign(new Error(`${key}: remembered as not reached directly`), { code: 'ECONNREFUSED' }), v.proxy); }
       catch { /* the remembered path failed: direct, as for a new host */ }
     } else if (v) via.delete(key);
-    try { const s = await directSocket(t); counts.direct++; return s; }
+    // kanban #4064: a public host cooling down after failures at connect is not dialed directly; one asked too often waits its turn. The
+    // seat's own services - a loopback or private address, a local name, the operator's route targets - leave no entry in a router's table
+    // and are dialed as before.
+    if (!publicHost) return directSocket(t).then((s) => { counts.direct++; return s; });
+    startReport(); report.add(key, 'dials'); if (t.stack) report.site(key, t.stack);
+    const g = gateOf(key);
+    if (cooled(g)) {
+      counts.cooling++; report.add(key, 'cooling');
+      const e = Object.assign(new Error(`${key}: not dialed for ${Math.ceil((g.coolUntilMs - nowMs()) / 1000)} s more - ${g.fails} failure(s) at connect in a row, the last ${g.lastError} (kanban #4064)`),
+        { code: 'EARENA_DIAL_COOLING' });
+      if (!eligible) throw e;
+      return throughFallback(key, t, e);
+    }
+    const wait = turn(key);
+    if (wait) await wait;
+    try { const s = await directSocket(t); counts.direct++; report.add(key, 'connected'); directOk(key); return s; }
     catch (e) {
-      if (!eligible || !connectFailure(e)) throw e;
+      const atConnect = connectFailure(e);
+      counts.directFailed++; report.add(key, 'failed'); report.add(key, `fail:${(e && e.code) || 'other'}`);
+      if (atConnect) directFailed(key, e);
+      if (!eligible || !atConnect) throw e;
       return throughFallback(key, t, e);
     }
   }
@@ -364,7 +503,10 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
     const now = nowMs();
     return { enabled: !conf.off, relay: conf.relay, mode: conf.off ? 'off' : conf.auto ? 'auto' : conf.list.length ? 'named' : 'relay', proxies: [...conf.list, ...(found || []).filter((p) => !conf.list.some((q) => q.id === p.id))].map((p) => ({ id: p.id, kind: p.kind, byName: p.byName })),
       viaFallback: [...via].filter(([, v]) => now < v.untilMs).map(([k, v]) => ({ peer: k, via: v.proxy.id, kind: v.proxy.kind, sinceMs: v.sinceMs, untilMs: v.untilMs, directError: v.directError, dials: v.dials })),
-      unreachable: [...held].filter(([, u]) => now < u).map(([k, u]) => ({ peer: k, untilMs: u })), counts: { ...counts } };
+      unreachable: [...held].filter(([, u]) => now < u).map(([k, u]) => ({ peer: k, untilMs: u })), counts: { ...counts },
+      // kanban #4064: the ceiling per host, and every host cooling down or with dials waiting for their turn
+      ceiling: { perSecond: L.hostPerSecond, attemptMs: L.attemptMs },
+      throttled: [...gates].filter(([, g]) => g.waiting.length || now < g.coolUntilMs).map(([k, g]) => ({ peer: k, waiting: g.waiting.length, coolUntilMs: now < g.coolUntilMs ? g.coolUntilMs : null, fails: g.fails, lastError: g.lastError })) };
   }
 
   const api = { dial, connect, pathOf, status, proxyList, errors: conf.errors, setRelays: (fn) => { relays = typeof fn === 'function' ? fn : () => []; } };
@@ -380,7 +522,8 @@ export function dialerAgent(dialer, secure, { noRelay = false } = {}) {
     createConnection(o, cb) {
       const tlsOptions = {};
       for (const k of ['rejectUnauthorized', 'ca', 'cert', 'key', 'checkServerIdentity']) if (o[k] !== undefined) tlsOptions[k] = o[k];
-      dialer.dial({ host: o.host || o.hostname, port: Number(o.port) || (secure ? 443 : 80), tls: secure, servername: o.servername || undefined, tlsOptions, noRelay })
+      // kanban #4064: the stack names the code that opened this websocket (new WebSocket runs to here in the same turn), for the dial report
+      dialer.dial({ host: o.host || o.hostname, port: Number(o.port) || (secure ? 443 : 80), tls: secure, servername: o.servername || undefined, tlsOptions, noRelay, stack: new Error().stack })
         .then((s) => cb(null, s), (e) => cb(e));
       return undefined;
     }
