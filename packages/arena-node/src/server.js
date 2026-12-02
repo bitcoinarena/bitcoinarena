@@ -5474,7 +5474,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // kanban #2905: READ IN SLICES, NOT IN ONE HOLD - one readUsedRounds held a live seat's loop 13.9 s (890,906 used ids), and such holds at a
     // round's close cost its 3 s lock-set window. The read runs beside the loop; the passes wait for it (none runs on a half-read set)
     if (unusedReading) return;
-    if (unusedAfter === 0 || !unusedUsed || Date.now() - unusedUsed.builtMs > UNUSED_USED_KEEP_MS) {
+    // a sweep starts with unusedUsed null (at start, and set so when a sweep is done), so `unusedAfter === 0` is no reason to read again: with
+    // it the pass read anew every 10 s and never pruned (live 2026-12-02, 11e5f4c59: 86-90 % CPU, the sweep stuck at rowid 0)
+    if (!unusedUsed || Date.now() - unusedUsed.builtMs > UNUSED_USED_KEEP_MS) {
       unusedReading = readUsedRoundsSliced(db)
         .then((u) => { unusedUsed = u; }, (e) => { unusedUsed = null; console.error(`[lean] used rounds: ${e.message}`); })
         .finally(() => { unusedReading = null; });
