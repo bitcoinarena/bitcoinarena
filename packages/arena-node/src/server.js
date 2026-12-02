@@ -1208,11 +1208,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const medianAtHeight = new Map();            // network:version:depth:height:bond_min -> bigint | null (#2685 key, bond_min canonical)
   const lruGet = (m, k) => { const v = m.get(k); if (v !== undefined) { m.delete(k); m.set(k, v); } return v; };
   const lruSet = (m, k, v) => { m.delete(k); m.set(k, v); while (m.size > FLOOR_KEPT) m.delete(m.keys().next().value); };
-  const bondMinFloorFor = (contract, rid) => {
-    if (!(contract.protocolVersion >= 3)) return null;
+  const floorHeightsOf = (contract) => {
     const notice = NOTICE_BLOCKS[networkOf(contract.networkId)] || NOTICE_BLOCKS.mainnet;
     const H = Number(contract.censusHeight), step = Math.max(1, Math.floor(notice / 6));
     const heights = []; for (let h = H - notice; h < H; h += step) heights.push(h); heights.push(H);
+    return { heights, H, notice };
+  };
+  // `only`: this one notice point alone (bondMinWarm, kanban #4063) - its census derived and kept, nothing decided
+  const bondMinFloorFor = (contract, rid, { only = null } = {}) => {
+    if (!(contract.protocolVersion >= 3)) return null;
+    const { heights: every, H, notice } = floorHeightsOf(contract);
+    const heights = only === null ? every : every.filter((h) => h === only);
     const history = [];
     // KEPT PER WHAT THE CENSUS IS DERIVED FROM, NOT PER HEIGHT ALONE (kanban #2685, audit #1489 r3-census-2, high): the census read here is the
     // posted contract's (deriveCensus drops bonds under ITS bond_min, adverts not speaking ITS version, and reads its depth rule - roster.js
@@ -1251,6 +1257,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (typeof m === 'bigint') history.push({ height: h, median: m });
     }
     return history.length ? { ...bondMinInForce(history, H, notice), points: history.length } : null;
+  };
+  // THE NOTICE POINTS' CENSUSES DERIVED AHEAD, ONE AT A TIME WITH THE LOOP GIVEN BACK BETWEEN THEM (kanban #4063, measured 2026-12-02: a
+  // posted series' bond_min check derived up to 14 censuses in one turn of the loop - with ~2 min of it on the live seats before the
+  // census got cheaper). A door that is about to ask bondMinStands awaits this first; the check then reads what is kept, and decides
+  // exactly as before. A point that is not readable yet is left to the check, as before.
+  const bondMinWarm = async (contract, rid) => {
+    try {
+      if (!(contract.protocolVersion >= 3)) return;
+      for (const h of floorHeightsOf(contract).heights) {
+        bondMinFloorFor(contract, rid, { only: h });
+        await new Promise((r) => setImmediate(r));
+      }
+    } catch { /* the check itself says what it says */ }
   };
   const bondMinStands = (contract, rid) => {
     const f = bondMinFloorFor(contract, rid);
@@ -7106,7 +7125,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // (roster.js). Answers { ok, series, rounds, held } or { ok: false, why }.
   // `published`: the series' publication is confirmed on this node's own chain (publishedHere) - what stands in for the operator naming it
   // funded on a node no operator of the series runs (kanban #757)
-  const takeGridSeries = (t, { persist = true, published = false } = {}) => {
+  // `probe` (kanban #4063): every check before the bond_min one, nothing taken - { ok: true, probe: true } when bond_min is next
+  const takeGridSeries = (t, { persist = true, published = false, probe = false } = {}) => {
     // A CUT IS THE NODE'S OWN, NEVER A PEER'S (kanban #2681, audit #1489 r3-gossip-1, high): `cut=N` is beside the series id (series.js
     // withoutSeries), so one peer answering the pull - or a stranger's POST /series on a node not funding it - with the real published line
     // plus ` cut=0` made this node hold the series and write none of its rounds, for good (held, never pulled again, the cut kept in the
@@ -7121,6 +7141,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A SERIES THAT NAMES ITS CREATOR COMES WITH THE CREATOR'S SIGNATURE OVER ITS ID: the line's creator=<signature>
     { const cr = seriesCreatorStands(t, t.creatorSignature || null, { verify: (sg, m, k) => schnorr.verify(sg, m, k), seriesIdOf: seriesId });
       if (!cr.ok) return { ok: false, code: 403, why: `series ${id.slice(0, 16)}: ${cr.why}` }; }
+    if (probe) return { ok: true, probe: true };
     // AND A 2026.0.3 SERIES' BOND_MIN, ONCE FOR ALL ITS ROUNDS: they share its template's census height and floor
     { const r0 = seriesRound(t, 0); const bm = bondMinStands(r0, roundIdOf(r0)); if (!bm.ok) return { ok: false, code: 409, why: `series ${id.slice(0, 16)}: ${bm.why}` }; }
     if (refuseSeries(t)) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} is not written here: its game is not hosted, or its donation set or federation is refused` };
@@ -7142,6 +7163,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // IS A SERIES' PUBLICATION CONFIRMED ON THIS NODE'S OWN CHAIN (kanban #757): read in the view of its first round, as POST
   // /series-publication reads it. A paying series' publication is its creator's spend; a node no operator of the series runs takes the
   // series on it, as an operator's seat takes one its operator names funded. -> { ok, why }
+  // kanban #4063: a series that passes every check before its bond_min has that check's censuses derived ahead (bondMinWarm) - a series
+  // refused earlier (not a grid, no creator signature, held already, ...) derives nothing, as before
+  const bondMinWarmFor = async (t, { published = false } = {}) => {
+    try {
+      const pre = takeGridSeries(t, { published, probe: true });
+      if (!pre.ok || !pre.probe) return;
+      const r0 = seriesRound(t, 0);
+      await bondMinWarm(r0, roundIdOf(r0));
+    } catch { /* takeGridSeries refuses it by name */ }
+  };
   const publishedHere = async (t) => {
     if (typeof chainFor !== 'function') return { ok: false, why: 'this node reads no chain' };
     if (!(BigInt(t.stakeMsat || 0n) > 0n)) return { ok: false, why: 'a free series is taken only where its operator runs it' };
@@ -7328,7 +7359,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     seatOf: (u) => pullSeatKeys.get(u) || null,
     // and the ones taken out here on purpose (droppedSeries): not pulled back in
     held: () => [...writers.map((w) => toHex(w.id)), ...droppedSeries],
-    take: async (t) => { const p = await publishedHere(t); if (!p.ok) return p; const got = takeGridSeries(t, { published: true }); return got.ok ? got : { ok: false, why: got.why }; },
+    take: async (t) => {
+      const p = await publishedHere(t); if (!p.ok) return p;
+      await bondMinWarmFor(t, { published: true });   // kanban #4063
+      const got = takeGridSeries(t, { published: true }); return got.ok ? got : { ok: false, why: got.why };
+    },
     parse: parseSeriesLine, idOf: (t) => toHex(seriesId(t)), fetchFn: (u, o) => seasonFetch(u, o), say: (l) => console.log(l),
   }) : null;
   let seriesPullTimer = null, seriesPullFirst = null;
@@ -10751,6 +10786,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         { const why = configRefusal(contract); if (why) return text(res, 409, why); }
         // THE COMMITTEES ITS GENESIS BINDS (§5A.7 / §27A.6): from mainnet's genesis on; a test network's leaves the contract its own
         { const cs = committeesStand(contract, seatGenesis()); if (!cs.ok) return text(res, 409, cs.why); }
+        await bondMinWarm(contract, roundIdOf(contract));   // kanban #4063: its notice points derived one at a time first
         { const bm = bondMinStands(contract, roundIdOf(contract)); if (!bm.ok) return text(res, 409, bm.why); }
         // A GAME THIS NODE DOES NOT HOST, FIRST AND BY NAME (§0A.4) - and remembered, so an entry into that
         // round is refused by the same game rather than as a round nobody heard of
@@ -11496,6 +11532,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let t;
         try { t = parseSeriesLine(Buffer.from(await read(req)).toString('utf8')); }
         catch (e) { return text(res, 400, `that is not a series line: ${e.message}`); }
+        await bondMinWarmFor(t);   // kanban #4063: its bond_min's notice points derived ahead, one at a time (read kept below)
         let got = takeGridSeries(t);
         // NOT NAMED FUNDED HERE, BUT PUBLISHED ON THIS NODE'S CHAIN (kanban #757): taken as a pulled series is
         if (!got.ok && got.code === 402) { const p = await publishedHere(t); if (p.ok) got = takeGridSeries(t, { published: true }); }
