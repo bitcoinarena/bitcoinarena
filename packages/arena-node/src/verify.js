@@ -12,10 +12,11 @@
 // stops when the queue empties. Nothing here polls, nothing ticks, and nothing
 // here reaches the core: `replay.js` remains the only file in this daemon that
 // does, and this file only decides which runs are handed to it.
+import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
 import { peerBody as sharedPeerBody } from './peer-body.js';
 import { sandboxFor } from './core-sandbox.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
-import { noQuorumGoesToRerun } from '../../arena-protocol/src/constants.js';
+import { noQuorumGoesToRerun, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // TWO_ZERO_VERSION: kanban #3903 cut-over
 import { dissentsOn, dissentsFirstOn, dissentsFailOn, postsLateOn, LATE_POSTING_AFTER_MS } from './test-dissent.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { ReplayPool } from './pool.js';
@@ -2439,8 +2440,11 @@ export class Verifier {
         }
         // A PRICE ROUND'S RE-RUN CARRIES ITS FRONT, as its first result does (#sign; kanban #3903): without it the re-run of an honest price round named
         // another run than the one it re-ran, and an agreed re-run contradicted the honest first result
+        // A round of a version the 1.9 line wrote (27..39) re-runs as 1.9.31 does: with its front only at or above the cut-over (ruling #4066)
         let priceRound = false;
-        try { priceRound = !!(this.round.pricesRequired && this.round.pricesRequired(encodeRoundContract(contract))); } catch { priceRound = false; }
+        if (Number(contract.protocolVersion) >= TWO_ZERO_VERSION || priceFrontJudged(contract)) {
+          try { priceRound = !!(this.round.pricesRequired && this.round.pricesRequired(encodeRoundContract(contract))); } catch { priceRound = false; }
+        }
         const built = canonical && resultFrom({
           answer: scored, contract, entry: found.entry, transcript: canonical, entryId: entryIdBytes,
           nodePubkey: this.round.pubkey, stopped: true, priceRound,
