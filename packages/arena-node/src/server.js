@@ -77,7 +77,7 @@ import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { explorerAgrees } from '../../arena-client/src/explorer-check.js';
 import { rulesStand } from '../../arena-protocol/src/rules.js';
 import { stakeWithinCeiling, isTestNetwork } from '../../arena-protocol/src/census-health.js';
-import { pruneTranscripts, pruneRelayed, pruneUnusedRounds, readUsedRounds, PRUNE_EVERY_MS } from './transcript-prune.js';
+import { pruneTranscripts, pruneRelayed, pruneUnusedRounds, readUsedRoundsSliced, PRUNE_EVERY_MS } from './transcript-prune.js';
 import { maxPlayersPerRound } from '../../arena-protocol/src/replay-budget.js';
 import { bondWeightedMedian, bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
 import { publicationFee, publisherPayoutMsat } from '../../arena-protocol/src/publisher-payout.js';
@@ -5468,11 +5468,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // when a sweep starts and again at most every UNUSED_USED_KEEP_MS; the marks made in between reach each pass through the store's
   // temp triggers (readUsedRounds), so a round marked during the sweep is never deleted
   const UNUSED_USED_KEEP_MS = 10 * 60000;
-  let unusedUsed = null;
+  let unusedUsed = null, unusedReading = null;
   const unusedPass = () => {
     if (shuttingDown || process.env.ARENA_LEAN_PRUNE === '0' || Date.now() < unusedIdleUntil) return;
+    // kanban #2905: READ IN SLICES, NOT IN ONE HOLD - one readUsedRounds held a live seat's loop 13.9 s (890,906 used ids), and such holds at a
+    // round's close cost its 3 s lock-set window. The read runs beside the loop; the passes wait for it (none runs on a half-read set)
+    if (unusedReading) return;
+    if (unusedAfter === 0 || !unusedUsed || Date.now() - unusedUsed.builtMs > UNUSED_USED_KEEP_MS) {
+      unusedReading = readUsedRoundsSliced(db)
+        .then((u) => { unusedUsed = u; }, (e) => { unusedUsed = null; console.error(`[lean] used rounds: ${e.message}`); })
+        .finally(() => { unusedReading = null; });
+      return;
+    }
     try {
-      if (unusedAfter === 0 || !unusedUsed || Date.now() - unusedUsed.builtMs > UNUSED_USED_KEEP_MS) unusedUsed = readUsedRounds(db);
       const r = pruneUnusedRounds({ db, nowMs: Number(round.now()), afterRowid: unusedAfter, batch: UNUSED_PASS, used: unusedUsed,
         contractOf: (rid) => round.contractOf(new Uint8Array(rid)),
         onDeleted: (rid) => { round.forget(new Uint8Array(rid)); if (seating && seating.forget) seating.forget(toHex(new Uint8Array(rid))); } });

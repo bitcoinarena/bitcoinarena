@@ -150,6 +150,55 @@ export function readUsedRounds(db, { nowMs = Date.now() } = {}) {
   return { ids, tables: tables.join(','), builtMs: Number(nowMs) };
 }
 
+/** One slice of the sliced read: at most this long on the loop before it is given back. */
+export const USED_SLICE_MS = 20;
+/** The rows of one marker table read per query in the sliced read. */
+export const USED_PAGE = 2000;
+
+/**
+ * THE USED IDS READ IN SLICES, THE LOOP GIVEN BACK BETWEEN THEM (kanban #2905, profiled 2026-12-02 on testnet4 seat 7: one readUsedRounds held
+ * the loop 13.9 s - head_to_head_decisions alone holds a row for every grid round closed before #3915, 863,304 of the 890,906 ids - and the
+ * seats' 2-14 s holds at a round's close cost the 3 s lock-set window: the paid RPS rounds VOID). The same ids as readUsedRounds: the temp
+ * triggers are made and the marks emptied first, in one synchronous step, so a mark made while the slices run lands in the marks and is folded
+ * in by the next pass. Each marker table is read in pages: by round_id where an index leads with it (the next page starts after the last id
+ * read, so no cursor stays open while the loop runs other work), else in one query (the small tables). `yieldNow` gives the loop back
+ * (default setImmediate); `sliceMs` bounds each slice. Answers the same { ids, tables, builtMs } as readUsedRounds.
+ */
+export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = USED_SLICE_MS, page = USED_PAGE,
+  yieldNow = () => new Promise((r) => setImmediate(r)), clock = () => performance.now() } = {}) {
+  const tables = usedMarkerTables(db);
+  db.exec(`CREATE TEMP TABLE IF NOT EXISTS ${MARKS} (round_id)`);
+  for (const t of tables) {
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_i AFTER INSERT ON main.${t} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
+  }
+  db.exec(`DELETE FROM temp.${MARKS}`);
+  const ids = new Set();
+  let started = clock();
+  const breathe = async () => { if (clock() - started >= sliceMs) { await yieldNow(); started = clock(); } };
+  for (const t of tables) {
+    const led = db.prepare(`PRAGMA index_list(${t})`).all()
+      .some((i) => { const cols = db.prepare(`PRAGMA index_info(${JSON.stringify(i.name)})`).all(); return cols.length && cols.sort((a, b) => a.seqno - b.seqno)[0].name === 'round_id'; });
+    if (!led) {
+      for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t}`).all()) ids.add(idKey(u.round_id));
+      await breathe();
+      continue;
+    }
+    const first = db.prepare(`SELECT DISTINCT round_id FROM ${t} ORDER BY round_id LIMIT ?`);
+    const next = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE round_id > ? ORDER BY round_id LIMIT ?`);
+    let rows = first.all(page);
+    while (rows.length) {
+      for (const u of rows) ids.add(idKey(u.round_id));
+      const last = rows[rows.length - 1].round_id;
+      if (rows.length < page || last === null || last === undefined) break;
+      await breathe();
+      rows = next.all(last, page);
+    }
+    await breathe();
+  }
+  return { ids, tables: tables.join(','), builtMs: Number(nowMs) };
+}
+
 /**
  * One pass over at most `batch` rounds after rowid `afterRowid`: the unused ones past their time are deleted with their committee
  * and seating rows. `goesAt(row)` answers a rounds row's time (default: its contract's). Answers { deleted, rows, looked, lastRowid,
