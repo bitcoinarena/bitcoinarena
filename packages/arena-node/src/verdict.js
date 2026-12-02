@@ -23,6 +23,8 @@
 // result ids is what section 13 asks for. The hash is the reason the ids
 // match, not a thing to sign beside them.
 import { frontOfRun } from '../../arena-protocol/src/round-result.js';
+import { CONSTANT_FRONT } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903
+import { toHex } from '../../arena-protocol/src/hash.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { verifyKept } from './verify-kept.js';
 import {
@@ -220,3 +222,15 @@ export function verifiedFinal(records, { contract, signerNodes: joined }) {
  * being "no, because you are not me".
  */
 export const runId = (r) => resultId({ ...r, nodePubkey: new Uint8Array(32) });
+/**
+ * THE RUN AS ITS COMMITTEE SIGNED IT (kanban #3903 in the #4030 form, ruling #4066): a price round's signed result carries the constant front
+ * SIM / FLAT / 0 / 0 (price-front-cutover.js CONSTANT_FRONT). For a round `judged` by the fixed check (its census height at or above the
+ * 1.9.31 cut-over) a run rebuilt without a front is named in that constant form when that is the form `signedId` names; otherwise, and for every
+ * round below the cut-over, the plain run id as on 1.9.30.
+ */
+export function runIdAs(result, signedId, judged) {
+  const plain = runId(result);
+  if (!judged || !signedId) return plain;
+  const fronted = runId({ ...result, ...CONSTANT_FRONT });
+  return toHex(fronted) === toHex(signedId) ? fronted : plain;
+}
