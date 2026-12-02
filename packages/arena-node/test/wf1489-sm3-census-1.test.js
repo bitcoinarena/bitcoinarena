@@ -25,7 +25,7 @@ const to = src.indexOf('const reading = new Map();', from);
 assert.ok(from > 0 && to > from, 'chainCensusKept found in main.js');
 // eslint-disable-next-line no-new-func
 const make = new Function('call', 'db', 'censusFirstBlock', 'networkOf', 'blocksOver', 'blocksKept', 'censusWithFreshHashes', 'censusOfView',
-  'censusReviver', 'censusReplacer', `${src.slice(from, to)}\nreturn chainCensusKept;`);
+  'censusReviver', 'censusReplacer', `const warmCensusView = async () => {};   // kanban #4063: main.js reads the view ahead (roster.js); not this rule\n${src.slice(from, to)}\nreturn chainCensusKept;`);
 
 test('#1489 sm3-census-1: a reorg during a chain census read keeps the new branch\'s census under the old branch\'s block hash', async () => {
   const H = 30, FORK = 28;                         // branches A and B share 0..27 and differ at 28..30

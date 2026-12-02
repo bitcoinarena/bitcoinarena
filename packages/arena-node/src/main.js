@@ -62,7 +62,7 @@ import { votesInBlock } from '../../arena-protocol/src/ballot-chain.js';
 import { departuresInBlock } from '../../arena-protocol/src/absence.js';
 import { chainHashReader } from './ballot-tally.js';
 import { PROTOCOL_VERSION, networkOf } from '../../arena-protocol/src/constants.js';
-import { censusOfView, censusReplacer, censusReviver } from './roster.js';
+import { censusOfView, censusReplacer, censusReviver, warmCensusView } from './roster.js';
 import { censusFirstBlock } from '../../arena-protocol/src/census.js';
 import { readSeriesLines } from './series-line.js';
 import { TEST_DONATION_SET_REGTEST, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS } from '../../arena-protocol/src/test-donation-sets.js';
@@ -359,7 +359,12 @@ if (url) {
     const p = (async () => {
       // a kept hash from a branch the chain left is dropped and the view read once more (censusWithFreshHashes, kanban #495)
       let viewRead = null;               // the view the census was derived from (the last read; kanban #1841 below)
-      const read = async () => { try { viewRead = await blocksOver(call, censusFirstBlock(height, networkOf(contract.networkId)), height, { cache: blocksKept }); return viewRead; } catch (e) { blocksFailedAtMs = Date.now(); throw e; } };
+      const read = async () => {
+        try { viewRead = await blocksOver(call, censusFirstBlock(height, networkOf(contract.networkId)), height, { cache: blocksKept }); }
+        catch (e) { blocksFailedAtMs = Date.now(); throw e; }
+        await warmCensusView(viewRead, networkOf(contract.networkId));   // kanban #4063: its blocks read in slices, not in the census's one hold
+        return viewRead;
+      };
       const census = await censusWithFreshHashes({ read, derive: (view) => censusOfView(view, contract), cache: blocksKept });
       // A REORG DURING THE READ IS NOT KEPT UNDER THE KEY'S HASH (kanban #1841): the key's hash is read first, the walk takes minutes
       // and reads the top heights last - a chain that moved to another branch meanwhile derived that branch's census, and kept under
@@ -411,6 +416,8 @@ if (url) {
     const to = Math.min(tip, Math.max(contract.censusHeight, deep));
     // a view that does not link - a kept hash from a branch the chain left - is read once more with fresh hashes (kanban #576)
     const view = await viewWithFreshHashes({ read: () => blocksOver(call, censusFirstBlock(contract.censusHeight, networkOf(contract.networkId)), to, { cache: blocksKept }), cache: blocksKept });
+    // kanban #4063: what every census of this view reads of its blocks, read now in slices - the census itself then holds the loop ~50 ms
+    await warmCensusView(view, networkOf(contract.networkId));
     // SHORT OF THE BEACON'S DEPTH, a view is read again later (ORDER-2116, measured on the free pair 2026-10-01: a round
     // posted 15 min ahead was read before its beacon existed, kept for good, and never drew a committee - "no block in
     // this view is after this round's committee time"; no free round posted ahead was joinable).
