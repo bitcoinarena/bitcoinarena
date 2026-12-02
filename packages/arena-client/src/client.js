@@ -62,7 +62,8 @@ import { decodeGhost } from '../../arena-protocol/src/ghost.js';
 import { TYPE_GHOST } from '../../arena-protocol/src/constants.js';
 import { playOwnerDigest } from '../../arena-protocol/src/play-owner.js';   // kanban #3799
 import { discover } from './directory.js';
-import { readWithOneRetry } from './reread.js';
+import { readWithOneRetry, reasonUpTo } from './reread.js';   // reasonUpTo: kanban #4017
+import { readJsonUpTo } from './item-buy.js';   // kanban #4017
 import { NO_SHARES } from '../../arena-protocol/src/handout.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { netStakeMsat } from '../../arena-protocol/src/payout.js';
@@ -76,7 +77,10 @@ const CHECKPOINTS_MAX_BYTES = 2 * 1024 * 1024, TRANSCRIPT_MAX_BYTES = 16 * 1024 
 async function bytesCapped(r, max) {
   const said = Number(r.headers && r.headers.get ? r.headers.get('content-length') : NaN);
   if (Number.isFinite(said) && said > max) { try { await r.body?.cancel(); } catch { /* gone */ } throw new Error(`${said} bytes is more than ${max}`); }
-  if (!r.body || typeof r.body.getReader !== 'function') { const b = new Uint8Array(await r.arrayBuffer()); if (b.length > max) throw new Error(`${b.length} bytes is more than ${max}`); return b; }
+  if (!r.body || typeof r.body.getReader !== 'function') {   // a stand-in fetch with no body stream (tests); text() only: kanban #4027
+    const b = typeof r.arrayBuffer === 'function' ? new Uint8Array(await r.arrayBuffer()) : new TextEncoder().encode(String(await r.text()));
+    if (b.length > max) throw new Error(`${b.length} bytes is more than ${max}`); return b;
+  }
   const reader = r.body.getReader(); const parts = []; let n = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -88,6 +92,19 @@ async function bytesCapped(r, max) {
   const out = new Uint8Array(n); let at = 0; for (const p of parts) { out.set(p, at); at += p.byteLength; }
   return out;
 }
+// AND EVERY OTHER ANSWER OF ONE SEAT THIS FILE READS (kanban #4027, follow-up of #4017 / #3945 / #3946): these were still read whole with
+// r.arrayBuffer() or r.json() before their size was looked at, so one seat's gzip answer inflating to ~100 MB was held by the tab. Each is
+// read up to its own bound (bytesCapped above, readJsonUpTo for JSON), set from the largest honest answer; over it = that seat did not
+// answer. The home seat's /transcript, /batch-signatures, /checkpoints and /receipts take the caps the peers' answers already had (#2720,
+// #2554). An answer that is one id (POST /round's and POST /entry's 201) is 32 bytes.
+const ID_ANSWER_BYTES_MAX = 1024;
+// a contract: the seat's own POST /entry body cap (server.js ENTRY_MAX_BYTES) and the round read's (join.js ROUND_ANSWER_MAX, #3848)
+const ENTRY_ANSWER_BYTES_MAX = 64 * 1024;
+const ROUND_CONTRACT_BYTES_MAX = 64 * 1024;
+// GET /lock-settlement: a state, a txid and a reason, or one such row per federation the round takes (a few hundred bytes each)
+const LOCK_SETTLEMENT_BYTES_MAX = 64 * 1024;
+// a payee's LNURL pay request and its callback's invoice (LUD-06): the seats' own bound on the same reads (lnurl-read.js LNURL_MAX_BYTES)
+const LNURL_ANSWER_BYTES_MAX = 64 * 1024;
 // THE PLAYER'S DONATION (M3.2 6e): the split, the failure rule, the LNURL checks.
 import { donationSetMatchesRound, splitDonation, donationAfterFailures, donationSetPaysKeys } from '../../arena-protocol/src/donation.js';
 import { donationKeysForNetworkId } from '../../arena-protocol/src/donation-keys.js';
@@ -111,6 +128,12 @@ import { donationPaidRecord, noteDonationShare } from './donation-pay.js';
  * this asked for the stake less the fee only, so a 2% donor's entry was joined
  * on a 980000 msat invoice it could never be quoted (it holds 960000).
  */
+// ONE SEAT'S /federation-invoice AND /stake ANSWERS ARE READ UP TO A BOUND (kanban #4017, follow-up of #3945 / #3946): both were read
+// with r.text() whole, refusal or not - one seat's ~100 MB answer was held on every paid join and every stake watch. A refusal's reason
+// is read to reasonUpTo's 4096 bytes. An honest invoice answer is one JSON line: the round id, a payment hash, an amount and a BOLT11
+// request (a few hundred to ~2,000 characters with route hints): 64 KiB is over 25 times that. An honest /stake answer is ~130 bytes
+// (an entry id, a state, an amount): 4 KiB is 30 times that. Over a bound = that seat did not answer.
+export const FEDERATION_INVOICE_BYTES_MAX = 64 * 1024, STAKE_ANSWER_BYTES_MAX = 4 * 1024;
 export async function federationStakeFor(round, { nodes, fetcher = fetch, donationMsat = 0n } = {}) {
   const stakeMsat = BigInt((round && round.stakeMsat) || 0n);
   if (!(stakeMsat > 0n)) throw new Error('a round that asks no stake has nothing to invoice');
@@ -121,9 +144,8 @@ export async function federationStakeFor(round, { nodes, fetcher = fetch, donati
     const base = String(node).replace(/\/+$/, '');
     try {
       const r = await readWithOneRetry(fetcher, `${base}/federation-invoice?round=${id}${donationMsat ? `&donation=${donationMsat}` : ''}`);
-      const body = await r.text();
-      if (!r.ok) { refused.push(`${base}: ${r.status} ${body.trim()}`); continue; }
-      const said = JSON.parse(body);
+      if (!r.ok) { refused.push(`${base}: ${r.status} ${(await reasonUpTo(r)).trim()}`); continue; }   // kanban #4017: read to a bound
+      const said = await readJsonUpTo(r, FEDERATION_INVOICE_BYTES_MAX);
       const hash = fromHex(String(said.paymentHash || ''));
       if (hash.length !== 32) { refused.push(`${base}: a payment hash is 32 bytes`); continue; }
       if (BigInt(said.amountMsat) !== want) {
@@ -343,7 +365,8 @@ async function entryAnswered(fetcher, url, body, ms = ENTRY_ANSWER_MS) {
   try {
     return await Promise.race([(async () => {
       const r = await fetcher(url, { method: 'POST', body, signal: AbortSignal.timeout(ms) });
-      const bytes = typeof r.arrayBuffer === 'function' ? new Uint8Array(await r.arrayBuffer()) : new TextEncoder().encode(String(await r.text()));
+      // kanban #4027: a 201 is the entry's id, read up to ID_ANSWER_BYTES_MAX (over it = no answer); a refusal's words up to reasonUpTo's 4096
+      const bytes = r.status === 201 ? await bytesCapped(r, ID_ANSWER_BYTES_MAX) : new TextEncoder().encode(await reasonUpTo(r));
       return { status: r.status, bytes };
     })(), late]);
   } finally { clearTimeout(timer); }
@@ -365,7 +388,7 @@ async function entryHeldAnywhere(mine, seats, { until, fetcher = (...a) => fetch
       try {
         const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/entry?id=${id}`, { signal: AbortSignal.timeout(ENTRY_ANSWER_MS) });
         if (r.status !== 200) return false;
-        return agrees(mine, entryId(decodeEntryContract(new Uint8Array(await r.arrayBuffer()))), 'entry');
+        return agrees(mine, entryId(decodeEntryContract(await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX))), 'entry');   // kanban #4027: read to a bound
       } catch { return false; }
     }));
     if (held.some(Boolean)) return true;
@@ -723,8 +746,8 @@ export class Client {
     if (!OPENED_ROUNDS.has(key)) {
       const asked = (async () => {
         const r = await fetch(`${this.base}/round`, { method: 'POST', body: encodeRoundContract(contract) });
-        if (r.status !== 201) throw new Error(`the node refused the round: ${(await r.text()).trim()}`);
-        return agrees(mine, new Uint8Array(await r.arrayBuffer()), 'round');
+        if (r.status !== 201) throw new Error(`the node refused the round: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
+        return agrees(mine, await bytesCapped(r, ID_ANSWER_BYTES_MAX), 'round');   // kanban #4027: read to a bound
       })();
       OPENED_ROUNDS.set(key, asked);
       asked.catch(() => OPENED_ROUNDS.delete(key));
@@ -1090,7 +1113,7 @@ export class Client {
       try {
         const r = await fetch(`${base}/lock-settlement?round=${toHex(this.where.roundId)}`, { signal: AbortSignal.timeout(4000) });
         if (!r.ok) return false;
-        const s = await r.json();
+        const s = await readJsonUpTo(r, LOCK_SETTLEMENT_BYTES_MAX);   // kanban #4027: read to a bound
         return !!s && (s.state === 'SUBMITTING' || s.state === 'ACCEPTED');
       } catch { return false; }
     }));
@@ -1586,15 +1609,15 @@ export class Client {
   async recoverReceipts({ roundId, entryId }, base = this.base) {
     const r = await readWithOneRetry(fetch,
       `${base}/receipts?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
-    if (!r.ok) throw new Error(`the node refused the receipts: ${(await r.text()).trim()}`);
+    if (!r.ok) throw new Error(`the node refused the receipts: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
     // BOUNDED IN WORK ON THE PAGE TOO (kanban #2554, refute of #1636 - the seat's carryReceipts has the same bounds): one seat's
     // answer is read up to RECEIPTS_MAX_BYTES, each (mark, signer) is verified once - a copy of a receipt already taken costs no
     // signature check - and the loop gives the page's thread back every 64 records, so one committee seat answering its own
     // valid receipt thousands of times cannot hold the page on a resume
-    const said = Number(r.headers && r.headers.get ? r.headers.get('content-length') : NaN);
-    if (Number.isFinite(said) && said > RECEIPTS_MAX_BYTES) throw new Error(`${said} bytes of receipts is more than one node's answer may be`);
-    const bytes = new Uint8Array(await r.arrayBuffer());
-    if (bytes.length > RECEIPTS_MAX_BYTES) throw new Error(`${bytes.length} bytes of receipts is more than one node's answer may be`);
+    // kanban #4027: read as a stream up to the bound (a Content-Length over it refused unread) - it was read whole first, then measured
+    let bytes;
+    try { bytes = await bytesCapped(r, RECEIPTS_MAX_BYTES); }
+    catch (e) { throw new Error(`receipts: ${e.message}, more than one node's answer may be`); }
     if (bytes.length % SIGNED_RECEIPT_BYTES !== 0)
       throw new Error(
         `${bytes.length} bytes is not a whole number of ${SIGNED_RECEIPT_BYTES}-byte receipts`);
@@ -1744,7 +1767,7 @@ export class Client {
     try {
       const r = await readWithOneRetry(fetch, `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
       if (!r.ok) return false;
-      const t = decodeTranscript(new Uint8Array(await r.arrayBuffer()));
+      const t = decodeTranscript(await bytesCapped(r, TRANSCRIPT_MAX_BYTES));   // kanban #4027: read to a bound
       if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId)) return false;
       if (t.batches.every((x) => this.signedFrames.has(toHex(batchId(x))))) return false;
       await this.#ownFrames(t, await this.entryFor(entryId), roundId, entryId, { end: false });
@@ -1845,11 +1868,11 @@ export class Client {
       let url;
       try { url = urlOfLnurl(share.lnurl); } catch (e) { unpaid(`that recipient is no LNURL: ${e.message}`); continue; }
       let asks;
-      try { asks = payRequestStands(await (await fetcher(url)).json(), share.amountMsat); }
+      try { asks = payRequestStands(await readJsonUpTo(await fetcher(url), LNURL_ANSWER_BYTES_MAX), share.amountMsat); }   // kanban #4027: to a bound
       catch (e) { unpaid(`the recipient's endpoint did not answer: ${e.message}`); continue; }
       if (!asks.ok) { unpaid(asks.why); continue; }
       let answer;
-      try { answer = await (await fetcher(callbackFor({ callback: asks.callback, amountMsat: share.amountMsat, comment, commentAllowed: asks.commentAllowed }))).json(); }
+      try { answer = await readJsonUpTo(await fetcher(callbackFor({ callback: asks.callback, amountMsat: share.amountMsat, comment, commentAllowed: asks.commentAllowed })), LNURL_ANSWER_BYTES_MAX); }
       catch (e) { unpaid(`the recipient's callback did not answer: ${e.message}`); continue; }
       if (answer && answer.status === 'ERROR') { unpaid(`the recipient refused: ${String(answer.reason || '').slice(0, 120)}`); continue; }
       const fits = invoiceAnswersPayRequest({ invoice: answer && answer.pr, amountMsat: share.amountMsat, metadata: asks.metadata, network });
@@ -1963,9 +1986,8 @@ export class Client {
   async stakeSeen(eid) {
     try {
       const r = await readWithOneRetry(fetch, `${this.base}/stake?entry=${toHex(eid)}`);
-      const body = await r.text();
-      if (!r.ok) return { ok: false, status: r.status, why: body.trim() };
-      const said = JSON.parse(body);
+      if (!r.ok) return { ok: false, status: r.status, why: (await reasonUpTo(r)).trim() };   // kanban #4017: read to a bound
+      const said = await readJsonUpTo(r, STAKE_ANSWER_BYTES_MAX);
       return { ok: true, state: said.state, paidMsat: BigInt(said.paidMsat) };
     } catch (e) {
       return { ok: false, why: `the node would not say whether it saw the stake: ${e.message}` };
@@ -2002,10 +2024,11 @@ export class Client {
    */
   async entryFor(id) {
     const r = await readWithOneRetry(fetch, `${this.base}/entry?id=${toHex(id)}`);
-    if (!r.ok) throw new Error(`the node has no entry ${toHex(id)}: ${(await r.text()).trim()}`);
+    if (!r.ok) throw new Error(`the node has no entry ${toHex(id)}: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
 
+    const bytes = await bytesCapped(r, ENTRY_ANSWER_BYTES_MAX).catch((e) => { throw new Error(`the node's answer for entry ${toHex(id)}: ${e.message}`); });   // kanban #4027
     let entry;
-    try { entry = decodeEntryContract(new Uint8Array(await r.arrayBuffer())); }
+    try { entry = decodeEntryContract(bytes); }
     catch (e) { throw new Error(`that entry will not decode: ${e.message}`); }
 
     if (toHex(entryId(entry)) !== toHex(id))
@@ -2023,9 +2046,10 @@ export class Client {
    */
   async roundFor(id) {
     const r = await readWithOneRetry(fetch, `${this.base}/round?id=${toHex(id)}`);
-    if (!r.ok) throw new Error(`the node has no round ${toHex(id)}: ${(await r.text()).trim()}`);
+    if (!r.ok) throw new Error(`the node has no round ${toHex(id)}: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
+    const bytes = await bytesCapped(r, ROUND_CONTRACT_BYTES_MAX).catch((e) => { throw new Error(`the node's answer for round ${toHex(id)}: ${e.message}`); });   // kanban #4027
     let round;
-    try { round = decodeRoundContract(new Uint8Array(await r.arrayBuffer())); }
+    try { round = decodeRoundContract(bytes); }
     catch (e) { throw new Error(`that round will not decode: ${e.message}`); }
     if (toHex(roundId(round)) !== toHex(id))
       throw new Error(`the node returned round ${toHex(roundId(round))} for ${toHex(id)}, so that is not the round this player entered`);
@@ -2052,10 +2076,11 @@ export class Client {
 
     const r = await readWithOneRetry(fetch,
       `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
-    if (!r.ok) throw new Error(`the node refused the transcript: ${(await r.text()).trim()}`);
+    if (!r.ok) throw new Error(`the node refused the transcript: ${(await reasonUpTo(r)).trim()}`);   // kanban #4017: read to a bound
 
+    const bytes = await bytesCapped(r, TRANSCRIPT_MAX_BYTES).catch((e) => { throw new Error(`the node's transcript: ${e.message}`); });   // kanban #4027
     let t;
-    try { t = decodeTranscript(new Uint8Array(await r.arrayBuffer())); }
+    try { t = decodeTranscript(bytes); }
     catch (e) { throw new Error(`the transcript will not decode: ${e.message}`); }
 
     if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId))
@@ -2193,7 +2218,7 @@ export class Client {
     let asked = null;
     try {
       const r = await readWithOneRetry(fetch, `${this.base}/batch-signatures?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
-      if (r.ok) sigs = new Uint8Array(await r.arrayBuffer());
+      if (r.ok) sigs = await bytesCapped(r, BATCH_SIGS_MAX_BYTES);   // kanban #4027: the home seat's too, as the peers' (#2720)
       else asked = `it answered ${r.status} for the batches' signatures`;
     } catch (e) { asked = `it would not hand over the batches' signatures: ${e.message}`; }
     const W = SIGNED_BATCH_SIGNATURE_BYTES;
@@ -2293,7 +2318,7 @@ export class Client {
     for (const more of fromPeers) marks.push(...more);
     const c = await readWithOneRetry(fetch,
       `${this.base}/checkpoints?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
-    const cb = new Uint8Array(await c.arrayBuffer());
+    const cb = await bytesCapped(c, CHECKPOINTS_MAX_BYTES);   // kanban #4027: the home seat's too, as the peers' (#2720)
     if (cb.length % SIGNED_CHECKPOINT_BYTES !== 0)
       throw new Error(
         `${cb.length} bytes is not a whole number of ${SIGNED_CHECKPOINT_BYTES}-byte marks`);
