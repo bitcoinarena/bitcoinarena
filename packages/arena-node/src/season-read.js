@@ -32,6 +32,7 @@ import { finalRerunResult } from './finality.js';
 import { verifiedFinal, runId } from './verdict.js';
 import { stateOf } from './settlement-state.js';
 import { seasonRoundsToJson, signSeasonAccount } from '../../arena-protocol/src/season.js';
+import { performance } from 'node:perf_hooks';
 
 const ACCEPTED = 'ACCEPTED';
 const hex = (b) => toHex(new Uint8Array(b));
@@ -43,20 +44,51 @@ const hex = (b) => toHex(new Uint8Array(b));
  * of the round's own draw signing the same account. `sign(digest)` -> 64 bytes under this seat's node key.
  */
 export function signedSeasonRoundsJson(round, rounds, sign) {
+  return drained(signedSeasonRoundsSteps(round, rounds, sign));
+}
+function* signedSeasonRoundsSteps(round, rounds, sign) {
   const json = seasonRoundsToJson(rounds);
-  return json.map((j, i) => {
+  const out = [];
+  for (let i = 0; i < json.length; i++) {
+    const j = json[i];
     let row = null; try { row = round.get(Buffer.from(j.roundId, 'hex')); } catch { row = null; }
     const contract = row && row.contract ? hex(row.contract) : null;
     const sig = contract ? signSeasonAccount({ ...rounds[i], contract }, round.pubkey, sign) : null;
-    return { ...j, contract, sigs: sig ? [sig] : [] };
-  });
+    out.push({ ...j, contract, sigs: sig ? [sig] : [] });
+    yield;
+  }
+  return out;
 }
+
+/**
+ * IN SLICES, THE LOOP FREE BETWEEN THEM (kanban #3702, measured 2026-12-02 after the roll: the season read behind GET /season-rounds and
+ * the boards held a seat's loop 5-7 s at a time - "[lag] nobody timed", GET /games probes waiting up to 7.5 s on the Beelink seats; on a
+ * copy of seat 7's store the RPS read was 3.3 s, one round's results verified at most ~7 ms). The same reads, step by step: at most
+ * SEASON_SLICE_MS of work, then the loop takes its other doors (setImmediate) before the next slice. What comes out is the read's, byte for
+ * byte; the store may take new rows between two slices, as it may between two reads.
+ */
+export const SEASON_SLICE_MS = 20;
+const drained = (steps) => { for (;;) { const s = steps.next(); if (s.done) return s.value; } };
+async function sliced(steps, sliceMs = SEASON_SLICE_MS) {
+  for (;;) {
+    const until = performance.now() + sliceMs;
+    for (;;) { const s = steps.next(); if (s.done) return s.value; if (performance.now() >= until) break; }
+    await new Promise((ok) => setImmediate(ok));
+  }
+}
+/** Any steps (a generator that yields between pieces of its work) run in slices, as above: its return value. */
+export function runSliced(steps, { sliceMs } = {}) { return sliced(steps, sliceMs); }
+/** seasonRounds, in slices (above). */
+export function seasonRoundsSliced(round, opts, { sliceMs } = {}) { return sliced(seasonRoundsSteps(round, opts), sliceMs); }
+/** signedSeasonRoundsJson, in slices (above). */
+export function signedSeasonRoundsJsonSliced(round, rounds, sign, { sliceMs } = {}) { return sliced(signedSeasonRoundsSteps(round, rounds, sign), sliceMs); }
 
 /**
  * THE ROUNDS WITH ENTRIES, FOUND BY THE ENTRIES' INDEX (kanban #3562, the outage of 2026-11-24 00:00-00:40Z): asked as a scan of every
  * round with an EXISTS per row, a pass read the whole rounds table - seat 1's copy: 673,190 rounds, 2,358 with entries, 920 MB read, 3.3 s
  * cold on the Beelink's disk - and GET /season and /season-rounds run it every 5 minutes per game set; with the seats' load the passes held
  * the loop 28-46 s at a time. Driven from entries_by_round: 23 MB, 0.26 s. The rows and their order (the table's rowid order) are the scan's.
+ * Since kanban #3702 the read goes page by page (seasonRoundRows below); this statement stays the reference for its rows and order.
  */
 export const SEASON_ROUNDS_SQL = 'SELECT r.round_id, r.contract FROM rounds r WHERE r.round_id IN (SELECT DISTINCT round_id FROM entries) ORDER BY r.rowid';
 
@@ -65,10 +97,35 @@ export const SEASON_ROUNDS_SQL = 'SELECT r.round_id, r.contract FROM rounds r WH
  * shape protocol season.js takes. `isMarket(contract)`: whether the round's game is attested (a market) - its entries
  * carry no result, only a pick, and their amounts come from the settlement alone.
  */
-export function seasonRounds(round, { games, fromMs, toMs, isMarket = () => false } = {}) {
+export function seasonRounds(round, opts = {}) {
+  return drained(seasonRoundsSteps(round, opts));
+}
+/**
+ * THE SAME ROUNDS, PAGE BY PAGE (kanban #3702): SEASON_ROUNDS_SQL in one statement was one hold of the loop (8 ms warm, 262 ms cold on a copy
+ * of seat 7's store); the ids of the rounds with entries are read SEASON_IDS_PAGE at a time from the entries' index, each round by its key,
+ * and put in the table's rowid order - SEASON_ROUNDS_SQL's rows in its order.
+ */
+export const SEASON_ROUND_IDS_SQL = 'SELECT DISTINCT round_id FROM entries WHERE round_id > ? ORDER BY round_id LIMIT ?';
+const SEASON_ROUND_OF_SQL = 'SELECT rowid AS k, round_id, contract FROM rounds WHERE round_id = ?';
+const SEASON_IDS_PAGE = 256;
+function* seasonRoundRows(db) {
+  const page = db.prepare(SEASON_ROUND_IDS_SQL), one = db.prepare(SEASON_ROUND_OF_SQL);
+  const rows = [];
+  let after = Buffer.alloc(0);
+  for (;;) {
+    const ids = page.all(after, SEASON_IDS_PAGE);
+    for (const { round_id: rid } of ids) { const r = one.get(rid); if (r) rows.push(r); }
+    yield;
+    if (ids.length < SEASON_IDS_PAGE) break;
+    after = ids[ids.length - 1].round_id;
+  }
+  rows.sort((a, b) => (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
+  return rows;
+}
+function* seasonRoundsSteps(round, { games, fromMs, toMs, isMarket = () => false } = {}) {
   const db = round.db;
   // ONLY ROUNDS WITH ENTRIES - a season is of players, and a seat holds thousands of series rounds nobody joined
-  const rows = db.prepare(SEASON_ROUNDS_SQL).all();
+  const rows = yield* seasonRoundRows(db);
   const out = [];
   for (const row of rows) {
     let c;
@@ -78,6 +135,7 @@ export function seasonRounds(round, { games, fromMs, toMs, isMarket = () => fals
     if (startMs < BigInt(fromMs) || startMs >= BigInt(toMs)) continue;
     const r = seasonRoundOf(round, new Uint8Array(row.round_id), c, { isMarket });
     if (r) out.push(r);
+    yield;
   }
   return out;
 }
