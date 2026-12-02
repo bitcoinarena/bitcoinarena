@@ -136,9 +136,9 @@ import { PriceFeed } from './price-feed.js';
 import { matchOf } from './match.js';
 import { matchProofId, presenceId, PRESENCE_MS } from '../../arena-protocol/src/match.js';
 import { dashboardData, dashboardHtml, keptPools, warmPools } from './dashboard.js';
-import { season, seasonWindow, mergeSeasonAccounts, seasonRoundsToJson, seasonRoundsFromJson, SEASON_NETWORK_AGREE,
+import { season, seasonWindow, mergeSeasonAccountsSteps, seasonRoundsToJson, seasonRoundsFromJson, SEASON_NETWORK_AGREE,
   SEASON_NETWORK_UNCHECKED, SEASON_DAYS_MAX, DAY_MS } from '../../arena-protocol/src/season.js';
-import { seasonRounds, seasonRoundOf, signedSeasonRoundsJson } from './season-read.js';
+import { seasonRoundOf, seasonRoundsSliced, signedSeasonRoundsJsonSliced, runSliced } from './season-read.js';
 import { createWinnersBook } from './leaderboard-freeze.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { createOwner, ownerStatementMessage } from './owner.js';
@@ -1001,6 +1001,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const SEASON_PEER_ROUNDS_MAX = 25000;
   const SEASON_PEER_ANSWER_BYTES = 48 * 1024 * 1024;
   const SEASON_PEER_READ_MS = 4 * SEASON_PEER_TIMEOUT_MS;
+  const SEASON_PAGE_TRIES = 2;   // kanban #3702: a page that did not come (time, transport) is asked once more, within SEASON_PEER_READ_MS
   // the most ids one GET /season-rounds names (seasonQuery's `list`); a game with more versions is asked in groups (kanban #3702)
   const SEASON_IDS_PER_ASK = 16;
   // THE NODE'S OPEN MUSIG2 SESSIONS: session id -> its message, tweak and secret nonce, each signed once
@@ -2046,7 +2047,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // query's cache key - read again at most every SEASON_GAMES_KEEP_MS (one decode of every joined round's game id)
   const SEASON_GAMES_KEEP_MS = 60000;
   const seasonRaw = new Map();   // kanban #2725: one read per stored game set, apart from the per-query answers
-  const seasonRoundsReading = new Set();   // kanban #3702: the GET /season-rounds sets being read again behind a kept answer
+  const seasonRoundsReading = new Map();   // kanban #3702: the GET /season-rounds sets being read (one read per set at a time)
+  const seasonLocalReading = new Map();    // kanban #3702: the same for seasonReadLocal
   // READ ON FROM THE LAST ENTRY SEEN, NOT FROM THE START (kanban #2859, profiled on testnet4 seat 7 2026-11-15: the whole read - every
   // round row of 200k scanned for an entry, 1,568 contracts decoded - was ~1 s, every 60 s): each look reads only the entries stored
   // since (by rowid) and decodes the contract of a round not seen yet; an entry whose round is not stored yet is looked at again next
@@ -2075,14 +2077,23 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return g.ids;
   };
   // kanban #2875: this seat's own season rounds of `ids` in window `w` (the raw read the seat's own /season keeps; the network board's too, kanban #3570)
-  const seasonReadLocal = (ids, w) => {
+  // IN SLICES (kanban #3702): the read gives the loop back every SEASON_SLICE_MS (season-read.js seasonRoundsSliced); one read per set at a time
+  const seasonReadLocal = async (ids, w) => {
     const stored = storedSeasonGames(), held = ids.filter((id) => stored.has(id));
     const rq = `raw|${held.join(',')}|${SEASON_DAYS_MAX}`;
     let raw = seasonRaw.get(rq);
     if (!raw || Date.now() - raw.at > SEASON_KEEP_MS) {
-      const wMax = seasonWindow({ nowMs: Date.now(), days: SEASON_DAYS_MAX });
-      raw = { at: Date.now(), read: held.length ? seasonRounds(round, { games: new Set(held), fromMs: wMax.fromMs, toMs: wMax.toMs, isMarket: (c) => !!attestedOf(c) }) : [] };
-      seasonRaw.set(rq, raw); if (seasonRaw.size > 32) seasonRaw.delete(seasonRaw.keys().next().value);
+      let reading = seasonLocalReading.get(rq);
+      if (!reading) {
+        reading = (async () => {
+          const wMax = seasonWindow({ nowMs: Date.now(), days: SEASON_DAYS_MAX });
+          const made = { at: Date.now(), read: held.length ? await seasonRoundsSliced(round, { games: new Set(held), fromMs: wMax.fromMs, toMs: wMax.toMs, isMarket: (c) => !!attestedOf(c) }) : [] };
+          seasonRaw.delete(rq); seasonRaw.set(rq, made); if (seasonRaw.size > 32) seasonRaw.delete(seasonRaw.keys().next().value);
+          return made;
+        })().finally(() => seasonLocalReading.delete(rq));
+        seasonLocalReading.set(rq, reading);
+      }
+      raw = await reading;
     }
     return raw.read.filter((r) => r.startMs >= BigInt(w.fromMs) && r.startMs < BigInt(w.toMs));
   };
@@ -2141,8 +2152,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // `read`: this seat's own rounds of the window when the caller holds them already (kanban #3570: the network board's, from seasonReadLocal)
   const seasonAccounts = async (ids, w, { days = w.days, keyed = false, signed = false, read = null } = {}) => {
     const games = new Set(ids);
-    if (!read) read = seasonRounds(round, { games, fromMs: w.fromMs, toMs: w.toMs, isMarket: (c) => !!attestedOf(c) });
-    const own = signed ? seasonRoundsFromJson(signedSeasonRoundsJson(round, read, signSeason)) : read;
+    // in slices (kanban #3702): the board payout's and the badges' collect read the store too
+    if (!read) read = await seasonRoundsSliced(round, { games, fromMs: w.fromMs, toMs: w.toMs, isMarket: (c) => !!attestedOf(c) });
+    const own = signed ? seasonRoundsFromJson(await signedSeasonRoundsJsonSliced(round, read, signSeason)) : read;
     const seats = networkSeats();
     const answers = new Array(seats.length).fill(null);
     let next = 0;
@@ -2176,16 +2188,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (full) break;
           after = '';   // each group its own cursor; `seen` spans them all (a round handed on in two groups is handed on twice)
           for (;;) {
-            let t;
-            try {
-              const r = await seasonFetch(`${seats[i]}/season-rounds?game=${group.join(',')}&days=${days}&page=1&after=${after}`, { signal: AbortSignal.any([whole, AbortSignal.timeout(SEASON_PEER_TIMEOUT_MS)]) });
-              if (!r.ok) throw new Error(`${r.status}`);
-              t = await textUpTo(r, PEER_LISTING_BYTES);
-            } catch (e) {
-              // a later page that does not come in (time, network, a refusal): the pages read stand; the first one is the answer
-              if (!first && !/passed|more than/.test(String(e && e.message))) break;
-              throw e;
+            let t = null;
+            // A PAGE THAT DID NOT COME IS ASKED ONCE MORE (kanban #3702, measured 2026-12-02: with every seat's pages read, all fourteen seats'
+            // Up/Down accounts merge to one board - 23 rounds over 30 days, 67 over 90 - but the seats' own boards counted 14-23 and 47-67 while
+            // "answered by 14-16 of 17": a later page that timed out or whose connection dropped (the answering seat's loop held 5-7 s by its
+            // season read, or this seat's own) left that seat's answer cut short, its rounds past the cut missing from this board only). A page
+            // that fails for time or transport is asked again within the seat's whole limit; one that passes the byte bound is not.
+            for (let tries = 1; t === null; tries++) {
+              try {
+                const r = await seasonFetch(`${seats[i]}/season-rounds?game=${group.join(',')}&days=${days}&page=1&after=${after}`, { signal: AbortSignal.any([whole, AbortSignal.timeout(SEASON_PEER_TIMEOUT_MS)]) });
+                if (!r.ok) { const e = new Error(`${r.status}`); e.status = r.status; throw e; }
+                t = await textUpTo(r, PEER_LISTING_BYTES);
+              } catch (e) {
+                const bounded = /passed|more than/.test(String(e && e.message));
+                if (!bounded && !(e && e.status >= 400 && e.status < 500) && tries < SEASON_PAGE_TRIES && !whole.aborted) continue;
+                // a later page that does not come in (time, network, a refusal): the pages read stand; the first one is the answer
+                if (!first && !bounded) break;
+                throw e;
+              }
             }
+            if (t === null) break;
             const j = JSON.parse(t);
             if (!j || !Array.isArray(j.rounds) || (keyed && j.roundKeys !== true)) throw new Error('not a season\'s rounds');
             const n = typeof j.node === 'string' && /^[0-9a-f]{64}$/i.test(j.node) ? j.node.toLowerCase() : null;
@@ -2272,8 +2294,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // ids alone. Any days= is that merge's agreed rounds started inside its window, built in memory: no store read, no peer ask.
   const seasonNetwork = async (ids) => {
     const wMax = seasonWindow({ nowMs: Date.now(), days: SEASON_DAYS_MAX });
-    const { bySeat, asked } = await seasonAccounts(ids, wMax, { read: seasonReadLocal(ids, wMax) });
-    const m = mergeSeasonAccounts(bySeat, { agree: SEASON_NETWORK_AGREE });
+    const { bySeat, asked } = await seasonAccounts(ids, wMax, { read: await seasonReadLocal(ids, wMax) });
+    // in slices (kanban #3702: fourteen seats' Up/Down accounts over 90 days were a ~0.7 s hold merged in one go)
+    const m = await runSliced(mergeSeasonAccountsSteps(bySeat, { agree: SEASON_NETWORK_AGREE }));
     if (!m.ok) throw new Error(m.why);
     // a round left out of the merge counts in the `leftOut` of a window its start (as a seat handed it in) falls inside; one named by no id
     // or no start in ms is left out of every window, as before
@@ -11346,7 +11369,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // feedback bounty. Beside the account, unsigned and from this seat's own store: `entered`, the players with a locked entry in a paid
           // round of these games in the window (any outcome). The accounts are unchanged.
           try {
-            const body = JSON.parse(kept.json); body.entered = enteredOf(seasonReadLocal(netIds, w));
+            const body = JSON.parse(kept.json); body.entered = enteredOf(await seasonReadLocal(netIds, w));
             kept = { ...kept, json: JSON.stringify(body) };
           } catch { /* the account alone, as before */ }
         } else {
@@ -11354,7 +11377,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (!kept || Date.now() - kept.at > SEASON_KEEP_MS) {
             // kanban #2725: the store is read once per stored game set over SEASON_DAYS_MAX (ids it holds no round of read nothing); a
             // window is a filter of that read - a made-up id or another days= no longer costs a whole-store read each
-            const read = seasonReadLocal(ids, w);
+            const read = await seasonReadLocal(ids, w);
             const s = season(read, { games: ids, fromMs: w.fromMs, toMs: w.toMs });
             if (!s.ok) return text(res, 500, `that season could not be built: ${s.why}`);
             kept = { at: Date.now(), json: JSON.stringify({ ...seasonBody(s, ids, w), entered: enteredOf(read) }) };   // kanban #2875: see below
@@ -11385,11 +11408,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const paged = url.searchParams.get('page') === '1';
         const after = String(url.searchParams.get('after') || '').toLowerCase();
         if (paged && after !== '' && !/^[0-9a-f]{64}$/.test(after)) return text(res, 400, 'a page of a season\'s rounds starts after a round id in hex');
+        // IN SLICES, ONE AT A TIME (kanban #3702): the read and the signing give the loop back every SEASON_SLICE_MS (season-read.js); a set
+        // being read is not read twice - an ask while it runs waits for that read
         const readRounds = () => {
+          let reading = seasonRoundsReading.get(q);
+          if (!reading) { reading = readRoundsNow().finally(() => seasonRoundsReading.delete(q)); seasonRoundsReading.set(q, reading); }
+          return reading;
+        };
+        const readRoundsNow = async () => {
           const wMax = seasonWindow({ nowMs: Date.now(), days: SEASON_DAYS_MAX });
-          const read = ids.length ? seasonRounds(round, { games: new Set(ids), fromMs: wMax.fromMs, toMs: wMax.toMs, isMarket: (c) => !!attestedOf(c) }) : [];
+          const read = ids.length ? await seasonRoundsSliced(round, { games: new Set(ids), fromMs: wMax.fromMs, toMs: wMax.toMs, isMarket: (c) => !!attestedOf(c) }) : [];
           // SIGNED (kanban #1153): each round's contract and this seat's signature over its settled account - what a payout and a badge count on
-          const rounds = signedSeasonRoundsJson(round, read, signSeason);
+          const rounds = await signedSeasonRoundsJsonSliced(round, read, signSeason);
           // PAGES (kanban #2273): the same rounds in round-id order, each one's JSON once, so a page is a slice by bytes; each with its start, so
           // a shorter window is a filter of this one read (kanban #2725)
           const all = rounds.map((x) => ({ id: String(x.roundId), startMs: Number(x.startMs), json: JSON.stringify(x) })).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -11404,12 +11434,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // merged another set of seats. A keep older than SEASON_KEEP_MS but within SEASON_STALE_MS is answered at once, as the board is (#3289),
         // and read again once the answer is out; only a seat with no read of that set yet (just started) reads on the request.
         let kept = seasonRaw.get(q);
-        if (!kept || Date.now() - kept.at > SEASON_STALE_MS) kept = readRounds();
-        else if (Date.now() - kept.at > SEASON_KEEP_MS && !seasonRoundsReading.has(q)) {
-          seasonRoundsReading.add(q);
-          // once this answer is out (a page is up to 2 MB: more than one write, and the read would hold the rest behind it)
-          const again = () => setImmediate(() => { try { readRounds(); } catch (e) { console.error(`[season] season rounds not read again: ${e.message}`); } finally { seasonRoundsReading.delete(q); } });
-          res.once('close', again);
+        if (!kept || Date.now() - kept.at > SEASON_STALE_MS) {
+          try { kept = await readRounds(); } catch (e) { return text(res, 500, `that season's rounds could not be read: ${e.message}`); }
+        } else if (Date.now() - kept.at > SEASON_KEEP_MS && !seasonRoundsReading.has(q)) {
+          // once this answer is out (an ask meanwhile with no keep to answer from waits for this read, not a second one)
+          const reading = new Promise((ok) => res.once('close', () => setImmediate(ok))).then(readRoundsNow).finally(() => seasonRoundsReading.delete(q));
+          seasonRoundsReading.set(q, reading);
+          reading.catch((e) => console.error(`[season] season rounds not read again: ${e.message}`));
         }
         const head = { node: toHex(round.pubkey), game: { ids }, days: w.days, fromMs: w.fromMs, toMs: w.toMs, roundKeys: true, signed: true };
         const byId = kept.all.filter((x) => x.startMs >= w.fromMs && x.startMs < w.toMs);
