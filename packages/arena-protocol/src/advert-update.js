@@ -16,7 +16,7 @@
 //
 // WHAT THIS FILE DOES NOT DO: check the signature. The protocol package carries no curve; every reader passes its own
 // BIP-340 verify, as the census's advertisement check does, and an update nobody verified is never applied.
-import { parseTransaction, commitmentsOf, witnessRunsOf } from './tx.js';
+import { parseTransaction, parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf } from './tx.js';
 import { advertId, decodeAdvert, splitSignedAdvert } from './advert.js';
 import { paysBondMarker, provesTransaction } from './chain.js';
 
@@ -110,6 +110,32 @@ const tsOf = (a) => { try { return a && a.timestamp !== undefined && a.timestamp
 // `signedOwn` (kanban #2994): the outputs whose creation body the node signed (deriveCensus); a creation body outside it sets no timestamp -
 // measured before, a stranger's unsigned body with timestamp 2^62 on a dust output to the node's key made every later signed update "not
 // newer". Without it every creation body counts, as before.
+// kanban #4063: the transactions of one block newestUpdates reads, in order - an update payload's (its reading, kept only when it is an
+// update) and a marker-paying transaction's committed bodies - exactly what the loop below read of each, without the per-call checks
+export function updatesInBlock(transactions, network) {
+  const out = [];
+  transactions.forEach((raw, position) => {
+    let tx;
+    try { tx = parseTransactionKept(raw); } catch { return; }
+    const commitments = commitmentsOf(tx);
+    if (!commitments.some((c) => readAdvertUpdatePayload(c))) {
+      if (!paysBondMarker(tx, network)) return;
+      const bodies = [];
+      for (const item of witnessRunsOf(tx)) {
+        let body, signature, advert, id;
+        try { ({ body, signature } = splitSignedAdvert(item)); advert = decodeAdvert(body); id = advertId(advert); } catch { continue; }
+        if (!commitments.some((c) => c.length === 32 && sameUpdateBytes(c, id))) continue;
+        bodies.push({ advert, id, signature });
+      }
+      if (bodies.length) out.push({ position, raw, tx, update: false, bodies });
+      return;
+    }
+    const read = readAdvertUpdate(tx, { network });
+    if (read.ok) out.push({ position, raw, tx, update: true, read });
+  });
+  return out;
+}
+
 export function newestUpdates(view, entries, { atHeight, network = 'regtest', verify, signedOwn = null } = {}) {
   const found = new Map();
   // NO LIST OF BONDS, NOTHING TO UPDATE: measured before, a missing list threw on entries.map.
@@ -130,38 +156,37 @@ export function newestUpdates(view, entries, { atHeight, network = 'regtest', ve
   view.blocks.forEach((block, i) => {
     const height = view.firstHeight + i;
     if (height > atHeight) return;
-    (block.transactions || []).forEach((raw, position) => {
-      let tx;
-      try { tx = parseTransaction(raw); } catch { return; }
-      const commitments = commitmentsOf(tx);
-      if (!commitments.some((c) => readAdvertUpdatePayload(c))) {
+    // WHAT EACH BLOCK CARRIES, READ ONCE PER BLOCK AND NETWORK (kanban #4063, measured 2026-12-02 on a live testnet4 seat's ~8,300-block
+    // view: this loop parsed and hashed every transaction and decoded every bond body again for each census - 3.8 s of a 8.7 s derivation
+    // on a MacBook). Only the transactions this rule reads are kept: the ones carrying an update payload (their reading, when it is one),
+    // and those paying the bond marker (their committed bodies). What follows - which node, which entry, whose signature - is per call.
+    const carried = keptForBlock(block.transactions || [], `updates:${network}`, () => updatesInBlock(block.transactions || [], network));
+    for (const c of carried) {
+      const { position, raw, tx } = c;
+      if (!c.update) {
         // a creation body of the node's key on an output that is not an entry here (kanban #3179, #3184): history only
-        if (!nodes.size || !paysBondMarker(tx, network)) return;
-        for (const item of witnessRunsOf(tx)) {
-          let body, signature, advert, id;
-          try { ({ body, signature } = splitSignedAdvert(item)); advert = decodeAdvert(body); id = advertId(advert); } catch { continue; }
-          if (!commitments.some((c) => c.length === 32 && sameUpdateBytes(c, id))) continue;
+        if (!nodes.size) continue;
+        for (const { advert, id, signature } of c.bodies) {
           if (!(advert.nodePubkey instanceof Uint8Array) || !nodes.has(nodeOf(advert.nodePubkey))) continue;
           if (ownKeys.has(`${Array.from(tx.txid).join(',')}:${advert.bondVout}`)) continue;   // an entry's own body: its event below
           if (!signedBy(signature, id, advert.nodePubkey)) continue;
           events.push({ height, position, ts: tsOf(advert), node: nodeOf(advert.nodePubkey), seen: true });
         }
-        return;
+        continue;
       }
-      const read = readAdvertUpdate(tx, { network });
-      if (!read.ok) return;
+      const read = c.read;
       const key = `${Array.from(read.bondTxid).join(',')}:${read.bondVout}`;
       const e = want.get(key);
       if (!e || !sameUpdateBytes(read.nodePubkey, e.pubkey) || height < e.height) {
         // an update of an output that is not this node's entry here (kanban #3179, #3184): history only
-        if (!nodes.has(nodeOf(read.nodePubkey)) || !signedBy(read.signature, read.advertId, read.nodePubkey)) return;
+        if (!nodes.has(nodeOf(read.nodePubkey)) || !signedBy(read.signature, read.advertId, read.nodePubkey)) continue;
         events.push({ height, position, ts: tsOf(read.advert), node: nodeOf(read.nodePubkey), seen: true });
-        return;
+        continue;
       }
-      if (!signedBy(read.signature, read.advertId, read.nodePubkey)) return;
+      if (!signedBy(read.signature, read.advertId, read.nodePubkey)) continue;
       events.push({ height, position, ts: tsOf(read.advert), node: nodeOf(read.nodePubkey), key,
         update: { advert: read.advert, advertId: read.advertId, txid: read.txid, height, position, raw } });
-    });
+    }
   });
   for (const e of entries) {
     const pk = e.pubkey || (e.advert && e.advert.nodePubkey);

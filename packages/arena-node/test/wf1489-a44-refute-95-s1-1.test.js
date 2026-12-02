@@ -20,7 +20,7 @@ const to = src.indexOf('const reading = new Map();', from);
 assert.ok(from > 0 && to > from, 'chainCensusKept found in main.js');
 // eslint-disable-next-line no-new-func
 const make = new Function('call', 'db', 'censusFirstBlock', 'networkOf', 'blocksOver', 'blocksKept', 'censusWithFreshHashes', 'censusOfView',
-  'censusReviver', 'censusReplacer', `${src.slice(from, to)}\nreturn chainCensusKept;`);
+  'censusReviver', 'censusReplacer', `const warmCensusView = async () => {};   // kanban #4063: main.js reads the view ahead (roster.js); not this rule\n${src.slice(from, to)}\nreturn chainCensusKept;`);
 
 const H = 30, FORK = 28;
 const hashOf = (branch, h) => (h < FORK ? 'c' : branch === 'A' ? 'a' : 'b').repeat(2) + String(h).padStart(62, '0');

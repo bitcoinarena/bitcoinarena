@@ -61,14 +61,35 @@ export const combine = (terms) => {
  * set that is not the network's, so passing anything else would be refused
  * rather than believed - this only saves the node from being refused.
  */
+// EACH BOND'S OUTPUT KEY WORKED OUT ONCE, NOT ONCE PER CENSUS (kanban #4063, profiled 2026-12-02 on a copy of seat 7: with the blocks read once,
+// 41 % of a census was the curve math of recomputing every bond's output key - the same internal key, tweak and arbitration terms each time).
+// Both are pure functions of their public bytes, so the answer is kept by them (bounded, the oldest let go first); a copy is handed out.
+const CURVE_KEPT_MAX = 16384;
+const tweakKept = new Map(), combineKept = new Map();
+const keep = (m, k, v) => { m.set(k, v); if (m.size > CURVE_KEPT_MAX) m.delete(m.keys().next().value); return v; };
+const tweakPointKept = (internalKey, tweak) => {
+  if (!(internalKey instanceof Uint8Array) || !(tweak instanceof Uint8Array)) return tweakPoint(internalKey, tweak);
+  const k = `${toHex(internalKey)}:${toHex(tweak)}`;
+  const got = tweakKept.get(k) || keep(tweakKept, k, tweakPoint(internalKey, tweak));
+  return { outputKey: got.outputKey.slice(), parity: got.parity };
+};
+const combineKeptFn = (terms) => {
+  let k = '';
+  for (const t of terms) {
+    if (!t || !(t.key instanceof Uint8Array) || !(t.coefficient instanceof Uint8Array)) return combine(terms);
+    k += `${toHex(t.key)}*${toHex(t.coefficient)};`;
+  }
+  return (combineKept.get(k) || keep(combineKept, k, combine(terms))).slice();
+};
+
 export function bondSetFor(network) {
   const g = genesisFor(network);
   return {
     arbitrationKeys: g.arbitrationKeys,
     arbitrationK: g.arbitrationK,
     bondMaturity: g.bondMaturity,
-    tweakPoint,
-    combine,
+    tweakPoint: tweakPointKept,
+    combine: combineKeptFn,
   };
 }
 
