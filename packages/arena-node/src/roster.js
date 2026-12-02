@@ -17,7 +17,7 @@
 // exists to prevent, and the guard test in `round.test.js` counts the files
 // that reach the census the same way it counts the files that reach the core.
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
-import { deriveCensus, censusRootOf } from '../../arena-protocol/src/census.js';
+import { deriveCensus, censusRootOf, censusReadsStep } from '../../arena-protocol/src/census.js';
 import { presignedBond, roundPresigPlan } from '../../arena-protocol/src/slash-presig.js';
 import { standingKeysName } from '../../arena-protocol/src/census-key.js';
 import { dropsAbsent, withoutAbsent, absenceWithinCap, presenceWindow, censusTimeMs, ABSENT_WHY } from '../../arena-protocol/src/presence.js';
@@ -220,6 +220,40 @@ export function guardianPoolOf({ contract, census, seated = null, drain = [] }) 
   return [...own, ...drain];
 }
 
+// A SIGNATURE CHECKED ONCE, NOT ONCE PER CENSUS (kanban #4063, measured 2026-12-02 on a live testnet4 seat's chain: every census verified
+// every advertisement body and update of every bonded node in its ~8,300-block view again - BIP-340 is a pure function of its three byte
+// strings, so its answer is kept by them; bounded, the oldest let go first). Anything that is not three byte strings is checked as before.
+const VERIFIED_KEPT = new Map();
+const VERIFIED_KEPT_MAX = 65536;
+function verifyKept(sig, msg, key) {
+  const bytes = sig instanceof Uint8Array && msg instanceof Uint8Array && key instanceof Uint8Array;
+  const k = bytes ? `${toHex(sig)}:${toHex(msg)}:${toHex(key)}` : null;
+  if (k !== null && VERIFIED_KEPT.has(k)) return VERIFIED_KEPT.get(k);
+  let ok;
+  try { ok = schnorr.verify(sig, msg, key); } catch { ok = false; }
+  if (k !== null) {
+    VERIFIED_KEPT.set(k, ok);
+    if (VERIFIED_KEPT.size > VERIFIED_KEPT_MAX) VERIFIED_KEPT.delete(VERIFIED_KEPT.keys().next().value);
+  }
+  return ok;
+}
+
+/**
+ * A VIEW READ AHEAD FOR ITS CENSUSES, OFF THE LOOP'S LONG HOLDS (kanban #4063): what every census of the view reads of its blocks, read in
+ * slices of `sliceMs` with the loop given back between them (census.js censusReadsStep), so the first census of a newly read view - after a
+ * restart, ~8,300 blocks on testnet4 - finds them kept. A view's later blocks are read as they arrive. Never throws.
+ */
+export async function warmCensusView(view, network, { sliceMs = 15 } = {}) {
+  if (!view || !Array.isArray(view.blocks) || !network) return;
+  let at = 0;
+  try {
+    while (at < view.blocks.length) {
+      at = censusReadsStep(view, network, at, sliceMs);
+      if (at < view.blocks.length) await new Promise((r) => setImmediate(r));
+    }
+  } catch { /* read by the census itself */ }
+}
+
 export function censusOfView(view, contract, { network = networkOf(contract.networkId), readFrom = view, standingKeys = null } = {}) {
   // THE VIEW'S TRANSACTIONS BY TXID, ONCE PER VIEW (2026-10-03, measured: a restarted seat held its loop 3-8 s per
   // assignment - every series' census parsed every transaction of the same ~2,080-block view again). Kept with the view
@@ -255,8 +289,8 @@ export function censusOfView(view, contract, { network = networkOf(contract.netw
       const raw = (block && txidsOfBlock(block).get(want)) || everyTx().get(want);
       return raw ? { transaction: raw } : null;
     },
-    // THE NEWEST ADVERTISEMENT UPDATE (§5A.2), each checked against its bond's own node key
-    verifyUpdate: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } },
+    // THE NEWEST ADVERTISEMENT UPDATE (§5A.2), each checked against its bond's own node key - each signature once (kanban #4063)
+    verifyUpdate: verifyKept,
   });
 }
 
