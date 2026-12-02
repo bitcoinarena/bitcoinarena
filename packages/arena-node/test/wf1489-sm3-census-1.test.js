@@ -29,7 +29,7 @@ assert.ok(from > 0 && to > from, 'chainCensusKept found in main.js');
 // blocksOver); with no index here censusBlocks is blocksOver over the census window, as main.js falls back to
 const make = new Function('call', 'db', 'censusFirstBlock', 'networkOf', 'blocksOver', 'blocksKept', 'censusWithFreshHashes', 'censusOfView',
   'censusReviver', 'censusReplacer', 'standingKeysName', 'blocksFailedAtMs', 'displayHash',
-  `const censusBlocks = async (networkId, censusHeight, to) => blocksOver(call, censusFirstBlock(censusHeight, networkOf(networkId)), to, { cache: blocksKept });\n${src.slice(from, to)}\nreturn chainCensusKept;`);
+  `const censusBlocks = async (networkId, censusHeight, to) => blocksOver(call, censusFirstBlock(censusHeight, networkOf(networkId)), to, { cache: blocksKept });\nconst warmCensusView = async () => {};   // kanban #4063: main.js reads the view ahead (roster.js); not this rule\n${src.slice(from, to)}\nreturn chainCensusKept;`);
 
 test('#1489 sm3-census-1: a reorg during a chain census read keeps the new branch\'s census under the old branch\'s block hash', async () => {
   const H = 30, FORK = 28;                         // branches A and B share 0..27 and differ at 28..30

@@ -4,7 +4,7 @@
 //
 // Two decisions here are load-bearing and both look like details.
 
-import { newestUpdates } from './advert-update.js';
+import { newestUpdates, updatesInBlock } from './advert-update.js';
 import { ancestorMarker, ancestorAdvertId, decodeAncestorAdvert } from './ancestor.js';
 import { reaffirmedBonds } from './reaffirm.js';
 import { protocolVersionName } from './protocol-version.js';
@@ -12,22 +12,17 @@ import { Writer } from './encode.js';
 import { taggedHash, fromHex, toHex } from './hash.js';
 import { TAG, ROLES, PROTOCOL_VERSION, TYPE_CENSUS_LEAF, BOND_SUM_VERSION, networkOf, chainCensusSumPoint, namesNoDraw } from './constants.js';
 import { roleFloorSats } from './rules.js';
-import { parseTransaction, commitmentsOf, witnessRunsOf, blockMerkleRoot } from './tx.js';
+import { parseTransactionKept, keptForBlock, commitmentsOf, witnessRunsOf, blockMerkleRoot } from './tx.js';
 
 // ONE PARSE PER TRANSACTION (kanban #586/#587, measured 2026-10-23 17:11Z on a test host seat after a restart: 10 min at 100 % CPU,
 // decodeAdvert 23 %, sha256 13 %, parseTransaction 7 %, readSlice 6 % - every census height parsed every transaction of its 2,017
 // blocks again, and decoded every advertisement again, though the blocks themselves are kept, one copy shared by every view): a
 // transaction's parse, its txid in hex and the advertisement it commits to are kept with its raw bytes (a WeakMap: they go with the
 // block). The same bytes parse to the same transaction, so a kept answer is the answer.
-const parsedKept = new WeakMap();
+// (kanban #4063: the parse is now kept in tx.js, one cache for every reader of the same blocks - newestUpdates parsed them all again.)
 const txidHexKept = new WeakMap();
 const advertKept = new WeakMap();
-function parsedTx(raw) {
-  if (!(raw instanceof Uint8Array)) return parseTransaction(raw);
-  let tx = parsedKept.get(raw);
-  if (!tx) { tx = parseTransaction(raw); parsedKept.set(raw, tx); }
-  return tx;
-}
+const parsedTx = parseTransactionKept;
 function txidHexOf(tx) {
   let h = txidHexKept.get(tx);
   if (h === undefined) { h = toHex(tx.txid); txidHexKept.set(tx, h); }
@@ -520,6 +515,13 @@ const stampOf = (v) => `${v.firstHeight}:${v.blocks.length}:${v.tipHeight}`;
  * The work is returned so competing views can be compared, which is 25.1's
  * rule: "block headers from several independent sources, MOST WORK WINS".
  */
+function merkleKept(txs) {
+  return keptForBlock(txs, 'merkle', () => {
+    const ids = txs.map((raw) => parsedTx(raw).txid);
+    return { count: ids.length, root: ids.length ? blockMerkleRoot(ids) : null };
+  });
+}
+
 export function chainViewOf(view) {
   if (!view || !Array.isArray(view.blocks) || !view.blocks.length)
     return { ok: false, why: 'a chain view is at least one block' };
@@ -551,13 +553,15 @@ export function chainViewOf(view) {
     }
     if (view.blocks[i].positions !== undefined)
       return { ok: false, why: `block ${height} is offered as part of a block, and only a seat's own index (partialViewOf) makes one` };
-    let ids;
-    try { ids = view.blocks[i].transactions.map((raw) => parsedTx(raw).txid); }
+    // THE ROOT OF A BLOCK'S TRANSACTIONS, READ ONCE PER LIST (kanban #4063: every census of a ~8,300-block view hashed every transaction's
+    // merkle tree again - 0.9 s of each derivation on a MacBook). Compared with this header's claim on every call, as before.
+    let read;
+    try { read = merkleKept(view.blocks[i].transactions); }
     catch (e) { return { ok: false, why: `block ${height} carries something that is not a transaction: ${e.message}` }; }
 
     const claimed = merkleRootOf(view.blocks[i].header);
-    if (ids.length) {
-      const root = blockMerkleRoot(ids);
+    if (read.count) {
+      const root = read.root;
       if (!root.every((b, k) => b === claimed[k]))
         return {
           ok: false,
@@ -732,6 +736,99 @@ export function bestChainView(views) {
  * and reading it would make the answer depend on when a node happened to ask.
  */
 export function chainFactsAt(blocks, censusHeight) {
+  const kept = chainFactsKept(blocks, censusHeight);
+  if (kept) return kept;
+  return chainFactsRead(blocks, censusHeight);
+}
+
+// THE SAME FACTS, READ ONCE PER CHAIN AND KEPT AS IT GROWS (kanban #4063, measured 2026-12-02: a live testnet4 seat's census reads every block
+// from 156,036 - ~8,300 blocks, 88,000 transactions - and chainFactsAt built its four maps over all of them twice per census, every census
+// height again; a posted series derives seven, and with newestUpdates and the merkle checks a posting held a Beelink seat's loop ~2 min).
+// A view of consecutive heights is read into one index per first block, extended block by block as later heights are asked, and answered at
+// any height it covers by the heights it holds: created where the first copy of a txid appeared, spent at the last spend at or below the
+// height - what reading the blocks up to that height gives. The blocks are compared by their transaction lists (the very objects, shared
+// by every view of the block cache), so a view on another branch is another index. At most FACTS_LINEAGES are kept.
+const FACTS_LINEAGES = 3;
+const factsKept = [];
+function chainFactsKept(blocks, censusHeight) {
+  if (!Array.isArray(blocks) || !blocks.length || !Number.isInteger(censusHeight)) return null;
+  const first = blocks[0] && blocks[0].height;
+  if (!Number.isInteger(first)) return null;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || b.height !== first + i || !Array.isArray(b.transactions)) return null;
+  }
+  const n = Math.max(0, Math.min(blocks.length, censusHeight - first + 1));
+  let state = null;
+  for (const s of factsKept) {
+    if (s.first !== first) continue;
+    const upTo = Math.min(n, s.txs.length);
+    let i = 0;
+    while (i < upTo && s.txs[i] === blocks[i].transactions) i++;
+    if (i === upTo) { state = s; break; }
+  }
+  if (!state) {
+    state = { first, txs: [], created: new Map(), spent: new Map(), spentIn: new Map() };
+    factsKept.push(state);
+    while (factsKept.length > FACTS_LINEAGES) factsKept.shift();
+  } else { factsKept.splice(factsKept.indexOf(state), 1); factsKept.push(state); }
+  try {
+    for (let i = state.txs.length; i < n; i++) {
+      const block = blocks[i];
+      const height = block.height;
+      for (const raw of block.transactions) {
+        const tx = parsedTx(raw);
+        const txid = txidHexOf(tx);
+        if (!state.created.has(txid)) state.created.set(txid, { height, outputs: tx.outputs });
+        for (const input of tx.inputs) {
+          const key = `${toHex(input.previousTxid)}:${input.previousVout}`;
+          const had = state.spent.get(key);
+          if (had === undefined) { state.spent.set(key, height); state.spentIn.set(key, tx); }
+          else if (Array.isArray(had)) { had.push(height); state.spentIn.get(key).push(tx); }
+          else { state.spent.set(key, [had, height]); state.spentIn.set(key, [state.spentIn.get(key), tx]); }
+        }
+      }
+      state.txs.push(block.transactions);
+    }
+  } catch (e) {
+    // a block that does not parse: this index is dropped (it may hold part of that block) and the error is the caller's, as before
+    const at = factsKept.indexOf(state);
+    if (at >= 0) factsKept.splice(at, 1);
+    throw e;
+  }
+  return chainFactsIndexedAt(state, first + n - 1);
+}
+function chainFactsIndexedAt(state, top) {
+  const createdOf = (key) => {
+    if (typeof key !== 'string') return null;
+    const at = key.lastIndexOf(':');
+    if (at < 0) return null;
+    const rec = state.created.get(key.slice(0, at));
+    if (!rec || rec.height > top) return null;
+    const vs = key.slice(at + 1);
+    const v = Number(vs);
+    if (!Number.isInteger(v) || v < 0 || String(v) !== vs || v >= rec.outputs.length) return null;
+    return { height: rec.height, output: rec.outputs[v] };
+  };
+  // the last spend at or below the height, and the transaction that made it (spentIn, holdOfStart)
+  const spendOf = (key) => {
+    const had = state.spent.get(key);
+    if (had === undefined) return null;
+    if (!Array.isArray(had)) return had <= top ? { height: had, tx: state.spentIn.get(key) } : null;
+    for (let i = had.length - 1; i >= 0; i--) if (had[i] <= top) return { height: had[i], tx: state.spentIn.get(key)[i] };
+    return null;
+  };
+  const spentOf = (key) => { const s = spendOf(key); return s ? s.height : undefined; };
+  return {
+    createdAt: { get: (k) => { const r = createdOf(k); return r ? r.height : undefined; }, has: (k) => createdOf(k) !== null },
+    spentAt: { get: (k) => spentOf(k), has: (k) => spentOf(k) !== undefined },
+    spentIn: { get: (k) => { const s = spendOf(k); return s ? s.tx : undefined; }, has: (k) => spendOf(k) !== null },
+    outputAt: { get: (k) => { const r = createdOf(k); return r ? r.output : undefined; }, has: (k) => createdOf(k) !== null },
+  };
+}
+
+/** chainFactsAt as it always read: every block at or below the height, four maps. Kept for views that are not consecutive heights. */
+function chainFactsRead(blocks, censusHeight) {
   const createdAt = new Map();
   const spentAt = new Map();
   const spentIn = new Map();          // and the transaction that spent it: a slash start does not end a bond (holdOfStart)
@@ -814,6 +911,39 @@ function bondEndOf(facts, key, nodeKey) {
  * running". So a transaction answers this about itself, and SCAN and RESOLVE
  * ask it the same way rather than two ways.
  */
+/**
+ * A VIEW'S BLOCKS READ AHEAD, A SLICE AT A TIME (kanban #4063): what a census reads of each block - its merkle root, the bonds it pays the
+ * marker for, the advertisement updates it carries, and the chain facts up to it - read for at most `budgetMs` from block `at` of a view
+ * (`{ firstHeight, blocks }`), so the first census of a view read after a restart finds them kept instead of holding the loop for all of
+ * them. The same readings a census makes, kept where it keeps them; nothing a census answers depends on whether they were read ahead.
+ * Returns the next block to read (`view.blocks.length` when done).
+ */
+const WARM_WRAPPED = new WeakMap();
+export function censusReadsStep(view, network, at = 0, budgetMs = 15, now = () => Date.now()) {
+  if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return 0;
+  const blocks = view.blocks;
+  const t0 = now();
+  let i = at;
+  try {
+    while (i < blocks.length) {
+      const txs = blocks[i] && blocks[i].transactions;
+      if (!Array.isArray(txs)) return blocks.length;
+      merkleKept(txs);
+      keptForBlock(txs, `candidates:${network}`, () => candidatesInBlock({ transactions: txs }, network));
+      keptForBlock(txs, `updates:${network}`, () => updatesInBlock(txs, network));
+      i++;
+      if (now() - t0 >= budgetMs) break;
+    }
+    let wrapped = WARM_WRAPPED.get(view);
+    if (!wrapped || wrapped.length !== blocks.length) {
+      wrapped = blocks.map((b, k) => ({ height: view.firstHeight + k, transactions: b.transactions }));
+      WARM_WRAPPED.set(view, wrapped);
+    }
+    if (i > 0) chainFactsKept(wrapped, view.firstHeight + i - 1);
+  } catch { return blocks.length; }   // a block that does not parse: the census says so when it reads it
+  return i;
+}
+
 /** The advertisement a bond transaction commits to (raw bytes or parsed), or null - as SCAN reads it. */
 export function advertInTransaction(raw) {
   try { return committedAdvertIn(raw instanceof Uint8Array ? parsedTx(raw) : raw); } catch { return null; }
@@ -878,12 +1008,19 @@ export function candidatesIn(blocks, censusHeight, network) {
   const found = [];
   for (const block of blocks) {
     if (block.height > censusHeight) continue;
-    for (const raw of block.transactions) {
-      let tx;
-      try { tx = parsedTx(raw); } catch { continue; }
-      const bond = bondCandidateOf(tx, network);
-      if (bond) found.push(bond);
-    }
+    // ONE READING PER BLOCK AND NETWORK (kanban #4063): what a block's transactions pay the marker for does not change; each entry is a
+    // fresh object per census, as before
+    for (const c of keptForBlock(block.transactions, `candidates:${network}`, () => candidatesInBlock(block, network))) found.push({ ...c });
+  }
+  return found;
+}
+function candidatesInBlock(block, network) {
+  const found = [];
+  for (const raw of block.transactions) {
+    let tx;
+    try { tx = parsedTx(raw); } catch { continue; }
+    const bond = bondCandidateOf(tx, network);
+    if (bond) found.push(bond);
   }
   return found;
 }
@@ -1072,6 +1209,7 @@ export function scanCensus(view, { contract, candidates }) {
  * committing to two bodies would be one operator advertising twice, not an
  * ambiguity to settle here.
  */
+const witnessBodiesKept = new WeakMap();
 function resolveBody(seen, entry, verifyAdvert) {
   // an ancestor's bond (scan found it by the ancestor's marker) is read by the ancestor's layout and id (ancestor.js)
   const ancestor = !!entry.ancestor;
@@ -1098,14 +1236,19 @@ function resolveBody(seen, entry, verifyAdvert) {
   // its author's, and the gap was named in `unchecked` instead. Naming a gap
   // is right when nothing can close it; it is not right once a caller can.
   const offered = [];
-  const read = (bytes) => {
+  const read = (bytes, into = offered) => {
     try {
       const { body, signature } = splitSignedAdvert(bytes);
       const advert = ancestor ? decodeAncestorAdvert(body) : decodeAdvert(body);
-      offered.push({ advert, signature, id: ancestor ? ancestorAdvertId(body) : advertId(advert) });
+      into.push({ advert, signature, id: ancestor ? ancestorAdvertId(body) : advertId(advert) });
     } catch { /* not a signed body; most witness items are not */ }
   };
-  for (const item of witnessRunsOf(tx)) read(item);
+  // THE WITNESS'S BODIES DECODED ONCE PER TRANSACTION (kanban #4063: every census decoded every bond's body again), per layout
+  let kept = witnessBodiesKept.get(tx);
+  if (!kept) { kept = {}; witnessBodiesKept.set(tx, kept); }
+  const layout = ancestor ? 'ancestor' : 'own';
+  if (!kept[layout]) { const list = []; for (const item of witnessRunsOf(tx)) read(item, list); kept[layout] = list; }
+  offered.push(...kept[layout]);
   if (seen.signedAdvert) read(seen.signedAdvert);
 
   const taken = offered.find((o) =>
