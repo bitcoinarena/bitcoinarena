@@ -15,7 +15,7 @@ import { openStore } from '../src/store.js';
 import { opts, b32 } from './window-fixture.js';
 import { HOSTED, NEXTBLOCK_GAME_ID } from './plugins/hosted.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { SEASON_ROUNDS_SQL } from '../src/season-read.js';
+import { SEASON_ROUNDS_SQL, SEASON_ROUND_IDS_SQL } from '../src/season-read.js';
 
 test('a hosted game asked on GET /season?scope=network under 60 day counts does not each cost a whole-store read and a peer fan-out', async () => {
   const peers = ['http://127.0.0.1:9/seat-a', 'http://127.0.0.1:9/seat-b', 'http://127.0.0.1:9/seat-c'];
@@ -28,8 +28,8 @@ test('a hosted game asked on GET /season?scope=network under 60 day counts does 
   const store = openStore(':memory:');
   let fullReads = 0;
   const prep = store.prepare.bind(store);
-  // the whole-store season read: its query since #3562 (season-read.js SEASON_ROUNDS_SQL), or the one before it
-  store.prepare = (sql) => { if (sql === SEASON_ROUNDS_SQL || /FROM rounds r WHERE EXISTS \(SELECT 1 FROM entries e/.test(sql)) fullReads++; return prep(sql); };
+  // the whole-store season read: its query since #3562 (season-read.js SEASON_ROUNDS_SQL), its paged ids since #3702, or the one before it
+  store.prepare = (sql) => { if (sql === SEASON_ROUNDS_SQL || sql === SEASON_ROUND_IDS_SQL || /FROM rounds r WHERE EXISTS \(SELECT 1 FROM entries e/.test(sql)) fullReads++; return prep(sql); };
   const d = await serve(store, { plugins: HOSTED, port: 0, peers, seasonFetch, ...opts });
   try {
     const id = toHex(NEXTBLOCK_GAME_ID);
