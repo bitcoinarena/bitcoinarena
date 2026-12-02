@@ -20,7 +20,7 @@ import { contractFor, b32, opts } from './window-fixture.js';
 import { encodeRoundContract, encodeEntryContract, roundId, entryId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED, NEXTBLOCK_GAME_ID } from './plugins/hosted.js';
-import { SEASON_ROUNDS_SQL } from '../src/season-read.js';
+import { SEASON_ROUND_IDS_SQL } from '../src/season-read.js';
 
 const SEATS = [b32(0x31), b32(0x32)];
 const HOUR = 3600000;
@@ -54,7 +54,7 @@ test('#3702 a seat answers GET /season-rounds from its keep at once past 5 minut
     // from here the store's season read is a busy seat's: 1.5 s of the loop each time
     let reads = 0;
     const prepare = a.round.db.prepare.bind(a.round.db);
-    a.round.db.prepare = (sql) => { if (sql === SEASON_ROUNDS_SQL) { reads++; const until = performance.now() + 1500; while (performance.now() < until) { /* a slow store */ } } return prepare(sql); };
+    a.round.db.prepare = (sql) => { if (sql === SEASON_ROUND_IDS_SQL) { reads++; const until = performance.now() + 1500; while (performance.now() < until) { /* a slow store */ } } return prepare(sql); };
     writeFreeRound(a.round, N + 1, t0 - HOUR);
     mock.timers.enable({ apis: ['Date'], now: t0 + 6 * 60000 });
     const rounds = (t) => JSON.parse(t).rounds.map((x) => x.roundId);
