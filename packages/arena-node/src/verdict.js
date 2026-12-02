@@ -23,6 +23,7 @@
 // result ids is what section 13 asks for. The hash is the reason the ids
 // match, not a thing to sign beside them.
 import { frontOfRun } from '../../arena-protocol/src/round-result.js';
+import { CONSTANT_FRONT } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { verifyKept } from './verify-kept.js';
 import {
@@ -229,5 +230,17 @@ export function runIdAs(result, batches, signedId = null) {
   const plain = runId(result);
   if (!signedId || !Array.isArray(batches)) return plain;
   const fronted = runId({ ...result, ...frontOfRun(batches) });
+  return same(fronted, signedId) ? fronted : plain;
+}
+/**
+ * A ROUND OF A VERSION THE 1.9 LINE WROTE (27..39), AS 1.9.31 JUDGES IT (kanban #3903 in the #4030 form, ruling #4066 comment 12493): its signed
+ * price-round run carries the constant front SIM / FLAT / 0 / 0. For a round `judged` (census height at or above the 1.9.31 cut-over,
+ * price-front-cutover.js) a run rebuilt without a front is named in that constant form when that is the form `signedId` names; otherwise, and for
+ * every round below the cut-over, the plain run id - the same answer a 1.9.30 or 1.9.31 seat gives for the same round.
+ */
+export function runIdAsWritten(result, signedId, judged) {
+  const plain = runId(result);
+  if (!judged || !signedId) return plain;
+  const fronted = runId({ ...result, ...CONSTANT_FRONT });
   return same(fronted, signedId) ? fronted : plain;
 }
