@@ -302,7 +302,10 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
   function directFailed(key, e) {
     const g = gateOf(key);
     g.fails++; g.lastError = String((e && (e.code || e.message)) || '');
-    if (g.fails >= L.coolAfter) {
+    // ONE STEP PER COOL-DOWN (review of #4064): the dials already in flight when a cool-down began fail one after another; each of them doubled
+    // it, so one blip of the host under a burst of 16 dials put it - and every seat behind it - out of reach for the full 60 s at once. A failure
+    // while the host cools down counts, it does not lengthen the cool-down; the next one after it passed doubles it.
+    if (g.fails >= L.coolAfter && nowMs() >= g.coolUntilMs) {
       g.coolMs = g.coolMs ? Math.min(L.coolMostMs, g.coolMs * 2) : L.coolFirstMs;
       g.coolUntilMs = nowMs() + g.coolMs;
     }
