@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
-import { createPeerDialer, dialerAgent, callerOf, DIRECT_ATTEMPT_MS, HOST_OPENS_PER_SECOND } from '../src/peer-dial.js';
+import { createPeerDialer, dialerAgent, callerOf, DIRECT_ATTEMPT_MS, HOST_OPENS_PER_SECOND, HOST_BURST_SECONDS } from '../src/peer-dial.js';
 import { cappedFetch } from '../src/fetch-routes.js';
 
 const listen = (srv, port = 0) => new Promise((ok, no) => { srv.once('error', no); srv.listen(port, '127.0.0.1', () => ok(srv.address().port)); });
@@ -24,6 +24,7 @@ const counting = async () => {
 test('#4064 the defaults: 8 new connections a second to one host, each address given 2 s; the operator may move both', () => {
   assert.equal(HOST_OPENS_PER_SECOND, 8);
   assert.equal(DIRECT_ATTEMPT_MS, 2000);
+  assert.equal(HOST_BURST_SECONDS, 4, 'a burst of 32: a cold lock-set window of 21 seats behind one name opens at once (review)');
   const d = createPeerDialer({ proxies: 'off', env: {}, log: () => {} });
   assert.deepEqual(d.status().ceiling, { perSecond: 8, attemptMs: 2000 });
   const e = createPeerDialer({ proxies: 'off', env: { ARENA_DIAL_HOST_PER_SECOND: '3', ARENA_DIAL_ATTEMPT_MS: '1500' }, log: () => {} });
@@ -32,7 +33,7 @@ test('#4064 the defaults: 8 new connections a second to one host, each address g
 
 test('#4064 the ceiling: a burst of dials to one host waits its turn, the rest fail without a socket', async () => {
   const srv = await counting();
-  const d = createPeerDialer({ proxies: 'off', lookup: lookupLocal(), log: () => {}, limits: { hostPerSecond: 5, openWaitMs: 1000, waitingMost: 3, reportMs: 0 } });
+  const d = createPeerDialer({ proxies: 'off', lookup: lookupLocal(), log: () => {}, limits: { hostPerSecond: 5, burstSeconds: 2, openWaitMs: 1000, waitingMost: 3, reportMs: 0 } });
   const t0 = Date.now();
   const res = await Promise.allSettled(Array.from({ length: 20 }, () => d.dial({ host: 'peer.test', port: srv.port }).then((s) => { const at = Date.now() - t0; s.destroy(); return at; })));
   const ok = res.filter((r) => r.status === 'fulfilled').map((r) => r.value).sort((a, b) => a - b);
@@ -72,7 +73,7 @@ test('#4064 a loop asking a slow host 200 times a second opens no more than the 
   await Promise.all(asks);
   const secs = (Date.now() - t0) / 1000;
   assert.ok(asks.length > 150, `asked ${asks.length} times`);
-  assert.ok(srv.accepted() <= 2 * HOST_OPENS_PER_SECOND + Math.ceil(HOST_OPENS_PER_SECOND * secs) + 1, `${srv.accepted()} connections in ${secs.toFixed(1)} s`);
+  assert.ok(srv.accepted() <= HOST_BURST_SECONDS * HOST_OPENS_PER_SECOND + Math.ceil(HOST_OPENS_PER_SECOND * secs) + 1, `${srv.accepted()} connections in ${secs.toFixed(1)} s`);
   await srv.close();
 });
 
