@@ -22,12 +22,14 @@ test('the copy: the guardian\'s spent nonces, sorted, as of its last finished se
   writeFileSync(join(dir, 'admin-password'), 'pw\n');
   const asked = [];
   const run = async (bin, args) => { asked.push(args.slice(4).join(' '));
+    if (args.includes('blwp_spent_nonces_page')) return { ok: false, err: 'Error: Method not found' };   // a guardian without the pages
     if (args.includes('blwp_spent_nonces')) return { ok: true, out: JSON.stringify([nonce('cc'), nonce('aa'), nonce('aa')]) };
     if (args.includes('session_count')) return { ok: true, out: '42' };
     return { ok: false, err: 'unknown' }; };
   const got = await produceSpentSet({ guardianDir: dir, clientDir: '/client', federationId: FED, nodeSecret: secret, run });
   assert.equal(got.ok, true, got.why);
-  assert.deepEqual(asked, ['blwp_spent_nonces null --module mintv2 --peer-id 2 --password pw', 'session_count null --peer-id 2']);
+  assert.deepEqual(asked, ['blwp_spent_nonces_page {"after":null,"limit":10000} --module mintv2 --peer-id 2 --password pw',
+    'blwp_spent_nonces null --module mintv2 --peer-id 2 --password pw', 'session_count null --peer-id 2']);
   const copy = { ...decodeSpentSet(fromHex(got.copy.spentSet)), signature: fromHex(got.copy.signature) };
   assert.deepEqual([copy.session, copy.nonces.length, Buffer.from(copy.nonces[0]).toString('hex')], [41, 2, nonce('aa')], 'session 42 is running: 41 is the last finished; distinct and sorted');
   const record = { federationId: fromHex(FED), guardians: [{ nodePubkey: me }] };
@@ -50,13 +52,15 @@ test('with an endpoint the guardian is asked over its socket: the mintv2 instanc
   writeFileSync(join(dir, 'client.json'), JSON.stringify({ modules: { 0: { kind: 'lnv2' }, 1: { kind: 'meta' }, 2: { kind: 'mintv2' }, 3: { kind: 'wallet' } } }));
   const asked = [];
   const call = async (endpoint, method, { auth = null } = {}) => { asked.push([endpoint, method, auth]);
+    if (method === 'module_2_blwp_spent_nonces_page') throw new Error('{"code":-32601,"message":"Method not found"}');   // without the pages
     if (method === 'module_2_blwp_spent_nonces') return [nonce('bb'), nonce('aa')];
     if (method === 'session_count') return 783;
     throw new Error('unknown'); };
   const run = async () => { throw new Error('no fedimint-cli on this path'); };
   const got = await produceSpentSet({ guardianDir: dir, endpoint: 'wss://g/t2-1/guardian', federationId: FED, nodeSecret: secret, call, run });
   assert.equal(got.ok, true, got.why);
-  assert.deepEqual(asked, [['wss://g/t2-1/guardian', 'module_2_blwp_spent_nonces', 'pw'], ['wss://g/t2-1/guardian', 'session_count', null]]);
+  assert.deepEqual(asked, [['wss://g/t2-1/guardian', 'module_2_blwp_spent_nonces_page', 'pw'], ['wss://g/t2-1/guardian', 'module_2_blwp_spent_nonces', 'pw'],
+    ['wss://g/t2-1/guardian', 'session_count', null]]);
   assert.deepEqual([got.session, got.nonces], [782, 2]);
   // a guardian whose federation has no mintv2 is said, by name
   writeFileSync(join(dir, 'client.json'), JSON.stringify({ modules: { 0: { kind: 'mint' } } }));

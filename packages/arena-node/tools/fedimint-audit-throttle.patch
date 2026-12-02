@@ -1,0 +1,35 @@
+diff --git a/fedimint-server/src/consensus/engine.rs b/fedimint-server/src/consensus/engine.rs
+index 125b2686c95..457b0faa817 100644
+--- a/fedimint-server/src/consensus/engine.rs
++++ b/fedimint-server/src/consensus/engine.rs
+@@ -1054,6 +1054,22 @@ async fn process_consensus_item_attempt(
+             item = ?DebugConsensusItem(item),
+             "Processed consensus item"
+         );
++        // BLWP kanban #2910 (2026-11-16): THE BALANCE-SHEET AUDIT AT MOST ONCE A MINUTE, not after every item. The lnv2 audit walks
++        // every open OutgoingContract (41,935 on federation A, one per stake lock never claimed or refunded) and took 1.72 s each
++        // time, 31 % of a core per guardian. The audit is a local safety check: it is not part of consensus and changes no outcome.
++        // FM_AUDIT_EVERY_SECS sets the interval (0 = after every item, as before).
++        static LAST_AUDIT_SECS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        let audit_now = std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .map(|d| d.as_secs())
++            .unwrap_or(0);
++        let audit_every = std::env::var("FM_AUDIT_EVERY_SECS")
++            .ok()
++            .and_then(|v| v.parse::<u64>().ok())
++            .unwrap_or(60);
++        let audit_due = audit_now.saturating_sub(LAST_AUDIT_SECS.load(std::sync::atomic::Ordering::Relaxed)) >= audit_every;
++        if audit_due {
++        LAST_AUDIT_SECS.store(audit_now, std::sync::atomic::Ordering::Relaxed);
+         let mut audit = Audit::default();
+ 
+         for (module_instance_id, kind, module) in self.modules.iter_modules() {
+@@ -1089,6 +1105,7 @@ async fn process_consensus_item_attempt(
+                 >= 0,
+             "Balance sheet of the fed has gone negative, this should never happen! {audit}"
+         );
++        }
+ 
+         dbtx.commit_tx_result().await?;
+ 
