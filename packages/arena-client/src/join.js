@@ -66,7 +66,7 @@ export const feeBpsForRound = (round) => (round && Number.isInteger(round.feeBps
   : roundGiftsInFee(round) ? giftsFeeBps(round.feeSet ? roundSplitBps(round.feeSet) : undefined)
   : roundPaysReserves(round) ? (round.feeSet ? roundSplitBps(round.feeSet).nodes : RESERVES_NODE_FEE_BPS) : knownEntryBps(round && round.gameId));
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { readWithOneRetry, bytesUpTo } from './reread.js';
+import { readWithOneRetry, bytesUpTo, reasonUpTo, lineUpTo } from './reread.js';   // reasonUpTo: kanban #3946; lineUpTo: #4017
 // NO IMPORT ALIAS (kanban #3268): the bundle drops imports, and series.js declares its own private seriesIdOf(template, periodMs, count)
 import { seriesId, seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine } from '../../arena-protocol/src/series-line.js';
@@ -180,13 +180,18 @@ export const forgetRounds = () => { ROUNDS_KEPT.clear(); SERIES_KEPT.clear(); };
 // 15 minutes and the attestors' honest outcome read as "another window". The series' template is read from the seats - believed only once it
 // hashes to the series id - and the contract must be byte for byte the round the template derives (series.js seriesRoundCheck); else the next seat
 const SERIES_KEPT = new Map();
+// ONE SEAT'S SERIES LINE IS READ UP TO A BOUND (kanban #4017, follow-up of #3945 / #3946): it was read with r.text() whole, so one seat
+// streaming ~100 MB as its line was held by every page that read a series round. A line is its template contract in hex - a contract
+// is at most ROUND_ANSWER_MAX (64 KiB, below) as a round, so 128 KiB as hex - and a few words (grid, period=, count=, cut=, creator=):
+// 256 KiB is twice the largest, and the seats' own bound on the same read (series-pull.js PULL_LINE_BYTES). Over it = that seat said nothing.
+export const SERIES_LINE_BYTES_MAX = 256 * 1024;
 async function seriesTemplateOf(seriesIdHex, nodes, fetcher) {
   if (SERIES_KEPT.has(seriesIdHex)) return SERIES_KEPT.get(seriesIdHex);
   for (const node of nodes) {
     try {
       const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/series-template?id=' + seriesIdHex);
       if (!r.ok) continue;
-      const t = parseSeriesLine(await r.text());
+      const t = parseSeriesLine(await lineUpTo(r, SERIES_LINE_BYTES_MAX));   // kanban #4017: read to a bound
       if (toHex(seriesId(t)) !== seriesIdHex) continue;
       SERIES_KEPT.set(seriesIdHex, t);
       if (SERIES_KEPT.size > 256) SERIES_KEPT.delete(SERIES_KEPT.keys().next().value);
@@ -301,8 +306,8 @@ async function readRandomness(id, nodes, fetcher) {
       const r = await readWithOneRetry(fetcher, at);
       // A SEAT THAT HOLDS NO SUCH ROUND (404) IS NOT ONE OF ITS VOTERS (kanban #2046): the page names the network's seats
       // (daily.json: 14), a round is held by its committee (7) only.
-      if (r.status === 404) return { node, absent: `${node}: answered 404 ${(await r.text()).trim()}` };
-      if (!r.ok) return { node, refused: `${node}: answered ${r.status} ${(await r.text()).trim()}` };
+      if (r.status === 404) return { node, absent: `${node}: answered 404 ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
+      if (!r.ok) return { node, refused: `${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}` };
       const bytes = new Uint8Array(await r.arrayBuffer());
       if (bytes.length !== 32) return { node, refused: `${node}: answered ${bytes.length} bytes` };
       return { node, hash: bytes, height: Number(r.headers.get('x-height') || 0) };
@@ -436,7 +441,7 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
       const r = await fetcher(at, { method: 'POST', body: stake.body, signal: AbortSignal.timeout(waitMs) });
       const said = r.ok && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-entry-close-in-ms') : null;
       const left = said === null || said === '' ? NaN : Number(said);
-      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await r.text()).trim()}` };
+      answers[i] = r.ok ? { node, ok: true, ...(Number.isFinite(left) ? { closeAtMs: sentAt + left } : {}) } : { node, said: true, why: `${node}: ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
     } catch (e) {
       answers[i] = { node, why: `${node}: ${e.message}` };
     }
@@ -646,7 +651,7 @@ export async function attestedClaimKey({ round, signerNodes, nodes, curve, fetch
       (async () => {
         try {
           const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/claim-key?round=' + id, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);
-          if (!r.ok) return { refused: `${node}: answered ${r.status} ${(await r.text()).trim()}` };
+          if (!r.ok) return { refused: `${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: read to a bound
           return { bytes: new Uint8Array(await r.arrayBuffer()), node };
         } catch (e) { return { refused: `${node}: ${e.message}` }; }
       })().then((answer) => {
@@ -749,7 +754,7 @@ export async function stakeSeenBy({ entryId, signerNodes, nodes, contract, fetch
       const r = await readWithOneRetry(fetcher, `${base}/stake?entry=${eid}`);
       answered.add(key);
       if (r.ok) { seen++; per.push({ node, key, seen: true }); }
-      else per.push({ node, key, seen: false, why: (await r.text()).trim() });
+      else per.push({ node, key, seen: false, why: (await reasonUpTo(r)).trim() });   // kanban #3946: read to a bound
     } catch (e) { per.push({ node, key, why: e.message }); }
   }
   const of = want.size;
@@ -801,9 +806,9 @@ export async function settlementBy({ entryId, signerNodes, nodes, fetcher = fetc
     if (!want.has(key) || answered.has(key)) continue;
     try {
       const r = await readWithOneRetry(fetcher, `${base}/settlement?entry=${eid}`);
-      const body = await r.text();
-      if (!r.ok) { per.push({ node, key, why: body.trim() }); continue; }
-      const said = JSON.parse(body);
+      // kanban #3946: the refusal read to a bound, the answer up to PAID_JOIN_ANSWER_BYTES_MAX (over it = that seat said nothing)
+      if (!r.ok) { per.push({ node, key, why: (await reasonUpTo(r)).trim() }); continue; }
+      const said = await readJsonUpTo(r, PAID_JOIN_ANSWER_BYTES_MAX);
       answered.set(key, said);
       per.push({ node, key, ...said });
     } catch (e) { per.push({ node, key, why: e.message }); }
@@ -856,7 +861,7 @@ export async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } 
     const at = node.replace(/\/+$/, '') + '/committee?role=settlement&round=' + id;
     try {
       const r = await readWithOneRetry(fetcher, at);
-      if (!r.ok) { refused.push(`${node}: answered ${r.status} ${(await r.text()).trim()}`); continue; }
+      if (!r.ok) { refused.push(`${node}: answered ${r.status} ${(await reasonUpTo(r)).trim()}`); continue; }   // kanban #3946: read to a bound
       const bytes = new Uint8Array(await r.arrayBuffer());
       if (!bytes.length || bytes.length % 32 !== 0) {
         refused.push(`${node}: answered ${bytes.length} bytes, which is not whole keys`);
@@ -1062,6 +1067,9 @@ export async function joinFromQuery(search, { fetcher = fetch, kept = fetcher ==
   else if (k.done && now - k.at > JOIN_FRESH_MS && !k.refreshing) { k.refreshing = true; read(); }   // the kept answer serves; a new one behind it
   return { ...(await k.p) };
 }
+// THE SIGNED ADVERTISEMENT A JOIN LINK NAMES BY URL IS READ UP TO A BOUND (kanban #4017): it was read with r.text() whole. Its one honest
+// answer is 128 hex characters and maybe a line end; 1 KiB is eight times that. Over it, the join fails as for any answer not a signature.
+export const ADVERT_ANSWER_BYTES_MAX = 1024;
 async function readJoin(named, fetcher) {
 
   const { contract, from, refused } = await fetchRound(named.round, named.nodes, { fetcher });
@@ -1070,7 +1078,7 @@ async function readJoin(named, fetcher) {
     : await (async () => {
         const r = await readWithOneRetry(fetcher, named.advert);
         if (!r.ok) throw new Error(`the advertisement answered ${r.status}`);
-        const hex = (await r.text()).trim().toLowerCase();
+        const hex = (await lineUpTo(r, ADVERT_ANSWER_BYTES_MAX)).trim().toLowerCase();   // kanban #4017: read to a bound
         if (!/^[0-9a-f]{128}$/.test(hex))
           throw new Error('that is not a 64-byte signature over an advertisement');
         return hex;
