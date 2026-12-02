@@ -2961,6 +2961,17 @@ export class Round {
     return row ? Buffer.from(row.bytes).toString('utf8') : null;
   }
 
+  /** Whether this node keeps its attempt message (kind, k) of an epoch (kanban #4067: one row by its key, not the epoch's every row). */
+  hasDkgAttempt(epochIdBytes, kind, k) {
+    return !!this.db.prepare('SELECT 1 FROM dkg_attempts WHERE epoch_id = ? AND kind = ? AND k = ?').get(Buffer.from(epochIdBytes), kind, k);
+  }
+
+  /** The highest attempt k of this node's messages of one kind for an epoch, or -1 (kanban #4067). */
+  newestDkgAttempt(epochIdBytes, kind) {
+    const row = this.db.prepare('SELECT max(k) AS k FROM dkg_attempts WHERE epoch_id = ? AND kind = ?').get(Buffer.from(epochIdBytes), kind);
+    return row && row.k !== null && row.k !== undefined ? Number(row.k) : -1;
+  }
+
   /** Every attempt message this node keeps for an epoch: [{ kind, k, text, atMs }], by k. */
   dkgAttempts(epochIdBytes) {
     return this.db.prepare('SELECT kind, k, bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? ORDER BY k, kind').all(Buffer.from(epochIdBytes))
