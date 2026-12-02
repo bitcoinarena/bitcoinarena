@@ -284,7 +284,17 @@ const normalised = (r) => ({ roundId: r.id, gameId: r.game, startMs: r.startMs, 
  * entries in one order) so that the input's order decides nothing; `excluded` `{ round, seat?, why }`, in one order too.
  * season() then runs on `rounds`.
  */
-export function mergeSeasonAccounts(accountsBySeat, { agree = SEASON_NETWORK_AGREE, keys = false } = {}) {
+export function mergeSeasonAccounts(accountsBySeat, opts = {}) {
+  const steps = mergeSeasonAccountsSteps(accountsBySeat, opts);
+  for (;;) { const s = steps.next(); if (s.done) return s.value; }
+}
+
+/**
+ * mergeSeasonAccounts STEP BY STEP (kanban #3702: merging fourteen seats' Up/Down accounts over 90 days held a seat's loop ~0.7 s): the
+ * same merge, a generator that yields after each round it reads and each round it decides; its return value is mergeSeasonAccounts'.
+ * A caller runs it in slices, giving the loop back between them; the input must not change while it runs.
+ */
+export function* mergeSeasonAccountsSteps(accountsBySeat, { agree = SEASON_NETWORK_AGREE, keys = false } = {}) {
   if (!Number.isSafeInteger(agree) || agree < 1) return { ok: false, why: 'agreement takes a whole number of seats, 1 or more' };
   const pairs = accountsBySeat instanceof Map ? [...accountsBySeat] : accountsBySeat && typeof accountsBySeat === 'object'
     ? Object.entries(accountsBySeat) : null;
@@ -304,6 +314,7 @@ export function mergeSeasonAccounts(accountsBySeat, { agree = SEASON_NETWORK_AGR
       per.set(seat, had);
       held.set(r.id, per);
       if (!reads.has(r.canon)) reads.set(r.canon, r);
+      yield;
     }
   }
 
@@ -327,6 +338,7 @@ export function mergeSeasonAccounts(accountsBySeat, { agree = SEASON_NETWORK_AGR
     } else {
       excluded.push({ round: id, why: `that round is held by fewer than ${agree} seats with one account of it` });
     }
+    yield;
   }
   const ek = (x) => `${x.round || ''}|${x.seat || ''}|${x.why}`;
   excluded.sort((a, b) => (ek(a) < ek(b) ? -1 : ek(a) > ek(b) ? 1 : 0));
