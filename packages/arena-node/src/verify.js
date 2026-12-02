@@ -12,6 +12,7 @@
 // stops when the queue empties. Nothing here polls, nothing ticks, and nothing
 // here reaches the core: `replay.js` remains the only file in this daemon that
 // does, and this file only decides which runs are handed to it.
+import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
 import { peerBody as sharedPeerBody } from './peer-body.js';
 import { sandboxFor } from './core-sandbox.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -2354,9 +2355,13 @@ export class Verifier {
           // §13D COPIED RUN HOLDS IN A RE-RUN TOO (kanban #3612): a copy is re-run as FORFEIT, score 0, as the close signed it
           else if (this.copiedRunOf(roundIdBytes, entryIdBytes, canonical)) scored = { ok: true, outcome: 'FORFEIT', score: 0, coreHash: this.#coreOf(roundIdBytes)?.hash };
         }
+        // A PRICE ROUND'S RE-RUN CARRIES ITS FRONT, as its first result does (#sign; kanban #3903 in the #4030 form, ruling #4066): without it the
+        // re-run of an honest price round named another run than the one it re-ran. Only for a round at or above the 1.9.31 cut-over
+        let priceRerun = false;
+        if (priceFrontJudged(contract)) { try { priceRerun = !!(this.round.pricesRequired && this.round.pricesRequired(encodeRoundContract(contract))); } catch { priceRerun = false; } }
         const built = canonical && resultFrom({
           answer: scored, contract, entry: found.entry, transcript: canonical, entryId: entryIdBytes,
-          nodePubkey: this.round.pubkey, stopped: true,
+          nodePubkey: this.round.pubkey, stopped: true, priceRound: priceRerun,
         });
         if (built && !built.ok) report.refused.push(built.why);
         // THE RE-RUN CARRIES WHEN IT WAS SIGNED, ON THIS SEAT'S CLOCK (§13A, WINDOW-10-SPEC, RULED 2026-10-01): a holder

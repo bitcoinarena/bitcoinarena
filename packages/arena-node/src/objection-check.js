@@ -22,7 +22,8 @@ import { decodeTranscript, transcriptHash, checkTranscript, transcriptBelongsToE
 import { decodeCheckpoint, checkpointId, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { splitSignedReceipt, decodeCheckpointReceipt, receiptId, SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 import { entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
-import { resultFrom, runId } from './verdict.js';
+import { resultFrom, runId, runIdAs } from './verdict.js';
+import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
 import { replay } from './replay.js';
 import { dissentsOn } from './test-dissent.js';
 import { loadValueRefusal } from './load-checks.js';
@@ -321,7 +322,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
       vouched = true;
       if (typeof keepRun === 'function') { try { keepRun(mine, key); } catch { /* remembering is a saving, never a verdict */ } }
       const ownBuilt = resultFrom({ answer: own, contract, entry, transcript: { ...t, hash: th }, entryId, nodePubkey: NOBODY, stopped: true });
-      return ownBuilt.ok && hex(runId(ownBuilt.result)) === hex(signedResultId) ? 'refuse' : 'carried';
+      return ownBuilt.ok && hex(runIdAs(ownBuilt.result, signedResultId, priceFrontJudged(contract))) === hex(signedResultId) ? 'refuse' : 'carried';   // kanban #3903
     };
     let verdict = null;
     if (typeof knownRun === 'function') { let k = null; try { k = knownRun(marks); } catch { k = null; } verdict = await tryRun(k && Array.isArray(k.ticks) ? k : null); }
@@ -366,9 +367,13 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   }
   const built = resultFrom({ answer, contract, entry, transcript: { ...t, hash: th }, entryId, nodePubkey: NOBODY, stopped: true });
   if (!built.ok) return no('replay', `the transcript does not replay under the round's core: ${built.why}`);
-  const replayed = runId(built.result);
-  const claimed = runId({ roundId: o.roundId, playerPubkey: o.playerPubkey, outcome: o.claimedOutcome, score: o.claimedScore,
-    transcriptHash: o.transcriptHash, simCoreHash: contract.simCoreHash, nodePubkey: NOBODY });
+  // IN THE FORM THE COMMITTEE SIGNED (kanban #3903, #4030 form, ruling #4066): a price round's signed run carries the constant front SIM/FLAT/0/0;
+  // built without it, the replayed and claimed ids never equalled the signed one and every objection to an honest price round held. Only for a
+  // round at or above the 1.9.31 cut-over (price-front-cutover.js); below it as on 1.9.30
+  const judged = priceFrontJudged(contract);
+  const replayed = runIdAs(built.result, signedResultId, judged);
+  const claimed = runIdAs({ roundId: o.roundId, playerPubkey: o.playerPubkey, outcome: o.claimedOutcome, score: o.claimedScore,
+    transcriptHash: o.transcriptHash, simCoreHash: contract.simCoreHash, nodePubkey: NOBODY }, signedResultId, judged);
   const facts = { replayedRunId: hex(replayed), claimedRunId: hex(claimed), signedRunId: hex(signedResultId),
     replayed: { outcome: built.result.outcome, score: built.result.score }, claimed: { outcome: o.claimedOutcome, score: o.claimedScore } };
   if (hex(replayed) !== hex(claimed))
