@@ -258,6 +258,11 @@
     /* AN X AT ITS END, AND A CLICK ANYWHERE ON IT CLOSES IT (kanban #930, 2026-11-01: "Jede gruene Nachricht braucht ein X am Ende und muss verschwinden wenn man drauf klickt") */
     #arena-money-ok { position: relative; padding-left: 40px; padding-right: 40px; cursor: pointer; }
     #arena-money-ok .x { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; background: none; border: 0; color: #fff; font: 700 22px/1 system-ui, sans-serif; cursor: pointer; }
+    /* EACH TAB A SEPARATE PLAYER (kanban #3803): the other open tabs' players named, an X at its end, a click anywhere closes it - over every screen like the lines above */
+    #arena-tab-notice { display: none; position: relative; padding: 10px 40px 10px 12px; border-radius: 10px; background: #1f2937; border: 1px solid #f7931a; color: #fff;
+      font: 600 14px/1.35 system-ui, sans-serif; text-align: center; box-shadow: 0 6px 20px rgba(0,0,0,.5); cursor: pointer; }
+    #arena-tab-notice.show { display: block; }
+    #arena-tab-notice .x { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 36px; height: 36px; background: none; border: 0; color: #fff; font: 700 22px/1 system-ui, sans-serif; cursor: pointer; }
     #arena-money-alert button { margin-left: 6px; padding: 6px 12px; border: 0; border-radius: 8px; background: #fff; color: #7f1d1d; font: 700 14px/1 system-ui, sans-serif; cursor: pointer; }
     body.arena-own-client #arena-join-status.on { display: flex; align-items: center; gap: 8px; position: fixed; left: 8px; right: 8px; z-index: 39;
       bottom: calc(30px + env(safe-area-inset-bottom, 0px) + 8px); padding: 10px 12px; border-radius: 10px; background: #11161d; border: 1px solid #2a3442;
@@ -1690,7 +1695,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
        Unity's lobby): shown over the loading screen and Unity's title too, hidden only while a round's own screens are up
        (paintMoney); the backup warning stays over the lobby alone. -->
   <!-- MONEY THAT DID NOT ARRIVE IS SAID, ON EVERY SCREEN (kanban #883) -->
-  <div id="arena-money-stack"><div id="arena-money-alert" role="alert"></div><div id="arena-money-ok" role="status"></div></div>
+  <div id="arena-money-stack"><div id="arena-money-alert" role="alert"></div><div id="arena-money-ok" role="status"></div><div id="arena-tab-notice" role="status"></div></div>
   <script>
     // the green and red lines' height, for the windows that end above them (kanban #1382): 0 when neither shows
     (function () { const st = document.getElementById('arena-money-stack'); if (!st || !window.ResizeObserver) return;
@@ -3249,6 +3254,59 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     try { window.ARENA_NO_SEED_AT_START = !/^[0-9a-f]{64}$/i.test(sessionStorage.getItem('arena.player.seed') || ''); }
     catch { window.ARENA_NO_SEED_AT_START = false; }
     window.ARENA_START_PENDING = () => !!window.ARENA_NO_SEED_AT_START && !(window.ARENA_WALLET_SCREEN && window.ARENA_WALLET_SCREEN.done);
+    // EACH TAB IS A SEPARATE PLAYER, AND THE PAGE SAYS SO (kanban #3803, feedback #580: three tabs, three names and report lists, one balance,
+    // no word why). The identity stays per tab (the ruling on #3803); each tab that plays beats a record in the browser's storage
+    // (ARENACLIENT.beatTabPlayer: its shown name, identity and phrase), and one that finds another live tab of another player names it in
+    // a line above every screen, the Unity lobby included, until closed. Live: beaten within 12 s, or its phrase lock held (the keeper's
+    // lockSeen: a hidden tab's timers run once a minute). A tab that closes drops its record, and the other tabs hear it at once (storage).
+    // No network, no key, no wallet. The id is this load's own: a duplicated tab copies the session's.
+    try {
+      window.ARENA_TAB_PLAYERS = (() => {
+        const C = typeof ARENACLIENT !== 'undefined' && ARENACLIENT.beatTabPlayer ? ARENACLIENT : null;
+        const T = window.sessionStorage;
+        const S = () => { try { return window.ARENA_BROWSER_STORE(); } catch { return null; } };
+        const tab = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+        const live = (hex) => !!(window.ARENA_SEED_KEEPER && window.ARENA_SEED_KEEPER.lockSeen && window.ARENA_SEED_KEEPER.lockSeen(hex));
+        let mine = { k: null, me: null };
+        const me = () => {
+          const seed = T.getItem('arena.player.seed');
+          if (!C || !/^[0-9a-f]{64}$/i.test(seed || '') || !window.ARENA_CURVE) return null;
+          const k = seed + '|' + (T.getItem('arena.player.name') || '');
+          if (mine.k !== k) {
+            try { const id = C.tabIdentity({ storage: T, random: () => { throw new Error('no seed'); }, curve: window.ARENA_CURVE });
+              mine = { k, me: { name: id.name, who: id.pubkeyHex.slice(0, 16), phrase: seed.slice(0, 16).toLowerCase() } }; } catch { return null; }
+          }
+          return mine.me;
+        };
+        const others = () => { const m = me(), s = S(); return m && s ? C.otherTabPlayers(s, { tab, who: m.who, now: Date.now(), live }) : []; };
+        let shown = '';
+        const paint = () => {
+          const el = document.getElementById('arena-tab-notice'); if (!el) return;
+          const m = me();
+          const v = m ? C.tabPlayerNotice({ name: m.name, others: others() }) : { text: '', key: '' };
+          if (!v.text || T.getItem(C ? C.TAB_PLAYER_CLOSED_KEY : '') === v.key) { el.classList.remove('show'); el.textContent = ''; shown = ''; return; }
+          if (v.text === shown) return;
+          shown = v.text; el.textContent = v.text;
+          const x = document.createElement('button'); x.type = 'button'; x.className = 'x'; x.setAttribute('aria-label', 'Close'); x.textContent = '×'; el.appendChild(x);
+          el.onclick = () => close();
+          el.classList.add('show');
+        };
+        // closed for this set of other players, in this tab; another player opening brings it back
+        const close = () => { const m = me(); if (m) { try { T.setItem(C.TAB_PLAYER_CLOSED_KEY, C.tabPlayerNotice({ name: m.name, others: others() }).key); } catch { /* this paint only */ } } shown = '';
+          const el = document.getElementById('arena-tab-notice'); if (el) { el.classList.remove('show'); el.textContent = ''; } };
+        // no phrase now (logged out, on the start screen): this tab is nobody's player and drops its record
+        const beat = () => { const m = me(), s = S(); if (s) { if (m) C.beatTabPlayer(s, { tab, ...m, now: Date.now(), live }); else C.leaveTabPlayer(s, tab); } paint(); };
+        if (C) {
+          beat(); setInterval(beat, C.TAB_PLAYER_BEAT_MS);
+          window.addEventListener('storage', (e) => { if (!e || !e.key || String(e.key).startsWith(C.TAB_PLAYER_KEY)) paint(); });
+          window.addEventListener('pagehide', () => { const s = S(); if (s) C.leaveTabPlayer(s, tab); });
+          window.addEventListener('pageshow', (e) => { if (e && e.persisted) beat(); });
+        }
+        // Settings' line beside the name: the rule always, and the other players open now
+        const hint = () => (C ? C.tabPlayerHint({ others: others() }) : '');
+        return { beat, paint, close, hint, others };
+      })();
+    } catch (e) { console.log('[arena] the other tabs’ players are not named: ' + (e && e.message ? e.message : e)); }
     // A RELOAD OF THE DEPOSIT PAGE LANDS ON THE LOBBY (2026-09-30 21:10, PRIORITIES: "Reloading the deposit page
     // redirects to the normal Core page. Do not stay on the deposit screen. Do not show the status box or the loading
     // screen over the QR"). While a join's deposit offer is up the address is the round's link with play=1, and a reload
@@ -7097,7 +7155,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       } catch { return ''; }
     };
     // drawn by React (kanban #564, window.ArenaSettings): the field keeps what is typed, and shows the current name otherwise
-    const drawName = () => window.ArenaSettings.name(document.getElementById('arena-set-name'), { current: currentName(),
+    const drawName = () => window.ArenaSettings.name(document.getElementById('arena-set-name'), { current: currentName(), note: window.ARENA_TAB_PLAYERS ? window.ARENA_TAB_PLAYERS.hint() : '',   /* kanban #3803 */
       onUpdate: (t) => { const said = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.setName ? window.ARENA_LOBBY_ACT.setName(t) : 'Open a game first - your name is set in a game\'s lobby';   /* kanban #2959, feedback #298 */ setTimeout(paintSettings, 0); return said; } });
     // YOUR REFERRAL LINK (kanban #681, 2026-10-26: "A user may also use a referrer code and link to testnet.bitcoinarena.io. He gets 10%
     // of the node's income"): this wallet's own program, keyed by its identity key (ARENACLIENT.referralOf) - never a seed minted for it.
