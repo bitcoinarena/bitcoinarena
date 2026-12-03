@@ -20,8 +20,9 @@ import { askerOrder } from '../src/payout.js';
 import { testInvoice } from './bolt11-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS } from '../src/dkg-attempts.js';
-// the claim key's lead before a paying round's entry close (ruling #4055 (5): 30 s) and 10 s for the members' runs themselves
-const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 10000;
+// the claim key's lead before a paying round's entry close (ruling #4055 (5): 30 s) and 30 s for the members' runs themselves - seven members'
+// runs took over 10 s in a full parallel run (load 39 on the MacBook, h2h-lock-set-2561)
+const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 30000;
 import { resultFinality } from '../src/finality.js';
 import { PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
