@@ -34,7 +34,9 @@ test('a node under bond_min_guardian that borrows an honest operator id is not s
 
 test('a stranger node that borrows an honest operator id cannot mark that operator as guarding a federation', () => {
   // the honest op3 guards nothing; the stranger's node names 'op3' and a federation id no seat holds a record of
-  const squat = node(ATTACKER, 'op3', { bond: 50000n, guardianOf: [{ federationId: b32(0xee) }] });
+  // its advert names 'op3', but no binding op3's key signed (#3385): the census binds it to no operator - `operator`, the census-bound one, is
+  // absent and the node stands for itself (operatorOf). kanban #3919: the entry carried operator 'op3', which since #3385 means op3 signed it
+  const squat = { ...node(ATTACKER, 'op3', { bond: 50000n, guardianOf: [{ federationId: b32(0xee) }] }), operator: undefined };
   const out = guardingOpenOf({ entries: [...honest, squat], held: [] });
   assert.ok(!out.has('op3'), 'op3 stays in the free pool: it is held back only by its own nodes\' adverts');
 });
