@@ -19,6 +19,9 @@ import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { ticksGone } from '../../arena-protocol/src/day-round.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+// A day round is a shared world at protocol 40, so each entry names the copied-run rule (§13D, ruled #3615/#3663; ported to 2.0 in
+// fd30b78fd, after this test was written; kanban #3919).
+import { COPIED_RUN_RULE_HASH } from '../../arena-protocol/src/copied-run.js';
 import { oprRegistration } from '../../orange-pill-run/plugin/opr.js';
 import * as sim from '../../orange-pill-run/src/sim/index.js';
 import { checkLevel } from '../../orange-pill-run/src/level-check.mjs';
@@ -45,7 +48,7 @@ function enter(s, who, over) {
   who.session = session; who.pub = ed25519.getPublicKey(session);
   const e = { roundId: s.rid, playerPubkey: who.key, sessionPubkey: who.pub, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
     joinTick: 0, worldSecret: b32(0), vssSharesRef: b32(0), stakePoint: new Uint8Array(33), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0), outIdx: 0n },
-    feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), ...over };
+    feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH, ...over };
   s.r.enter(e, { proof: ed25519.sign(entryProofDigest(entryId(e)), who.session) });
   return e;
 }
@@ -84,7 +87,7 @@ test('#3990 the day round\'s door: entry_open and the level, one attempt each, o
   // every seat counts the same: a relayed (accepted) entry is held to the attempt rules too, not to this seat's clock
   const relayed = (over) => { a.session = ed25519.utils.randomSecretKey(); a.pub = ed25519.getPublicKey(a.session); const e = { roundId: s.rid, playerPubkey: a.key, sessionPubkey: a.pub, stakeCommitment: b32(8), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
     joinTick: 0, worldSecret: b32(0), vssSharesRef: b32(0), stakePoint: new Uint8Array(33), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0), outIdx: 0n },
-    feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), ...over };
+    feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH, ...over };
     return why(() => s.r.enter(e, { accepted: true, proof: ed25519.sign(entryProofDigest(entryId(e)), a.session) })); };
   assert.match(relayed({ attempt: 2, joinTick: second + 30000 }), /already holds attempt 2/);
   assert.equal(relayed({ attempt: 3, joinTick: second + 30000 }), 'taken');
