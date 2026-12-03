@@ -712,6 +712,9 @@ test('no file in the client reads an address off the page', () => {
       const what = r.split('.')[1];
       if (ok.has(what)) continue;
       if (file === 'page-lock.js' && r === 'globalThis.location') continue;
+      // seat-identity's ARENA_VIA_ALT (kanban #3730, #3800 RULED 2026-11-26): the page's own alt route for a URL the caller
+      // already named - it adds the host that route reaches to the hosts a bound /identity proof may name, never a seat
+      if (file === 'seat-identity.js' && r === 'globalThis.ARENA_VIA_ALT') continue;
       guilty.push(`${file}: ${r}`);
     }
     for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);
