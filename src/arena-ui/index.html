@@ -4849,7 +4849,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               roundId: ARENACLIENT.fromHex(named.roundIdHex), stake, claimKey, playerPubkey: player.pubkey,
               keep: true, federationId: named.round.federationId,
             }));
-            { const seen = (window.ARENA_LOCK_MS_SEEN || []).concat(Date.now() - lockT0).slice(-5); window.ARENA_LOCK_MS_SEEN = seen; }   // kanban #1485: the lead a head-to-head order needs
+            if (window.ARENA_LOCK_SEEN) window.ARENA_LOCK_SEEN(lockT0);   // kanban #1485: the lead a head-to-head order needs (#3789: kept a while, not while hidden)
             // AND ITS FEE LOCK, ONLY WHEN THE GATE SAID IT CAN PAY A SIGNER NODE (Pick b):
             // a 100 sat round makes none, so the player is charged no lock that expires unused.
             stakeLock = { outpoint: made.outpoint, fields: made.fields, feeLock: made.feeLock || null, donations: made.donations || [], accepted: made.accepted || null,
@@ -11096,7 +11096,28 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ARENA_ORDER_CUTOFF_MS = ORDER_CUTOFF_MS;
       // THE TIME A HEAD-TO-HEAD LOCK AND ITS ENTRY NEED BEFORE THE CLOSE (kanban #1485): this page's slowest of its last locks plus 1.5 s, never under 4 s
       // (measured 2026-11-11 at the seats: a lock 2.2-2.7 s)
-      window.ARENA_H2H_LEAD_MS = () => Math.max(4000, Math.max(0, ...(window.ARENA_LOCK_MS_SEEN || [])) + 1500);
+      // ONE SLOW LOCK NO LONGER STOPS EVERY PAID ROUND FOR GOOD (kanban #3789, feedback #561, #569: Rock Paper Scissors said "The next round opens in a
+      // moment" for 14-17 min while the lobby listed ~120 live rounds). The lead was the slowest of the last five locks for as long as the page lived, and
+      // only a new lock replaced a sample. pickCloseMs hands a paid head-to-head row to its client lead + 2.5 s early, and the client offers a row only
+      // 1.5-9.5 s before the close it is handed: after one lock of 110 s or more (a tab in the background, guardians slow to answer) every listed round
+      // closed too soon to be offered (the seats list the next 120 s), no tap could lock again, and the lead never came down. Now a lock taken while
+      // the page was hidden is no measure of the federation and is not kept; a sample counts for LOCK_SEEN_KEEP_MS; and the lead is held under
+      // H2H_LEAD_MAX_MS, so the rounds it offers (at most lead + 12 s ahead) stay within what the seats list.
+      const H2H_LEAD_FLOOR_MS = 4000, H2H_LEAD_MAX_MS = 90000, LOCK_SEEN_KEEP_MS = 180000;
+      if (!window.ARENA_PAGE_HIDDEN_WATCH && typeof document !== 'undefined' && document.addEventListener) {
+        window.ARENA_PAGE_HIDDEN_WATCH = true;
+        document.addEventListener('visibilitychange', () => { if (document.hidden) window.ARENA_PAGE_HIDDEN_AT = Date.now(); });
+      }
+      window.ARENA_LOCK_SEEN = (t0) => {
+        const now = Date.now();
+        if (document.hidden || Number(window.ARENA_PAGE_HIDDEN_AT || 0) >= t0) return;
+        window.ARENA_LOCK_MS_SEEN = (window.ARENA_LOCK_MS_SEEN || []).concat({ ms: now - t0, at: now }).slice(-5);
+      };
+      window.ARENA_H2H_LEAD_MS = () => {
+        const now = Date.now();
+        const recent = (window.ARENA_LOCK_MS_SEEN || []).filter((x) => x && now - Number(x.at) < LOCK_SEEN_KEEP_MS).map((x) => Number(x.ms) || 0);
+        return Math.min(H2H_LEAD_MAX_MS, Math.max(H2H_LEAD_FLOOR_MS, Math.max(0, ...recent) + 1500));
+      };
       const notJoinableWhy = (id) => {
         const held = (window.ARENA_LOBBY_UNOFFERED || []).find((x) => x.id === id);
         // IN THE PLAYER'S WORDS (kanban #1393, the owner 2026-11-09: "Make all messages human readable"): no committee, signer node or grid
