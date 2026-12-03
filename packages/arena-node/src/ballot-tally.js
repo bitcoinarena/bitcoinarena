@@ -32,6 +32,9 @@
 // asked again, and the vote cache drops every height below the lowest phase still open.
 import { tally, CLASS, decodeVote, voteMessage, censusByKeyPrefix } from '../../arena-protocol/src/ballot.js';
 import { liveConfig, BALLOT_GENESIS } from '../../arena-protocol/src/ballot-chain.js';
+// kanban #4076: the config hash of the span a seat does not know yet (an undecided proposal's activation on): no round names it
+// and is served by it - server.js configRefusal answers 503 for a round created there before configServesRound is asked
+const UNKNOWN_SPAN = new Uint8Array(32);
 import { decodeConfigProposalBody } from '../../arena-protocol/src/ballot.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { stateOf, isLate, PROPOSAL_STATE as S } from './proposals.js';
@@ -120,6 +123,22 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
   const passedOf = (net) => proposals.list().filter((p) => { if (p.networkId !== net || !counted(p)) return false; const o = outcomeOf(p); return !!(o && o.passed); })
     .map((p) => { const b = bodyOf(p); return { id: fromHex(p.id), parent: b.parent, configHash: b.configHash, config: b.config, activationHeight: p.activationHeight }; });
   const networks = () => new Set(proposals.list().map((p) => p.networkId));
+  // AN UNDECIDED PROPOSAL LEAVES THE HISTORY FROM ITS ACTIVATION UNKNOWN, FOR SERVING TOO (kanban #4076, #1489 sm1 census-1): a
+  // COUNTING proposal with no kept outcome (the seat was down through its voting and cooldown, its census is not readable yet
+  // after a restart, its phase is still being read 64 blocks a pass) was left out of `live` and `spans`, so past its activation
+  // GET /config named the config it may replace and a round created after the activation under that config was served, listed
+  // and locked here - and refused here one pass later, when it was decided PASSED, as at every seat that had decided. historyAt,
+  // ballotForDuty and proposals.add already answered "not known" for it; now `live` answers null while one activates at or below
+  // the tip, and `spans` ends the known history at the lowest such activation (UNKNOWN_SPAN, served for no round: server.js
+  // configRefusal answers 503 there first). A recount after a reorg keeps its #1635 hold (outcomeOf) and still answers.
+  const undecidedFrom = (net) => {
+    let m = null;
+    for (const p of proposals.list()) {
+      if (p.networkId !== net || stateOf(p) !== S.COUNTING || !counted(p) || outcomeOf(p)) continue;
+      if (Number.isFinite(p.activationHeight) && (m === null || p.activationHeight < m)) m = p.activationHeight;
+    }
+    return m;
+  };
   /** Recomputed when something was decided or the tip moved: a few proposals, so a few comparisons. */
   const refreshLive = () => {
     const l = new Map(), s = new Map();
@@ -540,13 +559,22 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
     live(net) {
       // kanban #1751: no tip yet, and a kept proposal could have moved the config - nothing is said rather than genesis
       if (tip === null && networks().has(net)) return null;
+      // kanban #4076: a proposal activating at or below the tip is undecided here - the config live at the tip is not known
+      { const u = undecidedFrom(net); if (u !== null && tip >= u) return null; }
       const l = livesNow().get(net) || liveConfig({ genesis: genesisFor(net), passed: [], height: tip === null ? 0 : tip });
       const now = l.history[l.history.length - 1];
       return { network: net, tip, configHash: toHex(l.configHash), since: now.since, by: now.by ? toHex(now.by) : null,
         history: historyJson(l.history), void: l.void.map((v) => ({ id: toHex(v.id), why: v.why })) };
     },
     /** The history over every passed proposal, for the serving rule (ballot-chain.js configServesRound). */
-    spans: (net) => (spansAll.get(net) || liveConfig({ genesis: genesisFor(net), passed: [], height: 0 })).history,
+    spans: (net) => {
+      const h = (spansAll.get(net) || liveConfig({ genesis: genesisFor(net), passed: [], height: 0 })).history;
+      // kanban #4076: from the lowest undecided activation on, no config is known here (the unknown span serves no round)
+      const u = undecidedFrom(net);
+      return u === null ? h : [...h.filter((x) => x.since < u), { configHash: UNKNOWN_SPAN, config: null, since: u, by: null, unknown: true }];
+    },
+    /** kanban #4076: the lowest activation height of a proposal still undecided here (no config is known from it on), or null. */
+    undecidedFrom,
     /**
      * The history live at `height`, for reading a repeal (proposals.js historyFor) - or null while a proposal that would
      * activate by then is still undecided here (its outcome is not known yet, so neither is the history).
