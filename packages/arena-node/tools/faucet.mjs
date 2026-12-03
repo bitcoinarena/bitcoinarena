@@ -857,7 +857,7 @@ createServer((req, res) => {
         book.refills.push({ id, sats: d.sats, atMs: Date.now(), hash, pending: true, payers: PAYERS.map((_, i) => i), payerIds: PAYERS.map(payerId) }); saveBook(book);   // kanban #3810
         GRANTING.add(hash);
         try {
-          const askedPayers = [], askedIds = [];
+          const askedPayers = [], askedIds = [], failedFor = [];
           let unclear = false;
           for (const payer of PAYERS) {
             const paid = await lncli(payer, ['payinvoice', '--force', '--timeout=60s', '--fee_limit=20', b.invoice], 15000);
@@ -871,8 +871,14 @@ createServer((req, res) => {
             }
             // "already paid" / "in transition" is no proof that nothing moved (kanban #2375): the row stays for the sweep to decide
             if (/already paid|in transition|already exists/i.test(`${paid.err} ${paid.out}`)) unclear = true;
+            // FAILED, AND SAID SO IN TIME (kanban #4078, state audit sm1-faucet-41; grantPay's #2187 rule): only lnd's FAILED is final. An lncli that
+            // printed IN_FLIGHT and then exited with an error (its stream to lnd broke: lnd restarting, the connection reset) left the HTLC out - the
+            // payment settles later from lnd's control tower, so its row must stay pending for the sweep (trackpayment) to decide
+            failedFor.push(!paid.timedOut && lnStatus(paid.out) === 'FAILED');
           }
           const after = readBook();
+          // kanban #4078: the row is removed only when every payer asked said FAILED; otherwise it stays pending, narrowed to the payers asked
+          if (!(askedPayers.length > 0 && failedFor.length === askedPayers.length && failedFor.every(Boolean))) unclear = true;
           if (unclear) { const mine = mineOf(after); if (mine) { mine.payers = [...askedPayers]; mine.payerIds = [...askedIds]; saveBook(after); } }
           else { after.refills = (after.refills || []).filter((r) => !(r.id === id && r.pending)); saveBook(after); }
         } finally { GRANTING.delete(hash); }
