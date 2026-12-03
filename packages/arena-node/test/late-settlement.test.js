@@ -179,13 +179,18 @@ test('finalityOf is an option only of server.js and settlement.js, each defaulti
   const server = readFileSync(new URL('server.js', dir), 'utf8');
   const settlement = readFileSync(new URL('settlement.js', dir), 'utf8');
   console.log('  FACTS (finalityOf):', JSON.stringify({ naming }));
-  // verify.js names it only as its own local alias of resultFinality itself - an import, not the option.
-  assert.deepEqual(naming, ['server.js', 'settlement.js', 'verify.js']);
+  // verify.js names it only as its own local alias of resultFinality itself - an import, not the option. forfeit.js (2.0, kanban #1044 B1):
+  // lostForfeitAllowed's option, defaulting to resultFinality - the settlement hands it its own, server.js's lostForfeitOf none (kanban #3919)
+  assert.deepEqual(naming, ['forfeit.js', 'server.js', 'settlement.js', 'verify.js']);
+  const forfeit = readFileSync(new URL('forfeit.js', dir), 'utf8');
+  assert.match(forfeit, /\{ finalityOf = resultFinality, /);
+  assert.equal((forfeit.match(/finalityOf\s*[:=]/g) || []).length, 1, 'forfeit.js takes finalityOf beyond its one default');
   const verify = readFileSync(new URL('verify.js', dir), 'utf8');
   assert.match(verify, /import \{ resultFinality as finalityOf(, chainIndex)?(, resultWindow)? \} from '\.\/finality\.js';/);
   assert.equal(/finalityOf\s*[:=]/.test(verify), false, 'verify.js takes or passes a finalityOf of its own');
   assert.match(server, /\n  finalityOf = resultFinality,\n/);
-  assert.match(settlement, /finalityOf = resultFinality \} = \{\}\) \{/);
+  // 2.0: more options follow it in the constructor's list (settledOf, publicationPull; kanban #3919)
+  assert.match(settlement, /finalityOf = resultFinality(, \w+ = \w+)* \} = \{\}\) \{/);
   assert.equal((server.match(/finalityOf/g) || []).length, 3, 'server.js names finalityOf beyond its default, the settle pass and the LockSettlement it makes');
   assert.equal(readFileSync(new URL('main.js', dir), 'utf8').includes('finalityOf'), false);
 });
