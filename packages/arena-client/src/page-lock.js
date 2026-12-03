@@ -1404,9 +1404,22 @@ export function depositEnded(storage, federationId, operation, final, d) {
     // named a wallet that holds the sats. The entry is dropped only once the row is held (written now, or by an earlier page); else the next
     // page (resumeDeposits) writes it.
     if (!added && !depositRowHeld(storage, federationId, d)) return false;
+    moveOutRowOfClaim(storage, federationId, d);
   }
   if (final === DEPOSIT_STATE.CLAIMED || final === DEPOSIT_STATE.EXPIRED || final === DEPOSIT_STATE.FAILED) pendingDrop(storage, federationId, operation);
   return added;
+}
+// A MOVE'S LEG CLAIMED NAMES ITS PAYING SIDE TOO (kanban #4072, state audit 2026-11-12, SM-C5 x SM-L4 x SM-L5): the out row (moved-out /
+// swapped-out) was written only by the tab that saw `from.withdraw` answer Success, so a tab closed while the Lightning payment was in flight
+// left the paying federation's balance fallen with no row naming it - the claim (resumeDeposits on the next page) wrote only the in row. A
+// claimed leg is a payment that left `row.from`: its out row is written there, by the invoice's id `out-<hash>` (moveOutRowOnce), so the
+// paying tab's own row - written first, with its exact fee - is never doubled. The fee is not known here (`feeUnknown`).
+const MOVE_OUT_KIND = Object.freeze({ 'moved-in': 'moved-out', 'swapped-in': 'swapped-out' });
+function moveOutRowOfClaim(storage, toFederationId, d) {
+  const row = d && d.row;
+  if (!row || !Object.prototype.hasOwnProperty.call(MOVE_OUT_KIND, row.kind) || !/^[0-9a-f]{64}$/.test(String(row.from || '').toLowerCase()) || !d.invoice) return false;
+  return moveOutRowOnce(storage, fromHex(String(row.from).toLowerCase()), { invoice: d.invoice },
+    { kind: MOVE_OUT_KIND[row.kind], msat: String(d.amountMsat), feeUnknown: true, to: fedHexOf(toFederationId) });
 }
 /** Is this claimed deposit's history row held in this browser (kanban #2534)? By its invoice's hash, else by its operation's row key. */
 function depositRowHeld(storage, federationId, d) {
