@@ -5443,6 +5443,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_OPR_IN_PLAY = () => !!window.ARENA_OPR_PLAYING && Date.now() - window.ARENA_OPR_PLAYING < 240000;
     async function findTheRoundsOwed(named) {
       if (typeof ARENACLIENT === 'undefined' || !ARENACLIENT.findOwedRounds || !window.ARENA_CURVE || !named || !named.federation) return;
+      // THE LOBBIES THIS PAGE SCANNED, KEPT FOR THE RESCAN (kanban #3791): a round whose record this browser does not keep is found only by this
+      // scan. The Rescan's own scan names how far back it looks (`named.lookbackMs`); the load's looks back OWED_LOOKBACK_MS
+      const lookbackMs = Number(named.lookbackMs) > 0 ? Number(named.lookbackMs) : OWED_LOOKBACK_MS;
+      if (!named.lookbackMs) try { (window.ARENA_OWED_LOBBIES = window.ARENA_OWED_LOBBIES || new Map()).set(named.federation + ' ' + (named.nodes || []).join(' '), named); } catch { /* scanned all the same */ }
       try {
         // A BROWSER WITH NO WALLET YET: behind the start screen no phrase is minted, collectSeed() is null,
         // and toHex(null) threw "Cannot read properties of null (reading 'length')" at every fresh load - the scan never ran.
@@ -5464,7 +5468,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // ONLY SIGNED ANSWERS COUNT, ONE PER CENSUS KEY (kanban #2108, #2123): with a census this page checked, only its bonded keys
         let bonded = null; try { bonded = window.ARENA_CENSUS_KEYS ? await window.ARENA_CENSUS_KEYS() : null; } catch { bonded = null; }
         const found = await ARENACLIENT.findOwedRounds({ seeds: seeds.map((hex) => ARENACLIENT.fromHex(hex)), knownBySeed, curve: window.ARENA_CURVE, nodes: named.nodes,
-          sinceMs: Date.now() - OWED_LOOKBACK_MS, bonded });
+          sinceMs: Date.now() - lookbackMs, bonded });
         for (const hex of seeds) {
           const mine = found.filter((f) => ARENACLIENT.toHex(f.seed) === hex);
           console.log('[arena] collect scan (' + (hex === tabHex ? 'this tab\'s phrase ' : 'kept phrase ') + hex.slice(0, 8) + '): the last 24 h settled rounds over '
@@ -5837,6 +5841,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       payoutAsking = true; payoutAskingSince = Date.now();
       const sat = (msat) => Math.floor(Number(msat) / 1000).toLocaleString('en-US') + ' sat';
       try {
+        // FIRST THE SEATS' LISTS, FOR ROUNDS THIS BROWSER KEEPS NO RECORD OF (kanban #3791, feedback #554/#555/#570: the explorer read rounds
+        // "Refunded" and the Rescan named none of them - it looked only at the records this browser keeps, and the seed's scan of the seats'
+        // /settled ran once at load, over 24 h). The lobbies this page scanned are scanned again, as far back as a seat lists (7 days); each round
+        // found is kept as a record and looked at below with the others
+        const lobbies = window.ARENA_OWED_LOBBIES ? [...window.ARENA_OWED_LOBBIES.values()] : [];
+        for (const n of lobbies) {
+          onStep({ pct: 1, line: 'Rescanning… asking the seats for rounds of this browser\'s phrases' });
+          try { await findTheRoundsOwed(Object.assign({}, n, { lookbackMs: 7 * 24 * 3600 * 1000 })); } catch (e) { console.error('[arena] rescan: owed scan: ' + String(e && e.message || e)); }
+        }
         const v = vault();
         for (let i = 0; i < v.length; i++) {
           const k = v.key(i); if (!k || !k.startsWith('arena.collect.')) continue;
