@@ -86,6 +86,8 @@ walk(SRC + 'next-round.js');
 // AND WHO THE TAB IS IN IT: a generated key, a name from that key, and the
 // player's own name over it (M3.3-34).
 walk(SRC + 'identity.js');
+// AND THE OTHER TABS' PLAYERS (kanban #3803): each tab is a separate player, and the page names the others open in this browser
+walk(SRC + 'tab-players.js');
 // AND THE PLAYER'S DONATION (M3.2 6e): the choice, judged and kept per round.
 walk(SRC + 'donation-choice.js');
 // AND ITS SET (M3.2 6e): the round's donation set from its signer nodes, checked. The
@@ -294,6 +296,8 @@ out += '         EXIT_GAME: EXIT_GAME, RESULT_CARD_MS: RESULT_CARD_MS,\n';
 out += '         dailyLobbySearch: dailyLobbySearch,\n';
 // WHO THE TAB IS IN THE LOBBY (M3.3-34): the generated key's public half, the
 // name made from it, and the player's own name over it.
+// kanban #3803: the other tabs' players, named by the page
+out += '         beatTabPlayer: beatTabPlayer, leaveTabPlayer: leaveTabPlayer, otherTabPlayers: otherTabPlayers, tabPlayerNotice: tabPlayerNotice, tabPlayerHint: tabPlayerHint, TAB_PLAYER_KEY: TAB_PLAYER_KEY, TAB_PLAYER_BEAT_MS: TAB_PLAYER_BEAT_MS, TAB_PLAYER_CLOSED_KEY: TAB_PLAYER_CLOSED_KEY, TAB_PLAYER_HINT: TAB_PLAYER_HINT,\n';
 out += '         tabIdentity: tabIdentity, setPlayerName: setPlayerName, generatedName: generatedName, identityProofFor: identityProofFor, presenceProofFor: presenceProofFor, orderCancelId: orderCancelId, orderSellId: orderSellId, ORDER_PRICE_SCALE: ORDER_PRICE_SCALE,\n';
 // AND THE OTHERS' NAMES (M3.3-34): this tab's signed record for its signer nodes, and
 // the round's records fetched and checked before a name is drawn.
