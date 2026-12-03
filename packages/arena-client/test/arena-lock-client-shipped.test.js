@@ -20,9 +20,10 @@ const wasmModule = async () => {
   await w.default({ module_or_path: readFileSync(new URL('blwp_lock_client_bg.wasm', DIST)) });
   return w;
 };
-// the fork's reference lock: seats are secrets 1..7, refund secret 8, image sha256(32 x 0x42)
+// the fork's reference lock: seats are secrets 1..7, refund secret 8, image sha256(32 x 0x42); fallback_after 400 since #1281 (vector
+// 47842301, the one arena-protocol's arena-lock test holds; 16aaa68a was the lock before it)
 const REFERENCE = {
-  paymentImage: { kind: 'hash', bytes: '425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c' }, amountMsat: '1000000', expiration: 500,
+  paymentImage: { kind: 'hash', bytes: '425ed4e4a36b30ea21b90e21c712c649e8214c29b7eaf68089d1039c6e55384c' }, amountMsat: '1000000', expiration: 500, fallbackAfter: 400,
   roundId: '11'.repeat(32),
   claimKeys: '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798,c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5,f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9,e493dbf1c10d80f3581e4904930b1404cc6c13900ee0758474fa94abe8c4cd13,2f8bde4d1a07209355b4a7250a5c5128e88b84bddc619ab7cba8d569b240efe4,fff97bd5755eeea420453a14355235d382f6472f8568a18b2f057a1460297556,5cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc'.split(','),
   threshold: 5, refundPk: '022f01e5e15cca351daff3843fb70f3c2f0a1bdd05e5af888a67784ef3e10a2a01',
@@ -34,9 +35,9 @@ test('the shipped lock client has the Arena calls and hashes the Arena lock as t
     .filter((name) => typeof LockClient.prototype[name] !== 'function');
   assert.deepEqual(missing, [], 'the shipped wasm lacks Arena calls');
   assert.equal(typeof LockClient.arenaLockContractId, 'function');
-  assert.equal(LockClient.arenaLockContractId(JSON.stringify(REFERENCE)), '16aaa68ae146d84f176914b083dfbba9166f0e93ec493a5442cfcbe47e0d10ce');
+  assert.equal(LockClient.arenaLockContractId(JSON.stringify(REFERENCE)), '47842301d8d872a4a6d9a08c5721d4d8ff32c0568ea5dc0fe31ca4f075b3b2c0');
   assert.notEqual(LockClient.arenaLockContractId(JSON.stringify({ ...REFERENCE, roundId: '12'.repeat(32) })),
-    '16aaa68ae146d84f176914b083dfbba9166f0e93ec493a5442cfcbe47e0d10ce');
+    '47842301d8d872a4a6d9a08c5721d4d8ff32c0568ea5dc0fe31ca4f075b3b2c0');
   // the stock calls a protocol-26 round uses are still there
   const stock = ['lockSubmit', 'lockAccepted', 'redeem', 'refund'].filter((name) => typeof LockClient.prototype[name] !== 'function');
   assert.deepEqual(stock, []);
