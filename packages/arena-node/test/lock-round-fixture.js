@@ -19,6 +19,9 @@ import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { askerOrder } from '../src/payout.js';
 import { testInvoice } from './bolt11-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
+import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS } from '../src/dkg-attempts.js';
+// the claim key's lead before a paying round's entry close (ruling #4055 (5): 30 s) and 10 s for the members' runs themselves
+const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 10000;
 import { resultFinality } from '../src/finality.js';
 import { PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -140,6 +143,19 @@ export async function openLockRound(on, { minScore = 1, stakeMsat = STAKE, endMs
   // results are held inside its window, and closeRound skips the fixtures' clock past final_after. `endMs: null`: the old
   // 1970 dates, for a test about a round whose window is long gone.
   let drafted = endMs === null ? first : presentDay(first, endMs);
+  // A PAYING ROUND'S CLAIM KEY STANDS 30 S BEFORE ITS ENTRY CLOSE (kanban #4056, ruling #4055 (5)), or the round is VOID and its seats lock
+  // and attest no key for it ("this signer node holds no claim key for that round"). The fixtures' rounds close their entries a few seconds
+  // after they are built - a lead the ruling leaves no room for - so a paying round is moved later by what it lacks: a key still to be made
+  // (just below) forms at least KEY_LEAD_MS before its entry close, a key the committee already holds (a second round on the same nodes)
+  // formed 30 s before it. Every interval of the round is kept; `endMs` (w.endMs) moves with it. Not moved: a test that already gives that
+  // lead, a round in 1970 (`endMs: null`), and a round whose entries closed before it was built (the fixture's default) - such a round is
+  // never VOID for its key (server.js claimKeyVoid), and its tests post entries at once.
+  if (endMs !== null && drafted.stakeMsat > 0n && drafted.entryCloseMs > BigInt(testNow())) {
+    const held = a.dkg.signerNodeFor(drafted.nodes).ok;
+    const formedAt = held ? a.dkg.formedAtMs(drafted.nodes) : testNow() + KEY_LEAD_MS - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
+    const lacking = formedAt === null ? 0n : BigInt(formedAt + DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 1) - drafted.entryCloseMs;
+    if (lacking > 0n) { endMs = Number(BigInt(endMs) + lacking); drafted = presentDay(first, endMs); }
+  }
   if (alignCloseMs) {
     const p = BigInt(alignCloseMs), off = drafted.entryCloseMs % p, shift = off === 0n ? 0n : p - off;
     drafted = { ...drafted, committeeTimeMs: drafted.committeeTimeMs + shift, startTimeMs: drafted.startTimeMs + shift, entryCloseMs: drafted.entryCloseMs + shift };
