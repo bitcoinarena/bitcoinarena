@@ -1789,6 +1789,22 @@ export class OrderBook {
     return { book: true, filled: positionFilled(p), cancelled: !!(p && p.cancelled), inPending };
   }
 
+  /**
+   * GET /cancel (kanban #3080, feedback #359): where a book order's cancel stands at this seat - `held`: this seat holds the player's signed
+   * cancel (what POST /cancel answers 202 "inNextBatch" for), `cancelled`: a certified batch carried it (the ledger's position says so), and
+   * `batch`, the batch this seat holds it in. A page that read the order back from the seats in a new session shows it cancelled from this.
+   * Read-only: one indexed row, and the kept ledger (a public read, as GET /book) only when this seat holds a batched cancel for the entry.
+   */
+  cancelState(roundIdBytes, entryIdBytes) {
+    const entry = toHex(entryIdBytes);
+    const row = this.db.prepare("SELECT batch FROM market_book_events WHERE round_id = ? AND kind = 'cancel' AND entry_id = ?").get(Buffer.from(roundIdBytes), entry);
+    if (!row) return { held: false, cancelled: false };
+    if (row.batch === null) return { held: true, cancelled: false };
+    const L = this.ledger(roundIdBytes, null, { read: true });
+    const p = L.ok ? L.positions.get(entry) : null;
+    return { held: true, cancelled: !!(p && p.cancelled), batch: Number(row.batch) };
+  }
+
   /** GET /market-rounds: the rounds that took orders here since `sinceMs` (at most 2 days back), newest first, at
    *  most 200 - where a player's own orders are read back from after a reload, open or closed. Ids only: each round's contract
    *  is fetched by its id and hashes to it. */

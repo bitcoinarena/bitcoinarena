@@ -35,7 +35,7 @@
     },
     "arena-app-up-or-down": {
       "repo": "bitcoinarena/arena-app-up-or-down",
-      "commit": "c92fbc7ee5261155a2d895a2735bd84a3408bc43",
+      "commit": "34e13df1c2a7c79dacd0945aaa0c0372bf569d91",
       "copy": "packages/btc-updown",
       "paths": [
         "/*"
