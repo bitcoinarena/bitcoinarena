@@ -20,7 +20,7 @@
 // the installer's custody screens again (arena-install --add-custody, wizard.js beginAddCustody).
 import { mkdirSync, writeFileSync, chmodSync, accessSync, constants, existsSync, lstatSync, readFileSync, rmSync, symlinkSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { UNIT, BRIDGE_UNIT, TUNNEL_UNIT, LAUNCHD_LABEL, WINDOWS_TASK, startupDir, unitName } from './service.js';
 import { named, INSTANCE } from './instance.js';
 import { SERVICES } from './node-services.js';
@@ -172,6 +172,9 @@ export function legacyShim({ name, file, platform = process.platform }) {
 const ours = (path) => {
   try { if (lstatSync(path).isSymbolicLink()) return true; const t = readFileSync(path, 'utf8'); return /(?:arenanode|bitcoinarena)\.mjs/.test(t) || t.includes(SHIM_MARK); } catch { return true; }
 };
+/** The home of the user this process runs as - from the user database, not $HOME, which a test may have changed (kanban #4069). */
+function realHome() { try { return userInfo().homedir; } catch { return homedir(); } }
+
 export function writeCommand({ home, release, node, platform = process.platform, env = process.env, run = null, pathDirs = null }) {
   const name = commandName(), oldName = legacyCommandName();
   const bin = join(home, 'bin');
@@ -214,7 +217,10 @@ export function writeCommand({ home, release, node, platform = process.platform,
   const H = env.HOME;
   if (!H && !pathDirs) return { name, file, link: null, dir: null, note: `run it as ${file}`, legacy };
   const local = join(H || homedir(), '.local', 'bin');
-  const dirs = pathDirs || (platform === 'darwin' && process.platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin', local] : [local]);
+  // THE SHARED FOLDERS (/opt/homebrew/bin, /usr/local/bin) ONLY FOR THE REAL USER'S HOME (kanban #4069): an environment naming another
+  // home - a test's temp folder - got them too, and the update test linked bitcoinarena/arenanode into the MacBook's real /opt/homebrew/bin
+  // (#4068). Any other home gets only its own <home>/.local/bin; pathDirs given still wins.
+  const dirs = pathDirs || (platform === 'darwin' && process.platform === 'darwin' && H === realHome() ? ['/opt/homebrew/bin', '/usr/local/bin', local] : [local]);
   const linkTo = (d, n, f) => { const link = join(d, n); if (!ours(link)) return null; rmSync(link, { force: true }); symlinkSync(f, link); return link; };
   for (const d of dirs) {
     if (d === local) mkdirSync(d, { recursive: true });
