@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // KANBAN #1331 (1), §13A.1 RULED 2026-11-07: the auditors' unpaid remainder goes to the protocol reserves - for a round that takes any federation,
 // each federation's part to its own reserve key (the plan names RESERVE_LATER_PK, splitByFederation re-keys it, as a market's reserve).
+import { NAMED_CLAIM_VERSION } from '../../arena-protocol/src/arena-lock.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { federationPlans, LockSettlement } from '../src/settlement.js';
@@ -27,7 +28,7 @@ const ROUND = { networkId: b32(0x4e), configHash: b32(0x43), censusConfirmations
   federationId: new Uint8Array(32), stakeExpiryBlocks: 144, publicationRelays: [], donationSetId: b32(0xd0), censusHeight: 900000, censusRoot: b32(2),
   committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 100000n, bondMinSats: 50000n, blockTicks: 9000,
   exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1,
-  rankNumerator: 3, rankDenominator: 4, nodes: SEATS, protocolVersion: 27 };
+  rankNumerator: 3, rankDenominator: 4, nodes: SEATS, protocolVersion: NAMED_CLAIM_VERSION };   // 40: the named-claim round since #3921 (kanban #3919)
 
 test('#1331 a round taking any federation: the auditors\' remainder is split, each federation\'s part to its own reserve key', () => {
   const W = entry(1, DELIVERED, 3), L = entry(2, FAILED, 0);
