@@ -30,15 +30,18 @@ export function setAppHosted({ home, release, app, hosted, state = null }) {
   const off = hosted ? offNow.filter((id) => id !== app) : [...new Set([...offNow, app])];
   const on = apps.map((a) => a.id).filter((id) => !off.includes(id));
   if (!on.length) return { ok: false, why: 'a node hosts at least one app: put another one back first' };
-  const changed = JSON.stringify([...offNow].sort()) !== JSON.stringify([...off].sort());
-  if (changed) {
-    st.save({ apps: on, appsOff: off });
-    const conf = join(home, 'arena.conf');
-    if (existsSync(conf)) {
-      const text = readFileSync(conf, 'utf8');
-      const next = setInConf(text, 'apps', appsEnvValue(release, on, apps));
-      if (next !== text) writeFileSync(conf, next, { mode: 0o600 });
-    }
+  // kanban #4075 (state audit sm1-node-3): state.json and arena.conf are two records, saved one after the other. A failed arena.conf write
+  // after state.json was saved (a full disk, a file the seat cannot write, the seat killed between the two) left "changed" false at every
+  // retry - computed from state.json alone - so arena.conf kept the app the owner took out and the seat hosted it for good (its start only
+  // adds apps). Every call now brings arena.conf's apps= to the hosted set when it differs, whatever state.json says, and "changed" is true
+  // when either record changed.
+  let changed = JSON.stringify([...offNow].sort()) !== JSON.stringify([...off].sort());
+  if (changed) st.save({ apps: on, appsOff: off });
+  const conf = join(home, 'arena.conf');
+  if (existsSync(conf)) {
+    const text = readFileSync(conf, 'utf8');
+    const next = setInConf(text, 'apps', appsEnvValue(release, on, apps));
+    if (next !== text) { writeFileSync(conf, next, { mode: 0o600 }); changed = true; }
   }
   return { ok: true, changed, apps: hostedAppsView(st.read(), release) };
 }

@@ -38,6 +38,7 @@ export async function rebond({ state, bondSats, post = false, chainKit = { coins
     try {
       built = buildBond({ hostedGames: s.hostedGames, wallet: w, nodeSecret, coins, tip, bondSats: want, operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles: s.roles,
         endpoint: s.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash, feeRate, guardianEndpoint,
+        serving: s.serving !== false,   // kanban #4074: the larger bond of a stepped-out node keeps it out (s = s2 in the post's build)
         oldBond: { txid: old.txid, vout: old.vout || 0, sats: old.sats, maturity: old.maturity } });
     } catch (e) { return { ok: false, why: e.message }; }
     const plan = { from: { txid: old.txid, sats: String(old.sats), maturity: old.maturity }, coins: coins.map((c) => ({ txid: c.txid, vout: c.vout, sats: c.sats })),

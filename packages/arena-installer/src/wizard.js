@@ -1045,6 +1045,7 @@ const serviceRun = async (b) => {
             const advert = advertFor({ hostedGames: n.hostedGames, nodeKey: schnorr.getPublicKey(nodeSecret), operatorId: `op-${n.owner.pubkey.slice(0, 12)}`, roles: n.roles, endpoint: n.reach.url,
               payoutPubkey: payoutKeyOf(seed), maturity: n.bond.maturity, softwareHash: commitOf(), guardianEndpoint: (guardianSetupOf(n, { release }) || {}).endpoint || null,
               emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });   // the census reads the newest advertisement: the key kept
+            if (n.serving === false) advert.serving = false;   // a stepped-out node stays out (kanban #4073, as advertUpdateOf #3932)
             let u;
             try { u = buildAdvertUpdate({ wallet: w, nodeSecret, coins, bond: { txid: n.bond.txid, vout: n.bond.vout || 0 }, advert }); }
             catch (e) { return { ok: false, why: e.message }; }
