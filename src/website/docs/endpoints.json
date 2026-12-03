@@ -5006,6 +5006,52 @@
  },
  {
   "method": "GET",
+  "path": "/cancel",
+  "params": "query entry (hex 32)",
+  "auth": "none",
+  "returns": "200 JSON {entry, round, order, held, cancelled[, batch]}; 400/404/409",
+  "purpose": "Where one market entry's cancel stands at this seat (kanban #3080): for an order-book order held = this seat holds the player's signed cancel (POST /cancel's inNextBatch), cancelled = a certified batch carried it; for a plain pick both are its cancel. A page that reads an order back from the seats in a new session shows it cancelled from this; one seat's word, so a page counts hosts as for POST /cancel.",
+  "audience": "player/page",
+  "line": 13097,
+  "summary": "Read a market order's cancel state",
+  "query": [
+   {
+    "name": "entry",
+    "required": true,
+    "type": "string",
+    "description": "Entry id, 64 hex (32 bytes)."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{entry, round, order, held, cancelled[, batch]}."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Malformed id."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "No such entry or round."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "The stored entry no longer decodes."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
   "path": "/cancels",
   "params": "query round (hex 32)",
   "auth": "none",

@@ -13089,6 +13089,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         res.writeHead(201, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ cancelled: true, fresh: true }));
       }
+      // WHERE ONE ENTRY'S CANCEL STANDS AT THIS SEAT (kanban #3080, feedback #359): POST /cancel was the only answer that said "cancelled", so
+      // a page that read an order back from the seats in a new session showed a cancel made in another session as open, with Cancel.
+      // GET /cancel?entry=<id> answers { entry, round, order, held, cancelled[, batch] }: for a book order `held` = this seat holds the player's
+      // signed cancel (POST's 202 "inNextBatch"), `cancelled` = a certified batch carried it; for a plain pick both are its cancel (taken at
+      // once). Read-only, one entry by its 32-byte id; only this seat's word - a page counts hosts as it does for POST /cancel.
+      if (req.method === 'GET' && url.pathname === '/cancel') {
+        const eh = String(url.searchParams.get('entry') || '');
+        if (!/^[0-9a-fA-F]{64}$/.test(eh)) return text(res, 400, 'GET /cancel?entry=<the entry\'s 32-byte id>');
+        const eid = new Uint8Array(Buffer.from(eh, 'hex'));
+        const raw = round.entry(eid);
+        if (!raw) return text(res, 404, 'this node holds no such entry');
+        let entry; try { entry = decodeEntryContract(raw); } catch (e) { return text(res, 409, `that entry no longer decodes: ${e.message}`); }
+        if (!round.get(entry.roundId)) return text(res, 404, 'this node holds no round for that entry');
+        const order = entry.limitPrice !== undefined && entry.limitPrice !== null;
+        const plain = order ? null : !!round.cancelled(eid);
+        const s = order ? orderBook.cancelState(entry.roundId, eid) : { held: plain, cancelled: plain };
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify({ entry: toHex(eid), round: toHex(entry.roundId), order, held: s.held, cancelled: s.cancelled,
+          ...(s.batch !== undefined ? { batch: s.batch } : {}) }));
+      }
       // EVERY CANCEL THIS SEAT HOLDS FOR A ROUND, for the other seats, which pull them before they settle
       if (req.method === 'GET' && url.pathname === '/cancels') {
         const id = Buffer.from(url.searchParams.get('round') || '', 'hex');
