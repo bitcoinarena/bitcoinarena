@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import net from 'node:net';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, symlinkSync, mkdirSync, cpSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, symlinkSync, mkdirSync, cpSync, readdirSync, readlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -198,7 +198,7 @@ test('macOS: the launchd agents that run the old release move to the new one, it
   const first = await waitHealthy({ port, waitMs: 60000, everyMs: 300 });
   assert.equal(first.ok, true, first.why);
 
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin' });
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')] });
   assert.equal(up.ok, true, up.why);
   assert.deepEqual([up.from, up.to, up.identity], [v1, v2, first.identity], 'the same node answers from rc.13');
   assert.match(readFileSync(seat, 'utf8'), /<string>src\/run\.js<\/string><string>[^<]+\/arena\.conf<\/string>/, 'the agent starts from arena.conf');
@@ -212,7 +212,7 @@ test('macOS: the launchd agents that run the old release move to the new one, it
   assert.deepEqual(sys.calls.filter((c) => c[0] === '/usr/bin/codesign' && c[1] === '--force').map((c) => c.at(-1)).sort(),
     [join(v2, 'runtime/tor/libevent-2.1.7.dylib'), join(v2, 'runtime/tor/tor')], 'the new release\'s tor signed before it runs');
 
-  const bad = await updateNode({ home, newRelease: broken, port, env, sh: sys.sh, nowMs: () => 0, waitMs: 8000, platform: 'darwin' });
+  const bad = await updateNode({ home, newRelease: broken, port, env, sh: sys.sh, nowMs: () => 0, waitMs: 8000, platform: 'darwin', pathDirs: [join(root, 'bin')] });
   assert.deepEqual([bad.ok, bad.rolledBack, bad.restored], [false, true, true]);
   assert.equal(releaseOfPlist(readFileSync(seat, 'utf8')), v2, 'the agent names rc.13 again');
   assert.match(readFileSync(tor, 'utf8'), new RegExp(`${v2}/runtime/tor/tor`));
@@ -299,7 +299,7 @@ test('a node on a quick tunnel: the tunnel starts first, its new name goes into 
   const order = [];
   const quickUrl = async (o) => { order.push(['read the name', o.sinceMs > 0]); return fresh; };
   const at = sys.calls.length;
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', quickUrl });
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')], quickUrl });
   assert.equal(up.ok, true, up.why);
   assert.equal(up.reach, fresh);
   const boots = sys.calls.slice(at).filter((c) => c[0] === 'launchctl' && c[1] === 'bootstrap').map((c) => c[3].split('/').pop());
@@ -340,13 +340,43 @@ test('a gateway left on the old folder layout moves with the update, its data pa
   await sys.sh('launchctl', ['bootstrap', 'gui/501', seat]);
   assert.equal((await waitHealthy({ port, waitMs: 60000, everyMs: 300 })).ok, true);
 
-  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin' });
+  // the command's links into the temp root, never the machine's /opt/homebrew/bin (kanban #4069: this test linked there on the MacBook)
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin', pathDirs: [join(root, 'bin')] });
   assert.equal(up.ok, true, up.why);
   const gw = readFileSync(gateway, 'utf8');
   assert.ok(gw.includes(join(v2, 'runtime/custody/gatewayd')), `the gateway starts the new release's program: ${gw}`);
   assert.ok(gw.includes(`--data-dir=${join(home, 'gateway/data')}`), `its data follows the node's home: ${gw}`);
   assert.ok(!gw.includes(oldHome), gw);
   assert.ok(readFileSync(other, 'utf8').includes(join(kept, 'runtime/tor')), 'a path that still exists is not touched');
+});
+
+// A TEMP HOME LINKS NOTHING OUTSIDE ITS TEMP ROOT (kanban #4069): an update on a Mac whose environment names a home that is not the user's
+// (a test's) wrote bitcoinarena/arenanode into the machine's /opt/homebrew/bin - no pathDirs given here, the guard in writeCommand alone
+const SHARED = ['/opt/homebrew/bin', '/usr/local/bin'];
+const ourLinks = () => SHARED.flatMap((d) => { let n = []; try { n = readdirSync(d); } catch { n = []; }
+  return n.filter((f) => /^(arenanode|bitcoinarena)/.test(f)).map((f) => { let to = null; try { to = readlinkSync(join(d, f)); } catch { to = null; } return `${d}/${f} -> ${to}`; }); }).sort();
+test('an update with a temp HOME and no pathDirs links the command only inside its temp root, never into /opt/homebrew/bin or /usr/local/bin (kanban #4069)', async (t) => {
+  const { LAUNCHD_LABEL } = await import('../src/service.js');
+  const root = mkdtempSync(join(tmpdir(), 'arena-update-4069-'));
+  const env = { HOME: join(root, 'user') };
+  const agents = join(env.HOME, 'Library', 'LaunchAgents'); mkdirSync(agents, { recursive: true });
+  const home = join(root, 'bitcoinarena'); mkdirSync(home, { recursive: true });
+  const port = await freePort();
+  const sys = fakeLaunchd();
+  t.after(() => { sys.stopAll(); rmSync(root, { recursive: true, force: true }); });
+  const v1 = releaseFrom(join(root, 'releases/arena-node-2026.1.8-darwin-arm64')), v2 = releaseFrom(join(root, 'releases/bitcoin-arena-node-2026.1.9-darwin-arm64'));
+  writeFileSync(join(home, 'node.env'), 'ARENA_BIND=127.0.0.1\n');
+  writeFileSync(join(home, 'state.json'), JSON.stringify({ network: 'testnet4', roles: ['verify'], done: { service: 1 } }));
+  const seat = join(agents, `${LAUNCHD_LABEL}.plist`);
+  writeFileSync(seat, legacyPlist({ node: process.execPath, release: v1, home, port }));
+  await sys.sh('launchctl', ['bootstrap', 'gui/501', seat]);
+  assert.equal((await waitHealthy({ port, waitMs: 60000, everyMs: 300 })).ok, true);
+  const before = ourLinks();
+  const up = await updateNode({ home, newRelease: v2, port, env, sh: sys.sh, nowMs: () => 0, platform: 'darwin' });
+  assert.equal(up.ok, true, up.why);
+  assert.deepEqual(ourLinks(), before, 'no link of the command added or changed in the shared folders');
+  assert.ok(up.command && up.command.file.startsWith(root), JSON.stringify(up.command));
+  for (const l of [up.command.link, up.command.legacy && up.command.legacy.link]) assert.ok(l === null || l.startsWith(root), `a link inside the temp root only: ${l}`);
 });
 
 test('a rollback puts the backup back even while Windows still holds a file: busy ones are tried again, one that never frees is named, the rest go back (rc.14 -> rc.20 in the Windows VM threw and started nothing)', async () => {
