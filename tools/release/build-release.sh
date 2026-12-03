@@ -121,6 +121,15 @@ fi
 # fedimint-cli of the fork 20d79ed6d24 (branch blwp/custody-19-3910) = 5fa01c5d7e6 + that patch, built 2026-11-28 on the MacBook (FORK_HASH=20d79ed6d240f358c4484b57d4366ce146f859dd
 # BINS="fedimintd fedimint-cli" tools/release/custody-build.sh); gatewayd and arena-stake-lock unchanged, the bytes of custody-5fa01c5d. custody-check.sh holds every release to it.
 CUSTODY_TAG=custody-20d79ed6   # was custody-5fa01c5d: kanban #584 (2026-10-22, urgent): fork 5fa01c5d7e6 = upstream v0.12.2 (the LNv2 gateway fund-loss fixes) + the BLWP commits of 7e8caa9fd3a
+# THE PAGED SPENT SET (kanban #4010/#4011, release 2026.1.9.31): fedimintd and fedimint-cli for linux-x64 and darwin-arm64 come from release custody-328fc346
+# (fork 328fc3466a6, branch blwp/custody-19-4010 = 20d79ed6d24 + blwp_spent_nonces_page + fedimint-audit-throttle.patch, built 2026-11-30 on the build Mac) -
+# the bytes the live 1.9 guardians run (fedimintd-4011, sha256 46af63ef). Without it a guardian of a big federation answers "Response is too big" and publishes no
+# spent set. custody-328fc346 has only those two platforms so far: linux-arm64, darwin-x64 and windows-x64 keep custody-20d79ed6 (spent set whole, the
+# seat's fallback for an old guardian reads it), and gatewayd / arena-stake-lock stay the custody-20d79ed6 bytes everywhere.
+declare -A CUSTODY_TAG_OF=(
+  [fedimintd:linux-x64]=custody-328fc346 [fedimint-cli:linux-x64]=custody-328fc346
+  [fedimintd:darwin-arm64]=custody-328fc346 [fedimint-cli:darwin-arm64]=custody-328fc346
+)
 # the pinned binaries, "<bin>:<os>-<arch>" -> SHA-256 (out/SHA256SUMS.custody of tools/release/custody-build.sh)
 declare -A CUSTODY_SHA=(
   [gatewayd:windows-x64]=ee4a435f13fdc62c65a39625b0ab7f563a0b3eeffcd790e0b25076631e57a6bb
@@ -130,14 +139,14 @@ declare -A CUSTODY_SHA=(
   [gatewayd:darwin-x64]=d0c3db84eff8cc5225ad15978c2640f2ac2f268a8686f265d7ece052a5271a8e
   [gatewayd:linux-arm64]=edfdcc2ac125088d223f6f1b6f4b9c5c5ee54768a2a128e02476bb313f7c886d
   [gatewayd:linux-x64]=7448fb5e43f010eb207397ad42eb7d23f8d7e08f50d1786c39b232a7f89bf40d
-  [fedimintd:darwin-arm64]=d1bcf21b02a8afb5528ac1e437ceae4c186c303e43989c01cc616cb637dc1f5d
+  [fedimintd:darwin-arm64]=898972dca2f39ea69c6a914654e971e59365d660eae8b0ef7685a64057db1d99
   [fedimintd:darwin-x64]=aa474a6a15f9bbb923cdb1c61c33f74b2e0a6a9a19d08fb89df5ae82035b7aa8
   [fedimintd:linux-arm64]=c24f48ec31d13ef361f6e988e12a3de335bc882d7c2f3be4e3b52edf0ffa8c5a
-  [fedimintd:linux-x64]=a48cb23ac9fcb97f1a3ed0edfac152ded435dd8d62c7cff0b7c10f5485c9a682
-  [fedimint-cli:darwin-arm64]=596c61d0a5cb06f3885db6497745fc41ac28e74c0b94ef1b90fabe2dd6f5be34
+  [fedimintd:linux-x64]=46af63ef9dabaf8be368ff472a585e917bdc9a97804bee4c3d3120e5fc389e66
+  [fedimint-cli:darwin-arm64]=1bb1c61f909590e0f8d853f91f974bd503bbd6c442c7ff2b5cd7e884d466611c
   [fedimint-cli:darwin-x64]=8c98e310994e4e99f540edf85b50cade422fe4e899ce9e52028cb335e41c0064
   [fedimint-cli:linux-arm64]=698c26347e344570845d0c8d89bbe55f9d328c41de3178f3200ac8ea76e5345f
-  [fedimint-cli:linux-x64]=43080ede49ee30136bfcbde3854719168df5efe0a2613c194aadd04ccb1ec426
+  [fedimint-cli:linux-x64]=082647a5aecd92933882558085370de01d95fa64687e27af7d2ea2ed3b291872
   [arena-stake-lock:windows-x64]=3e48d66650f22071a7f8a278292dd192822e392cb88b47aa22d8ccff2116b930
   [arena-stake-lock:darwin-arm64]=5c2098f857017a305aa91fed2ffa009b9e39011641b799527062ebcf56d9b434
   [arena-stake-lock:darwin-x64]=ed3d2aa607d8a4641b097f9efc1564d218812e90f40e645ed21341de983500bd
@@ -151,7 +160,7 @@ for BIN in gatewayd fedimintd fedimint-cli arena-stake-lock; do
   F="$BIN-$KEY$EXE"
   if [ ! -f "$CACHE/$F" ] || ! echo "$PIN  $CACHE/$F" | sha256sum -c --status; then
     if [ -n "${ARENA_CUSTODY_DIR:-}" ]; then cp "$ARENA_CUSTODY_DIR/$F" "$CACHE/$F.part"
-    else gh release download "$CUSTODY_TAG" --repo bitcoinarena/bitcoinarena -p "$F" -O "$CACHE/$F.part" --clobber; fi
+    else gh release download "${CUSTODY_TAG_OF[$BIN:$KEY]:-$CUSTODY_TAG}" --repo bitcoinarena/bitcoinarena -p "$F" -O "$CACHE/$F.part" --clobber; fi
     echo "$PIN  $CACHE/$F.part" | sha256sum -c --status || { echo "$F: checksum mismatch" >&2; rm -f "$CACHE/$F.part"; exit 1; }
     mv "$CACHE/$F.part" "$CACHE/$F"
   fi
