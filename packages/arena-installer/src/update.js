@@ -385,7 +385,7 @@ async function rollBack({ svc, home, moving, oldTexts, migrating, confFile, back
  * kept if its new release answers as the same node with its version, else rolled back. Answers null (nothing open) or
  * { resumed: 'kept' | 'rolled-back', from, to, ... }.
  */
-export async function resumeUpdate({ home, env = process.env, sh = run, fetcher = fetch, platform = process.platform, node = process.execPath, waitMs = null,
+export async function resumeUpdate({ home, env = process.env, sh = run, fetcher = fetch, platform = process.platform, node = process.execPath, waitMs = null, pathDirs = null,
   sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), log = () => {}, refreshGames = async (o) => (await import('./change-roles.js')).refreshHostedGames(o) }) {
   waitMs = waitMs ?? 300000;
   const j = readJournal(home);
@@ -409,7 +409,7 @@ export async function resumeUpdate({ home, env = process.env, sh = run, fetcher 
     nodeState(home).update((n) => ({ ...(j.reachUrl ? { reach: { ...n.reach, url: j.reachUrl } } : {}), release: { path: j.to, from: j.from, atMs: Date.now(), resumed: true } }));
     const envFile = join(home, 'node.env');
     if (j.migrating && existsSync(envFile)) renameSync(envFile, `${envFile}.migrated`);
-    try { writeCommand({ home, release: j.to, node, platform, env, run: sh }); } catch { /* the next update writes it */ }
+    try { writeCommand({ home, release: j.to, node, platform, env, run: sh, pathDirs }); } catch { /* the next update writes it */ }
     journalStep(home, j.id, U.KEPT);
     // A RELEASE THE RESUME KEPT IS ADVERTISED WITH ITS APP VERSIONS AS A KEPT MOVE IS (kanban #2463, audit #1489 sm1-node-5): moveNode posts
     // the games update after its KEPT; this path did not, and the next check finds the node up to date ('that release is the one running'),
@@ -756,7 +756,7 @@ export async function updateNode({ progress = () => {}, lock = takeUpdateLock, .
   return r;
 }
 
-async function moveNode({ home, newRelease, port, node = process.execPath, asset = null, sums = null, sig = null, env = process.env, sh = run,
+async function moveNode({ home, newRelease, port, node = process.execPath, asset = null, sums = null, sig = null, env = process.env, sh = run, pathDirs = null,
   fetcher = fetch, nowMs = () => Date.now(), waitMs = null, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), platform = process.platform,
   quickUrl = quickTunnelUrl, restartService = (id, o) => control('restart', id, o), installUpdaterFn = null, fetchApps = ensureApps, arch = process.arch,
   lndKit = { installLnd }, refreshGames = async (o) => (await import('./change-roles.js')).refreshHostedGames(o), trace: given = QUIET,
@@ -1029,7 +1029,7 @@ async function moveNode({ home, newRelease, port, node = process.execPath, asset
       // the bitcoinarena command (and arenanode, the small script that runs it) runs the new release from now on
       let command = null;
       try {
-        command = writeCommand({ home, release: newRelease, node, platform, env, run: sh });
+        command = writeCommand({ home, release: newRelease, node, platform, env, run: sh, pathDirs });
         if (command.pathSet) { const r = await command.pathSet; delete command.pathSet; if (r && r.ok === false) command.why = `the user PATH was not changed: ${(r.err || r.out || '').trim().slice(0, 160)}`; }
       } catch (e) { command = { why: e.message }; }
       // and on Windows the updater running again - after the bitcoinarena command names the new release, which its loop CALLs (kanban #546)
