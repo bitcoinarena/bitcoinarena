@@ -30,6 +30,8 @@ const HELLO_WORLD = existsSync(HELLO_DIR) ? (await import('../../hello-world/plu
 const NO_HELLO = HELLO_WORLD ? false : 'packages/hello-world is optional and not checked out here (tools/fetch-apps.mjs)';
 
 const HELLO = HELLO_WORLD ? toHex(HELLO_WORLD.gameId) : null;
+// The website is the one the pinned app signed (plugin/info.js, apps.lock.json): bitcoin-arena.io until the app re-signs it after
+// the domain move (#937); the info cannot change here without the developer key, so the test reads it rather than naming it (#3919).
 const stands = (g, info = g.info) => gameInfoStands(info, { gameId: g.gameId, manifest: g.manifest, verify: verifyEd25519 });
 
 test('each game\'s description and website stand under its developer key, and its id is the one the seats advertise', () => {
@@ -64,11 +66,12 @@ test('a seat finds the network\'s games itself, lists name/type/version/info, an
   try {
     const B = `http://127.0.0.1:${b.port}`;
     const own = (await (await fetch(`${A}/games`)).json()).games.find((g) => g.id === HELLO);
-    assert.deepEqual([own.type, own.version, own.info.website], ['market', 1, 'https://bitcoinarena.io/'], '/games carries type, version and the signed info');
+    assert.deepEqual([own.type, own.version, own.info.website], ['market', 1, HELLO_WORLD.info.website], '/games carries type, version and the signed info');
     const ng = await (await fetch(`${B}/network-games?fresh=1`)).json();
     assert.deepEqual(ng.seats.map((s) => s.answered), [true, true], 'both seats it was given were asked');
     const hello = ng.games.find((g) => g.id === HELLO);
-    assert.deepEqual([hello.title, hello.type, hello.version, hello.hostedHere, hello.infoSigned], ['Hello World', 'market', 1, false, true]);
+    // not hosted here: titled by its signed gameName, never by the listing seat's unsigned title (kanban #1716, #1780; #3919)
+    assert.deepEqual([hello.title, hello.type, hello.version, hello.hostedHere, hello.infoSigned], ['hello-world', 'market', 1, false, true]);
     assert.match(hello.description, /^The smallest market/, 'the signed description, not the rewritten one');
     assert.deepEqual(hello.seats.sort(), [A, L].sort(), 'both seats list it');
     assert.equal(ng.games.find((g) => g.id === toHex(ROCK_PAPER_SCISSORS.gameId)).hostedHere, true);
@@ -87,7 +90,7 @@ test('a seat finds the network\'s games itself, lists name/type/version/info, an
     assert.ok(j.checks.some((c) => /description and website are signed/.test(c.check) && c.ok));
     const mine = await (await fetch(`${B}/owner/plugins`)).json();
     const h = mine.hosted.find((g) => g.id === HELLO);
-    assert.deepEqual([h.type, h.info && h.info.website], ['market', 'https://bitcoinarena.io/'], 'installed, with its signed info');
+    assert.deepEqual([h.type, h.info && h.info.website], ['market', HELLO_WORLD.info.website], 'installed, with its signed info');
     const again = await (await fetch(`${B}/network-games?fresh=1`)).json();
     assert.equal(again.games.find((g) => g.id === HELLO).hostedHere, true, 'now hosted here');
   } finally { await a.close(); await b.close(); liar.close(); }
