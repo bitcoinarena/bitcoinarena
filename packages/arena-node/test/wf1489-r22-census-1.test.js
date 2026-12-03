@@ -139,7 +139,10 @@ function setup() {
 }
 
 
-import { clientCommittee, clientSettlementSignerNodes, forgetSeatings } from '../../arena-client/src/committee.js';
+import * as committeeModule from '../../arena-client/src/committee.js';
+const { clientCommittee, clientSettlementSignerNodes } = committeeModule;
+// 2.0 keeps no seating cache between asks (1.9 does: forgetSeatings) - as wf1489-2595-1 (kanban #3919: the named import failed the file)
+const forgetSeatings = () => (typeof committeeModule.forgetSeatings === 'function' ? committeeModule.forgetSeatings() : undefined);
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { encodeSeatingCertificate, signSeating } from '../../arena-protocol/src/seating.js';

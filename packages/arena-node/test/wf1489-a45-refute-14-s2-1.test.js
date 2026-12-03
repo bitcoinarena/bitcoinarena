@@ -78,6 +78,8 @@ test('#1489 a45-14 s2 control: with honest peers the seat signs both seated play
 test('#1489 a45-14 s2: one peer\'s empty-key lock fields (the stock client throws on them) do not keep an honest seat waiting', async () => {
   const got = await play({ evil: true });
   console.log('  FACTS (a45-14 s2 attack):', JSON.stringify(got));
-  assert.ok(got.threw > 0, 'the junk lock never reached the contract id');
+  // since #2335 (aed6ea69a, server.js lockFieldsCouldBeReal) a lock whose keys are no points is the peer's junk before any contract id is asked:
+  // it never reaches the stock client at all (kanban #3919: this said `threw > 0`, the path before that fix)
+  assert.equal(got.threw, 0, 'the junk lock reached the stock client: keyless fields were not refused as the peer\'s');
   assert.ok(got.signed.a && got.signed.b, `the honest seat signed nothing for the two seated players: the peer's junk read as this seat's own federation trouble (#2255 wait): ${JSON.stringify(got)}`);
 });

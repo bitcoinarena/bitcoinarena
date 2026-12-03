@@ -30,12 +30,22 @@ const b32 = (n) => new Uint8Array(32).fill(n);
  *测 measuring is what happens when the source is broken.
  */
 const brokenNode = () => async () => { throw new Error('connect ECONNREFUSED'); };
+// TWO FREE PORTS (kanban #3919): the fixed 18120-18127 met a fedimintd listening on 18120 on the MacBook (EADDRINUSE); both are held open
+// until both are known, so they differ
+const freePorts = async () => {
+  const { createServer } = await import('node:net');
+  const open = () => new Promise((ok) => { const s = createServer(); s.listen(0, '127.0.0.1', () => ok(s)); });
+  const held = [await open(), await open()];
+  const ports = held.map((s) => s.address().port);
+  await Promise.all(held.map((s) => new Promise((ok) => s.close(ok))));
+  return { portA: ports[0], portB: ports[1] };
+};
 
 const signerNodesOf = (node, id) =>
   node.round.signerNodes(Buffer.from(id, 'hex')).map(toHex).sort();
 
 test('a round posted through the 2-of-2 path assigns the committee its chain names', async () => {
-  const round = await standUpRound({ host: '127.0.0.1', portA: 18120, portB: 18121 });
+  const round = await standUpRound({ host: '127.0.0.1', ...(await freePorts()) });
   try {
     assert.equal(round.beacon.ok, true, round.beacon.why);
     assert.ok(round.beacon.height > 0, 'the beacon has no height');
@@ -69,7 +79,7 @@ test('asked twice, one round names one block and one seed', async () => {
   //
   // What is worth measuring is the property the letter is about: one chain,
   // asked twice, gives one answer - and both daemons of that round agree.
-  const round = await standUpRound({ host: '127.0.0.1', portA: 18122, portB: 18123 });
+  const round = await standUpRound({ host: '127.0.0.1', ...(await freePorts()) });
   try {
     const id = Buffer.from(round.id, 'hex');
     const contract = decodeRoundContract(new Uint8Array(round.a.round.get(id).contract));
@@ -107,13 +117,13 @@ test('a header source that is not the chain the bonds are on is refused', async 
     throw new Error('asked ' + method);
   };
   await assert.rejects(
-    standUpRound({ host: '127.0.0.1', portA: 18124, portB: 18125, rpc: foreign }),
+    standUpRound({ host: '127.0.0.1', ...(await freePorts()), rpc: foreign }),
     /refused the round/,
     'a beacon from another chain assigned a committee');
 });
 
 test('a chain that cannot be read is not a beacon either', async () => {
   await assert.rejects(
-    standUpRound({ host: '127.0.0.1', portA: 18126, portB: 18127, rpc: brokenNode() }),
+    standUpRound({ host: '127.0.0.1', ...(await freePorts()), rpc: brokenNode() }),
     /has no beacon for that round/);
 });
