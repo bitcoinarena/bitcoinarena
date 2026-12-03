@@ -8411,6 +8411,90 @@
  },
  {
   "method": "GET",
+  "path": "/dkg-attempts",
+  "params": "query epoch (hex 32)",
+  "auth": "none",
+  "returns": "200 JSON this signer node's attempt messages; 400; 409",
+  "purpose": "This signer node's messages of the claim key's numbered attempts (kanban #4056, ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names - each signed or named by id, so a peer checks them itself.",
+  "audience": "node-to-node",
+  "summary": "Claim-key attempt messages",
+  "query": [
+   {
+    "name": "epoch",
+    "required": true,
+    "type": "string",
+    "description": "Epoch id, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The attempt messages."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Malformed id or request."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/dkg-attempts",
+  "params": "query epoch (hex 32); body a signed proposal with its signatures",
+  "auth": "signature (each message is signed by its signer node)",
+  "returns": "200 JSON this node's answer; 400; 409",
+  "purpose": "A pushed claim-key attempt proposal (kanban #4056): the node checks it (exactly its ABANDON proof, its signatures) and answers with its own SIGN or refusal.",
+  "audience": "node-to-node",
+  "summary": "Push a claim-key attempt proposal",
+  "query": [
+   {
+    "name": "epoch",
+    "required": true,
+    "type": "string",
+    "description": "Epoch id, 64 hex."
+   }
+  ],
+  "body": {
+   "contentType": "text/plain",
+   "required": true,
+   "description": "The proposal and its signatures, as the attempts protocol writes them."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "This node's answer."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Malformed id or request."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
   "path": "/committee",
   "params": "query round (hex 32), role (game|settlement, default game)",
   "auth": "none",
@@ -9937,6 +10021,48 @@
     "status": "502",
     "contentType": "application/json",
     "description": "The provider service did not answer or failed."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "owner",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/owner/advert-refresh",
+  "params": "body JSON signed request, action \"advert-refresh\", args {}",
+  "auth": "owner's signed JSON request {pubkey, action, args, atMs, sig} (BIP-340 over [node, action, args, atMs], within 2 min, once) or a Nostr kind 27235 event; key must be the claimed owner",
+  "returns": "200 JSON {ok:true, ...the pass's outcome}; 401 not the owner; 500 {ok:false, why}; 501 not an installed node or the refresher is off (ARENA_ADVERT_REFRESH=0)",
+  "purpose": "Refresh now (kanban #3965): one pass of the node's own advertisement refresher - the games update is sent when the advertisement names fewer games or protocols than this node serves; the wallet and the updater are read again. The owner page's stale-advertisement warning offers it.",
+  "audience": "operator/monitoring",
+  "summary": "Run the advertisement refresher once",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "Owner-signed request {pubkey, action:\"advert-refresh\", args {}, atMs, sig} or a Nostr kind 27235 event."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok:true, ...} the pass's outcome."
+   },
+   {
+    "status": "401",
+    "contentType": "application/json",
+    "description": "Not signed by the owner."
+   },
+   {
+    "status": "500",
+    "contentType": "application/json",
+    "description": "{ok:false, why} the refresh could not run."
+   },
+   {
+    "status": "501",
+    "contentType": "application/json",
+    "description": "Not an installed node, or the refresher is off."
    }
   ],
   "headers": [],
