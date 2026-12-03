@@ -90,7 +90,15 @@ test('#2035 index.html names every entry before it goes out: each submitPick cal
   const at = (re) => [...PAGE.matchAll(re)].map((m) => m.index);
   const picks = at(/ARENACLIENT\.submitPick\(/g);
   assert.equal(picks.length, 2, 'a pick and a hidden move');
-  for (const i of picks) assert.match(PAGE.slice(i - 400, i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
+  for (const i of picks) {
+    // bounded by this entry's own declaration rather than a fixed character window (#2025/#2561's rememberHidden block sits between them; #3775)
+    const built = PAGE.lastIndexOf('const entry =', i);
+    assert.ok(built > 0, 'const entry = before submitPick');
+    const before = PAGE.slice(built, i);
+    const made = before.indexOf('window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry)))');
+    assert.ok(made >= 0, 'ARENA_MADE_ENTRY called after entry is built and before submitPick');
+    assert.equal(before.indexOf('entry.commit =', made), -1, 'entry.commit set before entryId is computed');
+  }
   const join = PAGE.indexOf('client.join = async function (entry) {');
   const sent = PAGE.indexOf('const out = await join(entry);', join);
   assert.match(PAGE.slice(join, sent), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
