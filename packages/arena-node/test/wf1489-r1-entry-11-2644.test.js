@@ -24,8 +24,10 @@ const { toHex } = await import('../../arena-protocol/src/hash.js');
 
 const START_DEADLINE = 300, BLOCK_TICKS = 600;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
+// kanban #3919 (ruling #4055): the claim key forms between its DKG deadline (seating close + 30 s = start - 90 s) and 30 s before the entry
+// close - with the entries closing 60 s before the start those are one instant and the key never forms; they close 30 s before it here
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE,
-  committeeTimeMs: 500n, entryCloseMs: 600500n, startTimeMs: 660500n };
+  committeeTimeMs: 500n, entryCloseMs: 600500n, startTimeMs: 630500n };
 const base = (d) => `http://127.0.0.1:${d.port}`;
 const CEILING = 128, POSTS = 170;
 
