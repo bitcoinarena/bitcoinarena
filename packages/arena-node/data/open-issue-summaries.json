@@ -3442,5 +3442,49 @@
  "4032": {
   "text": "Rock Paper Scissors game: alone at a paid table, waiting loops a pick countdown and never says a pick brings an opponent",
   "kind": "bug"
+ },
+ "4070": {
+  "text": "Federation: a draining federation found empty once is never emptied again in that tab",
+  "kind": "bug"
+ },
+ "4071": {
+  "text": "Federation: an inflow can hide a pending move from the balance",
+  "kind": "bug"
+ },
+ "4072": {
+  "text": "Other: a move closed mid-payment never records its outgoing line",
+  "kind": "bug"
+ },
+ "4073": {
+  "text": "Federation: a custody update can put a stepped-out node back in the census",
+  "kind": "bug"
+ },
+ "4074": {
+  "text": "Committees and bonds: adding to a bond on a stepped-out node puts it back in the census",
+  "kind": "bug"
+ },
+ "4075": {
+  "text": "Node software: a failed hosted-app switch is never repaired, so the seat keeps hosting the removed app",
+  "kind": "bug"
+ },
+ "4076": {
+  "text": "Other: an undecided proposal past activation is served as already replaced, then flips one pass later",
+  "kind": "bug"
+ },
+ "4077": {
+  "text": "Lightning payouts: a reserve payout can stay stuck submitting after another seat already paid",
+  "kind": "bug"
+ },
+ "4078": {
+  "text": "Other: a refill drops its pending row once in flight, then an error exit loses it",
+  "kind": "bug"
+ },
+ "4079": {
+  "text": "Settlement: a refused lock can keep a verified stake so the round never settles",
+  "kind": "bug"
+ },
+ "4080": {
+  "text": "Settlement: overlapping batches can split the seats and freeze the book",
+  "kind": "bug"
  }
 }
