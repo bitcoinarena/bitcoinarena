@@ -67,7 +67,9 @@ const run = async ({ from, to, endPad = 12000, seatLeadMs = 2000, botEnv = {} },
   writeFileSync(join(dir, 'invite.txt'), 'fed11testinvite');
   let bot = null, wants = null;
   try {
-    skipTo(Number(w.c.committeeTimeMs) + 20);
+    // the template's entry window, 1.48 s before the close: since kanban #3919 the fixture opens a fresh committee's entries 30 s before it (the
+    // claim key's room, ruling #4055), and this test waits for the close in real time
+    skipTo(Math.max(Number(w.c.committeeTimeMs) + 20, Number(w.c.entryCloseMs) - 1480));
     // THE BOT'S CLOCK IS THE SEATS' (the fixtures' clock runs ahead of the wall clock by the skip)
     const offset = testNow() - Date.now();
     const clock = join(dir, 'clock.mjs');

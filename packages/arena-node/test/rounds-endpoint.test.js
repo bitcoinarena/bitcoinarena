@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { LOSER } from './window-fixture.js';
+import { testNow } from './test-clock.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 
@@ -46,7 +47,10 @@ test('each holder lists the round with ISO start and end and the drawn committee
 // ROUNDS-HTML-1617: /rounds is a page for a browser and the list for a fetch; a played, closed round moves from
 // upcoming to finished, and its result names who played, what the signer nodes signed, and what was won.
 test('a browser gets the rounds page; a finished round lists its players, outcomes and winnings', async () => {
-  const w = await lockRound();
+  // the seats' clocks are set to the committee time below, so the round is upcoming: a round whose entries are really still open there
+  // (kanban #3919) - its claim key formed in time for that clock (ruling #4055 (5): a paying round whose key formed later than 30 s
+  // before its entry close is VOID and locks to no key; the fixture's default round closed before it was built)
+  const w = await lockRound({ endMs: testNow() + 600000 });
   try {
     for (const d of [w.a, w.b]) d.round.now = () => Number(w.c.committeeTimeMs) + 1;
     const base = `http://127.0.0.1:${w.a.port}`;
