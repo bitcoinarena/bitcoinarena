@@ -22,8 +22,11 @@ const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
 // kanban #2174: entry stays open 3 minutes past committee time (the fixture's default is 1.5 s), so the stranger's next batch a minute later
 // meets an open round - the cap, not the entry close, is what this measures
 const OPEN_MS = 3n * BigInt(LOCKLESS_HOLD_MS);
+// kanban #3919 (ruling #4055): the claim key forms between its DKG deadline (seating close + 30 s = start - 90 s) and 30 s before the entry
+// close - with the entries closing 60 s before the start those are one instant and the key never forms. Here the entries close at the start:
+// the key forms 90 s before the close, and the stranger's next batch a minute after it still meets an open round
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE,
-  committeeTimeMs: 500n, entryCloseMs: 500n + OPEN_MS, startTimeMs: 60500n + OPEN_MS };
+  committeeTimeMs: 500n, entryCloseMs: 500n + OPEN_MS, startTimeMs: 500n + OPEN_MS };
 const mk = (n) => ({ name: `p${n}`, key: b32(n), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0] });
 const hid = (i) => ({ hidden: { move: i % 3, salt: new Uint8Array(randomBytes(32)) }, noMarks: true });
 

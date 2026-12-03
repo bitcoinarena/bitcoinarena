@@ -9193,6 +9193,92 @@
  },
  {
   "method": "GET",
+  "path": "/dkg-attempts",
+  "params": "query epoch (hex 32)",
+  "auth": "none",
+  "returns": "200 JSON this node's attempt messages; 400; 409",
+  "purpose": "This signer node's messages of the claim key's numbered attempts (ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names. Each is signed or named by id, so a peer checks them itself.",
+  "audience": "node-to-node",
+  "line": 17884,
+  "summary": "Claim-key attempt messages",
+  "query": [
+   {
+    "name": "epoch",
+    "required": true,
+    "type": "string",
+    "description": "Epoch id, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The attempt messages."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Malformed id or request."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/dkg-attempts",
+  "params": "query epoch (hex 32); body: a peer's attempt proposal (text)",
+  "auth": "none; checked by dkg.answerProposal",
+  "returns": "200 JSON this node's answer (its SIGN or ABANDON); 400; 409",
+  "purpose": "A peer hands its proposal of a claim-key attempt; this node checks it and answers with its own signed message for that attempt (ruling #4055).",
+  "audience": "node-to-node",
+  "line": 17876,
+  "summary": "Answer a claim-key attempt proposal",
+  "query": [
+   {
+    "name": "epoch",
+    "required": true,
+    "type": "string",
+    "description": "Epoch id, 64 hex."
+   }
+  ],
+  "body": {
+   "contentType": "text/plain",
+   "required": true,
+   "description": "The proposal as the proposer signed it."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "This node's signed answer."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Malformed id or request."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
   "path": "/census-key",
   "params": "none",
   "auth": "none",
