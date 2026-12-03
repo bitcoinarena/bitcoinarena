@@ -23,8 +23,8 @@ import { FRONT } from './round-result.js';
 
 export const PRICE_FRONT_CHECK_HEIGHT = Object.freeze({
   regtest: 0,
-  testnet4: null,   // PLACEHOLDER (#4065 release step): the 1.9.31 publish height + at least 1,008
-  mainnet: null,    // PLACEHOLDER (#4065 release step)
+  testnet4: 166000,   // set 2026-12-03 18:01Z at testnet4 tip 164,643 (#4065 step 1a): >= publish + 1,008 while 1.9.31 is published by height 164,992
+  mainnet: 980000,    // set 2026-12-03 18:01Z at mainnet tip 978,653: >= publish + 1,008 while it is published by height 978,992
 });
 
 /** The constant front every price-round PlayerResult of versions 27..39 carries (#4030 comment 12190, rule 2). */
