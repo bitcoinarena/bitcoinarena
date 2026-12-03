@@ -13593,6 +13593,12 @@ const LEGACY_GAME_FACTS = Object.freeze({
   '1e13b8e3eaffe11884b1a80fa4b004d90c56f136f4c208311ac4ebf1dfda79ff': Object.freeze({ seatsPerTable: true }),
   '045c0d33570f564a5b1a1fa08774e580bce44f9877204d4423703a67920c94da': Object.freeze({ seatsPerTable: true }),
   'e3e5752cf61d753fa790fe86d4c4cc830555d344dc69faa48beb7abd148f4493': Object.freeze({ seatsPerTable: true }),
+  // kanban #3919: five ids the 2.0 table at 54f1ec9da missed (1.9's 0a105005d, 71efb5588, 99a1fc952 never ported) - the same facts 1.9 holds
+  '147fad8e7a8ff4d4c20c7043a4ad6c2b8f7a00a4c98feccc289122b29d586f42': Object.freeze({ seatsPerTable: true }),
+  '05d00dfe326f6941900543a15c828579126934f30a37f6eb2c1195cee602ad0e': Object.freeze({ seatsPerTable: true }),
+  '769a47545b1f2316653c3f7d2b88bd1bbdbd6a543960a7c209fc4bccf8ce6c62': Object.freeze({ seatsPerTable: true }),
+  '62899c8a8ae6f72f56d2994bb53b07e7cb0d6a6c32d0211c963cfeae0a7a2333': Object.freeze({ seatsPerTable: true }),
+  '71036e7a85aad1ed25e549bdcea82ce7479ab349294af74b90f7f827f0904116': Object.freeze({ seatsPerTable: true }),
   'b8b88e233baac6671c8ac6da8193f816d7f552423a3888b184018b7b49839651': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
   '76f505108cfdb664e7f390c2a9390ad21ddb85d46966743695b02be3242bc93b': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
   '09bfe97a6a2b640b69ee9f4a175d25e091ee7229e536f1f3e1adc431f60afb1b': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),

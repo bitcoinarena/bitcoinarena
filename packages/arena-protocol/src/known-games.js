@@ -535,6 +535,71 @@ export const KNOWN_GOOD_GAMES = Object.freeze({
     sharedWorld: Object.freeze([]),
     gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
   }),
+  '147fad8e7a8ff4d4c20c7043a4ad6c2b8f7a00a4c98feccc289122b29d586f42': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 7, parent e3e5752c - version 6 in every term but its client: one countdown while a move is missing, the match's opponent kept (kanban #1361)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '05d00dfe326f6941900543a15c828579126934f30a37f6eb2c1195cee602ad0e': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 8, parent 147fad8e - version 7 in every term but its client: the result held from its arrival (kanban #1361)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '769a47545b1f2316653c3f7d2b88bd1bbdbd6a543960a7c209fc4bccf8ce6c62': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 9, parent 05d00dfe - version 8 in every term but its client: the score read from the rounds before the newest (kanban #1361)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '62899c8a8ae6f72f56d2994bb53b07e7cb0d6a6c32d0211c963cfeae0a7a2333': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 10, parent 769a4754 - version 9 in every term but its client: the hands drawn as SVG, nothing cut off above the title, a paid round's stake and fees said (kanban #1481)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '71036e7a85aad1ed25e549bdcea82ce7479ab349294af74b90f7f827f0904116': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 11, parent 62899c8a - version 10 in every term but its client: the result from the open moves at once, "signed" added when the seats' signed result arrives (kanban #2864)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
   '6bd6c0d1dbbd3a082c509576c6cc8b7d5e1cd3c9d7a739f12875101727aa6459': Object.freeze({
     name: 'rock-paper-scissors',
     //: manifest version 12, parent 71036e7a - version 11 in every term but its client: a move from a round the player was alone in is never entered again, no reveal before the result shows every player in, a move outside 0-2 never decides (kanban #2930, feedback #242/#248/#249)
