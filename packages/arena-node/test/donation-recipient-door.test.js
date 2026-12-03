@@ -17,7 +17,8 @@ const freePort = () => new Promise((ok) => { const s = createServer().listen(0, 
 
 test('a recipient whose door refuses: the held reason names the refusal and the address, not only "fetch failed"', async () => {
   const port = await freePort();
-  const w = new WinningsSend({ round: null, port: null, lnurlFetch: (u, o) => fetch(u, o), lnurlMs: 5000 });
+  // the operator's own recipient door inside its network, named as such (kanban #2236: any other internal host is refused before it is asked; #3919)
+  const w = new WinningsSend({ round: null, port: null, lnurlFetch: (u, o) => fetch(u, o), lnurlMs: 5000, localHosts: [`127.0.0.1:${port}`] });
   const said = await w.invoiceFor(lnurlFor(`http://127.0.0.1:${port}/lnurlp/blwp-test-a`), 1000n);
   assert.equal(said.ok, false);
   assert.match(said.why, new RegExp(`http://127\\.0\\.0\\.1:${port}/lnurlp/blwp-test-a did not answer`));

@@ -4,6 +4,7 @@
 // A protocol-27 round that takes any federation settles one transaction per federation. Seven seats of a 5-of-7, each its own node key and store, reach
 // each other's doors as server.js serves them (named-settlement.test.js's world, with `&federation=`). Seat 1 does not answer for federation A and seat 2 not
 // for federation B, so the two transactions have two body ids and two signer sets - and no nonce of one commit is in the other.
+import { NAMED_CLAIM_VERSION } from '../../arena-protocol/src/arena-lock.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -75,7 +76,8 @@ function world({ downFor = { [FED_A]: [1], [FED_B]: [2] } } = {}) {
   const seatKeys = stores.map((r) => r.pubkey);
   // THE ROUND AS THE STORE HOLDS IT: a whole contract, federation id zero - a round that takes any federation, settled one federation at a time
   const contract = {
-    protocolVersion: 27, networkId: NETWORK_ID_REGTEST, configHash: b32(0x43), censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, gameId: NEXTBLOCK_GAME_ID,
+    protocolVersion: NAMED_CLAIM_VERSION, networkId: NETWORK_ID_REGTEST,   // the Arena lock is 2.0's 40 only since #3921 (kanban #3919)
+    configHash: b32(0x43), censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, gameId: NEXTBLOCK_GAME_ID,
     simCoreHash: b32(1), startTimeMs: 60500n, entryCloseMs: 2000n, objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT',
     federationId: new Uint8Array(32), stakeExpiryBlocks: 144, publicationRelays: [], donationSetId: donationSetId(TEST_DONATION_SET_REGTEST.recipients), censusHeight: 900000,
     censusRoot: b32(2), committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: STAKE, bondMinSats: 50000n, blockTicks: 600, exposureReference: 1000,

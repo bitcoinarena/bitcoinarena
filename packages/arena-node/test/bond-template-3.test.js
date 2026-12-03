@@ -252,8 +252,9 @@ test('a hold output is still the bond: the census reads a slash start\'s output 
   const start = (over = {}) => serializeSpend({ version: 2, locktime: 0, inputs: [from, fee], outputs: [{ value: 100000n, script: holdScript }], witnesses: [path(leafB), [new Uint8Array(64)]], ...over });
   const facts = (spend, extra = [], height = 500) => {
     const f = chainFactsAt([{ height: 400, transactions: [spend] }, ...extra.map((t, i) => ({ height: 401 + i, transactions: [t] }))], height);
-    f.outputAt.set(bondKey, { value: 100000n, script: bondScript });
-    return f;
+    // the bond's own output, read beside the chain's (since #4063 the facts are read-only views over one index; kanban #3919)
+    const bond = { value: 100000n, script: bondScript }, chain = f.outputAt;
+    return { ...f, outputAt: { get: (k) => (k === bondKey ? bond : chain.get(k)), has: (k) => k === bondKey || chain.has(k) } };
   };
   const raw = start();
   const txid = hexOf(parseTransaction(raw).txid);

@@ -16,7 +16,7 @@ import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
-import { GIFTS_IN_FEE_LOCK_VERSION, MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
+import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
 import { FEES_TODAY } from '../../arena-protocol/src/fee-proposal.js';
 import { DELIVERED, FAILED } from '../../arena-protocol/src/payout.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -24,6 +24,7 @@ import { TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH, NEXTBLOCK_GAME_ID } from '../../
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
 import { HOSTED } from './plugins/hosted.js';
 import { pointKey } from '../../arena-protocol/test/point-key-fixture.js';
+import { NAMED_CLAIM_VERSION } from '../../arena-protocol/src/arena-lock.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const NOW = 1788700000000;
@@ -40,13 +41,14 @@ const contractOf = (federationId) => ({
   slashRemainder: 'SPLIT', federationId, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'],
   donationSetId: donationSetId(TEST_DONATION_SET_REGTEST.recipients), censusHeight: 900000, censusRoot: b32(2), stakeMsat: STAKE, bondMinSats: 50000n,
   blockTicks: BLOCK_TICKS, exposureReference: 1000, corridorHalfWidth: 40, spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1,
-  rankNumerator: 3, rankDenominator: 4, nodes: [], protocolVersion: GIFTS_IN_FEE_LOCK_VERSION });
+  rankNumerator: 3, rankDenominator: 4, nodes: [], protocolVersion: NAMED_CLAIM_VERSION });
 // THE FEES IN FORCE AT THE ROUND'S CENSUS HEIGHT: a passed proposal moved the website's share from 10 % to 30 % of the nodes' fee
 const IN_FORCE = { ...FEES_TODAY, websitePct: 30 };
 const TARGET = { network: [{ recipientPk: pointKey(0x02, 0xa1), shareBps: 10000, label: 'dev' }], game: [{ recipientPk: pointKey(0x02, 0xa2), shareBps: 10000, label: 'game' }] };
 const RK = pointKey(0x02, 0xe5);
-// 2.0 (kanban #3244): a protocol-27 round at this census height locks to an Arena lock (arena-lock.js namedClaims): the lock names the round's
-// settlement seats and their threshold (5 of 7), not the FROST claim key
+// 2.0 (kanban #3244): a round at this census height locks to an Arena lock (arena-lock.js namedClaims): the lock names the round's
+// settlement seats and their threshold (5 of 7), not the FROST claim key - at version 40 only since #3921 (ruled 2026-11-28; 27..39 lock stock
+// LNv2 as on 1.9), so the round is written at NAMED_CLAIM_VERSION (kanban #3919); it still carries the gifts in its fee lock (27 and up)
 const fields = (msat, i) => ({ paymentImage: { kind: 'hash', bytes: '' }, amountMsat: String(msat), claimPk: toHex(CLAIM_PK), refundPk: toHex(pointKey(0x02, 0x10 + i)), expiration: 1000,
   arena: true, threshold: 5, claimKeys: NODES.map(toHex), roundId: toHex(RID), fallbackAfter: 2000 });
 const W = { entryId: b32(0x61), pubkey: b32(0x41), stakeMsat: STAKE, feeMsat: FEE, donationMsat: 0n, feePreimage: b32(0xb1), frontendPk: SITE, outcome: DELIVERED, score: 5 };

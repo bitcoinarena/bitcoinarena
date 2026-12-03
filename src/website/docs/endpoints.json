@@ -15092,5 +15092,659 @@
   "changesState": true,
   "needsAuth": "owner",
   "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/hosting/ready",
+  "params": "query round, nonce (both 64 hex)",
+  "auth": "none",
+  "returns": "200 JSON signed answer; 400 bad round or nonce; 429 too many asks",
+  "purpose": "This node's signed word that it will serve the round's client now (arena-protocol hosting.js), given only where /play would serve it. The frontend asks it of rank 1 before it navigates; a prober times its first byte. Held to a few asks a minute per address.",
+  "audience": "player/page",
+  "line": 11057,
+  "summary": "Signed word that this node serves a round's client now",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "Round id, 64 hex."
+   },
+   {
+    "name": "nonce",
+    "required": true,
+    "type": "string",
+    "description": "The asker's nonce, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The signed ready answer."
+   },
+   {
+    "status": "400",
+    "contentType": "application/json",
+    "description": "A malformed round or nonce."
+   },
+   {
+    "status": "429",
+    "contentType": "application/json",
+    "description": "Too many asks from this address."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/hosting/probe",
+  "params": "query seed (32 bytes hex), n (bytes)",
+  "auth": "none",
+  "returns": "200 octet-stream n bytes; 400; 429/503 held back",
+  "purpose": "n bytes (1 to HOSTING_PROBE_BYTES) that only the seed names, so no cache can answer them; a prober computes the same bytes and times the download (HOSTING_MIN_MBPS). Held hard per address, in all and at once - not a traffic pump.",
+  "audience": "node-to-node",
+  "line": 11062,
+  "summary": "Bandwidth probe bytes",
+  "query": [
+   {
+    "name": "seed",
+    "required": true,
+    "type": "string",
+    "description": "32 bytes, 64 hex."
+   },
+   {
+    "name": "n",
+    "required": true,
+    "type": "string",
+    "description": "How many bytes."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/octet-stream",
+    "description": "The probe bytes, streamed."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "A malformed seed or n."
+   },
+   {
+    "status": "429",
+    "contentType": "text/plain",
+    "description": "Too many probes from this address."
+   },
+   {
+    "status": "503",
+    "contentType": "text/plain",
+    "description": "Too many probes at once."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/asset/",
+  "params": "path /asset/<sha256 hex>",
+  "auth": "none",
+  "returns": "200 the file, served header signed; 404",
+  "purpose": "A file a hosted game's package lists, by its SHA-256 (GET or HEAD /asset/<64 hex>), immutable and signed by the node's served header.",
+  "audience": "player/page",
+  "line": 11063,
+  "summary": "A hosted game asset by its hash",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/octet-stream",
+    "description": "The asset, its own content type."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "No such asset here."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/owner/advert-refresh",
+  "params": "body JSON signed request, action \"advert-refresh\"",
+  "auth": "owner's signed JSON request {pubkey, action, args, atMs, sig} or a Nostr kind 27235 event; key must be the claimed owner",
+  "returns": "200 JSON {ok, ...}; 401 not the owner; 500; 501 not an installed node or the refresher off",
+  "purpose": "One pass of the node's own advertisement refresher (kanban #3965, the stale warning's button): the games update sent when the advertisement names fewer games or protocols than this node serves; the wallet and the updater read again. An installed node only.",
+  "audience": "operator",
+  "line": 12211,
+  "summary": "Refresh this node's advertisement now",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The owner's signed request."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "What the refresh did."
+   },
+   {
+    "status": "401",
+    "contentType": "application/json",
+    "description": "Not the owner."
+   },
+   {
+    "status": "500",
+    "contentType": "application/json",
+    "description": "The refresh could not run."
+   },
+   {
+    "status": "501",
+    "contentType": "application/json",
+    "description": "Not an installed node, or the refresher is off."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "owner",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/day-level-reading",
+  "params": "body JSON",
+  "auth": "the committee seats' signatures",
+  "returns": "200 JSON; 400 not JSON; 409 refused",
+  "purpose": "A committee seat's own reading of the day level (kanban #3988, day-level.js).",
+  "audience": "node-to-node",
+  "line": 15110,
+  "summary": "A committee seat's day-level reading",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The signed message."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "Taken."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Not JSON."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/day-level-sign",
+  "params": "body JSON",
+  "auth": "the committee seats' signatures",
+  "returns": "200 JSON; 400 not JSON; 409 refused",
+  "purpose": "The leader asks a committee seat to countersign the day level (kanban #3988, day-level.js).",
+  "audience": "node-to-node",
+  "line": 15110,
+  "summary": "The leader's ask to countersign a day level",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The signed message."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "Taken."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Not JSON."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/day-level-attested",
+  "params": "body JSON",
+  "auth": "the committee seats' signatures",
+  "returns": "200 JSON; 400 not JSON; 409 refused",
+  "purpose": "The certificate of a day level that stood, handed to a seat to hold (kanban #3988, day-level.js).",
+  "audience": "node-to-node",
+  "line": 15110,
+  "summary": "A day-level certificate that stood",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The signed message."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "Taken."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Not JSON."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/day-board",
+  "params": "query round (64 hex)",
+  "auth": "none",
+  "returns": "200 JSON; 409",
+  "purpose": "The board of a day round as this seat reads it (kanban #3988).",
+  "audience": "player/page",
+  "line": 15119,
+  "summary": "A day's board",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "Round id, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The day's board."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/day-level",
+  "params": "query round (64 hex)",
+  "auth": "none",
+  "returns": "200 JSON; 409",
+  "purpose": "The day-level readings and certificates this seat holds for a round (kanban #3988, day-level.js).",
+  "audience": "node-to-node",
+  "line": 15125,
+  "summary": "The day levels this seat holds",
+  "query": [
+   {
+    "name": "round",
+    "required": true,
+    "type": "string",
+    "description": "Round id, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "What this seat holds."
+   },
+   {
+    "status": "409",
+    "contentType": "text/plain",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/sync-announcement",
+  "params": "body JSON { announce: hex }",
+  "auth": "the announcing node's signature",
+  "returns": "200 JSON; 400",
+  "purpose": "A node's signed SYNC_ANNOUNCE (kanban #3994, spec §24C.1): this seat keeps it in its list of sync servers (sync-book.js).",
+  "audience": "node-to-node",
+  "line": 16724,
+  "summary": "A sync server's announcement",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "{ announce: hex }"
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "Kept."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "Not an announcement, or it does not check."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/sync-servers",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 JSON { tip, bondMinSats, servers }",
+  "purpose": "Every bonded node's sync service this seat holds an announcement of, with the census tip and the bond minimum (kanban #3994, spec §24C.1).",
+  "audience": "player/page",
+  "line": 16729,
+  "summary": "The sync servers this seat lists",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ tip, bondMinSats, servers }"
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/sync/info",
+  "params": "none",
+  "auth": "none",
+  "returns": "200 JSON; 404",
+  "purpose": "This node's sync service (kanban #3994, spec §24C.1, sync-service.js): its OPRF public key and signed announcement. 404 when this node runs no sync service.",
+  "audience": "player/page",
+  "line": 16739,
+  "summary": "The sync service's keys",
+  "query": [],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The service's info."
+   },
+   {
+    "status": "404",
+    "contentType": "text/plain",
+    "description": "No sync service on this node."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/sync/record",
+  "params": "query id",
+  "auth": "none",
+  "returns": "200 JSON; 404",
+  "purpose": "A stored SYNC_RECORD by its id (sync-service.js). 404 when this node runs no sync service.",
+  "audience": "player/page",
+  "line": 16740,
+  "summary": "A sync record",
+  "query": [
+   {
+    "name": "id",
+    "required": true,
+    "type": "string",
+    "description": "The record id, hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The record."
+   },
+   {
+    "status": "404",
+    "contentType": "application/json",
+    "description": "No such record, or no sync service."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "PUT",
+  "path": "/sync/record",
+  "params": "body JSON { record: hex, ... }",
+  "auth": "the record's auth or owner key, for a replacement",
+  "returns": "200 JSON; 4xx refused",
+  "purpose": "First come creates; a replacement needs a higher rev and the stored auth or owner key's signature (sync-service.js). 404 when this node runs no sync service.",
+  "audience": "player/page",
+  "line": 16740,
+  "summary": "Store or replace a sync record",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The SYNC_RECORD and its signature."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "Stored."
+   },
+   {
+    "status": "400",
+    "contentType": "application/json",
+    "description": "Refused, with the reason."
+   },
+   {
+    "status": "413",
+    "contentType": "application/json",
+    "description": "The record is too large."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/sync/eval",
+  "params": "body JSON",
+  "auth": "none",
+  "returns": "200 JSON; 423 locked; 429 spaced, with retry-after",
+  "purpose": "Counts one try on the record, then evaluates the blinded PIN under the service's OPRF key; tries are spaced and a record locks after too many (sync-service.js). 404 when this node runs no sync service.",
+  "audience": "player/page",
+  "line": 16741,
+  "summary": "Evaluate a PIN (counts a try)",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The record id and the blinded input."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The evaluation."
+   },
+   {
+    "status": "423",
+    "contentType": "application/json",
+    "description": "The record is locked."
+   },
+   {
+    "status": "429",
+    "contentType": "application/json",
+    "description": "Too soon: wait as retry-after says."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/sync/open",
+  "params": "body JSON",
+  "auth": "none",
+  "returns": "200 JSON; 4xx refused",
+  "purpose": "The proof of the PIN: the share's record out and the tries forgiven (sync-service.js). 404 when this node runs no sync service.",
+  "audience": "player/page",
+  "line": 16742,
+  "summary": "Open a sync record with the PIN's proof",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The record id and the proof."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The record."
+   },
+   {
+    "status": "400",
+    "contentType": "application/json",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/sync/unlock",
+  "params": "body JSON signed SYNC_UNLOCK",
+  "auth": "the record's owner key",
+  "returns": "200 JSON; 4xx refused",
+  "purpose": "The owner key opens a locked record again (tries back to 0), signed within SYNC_SIGNED_SKEW_MS of the server's clock (sync-service.js). 404 when this node runs no sync service.",
+  "audience": "player/page",
+  "line": 16744,
+  "summary": "Unlock a locked sync record",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The signed unlock."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "Unlocked."
+   },
+   {
+    "status": "400",
+    "contentType": "application/json",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
+  "path": "/sync/forget",
+  "params": "body JSON signed SYNC_FORGET",
+  "auth": "the record's auth or owner key",
+  "returns": "200 JSON; 4xx refused",
+  "purpose": "The record dropped, by its auth key or its owner key (sync-service.js). 404 when this node runs no sync service.",
+  "audience": "player/page",
+  "line": 16745,
+  "summary": "Drop a sync record",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "The signed forget."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "Dropped."
+   },
+   {
+    "status": "400",
+    "contentType": "application/json",
+    "description": "Refused, with the reason."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "signature",
+  "pathParams": []
  }
 ]
