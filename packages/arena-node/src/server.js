@@ -13282,6 +13282,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         } catch (e) { return text(res, 400, `that is not a lock: ${e.message}`); }
         if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
           return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused');
+        // A LOCK A PEER TOOK IN TIME FOR AN ENTRY HELD HERE IS PULLED, NEVER KEPT AS REFUSED (kanban #4079, state audit 2026-11-12, sm1-entry-1): a
+        // head-to-head lock that reached seat 0 before the entry close and missed this seat is pulled at this seat's close (membersKnown ->
+        // takeEntryParts: a threshold of peers, or #2483's signed word in a 2-of-2). But past the close + unenteredGraceMs this door kept that very
+        // lock as refused first (the entry holds no lock here, its stake is not seen) - posted by any stranger, or by the player's own page while seat
+        // 0 was out of its reach - and returnedHere (#1639) then refused the close's repair: seat 0 played the entry, this seat signed it VOID, and
+        // the 2-of-2 never settled. So for an entry of this round held here that names the lock as its stake or fee lock and fits it (the player's
+        // refund key; for a stake, the entry's stake point as the image) and lacks that lock, the peers are asked first with the close's own repair
+        // (takeEntryParts, all its time and threshold rules); a lock it takes is settled with the round, refused here.
+        if (headToHeadReady && headToHeadRound(rid)) {
+          const peers = verifier.peersOf(rid).map((p) => String(p).replace(/\/+$/, ''));
+          const img = fields.paymentImage || {};
+          for (const kind of ['stake', 'fee']) {
+            if (!peers.length || (kind === 'fee' && !round.feeLock)) continue;
+            const eid = round.firstEntryNamingLock(rid, kind, outpoint);
+            const stored = eid && round.entry(eid);
+            if (!stored || round.entryVoid(eid) || (kind === 'stake' ? round.stakeLock(eid) : round.feeLock(eid))) continue;
+            let e; try { e = decodeEntryContract(stored); } catch { continue; }
+            if (toHex(refundKeyOf(e.playerPubkey)) !== toHex(fields.refundPk)) continue;
+            if (kind === 'stake' && !(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) continue;
+            try { await takeEntryParts(rid, toHex(eid), peers); } catch (err) { console.log(`[entry] ${toHex(eid).slice(0, 16)}: the peers' locks could not be read at /refused-lock: ${err.message} (kanban #4079)`); }
+            if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
+              return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds, and a seat of the round took it in time: it is settled with the round, never returned as refused (kanban #4079)`);
+          }
+        }
         // A HELD ENTRY'S OWN LOCK IS NOT RETURNED WHILE THE LOCK DOORS STILL TAKE IT (kanban #2547, state audit 2026-11-12): during a drain
         // POST /lock and POST /fee-lock take the lock of an entry held here (offerRefusalOfRound with held: true, #1848), but this door read
         // the drain as a refusal. With the page's hand-over in flight (it reached one seat, not yet this one) anyone handed that very lock
@@ -13397,6 +13421,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!st || !st.stored) return text(res, 409, 'the federation holds no lock at that outpoint: spent, or never made');
         if (String(id) !== String(st.stored.contractId)) return text(res, 409, 'the lock at that outpoint is not the contract handed over: its id is another');
         if (fields.expiration !== st.blockCount + st.stored.blocksLeft) return text(res, 409, 'that contract\'s expiration is not the one the federation holds');
+        // read again after the federation's awaits (kanban #4079): a lock door or the close's repair may have staked it meanwhile
+        if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
+          return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused (kanban #4079)');
         // EVERY LOCK OF A HANDOUT KEPT ON ITS OWN, NEVER IN ANOTHER'S PLACE (kanban #1489, #1669, #1735, #1881). The image (A0), the
         // player's refund key and the round's claim key are public - and a fee lock is matched by its refund key alone, any hash -
         // so anyone can lock 1 sat with them. "The first kept lock stands" let such a lock, handed BEFORE the player's, take the
