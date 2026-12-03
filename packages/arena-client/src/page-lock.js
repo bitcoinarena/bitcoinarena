@@ -4972,7 +4972,8 @@ function moveLegAhead(storage, federationId, made, msat, row, phrase16 = null, b
  * THE MOVES ON THEIR WAY (kanban #3561, feedback #406/#426/#598: "the balance fell from 2,961 to 205 sat ... no withdrawal, move, stake or fee row"): a
  * DRAINING / CRITICAL federation's evacuation, a Move or a join's swap pays out of one federation and is claimed in the other; between the two the
  * sats sat in neither wallet's balance, for as long as the gateway or the claim took (hours, across a seat roll). Every receive leg still pending
- * (arena.deposit.pending, kind 'move') of `phrase16` (or naming none): { to, from, msat, beforeMsat, operation }. `beforeMsat` is the paying
+ * (arena.deposit.pending, kind 'move') of `phrase16` (or naming none): { to, from, msat, beforeMsat, paid, operation }. `paid`: `from` holds
+ * the leg's out row (kanban #4071) - the notes left, whatever that wallet reads since. `beforeMsat` is the paying
  * wallet's balance before the payment - the caller counts the leg only once that wallet reads below `beforeMsat - msat` (the notes left it).
  */
 export function movesInFlight(storage, phrase16 = null) {
@@ -4990,7 +4991,16 @@ export function movesInFlight(storage, phrase16 = null) {
       if (msat <= 0n) continue;
       seen.add(String(p.operation));
       let beforeMsat = null; try { beforeMsat = p.beforeMsat !== undefined ? BigInt(p.beforeMsat) : null; } catch { beforeMsat = null; }
-      out.push({ to, from: String((p.row && p.row.from) || '').toLowerCase(), msat, beforeMsat, operation: String(p.operation), atMs: Number(p.atMs) || 0 });
+      const from = String((p.row && p.row.from) || '').toLowerCase();
+      // THE NOTES LEFT, BY THE PAYING SIDE'S OWN RECORD (kanban #4071, state audit 2026-11-12, SM-C5 x SM-MA1): the out row out-<invoiceHash> in
+      // `from` is written once the send ended Success. A balance comparison alone read the leg as "still in the paying wallet" as soon as any
+      // inflow there (a payout, a deposit, a zap) outgrew the move's fee - the moving sats then counted nowhere until the claim landed
+      let paid = false;
+      if (/^[0-9a-f]{64}$/.test(from) && p.invoice) {
+        try { const h = toHex(decodeBolt11(p.invoice).paymentHash);
+          paid = ledgerRowsKept(storage, from).some((r) => r && String(r.invoiceHash || '').toLowerCase() === h); } catch { paid = false; }
+      }
+      out.push({ to, from, msat, beforeMsat, paid, operation: String(p.operation), atMs: Number(p.atMs) || 0 });
     }
   }
   return out;
