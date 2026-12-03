@@ -98,7 +98,10 @@ export const hostedGamesOf = (hex) => {
   return ids.length ? ids.map((h) => fromHex(h)) : [NEXTBLOCK_GAME_ID];
 };
 
-export function advertFor({ nodeKey, operatorId, roles, endpoint, payoutPubkey, maturity, softwareHash, guardianEndpoint = null, nowMs = Date.now(), emergencyPubkey = null, guardianOf = [], hostedGames = null }) {
+// STEPPED OUT STAYS STEPPED OUT, ALSO IN A NEW BOND OUTPUT (kanban #4074, #1489 sm1-node-1): the census reads a node's newest advertisement -
+// the body of an added, rebonded or first bond output too - so every builder names `serving` as state.json says (s.serving !== false);
+// serving = false is written as the update's byte (advertUpdateOf, #3932), true leaves the body as before
+export function advertFor({ nodeKey, operatorId, roles, endpoint, payoutPubkey, maturity, softwareHash, guardianEndpoint = null, nowMs = Date.now(), emergencyPubkey = null, guardianOf = [], hostedGames = null, serving = true }) {
   return {
     nodePubkey: nodeKey, operatorId, protocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS], roles: advertRoles(roles), hostedGames: hostedGamesOf(hostedGames),
     endpoint, region: 'unknown', capacityClass: 1, softwareHash,
@@ -107,6 +110,7 @@ export function advertFor({ nodeKey, operatorId, roles, endpoint, payoutPubkey, 
     // a custody node's guardian can be drawn when nodes found a federation (§23A, ruling 3): capable, at its endpoint
     payoutPubkey, guardianOf, guardianCapable: Boolean(guardianEndpoint), guardianEndpoint: guardianEndpoint || '', timestamp: BigInt(nowMs),
     ...(emergencyPubkey ? { emergencyPubkey } : {}),
+    ...(serving === false ? { serving: false } : {}),
   };
 }
 
@@ -143,7 +147,7 @@ const txidOf = (hex) => toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txi
  * { funding: { hex, txid }, bond: { hex, txid, vout: 0 }, advert, maturity, bondSats, changeSats, fees } or throws why not.
  */
 export function buildBond({ wallet, nodeSecret, coins, tip, bondSats = BOND_MIN_SATS, operatorId, roles, endpoint, payoutPubkey,
-  softwareHash = new Uint8Array(32), feeRate = 2, nowMs = Date.now(), oldBond = null, guardianEndpoint = null, emergencyPubkey = null, guardianOf = [], hostedGames = null, reserveSats = ADVERT_RESERVE_SATS }) {
+  softwareHash = new Uint8Array(32), feeRate = 2, nowMs = Date.now(), oldBond = null, guardianEndpoint = null, emergencyPubkey = null, guardianOf = [], hostedGames = null, reserveSats = ADVERT_RESERVE_SATS, serving = true }) {
   // A LARGER BOND, IN ONE STEP ("increasing the bond size"; a template-2 bond cannot be topped up in place):
   // `oldBond` { txid, vout, sats, maturity } - from its maturity on - is the funding's first input, spent on its recovery leaf by the
   // node's key (the transaction's locktime is that maturity), and the wallet's coins add the rest; the new bond is built as any
@@ -152,7 +156,7 @@ export function buildBond({ wallet, nodeSecret, coins, tip, bondSats = BOND_MIN_
   if (!coins.length && !oldBond) throw new Error('the wallet holds no coins yet');
   const nodeKey = schnorr.getPublicKey(nodeSecret);
   const maturity = maturityAfter(tip);
-  const advert = advertFor({ nodeKey, operatorId, roles, endpoint, payoutPubkey, maturity, softwareHash, guardianEndpoint, nowMs, emergencyPubkey, guardianOf, hostedGames });
+  const advert = advertFor({ nodeKey, operatorId, roles, endpoint, payoutPubkey, maturity, softwareHash, guardianEndpoint, nowMs, emergencyPubkey, guardianOf, hostedGames, serving });   // kanban #4074
   const id = advertId(advert);
   const body = joinSignedAdvert(encodeAdvert(advert), schnorr.sign(id, nodeSecret));
   const pieces = []; for (let at = 0; at < body.length; at += CHUNK) pieces.push(body.subarray(at, Math.min(at + CHUNK, body.length)));
