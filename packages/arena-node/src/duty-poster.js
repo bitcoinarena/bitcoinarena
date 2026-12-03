@@ -330,14 +330,16 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (env.ARENA_FUNDED_ROUNDS_FILE) { try { appendFileSync(env.ARENA_FUNDED_ROUNDS_FILE, `${toHex(id)}\n`); } catch (e) { say({ dutyDay: 'funded file not written', why: e.message }); } }
     }
     const targets = await seatUrls();
-    announceGrid({ lines: built.lines, tx: sent.hex, targets, fetchFn })
-      .then((s) => say({ dutyDay: 'announced', txid: sent.txid.slice(0, 16), seats: `${s.took}/${s.of}` })).catch(() => {});
-    // the seats it went to are kept with the posting: a fee raise is announced to the same ones (kanban #1126)
+    const secret = kind.creatorSecret || nodeSecret;
+    const announcePending = announceGrid({ lines: built.lines, tx: sent.hex, targets, creatorSecret: secret, fetchFn })
+      .then((s) => { say({ dutyDay: 'announced', txid: sent.txid.slice(0, 16), seats: `${s.took}/${s.of}` }); return s; })
+      .catch(() => ({ took: 0, of: targets.length * built.lines.length }));
+    // the seats it went to are kept with the posting: a fee raise, or a refused first announcement (#3767), is announced to the same ones (kanban #1126)
     return { ok: true, published: true, txid: sent.txid, series: built.ids.map(toHex), lines: built.lines, rounds: built.rounds, lastCloseMs: built.lastCloseMs, firstStartMs: built.start,
-      announcedTo: targets };
+      announcedTo: targets, announcePending };
   };
-  // A FEE RAISE ANNOUNCED AGAIN (kanban #1126): to the seats the first announcement went to and every seat known now
-  const announce = async ({ lines, tx, targets = [] }) => announceGrid({ lines, tx, targets: [...new Set([...targets, ...(await seatUrls())])], fetchFn });
+  // A FEE RAISE OR REFUSED FIRST ANNOUNCEMENT ANNOUNCED AGAIN (kanban #1126, #3767): to the seats the first announcement went to and every seat known now
+  const announce = async ({ lines, tx, targets = [] }) => announceGrid({ lines, tx, targets: [...new Set([...targets, ...(await seatUrls())])], creatorSecret: nodeSecret, fetchFn });
   // THE PUBLIC CHAIN (kanban #1126): a publication our chain has not confirmed is sent there too - on testnet4 only, unless
   // ARENA_DUTY_ESPLORA names the bases ('0' none)
   let chainName = null;

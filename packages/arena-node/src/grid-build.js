@@ -12,7 +12,8 @@ import { buildRules } from '../../arena-protocol/src/rules.js';
 import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { meetsCensusMinimum } from '../../arena-protocol/src/census.js';
 import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
+import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { seriesLineOf, parseSeriesLine } from './series-line.js';
 import { fundAtRate } from './fund-at-rate.js';
 import { textHead } from './peer-read.js';
@@ -100,13 +101,41 @@ export async function publishGridTx({ outs, rpc, feeRate, dry = false }) {
 }
 
 /**
- * AND ANNOUNCED (kanban #560): every seat in `targets` gets each signed line and the publication (POST /expected), checks both and says
- * when the grid's first window comes. -> how many took it, of how many asked.
+ * WHAT THE SERIES CREATOR SIGNS ON AN ANNOUNCEMENT (kanban #3767): domain-separated over the 32-byte series id and 32-byte
+ * display-order publication txid, so a seat without a chain view refuses unsigned copied-input replacements and a chain-reading
+ * seat can replace an unseen (stranger's) first announcement before the publisher's tx reaches its mempool.
  */
-export async function announceGrid({ lines, tx, targets, fetchFn = fetch, timeoutMs = 20000 }) {
-  const said = await Promise.all(lines.flatMap((line) => targets.map(async (u) => {
-    try { const r = await fetchFn(`${u}/expected`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ line, tx }), signal: AbortSignal.timeout(timeoutMs) }); return r.ok; } catch { return false; }
-  })));
+export const EXPECTED_ANNOUNCE_TAG = 'ARENA/v1/ExpectedAnnouncement';
+export function expectedAnnounceMessage(seriesIdBytes, txidHex) {
+  const txid = fromHex(String(txidHex || '').toLowerCase());
+  if (!(seriesIdBytes instanceof Uint8Array) || seriesIdBytes.length !== 32) throw new Error('expected 32-byte series id');
+  if (txid.length !== 32) throw new Error('expected 32-byte txid');
+  const body = new Uint8Array(64);
+  body.set(seriesIdBytes, 0);
+  body.set(txid, 32);
+  return taggedHash(EXPECTED_ANNOUNCE_TAG, body);
+}
+
+/**
+ * AND ANNOUNCED (kanban #560, #3767): every seat in `targets` gets each signed line and the publication (POST /expected), with the
+ * creator's signature over (seriesId, txid) when `creatorSecret` is given, checks both and says when the grid's first window comes.
+ * -> how many took it, of how many asked.
+ */
+export async function announceGrid({ lines, tx, targets, creatorSecret = null, fetchFn = fetch, timeoutMs = 20000 }) {
+  let txidHex = null;
+  if (creatorSecret) {
+    try { txidHex = toHex(Uint8Array.from(parseTransaction(fromHex(String(tx || '').toLowerCase())).txid).reverse()); } catch { txidHex = null; }
+  }
+  const said = await Promise.all(lines.flatMap((line) => {
+    let sig = null;
+    if (creatorSecret && txidHex) {
+      try { sig = toHex(schnorr.sign(expectedAnnounceMessage(seriesId(parseSeriesLine(line)), txidHex), creatorSecret)); } catch { sig = null; }
+    }
+    const body = JSON.stringify(sig ? { line, tx, sig } : { line, tx });
+    return targets.map(async (u) => {
+      try { const r = await fetchFn(`${u}/expected`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(timeoutMs) }); return r.ok; } catch { return false; }
+    });
+  }));
   return { took: said.filter(Boolean).length, of: said.length };
 }
 
