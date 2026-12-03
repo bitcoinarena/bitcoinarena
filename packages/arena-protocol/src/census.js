@@ -1504,7 +1504,8 @@ export function deriveCensus(views, { contract, candidates, resolve, verifyAdver
     eligible = [];
     for (const raw of before) {
       let e = raw;
-      let u = updates.get(`${Array.from(e.txid).join(',')}:${e.vout}`);
+      const rawKey = `${Array.from(raw.txid).join(',')}:${raw.vout}`;
+      let u = updates.get(rawKey);
       // FROM PROTOCOL 19 THE NODE'S NEWEST ADVERTISEMENT, over all its outputs, decides for each of them (kanban #544): an update
       // of another output, or another output's own (newer) advertisement - each output keeping its own maturity
       if (deciders) {
@@ -1528,9 +1529,9 @@ export function deriveCensus(views, { contract, candidates, resolve, verifyAdver
             + `round runs ${protocolVersionName(contract.protocolVersion)}` });
           continue;
         }
-        // NODE-SIGNED (kanban #3348): whether the body that decides this entry is one its node signed - a stranger's own bond to a node's key
-        // under another operator id carries an unsigned body, and the emergency doors take no emergency key from it
-        eligible.push({ ...e, nodeSigned: signedOwn.has(e.decidedBy ? `${Array.from(e.decidedBy.txid).join(',')}:${e.decidedBy.vout}` : `${Array.from(raw.txid).join(',')}:${raw.vout}`) });
+        // NODE-SIGNED (kanban #3348, #3806): whether this output's OWN creation body is one its node signed - never inherited from the
+        // group's decider (a stranger's unsigned bond copying the victim's public operator id joins the group for advert fields only)
+        eligible.push({ ...e, nodeSigned: signedOwn.has(rawKey) });
         continue;
       }
       const roles = u.advert.roles || [];
@@ -1550,9 +1551,10 @@ export function deriveCensus(views, { contract, candidates, resolve, verifyAdver
           + `${versions.map(protocolVersionName).join(', ') || 'no version'} and this round runs ${protocolVersionName(contract.protocolVersion)}` });
         continue;
       }
-      // the update's games replace the bond's first advertisement's (a hosted-games change is an update)
+      // the update's games replace the bond's first advertisement's (a hosted-games change is an update); nodeSigned stays on this
+      // output's own creation body (kanban #3806), so a decider's update for another output of the group never marks an unsigned bond signed
       eligible.push({ ...e, advert: sumsBonds(contract) ? ownMaturity(u.advert, e.advert) : u.advert, advertId: u.advertId, roles, hostedGames: u.advert.hostedGames,
-        updatedBy: { txid: u.txid, height: u.height, position: u.position }, nodeSigned: true });   // an update is checked against the node key
+        updatedBy: { txid: u.txid, height: u.height, position: u.position }, nodeSigned: signedOwn.has(rawKey) });
     }
   }
 
