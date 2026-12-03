@@ -108,6 +108,6 @@ Each package's tests run with Node.js 24:
 cd packages/arena-node && node --test --test-timeout=120000 test/<file>.test.js
 ```
 
-The release workflow (`.github/workflows/release.yml`) runs the installer tests, builds every asset for Linux, macOS and Windows, installs each one fresh on its own system, and builds and installs the packages. Every release's `SHA256SUMS` is signed with the Arena release key (published at [testnet.bitcoinarena.io/release-key.txt](https://testnet.bitcoinarena.io/release-key.txt)).
+The release workflow (`.github/workflows/release.yml`) runs the installer tests, builds every asset for Linux, macOS and Windows, installs each one fresh on its own system, and builds and installs the packages. Every release's `SHA256SUMS` is signed by 2 of the 3 Arena release keys (`SHA256SUMS.sigs`, one line per key; `SHA256SUMS.sig` is key 1's alone, for nodes from before 2-of-3); a node installs a release only with 2 distinct keys of its pinned set. Key 1 is published at [testnet.bitcoinarena.io/release-key.txt](https://testnet.bitcoinarena.io/release-key.txt); all three and the steps are in [tools/release/README.md](tools/release/README.md).
 
 The repository and its releases are private for now: invited users only.

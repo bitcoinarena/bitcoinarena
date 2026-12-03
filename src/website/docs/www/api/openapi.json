@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-11-30",
+  "version": "2026-12-03",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -1777,6 +1777,96 @@
       }
      }
     }
+   }
+  },
+  "/dkg-attempts": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Claim-key attempt messages",
+    "description": "This signer node's messages of the claim key's numbered attempts (kanban #4056, ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names - each signed or named by id, so a peer checks them itself.\n\nAccess: none\n\nReturns: 200 JSON this signer node's attempt messages; 400; 409\n\nSource: `packages/arena-node/src/server.js` line ?.",
+    "operationId": "get_dkg_attempts",
+    "parameters": [
+     {
+      "name": "epoch",
+      "in": "query",
+      "required": true,
+      "description": "Epoch id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The attempt messages.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "[signed] Push a claim-key attempt proposal",
+    "description": "A pushed claim-key attempt proposal (kanban #4056): the node checks it (exactly its ABANDON proof, its signatures) and answers with its own SIGN or refusal.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: signature (each message is signed by its signer node)\n\nReturns: 200 JSON this node's answer; 400; 409\n\nSource: `packages/arena-node/src/server.js` line ?.",
+    "operationId": "post_dkg_attempts",
+    "parameters": [
+     {
+      "name": "epoch",
+      "in": "query",
+      "required": true,
+      "description": "Epoch id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "description": "The proposal and its signatures, as the attempts protocol writes them.",
+     "content": {
+      "text/plain": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "This node's answer.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
    }
   },
   "/donation-ballot": {
@@ -5560,6 +5650,52 @@
      },
      "502": {
       "description": "The provider service did not answer or failed.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/owner/advert-refresh": {
+   "post": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "[signed] Run the advertisement refresher once",
+    "description": "Refresh now (kanban #3965): one pass of the node's own advertisement refresher - the games update is sent when the advertisement names fewer games or protocols than this node serves; the wallet and the updater are read again. The owner page's stale-advertisement warning offers it.\n\n**Needs the node owner: a request signed by the claimed owner key (BIP-340 JSON or a NIP-98 kind 27235 event).**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: owner's signed JSON request {pubkey, action, args, atMs, sig} (BIP-340 over [node, action, args, atMs], within 2 min, once) or a Nostr kind 27235 event; key must be the claimed owner\n\nReturns: 200 JSON {ok:true, ...the pass's outcome}; 401 not the owner; 500 {ok:false, why}; 501 not an installed node or the refresher is off (ARENA_ADVERT_REFRESH=0)\n\nSource: `packages/arena-node/src/server.js` line ?.",
+    "operationId": "post_owner_advert_refresh",
+    "requestBody": {
+     "required": true,
+     "description": "Owner-signed request {pubkey, action:\"advert-refresh\", args {}, atMs, sig} or a Nostr kind 27235 event.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok:true, ...} the pass's outcome.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "401": {
+      "description": "Not signed by the owner.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "500": {
+      "description": "{ok:false, why} the refresh could not run.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "501": {
+      "description": "Not an installed node, or the refresher is off.",
       "content": {
        "application/json": {}
       }
