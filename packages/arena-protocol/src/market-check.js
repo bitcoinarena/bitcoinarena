@@ -145,6 +145,9 @@ export function privateAddress(ip) {
   if (a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a)) return true;
   const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(a);
   if (!m) return false;
-  const [x, y] = [Number(m[1]), Number(m[2])];
-  return x === 0 || x === 10 || x === 127 || x >= 224 || (x === 100 && y >= 64 && y < 128) || (x === 169 && y === 254) || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168);
+  const [x, y, z] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  // The same special ranges arena-node's public-fetch refuses: IETF protocol assignments 192.0.0/24, the three documentation nets
+  // (192.0.2/24, 198.51.100/24, 203.0.113/24) and benchmarking 198.18/15 are no public internet either (kanban #3919).
+  return x === 0 || x === 10 || x === 127 || x >= 224 || (x === 100 && y >= 64 && y < 128) || (x === 169 && y === 254) || (x === 172 && y >= 16 && y < 32) || (x === 192 && y === 168)
+    || (x === 192 && y === 0 && (z === 0 || z === 2)) || (x === 198 && (y === 18 || y === 19)) || (x === 198 && y === 51 && z === 100) || (x === 203 && y === 0 && z === 113);
 }
