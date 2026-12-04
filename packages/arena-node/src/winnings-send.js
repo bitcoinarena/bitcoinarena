@@ -213,6 +213,8 @@ export class WinningsSend {
    * the seat of the round that signed this plan (server.js checked it), or null when no seat's signature came with it.
    */
   async check(roundIdBytes, base, proposed, { from = null } = {}) {
+    // A PLAN IS A LIST OF ROWS (kanban #4243, audit #4138): one seat's [null] threw out of every asker's settle pass for good
+    if (!Array.isArray(proposed) || !proposed.every((p) => p && typeof p === 'object' && !Array.isArray(p))) return refuse('a send plan is a list of rows');
     // A PLAN ALREADY KEPT IS NOT REPLACED - the same plan again is taken, another is refused by name - with one
     // exception that makes two askers converge: while nothing of the round is settled or sent, a plan whose payment
     // hashes sort LOWER replaces the kept one. Measured on a 5-of-7 under M3.3-19's takeover: two askers each fetched
