@@ -31,6 +31,8 @@ const BUILDS = [
   ['arena-client.js', 'packages/arena-client/tools/bundle.js', 'packages/arena-client/dist/arena-client.js', null],
   ['arena-curve.js', 'packages/arena-client/tools/bundle-curve.js', 'packages/arena-client/dist/arena-curve.js', ESBUILD],
   ['blwp-core.js', 'packages/nextblock/tools/bundle.js', 'packages/nextblock/dist/blwp-core.js', null],
+  // kanban #4141: the Nostr login (#3878's seed fix shipped without a rebuild on 1.9); esbuild-built like the curve
+  ['arena-nostr.js', 'packages/arena-client/tools/bundle-nostr.js', 'packages/arena-client/dist/arena-nostr.js', ESBUILD],
 ];
 
 // ONE TEST PER SCRIPT (kanban #1690, #1523): these were one loop in one test, so the curve tool's ENOENT on the
