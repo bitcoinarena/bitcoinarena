@@ -1017,6 +1017,11 @@ export class OrderBook {
     // n - needed + 1 signatures #2103 asked for are no longer needed - a signer that withholds its signature no longer keeps the absent seats
     // from signing (2 + 4 = 6 >= 5). The leader's signature was checked by #askStands; `counted` stays for the record
     if (!counted.length) return refuse(`batch ${k}'s record carries no valid signature of its leader`);
+    // NEVER PAST THE LAPSE (kanban #4317, audit #4138): a late signature skips maxLagMs, so a leader that signed a set at its cutoff, handed it to
+    // nobody and asked for it with a void ask once the outcome was known had it signed - 957 s late, 2-of-2 on its own word - and certified: a
+    // back-dated batch, a free option on fills. A seat signs late only while k can still be decided by its signers' asks, within BATCH_LAPSE_MS of
+    // its cutoff (the #4356 window); past it k is lapsed here and only a certificate signed in time decides it
+    if (this.lapsed(k)) return refuse(`batch ${k} lapsed here ${this.now() - this.cutoffOf(k)} ms after its cutoff: no late signature of it`);
     const a = this.accept(roundIdBytes, record, { late: true });
     return a.ok ? { ok: true, signature: a.signature } : a;
   }
