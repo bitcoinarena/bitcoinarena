@@ -3101,6 +3101,12 @@ export class Round {
   }
 
   /** Every contribution this node accepted for an epoch, in dealer order. */
+  /** This node's attempt rows of an epoch whose kind starts with `prefix` (kanban #4113: 'proof', 'evid-'): [{ kind, k, text }]. */
+  dkgAttemptsOfKind(epochIdBytes, prefix) {
+    return this.db.prepare("SELECT kind, k, bytes FROM dkg_attempts WHERE epoch_id = ? AND kind >= ? AND kind < ? ORDER BY kind, k")
+      .all(Buffer.from(epochIdBytes), prefix, prefix + '\uffff').map((r) => ({ kind: r.kind, k: Number(r.k), text: Buffer.from(r.bytes).toString('utf8') }));
+  }
+
   contributionsOf(epochIdBytes) {
     return this.db.prepare(
       'SELECT dealer, bytes FROM dkg_contributions WHERE epoch_id = ? ORDER BY dealer')

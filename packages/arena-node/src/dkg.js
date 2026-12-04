@@ -830,12 +830,22 @@ export class Dkg {
     const decoded = stored.map((r) => decodeContribution(r.bytes));
     const idOf = new Map(decoded.map((c) => [toHex(c.from), toHex(contributionId(c))]));
 
-    // AN ABANDON AND A SIGN OF ONE ATTEMPT BY ONE SEAT: the equivocation (ruling 3) - that SIGN never counts
-    const equivocated = (who, k) => !!(pool.abandons.get(k) && pool.abandons.get(k).has(who));
-    for (const [k, by] of pool.signs) for (const who of by.keys()) if (equivocated(who, k) && !seenEq.has(`${who}:${k}`)) {
+    // AN ABANDON AND A SIGN OF ONE ATTEMPT BY ONE SEAT: the equivocation (ruling #4055 3). Ruling #4352 A2 (kanban #4113): its ABANDON(k) is
+    // false by its own other message and counts toward NO proof; its SIGN(k) still counts toward recognising key k (that key exists); the
+    // seat keeps and serves both halves ('evid-' rows) so every seat can hold the proof; and it accepts that seat in no later Q (A4)
+    const equivocated = (who, k) => !!(pool.abandons.get(k) && pool.abandons.get(k).has(who) && pool.signs.get(k) && pool.signs.get(k).has(who));
+    const equivocators = new Set();
+    for (const [k, by] of pool.signs) for (const who of by.keys()) if (equivocated(who, k)) {
+      equivocators.add(who);
+      if (seenEq.has(`${who}:${k}`)) continue;
       seenEq.add(`${who}:${k}`);
-      console.log(`[claim-key] ${id.slice(0, 16)}: ${who.slice(0, 16)} signed attempt ${k} after its ABANDON(${k}) - an equivocation, its signature is not counted (kanban #4056)`);
+      try {
+        this.keepAttempt(epochIdBytes, `evid-${who.slice(0, 16)}`, k,
+          JSON.stringify([encodeAttemptMessage(pool.abandons.get(k).get(who)), encodeAttemptMessage(pool.signs.get(k).get(who))]));
+      } catch { /* logged below all the same */ }
+      console.log(`[claim-key] ${id.slice(0, 16)}: ${who.slice(0, 16)} signed attempt ${k} and its ABANDON(${k}) - an equivocation: its ABANDON counts toward no proof, it is in no later Q (kanban #4113, ruling #4352 A2)`);
     }
+    const notEquivocating = (k) => (entries) => entries.filter(([who]) => !equivocated(who, k));
 
     let proposedNow = null;
     if (!voided) {
@@ -853,13 +863,14 @@ export class Dkg {
         const need = abandonsNeeded(n, t);
         let proof = [];
         if (cur > 0) {
-          const by = pool.abandons.get(cur - 1);
-          proof = by && by.size >= need ? [...by.values()].slice(0, need).map((a) => ({ k: cur - 1, signer: a.signer, sig: a.sig })) : null;
+          const by = notEquivocating(cur - 1)([...(pool.abandons.get(cur - 1) || new Map()).entries()]);
+          proof = by.length >= need ? by.slice(0, need).map(([, a]) => ({ k: cur - 1, signer: a.signer, sig: a.sig })) : null;
         }
         const waitLate = late && cur === 0 && decoded.length < n && now < D + this.lateMs;
         // Q: every member whose dealing this node holds and verified - and that takes part (answered its GET /dkg-attempts now): a member
         // dead from D, or on code older than the attempts, is left out (ruling 2 + 4)
-        const q = decoded.filter((c) => members.has(toHex(c.from)) && answered.has(toHex(c.from)));
+        // a known equivocator never (ruling #4352 A4)
+        const q = decoded.filter((c) => members.has(toHex(c.from)) && answered.has(toHex(c.from)) && !equivocators.has(toHex(c.from)));
         if (proof && !waitLate && q.length >= t && q.some((c) => toHex(c.from) === meHex) && q.every((c) => c.commitments.length === t)) {
           const key = groupKeyOf(q, this.curve);
           if (key.ok) {
@@ -878,7 +889,9 @@ export class Dkg {
       let movesOn = true;
       if (newest !== undefined && newest >= cur && lastSigned >= 0 && lastSigned < newest) {
         const need = abandonsNeeded(n, t);
-        const held = () => abandonedBy([...(pool.abandons.get(lastSigned) || new Map()).values()], { epochId: epochIdBytes, k: lastSigned, members, verify }).size;
+        // ruling #4352 A2/A3: no equivocator's ABANDON (one that also holds a SIGN of that attempt counts for nothing)
+        const held = () => abandonedBy(notEquivocating(lastSigned)([...(pool.abandons.get(lastSigned) || new Map()).entries()]).map(([, a]) => a),
+          { epochId: epochIdBytes, k: lastSigned, members, verify }).size;
         if (held() < need) {
           const askThem = peers.length ? peers : ((this.peersDone.get(id) || {}).peers || []);
           const got = await Promise.allSettled(askThem.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}&abandon=${lastSigned}`)));
@@ -886,14 +899,23 @@ export class Dkg {
             try { if (a.status === 'fulfilled' && a.value.ok) await takeEach(decodeBundle(a.value.text()).messages.filter((m) => m.kind === 'abandon' && m.k === lastSigned)); } catch { /* asked again next run */ }
           }
         }
-        movesOn = held() >= need;
+        // ruling #4352 A3: moving on waits one further window after lastSigned's, and never while t SIGNs of it exist (that key formed)
+        const signsOfLast = (pool.signs.get(lastSigned) || new Map()).size;
+        movesOn = held() >= need && now >= D + attemptStartMs(lastSigned + 2, W) && signsOfLast < t;
       }
       if (newest !== undefined && newest >= cur && movesOn && !mine.sign.has(newest) && !mine.abandon.has(newest)
         && !this.round.hasDkgAttempt(epochIdBytes, 'abandon', newest) && lastSigned < newest) {
         const p = pool.proposals.get(newest);
         const qd = p.q.map((h) => toHex(h.dealer));
         const qc = decoded.filter((c) => qd.includes(toHex(c.from)));
-        const holdsAll = qd.includes(meHex) && p.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id)) && qc.length === qd.length
+        // ruling #4352 B3 (kanban #4090): signable only with its proposer's own SIGN of it - a proposer that proposes and does not sign has
+        // made no proposal; A4: no known equivocator in Q; A2: its proof without an equivocator's ABANDON. (B2 - Q must hold every member
+        // whose dealing this node held at D - waits: it needs B1's relayed dealings, which #4088 refuses unsigned; spec card asked)
+        const ps = (pool.signs.get(newest) || new Map()).get(toHex(p.proposer));
+        const proposerSigned = toHex(p.proposer) === meHex || (!!ps && toHex(ps.proposal) === toHex(p.digest));
+        const cleanQ = !qd.some((d) => equivocators.has(d));
+        const cleanProof = newest === 0 || p.abandons.filter((a) => !equivocated(toHex(a.signer), newest - 1)).length >= abandonsNeeded(n, t);
+        const holdsAll = proposerSigned && cleanQ && cleanProof && qd.includes(meHex) && p.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id)) && qc.length === qd.length
           && qc.every((c) => c.commitments.length === t);
         const key = holdsAll ? groupKeyOf(qc, this.curve) : null;
         if (key && key.ok && toHex(key.groupPublicKey) === toHex(p.claimPk)) {
@@ -935,7 +957,12 @@ export class Dkg {
     const signersOf = (pp) => {
       const qd = new Set(pp.q.map((h) => toHex(h.dealer)));
       const by = pool.signs.get(pp.k) || new Map();
-      return [...by.entries()].filter(([who, s]) => qd.has(who) && toHex(s.proposal) === toHex(pp.digest) && !equivocated(who, pp.k)).length;
+      // ruling #4352 A2: an equivocator's SIGN counts toward recognising the key that formed
+      return [...by.entries()].filter(([who, s]) => qd.has(who) && toHex(s.proposal) === toHex(pp.digest)).length;
+    };
+    const signsFor = (pp) => {
+      const qd = new Set(pp.q.map((h) => toHex(h.dealer)));
+      return [...(pool.signs.get(pp.k) || new Map()).entries()].filter(([who, s]) => qd.has(who) && toHex(s.proposal) === toHex(pp.digest)).map(([, s]) => s);
     };
     let formFrom = null;
     if (signedK !== undefined) {
@@ -979,6 +1006,8 @@ export class Dkg {
           if (!combined.ok) return combined;
           if (toHex(combined.groupPublicKey) !== toHex(p.claimPk)) return { ok: false, why: 'the combined key is not the one the proposal names' };
           this.keepAttempt(epochIdBytes, 'formed', formedK, JSON.stringify({ k: formedK, q: [...qd] }));
+          // ruling #4352 A1 (kanban #4113): the proposal and the t SIGNs it formed on are served for as long as the scope lives
+          this.keepAttempt(epochIdBytes, 'proof', formedK, JSON.stringify([encodeAttemptMessage(p), ...signsFor(p).map(encodeAttemptMessage)]));
           this.dropAttemptChecks(id);        // kanban #4067: a formed key is never run again
           this.mineKept.delete(id);
           this.round.putEpoch({
@@ -1059,6 +1088,10 @@ export class Dkg {
       if (r.kind !== 'proposal' && r.kind !== 'sign' && r.kind !== 'abandon') continue;
       try { const m = decodeAttemptMessage(r.text); messages.push(m); if (m.kind === 'proposal' && (!newest || m.k > newest.k)) newest = m; } catch { /* skipped */ }
     }
+    // ruling #4352 A1/A2 (kanban #4113): the formed key's proposal and t SIGNs, and every equivocation this node holds (both halves)
+    for (const prefix of ['proof', 'evid-'])
+      for (const r of this.round.dkgAttemptsOfKind(epochIdBytes, prefix))
+        try { for (const x of JSON.parse(r.text)) messages.push(decodeAttemptMessage(x)); } catch { /* skipped */ }
     let dealings = [];
     if (newest) {
       const named = new Set(newest.q.map((h) => toHex(h.dealer)));

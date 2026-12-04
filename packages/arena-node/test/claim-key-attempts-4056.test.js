@@ -211,19 +211,21 @@ async function liveCase(c) {
   await settle(c, { steps: 2, stepMs: 2000 });
 }
 
-test('the live case: four signed all 7, three never could - three ABANDON(0), attempt 1 names a smaller Q, all its members sign, key attested', async () => {
+test('the live case: four signed all 7, three never could - three ABANDON(0), a later attempt (one window after, #4352 A3) names a smaller Q, all its members sign, key attested', async () => {
   const c = committee();
   const R = c.byRank;
   await liveCase(c);
   for (const r of [0, 2, 3, 6]) assert.ok(c.rows(R[r]).some((x) => x.kind === 'sign' && x.k === 0), `rank ${r} signed attempt 0`);
   assert.equal(holders(c).length, 0, 'attempt 0 is stuck at 4 of 5');
-  c.clock.now += WINDOW;
+  // kanban #4113, ruling #4352 A3: the signers of attempt 0 move on only one window after attempt 0's - so attempt 2 at the earliest
+  c.clock.now += 2 * WINDOW;
   await settle(c, { steps: 3, stepMs: 1000 });
-  const { h } = oneKey(c, 5);
-  assert.deepEqual(h.map((x) => x.i).sort(), [R[1], R[2], R[3], R[4], R[5]].sort());
-  const p1 = decodeAttemptMessage(c.rows(R[1]).find((r) => r.kind === 'proposal').text);
-  assert.equal(p1.q.length, 5, 'Q_1: the dealings rank 1 held of the members that answer (rank 0 gone, rank 6\'s dealing never reached it)');
-  assert.ok(!p1.q.some((x) => toHex(x.dealer) === toHex(c.nodes[R[6]])));
+  // one key, held by every live member of its Q (kanban #4106: a Q member that did not sign keeps its share too)
+  const { h } = oneKey(c, holders(c).length);
+  assert.ok(h.length >= 5, `${h.length} hold the key`);
+  const fk = JSON.parse(c.rows(R[2]).find((r) => r.kind === 'formed').text).k;
+  const p1 = decodeAttemptMessage(c.rows(c.byRank[fk % 7]).find((r) => r.kind === 'proposal' && r.k === fk).text);
+  for (const x of h) assert.ok(p1.q.some((d) => toHex(d.dealer) === toHex(c.nodes[x.i])), 'every holder is in Q');
   assert.ok(proposalValid(p1, { epochId: c.epoch(), S: [...c.nodes].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1)), t: 5, verify }).ok);
   // and the client takes a key five of the committee attest (§23.1 step 0, bytes unchanged)
   const rid = rand(32); const claimPk = h[0].held.pool.groupPublicKey;
@@ -235,13 +237,13 @@ test('the live case: four signed all 7, three never could - three ABANDON(0), at
   // ranks 2 and 3 signed two attempts - with the proof that is no equivocation
   const S = [...c.nodes].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
   const s0 = decodeAttemptMessage(c.rows(R[2]).find((x) => x.kind === 'sign' && x.k === 0).text);
-  const s1 = decodeAttemptMessage(c.rows(R[2]).find((x) => x.kind === 'sign' && x.k === 1).text);
+  const s1 = decodeAttemptMessage(c.rows(R[2]).find((x) => x.kind === 'sign' && x.k === fk).text);
   const said = attemptEquivocation(s0, s1, { S, t: 5, verify, proposal: p1 });
   assert.equal(said.ok, false); assert.match(said.why, /no equivocation proof/);   // kanban #4083: two attempts signed prove nothing
-  console.log(`  FACTS: attempt 0 4 of 5 signed (ranks 0,2,3,6), ABANDON(0) by ranks 1,4,5; attempt 1 Q ${p1.q.length}, holders ${h.length}`);
+  console.log(`  FACTS: attempt 0 4 of 5 signed (ranks 0,2,3,6), ABANDON(0) by ranks 1,4,5; attempt ${fk} Q ${p1.q.length}, holders ${h.length}`);
 });
 
-test('a seat that signed ABANDON(0) and then signs attempt 0 is refused by its peers: its SIGN is not counted, and the pair is the proof', async () => {
+test('a seat that signed ABANDON(0) and then signs attempt 0: its ABANDON counts toward no proof, its SIGN toward the key (ruling #4352 A2), and the pair is the proof', async () => {
   const c = committee();
   const R = c.byRank;
   // as the live case, but rank 0 stays up: ranks 0, 2, 3, 6 sign attempt 0 (4 of 5); ranks 1, 4, 5 never reach the proposal
@@ -267,9 +269,9 @@ test('a seat that signed ABANDON(0) and then signs attempt 0 is refused by its p
   c.extra.set(R[1], [forged]);
   const r2 = await c.dkgs[R[2]].run(c.nodes, c.peersOf(R[2]), K5);
   console.log(`  FACTS: rank 2 after the forged SIGN(0): ${r2.ok ? 'a share' : r2.why}`);
-  assert.equal(r2.ok, false, 'the SIGN after ABANDON is not counted: attempt 0 stays at 4');
-  assert.match(r2.why, /attempt 0: 4 of the 7 members/);
-  assert.equal(holders(c).length, 0);
+  // kanban #4113, ruling #4352 A2: the SIGN counts toward key 0 (5 of 7), the ABANDON(0) counts toward no proof
+  assert.equal(r2.ok, true, `rank 2 forms key 0 with the fifth SIGN: ${r2.why}`);
+  assert.equal(r2.attempt, 0);
   const S = [...c.nodes].sort((a, b) => (toHex(a) < toHex(b) ? -1 : 1));
   const proof = attemptEquivocation(ab, forged, { S, t: 5, verify });
   assert.equal(proof.ok, true, proof.why);
