@@ -11395,7 +11395,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         prober: url.searchParams.get('prober'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig') });
       // A SIGNED ANSWER A CLIENT KEPT (§25B.7, kanban #3983): its body's hash against the round's manifest; a false one is a fraud proof
       if (req.method === 'POST' && url.pathname === '/served-report') {
-        let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch { return text(res, 400, 'that is not JSON'); }
+        let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }   // kanban #3536
         const got = takeServedReport(o);
         res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         return res.end(JSON.stringify(got.body));
