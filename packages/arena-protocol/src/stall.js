@@ -39,7 +39,8 @@ export { STALL_VERSION, STALL_NOTE_QUORUM, STALL_PROOF_ROUNDS, STALL_WINDOW_MS, 
 
 /**
  * WHEN THE RULE APPLIES: one height per network, named by the release after every seat of the network runs it (#1052); null is not named. Mainnet from
- * genesis. The round's census height decides, so a round below the point never leaves a stalled node out, on any seat of any release.
+ * genesis. A devnet runs on NETWORK_ID_REGTEST, which networkOf() resolves to 'regtest' (0); STALL_HEIGHT itself is kept frozen (#3929).
+ * The round's census height decides, so a round below the point never leaves a stalled node out, on any seat of any release.
  */
 export const STALL_HEIGHT = Object.freeze({
   mainnet: 0,
