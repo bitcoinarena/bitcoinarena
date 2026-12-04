@@ -156,7 +156,7 @@ export function fundingPaymentStep(row, ev) {
 // proposal is decided whole (feeProposalOutcome) against the fees in force before its activation; feesAt(height) answers the set
 // in force at a height - what a round of that census height settles with.
 export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedule = FUNDING_SCHEDULES.spec, log = () => {}, now = () => Date.now(),
-  voteChain = null, maxBlocksPerPass = 64, seasonedNodes = null, devKeysOf = null, pull = null, endTimeAt = null, bindHeightFor = null }) {
+  voteChain = null, maxBlocksPerPass = 64, seasonedNodes = null, devKeysOf = null, pull = null, endTimeAt = null, bindHeightFor = null, seatKeyOf = null }) {
   db.exec(FUNDING_SQL);
   // kanban #1749: the census is held to the hash of the block it was read at (a store from before has no column: added, rows without one)
   // kanban #2169 (a44-refute-63): only the rows of such a store are LEGACY - the one kind of census that may still take the first hash
@@ -682,7 +682,12 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
       const claimed = Number.isFinite(Number(heldAtMs)) && heldAtMs !== null ? Math.min(now(), Number(heldAtMs)) : now();
       const atMs = claimsOnly ? now() : claimed;
       const claim = () => { if (claimsOnly && heldAtMs !== null && (kind === 'signal' || kind === 'fee-approval')) {
-        const seat = String(from || '').slice(0, 512);
+        // A CLAIM IS ONE SEAT'S, BY ITS CENSUS KEY (kanban #4122, audit #4086): it was keyed by the URL it was pulled from, so a seat that announced a new
+        // address between decide passes (each pass pulls again while a seat is missing, up to PULL_WAIT_MS) was one more early holder per address - B grew
+        // past 2 L and a late signal counted at the seat it chose. `seatKeyOf(url)` names the census key whose advert or announced address the URL is;
+        // a URL it names no key for (a configured peer, an owner's source) is kept by its URL as before
+        let key = null; try { key = typeof seatKeyOf === 'function' && from ? seatKeyOf(String(from)) : null; } catch { key = null; }
+        const seat = String(key || from || '').slice(0, 512);
         db.prepare('INSERT INTO funding_held_claims (id, seat, at_ms) VALUES (?, ?, ?) ON CONFLICT (id, seat) DO UPDATE SET at_ms = MIN(at_ms, excluded.at_ms)').run(id, seat, claimed);
       } };
       if (db.prepare('SELECT 1 FROM funding_items WHERE id = ?').get(id)) {
