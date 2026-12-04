@@ -463,7 +463,11 @@ export function mergeSignedSeasonAccounts(answers, { seatsOf, verify } = {}) {
   const refused = new Set();                     // accountId|node|sig hex that did not verify
   for (const list of lists) {
     for (const raw of Array.isArray(list) ? list : []) {
-      const rid = String((raw && raw.roundId) || '').toLowerCase();
+      // ONE PEER'S ROUND THAT DOES NOT READ IS EXCLUDED BY NAME, NEVER A THROW (kanban #4227, audit #4138): a round whose gameId (or an entry's
+      // player, round key or outcome) was an object with its own toString threw a TypeError out of the whole merge - no weekly board badge for
+      // any hosted game, no payout freeze
+      try {
+      const rid = typeof (raw && raw.roundId) === 'string' ? raw.roundId.toLowerCase() : '';
       if (!HEX64.test(rid)) { excluded.push({ round: null, why: 'a round is named by its 32-byte id in hex' }); continue; }
       const k = seasonContractOf(raw);
       if (!k.ok) { excluded.push({ round: rid, why: k.why }); continue; }
@@ -488,6 +492,7 @@ export function mergeSignedSeasonAccounts(answers, { seatsOf, verify } = {}) {
         acc.sigs.set(node, toHex(sig));
       }
       accounts.set(aid, acc);
+      } catch (e) { excluded.push({ round: null, why: `a round that does not read: ${String(e && e.message || e).slice(0, 80)}` }); }
     }
   }
   const standing = new Map();                    // roundId -> [accountId] signed by enough of its seats
