@@ -16,7 +16,13 @@ const LONE = 'https://lone-seat.example';
 const ok = (b) => ({ ok: true, status: 200, headers: { get: () => '1000' }, arrayBuffer: async () => b.buffer.slice(0), text: async () => '' });
 const conflict = () => ({ ok: false, status: 409, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0), text: async () => 'no beacon read yet' });
 
-for (const [name, lone] of [['answers its own 32 bytes', async () => ok(BAD)], ['answers 409', async () => conflict()],
+// WITHOUT THE COMMITTEE'S KEYS (a caller that cannot verify) the #3351 host bar stays: a lone seat answering its own 32 bytes is a refusal by
+// name there, never another world; with keys the vote is by proven key (ruling #4395 2, the tests below) and the seed stands.
+test('wf1489 q90 seat-client #1: without keys a lone seat answering its own 32 bytes is a refusal by name, never its world', async () => {
+  const fetcher = async (url) => (String(url).startsWith(LONE) ? ok(BAD) : ok(GOOD));
+  await assert.rejects(fetchRandomness('ab'.repeat(32), [...HONEST, LONE], { fetcher, committee: 7 }), /named hosts/);
+});
+for (const [name, lone] of [['answers 409', async () => conflict()],
   ['does not answer', async () => { throw new Error('connect timeout'); }]]) {
   test(`wf1489 q90 seat-client #1: one committee seat on its own host that ${name} does not stop the world seed six seats agree on`, async () => {
     const fetcher = async (url) => (String(url).startsWith(LONE) ? lone() : ok(GOOD));
@@ -27,3 +33,49 @@ for (const [name, lone] of [['answers its own 32 bytes', async () => ok(BAD)], [
       `6 of 7 committee seats name the beacon, yet the read was refused: ${why}`);
   });
 }
+
+// ruling #4395 2 (kanban #4174): WITH THE COMMITTEE'S KEYS AND A VERIFY, THE VOTE COUNTS MEMBERS BY PROVEN KEY - no host bar.
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { taggedHash } from '../../arena-protocol/src/hash.js';
+const sk = (n) => new Uint8Array(32).fill(n);
+const SEATS = [...HONEST, LONE].map((url, i) => ({ url, sk: sk(i + 1), pk: Buffer.from(schnorr.getPublicKey(sk(i + 1))).toString('hex') }));
+const KEYS = SEATS.map((s) => s.pk);
+const verify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
+const identityOf = (seat, url) => {
+  const nonce = Uint8Array.from(Buffer.from(new URL(url).searchParams.get('nonce'), 'hex'));
+  const sig = schnorr.sign(taggedHash('ARENA/v1/NodeIdentityProof', nonce), seat.sk);
+  return { ok: true, status: 200, text: async () => JSON.stringify({ node: seat.pk, sig: Buffer.from(sig).toString('hex') }) };
+};
+const seatAt = (url) => SEATS.find((s) => String(url).startsWith(s.url + '/'));
+for (const [name, lone] of [['answers its own 32 bytes', async () => ok(BAD)], ['answers 409', async () => conflict()]]) {
+  test(`#4395 2: by proven key, a lone committee seat that ${name} is 1 of 7 and the six seats' beacon stands`, async () => {
+    const fetcher = async (url) => {
+      const s = seatAt(url);
+      if (String(url).includes('/identity?')) return identityOf(s, url);
+      return s.url === LONE ? lone() : ok(GOOD);
+    };
+    const got = await fetchRandomness('cd'.repeat(32), SEATS.map((s) => s.url), { fetcher, committee: 7, keys: KEYS, verify });
+    assert.ok(Buffer.from(got.randomness).equals(Buffer.from(GOOD)));
+    assert.equal(got.agreed, 6);
+  });
+}
+test('#4395 2: eight paths of one box that prove no committee key are no voters; the committee\'s value stands', async () => {
+  const BOX = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `https://box.example/p${n}`);
+  const fetcher = async (url) => {
+    if (String(url).startsWith('https://box.example')) return String(url).includes('/identity?') ? { ok: false, status: 404, text: async () => '' } : ok(BAD);
+    const s = seatAt(url);
+    if (String(url).includes('/identity?')) return identityOf(s, url);
+    return ok(GOOD);
+  };
+  const got = await fetchRandomness('ef'.repeat(32), [...SEATS.map((s) => s.url), ...BOX], { fetcher, committee: 7, keys: KEYS, verify });
+  assert.ok(Buffer.from(got.randomness).equals(Buffer.from(GOOD)));
+  assert.equal(got.agreed, 7);
+});
+test('#4395 2: four of seven members naming another value - no majority, refused by name', async () => {
+  const fetcher = async (url) => {
+    const s = seatAt(url);
+    if (String(url).includes('/identity?')) return identityOf(s, url);
+    return SEATS.indexOf(s) < 3 ? ok(GOOD) : SEATS.indexOf(s) < 5 ? ok(BAD) : conflict();
+  };
+  await assert.rejects(fetchRandomness('aa'.repeat(32), SEATS.map((s) => s.url), { fetcher, committee: 7, keys: KEYS, verify }), /committee members \(by proven key\)/);
+});
