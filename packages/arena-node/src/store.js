@@ -1167,6 +1167,14 @@ export function openStore(path = ':memory:') {
       seen_ms     INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS table_slash_proofs_round ON table_slash_proofs (round_id);
+    -- A FALSE CLIENT'S PROOF (§25B.7, protocol 41, kanban #3983): a node's signed /play or /asset answer whose body its manifest does not name; kept once by its id
+    CREATE TABLE IF NOT EXISTS client_slash_proofs (
+      proof_id    BLOB PRIMARY KEY,
+      round_id    BLOB NOT NULL,
+      node_pubkey BLOB NOT NULL,
+      bytes       BLOB NOT NULL,
+      seen_ms     INTEGER NOT NULL
+    );
 
     -- A NAMED CLAIM'S OFFENCE, FILED (§5A.3 rows (a), (b), protocol 27, kanban #1044 B1): one proof per named signer, row 1 (a), 2 (b) or 3 (a) at level 2.
     CREATE TABLE IF NOT EXISTS named_claim_proofs (
