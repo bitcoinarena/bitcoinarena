@@ -2522,6 +2522,15 @@ function encodeRoundContract(c) {
     w.bytes32(c.sourceRoundId);
     w.u8(SOURCE_ROUND_MARKER);
   }
+  // THE MARKET'S KIND (kanban #1425, ruling #1417 for the 2.0 line, spec §0A.7b): a market round names whether it is an order book or a pool, and
+  // its seats refuse the other type at the door - nothing inferred. 3 bytes, its marker, the kind (1 book, 2 pool), its marker again; after the
+  // source round and before a question; only when named and only from protocol 40. A market that names none keeps the certified-batch rule (#3948).
+  if (c.marketKind !== undefined && c.marketKind !== null) {
+    if (!(version >= TWO_ZERO_VERSION)) throw new Error(`a round names its market kind from protocol version ${TWO_ZERO_VERSION} on`);
+    const k = MARKET_KIND_BYTE[c.marketKind];
+    if (!k) throw new Error('a market round\'s kind is "book" or "pool"');
+    w.u8(MARKET_KIND_MARKER); w.u8(k); w.u8(MARKET_KIND_MARKER);
+  }
   // THE ROUND'S OWN QUESTION (feature 5): on a round of an event-market template (manifest.js `template`) the
   // question, its 2 to 16 outcome labels and its resolution time - the market's terms a round, not its manifest, names, so
   // anyone opens a question by publishing one round of the template. LAST OF ALL, after its own marker, and only when named,
@@ -2551,12 +2560,35 @@ function encodeRoundContract(c) {
     }
     w.u16(w.len - start + 3);
     w.u8(EVENT_MARKER);
-    return w.finish();
+    return kindReadsBack(w.finish(), c);
   }
   // A CONTRACT THAT ASKS NO QUESTION NEVER READS AS ONE: its last bytes (a creator key is any 32) could end like a question's
   // tail by chance, and its decoding would then be another round than the one written - refused here, never misread there
   const out = w.finish();
   if (out[out.length - 1] === EVENT_MARKER && contractEventTail(out, out.length - contractTailStart(out))) throw new Error('these contract bytes would read back as a round that asks its own question: name another creator key');
+  return kindReadsBack(out, c);
+}
+
+/** The byte around a market round's kind (kanban #1425), and the kind's byte. */
+const MARKET_KIND_MARKER = 0xc5;
+const MARKET_KIND_BYTE = Object.freeze({ book: 1, pool: 2 });
+const MARKET_KIND_OF = Object.freeze({ 1: 'book', 2: 'pool' });
+/** Where a contract's market kind stands before `tailEnd` (its question's start, or the end), or -1: only from 40, only as its 3 bytes. */
+function marketKindAt(b, tailEnd, left, version) {
+  return version >= TWO_ZERO_VERSION && left >= 3 && b[tailEnd - 1] === MARKET_KIND_MARKER && b[tailEnd - 3] === MARKET_KIND_MARKER && MARKET_KIND_OF[b[tailEnd - 2]] ? tailEnd - 3 : -1;
+}
+/** A contract whose bytes would read back with another kind than it names (a key ending like the kind's 3 bytes) is refused, never misread. */
+function kindReadsBack(out, c) {
+  const v = Number(c.protocolVersion === undefined || c.protocolVersion === null ? PROTOCOL_VERSION : c.protocolVersion);
+  if (!(v >= TWO_ZERO_VERSION)) return out;
+  let back;
+  try { back = decodeRoundContract(out).marketKind; } catch (e) {
+    // bytes naming no kind that end like one would be read as one and then fail: refused here, by name
+    if ((c.marketKind || null) === null && out.length >= 3 && out[out.length - 1] === MARKET_KIND_MARKER && out[out.length - 3] === MARKET_KIND_MARKER && MARKET_KIND_OF[out[out.length - 2]])
+      throw new Error('these contract bytes would read back with another market kind than they name: name another creator key or source');
+    return out;                                                // what else it is, its own checks say
+  }
+  if ((back || null) !== (c.marketKind || null)) throw new Error('these contract bytes would read back with another market kind than they name: name another creator key or source');
   return out;
 }
 
@@ -2610,7 +2642,9 @@ function contractTailStart(bytes) {
 }
 // The tail lengths a contract may end with before its question: the deadline (4), the series (36), both (40), the rules (148)
 // and the creator key (33) - 16 lengths, each unique, which decodeRoundContract reads apart.
-const contractTailFits = (n) => [0, 4, 36, 40].some((b) => n === b || n === b + RULES_BYTES || n === b + 33 || n === b + RULES_BYTES + 33);
+const contractTailFitsBare = (n) => [0, 4, 36, 40].some((b) => n === b || n === b + RULES_BYTES || n === b + 33 || n === b + RULES_BYTES + 33);
+// ... and the same with a market's kind (3 bytes, kanban #1425) before the question, or a source round and the kind
+const contractTailFits = (n) => contractTailFitsBare(n) || contractTailFitsBare(n - 3) || contractTailFitsBare(n - 3 - SOURCE_ROUND_BYTES);
 /**
  * THE QUESTION AT THE END OF A CONTRACT'S `left` TRAILING BYTES, or null: its closing marker last, its length before that
  * pointing at its opening marker, its body read whole, and what stands before it one of the tails a contract without a
@@ -2721,8 +2755,11 @@ function decodeRoundContract(bytes) {
   let left = r.b.length - r.at;
   // THE ROUND'S OWN QUESTION, last of all when named (feature 5): read from the end by its closing marker and length
   const asked = contractEventTail(r.b, left);
-  const tailEnd = asked ? r.b.length - asked.size : r.b.length;
+  let tailEnd = asked ? r.b.length - asked.size : r.b.length;
   if (asked) left -= asked.size;
+  // THE MARKET'S KIND (kanban #1425), just before the question: 3 bytes, from 40 only
+  const kindAt = marketKindAt(r.b, tailEnd, left, c.protocolVersion);
+  if (kindAt >= 0) { c.marketKind = MARKET_KIND_OF[r.b[kindAt + 1]]; left -= 3; tailEnd = kindAt; }
   // THE SOURCE ROUND OF A MARKET ON A GAME (feature 6), before the question: 34 bytes between two markers, looked for
   // ONLY on a contract of version 6 or later - a contract below 6 is read exactly as before - and only when what stands before
   // it is one of the tails a contract may end with (no tail of those 16 lengths is another one plus 34)
@@ -2774,6 +2811,7 @@ function decodeRoundContract(bytes) {
     if (c.sourceRoundId.every((b) => b === 0)) throw new Error('a market on a game names its source round by a 32-byte round id');
     if (c.seriesId !== undefined) throw new Error('a market on a game is no round of a series');
   }
+  if (kindAt >= 0) r.bytes(3);                                // read above
   if (asked) {
     r.bytes(asked.size);                                      // read whole by contractEventTail
     c.event = asked.event;
@@ -47824,6 +47862,17 @@ function scalarPayoutTable({ entries, value, bounds }) {
 
 
 
+/**
+ * ONE CUT FOR EVERY SEAT (kanban #4114, ruling #4404, version 40): a market's objection window was each seat's own firstMs + W (when IT
+ * received the first standing attestation), so a contradiction posted between two seats' window ends left one seat VOID and the other FINAL,
+ * both terminal - no settlement and no return door. From version 40 a market with terms closes its window at the same instant everywhere:
+ * its resolve time (entry close + resolveAfterCloseMs, its signed terms) + W. A contradiction counts when a settlement seat took it before
+ * that cut; no seat persists FINAL before the cut + MARKET_CUT_GRACE_MS, and inside the grace a contradiction handed on counts when
+ * faulty + 1 settlement peers prove (their DISPUTED with disputedAtMs) they took it before the cut. Below 40, and with no terms: as before.
+ */
+const MARKET_CUT_GRACE_MS = 60000;
+const marketCutOf = (contract, terms) => (contract && terms && Number(contract.protocolVersion) >= TWO_ZERO_VERSION
+  ? marketTimes({ entryCloseMs: contract.entryCloseMs, terms }).resolveAtMs + BigInt(contract.objectionWindowMs) : null);
 
 
 const OUTCOME_SIGNATURE_BYTES = 64;
@@ -48134,10 +48183,11 @@ const saidOf = (a) => (typeof a.value === 'bigint' ? `value ${a.value}` : `outco
 // Value attestations only (scalar markets); an index market, a market on a game and every round below 33 are read byte for byte as before.
 // THE SAME EVIDENCE AS A DISPUTE: only what came before the deadline and inside the objection window the first value attestation opened (its
 // receivedMs + windowMs) - an equivocation handed in later is evidence only, as a contradiction after the window is (transitionOver).
-function withoutEquivocators(held, { attestThreshold, deadlineMs = null, windowMs = null }) {
+function withoutEquivocators(held, { attestThreshold, deadlineMs = null, windowMs = null, cutMs = null }) {
   const D = deadlineMs === null || deadlineMs === undefined ? Infinity : Number(deadlineMs);
   const firstAt = Math.min(...held.filter((h) => typeof h.value === 'bigint' && Number(h.receivedMs) < D).map((h) => Number(h.receivedMs)));
-  const cut = windowMs === null || windowMs === undefined || !Number.isFinite(firstAt) ? D : Math.min(D, firstAt + Number(windowMs));
+  const cut = cutMs !== null && cutMs !== undefined ? Math.min(D, Number(cutMs))   // kanban #4114: the common cut at 40
+    : windowMs === null || windowMs === undefined || !Number.isFinite(firstAt) ? D : Math.min(D, firstAt + Number(windowMs));
   const valuesOf = new Map();
   for (const h of held) {
     if (typeof h.value !== 'bigint' || Number(h.receivedMs) >= cut) continue;
@@ -48158,24 +48208,25 @@ function withoutEquivocators(held, { attestThreshold, deadlineMs = null, windowM
   return { held: kept, equivocators };
 }
 
-function marketTransition(prev, held, { deadlineMs = null, windowMs, nowMs, voids = [], protocolVersion = null, attestThreshold = null }) {
+function marketTransition(prev, held, { deadlineMs = null, windowMs, nowMs, voids = [], protocolVersion = null, attestThreshold = null, cutMs = null, graceMs = MARKET_CUT_GRACE_MS }) {
   if (prev && marketTerminal(prev.state)) return prev;
   const D = deadlineMs === null || deadlineMs === undefined ? Infinity : Number(deadlineMs);
   const W = Number(windowMs), now = Number(nowMs);
   // FROM 33: no equivocator's signature counts toward a scalar value (withoutEquivocators, kanban #3260)
   let equivocators = [];
   if (runsDisjointRules(protocolVersion) && Number.isInteger(Number(attestThreshold)) && Number(attestThreshold) > 0 && held.some((h) => typeof h.value === 'bigint')) {
-    const w = withoutEquivocators(held, { attestThreshold, deadlineMs, windowMs });
+    const w = withoutEquivocators(held, { attestThreshold, deadlineMs, windowMs, cutMs });
     held = w.held; equivocators = w.equivocators;
     // an ATTESTED value read before an equivocator was known stands only while an attestation of it still stands without one (the seat's
     // persisted ATTESTED row then goes back to OPEN: round.js casMarketState; FINAL and VOID stay terminal)
     if (equivocators.length && prev && prev.state === MARKET_STATE.ATTESTED && typeof prev.value === 'bigint' && !held.some((h) => typeof h.value === 'bigint' && h.value === prev.value)) prev = null;
   }
   const flagged = (x) => (equivocators.length ? { ...x, equivocators } : x);
-  return flagged(transitionOver(prev, held, { D, W, now, voids }));
+  const C = cutMs === null || cutMs === undefined ? null : Number(cutMs);
+  return flagged(transitionOver(prev, held, { D, W, now, voids, C, G: Number(graceMs) }));
 }
 
-function transitionOver(prev, held, { D, W, now, voids }) {
+function transitionOver(prev, held, { D, W, now, voids, C = null, G = 0 }) {
   const events = [...voids.map((v) => ({ at: Number(v.receivedMs), void: v })), ...held.map((h) => ({ at: Number(h.receivedMs), h }))]
     .filter((e) => e.at < D).sort((x, y) => x.at - y.at || (x.void ? -1 : 0) - (y.void ? -1 : 0));
   let s = prev && prev.state === MARKET_STATE.ATTESTED ? { ...prev } : { state: MARKET_STATE.OPEN };
@@ -48183,7 +48234,7 @@ function transitionOver(prev, held, { D, W, now, voids }) {
     if (s.state === MARKET_STATE.OPEN) {
       if (e.void) return { state: MARKET_STATE.VOID, atMs: e.at, reason: 'game', why: e.void.why || 'its source round\'s result refunds this market: every stake goes back' };
       s = { state: MARKET_STATE.ATTESTED, ...(typeof e.h.value === 'bigint' ? { value: e.h.value } : { outcome: e.h.outcome }),
-        observedAtMs: e.h.observedAtMs !== undefined ? BigInt(e.h.observedAtMs) : undefined, firstMs: e.at, finalAtMs: e.at + W };
+        observedAtMs: e.h.observedAtMs !== undefined ? BigInt(e.h.observedAtMs) : undefined, firstMs: e.at, finalAtMs: C !== null ? C : e.at + W };   // kanban #4114: the common cut
       continue;
     }
     if (e.at >= s.finalAtMs) break;                          // after the window: evidence only, and so is all that follows
@@ -48195,7 +48246,8 @@ function transitionOver(prev, held, { D, W, now, voids }) {
         why: `the attestors contradicted themselves: two standing attestations name ${said.join(' and ')}: the pair is proof the attestors contradicted themselves, and the round settles on neither` };
     }
   }
-  if (s.state === MARKET_STATE.ATTESTED && now >= s.finalAtMs) return { ...s, state: MARKET_STATE.FINAL, atMs: s.finalAtMs };
+  // kanban #4114: at the common cut FINAL waits out the grace, in which a contradiction peers prove taken before the cut still counts
+  if (s.state === MARKET_STATE.ATTESTED && now >= s.finalAtMs + (C !== null ? G : 0)) return { ...s, state: MARKET_STATE.FINAL, atMs: s.finalAtMs };
   if (s.state === MARKET_STATE.OPEN && now >= D)
     return { state: MARKET_STATE.VOID, atMs: D, reason: 'deadline', why: `no outcome was attested by the market's deadline ${new Date(D).toISOString()}: every stake goes back` };
   return s;
