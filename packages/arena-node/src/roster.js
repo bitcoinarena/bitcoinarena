@@ -22,6 +22,7 @@ import { presignedBond, roundPresigPlan } from '../../arena-protocol/src/slash-p
 import { standingKeysName } from '../../arena-protocol/src/census-key.js';
 import { dropsAbsent, withoutAbsent, absenceWithinCap, presenceWindow, censusTimeMs, ABSENT_WHY } from '../../arena-protocol/src/presence.js';
 import { stallsOut, STALLED_WHY } from '../../arena-protocol/src/stall.js';
+import { runsHostingRule, governingHostingRoot, withHostingStanding, hostingDayOf, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
 import { selectCommittee, drawCommittee, drawPanels, slotsForRole, drawAttestors } from '../../arena-protocol/src/sortition.js';
 import { drawHeartbeat, hasHeartbeats, heartbeatCloseMs } from '../../arena-protocol/src/heartbeat.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
@@ -267,7 +268,30 @@ export async function warmCensusView(view, network, { sliceMs = 15 } = {}) {
   } catch { /* read by the census itself */ }
 }
 
-export function censusOfView(view, contract, { network = networkOf(contract.networkId), readFrom = view, standingKeys = null } = {}) {
+/**
+ * FROM PROTOCOL 41 ONLY NODES WITH HOSTING STANDING (§25B.6, kanban #3982): the census of a round of 41 is the chain census less every output of a node
+ * the governing hosting root's bundle does not prove standing for (hosting-standing.js; the root: the newest duty posting's marker at or below the
+ * census height, at most 3 days old). `hosting` { verdict(rootHex), dayMs } - the seat's hosting book. A root not judged yet: the census is not yet
+ * (pending); a root refused here: it governs nothing. No root in force, or below 41: the census as before.
+ */
+export function hostingCensus(census, view, contract, hosting) {
+  if (!census || !census.ok || !hosting || typeof hosting.verdict !== 'function' || !runsHostingRule(contract.protocolVersion)) return census;
+  const t = censusTimeMs(view, Number(contract.censusHeight));
+  const gov = governingHostingRoot(view, Number(contract.censusHeight), { censusDay: t === null ? null : hostingDayOf(Number(t), hosting.dayMs || HOSTING_DAY_MS) });
+  if (!gov) return census;
+  const v = hosting.verdict(gov.root);
+  if (v && v.notYet) return { ok: false, pending: true, notYet: true, why: `the hosting root ${gov.root.slice(0, 16)} of day ${gov.day} that governs this census is not judged here yet` };
+  if (!v || !v.ok) return census;
+  const keptEntries = withHostingStanding(census.entries, v.standing);
+  if (keptEntries.length === census.entries.length) return { ...census, hosting: { root: gov.root, day: gov.day, height: gov.height } };
+  const kept = censusRootOf(keptEntries, { censusHeight: Number(contract.censusHeight), censusConfirmations: Number(contract.censusConfirmations ?? 1) });
+  const out = new Set(census.entries.filter((e) => !v.standing.has(toHex(e.pubkey))).map((e) => toHex(e.pubkey)));
+  return { ...census, entries: kept.entries, leaves: kept.leaves, root: kept.root, hosting: { root: gov.root, day: gov.day, height: gov.height, without: [...out].sort() },
+    excluded: [...(census.excluded || []), ...census.entries.filter((e) => out.has(toHex(e.pubkey))).map((e) => ({ ...e, step: 'hosting', why: `no hosting standing on day ${gov.day} (§25B.6)` }))] };
+}
+
+export function censusOfView(view, contract, { network = networkOf(contract.networkId), readFrom = view, standingKeys = null, hosting = null } = {}) {
+  if (hosting) return hostingCensus(censusOfView(view, contract, { network, readFrom, standingKeys }), view, contract, hosting);
   // THE VIEW'S TRANSACTIONS BY TXID, ONCE PER VIEW (2026-10-03, measured: a restarted seat held its loop 3-8 s per
   // assignment - every series' census parsed every transaction of the same ~2,080-block view again). Kept with the view
   // object itself, so a new view is indexed afresh and an old one is let go with it.
@@ -354,8 +378,10 @@ export function censusEvidenceOf(census, view) {
 }
 
 export class Roster {
-  constructor(round, { chainFor = NO_CHAIN_VIEW, randomnessFor = NO_BEACON, seatedFor = null, absence = null, standingKeys = null, tweakPoint = null } = {}) {
+  constructor(round, { chainFor = NO_CHAIN_VIEW, randomnessFor = NO_BEACON, seatedFor = null, absence = null, standingKeys = null, tweakPoint = null, hosting = null } = {}) {
     this.round = round;
+    // HOSTING STANDING (§25B.6, protocol 41, kanban #3982): the seat's hosting book ({ verdict(rootHex), dayMs }); a round of 41's census holds only nodes with standing
+    this.hosting = hosting;
     this.tweakPoint = tweakPoint;     // the curve a hold output is built with (slash-presig.js)
     // THE CENSUS KEYS THIS NODE'S CHAIN SCAN FOUND (5A.3B, kanban #972): a function, as the list grows. A census is a function of them too, so they name its caches.
     this.standingKeys = standingKeys;
@@ -765,7 +791,7 @@ export class Roster {
     const readFrom = isOldTestnet4Id(contract.networkId) && contract.seriesId instanceof Uint8Array && isOldTestnet4Series(contract.seriesId)
       && view.firstHeight < OLD_TESTNET4_SERIES_CENSUS_FROM
       ? { firstHeight: OLD_TESTNET4_SERIES_CENSUS_FROM, blocks: view.blocks.slice(OLD_TESTNET4_SERIES_CENSUS_FROM - view.firstHeight) } : view;
-    let census = censusOfView(view, contract, { network, readFrom, standingKeys });
+    let census = censusOfView(view, contract, { network, readFrom, standingKeys, hosting: this.hosting });
     if (!census.ok) return census;
 
     // AND IT HAS TO BE THIS ROUND'S CENSUS - when it is being asked for as this round's.

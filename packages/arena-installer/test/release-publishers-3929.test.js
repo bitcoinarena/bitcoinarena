@@ -273,5 +273,8 @@ test('#3929 with 60 % of the bonded capital listing a version the poster does no
   const g = await gridProtocolOf({ templateVersion: TWO_ZERO_VERSION, required: 0, floor: null, drawableAt: async () => ({ ok: true }), capitalAt: async (v) => capitalListing(entries, v) });
   assert.notEqual(g.version, TWO_ZERO_VERSION); assert.match(g.why, /60 %/);
   const all = [{ bondSats: 85n, advert: { protocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS] } }, { bondSats: 15n, advert: { protocolVersions: advertisedVersions('37') } }];
-  assert.equal((await gridProtocolOf({ templateVersion: TWO_ZERO_VERSION, required: 0, floor: null, drawableAt: async () => ({ ok: true }), capitalAt: async (v) => capitalListing(all, v) })).version, TWO_ZERO_VERSION);
+  // kanban #3982: nodes listing everything this build speaks list 41 too, and a 40 day is written at 41 on the same 80 %
+  assert.equal((await gridProtocolOf({ templateVersion: TWO_ZERO_VERSION, required: 0, floor: null, drawableAt: async () => ({ ok: true }), capitalAt: async (v) => capitalListing(all, v) })).version, TWO_ZERO_VERSION + 1);
+  const upTo40 = [{ bondSats: 85n, advert: { protocolVersions: advertisedVersions('40') } }, { bondSats: 15n, advert: { protocolVersions: advertisedVersions('37') } }];
+  assert.equal((await gridProtocolOf({ templateVersion: TWO_ZERO_VERSION, required: 0, floor: null, drawableAt: async () => ({ ok: true }), capitalAt: async (v) => capitalListing(upTo40, v) })).version, TWO_ZERO_VERSION);
 });
