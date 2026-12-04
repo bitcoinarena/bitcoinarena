@@ -1589,7 +1589,7 @@ export class Round {
    * the core, and that is deliberate - a daemon that recomputed the state
    * would be a second simulator, and then two of them could disagree.
    */
-  checkpoint(bytes) {
+  checkpoint(bytes, { live = false } = {}) {   // `live` (kanban #4275): the player's own /play frame - only its lag refusal is remembered
     // The wire record is the checkpoint and then the 64 bytes that sign its
     // id. A message of any other length is refused before anything is parsed,
     // which is also what refuses an unsigned mark: there is no shorter form
@@ -1831,8 +1831,10 @@ export class Round {
         const since = BigInt(this.now()) - rcNow.startTimeMs;
         const behind = since > 0n ? Number(ticksForMs(since).ticks) - c.tick : 0;
         const bound = MARK_LAG_TICKS + startDeadlineOf(rcNow);
-        if (behind > bound)
+        if (behind > bound) {
+          if (live) this.#noteLagRefused(id, c.roundId);
           throw new Error(`the mark at tick ${c.tick} is ${behind} ticks behind the round's clock (more than ${MARK_LAG_TICKS} + the start deadline, ${bound}): not receipted here`);
+        }
       }
     } else if (round.state === OPEN && head.tick !== null) {
       const now = BigInt(this.now());
@@ -1857,9 +1859,15 @@ export class Round {
         }
       }
       const behind = Math.max(...clocks.filter((b) => b !== null), -Infinity);
-      if (behind > MARK_LAG_TICKS)
+      if (behind > MARK_LAG_TICKS) {
+        if (live) this.#noteLagRefused(id, c.roundId);
         throw new Error(`the mark at tick ${c.tick} is ${behind} ticks behind this seat's clock for the run (more than ${MARK_LAG_TICKS}): not receipted here`);
+      }
     }
+    // A MARK REFUSED HERE FOR LAG IS NEVER TAKEN LATER (kanban #4275, audit #4138): after the close the lag check does not run, so the
+    // held-back final mark a colluding seat alone receipted - the run's tail played long behind the round clock, with attested prices
+    // known - was taken here at the close (#peerFinalMark, #3213) and signed. A mark this seat refused live stays refused
+    if (this.lagRefused(id)) throw new Error('this signer node refused that mark for lag while the round was open: it is not taken after the close');
 
     this.db.prepare(
       'INSERT INTO checkpoints (round_id, entry_id, tick, checkpoint_id, bytes, received_ms) '
@@ -3835,6 +3843,13 @@ export class Round {
     return r && r.t !== null ? r.t + 1 : 0;
   }
 
+  /** kanban #4275: did this seat refuse this mark for lag while its round was open? */
+  lagRefused(checkpointIdBytes) {
+    try { return !!this.db.prepare('SELECT 1 k FROM lag_refused_marks WHERE checkpoint_id = ?').get(Buffer.from(checkpointIdBytes)); } catch { return false; }
+  }
+  #noteLagRefused(checkpointIdBytes, roundIdBytes) {
+    try { this.db.prepare('INSERT OR IGNORE INTO lag_refused_marks (checkpoint_id, round_id, refused_ms) VALUES (?, ?, ?)').run(Buffer.from(checkpointIdBytes), Buffer.from(roundIdBytes), Number(this.now())); } catch { /* a note, never a refusal of its own */ }
+  }
   holdsMark(checkpointIdBytes) {
     return !!this.db.prepare('SELECT 1 k FROM checkpoints WHERE checkpoint_id = ?').get(checkpointIdBytes);
   }
