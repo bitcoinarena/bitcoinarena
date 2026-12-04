@@ -13919,6 +13919,116 @@ function committeeFromChain({ contract, roundId, headers, firstHeight, evidence,
     checkedCensus: { root: census.root, entries: census.entries } };
 }
 
+// ---- arena-protocol/src/census-median.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// SELF-BINDING SCALARS: A MEDIAN, NOT A BALLOT (§27A.2). "Every node declares its preferred value for each qualifying scalar
+// in its NodeAdvertisement. The value in force for a round is the bond-weighted median over the census at census_height ... There is no
+// proposal, no voting period, no quorum, no tally" - a pure function of chain state. Qualifying: bond_min and proposal_deposit_sats
+// ("declaring it must bind the declarer"); node_fee_bps is not one (§27A.7).
+
+const DECLARED_SCALARS = Object.freeze(['bondMinSats', 'proposalDepositSats']);
+/**
+ * THE BOND_MIN A NODE THAT DECLARES NOTHING COUNTS AT (kanban #2686, protocol 30), per network: 50 000 sat - what testnet4's rounds name
+ * and every seat's census floor reads (main.js, ARENA_LOWEST_BOND_MIN_SATS unset). A protocol value, never a seat's setting.
+ */
+const BOND_MIN_DEFAULT_SATS = Object.freeze({ regtest: 50000n, testnet4: 50000n, mainnet: 50000n });
+const bondMinDefaultSats = (network) => (Object.prototype.hasOwnProperty.call(BOND_MIN_DEFAULT_SATS, network) ? BOND_MIN_DEFAULT_SATS[network] : BOND_MIN_DEFAULT_SATS.mainnet);
+
+/**
+ * THE BOND-WEIGHTED MEDIAN of `field` over census entries ({ bondSats, advert: { declares } }): the declared values sorted, each weighted
+ * by its node's bond, the first whose cumulative weight reaches half the total. Nodes declaring nothing do not count. null with none.
+ */
+// `undeclared` (kanban #2686, protocol 30): the value a node that declares nothing counts at - its whole bond weighs, so no minority of
+// the weight moves the median alone. Not given: such a node does not count (the rule below protocol 30, byte for byte).
+function bondWeightedMedian(entries, field, { undeclared = null } = {}) {
+  if (!DECLARED_SCALARS.includes(field)) throw new Error(`${field} is not a self-binding scalar (§27A.2)`);
+  const declared = (e) => e && e.advert && e.advert.declares && typeof e.advert.declares[field] === 'bigint';
+  const xs = (entries || []).filter((e) => e && BigInt(e.bondSats || 0n) > 0n && (declared(e) || typeof undeclared === 'bigint'))
+    .map((e) => ({ v: declared(e) ? e.advert.declares[field] : undeclared, w: BigInt(e.bondSats) })).sort((a, b) => (a.v < b.v ? -1 : a.v > b.v ? 1 : 0));
+  if (!xs.length) return null;
+  const total = xs.reduce((t, x) => t + x.w, 0n);
+  let run = 0n;
+  for (const x of xs) { run += x.w; if (run * 2n >= total) return x.v; }
+  return xs[xs.length - 1].v;
+}
+
+// ---- arena-protocol/src/version-in-force.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// THE VERSION IN FORCE AT A CENSUS HEIGHT, AND THE FLOOR IT SETS FOR A NEW ROUND (kanban #4189, spec ruling #4393 comment 12726, #3921).
+//
+// 1. The version in force at a census height is the highest protocol version whose nodes - those listing it in their bonded advertisement -
+//    meet the census minimum of every role the draw needs (game, settlement) and hold at least 80 % of the census's bonded capital.
+//    Read off one census, the same at every seat; nothing in it is the round's own (no bond_min, no role floor a creator writes): a key
+//    counts at the network's default bond_min, the census minimum is the network's genesis census_min_nodes.
+// 2. A NEW round (one a seat does not hold yet) is taken only if it names that version or a higher one the seat speaks.
+// 4. A round of a series or grid published at an older version keeps it while its census height is less than SERIES_RUN_OUT_BLOCKS after
+//    the height a newer version came into force: equivalently, while the version in force SERIES_RUN_OUT_BLOCKS before its census height
+//    is not above the version it names.
+// A door rule, no protocol version and no height of its own.
+
+
+
+
+const IN_FORCE_CAPITAL_BPS = 8000n;
+const IN_FORCE_ROLES = Object.freeze(['game', 'settlement']);
+const SERIES_RUN_OUT_BLOCKS = 1008;
+
+const keyOf = (e) => {
+  const k = e && (e.pubkey || (e.advert && e.advert.nodePubkey));
+  return k instanceof Uint8Array ? toHex(k) : (typeof k === 'string' ? k.toLowerCase() : null);
+};
+
+/**
+ * THE VERSION IN FORCE: `entries` the census at one height read at a version every serving node speaks (each with pubkey, bondSats, roles,
+ * advert.protocolVersions - the newest advertisement's), `network` its name, `versions` the versions to ask (the seat's own).
+ * -> { version: number | null, why } - null when no version meets both parts (then there is no floor).
+ */
+function versionInForce(entries, { network, versions }) {
+  const g = genesisFor(network);
+  const minimum = g && Number.isInteger(g.censusMinNodes) && g.censusMinNodes > 0 ? g.censusMinNodes : null;
+  if (minimum === null) return { version: null, why: `${network} names no census minimum` };
+  const floor = bondMinDefaultSats(network);
+  // one row per node key: its bonds summed, its roles and listed versions joined
+  const nodes = new Map();
+  for (const e of entries || []) {
+    const k = keyOf(e);
+    if (!k) continue;
+    const n = nodes.get(k) || { bond: 0n, roles: new Set(), versions: new Set() };
+    try { n.bond += BigInt((e && e.bondSats) || 0); } catch { /* an unreadable amount counts nothing */ }
+    for (const r of (e && e.roles) || []) n.roles.add(r);
+    for (const v of (e && e.advert && e.advert.protocolVersions) || e.protocolVersions || []) n.versions.add(Number(v));
+    nodes.set(k, n);
+  }
+  let all = 0n;
+  for (const n of nodes.values()) all += n.bond;
+  if (all <= 0n) return { version: null, why: 'that census holds no bonded capital' };
+  const tried = [];
+  for (const v of [...new Set(versions || [])].map(Number).filter(Number.isInteger).sort((a, b) => b - a)) {
+    const listing = [...nodes.values()].filter((n) => n.versions.has(v));
+    const short = IN_FORCE_ROLES.map((r) => [r, listing.filter((n) => n.roles.has(r) && n.bond >= floor).length]).filter(([, have]) => have < minimum);
+    let held = 0n;
+    for (const n of listing) held += n.bond;
+    const bps = (held * 10000n) / all;
+    if (!short.length && bps >= IN_FORCE_CAPITAL_BPS) return { version: v, bps: Number(bps), why: null };
+    tried.push(`${v}: ${short.length ? short.map(([r, have]) => `${have} ${r} node(s) of ${minimum}`).join(', ') : ''}${short.length && bps < IN_FORCE_CAPITAL_BPS ? ', ' : ''}${bps < IN_FORCE_CAPITAL_BPS ? `${Number(bps) / 100} % of the capital` : ''}`);
+  }
+  return { version: null, why: `no version is in force (${tried.join('; ') || 'none asked'})` };
+}
+
+/**
+ * MAY A SEAT TAKE THIS NEW ROUND AT THE VERSION IT IS WRITTEN AT: `written` the contract's protocolVersion, `inForce` the version in force at
+ * its census height (null: no floor), and for a round of a series or grid `inForceBefore` the version in force SERIES_RUN_OUT_BLOCKS before
+ * its census height (undefined/null: not known, no run-out). -> null when taken, else the refusal's words.
+ */
+function writtenVersionRefusal({ written, inForce, series = false, inForceBefore = null }) {
+  const v = Number(written);
+  if (!Number.isInteger(inForce) || v >= inForce) return null;
+  if (series && Number.isInteger(inForceBefore) && inForceBefore <= v) return null;   // published before a newer version came in: still running out
+  return `round written at version ${v}, the version in force at its census height is ${inForce}`
+    + (series ? ` (a series published at an older version runs out within ${SERIES_RUN_OUT_BLOCKS} blocks of a newer one coming into force)` : '');
+}
+
 // ---- arena-client/src/explorer-check.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -14855,6 +14965,7 @@ function seatVoice(answers, keyOf) {
 
 
 
+
 // A SEAT'S ANSWER IS READ UP TO A BOUND (kanban #2740, #1489 r6-census-1): GET /census, /committee and /seating were read whole (json, arrayBuffer,
 // text), bounded only by READ_MS - one seat streaming 64 MiB of whitespace made the tab hold all of it before the honest providers were asked
 // (a phone's tab froze; the join never finished). Each is read chunk by chunk up to its cap, the stream cancelled past it (that seat refused).
@@ -15136,6 +15247,16 @@ const seatingChecked = (certHex, o) => {
   if (!v) { v = verifySeating(fromHex(certHex), o); if (SEATING_CHECKED.size >= SEATING_CHECKED_MAX) SEATING_CHECKED.delete(SEATING_CHECKED.keys().next().value); SEATING_CHECKED.set(k, v); }
   return v;
 };
+/** THE PAGE'S VERSION FLOOR (kanban #4189): the refusal's words for a round (not of a series) below the version in force on its checked census, or null. */
+function joinVersionRefusal(contract, entries) {
+  if (!contract || contract.seriesId instanceof Uint8Array || !Array.isArray(entries)) return null;
+  const network = networkOf(contract.networkId);
+  if (!network) return null;
+  const w = versionInForce(entries, { network, versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
+  const why = writtenVersionRefusal({ written: contract.protocolVersion, inForce: w });
+  return why ? `the round is refused: ${why}` : null;
+}
+
 async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
   roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
@@ -15206,6 +15327,11 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
     evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip });
   }
   if (!got.ok) return { ...got, censusRefused };
+  // A ROUND WRITTEN BELOW THE VERSION IN FORCE AT ITS CENSUS HEIGHT IS NOT JOINED (kanban #4189, ruling #4393 2): the seats refuse it as a new
+  // round by the same words; read off the census this page just checked. A series round is the seats' to judge (its run-out reads a census
+  // 1,008 blocks earlier, which this page does not hold).
+  { const why = joinVersionRefusal(contract, got.checkedCensus && got.checkedCensus.entries);
+    if (why) return { ok: false, why, censusRefused }; }
   keptCensus.set(toHex(contract.censusRoot), evidence.entries);
   keptChecked.set(toHex(contract.censusRoot), got.checkedCensus ? { ...got.checkedCensus, height: Number(contract.censusHeight), bondMin: typeof contract.bondMinSats === 'bigint' ? contract.bondMinSats : null } : got.checkedCensus);
   // (kanban #3730) the checked census's adverts name each key's own address: a seat's proof is believed there, not at a path relaying it
