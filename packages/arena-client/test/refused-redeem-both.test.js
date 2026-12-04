@@ -48,17 +48,25 @@ test('the lock client builds the stake and the node-fee lock contracts the live 
 test('redeemStake over a refused round\'s two rows redeems the stake and the node-fee lock in one step, never a donation output', async () => {
   const w = await wasmModule();
   const roundId = fromHex('422ecd2eedd4de65299010e17ae929aabbd59de032465932284aeff72e2c614a');
-  const rows = [{ entryId: '60'.repeat(32), outpoint: STAKE.outpoint, fields: STAKE.fields, contractId: STAKE.contractId, refused: true },
-    { entryId: '59'.repeat(32), outpoint: FEE.outpoint, fields: FEE.fields, contractId: FEE.contractId, refused: true }];
+  // kanban #4209: the page keeps only locks that refund to the player it derives, so the live rows' fields carry that player's refund key
+  // (the one the page asks /stake-lock for) and their contract ids are rebuilt by the lock client from those fields
+  let rows = null;
+  const rowsFor = (refund) => {
+    if (rows) return rows;
+    const mk = (l) => { const fields = { ...l.fields, refundPk: refund }; return { fields, contractId: w.LockClient.outgoingContractId(JSON.stringify(fields)) }; };
+    const s = mk(STAKE), f = mk(FEE);
+    rows = [{ entryId: '60'.repeat(32), outpoint: STAKE.outpoint, ...s, refused: true }, { entryId: '59'.repeat(32), outpoint: FEE.outpoint, ...f, refused: true }];
+    return rows;
+  };
   const fetcher = async (url) => {
-    if (url.includes('/stake-lock')) return new Response(JSON.stringify(rows), { status: 200 });
-    if (url.includes('/forfeit')) return new Response(JSON.stringify({ signature: 'ab'.repeat(64), contractId: url.includes('59'.repeat(32)) ? FEE.contractId : STAKE.contractId, claimPk: STAKE.fields.claimPk }), { status: 200 });
+    if (url.includes('/stake-lock')) return new Response(JSON.stringify(rowsFor(new URL(url).searchParams.get('refund'))), { status: 200 });
+    if (url.includes('/forfeit')) return new Response(JSON.stringify({ signature: 'ab'.repeat(64), contractId: url.includes('59'.repeat(32)) ? rows[1].contractId : rows[0].contractId, claimPk: STAKE.fields.claimPk }), { status: 200 });
     return new Response('no', { status: 404 });
   };
   // THE PLAYER WALLET: each redeem builds its contract with the real lock client's builder, as the wasm redeem does
   const redeemed = [];
   // the federation holds both locks at their outpoints (kanban #1238: only a held lock is redeemed; no id read here, so the placeholder forfeit is not checked)
-  const client = { async lockStatus(txid, idx) { const r = rows.find((x) => x.outpoint.split(':')[1] === String(idx)); return JSON.stringify({ stored: r ? { blocks_left: 100 } : null }); },
+  const client = { async lockStatus(txid, idx) { const r = (rows || []).find((x) => x.outpoint.split(':')[1] === String(idx)); return JSON.stringify({ stored: r ? { blocks_left: 100 } : null }); },
     async redeem(txid, idx, fieldsJson) {
     const id = w.LockClient.outgoingContractId(fieldsJson);
     redeemed.push({ at: `${txid.slice(0, 8)}:${idx}`, id, msat: JSON.parse(fieldsJson).amountMsat });
@@ -72,7 +80,7 @@ test('redeemStake over a refused round\'s two rows redeems the stake and the nod
   console.log(`  FACTS: redeemed ${JSON.stringify(redeemed)}${why ? `; threw: ${why}` : ''}`);
   assert.equal(why, null, why);
   assert.deepEqual(redeemed.map((r) => r.at).sort(), [`${TX.slice(0, 8)}:0`, `${TX.slice(0, 8)}:1`], 'not both player locks were redeemed');
-  assert.deepEqual(redeemed.map((r) => r.id).sort(), [STAKE.contractId, FEE.contractId].sort());
+  assert.deepEqual(redeemed.map((r) => r.id).sort(), [rows[0].contractId, rows[1].contractId].sort());
   assert.equal(redeemed.reduce((t, r) => t + Number(r.msat), 0), 98000);
   assert.ok(got.redeems.every((r) => r.accepted === true));
 });
