@@ -30,7 +30,7 @@ import { TWO_ZERO_VERSION } from '../packages/arena-protocol/src/constants.js';
 import { fromHex, toHex } from '../packages/arena-protocol/src/hash.js';
 import { donationSetId } from '../packages/arena-protocol/src/donation.js';
 import { DAY_LEVEL_VALUE_ID } from '../packages/arena-protocol/src/day-level.js';
-import { clientHash as nextblockHostedClient } from './hosted-nextblock/client.mjs';
+import { clientHash as nextblockHostedClient, CORE_HASH as nextblockHostedCore } from './hosted-nextblock/client.mjs';
 import { clientHash as hostedGameClient } from './hosted-games/client.mjs';
 import { OPR_NAME, OPR_TITLE, OPR_CORE_HASH, OPR_CONFIG_HASH, OPR_RUN_TICKS, OPR_ATTEMPTS, OPR_DONATION_SET } from '../packages/orange-pill-run/plugin/opr.js';
 
@@ -147,7 +147,14 @@ export function nextBody(newest, ruled, dev = RELEASE_DEV_SET) {
 export async function bodyOf(game, root = ROOT, dev = RELEASE_DEV_SET) {
   if (game === 'orange-pill-run') return oprBody(dev);
   if (!RULED[game]) throw new Error(`no ruled values for ${game}`);
-  return nextBody(newestOf(await shippedManifests(game, root)), RULED[game], dev);
+  const body = nextBody(newestOf(await shippedManifests(game, root)), RULED[game], dev);
+  // THE HOSTED CLIENT CARRIES THE CORE THIS BODY NAMES (RULED #4409, 12828): tools/hosted-nextblock derives its core from the same newest
+  // placed version; a body whose core is another is never built
+  if (game === 'nextblock') {
+    const named = [...body.cores].map((c) => toHex((Array.isArray(c) ? c[1] : c).hash));
+    if (named.length !== 1 || named[0] !== nextblockHostedCore) throw new Error(`Next Block's version 40 names core ${named.join(', ')}, its hosted client carries ${nextblockHostedCore}`);
+  }
+  return body;
 }
 /** The manifest a game's next version builds on (its parent: the one whose developer hands it over), or null for a first version. */
 export async function parentOf(game, root = ROOT) {
