@@ -13663,6 +13663,10 @@ const LEGACY_GAME_FACTS = Object.freeze({
   'd325744b4a6b7351a8ba28ae235ef7f72e843eeac6ce5e05d65374aed77f8659': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
   'bb29d4291673b4bd019216bc8da4d749ef3996e6184aa5d1f68a4feea3b0ed8c': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
   'b6f824f777b069a02c56569162440ca935f780b2aef21038c939e24be7d668a6': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  // kanban #4044 ported (#3918, measured on the mixed devnet's pin compare): 1.9's Next Block 9 and Rock Paper Scissors 15 are their parents
+  // under new ids - the same facts as v8 (b6f824f7) and v14 (045c0d33), or a 2.0 seat would seed a v9 world, or seat a v15 table, unlike 1.9
+  '9db73c4e7bc71b2ed191997120a695a62095e4c48429fc7f673513e508bbd5f2': Object.freeze({ sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']) }),
+  'bb105b55f0c539ab3bd943486c93d589ba59fbe2f024c6e8f08379385998bec0': Object.freeze({ seatsPerTable: true }),
 });
 
 // ---- arena-protocol/src/game-listing.js
