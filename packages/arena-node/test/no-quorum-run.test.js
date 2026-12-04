@@ -93,14 +93,22 @@ test('no mark at all: VOID at final_after, and it holds nothing', { timeout: 110
 });
 
 test('no mark here, a peer holding receipts of the entry: that is a run, and the door holds to the window\'s end', { timeout: 110000 }, async () => {
+  // the peer serves the entry's real marks and their committee receipts, as an honest seat that holds the run does: since #2661 bytes that
+  // are no receipt show no start, and since #2551 a receipt counts only for a mark a peer serves at GET /checkpoints as this entry's
+  const served = { receipts: Buffer.alloc(0), checkpoints: Buffer.alloc(0) };
   const peer = createServer((req, res) => {
-    if (req.url.startsWith('/receipts')) { res.writeHead(200); res.end(Buffer.alloc(SIGNED_RECEIPT_BYTES, 7)); return; }
+    if (req.url.startsWith('/receipts')) { res.writeHead(200); res.end(served.receipts); return; }
+    if (req.url.startsWith('/checkpoints')) { res.writeHead(200); res.end(served.checkpoints); return; }
     res.writeHead(404); res.end();
   });
   await new Promise((ok) => peer.listen(0, '127.0.0.1', ok));
   const w = await seven({ peers: [`http://127.0.0.1:${peer.address().port}`] });
   try {
     signRun(w, 'agrees', () => ({}));
+    const held = w.runs.dissents.eid;
+    served.receipts = Buffer.from(w.holder.round.receipts(w.rid, held).bytes);
+    served.checkpoints = Buffer.from(w.holder.round.checkpoints(w.rid, held).bytes);
+    assert.ok(served.receipts.length >= SIGNED_RECEIPT_BYTES && served.checkpoints.length > 0, 'the run has marks and receipts to serve');
     const eid = withoutMarks(w, 'dissents');
     skipTo(win(w).finalAfterMs + 50);
     const r = await w.holder.verifier.retryClose(w.rid, eid);

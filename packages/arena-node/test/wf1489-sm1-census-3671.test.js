@@ -53,7 +53,9 @@ function seat({ tip, votes, during }) {
     // this seat's node key is bond 3's: 20 of the 50 left after the proposer's - its own sighting is no majority
     seenSigner: { pubkey: schnorr.getPublicKey(sk(3)), sign: (m) => schnorr.sign(m, sk(3)) } });
   tally = createBallotTally({ proposals, tipHeight: async () => tip.at, votesAt: async (h) => (votes.get(h) || []).map((v) => ({ ...v, height: h })),
-    censusAt: async () => { if (during.fn) { const f = during.fn; during.fn = null; await f(proposals); } return CENSUS; }, verify, genesisFor: () => GENESIS });
+    censusAt: async () => { if (during.fn) { const f = during.fn; during.fn = null; await f(proposals); } return CENSUS; }, verify, genesisFor: () => GENESIS,
+    // the regtest seat's depth (2.0, kanban #1196): under the default 3 Q (activation 207, last voting block 205) is invalid on its face, never counted
+    minDecideDepthFor: () => 1 });
   return { proposals, tally, liveAt: (h) => toHex(tally.historyAt(toHex(NET), h).at(-1).configHash) };
 }
 const vote = (i, id, choice, seq, txid) => ({ payload: encodeVote({ proposalId: fromHex(id), choice, seq, signature: schnorr.sign(voteMessage(fromHex(id), choice, seq), sk(i)) }), txid });
