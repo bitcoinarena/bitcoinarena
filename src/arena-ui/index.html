@@ -6500,15 +6500,29 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // the entry and its locks to the seats itself (Client.join: POST /entry with the entry proof, the locks once a seat holds it) - so nothing of
     // the money is left to the hoster - and hands over only the session key (ARENA_HANDOFF). The game is never run in this page.
     window.ARENA_HOSTED_GO = async (roundIdHex) => {
-      const round = window.ARENA_ROUND, entry0 = window.ARENA_ENTRY, c = window.ARENA_CHAIN, d = window.ARENA_ADVERT;
+      const round = window.ARENA_ROUND, c = window.ARENA_CHAIN, d = window.ARENA_ADVERT;
+      let entry0 = window.ARENA_ENTRY;
       if (!round || !entry0) throw new Error('this page holds no entry for that round');
       if (!c || !c.headers || !c.bonds) throw new Error('this page has not proved the round\'s chain');
       const nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(roundIdHex) : null) || window.ARENA_NODES || [];
+      // A DAY ROUND (kanban #3991, #3990: Orange Pill Run's day): each entry one attempt, its index the lowest this player has not played, its run from its
+      // own join tick - the hand-over's lead from now, after the player's last run. Read from the round's seats (GET /day-board); the seats check it again.
+      // The session key is the wallet's for that entry index (ruling 12096 (2): "the attempt index of a day round").
+      let entryIndex = 0;
+      const dayGame = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === ARENACLIENT.toHex(round.gameId));
+      if (dayGame && ARENACLIENT.dayGameOf(dayGame.manifest)) {
+        let board = null;
+        for (const n of nodes) { try { const r = await fetch(String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex, { cache: 'no-store', signal: AbortSignal.timeout(10000) }); if (r.ok) { board = await r.json(); break; } } catch (e) { /* the next seat */ } }
+        const plan = ARENACLIENT.dayEntryOf({ board, playerHex: ARENACLIENT.toHex(entry0.playerPubkey), startMs: Number(round.startTimeMs), nowMs: Date.now() });
+        if (!plan.ok) throw new Error(plan.why);
+        entry0 = Object.assign({}, entry0, { attempt: plan.attempt, joinTick: plan.joinTick });
+        entryIndex = plan.attempt;
+      }
       // A SHARED WORLD'S FREE SLOT (kanban #3980): in a round of one world (Next Block's), the session key places the player in that world, so
       // it is made as the in-page bridge made it - again until its slot is one no entry of the round holds (keyOnFreeSlot); any other round: one key
       // FROM THE WALLET (ruling 12096 (2)): entry index 0 (a day round's attempt index once #3986 hands it), a new draw per try of keyOnFreeSlot
       let draw = 0;
-      const makeKey = async () => { const k = await window.ARENA_HOSTED_SESSION_KEY(roundIdHex, 0, draw++);
+      const makeKey = async () => { const k = await window.ARENA_HOSTED_SESSION_KEY(roundIdHex, entryIndex, draw++);
         if (!k) throw new Error('this page cannot make the round\'s session key from the wallet (this tab holds none, or this browser has no Ed25519)');
         return { pair: { privateKey: k.priv }, raw: k.pub, pkcs8: ARENACLIENT.fromHex(k.pkcs8Hex) }; };
       const made = ARENACLIENT.keyOnFreeSlot ? await ARENACLIENT.keyOnFreeSlot({ makeKey, entry: entry0, contract: round, nodes }) : await makeKey();
