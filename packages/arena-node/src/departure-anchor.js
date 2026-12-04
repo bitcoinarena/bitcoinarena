@@ -178,11 +178,13 @@ export function bondCliAnchorWallet(cli, { feeRate = ANCHOR_FEE_RATE } = {}) {
   const j = (...a) => JSON.parse(cli(...a));
   return {
     name: 'bond wallet',
-    async build(d) {
+    async build(d) { return this.buildData(encodeDepartureAnchor(d)); },
+    // ANY OP_RETURN THE NODE PAYS FOR ITSELF (kanban #4089: its automatic ABSTAIN vote, auto-abstain.js), as the anchor is paid
+    async buildData(bytes) {
       let funded;
-      try { funded = j('-named', 'walletcreatefundedpsbt', 'inputs=[]', `outputs=${JSON.stringify([{ data: toHex(encodeDepartureAnchor(d)) }])}`, `options=${JSON.stringify({ fee_rate: feeRate })}`); }
+      try { funded = j('-named', 'walletcreatefundedpsbt', 'inputs=[]', `outputs=${JSON.stringify([{ data: toHex(bytes) }])}`, `options=${JSON.stringify({ fee_rate: feeRate })}`); }
       catch (e) {
-        if (/Insufficient funds/i.test(`${e.stderr || ''} ${e.message}`)) return { ok: false, why: 'the bond wallet holds too little to pay the anchor\'s fee: top it up first' };
+        if (/Insufficient funds/i.test(`${e.stderr || ''} ${e.message}`)) return { ok: false, why: 'the bond wallet holds too little to pay the fee: top it up first' };
         throw e;
       }
       const final = j('finalizepsbt', j('walletprocesspsbt', funded.psbt).psbt);
@@ -214,16 +216,21 @@ export async function installerAnchorWallet({ home = null, state = null, seed = 
   const seedOf = () => { if (seed) return seed; const h = st.readSecret('seed.hex'); return h ? fromHex(h) : null; };
   return {
     name: 'node wallet',
-    async build(d) {
+    async build(d) { return this.buildScript(departureAnchorScript(d), `departure-anchor ${anchorIdOf(d).slice(0, 32)}`); },
+    // ANY OP_RETURN THE NODE PAYS FOR ITSELF (kanban #4089: its automatic ABSTAIN vote, auto-abstain.js), `once` per kind as the anchor is
+    async buildData(bytes, kind) {
+      if (!(bytes instanceof Uint8Array) || bytes.length > 80) return { ok: false, why: 'an OP_RETURN carries at most 80 bytes' };
+      return this.buildScript(Uint8Array.from([0x6a, ...(bytes.length > 75 ? [0x4c] : []), bytes.length, ...bytes]), String(kind || 'op-return'));
+    },
+    async buildScript(script, kind) {
       const sd = seedOf();
       if (!sd) return { ok: false, why: 'the wallet seed is not in this node\'s home' };
       const w = wl.walletOf(sd);
-      const script = departureAnchorScript(d);
-      const r = await onchainAction({ state: st, kind: `departure-anchor ${anchorIdOf(d).slice(0, 32)}`, once: true, chainKit: kit,
+      const r = await onchainAction({ state: st, kind, once: true, chainKit: kit,
         build: async (s) => {
           const { tip, coins } = await kit.coinsOf(s.chain, w.spk);
           let tx; try { tx = buildSend({ wallet: w, coins, script, sats: 0n, feeRate }); } catch (e) { return { ok: false, why: e.message }; }
-          return { ok: true, tip, txs: [{ name: 'departure-anchor', hex: tx.hex }], ops: [], result: { txid: tx.txid, hex: tx.hex, feeSats: String(tx.fee), tip } };
+          return { ok: true, tip, txs: [{ name: String(kind).split(' ')[0], hex: tx.hex }], ops: [], result: { txid: tx.txid, hex: tx.hex, feeSats: String(tx.fee), tip } };
         } });
       if (!r.ok) return { ok: false, why: r.why };
       // the build tip kept in the action (kanban #3217): an answer of one done long ago still says from where to look for it
