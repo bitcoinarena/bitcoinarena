@@ -74,6 +74,9 @@ export const RECEIPTS_FOR_CANONICAL = receiptsNeeded(7);
 export const LATE_ENTRY_TICK_SLACK_MS = 10000n;
 // THE LOCKLESS ENTRIES A PAYING HEAD-TO-HEAD ROUND TAKES (kanban #1745): per player of its game, joined within the last minute
 export const LOCKLESS_PER_SEAT = 3;
+// THE ROWS THE PUBLIC GET /donations LISTS AT MOST, oldest first from its `since` (a client pages on with a later `since`). Only that
+// listing is cut: donationsFor's other readers - the reserves, their funding caps, a payout's inputs, a move - read every row (kanban #3949)
+export const DONATIONS_LISTED = 5000;
 export const LOCKLESS_HOLD_MS = 60000;
 // THE CAP'S REFUSAL, BY ITS CODE (kanban #2174, a44 refute of #1745): POST /entry reads it and holds the entry aside, unstored; when its lock is
 // handed and the federation holds it, the entry is entered past the cap (enter's `stakeLockHeld`)
@@ -4928,31 +4931,39 @@ export class Round {
     return r ? { entryId: new Uint8Array(r.entry_id) } : null;
   }
 
-  /** WHAT A RECIPIENT KEY WAS DONATED, oldest first, from `sinceMs`: every output this signer node verified for it. */
-  donationsFor(recipientHex, sinceMs = 0) {
+  /**
+   * WHAT A RECIPIENT KEY WAS DONATED, oldest first (verified_ms, then outpoint), from `sinceMs`: every output this signer node verified
+   * for it, or the first `limit` of them. EVERY ROW BY DEFAULT (kanban #3949, audit settle r2 #1): the read was cut at the oldest 5000, and
+   * the reserve key's rows are never deleted (no one signs a read receipt with it), so past 5000 rows every newer reserve payment was left
+   * out of GET /reserves, the funding caps, a payout's inputs and the moves - and once the oldest were spent the reserves read 0 for good.
+   * Only the public GET /donations listing passes a limit (DONATIONS_LISTED).
+   */
+  donationsFor(recipientHex, sinceMs = 0, { limit = Infinity } = {}) {
+    const cap = Number.isSafeInteger(limit) && limit > 0 ? limit : null;
     // READ ONCE PER CHANGE OF THE TABLE (kanban #576, measured on test host seat 1: GET /reserves - every seat asks every other every
     // 2 min - allocated ~218 MB/min here, each row's stored entry decoded again on every call): a recipient's whole list is kept until
     // a row is added, replaced or deleted (the table's newest rowid and its count), and handed out as a new array of the same rows
     const all = !(Number(sinceMs) > 0);
+    const keptAs = `${String(recipientHex).toLowerCase()}${cap ? `|${cap}` : ''}`;   // a cut list is kept apart from the whole one
     if (all) {
       this._donationStamp ||= this.db.prepare('SELECT max(rowid) AS m, count(*) AS n FROM donation_outputs');
       const st = this._donationStamp.get(), tag = `${st.m}:${st.n}`;
       if (this._donationTag !== tag) { this._donationTag = tag; this._donationKept = new Map(); }
-      const was = this._donationKept.get(String(recipientHex).toLowerCase());
+      const was = this._donationKept.get(keptAs);
       if (was) return was.slice();
     }
     // AND WHO SENT IT (2026-10-05): the entry's player key, read from the stored entry; whether that key
     // is also on the Fedimint contract (its payment image) or the contract carries the zero image of an older page.
     const playerOf = (entryId) => { const e = this.entry(entryId); try { return e ? Buffer.from(decodeEntryContract(e).playerPubkey).toString('hex') : null; } catch { return null; } };
-    const rows = this.db.prepare('SELECT outpoint, entry_id, round_id, federation_id, amount_msat, contract_id, verified_ms, sender_on_contract, image, item, parts, peer FROM donation_outputs WHERE recipient_pk = ? AND verified_ms >= ? ORDER BY verified_ms, outpoint LIMIT 5000')
-      .all(String(recipientHex).toLowerCase(), Math.max(0, Math.floor(Number(sinceMs) || 0)))
+    const rows = this.db.prepare(`SELECT outpoint, entry_id, round_id, federation_id, amount_msat, contract_id, verified_ms, sender_on_contract, image, item, parts, peer FROM donation_outputs WHERE recipient_pk = ? AND verified_ms >= ? ORDER BY verified_ms, outpoint${cap ? ' LIMIT ?' : ''}`)
+      .all(String(recipientHex).toLowerCase(), Math.max(0, Math.floor(Number(sinceMs) || 0)), ...(cap ? [cap] : []))
       .map((r) => ({ outpoint: r.outpoint, entryId: Buffer.from(r.entry_id).toString('hex'), roundId: Buffer.from(r.round_id).toString('hex'),
         federationId: Buffer.from(r.federation_id).toString('hex'), amountMsat: r.amount_msat, contractId: r.contract_id, verifiedMs: Number(r.verified_ms),
         playerKey: playerOf(new Uint8Array(r.entry_id)) || r.image || null, senderOnContract: r.sender_on_contract === 1, ...(r.item ? { item: r.item } : {}),
         ...(r.peer === 1 ? { peer: true } : {}),   // kanban #3844: only a peer vouched for its round id
         // a market's donation: each filled order's part (kanban #580)
         ...(r.parts ? (() => { try { return { parts: JSON.parse(r.parts) }; } catch { return {}; } })() : {}) }));
-    if (all) this._donationKept.set(String(recipientHex).toLowerCase(), rows);
+    if (all) this._donationKept.set(keptAs, rows);
     return all ? rows.slice() : rows;
   }
 
