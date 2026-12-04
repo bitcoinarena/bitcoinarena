@@ -643,6 +643,7 @@ export class Verifier {
     // FORFEIT over the empty transcript - would sign a player who revealed in time as one who never played. Only
     // #headToHeadClose signs it.
     if (this.#headToHead(contract)) return { entryId, stored: false, why: 'a head-to-head entry is signed from the round\'s reveals, not kept as a run' };
+    await this.#lowestCopies(roundIdBytes, entryId);
     let canonical = null;
     let noCanonical = null;
     try { canonical = this.round.canonicalTranscript(roundIdBytes, entryId); }
@@ -791,6 +792,34 @@ export class Verifier {
    * are set against this seat's own: a mark at the same tick, or naming the same parent, with another id, checked by
    * provesEquivocation unchanged, is kept as a fork pair (served at /equivocation from then on). Nothing else is taken.
    */
+  /**
+   * THE PEERS' COPIES OF THIS RUN'S MARKS, BEFORE IT IS SIGNED (kanban #4321, ruling #4400 B): a player who signed one mark twice (two
+   * Ed25519 nonces) and sent one copy to some seats and the other to the rest split the transcript hash and voided the run. Each peer's
+   * receipted marks (GET /checkpoints) are offered to the store, which keeps the lowest valid signature per mark id (round.offerMarkCopy);
+   * seats that see the same copies then sign one runId. An honest run holds one signature per mark: nothing changes.
+   */
+  async #lowestCopies(roundIdBytes, entryId) {
+    if (typeof this.round.offerMarkCopy !== 'function') return 0;
+    let n = 0;
+    try {
+      const mineBytes = this.round.checkpoints(roundIdBytes, entryId).bytes;
+      if (!mineBytes || !mineBytes.length) return 0;
+      const cap = (Math.floor(mineBytes.length / SIGNED_MARK_BYTES) + PEER_MARKS_AHEAD) * SIGNED_MARK_BYTES;
+      const mine = new Set();
+      for (let at = 0; at + SIGNED_MARK_BYTES <= mineBytes.length; at += SIGNED_MARK_BYTES) mine.add(hex(mineBytes.slice(at, at + SIGNED_MARK_BYTES)));
+      for (const { body } of await peersCheckpoints(this.peersOf(roundIdBytes), roundIdBytes, entryId, cap)) {
+        if (!body) continue;
+        for (let at = 0; at + SIGNED_MARK_BYTES <= body.length; at += SIGNED_MARK_BYTES) {
+          const theirs = body.slice(at, at + SIGNED_MARK_BYTES);
+          if (mine.has(hex(theirs))) continue;
+          if (this.round.offerMarkCopy(theirs)) n++;
+        }
+      }
+    } catch { /* a peer's copies are a convergence, never a refusal */ }
+    if (n) console.log(`[close] ${hex(entryId).slice(0, 16)}: ${n} mark(s) now carry a peer's lower signature (#4400 B)`);
+    return n;
+  }
+
   async #forkFromPeers(roundIdBytes, entryId, sessionPubkey) {
     const mineBytes = this.round.checkpoints(roundIdBytes, entryId).bytes;
     const mine = [];
@@ -806,7 +835,7 @@ export class Verifier {
     const byParent = new Map();
     const file = (map, key, i) => { const l = map.get(key); if (l) l.push(i); else map.set(key, [i]); };
     mine.forEach((m, i) => { m.hex = hex(m.bytes); file(byTick, m.c.tick, i); file(byParent, hex(m.c.previousHash), i); });
-    const verify = (sig, msg, pub) => { try { return sessionCurve.verify(sig, msg, pub); } catch { return false; } };
+    const verify = (sig, msg, pub) => { try { return sessionCurve.verify(sig, msg, pub, { zip215: false }); } catch { return false; } };
     const cap = (mine.length + PEER_MARKS_AHEAD) * SIGNED_MARK_BYTES;
     for (const { peer, body } of await peersCheckpoints(this.peersOf(roundIdBytes), roundIdBytes, entryId, cap)) {
       if (!body) continue;                   // a peer that is down proves nothing
@@ -956,7 +985,7 @@ export class Verifier {
         if (this.round.holdsMark(id) || !this.round.holdsMark(c.previousHash)) continue;
         if (typeof this.round.lagRefused === 'function' && this.round.lagRefused(id)) continue;   // kanban #4275: refused here for lag, never taken
         let ok = false;
-        try { ok = sessionCurve.verify(sig, id, entry.sessionPubkey); } catch { ok = false; }
+        try { ok = sessionCurve.verify(sig, id, entry.sessionPubkey, { zip215: false }); } catch { ok = false; }
         if (!ok) continue;
         return { mark: bytes, tick: c.tick };
       }
@@ -1044,7 +1073,7 @@ export class Verifier {
         const id = hex(checkpointId(c));
         if (!want.has(id) || placed.has(id)) continue;
         let ok = false;
-        try { ok = !!entry && sessionCurve.verify(sig, checkpointId(c), entry.sessionPubkey); } catch { ok = false; }
+        try { ok = !!entry && sessionCurve.verify(sig, checkpointId(c), entry.sessionPubkey, { zip215: false }); } catch { ok = false; }
         if (ok) placed.add(id);
       }
     }
@@ -1686,7 +1715,7 @@ export class Verifier {
     // is placed at the earliest block this node then holds; a pair counts only if both its marks sit before the end block.
     if (window) await this.#pullEvidenceBlocks(roundIdBytes, entryId);
     const counts = (m) => !window || this.round.markCounts(entryId, m, window.chain, window.end);
-    const verify = (sig, msg, pub) => { try { return sessionCurve.verify(sig, msg, pub); } catch { return false; } };
+    const verify = (sig, msg, pub) => { try { return sessionCurve.verify(sig, msg, pub, { zip215: false }); } catch { return false; } };
     // Each pair carries where it came from: null for this seat's own records, the peer's address for a pulled one - kept
     // within that peer's bound, its marks' records as pulled (kanban #2060, round.js putForkPair).
     const pairs = this.round.equivocation(roundIdBytes, entryId).map((f) => [f.stored, f.offered, null]);
