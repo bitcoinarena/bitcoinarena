@@ -354,7 +354,10 @@ const SOCIAL_SVG = {"x": "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\" focusa
     if (r.state === 'accepted') d.append(el('div', { cls: 'row' }, el('input', { placeholder: 'reason the player reads', size: '30', id: 'rej2' }), btn('Reject', () => act({ action: 'reject', reason: document.getElementById('rej2').value }, 'Rejected'))));
     d.append(el('div', { cls: 'row' }, ticket, btn('Link ticket', () => act({ action: 'note', ticket: ticket.value.trim() }, 'Ticket linked'))));
     d.append(el('h2', { text: 'History' }), ...j.moves.map((m) => el('div', { cls: 'dim', text: `${when(m.atMs)} · ${m.from} → ${m.to}${m.by ? ` · ${m.by}` : ''}${m.note ? ` · ${m.note}` : ''}` })));
-    if (j.earlier.length) d.append(el('h2', { text: `Earlier reports by this player (${j.earlier.length})` }), ...j.earlier.map((x) => el('div', { cls: 'dim', text: `${when(x.receivedMs)} · ${x.state} · ${x.happened.slice(0, 100)}` })));
+    // A CUT REPORT SAYS SO (kanban #3793, feedback #539): the first 100 characters were shown with no mark - "... joining once they are t" was triaged as
+    // the page's own text cut mid-word; the cut is marked with "…" and the whole report is the line's tooltip
+    if (j.earlier.length) d.append(el('h2', { text: `Earlier reports by this player (${j.earlier.length})` }), ...j.earlier.map((x) => el('div', { cls: 'dim', title: String(x.happened || ''),
+      text: `${when(x.receivedMs)} · ${x.state} · ${String(x.happened || '').length > 100 ? `${String(x.happened).slice(0, 100)}…` : String(x.happened || '')}` })));
     $('dlg').scrollTop = 0;
   }
   // THE MODAL (kanban #2904): X, Esc (the dialog's own cancel) or a click on the dim backdrop closes it; ← / → step through the list as filtered
