@@ -507,6 +507,24 @@ export class WinningsSend {
     return { fate: CONTRACT_FATE.GONE, at, why: 'the contract is no longer held and its input is spent: the gateway claimed it, or it was refunded' };
   }
 
+  /**
+   * THE GATEWAY'S CLAIM OF AN ATTEMPT'S CONTRACT, READ FROM THE FEDERATION (kanban #4104, wf1489 sm1-settle-1): the preimage the guardians stored
+   * when the gateway claimed `row`'s contract (port.sendClaimed, #1185), only when it opens `row`'s own invoice (sha256 of it is the payment hash);
+   * null otherwise - a contract still held, refunded, never made, or a port that cannot read it. LNv2 lets a gateway claim until the refund is
+   * taken, expiration or not, so a contract that is GONE may be a payment this seat never heard of: that is no expired contract.
+   */
+  async gatewayClaimed(roundIdBytes, row, built) {
+    if (!row || !row.paymentHash) return null;
+    const port = await this.portFor(roundIdBytes);
+    if (!port || typeof port.sendClaimed !== 'function') return null;
+    const at = await this.contractOf(roundIdBytes, row, built);
+    if (!at) return null;
+    const c = await port.sendClaimed(at).catch(() => null);
+    if (!c || !c.claimed || !c.preimage) return null;
+    const preimage = c.preimage instanceof Uint8Array ? c.preimage : fromHex(String(c.preimage));
+    return toHex(sha256(preimage)) === String(row.paymentHash).toLowerCase() ? preimage : null;
+  }
+
   /** Has this attempt's contract expired unpaid, as this signer node reads the federation? `spent` only for a contract that was made (contractFate). */
   async expired(roundIdBytes, row, built) {
     const f = await this.contractFate(roundIdBytes, row, built);
@@ -1001,6 +1019,28 @@ export class WinningsSend {
   }
 
   /**
+   * THE GATEWAY'S CLAIM ENDS A SEND PAID (kanban #4104): `row`'s own contract (own) or attempt N-1's (before), claimed at the federation with a
+   * preimage that opens that attempt's invoice, marks that attempt PAID through keepPaid and tells the peers; true if one was. Only a GONE
+   * contract with no such claim (a refund) may move a re-send on.
+   */
+  async #paidByClaim(roundIdBytes, row, built, out, { own = true, before = true } = {}) {
+    const entryHex = toHex(row.entryId);
+    const prev = before && row.attempt > 0 ? this.rowOf(roundIdBytes, entryHex, row.attempt - 1) : null;
+    for (const r of [own ? row : null, prev]) {
+      if (!r) continue;
+      const preimage = await this.gatewayClaimed(roundIdBytes, r, built);
+      if (!preimage) continue;
+      this.keepPaid(r, preimage, `the gateway at ${r.gatewayUrl} claimed attempt ${r.attempt}'s contract at the federation; its preimage checked`);
+      const paidHeaders = sendPlanAskHeaders(this.round, { kind: PLAN_ASK.PAID, roundId: roundIdBytes, lateEntryId: this.round.lateEntryId || null, body: preimage });
+      await askPeers(this.peersFor(roundIdBytes), (base, signal) => this.fetcher(`${base}/winnings-paid?round=${toHex(roundIdBytes)}&entry=${entryHex}${this.scopeParam}`,
+        { method: 'POST', body: preimage, headers: paidHeaders, signal }), { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: 0 });
+      out.push({ entry: entryHex, attempt: r.attempt, ok: true, state: PAID, preimage: toHex(preimage), gateway: r.gatewayUrl, claimed: true });
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * EVERY WINNING OF A SETTLED ROUND, CARRIED TO PAID - run by the round's proposer only (the others answer). For each
    * entry's latest attempt: a re-send not yet funded is funded (the committee signs its txid and it is submitted); a
    * funded one is signed over its invoice and asked of its gateway; one that did not pay and has EXPIRED is re-sent
@@ -1012,6 +1052,11 @@ export class WinningsSend {
       const entryHex = toHex(row.entryId);
       if (row.state === PAID) { out.push({ entry: entryHex, attempt: row.attempt, state: PAID, already: true }); continue; }
       if (row.state === SEND.REFUNDED) { out.push({ entry: entryHex, attempt: row.attempt, state: SEND.REFUNDED, already: true }); continue; }
+      // AN EARLIER ATTEMPT PAID ENDS THE SEND (kanban #4104): a re-send not yet funded or still FUNDING is left as it stands, never moved to SENDING
+      if (row.attempt > 0 && row.state !== SEND.SENDING) {
+        const paidBefore = this.round.sendAttemptsOf(roundIdBytes).find((r) => toHex(r.entryId) === entryHex && r.attempt < row.attempt && r.state === PAID);
+        if (paidBefore) { out.push({ entry: entryHex, attempt: paidBefore.attempt, state: PAID, already: true }); continue; }
+      }
       // A HELD DONATION SHARE: kept under the committee key, and the same recipient asked again - once it answers, the
       // re-send spends the held contract into the send to its invoice (the next pass funds and pays it).
       // A PROTOCOL-27 QUALIFIER'S SEND IS NEVER RE-SENT (its refund (c) is): only a donation's held share or re-send is signed by S after the settlement
@@ -1033,6 +1078,9 @@ export class WinningsSend {
         // spent, is not submitted again; only one whose input is still held (it never went in) is
         if (row.state === SEND.FUNDING && row.txid) {
           const f = await this.contractFate(roundIdBytes, row, built);
+          // A GONE INPUT MAY BE THE GATEWAY'S LATE CLAIM OF ATTEMPT N, NOT THE RE-SEND (kanban #4104): the claim is read first - attempt N (or this
+          // attempt's own contract, claimed) ends PAID, and this attempt is never marked SENDING over a contract that was never made
+          if (f.fate === CONTRACT_FATE.GONE && await this.#paidByClaim(roundIdBytes, row, built, out)) continue;
           if (f.fate !== CONTRACT_FATE.NEVER) {
             if (this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, txid: row.txid, outIdx: 0,
               why: `the re-send ${String(row.txid).slice(0, 12)} went in before (${f.fate}): not submitted again` }) !== false) row.state = SEND.SENDING;
@@ -1040,6 +1088,10 @@ export class WinningsSend {
         }
       }
       if (row.attempt > 0 && row.state !== SEND.SENDING && (!row.txid || row.state === SEND.FUNDING)) {
+        // THE RE-SEND'S INPUT CLAIMED BY ITS GATEWAY MEANWHILE (kanban #4104): attempt N paid the recipient late; nothing is signed or funded
+        const before = this.rowOf(roundIdBytes, entryHex, row.attempt - 1);
+        if (before && (await this.contractFate(roundIdBytes, before, built)).fate === CONTRACT_FATE.GONE
+          && await this.#paidByClaim(roundIdBytes, row, built, out, { own: false })) continue;
         await this.offerResend(roundIdBytes, row);
         const s = await this.sign(roundIdBytes, row, built, 'resend');
         if (!s.ok) { out.push({ entry: entryHex, attempt: row.attempt, ...s }); continue; }
@@ -1086,6 +1138,8 @@ export class WinningsSend {
       }
       this.round.markSend({ entryId: row.entryId, attempt: row.attempt, state: SEND.SENDING, why: `the gateway did not pay: ${said.why || 'no preimage'}` });
       const ex = await this.expired(roundIdBytes, row, built);
+      // A SPENT CONTRACT THE GATEWAY CLAIMED IS PAID (kanban #4104), whatever the gateway answered this pass
+      if (ex.spent && await this.#paidByClaim(roundIdBytes, row, built, out, { before: false })) continue;
       if (!ex.expired) { out.push({ entry: entryHex, attempt: row.attempt, ok: false, why: said.why, blocksLeft: ex.blocksLeft }); continue; }
       // PROTOCOL 27: A FAILED SEND TO A QUALIFIER IS NOT RE-SENT (ruling #1134 2): its presigned refund (c) is submitted and the winnings land in the
       // qualifier's own payout contract. Anyone may submit it; the seat whose turn it is does, once the send expired.
