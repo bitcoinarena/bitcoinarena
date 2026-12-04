@@ -158,7 +158,12 @@ export function createWinnersBook({ db, paramsOf, collect, seatsOf, verify, netw
     if (r.state === WINNERS.PLANNED) return { ok: true, ...r.bound };
     const p = await paramsOf(id);
     if (!p || !p.ok) return { ok: false, why: p ? p.why : 'no such payout' };
-    const m = merged([...evidenceAnswers(r.own.evidence), ...others.flatMap((e) => evidenceAnswers(peerEvidence(e)))]);
+    // A ROUND THIS SEAT'S OWN FROZEN READ COUNTS IS ITS OWN (kanban #4295, audit #4138): one guardian replayed a round's earlier, superseded
+    // season account (still signed by 5+ seats, public at GET /season-rounds) in its evidence; the merge saw two accounts, dropped the round,
+    // and the coordinator wrote the payout SHORT for good. A peer's evidence now only adds rounds this seat's read does not hold
+    const ownRounds = new Set((r.own.pairs || []).map(([x]) => String(x).toLowerCase()));
+    const theirs = (e) => evidenceAnswers(peerEvidence(e).filter((x) => x && !ownRounds.has(String(x.roundId).toLowerCase())));
+    const m = merged([...evidenceAnswers(r.own.evidence), ...others.flatMap(theirs)]);
     if (!m.ok) return m;
     const w = winnersFrom(p, m.rounds);
     if (!w.ok) return w;
