@@ -158,6 +158,7 @@ for (const [game, want] of Object.entries(RULING)) {
     assert.equal(b.duty.length, 1, 'one shape');
     const s = b.duty[0];
     assert.deepEqual([s.kind, s.roundMs, s.lateJoinMs, s.players, s.stakesSat, s.perDay], [want.kind, want.roundMs, want.lateJoinMs, want.players, want.stakes, want.perDay]);
+    if (want.kind === DUTY_KIND.MARKET_PERIOD) assert.equal(s.marketKind, 'book', 'kanban #4410 ruling 12921: Up or Down 15m is a book');
     if (game === 'btc-updown-15m') assert.equal(s.roundMs, newest.roundPeriodMs, 'the market\'s period');
     // the round facts the legacy table holds for the newest version, now signed (ruling 12031 on #3967)
     const legacy = LEGACY_GAME_FACTS[toHex(gameIdOf(newest))] || {};

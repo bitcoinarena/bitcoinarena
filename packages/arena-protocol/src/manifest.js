@@ -70,7 +70,7 @@ import { taggedHash, toHex } from './hash.js';
 import { TWO_ZERO_VERSION, PROTOCOL_VERSION, speaksVersion, TYPE_GAME_MANIFEST, TAG, ROUND_PERIOD_MS, TOP_SPLIT_VERSION, GAME_MARKET_VERSION, SCALAR_VERSION, SCALAR_TEMPLATE_VERSION } from './constants.js';
 import { protocolVersionName } from './protocol-version.js';
 import { itemsFit, writeItems, readItems, ITEMS_MARKER } from './items.js';
-import { infoFits, dutyFits, factsFits, writeInfo, readInfo, writeDuty, readDuty, writeFacts, readFacts, INFO_MARKER, DUTY_MARKER, FACTS_MARKER } from './manifest-info.js';
+import { infoFits, dutyFits, factsFits, writeInfo, readInfo, writeDuty, readDuty, writeFacts, readFacts, INFO_MARKER, DUTY_MARKER, FACTS_MARKER, DUTY_KIND } from './manifest-info.js';
 export { FACTS_MARKER, factsFits, factsJson } from './manifest-info.js';
 export { INFO_MARKER, DUTY_MARKER, ORIENTATION, LIVE_COUNT, DUTY_KIND, DUTY_STAKE_BRACKETS_SAT, DUTY_LATE_JOIN_MS, CATEGORIES, categoryOf, infoFits, dutyFits, infoJson, dutyJson } from './manifest-info.js';
 import { EVENT_VERSION } from './contracts.js';
@@ -948,6 +948,16 @@ export function manifestStands(m, { verify, parentOf = () => null } = {}) {
  * lists, a config the manifest lists for that core, a run no longer than run_ticks_max, the manifest's rank curve, and a
  * min_score no lower than the manifest's (the game's floor; a round may ask more of its runs, never less).
  */
+/** Why a market round's kind does not stand (kanban #4410), or null: required from protocol 40, and one of the kinds its manifest's market shapes name. */
+export function marketKindRefusal(contract, m, name = `game "${m && m.gameName}"`) {
+  if (!(Number(contract && contract.protocolVersion) >= TWO_ZERO_VERSION)) return null;
+  const kind = contract.marketKind || null;
+  if (!kind) return `${name} is a market: a round of it at protocol ${protocolVersionName(TWO_ZERO_VERSION)} or later names its kind, book or pool`;
+  const kinds = new Set((Array.isArray(m && m.duty) ? m.duty : []).filter((s) => s && s.kind === DUTY_KIND.MARKET_PERIOD).map((s) => s.marketKind));
+  if (kinds.size && !kinds.has(kind)) return `that round names a ${kind} market; ${name}'s definition is a ${[...kinds].join(' or ')}`;
+  return null;
+}
+
 export function roundFitsManifest(contract, m, gameId = gameIdOf(m)) {
   const name = `game "${m.gameName}"`;
   if (!contract || !manIs32(contract.gameId)) return { ok: false, why: 'that round names no 32-byte game' };
@@ -964,6 +974,10 @@ export function roundFitsManifest(contract, m, gameId = gameIdOf(m)) {
   if (onRound && !isGameMarket(m)) return { ok: false, why: `${name} is no market on a game: a round of it names no source round` };
   // AN ATTESTED ROUND (§0A.7a) NAMES NO CORE AND NO CONFIG: both 32 zero bytes - there is nothing to replay it with
   if (isAttested(m)) {
+    // ITS KIND (kanban #4410, ruling 12921 on #1425): a market round of protocol 40 or later names book or pool - its kind is never inferred
+    // there (#3948's certified-batch rule stays for rounds below 40) - and the kind its definition names: a market shape of the duty template
+    const kindWhy = marketKindRefusal(contract, m, name);
+    if (kindWhy) return { ok: false, why: kindWhy };
     if (!manIs32(contract.simCoreHash) || !manIsZero(contract.simCoreHash) || !manIs32(contract.configHash) || !manIsZero(contract.configHash))
       return { ok: false, why: `${name} is attested: its rounds name no core and no config (32 zero bytes each) - nothing of them is replayed` };
     if (isTemplate(m)) {
