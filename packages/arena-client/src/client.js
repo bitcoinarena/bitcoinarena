@@ -1164,8 +1164,10 @@ export class Client {
       peers = this.peers.filter((b) => this.peerFeed(b).ticks >= link.tick);
     }
     const bases = [this.base, ...peers];
+    // EACH ANSWER WITHIN ITS DEADLINE (kanban #4150, audit #4138): a home seat that keeps its socket open and stops answering held this
+    // relink - and with it the final mark - for good; the batches had their deadline (#3170/#3172), the marks did not
     const answers = await Promise.all([
-      this.send(link.bytes), ...peers.map((b) => this.sendPeer(b, link.bytes))]);
+      this.#sendWithin(link.bytes, this.batchAnswerMs), ...peers.map((b) => this.sendPeer(b, link.bytes, this.peerAnswerMs))]);
     const refused = [];
     const unreached = [];
     answers.forEach((a, i) => {
@@ -1442,8 +1444,12 @@ export class Client {
     // `readReceipt` counts the signer and moves the head only when the mark is
     // LIVE, so the next checkpoint names this one exactly when enough of the
     // committee holds it - on the Daily's 2-of-2, both.
+    // A MARK'S ANSWERS EACH WITHIN ITS DEADLINE (kanban #4150, audit #4138): a home seat that keeps its /play socket open and stops answering
+    // held the first mark after its silence for good - the receipts of the six honest peers were never read, `marking` stayed set, every later
+    // mark was skipped and finish() never sent the final mark. A silent node's answer is now a refusal by name after batchAnswerMs (home) or
+    // peerAnswerMs (a peer), as a batch's is, and the peers' receipts carry the mark.
     const [answer, ...theirs] = await Promise.all([
-      this.send(built.bytes), ...to.map((b) => this.sendPeer(b, built.bytes))]);
+      this.#sendWithin(built.bytes, this.batchAnswerMs), ...to.map((b) => this.sendPeer(b, built.bytes, this.peerAnswerMs))]);
     // A PEER THAT NEVER GOT IT IS `unreached`, NOT `refused` - see CLOSED.
     const refused = [];
     const unreached = [];
