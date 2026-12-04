@@ -13668,11 +13668,16 @@ function marketOfRound(m, contract) {
  * the one 90 s grid (series.js ROUND_PERIOD_MS), so a game whose manifest names another period has no series here; one
  * naming 0 asks no period and runs on any.
  */
+/** THE SHORTEST round_period A MARKET MAY NAME (kanban #4142): one minute. */
+const MARKET_PERIOD_MIN_MS = 60000n;
 function seriesPeriodFits(m, periodMs = ROUND_PERIOD_MS) {
   // A MARKET'S SERIES RUNS ON ITS OWN round_period (§0A.7b.4: "Market rounds on their own 15 min period
   // instead of the 90 s grid"), if a day holds a whole number of its rounds; the answer names it. Every other game is on
   // the network's 90 s grid, as before: a round_period of 0 or 90 s.
   if (m.resultType === RESULT_TYPE.ATTESTED && m.roundPeriodMs > 0n) {
+    // NOT UNDER A MINUTE (kanban #4142, audit #4138): every divisor of a day passed, so a 1 ms market made each seat's writer enumerate 86.4 M
+    // rounds a day and its drawn attestors ~1.8 M due rounds a pass - the seat stalled for every game it hosts
+    if (m.roundPeriodMs < MARKET_PERIOD_MIN_MS) return { ok: false, why: `market "${m.gameName}" runs every ${m.roundPeriodMs} ms, and a market round lasts at least ${MARKET_PERIOD_MIN_MS} ms` };
     if (86400000n % m.roundPeriodMs !== 0n) return { ok: false, why: `market "${m.gameName}" runs every ${m.roundPeriodMs} ms, and a day does not hold a whole number of those` };
     return { ok: true, periodMs: m.roundPeriodMs };
   }
@@ -51542,7 +51547,11 @@ function confirmRows(views, seatOf = (v) => v.seat) {
   const rows = first.rows.map((r) => {
     const bySeat = new Map();
     for (const v of views) {
-      const o = (v.rows || []).find((x) => x && (r.name ? x.name === r.name : x.player === r.player));   // a row with no name: by its key
+      // A NAME IS NOT A KEY (kanban #4132, audit #4138): names are not unique, so a second key that takes a player's name and ranks above it
+      // was every honest seat's first row of that name, and its key moved onto the player's row. Under a name the view shows more than once
+      // the row with this row's own key answers; with none of them carrying it, the view names nobody for this row. A row with no name: by its key.
+      const same = (v.rows || []).filter((x) => x && (r.name ? x.name === r.name : x.player === r.player));
+      const o = same.length === 1 ? same[0] : same.find((x) => x.player === r.player) || null;
       if (o && typeof o.player === 'string') { const k = seatOf(v); if (!bySeat.has(k)) bySeat.set(k, new Set()); bySeat.get(k).add(o.player); }
     }
     const count = new Map();
