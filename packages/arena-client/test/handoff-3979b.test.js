@@ -108,7 +108,8 @@ test('#3979b (2) a tab that kept nothing: the newest record sent somewhere, not 
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   assert.match(html, /window\.ARENA_HOSTED_SESSION_KEY = async function hostedSessionKey\(roundIdHex, index = 0, draw = 0\)/);
   assert.match(html, /const seed = ARENACLIENT\.tabSeed\(\{ storage: window\.sessionStorage, random: \(\) => null \}\);/, 'read, never minted');
-  assert.match(html, /const k = await window\.ARENA_HOSTED_SESSION_KEY\(roundIdHex, 0, draw\+\+\);/, 'GO: from the wallet');
+  // since #3991 part 1 (557be1993) a day round's entry is keyed by its attempt (entryIndex; 0 for every other round)
+  assert.match(html, /const k = await window\.ARENA_HOSTED_SESSION_KEY\(roundIdHex, entryIndex, draw\+\+\);/, 'GO: from the wallet');
   assert.match(html, /const k = await window\.ARENA_HOSTED_SESSION_KEY\(roundIdHex, 0, 0\);   \/\/ from the wallet/, 'LOOK: from the wallet');
   assert.match(html, /const p = C\.handoffPendingOf\(tab\(\)\) \|\| await rebuilt\(\);/);
   assert.match(html, /if \(rec && !rec\.returned\) \{ try \{ C\.handoffRemember\(store\(\), \{ \.\.\.rec, returned: Date\.now\(\) \}\);/);
