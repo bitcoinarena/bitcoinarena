@@ -142,6 +142,11 @@ test('#3948: at protocol 38 a pick backed before any order keeps the round a poo
 
 test('#3948: at protocol 38 a pick backed at 2 of 3 seats when a batch closes: that batch is not certified, and once the lock reaches the third the next cutoff agrees (pool)', { timeout: 170000 }, async () => {
   const facts = await round(KIND_BY_CERTIFICATE_VERSION, async (w, f) => {
+    // THE SPLIT VIEW HELD (kanban #3919): since #3305 a seat hands a pool pick's locks on to the round's other seats a moment later (entry-relay.js
+    // lockTaken, through verifier.peersOf) - the third seat often held the pick before the cutoff and the split this test measures never formed.
+    // Seats 0 and 1 hand nothing to seat 2 until the test gives it the locks itself (locksToThird).
+    const third = `http://127.0.0.1:${w.nodes[2].port}`, kept = [0, 1].map((i) => w.nodes[i].verifier.peersOf);
+    for (const i of [0, 1]) { const was = kept[i]; w.nodes[i].verifier.peersOf = (r) => was.call(w.nodes[i].verifier, r).filter((u) => !String(u).startsWith(third)); }
     const pick = await lockAndPlay(w, player(1), { noMarks: true, pick: NO, only: [0, 1] });
     const buyer = await lockAndPlay(w, player(3), { noMarks: true, pick: YES, order: { price: 60_000n } });
     await lockAndPlay(w, player(5), { noMarks: true, pick: NO, order: { price: 45_000n } });
@@ -149,6 +154,7 @@ test('#3948: at protocol 38 a pick backed at 2 of 3 seats when a batch closes: t
     f.first = await leadNext(w, 2);
     f.pendingAtThird = w.nodes[2].orderBook.kindPending(w.rid).length;
     f.certifiedAfterFirst = w.nodes.map((d) => d.orderBook.holdsCertifiedOrder(w.rid));
+    for (const i of [0, 1]) w.nodes[i].verifier.peersOf = kept[i];
     f.locksToThird = await handLocks(w, w.nodes[2], player(1), pick);
     f.later = [];
     for (let i = 0; i < 8 && (f.later.length < 3 || w.nodes.some((d) => d.orderBook.kindPending(w.rid).length)); i++) f.later.push(await leadNext(w));
