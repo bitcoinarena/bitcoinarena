@@ -43,7 +43,10 @@ import { jsonUpTo, binaryUpTo, listedGames, PEER_LISTING_BYTES, PEER_ROUNDS_BYTE
 // THE DAY'S POSTING FEE (kanban #4084, measured 2026-12-04): at 0.1 sat/vB (the node's relay floor since Core 29.1) the postings paid 18-23 sat
 // and public testnet4 miners left them out for hours - their blocks take nothing under 1 sat/vB. 2 sat/vB, raised to at most 8 near the
 // committee time (the transaction stays replaceable). duty_fee_rate / duty_max_fee_rate still set either.
+
 export const DUTY_FEE_RATE_DEFAULT = 2, DUTY_MAX_FEE_RATE_DEFAULT = 8;
+/** A relay refusal that names the transaction's form (a second OP_RETURN under an older relay policy), not its money or its inputs. */
+export const NON_STANDARD = /multi-op-return|scriptpubkey|datacarrier|non-?standard|tx-size|dust/i;
 /** The posting's fee rates from env (ARENA_DUTY_FEE_RATE, ARENA_DUTY_MAX_FEE_RATE) -> { feeRate, maxFeeRate }; the raise never under the first rate. */
 export function dutyFeeRates(env = {}) {
   const feeRate = Number(env.ARENA_DUTY_FEE_RATE || DUTY_FEE_RATE_DEFAULT);
@@ -420,8 +423,15 @@ export function createDayDuty(o) {
       : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
     const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
-    const got = await openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(hostingOut ? [hostingOut] : [])], waitBeacon: false,
+    const gridAsk = (withHosting) => openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(withHosting && hostingOut ? [hostingOut] : [])], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
+    let got = await gridAsk(true);
+    // THE ROOT NEVER MAKES THE DUTY TRANSACTION NON-STANDARD (ruling 12701 on kanban #4392 (2)): a posting the node's relay policy refuses for its
+    // second OP_RETURN is posted again without the hosting root - the day's rounds are posted, and that day no root is in force (no filter)
+    if (hostingOut && got && !got.ok && !got.dry && NON_STANDARD.test(String(got.why || got.reject || ''))) {
+      say({ dutyDay: 'hosting root left out', item, slot, why: `the posting with the root was refused as non-standard (${String(got.why || got.reject).slice(0, 160)}): posted without it` });
+      got = await gridAsk(false);
+    }
     if (got.dry) { say({ dutyDay: 'grid dry', item, slot, emergency: !!plan, version: base.version, accepted: got.accepted, reject: got.reject, rounds: got.rounds, bytes: got.bytes, feeSat: got.feeSat,
       series: (got.series || []).length, firstStart: got.firstStart, lastClose: got.lastClose, committeeTime: got.committeeTime }); return null; }
     if (!got.ok) throw new Error(got.why || 'the grid was not published');

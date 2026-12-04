@@ -18,8 +18,10 @@
 //               with standing, the 5 passing attests that prove it. A round of 41 is governed by the newest such marker confirmed at or below
 //               its census height (the first confirmed of a day), at most HOSTING_ROOT_STALE_DAYS old; its census is the chain census less
 //               every output of a node the bundle does not prove standing for. No marker in force: no filter (the first day of 41)
+//   FLOOR       (ruling 12701 on kanban #4392 (3)) if leaving the set out would bring any role of the census below its census minimum, the set is
+//               not applied that day for that census (arena-node roster.js hostingFloorRole): a network whose nodes mostly cannot host keeps drawing
 //
-// Kanban #4392 holds the spec question on the timing (posting of day D from the tests of D-1), the carrier and the bundle; built as asked there.
+// Kanban #4392: ruled in comment 12701 - (1)-(6) as built, with the floor above and a standard-safe carrier (2); (7) the in-round miss report is a card of its own.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, bytesToBigInt, toHex, fromHex } from './hash.js';
 import { TAG, TYPE_HOSTING_ATTEST, PROTOCOL_VERSION, speaksVersion, HOSTING_VERSION } from './constants.js';
