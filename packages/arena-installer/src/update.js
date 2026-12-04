@@ -759,7 +759,7 @@ export async function updateNode({ progress = () => {}, lock = takeUpdateLock, .
 async function moveNode({ home, newRelease, port, node = process.execPath, asset = null, sums = null, sig = null, env = process.env, sh = run, pathDirs = null,
   fetcher = fetch, nowMs = () => Date.now(), waitMs = null, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)), platform = process.platform,
   quickUrl = quickTunnelUrl, restartService = (id, o) => control('restart', id, o), installUpdaterFn = null, fetchApps = ensureApps, arch = process.arch,
-  lndKit = { installLnd }, refreshGames = async (o) => (await import('./change-roles.js')).refreshHostedGames(o), trace: given = QUIET,
+  lndKit = { installLnd }, refreshGames = async (o) => (await import('./change-roles.js')).refreshHostedGames(o), hostingCheck = null, trace: given = QUIET,
   say = () => {}, failedAt = () => null, freeBytes = freeBytesAt, allowOlder = false }) {
   // EVERY STEP SAID AT --verbose, WITH ITS TIME; THE DECISIONS AT --debug (kanban #693, 2026-10-26: "shows more info on what its doing, what
   // is going wrong etc")
@@ -1059,8 +1059,14 @@ async function moveNode({ home, newRelease, port, node = process.execPath, asset
       // runs, and is drawn for the new versions once the update counts
       let games = null;
       if (refreshGames) { try { games = await refreshGames({ home, release: newRelease, post: true }); } catch (e) { trace.fail('the advertisement\'s app versions', e); games = { ok: false, why: e.message }; } }
+      // HOSTING (§25B.9, kanban #3984): the node tested from outside at its public address, the one line said - never fatal
+      let hosting = null;
+      if (env.ARENA_HOSTING_CHECK !== '0') {
+        try { hosting = await (hostingCheck || (await import('./hosting-check.js')).hostingSelfCheck)({ port, fetcher }); } catch (e) { hosting = { ok: false, line: null, why: e.message }; }
+        step(hosting.line || `hosting: not tested (${hosting.why})`);
+      }
       step(`done: ${from} -> ${newRelease}${pruned.length ? `; removed the older release(s) ${pruned.join(', ')}` : ''}${prunedDownloads.length ? `; removed the downloads of ${prunedDownloads.join(', ')}` : ''}${updater ? `; auto update ${updater.already ? 'was there' : updater.ok ? 'installed' : `not installed (${updater.why})`}` : ''}`);
-      return { ok: true, from, to: newRelease, backup: backup.dir, identity: after.identity, moved: moving.map((f) => f.split('/').pop()), lnd: lnd ? lnd.to : null, command, migrated: migrating, peerPortsLocal: local, updater, pruned, prunedDownloads, games,
+      return { ok: true, from, to: newRelease, backup: backup.dir, identity: after.identity, hosting, moved: moving.map((f) => f.split('/').pop()), lnd: lnd ? lnd.to : null, command, migrated: migrating, peerPortsLocal: local, updater, pruned, prunedDownloads, games,
         ...(want.version ? { answered: { version: answered.version, commit: answered.commit } } : {}), ...(updaterBack ? { updaterBack } : {}),
         ...(leftAfterStop.length ? { endedAfterStop: leftAfterStop } : {}), ...(leftAfterStart.length ? { endedAfterStart: leftAfterStart } : {}),
         ...(reachUrl ? { reach: reachUrl } : {}), ...(started.ok ? {} : { notStarted: started.why }) };
