@@ -952,6 +952,7 @@ export class Verifier {
         if (hex(c.entryId) !== hex(entryId) || hex(c.roundId) !== hex(roundIdBytes)) continue;
         const id = checkpointId(c);
         if (this.round.holdsMark(id) || !this.round.holdsMark(c.previousHash)) continue;
+        if (typeof this.round.lagRefused === 'function' && this.round.lagRefused(id)) continue;   // kanban #4275: refused here for lag, never taken
         let ok = false;
         try { ok = sessionCurve.verify(sig, id, entry.sessionPubkey); } catch { ok = false; }
         if (!ok) continue;
