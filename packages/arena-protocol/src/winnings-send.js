@@ -18,7 +18,7 @@
 import { decodeBolt11 } from './bolt11.js';
 import { invoiceAnswersPayRequest } from './lnurl-pay.js';
 import { federationGatewayCount } from './gateways.js';
-import { toHex } from './hash.js';
+import { toHex, fromHex, taggedHash } from './hash.js';
 
 const refuse = (why) => ({ ok: false, why });
 
@@ -70,6 +70,47 @@ export function lowestLiveGateway(listed) {
   const key = [...n.keys].sort()[0];
   const g = listed.find((x) => x && x.live === true && String(x.lightningPublicKey).toLowerCase() === key);
   return g || null;
+}
+
+/**
+ * WHO MAY CARRY A PAYOUT, AND IN WHICH ORDER (kanban #4330, ruling #4359 1-5): a gateway's self-declared Lightning key decides nothing. Only a
+ * gateway SEATED for the federation in the payout's epoch carries it - `seated`, the standing seating's nodes each with its signed gateway claim
+ * ({ node, url, lightningPublicKey }) - and of the guardians' union list (`listed`) only the live entry at that claim's own URL with that claim's
+ * Lightning key stands for the seat (never another URL of the same gateway). The order is ascending H("ARENA/v1/PayoutGateway" || payout id ||
+ * seated node key) - the same at every seat, and no gateway chooses its place. A gateway whose declared fees exceed `feeMax` (the federation's
+ * gateway fee cap; the protocol limit until #4413 is ruled) or whose expiration delta exceeds 144 blocks is skipped, not refused.
+ * Answers [{ ...listed entry, seatedNode }] in that order.
+ */
+export const PAYOUT_GATEWAY_TAG = 'ARENA/v1/PayoutGateway';
+export const PAYOUT_GATEWAY_DELTA_MAX = 144;
+const urlKey = (u) => { try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '')}`; } catch { return String(u || '').replace(/\/+$/, ''); } };
+export function payoutGatewayOrder({ payoutId, seated, listed, feeMax = GATEWAY_SEND_FEE_LIMIT }) {
+  const id = payoutId instanceof Uint8Array ? payoutId : fromHex(String(payoutId));
+  const live = (Array.isArray(listed) ? listed : []).filter((g) => g && g.live === true && gatewayTermsWithinLimits(g));
+  const out = [];
+  const seen = new Set();
+  for (const s of Array.isArray(seated) ? seated : []) {
+    if (!s || typeof s.node !== 'string' || !/^[0-9a-f]{64,66}$/i.test(s.node) || seen.has(s.node.toLowerCase())) continue;
+    seen.add(s.node.toLowerCase());
+    const g = live.find((x) => urlKey(x.url) === urlKey(s.url) && String(x.lightningPublicKey).toLowerCase() === String(s.lightningPublicKey).toLowerCase());
+    if (!g) continue;
+    let base = 0n, ppm = 0n;
+    try { base = BigInt(g.sendFeeDefault.baseMsat); ppm = BigInt(g.sendFeeDefault.ppm); } catch { continue; }
+    if (base > BigInt(feeMax.baseMsat) || ppm > BigInt(feeMax.ppm)) continue;
+    if (!(Number(g.expirationDeltaDefault) <= PAYOUT_GATEWAY_DELTA_MAX)) continue;
+    out.push({ ...g, seatedNode: s.node.toLowerCase(), rank: toHex(taggedHash(PAYOUT_GATEWAY_TAG, Uint8Array.from([...id, ...fromHex(s.node.toLowerCase())]))) });
+  }
+  return out.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map(({ rank, ...g }) => { void rank; return g; });
+}
+
+/**
+ * THE GATEWAY OF ONE ATTEMPT (ruling #4359 4-5): the first of payoutGatewayOrder whose seated node has not failed this payout before (`failed`:
+ * seated node keys - a gateway is judged by its seat, never by its URL), or null: no seated gateway left, the payout is HELD until a new epoch
+ * seats one. It is never sent through an unseated gateway.
+ */
+export function payoutGateway({ payoutId, seated, listed, failed = [], feeMax = GATEWAY_SEND_FEE_LIMIT }) {
+  const out = new Set((failed || []).map((k) => String(k).toLowerCase()));
+  return payoutGatewayOrder({ payoutId, seated, listed, feeMax }).find((g) => !out.has(g.seatedNode)) || null;
 }
 
 /**
