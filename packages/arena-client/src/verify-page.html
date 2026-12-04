@@ -1,0 +1,111 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0 -->
+<!-- Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE. -->
+<!-- THE VERIFY PAGE (kanban #3930: #3998 (A) the checker, #3999 (B) the login page; spec §24C.3-§24C.6). One self-contained file: it loads
+     no file from anywhere - its code (packages/arena-client/src/verify-page.js, bundled by packages/arena-client/tools/bundle-verify.js into
+     the one script below) and its style are inline, held to the bundle's strict policy by hash (tools/release/page-bundle.mjs puts that
+     policy first in <head>). WRITTEN BY bundle-verify.js from packages/arena-client/src/verify-page.html: edit those, never this file.
+     It is a line of PAGE-SHA256SUMS and so of the signed release. Anyone hosts it: the main place, IPFS, a local file. It never updates
+     itself. It keeps the player's publisher list (§27A.10) in its own origin's storage. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Bitcoin Arena - verify</title>
+<style>
+:root{--bg:#0f1115;--fg:#e8e6e1;--mute:#9a978f;--line:#2a2d33;--ok:#5fbf7a;--bad:#e0675a;--warn:#d9a441;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme:light){:root{--bg:#fbfaf7;--fg:#1c1d20;--mute:#6b6862;--line:#dedad2;--ok:#2f8a4a;--bad:#b8392c;--warn:#94690f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg)}
+main{max-width:720px;margin:0 auto;padding:16px}
+h1{font-size:18px;margin:0 0 8px}
+p{margin:8px 0}
+.mute{color:var(--mute)}
+.result{font-weight:600;font-size:16px;margin:8px 0}
+.result.match{color:var(--ok)}
+.result.mismatch,.result.foreign-publisher,.result.unknown-release{color:var(--bad)}
+.result.outdated{color:var(--warn)}
+.limit{border-top:1px solid var(--line);padding-top:8px;margin-top:12px;font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:12px;margin-top:8px}
+td,th{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top;word-break:break-all}
+code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+.hidden{display:none}
+.step{margin:12px 0}
+button{font:inherit;padding:6px 12px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--fg);cursor:pointer}
+input,textarea{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--fg);width:100%;max-width:420px}
+label{display:block;margin:8px 0 2px}
+ul.list{list-style:none;padding:0;margin:8px 0}
+li.node{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:8px 0}
+li.node .page{margin:4px 0}
+.page.matches{color:var(--ok)}
+.page.mismatch,.bad{color:var(--bad)}
+.bar{position:sticky;top:0;z-index:2;background:var(--bg);border-bottom:1px solid var(--line);padding:6px 16px;font-size:12px;display:flex;flex-wrap:wrap;gap:4px 16px}
+.notice{border:1px solid var(--warn);border-radius:8px;padding:8px 10px;margin:8px 0}
+#app iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:8px}
+#words{font:14px ui-monospace,SFMono-Regular,Menlo,monospace;word-spacing:6px}
+</style>
+</head>
+<body>
+<main id="check" class="hidden" aria-live="polite">
+  <h1>Release check</h1>
+  <p id="check-state" class="result">Waiting for the page to send its files.</p>
+  <p id="check-release" class="mute"></p>
+  <p id="check-newest" class="mute"></p>
+  <table id="check-files" class="hidden"><thead><tr><th>file</th><th>expected</th><th>got</th></tr></thead><tbody></tbody></table>
+  <p id="check-limit" class="limit"></p>
+</main>
+<div id="login">
+<div id="bar" class="hidden" aria-label="the node this app runs with, as verified">
+  <span>node <code id="bar-node"></code></span><span>operator <code id="bar-operator"></code></span><span>release <span id="bar-release"></span></span>
+  <span id="bar-files"></span><span id="bar-time"></span>
+</div>
+<main>
+  <h1>Bitcoin Arena - verify &amp; sign in</h1>
+  <p id="trust" class="mute"></p>
+  <p id="where" class="mute"></p>
+  <p id="returned"></p>
+  <section id="publisher-step" class="hidden">
+    <h2>Which release publisher do you trust?</h2>
+    <p>The page checks every node's page against the releases this publisher signed.</p>
+    <p><button id="publisher-yes" type="button">Trust <span id="publisher-built-in"></span></button></p>
+    <label for="publisher-string">Or paste another publisher's string (arena-publisher:…)</label>
+    <input id="publisher-string" autocomplete="off" spellcheck="false">
+    <p><button id="publisher-add" type="button">Trust this publisher</button> <span id="publisher-why" class="bad"></span></p>
+  </section>
+  <section id="nodes-step" class="hidden">
+    <h2>Choose a node</h2>
+    <p id="nodes-state" class="mute"></p>
+    <ul id="nodes" class="list"></ul>
+    <h3 id="apart-head" class="hidden">Page does not match its release</h3>
+    <ul id="nodes-apart" class="list"></ul>
+    <label for="address">Or enter a node's address</label>
+    <input id="address" placeholder="https://" autocomplete="off" spellcheck="false">
+    <p><button id="address-go" type="button">Check this node</button></p>
+    <p id="limit" class="mute"></p>
+  </section>
+  <section id="signin-step" class="hidden">
+    <p id="check-step" class="mute"></p>
+    <p id="signin-state"></p>
+    <div id="signin-form" class="hidden">
+      <label for="name">Sign-in name (private - never your display name)</label>
+      <input id="name" autocomplete="username" spellcheck="false">
+      <label for="pin">PIN or password</label>
+      <input id="pin" type="password" autocomplete="current-password">
+      <p><button id="signin" type="button">Sign in</button> <button id="create" type="button">Create a new wallet</button></p>
+      <div id="words-box" class="hidden"><p>Your 24 words. Write them down; they are shown once and open the wallet without anyone else.</p><p id="words"></p><p><button id="words-done" type="button">I wrote them down</button></p></div>
+      <label for="words-in">Or open with your 24 words</label>
+      <textarea id="words-in" rows="2" autocomplete="off" spellcheck="false"></textarea>
+      <p><button id="words-go" type="button">Open with my words</button></p>
+    </div>
+    <p><button id="back-to-list" type="button">Choose another node</button></p>
+  </section>
+  <section id="app-step" class="hidden">
+    <div id="notice" class="hidden"></div>
+    <div id="app"></div>
+  </section>
+</main>
+</div>
+<script>/*@VERIFY_PAGE_SCRIPT@*/</script>
+</body>
+</html>

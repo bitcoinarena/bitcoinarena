@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE VERIFY PAGE'S CODE (kanban #3930: #3998 (A) the checker, #3999 (B) the login page; spec §24C.3, §24C.4, §24C.5, §24C.6). Bundled by
+// tools/bundle-verify.js into ONE inline script of src/arena-ui/verify.html (template src/verify-page.html): the page loads no file from
+// anywhere; its code goes by hash under the bundle's strict policy.
+//
+// verify.html#check - (A) THE CHECKER: a node's page frames it and sends { t: "arena-check/1", node, running, files }; it fetches the node's
+// signed release files, checks a trusted publisher's threshold signatures, hashes the bytes it was SENT and answers { t:
+// "arena-check-result/1", result, release, newest, files }. It finds mistakes; it proves nothing against an operator who wants to deceive.
+//
+// verify.html - (B) THE LOGIN PAGE, the only place a sign-in name, a PIN or the 24 words are typed:
+//   1. the first-run question: which release publisher(s) the player trusts (the built-in one, or one pasted as arena-publisher:...);
+//   2. the node list, built here and nowhere else (§24C.6): the nodes the bootstrap hints and GET /bootstrap name, each one listed when it
+//      answers at its address under its key (GET /identity), with its page state from the PAGE_CHECKs other nodes signed (verified here,
+//      §24C.2), in a random order drawn at every visit - no ranking, no default; a node whose page does not match is listed apart;
+//   3. a pick is checked (§24C.3 (B) 2-3): the release signed by a publisher in the list, PAGE-SHA256SUMS a line of the sums, every listed
+//      file outside legacy/ fetched from the node and compared (a file verified under the same hash before is not fetched again); any
+//      failure stops here, names the file and both hashes, and takes no name and no PIN;
+//   4. the bar outside the app: node, operator_id, release, publisher, files verified, time;
+//   5. name + PIN (or the 24 words) in this page's own fields, the sync protocol of §24C.1 run here (sync-wallet.js): the seed;
+//   6. the app runs in a frame with sandbox="allow-scripts" and nothing else, loaded from this page's own directory (§24C.4), and the frame
+//      interface arena-frame/1 (boot, store-get/put/del, open-round, sign-out) is all that crosses; the pick's /app-config.json is the app's
+//      config, so the entries name that node's frontend_pk (§24C.6: the pick decides the payout key and nothing else).
+// A page that is not the top document, or that runs on a path-style IPFS gateway (one origin for all content), shows no secret field.
+import * as W from './sync-wallet.js';
+import { decodePageCheck, pageStateOf, pageStateLine, STATE } from './page-check.js';
+import { BOOTSTRAP_HINTS } from './bootstrap-hints-compiled.js';
+import { gatherHints } from './bootstrap.js';
+import { phraseFromSeed, seedFromPhrase } from './bip39.js';
+import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
+
+// ---- constants ----
+export const PUBLISHERS_FORMAT = 'arena-release-publishers/1';
+export const PUBLISHER_DOMAIN = 'arena-release-publisher/1';
+export const PUBLISHER_STRING_PREFIX = 'arena-publisher:';
+export const LIST_KEY = 'arena.verify.publishers';
+const NEWEST_KEY = 'arena.verify.newest';
+const NODES_KEY = 'arena.verify.nodes';
+const VERIFIED_KEY = 'arena.verify.files';
+const MESSAGE_MOST = 64 * 1048576;
+export const FRAME_PROTOCOL = 'arena-frame/1';
+export const CHECKER_SENTENCE = 'This checked the code this page sent. It finds mistakes - an outdated or broken page, another publisher\'s build. It cannot detect an operator who wants to deceive you. To sign in, use Verify & sign in.';
+export const TRUST_SENTENCE = 'You trust the place you got this page from, once. A content address (IPFS) or a local copy whose SHA-256 you checked trusts nobody.';
+export const NODE_NEVER_ASKS = 'Sign in only on your verify page. No node ever asks for your name, PIN or words.';
+export const PEERS_LIMIT = 'Other nodes check every node\'s page, but they cannot catch a page served differently to one player.';
+// Bitcoin Arena's pinned 2-of-3 release key set (kanban #3920; release-publishers.js BITCOIN_ARENA - a test holds the two equal)
+export const BUILT_IN = { name: 'Bitcoin Arena', genesis: { threshold: 2, keys: [
+  'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892',
+  '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',
+  '5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95'] }, sources: ['https://testnet.bitcoinarena.io/release/latest.json'] };
+
+// ---- bytes ----
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+export const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+const unhex = (s) => Uint8Array.from(String(s).match(/../g) || [], (x) => parseInt(x, 16));
+export const sha256 = async (b) => hex(await crypto.subtle.digest('SHA-256', b));
+const fromB64 = (s) => { const t = atob(String(s)); const out = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) out[i] = t.charCodeAt(i); return out; };
+const toB64 = (b) => { let s = ''; for (const x of b) s += String.fromCharCode(x); return btoa(s); };
+const HEX64 = /^[0-9a-f]{64}$/;
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* none */ } },
+};
+async function ed25519Ok(keyHex, sigB64, bytes) {
+  try {
+    const key = await crypto.subtle.importKey('raw', unhex(keyHex), { name: 'Ed25519' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'Ed25519' }, key, fromB64(String(sigB64).trim()), bytes);
+  } catch { return false; }
+}
+/** A publisher's id: SHA-256 of its domain and its first key set, keys sorted (release-publishers.js publisherId). */
+export async function publisherIdOf(genesis) {
+  const keys = [...genesis.keys].map((k) => String(k).toLowerCase()).sort();
+  return sha256(enc.encode(PUBLISHER_DOMAIN + JSON.stringify({ seq: 0, threshold: genesis.threshold, keys })));
+}
+
+// ---- the player's publisher list (§27A.10), kept at this page's origin ----
+function storedList() {
+  try { const j = JSON.parse(store.get(LIST_KEY) || 'null'); return j && j.format === PUBLISHERS_FORMAT && Array.isArray(j.publishers) ? j : null; } catch { return null; }
+}
+const validGenesis = (g) => g && Array.isArray(g.keys) && g.keys.length >= 2 && g.keys.length <= 16 && Number.isInteger(g.threshold) && g.threshold >= 2
+  && g.threshold <= g.keys.length && g.keys.every((k) => HEX64.test(String(k).toLowerCase())) && new Set(g.keys.map((k) => String(k).toLowerCase())).size === g.keys.length;
+/** A publisher string read (arena-publisher:<base64url of { name, genesis, sources }>): { ok, publisher } or { ok: false, why }. */
+export async function parsePublisherString(text) {
+  const s = String(text || '').trim();
+  if (!s.startsWith(PUBLISHER_STRING_PREFIX)) return { ok: false, why: `a publisher is added from its string, which starts with ${PUBLISHER_STRING_PREFIX}` };
+  let j;
+  try { j = JSON.parse(dec.decode(fromB64(s.slice(PUBLISHER_STRING_PREFIX.length).replace(/-/g, '+').replace(/_/g, '/')))); } catch { return { ok: false, why: 'that publisher string is not readable' }; }
+  if (!j || !validGenesis(j.genesis)) return { ok: false, why: 'that publisher string names no valid key set' };
+  const genesis = { threshold: j.genesis.threshold, keys: j.genesis.keys.map((k) => String(k).toLowerCase()) };
+  const name = String(j.name ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 64) || 'Unnamed publisher';
+  return { ok: true, publisher: { id: await publisherIdOf(genesis), name, genesis, sources: Array.isArray(j.sources) ? j.sources.filter((u) => /^https:\/\//.test(String(u))).slice(0, 8) : [] } };
+}
+/** The answer to the first-run question kept: the publishers trusted (entries of the release-publishers.js format). */
+export async function trustPublishers(list) {
+  const publishers = [];
+  for (const p of list) publishers.push({ id: await publisherIdOf(p.genesis), name: p.name, genesis: p.genesis, sources: p.sources || [], keyset: { seq: 0, ...p.genesis }, added_ms: Date.now() });
+  store.set(LIST_KEY, JSON.stringify({ format: PUBLISHERS_FORMAT, follow: null, auto_update: false, publishers }));
+  return publishers;
+}
+/** The publishers checked against: the player's list, or - before the first-run question was answered - the built-in one. */
+export async function publishers() {
+  const list = storedList();
+  const raw = list ? list.publishers : [{ name: BUILT_IN.name, genesis: BUILT_IN.genesis, keyset: { seq: 0, ...BUILT_IN.genesis } }];
+  const out = [];
+  for (const p of raw) {
+    const ks = p && (p.keyset || (p.genesis && { seq: 0, ...p.genesis }));
+    if (!ks || !validGenesis(ks) || !p.genesis || !validGenesis(p.genesis)) continue;
+    const id = await publisherIdOf(p.genesis);
+    if (p.id && p.id !== id) continue;   // an entry whose id is not its key set's hash is not taken
+    out.push({ id, name: String(p.name || 'Unnamed publisher').slice(0, 64), keys: ks.keys.map((k) => String(k).toLowerCase()), threshold: ks.threshold });
+  }
+  return { list: out, confirmed: !!list };
+}
+/** The publisher whose threshold of distinct keys signed `bytes` (SHA256SUMS.sigs lines "<key hex> <signature base64>"), or null. */
+export async function signedBy(bytes, sigsText, list) {
+  const lines = String(sigsText || '').split('\n').map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 2 && HEX64.test(p[0].toLowerCase()));
+  for (const p of list) {
+    const good = new Set();
+    for (const [k, s] of lines) { const key = k.toLowerCase(); if (p.keys.includes(key) && !good.has(key) && await ed25519Ok(key, s, bytes)) good.add(key); }
+    if (good.size >= p.threshold) return p;
+  }
+  return null;
+}
+async function newestOffer(base, p) {
+  try {
+    const [j, s] = await Promise.all([get(`${base}/release/latest.json`), get(`${base}/release/latest.json.sig`)]);
+    if (!j || !s) return null;
+    const sig = dec.decode(s).trim();
+    for (const k of p.keys) if (await ed25519Ok(k, sig, j)) { const v = JSON.parse(dec.decode(j)).version; return typeof v === 'string' ? v : null; }
+  } catch { /* none */ }
+  return null;
+}
+/** Release versions compared part by part, numbers as numbers (2026.2.10 > 2026.2.9). */
+export function versionCmp(a, b) {
+  const pa = String(a).split(/[.+-]/), pb = String(b).split(/[.+-]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? '', y = pb[i] ?? '';
+    const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+    if (nx && ny && Number(x) !== Number(y)) return Number(x) < Number(y) ? -1 : 1;
+    if (!(nx && ny) && x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+export function sumsLine(sums, name) {
+  for (const l of dec.decode(sums).split('\n')) { const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(l.replace(/\r$/, '')); if (m && m[2] === name) return m[1]; }
+  return null;
+}
+export function parseList(bytes) {
+  const lines = dec.decode(bytes).split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  if (lines[0] !== 'arena-page-hashes/1' || !(lines[1] || '').startsWith('csp ')) throw new Error('not a PAGE-SHA256SUMS');
+  const first = (lines[2] || '').startsWith('csp-legacy ') ? 3 : 2;
+  const files = new Map();
+  for (const l of lines.slice(first)) { const m = /^([0-9a-f]{64}) {2}(\d+) {2}(.+)$/.exec(l); if (!m) throw new Error('not a PAGE-SHA256SUMS line'); files.set(m[3], { sha256: m[1], size: Number(m[2]) }); }
+  return files;
+}
+function parsePointer(bytes) {
+  const lines = dec.decode(bytes).split('\n');
+  if (lines[0] !== 'arena-page-pointer/1') return null;
+  const get1 = (k) => { const l = lines.find((x) => x.startsWith(`${k} `)); return l ? l.slice(k.length + 1) : null; };
+  return { publisher: get1('publisher'), version: get1('version'), bundle: get1('bundle') };
+}
+async function get(url, { ms = 15000 } = {}) {
+  try {
+    const r = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(ms) });
+    return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+  } catch { return null; }
+}
+const getJson = async (url, o) => { const b = await get(url, o); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
+/** The node's address as an https origin (a wss:// endpoint names the same host); anything else is refused (a local page: http too). */
+export function nodeBase(node, { localOk = false } = {}) {
+  const u = new URL(String(node).replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:'));
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
+  if (!(u.protocol === 'https:' || (localOk && local && u.protocol === 'http:')) || u.username || u.password) throw new Error('a node is checked at its https address');
+  return u.origin + u.pathname.replace(/\/+$/, '');
+}
+
+// ---- (A) the checker ----
+/** The check of one message (§24C.3 (A)). -> the answer, { t: "arena-check-result/1", ... }. */
+export async function check(msg) {
+  const answer = (result, extra = {}) => ({ t: 'arena-check-result/1', result, release: null, newest: null, files: [], ...extra });
+  let base; try { base = nodeBase(msg.node); } catch (e) { return answer('unknown-release', { why: e.message }); }
+  const sent = Array.isArray(msg.files) ? msg.files : [];
+  const [sums, sigs, hashes] = await Promise.all([get(`${base}/release/sums`), get(`${base}/release/sums.sigs`), get(`${base}/release/page-hashes`)]);
+  const files = [];
+  for (const f of sent) files.push({ path: String(f.path), got: await sha256(fromB64(f.bytes)), expected: null });
+  if (!sums || !sigs || !hashes) return answer('unknown-release', { files, why: 'the node serves no signed release for its page' });
+  const { list } = await publishers();
+  const p = await signedBy(sums, dec.decode(sigs), list);
+  const bundle = await sha256(hashes);
+  let listed; try { listed = parseList(hashes); } catch { return answer('unknown-release', { files, why: 'the node\'s page hashes are not a list' }); }
+  for (const f of files) { const l = listed.get(f.path); f.expected = l ? l.sha256 : null; }
+  if (!p) return answer('foreign-publisher', { files, why: 'no publisher in your list signed this release' });
+  if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return answer('unknown-release', { files, why: 'the page hashes are not a line of the signed sums' });
+  let version = msg.running && typeof msg.running.version === 'string' ? msg.running.version : null;
+  const ptr = await get(`${base}/release/pointer?publisher=${p.id}`);
+  if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
+  const release = { version, publisher: p.id, name: p.name };
+  if (msg.running && msg.running.bundle && msg.running.bundle !== bundle) return answer('mismatch', { release, files, why: 'the page names another bundle than the node serves' });
+  if (!files.length || files.some((f) => f.expected !== f.got)) return answer('mismatch', { release, files: files.filter((f) => f.expected !== f.got), why: files.length ? 'a file differs from its line in the signed list' : 'no file was sent' });
+  let newest = await newestOffer(base, p);
+  let kept = {}; try { kept = JSON.parse(store.get(NEWEST_KEY) || '{}') || {}; } catch { kept = {}; }
+  if (kept[p.id] && (!newest || versionCmp(kept[p.id], newest) > 0)) newest = kept[p.id];
+  if (newest) { kept[p.id] = newest; store.set(NEWEST_KEY, JSON.stringify(kept)); }
+  if (version && newest && versionCmp(version, newest) < 0) return answer('outdated', { release, newest, files: [] });
+  return answer('match', { release, newest: newest || version, files: [] });
+}
+const RESULT_LINE = {
+  match: (a) => `Matches release ${a.release.version || '(version not named)'} of ${a.release.name}.`,
+  outdated: (a) => `Outdated: release ${a.release.version} of ${a.release.name}; ${a.newest} is newer.`,
+  'unknown-release': () => 'Unknown release: the node serves no signed release this page\'s files belong to.',
+  'foreign-publisher': () => 'Another publisher\'s build: no publisher in your list signed this release.',
+  mismatch: (a) => `Mismatch: ${a.files.length} file(s) differ from the signed list${a.release ? ` of release ${a.release.version || ''} of ${a.release.name}` : ''}.`,
+};
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (k === 'text') e.textContent = v; else if (k === 'cls') e.className = v; else e.setAttribute(k, v); } e.append(...kids); return e; };
+function showCheck(a) {
+  const st = $('check-state');
+  st.textContent = RESULT_LINE[a.result](a);
+  st.className = `result ${a.result}`;
+  $('check-release').textContent = a.release ? `Publisher ${a.release.name} (${a.release.publisher.slice(0, 16)})` : '';
+  $('check-newest').textContent = a.newest ? `Newest release seen: ${a.newest}` : '';
+  const t = $('check-files'), body = t.tBodies[0];
+  body.replaceChildren(...a.files.map((f) => el('tr', {}, ...[f.path, f.expected || '(not listed)', f.got].map((v) => el('td', {}, el('code', { text: v }))))));
+  t.className = a.files.length ? '' : 'hidden';
+}
+function startChecker() {
+  $('login').className = 'hidden';
+  $('check').className = '';
+  $('check-limit').textContent = CHECKER_SENTENCE;   // always, and no claim beyond it
+  let busy = false, answered = false;
+  addEventListener('message', async (ev) => {
+    if (ev.source !== parent || parent === window || busy) return;
+    const m = ev.data;
+    if (!m || typeof m !== 'object' || m.t !== 'arena-check/1' || typeof m.node !== 'string' || !Array.isArray(m.files)) return;
+    const size = m.files.reduce((s, f) => s + (typeof f.bytes === 'string' ? f.bytes.length * 3 / 4 : Infinity) + String(f.path || '').length, 0);
+    busy = true;
+    let a;
+    try { a = size > MESSAGE_MOST ? { t: 'arena-check-result/1', result: 'mismatch', release: null, newest: null, files: [], why: 'over 64 MiB sent' } : await check(m); }
+    catch (e) { a = { t: 'arena-check-result/1', result: 'unknown-release', release: null, newest: null, files: [], why: String((e && e.message) || e) }; }
+    busy = false; answered = true;
+    showCheck(a);
+    ev.source.postMessage(a, ev.origin === 'null' ? '*' : ev.origin);
+  });
+  // said at load and again every half second until a message came (a page that listens late still hears it), at most 40 times
+  let told = 0;
+  const tell = () => { if (parent === window || busy || answered || told++ >= 40) return; parent.postMessage({ t: 'arena-check-ready/1' }, '*'); setTimeout(tell, 500); };
+  tell();
+}
+
+// ---- (B) the login page ----
+/** Where this page runs, and whether it may take a secret here (§24C.3 top document, §24C.4 path-style gateway). */
+export function secretRefusal(loc, { top = true } = {}) {
+  if (!top) return 'This page is inside another page. Open it on its own to sign in.';
+  if (/^https?:$/.test(loc.protocol) && /^\/ipfs\/[a-z0-9]{20,}\//i.test(loc.pathname)) return 'This gateway serves every page on one origin, so a name or PIN typed here could be read by other pages. Open the page through a gateway that gives each content address its own origin, or in a browser that speaks IPFS.';
+  return null;
+}
+/** The listing criteria of §24C.6 that the page can check here: an answer at its address under its key. A random order, drawn anew. */
+export function shuffled(list, random = (n) => crypto.getRandomValues(new Uint32Array(n))) {
+  const a = [...list]; const r = random(a.length);
+  for (let i = a.length - 1; i > 0; i--) { const j = r[i] % (i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+/** One node, as the list shows it: { endpoint, node (verified at its address), operatorId, release (its word), config, games }. */
+async function nodeFacts(h, { localOk }) {
+  let base; try { base = nodeBase(h.endpoint, { localOk }); } catch { return null; }
+  const id = await get(`${base}/identity`, { ms: 8000 });
+  if (!id || id.length !== 32) return null;
+  const node = hex(id);
+  if (h.node && h.node !== node) return null;   // it does not answer under the key the census names for that address
+  const [running, config] = await Promise.all([getJson(`${base}/release/running`, { ms: 8000 }), getJson(`${base}/app-config.json`, { ms: 8000 })]);
+  return { endpoint: base, node, operatorId: (config && typeof config.operator_id === 'string' && config.operator_id) || h.operator || null,
+    release: running ? { version: running.version || null, publisher: running.publisher || null, bundle: running.bundle || null } : null, config: config || null };
+}
+/** The PAGE_CHECKs about `node` from up to three other nodes, each signature checked, its checker a node of the list. */
+async function pageStateFrom(node, others, census, operatorOf) {
+  const asked = others.filter((o) => o.node !== node.node).slice(0, 3);
+  const seen = new Map();
+  for (const a of await Promise.all(asked.map((o) => getJson(`${o.endpoint}/page-checks?node=${node.node}`, { ms: 8000 })))) {
+    for (const w of (a && Array.isArray(a.checks) ? a.checks : []).slice(0, 500)) {
+      try { const c = decodePageCheck(String(w.check)); if (c.valid && c.subject === node.node && census.has(c.checker) && !seen.has(c.hex)) seen.set(c.hex, c); } catch { /* not one */ }
+    }
+  }
+  return pageStateOf([...seen.values()], { nowMs: Date.now(), operatorOf, selfOf: node.node });
+}
+/** The node list (§24C.6). -> { listed: [...], apart: [...], asked }. */
+export async function buildNodeList({ extra = [], localOk = false } = {}) {
+  let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { kept = []; }
+  const g = await gatherHints({ kept: [...extra, ...kept], compiled: BOOTSTRAP_HINTS, localOk, need: 3 });
+  const hints = new Map();
+  for (const r of g.reached) hints.set(r.endpoint, r);
+  for (const e of g.nodes) if (!hints.has(e)) hints.set(e, { endpoint: e });
+  const all = [...hints.values()].slice(0, 64);
+  const facts = [];
+  for (let i = 0; i < all.length; i += 8) facts.push(...(await Promise.all(all.slice(i, i + 8).map((h) => nodeFacts(h, { localOk })))));
+  const nodes = [...new Map(facts.filter(Boolean).map((f) => [f.node, f])).values()];
+  const census = new Set(nodes.map((n) => n.node));
+  const ops = new Map(nodes.map((n) => [n.node, n.operatorId]));
+  await Promise.all(nodes.map(async (n) => { n.page = await pageStateFrom(n, shuffled(nodes), census, (k) => ops.get(k) || null); }));
+  store.set(NODES_KEY, JSON.stringify(nodes.slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId }))));
+  const order = shuffled(nodes);
+  return { listed: order.filter((n) => n.page.state !== STATE.MISMATCH), apart: order.filter((n) => n.page.state === STATE.MISMATCH), asked: g.asked };
+}
+/**
+ * The check of a picked node (§24C.3 (B) 2-3): -> { ok, base, bundle, release, verified, list } or { ok: false, why, path?, expected?, got? }.
+ * Files under legacy/ are the in-page clients of the frozen game ids, run by the app, not by this page: listed, not fetched here.
+ */
+export async function checkPick(node, { localOk = false, onStep = () => {} } = {}) {
+  let base; try { base = nodeBase(node.endpoint, { localOk }); } catch (e) { return { ok: false, why: e.message }; }
+  onStep('reading the node\'s signed release');
+  const [sums, sigs, hashes] = await Promise.all([get(`${base}/release/sums`), get(`${base}/release/sums.sigs`), get(`${base}/release/page-hashes`)]);
+  if (!sums || !sigs || !hashes) return { ok: false, why: 'the node serves no signed release' };
+  const { list } = await publishers();
+  const p = await signedBy(sums, dec.decode(sigs), list);
+  if (!p) return { ok: false, why: 'no publisher in your list signed the release this node runs' };
+  const bundle = await sha256(hashes);
+  if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return { ok: false, why: 'the node\'s page hashes are not a line of the signed sums', path: 'PAGE-SHA256SUMS', expected: sumsLine(sums, 'PAGE-SHA256SUMS'), got: bundle };
+  let files; try { files = parseList(hashes); } catch (e) { return { ok: false, why: e.message }; }
+  let version = node.release && node.release.version;
+  const ptr = await get(`${base}/release/pointer?publisher=${p.id}`);
+  if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
+  let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
+  let verified = 0;
+  for (const [path, want] of files) {
+    if (path.startsWith('legacy/')) continue;
+    if (done.has(`${want.sha256}:${want.size}`)) { verified++; continue; }   // verified under the same hash before: not fetched again
+    onStep(`checking ${path}`);
+    const b = await get(`${base}/app/${bundle}/${path.split('/').map(encodeURIComponent).join('/')}`, { ms: 60000 });
+    const got = b ? await sha256(b) : null;
+    if (!b || b.length !== want.size || got !== want.sha256) return { ok: false, why: b ? 'a file of the node\'s page is not the one the signed list names' : 'the node did not serve a file of its page', path, expected: want.sha256, got };
+    done.add(`${want.sha256}:${want.size}`); verified++;
+  }
+  store.set(VERIFIED_KEY, JSON.stringify([...done].slice(-4096)));
+  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name }, verified, files };
+}
+
+// the wallet's data, kept at this page's origin, encrypted under a key from the seed, one namespace per wallet (§24C.3 (B) 7)
+async function frameStore(seed) {
+  const raw = await crypto.subtle.importKey('raw', seed, 'HKDF', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: enc.encode('ARENA/v1/FrameStore') }, raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const ns = `arena.vault.${(await sha256(new Uint8Array([...enc.encode('ARENA/v1/FrameStoreId'), ...seed]))).slice(0, 16)}.`;
+  const okKey = (k) => typeof k === 'string' && k.length > 0 && k.length <= 128;
+  return {
+    async get(k) { if (!okKey(k)) return null; const v = store.get(ns + k); if (!v) return null; try { const b = fromB64(v); return dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(0, 12), additionalData: enc.encode(ns + k) }, key, b.subarray(12))); } catch { return null; } },
+    async put(k, value) { if (!okKey(k) || typeof value !== 'string' || value.length > 1048576) return false; const iv = crypto.getRandomValues(new Uint8Array(12)); const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(ns + k) }, key, enc.encode(value))); return store.set(ns + k, toB64(new Uint8Array([...iv, ...c]))); },
+    del(k) { if (okKey(k)) store.del(ns + k); return true; },
+  };
+}
+
+function startLogin() {
+  const localOk = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:';
+  $('trust').textContent = TRUST_SENTENCE;
+  $('limit').textContent = PEERS_LIMIT;
+  $('where').textContent = `This page: ${location.protocol === 'file:' ? 'a local file' : location.origin}`;
+  const refusal = secretRefusal(location, { top: window.top === window });
+  const say = (id, t) => { $(id).textContent = t; };
+  const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step' : 'hidden'; };
+  let picked = null, checked = null, seed = null, frame = null, fstore = null;
+
+  // 1. the first-run question
+  const askPublisher = async () => {
+    show('publisher-step');
+    const id = await publisherIdOf(BUILT_IN.genesis);
+    say('publisher-built-in', `${BUILT_IN.name} (${id.slice(0, 16)})`);
+    $('publisher-yes').onclick = async () => { await trustPublishers([BUILT_IN]); listNodes(); };
+    $('publisher-add').onclick = async () => {
+      const r = await parsePublisherString($('publisher-string').value);
+      if (!r.ok) { say('publisher-why', r.why); return; }
+      await trustPublishers([r.publisher]); listNodes();
+    };
+  };
+  // 2. the node list
+  const listNodes = async () => {
+    show('nodes-step');
+    say('nodes-state', 'Finding nodes…');
+    const extra = new URLSearchParams(location.search).getAll('node');
+    const r = await buildNodeList({ extra, localOk });
+    const row = (n) => {
+      const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
+      b.onclick = () => pick(n);
+      return el('li', { cls: 'node', 'data-node': n.node },
+        el('div', {}, el('strong', { text: n.node.slice(0, 8) }), el('span', { cls: 'mute', text: ' key, verified at ' }), el('code', { text: n.endpoint })),
+        el('div', { cls: 'mute', text: `operator ${n.operatorId || '(none named)'} · release ${n.release && n.release.version ? n.release.version : '?'} (its word)` }),
+        el('div', { cls: `page ${n.page.state.replace(/ /g, '-')}`, text: `${pageStateLine(n.page)} (verified from ${n.page.checkers || 0} checks)` }), b);
+    };
+    $('nodes').replaceChildren(...r.listed.map(row));
+    $('nodes-apart').replaceChildren(...r.apart.map(row));
+    $('apart-head').className = r.apart.length ? '' : 'hidden';
+    say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended.` : 'No node answered. Enter a node\'s address.');
+  };
+  $('address-go').onclick = async () => { const a = $('address').value.trim(); if (!a) return; const f = await nodeFacts({ endpoint: a }, { localOk }); if (!f) { say('nodes-state', 'That address did not answer as a node.'); return; } pick({ ...f, page: { state: STATE.NOT_CHECKED, checkers: 0 } }); };
+  // 3. the pick, checked
+  const pick = async (n) => {
+    picked = n; checked = null;
+    show('signin-step');
+    say('signin-state', ''); $('signin-form').className = 'hidden'; $('bar').className = 'hidden';
+    const c = await checkPick(n, { localOk, onStep: (s) => say('check-step', s) });
+    say('check-step', '');
+    if (!c.ok) {
+      say('signin-state', `Stopped: ${c.why}${c.path ? ` - ${c.path}: expected ${String(c.expected).slice(0, 16)}…, got ${String(c.got || 'nothing').slice(0, 16)}…` : ''}. No name or PIN is taken. Choose another node.`);
+      $('signin-state').className = 'bad';
+      return;
+    }
+    checked = c;
+    // 4. the bar, outside the app, for as long as it runs
+    say('bar-node', n.endpoint); say('bar-operator', n.operatorId || '(none named)'); say('bar-release', `${c.release.version || '?'} of ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)})`);
+    say('bar-files', `${c.verified} files verified`); say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
+    $('bar').className = 'bar';
+    if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return; }
+    $('signin-state').className = '';
+    $('signin-form').className = '';
+  };
+  $('back-to-list').onclick = () => listNodes();
+  // 5. name + PIN, or the 24 words
+  const servers = async () => {
+    const others = [picked.endpoint, ...new Set((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))].slice(0, 5);
+    return W.syncServersFrom({ seats: others, localOk });
+  };
+  const signed = (s, how) => { seed = s; say('signin-state', how); runApp(); };
+  $('signin').onclick = async () => {
+    if (refusal) return;
+    say('signin-state', 'Signing in…');
+    try { const r = await W.signInPortableWallet({ name: $('name').value.trim().toLowerCase(), pin: $('pin').value, servers: await servers(), onStep: (s) => say('signin-state', s) }); signed(r.seed, 'Signed in.'); }
+    catch (e) { say('signin-state', String(e.message || e)); }
+  };
+  $('create').onclick = async () => {
+    if (refusal) return;
+    const name = $('name').value.trim().toLowerCase(), pin = $('pin').value;
+    const why = W.signInNameRefusal(name) || W.portableSecretRefusal(pin);
+    if (why) { say('signin-state', why); return; }
+    const s = crypto.getRandomValues(new Uint8Array(32));
+    say('signin-state', 'Creating your wallet…');
+    try {
+      await W.createPortableWallet({ name, pin, seed: s, servers: await servers(), onStep: (x) => say('signin-state', x) });
+      say('words', phraseFromSeed(s).phrase); $('words-box').className = '';
+      $('words-done').onclick = () => { $('words-box').className = 'hidden'; say('words', ''); signed(s, 'Wallet created.'); };
+    } catch (e) { say('signin-state', String(e.message || e)); }
+  };
+  $('words-go').onclick = () => {
+    if (refusal) return;
+    const r = seedFromPhrase($('words-in').value); $('words-in').value = '';
+    if (!r || !r.ok) { say('signin-state', (r && r.why) || 'those are not 24 words of a wallet'); return; }
+    signed(r.seed, 'Opened with your 24 words.');
+  };
+  // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses
+  const runApp = async () => {
+    show('app-step');
+    fstore = await frameStore(seed);
+    $('pin').value = '';
+    frame = el('iframe', { sandbox: 'allow-scripts', title: 'Bitcoin Arena', referrerpolicy: 'no-referrer' });
+    frame.src = new URL('index.html', location.href).href;
+    $('app').replaceChildren(frame);
+  };
+  addEventListener('message', async (ev) => {
+    if (!frame || ev.source !== frame.contentWindow) return;   // the page answers only its own frame
+    const m = ev.data;
+    if (!m || typeof m !== 'object' || m.proto !== FRAME_PROTOCOL) return;
+    const reply = (o) => frame.contentWindow.postMessage({ proto: FRAME_PROTOCOL, ...o }, '*');
+    if (m.t === 'ready' && seed) reply({ t: 'boot', files: {}, config: picked.config || {}, wallet: { seed: hex(seed) } });
+    else if (m.t === 'store-get') reply({ t: 'store-value', key: m.key, value: await fstore.get(m.key), id: m.id ?? null });
+    else if (m.t === 'store-put') reply({ t: 'store-done', key: m.key, ok: await fstore.put(m.key, m.value), id: m.id ?? null });
+    else if (m.t === 'store-del') reply({ t: 'store-done', key: m.key, ok: fstore.del(m.key), id: m.id ?? null });
+    else if (m.t === 'open-round') {
+      // the notice is this page's own, and the way back is this page (§24C.4: never a link the node chose)
+      const h = m.handoff && typeof m.handoff === 'object' ? { ...m.handoff, back: handoffBackOf(location) } : null;
+      const c = h ? handoffCheck(h) : { ok: false, why: 'no handoff' };
+      if (!c.ok) { reply({ t: 'open-round-refused', why: c.why }); return; }
+      let url; try { url = handoffPlayUrl(m.hoster, h); } catch (e) { reply({ t: 'open-round-refused', why: e.message }); return; }
+      say('notice', `This round is operated by its drawn nodes and hosted by node ${String(h.hoster).slice(0, 8)} at ${new URL(url).host}. You are leaving this page for it; a node never asks for your name, PIN or words.`);
+      $('notice').className = 'notice';
+      setTimeout(() => location.assign(url), 2000);
+    } else if (m.t === 'sign-out') { seed = null; fstore = null; frame.remove(); frame = null; show('signin-step'); say('signin-state', 'Signed out.'); }
+  });
+  const returned = new URLSearchParams(location.search).get('returned');
+  if (returned && /^[0-9a-f]{64}$/.test(returned)) say('returned', `Back from round ${returned.slice(0, 16)}. Sign in again to see your result.`);
+  if (storedList()) listNodes(); else askPublisher();
+}
+
+// ---- start ----
+if (typeof document !== 'undefined') {
+  if (location.hash === '#check') startChecker(); else startLogin();
+}
