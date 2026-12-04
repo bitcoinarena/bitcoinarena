@@ -283,7 +283,11 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
     // ONE LOOKUP, NOT THE CENSUS (kanban #2671): a keyed vote is checked only against the bond key(s) it names - junk under a proposal's
     // prefix costs one check at most, where it cost one per census bond (10,000 junk outputs x a census of 20 = 200,000 checks a block)
     if (keyed && !o.byKey) o.byKey = censusByKeyPrefix(o.census);
-    const against = keyed ? o.byKey.get(toHex(d.keyPrefix)) || [] : o.census;
+    const entries = keyed ? o.byKey.get(toHex(d.keyPrefix)) || [] : o.census;
+    // ONE CHECK PER DISTINCT KEY, NOT PER BOND OUTPUT (kanban #4133, audit #4086): a key with N bond outputs is N census entries, and a junk
+    // vote naming it was verified N times - 500 junk votes against 40 outputs of one key held a tally pass 15 s. A signature verifies under a
+    // key or not, whichever output of that key it is counted for, so each distinct key is checked once
+    const against = [...new Map(entries.map((b) => [toHex(b.pubkey), b])).values()];
     if (!against.length) return 'junk';
     const results = msgs.flatMap((msg) => against.map((b) => { let good = false; try { good = !!verify(d.signature, msg, b.pubkey); } catch { good = false; } return [pairKey(d.signature, msg, b.pubkey), good]; }));
     if (!results.some(([, good]) => good)) return 'junk';     // nothing remembered for junk: memory grows with kept votes only
