@@ -23,7 +23,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { Client } from '../src/client.js';
 import { decodeCheckpoint, checkpointId, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { encodeCheckpointReceipt, joinSignedReceipt, receiptId } from '../../arena-protocol/src/receipt.js';
-import { TYPE_CHECKPOINT, TYPE_SIGNED_INPUT_BATCH } from '../../arena-protocol/src/constants.js';
+import { TYPE_CHECKPOINT, TYPE_SIGNED_INPUT_BATCH, SIGNED_INPUT_BATCH_WIRE_BYTE } from '../../arena-protocol/src/constants.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
 
 const require = createRequire(import.meta.url);
@@ -52,7 +52,8 @@ function honestPeer(secret) {
   const pub = schnorr.getPublicKey(secret);
   return seat((ws, bytes, isBinary) => {
     if (!isBinary) { ws.send('error unknown text message'); return; }
-    if (bytes[0] === TYPE_SIGNED_INPUT_BATCH) { ws.send('60'); return; }
+    // on 2.0 a client sends a signed batch under 1.9's wire byte 0x36 (kanban #3923, SIGNED_INPUT_BATCH_WIRE_BYTE); a 2.0 seat's /play takes both
+    if (bytes[0] === SIGNED_INPUT_BATCH_WIRE_BYTE || bytes[0] === TYPE_SIGNED_INPUT_BATCH) { ws.send('60'); return; }
     if (bytes[0] === TYPE_CHECKPOINT) {
       const id = checkpointId(decodeCheckpoint(splitSigned(bytes).body));
       const r = { checkpointId: id, nodePubkey: pub, receivedAtMs: BigInt(Date.now()) };
