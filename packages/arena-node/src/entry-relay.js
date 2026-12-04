@@ -38,20 +38,25 @@ export const LOCKS_MAX_BYTES = 64 * 1024;
 // Until the wait ends this seat signs nothing for the round. A wait that runs out at the result window leaves it silent, which a round survives.
 
 /** ONE LOOK AT A ROUND'S MEMBERS. Answers { wait: why | null, took: [hex], voided: [hex], view } */
-export async function lookAtMembers({ roundId, roundHex, peers, slots, needed, players, held, viewOf, take, voidEntry }) {
+// AN ENTRY THE ROUND'S CERTIFIED LOCK SET NAMES IS A MEMBER (kanban #4130, audit #4086): the views are unsigned, so two colluding seats that left
+// the winner out of GET /api/round-result, plus one seat naturally short of him, made every honest seat record him ENTRY_VOID 'below-threshold'
+// and sign the loser VOID. A threshold of seats signed that his stake was seen before the close: such an entry is never voided on views, and a
+// seat short of it pulls it from the peers that hold it (each copy checked as at the door). `certified` is that set (hex), or null.
+export async function lookAtMembers({ roundId, roundHex, peers, slots, needed, players, held, viewOf, take, voidEntry, certified = null }) {
   const views = await Promise.all(peers.map((base) => viewOf(base, roundHex).catch(() => null)));
   const answered = views.filter(Boolean);
   const room = slots - needed;                             // how many seats may lack an entry that can still reach the threshold
   const lacking = (e) => (held.has(e) ? 0 : 1) + answered.filter((v) => !v.has(e)).length;
   const seen = new Set(held);
   for (const v of answered) for (const e of v) seen.add(e);
+  if (certified) for (const e of certified) seen.add(e);
   const voided = [], took = [], waits = [];
   let members = 0;
   for (const e of seen) {
-    if (lacking(e) > room) { if (held.has(e)) { await voidEntry(roundId, e); voided.push(e); } continue; }
+    if (lacking(e) > room && !(certified && certified.has(e))) { if (held.has(e)) { await voidEntry(roundId, e); voided.push(e); } continue; }
     if (held.has(e)) { members++; continue; }
     const from = peers.filter((_, i) => views[i] && views[i].has(e));
-    const got = await take(roundId, e, from);
+    const got = await take(roundId, e, from, { certified: !!(certified && certified.has(e)) });
     if (got.ok) { took.push(e); members++; } else waits.push(`${e.slice(0, 16)}: ${got.why}`);
   }
   // NOTHING IN SIGHT, AND SEATS ENOUGH SAID SO: an entry no seat that answered holds is lacked by all of them
