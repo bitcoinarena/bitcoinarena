@@ -791,7 +791,7 @@ if (S2) setInterval(() => { if (!S2_STARTED() || !bountyOn()) return;
       if (!p.ok) continue;
       if (p.waits || p.noBounty) { if (p.waits && p.season !== a.season) S2.wait(r, p, { by: 'season2' }); continue; }   // a Season 2 waiter keeps waiting (#2787: Season 2 keeps its rule)
       const out = s2Approve(r, p, 'season2');
-      console.log(`${new Date().toISOString()} week 2: ${r.label || r.id.slice(0, 12)} ${out.ok ? `approved ${p.sats} sat` : `not approved: ${out.why}`}`);
+      console.log(`${new Date().toISOString()} season 2: ${r.label || r.id.slice(0, 12)} ${out.ok ? `approved ${p.sats} sat` : `not approved: ${out.why}`}`);
     }
   }).catch(() => {});
 }, Number(env.FAUCET_BOUNTY_S2_SWEEP_MS || 60000)).unref();
@@ -993,7 +993,7 @@ createServer((req, res) => {
           // Week 1, whatever its budget says - it takes the overflow path below
           const late0 = FEEDBACK.report(b.id);
           const late = !!(S2 && Number.isFinite(S1_END_MS) && late0 && late0.state === 'new' && late0.receivedMs >= S1_END_MS);
-          const s1 = late ? { ok: false, why: 'received after Week 1 ended' } : FEEDBACK.approve(b.id, b.amountSats, { played: PLAYED.played, excluded: ourKeys(), rules, severity: b.severity || null, by });
+          const s1 = late ? { ok: false, why: 'received after Season 1 ended' } : FEEDBACK.approve(b.id, b.amountSats, { played: PLAYED.played, excluded: ourKeys(), rules, severity: b.severity || null, by });
           // PAST THE WEEK 1 BUDGET THE REPORT MOVES TO WEEK 2 (the owner 2026-11-13 ~17:55Z): kept waiting, a note on its log, approved by the Week 2
           // rules once Week 2 runs; a report that fits stays Week 1 as before
           if (late || (!s1.ok && S2 && /this week's budget/.test(String(s1.why || '')))) {
@@ -1002,7 +1002,7 @@ createServer((req, res) => {
             const p = r ? S2.plan(r, { level, codeOnly: b.codeOnly === true, followUp: b.followUp === true, played: playedFor(r) }) : { ok: false };
             if (!p.ok) return send(200, s1);
             const waiting = S2.wait(r, p, { by });
-            FEEDBACK.remark(r.id, late ? 'received after Week 1 ended: Week 2 rules' : `moved to Week 2: the Week 1 budget is used up; approved by the Week 2 rules${S2_START_DAY ? ` once Week 2 starts (${S2_START_DAY})` : ''}`, { by });
+            FEEDBACK.remark(r.id, late ? 'received after Season 1 ended: Season 2 rules' : `moved to Season 2: the Season 1 budget is used up; approved by the Season 2 rules${S2_START_DAY ? ` once Season 2 starts (${S2_START_DAY})` : ''}`, { by });
             return send(200, { ok: true, movedToSeason2: true, why: s1.why, season2: waiting });
           }
           return send(200, s1);

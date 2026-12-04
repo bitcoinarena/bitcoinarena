@@ -63,10 +63,11 @@ test('#2639 after the Week 1 cutoff a report waits for Week 2, whatever the Week
     assert.equal(a2.season2.state, 'waiting');
     const r2 = await reportOf(after);
     assert.equal(r2.report.state, 'new');
-    assert.ok(r2.moves.some((m) => /received after Week 1 ended: Week 2 rules/.test(m.note || '')), JSON.stringify(r2.moves));
+    assert.ok(r2.moves.some((m) => /received after Season 1 ended: Season 2 rules/.test(m.note || '')), JSON.stringify(r2.moves));
     const early = await act({ action: 'approve', id: after, severity: 'low', season2: true });
     assert.match(early.why, /^Season 2 starts \d{4}-\d{2}-\d{2}$/);
-    // 2.0 (and the 1.9 head since): the texts say Season again (kanban #2787 "from Season 3 on"); only the Week 1 cutoff is ported
+    // kanban #2641 (the owner 2026-11-14: "Nenn es doch überall Season, nicht Week"): the admin reads Season again - 2.0 as the 1.9 head
+    assert.doesNotMatch(JSON.stringify([a2, early, r2.moves]), /Week/, 'the admin reads Season, not Week');
     const season = await j('/feedback/admin/season', { headers: { 'x-arena-admin': ADMIN } });
     assert.equal(season.s1EndMs, cutoff);
   } finally { faucet.kill(); chatServer.close(); }
