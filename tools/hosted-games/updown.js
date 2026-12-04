@@ -32,8 +32,32 @@
     var one = named.find(function (a) { return String(a.outcome) === best; });
     return { outcome: Number(best), label: one.label || null, seats: by[best] };
   }
+  // A BOOK ROUND'S BUTTONS ARE MARKET ORDERS (kanban #4414, #4410 ruling 12921 point 3; §0A.7b.4a): "an order at most 10c over the price now
+  // with a 60 s expiry", the chosen stake as its amount. The price now is the round's own: the clearing price of its newest certified batch
+  // as its seats hand the book (GET /book), the side's (outcome 1 is the scale less outcome 0's); no batch yet, half the scale.
+  var SCALE = 100000, OVER = 10000, EXPIRY_MS = 60000;
+  /** The price now of `side` from the books the seats handed ([{ batches: [{ price }] }]): the book with the most batches, its newest. */
+  function priceNow(books, side) {
+    var best = null;
+    (books || []).forEach(function (b) { if (b && Array.isArray(b.batches) && (!best || b.batches.length > best.batches.length)) best = b; });
+    var last = best && best.batches.length ? Number(best.batches[best.batches.length - 1].price) : NaN;
+    if (!(last >= 1 && last < SCALE)) return SCALE / 2;
+    return side === 1 ? SCALE - last : last;
+  }
+  /**
+   * The market order a tap places: { side, price, size, expiry } - its limit 10c over the price now (inside the scale), the most shares whose
+   * whole cost at that limit, the market's 1 % fee on it, stays within the stake (`most({ size, price })`, arena-client confirmOrderMost), expiring
+   * 60 s from now. null when the stake buys no share.
+   */
+  function marketOrderOf(o) {
+    var price = Math.min(SCALE - 1, Math.max(1, Math.round(o.priceNow) + OVER)), stake = Math.floor(Number(o.stakeSats) || 0);
+    var size = Math.floor(stake * SCALE / price);
+    while (size > 0 && o.most({ size: size, price: price }) > stake) size--;
+    if (size < 1) return null;
+    return { side: o.side, price: price, size: size, expiry: Math.floor(Number(o.nowMs)) + EXPIRY_MS };
+  }
   var keptKey = function (round) { return 'arena.hosted.updown.' + round; };
-  W.ARENA_UPDOWN = { windowOf: windowOf, agreedOutcome: agreedOutcome, keptKey: keptKey };
+  W.ARENA_UPDOWN = { windowOf: windowOf, agreedOutcome: agreedOutcome, keptKey: keptKey, priceNow: priceNow, marketOrderOf: marketOrderOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT || !W.ARENA_HOSTED || !W.ARENA_HOSTED.ready) return;
 
   // ------------------------------------------------------------ the page
@@ -103,11 +127,28 @@
     enable(true);
     A.step('choose');
     say('Pick a side. Your login page then shows your pick and the stake, and asks you to confirm.');
+    var book = round.marketKind === 'book';
+    if (book) say('Pick a side: it goes in as a market order at the price now (at most 10c over it, for 60 s), your stake as its amount. Your login page shows it and asks you to confirm.');
+    // the book as the round's seats hold it, read before the tap: the window a tap opens must open on the tap itself (no wait before it)
+    var books = [];
+    var readBook = function () {
+      return Promise.all(A.seats.map(function (s) {
+        return fetch(s + '/book?round=' + h.round, { signal: AbortSignal.timeout(6000), cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; });
+      })).then(function (b) { books = b.filter(Boolean); });
+    };
+    if (book) { readBook(); var reading = setInterval(function () { if (Date.now() >= Number(round.entryCloseMs)) clearInterval(reading); else readBook(); }, 10000); }
     buttons.forEach(function (b, side) {
       b.onclick = function () {
+        var asked;
+        if (book) {
+          var o = marketOrderOf({ side: side, priceNow: priceNow(books, side), stakeSats: stake, nowMs: Date.now(), most: function (x) { return C.confirmOrderMost(x); } });
+          if (!o) { say('Your stake buys no share at the price now.', true); return; }
+          A.step('order', o);
+          asked = A.askOrder(o);
+        } else asked = A.askStake({ stake: stake, pick: side });
         enable(false);
-        say('Confirm your pick in your login page\'s window …');
-        A.askStake({ stake: stake, pick: side }).then(function (a) {
+        say('Confirm your ' + (book ? 'order' : 'pick') + ' in your login page\'s window …');
+        asked.then(function (a) {
           if (!a.ok || !a.result || !/^[0-9a-f]{64}$/.test(String(a.result.entry))) {
             say('Not entered: ' + (a.why || 'your login page made no entry') + '. Pick again to try once more.', true);
             enable(Date.now() < Number(round.entryCloseMs));
