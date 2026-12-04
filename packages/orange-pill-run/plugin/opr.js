@@ -31,6 +31,10 @@ export const OPR_DONATION_SET = TESTNET4_DONATION_SET_KEYS.recipients;
 export const oprCores = () => new Map([[OPR_CORE_HASH, { name: OPR_NAME, hash: OPR_CORE_HASH, url: new URL('core.js', ROOT).href, root: ROOT.href,
   runTicks: OPR_RUN_TICKS, configs: new Map([[OPR_CONFIG_HASH, { ...OPR_CONFIG }]]) }]]);
 
-/** A node's registration of a signed Orange Pill Run manifest (plugins.js hostedPlugins checks it, its core in the sandbox). */
-export const oprRegistration = (manifest) => Object.freeze({ name: OPR_NAME, title: OPR_TITLE, manifest, gameId: gameIdOf(manifest), cores: oprCores(),
-  donationSet: OPR_DONATION_SET });
+/**
+ * A node's registration of a signed Orange Pill Run manifest (plugins.js hostedPlugins checks it, its core in the sandbox). `hosted` (kanban
+ * #3991): the hosted client's clientUrls and assets (tools/hosted-games/client.mjs registrationOf over a built package) - the file a node
+ * serves at /play for the day round's entries; without it the node hosts the rounds and serves no client.
+ */
+export const oprRegistration = (manifest, hosted = null) => Object.freeze({ name: OPR_NAME, title: OPR_TITLE, manifest, gameId: gameIdOf(manifest), cores: oprCores(),
+  donationSet: OPR_DONATION_SET, ...(hosted ? { clientUrls: hosted.clientUrls, assets: hosted.assets } : {}) });
