@@ -186,7 +186,7 @@ import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // 
 import { runHostingTest } from './hosting-test.js';   // kanban #3984
 import { hostingStatusOf } from './hosting-status.js';   // kanban #3984
 import { drawHostingProbers, hostingStandingOf, hostingDayOf } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3984
-import { hostingMarkerOutput } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3982
+import { hostingMarkerOutput, hosterOrder, HOSTING_MISS_RANKS } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3982, #4407
 import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
@@ -4571,6 +4571,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const verifyBip340 = (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } };
   const hostingBook = hostingOpts && typeof hostingOpts.anchorCensus === 'function' ? createHostingBook({ db: round.db, networkIdHex: () => hostingOpts.networkIdHex,
     verify: verifyBip340, anchorCensus: hostingOpts.anchorCensus, dayMs: hostingOpts.dayMs,
+    // A HOSTER THAT FAILS IN A ROUND (kanban #4407): the stall book's HOSTING notes (made from this seat's probes below, gathered from the others)
+    missesOf: (day) => stall.missesOfDay(day, hostingOpts.dayMs || 86400000), missRoundOf: (r) => stall.missRoundOf(r, hostingOpts.dayMs || 86400000),
     fetchBundle: async (root) => {
       for (const u of networkSeats()) {
         try { const r = await fetch(`${u}/hosting/standing?root=${root}`, { signal: AbortSignal.timeout(10000) }); if (!r.ok) continue; const b = await r.json(); if (b && b.root === root) return b; } catch { /* the next seat */ }
@@ -7581,6 +7583,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const clients = (found.plugin.manifest.clients || []).map(toHex);
       let cm; try { cm = roster.committeeFor(rid, 'game'); } catch { cm = null; }
       if (!cm || !cm.ok || !cm.committee.some((x) => toHex(x.pubkey) === toHex(round.pubkey))) continue;
+      // THE ROUND'S HOSTER RANKS 1-3, PROBED (§25B.6 last bullet, kanban #4407): each pass of the entry window (once a minute, at most 3 tries a rank),
+      // its /hosting/ready for this round; the stall book lists a rank that missed 2 of them in this seat's HOSTING note once the window closed
+      const ranked = hosterOrder(ridHex, cm.committee.map((x) => x.pubkey)).slice(0, HOSTING_MISS_RANKS);
+      for (const k of ranked) {
+        if (k === toHex(round.pubkey)) continue;
+        const was = stall.probesOf(rid, k);
+        if (was && (was.tries >= 3 || now - Number(was.last_ms) < 50000)) continue;
+        const x = cm.committee.find((y) => toHex(y.pubkey) === k), base = x ? peerEndpointsOf([x], null).map(baseOf)[0] : null;
+        let answered = false;
+        if (base) { try { const res = await fetch(`${base}/hosting/ready?round=${ridHex}&nonce=${toHex(randomBytes(32))}`, { signal: AbortSignal.timeout(8000), redirect: 'error' }); answered = res.status === 200; } catch { answered = false; } }
+        stall.probed(rid, k, answered, now);
+        if (!answered) console.log(`#4407 [hosting] rank ${ranked.indexOf(k) + 1} ${k.slice(0, 16)} of round ${ridHex.slice(0, 16)} did not answer this seat's probe`);
+      }
       for (const x of cm.committee) {
         const k = `${ridHex}:${toHex(x.pubkey)}`;
         if (toHex(x.pubkey) === toHex(round.pubkey) || lookedAtHoster.has(k)) continue;

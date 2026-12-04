@@ -54,8 +54,16 @@ export function stallsOut(contract) {
   return Number.isInteger(point) && Number(contract.censusHeight) >= point;
 }
 
-export const STALL_STAGE = Object.freeze({ RESULT: 1, SETTLEMENT: 2, FINAL: 3 });
-const STALL_STAGE_NAMES = Object.freeze({ 1: 'RESULT', 2: 'SETTLEMENT', 3: 'FINAL' });
+export const STALL_STAGE = Object.freeze({ RESULT: 1, SETTLEMENT: 2, FINAL: 3, HOSTING: 4 });
+const STALL_STAGE_NAMES = Object.freeze({ 1: 'RESULT', 2: 'SETTLEMENT', 3: 'FINAL', 4: 'HOSTING' });
+/**
+ * A HOSTER THAT FAILS IN A ROUND (§25B.6 last bullet, kanban #4407, ruling 12701 (7) on #4392): HOSTING notes list the round's hoster ranks 1-3 that
+ * did not answer this seat's probes in the entry window. Rounds of protocol 41 (the hosting rule) only. FIVE seats name a node at a round by
+ * HOSTING notes (the spec's "five seats sign"), where every other stage takes STALL_NOTE_QUORUM; such a round counts toward the node's stall record
+ * as a failed round does, and costs it its hosting standing (hosting-standing.js, the day's bundle).
+ */
+export const HOSTING_MISS_QUORUM = 5;
+const HOSTING_RULE_VERSION = 41;
 /** Does a SETTLEMENT note count at this round? Under the stall rule, at or above the network's STALL_SETTLEMENT_HEIGHT. The round's census height decides, as for stallsOut. `pointOf` a harness's own. */
 export function settlementNotesCount(contract, pointOf = stallSettlementPoint) {
   if (!stallsOut(contract)) return false;
@@ -63,7 +71,8 @@ export function settlementNotesCount(contract, pointOf = stallSettlementPoint) {
   return Number.isInteger(point) && Number(contract.censusHeight) >= point;
 }
 /** Does this verified note count at this round? RESULT and FINAL wherever the rule runs; SETTLEMENT as settlementNotesCount says. */
-export const stallNoteCounts = (note, contract, pointOf = stallSettlementPoint) => note.stage !== STALL_STAGE.SETTLEMENT || settlementNotesCount(contract, pointOf);
+export const stallNoteCounts = (note, contract, pointOf = stallSettlementPoint) => (note.stage === STALL_STAGE.HOSTING ? Number(contract && contract.protocolVersion) >= HOSTING_RULE_VERSION
+  : note.stage !== STALL_STAGE.SETTLEMENT || settlementNotesCount(contract, pointOf));
 /** What a census says of an output it leaves out as stalled. */
 export const STALLED_WHY = `named by ${STALL_NOTE_QUORUM} seats of each of ${STALL_PROOF_ROUNDS} failed duty rounds at least 1 h apart in the 72 h before the census: left out of the census, its bond untouched`;
 
@@ -143,6 +152,17 @@ export const silentSeats = ({ seats, answered, me }) => {
  * THE SIGNERS WHOSE NOTES NAME `node` AT ONE ROUND: distinct seats of the round, not `node`, each note a verified one of this round listing it. Works on verified notes; a
  * seat that signed two notes of one round (both stages) counts once. `seated` hex keys.
  */
+/**
+ * NAMED ENOUGH AT ONE ROUND (kanban #4407): the signers naming `node` by a failed-round note (RESULT, FINAL, SETTLEMENT) when STALL_NOTE_QUORUM
+ * of them do, else by HOSTING notes when HOSTING_MISS_QUORUM of them do, else null. Each list holds one note per signer.
+ */
+export function namedEnough(node, notes, seated) {
+  const failed = namedBy(node, (notes || []).filter((n) => n.stage !== STALL_STAGE.HOSTING), seated);
+  if (failed.length >= STALL_NOTE_QUORUM) return failed;
+  const missed = namedBy(node, (notes || []).filter((n) => n.stage === STALL_STAGE.HOSTING), seated);
+  return missed.length >= HOSTING_MISS_QUORUM ? missed : null;
+}
+
 export function namedBy(node, notes, seated) {
   const seats = new Set(seated.map(hexOfStall));
   if (!seats.has(node)) return [];
@@ -184,11 +204,11 @@ export function stalledFrom({ rounds, census, window, weightOf, baseWeight, duty
     for (const r of inWin) {
       if (proofs.length >= STALL_PROOF_ROUNDS) break;
       if ((last !== null && r.closeMs - last < ABSENCE_PROOF_SPACING_MS) || draws.has(r.seatRound)) continue;
-      const by = namedBy(node, r.notes, r.seated);
-      if (by.length < STALL_NOTE_QUORUM || !isDuty(r.roundId)) continue;
+      const by = namedEnough(node, r.notes, r.seated);
+      if (!by || !isDuty(r.roundId)) continue;
       last = r.closeMs; draws.add(r.seatRound);
       if (sinceMs === null) sinceMs = r.closeMs;
-      proofs.push({ roundId: r.roundId, seatRound: r.seatRound, notes: by.sort((a, b) => (a.signer < b.signer ? -1 : 1)).slice(0, STALL_NOTE_QUORUM).map((n) => n.bytes) });
+      proofs.push({ roundId: r.roundId, seatRound: r.seatRound, notes: by.sort((a, b) => (a.signer < b.signer ? -1 : 1)).slice(0, by[0].stage === STALL_STAGE.HOSTING ? HOSTING_MISS_QUORUM : STALL_NOTE_QUORUM).map((n) => n.bytes) });
     }
     if (proofs.length >= STALL_PROOF_ROUNDS) found.push({ node, proofs, sinceMs, weight: weightOf(node) });
   }
@@ -295,8 +315,7 @@ export function checkStallProof(claims, { census = null, window, roundOf, drawOf
         if (v.note.roundId !== rid) return wrong('note', `a note that names ${short} at ${rid.slice(0, 16)} is about another round`);
         if (stallNoteCounts(v.note, contract, settlementPointOf)) notes.push(v.note);
       }
-      const by = namedBy(node, notes, seated);
-      if (by.length < STALL_NOTE_QUORUM) return wrong('note', `${by.length} seats of round ${rid.slice(0, 16)} named ${short}; it takes ${STALL_NOTE_QUORUM}`);
+      if (!namedEnough(node, notes, seated)) return wrong('note', `${namedBy(node, notes, seated).length} seats of round ${rid.slice(0, 16)} named ${short}; it takes ${STALL_NOTE_QUORUM} (failed round) or ${HOSTING_MISS_QUORUM} (hosting miss)`);
       closes.add(closeMs); draws.add(seatRound);
       if (sinceMs === null || closeMs < sinceMs) sinceMs = closeMs;
     }

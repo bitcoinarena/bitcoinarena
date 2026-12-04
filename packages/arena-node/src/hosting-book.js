@@ -23,7 +23,9 @@ export const ATTESTS_PER_POST = 256;
 export const BUNDLE_ASK_AGAIN_MS = 30000;
 const HEX64 = /^[0-9a-f]{64}$/;
 
-export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetchBundle = null, nowMs = () => Date.now(), dayMs = HOSTING_DAY_MS, say = () => {} }) {
+// MISSES (kanban #4407): `missesOf(day)` -> [{ node, round, notes }] the misses of rounds whose entry window closed that day (the stall book's), put in
+// the day's bundle; `missRoundOf(roundHex)` -> { seats, day } this seat's reading of a round a bundle's miss names, for the check
+export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetchBundle = null, nowMs = () => Date.now(), dayMs = HOSTING_DAY_MS, say = () => {}, missesOf = null, missRoundOf = null }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS hosting_attests (node TEXT NOT NULL, day INTEGER NOT NULL, prober TEXT NOT NULL, at_ms INTEGER NOT NULL, passed INTEGER NOT NULL,
       bytes BLOB NOT NULL, PRIMARY KEY (node, day, prober, at_ms));
@@ -94,7 +96,7 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     if (!ac || !ac.ok) return { ok: false, notYet: true, why: `the anchor census of day ${b.day} cannot be read here yet: ${(ac && ac.why) || 'not read'}` };
     if (ac.anchor !== b.anchor) return { ok: false, refused: true, why: `the bundle names anchor ${b.anchor}, the day's anchor is ${ac.anchor}` };
     const seen = (node) => seenPasses(node, b.day, drawHostingProbers({ networkId: fromHex(nid()), day: b.day, subject: node, entries: ac.probers }));
-    const c = checkHostingBundle(b, { networkId: fromHex(nid()), root, entries: ac.subjects, proberEntries: ac.probers, verify, seen });
+    const c = checkHostingBundle(b, { networkId: fromHex(nid()), root, entries: ac.subjects, proberEntries: ac.probers, verify, seen, missRoundOf });
     // the proofs it carries are attests this seat holds from now on
     if (c.ok) for (const list of Object.values(b.proofs)) for (const h of list) { try { take(fromHex(h)); } catch { /* checked above */ } }
     const v = c.ok ? { ok: true, day: b.day, standing: c.standing, noStanding: c.noStanding } : { ok: false, refused: true, why: c.why };
@@ -137,7 +139,8 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   async function bundleFor(day) {
     const ac = await anchorCensus(day);
     if (!ac || !ac.ok) return { ok: false, why: `the anchor census of day ${day} cannot be read: ${(ac && ac.why) || 'not read'}` };
-    const b = buildHostingBundle({ networkId: fromHex(nid()), day, anchor: ac.anchor, entries: ac.subjects, proberEntries: ac.probers, held: held(day) });
+    let misses = []; try { misses = missesOf ? missesOf(day) || [] : []; } catch (e) { say({ hosting: 'misses not read', day, why: e.message }); }
+    const b = buildHostingBundle({ networkId: fromHex(nid()), day, anchor: ac.anchor, entries: ac.subjects, proberEntries: ac.probers, held: held(day), misses });
     const v = await judge(b.root, b);
     if (!v.ok) return { ok: false, why: `this node's own bundle does not stand: ${v.why}` };
     return { ok: true, bundle: b };
