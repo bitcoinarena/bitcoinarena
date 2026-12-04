@@ -4330,5 +4330,17 @@
  "4299": {
   "text": "Other: a core supervisor that never steps down can fork without end",
   "kind": "bug"
+ },
+ "4300": {
+  "text": "Node software: one seat's fake lock-set view can make every seat work idle head-to-head rounds",
+  "kind": "bug"
+ },
+ "4301": {
+  "text": "Other: a machine-killed compile child can be cached as a heap overrun until restart",
+  "kind": "bug"
+ },
+ "4302": {
+  "text": "Other: an array-wrapped manifest can pass the check, fail to load, and block updates",
+  "kind": "bug"
  }
 }
