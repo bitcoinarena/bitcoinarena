@@ -249,7 +249,7 @@ import { gameLive } from './game-live.js';
 import { readReserve, guardianDialAt } from './federation-reserve.js';
 import { setDialLocalOk } from './dial-guard.js';   // kanban #3133
 import { thresholdOf as thresholdOfFederation } from '../../arena-protocol/src/federation-record.js';
-import { Roster, endpointsOf, NO_CHAIN_VIEW_WHY, findSeriesPublication as findSeriesPublicationIndexed } from './roster.js';
+import { Roster, endpointsOf, endpointKeysOf, NO_CHAIN_VIEW_WHY, findSeriesPublication as findSeriesPublicationIndexed } from './roster.js';
 import { createSeriesPull, PULL_EVERY_MS } from './series-pull.js';
 import { createEntryRelay, RELAY_HEADER, lookAtMembers, seatView, LOCKS_MAX_BYTES } from './entry-relay.js';
 import { bytesUpTo } from './peer-read.js';
@@ -4783,7 +4783,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const found = new Set();
       for (const role of ['settlement', 'game']) {
         const picked = roster.committeeFor(rid, role);
-        if (picked.ok) for (const u of peerEndpointsOf(picked.committee, round.pubkey)) found.add(u);
+        if (!picked.ok) continue;
+        for (const u of peerEndpointsOf(picked.committee, round.pubkey)) found.add(u);
+        // kanban #4088: which member each endpoint is, so a GET /dkg answer is kept only as that member's own deal
+        dkg.namePeers(endpointKeysOf(picked.committee, round.pubkey, addressBook.endpointOf));
       }
       return [...found];
     };

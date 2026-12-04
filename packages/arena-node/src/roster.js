@@ -112,6 +112,19 @@ export function endpointsOf(committee, selfPubkey, endpointOf = null) {
   return [...found];
 }
 
+/**
+ * THE SAME ENDPOINTS WITH THE MEMBER EACH ONE IS (kanban #4088): [{ url, key }] (key hex), so a peer's GET /dkg answer is kept only as
+ * that member's own deal - a member serving a deal in another member's name is refused.
+ */
+export function endpointKeysOf(committee, selfPubkey, endpointOf = null) {
+  const out = [];
+  for (const e of committee || []) {
+    if (!e || !e.pubkey) continue;
+    for (const url of endpointsOf([e], selfPubkey, endpointOf)) out.push({ url, key: toHex(e.pubkey) });
+  }
+  return out;
+}
+
 /** THE ONE REFUSAL A NODE THAT READS NO CHAIN GIVES FOR A ROUND'S CENSUS - and POST /round's for a paying round (RULED 2026-09-25). */
 export const NO_CHAIN_VIEW_WHY = 'this node has no chain view for that round, so it cannot say who is bonded';
 
