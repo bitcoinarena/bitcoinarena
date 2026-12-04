@@ -20,7 +20,7 @@ import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Dkg, runAgainIn } from '../src/dkg.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
-import { fromHex } from '../../arena-protocol/src/hash.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 
 const curve = { ...feldmanGroup, tweakPoint };
 const rand = (n) => new Uint8Array(randomBytes(n));
@@ -42,7 +42,8 @@ function committee(kinds) {
     }
     if (u.pathname === '/dkg') {
       const held = d.round.epoch(epoch);
-      return held && held.mine ? new Response(held.mine) : new Response('none', { status: 404 });
+      // the member signs its deal (kanban #4090, ruling #4353 1): only a signed deal names its dealer into an attempt's Q (ruling #4358 A)
+      return held && held.mine ? new Response(held.mine, { headers: { 'x-arena-deal-sig': d.dealSigHex(epoch, toHex(d.round.pubkey)) } }) : new Response('none', { status: 404 });
     }
     if (u.pathname === '/dkg-attempts') {
       asks.push({ from, to: i, kind: 'attempts' });
