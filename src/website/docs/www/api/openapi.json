@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-12-03",
+  "version": "2026-12-04",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -1785,7 +1785,7 @@
      "Nodes"
     ],
     "summary": "Claim-key attempt messages",
-    "description": "This signer node's messages of the claim key's numbered attempts (kanban #4056, ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names - each signed or named by id, so a peer checks them itself.\n\nAccess: none\n\nReturns: 200 JSON this signer node's attempt messages; 400; 409\n\nSource: `packages/arena-node/src/server.js` line ?.",
+    "description": "This signer node's messages of the claim key's numbered attempts (kanban #4056, ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names - each signed or named by id, so a peer checks them itself. The attempts count from the committee's first seating close, kept on disk, and stop 30 s before the round's entry close (kanban #4082). A node serves its last four attempts and its newest SIGN; with abandon=j it signs ABANDON(j) for an attempt it did not sign whose window has ended (kanban #4083).\n\nAccess: none\n\nReturns: 200 JSON this signer node's attempt messages; 400; 409\n\nSource: `packages/arena-node/src/server.js` line ?.",
     "operationId": "get_dkg_attempts",
     "parameters": [
      {
@@ -1793,6 +1793,15 @@
       "in": "query",
       "required": true,
       "description": "Epoch id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "abandon",
+      "in": "query",
+      "required": false,
+      "description": "Attempt number j: this node signs ABANDON(j) when it did not sign j and j's window has ended (kanban #4083).",
       "schema": {
        "type": "string"
       }
@@ -1824,7 +1833,7 @@
      "Nodes"
     ],
     "summary": "[signed] Push a claim-key attempt proposal",
-    "description": "A pushed claim-key attempt proposal (kanban #4056): the node checks it (exactly its ABANDON proof, its signatures) and answers with its own SIGN or refusal.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: signature (each message is signed by its signer node)\n\nReturns: 200 JSON this node's answer; 400; 409\n\nSource: `packages/arena-node/src/server.js` line ?.",
+    "description": "A pushed claim-key attempt proposal (kanban #4056): the node checks it (exactly its ABANDON proof, its signatures) and answers with its own SIGN or refusal. A proposal for attempt k carries three ABANDONs of attempt k-1 from distinct seats (|S| - 4 below seven), nothing older (kanban #4083).\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: signature (each message is signed by its signer node)\n\nReturns: 200 JSON this node's answer; 400; 409\n\nSource: `packages/arena-node/src/server.js` line ?.",
     "operationId": "post_dkg_attempts",
     "parameters": [
      {
