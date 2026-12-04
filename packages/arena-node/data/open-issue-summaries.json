@@ -3486,5 +3486,849 @@
  "4080": {
   "text": "Settlement: overlapping batches can split the seats and freeze the book",
   "kind": "bug"
+ },
+ "4087": {
+  "text": "Other: overlapping successive batches with the same orders still freeze the book",
+  "kind": "bug"
+ },
+ "4088": {
+  "text": "Other: a forged deal from a member can block the claim key",
+  "kind": "bug"
+ },
+ "4089": {
+  "text": "Node software: a pivotal seat can split a ballot by sighting time, and a late failure stays closed",
+  "kind": "bug"
+ },
+ "4090": {
+  "text": "Committees and bonds: one seat can freeze the committee key so paying rounds fail",
+  "kind": "bug"
+ },
+ "4091": {
+  "text": "Node software: a sightings deadline tied to each seat's arrival can split the proposal and the live config",
+  "kind": "bug"
+ },
+ "4092": {
+  "text": "Other: a stranger's taps can crowd out a known player's tap key",
+  "kind": "bug"
+ },
+ "4093": {
+  "text": "Other: a trailing earlier joiner can take the honest original's forfeit",
+  "kind": "bug"
+ },
+ "4094": {
+  "text": "Other: a trailing earlier joiner's replay can forfeit an honest later joiner",
+  "kind": "bug"
+ },
+ "4095": {
+  "text": "Node software: a claim-key void can be decided per seat from local share write time",
+  "kind": "bug"
+ },
+ "4096": {
+  "text": "Settlement: a known seat can still claim another seat's key as asker or attestor",
+  "kind": "bug"
+ },
+ "4097": {
+  "text": "Node software: oversized per-seat steps can leave the explorer with no stored orders",
+  "kind": "bug"
+ },
+ "4098": {
+  "text": "Federation: a fresh founding setup ignores a stop and starts that guardian",
+  "kind": "bug"
+ },
+ "4099": {
+  "text": "Faucet and feedback: an unsure welcome forgotten after payer silence can be paid again",
+  "kind": "bug"
+ },
+ "4100": {
+  "text": "Federation: a kept stop can take the successor's next guardian down after a restart",
+  "kind": "bug"
+ },
+ "4101": {
+  "text": "Other: after a restart an unchecked proposal past activation is invisible, so the old config is served",
+  "kind": "bug"
+ },
+ "4102": {
+  "text": "Other: repairing a refused lock can ask every peer on each stranger post, with no gate",
+  "kind": "bug"
+ },
+ "4103": {
+  "text": "Faucet and feedback: an unbounded caller set per opponent row can bloat memory and stall the read",
+  "kind": "bug"
+ },
+ "4104": {
+  "text": "Other: a late gateway claim during a resend can leave winnings stuck sending",
+  "kind": "bug"
+ },
+ "4105": {
+  "text": "Node software: a badge seat that awarded nothing can rename the catalogue badge on every board row",
+  "kind": "bug"
+ },
+ "4106": {
+  "text": "Other: a member who missed the forming attempt never gets its claim-key share",
+  "kind": "bug"
+ },
+ "4107": {
+  "text": "Federation: a fresh founding setup can start a guardian its owner stopped",
+  "kind": "bug"
+ },
+ "4108": {
+  "text": "Federation: stopping one's own guardian can keep the next guardian down after a restart",
+  "kind": "bug"
+ },
+ "4109": {
+  "text": "Other: a stranger's relay events can trip the address cool-down of honest subscribers",
+  "kind": "bug"
+ },
+ "4110": {
+  "text": "Other: closing the tab mid-pay can drop the pending record so the next press pays again",
+  "kind": "bug"
+ },
+ "4111": {
+  "text": "Node software: one seat's unsigned game counts can decide shares and hide the standing warning",
+  "kind": "bug"
+ },
+ "4112": {
+  "text": "Other: when storage is full a claimed move leg can be dropped even though its outgoing row was refused",
+  "kind": "bug"
+ },
+ "4113": {
+  "text": "Settlement: a seat equivocating on settle can split the claim key so one seat blocks it",
+  "kind": "bug"
+ },
+ "4114": {
+  "text": "Node software: seats disagreeing on when the objection window ends can split a market void from final",
+  "kind": "bug"
+ },
+ "4115": {
+  "text": "Node software: a pool-pick lock can stay refused at the seat that missed the peer ask",
+  "kind": "bug"
+ },
+ "4116": {
+  "text": "Other: a refused lock guard can fail open and keep a verified head-to-head lock when no peer answers",
+  "kind": "bug"
+ },
+ "4117": {
+  "text": "Other: a tiny objection from a stranger can force an uncached rebuild of the whole run",
+  "kind": "bug"
+ },
+ "4118": {
+  "text": "Lightning payouts: a donation invoice using per-seat node keys can stall walk-away settlement",
+  "kind": "bug"
+ },
+ "4119": {
+  "text": "Node software: two colluding seats can pass the table-round guard so the client takes an earlier seating",
+  "kind": "bug"
+ },
+ "4120": {
+  "text": "Committees and bonds: junk signatures under committee keys can force many verifies per outcome post",
+  "kind": "bug"
+ },
+ "4121": {
+  "text": "Settlement: a copied entry can bypass the refused lock guard so a head-to-head never settles",
+  "kind": "bug"
+ },
+ "4122": {
+  "text": "Node software: funding claims keyed by seat address can count one seat as many early holders",
+  "kind": "bug"
+ },
+ "4123": {
+  "text": "Node software: a bare void ask can make seats decline a signed batch and freeze the book",
+  "kind": "bug"
+ },
+ "4124": {
+  "text": "Reserves: the reserves page can count one node's duplicated proposal as many passed votes",
+  "kind": "bug"
+ },
+ "4125": {
+  "text": "Federation: an oversized compressed games or federations reply can freeze every page load",
+  "kind": "bug"
+ },
+ "4126": {
+  "text": "Other: a relayed head over skipped versions can keep a junk cut marker of any size",
+  "kind": "bug"
+ },
+ "4127": {
+  "text": "Other: relay-added package fields can be kept in the package record for good",
+  "kind": "bug"
+ },
+ "4128": {
+  "text": "Other: a relay cut-stub chain can block a genuine family head until the sweep",
+  "kind": "bug"
+ },
+ "4129": {
+  "text": "Node software: many slow cores in one signed version can block the seat thread on each adoption",
+  "kind": "bug"
+ },
+ "4130": {
+  "text": "Node software: two unsigned round-result views can void a winner's certified head-to-head entry",
+  "kind": "bug"
+ },
+ "4131": {
+  "text": "Other: an unsigned bundle source can steer the honest proposer and freeze the claim key",
+  "kind": "bug"
+ },
+ "4132": {
+  "text": "Other: a name-only leaderboard match can hand a zap key to the wrong player",
+  "kind": "bug"
+ },
+ "4133": {
+  "text": "Committees and bonds: a junk vote can be verified once per bond output and stall the tally",
+  "kind": "bug"
+ },
+ "4134": {
+  "text": "Other: an outcome table can count uncertified orders in a pool round",
+  "kind": "bug"
+ },
+ "4135": {
+  "text": "Other: junk events or a restart can flush the short-lived dedupe and allow a wallet-connect replay",
+  "kind": "bug"
+ },
+ "4136": {
+  "text": "Other: a copied entry can stake a refused round's lock and block its return",
+  "kind": "bug"
+ },
+ "4137": {
+  "text": "Node software: a head-to-head match record can use local seats instead of certified ones",
+  "kind": "bug"
+ },
+ "4140": {
+  "text": "Node software: a padded decision for untried moves can stall the seat thread on each head-to-head close",
+  "kind": "bug"
+ },
+ "4141": {
+  "text": "Other: a release can serve a stale relay client that still lacks the seed fix",
+  "kind": "bug"
+ },
+ "4142": {
+  "text": "Settlement: an attested market can accept a tiny round period and stall the seat",
+  "kind": "bug"
+ },
+ "4143": {
+  "text": "Node software: a game donation set with no recipient cap can stall the seat on each entry",
+  "kind": "bug"
+ },
+ "4144": {
+  "text": "Other: a repeated relay window plus a junk cut can pass another branch head as an update",
+  "kind": "bug"
+ },
+ "4145": {
+  "text": "Committees and bonds: a malformed speak-list from one census seat can stall the paying lobby",
+  "kind": "bug"
+ },
+ "4146": {
+  "text": "Node software: a bare void or disputed from one seat can be treated as final for game markets",
+  "kind": "bug"
+ },
+ "4147": {
+  "text": "Committees and bonds: a reorg past the beacon freezes the round view until the seat restarts",
+  "kind": "bug"
+ },
+ "4148": {
+  "text": "Node software: one seat can set game-tile live counts and old-version link behavior",
+  "kind": "bug"
+ },
+ "4149": {
+  "text": "Node software: padded handouts can bypass the count cap and fill the seat disk",
+  "kind": "bug"
+ },
+ "4150": {
+  "text": "Node software: a silent home seat can stall every later mark and the final mark",
+  "kind": "bug"
+ },
+ "4151": {
+  "text": "Committees and bonds: unpruned kept census rows from foreign contracts can fill honest seats' disks",
+  "kind": "bug"
+ },
+ "4152": {
+  "text": "Website: one unsigned lock set can skip a free head-to-head reveal and forfeit the player",
+  "kind": "bug"
+ },
+ "4153": {
+  "text": "Node software: one seat can brand honest nodes as too old on the paying line",
+  "kind": "bug"
+ },
+ "4154": {
+  "text": "Settlement: a refusing seat can grow the attestor log without bound",
+  "kind": "bug"
+ },
+ "4155": {
+  "text": "Node software: death reports can be kept without bound per seat",
+  "kind": "bug"
+ },
+ "4156": {
+  "text": "Node software: a pinned game tile icon can be taken from the first lobby seat, not the majority",
+  "kind": "bug"
+ },
+ "4157": {
+  "text": "Node software: on a one-host seat list, one seat's success can cancel a market order",
+  "kind": "bug"
+ },
+ "4158": {
+  "text": "Website: a head-to-head page can read seat answers with no size cap",
+  "kind": "bug"
+ },
+ "4159": {
+  "text": "Other: an old final that is re-signed and replaced can count as served today",
+  "kind": "bug"
+ },
+ "4160": {
+  "text": "Other: a round-clock lag refusal of the first mark can turn a walk-away into a void refund",
+  "kind": "bug"
+ },
+ "4161": {
+  "text": "Other: one seat's success on a sell can record the market sell as resting",
+  "kind": "bug"
+ },
+ "4162": {
+  "text": "Other: the zap server can keep every receipt in memory and grow without bound",
+  "kind": "bug"
+ },
+ "4163": {
+  "text": "Faucet and feedback: the player book can grow without bound and stall the faucet",
+  "kind": "bug"
+ },
+ "4164": {
+  "text": "Other: a dropped pre-cutoff cancel can let a cancelled order fill",
+  "kind": "bug"
+ },
+ "4165": {
+  "text": "Reserves: a shared keep-verify reserve lets one seat rate-limit every other seat",
+  "kind": "bug"
+ },
+ "4166": {
+  "text": "Node software: a seat can duplicate a player on the website leaderboard",
+  "kind": "bug"
+ },
+ "4167": {
+  "text": "Node software: an empty badge seat can raise the agreement need and hide the season top",
+  "kind": "bug"
+ },
+ "4168": {
+  "text": "Other: lobby contract and unreadable maps can grow without bound",
+  "kind": "bug"
+ },
+ "4169": {
+  "text": "Node software: a junk signature in a seated slot can bypass the seating re-post shortcut",
+  "kind": "bug"
+ },
+ "4170": {
+  "text": "Node software: one seat's forged-run receipt can suspend or void an honest winner",
+  "kind": "bug"
+ },
+ "4171": {
+  "text": "Lightning payouts: a forged refund record can override a real paid reserve payout",
+  "kind": "bug"
+ },
+ "4172": {
+  "text": "Other: strangers can fill every egress relay slot",
+  "kind": "bug"
+ },
+ "4173": {
+  "text": "Node software: one seat serving a withheld check-in certificate can freeze table rounds",
+  "kind": "bug"
+ },
+ "4174": {
+  "text": "Node software: one off-host seat can block the world seed under the host rule",
+  "kind": "bug"
+ },
+ "4175": {
+  "text": "Node software: the night page can fan out uncached seat reads without bound",
+  "kind": "bug"
+ },
+ "4176": {
+  "text": "Lightning payouts: selective name records can split season accounts and drop a round from badge or payout",
+  "kind": "bug"
+ },
+ "4177": {
+  "text": "Node software: an unbounded chain of first marks can stall the seat",
+  "kind": "bug"
+ },
+ "4178": {
+  "text": "Node software: two colluding seats can invent an owned item and lock a stake on every join",
+  "kind": "bug"
+ },
+ "4179": {
+  "text": "Other: colluders' extra signature can turn a drop rule into a round void",
+  "kind": "bug"
+ },
+ "4180": {
+  "text": "Other: a subarray kind can expose a byte view of float memory",
+  "kind": "bug"
+ },
+ "4181": {
+  "text": "Other: a hand-on grace can let one colluder's unchecked listing split market tables",
+  "kind": "bug"
+ },
+ "4182": {
+  "text": "Settlement: index markets lack an equivocator rule, so one attestor can void a near-tie round",
+  "kind": "bug"
+ },
+ "4183": {
+  "text": "Node software: lockless market orders can be rescanned every batch, with no bound on seat work",
+  "kind": "bug"
+ },
+ "4184": {
+  "text": "Other: colluders can complete a frozen batch certificate after the market closes",
+  "kind": "bug"
+ },
+ "4185": {
+  "text": "Slashing: a padded liquidations list can freeze the page with repeated signature checks",
+  "kind": "bug"
+ },
+ "4186": {
+  "text": "Other: a chain scan can keep an orphaned block proof after a reorg",
+  "kind": "bug"
+ },
+ "4187": {
+  "text": "Other: a same-name clone game can poison the genuine game's item entries",
+  "kind": "bug"
+ },
+ "4188": {
+  "text": "Other: a series publication proof kept across a reorg can split the publisher fee line",
+  "kind": "bug"
+ },
+ "4189": {
+  "text": "Settlement: an old protocol version on a round can disable settlement fixes",
+  "kind": "bug"
+ },
+ "4190": {
+  "text": "Website: the owner page can trust an unsigned seat address, so a fake node can push a forged update",
+  "kind": "bug"
+ },
+ "4191": {
+  "text": "Node software: an e-cash exchange can credit the same answer again",
+  "kind": "bug"
+ },
+ "4192": {
+  "text": "Committees and bonds: missing seating tables can stop the unused-round prune",
+  "kind": "bug"
+ },
+ "4193": {
+  "text": "Committees and bonds: a forged census reaffirm can make the page skip an honest co-provider",
+  "kind": "bug"
+ },
+ "4194": {
+  "text": "Node software: the auto-updater can buffer release pieces with no size limit",
+  "kind": "bug"
+ },
+ "4195": {
+  "text": "Next Block game: a kept-thread restart can reuse run ids so a ghost drives another entry's truck",
+  "kind": "bug"
+ },
+ "4196": {
+  "text": "Settlement: a zero-signature attestation can be shown as a verified game-market result",
+  "kind": "bug"
+ },
+ "4197": {
+  "text": "Other: relay rate buckets can drain when the wall clock steps backward",
+  "kind": "bug"
+ },
+ "4198": {
+  "text": "Other: finished collect records are never removed, so storage fills",
+  "kind": "bug"
+ },
+ "4199": {
+  "text": "Other: a free stranger handout can exempt any round from the unused-round prune",
+  "kind": "bug"
+ },
+ "4200": {
+  "text": "Settlement: the settled list can return the oldest rows and hide the newest owed rounds",
+  "kind": "bug"
+ },
+ "4201": {
+  "text": "Node software: one silent seat view can split a head-to-head lock set and void a paid round",
+  "kind": "bug"
+ },
+ "4202": {
+  "text": "Node software: the home seat can end an honest run with one forged batch when it resumes",
+  "kind": "bug"
+ },
+ "4203": {
+  "text": "Other: a transient fit timeout can be cached forever as a failed fit",
+  "kind": "bug"
+ },
+ "4204": {
+  "text": "Other: a stranger handout can add step rows without bound",
+  "kind": "bug"
+ },
+ "4205": {
+  "text": "Node software: a reload can end an honest run when the home seat lacks peer-carried batches",
+  "kind": "bug"
+ },
+ "4206": {
+  "text": "Other: a lingering trial thread of one game can block auto-updates of every other hosted game",
+  "kind": "bug"
+ },
+ "4207": {
+  "text": "Node software: refused first marks from a seat can turn a void refund into a forfeit",
+  "kind": "bug"
+ },
+ "4208": {
+  "text": "Committees and bonds: a shared foreign-census budget lets one seat starve honest draws",
+  "kind": "bug"
+ },
+ "4209": {
+  "text": "Other: a foreign held lock can freeze a winner's stake",
+  "kind": "bug"
+ },
+ "4210": {
+  "text": "Lightning payouts: expired-invoice top-ups can fill the unsure list and refill after each sweep",
+  "kind": "bug"
+ },
+ "4211": {
+  "text": "Node software: a bad seat key or keep-time from one seat can halt all order and gift storage",
+  "kind": "bug"
+ },
+ "4212": {
+  "text": "Other: one batch leader can freeze the order book with a pre-cutoff partial-lock order",
+  "kind": "bug"
+ },
+ "4213": {
+  "text": "Committees and bonds: lobby seating can be taken from any seat's unsigned seated list",
+  "kind": "bug"
+ },
+ "4214": {
+  "text": "Reserves: explorer metrics and reserve history can freeze on a bad time from one seat",
+  "kind": "bug"
+ },
+ "4215": {
+  "text": "Committees and bonds: a heap death near the core limit can be nondeterministic and split the committee",
+  "kind": "bug"
+ },
+ "4216": {
+  "text": "Node software: a non-leader can over-list an unverified order in a batch proposal and freeze the book",
+  "kind": "bug"
+ },
+ "4217": {
+  "text": "Committees and bonds: an unbonded stranger can force whole-block reads while the census is unreadable",
+  "kind": "bug"
+ },
+ "4218": {
+  "text": "Node software: an object id on a seat's rounds can freeze the health copy",
+  "kind": "bug"
+ },
+ "4219": {
+  "text": "Committees and bonds: a stranger outcome post can amplify source fetches to census seats",
+  "kind": "bug"
+ },
+ "4220": {
+  "text": "Node software: the night page can fail when one season seat returns malformed rounds",
+  "kind": "bug"
+ },
+ "4221": {
+  "text": "Website: seats on different runtimes can sign opposite verdicts from an error text",
+  "kind": "bug"
+ },
+ "4222": {
+  "text": "Node software: two colluding seats can seat their own gateway",
+  "kind": "bug"
+ },
+ "4223": {
+  "text": "Other: a round-result call can redo signing and verify work each time and stall the seat",
+  "kind": "bug"
+ },
+ "4224": {
+  "text": "Other: a late second lock-set certificate can void a decided head-to-head round",
+  "kind": "bug"
+ },
+ "4225": {
+  "text": "Federation: an outsider relay flood can exhaust the shared-host dial limit",
+  "kind": "bug"
+ },
+ "4226": {
+  "text": "Settlement: a few colluding seats can outvote many pending ones on a won or settled mark",
+  "kind": "bug"
+ },
+ "4227": {
+  "text": "Lightning payouts: a bad game id in season rounds can block badges and the payout freeze",
+  "kind": "bug"
+ },
+ "4228": {
+  "text": "Other: an item purchase can relabel an entry's donation outputs",
+  "kind": "bug"
+ },
+ "4229": {
+  "text": "Other: a refused lock can keep a certified order's stake lock and block a replay",
+  "kind": "bug"
+ },
+ "4230": {
+  "text": "Committees and bonds: a superseded step lets one withholder's late seating override the replacement",
+  "kind": "bug"
+ },
+ "4231": {
+  "text": "Node software: a huge replay tick list can stall the seat on each round post",
+  "kind": "bug"
+ },
+ "4232": {
+  "text": "Other: an entry can reuse donation outputs of a kept gift or item purchase",
+  "kind": "bug"
+ },
+ "4233": {
+  "text": "Other: a departure anchor height can survive a reorg and leave a stale departed or founding mark",
+  "kind": "bug"
+ },
+ "4234": {
+  "text": "Other: a same-name hostile game can hijack an item-purchase record key",
+  "kind": "bug"
+ },
+ "4235": {
+  "text": "Website: a foreign round link can stake a visitor as the page loads",
+  "kind": "bug"
+ },
+ "4236": {
+  "text": "Node software: a colluding silent seat can turn a losing run into a refund",
+  "kind": "bug"
+ },
+ "4237": {
+  "text": "Node software: a seating certificate from a reorged-out block can stay and refuse the new draw",
+  "kind": "bug"
+ },
+ "4238": {
+  "text": "Settlement: replaying a first mark after prune can void an already settled run",
+  "kind": "bug"
+ },
+ "4239": {
+  "text": "Committees and bonds: one seat's pressure answer can set every new node's minimum bond",
+  "kind": "bug"
+ },
+ "4240": {
+  "text": "Other: a peer cut on an owner series during an auto network update can stop the series",
+  "kind": "bug"
+ },
+ "4241": {
+  "text": "Lightning payouts: the leaderboard payout form can trust the tip and list of the longest funding answer",
+  "kind": "bug"
+ },
+ "4242": {
+  "text": "Lightning payouts: zap entries with unknown invoices never expire",
+  "kind": "bug"
+ },
+ "4243": {
+  "text": "Settlement: a seat's empty settle-send answer can abort round settlement",
+  "kind": "bug"
+ },
+ "4244": {
+  "text": "Node software: fee reads can return the first seat's unverified tip, schedule, and proposals",
+  "kind": "bug"
+ },
+ "4245": {
+  "text": "Website: a padded batch certificate can make a seat's book page too large to load",
+  "kind": "bug"
+ },
+ "4246": {
+  "text": "Settlement: built lock-settlement state can grow without bound over uptime",
+  "kind": "bug"
+ },
+ "4247": {
+  "text": "Settlement: an unsigned settle-commit and share loop can grow round events without bound",
+  "kind": "bug"
+ },
+ "4248": {
+  "text": "Reserves: a long-running relay can re-drain the keep reserve each time signatures rotate",
+  "kind": "bug"
+ },
+ "4249": {
+  "text": "Other: a head-to-head reveal can give up on a fast device clock and forfeit the entry",
+  "kind": "bug"
+ },
+ "4250": {
+  "text": "Node software: one seat's close header can refuse paid head-to-head locks during grace",
+  "kind": "bug"
+ },
+ "4251": {
+  "text": "Node software: a seated member equivocating its own dealing can freeze the claim key",
+  "kind": "bug"
+ },
+ "4252": {
+  "text": "Committees and bonds: a fake link round with a tiny bond floor can poison the page census",
+  "kind": "bug"
+ },
+ "4253": {
+  "text": "Other: proof warming can verify unbounded abandon padding before the proposal bound",
+  "kind": "bug"
+ },
+ "4254": {
+  "text": "Committees and bonds: a forged game outcome can force series derivation before the cheap source check",
+  "kind": "bug"
+ },
+ "4255": {
+  "text": "Other: a zero-fee market can freeze every stake when entry and lock fee gates disagree",
+  "kind": "bug"
+ },
+ "4256": {
+  "text": "Other: a missing replay-lane fix lets a spinning replay block every close",
+  "kind": "bug"
+ },
+ "4257": {
+  "text": "Other: a relayed head with a cut chain can be dropped at the next start and never advertised",
+  "kind": "bug"
+ },
+ "4258": {
+  "text": "Node software: a flipped head-to-head seat result can win a key-ordered tie and flip the match record",
+  "kind": "bug"
+ },
+ "4259": {
+  "text": "Other: a first mark can fan out peer receipt reads on carried runs",
+  "kind": "bug"
+ },
+ "4260": {
+  "text": "Node software: one listed seat can push an order's stored time to a later date",
+  "kind": "bug"
+ },
+ "4261": {
+  "text": "Other: a leader can carry post-close sells and cancels into a signed batch",
+  "kind": "bug"
+ },
+ "4262": {
+  "text": "Other: a closed home play socket can block all peer publishing",
+  "kind": "bug"
+ },
+ "4263": {
+  "text": "Committees and bonds: wrong-hash relisting can exhaust the census window and fail an honest pull",
+  "kind": "bug"
+ },
+ "4264": {
+  "text": "Other: distinct signed junk receipts can cost a long verify stall on each resume",
+  "kind": "bug"
+ },
+ "4265": {
+  "text": "Website: a relay host can read seat standing pages with no size bound",
+  "kind": "bug"
+ },
+ "4266": {
+  "text": "Faucet and feedback: extra networks can drain the node faucet when no new-network reserve is kept",
+  "kind": "bug"
+ },
+ "4267": {
+  "text": "Rock Paper Scissors game: free lockless entries can make tables look full",
+  "kind": "bug"
+ },
+ "4268": {
+  "text": "Node software: a result exchange can overwrite an honest seat's signed result and split the seats",
+  "kind": "bug"
+ },
+ "4269": {
+  "text": "Node software: two colluding price-feed seats can fix a tick's price first",
+  "kind": "bug"
+ },
+ "4270": {
+  "text": "Faucet and feedback: a few stranger networks can drain the hourly welcome pool",
+  "kind": "bug"
+ },
+ "4271": {
+  "text": "Faucet and feedback: faucet auth can verify a signature before cheap checks and stall",
+  "kind": "bug"
+ },
+ "4272": {
+  "text": "Committees and bonds: two colluding seats can fake a market-order cancel",
+  "kind": "bug"
+ },
+ "4273": {
+  "text": "Other: a second result exchange can sign stale peer results while the first exchange stalls",
+  "kind": "bug"
+ },
+ "4274": {
+  "text": "Next Block game: a same-height reorg can keep a stale held beacon until the next block",
+  "kind": "bug"
+ },
+ "4275": {
+  "text": "Node software: a colluding seat can bypass the mark lag clock with a held-back final mark",
+  "kind": "bug"
+ },
+ "4276": {
+  "text": "Other: a collusive head-to-head join link can forfeit the honest player",
+  "kind": "bug"
+ },
+ "4277": {
+  "text": "Node software: two colluding hosts can outvote more honest seats that share one host",
+  "kind": "bug"
+ },
+ "4278": {
+  "text": "Other: any login relay can force heavy proof-of-work and freeze the first login",
+  "kind": "bug"
+ },
+ "4279": {
+  "text": "Committees and bonds: a sub-threshold collusion can override an honest seat's void in a relay result",
+  "kind": "bug"
+ },
+ "4280": {
+  "text": "Settlement: an unchecked objection can drop the leader from settlement",
+  "kind": "bug"
+ },
+ "4281": {
+  "text": "Other: head-to-head colluders can pick a booked identity after the result",
+  "kind": "bug"
+ },
+ "4282": {
+  "text": "Node software: a few colluding seats can rewrite stored orders past a short age",
+  "kind": "bug"
+ },
+ "4283": {
+  "text": "Reserves: two colluding seats can burn the reserves signature so a small seating gets no certificate",
+  "kind": "bug"
+ },
+ "4284": {
+  "text": "Other: a stranger's bare series confirmation can void a publication-fee refund",
+  "kind": "bug"
+ },
+ "4285": {
+  "text": "Committees and bonds: the client census can ignore the newest-advertisement rule after a bond is added",
+  "kind": "bug"
+ },
+ "4286": {
+  "text": "Lightning payouts: a mainnet deposit invoice can be accepted for a testnet deposit",
+  "kind": "bug"
+ },
+ "4287": {
+  "text": "Lightning payouts: an owed check can trust any held contract at a seat-named outpoint",
+  "kind": "bug"
+ },
+ "4288": {
+  "text": "Other: carried receipt reports are never pruned, so memory grows without bound",
+  "kind": "bug"
+ },
+ "4289": {
+  "text": "Lightning payouts: a withheld pay answer shown as failure can cause a second pay",
+  "kind": "bug"
+ },
+ "4290": {
+  "text": "Other: price-end rows are never deleted, so disk grows without bound",
+  "kind": "bug"
+ },
+ "4291": {
+  "text": "Committees and bonds: a reorg that re-mines a deposit can void in-time sightings and split seats",
+  "kind": "bug"
+ },
+ "4292": {
+  "text": "Node software: the seating agent can keep re-asking seatings for every ended table",
+  "kind": "bug"
+ },
+ "4293": {
+  "text": "Committees and bonds: a page tie-break can let padded non-committee readings into a signed batch",
+  "kind": "bug"
+ },
+ "4294": {
+  "text": "Node software: one relay seat can lock the relay by granting unevictable standing to invented keys",
+  "kind": "bug"
+ },
+ "4295": {
+  "text": "Lightning payouts: a replayed old season account can void a leaderboard payout",
+  "kind": "bug"
+ },
+ "4296": {
+  "text": "Lightning payouts: a peer reserve row at a changed payout outpoint can freeze the payout",
+  "kind": "bug"
+ },
+ "4297": {
+  "text": "Node software: a peer that never answers a play upgrade can hang publishing",
+  "kind": "bug"
+ },
+ "4298": {
+  "text": "Federation: held-aside lockless entries can flood status probes",
+  "kind": "bug"
+ },
+ "4299": {
+  "text": "Other: a core supervisor that never steps down can fork without end",
+  "kind": "bug"
  }
 }
