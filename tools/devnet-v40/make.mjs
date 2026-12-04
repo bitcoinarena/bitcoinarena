@@ -10,6 +10,7 @@
 // them in <package dir> (its manifest names that client), under the name nextblock-hosted - a devnet's /open-paid?game=nextblock-hosted opens its rounds.
 // --hosted <game>=<package dir> (kanban #3981, repeatable): Rock Paper Scissors' or Up or Down's registration carries its hosted client and
 // its scripts, as tools/hosted-games/client.mjs built them in <package dir> (its manifest names that client), under its own name.
+// --hosted orange-pill-run=<package dir> (kanban #3991): Orange Pill Run's registration carries its hosted client the same way.
 import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
@@ -26,7 +27,7 @@ const pluginOf = (game, version) => join(RULED[game].dir, 'plugin', `${RULED[gam
 
 const args = process.argv.slice(2), hk = args.indexOf('--nextblock-hosted'), hostedDir = hk >= 0 ? resolve(args.splice(hk, 2)[1]) : null;
 const hostedGames = {};
-for (let i; (i = args.indexOf('--hosted')) >= 0;) { const [g, d] = String(args.splice(i, 2)[1] || '').split('='); if (!RULED[g] || !d) throw new Error('--hosted <game>=<package dir>'); hostedGames[g] = resolve(d); }
+for (let i; (i = args.indexOf('--hosted')) >= 0;) { const [g, d] = String(args.splice(i, 2)[1] || '').split('='); if (!(RULED[g] || g === 'orange-pill-run') || !d) throw new Error('--hosted <game>=<package dir>'); hostedGames[g] = resolve(d); }
 const out = resolve(args[0] || 'devnet-v40');
 mkdirSync(out, { recursive: true });
 for (const game of Object.keys(RULED)) {
@@ -58,6 +59,9 @@ for (const game of Object.keys(RULED)) {
     + `import { oprRegistration } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/orange-pill-run/plugin/opr.js')).href)};\n`
     + `import { decodeManifest } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/arena-protocol/src/manifest.js')).href)};\n`
     + `import { fromHex } from ${JSON.stringify(pathToFileURL(join(ROOT, 'packages/arena-protocol/src/hash.js')).href)};\n`
-    + `export const GAME = oprRegistration(decodeManifest(fromHex(${JSON.stringify(hex)})));\n`);
+    + (hostedGames['orange-pill-run']
+      ? `import { registrationOf } from ${JSON.stringify(pathToFileURL(join(ROOT, 'tools/hosted-games/client.mjs')).href)};\n`
+        + `export const GAME = oprRegistration(decodeManifest(fromHex(${JSON.stringify(hex)})), registrationOf(${JSON.stringify(hostedGames['orange-pill-run'])}));\n`
+      : `export const GAME = oprRegistration(decodeManifest(fromHex(${JSON.stringify(hex)})));\n`));
   console.log(JSON.stringify({ game: 'orange-pill-run', gameId: toHex(gameIdOf(m)), dev: toHex(PUB), file }));
 }
