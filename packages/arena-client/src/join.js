@@ -32,7 +32,8 @@ import { httpProvider, headerSources, HEADER_SOURCES_ASKED } from './headers.js'
 export { headerSources, HEADER_SOURCES_ASKED };
 import { seedHexFromInput } from './bip39.js';
 import { NO_SHARES, dealHandout, encodeHandout, decodeHandout } from '../../arena-protocol/src/handout.js';
-import { seatsOf, hostOf } from './seat-identity.js';
+import { seatsOf, hostOf, provenKeyAt, seatVoice } from './seat-identity.js';
+import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';   // kanban #4174: a 34+ round's proofs are bound to the host
 // kanban #3833: one seat's /bond and /api/round-result answers are read up to a bound (readJsonUpTo, as #2802 / #2816 on other doors), not
 // whole - a gzip body that inflates to ~100 MB held the paid join and froze the tab. Over the bound = that seat said nothing.
 import { readJsonUpTo } from './item-buy.js';
@@ -262,7 +263,10 @@ export async function fetchRound(id, nodes, { fetcher = fetch } = {}) {
 // changes, and the session asked all its nodes again after the page had - kept per round and node list, the promise
 // itself, so a second asker shares the first's reads; a refusal is not kept.
 const RANDOMNESS = new Map();
-export async function fetchRandomness(id, nodes, { fetcher = fetch, committee = 0 } = {}) {
+// `keys` + `verify` (kanban #4174, ruling #4395 2): the round's committee keys (contract.nodes) and BIP-340 verify - the vote then counts
+// COMMITTEE MEMBERS BY PROVEN KEY (GET /identity at each URL, seat-identity.js provenKeyAt), each key once, more than half of the committee;
+// a URL that proves no committee key is no voter, and no host bar is asked. `bound`: a round whose proofs are bound to the host (34+).
+export async function fetchRandomness(id, nodes, { fetcher = fetch, committee = 0, keys = null, verify = null, bound = false, ms = 8000 } = {}) {
   if (!Array.isArray(nodes) || !nodes.length)
     throw new Error('no node to ask for this round\'s randomness');
   const seats = Number.isInteger(committee) && committee > 0 ? committee : 0;
@@ -276,8 +280,16 @@ export async function fetchRandomness(id, nodes, { fetcher = fetch, committee = 
   // ONLY A WHOLE ANSWER IS KEPT (kanban #1869, #1898): the warm read at the Join click is the one worldSeedFor is answered from
   // after the stake is locked, so a read some seats refused (a seat that had not read the beacon block yet) is not kept either -
   // the next read asks every node again. A refusal is dropped as before.
+  const want = Array.isArray(keys) && keys.length && typeof verify === 'function'
+    ? new Set(keys.map((k) => (k instanceof Uint8Array ? toHex(k) : String(k)).toLowerCase())) : null;
   let got;
-  try { got = countRandomness(nodes, await reads, seats); } catch (e) { drop(); throw e; }
+  try {
+    if (want) {
+      const urls = [...new Set(nodes)];
+      const proven = await Promise.all(urls.map((u) => provenKeyAt(u, { fetcher, verify, ms, bound }).catch(() => null)));
+      got = countRandomnessByKey(await reads, new Map(urls.map((u, i) => [u, proven[i]])), want);
+    } else got = countRandomness(nodes, await reads, seats);
+  } catch (e) { drop(); throw e; }
   if (got.refused.length) drop();
   return got;
 }
@@ -311,6 +323,40 @@ async function readRandomness(id, nodes, fetcher) {
     }
   }));
   return reads;
+}
+
+/**
+ * THE VOTE BY PROVEN COMMITTEE KEY (kanban #4174, ruling #4395 2): a voter is a committee member whose key a URL proved; its URLs' answers are
+ * one voice (seatVoice: URLs that disagree give none). A value needs more than half of the committee's members, whatever host each sits
+ * behind - six seats behind one host and one lying seat on its own: 6 of 7. Answers from URLs that prove no committee key are not counted
+ * (#3351's paths of one box). Same answer shape as countRandomness.
+ */
+function countRandomnessByKey(reads, keyOfUrl, want) {
+  const refused = reads.filter((x) => x.refused).map((x) => x.refused);
+  const byKey = new Map();
+  for (const r of reads) {
+    const k = keyOfUrl.get(r.node);
+    if (!k || !want.has(k)) { if (r.hash) refused.push(`${r.node}: proves no key of the round's committee, so its answer is not counted`); continue; }
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(r);
+  }
+  const count = new Map();
+  for (const [k, rs] of byKey) {
+    const v = seatVoice(rs, (a) => (a.hash ? toHex(a.hash) : null));
+    if (!v) continue;
+    const h = toHex(v.hash);
+    if (!count.has(h)) count.set(h, { keys: new Set(), reads: [] });
+    count.get(h).keys.add(k); count.get(h).reads.push(v);
+  }
+  const best = [...count].sort((a, b) => b[1].keys.size - a[1].keys.size)[0];
+  const n = best ? best[1].keys.size : 0;
+  if (2 * n <= want.size)
+    throw new Error(`only ${n} of ${want.size} committee members (by proven key) name this round's randomness (more than half must): `
+      + [...[...count].filter(([h]) => !best || h !== best[0]).map(([h, c]) => `${c.keys.size} name ${h}`), ...refused].join('; '));
+  const won = best[0];
+  for (const r of reads) if (r.hash && toHex(r.hash) !== won && keyOfUrl.get(r.node) && want.has(keyOfUrl.get(r.node))) refused.push(`${r.node}: named randomness ${toHex(r.hash)}, not the ${n} of ${want.size} committee members' ${won}`);
+  const kept = best[1].reads;
+  return { randomness: kept[0].hash, height: kept[0].height, agreed: n, refused };
 }
 
 function countRandomness(nodes, reads, committee = 0) {
@@ -900,12 +946,16 @@ export async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } 
  * So this is fetched and derived in one place, and the page has no second way
  * to get a seed.
  */
-export async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch } = {}) {
+export async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch, verify = null } = {}) {
   if (!entry) throw new Error('there is no entry to seed a world for');
   const id = typeof round === 'string' ? round : toHex(round);
   // THE COMMITTEE'S SIZE SETS THE BAR (kanban #2046): contract.nodes, the seats that hold this round
   const committee = contract && Array.isArray(contract.nodes) ? contract.nodes.length : 0;
-  const beacon = await fetchRandomness(id, nodes, { fetcher, committee });
+  // BY PROVEN KEY WHERE THE PAGE CAN VERIFY (kanban #4174, ruling #4395 2): the committee's keys and the page's curve; else the host bar as before
+  const v = verify || (globalThis.ARENA_CURVE && typeof globalThis.ARENA_CURVE.verify === 'function'
+    ? (sg, m, k) => { try { return !!globalThis.ARENA_CURVE.verify(sg, m, k); } catch { return false; } } : null);
+  const beacon = await fetchRandomness(id, nodes, { fetcher, committee,
+    ...(committee && v ? { keys: contract.nodes, verify: v, bound: bindsIdentity(contract.protocolVersion) } : {}) });
   return {
     // THE ONE FUNCTION (seed.js worldSeedWord): the round's contract chooses the rule - one world per round, or per player
     seedWord: worldSeedWord({ entry, roundRandomness: beacon.randomness, contract, roundId: fromHex(id), sharedWorld: sharedWorldOf(contract.gameId) }),
