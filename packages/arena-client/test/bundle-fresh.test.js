@@ -26,6 +26,8 @@ const BUILDS = [
   ['arena-client.js', 'packages/arena-client/tools/bundle.js', 'packages/arena-client/dist/arena-client.js'],
   ['arena-curve.js', 'packages/arena-client/tools/bundle-curve.js', 'packages/arena-client/dist/arena-curve.js'],
   ['blwp-core.js', 'packages/nextblock/tools/bundle.js', 'packages/nextblock/dist/blwp-core.js'],
+  // kanban #4141: the Nostr login (#3878's seed fix shipped without a rebuild); esbuild-built like the curve
+  ['arena-nostr.js', 'packages/arena-client/tools/bundle-nostr.js', 'packages/arena-client/dist/arena-nostr.js'],
 ];
 
 // ONE TEST PER SCRIPT (kanban #2356): the three ran as one test, and the curve's build needs esbuild,
@@ -36,7 +38,7 @@ const BUILDS = [
 // only where esbuild is absent.
 const ESBUILD = ROOT + 'packages/arena-client/node_modules/esbuild/bin/esbuild';
 for (const [name, tool, built] of BUILDS) test(`${name}, a script a page serves that decides money, is the build of the source in this tree - in dist and in the WebGL template`,
-  { skip: name === 'arena-curve.js' && !existsSync(ESBUILD) ? 'esbuild is not installed here, so the curve cannot be built' : false }, () => {
+  { skip: (name === 'arena-curve.js' || name === 'arena-nostr.js') && !existsSync(ESBUILD) ? 'esbuild is not installed here, so the curve cannot be built' : false }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'blwp-fresh-'));
   try {
     const stale = [];
