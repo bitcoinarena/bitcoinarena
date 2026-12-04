@@ -73,7 +73,8 @@ export const RULED = Object.freeze({
   // one market each 15 min (no round facts: the defaults - no shared world, no table), 100 sat (what a plain pick stakes; an order brings its own amount); no free market; entry closes at the start
   'btc-updown-15m': { dir: 'packages/btc-updown',
     info: { title: 'Up or Down', icon: NONE, category: 'market', orientation: ORIENTATION.ANY, olderSelectable: false, liveCount: LIVE_COUNT.VERSION },
-    duty: [{ kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 0n, lateJoinMs: 0, players: 0, stakesSat: [100n], perDay: 96 }],
+    // kanban #4410 (ruling 12921 point 3): Up or Down 15m is a BOOK - its rounds name book, and the hosted client's Up/Down buttons are market orders
+    duty: [{ kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 0n, lateJoinMs: 0, players: 0, stakesSat: [100n], perDay: 96, marketKind: 'book' }],
     // ITS CLIENT IS THE HOSTED ONE (kanban #3981, §25B.3): the side is picked there and named in the stake request's pick (ruling 12093)
     clients: [fromHex(hostedGameClient('btc-updown-15m'))] },
 });

@@ -45,6 +45,7 @@ const ROUND = {
   committeeTimeMs: CLOSE - PERIOD - 400000n, randomnessRule: 'bitcoin-block-hash', bondMinSats: 100000n, exposureReference: 12451840, corridorHalfWidth: 3014656,
   spawnFreeRadius: 1441792, timeFloor: 16384, timeCeil: 98304, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes: [],
   startTimeMs: CLOSE - PERIOD - 60000n, entryCloseMs: CLOSE, stakeMsat: 10000000n,
+  marketKind: 'book',   // kanban #4410: a market round at 40 names its kind - Up or Down is a book
 };
 const RID = roundId(ROUND);
 // the seats' GET /games, as server.js answers it: each hosted game's id, name and signed manifest

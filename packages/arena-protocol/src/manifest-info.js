@@ -34,6 +34,10 @@
 //     levelValueId  the 32-byte id of the attested value the level is built from (§0A.7e), never zero
 //     A day round is free and one a day: stakes [0], perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
 //     #3986 point 6).
+//     and a MARKET_PERIOD shape only (kanban #4410 ruling 12921, for #1425), after perDay:
+//     marketKind    the market's kind, BOOK 1 (the order book of §0A.7b: signed limit orders cleared per batch - Up or Down 15m) or POOL 2
+//                   (pari-mutuel picks, §0A.7a/§0A.7d). The poster writes it into every Round Contract of the shape, and a seat refuses a
+//                   round naming another kind (manifest.js roundFitsManifest).
 // The poster writes exactly these (step #3970); network-wide values (slots, threshold, bond minimum, protocol version) are never here.
 //
 // THE ROUND FACTS (marker 0x0E; spec ruling on kanban #3967, card comment 12031): what decides how a round is drawn and played, so every
@@ -68,6 +72,9 @@ export const categoryOf = (info) => (info && CATEGORIES.includes(info.category) 
 export const DAY_ATTEMPTS_MAX = 32;
 export const DAY_ENTRY_OPEN_MAX_S = 3599;
 const DAY_FIELDS = ['runTicks', 'attempts', 'entryOpenAfterS', 'levelValueId'];
+/** A market shape's kind (kanban #4410): its byte in the template, and back. */
+export const DUTY_MARKET_KIND = Object.freeze({ book: 1, pool: 2 });
+const DUTY_MARKET_KIND_OF = Object.freeze({ 1: 'book', 2: 'pool' });
 export const DUTY_SHAPES_MAX = 8;
 export const DUTY_STAKES_MAX = 4;
 /** §5A.10's brackets, in sat: play money, then the table's three fixed rows. */
@@ -119,6 +126,9 @@ export function dutyFits(duty, m) {
     } else if (s.players !== 0) return { ok: false, why: `${at}: only a table grid names its players (0 here)` };
     if (s.kind === DUTY_KIND.MARKET_PERIOD && typeof m.roundPeriodMs === 'bigint' && m.roundPeriodMs > 0n && s.roundMs !== m.roundPeriodMs)
       return { ok: false, why: `${at}: a market's round is its manifest's period, ${m.roundPeriodMs} ms` };
+    // kanban #4410 (ruling 12921): a market's kind is its definition's - every market shape names book or pool, no other shape names one
+    if (s.kind === DUTY_KIND.MARKET_PERIOD && !DUTY_MARKET_KIND[s.marketKind]) return { ok: false, why: `${at}: a market shape names its kind, "book" or "pool"` };
+    if (s.kind !== DUTY_KIND.MARKET_PERIOD && s.marketKind !== undefined) return { ok: false, why: `${at}: only a market shape names a market kind` };
     if (!Array.isArray(s.stakesSat) || s.stakesSat.length < 1 || s.stakesSat.length > DUTY_STAKES_MAX) return { ok: false, why: `${at}: 1 to ${DUTY_STAKES_MAX} stakes are offered` };
     for (let j = 0; j < s.stakesSat.length; j++) {
       const k = s.stakesSat[j];
@@ -185,12 +195,14 @@ export function writeDuty(w, duty) {
   w.u8(DUTY_MARKER);
   w.vec(duty, (s, ww) => { ww.u8(s.kind); ww.u64(s.roundMs); ww.u64(s.entryMs); ww.u32(s.lateJoinMs); ww.u8(s.players);
     ww.vec(s.stakesSat, (k, w3) => w3.u64(k)); ww.u16(s.perDay);
-    if (s.kind === DUTY_KIND.DAY) { ww.u32(s.runTicks); ww.u8(s.attempts); ww.u32(s.entryOpenAfterS); ww.bytes32(s.levelValueId); } });
+    if (s.kind === DUTY_KIND.DAY) { ww.u32(s.runTicks); ww.u8(s.attempts); ww.u32(s.entryOpenAfterS); ww.bytes32(s.levelValueId); }
+    if (s.kind === DUTY_KIND.MARKET_PERIOD) ww.u8(DUTY_MARKET_KIND[s.marketKind] || 0); });   // kanban #4410
 }
 export function readDuty(r) {
   return r.vec((rr) => {
     const s = { kind: rr.u8(), roundMs: rr.u64(), entryMs: rr.u64(), lateJoinMs: rr.u32(), players: rr.u8(), stakesSat: rr.vec((r3) => r3.u64()), perDay: rr.u16() };
     if (s.kind === DUTY_KIND.DAY) Object.assign(s, { runTicks: rr.u32(), attempts: rr.u8(), entryOpenAfterS: rr.u32(), levelValueId: rr.bytes32() });
+    if (s.kind === DUTY_KIND.MARKET_PERIOD) { const k = rr.u8(); s.marketKind = DUTY_MARKET_KIND_OF[k] || `unknown ${k}`; }   // kanban #4410
     return s;
   });
 }
@@ -205,4 +217,5 @@ export const infoJson = (info) => (info ? { title: info.title, icon: [...info.ic
 export const dutyJson = (duty) => (duty ? duty.map((s) => ({ kind: infoNameOf(s.kind, DUTY_KIND), roundMs: String(s.roundMs), entryMs: String(s.entryMs),
   lateJoinMs: s.lateJoinMs, players: s.players, stakesSat: s.stakesSat.map(String), perDay: s.perDay,
   ...(s.kind === DUTY_KIND.DAY ? { runTicks: s.runTicks, attempts: s.attempts, entryOpenAfterS: s.entryOpenAfterS,
-    levelValueId: [...s.levelValueId].map((x) => x.toString(16).padStart(2, '0')).join('') } : {}) })) : null);
+    levelValueId: [...s.levelValueId].map((x) => x.toString(16).padStart(2, '0')).join('') } : {}),
+  ...(s.kind === DUTY_KIND.MARKET_PERIOD ? { marketKind: s.marketKind } : {}) })) : null);   // kanban #4410
