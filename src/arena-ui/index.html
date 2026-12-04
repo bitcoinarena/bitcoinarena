@@ -4830,8 +4830,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               }
             }
             if (thisJoin && !thisJoin.free && Number.isFinite(lastEntryMs) && Date.now() > lastEntryMs) {
-              thisJoin.missed = !h2hHere;   // kanban #1485: a head-to-head order is never retried in another round - its hidden move is this round's
-              throw new Error('the entry closed before the deposit arrived');
+              const marketMissed = !!(marketHere || pickFor(named.roundIdHex) || (named.round && (named.round.market || (named.round.simCoreHash instanceof Uint8Array && named.round.simCoreHash.length > 0 && named.round.simCoreHash.every((b) => b === 0)))));
+              thisJoin.missed = !h2hHere && !marketMissed;   // kanban #1485, #4014: a head-to-head or market order is never retried in another round
+              throw new Error(marketMissed ? 'the window closed before your order went in - pick the new window if you want to bet on it' : 'the entry closed before the deposit arrived');
             }
             if (thisJoin) thisJoin.locking = true;   // from here it holds a lock (busy: finished, never replaced)
             // THE ROUND IS SHOWN LOADED HERE, THE LOCK FINISHES BEHIND IT (2026-10-03: "A paid join of an already-open
@@ -11186,7 +11187,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const JOIN_MOVE_WAIT_MS = 45000;
       const joinAfterMove = ({ id, r, fedHex, needMsat, plan, holdUntilMs, link, answer }) => {
         const chosen = window.ARENA_HIDDEN_CHOSEN && window.ARENA_HIDDEN_CHOSEN.round === id ? { ...window.ARENA_HIDDEN_CHOSEN } : null;
+        const picked = window.ARENA_PICK_CHOSEN && window.ARENA_PICK_CHOSEN.round === id ? { ...window.ARENA_PICK_CHOSEN } : null;
         const contract = r.raw.contract, gameHex = contract.gameId ? ARENACLIENT.toHex(contract.gameId) : null, stakeMsat = BigInt(contract.stakeMsat || 0n);
+        const row0 = (window.ARENA_LOBBY_ROWS || []).find((x) => x && x.id === id);
+        const isMarket = !!(picked
+          || (r && r.raw && (r.raw.market || r.raw.marketLike))
+          || (row0 && (row0.market || row0.marketLike))
+          || (contract && (contract.market
+            || (typeof ARENACLIENT.marketForRound === 'function' && ARENACLIENT.marketForRound(contract))
+            || (contract.simCoreHash instanceof Uint8Array && contract.simCoreHash.length > 0 && contract.simCoreHash.every((b) => b === 0)))));
         const moving = window.ARENA_JOIN = { state: 'joining', why: '', round: id, kindKnown: false, finding: true, moving: true, free: false, stakeSats: Number(r.stakeSats) || 0,
           stage: plan.coveredBy === 'merge' ? 'your sats are being moved into this game\'s federation - joining once they are there'
             : 'moving your sats into this game\'s federation (' + fedHex.slice(0, 8) + ') first - joining once they are there' };
@@ -11253,23 +11262,32 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             answer(false, moving.critical ? 'source-critical' : 'not-funded-here', { coveredBy: plan.coveredBy, ownHere: plan.ownHere, waitedMs: Date.now() - t0 });
             return;
           }
-          // the tapped round while its lead holds, else the soonest round of the same game, stake and federation that still has it
+          // the tapped round while its lead holds, else (non-market games only, kanban #4014) the soonest round of the same game, stake and federation that still has it
           const leadOf = (row) => (window.ARENA_H2H_LEAD_MS && chosen ? window.ARENA_H2H_LEAD_MS() + 1500 : ORDER_CUTOFF_MS);
           const fedOf = (x) => { const c = x && (x.contract || (x.raw && x.raw.contract)); return c && c.federationId ? ARENACLIENT.toHex(c.federationId).toLowerCase() : null; };
           const ok = (x) => x && x.joinable && !x.free && Number(x.entryCloseMs || 0) - (Date.now() + (window.ARENA_SEAT_AHEAD_MS || 0)) >= leadOf(x);
           const rows = window.ARENA_LOBBY_ROWS || [];
           let target = rows.find((x) => x.id === id && ok(x)) || null;
-          if (!target) {
+          if (!target && !isMarket) {
             target = rows.filter((x) => ok(x) && fedOf(x) === fedHex && (() => { const c = x.contract || x.raw.contract;
               return BigInt(c.stakeMsat || 0n) === stakeMsat && (!gameHex || (c.gameId && ARENACLIENT.toHex(c.gameId) === gameHex)); })())
               .sort((a, b) => Number(a.entryCloseMs || 0) - Number(b.entryCloseMs || 0))[0] || null;
           }
           console.log('[arena] join ' + String(id).slice(0, 16) + ': #2909 ' + Number(hereMsat() / 1000n) + ' sat in ' + fedHex.slice(0, 8) + ' after ' + (Date.now() - t0) + ' ms - '
-            + (target ? (target.id === id ? 'joining the tapped round' : 'joining the next round ' + String(target.id).slice(0, 16)) : 'no round with its lead left'));
+            + (target ? (target.id === id ? 'joining the tapped round' : 'joining the next round ' + String(target.id).slice(0, 16))
+              : (isMarket ? 'market window closed while sats moved, refusing' : 'no round with its lead left')));
           if (!target) {
-            moving.state = 'refused'; moving.stage = ''; moving.moving = false; moving.why = 'your sats are now in this game\'s federation - tap again for the next round';
+            moving.state = 'refused'; moving.stage = ''; moving.moving = false;
+            moving.why = isMarket
+              ? 'the window closed while your sats moved - pick the new window if you want to bet on it'
+              : 'your sats are now in this game\'s federation - tap again for the next round';
+            if (isMarket) {
+              if (window.ARENA_PICK_CHOSEN && window.ARENA_PICK_CHOSEN.round === id) window.ARENA_PICK_CHOSEN = null;
+              answer(false, 'window-closed-after-move', { coveredBy: plan.coveredBy, ownHere: plan.ownHere, waitedMs: Date.now() - t0 });
+            }
             return;
           }
+          if (picked) window.ARENA_PICK_CHOSEN = picked;
           if (chosen) {
             window.ARENA_HIDDEN_CHOSEN = { round: target.id, move: chosen.move };
             // the opponent is told of the tap again, for the round it now goes into (as hide() tells it at the tap)
@@ -11485,6 +11503,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // which then ends in the refusal of .then, not in .catch - X took no lock and no second invoice, and no next round was joined.
           const moveOnIfMissed = () => {
             if (!join.missed || window.ARENA_JOIN !== join) return;
+            if (r.raw && (r.raw.market || r.raw.marketLike)) return;   // kanban #4014: a market round never falls through to the next window
             const start = Number((r.raw && r.raw.startTimeMs) || 0);
             const after = (window.ARENA_LOBBY_ROWS || []).filter((x) => x.joinable && !x.free && ARENACLIENT.lobbyStakeSats(x) === Number(r.stakeSats)
               && Number(x.startTimeMs) > start && Number(x.entryCloseMs) > Date.now()).sort((a, b) => Number(a.startTimeMs) - Number(b.startTimeMs))[0];
@@ -12051,6 +12070,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const w = String(why || '');
         // already said in the player's words at the tap (kanban #1391): where the sats are and what to do
         if (/^Not enough sats in this game's federation/.test(w)) return w;
+        if (/^the window closed /i.test(w)) return w;
         // AND WHAT IS ON ITS WAY (kanban #1391, measured 2026-11-10: the wallet read 0 sat with 1,980 sat of winnings pending; a payout is spendable once
         // its 10-minute objection window has ended, §13A): the player learns the sats are coming and about when, not only that the wallet is empty
         if (/before the deposit arrived|insufficient funds|does not hold enough|less than this round's stake/i.test(w)) {
