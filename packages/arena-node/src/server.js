@@ -174,7 +174,7 @@ import { createHalts, wsSessionCount, silentFederation } from './halts.js';
 import { reserveMembersOf } from './reserve-members.js';
 import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.js';
 import { produceSpentSet, publishSpentSet } from './spent-set-producer.js';
-import { verifySchnorrKept, verifyEd25519Kept } from './verified.js';
+import { verifySchnorrKept, verifyEd25519Kept, keptVerifierOf } from './verified.js';
 import { DrawnAttestor, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
 import { CLOCKS as FEDERATION_CLOCKS } from '../../arena-protocol/src/federation-slash.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
@@ -7574,6 +7574,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // federation it holds a record of, signs once the last session has not moved for abandon_blocks, and keeps its peers' observations
   const fedClocks = FEDERATION_CLOCKS[String(chain || '').replace(/^bitcoin-/, '')] || FEDERATION_CLOCKS.mainnet;
   const schnorrVerify = verifySchnorrKept;   // kept per (sig, msg, key) - verified.js (kanban #576)
+  // kanban #3947: GET /served's check of this seat's own held FINALs, kept per (sig, msg, key) - room for SERVED_HELD_MAX rounds of 7 FINALs
+  const verifyHeldFinal = keptVerifierOf((sg, m, k) => schnorr.verify(sg, m, k), SERVED_HELD_MAX * 7);
   // WHAT THIS NODE RUNS ON, SAID TO THE NETWORK (kanban #984): measured and signed hourly, handed to every seat; each seat keeps every node's last record
   const nodeFacts = round.db ? createNodeFactsBook({ db: round.db, verify: schnorrVerify,
     isBonded: (hex) => { const now = fedRecords && fedRecords.censusNow ? fedRecords.censusNow() : { ok: false }; return now.ok ? now.entries.some((e) => toHex(e.pubkey) === hex) : null; } }) : null;
@@ -11747,7 +11749,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!Number.isSafeInteger(to) || !Number.isSafeInteger(from) || from < 0 || to <= from || to - from > 14 * SERVED_WINDOW_MS)
           return text(res, 400, 'GET /served?to=<ms>[&from=<ms>] - a window of at most 14 days');
         const rounds = round.finalSigsBetween(from, to).map((r) => ({ ...r, committee: round.signerNodes(r.roundId) }));
-        const got = servedNodes({ rounds, fromMs: from, toMs: to, verify: (sg, m, k) => schnorr.verify(sg, m, k) });
+        // kanban #3947: the seat's own held FINALs are checked once, not again for every window that differs by a millisecond (verified.js)
+        const got = servedNodes({ rounds, fromMs: from, toMs: to, verify: verifyHeldFinal });
         // ?finals=1 hands over what it read: the rounds with their committees and the signed FINALs, so a reader merges every
         // seat's (protocol mergeServedRounds) - each seat holds only the rounds it sat on
         // KANBAN #3069: a market round (btc-updown) never gets a FINAL - it settles on an attested outcome - so its committee's service is
