@@ -2760,11 +2760,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A SEAT SERVES A ROUND ONLY UNDER A CONFIG IT RUNS FOR THAT ROUND (27A.7.5): of the configs the ballot named, the one live at
   // the round's creation - its census height (ballot-chain.js configServesRound). A config the ballot never named is not
   // governed here and is served as before; with no proposal passed the history holds the genesis alone, and nothing changes.
+  const configPendingWhy = (h) => `the ballot is still counting a proposal that activates at ${h} here: the config live for a round created at or after ${h} is not known yet - ask again shortly`;
   const configRefusal = (contract) => {
     if (!ballotTally || !contract || !(contract.networkId instanceof Uint8Array)) return null;
     // kanban #2747: the round's core's other configs are governed with it from the first activation off them
     const f = pluginForRound(contract, hosted);
     const siblings = f.ok && f.core && f.core.configs instanceof Map ? [...f.core.configs.keys()] : null;
+    // kanban #4076: a round created at or after the activation of a proposal still undecided here is neither served nor refused
+    // by name - the config live then is not known here yet (the same state ballotForDuty holds a day for): ask again
+    const unknownFrom = typeof ballotTally.undecidedFrom === 'function' ? ballotTally.undecidedFrom(toHex(contract.networkId)) : null;
+    if (unknownFrom !== null && Number(contract.censusHeight) >= unknownFrom) return configPendingWhy(unknownFrom);
     const got = configServesRound({ configHash: contract.configHash, height: contract.censusHeight, history: ballotTally.spans(toHex(contract.networkId)), siblings });
     return got.ok ? null : got.why;
   };
@@ -13291,7 +13296,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         { const ru = rulesStand(contract); if (!ru.ok) return text(res, 409, ru.why); }
         // THE CONFIG IT NAMES, THE ONE THE BALLOT MADE LIVE FOR A ROUND CREATED AT ITS CENSUS HEIGHT (27A.7.5): a round
         // created after an activation names the new hash, one created before keeps its own - anything else is not selectable here
-        { const why = configRefusal(contract); if (why) return text(res, 409, why); }
+        { const why = configRefusal(contract); if (why) return text(res, why.startsWith('the ballot is still counting') ? 503 : 409, why); }   // kanban #4076: 503 while undecided
         // THE COMMITTEES ITS GENESIS BINDS (§5A.7 / §27A.6): from mainnet's genesis on; a test network's leaves the contract its own
         { const cs = committeesStand(contract, seatGenesis()); if (!cs.ok) return text(res, 409, cs.why); }
         await bondMinWarm(contract, roundIdOf(contract));   // kanban #4063: its notice points derived one at a time first
