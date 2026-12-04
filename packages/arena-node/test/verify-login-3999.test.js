@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE LOGIN PAGE (kanban #3999, #3930 step 7, spec §24C.3 (B), §24C.4, §24C.6), its logic outside a browser: the publisher string and id as
+// the installer makes them, the threshold check, where no secret is taken (not the top document, a path-style gateway), the node list built
+// by the page (an answer at the address under the key, page states from signed PAGE_CHECKs, a random order, a mismatching page apart), the
+// check of a pick (signed release, the list a line of the sums, every file outside legacy/ by size and hash; a failure names the file and
+// both hashes), and verify.html is the build of its source. The flow in Chrome is tools/release/verify-login-chrome.mjs.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import * as V from '../../arena-client/src/verify-page.js';
+import { encodePageCheck, pathHashOf, RESULT, STATE } from '../../arena-client/src/page-check.js';
+import { pageHashesText } from '../src/app-bundle.js';
+import * as pubs from '../../arena-installer/src/release-publishers.js';
+
+const ROOT = new URL('../../../', import.meta.url);
+const sha = (b) => createHash('sha256').update(b).digest('hex');
+const hex = (b) => Buffer.from(b).toString('hex');
+
+function publisher(name = 'Test publisher 3999') {
+  const keys = [0, 1, 2].map(() => generateKeyPairSync('ed25519'));
+  const raw = keys.map((k) => hex(k.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32)));
+  const p = { name, genesis: { threshold: 2, keys: raw }, sources: ['https://pub.example/latest.json'] };
+  return { p, id: pubs.publisherId(p.genesis), string: pubs.publisherString(p), sigs: (b, n = 2) => keys.slice(0, n).map((k, i) => `${raw[i]} ${sign(null, b, k.privateKey).toString('base64')}`).join('\n') + '\n' };
+}
+
+test('#3999 a publisher string pasted on the page reads as the installer wrote it; the id is the installer\'s; threshold signatures of ONE publisher', async () => {
+  const P = publisher(), Q = publisher('Other');
+  const r = await V.parsePublisherString(P.string);
+  assert.equal(r.ok, true); assert.equal(r.publisher.id, P.id); assert.equal(r.publisher.name, 'Test publisher 3999');
+  assert.equal(await V.publisherIdOf(V.BUILT_IN.genesis), pubs.BITCOIN_ARENA_ID);
+  assert.equal((await V.parsePublisherString('arena-publisher:!!')).ok, false);
+  assert.equal((await V.parsePublisherString('hello')).ok, false);
+  const sums = Buffer.from('x  y\n');
+  const list = [{ id: P.id, name: 'P', keys: P.p.genesis.keys, threshold: 2 }, { id: Q.id, name: 'Q', keys: Q.p.genesis.keys, threshold: 2 }];
+  assert.equal((await V.signedBy(sums, P.sigs(sums), list)).id, P.id);
+  assert.equal(await V.signedBy(sums, P.sigs(sums, 1), list), null, 'one of three is not the threshold');
+  assert.equal(await V.signedBy(sums, P.sigs(sums, 1) + Q.sigs(sums, 1), list), null, 'signatures of two publishers never add up');
+  assert.equal(await V.signedBy(Buffer.from('other'), P.sigs(sums), list), null);
+});
+
+test('#3999 no secret field off the top document or on a path-style gateway (§24C.3, §24C.4); a random order, drawn anew', () => {
+  assert.equal(V.secretRefusal(new URL('https://arena-verify.github.io/verify.html')), null);
+  assert.equal(V.secretRefusal(new URL('file:///home/x/verify.html')), null);
+  assert.equal(V.secretRefusal(new URL('https://bafybeigha7fyn7pfhofg6hkqnxsyifwwkhfahzc3oq7iroiohabw52tq3e.ipfs.dweb.link/verify.html')), null, 'origin per CID');
+  assert.match(V.secretRefusal(new URL('https://ipfs.io/ipfs/bafybeigha7fyn7pfhofg6hkqnxsyifwwkhfahzc3oq7iroiohabw52tq3e/verify.html')), /one origin/);
+  assert.match(V.secretRefusal(new URL('https://arena-verify.github.io/verify.html'), { top: false }), /inside another page/);
+  const a = Array.from({ length: 20 }, (_, i) => i);
+  const orders = new Set(Array.from({ length: 10 }, () => V.shuffled(a).join(',')));
+  assert.ok(orders.size > 5, 'a new order at every visit');
+  assert.deepEqual([...V.shuffled(a)].sort((x, y) => x - y), a);
+  assert.equal(V.versionCmp('2026.2.10', '2026.2.9'), 1); assert.equal(V.versionCmp('2026.2.0', '2026.2.0'), 0);
+});
+
+// three nodes over HTTP on this machine (a local page may read http://127.0.0.1)
+const FILES = { 'verify.html': '<!doctype html><title>v</title>', 'index.html': '<!doctype html><title>a</title>', 'assets/a.js': 'a()', 'legacy/core.js': 'old()' };
+async function network(P, { tamper = {}, operators = ['A', 'B', 'C', 'D'] } = {}) {
+  const list = pageHashesText({ csp: "default-src 'none'", cspLegacy: "default-src 'none'", files: FILES });
+  const bundle = sha(list);
+  const sums = Buffer.from(`${bundle}  PAGE-SHA256SUMS\n`);
+  const secrets = operators.map((_, i) => Uint8Array.from(Buffer.alloc(32, 61 + i)));
+  const keys = secrets.map((s) => hex(schnorr.getPublicKey(s)));
+  const servers = [], asked = [];
+  const checksAbout = new Map();
+  for (const [i, k] of keys.entries()) {
+    const srv = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      asked.push(`${i}:${u.pathname}`);
+      const send = (b, t = 'text/plain') => { res.writeHead(200, { 'content-type': t, 'access-control-allow-origin': '*' }); res.end(b); };
+      if (u.pathname === '/identity') return send(Buffer.from(k, 'hex'), 'application/octet-stream');
+      if (u.pathname === '/bootstrap') return send(JSON.stringify({ node: k, operator: operators[i], nodes: servers.map((s, j) => ({ node: keys[j], endpoint: s.base, operator: operators[j] })) }), 'application/json');
+      if (u.pathname === '/release/running') return send(JSON.stringify({ version: '2026.2.0', bundle }), 'application/json');
+      if (u.pathname === '/app-config.json') return send(JSON.stringify({ format: 'arena-app-config/1', node: k, operator_id: operators[i], frontend_pk: `02${k}` }), 'application/json');
+      if (u.pathname === '/release/sums') return send(sums);
+      if (u.pathname === '/release/sums.sigs') return send(P.sigs(sums));
+      if (u.pathname === '/release/page-hashes') return send(list);
+      if (u.pathname === '/page-checks') return send(JSON.stringify({ checks: (checksAbout.get(u.searchParams.get('node')) || []).map((c) => ({ check: c })) }), 'application/json');
+      const m = /^\/app\/([0-9a-f]{64})\/(.+)$/.exec(u.pathname);
+      if (m && m[1] === bundle && FILES[decodeURIComponent(m[2])] !== undefined) { const p = decodeURIComponent(m[2]); return send((tamper[i] && tamper[i][p]) ?? FILES[p]); }
+      res.writeHead(404); res.end();
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    servers.push({ srv, base: `http://127.0.0.1:${srv.address().port}` });
+  }
+  // every node checked by the three others: a match, except the last node, whose page the others found changed
+  const now = Date.now();
+  for (const [i, k] of keys.entries()) {
+    checksAbout.set(k, keys.map((c, j) => (j === i ? null : hex(encodePageCheck({ subject: Buffer.from(k, 'hex'), checker: Buffer.from(c, 'hex'), bundle: Buffer.from(bundle, 'hex'),
+      result: i === keys.length - 1 ? RESULT.MISMATCH : RESULT.MATCH, pathHash: pathHashOf('assets/a.js'), bodyHash: Buffer.alloc(32, 7), atMs: now - 60e3 }, secrets[j])))).filter(Boolean));
+  }
+  return { servers, keys, bundle, asked, close: () => Promise.all(servers.map((s) => new Promise((r) => s.srv.close(r)))) };
+}
+
+test('#3999 the node list is built by the page: each node at its address under its key, its page state from signed checks, a mismatch apart', async () => {
+  const P = publisher();
+  const n = await network(P);
+  try {
+    const r = await V.buildNodeList({ extra: [n.servers[0].base], localOk: true });
+    const all = [...r.listed, ...r.apart];
+    assert.equal(all.length, 4);
+    assert.deepEqual(all.map((x) => x.node).sort(), [...n.keys].sort());
+    assert.deepEqual(r.apart.map((x) => x.node), [n.keys[3]], 'the node whose page 3 checkers of 3 operators found changed is listed apart');
+    assert.equal(r.apart[0].page.state, STATE.MISMATCH);
+    for (const x of r.listed) { assert.equal(x.page.state, STATE.MATCHES); assert.equal(x.page.checkers, 3); }
+    const n0 = all.find((x) => x.node === n.keys[0]);
+    assert.equal(n0.operatorId, 'A'); assert.equal(n0.release.version, '2026.2.0'); assert.equal(n0.config.frontend_pk, `02${n.keys[0]}`, 'the pick names this node\'s payout key');
+  } finally { await n.close(); }
+});
+
+test('#3999 a pick is checked before any name or PIN: signed release, the list a line of the sums, every file outside legacy/; a failure names the file', async () => {
+  const P = publisher(), Q = publisher('Not trusted');
+  const n = await network(P, { tamper: { 1: { 'assets/a.js': 'evil()' } } });
+  try {
+    // the player's list holds P (the first-run answer); a page without storage checks against the built-in publisher: emulate the list
+    const store = new Map();
+    globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+    await V.trustPublishers([P.p]);
+    const ok = await V.checkPick({ endpoint: n.servers[0].base, release: { version: '2026.2.0' } }, { localOk: true });
+    assert.equal(ok.ok, true, ok.why); assert.equal(ok.bundle, n.bundle); assert.equal(ok.verified, 3, 'verify.html, index.html, assets/a.js - legacy/ is not this page\'s');
+    assert.equal(ok.release.publisherId, P.id);
+    assert.ok(!n.asked.some((a) => a.includes('legacy/')), 'no legacy file fetched');
+    const before = n.asked.filter((a) => a.startsWith('0:/app/')).length;
+    await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true });
+    assert.equal(n.asked.filter((a) => a.startsWith('0:/app/')).length, before, 'a file verified under the same hash is not fetched again');
+    store.delete('arena.verify.files');
+    const bad = await V.checkPick({ endpoint: n.servers[1].base }, { localOk: true });
+    assert.equal(bad.ok, false); assert.equal(bad.path, 'assets/a.js'); assert.equal(bad.expected, sha('a()')); assert.equal(bad.got, sha('evil()'));
+    await V.trustPublishers([Q.p]);
+    const foreign = await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true });
+    assert.equal(foreign.ok, false); assert.match(foreign.why, /no publisher in your list/);
+    assert.throws(() => V.nodeBase('http://example.com'), /https/);
+  } finally { Reflect.deleteProperty(globalThis, 'localStorage'); await n.close(); }
+});
+
+test('#3999 verify.html is the build of packages/arena-client/src/verify-page.js and verify-page.html', { skip: !existsSync(new URL('packages/arena-client/node_modules/esbuild/bin/esbuild', ROOT)) && 'esbuild is not installed (npm ci in packages/arena-client)' }, () => {
+  const out = mkdtempSync(join(tmpdir(), 'verify-fresh-'));
+  const r = spawnSync(process.execPath, [new URL('packages/arena-client/tools/bundle-verify.js', ROOT).pathname], { env: { ...process.env, ARENA_BUNDLE_OUT: out }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(sha(readFileSync(join(out, 'verify.html'))), sha(readFileSync(new URL('src/arena-ui/verify.html', ROOT))), 'src/arena-ui/verify.html is rebuilt from its source');
+});
