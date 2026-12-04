@@ -1512,7 +1512,12 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
   return {
     round, commit, share, learn, planStands, payoutsOfRecord: (rec) => payoutsOf({ plan: JSON.stringify(rec.plan) }),
     stateOf: (pid) => { const r = rowOf(pid); return r ? recordOf(r) : null; },
-    list: () => db.prepare('SELECT * FROM reserve_payouts ORDER BY updated_ms DESC').all().map(recordOf),
+    // A MOVE'S seedTag IS NOT LISTED (kanban #4345, audit #4138): the move's incoming contract seed is taggedHash(move id : seedTag) and its preimage
+    // sha256(seed); the move id is public, so a listed seedTag let any gateway or Lightning hop that saw the payment hash take the moved reserve
+    // before the destination was funded. The tag travels only in the seats' own records (POST /reserve-payouts, learn); GET /reserve-payouts
+    // and every other reader of this list get the plan without it
+    list: () => db.prepare('SELECT * FROM reserve_payouts ORDER BY updated_ms DESC').all().map(recordOf)
+      .map((x) => (x.plan && x.plan.seedTag !== undefined ? { ...x, plan: (({ seedTag, ...rest }) => rest)(x.plan) } : x)),
     spent: () => new Set(db.prepare('SELECT outpoint FROM reserve_payout_inputs').all().map((x) => x.outpoint)),
   };
 }
