@@ -45,13 +45,13 @@ export const CONF_KEYS = Object.freeze([
   // kanban #702, 2026-10-26: "The round runners must be an integrated part of the node"
   ['duty_post', 'posting the day\'s rounds when this node is on duty: auto (default: while its Bitcoin Core wallet holds confirmed coins), on, off'],
   ['duty_wallet', 'the Bitcoin Core wallet the rounds are paid from (empty: the only wallet loaded)'],
-  ['duty_fee_rate', 'the fee rate a day\'s posting is sent at, sat/vB (default 0.1)'],
+  ['duty_fee_rate', 'the fee rate a day\'s posting is sent at, sat/vB (default 2)'],
   // kanban #3932 (spec ruling 2026-11-28): stepping out by itself when the network cannot reach the node
   ['auto_step_out', '0 (default): an unreachable node is only warned on the owner page; 1: it posts serving = false after 6 h of failed outside checks from 3 peers of 2 operators, and serving = true after 1 h of passes (at most one of each a day)'],
   // kanban #3934: a peer not reached directly is dialed through another egress
   ['fallback_proxies', 'relay,auto (default): a peer this node cannot connect to directly is reached through other census nodes, then through a local Cloudflare WARP proxy or Tor if one runs here; or name one: warp://, tor://, socks5:// or socks5ip://host:port (bitcoinarena fallback sets one up); norelay; off: direct only'],
   ['egress_relay', '1 (default): this node carries such calls for other nodes, only to census nodes\' public addresses, rate-limited; 0: it does not'],
-  ['duty_max_fee_rate', 'the most a posting\'s fee is raised to when it is still unconfirmed near its committee time, sat/vB (default 1)'],
+  ['duty_max_fee_rate', 'the most a posting\'s fee is raised to when it is still unconfirmed near its committee time, sat/vB (default 8)'],
 ]);
 const KNOWN = new Set(CONF_KEYS.map(([k]) => k));
 const PORT_NAMED = Object.freeze({ public_url: 'ARENA_WSS_', guardian_endpoint: 'ARENA_GUARDIAN_ENDPOINT_', guardian_next_endpoint: 'ARENA_GUARDIAN_NEXT_ENDPOINT_' });
