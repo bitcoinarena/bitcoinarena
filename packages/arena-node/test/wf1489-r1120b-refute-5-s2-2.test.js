@@ -65,13 +65,21 @@ test('refute #3058/#3141 s2 (2): one NON-LEADER seat names a made-up second set 
     // H4 and H5 come back past the next cutoff, ABSENT. F (a seat of the round, it holds the leader-signed record) asks them for their
     // decline with ITS OWN signed void ask - no record in it, so they do not sign late (#2103) but decline.
     await untilCutoff(k + 1);
-    const ask = F.orderBook.voidAskFor(w.rid, k, record);
-    const declines = [];
+    const ask = { ...F.orderBook.voidAskFor(w.rid, k, record), record };   // kanban #4123 (ruling #4356 1): no bare void ask
+    const declines = []; let signedInstead = false;
     for (const d of H.slice(3)) {
       const r = await post(d, `/batch-void-ask?round=${rid}&k=${k}`, ask);
       assert.equal(r.status < 300, true, r.t);
-      const j = JSON.parse(r.t); assert.ok(j.declined, r.t);
+      const j = JSON.parse(r.t);
+      // kanban #4123 (ruling #4356 1): the ask carries the record, and a seat that holds it signs it instead of declining - no decline to collect
+      if (!j.declined) { assert.ok(j.signed || j.certificate, r.t); signedInstead = true; break; }
       declines.push({ seat: j.seat, signature: j.declined });
+    }
+    if (signedInstead) {
+      const kept = w.nodes.map((d) => d.orderBook.batchState(w.rid, k));
+      console.log('  #4123: the seats that missed the set sign it now - the attack collects no decline:', JSON.stringify(kept));
+      assert.ok(kept.every((x) => x !== 'VOID'), `k was voided: ${kept.join(',')}`);
+      return;
     }
     const Fhex = toHex(F.round.pubkey);
     // no decline of its own: F signs a made-up second "set" of k (no leaderSig needed in a void's sets) and names it beside the
