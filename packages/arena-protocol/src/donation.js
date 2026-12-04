@@ -160,7 +160,15 @@ export function donationSetStands(recipients) {
  * half a donation in the federation and half over Lightning - each key once, each label short, the shares summing to
  * exactly 10000 as for an LNURL set.
  */
+/**
+ * AT MOST THIS MANY RECIPIENTS IN A SET OF KEYS (kanban #4143, audit #4138): a game's donation set had no bound (the #3148 byte cap covers only
+ * the network's sets, network-check.js), and every check of a 65535-key set lifted each key on the seat's thread - ~7 s per paid entry,
+ * repeated at every re-posted lock and at settlement. Refused before any key is read. 2048 is above the most keys a network set fits in
+ * NETWORK_PACKAGE_MAX_SET_BYTES (65535 bytes, ~1771 keys), so every set that stood under that cap still stands; one check costs ~0.2 s at most.
+ */
+export const DONATION_SET_MAX_RECIPIENTS = 2048;
 function keySetStands(recipients) {
+  if (recipients.length > DONATION_SET_MAX_RECIPIENTS) return { ok: false, why: `a set of keys names at most ${DONATION_SET_MAX_RECIPIENTS} recipients, this one ${recipients.length}` };
   let sum = 0;
   const seen = new Set();
   for (const [at, r] of recipients.entries()) {
