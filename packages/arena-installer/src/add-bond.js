@@ -98,6 +98,7 @@ async function addBondPlan({ state, s, spent = [], add, chainKit, softwareHash, 
   try {
     built = buildBond({ advertiseUpTo: advertiseUpToOf(state.home), network: bondNetworkOf(s), hostedGames: s.hostedGames, hostGroup: s.hostGroup, wallet: w, nodeSecret, coins, tip, bondSats: add, operatorId: `op-${s.owner.pubkey.slice(0, 12)}`, roles: s.roles,
       endpoint: s.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash, feeRate, guardianEndpoint, nowMs, guardianOf, censusKey: named,
+      serving: s.serving !== false,   // kanban #4074: a stepped-out node stays out in its new bond output
       emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });
   } catch (e) { return { ok: false, why: e.message }; }
   const now = outputs.reduce((a, b) => a + BigInt(b.sats), 0n);
@@ -218,6 +219,7 @@ export async function firstBond({ state, post = false, chainKit = { coinsOf, bro
       try {
         built = buildBond({ advertiseUpTo: advertiseUpToOf(state.home), network: bondNetworkOf(s2), hostedGames, hostGroup: s2.hostGroup, wallet: w, nodeSecret, coins, tip, bondSats, operatorId: `op-${s2.owner.pubkey.slice(0, 12)}`, roles: s2.roles,
           endpoint: s2.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash, feeRate, guardianEndpoint, nowMs, censusKey: censusKey === undefined ? await censusKeyOfNode(s2) : censusKey,
+      serving: s2.serving !== false,   // kanban #4074: a stepped-out node stays out in its new bond output
           emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });
       } catch (e) { return { ok: false, why: e.message, plan }; }
       const bond = { txid: built.bond.txid, vout: 0, fundingTxid: built.funding.txid, sats: String(built.bondSats), maturity: built.maturity, advertId: built.advertId, postedAtTip: tip,

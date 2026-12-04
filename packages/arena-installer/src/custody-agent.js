@@ -181,8 +181,11 @@ export function createCustodyAgent({ state, release, chainKit = { coinsOf, broad
           ...(s.bond.censusKey ? { censusKey: fromHex(s.bond.censusKey) } : {}),
           // THE EMERGENCY KEY KEPT (§23A.5a): the census reads a node's newest advertisement, and an update without the key left a guardian
           // unable to leave by its emergency code ("that node's advertisement names no emergency key") - the guardians it exists for
-          emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null }),
+          emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null, serving: s.serving !== false }),   // kanban #4074: stepped out stays out
           guardianOf: [{ federationId: fromHex(g.federationId), guardianKey: fromHex(g.guardianKey) }] };
+        // STEPPED OUT STAYS STEPPED OUT (kanban #4073, as change-roles advertUpdateOf #3932): the census reads the newest update, so a
+        // guardian_of update without serving = false brought a node its owner (or auto step-out) stepped out back in to be drawn
+        if (s.serving === false) advert.serving = false;
         let u;
         try { u = buildAdvertUpdate({ wallet: w, nodeSecret, coins, bond: { txid: s.bond.txid, vout: s.bond.vout || 0 }, advert }); }
         catch (e) { return { ok: false, why: `guardian_of not published yet: ${e.message}` }; }

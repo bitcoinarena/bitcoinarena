@@ -129,10 +129,11 @@ export const hostedGamesOf = (hex) => {
   return ids.length ? ids.map((h) => fromHex(h)) : [NEXTBLOCK_GAME_ID];
 };
 
+// STEPPED OUT STAYS STEPPED OUT, ALSO IN A NEW BOND OUTPUT (kanban #4074, #1489 sm1-node-1): every builder names `serving` as state.json says
 /** WHY A NODE WITH NO OWNER KEY POSTS NO 2.0 BOND (kanban #1093 part 1): its path A and its hold's return are signed with that key. */
 export const NO_OWNER_KEY = 'a 2.0 bond is taken back with the owner key from this node\'s 24 words, and this node has none: show and write down its 24 words first (Settings, Your 24 words), then bond';
 
-export function advertFor({ hostGroup = null, nodeKey, operatorId, roles, endpoint, payoutPubkey, maturity, softwareHash, guardianEndpoint = null, nowMs = Date.now(), emergencyPubkey = null, guardianOf = [], hostedGames = null, censusKey = null, ownerPubkey = null , advertiseUpTo = process.env.ARENA_ADVERTISE_UP_TO }) {
+export function advertFor({ hostGroup = null, nodeKey, operatorId, roles, endpoint, payoutPubkey, maturity, softwareHash, guardianEndpoint = null, nowMs = Date.now(), emergencyPubkey = null, guardianOf = [], hostedGames = null, censusKey = null, ownerPubkey = null , advertiseUpTo = process.env.ARENA_ADVERTISE_UP_TO, serving = true }) {
   const owner = ownerPubkey || emergencyPubkey;
   if (censusKey && !owner) throw new Error(NO_OWNER_KEY);
   return {
@@ -145,6 +146,7 @@ export function advertFor({ hostGroup = null, nodeKey, operatorId, roles, endpoi
     ...(emergencyPubkey ? { emergencyPubkey } : {}),
     // THE MACHINE OR PROVIDER IT RUNS ON (kanban #1093 part 4): only the hash of the name the owner gave, so the founding draw spreads guardians
     ...(String(hostGroup || '').trim() ? { hostGroup: hostGroupOf(hostGroup) } : {}),
+    ...(serving === false ? { serving: false } : {}),
   };
 }
 
@@ -185,7 +187,7 @@ const txidOf = (hex) => toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txi
  */
 export function buildBond({ hostGroup = null, wallet, nodeSecret, coins, tip, bondSats = BOND_MIN_SATS, operatorId, roles, endpoint, payoutPubkey,
   softwareHash = new Uint8Array(32), feeRate = 2, nowMs = Date.now(), oldBond = null, guardianEndpoint = null, emergencyPubkey = null, guardianOf = [], hostedGames = null, censusKey = null, network = NETWORK,
-  ownerPubkey = null, ownerSecret = null, reserveSats = ADVERT_RESERVE_SATS , advertiseUpTo = process.env.ARENA_ADVERTISE_UP_TO }) {
+  ownerPubkey = null, ownerSecret = null, reserveSats = ADVERT_RESERVE_SATS , advertiseUpTo = process.env.ARENA_ADVERTISE_UP_TO, serving = true }) {
   // A NETWORK THAT READS TEMPLATE 3 ONLY NEVER FALLS BACK (5A.3B, kanban #1065): every bond a node posts is built here, so nothing below can lock money in a bond that does not count
   if (!censusKey && readsTemplate3Only(network)) throw new Error(NO_CENSUS_KEY_READ);
   // A LARGER BOND, IN ONE STEP ("increasing the bond size"; a template-2 bond cannot be topped up in place):
@@ -196,7 +198,7 @@ export function buildBond({ hostGroup = null, wallet, nodeSecret, coins, tip, bo
   if (!coins.length && !oldBond) throw new Error('the wallet holds no coins yet');
   const nodeKey = schnorr.getPublicKey(nodeSecret);
   const maturity = maturityAfter(tip, network);
-  const advert = advertFor({ hostGroup, nodeKey, operatorId, roles, endpoint, payoutPubkey, maturity, softwareHash, guardianEndpoint, nowMs, emergencyPubkey, guardianOf, hostedGames, censusKey, ownerPubkey, advertiseUpTo });
+  const advert = advertFor({ hostGroup, nodeKey, operatorId, roles, endpoint, payoutPubkey, maturity, softwareHash, guardianEndpoint, nowMs, emergencyPubkey, guardianOf, hostedGames, censusKey, ownerPubkey, advertiseUpTo, serving });   // kanban #4074
   const ownerKey = advert.ownerPubkey || null;
   const id = advertId(advert);
   const body = joinSignedAdvert(encodeAdvert(advert), schnorr.sign(id, nodeSecret));

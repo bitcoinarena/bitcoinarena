@@ -10734,9 +10734,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             for (const g of legs) {
               const fromNow = g.from && readMsat.has(g.from) ? readMsat.get(g.from) : null;
               // still in the paying wallet (the leg written ahead of its payment, or refunded): counted there already
-              if (fromNow !== null && g.beforeMsat !== null && fromNow + g.msat > g.beforeMsat) continue;
+              // kanban #4071: a leg whose out row the paying federation holds (g.paid) left it - an inflow there since (a payout, a deposit) must not
+              // read it back as unpaid; the balance comparison decides only for a leg with no such row
+              if (!g.paid && fromNow !== null && g.beforeMsat !== null && fromNow + g.msat > g.beforeMsat) continue;
               // a leg of a page before this one names no balance before its payment: whether it left is not known, so it is not counted (as before)
-              if (g.beforeMsat === null) continue;
+              if (!g.paid && g.beforeMsat === null) continue;
               outBy.set(g.to, (outBy.get(g.to) || 0n) + g.msat);
             }
             for (const [f, m] of outBy) {
@@ -10948,7 +10950,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // one (safeFederation). Once per federation per page at a time; a status read, never a timer (W4: no interval spends).
       const evacuating = new Set();
       // A FEDERATION ALREADY FOUND EMPTY IS NOT OPENED AGAIN AT EVERY STATUS READ (kanban #803: "moved, 0 msat in 0 chunk(s)" each minute, another client each time)
-      const evacuatedEmpty = new Set();
+      // FOUND EMPTY EXPIRES (kanban #4070): a draining federation keeps receiving this player's money after it was found empty - a round
+      // entered before the drain settles there (§23A.6 step 2), its payout or stake refund collected into the wallet, a pre-drain deposit
+      // paid late is claimed there - so the mark holds only for the status it was found under, for 10 min at most, and only while the wallet
+      // this page keeps open there (ARENA_WALLETS, no extra open) reads nothing above dust; any of those ends and the wallet is moved again
+      const evacuatedEmpty = new Map();   // fid -> { status, at }
+      const EMPTY_FOR_MS = 600000;
+      const stillEmpty = async (fid, st) => {
+        const e = evacuatedEmpty.get(fid); if (!e) return false;
+        if (e.status !== st.status || Date.now() - e.at > EMPTY_FOR_MS) { evacuatedEmpty.delete(fid); return false; }
+        const c = window.ARENA_WALLETS && window.ARENA_WALLETS.get(fid);
+        if (c) try { if (BigInt(await c.balanceMsat()) > (ARENACLIENT.MIGRATE_DUST_MSAT || 10000n)) { evacuatedEmpty.delete(fid); return false; } } catch { /* unread: the mark stands to its time limit */ }
+        return true;
+      };
       window.ARENA_EVACUATE = async (all) => {
         if (!ARENACLIENT.evacuatePlayerWallet || !ARENACLIENT.safeFederation || !all) return;
         const seed = walletSeed(); if (!seed) return;
@@ -10957,7 +10971,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const st = all.get(fid);
           // AND CLOSED (kanban #1982): a drain is closed by its clock, not by this player's notes being out - a player away for the whole
           // drain comes back to a CLOSED record with notes still there, moved now to its successor first (safeFederation)
-          if (!st || !['DRAINING', 'CRITICAL', 'CLOSED'].includes(st.status) || evacuating.has(fid) || evacuatedEmpty.has(fid)) continue;
+          if (!st || !['DRAINING', 'CRITICAL', 'CLOSED'].includes(st.status) || evacuating.has(fid) || await stillEmpty(fid, st)) continue;
           const target = ARENACLIENT.safeFederation({ ...st, federation: fid }, statuses,
             { known: (f) => ARENACLIENT.federationIsKnown(f) || ARENACLIENT.federationConfirmed(window.ARENA_BROWSER_STORE(), f) });
           if (!target) { console.warn('[arena] federation ' + fid.slice(0, 16) + ' is ' + st.status + ' and no safe federation is OPEN: the notes stay, tried again at the next status read'); continue; }
@@ -10970,7 +10984,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
                 + (m.leftMsat !== undefined ? `, ${Math.floor(Number(m.leftMsat) / 1000)} sat to go` : '') + (m.why ? ` (${m.why})` : '')) });
             // ONLY A FEDERATION FOUND EMPTY (kanban #2289): a stopped move (the gateway refunded, the notes all still there) also answers 0 msat in
             // 0 chunks - migrateFromDraining says `empty` when it found nothing above dust
-            if (r.state === 'moved' && r.empty === true) evacuatedEmpty.add(fid);
+            if (r.state === 'moved' && r.empty === true) evacuatedEmpty.set(fid, { status: st.status, at: Date.now() });
             if (r.state === 'unkept') window.ARENA_MONEY_ALERT.full();
             window.ARENA_EVACUATED = { from: fid, to: String(target.federation), state: r.state, moved: String(r.moved), chunks: r.chunks ?? r.movedChunks };
             console.log(`[arena] out of federation ${fid.slice(0, 16)}: ${r.state}, ${r.moved} msat in ${r.chunks ?? r.movedChunks} chunk(s) to ${String(target.federation).slice(0, 16)}`);

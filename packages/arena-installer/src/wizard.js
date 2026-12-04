@@ -1116,6 +1116,7 @@ const serviceRun = async (b) => {
               payoutPubkey: payoutKeyOf(seed), maturity: n.bond.maturity, softwareHash: commitOf(), guardianEndpoint: (guardianSetupOf(n, { release }) || {}).endpoint || null,
               ...(n.bond.censusKey ? { censusKey: fromHex(n.bond.censusKey) } : {}),
               emergencyPubkey: EMERGENCY_IN_ADVERT ? fromHex(emergencyOf(seed).pubkey) : null });   // the census reads the newest advertisement: the key kept
+            if (n.serving === false) advert.serving = false;   // a stepped-out node stays out (kanban #4073, as advertUpdateOf #3932)
             let u;
             try { u = buildAdvertUpdate({ wallet: w, nodeSecret, coins, bond: { txid: n.bond.txid, vout: n.bond.vout || 0 }, advert }); }
             catch (e) { return { ok: false, why: e.message }; }

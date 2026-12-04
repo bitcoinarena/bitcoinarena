@@ -42,6 +42,7 @@ export async function rebond({ state, bondSats, post = false, chainKit = { coins
         endpoint: s.reach.url, payoutPubkey: payoutKeyOf(seed), softwareHash, feeRate, guardianEndpoint, censusKey,
         // the owner key from the 24 words (kanban #1093 part 1): it names the new 2.0 bond's path A and signs an old 2.0 bond's
         ownerPubkey: ownerKeysOf(seed).pubkey, ownerSecret: ownerKeysOf(seed).secret,
+        serving: s.serving !== false,   // kanban #4074: the larger bond of a stepped-out node keeps it out
         oldBond: { txid: old.txid, vout: old.vout || 0, sats: old.sats, maturity: old.maturity, ...(old.censusKey ? { censusKey: old.censusKey } : {}), ...(old.ownerKey ? { ownerKey: old.ownerKey } : {}) } });
     } catch (e) { return { ok: false, why: e.message }; }
     const plan = { from: { txid: old.txid, sats: String(old.sats), maturity: old.maturity }, coins: coins.map((c) => ({ txid: c.txid, vout: c.vout, sats: c.sats })),

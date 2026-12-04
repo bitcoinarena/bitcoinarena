@@ -1385,6 +1385,23 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     return { ok: true, state: PAYOUT.CLAIMED };
   }
 
+  // A SUBMITTING COORDINATOR ASKS FOR THE RECORD IT MISSED (kanban #4077, state audit 2026-11-12, sm1-settle-5): #2330's record-on-refusal
+  // reached only a seat that asks a commit, and a SUBMITTING seat never does - it hands in its kept signature. When another seat carried the
+  // same plan to SENT / PAID / REFUNDED while this one was down, its hand-in is refused for good (the inputs spent, output 0 the gateway's),
+  // and past the cutoff it "waits for the record" that was broadcast once. It now asks each co-signer an auth commit over the plan's txid:
+  // one further along refuses with its signed record, checked by learn as every record; an auth ask never opens a plan at a co-signer.
+  async function recordFromCoSigners(pid, plan, txid) {
+    const g = guardians().get(plan.federation);
+    const was = rowOf(pid);
+    for (const peer of (g && g.peers) || []) {
+      let a = null;
+      try { a = await peer.commit({ plan, kind: 'auth', txid, ...askOf({ ask: 'commit', kind: 'auth', planId: planIdOf(plan), txid }) }); } catch { a = null; }
+      if (a && !a.ok && a.record && typeof a.record === 'object' && a.record.proposal === pid) await learn(a.record).catch(() => null);
+      const now = rowOf(pid);
+      if (now && was && now.state !== was.state) return { ok: true, state: now.state, learned: true };
+    }
+    return null;
+  }
   /**
    * THE PLAN'S TRANSACTION INTO THE FEDERATION (kanban #1159): PLANNED -> SUBMITTING -> SENT (a leaderboard payout: PAID). Its id and the
    * 5-of-7 signature are persisted (SUBMITTING) before it is handed in, so a seat that stops between the hand-in and the record hands in the
@@ -1414,7 +1431,10 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
           // its output 0 gone may be a transaction taken and already paid out: an input spent by anything waits for the record, as expireIfDue
           for (const x of plan.refunds || []) {
             let si = null; try { si = await port.status(outpointOf(x.outpoint)); } catch (e) { si = { error: e.message }; }
-            if (!si || si.error || !si.stored) { note(pid, PAYOUT.SUBMITTING, si && si.error ? `due to expire, and the federation could not be read: ${si.error}` : `due to expire, and ${String(x.outpoint).slice(0, 16)}… is spent: waits for the record`); return refuse('due to expire with an input spent: not handed in, waits for the record', 409); }
+            if (!si || si.error || !si.stored) {
+              if (si && !si.error) { const got = await recordFromCoSigners(pid, plan, r.txid); if (got) return got; }   // kanban #4077
+              note(pid, PAYOUT.SUBMITTING, si && si.error ? `due to expire, and the federation could not be read: ${si.error}` : `due to expire, and ${String(x.outpoint).slice(0, 16)}… is spent: waits for the record`); return refuse('due to expire with an input spent: not handed in, waits for the record', 409);
+            }
           }
           // NOT HANDED IN AGAIN, AND NOT EXPIRED, UNTIL THE FEDERATION RAN SESSIONS (kanban #1354): an earlier hand-in may sit in its queue
           const w = sessionsPassed(pid, plan);
@@ -1434,6 +1454,8 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       // HANDED IN BEFORE: the federation holds the transaction's output 0 (its answer to the first hand-in was lost)
       let s0 = null; try { s0 = await port.status({ txid: fromHex(r.txid), outIdx: 0n }); } catch { s0 = null; }
       if (!(s0 && s0.stored)) {
+        // kanban #4077: refused with output 0 gone - another seat may have carried this plan on; its record is asked for
+        const got = await recordFromCoSigners(pid, plan, r.txid); if (got) return got;
         const why = `the guardians refused the payout: ${tx ? tx.error : '?'}`;
         note(pid, PAYOUT.SUBMITTING, `${why} - handed in again next pass`);
         return refuse(why);
