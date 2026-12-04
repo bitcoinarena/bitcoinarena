@@ -209,6 +209,7 @@ import { departureAnchorHeight, anchorRequired, DEPARTURE_ANCHOR_SLACK, departur
 import { emergencyEntryOf, emergencyDepartureStands } from '../../arena-protocol/src/emergency.js';
 import { createAbsenceProducer, guardianConfigOf, wsAdminStatus, ownDeparture, owedDepartures } from './absence-producer.js';
 import { createDepartureAnchors, bondCliAnchorWallet, installerAnchorWallet, fileStore as anchorFileStore } from './departure-anchor.js';
+import { createAutoAbstain, autoAbstainOn } from './auto-abstain.js';
 import { createFoundingSeat, cliSetup, execCli, fileKeySet } from './founding-seat.js';
 import { FOUNDING_WINDOW, foundingPressurePoint, foundingCandidateVersion, bondMinGuardianOf } from '../../arena-protocol/src/guardian-founding.js';
 import { foundingPressureReader } from './founding-pressure.js';
@@ -9604,6 +9605,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   { const t = setInterval(() => { departuresPass().catch((e) => console.log(`[owner] departure notices: ${e.message}`));
     departureAnchors.pass().catch((e) => console.log(`[owner] departure anchors: ${e.message}`)); }, 60000); if (t.unref) t.unref(); }
+  // THE NODE'S OWN ABSTAIN (kanban #4089 part 3, ruling #4402 3): from version 40 a bond has seen a bound proposal only by its keyed vote mined in the
+  // phase - this node casts an ABSTAIN seq 0 for each one it holds and has not voted on, paid from the wallet the departure anchor is paid from; the
+  // operator's own vote (POST /operator/vote, seq 1 and up) replaces it. ARENA_AUTO_ABSTAIN=0 switches it off.
+  if (ballot && typeof ballot.tipHeight === 'function' && typeof ballot.censusAt === 'function' && proposals && round.identity && round.identity.secret) {
+    const abstainFile = db && db.arenaPath ? `${db.arenaPath}.auto-abstain.json` : null;
+    const autoAbstain = createAutoAbstain({ proposals, tipHeight: ballot.tipHeight, censusAt: ballot.censusAt, bondKey: round.pubkey,
+      sign: (message) => schnorr.sign(message, round.identity.secret),
+      voted: (id) => { try { return !!round.db.prepare('SELECT seq FROM ballot_vote_seq WHERE proposal = ?').get(id); } catch { return false; } },
+      wallet: { buildData: async (bytes, kind) => { const w = await anchorWallet(); return w && typeof w.buildData === 'function' ? w.buildData(bytes, kind) : { ok: false, why: 'this node names no wallet to pay its vote from (ARENA_BOND_CLI, or an installed node\'s own)' }; },
+        send: async (hex) => { const w = await anchorWallet(); if (!w) throw new Error('no wallet'); return w.send(hex); } },
+      store: abstainFile ? anchorFileStore(abstainFile, { readFileSync, writeFileSync, renameSync }) : null,
+      enabled: autoAbstainOn(), log: (l) => console.log(l) });
+    const t = setInterval(() => { autoAbstain.pass().catch((e) => console.log(`[ballot] auto ABSTAIN: ${e.message}`)); }, 60000); if (t.unref) t.unref();
+  }
   // A FOUNDING BY SORTITION (§23A.2), with ARENA_FOUNDING=1: every 10 min the seat reads a trigger off the records it
   // holds (founding-seat.js), the beacon and the census at trigger_height from its chain view, and - while its own guardian waits in
   // Fedimint's setup - takes part through the guardian's own setup API (fedimint-cli, ARENA_FEDIMINT_CLI). GET/POST /founding.
