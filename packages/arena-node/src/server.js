@@ -365,7 +365,7 @@ import { encodeManifest, decodeManifest, gameIdOf, manifestStands, developerSign
 import { gameTypeOf, gameInfoStands } from '../../arena-protocol/src/game-info.js';
 import { genesisFor, committeesStand } from '../../arena-protocol/src/genesis.js';
 import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bondPartialSign as musigBondPartial } from './musig2.js';
-import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf, backupOpensAtMs } from '../../arena-protocol/src/attested.js';
+import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf, backupOpensAtMs, marketCutOf, MARKET_CUT_GRACE_MS } from '../../arena-protocol/src/attested.js';
 import { verifyEd25519 } from './ed25519.js';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync, createReadStream } from 'node:fs';
 import { join as joinPath, dirname as dirnamePath, basename as basenamePath } from 'node:path';
@@ -1279,7 +1279,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         if (!o || o.state !== 'ATTESTED' || typeof o.finalAtMs !== 'string') return null;
         if (valued ? o.value !== String(a.value) : o.outcome !== a.outcome) return null;
-        const first = BigInt(o.finalAtMs) - W;
+        const first = typeof o.firstMs === 'string' && /^\d+$/.test(o.firstMs) ? BigInt(o.firstMs) : BigInt(o.finalAtMs) - W;   // kanban #4114
         return first < D ? first : null;
       } catch { return null; }
     }));
@@ -1457,6 +1457,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       Object.assign(out, { outcome: standing.outcome, label: market.outcomes[standing.outcome],
         observedAtMs: String(named[0].observedAtMs), final: standing.final, finalAtMs: String(standing.finalAtMs),
+        ...(Number.isFinite(Number(standing.firstMs)) ? { firstMs: String(standing.firstMs) } : {}),   // kanban #4114: at 40 finalAtMs is the common cut, not firstMs + W
         // the attestation's own bytes: a page checks its signatures against the manifest it pinned, not this seat's word - or,
         // for a market on a game, the source's RoundResult, its committee's signatures and the source contract
         ...evidence(named[0]),
@@ -15232,7 +15233,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           valued = isValueAttestationBytes(raw);
           a = valued ? decodeValueAttestation(raw) : decodeAttestation(raw);
         } catch (e) { refusedBody(e); return text(res, 400, `that is not ${valued ? 'a value' : 'an outcome'} attestation: ${e.message}`); }
-        let got = holdOutcome(new Uint8Array(target), raw, a, valued);
+        // A CONTRADICTION HANDED ON INSIDE THE GRACE PAST THE COMMON CUT (kanban #4114, ruling #4404 3, version 40): counted only when faulty + 1
+        // settlement peers prove they took it before the cut (outcomeTakenByPeer: their DISPUTED naming it, disputedAtMs before the cut) - then it
+        // is filed at that time and this seat goes VOID (dispute) with them; otherwise it is evidence only, as at every seat
+        let cutAt = null;
+        try {
+          const row = round.get(new Uint8Array(target)), c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null, p = c ? attestedOf(c) : null;
+          const cut = p ? marketCutOf(c, roundTermsOf(p.manifest, c)) : null;
+          const now = BigInt(round.now());
+          if (cut !== null && now >= cut && now < cut + BigInt(MARKET_CUT_GRACE_MS)) {
+            const st = marketStateOf(round, new Uint8Array(target), { contract: c, manifest: p.manifest, nowMs: round.now() });
+            const other = st.state === 'ATTESTED' && (valued ? String(st.value) !== String(a.value) : st.outcome !== a.outcome);
+            if (other) cutAt = await outcomeTakenByPeer(new Uint8Array(target), a, valued, { contract: c, deadlineMs: cut });
+          }
+        } catch { cutAt = null; }
+        let got = holdOutcome(new Uint8Array(target), raw, a, valued, cutAt !== null ? { receivedAtMs: cutAt } : {});
         // HANDED ON ACROSS THE DEADLINE (kanban #2423): late by the deadline alone, inside the grace, and a settlement peer took it in time -
         // taken, filed at that peer's time. A stranger's withheld attestation finds no peer holding it and is refused, as before (#1151).
         if (!got.held && got.late) {

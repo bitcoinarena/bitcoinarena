@@ -20,7 +20,18 @@
 // each standing on its own, naming different outcomes. That pair is the proof; a round holding it settles on neither.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
-import { PROTOCOL_VERSION, speaksVersion, TYPE_OUTCOME_ATTESTATION, TAG, runsDisjointRules } from './constants.js';
+import { PROTOCOL_VERSION, speaksVersion, TYPE_OUTCOME_ATTESTATION, TAG, runsDisjointRules, TWO_ZERO_VERSION } from './constants.js';
+/**
+ * ONE CUT FOR EVERY SEAT (kanban #4114, ruling #4404, version 40): a market's objection window was each seat's own firstMs + W (when IT
+ * received the first standing attestation), so a contradiction posted between two seats' window ends left one seat VOID and the other FINAL,
+ * both terminal - no settlement and no return door. From version 40 a market with terms closes its window at the same instant everywhere:
+ * its resolve time (entry close + resolveAfterCloseMs, its signed terms) + W. A contradiction counts when a settlement seat took it before
+ * that cut; no seat persists FINAL before the cut + MARKET_CUT_GRACE_MS, and inside the grace a contradiction handed on counts when
+ * faulty + 1 settlement peers prove (their DISPUTED with disputedAtMs) they took it before the cut. Below 40, and with no terms: as before.
+ */
+export const MARKET_CUT_GRACE_MS = 60000;
+export const marketCutOf = (contract, terms) => (contract && terms && Number(contract.protocolVersion) >= TWO_ZERO_VERSION
+  ? marketTimes({ entryCloseMs: contract.entryCloseMs, terms }).resolveAtMs + BigInt(contract.objectionWindowMs) : null);
 import { isAttested, isTemplate, isGameMarket, isScalar, isDrawnAttest, marketOfRound } from './manifest.js';
 
 export const OUTCOME_SIGNATURE_BYTES = 64;
@@ -331,10 +342,11 @@ const saidOf = (a) => (typeof a.value === 'bigint' ? `value ${a.value}` : `outco
 // Value attestations only (scalar markets); an index market, a market on a game and every round below 33 are read byte for byte as before.
 // THE SAME EVIDENCE AS A DISPUTE: only what came before the deadline and inside the objection window the first value attestation opened (its
 // receivedMs + windowMs) - an equivocation handed in later is evidence only, as a contradiction after the window is (transitionOver).
-export function withoutEquivocators(held, { attestThreshold, deadlineMs = null, windowMs = null }) {
+export function withoutEquivocators(held, { attestThreshold, deadlineMs = null, windowMs = null, cutMs = null }) {
   const D = deadlineMs === null || deadlineMs === undefined ? Infinity : Number(deadlineMs);
   const firstAt = Math.min(...held.filter((h) => typeof h.value === 'bigint' && Number(h.receivedMs) < D).map((h) => Number(h.receivedMs)));
-  const cut = windowMs === null || windowMs === undefined || !Number.isFinite(firstAt) ? D : Math.min(D, firstAt + Number(windowMs));
+  const cut = cutMs !== null && cutMs !== undefined ? Math.min(D, Number(cutMs))   // kanban #4114: the common cut at 40
+    : windowMs === null || windowMs === undefined || !Number.isFinite(firstAt) ? D : Math.min(D, firstAt + Number(windowMs));
   const valuesOf = new Map();
   for (const h of held) {
     if (typeof h.value !== 'bigint' || Number(h.receivedMs) >= cut) continue;
@@ -355,24 +367,25 @@ export function withoutEquivocators(held, { attestThreshold, deadlineMs = null, 
   return { held: kept, equivocators };
 }
 
-export function marketTransition(prev, held, { deadlineMs = null, windowMs, nowMs, voids = [], protocolVersion = null, attestThreshold = null }) {
+export function marketTransition(prev, held, { deadlineMs = null, windowMs, nowMs, voids = [], protocolVersion = null, attestThreshold = null, cutMs = null, graceMs = MARKET_CUT_GRACE_MS }) {
   if (prev && marketTerminal(prev.state)) return prev;
   const D = deadlineMs === null || deadlineMs === undefined ? Infinity : Number(deadlineMs);
   const W = Number(windowMs), now = Number(nowMs);
   // FROM 33: no equivocator's signature counts toward a scalar value (withoutEquivocators, kanban #3260)
   let equivocators = [];
   if (runsDisjointRules(protocolVersion) && Number.isInteger(Number(attestThreshold)) && Number(attestThreshold) > 0 && held.some((h) => typeof h.value === 'bigint')) {
-    const w = withoutEquivocators(held, { attestThreshold, deadlineMs, windowMs });
+    const w = withoutEquivocators(held, { attestThreshold, deadlineMs, windowMs, cutMs });
     held = w.held; equivocators = w.equivocators;
     // an ATTESTED value read before an equivocator was known stands only while an attestation of it still stands without one (the seat's
     // persisted ATTESTED row then goes back to OPEN: round.js casMarketState; FINAL and VOID stay terminal)
     if (equivocators.length && prev && prev.state === MARKET_STATE.ATTESTED && typeof prev.value === 'bigint' && !held.some((h) => typeof h.value === 'bigint' && h.value === prev.value)) prev = null;
   }
   const flagged = (x) => (equivocators.length ? { ...x, equivocators } : x);
-  return flagged(transitionOver(prev, held, { D, W, now, voids }));
+  const C = cutMs === null || cutMs === undefined ? null : Number(cutMs);
+  return flagged(transitionOver(prev, held, { D, W, now, voids, C, G: Number(graceMs) }));
 }
 
-function transitionOver(prev, held, { D, W, now, voids }) {
+function transitionOver(prev, held, { D, W, now, voids, C = null, G = 0 }) {
   const events = [...voids.map((v) => ({ at: Number(v.receivedMs), void: v })), ...held.map((h) => ({ at: Number(h.receivedMs), h }))]
     .filter((e) => e.at < D).sort((x, y) => x.at - y.at || (x.void ? -1 : 0) - (y.void ? -1 : 0));
   let s = prev && prev.state === MARKET_STATE.ATTESTED ? { ...prev } : { state: MARKET_STATE.OPEN };
@@ -380,7 +393,7 @@ function transitionOver(prev, held, { D, W, now, voids }) {
     if (s.state === MARKET_STATE.OPEN) {
       if (e.void) return { state: MARKET_STATE.VOID, atMs: e.at, reason: 'game', why: e.void.why || 'its source round\'s result refunds this market: every stake goes back' };
       s = { state: MARKET_STATE.ATTESTED, ...(typeof e.h.value === 'bigint' ? { value: e.h.value } : { outcome: e.h.outcome }),
-        observedAtMs: e.h.observedAtMs !== undefined ? BigInt(e.h.observedAtMs) : undefined, firstMs: e.at, finalAtMs: e.at + W };
+        observedAtMs: e.h.observedAtMs !== undefined ? BigInt(e.h.observedAtMs) : undefined, firstMs: e.at, finalAtMs: C !== null ? C : e.at + W };   // kanban #4114: the common cut
       continue;
     }
     if (e.at >= s.finalAtMs) break;                          // after the window: evidence only, and so is all that follows
@@ -392,7 +405,8 @@ function transitionOver(prev, held, { D, W, now, voids }) {
         why: `the attestors contradicted themselves: two standing attestations name ${said.join(' and ')}: the pair is proof the attestors contradicted themselves, and the round settles on neither` };
     }
   }
-  if (s.state === MARKET_STATE.ATTESTED && now >= s.finalAtMs) return { ...s, state: MARKET_STATE.FINAL, atMs: s.finalAtMs };
+  // kanban #4114: at the common cut FINAL waits out the grace, in which a contradiction peers prove taken before the cut still counts
+  if (s.state === MARKET_STATE.ATTESTED && now >= s.finalAtMs + (C !== null ? G : 0)) return { ...s, state: MARKET_STATE.FINAL, atMs: s.finalAtMs };
   if (s.state === MARKET_STATE.OPEN && now >= D)
     return { state: MARKET_STATE.VOID, atMs: D, reason: 'deadline', why: `no outcome was attested by the market's deadline ${new Date(D).toISOString()}: every stake goes back` };
   return s;
