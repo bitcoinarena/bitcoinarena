@@ -40439,7 +40439,7 @@ class Client {
   async #homeForged(roundId, entryId) {
     if (this.homeRefusedWhy) return false;
     try {
-      const r = await readWithOneRetry(fetch, `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, await this.inputsReadInit(roundId, entryId));
+      const r = await this.readInputs(`${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, roundId, entryId);
       if (!r.ok) return false;
       const t = decodeTranscript(new Uint8Array(await r.arrayBuffer()));
       if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId)) return false;
@@ -40712,6 +40712,19 @@ class Client {
     } catch { return undefined; }
   }
 
+  /**
+   * A READ OF AN ENTRY'S INPUTS, signed when it can be (kanban #4093) - and unsigned again when the signed one cannot reach the seat at all:
+   * a seat on code older than #4093 does not allow the x-arena-inputs-read header in its CORS answer, so the browser refuses the signed
+   * request before it is sent (measured live 2026-12-04 19:23Z: the page with the signing bundle and seats on 36f315331 - the canary's
+   * transcript reads failed and its round timed out). A seat that answers (any status) is taken at its word.
+   */
+  async readInputs(url, roundId, entryId) {
+    const init = await this.inputsReadInit(roundId, entryId);
+    if (!init) return readWithOneRetry(fetch, url);
+    try { return await readWithOneRetry(fetch, url, init); }
+    catch { return readWithOneRetry(fetch, url); }
+  }
+
   async entryFor(id) {
     const r = await readWithOneRetry(fetch, `${this.base}/entry?id=${toHex(id)}`);
     if (!r.ok) throw new Error(`the node has no entry ${toHex(id)}: ${(await r.text()).trim()}`);
@@ -40762,8 +40775,8 @@ class Client {
         `this run ended ${this.ending}: ${this.endingReason} - a socket coming `
         + 'back does not resume it');
 
-    const r = await readWithOneRetry(fetch,
-      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, await this.inputsReadInit(roundId, entryId));
+    const r = await this.readInputs(
+      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, roundId, entryId);
     if (!r.ok) throw new Error(`the node refused the transcript: ${(await r.text()).trim()}`);
 
     let t;
@@ -40990,7 +41003,7 @@ class Client {
     const shown = await Promise.all((this.peers || []).map(async (base) => {
       try {
         const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`;
-        const r = await readWithOneRetry(fetch, `${base}/transcript?${q}`, await this.inputsReadInit(roundId, entryId));
+        const r = await this.readInputs(`${base}/transcript?${q}`, roundId, entryId);
         if (!r.ok) return null;
         const pt = decodeTranscript(await bytesCapped(r, TRANSCRIPT_MAX_BYTES));   // kanban #2720: bounded
         if (pt.batches.length <= n || toHex(pt.roundId) !== toHex(roundId) || toHex(pt.entryId) !== toHex(entryId)) return null;
