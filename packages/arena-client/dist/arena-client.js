@@ -39568,8 +39568,14 @@ class Client {
         const waiting = link.said.shift();
         if (waiting) waiting(typeof e.data === 'string' ? nodeSaid(e.data) : new Uint8Array(e.data));
       });
-      sock.addEventListener('open', () => { link.sock = sock; link.opening = null; resolve(link); });
-      sock.addEventListener('error', () => { link.opening = null; resolve(link); });
+      // THE UPGRADE HAS A DEADLINE TOO (kanban #4297, audit #4138; a bypass of #3214): a peer that takes the TCP connection and never answers the
+      // WebSocket upgrade held sendPeer before its `within` timer was armed - #feed, awaitPeers, mark and finish waited for good (a browser
+      // socket has no handshake deadline). Past peerAnswerMs the half-open socket is closed and the link answers with no socket (CLOSED)
+      let gaveUp = false;
+      const deadline = setTimeout(() => { gaveUp = true; link.opening = null; resolve(link); try { sock.close(); } catch { /* going */ } }, this.peerAnswerMs);
+      sock.addEventListener('open', () => { clearTimeout(deadline); if (gaveUp) { try { sock.close(); } catch { /* going */ } return; }
+        link.sock = sock; link.opening = null; resolve(link); });
+      sock.addEventListener('error', () => { clearTimeout(deadline); link.opening = null; resolve(link); });
       sock.addEventListener('close', () => {
         const waiting = link.said; link.said = [];
         for (const w of waiting) w(`${CLOSED}the socket to ${base} closed`);
