@@ -94,6 +94,13 @@ const originOf = (u) => { try { const x = new URL(u); const head = x.pathname.sp
 /** The height of the network's anchor block: testnet4's compiled-in one, else Bitcoin's genesis. */
 export const anchorHeightFor = (networkId) => (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4) ? TESTNET4_ANCHOR_HEIGHT : 0);
 
+/**
+ * THE AGREED CHAIN THE PAGE READS FOR A ROUND (kanban #4174, ruling #4395 1): headers from at least `least` of the seats as independent
+ * sources (headers.js agreedChain), anchored, kept CHAIN_KEPT_MS like the committee's read. -> { ok, chain: { headers }, firstHeight } | { ok: false, why }
+ */
+export async function agreedChainFor(contract, nodes, { fetcher = fetch, least = 2, nowMs = Date.now(), anchorAt = null } = {}) {
+  return chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt });
+}
 async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer = null }) {
   // ONE AGREED CHAIN FOR EVERY ROUND IT HOLDS (kanban #618, 2026-10-24: "Order submitted in 16.78 s"; measured on UI 363: 16.2 s of
   // a first order were this read, done again for every round - the lobby's round and the order's, same census and beacon - because the
