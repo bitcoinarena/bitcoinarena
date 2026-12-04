@@ -6,7 +6,8 @@
 // step, #3983; this is the bytes it will read).
 //
 //   digest = taggedHash("ARENA/v1/Served", kind (1 byte) || subject (32) || sha256(body) (32) || time (u64 BE, unix seconds))
-//   kind 1 = a /play answer, subject the round id; kind 2 = an /asset answer, subject the asset's hash
+//   kind 1 = a /play answer, subject the round id; kind 2 = an /asset answer, subject the asset's hash;
+//   kind 3 = an /app/<bundle id>/<path> answer (kanban #3997, spec §24C.2 "also on /app/"), subject SHA-256 of "/app/<bundle id>/<path>"
 //   header = "v1 <node key hex 64> <time decimal> <signature hex 128>"
 //
 // The kind byte keeps a /play answer from being read as an /asset answer of the same 32 bytes.
@@ -14,13 +15,13 @@ import { taggedHash } from './hash.js';
 
 export const SERVED_HEADER = 'x-arena-served';
 export const SERVED_TAG = 'ARENA/v1/Served';
-export const SERVED_KIND = Object.freeze({ PLAY: 1, ASSET: 2 });
+export const SERVED_KIND = Object.freeze({ PLAY: 1, ASSET: 2, APP: 3 });
 
 const is32 = (b) => b instanceof Uint8Array && b.length === 32;
 
 /** The digest the node signs. `time` is whole unix seconds, 0 to 2^53-1. */
 export function servedDigest({ kind, subject, bodyHash, time }) {
-  if (kind !== SERVED_KIND.PLAY && kind !== SERVED_KIND.ASSET) throw new Error('a served answer is a /play (1) or an /asset (2) answer');
+  if (kind !== SERVED_KIND.PLAY && kind !== SERVED_KIND.ASSET && kind !== SERVED_KIND.APP) throw new Error('a served answer is a /play (1), an /asset (2) or an /app/ (3) answer');
   if (!is32(subject) || !is32(bodyHash)) throw new Error('a served answer names a 32-byte subject and a 32-byte body hash');
   if (!Number.isSafeInteger(time) || time < 0) throw new Error('a served answer\'s time is whole unix seconds');
   const m = new Uint8Array(1 + 32 + 32 + 8);

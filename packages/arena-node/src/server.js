@@ -50,6 +50,9 @@ import { createReachCheck, askerAddress } from './reach-check.js';
 // kanban #3994 (#3930 step 2, spec §24C.1): the sync service's doors and the sync servers every seat lists
 import { createSyncService } from './sync-service.js';
 import { createSyncBook, gossipSyncAnnouncements } from './sync-book.js';
+// kanban #3997 (#3930 step 5, spec §24C.2, §24C.5): every node checks every other's page and the login page's main place
+import { createPageCheckBook, createCheckPlan, checkNode, checkPlace, signCheck, httpBaseOf, appServedSubject, compareFiles, pathsToCheck, browserGet, LIGHT_WINDOW_MS, FULL_WINDOW_MS, SELF_CHECK_MS, REQUEST_SPACING_MS } from './page-checks.js';
+import { placeSubjectOf, pathHashOf, pageStateLine, RESULT as PAGE_RESULT, RESULT_NAME as PAGE_RESULT_NAME } from '../../arena-client/src/page-check.js';
 import { createReachProbe } from './reach-probe.js';   // kanban #3798
 import { ownBondOf, ownBondsOf, outputOfEntry, ownOutputsOnChain, lockAt, withdrawSpend, withdrawToSign, withdrawWithOwnerSignature } from './bond-withdraw.js';
 import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
@@ -1584,6 +1587,66 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the census it read last for addresses (syncView: its entries and the tip it was read at); this node's own service, when it runs one
   const syncBook = createSyncBook({ db, isCensusNode: (hex) => (addressCensus ? addressCensus.has(String(hex)) : null), ownKey: (() => { try { return toHex(round.pubkey); } catch { return null; } })() });
   let syncView = null;
+  // THE PAGE CHECKS THIS SEAT HOLDS (kanban #3997, page-checks.js): its own and the census nodes' - verified, a mismatch with its evidence
+  let pageCensus = null;   // node hex -> census entry, from the census read last for addresses
+  const pageBook = createPageCheckBook({ db, isCensusNode: (hex) => (addressCensus ? addressCensus.has(String(hex)) : null),
+    // the operator a checker belongs to (its advertisement's operator_id); a regtest devnet whose bonds all name one operator may count each
+    // node as its own (ARENA_PAGE_CHECK_EACH_OPERATOR=1, regtest only - a harness switch like EACH_NODE_OPERATOR of #3995)
+    operatorOf: (hex) => {
+      if (process.env.ARENA_PAGE_CHECK_EACH_OPERATOR === '1' && seatsLocalOk()) return null;
+      const e = pageCensus && pageCensus.get(String(hex)); return e && e.advert && e.advert.operatorId ? String(e.advert.operatorId) : null;
+    },
+    verifyServed: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } } });
+  // the windows (§24C.2: a light check in every 6 h, a full one every day); a devnet may shorten them (regtest / local seats only)
+  const pageWindow = (env, dflt) => { const v = Number(process.env[env]); return seatsLocalOk() && Number.isFinite(v) && v >= 1000 ? v : dflt; };
+  const pagePlan = createCheckPlan({ lightMs: pageWindow('ARENA_PAGE_CHECK_LIGHT_MS', LIGHT_WINDOW_MS), fullMs: pageWindow('ARENA_PAGE_CHECK_FULL_MS', FULL_WINDOW_MS) });
+  const pageRequested = new Map();   // asker -> when it last asked (POST /page-check-request, one in 10 min)
+  const pagePointers = new Map();    // publisher id -> [{ bundle, list, seq, version, places }] newest first: what a place is checked against
+  let pageSelf = null;               // this node's hourly check of its own served files (§24C.2 "What a node does")
+  const pageReleases = new Map();    // bundle id -> { version, publisherId, publisherName } a check of this node verified (the list's line names it)
+  const pageTrustVerify = async () => {
+    let pubs; try { pubs = await import('../../arena-installer/src/release-publishers.js'); } catch { return () => ({ ok: false, why: 'this seat runs without the installer: it keeps no publisher list' }); }
+    let trust = publishersHere(pubs).trust;
+    // a devnet's test publisher (local seats only, a harness switch): ARENA_PAGE_CHECK_PUBLISHERS names a release-publishers.json
+    if (process.env.ARENA_PAGE_CHECK_PUBLISHERS && seatsLocalOk()) { try { trust = pubs.normalizeTrust(JSON.parse(readFileSync(process.env.ARENA_PAGE_CHECK_PUBLISHERS, 'utf8'))).trust; } catch { /* the node's own */ } }
+    return ({ sums, sigs }) => pubs.verifyRelease({ sums, sigs, trust });
+  };
+  /** A pointer this node verified (its own, or a peer's under signed sums): kept per publisher, newest seq first, at most 4. */
+  const keepPointer = (p, list) => {
+    if (!p || !list) return;
+    const have = pagePointers.get(p.publisher) || [];
+    if (have.some((x) => x.bundle === p.bundle)) return;
+    pagePointers.set(p.publisher, [...have, { bundle: p.bundle, list, seq: p.seq, version: p.version, places: p.places }].sort((a, b) => b.seq - a.seq).slice(0, 4));
+    pageBook.keepList(p.bundle, list);
+  };
+  const pageStateHere = (subject) => {
+    for (const [, known] of pagePointers) for (const place of known[0].places) if (toHex(placeSubjectOf(place)) === subject) return pageBook.stateOf(subject, { newestBundle: known[0].bundle });
+    return pageBook.stateOf(subject);
+  };
+  const pageStatesNow = () => {
+    const me = toHex(round.pubkey);
+    const nodes = [...(pageCensus ? pageCensus.values() : [])].map((e) => {
+      const node = toHex(e.pubkey);
+      const st = node === me ? pageBook.stateOf(node) : pageStateHere(node);
+      return { node, endpoint: (() => { try { return addressBook.endpointOf(e) || null; } catch { return null; } })(), operatorId: (e.advert && e.advert.operatorId) || null,
+        state: st.state, line: pageStateLine(st, { release: st.bundle ? pageReleases.get(st.bundle) || null : null }), release: st.bundle ? pageReleases.get(st.bundle) || null : null, since: st.since ?? null, proven: !!st.proven, bundle: st.bundle || null, checkers: st.checkers || 0, operators: st.operators || 0, mismatches: st.mismatches.slice(0, 20) };
+    });
+    const places = [];
+    for (const [publisher, known] of pagePointers) for (const place of known[0].places) {
+      const subject = toHex(placeSubjectOf(place));
+      const st = pageBook.stateOf(subject, { newestBundle: known[0].bundle });
+      places.push({ place, subject, publisher, version: known[0].version, bundle: known[0].bundle, state: st.state, line: pageStateLine(st, { place, release: { version: known[0].version, publisherId: publisher } }),
+        checkers: st.checkers || 0, mismatches: st.mismatches.slice(0, 20) });
+    }
+    // what the peers say of this node, each mismatch with the path and the two hashes from its own list (the owner page's warning)
+    const ab = frontend.held();
+    const byHash = new Map(ab.ok ? [...ab.files].map(([path, f]) => [toHex(pathHashOf(path)), { path, expected: f.sha256 }]) : []);
+    const mine = pageBook.stateOf(me);
+    const peersSay = mine.mismatches.slice(0, 20).map((m) => ({ checker: m.checker, atMs: m.atMs, path: (byHash.get(m.pathHash) || {}).path || null, expected: (byHash.get(m.pathHash) || {}).expected || null, got: m.bodyHash }));
+    return { format: 'arena-page-states/1', atMs: Date.now(), nodes: nodes.sort((a, b) => (a.node < b.node ? -1 : 1)), places,
+      self: { node: me, state: mine.state, line: pageStateLine(mine), peersSay, ownCheck: pageSelf,
+        fix: peersSay.length || (pageSelf && pageSelf.result !== 'match') ? 'a tunnel or proxy that rewrites pages is the usual cause: serve /app/ unchanged (no compression or rewriting by the proxy), or update to the release again' : null } };
+  };
   const syncService = sync && sync.oprf ? createSyncService({ db, oprf: sync.oprf, node: { pubkey: round.pubkey, secret: round.identity.secret },
     ...(sync.limits || {}) }) : null;
   const syncBondMin = () => { try { return ballot && typeof ballot.lowestBondMinSats === 'bigint' ? ballot.lowestBondMinSats : 50000n; } catch { return 50000n; } };
@@ -11083,7 +11146,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let path; try { path = decodeURIComponent(m[2]); } catch { return text(res, 404, 'that path is not one the bundle lists'); }
         const f = frontend.file(path);
         if (!f.ok) return text(res, f.status, f.why);
-        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': f.csp,
+        // kanban #3997 (spec §24C.2 "the subject's own signed serving header (§25B.7, also on /app/)"): what this node serves, signed
+        const servedApp = servedHeader({ kind: SERVED_KIND.APP, subject: appServedSubject(ab.bundle, path), bodyHash: fromHex(f.sha256),
+          time: Math.floor(Date.now() / 1000), nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
+        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': f.csp, [SERVED_HEADER]: servedApp,
           'cache-control': 'public, max-age=31536000, immutable, no-transform', 'x-content-type-options': 'nosniff', etag: `"${f.sha256}"`,
           ...(isHtml(path) ? { 'content-disposition': `attachment; filename="${path.split('/').pop()}"` } : {}), ...CORS });
         if (req.method === 'HEAD') return res.end();
@@ -16776,6 +16842,35 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const r = addressBook.take(a);
         return r.ok ? json(res, 200, r) : text(res, r.status || 400, r.why);
       }
+      // THE PAGE CHECKS (kanban #3997, spec §24C.2, §24C.5, page-checks.js): POST /page-check hands one in (a census checker's, signed; a
+      // mismatch with its path and the subject's serving header); GET /page-checks?node=<subject> the checks held about one subject and its
+      // state, ?since=<ms> every check held after that time (the pull); POST /page-check-request asks this node to check the asker soon;
+      // GET /page-states the node list's page states, the login page's places and this node's own
+      if (url.pathname === '/page-check' && req.method === 'POST') {
+        let b; try { b = JSON.parse(Buffer.from(await read(req, 4096)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a PAGE_CHECK as JSON { check: hex, path?, served? }'); }
+        const r = pageBook.take(b && b.check, { path: b && b.path, served: b && b.served });
+        return r.ok ? json(res, 200, { ok: true, kept: r.kept }) : text(res, r.status || 400, r.why);
+      }
+      if (url.pathname === '/page-checks' && req.method === 'GET') {
+        const node = String(url.searchParams.get('node') || '').toLowerCase();
+        if (/^[0-9a-f]{64}$/.test(node)) return json(res, 200, { node, state: pageStateHere(node), checks: pageBook.about(node).slice(0, 500).map(pageBook.wire) });
+        const sinceText = url.searchParams.get('since');
+        const since = /^(0|[1-9][0-9]{0,15})$/.test(String(sinceText ?? '')) ? Number(sinceText) : NaN;
+        if (!Number.isSafeInteger(since)) return text(res, 400, 'GET /page-checks?node=<subject, 64 hex> or ?since=<at_ms>');
+        const checks = pageBook.since(since, 2000);
+        return json(res, 200, { since, checks: checks.map(pageBook.wire), more: checks.length === 2000 });
+      }
+      if (url.pathname === '/page-check-request' && req.method === 'POST') {
+        let b; try { b = JSON.parse(Buffer.from(await read(req, 1024)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { node: hex }'); }
+        const node = String((b && b.node) || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(node)) return text(res, 400, 'JSON { node: <node key, 64 hex> }');
+        if (!addressCensus || !addressCensus.has(node) || node === toHex(round.pubkey)) return text(res, 409, 'not a node of this seat\'s census');
+        const last = pageRequested.get(node) || 0;
+        if (Date.now() - last < REQUEST_SPACING_MS) return json(res, 200, { ok: true, queued: false, why: 'asked within the last 10 minutes' });
+        pageRequested.set(node, Date.now()); pagePlan.soon(node);
+        return json(res, 200, { ok: true, queued: true });
+      }
+      if (url.pathname === '/page-states' && req.method === 'GET') return json(res, 200, pageStatesNow());
       // THE SYNC SERVICE (kanban #3994, spec §24C.1, sync-service.js) and THE SYNC SERVERS every seat lists (sync-book.js)
       if (url.pathname === '/sync-announcement' && req.method === 'POST') {
         let b; try { b = JSON.parse(Buffer.from(await read(req, 4096)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a SYNC_ANNOUNCE as JSON { announce: hex }'); }
@@ -17993,6 +18088,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { if (ballot && typeof ballot.censusEntriesAt === 'function' && chainNetworkId()) { const tip = Number(await chainTip()); list = await ballot.censusEntriesAt(chainNetworkId(), tip); if (list) syncView = { entries: list, tip }; } } catch { list = null; }   // kanban #3994: syncView
     if (!list) { try { const cn = fedRecords && fedRecords.censusNewestAt ? fedRecords.censusNewestAt() : null; list = cn ? cn.entries : null; } catch { list = null; } }
     if (list && list.length) { try { addressCensus = new Set(list.map((e) => Buffer.from(e.pubkey).toString('hex'))); addressBook.prune(); } catch { /* keep the last one */ } }   // kanban #1712: what the census does not name goes
+    if (list && list.length) { try { const m = new Map(); for (const e of list) m.set(Buffer.from(e.pubkey).toString('hex'), e); pageCensus = m; } catch { /* keep the last one */ } }   // kanban #3997
     return list;
   };
   // THE OTHERS' NEWEST ADDRESSES, PULLED as well (address-book.js pullAnnouncements, kanban #577): a node a push missed learns them here
@@ -18013,6 +18109,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const g = await gossipSyncAnnouncements({ own, entries: list || [], book: syncBook, ownKey: toHex(round.pubkey), endpointOf: (e) => addressBook.endpointOf(e), post, get });
       if (g.kept || (own && g.pushed)) console.log(`[sync] announcement pushed to ${g.pushed} of ${g.roots} seat(s); ${g.kept} newer taken from ${g.pulled}`);
     } catch (e) { console.error(`[sync] gossip: ${e.message}`); }
+    if (process.env.ARENA_PAGE_CHECK !== '0') await pagePull().catch(() => {});   // kanban #3997: the others' page checks, on the same clock
   };
   const announceAddress = async () => {
     const list = await censusForAddresses();
@@ -18105,6 +18202,102 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         ...(process.env.ARENA_ADVERT_REFRESH_FIRST_MS ? { firstMs: Number(process.env.ARENA_ADVERT_REFRESH_FIRST_MS) } : {}),
         ...(process.env.ARENA_ADVERT_REFRESH_MS ? { everyMs: Number(process.env.ARENA_ADVERT_REFRESH_MS) } : {}) }).start();
     }).catch((e) => console.log(`[advert] the advertisement refresher did not start: ${e.message}`));
+  }
+  // EVERY NODE CHECKS EVERY OTHER'S PAGE AND THE LOGIN PAGE'S PLACES (kanban #3997, spec §24C.2, §24C.5, page-checks.js): a light check (the
+  // entry document and three random files) at a random moment in every 6 h and the whole bundle once a day, per census node and per place
+  // the newest signed pointer names; each signed (PAGE_CHECK) and kept, a mismatch pushed to every census seat at once with its evidence;
+  // the others' checks pulled on the address clock; at start three peers asked for a check of this node; its own served files checked
+  // every hour through its public address. ARENA_PAGE_CHECK=0 switches all of it off.
+  let pageTimer = null, pageBusy = false, pageAsked = false, pageSelfAt = 0;
+  const pagePulled = new Map();   // seat -> the newest at_ms taken from it
+  const censusSeatsOf = () => [...(pageCensus ? pageCensus.entries() : [])].filter(([k]) => k !== toHex(round.pubkey))
+    .map(([k, e]) => { let at = null; try { at = addressBook.endpointOf(e); } catch { at = null; } return at ? { node: k, base: httpBaseOf(at), entry: e } : null; }).filter(Boolean);
+  const pagePost = async (u, body) => { try { return (await fetch(u, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })).ok; } catch { return false; } };
+  const keepOwnPointer = async (verify) => {
+    try {
+      const ab = frontend.held(); if (!ab.ok) return;
+      const bytes = readFileSync(joinPath(appDirPath, PAGE_POINTER_FILE)); const p = parsePagePointer(bytes);
+      const rs = await releaseSumsHere();
+      if (p.bundle !== ab.bundle || !rs.sums || sumsLine(rs.sums, PAGE_POINTER_FILE) !== createHash('sha256').update(bytes).digest('hex')) return;
+      if (!verify({ sums: rs.sums, sigs: rs.sigs || '' }).ok) return;
+      keepPointer(p, { csp: ab.csp, cspLegacy: ab.cspLegacy, files: ab.files });
+    } catch { /* no pointer here */ }
+  };
+  const signAndKeep = (subject, o) => {
+    const hex = toHex(signCheck({ subject, checker: round.pubkey, outcome: o, atMs: Date.now(), secret: round.identity.secret }));
+    const r = pageBook.take(hex, { path: o.path, served: o.served, self: true });
+    return r.ok ? pageBook.wire({ hex, path: o.path, served: o.served }) : null;
+  };
+  const pushMismatch = async (w) => { if (!w) return 0; const seats = censusSeatsOf(); let n = 0; await Promise.all(seats.map(async (s) => { if (await pagePost(`${s.base}/page-check`, w)) n++; })); return n; };
+  const pageTick = async () => {
+    if (pageBusy || shuttingDown || !pageCensus) return;
+    pageBusy = true;
+    try {
+      const verify = await pageTrustVerify();
+      await keepOwnPointer(verify);
+      const seats = censusSeatsOf();
+      // at start (and so after every update, which restarts the seat): three peers asked to check this node
+      if (!pageAsked && seats.length) {
+        pageAsked = true;
+        const three = seats.map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, x]) => x);
+        await Promise.all(three.map((x) => pagePost(`${x.base}/page-check-request`, { node: toHex(round.pubkey) })));
+      }
+      const subjects = new Map(seats.map((x) => [x.node, x]));
+      for (const [, known] of pagePointers) for (const place of known[0].places) subjects.set(`place:${place}`, { place, known });
+      for (const d of pagePlan.due([...subjects.keys()])) {
+        if (shuttingDown) break;
+        const x = subjects.get(d.subject);
+        if (x.place) {
+          const o = await checkPlace({ place: x.place, known: x.known, full: d.full });
+          const w = signAndKeep(placeSubjectOf(x.place), o);
+          console.log(`[page] ${d.full ? 'full' : 'light'} check of the login page at ${x.place}: ${o.outdated ? 'an older release' : PAGE_RESULT_NAME[o.result]}${o.result === PAGE_RESULT.MATCH ? '' : ` (${o.path || '-'})`}`);
+          if (o.result === PAGE_RESULT.MISMATCH) await pushMismatch(w);
+          continue;
+        }
+        const o = await checkNode({ base: x.base, verify, full: d.full });
+        if (o.list) pageBook.keepList(o.bundle, o.list);
+        if (o.bundle && o.release && o.release.publisher) { pageReleases.set(o.bundle, { version: o.release.version, publisherId: o.release.publisher.id, publisherName: o.release.publisher.name }); if (pageReleases.size > 64) pageReleases.delete(pageReleases.keys().next().value); }
+        if (o.pointer && o.list) keepPointer(o.pointer, o.list);
+        const w = signAndKeep(fromHex(x.node), o);
+        if (o.result !== PAGE_RESULT.MATCH || d.full) console.log(`[page] ${d.full ? 'full' : 'light'} check of ${x.node.slice(0, 16)} at ${x.base}: ${PAGE_RESULT_NAME[o.result]}${o.path && o.result !== PAGE_RESULT.MATCH ? ` - ${o.path}${o.why ? ` (${o.why})` : ''}` : ''}`);
+        if (o.result === PAGE_RESULT.MISMATCH) { const n = await pushMismatch(w); console.log(`[page] mismatch of ${x.node.slice(0, 16)} handed to ${n} seat(s)`); }
+      }
+      // this node's own served files, through its public address, every hour (a rewriting tunnel or proxy is the usual honest cause)
+      if (publicEndpoint && Date.now() - pageSelfAt >= pageWindow('ARENA_PAGE_SELF_CHECK_MS', SELF_CHECK_MS)) {
+        pageSelfAt = Date.now();
+        const ab = frontend.held();
+        if (ab.ok) {
+          const base = httpBaseOf(publicEndpoint);
+          const c = await compareFiles({ list: ab, paths: pathsToCheck(ab.files), get: (p, size) => browserGet(`${base}/app/${ab.bundle}/${p.split('/').map(encodeURIComponent).join('/')}`, { most: size + 1 }) });
+          pageSelf = { atMs: pageSelfAt, address: base, result: ['match', 'mismatch', 'no answer'][c.result] || 'no answer', path: c.result === PAGE_RESULT.MATCH ? null : c.path, expected: c.expected || null, got: c.got || null, why: c.why || null };
+          if (c.result !== PAGE_RESULT.MATCH) console.log(`[page] WARNING this node's own ${c.path} through ${base}: ${pageSelf.result}${c.why ? ` (${c.why})` : ''} - expected ${String(c.expected).slice(0, 16)}, got ${String(c.got).slice(0, 16)}`);
+        }
+      }
+      pageBook.prune();
+    } catch (e) { console.error(`[page] checks: ${e.message}`); } finally { pageBusy = false; }
+  };
+  const pagePull = async () => {
+    const seats = censusSeatsOf().map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).slice(0, 4).map(([, x]) => x);
+    let kept = 0;
+    await Promise.all(seats.map(async (x) => {
+      try {
+        const since = pagePulled.get(x.node) ?? Date.now() - 2 * 24 * 3600e3;
+        const r = await fetch(`${x.base}/page-checks?since=${since}`, { signal: AbortSignal.timeout(15000) });
+        const body = r.ok ? await jsonUpTo(r, PEER_LISTING_BYTES) : null;
+        let top = since;
+        for (const w of (body && Array.isArray(body.checks) ? body.checks : []).slice(0, 2000)) {
+          const t = pageBook.take(w && w.check, { path: w && w.path, served: w && w.served });
+          if (t.ok && t.check) top = Math.max(top, t.check.atMs);
+          if (t.kept) kept++;
+        }
+        pagePulled.set(x.node, top);
+      } catch { /* a 1.9 seat answers 404: nothing to take */ }
+    }));
+    if (kept) console.log(`[page] ${kept} check(s) of other nodes taken from ${seats.length} seat(s)`);
+  };
+  if (process.env.ARENA_PAGE_CHECK !== '0') {
+    pageTimer = setInterval(() => { pageTick().catch(() => {}); }, Math.max(1000, Math.min(60000, Math.floor(pageWindow('ARENA_PAGE_CHECK_LIGHT_MS', LIGHT_WINDOW_MS) / 20))));
+    pageTimer.unref();
   }
   let pullTimer = null;
   if (process.env.ARENA_ADDRESS_PULL !== '0') {
@@ -18841,6 +19034,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (p2pTunnelTimer) clearInterval(p2pTunnelTimer);
         if (announceTimer) clearInterval(announceTimer); if (announceStart) announceStart.stop();   // kanban #3976
         if (pullTimer) clearInterval(pullTimer);
+        if (pageTimer) clearInterval(pageTimer);   // kanban #3997
         if (advertRefresh) advertRefresh.stop();   // kanban #3965
         if (reachSelf) reachSelf.stop();
         if (p2pTunnels) p2pTunnels.close();
