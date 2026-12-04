@@ -5462,7 +5462,7 @@ export class Round {
     const ofKey = (pk) => !playerPubkey || Buffer.from(pk || new Uint8Array(0)).equals(Buffer.from(playerPubkey));
     let best = null;
     const consider = (entryIdBytes, joinedMs, rowid, bytes) => {
-      if (typeof fits === 'function' && !fits(bytes)) return;
+      if (typeof fits === 'function' && !fits(bytes, entryIdBytes, joinedMs, rowid)) return;
       if (best && (best.joinedMs < joinedMs || (best.joinedMs === joinedMs && best.rowid <= rowid))) return;
       best = { entryId: new Uint8Array(entryIdBytes), joinedMs, rowid, bytes };
     };
@@ -5486,6 +5486,23 @@ export class Round {
       }
     }
     return best ? { entryId: best.entryId, joinedMs: best.joinedMs, bytes: best.bytes } : null;
+  }
+
+  /**
+   * EVERY ENTRY OF THIS ROUND NAMING THIS LOCK OUTPOINT HERE (kanban #4121): their ids, in the order this seat took them. Entries are unsigned,
+   * so a stranger's copy of a player's entry (a fresh session key, every lock field the same) can come first; a door that acts for "the entry
+   * the lock belongs to" asks about each, not only the first.
+   */
+  entriesNamingLock(roundIdBytes, kind, outpoint) {
+    const seen = new Map();
+    this.firstNamingOfLock(roundIdBytes, kind, outpoint, null, (bytes, eid, joinedMs, rowid) => {
+      const k = Buffer.from(eid).toString('hex');
+      if (!seen.has(k)) seen.set(k, { entryId: new Uint8Array(eid), joinedMs, rowid });
+      return false;
+    });
+    const rid = Buffer.from(roundIdBytes).toString('hex');
+    return [...seen.values()].filter((x) => { const e = this.entry(x.entryId); if (!e) return false; try { return Buffer.from(decodeEntryContract(new Uint8Array(e)).roundId).toString('hex') === rid; } catch { return false; } })
+      .sort((a, b) => a.joinedMs - b.joinedMs || a.rowid - b.rowid).map((x) => x.entryId);
   }
 
   /** The id of the entry that first named this lock outpoint here, in any round (firstNamingOfLock), or null. */

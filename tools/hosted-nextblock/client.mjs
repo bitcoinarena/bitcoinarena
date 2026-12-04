@@ -8,7 +8,7 @@
 // src/arena-ui/apps/nextblock.webgl-pin.json) is not rebuilt. Its files become assets byte for byte - the loader, the wasm and the data as
 // released (brotli .unityweb, unpacked by Unity's own loader), the framework unpacked (it runs from a script tag: the play policy allows no
 // blob: script), the streamed catalogs and bundles - and beside them what the login page used to give the build in-page: the page bundle
-// (arena-client.js: the session's client, the round's checks), the curve (arena-curve.js), the round's core (core-8cbc74b2.js, the core
+// (arena-client.js: the session's client, the round's checks), the curve (arena-curve.js), the round's core (core-<hash>.js of the newest placed version, ruling #4409; the core
 // Next Block's 2.0 version names), the committee's price (prices.js, kanban #4009) and the shell (shell.js) that reads the handoff and hands the
 // bridge the round.
 //
@@ -20,7 +20,9 @@
 //   <webgl dir>: the pinned release's files at their paths (Build/, ServerData/, StreamingAssets/, StreamingAssets-astc/), each held to the pin.
 //   <out dir>: client.html, assets/<sha256>.<type>, hosted.json { client, assets: [{ hash, type, size, file }] } - a registration's
 //   clientUrls and assets (packages/arena-node/src/plugins.js) read from it with registrationOf(<out dir>).
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
+import { decodeManifest } from '../../packages/arena-protocol/src/manifest.js';
+import { toHex as toHexP, fromHex as fromHexP } from '../../packages/arena-protocol/src/hash.js';
 import { createHash } from 'node:crypto';
 import { brotliDecompressSync } from 'node:zlib';
 import { join, dirname, resolve } from 'node:path';
@@ -30,9 +32,31 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const b64 = (hex) => Buffer.from(hex, 'hex').toString('base64');
 export const PIN_FILE = 'src/arena-ui/apps/nextblock.webgl-pin.json';
-/** The round's core this client plays: the one core of Next Block's 2.0 version (v7's, tools/manifest-v40.mjs), and its browser bundle. */
-export const CORE_HASH = '8cbc74b27bee78727fa395fcc5e5181beb4072f837adbee0e9ea278ff427d387';
-const TREE = Object.freeze({ client: 'src/arena-ui/arena-client.js', curve: 'src/arena-ui/arena-curve.js', core: 'src/arena-ui/core-8cbc74b2.js',
+/**
+ * THE ROUND'S CORE THIS CLIENT PLAYS IS NOT HAND-PICKED (RULED #4409, comments 12823 + 12828): it is the core of the newest Next Block version
+ * the app ships - the version 1.9 players play, the one Next Block's 2.0 version builds on (tools/manifest-v40.mjs parentOf) - and its browser
+ * bundle src/arena-ui/core-<first 8>.js. Today v9 (core 7d197042, as v8's). A newer placed version moves it the same way; manifest-v40
+ * refuses to build a body whose parent's core is not this one.
+ */
+async function newestPlacedCore(root = ROOT) {
+  const dir = join(root, 'packages/nextblock/plugin');
+  if (!existsSync(dir)) throw new Error('Next Block is not placed in this tree: run tools/fetch-apps.mjs');
+  const byId = new Map();
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.js'))) {
+    let mod; try { mod = await import(pathToFileURL(join(dir, f)).href); } catch { continue; }
+    for (const [k, v] of Object.entries(mod)) if (/MANIFEST.*_HEX$/.test(k) && typeof v === 'string') {
+      const m = decodeManifest(fromHexP(v));
+      if (m.gameName === 'nextblock') byId.set(v, m);
+    }
+  }
+  const ms = [...byId.values()].sort((a, b) => b.version - a.version);
+  if (!ms.length) throw new Error('no Next Block manifest is placed: run tools/fetch-apps.mjs');
+  const cores = [...ms[0].cores].map((c) => (Array.isArray(c) ? c[1] : c));
+  if (cores.length !== 1) throw new Error(`Next Block version ${ms[0].version} names ${cores.length} cores: the hosted client carries one`);
+  return toHexP(cores[0].hash);
+}
+export const CORE_HASH = await newestPlacedCore();
+const TREE = Object.freeze({ client: 'src/arena-ui/arena-client.js', curve: 'src/arena-ui/arena-curve.js', core: `src/arena-ui/core-${CORE_HASH.slice(0, 8)}.js`,
   prices: 'tools/hosted-nextblock/prices.js', shell: 'tools/hosted-nextblock/shell.js' });
 const TYPE_OF = (path) => (/\.js$/.test(path) ? 'js' : /\.json$/.test(path) ? 'json' : /\.unityweb$/.test(path) ? 'unityweb' : /\.(hash|xml|txt)$/.test(path) ? 'txt' : 'bin');
 // the build's files a client loads (the pin also names build.txt and textures.json, which only the login page's own deploy reads)
