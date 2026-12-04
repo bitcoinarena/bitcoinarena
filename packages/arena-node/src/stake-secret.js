@@ -399,14 +399,16 @@ export class StakeSecrets {
       preimage = reconstruct([...bySignerNode.values()].slice(0, needed),
         { needed, ...(byPoint ? {} : { stakeCommitment: found.entry.stakeCommitment }) });
     } catch (e) {
-      return { ok: false, held: bySignerNode.size, why: `those shares do not open that stake: ${e.message}` };
+      // DEFINITIVE (kanban #4323, ruling #4360 C): every share here is on the published polynomial, so any `needed` of them rebuild the same
+      // secret at every seat - this refusal is the same everywhere, and the settlement leaves this loser's lock out instead of refusing the round
+      return { ok: false, definitive: true, held: bySignerNode.size, why: `those shares do not open that stake: ${e.message}` };
     }
     // THE OPENING OF A POINT-LOCKED STAKE IS P WITH P*G = THE STAKE POINT (ruling #4360 A, comment 12677): checked here, not assumed
     if (byPoint) {
       let at = null;
       try { at = this.curve && typeof this.curve.pointFromScalar === 'function' ? this.curve.pointFromScalar(BigInt('0x' + toHex(preimage))) : null; } catch { at = null; }
       if (!(at instanceof Uint8Array) || toHex(at) !== toHex(found.entry.stakePoint))
-        return { ok: false, held: bySignerNode.size, why: 'those shares do not open that stake: the rebuilt P is not the scalar of the entry\'s stake point' };
+        return { ok: false, definitive: true, held: bySignerNode.size, why: 'those shares do not open that stake: the rebuilt P is not the scalar of the entry\'s stake point' };
     }
     const done = { ok: true, preimage, held: bySignerNode.size, signerNodes: [...bySignerNode.keys()] };
     keep(this.openedKept, `${toHex(entryId)}:${needed}`, done);

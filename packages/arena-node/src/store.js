@@ -1235,6 +1235,14 @@ export function openStore(path = ':memory:') {
       claims       TEXT NOT NULL,
       payouts      INTEGER NOT NULL
     );
+    -- A LOSER'S LOCK LEFT OUT OF ITS ROUND'S SETTLEMENT (kanban #4323, ruling #4360 C): its shares were gathered and do not open its stake,
+    -- the same at every seat. Kept so the round's plan rebuilt from the store (summaries, restarts) leaves the same lock out.
+    CREATE TABLE IF NOT EXISTS lock_unopened (
+      round_id     BLOB NOT NULL,
+      pubkey       BLOB NOT NULL,
+      why          TEXT NOT NULL,
+      PRIMARY KEY (round_id, pubkey)
+    );
     -- A LOSER'S STAKE LOCK READ GONE AT THE FEDERATION (kanban #1183, ruling #1146 A): F' leaves its entry out as refunded. Kept, so a seat restarted
     -- after the read builds F' again instead of F (it built F after every restart, its peers on F', neither reaching 5); one row per lock, never removed:
     -- a spent lock does not come back
