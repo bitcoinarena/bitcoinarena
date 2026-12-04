@@ -103,8 +103,20 @@ export function settlementNonce(roundId) {
 // `payoutShares`: THE ROUND'S GAME'S TOP SPLIT (manifest.js payoutRuleForRound), or null for §18A's curve. The
 // table the locks are claimed and paid by is `lockActions`' over it, so a split round settles by the split and nothing
 // else here changes: the payouts are the table's rows, scaled to the claimed locks as any table's are.
-export function lockSettlement({ roundId, entries, minScore = 0, locks, fees, feeLocks = new Map(), signerNodes = null, contract = null,
-  sends = new Map(), addressed = null, requireSends = false, donationSet = null, payoutShares = null, feeBps = undefined, websitePct = undefined, gifts = null }) {
+// `unopened`: ONE LOSER NEVER FREEZES A ROUND (kanban #4323, ruling #4360 C): a Map, player key hex -> why, of the losers whose P the signer
+// nodes could not open. Each such lock is left OUT - it expires back to its player - and the round settles for everybody else: the winners
+// are paid from the other losers' locks (the table's rows scaled to what is claimed), the fee locks claimed. The plan names each lock it
+// left out (`unopened`). Empty or absent, the plan is exactly what it was.
+export function lockSettlement(args) {
+  const dropped = [];
+  const plan = lockSettlementOf({ ...args, dropped });
+  if (plan.ok && dropped.length) plan.unopened = dropped;
+  return plan;
+}
+
+function lockSettlementOf({ roundId, entries, minScore = 0, locks, fees, feeLocks = new Map(), signerNodes = null, contract = null,
+  sends = new Map(), addressed = null, requireSends = false, donationSet = null, payoutShares = null, feeBps = undefined, websitePct = undefined, gifts = null,
+  unopened = null, dropped = [] }) {
   // `feeBps` / `websitePct`: the fees in force at the round (fee-proposal.js) - a version-11 round's node fee and the
   // website's share of it; unset, today's (4 % and 10 %; 20 % until 2026-10-25, kanban #675)
   // `gifts`: a protocol-27 game round's { recipients, reserveKey, split } - its fee locks hold the developers' and the reserves' parts too
@@ -133,6 +145,8 @@ export function lockSettlement({ roundId, entries, minScore = 0, locks, fees, fe
     const net = netStakeMsat(a.entry);
     if (lock.amountMsat !== net)
       return refuse(`a loser's lock holds ${lock.amountMsat} msat and its entry's net stake is ${net}`);
+    const why = unopened instanceof Map ? unopened.get(toHex(a.entry.pubkey)) : undefined;
+    if (why !== undefined) { dropped.push({ pubkey: a.entry.pubkey, amountMsat: net, why: String(why) }); continue; }
     claims.push({ pubkey: a.entry.pubkey, outpoint: lock.outpoint, amountMsat: net, atTheDoor: !!a.entry.atTheDoor });
   }
   const forfeits = h.actions.filter((a) => a.action === RETURN).map((a) => a.entry.pubkey);
@@ -154,7 +168,9 @@ export function lockSettlement({ roundId, entries, minScore = 0, locks, fees, fe
   const poolMsat = claims.reduce((s, c) => s + c.amountMsat, 0n);
   // A PROTOCOL-31 TIE'S ODD MSAT IS THE RESERVES' (kanban #2687, ruling #2776): the table hands it to no player
   const tieReserveMsat = h.reserveMsat || 0n;
-  if (owed.owedMsat + tieReserveMsat !== poolMsat)
+  // a lock left out (#4360 C) is owed by the table and not claimed: what the winners get from the loser pool shrinks by its stake
+  const droppedMsat = dropped.reduce((s, d) => s + d.amountMsat, 0n);
+  if (owed.owedMsat + tieReserveMsat !== poolMsat + droppedMsat)
     return refuse(`the table hands out ${owed.owedMsat} msat${tieReserveMsat ? ` and ${tieReserveMsat} to the reserves` : ''} and the claimed locks hold ${poolMsat}`);
   for (const row of owed.rows) {
     const e = h.table.activated.find((x) => toHex(x.pubkey) === toHex(row.pubkey));
