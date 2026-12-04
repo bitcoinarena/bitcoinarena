@@ -8226,7 +8226,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // and a late lock it lacks comes only through takeEntryParts below, which counts seated results alone
       // OR THE ROUND'S CERTIFIED LOCK SET NAMES IT (kanban #4130): a threshold of seats signed that its stake was seen before the close
       const held = from.length >= needed || certified;
-      const signers = held ? null : await verifier.signersNaming(rid, eid, entry.playerPubkey, { entry });
+      let signers = null;   // kanban #4327: one peer's answer never throws out of the take
+      if (!held) { try { signers = await verifier.signersNaming(rid, eid, entry.playerPubkey, { entry }); } catch { signers = new Set(); } }
       if (!held && signers.size < needed) return { ok: false, why: `${signers.size} of ${needed} seats signed a result naming it, ${from.length} hold it` };
       const ref = entry.vssSharesRef;
       if (ref && !ref.every((b) => b === 0) && !round.handout(ref)) {
