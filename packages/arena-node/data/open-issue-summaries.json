@@ -4342,5 +4342,201 @@
  "4302": {
   "text": "Other: an array-wrapped manifest can pass the check, fail to load, and block updates",
   "kind": "bug"
+ },
+ "4303": {
+  "text": "Other: a host reply can be read twice and skip the size cut",
+  "kind": "bug"
+ },
+ "4304": {
+  "text": "Other: one box under different address spellings can count as several holders",
+  "kind": "bug"
+ },
+ "4305": {
+  "text": "Other: unfiltered zap notices can hide real receipts",
+  "kind": "bug"
+ },
+ "4306": {
+  "text": "Other: a non-text player field can hide every season badge",
+  "kind": "bug"
+ },
+ "4307": {
+  "text": "Lightning payouts: a stale halt can expire a queued reserve payout and leave it stuck",
+  "kind": "bug"
+ },
+ "4308": {
+  "text": "Node software: a split parse budget can stall a seat while a wide package is read",
+  "kind": "bug"
+ },
+ "4309": {
+  "text": "Other: an unsigned opening mark can fan a proof pull out to every peer",
+  "kind": "bug"
+ },
+ "4310": {
+  "text": "Node software: unlimited free lockless entries in paid rounds can slow every seat's door",
+  "kind": "bug"
+ },
+ "4311": {
+  "text": "Node software: any seat can force reachable donation sends into a held state",
+  "kind": "bug"
+ },
+ "4312": {
+  "text": "Other: two colluding header sources can set the agreed chain tip and beacon",
+  "kind": "bug"
+ },
+ "4313": {
+  "text": "Federation: a replayed verified stake lock can re-ask the federation and fan out to peers",
+  "kind": "bug"
+ },
+ "4314": {
+  "text": "Committees and bonds: a bonded operator's proposals can force whole-block reads on every seat",
+  "kind": "bug"
+ },
+ "4315": {
+  "text": "Other: colluders can get an invented free round contract credited as served",
+  "kind": "bug"
+ },
+ "4316": {
+  "text": "Lightning payouts: a stranger's flood of tiny zaps can hide later zaps and payouts",
+  "kind": "bug"
+ },
+ "4317": {
+  "text": "Other: a lone leader can get a back-dated market batch certified",
+  "kind": "bug"
+ },
+ "4318": {
+  "text": "Committees and bonds: the seating door can certify check-in for a round still on an old committee",
+  "kind": "bug"
+ },
+ "4319": {
+  "text": "Node software: season badges can count addresses, not seats, so colluders stack badges on one row",
+  "kind": "bug"
+ },
+ "4320": {
+  "text": "Node software: a re-spelled provider key can zero its liquidity weight in standing seating",
+  "kind": "bug"
+ },
+ "4321": {
+  "text": "Other: a re-signed mark can split the run record and void it",
+  "kind": "bug"
+ },
+ "4322": {
+  "text": "Node software: a stranger's lock at one seat can block a winner's stake redeem",
+  "kind": "bug"
+ },
+ "4323": {
+  "text": "Settlement: an extra point beside an honest stake can freeze round settlement",
+  "kind": "bug"
+ },
+ "4324": {
+  "text": "Other: an explorer recent listing with two filters can walk every order",
+  "kind": "bug"
+ },
+ "4325": {
+  "text": "Settlement: unauthenticated arbiter nonce sessions can be opened without limit and squat ids",
+  "kind": "bug"
+ },
+ "4326": {
+  "text": "Settlement: a forged send row can skip resend expiry",
+  "kind": "bug"
+ },
+ "4327": {
+  "text": "Other: an empty reveal row can block head-to-head verdicts",
+  "kind": "bug"
+ },
+ "4328": {
+  "text": "Other: an empty series row from one peer can abort the whole series pull",
+  "kind": "bug"
+ },
+ "4329": {
+  "text": "Settlement: junk attestation failures can be re-checked on every copied batch piece",
+  "kind": "bug"
+ },
+ "4330": {
+  "text": "Lightning payouts: a self-claimed payout gateway can stall all winnings",
+  "kind": "bug"
+ },
+ "4331": {
+  "text": "Node software: verifying unbounded handed receipts on a first mark can stall a seat",
+  "kind": "bug"
+ },
+ "4332": {
+  "text": "Node software: a replay script copied per request can exhaust a seat through unread sockets",
+  "kind": "bug"
+ },
+ "4333": {
+  "text": "Other: a bare input-batch frame can skip the play size guard",
+  "kind": "bug"
+ },
+ "4334": {
+  "text": "Lightning payouts: an expired payout attempt can fund a proposal again",
+  "kind": "bug"
+ },
+ "4335": {
+  "text": "Other: a played listing read across isolates can rewrite pre-mark counts after a drop",
+  "kind": "bug"
+ },
+ "4336": {
+  "text": "Lightning payouts: paying unlimited in-flight hold invoices can jam the gateway",
+  "kind": "bug"
+ },
+ "4337": {
+  "text": "Website: a zap address error can leak gateway internals to strangers",
+  "kind": "bug"
+ },
+ "4338": {
+  "text": "Other: opening a series round can ask the core a fit check on the writer thread",
+  "kind": "bug"
+ },
+ "4339": {
+  "text": "Other: a cross-site request can mark a player as the explorer owner",
+  "kind": "bug"
+ },
+ "4340": {
+  "text": "Other: overlapping zap passes can book a donation that was never collected",
+  "kind": "bug"
+ },
+ "4341": {
+  "text": "Other: an open cross-origin admin check can reveal the admin visitor",
+  "kind": "bug"
+ },
+ "4342": {
+  "text": "Other: a lock-set view signed before the in-time lock is checked can leave an entry out and void the round",
+  "kind": "bug"
+ },
+ "4343": {
+  "text": "Settlement: multi-path seat aliases can outvote the committee on a combined settlement",
+  "kind": "bug"
+ },
+ "4344": {
+  "text": "Other: a used public X code can replace a name-proven Discord or Telegram link",
+  "kind": "bug"
+ },
+ "4345": {
+  "text": "Lightning payouts: a reserve move can follow a public payout record",
+  "kind": "bug"
+ },
+ "4346": {
+  "text": "Other: a relay can store and serve unsigned extra fields on signed events",
+  "kind": "bug"
+ },
+ "4347": {
+  "text": "Node software: one colluding seat can set a signed head-to-head verdict on a one-host seat list",
+  "kind": "bug"
+ },
+ "4348": {
+  "text": "Federation: one malformed claim can stop every guardian's liquidity gather",
+  "kind": "bug"
+ },
+ "4349": {
+  "text": "Reserves: a padded outpoint index on a peer pass can overwrite a seat's own reserve row",
+  "kind": "bug"
+ },
+ "4350": {
+  "text": "Other: a forfeit can cancel a stake it was not bound to",
+  "kind": "bug"
+ },
+ "4351": {
+  "text": "Node software: one box under two names can count as two seats on a head-to-head recheck",
+  "kind": "bug"
  }
 }
