@@ -41,7 +41,7 @@ import { assumeAssigned, assumeStakeSeen } from './assignment.js';
 import { StakeSecrets, decodeShareAnswer, SEALED_ANSWER_BYTES } from '../src/stake-secret.js';
 import { dealHandout, encodeHandout } from '../../arena-protocol/src/handout.js';
 import { openShare } from '../../arena-protocol/src/seal.js';
-import { SHARES_NEEDED } from '../../arena-protocol/src/shares.js';
+import { SHARES_NEEDED, reconstruct } from '../../arena-protocol/src/shares.js';
 import {
   encodeRoundContract, roundId, encodeEntryContract, entryId,
 } from '../../arena-protocol/src/contracts.js';
@@ -475,36 +475,37 @@ test('a delivered run never gives up its preimage, and neither does one that is 
   } finally { for (const n of nodes) await n.close(); }
 });
 
-test('a player who committed to one secret and dealt another opens nothing', async () => {
-  // DECISION B, MEASURED. Feldman proves the dealer cut ONE polynomial; it
-  // cannot prove that the polynomial's constant term is the preimage of the
-  // hash the entry publishes, because the commitment is a group element and
-  // the hash is not. So the lie is caught HERE, at reconstruction: five signer nodes
-  // open it, sha256 is not the entry's stakeCommitment, nothing settles, the
-  // hold expires and the player is refunded. The cheat gains nothing, and it
-  // needs no proof system.
+test('a point-locked stake with a false H(P) is opened by its point (ruling #4360 A, kanban #4323)', async () => {
+  // Decision B was written for HASH locks, where H(P) is the only binding. For an entry with a stake point the handout's A0 is that point
+  // (checked at /handout) and the lock pays to it: five shares on that polynomial rebuild the one P with P*G = stake point - that is the
+  // opening. A stakeCommitment that is not H(P) changes nothing (before: 'not the committed preimage', the round's settlement refused).
   const nodes = await committee(7);
   try {
     const c = contractFor(nodes.map((n) => n.round.pubkey));
     const rid = roundId(c);
-
-    // One honest polynomial over P, and an entry that publishes sha256(Q).
     const stake = await dealTo(nodes, rid);
     const lying = { ...stake, stakeCommitment: sha256(rand(32)) };
     const { eid } = await everyoneReplays(nodes, lying);
-
-    const asker = nodes[0];
-    const opened = await new StakeSecrets(asker.round, {
+    const opened = await new StakeSecrets(nodes[0].round, {
       curve: feldmanGroup,
       peers: nodes.slice(1).map((x) => `http://127.0.0.1:${x.port}`),
       fetcher: (u) => fetch(u), random: rand,
     }).open({ roundId: rid, entryId: eid });
-
-    assert.equal(opened.ok, false, 'a stake opened to something the entry does not name');
-    assert.equal(opened.held, 5, 'the signer nodes did answer; the shares are consistent');
-    assert.match(opened.why, /those shares do not open that stake/);
-    assert.match(opened.why, /not the committed preimage/);
+    assert.equal(opened.ok, true, opened.why);
+    assert.equal(toHex(opened.preimage), toHex(stake.preimage), 'the stake point\'s own scalar');
   } finally { for (const n of nodes) await n.close(); }
+});
+
+test('Decision B, for hash locks: shares that open to another secret than the committed H(P) open nothing', () => {
+  // A HASH-locked entry (no stake point) is bound by H(P) alone: reconstruct with the entry's stakeCommitment refuses a secret that is not
+  // its preimage (ruling #4360: Decision B narrowed to hash locks; a door no longer takes an entry without a stake point, so it is shown here)
+  const P = rand(32); P[0] = 0;   // below the group order
+  const shares = [1, 2, 3, 4, 5].map((i) => ({ signerNode: i, value: 0n }));
+  const poly = [BigInt('0x' + toHex(P)) % 115792089237316195423570985008687907852837564279074904382605163141518161494337n, 7n, 11n, 13n, 17n];
+  const N = 115792089237316195423570985008687907852837564279074904382605163141518161494337n;
+  for (const s of shares) { let v = 0n, x = 1n; for (const a of poly) { v = (v + a * x) % N; x = (x * BigInt(s.signerNode)) % N; } s.value = v; }
+  assert.equal(toHex(reconstruct(shares, { needed: 5, stakeCommitment: sha256(P) })), toHex(P), 'the committed secret opens');
+  assert.throws(() => reconstruct(shares, { needed: 5, stakeCommitment: sha256(rand(32)) }), /not the committed preimage/);
 });
 
 test('a signer node that never replayed the run hands over nothing', async () => {
