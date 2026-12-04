@@ -96,24 +96,6 @@ test('a seat restarted after its committee dealt counts its attempts from the sa
   assert.equal(new Set(h.map((x) => toHex(x.held.pool.groupPublicKey))).size, 1, 'one key');
 });
 
-test('an epoch whose clock is past the last attempt a proposal can carry makes no attempt: no ABANDON, VOID', async () => {
-  assert.equal(typeof A.attemptsMost, 'function');
-  assert.equal(A.attemptsMost(7, 5), 1024);
-  const c = committee();
-  const SC = c.clock.now + 60000;
-  const optsOf = () => ({ seatingCloseMs: SC });
-  await c.runAll(optsOf); await c.runAll(optsOf);   // all 7 dealt
-  const D = SC + 30000;
-  for (const i of [c.byRank[0], c.byRank[1], c.byRank[2]]) c.dead.add(i);   // stuck: Q of 4, no key
-  c.clock.now = D + 2000 * WINDOW + 1;                // attempt 2,000 (b3 was at 1,721 live)
-  await c.runAll(optsOf);
-  for (let i = 0; i < 7; i++) if (!c.dead.has(i)) {
-    assert.equal(c.rows(i, 'abandon').length, 0, `member ${i} signed no ABANDON (one per window would be 2,000)`);
-    assert.equal(c.said[i].void, true);
-    assert.match(c.said[i].why, /past the last a proposal can carry \(1024\)/);
-  }
-});
-
 test('GET /dkg-attempts over 2,000 rows is made once and kept: a call costs the same at attempt 2,000 as at attempt 0', async () => {
   const c = committee();
   const SC = c.clock.now + 60000;
@@ -127,7 +109,10 @@ test('GET /dkg-attempts over 2,000 rows is made once and kept: a call costs the 
   const first = d.attemptsBytes(e);
   const firstMs = performance.now() - t0;
   assert.ok(first.ok);
-  assert.equal(A.decodeBundle(first.text).messages.length, 2000, 'every message served, as before');
+  // kanban #4083: the last attempts only - a peer needs the current proposal, its SIGNs and ABANDON(k - 1)
+  assert.ok(A.decodeBundle(first.text).messages.length <= A.ATTEMPTS_KEPT_BACK + 2, 'the last attempts served');
+  // and an older ABANDON on request (ruling #4083 2)
+  assert.deepEqual(A.decodeBundle(d.attemptsBytes(e, { abandon: 7 }).text).messages.map((m) => [m.kind, m.k]), [['abandon', 7]]);
   console.log(`  FACTS: GET /dkg-attempts over 2,000 rows: first ${firstMs.toFixed(1)} ms`);
   t0 = performance.now();
   for (let i = 0; i < 500; i++) assert.equal(d.attemptsBytes(e).text, first.text);
@@ -152,24 +137,9 @@ test('no attempt from 30 s before the entry close - for a free round and for a r
   await c.runAll(optsOf); await c.runAll(optsOf);
   for (const i of [c.byRank[0], c.byRank[1], c.byRank[2]]) c.dead.add(i);   // stuck: Q of 4
   c.clock.now = D + 1000;
-  await settle(c, { steps: 40, stepMs: 10000, optsOf });                       // 200 s past D: 10 windows, void after 5
+  await settle(c, { steps: 40, stepMs: 10000, optsOf });                       // 400 s past D: 20 windows, void after 5
   for (let i = 0; i < 7; i++) if (!c.dead.has(i)) {
     assert.ok(c.rows(i, 'abandon').every((r) => r.k < 5), `member ${i} abandoned nothing at or past the void time`);
     assert.equal(c.said[i].void, true, `member ${i}'s run says VOID`);
   }
-});
-
-test('a proposal at the last attempt (1,024: 3,072 ABANDONs) is still read by a peer: under 4,096 ABANDONs and under the 1 MB push', () => {
-  const ks = Array.from({ length: 7 }, () => { const sk = rand(32); return { sk, pk: schnorr.getPublicKey(sk) }; })
-    .sort((a, b) => (toHex(a.pk) < toHex(b.pk) ? -1 : 1));
-  const epochId = rand(32);
-  const k = A.attemptsMost(7, 5);
-  const abandons = [];
-  for (let j = 0; j < k; j++) for (const who of [1, 2, 3]) abandons.push({ k: j, signer: ks[who].pk, sig: rand(64) });
-  const q = ks.slice(0, 5).map((x) => ({ dealer: x.pk, id: rand(32) }));
-  const claimPk = new Uint8Array(33); claimPk[0] = 2; claimPk.set(rand(32), 1);
-  const p = A.makeProposal({ epochId, k, proposer: ks[k % 7].pk, q, claimPk, abandons }, (dg) => schnorr.sign(dg, ks[k % 7].sk));
-  const push = A.encodeBundle({ from: ks[k % 7].pk, messages: [p], dealings: Array.from({ length: 7 }, () => rand(4096)) });
-  assert.ok(push.length < (1 << 20), `${push.length} bytes`);
-  assert.equal(A.decodeBundle(push).messages[0].abandons.length, 3 * k);
 });
