@@ -3333,7 +3333,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const hb = window.ARENA_WALLET_BALANCE; const he = document.getElementById('arena-hdr-sats');
       // MERGING, AS AN ICON (2026-10-20 19:4xZ: "200 merging won't fit on all displays, display an icon instead"): the total already holds
       // it; a ⇄ beside it says part of it is still coming in from this browser's other wallets, the sentence on hover / long press
-      const mergeTip = [hb && hb.merging ? Number(hb.merging).toLocaleString('en-US') + ' sat of it merging in from your other wallets in this browser' : '',
+      // A LIVE TAB'S MONEY IS HELD THERE (kanban #3779, the user's ruling 2026-11-30, option (a)): `held`, the part of `merging` another living tab
+      // of this browser holds (ARENA_SUM_BALANCES), is in the total but not coming in - said as held in that tab; "merging in" is the rest
+      const hHeld = hb ? Math.max(0, Math.min(Number(hb.held || 0), Number(hb.merging || 0))) : 0, hIn = hb ? Math.max(0, Number(hb.merging || 0) - hHeld) : 0;
+      const mergeTip = [hIn ? hIn.toLocaleString('en-US') + ' sat of it merging in from your other wallets in this browser' : '',
+        hHeld ? hHeld.toLocaleString('en-US') + ' sat of it held in this browser\'s other tab' : '',
         hb && hb.moving ? Number(hb.moving).toLocaleString('en-US') + ' sat of it moving between your federations' : ''].filter(Boolean).join('; ');   // kanban #3561
       if (he) { const t = (hb ? Number(hb.sats || 0).toLocaleString('en-US') + ' sat' : '– sat') + (mergeTip ? ' \u21c4' : ''); if (he.textContent !== t) window.ArenaText.say(he, t); he.title = mergeTip; }
     }
@@ -4565,7 +4569,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             if (!onlyStuck && ARENACLIENT.notSpendableYet({ haveMsat: have, mergingSat: merging, needMsat }) && !(earlyDeposit && await earlyDeposit)) {
               const why = Object.entries(window.ARENA_MERGE_STATE || {}).filter(([, v]) => v && v.why && (v.state === 'stuck' || v.state === 'merging'))
                 .map(([f, v]) => `federation ${f.slice(0, 8)}: ${v.state === 'merging' ? 'still ' : ''}${v.why}`).join('; ');
-              const text = `${merging.toLocaleString('en-US')} sat of your balance are still merging in from your other wallets in this browser and cannot be spent yet`
+              // kanban #3779: what another live tab holds is said as held there, not as merging in
+              const heldThere = Math.max(0, Math.min(Number((window.ARENA_WALLET_BALANCE && window.ARENA_WALLET_BALANCE.held) || 0), merging)), comingIn = merging - heldThere;
+              const text = [comingIn ? `${comingIn.toLocaleString('en-US')} sat of your balance are still merging in from your other wallets in this browser` : '',
+                heldThere ? `${heldThere.toLocaleString('en-US')} sat ${comingIn ? '' : 'of your balance '}are held in this browser's other tab` : ''].filter(Boolean).join(' and ') + ' and cannot be spent yet'
                 + (why ? ` (${why})` : '') + '. Nothing was taken - try again in a minute.';
               if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Not spendable yet', text);
               throw new Error(text);
@@ -6111,7 +6118,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // AND WHAT IS MOVING, AND A STUCK MERGE SAID PLAINLY WITH ITS RETRY (kanban #3561, feedback #406/#598): the total holds both; the line says which part
       // is not spendable yet and why, and a merge that stopped names its reason and offers "Merge again" (ARENA_MERGE_NOW, forced)
       const stuckMerges = known && bal.merging > 0 ? Object.entries(window.ARENA_MERGE_STATE || {}).filter(([, v]) => v && v.state === 'stuck') : [];
-      const comingBits = known ? [bal.merging > 0 ? sat(bal.merging) + ' of it still merging in from your other wallets in this browser' : '',
+      // kanban #3779 (ruling 2026-11-30 (a)): a live tab's money is held there, not merging in
+      const heldThere = known ? Math.max(0, Math.min(Number(bal.held || 0), Number(bal.merging || 0))) : 0, mergingIn = known ? Math.max(0, Number(bal.merging || 0) - heldThere) : 0;
+      const comingBits = known ? [mergingIn > 0 ? sat(mergingIn) + ' of it still merging in from your other wallets in this browser' : '',
+        heldThere > 0 ? sat(heldThere) + ' of it held in this browser\'s other tab' : '',
         bal.moving > 0 ? sat(bal.moving) + ' of it moving between your federations (paid out, its arrival not claimed yet)' : ''].filter(Boolean) : [];
       const mergingLine = (comingBits.length ? ' (' + comingBits.join('; ') + ')' : '')
         + (stuckMerges.length ? '. The merge is stuck - ' + stuckMerges.map(([f, v]) => 'federation ' + f.slice(0, 8) + ': ' + v.why).join('; ') + '. These sats are still yours' : '');
@@ -6559,7 +6569,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const stacked = window.matchMedia && window.matchMedia('(max-width: 560px)').matches;
         window.ArenaText.say(document.getElementById('arena-wb-pending'), parts.length ? (stacked ? '' : ' · ') + parts.join(' · ') : ''); }
       document.getElementById('arena-wb-pending').title = [bal && bal.arrivingLine ? bal.arrivingLine : '',
-        bal && bal.merging ? Number(bal.merging).toLocaleString('en-US') + ' sat of it merging in from your other wallets in this browser' : '',
+        // kanban #3779: what another live tab holds is said as held there, the rest as merging in
+        ...(() => { const h = bal ? Math.max(0, Math.min(Number(bal.held || 0), Number(bal.merging || 0))) : 0, m = bal ? Math.max(0, Number(bal.merging || 0) - h) : 0;
+          return [m ? m.toLocaleString('en-US') + ' sat of it merging in from your other wallets in this browser' : '', h ? h.toLocaleString('en-US') + ' sat of it held in this browser\'s other tab' : '']; })(),
         bal && bal.moving ? Number(bal.moving).toLocaleString('en-US') + ' sat of it moving between your federations (paid out, its arrival not claimed yet)' : ''].filter(Boolean).join('\n');
     }
     {
@@ -7046,7 +7058,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const feds = [...new Set([...wallets.flatMap((w) => w.feds), ...onWay.map((x) => x.federation)])]
         .map((f) => ({ federation: f, merge: states[f.slice(0, 16)] || null, onWaySats: (onWay.find((x) => x.federation === f) || {}).sats || 0 }));
       const bal = window.ARENA_WALLET_BALANCE;
-      window.ArenaWallet.drawOthers(el, { wallets, feds, merging: otherMerging, mergingSats: bal && bal.merging ? bal.merging : 0,
+      // "merging into this wallet now" is only what is coming in: a live tab's money is held there (kanban #3779), its wallet row says "open in another tab"
+      window.ArenaWallet.drawOthers(el, { wallets, feds, merging: otherMerging, mergingSats: bal && bal.merging ? Math.max(0, bal.merging - (bal.held || 0)) : 0,
         onMerge: async (list) => {
           if (otherMerging || !window.ARENA_MERGE_NOW) return;
           otherMerging = true; paintOtherWallets();
@@ -9801,10 +9814,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const ARRIVING_KEY = 'arena.arriving';
       const arrivingAll = () => { try { return JSON.parse(vault().getItem(ARRIVING_KEY) || '{}') || {}; } catch { return {}; } };
       const arrivingPut = (all) => { try { vault().setItem(ARRIVING_KEY, JSON.stringify(all)); } catch { /* this page only */ } };
+      // THE SAME REASON AGAIN KEEPS ITS TIMES (kanban #3779, feedback #508: "100 arriving - merging in 100 sat from this browser's other tab - expected by
+      // 19:56 UTC" at 19:55Z, twenty minutes after the Move, the ETA moving on with every merge pass): a reason noted again while the money it named is
+      // still seen arriving (`sats`, set by ARENA_ARRIVING_LINE, dropped once it landed) keeps its "since" and its ETA - past it, the line says late
       window.ARENA_NOTE_ARRIVING = (fedHex, why, etaMs) => {
-        const all = arrivingAll(); const f = String(fedHex).toLowerCase().slice(0, 16);
-        all[f] = { why: String(why).slice(0, 160), sinceMs: Date.now(), etaMs: Date.now() + Math.max(5000, Number(etaMs) || 30000) };
+        const all = arrivingAll(); const f = String(fedHex).toLowerCase().slice(0, 16); const w = String(why).slice(0, 160);
+        const was = all[f];
+        if (was && was.why === w && Number(was.sats) > 0) return;
+        all[f] = { why: w, sinceMs: Date.now(), etaMs: Date.now() + Math.max(5000, Number(etaMs) || 30000) };
         arrivingPut(all);
+      };
+      // A KEPT MERGE COPY, NOTED ONLY WHEN THIS PASS RECEIVES IT (kanban #3779): one another receive holds (its claim, receivingAtMs, under
+      // ECASH_RECEIVE_CLAIM_MS = 5 min) is received by nothing here - it was noted all the same, on every pass, and said "merging in" for good
+      window.ARENA_NOTE_MERGE_ARRIVING = (fedHex, rec) => {
+        if (!rec || rec.state !== 'kept') return false;
+        if (rec.receivingAtMs && Date.now() - Number(rec.receivingAtMs) < 300000) return false;
+        window.ARENA_NOTE_ARRIVING(fedHex, 'merging in ' + Math.round(Number(rec.msat) / 1000).toLocaleString('en-US') + ' sat from ' + (/another tab/.test(String(rec.from)) ? 'this browser\'s other tab' : 'your other wallet ' + String(rec.from).slice(0, 8)), 30000);
+        return true;
       };
       // the balance's parts as read: a record kept while its federation is issuing, made for one that issues for no reason this page noted,
       // dropped once it has landed. Answers one line for the wallet screen (empty when nothing arrives)
@@ -10034,7 +10060,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               if (rec.to && rec.to !== cur.slice(0, 16) && Date.now() - Number(rec.at || 0) < 120000) continue;
               let before = null; try { before = BigInt(await main.balanceMsat()); } catch { before = null; }
               // EACH KEPT COPY ON ITS OWN: one the federation does not take (or a receive that throws) no longer stops the others, and is named
-              if (window.ARENA_NOTE_ARRIVING) window.ARENA_NOTE_ARRIVING(fedHex, 'merging in ' + Math.round(Number(rec.msat) / 1000).toLocaleString('en-US') + ' sat from ' + (/another tab/.test(String(rec.from)) ? 'this browser\'s other tab' : 'your other wallet ' + String(rec.from).slice(0, 8)), 30000);
+              if (window.ARENA_NOTE_MERGE_ARRIVING) window.ARENA_NOTE_MERGE_ARRIVING(fedHex, rec);   // kanban #3779: not for a copy another receive holds
               const step = (x) => { try { if (window.ARENA_TX_STEP) window.ARENA_TX_STEP(x); } catch { /* not kept */ } };
               const recvAt = performance.now();
               step('-> merge receive ' + Math.round(Number(rec.msat) / 1000) + ' sat');
@@ -10403,24 +10429,41 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // THE OTHER WALLETS' MONEY IN THE TOTAL BEFORE IT IS MERGED (the owner 19:3xZ: "The total balance should always show the full balance even if
           // it's not merged yet"): each other kept phrase's balance as the merge last read it (arena.wallet.known.<fed>.<phrase>) and every e-cash
           // copy kept between a send and its receive (arena.ecash.pending.*), per federation; this tab's own phrase is never counted twice
+          // A LIVE TAB'S MONEY IS HELD THERE, NOT MERGING IN (kanban #3779, feedback #508: two tabs open, each said the other's 3,100 sat were
+          // "merging in"; the user's ruling 2026-11-30, option (a)): every tab keeps the full total, and a remembered balance of a phrase another
+          // living tab of this browser holds (its lock, arena.phrase.<16>, held - not by this tab's own collect or merge) counts as `held` (heldOther): part of
+          // `merging` for the sums and what is spendable, as before (#3561), but said as "held in this browser's other tab". "Merging in" is
+          // left for money this tab is taking in. A browser without Web Locks reads the holder's heartbeat (12 s), as the wallet panel does.
+          let heldOther = 0n;
+          let liveElsewhere = () => false;
+          try { const here = window.ARENA_PHRASES_HELD_HERE || new Set();
+            if (navigator.locks && typeof navigator.locks.query === 'function') {
+              const names = new Set((((await navigator.locks.query()) || {}).held || []).map((l) => String(l.name)));
+              liveElsewhere = (h16) => names.has('arena.phrase.' + h16) && !here.has(h16);
+            } else { const tab = window.sessionStorage && sessionStorage.getItem('arena.tab.id');
+              liveElsewhere = (h16) => { if (here.has(h16)) return false; try { const h = JSON.parse(vault().getItem('arena.seed.held.' + h16) || 'null'); return !!h && Date.now() - h.at <= 12000 && h.tab !== tab; } catch { return false; } }; }
+          } catch { liveElsewhere = () => false; }
           let merging = 0n;
           { const L2 = vault(); const curHex = ((window.sessionStorage && sessionStorage.getItem('arena.player.seed')) || '').slice(0, 16);
             // ONLY A PHRASE THIS BROWSER KEEPS CAN MERGE IN (2026-10-22 playtest, "it's been like this for minutes"; measured in Chrome on
             // UI 306: a remembered balance of a phrase no longer kept was counted as merging for good - no merge can ever take it in)
             let keptHex = new Set([curHex]); try { for (const x of JSON.parse(L2.getItem('arena.seeds') || '[]')) { const h = typeof x === 'string' ? x : x && x.hex; if (h) keptHex.add(String(h).slice(0, 16).toLowerCase()); } } catch { /* none kept */ }
-            const by = new Map(), keptBy = new Map();
+            const by = new Map(), keptBy = new Map(), heldBy = new Map();
             for (const k of Object.keys(L2)) {
               let f = null, m = 0n;
               if (k.startsWith('arena.wallet.known.')) { const seg = k.split('.'); if (!seg[5] && seg[4] === curHex) continue; if (!keptHex.has(seg[4])) continue; f = seg[3]; try { m = BigInt(L2.getItem(k) || 0); } catch { m = 0n; } }
               // a record that still holds money (kanban #1149): an intent, a short or a refused record is not counted
               else if (k.startsWith('arena.ecash.pending.')) { try { const r = ARENACLIENT.readEcashTransfer(L2, k); f = String((r && r.fed) || '').slice(0, 16) || null; m = ARENACLIENT.ecashTransferMsatInFlight(r); } catch { f = null; } if (f && m > 0n) keptBy.set(f, (keptBy.get(f) || 0n) + m); }
               if (f && m > 0n) by.set(f, (by.get(f) || 0n) + m);
+              // kanban #3779: a remembered balance of a phrase another live tab holds is held there
+              if (f && m > 0n && k.startsWith('arena.wallet.known.')) { const ph = k.split('.')[4]; if (ph !== curHex && liveElsewhere(ph)) heldBy.set(f, (heldBy.get(f) || 0n) + m); }
             }
             for (const [f, m] of by) {
               merging += m;
+              const h = heldBy.get(f) || 0n; heldOther += h;
               const part = parts.find((x) => x.federation.slice(0, 16) === f);
-              if (part) { part.sats += Number(m / 1000n); part.merging = Number(m / 1000n); }
-              else parts.push({ federation: f, sats: Number(m / 1000n), arriving: 0, merging: Number(m / 1000n) });
+              if (part) { part.sats += Number(m / 1000n); part.merging = Number(m / 1000n); if (h > 0n) part.held = Number(h / 1000n); }
+              else parts.push({ federation: f, sats: Number(m / 1000n), arriving: 0, merging: Number(m / 1000n), ...(h > 0n ? { held: Number(h / 1000n) } : {}) });
             }
             sum += merging;
             // NOTES BEING ISSUED ARE THE PLAYER'S (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; measured on stage UI 599: a new account's
@@ -10464,7 +10507,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const unread = held.filter((f) => !window.ARENA_WALLETS.has(f)).length;
           if (parts.length || seed) {
             const arrivingLine = window.ARENA_ARRIVING_LINE ? window.ARENA_ARRIVING_LINE(parts) : '';
-            window.ARENA_WALLET_BALANCE = { sats: Number(sum / 1000n), pending: window.ARENA_PENDING_SATS || 0, arriving: Number(arriving / 1000n), merging: Number(merging / 1000n), moving: Number(moving / 1000n), parts, unread, arrivingLine,
+            window.ARENA_WALLET_BALANCE = { sats: Number(sum / 1000n), pending: window.ARENA_PENDING_SATS || 0, arriving: Number(arriving / 1000n), merging: Number(merging / 1000n), held: Number(heldOther / 1000n), moving: Number(moving / 1000n), parts, unread, arrivingLine,
               federation: parts.length === 1 ? 'federation ' + parts[0].federation.slice(0, 16) + '\u2026' : parts.length + ' federations' };
             lastBalance(window.ARENA_WALLET_BALANCE);
             // ONCE PER CHANGE, READ AGAIN EVERY 3 S (kanban #2869, the owner's #096: 161 sat that never landed re-read the balance every 500 ms and logged it each time -
@@ -12084,8 +12127,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           order: { state: j.state || null, stage: String(j.stage || '').slice(0, 300), why: String(j.why || '').slice(0, 600), round: id(j.round), startedAgo: ago(j.startedMs), busyTapAgo: ago(j.busyTapAt), locking: !!j.locking,
             strip: st.line || null, busyUntilInS: window.ARENA_ORDER_BUSY_UNTIL ? Math.round((window.ARENA_ORDER_BUSY_UNTIL - Date.now()) / 1000) : null, refused: window.ARENA_JOIN_REFUSED || null },
           steps: (window.ARENA_TX_STEPS || []).slice(-80).map((x) => `${x.ms}ms ${x.step}`),
-          wallet: { sats: bal.sats ?? null, pending: bal.pending ?? null, arriving: bal.arriving ?? null, merging: bal.merging ?? null, unread: bal.unread ?? null,
-            parts: (bal.parts || []).map((x) => `${id(x.federation).slice(0, 8)}:${x.sats}${x.merging ? ` merging ${x.merging}` : ''}${x.arriving ? ` arriving ${x.arriving}` : ''}`), walletFed: id(window.ARENA_WALLET_FEDERATION).slice(0, 8) },
+          wallet: { sats: bal.sats ?? null, pending: bal.pending ?? null, arriving: bal.arriving ?? null, merging: bal.merging ?? null, held: bal.held ?? null, unread: bal.unread ?? null,
+            parts: (bal.parts || []).map((x) => `${id(x.federation).slice(0, 8)}:${x.sats}${x.merging ? ` merging ${x.merging}` : ''}${x.held ? ` held-in-other-tab ${x.held}` : ''}${x.arriving ? ` arriving ${x.arriving}` : ''}`), walletFed: id(window.ARENA_WALLET_FEDERATION).slice(0, 8) },
           federations: loads, lobby: rows,
           console: window.ARENA_CONSOLE_TAIL ? window.ARENA_CONSOLE_TAIL().slice(-300) : [],
         };
