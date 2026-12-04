@@ -37,7 +37,7 @@
 // difference shows in the hash rather than being a matter of who is asking.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
-import { PROTOCOL_VERSION, speaksVersion, TYPE_TRANSCRIPT, TAG } from './constants.js';
+import { PROTOCOL_VERSION, speaksVersion, TYPE_TRANSCRIPT, TAG, TWO_ZERO_VERSION } from './constants.js';
 import { encodeInputBatch, decodeInputBatch, batchId, batchTicks } from './batch.js';
 import { entryId, lastTickOfRun } from './contracts.js';
 // The run length is the core's; this reads it rather than restating it.
@@ -80,6 +80,17 @@ export function decodeTranscript(bytes) {
 }
 
 export const transcriptHash = (t) => taggedHash(TAG.transcript, encodeTranscript(t));
+/**
+ * FROM VERSION 40 THE TRANSCRIPT HASH DOES NOT COVER SIGNATURES (kanban #4321, ruling #4400 A): Ed25519 lets a player sign one mark
+ * with many valid signatures, and a hash over the signed bytes each seat happens to hold split the runId of seats that hold the same
+ * fully receipted chain - a run voided by the player's choice. A version-40 round's transcript hash is taken over each mark's body
+ * (which its id, the receipts' subject, is the hash of) with the 64 signature bytes as zeros, and the batches, in order; every mark's
+ * signature is still checked against the session key before it is taken. Below 40 the hash is the one above, byte for byte.
+ */
+export const transcriptHashCoversIds = (protocolVersion) => Number.isInteger(Number(protocolVersion)) && Number(protocolVersion) >= TWO_ZERO_VERSION;
+const unsignedMark = (m) => { const out = new Uint8Array(SIGNED_CHECKPOINT_BYTES); out.set(splitSigned(m).body, 0); return out; };
+export const transcriptHashFor = (t, protocolVersion) => (transcriptHashCoversIds(protocolVersion)
+  ? transcriptHash({ ...t, marks: (t.marks || []).map(unsignedMark) }) : transcriptHash(t));
 
 /**
  * Checks both chains, the tick order, and what the marks commit to - and says

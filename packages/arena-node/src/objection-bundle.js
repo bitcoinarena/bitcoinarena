@@ -9,7 +9,7 @@
 // tools/objection-bundle.mjs is its command line; an auditor builds its objections with it too (round-auditor.js, §13A.1, kanban #725).
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { encodeObjection, objectionId, encodeObjectionBundle } from '../../arena-protocol/src/objection.js';
-import { decodeTranscript, transcriptHash } from '../../arena-protocol/src/transcript.js';
+import { decodeTranscript, transcriptHash, transcriptHashFor } from '../../arena-protocol/src/transcript.js';
 
 const bytesOf = (h) => (h instanceof Uint8Array ? h : new Uint8Array(Buffer.from(String(h), 'hex')));
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -20,7 +20,7 @@ const hex = (b) => Buffer.from(b).toString('hex');
  * bytes may be handed in instead of fetched (a test that edits one). Returns { bundle, objection, objectorPubkey, transcriptHash }.
  */
 export async function buildObjectionBundle({ base, roundId, entryId, signedRunId, playerPubkey, claimed,
-  objectorSecret = schnorr.utils.randomSecretKey(), transcript = null, receipts = null, inputs = null, atMs = BigInt(Date.now()), fetcher = fetch }) {
+  objectorSecret = schnorr.utils.randomSecretKey(), transcript = null, receipts = null, inputs = null, atMs = BigInt(Date.now()), fetcher = fetch, protocolVersion = null }) {
   const q = `round=${hex(bytesOf(roundId))}&entry=${hex(bytesOf(entryId))}`;
   if (!transcript) {
     const r = await fetcher(`${base}/canonical?${q}`);
@@ -33,7 +33,7 @@ export async function buildObjectionBundle({ base, roundId, entryId, signedRunId
     receipts = new Uint8Array(await r.arrayBuffer());
   }
   let th, decoded = null;
-  try { decoded = decodeTranscript(transcript); th = transcriptHash(decoded); } catch { th = new Uint8Array(32); }
+  try { decoded = decodeTranscript(transcript); th = transcriptHashFor(decoded, protocolVersion); } catch { th = new Uint8Array(32); }   // kanban #4321: the round's rule
   // A LIVE RUN'S INPUTS (play frames, not batches): its canonical transcript carries none, so they go beside it as the
   // bundle's fifth part, as GET /replay/transcript hands them out
   if (inputs === null && decoded && !decoded.batches.length) {
