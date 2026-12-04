@@ -51,7 +51,7 @@ import { arbitrationSpend, arbitrationSighash, arbitrationWitness, arbitrationTr
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { bondOutputKey, bondInternalKey, slashLeaf, tapLeafHash, controlBlockFor, bondMaturityOf } from '../../arena-protocol/src/bond-script.js';
 import { decodeObjectionBundle } from '../../arena-protocol/src/objection.js';
-import { transcriptHash, decodeTranscript } from '../../arena-protocol/src/transcript.js';
+import { transcriptHash, transcriptHashFor, decodeTranscript } from '../../arena-protocol/src/transcript.js';
 import { checkObjectionBundle } from './objection-check.js';
 import { runId, verifiedFinal } from './verdict.js';
 import { entryForSlash } from './slash-owing.js';
@@ -128,7 +128,7 @@ export async function judgeProof({ evidence, bundle, entry, entryId, contract, c
     ...(replayRun ? { replayRun } : {}) });
   if (!checked.holds) return no(`the replay does not contradict that result: ${checked.why}`);
   let canonical;
-  try { canonical = transcriptHash(decodeTranscript(decodeObjectionBundle(bundle).transcript)); } catch { canonical = null; }
+  try { canonical = transcriptHashFor(decodeTranscript(decodeObjectionBundle(bundle).transcript), contract && contract.protocolVersion); } catch { canonical = null; }
   const held = slashHolds({ proof, signedResult, committee, canonicalTranscriptHash: canonical, replayDiffers: true,
     advert: advert ? { ...advert, bondTxid: bondOutpoint.txid, bondVout: bondOutpoint.vout } : null });
   if (!held.slashed) return no(held.why);
@@ -149,7 +149,7 @@ export async function judgeRerunProof({ evidence, bundle, entry, entryId, contra
   try {
     const b = decodeObjectionBundle(bundle);
     objected = b.objection.signedResultId;
-    canonical = transcriptHash(decodeTranscript(b.transcript));
+    canonical = transcriptHashFor(decodeTranscript(b.transcript), contract && contract.protocolVersion);   // kanban #4321
   } catch (e) { return no(`that is not an objection bundle: ${e.message}`); }
   const checked = await checkObjectionBundle({ bundle, roundId: got.proof.roundId, entryId, entry, contract, committee, signedResultId: objected, core, roundRandomness, verify: verifySchnorr,
     ...(replayRun ? { replayRun } : {}) });
@@ -178,7 +178,7 @@ export async function judgeAuditProof({ evidence, bundle, entry, contract, commi
   try {
     const b = decodeObjectionBundle(bundle);
     objected = b.objection.signedResultId;
-    canonical = transcriptHash(decodeTranscript(b.transcript));
+    canonical = transcriptHashFor(decodeTranscript(b.transcript), contract && contract.protocolVersion);   // kanban #4321
   } catch (e) { return no(`that is not an objection bundle: ${e.message}`); }
   // THE REPLAY, AGAIN, HERE: the objection that held against exactly the run the AUDIT vouched for - of this round and this entry
   if (toHex(objected) !== toHex(proof.contradictedRunId)) return no('the objection contradicts another run than the one the AUDIT vouched for');

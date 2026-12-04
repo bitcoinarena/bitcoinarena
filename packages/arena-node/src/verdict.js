@@ -29,7 +29,7 @@ import { verifyKept } from './verify-kept.js';
 import {
   resultId, encodePlayerResult, decodePlayerResult, splitSignedResult, SIGNED_RESULT_BYTES, signedResultBytesOf,
 } from '../../arena-protocol/src/result.js';
-import { transcriptHash } from '../../arena-protocol/src/transcript.js';
+import { transcriptHash, transcriptHashFor } from '../../arena-protocol/src/transcript.js';
 import { receiptsNeeded } from '../../arena-protocol/src/genesis.js';
 import { stoppedOutcome } from '../../arena-protocol/src/first-mark.js';
 
@@ -96,7 +96,7 @@ export function resultFrom({ answer, contract, entry, transcript, entryId, nodeP
     // The canonical transcript already carries its own digest; a second
     // encoding here could differ from the one the committee agreed on.
     transcriptHash: transcript.hash instanceof Uint8Array
-      ? transcript.hash : transcriptHash(transcript),
+      ? transcript.hash : transcriptHashFor(transcript, contract && contract.protocolVersion),
     simCoreHash: contract.simCoreHash,
     nodePubkey,
     // A PRICE ROUND'S RESULT CARRIES THE FRONT ITS RUN ENDED ON (§13 front_*), read off the run's own attested samples

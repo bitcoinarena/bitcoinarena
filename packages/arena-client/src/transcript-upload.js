@@ -8,7 +8,7 @@
 // it holds (GET /transcript: its bytes, x-transcript-hash, x-ticks); the run is safe once AT LEAST TWO hold the same transcript - one
 // hash - reaching the run's last tick. The mirror, when one is configured, is handed those bytes, after they are checked against the
 // hash the nodes agree on. Until two agree the page holds the victory screen and says why.
-import { decodeTranscript, transcriptHash } from '../../arena-protocol/src/transcript.js';
+import { decodeTranscript, transcriptHash, transcriptHashFor } from '../../arena-protocol/src/transcript.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { SETTLEMENT_THRESHOLD } from '../../arena-protocol/src/payout.js';
 
@@ -97,7 +97,8 @@ export async function secureTranscript({ roundId, entryId, nodes, finalTick, mir
         const { r, ac } = await getFrom(h.base);
         if (!r.ok) { drop(r); continue; }
         const bytes = await readBytes(r, ac);
-        if (toHex(transcriptHash(decodeTranscript(bytes))) === h.hash) { copy = { ...h, bytes }; break; }
+        { const d = decodeTranscript(bytes);   // kanban #4321: a version-40 run's agreed hash is over the marks' bodies (transcriptHashFor at 40), either rule matches only its own bytes
+          if (toHex(transcriptHash(d)) === h.hash || toHex(transcriptHashFor(d, 40)) === h.hash) { copy = { ...h, bytes }; break; } }
       } catch { /* the next holder */ }
     }
     if (!copy) mirrorWhy = 'no node\'s bytes hash to the transcript the nodes agree on';

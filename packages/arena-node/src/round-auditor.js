@@ -144,7 +144,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
           .find((res) => res && toHex(res.runId) === toHex(run.runId));
         entries.set(toHex(run.entryId), { entry: rows[i].entry, runId: run.runId, signed: signed ? signed.result : null, replayed: null });
       }
-      kept.set(toHex(roundId), { seat, entries });
+      kept.set(toHex(roundId), { seat, entries, protocolVersion: contract.protocolVersion });
       if (kept.size > 256) kept.delete(kept.keys().next().value);
       return agreed.runs;
     }
@@ -152,7 +152,7 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
   }
 
   const bundleOf = (roundId, entryId, k, claimed) => buildBundle({ base: kept.get(toHex(roundId)).seat, roundId, entryId, signedRunId: k.runId,
-    playerPubkey: k.entry.playerPubkey, claimed, objectorSecret: secret, atMs: BigInt(now()), fetcher });
+    playerPubkey: k.entry.playerPubkey, claimed, objectorSecret: secret, atMs: BigInt(now()), fetcher, protocolVersion: kept.get(toHex(roundId)).protocolVersion });
 
   /** The run this node's replay gives for one entry (bytes), or null when it could not replay it. */
   async function replay(roundId, entryId, hashTicks = []) {
