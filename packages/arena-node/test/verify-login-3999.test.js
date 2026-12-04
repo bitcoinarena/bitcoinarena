@@ -144,3 +144,50 @@ test('#3999 verify.html is the build of packages/arena-client/src/verify-page.js
   assert.equal(r.status, 0, r.stderr);
   assert.equal(sha(readFileSync(join(out, 'verify.html'))), sha(readFileSync(new URL('src/arena-ui/verify.html', ROOT))), 'src/arena-ui/verify.html is rebuilt from its source');
 });
+
+test('#4405 the census checked against the chain decides the list; without one the list says it is not checked', async () => {
+  const P = publisher();
+  const n = await network(P);
+  try {
+    // a checked census naming three of the four nodes: the fourth is not listed, whatever /bootstrap said
+    const keep = new Set(n.keys.slice(0, 3));
+    const r = await V.buildNodeList({ extra: [n.servers[0].base], localOk: true, censusCheck: async () => ({ ok: true, height: 900, keys: keep, round: 'ab'.repeat(32) }) });
+    const all = [...r.listed, ...r.apart].map((x) => x.node);
+    assert.deepEqual(all.sort(), [...keep].sort());
+    assert.deepEqual(r.chain, { ok: true, height: 900, round: 'ab'.repeat(32) });
+    // no census checked (these nodes list no round): every answering node, and the list says what it is
+    const u = await V.buildNodeList({ extra: [n.servers[0].base], localOk: true });
+    assert.equal([...u.listed, ...u.apart].length, 4);
+    assert.equal(u.chain.ok, false); assert.match(u.chain.why, /no node listed a round/);
+    assert.match(V.NOT_CHAIN_CHECKED, /not yet checked against the chain/);
+  } finally { await n.close(); }
+});
+
+test('#4405 censusFromChain: a listed round read by id (its bytes hash to it), its census from the page\'s own round check', async () => {
+  const { contractFor } = await import('./window-fixture.js');
+  const { encodeRoundContract, roundId } = await import('../../arena-protocol/src/contracts.js');
+  const c = contractFor([Buffer.alloc(32, 1), Buffer.alloc(32, 2)], 0n);
+  const bytes = encodeRoundContract(c), id = Buffer.from(roundId(c)).toString('hex');
+  let served = bytes;
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/rounds') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ rounds: [{ id }] })); }
+    if (u.pathname === '/round' && u.searchParams.get('id') === id) { res.writeHead(200); return res.end(Buffer.from(served)); }
+    res.writeHead(404); res.end();
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    let asked = null;
+    const ok = await V.censusFromChain([base], { check: async (rid, contract, nodes, o) => { asked = { rid, nodes, least: o.least, curve: !!o.curve }; return { ok: true }; },
+      entriesOf: () => [{ pubkey: Buffer.alloc(32, 7) }, { pubkey: Buffer.alloc(32, 8) }] });
+    assert.equal(ok.ok, true); assert.equal(ok.round, id); assert.deepEqual([...ok.keys], ['07'.repeat(32), '08'.repeat(32)]);
+    assert.deepEqual(asked, { rid: id, nodes: [base], least: 2, curve: true }, 'the page\'s own check, two chain sources');
+    const refused = await V.censusFromChain([base], { check: async () => ({ ok: false, why: 'the chain sources do not agree' }), entriesOf: () => null });
+    assert.equal(refused.ok, false);
+    served = Buffer.concat([Buffer.from(bytes), Buffer.from([0])]);   // bytes that do not hash to the id: not taken
+    let called = false;
+    const other = await V.censusFromChain([base], { check: async () => { called = true; return { ok: true }; }, entriesOf: () => [{ pubkey: Buffer.alloc(32, 7) }] });
+    assert.equal(other.ok, false); assert.equal(called, false);
+  } finally { await new Promise((r) => srv.close(r)); }
+});
