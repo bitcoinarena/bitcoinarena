@@ -41,11 +41,13 @@ test('#1489 sm1 federation-7: winnings collected into a draining federation afte
   let bal = 0n, n = 0, moves = 0;
   const pending = new Map();
   const from = {
+    gateways: async () => JSON.stringify(['https://gw.test']), gatewayFees: async () => JSON.stringify({ send: { ppm: 100, baseMsat: 0 }, receive: { ppm: 100, baseMsat: 0 } }),   // 2.0 reads each gateway's fees (#1324)
     withdrawableMsat: async () => String(bal > 2000n ? bal - 2000n : 0n),
     balanceMsat: async () => String(bal),
     withdraw: async (invoice) => { const amount = pending.get(invoice); bal -= amount + 2000n; return JSON.stringify({ state: 'Success', invoice_msat: String(amount) }); },
   };
   const to = {
+    gateways: async () => JSON.stringify(['https://gw.test']), gatewayFees: async () => JSON.stringify({ send: { ppm: 100, baseMsat: 0 }, receive: { ppm: 100, baseMsat: 0 } }),   // 2.0 reads each gateway's fees (#1324)
     receive: async (msat) => { ++n; const invoice = bolt11For(BigInt(msat), n); pending.set(invoice, BigInt(msat)); return JSON.stringify({ invoice, operation: 'op' + n }); },
     awaitReceive: async () => 'Claimed',
   };
