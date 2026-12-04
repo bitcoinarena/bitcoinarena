@@ -407,7 +407,8 @@ import { moveTargets } from './reserve-move.js';
 import { FUNDING_SCHEDULES, activeNodesBefore, activeInWeeks, capStands, encodeFundingProposal, fundingProposalId, encodeFundingSignal, fundingSignalId, encodeFundingComment, fundingCommentId } from '../../arena-protocol/src/funding.js';
 import { RESERVES_VERSION as ITEM_RESERVES_FROM } from '../../arena-protocol/src/constants.js';
 import { Forfeit, lostForfeitAllowed, lockFateOf, LOCK_FATE } from './forfeit.js';
-import { LockSettlement, locksStake, SUBMITTING } from './settlement.js';
+import { LockSettlement, locksStake, SUBMITTING, decodeCarried, CARRIED_MOST } from './settlement.js';
+const CARRIED_BODY_MOST = 64 + CARRIED_MOST * 140 * 2;   // an ask's carried P (kanban #4323, ruling #4408): entry, P and player key hex per loser, bounded
 import { decodeCommitments, encodeCommitments, encodeShare, COMMITMENT_BYTES, MOST_COMMITMENTS } from './pool-wire.js';
 import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 import { keptRead } from './kept-read.js';
@@ -16174,7 +16175,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const fallback = url.searchParams.get('fallback') === '1';
         // A SEAT'S ACK, SIGNED BEFORE IT JOINS (§5A.3, kanban #1040): over the table it computed and the txid it rebuilt
         if (url.pathname === '/settle-ack') {
-          const got = await settlements.ack(r8, { txid: url.searchParams.get('txid'), entry, federation, fallback });
+          // FROM G THE ASK CARRIES THE LOSERS' P (kanban #4323, ruling #4408 3): a small JSON body, each P checked against its stake point
+          let carried = null;
+          try { carried = decodeCarried(await read(req, CARRIED_BODY_MOST)); } catch (e) { return text(res, e && e.tooLarge ? 413 : 400, e.message); }
+          const got = await settlements.ack(r8, { txid: url.searchParams.get('txid'), entry, federation, fallback, carried });
           if (!got.ok) return text(res, got.status || 409, got.why);
           res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
           return res.end(Buffer.from(got.bytes));
@@ -16183,7 +16187,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let ask = null;
         try { const h = req.headers['x-settlement-ask']; if (h) ask = new Uint8Array(Buffer.from(String(h), 'hex')); } catch { ask = null; }
         if (url.pathname === '/settle-commit') {
-          const got = await settlements.commit(r8, { txid: url.searchParams.get('txid'), entry, federation, acks: new Uint8Array(await read(req)), door: true, ask, fallback });
+          // A ROUND WITHOUT ACKS CARRIES THE LOSERS' P ON ITS COMMIT ASK FROM G (kanban #4323, ruling #4408 3): a JSON body, never acks
+          const body = new Uint8Array(await read(req));
+          const carried = decodeCarried(body);
+          const got = await settlements.commit(r8, { txid: url.searchParams.get('txid'), entry, federation, acks: carried ? new Uint8Array(0) : body, door: true, ask, fallback, carried });
           if (!got.ok) return text(res, got.status || 409, got.why);
           // from protocol 26 the commit comes with the seat's signed word, which the asker's StallNote reads to clear it (§5A.3, kanban #1077); below 26 the same bytes and headers as before
           res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS, ...(got.word ? { 'x-settlement-commit': toHex(got.word) } : {}) });
