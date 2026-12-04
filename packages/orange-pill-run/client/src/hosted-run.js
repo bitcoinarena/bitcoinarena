@@ -25,6 +25,9 @@ import { snapMovers, drawBetween } from "./frameloop.js";
 import { RULES, RULES_TITLE, hintText } from "./rules.js";
 import { receiptsNeeded } from "../../../arena-protocol/src/threshold.js";
 import { SIGNED_RECEIPT_BYTES } from "../../../arena-protocol/src/receipt.js";
+// THE ENTRY AS THE TREE DECODES IT (measured on dn3991: the games' frozen client library, built before #3990, refuses a day round's entry -
+// its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
+import { decodeEntryContract, entryId } from "../../../arena-protocol/src/contracts.js";
 import { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, coreCandles, entryRefusal,
   boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } from "./hosted-plan.js";
 
@@ -80,7 +83,7 @@ const boards = (seats, rid) => Promise.all(seats.map((s) => getJson(s + "/day-bo
 function entryAt(seats, eid, i = 0) {
   if (i >= seats.length) return Promise.resolve(null);
   return fetch(seats[i] + "/entry?id=" + eid, { signal: AbortSignal.timeout(6000) })
-    .then((r) => (r.ok ? r.arrayBuffer().then((b) => C.decodeEntryContract(new Uint8Array(b))) : null)).catch(() => null)
+    .then((r) => (r.ok ? r.arrayBuffer().then((b) => decodeEntryContract(new Uint8Array(b))) : null)).catch(() => null)
     .then((e) => e || entryAt(seats, eid, i + 1));
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -93,7 +96,7 @@ else A.ready.then(async () => {
   if (!h.entry) return stop("an Orange Pill Run entry is made on your login page before it hands you over, and this hand-over carries none");
   say("Reading your entry from the round's nodes …");
   const entry = await entryAt(seats, h.entry);
-  const bad = entryRefusal(entry, h, A.sessionPubHex, C);
+  const bad = entryRefusal(entry, h, A.sessionPubHex, { toHex: C.toHex, entryId });
   if (bad) return stop(bad);
   const round = A.round, startMs = Number(round.startTimeMs), join = entry.joinTick;
   const needed = receiptsNeeded(round.gameVerifySlots);
