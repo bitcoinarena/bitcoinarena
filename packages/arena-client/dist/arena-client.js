@@ -8624,7 +8624,15 @@ function donationSetStands(recipients) {
  * half a donation in the federation and half over Lightning - each key once, each label short, the shares summing to
  * exactly 10000 as for an LNURL set.
  */
+/**
+ * AT MOST THIS MANY RECIPIENTS IN A SET OF KEYS (kanban #4143, audit #4138): a game's donation set had no bound (the #3148 byte cap covers only
+ * the network's sets, network-check.js), and every check of a 65535-key set lifted each key on the seat's thread - ~7 s per paid entry,
+ * repeated at every re-posted lock and at settlement. Refused before any key is read. 2048 is above the most keys a network set fits in
+ * NETWORK_PACKAGE_MAX_SET_BYTES (65535 bytes, ~1771 keys), so every set that stood under that cap still stands; one check costs ~0.2 s at most.
+ */
+const DONATION_SET_MAX_RECIPIENTS = 2048;
 function keySetStands(recipients) {
+  if (recipients.length > DONATION_SET_MAX_RECIPIENTS) return { ok: false, why: `a set of keys names at most ${DONATION_SET_MAX_RECIPIENTS} recipients, this one ${recipients.length}` };
   let sum = 0;
   const seen = new Set();
   for (const [at, r] of recipients.entries()) {
@@ -28231,8 +28239,10 @@ function countRandomness(nodes, reads, committee = 0) {
   // a committee behind one host can make that read a refusal, never another world
   const hostOfRead = (u) => { try { const x = new URL(String(u)); if (x.hostname) return x.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return src(u); };
   const hostVals = new Map();
-  for (const k of nodes) { const h = hostOfRead(k); if (!gone.has(src(k)) && !hostVals.has(h)) hostVals.set(h, new Map()); }
-  for (const s of said) { const m = hostVals.get(hostOfRead(s.node)); if (m) { const h = toHex(s.hash); m.set(h, (m.get(h) || 0) + 1); } }
+  // A HOST THAT NAMED NO VALUE IS NO VOTER OF THE HOST BAR (kanban #4174, audit #4138): one committee seat on its own host that answered
+  // 409 or nothing beside six seats behind one host made the bar 1 of 2 and stopped every world seed of its rounds - the #1523 effect again.
+  // Silence still never lowers the seat bar above
+  for (const s of said) { const h = hostOfRead(s.node); if (!hostVals.has(h)) hostVals.set(h, new Map()); const m = hostVals.get(h); const v = toHex(s.hash); m.set(v, (m.get(v) || 0) + 1); }
   let hostsFor = 0;
   for (const m of hostVals.values()) {
     const r = [...m].sort((a, b) => b[1] - a[1]);
@@ -34002,8 +34012,14 @@ class Client {
         const waiting = link.said.shift();
         if (waiting) waiting(typeof e.data === 'string' ? nodeSaid(e.data) : new Uint8Array(e.data));
       });
-      sock.addEventListener('open', () => { link.sock = sock; link.opening = null; resolve(link); this.#bindSocket(sock, (m) => this.sendPeer(base, m, BIND_WITHIN_MS)); });
-      sock.addEventListener('error', () => { link.opening = null; resolve(link); });
+      // THE UPGRADE HAS A DEADLINE TOO (kanban #4297, audit #4138; a bypass of #3214): a peer that takes the TCP connection and never answers the
+      // WebSocket upgrade held sendPeer before its `within` timer was armed - #feed, awaitPeers, mark and finish waited for good (a browser
+      // socket has no handshake deadline). Past peerAnswerMs the half-open socket is closed and the link answers with no socket (CLOSED)
+      let gaveUp = false;
+      const deadline = setTimeout(() => { gaveUp = true; link.opening = null; resolve(link); try { sock.close(); } catch { /* going */ } }, this.peerAnswerMs);
+      sock.addEventListener('open', () => { clearTimeout(deadline); if (gaveUp) { try { sock.close(); } catch { /* going */ } return; }
+        link.sock = sock; link.opening = null; resolve(link); this.#bindSocket(sock, (m) => this.sendPeer(base, m, BIND_WITHIN_MS)); });
+      sock.addEventListener('error', () => { clearTimeout(deadline); link.opening = null; resolve(link); });
       sock.addEventListener('close', () => {
         const waiting = link.said; link.said = [];
         for (const w of waiting) w(`${CLOSED}the socket to ${base} closed`);
@@ -34268,8 +34284,10 @@ class Client {
       peers = this.peers.filter((b) => this.peerFeed(b).ticks >= link.tick);
     }
     const bases = [this.base, ...peers];
+    // EACH ANSWER WITHIN ITS DEADLINE (kanban #4150, audit #4138): a home seat that keeps its socket open and stops answering held this
+    // relink - and with it the final mark - for good; the batches had their deadline (#3170/#3172), the marks did not
     const answers = await Promise.all([
-      this.send(link.bytes), ...peers.map((b) => this.sendPeer(b, link.bytes))]);
+      this.#sendWithin(link.bytes, this.batchAnswerMs), ...peers.map((b) => this.sendPeer(b, link.bytes, this.peerAnswerMs))]);
     const refused = [];
     const unreached = [];
     answers.forEach((a, i) => {
@@ -34437,8 +34455,10 @@ class Client {
           // reconnect owes a run: a socket, the tick to carry on from, and the
           // subscription the old connection took with it.
           if (this.watchingWhat) {
-            const said = await this.send(
-              `watch ${toHex(this.watchingWhat.round)} ${toHex(this.watchingWhat.entry)}`);
+            // WITHIN A DEADLINE (kanban #4262 variant b): a home seat that took the new socket and never answered the watch held this reconnect -
+            // and with it every later batch - for good
+            const said = await this.#sendWithin(
+              `watch ${toHex(this.watchingWhat.round)} ${toHex(this.watchingWhat.entry)}`, this.batchAnswerMs);
             if (/^watching /.test(said)) this.rewatched++;
             else this.error = `the subscription did not come back: ${said}`;
           }
@@ -34450,6 +34470,8 @@ class Client {
           this.resumedAt = r.nextTick;
           this.backoff = 0;
           this.state = 'ready';
+          // and the home seat is fed what the peers carried while it was gone (kanban #4262), not only at the next batch
+          try { if (this.homeHolds < this.published.length) await this.#homeCatchUp(); } catch { /* the next batch asks again */ }
           return r;
         } catch (e) {
           this.error = String(e.message || e);
@@ -34546,8 +34568,12 @@ class Client {
     // `readReceipt` counts the signer and moves the head only when the mark is
     // LIVE, so the next checkpoint names this one exactly when enough of the
     // committee holds it - on the Daily's 2-of-2, both.
+    // A MARK'S ANSWERS EACH WITHIN ITS DEADLINE (kanban #4150, audit #4138): a home seat that keeps its /play socket open and stops answering
+    // held the first mark after its silence for good - the receipts of the six honest peers were never read, `marking` stayed set, every later
+    // mark was skipped and finish() never sent the final mark. A silent node's answer is now a refusal by name after batchAnswerMs (home) or
+    // peerAnswerMs (a peer), as a batch's is, and the peers' receipts carry the mark.
     const [answer, ...theirs] = await Promise.all([
-      this.send(built.bytes), ...to.map((b) => this.sendPeer(b, built.bytes))]);
+      this.#sendWithin(built.bytes, this.batchAnswerMs), ...to.map((b) => this.sendPeer(b, built.bytes, this.peerAnswerMs))]);
     // A PEER THAT NEVER GOT IT IS `unreached`, NOT `refused` - see CLOSED.
     const refused = [];
     const unreached = [];
@@ -35226,7 +35252,23 @@ class Client {
     // Measured before: a home seat appended 120 forged ticks to its own store and refused the player's next batch; this
     // resume signed the forgery and fed it to the honest peer, which stored it as the player's, and the player's real
     // inputs went on 120 ticks late. Nothing served is signed here - ever.
-    const frames = await this.#ownFrames(t, entry, roundId, entryId);
+    // A HOME SEAT THAT SERVES A BATCH THIS CLIENT NEVER SIGNED, WHILE THIS TAB HOLDS ITS OWN CHAIN, IS THAT SEAT'S FAULT ALONE (kanban #4202,
+    // audit #4138; the #3002 rule for #homeForged): one forged batch and a dropped socket ended the honest run at the reconnect. With
+    // `published` held here, the seat is named on `homeFault`, nothing it served is taken, nothing rewinds, and the peers carry the run.
+    let frames;
+    try { frames = await this.#ownFrames(t, entry, roundId, entryId, { end: !this.published.length }); }
+    catch (e) {
+      if (!(e && e.nodeFault && this.published.length && this.homeFault)) throw e;
+      let same = 0;
+      while (same < Math.min(t.batches.length, this.published.length)
+        && toHex(batchId(t.batches[same])) === toHex(splitSignedBatch(this.published[same].bytes).id)) same++;
+      this.homeHolds = Math.min(this.homeHolds, same);
+      const { adopted, receipts, headWithheld } = await this.carriedHead({ roundId, entryId });
+      if (adopted) this.head = adopted;
+      const kept = headWithheld ? this.head : adopted;
+      return { ticks: ok.ticks, batches: t.batches.length, nextTick: this.nextTick, batchHead: this.batchHead, head: this.head, receipts,
+        homeFault: this.homeFault, live: kept !== null, witnessed: kept ? this.witnessed(kept) : 0, transcript: t };
+    }
     // AND IT IS NOT SHORTER THAN WHAT THIS PLAYER ALREADY PUBLISHED (kanban #2410, feedback #014 by Hexbox Tools). Every
     // served batch being the player's is not enough: a home seat that cut its store back to a prefix of the player's own
     // batches served a chain that verifies, the resume rewound nextTick/batchHead to it and the client signed a second
@@ -35241,7 +35283,15 @@ class Client {
     // A served chain that is a prefix of `published` and holds at least what that seat took is kept as it is: nothing rewinds, the chain
     // goes on from `published`, and #homeCatchUp feeds the seat the rest. A fork, or less than the seat itself took, is still its fault.
     const carried = this.#notBehindPublished(t);
-    if (!carried) await this.#notBehindPeers(t, entry, roundId, entryId);
+    let homeCount = null;
+    if (!carried) {
+      const longer = await this.#notBehindPeers(t, entry, roundId, entryId);
+      // A PEER'S LONGER CHAIN THAT EXTENDS THE HOME SEAT'S IS THE PLAYER'S RUN (kanban #4202, audit #4138, q91-2b): after a reload `published`
+      // is empty, and the designed #2515/#3215 state - the home seat refused a batch, the peers carried it - was read as the home seat's
+      // fault and ended the run. A peer chain every batch of which verifies under this entry's session key, with the home chain a prefix
+      // of it, is taken as this client's own (its frames as the player signed them); the home seat is fed the rest (#homeCatchUp).
+      if (longer) { homeCount = t.batches.length; t = longer.t; frames = longer.frames; }
+    }
 
     const before = this.nextTick;
     const last = t.batches[t.batches.length - 1];
@@ -35273,7 +35323,7 @@ class Client {
       const b = t.batches[i];
       this.published.push({ bytes: frames[i], through: batchTicks(b).at(-1) + 1 });
     }
-    this.homeHolds = t.batches.length;
+    this.homeHolds = homeCount === null ? t.batches.length : homeCount;
 
     // AND THE COUNT OF WHAT THIS CLIENT HAS ACCEPTED IS RECONCILED WITH IT.
     //
@@ -35398,11 +35448,27 @@ class Client {
         if (sigs.length < (k + 1) * W) return null;
         const sig = sigs.slice(k * W, (k + 1) * W);
         if (!sig.some((x) => x !== 0) || !(await this.verifySession(sig, batchId(pt.batches[k]), entry.sessionPubkey))) return null;
-        return { base, batches: pt.batches.length };
+        // kanban #4202: adoptable when the home chain is a prefix of it and every batch of it verifies under the session key
+        let frames = null;
+        const prefix = t.batches.every((b, i) => toHex(batchId(b)) === toHex(batchId(pt.batches[i])));
+        if (prefix) {
+          frames = [];
+          for (let i = 0; i < pt.batches.length; i++) {
+            const si = sigs.slice(i * W, (i + 1) * W);
+            if (!si.some((x) => x !== 0) || !(await this.verifySession(si, batchId(pt.batches[i]), entry.sessionPubkey))) { frames = null; break; }
+            frames.push(joinSignedBatch(encodeInputBatch(pt.batches[i]), si));
+          }
+        }
+        return { base, batches: pt.batches.length, t: pt, frames };
       } catch { return null; }
     }));
+    const adoptable = shown.find((x) => x && x.frames);
+    if (adoptable) {
+      for (let i = 0; i < adoptable.t.batches.length; i++) this.signedFrames.set(toHex(batchId(adoptable.t.batches[i])), adoptable.frames[i]);
+      return adoptable;
+    }
     const longer = shown.find(Boolean);
-    if (!longer) return;
+    if (!longer) return null;
     this.#servedBehind(t, `the node at ${this.base} serves ${n} batches for this entry, shorter than the ${longer.batches} `
       + `this player signed that the committee node at ${longer.base} holds - this client does not rewind and sign again `
       + 'on an older head, and that node is not trusted with this run');
@@ -35890,7 +35956,15 @@ class Client {
     // head, the node refused it, and the run ended at tick 180 with ticks stored
     // that the client never counted.
     if (this.recovering) return this.recovering;
-    if (this.reconnecting) return this.reconnecting;
+    // ONE HOME SEAT DOES NOT GATE PUBLISHING, A CLOSED SOCKET EITHER (kanban #4262, audit #4138; #2515/#3036/#3167/#3172 covered a refusal
+    // or silence on an OPEN socket): a home seat that closed the /play socket and refused every upgrade - or took the new socket and never
+    // answered the re-sent watch - held every later tick from every seat: drain() sent nothing while there was no socket or a reconnect was
+    // in flight, and the honest peers kept the run as stopped at the tick that seat chose. With peers, the held words go out now as signed
+    // batches: the home seat's answer ('there is no socket', or silence past batchAnswerMs) is a refusal, the peers carry the batch (#2515),
+    // and #homeCatchUp feeds the home seat once it answers again. Without peers this client waits for its one seat, as before.
+    const homeDown = !this.sock || this.sock.readyState !== 1;
+    // while a reconnect has a socket open it is resuming (re-reading nextTick): nothing goes out then; between its tries there is no socket
+    if (this.reconnecting && (!homeDown || !this.peers.length)) return this.reconnecting;
 
     // AND NOTHING GOES OUT WHILE THERE IS NO SOCKET. Without this the words
     // were sliced out of the hold, handed to a `send` that answered `error
@@ -35898,7 +35972,7 @@ class Client {
     // outage, and `held` read up to `chunk` short the whole time because the
     // rows were in a doomed promise rather than in the hold. A status line
     // that under-reports a hold is the one number a stalled player has.
-    if (!this.sock || this.sock.readyState !== 1) return null;
+    if (homeDown && !this.peers.length) return null;
 
     // AND THE NUMBERS MUST AGREE BEFORE ANYTHING LEAVES.
     //
