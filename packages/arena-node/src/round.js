@@ -27,7 +27,8 @@ import { ticksForMs, msForTicks } from '../../arena-protocol/src/tick.js';
 export const MARK_LAG_TICKS = 600;
 import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
 import { worldSecretFits } from '../../arena-protocol/src/seed.js';
-import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunOf, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612
+import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunRuleHashFor, copiedRunOf, copiedRunByReceipt, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612, #4093
+import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #4093: the one 1.9.31 cut-over height (ruling #4355 VERSIONS)
 import { encodeTranscript, decodeTranscript, transcriptHash, checkTranscript, GENESIS, flatten } from '../../arena-protocol/src/transcript.js';
 import {
   decodeCheckpoint, checkpointId, NO_PREVIOUS, splitSigned, encodeCheckpoint, joinSigned,
@@ -40,7 +41,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds } from '../../arena-protocol/src/entry-proof.js';
-import { namesNoDraw, mediansPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock } from '../../arena-protocol/src/constants.js';
+import { namesNoDraw, mediansPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -857,7 +858,7 @@ export class Round {
       // so every entry keeps one encoding and a rule a round does not run is never signed for.
       { const governs = copiedRunApplies(asks, game.ok ? [...game.plugin.sharedWorld] : []);
         const named = contract.copiedRunRule instanceof Uint8Array;
-        if (governs && !(named && Buffer.from(contract.copiedRunRule).equals(Buffer.from(COPIED_RUN_RULE_HASH))))
+        if (governs && !(named && Buffer.from(contract.copiedRunRule).equals(Buffer.from(copiedRunRuleHashFor(asks)))))
           throw new Error(`that round is a shared world at protocol ${asks.protocolVersion}: its entry names the copied-run rule (§13D) by its hash, and that one ${named ? 'names another' : 'names none'}`);
         if (!governs && named) throw new Error('that entry names the copied-run rule (§13D), and its round does not run it: only a shared-world round of protocol 39 or later does'); }
       // THE PICK (§0A.7a): an entry into an attested round backs one of its game's outcomes, by index; an entry
@@ -1985,6 +1986,26 @@ export class Round {
     };
     const mine = runOfEntry(me, canonical);
     if (!mine) return null;
+    // §13D AS AMENDED (kanban #4093, ruling #4355 part 2): a round at or above the 1.9.31 cut-over height (its census height, the #3903 one) is
+    // judged by when this seat receipted each run's matched span, every other entry compared, earlier and later joiners alike; below it as before
+    // 2.0 (ruling #4355 VERSIONS): a round of version 40 or later always, one of 39 at or above the 1.9.31 cut-over height
+    if (Number(contract.protocolVersion) >= TWO_ZERO_VERSION || priceFrontJudged(contract)) {
+      const all = [];
+      for (const e of entries) {
+        if (toHex(e.entryId) === toHex(entryIdBytes) || e.entry.joinTick === me.entry.joinTick) continue;
+        const run = runOfEntry(e, null);
+        if (run) all.push({ entryId: toHex(e.entryId), run });
+      }
+      const mark = this.db.prepare('SELECT received_ms FROM checkpoints WHERE round_id = ? AND entry_id = ? AND tick > ? ORDER BY tick ASC LIMIT 1');
+      const receivedTick = (eidHex, run, k) => {
+        const abs = run.joinTick + run.changes[k - 1][0];
+        const r = mark.get(Buffer.from(roundIdBytes), Buffer.from(eidHex, 'hex'), abs);
+        if (!r || r.received_ms === null || r.received_ms === undefined) return null;
+        const since = BigInt(Math.floor(Number(r.received_ms))) - BigInt(contract.startTimeMs);
+        return since < 0n ? 0 : Number(ticksForMs(since).ticks);
+      };
+      return copiedRunByReceipt({ entryId: toHex(entryIdBytes), run: mine }, all, receivedTick);
+    }
     const others = [];
     for (const e of entries) {
       if (toHex(e.entryId) === toHex(entryIdBytes) || !(e.entry.joinTick < me.entry.joinTick)) continue;

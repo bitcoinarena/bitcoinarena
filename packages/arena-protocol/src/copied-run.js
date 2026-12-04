@@ -20,7 +20,7 @@
 // entry into such a round names this rule's hash, so its player accepted it before staking.
 //
 // Pure: no store, no core, no clock. Every seat of a committee runs this over the canonical transcripts it holds (§13C).
-import { COPIED_RUN_VERSION } from './constants.js';
+import { COPIED_RUN_VERSION, TWO_ZERO_VERSION } from './constants.js';
 import { worldIsShared } from './seed.js';
 import { ruleHash } from './rules.js';
 
@@ -34,6 +34,20 @@ export const COPIED_RUN_RULE_TEXT = 'ARENA rule copied-run v2 (§13D, kanban #36
   + 'earlier tick forfeits (FORFEIT, score 0, its stake as §13B). Equal join ticks: neither forfeits. The earlier entry is never touched.';
 /** The hash an entry into a round under §13D names (contracts.js `copiedRunRule`). */
 export const COPIED_RUN_RULE_HASH = ruleHash(COPIED_RUN_RULE_TEXT);
+/**
+ * §13D AS AMENDED (kanban #4093, spec ruling #4355, 2026-12-04): from version 40 (TWO_ZERO_VERSION) an entry binds the amended text's own hash.
+ * A round of 39 keeps the hash above; at or above the 1.9.31 cut-over height its runs are judged by the amended rule all the same.
+ */
+export const COPIED_RUN_RULE_TEXT_40 = 'ARENA rule copied-run v3 (§13D as amended by kanban #4355, RULED 2026-12-04): in a shared-world round each '
+  + 'entry\'s inputs are reduced to their change list, (tick - joinTick, word) for every tick whose five input values differ from the tick '
+  + 'before (the first tick compared with no input; a release is a change). Of two entries whose change lists share a common prefix of at least '
+  + `${COPIED_RUN_MIN_CHANGES} changes (same relative tick, same word, from the first change of both), the one whose matched span this seat `
+  + 'receipted later (the round-clock tick of the first mark covering it) forfeits (FORFEIT, score 0, its stake as §13B), whichever joined first; '
+  + 'equal ticks, a missing mark or equal join ticks: neither forfeits. While the round runs, an entry\'s inputs are served only to its own '
+  + 'session key or a key of the round\'s committee.';
+export const COPIED_RUN_RULE_HASH_40 = ruleHash(COPIED_RUN_RULE_TEXT_40);
+/** The rule hash an entry into this round names: the amended text's from version 40, the first text's at 39. */
+export const copiedRunRuleHashFor = (contract) => (Number(contract && contract.protocolVersion) >= TWO_ZERO_VERSION ? COPIED_RUN_RULE_HASH_40 : COPIED_RUN_RULE_HASH);
 
 /** Whether §13D governs a round: written at COPIED_RUN_VERSION or later AND its config shares one world (its game says which). */
 export function copiedRunApplies(contract, sharedWorld) {
@@ -92,3 +106,25 @@ export function copiedRunOf(run, others) {
   }
   return null;
 }
+
+/**
+ * §13D AS AMENDED (kanban #4093, spec ruling #4355 part 2, comment 12639): "who played it first" is decided by when the matched changes were
+ * CARRIED, and doubt never forfeits. For two entries whose change lists share at least COPIED_RUN_MIN_CHANGES changes, `receivedTick(entryId,
+ * run, k)` answers the round-clock tick at which THIS seat receipted the mark committing to the matched span (the first mark that covers the k-th
+ * change), or null. The later joiner B is the copy when the earlier joiner A's span was receipted before B's; A is the copy when A's was receipted
+ * after B's (A trailed and replayed B); equal ticks, a missing mark or equal join ticks: neither. Answers the entry `run` copies (`{ of, changes,
+ * why }`) or null. `others` are `{ entryId (hex), run }` of every other entry of the round, earlier and later joiners alike.
+ */
+export function copiedRunByReceipt(me, others, receivedTick) {
+  const sorted = [...others].filter((o) => o.run.joinTick !== me.run.joinTick)
+    .sort((x, y) => x.run.joinTick - y.run.joinTick || (x.entryId < y.entryId ? -1 : x.entryId > y.entryId ? 1 : 0));
+  for (const o of sorted) {
+    const k = sharedChanges(o.run, me.run);
+    if (k < COPIED_RUN_MIN_CHANGES) continue;
+    const mine = receivedTick(me.entryId, me.run, k), theirs = receivedTick(o.entryId, o.run, k);
+    if (!Number.isInteger(mine) || !Number.isInteger(theirs) || mine === theirs) continue;   // cannot be ordered at this seat: neither forfeits
+    if (mine > theirs) return { of: o.entryId, changes: k, why: `its first ${k} input changes are ${o.run.joinTick < me.run.joinTick ? 'the earlier' : 'a later'} run's, receipted here ${mine - theirs} ticks after that run's (§13D as amended, #4355)` };
+  }
+  return null;
+}
+
