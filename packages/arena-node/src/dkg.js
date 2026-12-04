@@ -878,8 +878,13 @@ export class Dkg {
       try {
         if (a.status !== 'fulfilled' || !a.value.ok) continue;
         const b = decodeBundle(a.value.text());
-        if (b.from && members.has(b.from)) answered.add(b.from);
         await takeEach(b.messages);
+        // A BUNDLE'S `from` IS NOT SIGNED (kanban #4131, audit #4086): one stranger's push {from: <a member that is down>} made that member
+        // "answered" and the honest proposer put it in Q - and signed it; the live member left out never signed: the key froze. A member takes
+        // part only on a bundle this node asked for (never a push) that carries a message that member signed, of the last attempts (at
+        // attempt 0 none exists yet: the bundle's word, as before)
+        const signedBy = (who) => b.messages.some((m) => m && m.kind !== 'proposal' && toHex(m.signer) === who && m.k >= cur - 2 && messageVerifies(m, verify));
+        if (extra === null && b.from && members.has(b.from) && (cur === 0 || signedBy(b.from))) answered.add(b.from);
         b.dealings.forEach((d, i) => relayed.push({ bytes: d, sig: b.dealSigs[i] }));
       } catch { /* a seat that does not answer is waited for, by name */ }
     }
@@ -932,7 +937,8 @@ export class Dkg {
         }
 
       // (2) THE PROPOSER OF THE CURRENT ATTEMPT PROPOSES, with three ABANDON(cur - 1) (ruling #4083 1: nothing older)
-      if (toHex(proposerOf(S, cur)) === meHex && !mine.proposal.has(cur) && !mine.abandon.has(cur) && !pool.proposals.has(cur)) {
+      // never on a push alone (kanban #4131): its bundle is not this node's view of who takes part - the regular run proposes
+      if (extra === null && toHex(proposerOf(S, cur)) === meHex && !mine.proposal.has(cur) && !mine.abandon.has(cur) && !pool.proposals.has(cur)) {
         const need = abandonsNeeded(n, t);
         let proof = [];
         if (cur > 0) {
