@@ -151,6 +151,16 @@ export const BIG_DIGITS_MAX = 256;
  *  answer a few kB; past this budget the answer is refused, and the hex is read natively (Buffer), never pair by pair. */
 export const U8_BYTES_MAX = 256 * 1024;
 const HEX = /^(?:[0-9a-fA-F]{2})*$/;
+/** THE LONGEST DECIDE ANSWER, in characters (kanban #4140, audit #4138): a verdict per key asked ({ key: 'WIN' | 'DRAW' | 'LOSS' }), for 16
+ *  players under 2 kB. revive() runs JSON.parse's reviver once per value in the seat's own thread, so a decide answer padded with 2 M values
+ *  inside ANSWER_MAX held it ~1 s at every close of the game's rounds. A longer decide answer is refused before it is parsed. */
+export const DECIDE_ANSWER_MAX = 16 * 1024;
+const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX };
+const reviveFor = (op, s) => {
+  const max = ANSWER_MAX_OF[op];
+  if (max !== undefined && typeof s === 'string' && s.length > max) throw new Error(`the core answered ${op} with ${s.length} characters, and a ${op} answer has at most ${max}`);
+  return revive(s);
+};
 /** Reads back a driver answer: tagged bigints and bytes restored. */
 const revive = (s) => {
   let u8Bytes = 0; // kanban #3841: $u8 bytes revived so far in THIS answer
@@ -447,7 +457,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
       try {
         if (!oneThread && kept.ended()) kept = startThread({ files, entry }, opts);
         last = kept;
-        return revive(kept.call(op, input, within));
+        return reviveFor(op, kept.call(op, input, within));
       }
       catch (e) { if (!oneThread && !cut && /did not stop within \d+ ms/.test(String(e && e.message))) keptMisses++; throw e; }
       finally {
@@ -456,7 +466,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
       }
     }
     const key = PURE.has(op) ? `${op}\0${plain(input)}` : null;
-    if (key !== null && memo.has(key)) return revive(memo.get(key));
+    if (key !== null && memo.has(key)) return reviveFor(op, memo.get(key));
     // A CALL'S OWN THREAD THAT DIES FAILS THAT CALL ALONE (kanban #2008, #1539): its heap limit, its deadline, the backstop
     // or its load. The thread is ended - what it held goes with it - but this core's `ended` and the kept thread are not
     // touched. A heap death is set by the input (every seat that runs it dies), so ending the core here made every later
@@ -468,7 +478,7 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
     try { json = one.call(op, input, within); }
     finally { if (!one.ended()) one.end('answered'); }
     if (key !== null) { if (memo.size >= PURE_MAX) memo.clear(); memo.set(key, json); }
-    return revive(json);
+    return reviveFor(op, json);
   };
   // kanban #3556 (RCE audit #3552): THE SAME CALL, ITS THREAD'S LOAD AND ANSWER WAITED FOR WITHOUT BLOCKING THIS THREAD (Atomics.waitAsync):
   // what the seat's own thread asks while it serves - decide at a head-to-head close, a run length at POST /round. A core that spins on
@@ -480,14 +490,14 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
     op = String(op);
     if (oneThread || KEPT.has(op)) return call(op, input, within);
     const key = PURE.has(op) ? `${op}\0${plain(input)}` : null;
-    if (key !== null && memo.has(key)) return revive(memo.get(key));
+    if (key !== null && memo.has(key)) return reviveFor(op, memo.get(key));
     const one = await startThreadAsync({ files, entry }, opts);
     last = one;
     let json;
     try { json = await one.callAsync(op, input, within); }
     finally { if (!one.ended()) await one.endAsync('answered'); }
     if (key !== null) { if (memo.size >= PURE_MAX) memo.clear(); memo.set(key, json); }
-    return revive(json);
+    return reviveFor(op, json);
   };
   // the core's meta from the thread just loaded, before it was asked anything: what a thread of its own would answer
   let meta;

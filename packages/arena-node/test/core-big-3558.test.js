@@ -14,7 +14,7 @@ test('#3558: a decide answering a $big of 4 MB of digits is refused, not parsed 
   const box = load(`export const DECIDE = { name: 'big', decide(moves) { return { a: { outcome: 'WIN', score: { $big: '9'.repeat(4000000) } } }; } };`);
   try {
     const t0 = performance.now();
-    assert.throws(() => box.call('decide', { moves: [], config: {} }), /\$big|digits/);
+    assert.throws(() => box.call('decide', { moves: [], config: {} }), /\$big|digits|a decide answer has at most/);
     const ms = performance.now() - t0;
     console.log(`#3558 a 4 MB $big answer refused in ${ms.toFixed(0)} ms`);
   } finally { box.end(); }
