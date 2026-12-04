@@ -5,8 +5,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { findLock } from '../src/page-lock.js';
+import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
+import { toHex as hexOf } from '../../arena-protocol/src/hash.js';
+// since #4209 (f5f6f0f57) the page keeps only locks that refund to its own player (a 32-byte key, refundKeyOf): the fixture names it
+const REFUND = hexOf(refundKeyOf(new Uint8Array(32).fill(2)));
 
-const fields = (b) => ({ paymentImage: { kind: 'hash', bytes: '11'.repeat(32) }, amountMsat: '1000', claimPk: '02' + b.repeat(32), refundPk: '02' + '33'.repeat(32), expiration: 100 });
+const fields = (b) => ({ paymentImage: { kind: 'hash', bytes: '11'.repeat(32) }, amountMsat: '1000', claimPk: '02' + b.repeat(32), refundPk: REFUND, expiration: 100 });
 const real = { outpoint: `${'ab'.repeat(32)}:0`, entryId: 'cd'.repeat(32), fields: fields('22') };
 const fake = (n) => ({ outpoint: `${(n + 1).toString(16).padStart(64, '0')}:0`, entryId: (n + 1).toString(16).padStart(64, '0'), fields: fields('44') });
 
@@ -21,7 +25,7 @@ test('one seat under 64 fragment spellings of its URL does not push the honest s
     return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
   };
   const spellings = Array.from({ length: 64 }, (_, i) => `http://evil#${i}`);
-  const got = await findLock({ roundId, playerPubkey: new Uint8Array(33).fill(2), nodes: [...spellings, 'http://a', 'http://b'], fetcher });
+  const got = await findLock({ roundId, playerPubkey: new Uint8Array(32).fill(2), nodes: [...spellings, 'http://a', 'http://b'], fetcher });
   assert.deepEqual([...hosts], ['evil'], 'all 64 spellings are one seat');
   const has = got.some((l) => Buffer.from(l.outpoint.txid).toString('hex') === 'ab'.repeat(32));
   assert.ok(has, `the real lock both honest seats name is gone; ${got.length} locks kept, all one seat's`);
