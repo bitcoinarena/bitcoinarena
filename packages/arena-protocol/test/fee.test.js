@@ -450,7 +450,9 @@ test('2026.0.20: under peg-in pressure the gateways\' part follows weights.gatew
 test('§23A.9 P3: one gateway seat takes the whole gateway third; an unearned seat\'s goes to the other; none seated - the guardians\'', () => {
   const g = [b32(0x51), b32(0x52), b32(0x53)], a = b32(0x51), b = b32(0x52);   // both seats guardians, as every seat is
   // three stakes that leave a remainder at every floor: the fee, its thirds, the gateway third, the gateway seats' halves
-  const ragged = [player(0xa1, 'DELIVERED', 100003n), player(0xa2, 'FAILED', 123457n), player(0xa3, 'FAILED', 98761n)];
+  // since #2825 the fee is the sum of each entry's floored fee: 98781 (was 98761) keeps it 16,111 msat - odd, not a multiple of 3 - as the
+  // one floor over the whole volume made it
+  const ragged = [player(0xa1, 'DELIVERED', 100003n), player(0xa2, 'FAILED', 123457n), player(0xa3, 'FAILED', 98781n)];
   const sum = (t, pool) => [...t.signerNodes].filter(([k]) => k.startsWith(`${pool}:`)).reduce((s, [, v]) => s + v, 0n);
   const owed = (t, pool, k) => t.signerNodes.get(`${pool}:${toHex(k)}`) || 0n;
   for (const v of [15, 16, 20]) {
@@ -498,7 +500,9 @@ test('§23A.9 P3: one gateway seat takes the whole gateway third; an unearned se
 // settlement), and a seated gateway and a liquidity provider are paid nothing. Kept byte for byte for those versions; 22 below.
 test('§23A.9 P3 below protocol 22: with no eligible guardian the round keeps the two-pool table and the gateway seats get nothing', () => {
   const a = b32(0x51), b = b32(0x52);
-  const ragged = [player(0xa1, 'DELIVERED', 100003n), player(0xa2, 'FAILED', 123457n), player(0xa3, 'FAILED', 98761n)];
+  // since #2825 the fee is the sum of each entry's floored fee: 98781 (was 98761) keeps it 16,111 msat - odd, not a multiple of 3 - as the
+  // one floor over the whole volume made it
+  const ragged = [player(0xa1, 'DELIVERED', 100003n), player(0xa2, 'FAILED', 123457n), player(0xa3, 'FAILED', 98781n)];
   for (const v of [15, 16, 20]) {
     for (const [why, guardian] of [['no guardian named', []], ['guardians named, none eligible', [b32(0x53), b32(0x54)]]]) {
       const t = nodeFeeTable({ contract: { ...contract, protocolVersion: v }, entries: ragged,

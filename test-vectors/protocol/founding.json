@@ -13,6 +13,7 @@
    "txid": "4141414141414141414141414141414141414141414141414141414141414141",
    "vout": 0,
    "bondSats": "50000",
+   "operator": "op1",
    "advert": {
     "operatorId": "op1",
     "guardianCapable": true,
@@ -28,6 +29,7 @@
    "txid": "4242424242424242424242424242424242424242424242424242424242424242",
    "vout": 0,
    "bondSats": "60000",
+   "operator": "op2",
    "advert": {
     "operatorId": "op2",
     "guardianCapable": true,
@@ -43,6 +45,7 @@
    "txid": "4343434343434343434343434343434343434343434343434343434343434343",
    "vout": 0,
    "bondSats": "86667",
+   "operator": "op3",
    "advert": {
     "operatorId": "op3",
     "guardianCapable": true,
@@ -58,6 +61,7 @@
    "txid": "4444444444444444444444444444444444444444444444444444444444444444",
    "vout": 0,
    "bondSats": "86666",
+   "operator": "op4",
    "advert": {
     "operatorId": "op4",
     "guardianCapable": true,
@@ -73,6 +77,7 @@
    "txid": "4545454545454545454545454545454545454545454545454545454545454545",
    "vout": 0,
    "bondSats": "200000",
+   "operator": "op5",
    "advert": {
     "operatorId": "op5",
     "guardianCapable": true,
@@ -88,6 +93,7 @@
    "txid": "4646464646464646464646464646464646464646464646464646464646464646",
    "vout": 0,
    "bondSats": "50000",
+   "operator": "op6",
    "advert": {
     "operatorId": "op6",
     "guardianCapable": true,
@@ -103,6 +109,7 @@
    "txid": "4747474747474747474747474747474747474747474747474747474747474747",
    "vout": 0,
    "bondSats": "90000",
+   "operator": "op7",
    "advert": {
     "operatorId": "op7",
     "guardianCapable": true,
@@ -118,6 +125,7 @@
    "txid": "4848484848484848484848484848484848484848484848484848484848484848",
    "vout": 0,
    "bondSats": "55000",
+   "operator": "op8",
    "advert": {
     "operatorId": "op8",
     "guardianCapable": true,
@@ -133,6 +141,7 @@
    "txid": "4949494949494949494949494949494949494949494949494949494949494949",
    "vout": 0,
    "bondSats": "50000",
+   "operator": "op9",
    "advert": {
     "operatorId": "op9",
     "guardianCapable": true,
@@ -148,6 +157,7 @@
    "txid": "4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a",
    "vout": 0,
    "bondSats": "120000",
+   "operator": "op10",
    "advert": {
     "operatorId": "op10",
     "guardianCapable": true,
@@ -163,6 +173,7 @@
    "txid": "4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b",
    "vout": 0,
    "bondSats": "70000",
+   "operator": "op11",
    "advert": {
     "operatorId": "op11",
     "guardianCapable": true,
@@ -177,6 +188,7 @@
    "txid": "4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c",
    "vout": 0,
    "bondSats": "50000",
+   "operator": "op12",
    "advert": {
     "operatorId": "op12",
     "guardianCapable": true,
@@ -191,6 +203,7 @@
    "txid": "5454545454545454545454545454545454545454545454545454545454545454",
    "vout": 0,
    "bondSats": "40000",
+   "operator": "op2",
    "advert": {
     "operatorId": "op2",
     "guardianCapable": true,
@@ -206,6 +219,7 @@
    "txid": "5555555555555555555555555555555555555555555555555555555555555555",
    "vout": 0,
    "bondSats": "900000",
+   "operator": "lazy",
    "advert": {
     "operatorId": "lazy",
     "guardianCapable": false,
@@ -221,6 +235,7 @@
    "txid": "5656565656565656565656565656565656565656565656565656565656565656",
    "vout": 0,
    "bondSats": "10000",
+   "operator": "small",
    "advert": {
     "operatorId": "small",
     "guardianCapable": true,
@@ -236,6 +251,7 @@
    "txid": "5757575757575757575757575757575757575757575757575757575757575757",
    "vout": 0,
    "bondSats": "500000",
+   "operator": "busy",
    "advert": {
     "operatorId": "busy",
     "guardianCapable": true,
@@ -343,6 +359,7 @@
      "txid": "7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f",
      "vout": 0,
      "bondSats": "1",
+     "operator": "op4",
      "advert": {
       "operatorId": "op4",
       "guardianCapable": true,
