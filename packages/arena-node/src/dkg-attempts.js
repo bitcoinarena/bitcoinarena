@@ -64,13 +64,40 @@ const okK = (k) => Number.isInteger(k) && k >= 0 && k < 0x7fffffff;
 /** The members a proposal's abandons must come from to prove an attempt dead: |S| - t + 1 (ruling: three of 7 at t = 5; |S| - 4). */
 export const abandonsNeeded = (n, t) => n - t + 1;
 
+// kanban #4083 (ruling #4083 comment 12582): how many attempts back a seat abandons on its own and its GET /dkg-attempts serves - the
+// next proposal's proof is ABANDON(k - 1); two more cover a peer whose clock is a window or two behind. An older ABANDON is signed when a
+// peer asks for it (?abandon=j): the proof a seat that signed j needs before it signs again (rule 2).
+export const ATTEMPTS_KEPT_BACK = 3;
+
 /**
- * THE LAST ATTEMPT A PROPOSAL CAN STILL BE CARRIED FOR (kanban #4082): attempt k's proposal carries |S| - t + 1 ABANDONs of every earlier
- * attempt, and a peer reads at most 4,096 of them in one proposal (decodeAttemptMessage) and 1 MB in one push (answerProposal). Past
- * 3,072 of them - attempt 1,024 at three a window - no proposal could ever be read, so a seat makes no attempt there: live, epochs ran
- * to attempt 1,721, every one of them signing an ABANDON each window and serving them all, with no key possible.
+ * THE ATTEMPT WINDOWS (ruling #4083): 20 s for the first 16 attempts, then doubled with every further 16 (40 s, 80 s, ...) up to 10 minutes,
+ * and there they stay - a stuck key does not churn for hours, and there is no cap by count. `base` the first window (20 s; a test's own).
  */
-export const attemptsMost = (n, t) => Math.floor(3072 / Math.max(1, abandonsNeeded(n, t)));
+export const ATTEMPTS_PER_STEP = 16;
+export const ATTEMPT_WINDOW_MOST_MS = 600000;
+export const attemptWindowMs = (k, base = DKG_ATTEMPT_WINDOW_MS) =>
+  Math.min(base * 2 ** Math.min(30, Math.floor(k / ATTEMPTS_PER_STEP)), Math.max(base, ATTEMPT_WINDOW_MOST_MS));
+/** When attempt k starts, ms after D. */
+export function attemptStartMs(k, base = DKG_ATTEMPT_WINDOW_MS) {
+  let at = 0;
+  for (let b = 0; b * ATTEMPTS_PER_STEP < k; b++) {
+    const w = attemptWindowMs(b * ATTEMPTS_PER_STEP, base);
+    const n = Math.min(ATTEMPTS_PER_STEP, k - b * ATTEMPTS_PER_STEP);
+    if (w >= Math.max(base, ATTEMPT_WINDOW_MOST_MS)) return at + (k - b * ATTEMPTS_PER_STEP) * w;
+    at += n * w;
+  }
+  return at;
+}
+/** The attempt whose window holds `elapsed` ms after D (elapsed >= 0). */
+export function attemptAt(elapsed, base = DKG_ATTEMPT_WINDOW_MS) {
+  let at = 0;
+  for (let b = 0; ; b++) {
+    const w = attemptWindowMs(b * ATTEMPTS_PER_STEP, base);
+    if (w >= Math.max(base, ATTEMPT_WINDOW_MOST_MS)) return b * ATTEMPTS_PER_STEP + Math.floor((elapsed - at) / w);
+    if (elapsed < at + ATTEMPTS_PER_STEP * w) return b * ATTEMPTS_PER_STEP + Math.floor((elapsed - at) / w);
+    at += ATTEMPTS_PER_STEP * w;
+  }
+}
 
 /** The proposer of attempt k: the seated member of rank k mod |S| (S in its sorted, committee order). */
 export const proposerOf = (S, k) => S[k % S.length];
@@ -159,9 +186,11 @@ export function messageVerifies(m, verify) {
 }
 
 /**
- * WHETHER A PROPOSAL IS ONE A SEAT MAY ANSWER (ruling 2 + 3): by the proposer of its attempt, signed by it, Q of at least t distinct
- * seated members, and - for attempt k > 0 - for EVERY earlier attempt j, |S| - t + 1 ABANDON(j) of distinct seated members, each signed.
- * Every earlier attempt, not only k - 1: a proposal that skipped a live attempt would let two attempts reach t.
+ * WHETHER A PROPOSAL IS ONE A SEAT MAY ANSWER (ruling #4055 2 + 3 as ruled again on #4083, comment 12582): by the proposer of its attempt,
+ * signed by it, Q of at least t distinct seated members, and - for attempt k > 0 - exactly |S| - t + 1 ABANDON(k - 1) of distinct seated
+ * members, each signed: "a proposal for attempt k carries three ABANDON(k-1) of distinct seats - nothing older". (#4056 asked for those of
+ * every earlier attempt: 3k signatures, unreadable past attempt ~1,365 - live, attempts ran to 1,721.) What keeps two attempts from both
+ * reaching t is the signer's own check (rule 2, dkg.js): it signs attempt k only holding three ABANDONs of the last attempt it signed.
  * `S` the committee in its sorted order (Uint8Array keys), `t` the threshold. Answers { ok, why }.
  */
 export function proposalValid(p, { epochId, S, t, verify }) {
@@ -169,32 +198,40 @@ export function proposalValid(p, { epochId, S, t, verify }) {
   if (toHex(p.epochId) !== toHex(epochId)) return { ok: false, why: 'a proposal of another epoch' };
   const members = new Set(S.map(toHex));
   if (toHex(p.proposer) !== toHex(proposerOf(S, p.k))) return { ok: false, why: `attempt ${p.k} is not this proposer's (rank ${p.k} mod ${S.length})` };
+  const need = abandonsNeeded(S.length, t);
+  // the proof is exactly what it needs, checked before any signature: a proposal padded with ABANDONs would only cost every seat a check each
+  const proof = p.k === 0 ? 0 : need;
+  if (p.abandons.length > proof) return { ok: false, why: `attempt ${p.k} carries ${p.abandons.length} ABANDONs and its proof is ${proof}` };
+  if (p.abandons.some((a) => a.k !== p.k - 1)) return { ok: false, why: `attempt ${p.k}'s proof is ABANDON(${p.k - 1}) only` };
   if (!messageVerifies(p, verify)) return { ok: false, why: 'the proposal does not verify under its proposer\'s key' };
   const dealers = p.q.map((h) => toHex(h.dealer));
   if (new Set(dealers).size !== dealers.length || dealers.some((d) => !members.has(d))) return { ok: false, why: 'Q names a dealer twice or one outside the committee' };
   if (dealers.length < t) return { ok: false, why: `Q has ${dealers.length} members and the key needs ${t}` };
   if (!is(p.claimPk, 33)) return { ok: false, why: 'no claim key' };
-  const need = abandonsNeeded(S.length, t);
-  // the proof is exactly what it needs: a proposal padded with ABANDONs would only cost every seat a signature check each
-  if (p.abandons.length > need * p.k) return { ok: false, why: `attempt ${p.k} carries ${p.abandons.length} ABANDONs and its proof is ${need * p.k}` };
-  for (let j = 0; j < p.k; j++) {
-    const by = new Set();
-    for (const a of p.abandons) {
-      if (a.k !== j || !members.has(toHex(a.signer))) continue;
-      if (messageVerifies({ kind: 'abandon', epochId, k: j, signer: a.signer, sig: a.sig }, verify)) by.add(toHex(a.signer));
-    }
-    if (by.size < need) return { ok: false, why: `attempt ${p.k} carries ${by.size} ABANDON(${j}) and needs ${need}: attempt ${j} is not dead by proof` };
+  if (p.k > 0) {
+    const by = abandonedBy(p.abandons, { epochId, k: p.k - 1, members, verify });
+    if (by.size < need) return { ok: false, why: `attempt ${p.k} carries ${by.size} ABANDON(${p.k - 1}) and needs ${need}: attempt ${p.k - 1} is not dead by proof` };
   }
   return { ok: true };
+}
+
+/** The distinct members (hex) whose ABANDON(k) among `abandons` ({ signer, sig } or messages) verifies. */
+export function abandonedBy(abandons, { epochId, k, members, verify }) {
+  const by = new Set();
+  for (const a of abandons) {
+    const who = toHex(a.signer);
+    if ((a.k !== undefined && a.k !== k) || !members.has(who) || by.has(who)) continue;
+    if (messageVerifies({ kind: 'abandon', epochId, k, signer: a.signer, sig: a.sig }, verify)) by.add(who);
+  }
+  return by;
 }
 
 /**
  * AN EQUIVOCATION OF THE ATTEMPTS (ruling 3), from two signed messages of one seat for one epoch:
  *  - ABANDON(k) and SIGN(k): it said it would not sign attempt k, and did;
  *  - SIGN(k) twice over two proposals of the same attempt;
- *  - SIGN(k) and SIGN(k') with k < k' where the proposal it signed for k' (`proposal`, the one whose digest its SIGN names) does not
- *    carry the ABANDONs that prove every attempt before k' dead - it moved on without proof. Without that proposal nothing is proven
- *    (a seat that signed k and k' with the proofs did nothing wrong, and two keys alone prove nothing - ruling 6).
+ *  - SIGN(k) and SIGN(k') with k < k' are NO proof (kanban #4083): a seat moves on holding three ABANDON(k) of its own last attempt
+ *    (ruling #4083 2), which no proposal carries - so two attempts signed prove nothing, as two keys prove nothing (ruling #4055 6).
  * Answers { ok: true, signer, k, how } or { ok: false, why }.
  */
 export function attemptEquivocation(x, y, { S, t, verify, proposal = null } = {}) {
@@ -211,10 +248,5 @@ export function attemptEquivocation(x, y, { S, t, verify, proposal = null } = {}
     return { ok: true, signer, k: x.k, how: `signed two proposals of attempt ${x.k}` };
   }
   const [lo, hi] = x.k < y.k ? [x, y] : [y, x];
-  if (!proposal) return { ok: false, why: `two attempts signed (${lo.k}, ${hi.k}): proven only with the proposal of attempt ${hi.k} it signed` };
-  if (toHex(proposalDigest(proposal)) !== toHex(hi.proposal) || proposal.k !== hi.k)
-    return { ok: false, why: 'that is not the proposal its SIGN names' };
-  const valid = proposalValid(proposal, { epochId: x.epochId, S, t, verify });
-  if (valid.ok) return { ok: false, why: `attempt ${hi.k}'s proposal proves attempt ${lo.k} dead: no equivocation` };
-  return { ok: true, signer, k: hi.k, how: `signed attempt ${hi.k} after attempt ${lo.k} without the proof (${valid.why})` };
+  return { ok: false, why: `two attempts signed (${lo.k}, ${hi.k}): no equivocation proof - moving on needs three ABANDON(${lo.k}), held by the signer (kanban #4083)` };
 }

@@ -35,7 +35,8 @@ import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import {
   DKG_ATTEMPT_WINDOW_MS, DKG_DEADLINE_AFTER_SEATING_MS, abandonsNeeded, proposerOf, makeAbandon, makeSign, makeProposal,
-  encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies, abandonDigest, attemptsMost,
+  encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies, abandonDigest, abandonedBy,
+  ATTEMPTS_KEPT_BACK, attemptAt, attemptStartMs,
 } from './dkg-attempts.js';
 
 /**
@@ -723,11 +724,11 @@ export class Dkg {
     if (now < D)
       return { ok: false, have: stored.length, of: n, nextInMs: D - now,
         why: `${stored.length} of the committee's ${n} signer nodes have contributed; nothing is signed before the DKG deadline, in ${D - now} ms` };
-    const cur = Math.floor((now - D) / W);
+    // kanban #4083: windows of 20 s for 16 attempts, then doubled every 16 up to 10 min (attemptAt); no cap by count
+    const cur = attemptAt(now - D, W);
     const voidAt = tm.voidAtMs;
-    // kanban #4082: past the round's cut-off (ruling 5) - or past the last attempt a proposal can be carried for - no attempt is made
-    const pastCarry = cur > attemptsMost(n, t);
-    const voided = (Number.isFinite(voidAt) && now >= voidAt) || pastCarry;
+    // kanban #4082: past the round's cut-off (ruling #4055 5) no attempt is made
+    const voided = Number.isFinite(voidAt) && now >= voidAt;
 
     // THIS NODE'S OWN MESSAGES, from disk (a restart signs nothing that contradicts them) - kanban #4082: decoded once per epoch and kept
     // as they are written (every row decoded again on each run was O(k) a run)
@@ -743,8 +744,7 @@ export class Dkg {
     // NOTHING SIGNED AND NO ATTEMPT TO MAKE (kanban #4082): nobody is asked
     if (voided && !mine.sign.size)
       return { ok: false, void: true, have: stored.length, of: n, agreeing: 0,
-        why: pastCarry ? `attempt ${cur} is past the last a proposal can carry (${attemptsMost(n, t)}): no attempt is made and this key does not form`
-          : `no claim key with ${t} signatures by 30 s before the entry close: the round is VOID and takes no stake (no attempt is made after it)` };
+        why: `no claim key with ${t} signatures by 30 s before the entry close: the round is VOID and takes no stake (no attempt is made after it)` };
     // keep one of this node's messages, the refusals checked against what is on disk right before the write
     // (kanban #4067: those two rows asked for by key - reading every row of the epoch before each ABANDON was quadratic in the attempts)
     const keepMine = (m) => {
@@ -792,7 +792,10 @@ export class Dkg {
         await slice();
       }
     };
-    for (const kind of ['proposal', 'seen', 'sign', 'abandon']) await takeEach(mine[kind].values());
+    // kanban #4083: this node's own messages of the last attempts, and its newest SIGN with the proposal it answered - not its whole history
+    const lastMine = mine.sign.size ? Math.max(...mine.sign.keys()) : -1;
+    const ownNow = (m) => m.k >= cur - ATTEMPTS_KEPT_BACK - 1 || m.k === lastMine;
+    for (const kind of ['proposal', 'seen', 'sign', 'abandon']) await takeEach([...mine[kind].values()].filter(ownNow));
     // a proposer's push (answerProposal) is read as the one bundle, and nobody is asked
     const bundles = extra !== null ? [{ status: 'fulfilled', value: { ok: true, text: () => extra } }]
       : await Promise.allSettled(peers.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`)));
@@ -834,22 +837,22 @@ export class Dkg {
 
     let proposedNow = null;
     if (!voided) {
-      // (1) EVERY ATTEMPT WHOSE WINDOW ENDED, NOT SIGNED HERE: ABANDON
-      for (let j = 0; j < cur; j++)
+      // (1) THE LAST ATTEMPTS WHOSE WINDOW ENDED, NOT SIGNED HERE: ABANDON (kanban #4083: the next proposal's proof is ABANDON(cur - 1);
+      // an older one is signed when a peer that signed it asks - GET /dkg-attempts?abandon=j - not one per window missed)
+      for (let j = Math.max(0, cur - ATTEMPTS_KEPT_BACK); j < cur; j++)
         if (!mine.sign.has(j) && !mine.abandon.has(j)) {
           const a = keepMine(makeAbandon({ epochId: epochIdBytes, k: j, signer: me }, signHere));
           if (a) takeMsg(a);
           await slice();
         }
 
-      // (2) THE PROPOSER OF THE CURRENT ATTEMPT PROPOSES, with the proof that every earlier attempt is dead
+      // (2) THE PROPOSER OF THE CURRENT ATTEMPT PROPOSES, with three ABANDON(cur - 1) (ruling #4083 1: nothing older)
       if (toHex(proposerOf(S, cur)) === meHex && !mine.proposal.has(cur) && !mine.abandon.has(cur) && !pool.proposals.has(cur)) {
         const need = abandonsNeeded(n, t);
         let proof = [];
-        for (let j = 0; j < cur && proof; j++) {
-          const by = pool.abandons.get(j);
-          if (!by || by.size < need) proof = null;
-          else proof.push(...[...by.values()].slice(0, need).map((a) => ({ k: j, signer: a.signer, sig: a.sig })));
+        if (cur > 0) {
+          const by = pool.abandons.get(cur - 1);
+          proof = by && by.size >= need ? [...by.values()].slice(0, need).map((a) => ({ k: cur - 1, signer: a.signer, sig: a.sig })) : null;
         }
         const waitLate = late && cur === 0 && decoded.length < n && now < D + this.lateMs;
         // Q: every member whose dealing this node holds and verified - and that takes part (answered its GET /dkg-attempts now): a member
@@ -865,9 +868,26 @@ export class Dkg {
         }
       }
 
-      // (3) THE NEWEST VALID PROPOSAL IS THE CURRENT ATTEMPT: signed once, if this node may
+      // (3) THE NEWEST VALID PROPOSAL IS THE CURRENT ATTEMPT: signed once, if this node may - only the current attempt's (ruling #4055 2;
+      // kanban #4083: an older attempt this node did not abandon on its own is never signed late), never one it abandoned (rule 3), and
+      // only holding three ABANDONs of the last attempt it signed itself (ruling #4083 2), asked of its peers when it lacks them
       const newest = [...pool.proposals.keys()].sort((a, b) => b - a)[0];
-      if (newest !== undefined && !mine.sign.has(newest) && !mine.abandon.has(newest) && ![...mine.sign.keys()].some((j) => j > newest)) {
+      const lastSigned = this.round.newestDkgAttempt(epochIdBytes, 'sign');
+      let movesOn = true;
+      if (newest !== undefined && newest >= cur && lastSigned >= 0 && lastSigned < newest) {
+        const need = abandonsNeeded(n, t);
+        const held = () => abandonedBy([...(pool.abandons.get(lastSigned) || new Map()).values()], { epochId: epochIdBytes, k: lastSigned, members, verify }).size;
+        if (held() < need) {
+          const askThem = peers.length ? peers : ((this.peersDone.get(id) || {}).peers || []);
+          const got = await Promise.allSettled(askThem.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}&abandon=${lastSigned}`)));
+          for (const a of got) {
+            try { if (a.status === 'fulfilled' && a.value.ok) await takeEach(decodeBundle(a.value.text()).messages.filter((m) => m.kind === 'abandon' && m.k === lastSigned)); } catch { /* asked again next run */ }
+          }
+        }
+        movesOn = held() >= need;
+      }
+      if (newest !== undefined && newest >= cur && movesOn && !mine.sign.has(newest) && !mine.abandon.has(newest)
+        && !this.round.hasDkgAttempt(epochIdBytes, 'abandon', newest) && lastSigned < newest) {
         const p = pool.proposals.get(newest);
         const qd = p.q.map((h) => toHex(h.dealer));
         const qc = decoded.filter((c) => qd.includes(toHex(c.from)));
@@ -949,9 +969,8 @@ export class Dkg {
 
     if (voided)
       return { ok: false, void: true, have: stored.length, of: n, agreeing: messages,
-        why: pastCarry ? `attempt ${cur} is past the last a proposal can carry (${attemptsMost(n, t)}): no attempt is made and this key does not form`
-          : `no claim key with ${t} signatures by 30 s before the entry close: the round is VOID and takes no stake (attempt ${Math.max(cur, 0)})` };
-    const nextInMs = D + (cur + 1) * W - now;
+        why: `no claim key with ${t} signatures by 30 s before the entry close: the round is VOID and takes no stake (attempt ${Math.max(cur, 0)})` };
+    const nextInMs = D + attemptStartMs(cur + 1, W) - now;
     const why = signedK !== undefined && p
       ? `attempt ${signedK}: ${agreeing} of the ${p.q.length} members of its Q have signed it, and ${t} must before a share is kept`
       : pool.proposals.size
@@ -977,18 +996,40 @@ export class Dkg {
     return this.attemptsBytes(epochIdBytes);
   }
 
-  /** This node's attempt messages for an epoch, as GET /dkg-attempts serves them, with the dealings of its newest proposal (kanban #4056). */
-  attemptsBytes(epochIdBytes) {
+  /**
+   * This node's attempt messages for an epoch, as GET /dkg-attempts serves them, with the dealings of its newest proposal (kanban #4056).
+   * kanban #4083: those of its last ATTEMPTS_KEPT_BACK + 1 attempts and its newest SIGN - the current proposal, its SIGNs, the ABANDONs of
+   * the attempt before - kept until one of the epoch's rows or dealings is written (#4082). `abandon` (?abandon=j): only this node's
+   * ABANDON(j), signed now if j's window ended here and this node did not sign j - what a seat that signed j needs before it signs again
+   * (ruling #4083 2); an ABANDON is only ever "I have not signed j and will not", so signing it late is the same promise.
+   */
+  attemptsBytes(epochIdBytes, { abandon = null } = {}) {
     const held = this.round.epoch(epochIdBytes);
     if (!held || !held.mine) return { ok: false, why: 'this node has dealt nothing for that committee' };
     if (!this.qualifiedEpoch(epochIdBytes, held)) return { ok: false, why: 'that key is not agreed by attempts' };
-    // kanban #4082: the answer is kept until one of the epoch's rows or dealings is written - a call costs the same at attempt 1,000 as at 0
     const id = toHex(epochIdBytes);
+    if (abandon !== null) {
+      const j = Number(abandon);
+      if (!Number.isInteger(j) || j < 0 || j >= 0x7fffffff) return { ok: false, why: 'that is not an attempt number' };
+      let text = this.round.dkgAttempt(epochIdBytes, 'abandon', j);
+      const D = this.deadlineAt(held.signerNodes);
+      if (text === null && D !== null && this.now() >= D && attemptAt(this.now() - D, this.windowMs) > j && !this.round.hasDkgAttempt(epochIdBytes, 'sign', j)) {
+        const m = makeAbandon({ epochId: epochIdBytes, k: j, signer: this.round.pubkey }, (digest) => schnorr.sign(digest, this.round.identity.secret));
+        if (!this.round.hasDkgAttempt(epochIdBytes, 'sign', j)) { text = this.keepAttempt(epochIdBytes, 'abandon', j, encodeAttemptMessage(m)); this.mineKept.delete(id); }
+      }
+      let messages = [];
+      try { messages = text === null ? [] : [decodeAttemptMessage(text)]; } catch { messages = []; }
+      return { ok: true, text: encodeBundle({ from: this.round.pubkey, messages }) };
+    }
     const kept = this.bundleKept.get(id);
     if (kept !== undefined) return { ok: true, text: kept };
+    const top = Math.max(-1, ...['proposal', 'sign', 'abandon'].map((kind) => this.round.newestDkgAttempt(epochIdBytes, kind)));
+    const rows = top < 0 ? [] : this.round.dkgAttemptsFrom(epochIdBytes, top - ATTEMPTS_KEPT_BACK);
+    const newestSign = this.round.newestDkgAttemptRow(epochIdBytes, 'sign');
+    if (newestSign && !rows.some((r) => r.kind === 'sign' && r.k === newestSign.k)) rows.unshift({ kind: 'sign', k: newestSign.k, text: newestSign.text });
     const messages = []; let newest = null;
-    for (const r of this.round.dkgAttempts(epochIdBytes)) {
-      if (r.kind === 'formed' || r.kind === 'seen' || r.kind === 'start' || r.kind === 'clock') continue;
+    for (const r of rows) {
+      if (r.kind !== 'proposal' && r.kind !== 'sign' && r.kind !== 'abandon') continue;
       try { const m = decodeAttemptMessage(r.text); messages.push(m); if (m.kind === 'proposal' && (!newest || m.k > newest.k)) newest = m; } catch { /* skipped */ }
     }
     let dealings = [];
