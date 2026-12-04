@@ -22,6 +22,12 @@ import { lncliInvoices } from './opr-invoices.mjs';
 import { bitcoinCliChain } from './opr-chain.mjs';
 import { ceilingInWorker } from './opr-ceiling.mjs';
 
+// RETIRED ON THE 2.0 LINE (kanban #3992, #3926 step 7, spec §25A.8): Orange Pill Run is a game of the network - its level an attested value, its
+// rounds day rounds hosted by their committees, its client a hosted client (#3991); the round service ends with its invoices, its payouts and
+// the page's ARENA_OPR.pay / signHttpAuth bridge. This process does not start from a 2.0 tree. The service's modules stay as the reference the
+// core's replay was held to (test/core-replay-3987.test.js, same-log-cut-3613.test.js).
+console.error('arena-opr: the Orange Pill Run round service is retired on the 2.0 line (kanban #3992): the game is played as a game of the network');
+process.exit(2);
 const env = process.env;
 const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
 const port = Number(env.OPR_PORT || 18877);
