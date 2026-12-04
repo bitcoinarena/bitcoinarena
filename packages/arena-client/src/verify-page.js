@@ -28,6 +28,10 @@ import { BOOTSTRAP_HINTS } from './bootstrap-hints-compiled.js';
 import { gatherHints } from './bootstrap.js';
 import { phraseFromSeed, seedFromPhrase } from './bip39.js';
 import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
+// kanban #4405 (ruling 12713 Q4 (a)): the census checked in the page, by the page's own round check (headers of two chain sources agreeing)
+import { clientCommittee, checkedCensusFor } from './committee.js';
+import { pageCurve } from './page-curve.js';
+import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 
 // ---- constants ----
 export const PUBLISHERS_FORMAT = 'arena-release-publishers/1';
@@ -316,8 +320,34 @@ async function pageStateFrom(node, others, census, operatorOf) {
   }
   return pageStateOf([...seen.values()], { nowMs: Date.now(), operatorOf, selfOf: node.node });
 }
-/** The node list (§24C.6). -> { listed: [...], apart: [...], asked }. */
-export async function buildNodeList({ extra = [], localOk = false } = {}) {
+/**
+ * THE CENSUS, CHECKED HERE (kanban #4405, ruling 12713 Q4 (a), §25A.3, §24C.6): GET /bootstrap answers are hints; what decides is the chain.
+ * A round any node lists is read by id (its bytes must hash to it), and the page's own round check (committee.js clientCommittee - the chain
+ * from at least `least` sources that agree, every bond rebuilt against it) checks that round's census; its entries are the nodes. The newest
+ * census a few nodes name; none checks: { ok: false } and the list says it is not checked. -> { ok, height, keys: Set(node hex), round }.
+ */
+export async function censusFromChain(nodes, { fetcher = fetch, check = clientCommittee, entriesOf = checkedCensusFor, least = 2 } = {}) {
+  const tried = [];
+  for (const n of nodes.slice(0, 4)) {
+    const listed = await getJson(`${n}/rounds?next=1&ahead=7200000`, { ms: 8000 });
+    const rows = ((listed && listed.rounds) || []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.id))).slice(0, 3);
+    for (const r of rows) {
+      if (tried.includes(r.id)) continue;
+      tried.push(r.id);
+      const b = await get(`${n}/round?id=${r.id}`, { ms: 8000 });
+      let c; try { c = b ? decodeRoundContract(b) : null; } catch { c = null; }
+      if (!c || hex(roundIdOf(c)) !== r.id) continue;   // a contract that does not hash to its id is nobody's
+      let got; try { got = await check(r.id, c, nodes, { curve: pageCurve, fetcher, least }); } catch (e) { got = { ok: false, why: e.message }; }
+      const entries = got && got.ok ? entriesOf(c) : null;
+      if (entries && entries.length) return { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), round: r.id };
+      if (tried.length >= 4) return { ok: false, why: (got && got.why) || 'no census checked' };
+    }
+  }
+  return { ok: false, why: tried.length ? 'no round\'s census checked against the chain' : 'no node listed a round to check the census of' };
+}
+
+/** The node list (§24C.6). -> { listed: [...], apart: [...], asked, chain }. `censusCheck`: censusFromChain (a test hands its own). */
+export async function buildNodeList({ extra = [], localOk = false, censusCheck = censusFromChain } = {}) {
   let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { kept = []; }
   const g = await gatherHints({ kept: [...extra, ...kept], compiled: BOOTSTRAP_HINTS, localOk, need: 3 });
   const hints = new Map();
@@ -326,13 +356,18 @@ export async function buildNodeList({ extra = [], localOk = false } = {}) {
   const all = [...hints.values()].slice(0, 64);
   const facts = [];
   for (let i = 0; i < all.length; i += 8) facts.push(...(await Promise.all(all.slice(i, i + 8).map((h) => nodeFacts(h, { localOk })))));
-  const nodes = [...new Map(facts.filter(Boolean).map((f) => [f.node, f])).values()];
+  let nodes = [...new Map(facts.filter(Boolean).map((f) => [f.node, f])).values()];
+  // the chain decides who is a node (ruling 12713 Q4 (a)): with a checked census only its nodes are listed; without one the list is what nodes
+  // announced, and says so
+  let chain; try { chain = await censusCheck(nodes.map((n) => n.endpoint)); } catch (e) { chain = { ok: false, why: e.message }; }
+  if (chain && chain.ok) nodes = nodes.filter((n) => chain.keys.has(n.node));
   const census = new Set(nodes.map((n) => n.node));
   const ops = new Map(nodes.map((n) => [n.node, n.operatorId]));
   await Promise.all(nodes.map(async (n) => { n.page = await pageStateFrom(n, shuffled(nodes), census, (k) => ops.get(k) || null); }));
   store.set(NODES_KEY, JSON.stringify(nodes.slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId }))));
   const order = shuffled(nodes);
-  return { listed: order.filter((n) => n.page.state !== STATE.MISMATCH), apart: order.filter((n) => n.page.state === STATE.MISMATCH), asked: g.asked };
+  return { listed: order.filter((n) => n.page.state !== STATE.MISMATCH), apart: order.filter((n) => n.page.state === STATE.MISMATCH), asked: g.asked,
+    chain: chain && chain.ok ? { ok: true, height: chain.height, round: chain.round } : { ok: false, why: (chain && chain.why) || null } };
 }
 /**
  * The check of a picked node (§24C.3 (B) 2-3): -> { ok, base, bundle, release, verified, list } or { ok: false, why, path?, expected?, got? }.
@@ -425,7 +460,7 @@ function startLogin() {
     $('nodes').replaceChildren(...r.listed.map(row));
     $('nodes-apart').replaceChildren(...r.apart.map(row));
     $('apart-head').className = r.apart.length ? '' : 'hidden';
-    say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended. ${NOT_CHAIN_CHECKED}` : 'No node answered. Enter a node\'s address.');
+    say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended. ${r.chain.ok ? `The census was checked against the chain at height ${r.chain.height}.` : NOT_CHAIN_CHECKED}` : 'No node answered. Enter a node\'s address.');
   };
   $('address-go').onclick = async () => { const a = $('address').value.trim(); if (!a) return; const f = await nodeFacts({ endpoint: a }, { localOk }); if (!f) { say('nodes-state', 'That address did not answer as a node.'); return; } pick({ ...f, page: { state: STATE.NOT_CHECKED, checkers: 0 } }); };
   // 3. the pick, checked
