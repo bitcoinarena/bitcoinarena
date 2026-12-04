@@ -299,7 +299,7 @@ import { slashOwing, entriesForSlash } from './slash-owing.js';
 import os from 'node:os';
 import { createNodeFactsBook, measureFacts, measureBandwidth, measureOrigin, signFacts, FACTS_EVERY_MS, PROBE_BYTES } from './node-facts.js';
 import { StakeSecrets, encodeShareAnswer, SEALED_ANSWER_BYTES } from './stake-secret.js';
-import { Dkg, runAgainIn } from './dkg.js';
+import { Dkg, runAgainIn, DEAL_SIG_HEADER } from './dkg.js';
 import { reserveEpochId, decodeContribution } from '../../arena-protocol/src/dkg.js';
 import { reservesEntryExpected, entryFeeBpsForRound, entryPaysReserves } from '../../arena-protocol/src/reserves.js';
 import { reserveFigures, verifyPeerReserveRow, RESERVES_LAST } from './reserve-book.js';
@@ -15094,7 +15094,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // kanban #3852: the Dkg that ran this epoch (the round's, or a federation's reserve key's) knows the committee's peers to ask
         let door = dkg;
         try { const e = toHex(decodeContribution(dealt).epochId); for (const d of reserveDkgs.values()) if (d.asksFor(e)) { door = d; break; } } catch { /* accept says what is wrong with it */ }
-        const took = await door.accept(dealt);
+        // kanban #4090 (ruling #4353 1): the dealer's signature beside the deal - checked in take(); a signed deal is kept from anyone
+        const took = await door.accept(dealt, req.headers[DEAL_SIG_HEADER] || null);
         // kanban #3852: a checked contribution not held yet is not kept from a post; this node's run fetches it from its dealer
         if (!took.ok && took.asksDealer) return text(res, 202, took.why);
         if (!took.ok) return text(res, 409, took.why);
@@ -15110,7 +15111,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           peerMakesEpoch(new Uint8Array(id));
           return text(res, 404, 'this node has dealt nothing for that committee');
         }
-        res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
+        // kanban #4090 (ruling #4353 1): this node's deal with its own signature beside it (a seat on older code reads the body as before)
+        let dealSig = null; try { dealSig = dkg.dealSigHex(new Uint8Array(id), toHex(round.pubkey)); } catch { dealSig = null; }
+        res.writeHead(200, { 'content-type': 'application/octet-stream', ...(dealSig ? { [DEAL_SIG_HEADER]: dealSig } : {}), ...CORS });
         return res.end(Buffer.from(held.mine));
       }
 

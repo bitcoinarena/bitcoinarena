@@ -163,8 +163,10 @@ export function decodeAttemptMessage(x) {
  * A seat's bundle for an epoch (GET /dkg-attempts): who answers (its node key - that it takes part, ruling 4: a seat on older code has no
  * such door and is left out of Q), its own messages, and the dealings its newest proposal names (each checked by the id it is named by).
  */
-export const encodeBundle = ({ from, messages, dealings = [] }) =>
-  JSON.stringify({ from: from ? toHex(from) : null, messages: messages.map(hexOut), dealings: dealings.map((d) => Buffer.from(d).toString('base64')) });
+// kanban #4090 (ruling #4353 1): `dealSigs[i]` - the dealer's signature (hex) of `dealings[i]`, or null; a seat on older code ignores the field
+export const encodeBundle = ({ from, messages, dealings = [], dealSigs = null }) =>
+  JSON.stringify({ from: from ? toHex(from) : null, messages: messages.map(hexOut), dealings: dealings.map((d) => Buffer.from(d).toString('base64')),
+    ...(dealSigs ? { dealSigs: dealings.map((_, i) => (typeof dealSigs[i] === 'string' && /^[0-9a-f]{128}$/.test(dealSigs[i]) ? dealSigs[i] : null)) } : {}) });
 export function decodeBundle(text) {
   const o = JSON.parse(text);
   if (!o || !Array.isArray(o.messages) || o.messages.length > 4096 || (o.dealings && (!Array.isArray(o.dealings) || o.dealings.length > 64)))
@@ -172,7 +174,9 @@ export function decodeBundle(text) {
   const messages = [];
   for (const m of o.messages) { try { messages.push(decodeAttemptMessage(m)); } catch { /* one bad message is dropped */ } }
   const from = typeof o.from === 'string' && /^[0-9a-f]{64}$/.test(o.from) ? o.from : null;
-  return { from, messages, dealings: (o.dealings || []).map((d) => new Uint8Array(Buffer.from(String(d), 'base64'))) };
+  const dealings = (o.dealings || []).map((d) => new Uint8Array(Buffer.from(String(d), 'base64')));
+  const dealSigs = dealings.map((_, i) => (Array.isArray(o.dealSigs) && typeof o.dealSigs[i] === 'string' && /^[0-9a-f]{128}$/.test(o.dealSigs[i]) ? o.dealSigs[i] : null));
+  return { from, messages, dealings, dealSigs };
 }
 
 /** Whether one message's signature holds under its signer's key (`verify(sig, digest, key)`). */
