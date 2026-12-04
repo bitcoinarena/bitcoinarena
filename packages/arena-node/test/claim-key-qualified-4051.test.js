@@ -47,7 +47,8 @@ function committee(kinds) {
     }
     if (u.pathname === '/dkg') {
       const held = d.round.epoch(epoch);
-      return held && held.mine ? new Response(held.mine) : new Response('none', { status: 404 });
+      // a seat on the new code signs its deal (kanban #4090, ruling #4353 1); one on the old code does not - and is in no attempt's Q (ruling #4358 A)
+      return held && held.mine ? new Response(held.mine, kinds[i] === 'old' ? {} : { headers: { 'x-arena-deal-sig': d.dealSigHex(epoch, toHex(d.round.pubkey)) } }) : new Response('none', { status: 404 });
     }
     if (u.pathname === '/dkg-attempts') {
       // kanban #4056: a seat on code older than the attempts has no such door
