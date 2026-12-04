@@ -20075,7 +20075,11 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
       if (!j || !Array.isArray(j.entries)) { refused.push(`${u}: no entries`); return; }
       if (got.length >= providers || roots.has(root)) return;
       // the nodes this seat left out for their protocol version: shown, never counted
-      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))));
+      // EACH ITEM'S SHAPE TOO (kanban #4145, audit #4138 q90-page-census-1): one seat's speaks 'x' (or {}) threw in approvalWords for every
+      // paying lobby row of that census root and froze the lobby; speaks is a short list of small integers, else the item is dropped
+      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.slice(0, 64).filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))
+        && (x.speaks === undefined || (Array.isArray(x.speaks) && x.speaks.length <= 64 && x.speaks.every((v) => Number.isSafeInteger(v) && v >= 0 && v < 65536))))
+        .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] })));
       roots.add(root); got.push({ from: u, entries: j.entries });
     } catch (e) { refused.push(`${u}: ${e.message}`); }
   };
@@ -47274,7 +47278,7 @@ function ceilingWords(c, contract) {
 function approvalWords(f, tooOld = []) {
   // NODES LEFT OUT FOR THEIR PROTOCOL VERSION (scope 3): "node X: protocol too old"
   const old = Array.isArray(tooOld) && tooOld.length
-    ? ` · left out, protocol too old: ${tooOld.map((x) => `${String(x.node).slice(0, 8)} (speaks ${(x.speaks || []).map(protocolVersionName).join(', ') || 'none'})`).join(', ')}` : '';
+    ? ` · left out, protocol too old: ${tooOld.map((x) => `${String(x && x.node).slice(0, 8)} (speaks ${(Array.isArray(x && x.speaks) ? x.speaks : []).map(protocolVersionName).join(', ') || 'none'})`).join(', ')}` : '';
   if (!f || f.pending) return ' · selected nodes: pending (§5A.5)' + old;
   const ops = !f.censusKnown ? 'operators not read yet' : `${f.operators.length} operator${f.operators.length === 1 ? '' : 's'}${f.operators.length ? ` (${f.operators.map((o) => o.slice(0, 8)).join(', ')})` : ''}`;
   return ` · ${ops} · in both committees: ${f.both} of ${f.of}` + (f.operatorsPlaying.length

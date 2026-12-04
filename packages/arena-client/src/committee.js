@@ -209,7 +209,11 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
       if (!j || !Array.isArray(j.entries)) { refused.push(`${u}: no entries`); return; }
       if (got.length >= providers || roots.has(root)) return;
       // the nodes this seat left out for their protocol version: shown, never counted
-      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))));
+      // EACH ITEM'S SHAPE TOO (kanban #4145, audit #4138 q90-page-census-1): one seat's speaks 'x' (or {}) threw in approvalWords for every
+      // paying lobby row of that census root and froze the lobby; speaks is a short list of small integers, else the item is dropped
+      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.slice(0, 64).filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))
+        && (x.speaks === undefined || (Array.isArray(x.speaks) && x.speaks.length <= 64 && x.speaks.every((v) => Number.isSafeInteger(v) && v >= 0 && v < 65536))))
+        .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] })));
       roots.add(root); got.push({ from: u, entries: j.entries });
     } catch (e) { refused.push(`${u}: ${e.message}`); }
   };
