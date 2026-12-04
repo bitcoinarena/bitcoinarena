@@ -183,7 +183,9 @@ import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { createHostingBook } from './hosting-book.js';   // kanban #3982
 import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
 import { hostingMarkerOutput } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3982
-import { servedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
+import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
+import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
+import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
 import { checkUpdate, checkHeadUpdate, boundedAncestors, MAX_PACKAGE_ANCESTORS } from './plugin-check.js';
@@ -6991,7 +6993,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE FILER'S SIGNED ASK (kanban #1386, audit 2 #1204 RES-7): every census-sign ask this seat files goes signed by its node key
   const censusAsker = { node: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret) };
   const slashStarter = holdWatch && censusKey.feeCoin ? createSlashStarter({ asker: censusAsker, key: round.pubkey, network: censusKey.network, db: round.db, store: new CensusKeyStore(round.db), thresholdOf: censusKey.scan.thresholdOf, totalOf: censusKey.scan.totalOf, tipHeight: censusKey.tipHeight, entriesAtTip: entriesAtTipForStart,
-    heldProofs: async () => [...round.allSlashProofs(), ...round.allRerunSlashProofs(), ...round.auditSlashProofs(), ...round.doubleSlashProofs(), ...round.tableSlashProofs(), ...round.namedClaimProofs(), ...(await abandonedHeld()), ...(await theftHeld()), ...(await boundHeld()), ...(await haltAbandonedHeld())].flatMap((p) => { const bytes = round.relayGet(Buffer.from(p.proofId)); return bytes ? [{ proofId: p.proofId, bytes, seenMs: p.seenMs }] : []; }), bytesOf: (id) => round.relayGet(Buffer.from(id)), judge: judgeProofBytes, holdsFor: holdsForStart, feeCoin: censusKey.feeCoin, feeFind: typeof censusKey.feeCoin.find === 'function' ? censusKey.feeCoin.find : null, send: (hex) => chainSend(hex), urlsOf: () => censusUrls || [],
+    heldProofs: async () => [...round.allSlashProofs(), ...round.allRerunSlashProofs(), ...round.auditSlashProofs(), ...round.doubleSlashProofs(), ...round.tableSlashProofs(), ...round.namedClaimProofs(), ...round.clientSlashProofs(), ...(await abandonedHeld()), ...(await theftHeld()), ...(await boundHeld()), ...(await haltAbandonedHeld())].flatMap((p) => { const bytes = round.relayGet(Buffer.from(p.proofId)); return bytes ? [{ proofId: p.proofId, bytes, seenMs: p.seenMs }] : []; }), bytesOf: (id) => round.relayGet(Buffer.from(id)), judge: judgeProofBytes, holdsFor: holdsForStart, feeCoin: censusKey.feeCoin, feeFind: typeof censusKey.feeCoin.find === 'function' ? censusKey.feeCoin.find : null, send: (hex) => chainSend(hex), urlsOf: () => censusUrls || [],
     stepMs: Number(process.env.ARENA_SLASH_FILE_STEP_MS || 600000), log: (l) => console.log(l),
     checkOther: (request) => (slashRelease ? slashRelease.checkOther(request) : { ok: false, why: 'this seat runs no release or fallback' }),
     feeSecret: (proofId) => taggedHash('ARENA/v1/SlashFeeKey', Uint8Array.from([...round.identity.secret, ...proofId])),
@@ -7422,6 +7424,74 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     },
     say: (o) => console.log(`[hosting] ${JSON.stringify(o)}`) }) : null;
   if (hostingProber) { const t = setInterval(() => { hostingProber.tick().catch((e) => console.error(`[hosting] prober pass: ${e.message}`)); }, PROBER_TICK_MS); if (t.unref) t.unref(); }
+  // A FALSE CLIENT IS PROVABLE (§25B.7, protocol 41, kanban #3983, client-slash.js): a signed /play or /asset answer of a round this seat holds whose body
+  // the round's manifest does not name becomes a fraud proof here - the accused's bond from the round's census, the proof kept (client_slash_proofs) and
+  // handed to the slash starter like every other kind. `o` { round, kind, subject, bodyHash (hex), header }: from POST /served-report (any client that
+  // kept what it was served) or from this seat's own look at its round's hosters (below). { status, body }.
+  const takeServedReport = (o) => {
+    const rid = String((o && o.round) || '').toLowerCase(), subject = String((o && o.subject) || '').toLowerCase(), bodyHash = String((o && o.bodyHash) || '').toLowerCase();
+    const kind = Number(o && o.kind);
+    if (!/^[0-9a-f]{64}$/.test(rid) || !/^[0-9a-f]{64}$/.test(subject) || !/^[0-9a-f]{64}$/.test(bodyHash) || (kind !== SERVED_KIND.PLAY && kind !== SERVED_KIND.ASSET))
+      return { status: 400, body: { ok: false, why: 'POST /served-report { round, kind: 1 (/play) or 2 (/asset), subject, bodyHash, header }' } };
+    const ridBytes = fromHex(rid);
+    const row = round.get(ridBytes);
+    if (!row) return { status: 404, body: { ok: false, why: 'this seat holds no such round' } };
+    let contract; try { contract = decodeRoundContract(new Uint8Array(row.contract)); } catch { return { status: 409, body: { ok: false, why: 'that round\'s contract does not read here' } }; }
+    const parsed = parseServedHeader(o.header);
+    if (!parsed) return { status: 400, body: { ok: false, why: 'header: the answer\'s x-arena-served, "v1 <node> <time> <signature>"' } };
+    const node = toHex(parsed.node);
+    const census = roster.censusFor(ridBytes);
+    if (!census.ok) return { status: 503, body: { ok: false, why: `that round's census cannot be read here yet: ${census.why}` } };
+    const e = census.entries.find((x) => toHex(x.pubkey) === node.toLowerCase());
+    if (!e) return { status: 409, body: { ok: false, why: 'the node that signed that answer is not in the round\'s census' } };
+    const found = pluginForRound(contract, hosted);
+    if (!found.ok || !found.plugin.manifest) return { status: 503, body: { ok: false, why: 'this seat does not hold that round\'s game manifest' } };
+    let evidence; try { evidence = clientSlashProofOf({ roundId: ridBytes, header: o.header, kind, subject: fromHex(subject), bodyHash: fromHex(bodyHash), bondTxid: e.txid, bondVout: e.vout }); }
+    catch (err) { return { status: 400, body: { ok: false, why: err.message } }; }
+    const held = slashHoldsOnClient({ proof: decodeClientSlashProof(evidence), contract, clients: found.plugin.manifest.clients || [],
+      advert: { ...e.advert, nodePubkey: e.pubkey, bondTxid: e.txid, bondVout: e.vout }, verify: verifyBip340 });
+    if (!held.slashed) return { status: 409, body: { ok: false, why: held.why } };
+    const { id, bytes } = round.fraudProof(ridBytes, null, evidence);
+    const fresh = round.fileClientProof(ridBytes, e.pubkey, id, bytes);
+    if (fresh) console.log(`#3983 [slash] FALSE CLIENT ${node.slice(0, 16)} round ${rid.slice(0, 16)} ${kind === SERVED_KIND.PLAY ? '/play' : '/asset'}: proof ${toHex(id).slice(0, 16)} filed`);
+    return { status: fresh ? 201 : 200, body: { ok: true, proof: toHex(id), why: held.why } };
+  };
+  // THIS SEAT LOOKS AT ITS ROUND'S HOSTERS (§25B.7 "the other seats of the round fetch /play/<round_id> as a browser would and compare"): once a minute,
+  // for a round of 41+ it sits on whose entry is open, every other node of its game committee once - the bytes hashed against the manifest, a signed
+  // false answer turned into a proof above
+  const lookedAtHoster = new Set();
+  const lookAtHosters = async () => {
+    const now = round.now();
+    let rows = [];
+    try { rows = round.db.prepare('SELECT round_id, contract FROM rounds ORDER BY rowid DESC LIMIT 200').all(); } catch { rows = []; }
+    for (const r of rows) {
+      let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
+      if (!(Number(c.protocolVersion) >= HOSTING_VERSION_3983) || !(Number(c.committeeTimeMs) <= now && now < Number(c.entryCloseMs))) continue;
+      const rid = new Uint8Array(r.round_id), ridHex = toHex(rid);
+      const found = pluginForRound(c, hosted);
+      if (!found.ok || !found.plugin.manifest) continue;
+      const clients = (found.plugin.manifest.clients || []).map(toHex);
+      let cm; try { cm = roster.committeeFor(rid, 'game'); } catch { cm = null; }
+      if (!cm || !cm.ok || !cm.committee.some((x) => toHex(x.pubkey) === toHex(round.pubkey))) continue;
+      for (const x of cm.committee) {
+        const k = `${ridHex}:${toHex(x.pubkey)}`;
+        if (toHex(x.pubkey) === toHex(round.pubkey) || lookedAtHoster.has(k)) continue;
+        lookedAtHoster.add(k);
+        const base = peerEndpointsOf([x], null).map(baseOf)[0];
+        if (!base) continue;
+        try {
+          const res = await fetch(`${base}/play/${ridHex}`, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+          if (res.status !== 200) continue;
+          const body = Buffer.from(await res.arrayBuffer()), h = createHash('sha256').update(body).digest('hex');
+          if (clients.includes(h)) continue;
+          const got = takeServedReport({ round: ridHex, kind: SERVED_KIND.PLAY, subject: ridHex, bodyHash: h, header: res.headers.get(SERVED_HEADER) || '' });
+          console.log(`#3983 [hosting] ${toHex(x.pubkey).slice(0, 16)} served round ${ridHex.slice(0, 16)} a client its manifest does not name: ${got.body.why}`);
+        } catch { /* not answered: the hosting test's matter */ }
+      }
+    }
+    if (lookedAtHoster.size > 20000) lookedAtHoster.clear();
+  };
+  if (hostingBook) { const t = setInterval(() => { lookAtHosters().catch((e) => console.error(`[hosting] hoster look: ${e.message}`)); }, 60000); if (t.unref) t.unref(); }
   const releaseHere = () => {
     if (releaseHereKept) return releaseHereKept;
     const read = (f) => { try { return readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8').trim(); } catch { return null; } };
@@ -11235,6 +11305,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       if (req.method === 'GET' && url.pathname === '/hosting/probe') return hostingDoors.probe(req, res, { seed: url.searchParams.get('seed'), n: url.searchParams.get('n'),
         prober: url.searchParams.get('prober'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig') });
+      // A SIGNED ANSWER A CLIENT KEPT (§25B.7, kanban #3983): its body's hash against the round's manifest; a false one is a fraud proof
+      if (req.method === 'POST' && url.pathname === '/served-report') {
+        let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch { return text(res, 400, 'that is not JSON'); }
+        const got = takeServedReport(o);
+        res.writeHead(got.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify(got.body));
+      }
       // THE DAILY HOSTING TEST'S RECORDS (kanban #3982, hosting-book.js): a prober's client door (step 4), its attests in, the attests and bundles out
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/hosting/client') {
         const a = hostingDoors.client(req, { game: url.searchParams.get('game') });
@@ -16828,6 +16905,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const doubleRows = round.doubleSlashProofs().map((r) => ({ round: toHex(r.roundId), entry: toHex(r.entryId), node: toHex(r.nodePubkey), proof: toHex(r.proofId), seenMs: r.seenMs }));
         // AND THE PROOFS OF FALSE TABLES (§5A.3 table row, kanban #1040): they accuse a settlement, not an entry
         const tableRows = round.tableSlashProofs().map((r) => ({ round: toHex(r.roundId), entry: '00'.repeat(32), node: toHex(r.nodePubkey), proof: toHex(r.proofId), seenMs: r.seenMs }));
+        // AND THE PROOFS OF FALSE CLIENTS (§25B.7, kanban #3983): they accuse a hoster, not an entry
+        const clientRows = round.clientSlashProofs().map((r) => ({ round: toHex(r.roundId), entry: '00'.repeat(32), node: toHex(r.nodePubkey), proof: toHex(r.proofId), seenMs: r.seenMs }));
         // AND WHAT THE RECORDS FILED (§23A.5, kanban #1059, #1062): an output an ABANDONED row left, `proof` the hash of its AbandonedProof (GET /slashes?proof=). Template 3 goes to the census key's
         // holders on the output's newest presig, so that is named with it; none named here, the one at bonding stands, and it is on the chain
         let abandonedRows = [];
@@ -16842,7 +16921,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // AND THE PROOFS OF A NAMED CLAIM'S OFFENCE (§5A.3 rows (a), (b), kanban #1044 B1): row 1 (a), 2 (b), 3 (a) at level 2, against a settlement's or a forfeit's named signers
         const namedRows = round.namedClaimProofs().map((r) => ({ round: toHex(r.roundId), node: toHex(r.nodePubkey), row: r.row, proof: toHex(r.proofId), seenMs: r.seenMs }));
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
-        return res.end(JSON.stringify({ node: toHex(round.pubkey), slashes: rows, auditSlashes: auditRows, doubleSlashes: doubleRows, tableSlashes: tableRows, namedSlashes: namedRows, abandonedSlashes: abandonedRows, theftSlashes: theftRows, boundSlashes: boundRows, haltAbandonedSlashes: haltRows }));
+        return res.end(JSON.stringify({ node: toHex(round.pubkey), slashes: rows, auditSlashes: auditRows, doubleSlashes: doubleRows, tableSlashes: tableRows, clientSlashes: clientRows, namedSlashes: namedRows, abandonedSlashes: abandonedRows, theftSlashes: theftRows, boundSlashes: boundRows, haltAbandonedSlashes: haltRows }));
       }
       // A ROUND'S PROOFS OF FALSE TABLES, as published (proof, ack, the rest), one after another (kanban #1040)
       if (req.method === 'GET' && url.pathname === '/table-slash-proofs') {

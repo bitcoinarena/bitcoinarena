@@ -3375,6 +3375,18 @@ export class Round {
     return rows.map((r) => ({ roundId: new Uint8Array(r.round_id), nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), seenMs: Number(r.seen_ms) }));
   }
 
+  /** A proof of a false client (§25B.7, kanban #3983): kept once by its id. */
+  fileClientProof(roundIdBytes, nodePubkey, proofId, bytes) {
+    return this.db.prepare('INSERT OR IGNORE INTO client_slash_proofs (proof_id, round_id, node_pubkey, bytes, seen_ms) VALUES (?, ?, ?, ?, ?)')
+      .run(proofId, roundIdBytes, nodePubkey, bytes, this.now()).changes;
+  }
+
+  /** Every proof of a false client this node filed (newest first), for GET /slashes and the slash starter. */
+  clientSlashProofs({ limit = 500 } = {}) {
+    return this.db.prepare('SELECT round_id, node_pubkey, proof_id, bytes, seen_ms FROM client_slash_proofs ORDER BY seen_ms DESC LIMIT ?').all(limit)
+      .map((r) => ({ roundId: new Uint8Array(r.round_id), nodePubkey: new Uint8Array(r.node_pubkey), proofId: new Uint8Array(r.proof_id), bytes: new Uint8Array(r.bytes), seenMs: Number(r.seen_ms) }));
+  }
+
   /** A proof of a named claim's offence (§5A.3 rows (a), (b), kanban #1044 B1): kept once by its id. */
   fileNamedClaimProof(roundIdBytes, nodePubkey, row, proofId, bytes) {
     return this.db.prepare('INSERT OR IGNORE INTO named_claim_proofs (proof_id, round_id, node_pubkey, row, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')

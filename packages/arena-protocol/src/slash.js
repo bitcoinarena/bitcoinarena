@@ -35,7 +35,7 @@ import { arbitrationCommitmentIn, P2TR_DUST_SATS } from './arbitration-tx.js';
 import { carrierEscrowPegInId } from './census-key.js';
 import { reserveParts } from './slash-reserves.js';
 import {
-  PROTOCOL_VERSION, speaksVersion, TYPE_SLASH_PROOF, TYPE_AUDIT_SLASH_PROOF, TYPE_SETTLEMENT_ACK, TYPE_FRAUD_PROOF, TYPE_RERUN_RESULT, TYPE_RELEASE_EVIDENCE, TYPE_NAMED_CLAIM_EVIDENCE,
+  PROTOCOL_VERSION, speaksVersion, TYPE_SLASH_PROOF, TYPE_AUDIT_SLASH_PROOF, TYPE_CLIENT_SLASH_PROOF, TYPE_SETTLEMENT_ACK, TYPE_FRAUD_PROOF, TYPE_RERUN_RESULT, TYPE_RELEASE_EVIDENCE, TYPE_NAMED_CLAIM_EVIDENCE,
   SLASH_REMAINDERS, TAG,
 } from './constants.js';
 import { entryId, roundId as roundIdOf, encodeEntryContract, decodeEntryContract } from './contracts.js';
@@ -48,6 +48,7 @@ import { splitSignedAck, settlementAckId, countAcks, decodeSettlementTable, sett
 import { tableFalse, claimsProvedQualifier } from './settlement-rebuild.js';
 import { namedClaims } from './arena-lock.js';
 import { splitNamedClaimEvidence } from './named-claim-proof.js';
+import { splitClientSlashEvidence, FALSE_CLIENT } from './client-slash.js';
 import { decodeFinalSig, splitSignedFinalSig, finalSigned } from './final-sig.js';
 import { decodeAudit, auditId, auditStands, auditResultsHash, AUDIT_TICK_VERSION } from './auditor.js';
 import { decodeSignedLockSet, lockSetId, lockSetSignatureId, lockSetViewId } from './lock-set.js';
@@ -110,10 +111,12 @@ export const OFF_TABLE_CLAIM = 'OFF_TABLE_CLAIM';
 export const FORFEIT_OF_LOST_ENTRY = 'FORFEIT_OF_LOST_ENTRY';
 
 // In 5A.3's own document order, which is the order they are being written in; §13A.1's AUDIT after them; the named claim's two rows last (kanban #1146 B).
+// §25B.7's false client (protocol 41, kanban #3983, client-slash.js) after them.
+export { FALSE_CLIENT };
 export const OFFENCES = [
   TWO_RESULTS, REPLAY_CONTRADICTS, TABLE_IS_NOT_F, OPERATOR_PLAYED,
   RELEASE_WITHOUT_PROOF, RELEASE_OFF_TABLE, AUDIT_CONTRADICTED,
-  OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY,
+  OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY, FALSE_CLIENT,
 ];
 
 /**
@@ -147,7 +150,8 @@ export function resultMoved({ signed, replayed } = {}) {
 // vouched for every entry, but only that one's player was harmed by the run it said replays.
 export const NAMES_ONE_ENTRY = [TWO_RESULTS, REPLAY_CONTRADICTS, AUDIT_CONTRADICTED];
 // A RELEASE WITH NO VALID PROOF HARMED A NODE, NOT A PLAYER: it names no entry, and all of the signer's bond goes to the reserves (§5A.3).
-export const NAMES_NO_ENTRY = [RELEASE_WITHOUT_PROOF];
+// A FALSE CLIENT (§25B.7) gained at most one entry's play and names none: its signer's bond goes to the reserves, as above (kanban #3983).
+export const NAMES_NO_ENTRY = [RELEASE_WITHOUT_PROOF, FALSE_CLIENT];
 export function affectedEntries({ offence, playerPubkey, entries = [], signed, replayed, claimedKeys = null } = {}) {
   if (!OFFENCES.includes(offence)) return { ok: false, why: `${offence} is not one of the offences` };
   if (NAMES_NO_ENTRY.includes(offence)) return { ok: true, affected: [] };
@@ -320,6 +324,7 @@ export const isFraudProof = (bytes) => bytes instanceof Uint8Array && bytes[0] =
 /** WHICH OFFENCE'S RECORD THIS IS, cut: { kind: 'audit' | 'rerun' | 'table' | 'release' | 'double' | 'result', proof, ...its parts }. Throws on anything else. */
 export function readEvidence(evidence) {
   if (evidence[0] === TYPE_AUDIT_SLASH_PROOF) return { kind: 'audit', ...splitAuditSlashEvidence(evidence) };
+  if (evidence[0] === TYPE_CLIENT_SLASH_PROOF) return { kind: 'client', ...splitClientSlashEvidence(evidence) };
   if (evidence[SLASH_PROOF_BYTES] === TYPE_RERUN_RESULT) return { kind: 'rerun', ...splitRerunSlashEvidence(evidence) };
   if (evidence[SLASH_PROOF_BYTES] === TYPE_SETTLEMENT_ACK) return { kind: 'table', ...splitTableSlashEvidence(evidence) };
   if (evidence[SLASH_PROOF_BYTES] === TYPE_RELEASE_EVIDENCE) return { kind: 'release', ...splitReleaseSlashEvidence(evidence) };

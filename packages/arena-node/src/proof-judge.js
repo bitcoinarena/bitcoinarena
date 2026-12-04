@@ -18,6 +18,10 @@ import { judgeAuditProof, judgeDoubleProof, judgeNamedClaimProof, judgeProof, ju
 import { NAMED_ROW_OFF_TABLE, NAMED_ROW_PAYEE, NAMED_ROW_FORFEIT } from '../../arena-protocol/src/named-claim-proof.js';
 import { decodeSettlementTable } from '../../arena-protocol/src/settlement-ack.js';
 import { takesAnyFederation } from '../../arena-protocol/src/constants.js';
+import { slashHoldsOnClient } from '../../arena-protocol/src/client-slash.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+
+const verifyBip340 = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 
 /**
  * `committeeOf(contract, rid)` -> { ok, committee[] of keys } or { ok: false, why }, its signer nodes; `censusOf(contract, rid)` -> { ok, entries } or { ok: false, why }; `coreOf(contract, rid)` the round's core, or
@@ -150,6 +154,11 @@ export function createProofJudge({ committeeOf, censusOf, coreOf, coreFetch = as
         proofChecks = nested.verdict;
       }
       held = judgeReleaseProof({ evidence, panels, holdBlocks: holdBlocksOf(r.contract), proofChecks, advert: on.advert, bondOutpoint: on.bondOutpoint });
+    } else if (r.kind === 'client') {
+      // A FALSE CLIENT (§25B.7, protocol 41, kanban #3983): the node's serving signature against the round's own game manifest - no replay, no seat's word
+      const manifest = await manifestFor(r.contract);
+      if (!manifest) return { verdict: undefined, why: 'this seat could not fetch that round\'s game manifest from any seat that hosts it' };
+      held = slashHoldsOnClient({ proof: r.got.proof, contract: r.contract, clients: manifest.clients || [], advert: on.advert, verify: verifyBip340 });
     } else return { verdict: undefined, why: 'this seat cannot judge that kind of proof yet' };
     // AND WHAT IT HELD: the offence, the player and the runs, which a release's table reads its losses from (slash-release-run.js)
     return { verdict: !!held.slashed, why: held.why, ...(held.slashed ? { held } : {}) };

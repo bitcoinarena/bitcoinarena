@@ -62,6 +62,8 @@ test('three offences name one entry and the other four name the paying field (ka
     // the named claim (kanban #1146 B): a forfeit of Alice's lost entry harmed every other activated entry; an off-table claim names whose locks it claimed - none here
     OFF_TABLE_CLAIM: [],
     FORFEIT_OF_LOST_ENTRY: ['a2', 'a4'],
+    // a false client (§25B.7, kanban #3983) names no entry: its signer's bond goes to the reserves
+    FALSE_CLIENT: [],
   });
 });
 
