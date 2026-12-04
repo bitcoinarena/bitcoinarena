@@ -15750,7 +15750,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           // receipt again, and offered it to every peer (a new WebSocket each) on every frame; only a mark this frame stored is offered on
           let heldBefore = false;
           try { heldBefore = !!round.holdsMark(checkpointId(decodeCheckpoint(splitSigned(bytes).body))); } catch { heldBefore = false; }
-          const answer = round.checkpoint(bytes);
+          const answer = round.checkpoint(bytes, { live: true });   // kanban #4275: a lag refusal at this door is remembered
           // A MARK TAKEN AFTER THE CLOSE - only the held-back final mark gets through that door (ruled 2026-09-23/24) - has
           // its receipt offered to every peer at once (§10's receipt exchange): they signed before it existed and pull no
           // more. Measured on 5 of 7: the page counted 7 of 7, and the six other signer nodes held 6.
