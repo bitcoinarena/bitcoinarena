@@ -1,6 +1,102 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script id="arena-frame">
+  // THE APP RUNS ONLY IN THE LOGIN PAGE'S FRAME (kanban #4406, a step of #3930; ruling 12713 Q6; spec §24C.3 (B) 6-8, §24C.4). Opened as a tab of
+  // its own this page shows nothing but "Open your login page": no script of the app runs and it has no field. In a frame it speaks arena-frame/1
+  // (ruling 12713 Q3: every message { proto, t, ... }): "ready" until the page answers "boot" { config, wallet: { seed } }, then the app's
+  // storage is the page's, through store-get/put/del - the browser's own storage is not the frame's (sandbox="allow-scripts": an origin of its
+  // own). Every script after this one waits for the boot: the rest of the document is held unparsed (<plaintext>) and parsed again, the same
+  // bytes, once the seed and the stored keys are in. The seed lives in this frame's memory only - it comes with every boot - and leaves the
+  // app's storage for good: arena.player.seed* and the kept phrases (arena.seeds) are never handed to the page's store.
+  (function () {
+    if (window.ARENA_FRAME) return;   // the second parse, after the boot: set up already
+    var P = 'arena-frame/1', d = document;
+    var top = false, framed = false;
+    try { top = window.top === window; } catch (e) { top = false; }
+    try { framed = !top && !!window.parent && window.parent !== window && typeof window.parent.postMessage === 'function'; } catch (e) { framed = false; }
+    if (!d || typeof d.write !== 'function' || (!top && !framed)) return;   // not a browser's window (a test's): nothing to hold
+    var NOTICE = '<title>Bitcoin Arena</title></head><body><main id="arena-open-login"><h1>Open your login page</h1></main>';
+    if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }
+    d.write('<plaintext hidden>');
+    var tell = function (o) { o.proto = P; try { window.parent.postMessage(o, '*'); } catch (e) { /* the page is gone */ } };
+    var NEVER = /^arena\.(player\.seed|seeds$|seed\.held\.)/, INDEX = 'arena-frame.index';
+    var slots = {}, next = 1, dirty = new Set(), timer = null, L = null;
+    var shelf = function (changed) {
+      var m = new Map();
+      return { get length() { return m.size; }, key: function (i) { var k = Array.from(m.keys())[i]; return k === undefined ? null : k; },
+        getItem: function (k) { k = String(k); return m.has(k) ? m.get(k) : null; },
+        setItem: function (k, v) { k = String(k); m.set(k, String(v)); if (changed) changed(k); },
+        removeItem: function (k) { k = String(k); if (m.delete(k) && changed) changed(k); },
+        clear: function () { var ks = Array.from(m.keys()); m.clear(); if (changed) ks.forEach(changed); }, _m: m };
+    };
+    var flush = function () {
+      if (timer) { clearTimeout(timer); timer = null; }
+      var moved = false;
+      dirty.forEach(function (k) {
+        var v = L.getItem(k);
+        if (v === null) { if (slots[k]) { tell({ t: 'store-del', key: slots[k] }); delete slots[k]; moved = true; } return; }
+        if (!slots[k]) { slots[k] = 's' + (next++); moved = true; }
+        tell({ t: 'store-put', key: slots[k], value: v });
+      });
+      dirty.clear();
+      if (moved) tell({ t: 'store-put', key: INDEX, value: JSON.stringify({ next: next, slots: slots }) });
+    };
+    L = shelf(function (k) { if (NEVER.test(k)) return; dirty.add(k); if (!timer) timer = setTimeout(flush, 250); });
+    var T = shelf(null);
+    var own = function (o, name, v) { Object.defineProperty(o, name, { configurable: true, enumerable: true, get: function () { return v; } }); };
+    own(window, 'localStorage', L); own(window, 'sessionStorage', T);
+    try { own(navigator, 'locks', undefined); } catch (e) { /* the app checks for it */ }   // an opaque origin's locks guard nothing across frames
+    var booted = null, asked = 0, left = 0, tries = 0, held = [];
+    var start = function () {
+      var rest = d.querySelector('plaintext'), lang = d.documentElement.getAttribute('lang');
+      var html = '<!DOCTYPE html><html' + (lang ? ' lang="' + lang.replace(/[^a-zA-Z-]/g, '') + '"' : '') + '><head>' + d.head.innerHTML + (rest ? rest.textContent : '');
+      window.ARENA_FRAME = Object.freeze({ proto: P, config: booted.config, flush: flush,
+        signOut: function () { flush(); tell({ t: 'sign-out' }); },
+        openRound: function (hoster, handoff) { flush(); tell({ t: 'open-round', hoster: String(hoster), handoff: handoff }); } });
+      d.open(); d.write(html); d.close();
+      window.addEventListener('pagehide', flush);
+      window.addEventListener('message', function (e) {
+        var m = e.data;
+        if (e.source !== window.parent || !m || m.proto !== P || m.t !== 'open-round-refused') return;
+        console.warn('[arena] #4406 the login page did not open the round: ' + String(m.why || '').slice(0, 200));
+        window.dispatchEvent(new CustomEvent('arena-open-round-refused', { detail: { why: String(m.why || '') } }));
+      });
+    };
+    var answered = new Set();
+    var got = function (k, v) { if (answered.has(k)) return; answered.add(k); if (typeof v === 'string') L._m.set(k, v); if (--left === 0) start(); };
+    var onMessage = function (e) {
+      var m = e.data;
+      if (e.source !== window.parent || !m || typeof m !== 'object' || m.proto !== P) return;
+      if (m.t === 'boot' && !booted) {
+        var seed = String((m.wallet && m.wallet.seed) || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(seed)) return;
+        booted = { config: Object.freeze(Object.assign({}, m.config && typeof m.config === 'object' ? m.config : {})) };
+        T.setItem('arena.player.seed', seed); T.setItem('arena.player.seed.from', 'imported');
+        tell({ t: 'store-get', key: INDEX, id: 'arena-frame:index' });
+      } else if (m.t === 'store-value' && booted && m.id === 'arena-frame:index' && !asked) {
+        asked = 1;
+        var ix = null; try { ix = JSON.parse(m.value || 'null'); } catch (e) { ix = null; }
+        if (ix && ix.slots && typeof ix.slots === 'object') { slots = ix.slots; next = Math.max(1, Number(ix.next) || 1); }
+        held = Object.keys(slots).filter(function (k) { return !NEVER.test(k); });
+        left = held.length;
+        if (!left) { start(); return; }
+        held.forEach(function (k) { tell({ t: 'store-get', key: slots[k], id: 'arena-frame:' + k }); });
+      } else if (m.t === 'store-value' && asked && typeof m.id === 'string' && m.id.indexOf('arena-frame:') === 0 && left > 0) {
+        var k = m.id.slice(12);
+        if (held.indexOf(k) >= 0) got(k, m.value);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    // the page answers only once its player is signed in; a frame nobody boots (another site's) says what this page is, as a tab of its own does
+    (function ask() {
+      if (window.ARENA_FRAME) return;
+      if (tries++ >= 40) { d.open(); d.write('<!DOCTYPE html><html><head>' + NOTICE + '</body></html>'); d.close(); return; }
+      if (!booted) tell({ t: 'ready' });
+      setTimeout(ask, 500);
+    })();
+  })();
+</script>
 <script>
   // THE CLIENT'S OWN LOG FOR A REPORT (kanban #1391, the owner 2026-11-10: "Add as much debug as possible from the client in the feedback session"): the last 300
   // [arena] lines, warnings and errors, ids shortened to 16 hex, no line that names a seed, phrase, mnemonic, nsec, secret or password - handed with a report
@@ -2928,6 +3024,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // round (its session key's, ruling 12096 (2)), `moved` { from } when the player came back without ?returned: then (ruling 12096 (1)) the
       // hoster he came from is asked first - standing, he goes back to it; if not, the next rank with the line of §25B.5 - either way through the
       // short notice with "Stay here" (2 s: the round is running)
+      // IN THE LOGIN PAGE'S FRAME (kanban #4406, arena-frame/1): the frame cannot move the tab - the page shows its own notice and goes, the way back being itself
+      const goHosted = (url, hoster, h) => { if (window.ARENA_FRAME) window.ARENA_FRAME.openRound(hoster, h); else location.assign(url); };
       window.ARENA_HANDOFF = async (o) => {
         const t0 = Date.now();
         const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: o.committee, dayEntryId: o.dayEntryHex || null });
@@ -2966,7 +3064,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (!said.go) { close(); return { ok: false, why: 'the player stayed on this page', stayed: true, moved: line }; }
           // passed over on a later way back: the ones that did not answer since he last came back (none when he goes back to his own hoster)
           C.handoffPendingKeep(tab(), h, { clients, threshold: o.threshold, failed: pick.back ? (o.skip || []).filter((k) => k !== pick.hoster.node) : [...new Set([...(o.skip || []), o.moved.from])] });
-          location.assign(url);
+          goHosted(url, pick.hoster.origin, h);
           return { ok: true, hoster: pick.hoster, moved: line, back: !!pick.back };
         }
         const text = C.handoffNotice({ drawn: o.committee.map((c) => c.node), threshold: o.threshold, hoster: pick.hoster });
@@ -2976,7 +3074,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!said.go) { close(); return { ok: false, why: 'the player stayed on this page', stayed: true }; }
         // the tab keeps the handoff (it carries the session key: the tab's storage only) for the way back after a navigation that did not arrive
         C.handoffPendingKeep(tab(), h, { clients, threshold: o.threshold });
-        location.assign(url);
+        goHosted(url, pick.hoster.origin, h);
         return { ok: true, hoster: pick.hoster };
       };
 
@@ -7566,6 +7664,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // live run in this tab (the lobby is not showing), a wrong word (by name), or a seed another open tab holds. On success:
     // its wallet is recovered on its first open here (markSeedRecover), the phrase is kept, and the page reloads.
     window.ARENA_RESTORE_SEED = (text) => {
+      // the 24 words are typed on the login page only (spec §24C.3 (B) 5): in its frame this tab's wallet is the page's (kanban #4406)
+      if (window.ARENA_FRAME) return { ok: false, why: 'In this app your 24 words are typed on your login page only: sign out there and open them.' };
       let kept = null; try { kept = vault(); } catch { kept = null; }   // the browser's store, as the keeper's (vault)
       const liveRun = !!(window.ARENA_UNITY_LOBBY && window.ARENA_UNITY_LOBBY.showing === false);
       const heldElsewhere = (hex) => !!(window.ARENA_SEED_KEEPER && window.ARENA_SEED_KEEPER.lockSeen && window.ARENA_SEED_KEEPER.lockSeen(hex))
@@ -7613,7 +7713,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         who: n && n.npub ? 'Logged in with Nostr: ' + (n.name ? n.name + ' · ' : '') + n.npub.slice(0, 16) + '…' : 'This wallet\'s key is its 24 words, kept in this browser.',
         holds: () => { const b = window.ARENA_WALLET_BALANCE;
           return b && Number.isFinite(b.sats) ? 'This wallet holds ' + b.sats.toLocaleString('en-US') + ' sat' + (b.pending ? ' and ' + b.pending.toLocaleString('en-US') + ' sat pending' : '') + '. Withdraw it first.' : ''; },
-        onDelete: () => window.ARENA_DELETE_ACCOUNT(), onDeleted: () => location.reload() });
+        onDelete: () => window.ARENA_DELETE_ACCOUNT(), onDeleted: () => (window.ARENA_FRAME ? window.ARENA_FRAME.signOut() : location.reload()) });
     })();
     const showPhrase = () => {
       const seed = walletSeed();
