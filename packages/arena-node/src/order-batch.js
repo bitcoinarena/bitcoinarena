@@ -144,6 +144,15 @@ export function sourcePoolLeft({ poolSats, sourceStakesSats = 0n, othersFilledSa
   const pool = BigInt(poolSats);
   return pool > used ? pool - used : 0n;
 }
+
+/**
+ * A BATCH LAPSES (kanban #4123, spec ruling #4356 part 2, comment 12642): a batch k with neither a certificate nor a void this long after its
+ * cutoff is LAPSED at this seat. A lapse is not a decision and no seat signs one: lead() does not wait for it (k+1 is led and certified as
+ * usual), #signGuard signs above it, its orders are held out of every later batch (they stay "in k"), and a certificate of k taken later
+ * certifies it from then on with the effect it would have had at its cutoff (the ledger replays the certified batches in batch order). At the
+ * round's settlement a batch still lapsed counts as not filled. A certificate always wins over a lapse; a lapse never becomes a void.
+ */
+export const BATCH_LAPSE_MS = 10000;
 /** How many certificates a leader hands a seat that refused its set over a cancel or sell of a batch it missed (kanban #2000). */
 export const MAX_HANDED_CERTS = 64;
 class Conflict extends Error {}
@@ -777,7 +786,9 @@ export class OrderBook {
     if (left.length) return refuse(`batch ${k} leaves out order ${left[0].slice(0, 16)} this seat reported before the cutoff: it signs no batch without it`);
     const above = this.db.prepare('SELECT k, certificate FROM market_batches WHERE round_id = ? AND k > ? ORDER BY k DESC LIMIT 1').get(rid, k);
     if (above) return refuse(`this seat holds batch ${above.k} (${above.certificate ? 'certified' : 'signed'}): it signs no batch below one it holds`);
-    const pendingBefore = this.db.prepare('SELECT k FROM market_batches WHERE round_id = ? AND k < ? AND certificate IS NULL').get(rid, k);
+    // a batch below that has LAPSED (kanban #4123, ruling #4356 part 2) does not hold the book: its orders stay in it (the order check below)
+    const pendingBefore = this.db.prepare('SELECT k FROM market_batches WHERE round_id = ? AND k < ? AND certificate IS NULL ORDER BY k').all(rid, k)
+      .find((r) => !this.lapsed(r.k));
     if (pendingBefore) return refuse(`batch ${pendingBefore.k} is not decided at this seat: the book does not move on before it is`);
     const orderAt = this.db.prepare('SELECT batch FROM market_orders WHERE order_id = ?');
     for (const id of record.orders) { const r = orderAt.get(id); if (r && r.batch !== null && Number(r.batch) !== k) return refuse(`order ${id.slice(0, 16)} is in batch ${r.batch} at this seat`); }
@@ -1059,6 +1070,9 @@ export class OrderBook {
     k = Number(k);
     const stands = this.#askStands(roundIdBytes, m, k, ask);
     if (!stands.ok) return stands;
+    // NO BARE VOID ASK (kanban #4123, ruling #4356 part 1): a colluding seat's ask without the record moved the seats that missed a three-signed
+    // set ABSENT -> DECLINED before the next leader's ask with the record arrived - 3 signed / 4 declined, neither certified nor void
+    if (!ask.record || typeof ask.record !== 'object') return refuse('a void ask carries batch k\'s record and the signatures over it the asker holds: no bare void ask (kanban #4123)', 400);
     const declined = () => ({ ok: true, seat, declined: toHex(schnorr.sign(batchDeclineId({ roundId: roundIdBytes, k: BigInt(k) }), this.round.identity.secret)) });
     let state = this.#state(rid, k);
     // A SEAT THAT NEVER GOT THE SET SIGNS IT NOW, INSTEAD OF DECLINING (kanban #2103): with one seat of a 5-of-7 round down and the
@@ -1101,8 +1115,10 @@ export class OrderBook {
     if (!rec.ok || rec.id !== ask.batchId) return refuse('that void ask\'s record is not the set it names');
     const sigs = Array.isArray(ask.sigs) ? ask.sigs.slice(0, 2 * m.seats.length) : [];
     const counted = this.#counted(m, rec.id, [...sigs, { seat: toHex(this.leaderOf(m.contract, k)), signature: ask.leaderSig }]);
-    const honest = m.contract.nodes.length - m.needed + 1;
-    if (counted.length < honest) return refuse(`batch ${k} carries ${counted.length} seats' signatures: a late signature needs ${honest}`);
+    // A SEAT THAT HOLDS k'S RECORD WITH A VALID LEADER SIGNATURE SIGNS IT (kanban #4123, ruling #4356 part 1: "it was only absent"): the
+    // n - needed + 1 signatures #2103 asked for are no longer needed - a signer that withholds its signature no longer keeps the absent seats
+    // from signing (2 + 4 = 6 >= 5). The leader's signature was checked by #askStands; `counted` stays for the record
+    if (!counted.length) return refuse(`batch ${k}'s record carries no valid signature of its leader`);
     const a = this.accept(roundIdBytes, record, { late: true });
     return a.ok ? { ok: true, signature: a.signature } : a;
   }
@@ -1259,7 +1275,9 @@ export class OrderBook {
       const bare = this.voidAskFor(roundIdBytes, k, record);
       // kanban #3384: a void needs `needed` decliners that signed nothing, so once n - needed + 1 seats signed the set it can never be
       // void - the only way on is the late signatures (#lateSign), and the ask always carries the record and the signatures then
-      const ask = bare && (counted.length >= m.contract.nodes.length - m.needed + 1 ? { ...bare, record, sigs: counted } : bare);
+      // NO BARE VOID ASK (kanban #4123, ruling #4356 part 1): the ask always carries the asker's view of k - its record and every signature
+      // over it the asker holds; a seat that holds the record signs it (it was only absent) instead of declining
+      const ask = bare && { ...bare, record, sigs: counted };
       if (!ask) return { state: 'PENDING', why: `the set of batch ${k} does not read: no void ask for it` };
       const answers = await Promise.all(peers.map((b) => this.#post(b, `/batch-void-ask?round=${rid}&k=${k}`, ask)));
       const own = this.voidAsk(roundIdBytes, k, ask);
@@ -1434,13 +1452,20 @@ export class OrderBook {
       const others = q.sigs.filter((s) => String(s.seat).toLowerCase() !== leader);
       if (![...q.ids.keys()].some((bid) => this.#counted(m, bid, others.filter((s) => s.batchId === bid)).length)) pending.delete(pk);
     }
-    const decided = [];
+    const decided = [], heldOut = new Set();
     for (const [pk, q] of [...pending].sort((a, b) => Number(a[0]) - Number(b[0]))) {
       // the set most seats signed (an honest seat signs one set per batch)
       const tally = (bid) => q.sigs.filter((s) => s.batchId === bid).length;
       const [id, record] = [...q.ids].sort((a, b) => tally(b[0]) - tally(a[0]))[0];
       const d = await this.#decide(roundIdBytes, m, pk, record, id, q.sigs.filter((s) => s.batchId === id), peers, { sigs: q.sigs, records: q.ids },
         new Set(proposals.map((p) => p && p.seat).filter(Boolean)));
+      // A LAPSED BATCH DOES NOT HOLD THE BOOK (kanban #4123, ruling #4356 part 2): undecided BATCH_LAPSE_MS past its cutoff, it is passed over
+      // and every order its sets name is held out of this batch - never matched twice, should its certificate appear later
+      if (d.state === 'PENDING' && this.lapsed(pk)) {
+        for (const rec of q.ids.values()) for (const o of (rec && Array.isArray(rec.orders) ? rec.orders : [])) heldOut.add(String(o));
+        decided.push({ k: pk, state: 'LAPSED', why: d.why });
+        continue;
+      }
       decided.push({ k: pk, ...d });
       if (d.state === 'PENDING') return refuse(`batch ${pk} is still undecided (${d.why}): the book does not move on before it is`);
     }
@@ -1460,7 +1485,7 @@ export class OrderBook {
     // order joins only while at least the threshold of proposals list every order taken so far (most-listed first); the rest wait
     let holders = proposals.map((p) => new Set(p.orders || []));
     const orders = [];
-    for (const [o] of [...seen].filter(([o, n]) => n >= m.needed && readyHere(o)).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))) {
+    for (const [o] of [...seen].filter(([o, n]) => n >= m.needed && readyHere(o) && !heldOut.has(o)).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))) {
       const h = holders.filter((x) => x.has(o));
       if (h.length >= m.needed) { orders.push(o); holders = h; }
     }
@@ -1859,9 +1884,13 @@ export class OrderBook {
   }
 
   /** The batches of the round this seat signed and nobody certified or voided yet. */
-  pending(roundIdBytes) {
-    return this.db.prepare('SELECT k FROM market_batches WHERE round_id = ? AND certificate IS NULL ORDER BY k').all(Buffer.from(roundIdBytes)).map((r) => Number(r.k));
+  pending(roundIdBytes, { lapsedOut = false } = {}) {
+    const ks = this.db.prepare('SELECT k FROM market_batches WHERE round_id = ? AND certificate IS NULL ORDER BY k').all(Buffer.from(roundIdBytes)).map((r) => Number(r.k));
+    return lapsedOut ? ks.filter((k) => !this.lapsed(k)) : ks;
   }
+
+  /** kanban #4123 (ruling #4356 part 2): has batch k, undecided, LAPSED at this seat - BATCH_LAPSE_MS past its cutoff on this seat's clock? */
+  lapsed(k) { return this.now() - this.cutoffOf(k) >= BATCH_LAPSE_MS; }
 
   /**
    * THE ROUND'S KIND NOT DECIDED YET AT THIS SEAT (kanban #1666, audit #1489): no certified batch holds an order (isBook false), but a batch this
