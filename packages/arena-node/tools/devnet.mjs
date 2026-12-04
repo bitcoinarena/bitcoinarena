@@ -704,6 +704,9 @@ async function runner() {
           // settled by (lock-expiry.js)
           const reg = g ? regs.find((x) => x.name === g) : null, period = reg && reg.manifest && typeof reg.manifest.roundPeriodMs === 'bigint' ? reg.manifest.roundPeriodMs : 0n;
           const market = reg && (!reg.cores || !reg.cores.size) && period > 0n;
+          // ITS KIND, AS ITS DEFINITION NAMES IT (kanban #4410): the market shape's book or pool, on a round of protocol 40 or later (below 40 none)
+          const shapeKind = market && Array.isArray(reg.manifest.duty) ? (reg.manifest.duty.find((d) => d && d.kind === 3 && d.marketKind) || {}).marketKind : null;
+          if (shapeKind && Number(env.ARENA_PROTOCOL_VERSION || 1) >= 40) fields.marketKind = shapeKind;
           const marketKind = market ? await (async () => {
             const { marketExpiryBlocks } = await import('../../arena-protocol/src/lock-expiry.js');
             const lead = BigInt(Math.max(Number(period) + 360000, Number(u.searchParams.get('leadMs') || Number(period) + 540000)));

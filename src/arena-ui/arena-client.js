@@ -12238,6 +12238,10 @@ const itemsHex = (items) => (items || []).map((it) => ({ ...it, priceSat: String
 //     levelValueId  the 32-byte id of the attested value the level is built from (§0A.7e), never zero
 //     A day round is free and one a day: stakes [0], perDay 1, late join 0, players 0, its entry the whole day (entry close is derived,
 //     #3986 point 6).
+//     and a MARKET_PERIOD shape only (kanban #4410 ruling 12921, for #1425), after perDay:
+//     marketKind    the market's kind, BOOK 1 (the order book of §0A.7b: signed limit orders cleared per batch - Up or Down 15m) or POOL 2
+//                   (pari-mutuel picks, §0A.7a/§0A.7d). The poster writes it into every Round Contract of the shape, and a seat refuses a
+//                   round naming another kind (manifest.js roundFitsManifest).
 // The poster writes exactly these (step #3970); network-wide values (slots, threshold, bond minimum, protocol version) are never here.
 //
 // THE ROUND FACTS (marker 0x0E; spec ruling on kanban #3967, card comment 12031): what decides how a round is drawn and played, so every
@@ -12272,6 +12276,9 @@ const categoryOf = (info) => (info && CATEGORIES.includes(info.category) ? info.
 const DAY_ATTEMPTS_MAX = 32;
 const DAY_ENTRY_OPEN_MAX_S = 3599;
 const DAY_FIELDS = ['runTicks', 'attempts', 'entryOpenAfterS', 'levelValueId'];
+/** A market shape's kind (kanban #4410): its byte in the template, and back. */
+const DUTY_MARKET_KIND = Object.freeze({ book: 1, pool: 2 });
+const DUTY_MARKET_KIND_OF = Object.freeze({ 1: 'book', 2: 'pool' });
 const DUTY_SHAPES_MAX = 8;
 const DUTY_STAKES_MAX = 4;
 /** §5A.10's brackets, in sat: play money, then the table's three fixed rows. */
@@ -12323,6 +12330,9 @@ function dutyFits(duty, m) {
     } else if (s.players !== 0) return { ok: false, why: `${at}: only a table grid names its players (0 here)` };
     if (s.kind === DUTY_KIND.MARKET_PERIOD && typeof m.roundPeriodMs === 'bigint' && m.roundPeriodMs > 0n && s.roundMs !== m.roundPeriodMs)
       return { ok: false, why: `${at}: a market's round is its manifest's period, ${m.roundPeriodMs} ms` };
+    // kanban #4410 (ruling 12921): a market's kind is its definition's - every market shape names book or pool, no other shape names one
+    if (s.kind === DUTY_KIND.MARKET_PERIOD && !DUTY_MARKET_KIND[s.marketKind]) return { ok: false, why: `${at}: a market shape names its kind, "book" or "pool"` };
+    if (s.kind !== DUTY_KIND.MARKET_PERIOD && s.marketKind !== undefined) return { ok: false, why: `${at}: only a market shape names a market kind` };
     if (!Array.isArray(s.stakesSat) || s.stakesSat.length < 1 || s.stakesSat.length > DUTY_STAKES_MAX) return { ok: false, why: `${at}: 1 to ${DUTY_STAKES_MAX} stakes are offered` };
     for (let j = 0; j < s.stakesSat.length; j++) {
       const k = s.stakesSat[j];
@@ -12389,12 +12399,14 @@ function writeDuty(w, duty) {
   w.u8(DUTY_MARKER);
   w.vec(duty, (s, ww) => { ww.u8(s.kind); ww.u64(s.roundMs); ww.u64(s.entryMs); ww.u32(s.lateJoinMs); ww.u8(s.players);
     ww.vec(s.stakesSat, (k, w3) => w3.u64(k)); ww.u16(s.perDay);
-    if (s.kind === DUTY_KIND.DAY) { ww.u32(s.runTicks); ww.u8(s.attempts); ww.u32(s.entryOpenAfterS); ww.bytes32(s.levelValueId); } });
+    if (s.kind === DUTY_KIND.DAY) { ww.u32(s.runTicks); ww.u8(s.attempts); ww.u32(s.entryOpenAfterS); ww.bytes32(s.levelValueId); }
+    if (s.kind === DUTY_KIND.MARKET_PERIOD) ww.u8(DUTY_MARKET_KIND[s.marketKind] || 0); });   // kanban #4410
 }
 function readDuty(r) {
   return r.vec((rr) => {
     const s = { kind: rr.u8(), roundMs: rr.u64(), entryMs: rr.u64(), lateJoinMs: rr.u32(), players: rr.u8(), stakesSat: rr.vec((r3) => r3.u64()), perDay: rr.u16() };
     if (s.kind === DUTY_KIND.DAY) Object.assign(s, { runTicks: rr.u32(), attempts: rr.u8(), entryOpenAfterS: rr.u32(), levelValueId: rr.bytes32() });
+    if (s.kind === DUTY_KIND.MARKET_PERIOD) { const k = rr.u8(); s.marketKind = DUTY_MARKET_KIND_OF[k] || `unknown ${k}`; }   // kanban #4410
     return s;
   });
 }
@@ -12409,7 +12421,8 @@ const infoJson = (info) => (info ? { title: info.title, icon: [...info.icon].map
 const dutyJson = (duty) => (duty ? duty.map((s) => ({ kind: infoNameOf(s.kind, DUTY_KIND), roundMs: String(s.roundMs), entryMs: String(s.entryMs),
   lateJoinMs: s.lateJoinMs, players: s.players, stakesSat: s.stakesSat.map(String), perDay: s.perDay,
   ...(s.kind === DUTY_KIND.DAY ? { runTicks: s.runTicks, attempts: s.attempts, entryOpenAfterS: s.entryOpenAfterS,
-    levelValueId: [...s.levelValueId].map((x) => x.toString(16).padStart(2, '0')).join('') } : {}) })) : null);
+    levelValueId: [...s.levelValueId].map((x) => x.toString(16).padStart(2, '0')).join('') } : {}),
+  ...(s.kind === DUTY_KIND.MARKET_PERIOD ? { marketKind: s.marketKind } : {}) })) : null);   // kanban #4410
 
 // ---- arena-protocol/src/market-check.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -13513,6 +13526,16 @@ function manifestStands(m, { verify, parentOf = () => null } = {}) {
  * lists, a config the manifest lists for that core, a run no longer than run_ticks_max, the manifest's rank curve, and a
  * min_score no lower than the manifest's (the game's floor; a round may ask more of its runs, never less).
  */
+/** Why a market round's kind does not stand (kanban #4410), or null: required from protocol 40, and one of the kinds its manifest's market shapes name. */
+function marketKindRefusal(contract, m, name = `game "${m && m.gameName}"`) {
+  if (!(Number(contract && contract.protocolVersion) >= TWO_ZERO_VERSION)) return null;
+  const kind = contract.marketKind || null;
+  if (!kind) return `${name} is a market: a round of it at protocol ${protocolVersionName(TWO_ZERO_VERSION)} or later names its kind, book or pool`;
+  const kinds = new Set((Array.isArray(m && m.duty) ? m.duty : []).filter((s) => s && s.kind === DUTY_KIND.MARKET_PERIOD).map((s) => s.marketKind));
+  if (kinds.size && !kinds.has(kind)) return `that round names a ${kind} market; ${name}'s definition is a ${[...kinds].join(' or ')}`;
+  return null;
+}
+
 function roundFitsManifest(contract, m, gameId = gameIdOf(m)) {
   const name = `game "${m.gameName}"`;
   if (!contract || !manIs32(contract.gameId)) return { ok: false, why: 'that round names no 32-byte game' };
@@ -13529,6 +13552,10 @@ function roundFitsManifest(contract, m, gameId = gameIdOf(m)) {
   if (onRound && !isGameMarket(m)) return { ok: false, why: `${name} is no market on a game: a round of it names no source round` };
   // AN ATTESTED ROUND (§0A.7a) NAMES NO CORE AND NO CONFIG: both 32 zero bytes - there is nothing to replay it with
   if (isAttested(m)) {
+    // ITS KIND (kanban #4410, ruling 12921 on #1425): a market round of protocol 40 or later names book or pool - its kind is never inferred
+    // there (#3948's certified-batch rule stays for rounds below 40) - and the kind its definition names: a market shape of the duty template
+    const kindWhy = marketKindRefusal(contract, m, name);
+    if (kindWhy) return { ok: false, why: kindWhy };
     if (!manIs32(contract.simCoreHash) || !manIsZero(contract.simCoreHash) || !manIs32(contract.configHash) || !manIsZero(contract.configHash))
       return { ok: false, why: `${name} is attested: its rounds name no core and no config (32 zero bytes each) - nothing of them is replayed` };
     if (isTemplate(m)) {

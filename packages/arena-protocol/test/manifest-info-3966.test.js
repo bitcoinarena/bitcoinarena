@@ -128,7 +128,7 @@ test('#3966: a duty template that does not fit is refused by name', () => {
   const market = { gameName: 'updown', gameDevPubkey: PUB, version: 1, parentManifestId: NO_PARENT, resultType: RESULT_TYPE.ATTESTED, cores: [], runTicksMax: 0,
     roundPeriodMs: 900000n, payoutRule: PAYOUT_RULE.PARI_MUTUEL, rankNumerator: 0, rankDenominator: 0, minScore: 0, clients: [CLIENT], gameDonationSetId: b32(0xd0),
     outcomes: ['Up', 'Down'], attestors: [b32(0xa1), b32(0xa2), b32(0xa3)], attestThreshold: 2, requiredProtocolVersion: 40 };
-  const period = { kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 900000n, lateJoinMs: 0, players: 0, stakesSat: [100n], perDay: 96 };
+  const period = { kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 900000n, lateJoinMs: 0, players: 0, stakesSat: [100n], perDay: 96, marketKind: 'pool' };   // kanban #4410
   assert.equal(dutyFits([period], market).ok, true);
   assert.match(why({ ...period, roundMs: 600000n, entryMs: 600000n }, market), /its manifest's period, 900000 ms/);
   const back = decodeManifest(encodeManifest(signed({ ...market, duty: [period], info: { ...INFO, icon: b32(0) } })));

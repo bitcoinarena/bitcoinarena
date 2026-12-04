@@ -167,7 +167,9 @@ export function templateFieldsOf(entry, shape, { preferCore = '', h2h = {}, from
   const required = Math.max(Number(m.requiredProtocolVersion || 0), TWO_ZERO_VERSION);
   if (isAttested(m)) {
     if (!m.marketTerms) return { ok: false, why: `${entry.name} ${entry.version} is attested and names no market terms` };
-    return { ok: true, fields: { gameId, simCoreHash: ZERO, configHash: ZERO, minScore: 0 }, periodMs: Number(shape.roundMs), marketTerms: m.marketTerms, requiredProtocol: required };
+    // ITS KIND IS ITS DEFINITION'S (kanban #4410, ruling 12921): the market shape's book or pool, written into every round posted from it
+    if (!shape || !shape.marketKind || !['book', 'pool'].includes(shape.marketKind)) return { ok: false, why: `${entry.name} ${entry.version}: its market shape names no kind (book or pool)` };
+    return { ok: true, fields: { gameId, simCoreHash: ZERO, configHash: ZERO, minScore: 0, marketKind: shape.marketKind }, periodMs: Number(shape.roundMs), marketTerms: m.marketTerms, requiredProtocol: required };
   }
   const c = pickCore(m.cores, '', preferCore);
   if (!c.ok) return { ok: false, why: `${entry.name} ${entry.version}: ${c.why}` };

@@ -74,8 +74,9 @@ test('a template version\'s fields come from its manifest by result type alone -
   assert.equal(t.ok, true);
   assert.deepEqual([t.fields.blockTicks, t.fields.startDeadlineTicks, t.fields.minScore, toHex(t.fields.configHash)], [301, 150, 2, id(0x21)]);
   const mk = guard.templateFieldsOf(entry(27, { name: 'btc-updown-15m', version: 27, required: 40, resultType: 2, extra: { cores: [], marketTerms: { nodeFeeBps: 50 }, roundPeriodMs: 900000n } }),
-    { kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 0n, perDay: 96, stakesSat: [100n] }, { fromHex });
+    { kind: DUTY_KIND.MARKET_PERIOD, roundMs: 900000n, entryMs: 0n, perDay: 96, stakesSat: [100n], marketKind: 'book' }, { fromHex });
   assert.equal(mk.ok, true);
+  assert.equal(mk.fields.marketKind, 'book', 'kanban #4410: the shape\'s kind is written into the round');
   assert.equal(mk.periodMs, 900000);
   assert.equal(toHex(mk.fields.simCoreHash), id(0));
 });
