@@ -192,20 +192,36 @@ const S2_KEY_PLATFORMS = (only) => Object.fromEntries(Object.entries(S2_VERIFY).
 const SHOTS = env.FAUCET_FEEDBACK_SHOTS || (env.FAUCET_FEEDBACK_DB ? `${env.FAUCET_FEEDBACK_DB}.shots` : null);
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const shotFile = (h) => { if (!SHOTS || !/^[0-9a-f]{64}$/.test(h)) return null; for (const ext of ['png', 'jpg', 'webp']) { const f = pathJoin(SHOTS, `${h}.${ext}`); if (existsSync(f)) return f; } return null; };
-const SHOT_UPLOADS = [];   // { ip, atMs } of today
 const SHOTS_PER_IP_PER_DAY = 10;
 // kanban #2814 (#1489 r22-faucet-2): one network - an IPv6 /48 or /32, an IPv4 /24 - stores at most 1/SHOT_NET_SHARE of the day's screenshot bytes;
 // counted per /64 only, twenty /64s of one /48 filled the whole day and every honest reporter's screenshot was refused until midnight
 const SHOT_NET_SHARE = 4;
+// THE DAY'S UPLOADS ARE COUNTED, NOT ONLY THEIR BYTES, AND KEPT AS TALLIES (kanban #3962): an image the faucet already held was kept as a row of 0 bytes,
+// so neither the network's byte share nor the day's bytes ever closed for it - one IPv6 /48 (65,536 /64s x 10) grew the day's rows to ~655k, all
+// written to the day-limits file and read back at start, and each later upload filtered every row's networks twice on the faucet's one thread (~0.6 s
+// at 300k rows). The day now takes at most SHOT_DAY_UPLOADS uploads and one network a 1/SHOT_NET_SHARE of them, whatever their size, and the counts
+// per address, per network and for the day are tallies updated when a slot is taken, sized or given back: no upload scans the day's rows
+const SHOT_DAY_UPLOADS = Number(env.FAUCET_SHOT_DAY_UPLOADS || 1000);
+const SHOT_TALLY = { day: -1, n: 0, bytes: 0, ip: new Map(), net: new Map() };
+const shotTallyDay = (day) => { if (SHOT_TALLY.day === day) return; Object.assign(SHOT_TALLY, { day, n: 0, bytes: 0 }); SHOT_TALLY.ip.clear(); SHOT_TALLY.net.clear(); };
+// a row { ip, day, nets, bytes } counted in (+1) or out (-1); a row of another day than the tally's is in none of its counts
+const shotCount = (row, sign) => {
+  if (row.day !== SHOT_TALLY.day) return;
+  const b = sign * (row.bytes || 0);
+  SHOT_TALLY.n += sign; SHOT_TALLY.bytes += b;
+  if (row.ip) SHOT_TALLY.ip.set(row.ip, (SHOT_TALLY.ip.get(row.ip) || 0) + sign);
+  for (const net of row.nets) { const t = SHOT_TALLY.net.get(net) || { n: 0, bytes: 0 }; t.n += sign; t.bytes += b; SHOT_TALLY.net.set(net, t); }
+};
 if (DAY_LIMITS_FILE) {
   const day = Math.floor(Date.now() / DAY_MS), keep = [];
+  shotTallyDay(day);
   let lines = []; try { lines = readFileSync(DAY_LIMITS_FILE, 'utf8').split('\n'); } catch { lines = []; }
   for (const l of lines) {
     let x; try { x = JSON.parse(l); } catch { continue; }
     if (!x || !Number.isFinite(x.atMs) || Math.floor(x.atMs / DAY_MS) !== day) continue;
     keep.push(l);
     if (x.k === 'report') REPORTS.push({ ip: x.ip ?? null, atMs: x.atMs, signed: !!x.signed });
-    else if (x.k === 'shot') SHOT_UPLOADS.push({ ip: x.ip ?? null, atMs: x.atMs, bytes: Number(x.bytes) || 0 });
+    else if (x.k === 'shot') { const ip = typeof x.ip === 'string' ? x.ip : null; shotCount({ ip, day, nets: ipNetsOf(ip), bytes: Number(x.bytes) || 0 }, 1); }
     else if (x.k === 'addr') { const c = ADDR_CHECKS.get(x.ip) || { day, n: 0, busy: false }; c.n += 1; ADDR_CHECKS.set(x.ip, c); }
   }
   try { writeFileSync(`${DAY_LIMITS_FILE}.new`, keep.length ? `${keep.join('\n')}\n` : ''); renameSync(`${DAY_LIMITS_FILE}.new`, DAY_LIMITS_FILE); } catch (e) { console.error(`${new Date().toISOString()} day limits not rewritten: ${e.message}`); }
@@ -1123,18 +1139,19 @@ createServer((req, res) => {
     if (req.method !== 'POST') return send(405, { ok: false, why: 'POST' });
     if (!FEEDBACK || !SHOTS) return send(503, { ok: false, why: 'screenshots are not kept here' });
     const ip = ipKey(ipOf(req)), day = Math.floor(Date.now() / DAY_MS);
-    while (SHOT_UPLOADS.length && Math.floor(SHOT_UPLOADS[0].atMs / DAY_MS) !== day) SHOT_UPLOADS.shift();
-    if (ip && SHOT_UPLOADS.filter((x) => x.ip === ip).length >= SHOTS_PER_IP_PER_DAY) return send(429, { ok: false, why: 'this address sent all the screenshots it can today' });
-    for (const net of ipNetsOf(ip)) if (SHOT_UPLOADS.filter((x) => ipNetsOf(x.ip).includes(net)).reduce((n, x) => n + (x.bytes || 0), 0) >= SHOT_DAY_BYTES / SHOT_NET_SHARE)
-      return send(429, { ok: false, why: 'this network sent all the screenshots it can today' });
-    if (SHOT_UPLOADS.reduce((n, x) => n + (x.bytes || 0), 0) >= SHOT_DAY_BYTES) return send(429, { ok: false, why: 'the faucet took all the screenshots it keeps today: send the report without one, or try tomorrow' });
+    shotTallyDay(day);
+    if (ip && (SHOT_TALLY.ip.get(ip) || 0) >= SHOTS_PER_IP_PER_DAY) return send(429, { ok: false, why: 'this address sent all the screenshots it can today' });
+    const nets = ipNetsOf(ip);
+    for (const net of nets) { const t = SHOT_TALLY.net.get(net); if (t && (t.bytes >= SHOT_DAY_BYTES / SHOT_NET_SHARE || t.n >= SHOT_DAY_UPLOADS / SHOT_NET_SHARE))
+      return send(429, { ok: false, why: 'this network sent all the screenshots it can today' }); }
+    if (SHOT_TALLY.bytes >= SHOT_DAY_BYTES || SHOT_TALLY.n >= SHOT_DAY_UPLOADS) return send(429, { ok: false, why: 'the faucet took all the screenshots it keeps today: send the report without one, or try tomorrow' });
     { const free = freeBytes(SHOTS); if (free !== null && free < SHOT_FREE_FLOOR_BYTES) return send(507, { ok: false, why: 'the faucet has no room for screenshots just now: send the report without one' }); }
     // THE SLOT IS TAKEN BEFORE THE BODY IS READ (kanban #1676): an upload still open counts against its address and the day's bytes at the most it can
     // write (SHOT_MOST), so uploads opened all at once cannot each pass the checks above; at its end the real size is kept, or the slot given back
-    const slot = { ip, atMs: Date.now(), bytes: SHOT_MOST };
-    SHOT_UPLOADS.push(slot);
+    const slot = { ip, day, nets, bytes: SHOT_MOST };
+    shotCount(slot, 1);
     let settled = false;
-    const release = () => { if (settled) return; settled = true; const i = SHOT_UPLOADS.indexOf(slot); if (i >= 0) SHOT_UPLOADS.splice(i, 1); };
+    const release = () => { if (settled) return; settled = true; shotCount(slot, -1); };
     req.on('error', release); req.on('close', () => { if (!req.complete) release(); });
     const parts = []; let size = 0, over = false;
     // TOO BIG: read on and keep nothing, answered 413 at its end; cut only past four times the cap
@@ -1156,7 +1173,7 @@ createServer((req, res) => {
         if (fresh) { const to = pathJoin(SHOTS, `${h}.${kind}`), tmp = `${to}.${process.pid}.new`; writeFileSync(tmp, bytes); renameSync(tmp, had && had !== to ? had : to); }
         else { try { const now = new Date(); utimesSync(had, now, now); } catch { /* the sweep's next hour */ } }
       } catch { release(); return send(507, { ok: false, why: 'the faucet has no room for screenshots just now: send the report without one' }); }
-      settled = true; slot.bytes = fresh ? bytes.length : 0;
+      settled = true; shotCount(slot, -1); slot.bytes = fresh ? bytes.length : 0; shotCount(slot, 1);
       dayLimitNote({ k: 'shot', ip, bytes: slot.bytes });   // kanban #2284: the day's screenshot count outlives a restart
       return send(200, { ok: true, sha256: h });
     });
