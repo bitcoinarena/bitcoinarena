@@ -87,7 +87,7 @@ test('kanban #1167: a seat declines a batch only on a round seat\'s signed ask, 
 
     // C. A ROUND SEAT'S SIGNED ASK, INSIDE kD's SIGNING WINDOW: at the seats that did not sign, is it a decline?
     const asker = two[0];
-    const ask = asker.orderBook.voidAskFor ? asker.orderBook.voidAskFor(w.rid, kD, record) : {};
+    const ask = asker.orderBook.voidAskFor ? { ...asker.orderBook.voidAskFor(w.rid, kD, record), record } : {};   // kanban #4123 (ruling #4356 1): no bare void ask
     const unsigned = w.nodes.filter((d) => !signedBy.includes(d));
     const early = await Promise.all(unsigned.map(async (d) => {
       const r = await fetch(`${base(d)}/batch-void-ask?round=${rid}&k=${kD}`, { method: 'POST', body: JSON.stringify(ask) });
@@ -118,9 +118,10 @@ test('kanban #1167: a seat declines a batch only on a round seat\'s signed ask, 
     assert.ok(facts.B.ghostRound.every((x) => /^404 /.test(x)), String(facts.B.ghostRound));
     assert.deepEqual(facts.B.batch5States, ['ABSENT']);
     // C: before the next cutoff a round seat's ask declines nothing; another set's ids are refused
-    assert.ok(facts.C.earlyAsk.every((x) => /^409 .*declines it only from the next cutoff/.test(x)), String(facts.C.earlyAsk));
+    // kanban #4123 (ruling #4356 1): the ask carries the set's record, so a seat that missed the set signs it (it was only absent) - never a decline
+    assert.ok(facts.C.earlyAsk.every((x) => /^20[01] answered/.test(x)), String(facts.C.earlyAsk));
     assert.match(String(facts.C.forged), /^400 those ids are not the set/);
-    assert.deepEqual(facts.C.statesAfter.sort(), ['ABSENT', 'SIGNED']);
+    assert.deepEqual(facts.C.statesAfter.sort(), ['SIGNED']);
     // D (kanban #3384): three of seven signed kD - more than n - needed - so it can never be void (a void needs `needed` seats that
     // signed nothing); the next leader's ask carries the set and its signatures, the four sign it late (#2103) and kD is CERTIFIED
     // everywhere, its orders traded in kD itself (not batched again)
