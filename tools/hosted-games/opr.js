@@ -32,7 +32,7 @@
 //   246f70f04cc61368 packages/arena-protocol/src/batch.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   236255bfb38c1de3 packages/orange-pill-run/client/src/hosted-plan.js
-//   246a615e2d07064a packages/orange-pill-run/client/src/hosted-run.js
+//   ce859de3206ecaff packages/orange-pill-run/client/src/hosted-run.js
 (() => {
 "use strict";
 const __m = Object.create(null);
@@ -6134,7 +6134,7 @@ else A.ready.then(async () => {
 
   // THE WIRE: batches and marks, signed by the session key, to every seat in order (one chain at a time)
   const sign = async (bytes) => new Uint8Array(await crypto.subtle.sign("Ed25519", A.sessionKey, bytes));
-  const sessionPubkey = A.sessionPub, roundId = C.fromHex(rid), entryId = C.fromHex(h.entry);
+  const sessionPubkey = A.sessionPub, roundId = C.fromHex(rid), entryIdBytes = C.fromHex(h.entry);
   const sent = O.sent = [];
   let chain = Promise.resolve();
   const deliver = async (msgs, cut) => {
@@ -6156,7 +6156,7 @@ else A.ready.then(async () => {
   const cut = (a, b, mark) => {
     const ticks = tape.slice(a, b), stateHash = mark ? CORE.stateHash(st) : null;
     chain = chain.then(async () => {
-      const r = await batchMessages({ roundId, entryId, joinTick: join, from: a, to: b, ticks, prev, prevMark, stateHash, sessionPubkey, sign });
+      const r = await batchMessages({ roundId, entryId: entryIdBytes, joinTick: join, from: a, to: b, ticks, prev, prevMark, stateHash, sessionPubkey, sign });
       prev = r.prev; prevMark = r.prevMark;
       const row = await deliver(r.msgs, [a, b]);
       if (stateHash) receipts = row.receipts;
