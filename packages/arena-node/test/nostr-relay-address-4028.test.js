@@ -14,6 +14,9 @@ import * as relay from '../src/nostr-relay.js';
 
 const { startRelay, eventId } = relay;
 
+// kanban #4109 (ruling #4403): a filter naming kinds is indexed by (kind, value), so one for another kind is never reached; the idle
+// filters here name another AUTHOR instead (OTHER_AUTHOR) - reached through their tag values, checked, never matched: the near misses still charged.
+const OTHER_AUTHOR = 'f'.repeat(64);
 const hex = (b) => Buffer.from(b).toString('hex');
 const keyOf = (n) => { const sk = new Uint8Array(32); sk[0] = 7; sk[29] = (n >> 16) & 255; sk[30] = (n >> 8) & 255; sk[31] = n & 255; return { sk, pk: hex(schnorr.getPublicKey(sk)) }; };
 const sign = (k, { kind, content = '', tags = [], created_at = Math.floor(Date.now() / 1000) }) => {
@@ -60,17 +63,17 @@ test('near misses stay charged to the address when its subscription and socket c
     const fire = async () => { const e = sign(keyOf(900 + n++), { kind: 24133, content: `e${n}`, tags: VALUES.slice(0, 100).map((v) => ['p', v]) }); sender.send(['EVENT', e]); assert.ok(await sender.next((m) => m[0] === 'OK' && m[1] === e.id && m[2] === true)); await sleep(50); };
     // 4 idle filters of 100 values: 400 near misses an event, under the share of 500
     let a = await client(r.port, '203.0.113.7');
-    for (let q = 0; q < 4; q++) a.send(['REQ', `q${q}`, { kinds: [1], '#p': VALUES.slice(0, 100) }]);
+    for (let q = 0; q < 4; q++) a.send(['REQ', `q${q}`, { authors: [OTHER_AUTHOR], '#p': VALUES.slice(0, 100) }]);
     for (let q = 0; q < 4; q++) assert.ok(await a.next((m) => m[0] === 'EOSE' && m[1] === `q${q}`));
     await fire();
     assert.equal(closedBy([a], /./), 0, 'under its share nothing is closed');
     // close everything, the socket too, and come back on a fresh socket: the address keeps its 400
     a.ws.terminate(); await sleep(100);
     a = await client(r.port, '203.0.113.7');
-    for (let q = 0; q < 4; q++) a.send(['REQ', `q${q}`, { kinds: [1], '#p': VALUES.slice(0, 100) }]);
+    for (let q = 0; q < 4; q++) a.send(['REQ', `q${q}`, { authors: [OTHER_AUTHOR], '#p': VALUES.slice(0, 100) }]);
     for (let q = 0; q < 4; q++) assert.ok(await a.next((m) => m[0] === 'EOSE' && m[1] === `q${q}`), 'reopened');
     const other = await client(r.port, '192.0.2.44');   // another address with the same load is counted apart
-    for (let q = 0; q < 4; q++) other.send(['REQ', `o${q}`, { kinds: [1], '#p': VALUES.slice(0, 100) }]);
+    for (let q = 0; q < 4; q++) other.send(['REQ', `o${q}`, { authors: [OTHER_AUTHOR], '#p': VALUES.slice(0, 100) }]);
     for (let q = 0; q < 4; q++) assert.ok(await other.next((m) => m[0] === 'EOSE' && m[1] === `o${q}`));
     await fire();
     await sleep(100);
@@ -80,9 +83,9 @@ test('near misses stay charged to the address when its subscription and socket c
     const refused = await a.next((m) => m[1] === 'again');
     assert.equal(refused[0], 'CLOSED'); assert.match(refused[2], /^rate-limited: .*try again in 1 s/);
     await sleep(1100);
-    a.send(['REQ', 'q0', { kinds: [1], '#p': VALUES.slice(0, 100) }]);
+    a.send(['REQ', 'q0', { authors: [OTHER_AUTHOR], '#p': VALUES.slice(0, 100) }]);
     assert.ok(await a.next((m) => m[0] === 'EOSE' && m[1] === 'q0'), 'after the cool-down a REQ is taken');
-    for (let q = 1; q < 6; q++) { a.send(['REQ', `q${q}`, { kinds: [1], '#p': VALUES.slice(0, 100) }]); assert.ok(await a.next((m) => m[0] === 'EOSE' && m[1] === `q${q}`)); }
+    for (let q = 1; q < 6; q++) { a.send(['REQ', `q${q}`, { authors: [OTHER_AUTHOR], '#p': VALUES.slice(0, 100) }]); assert.ok(await a.next((m) => m[0] === 'EOSE' && m[1] === `q${q}`)); }
     a.inbox.length = 0;
     await fire();   // 600 at once: over again within 10 minutes
     await sleep(100);
@@ -100,7 +103,7 @@ async function churn({ flood }) {
     if (flood) for (let s = 0; s < SOCKETS; s++) { const c = await client(r.port, '203.0.113.7'); stranger.push(c); all.push(c); }
     // the same kind of idle filters, lighter, from a second address: under its share
     const second = await client(r.port, '192.0.2.44'); all.push(second);
-    for (let q = 0; q < 10; q++) second.send(['REQ', `b${q}`, { kinds: [1], '#p': VALUES.slice(0, 20) }]);
+    for (let q = 0; q < 10; q++) second.send(['REQ', `b${q}`, { authors: [OTHER_AUTHOR], '#p': VALUES.slice(0, 20) }]);
     // 300 loose honest filters from 30 other addresses: their own key and a `d` value the stranger's events share
     const loose = [];
     for (let a = 0; a < 30; a++) { const c = await client(r.port, `10.7.0.${a + 1}`); loose.push(c); all.push(c); for (let q = 0; q < 10; q++) c.send(['REQ', `l${q}`, { authors: [keyOf(70000 + a * 10 + q).pk], '#d': ['shared'] }]); }
@@ -110,7 +113,7 @@ async function churn({ flood }) {
     let n = 0, waited = 0, asked = 0;
     for (let cyc = 0; cyc < CYCLES; cyc++) {
       // every 2 s the stranger's 2,000 subscriptions are opened again (a REQ under the same id closes and reopens one)
-      for (const c of stranger) for (let q = 0; q < PER; q++) c.send(['REQ', `s${q}`, { kinds: [1], '#p': VALUES.slice(0, 150) }]);   // 2,000 x 151 values: inside #2998's 400,000
+      for (const c of stranger) for (let q = 0; q < PER; q++) c.send(['REQ', `s${q}`, { authors: [OTHER_AUTHOR], '#p': VALUES.slice(0, 150) }]);   // 2,000 x 151 values: inside #2998's 400,000
       await sleep(400);
       for (let i = 0; i < EVENTS_PER_CYCLE; i++) sender.send(['EVENT', sign(keyOf(3000 + n++), { kind: 24133, content: `c${n}`, tags: [...VALUES.map((v) => ['p', v]), ['d', 'shared']] })]);
       const t0 = Date.now();
@@ -140,7 +143,7 @@ test('gap 2 (ii): the whole budget past from 50 addresses each under its share -
   const r = await startRelay({ port: 0, trustProxy: ['127.0.0.1'] });
   const all = [];
   try {
-    for (let a = 0; a < 50; a++) { const c = await client(r.port, `10.9.0.${a + 1}`); all.push(c); for (let q = 0; q < 10; q++) c.send(['REQ', `w${q}`, { kinds: [1], '#p': VALUES }]); }
+    for (let a = 0; a < 50; a++) { const c = await client(r.port, `10.9.0.${a + 1}`); all.push(c); for (let q = 0; q < 10; q++) c.send(['REQ', `w${q}`, { authors: [OTHER_AUTHOR], '#p': VALUES }]); }
     for (const c of all) for (let q = 0; q < 10; q++) assert.ok(await c.next((m) => m[0] === 'EOSE' && m[1] === `w${q}`));
     const sender = await client(r.port, '198.51.100.1');
     // 50 x 10 x 198 = 99,000 near misses an event; 8 events: ~792,000 in all, each address ~15,840 (under 50,000)
