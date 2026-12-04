@@ -3657,7 +3657,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   const winnings = stakeLocks ? new WinningsSend({ round, port: stakeLocks, curve: poolCurve,
     random: (n) => new Uint8Array(randomBytes(n)), peersFor: winningsPeers, fetcher: (u, o) => fetch(u, o),
-    lnurlFetch, network: winningsNetwork, dkg, localHosts: lnurlLocalHosts }) : null;
+    lnurlFetch, network: winningsNetwork, dkg, localHosts: lnurlLocalHosts, seatedGatewaysOf }) : null;   // kanban #4330 step 3
   // EVERY ORDER'S TRANSACTION, KEPT HERE (kanban #624, tx-record.js): each door's steps per transaction id, and the page's signed timing
   const txRecord = createTxRecord({ db: round.db });
   // THE MARKET ORDER BOOK: orders taken here, each batch's set agreed with the round's other seats
@@ -8258,7 +8258,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       for (const { federation: fid } of fedRecords.list()) {
         const rec = fedRecords.recordOf(fid);
         // kanban #4330 step 2: each standing seating's gateways read once (again while a seated node's claim is unread, or the seats changed)
-        for (const ep of [epoch, epoch - 1]) {
+        // every epoch still kept (step 3): a re-send of a payout whose census epoch is days old, or one after a restart, reads its seats too
+        for (let ep = epoch; ep >= epoch - 6; ep--) {
           const st = gatewaySeatings.get(`${fid}:${ep}`);
           if (!st || !Array.isArray(st.seats)) continue;
           const kept = seatedGateways.get(`${fid}:${ep}`);
