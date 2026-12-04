@@ -8554,6 +8554,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
     }
     mkdirSync(joinPath(networksDir, network), { recursive: true });
+    // A CUT IS THE NODE'S OWN, NEVER A PEER'S - ON THE NETWORK PACKAGE PATH TOO (kanban #4240, audit #4138; #2681 held it only in takeGridSeries):
+    // a series' `cut` is beside its id, so no package id signs it, and one seat's package with cut=1 on the owner's series, taken by the automatic
+    // update, stopped the series at round 1 after the next start. An automatic update keeps each series' cut as this seat held it (none if it
+    // held none); the peer's word on it is dropped
+    if (auto) {
+      let heldCuts = new Map();
+      try { const hp = networksHeld.get(network)?.pkg; const hv = hp ? checkOnSeat(hp) : null; for (const t of (hv && hv.series) || []) heldCuts.set(toHex(seriesId(t)), Number.isInteger(t.seriesCutFrom) ? t.seriesCutFrom : null); } catch { heldCuts = new Map(); }
+      pkg = { ...pkg, series: (pkg.series || []).map((e, i) => {
+        const t = v.series[i]; const id = t ? toHex(seriesId(t)) : null; const cut = id && heldCuts.has(id) ? heldCuts.get(id) : null;
+        const { cut: _peer, ...rest } = e || {}; void _peer;
+        if (t) { if (Number.isInteger(cut)) t.seriesCutFrom = cut; else delete t.seriesCutFrom; }
+        return Number.isInteger(cut) ? { ...rest, cut } : rest;
+      }) };
+    }
     writeFileSync(joinPath(networksDir, network, 'package.json'), JSON.stringify(pkg));
     // the owner's own install or update names its series; the automatic one keeps only what the owner named before (#2545)
     const ownerSeries = auto ? new Set(networksHeld.get(network)?.ownerSeries || []) : new Set(v.series.map((t) => toHex(seriesId(t))));
