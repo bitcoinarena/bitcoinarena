@@ -26,7 +26,8 @@ import { ticksForMs, msForTicks } from '../../arena-protocol/src/tick.js';
 export const MARK_LAG_TICKS = 600;
 import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
 import { worldSecretFits } from '../../arena-protocol/src/seed.js';
-import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunOf, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612
+import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunOf, copiedRunByReceipt, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612, #4093
+import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #4093: the one 1.9.31 cut-over height (ruling #4355 VERSIONS)
 import { encodeTranscript, decodeTranscript, transcriptHash, checkTranscript, GENESIS, flatten } from '../../arena-protocol/src/transcript.js';
 import {
   decodeCheckpoint, checkpointId, NO_PREVIOUS, splitSigned, encodeCheckpoint, joinSigned,
@@ -1905,6 +1906,25 @@ export class Round {
     };
     const mine = runOfEntry(me, canonical);
     if (!mine) return null;
+    // §13D AS AMENDED (kanban #4093, ruling #4355 part 2): a round at or above the 1.9.31 cut-over height (its census height, the #3903 one) is
+    // judged by when this seat receipted each run's matched span, every other entry compared, earlier and later joiners alike; below it as before
+    if (priceFrontJudged(contract)) {
+      const all = [];
+      for (const e of entries) {
+        if (toHex(e.entryId) === toHex(entryIdBytes) || e.entry.joinTick === me.entry.joinTick) continue;
+        const run = runOfEntry(e, null);
+        if (run) all.push({ entryId: toHex(e.entryId), run });
+      }
+      const mark = this.db.prepare('SELECT received_ms FROM checkpoints WHERE round_id = ? AND entry_id = ? AND tick > ? ORDER BY tick ASC LIMIT 1');
+      const receivedTick = (eidHex, run, k) => {
+        const abs = run.joinTick + run.changes[k - 1][0];
+        const r = mark.get(Buffer.from(roundIdBytes), Buffer.from(eidHex, 'hex'), abs);
+        if (!r || r.received_ms === null || r.received_ms === undefined) return null;
+        const since = BigInt(Math.floor(Number(r.received_ms))) - BigInt(contract.startTimeMs);
+        return since < 0n ? 0 : Number(ticksForMs(since).ticks);
+      };
+      return copiedRunByReceipt({ entryId: toHex(entryIdBytes), run: mine }, all, receivedTick);
+    }
     const others = [];
     for (const e of entries) {
       if (toHex(e.entryId) === toHex(entryIdBytes) || !(e.entry.joinTick < me.entry.joinTick)) continue;
