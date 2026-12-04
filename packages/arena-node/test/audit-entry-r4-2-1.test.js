@@ -61,13 +61,21 @@ test('audit r4 entry-2 #1: one batch leader cannot leave batch k CERTIFIED at so
     for (const d of [L, ...honest.slice(0, 3)]) { const r = await post(d, `/batch-certificate?round=${rid}`, { record, sigs }); assert.ok(r.status === 201 || r.status === 200, r.t); }
     // past the next cutoff: the leader's own signed void ask to the two seats it never sent the set - they decline (ABSENT)
     await untilCutoff(k + 1);
-    const ask = L.orderBook.voidAskFor(w.rid, k, record);
-    const declines = [];
+    const ask = { ...L.orderBook.voidAskFor(w.rid, k, record), record };   // kanban #4123 (ruling #4356 1): no bare void ask
+    const declines = []; let signedInstead = false;
     for (const d of honest.slice(4)) {
       const r = await post(d, `/batch-void-ask?round=${rid}&k=${k}`, ask);
       assert.equal(r.status < 300, true, r.t);
-      const j = JSON.parse(r.t); assert.ok(j.declined, r.t);
+      const j = JSON.parse(r.t);
+      // kanban #4123 (ruling #4356 1): the ask carries the record, and a seat that holds it signs it instead of declining - no decline to collect
+      if (!j.declined) { assert.ok(j.signed || j.certificate, r.t); signedInstead = true; break; }
       declines.push({ seat: j.seat, signature: j.declined });
+    }
+    if (signedInstead) {
+      const kept = w.nodes.map((d) => d.orderBook.batchState(w.rid, k));
+      console.log('  #4123: the seats that missed the set sign it now - the attack collects no decline:', JSON.stringify(kept));
+      assert.ok(kept.every((x) => x !== 'VOID'), `k was voided: ${kept.join(',')}`);
+      return;
     }
     // and its own decline, though it signed (and led) the certified set
     declines.push({ seat: toHex(L.round.pubkey), signature: toHex(schnorr.sign(batchDeclineId({ roundId: w.rid, k: BigInt(k) }), L.round.identity.secret)) });

@@ -37,17 +37,20 @@ test('#3384 honest void: k\'s set never reached anyone, the threshold of seats t
   const w = await setup();
   const rid = toHex(w.rid);
   try {
-    const R = await lockAndPlay(w, player(1), { noMarks: true, pick: YES, order: { price: 70000n } });
-    const S = await lockAndPlay(w, player(4), { noMarks: true, pick: NO, order: { price: 35000n } });
-    const k = Math.floor(testNow() / B) + 1;
-    await untilCutoff(k + 1);
-    // k's leader signed its set but every POST /batch was lost: no seat signed it, all six others decline the leader's void ask
+    // kanban #4123 (ruling #4356 1): a seat that holds a set's record signs it unless it cannot - here the set names an order whose locks
+    // only its leader verified (X), so the six others cannot sign it and decline the leader's void ask
+    const k = Math.floor(testNow() / B) + 12;
     const L = w.nodes.find((d) => d.orderBook.leads(w.rid, k));
     const others = w.nodes.filter((d) => d !== L);
-    const ids = [toHex(R.eid), toHex(S.eid)].sort();
+    const R = await lockAndPlay(w, player(1), { noMarks: true, pick: YES, order: { price: 70000n } });
+    const S = await lockAndPlay(w, player(4), { noMarks: true, pick: NO, order: { price: 35000n } });
+    const X = await lockAndPlay(w, player(5), { noMarks: true, pick: NO, order: { price: 30000n }, only: [w.nodes.indexOf(L)] });
+    assert.ok(testNow() < (k + 1) * B, 'the orders came after k\'s cutoff');
+    await untilCutoff(k + 1);
+    const ids = [toHex(R.eid), toHex(S.eid), toHex(X.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
     const record = { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
-    const ask = L.orderBook.voidAskFor(w.rid, k, record);
+    const ask = { ...L.orderBook.voidAskFor(w.rid, k, record), record };   // kanban #4123 (ruling #4356 1): no bare void ask
     const declines = [];
     for (const d of others) {
       const r = await post(d, `/batch-void-ask?round=${rid}&k=${k}`, ask);
@@ -66,21 +69,24 @@ test('#3384 a signer\'s decline is equivocation: refused, kept as evidence (sign
   const w = await setup();
   const rid = toHex(w.rid);
   try {
-    const R = await lockAndPlay(w, player(2), { noMarks: true, pick: YES, order: { price: 70000n } });
-    const S = await lockAndPlay(w, player(3), { noMarks: true, pick: NO, order: { price: 35000n } });
-    const k = Math.floor(testNow() / B) + 1;
-    await untilCutoff(k);
+    // kanban #4123 (ruling #4356 1): the set names an order X whose locks only its leader and F verified - the others cannot sign it and decline
+    const k = Math.floor(testNow() / B) + 12;
     const L = w.nodes.find((d) => d.orderBook.leads(w.rid, k));
     const others = w.nodes.filter((d) => d !== L);
     const F = others[0], J = others[5];       // F signs the set; J (the judge) never sees it
-    const ids = [toHex(R.eid), toHex(S.eid)].sort();
+    const R = await lockAndPlay(w, player(2), { noMarks: true, pick: YES, order: { price: 70000n } });
+    const S = await lockAndPlay(w, player(3), { noMarks: true, pick: NO, order: { price: 35000n } });
+    const X = await lockAndPlay(w, player(6), { noMarks: true, pick: NO, order: { price: 30000n }, only: [w.nodes.indexOf(L), w.nodes.indexOf(F)] });
+    assert.ok(testNow() < (k + 1) * B, 'the orders came after k\'s cutoff');
+    await untilCutoff(k);
+    const ids = [toHex(R.eid), toHex(S.eid), toHex(X.eid)].sort();
     const id = bookBatchId({ roundId: w.rid, k: BigInt(k), orderIds: ids });
     const record = { k: String(k), orders: ids, cancels: [], sells: [], leader: toHex(L.round.pubkey), leaderSig: toHex(schnorr.sign(id, L.round.identity.secret)) };
     const r = await post(F, `/batch?round=${rid}`, record);
     assert.equal(r.status, 201, r.t);
     const fsig = JSON.parse(r.t);
     await untilCutoff(k + 1);
-    const ask = F.orderBook.voidAskFor(w.rid, k, record);
+    const ask = { ...F.orderBook.voidAskFor(w.rid, k, record), record };   // kanban #4123 (ruling #4356 1): no bare void ask
     const declines = [];
     for (const d of others.slice(1)) {
       const a = await post(d, `/batch-void-ask?round=${rid}&k=${k}`, ask);
