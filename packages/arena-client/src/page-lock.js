@@ -2332,6 +2332,7 @@ async function keptLockStake(ask) {
     if (pending) {
       const r = pending;
       // the intent itself is what is kept aside below - under a REFUSED record now.record is that record, not the intent (kanban #1946)
+      let kept = r;
       if (!r.failed && Date.now() - Number(r.atMs || 0) < LOCK_INTENT_LIVE_MS)
         throw new Error('another tab is locking this round\'s stake for this player right now: no second lock is made');
       // A SUBMISSION NO ANSWER NAMED IS FOUND AGAIN BEFORE A NEW LOCK (kanban #2459): a tab closed after the lock client handed the
@@ -2346,13 +2347,14 @@ async function keptLockStake(ask) {
         if (found === undefined)
           throw new Error('an earlier stake lock for this round was handed to the guardians from a tab that closed before it answered, and this wallet cannot find it: no second lock is made');
         if (found) {
-          now.record = { ...r, txid: String(found.txid), operation: String(found.operation || ''), outputs: found.outputs || null, foundMs: Date.now() };
-          try { putRoomy(storage, iKey, JSON.stringify(now.record)); } catch { /* the orphan copy below names it */ }
+          kept = { ...r, txid: String(found.txid), operation: String(found.operation || ''), outputs: found.outputs || null, foundMs: Date.now() };
+          if (now.state === 'intent') now.record = kept;
+          try { putRoomy(storage, iKey, JSON.stringify(kept)); } catch { /* the orphan copy below names it */ }
         }
       }
       // a tab closed while its lock client was asked: the transaction it names (if any) may hold the stake - kept aside, never written over
       if (!r.failed) {
-        const o = now.record;
+        const o = kept;
         try { putRoomy(storage, `arena.lock.orphan.${tag}.${Number(o.atMs || 0)}`, JSON.stringify(o)); } catch { /* the next intent is refused for room below */ }
         console.warn(`[arena] #1162 an earlier stake lock for this round did not finish (${o.txid ? `transaction ${String(o.txid).slice(0, 16)}… submitted` : 'nothing answered'}): kept as arena.lock.orphan.${tag}.*`);
       }
@@ -3527,6 +3529,15 @@ export function collectLines(records = [], { failed = new Map(), held = new Set(
  * part's own state: the payout none, gone or collected (or owed and its redeem final); the stake gone, none or collected (or owed and its
  * redeem or refund final); and this tab's round wallet empty. Anything else is open, and the record is looked at again.
  */
+/**
+ * THE ORDER A COLLECT PASS LOOKS AT ITS RECORDS (kanban #3009, feedback #347): the records of orders that matched nobody first - their whole stake
+ * is owed back the moment the window closed - then the rest in their kept order. `unfilled`: a Set of `${roundIdHex}:${order}` keys.
+ */
+export function collectOrder(records, unfilled = new Set()) {
+  const key = (r) => `${String(r.roundIdHex).toLowerCase()}:${Number(r.order) || 0}`;
+  return [...(records || [])].map((r, i) => ({ r, i, u: unfilled.has(key(r)) ? 0 : 1 })).sort((a, b) => a.u - b.u || a.i - b.i).map((x) => x.r);
+}
+
 export const COLLECT_STATES = Object.freeze({ OPEN: 'open', DONE: 'done' });
 const PAYOUT_TERMINAL = new Set(['none', 'gone', 'collected']);
 const STAKE_TERMINAL = new Set(['gone', 'none', 'collected']);
