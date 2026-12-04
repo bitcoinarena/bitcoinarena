@@ -15892,9 +15892,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const ac = headToHeadRound(rid) ? null : attestedRoundOf(rid);
           const partsOpts = ac ? (typeof ac.entryCloseMs === 'bigint' ? { pick: { closeMs: ac.entryCloseMs } } : null) : {};
           const img = fields.paymentImage || {};
-          for (const kind of ['stake', 'fee']) {
+          // EACH ENTRY OF THIS ROUND NAMING THE LOCK, NOT ONLY THE FIRST (kanban #4121, audit #1489 r70-entry-1): entries are unsigned, so a
+          // stranger posted a copy of the player's entry (a fresh session key, every lock field the same) to this seat before the player's own;
+          // firstEntryNamingLock answered the copy, the peers took nothing for it, and the player's lock was kept as refused - #4079's split again.
+          for (const kind of ['stake', 'fee']) for (const eid of (typeof round.entriesNamingLock === 'function' ? round.entriesNamingLock(rid, kind, outpoint) : [round.firstEntryNamingLock(rid, kind, outpoint)])) {
             if (!peers.length || (kind === 'fee' && !round.feeLock)) continue;
-            const eid = round.firstEntryNamingLock(rid, kind, outpoint);
             const stored = eid && round.entry(eid);
             if (!stored || round.entryVoid(eid) || (kind === 'stake' ? round.stakeLock(eid) : round.feeLock(eid))) continue;
             if (!partsOpts || !plainPickRound(stored)) continue;   // an order: the order book replays it (kanban #4115)
