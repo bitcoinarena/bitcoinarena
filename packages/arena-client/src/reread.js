@@ -58,3 +58,10 @@ export async function bytesUpTo(r, max) {
   for (const p of parts) { all.set(p, at); at += p.byteLength; }
   return all;
 }
+
+/** A seat's JSON answer read up to `max` bytes (bytesUpTo, kanban #4125); a stand-in answer with no body stream nor bytes (tests) is read by its json(). */
+export async function answerJsonUpTo(r, max) {
+  const streams = r.body && typeof r.body.getReader === 'function';
+  if (!streams && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function') return r.json();
+  return JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max)));
+}

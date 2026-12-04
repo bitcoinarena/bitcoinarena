@@ -16,7 +16,10 @@ import { networkOf } from '../../arena-protocol/src/constants.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { MAINNET_CLOCKS } from '../../arena-protocol/src/federation-slash.js';
 import { readInvite } from '../../arena-node/src/invite.js';
-import { readWithOneRetry } from './reread.js';
+import { readWithOneRetry, answerJsonUpTo } from './reread.js';
+// ONE SEAT'S /federations ANSWER IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip bomb (~100 KB on the wire, ~100 MB
+// inflated) was held and parsed whole on every balance, deposit pick and evacuation read; over the bound = that seat failed.
+export const FEDERATIONS_ANSWER_MAX_BYTES = 1024 * 1024;
 import { noteRecordInvite } from './guardian-invites.js';
 import { createTrustedGuardianKeys, recordInviteSource } from '../../arena-protocol/src/trusted-guardian-keys.js';
 // THE PAGE'S TRUSTED GUARDIAN KEYS (kanban #2609): createTrustedGuardianKeys().guardianKeysOf is what a page hands federationStatuses
@@ -110,7 +113,7 @@ export async function federationStatuses({ nodes, census, verify, fetcher = fetc
       const r = await readWithOneRetry(fetcher, `${String(u).replace(/\/+$/, '')}/federations`, { signal: AbortSignal.timeout(STATUS_ASK_MS) });
       if (closed) return;
       if (!r.ok) { failed.push(`${u}: ${r.status}`); return; }
-      const j = await r.json();
+      const j = await answerJsonUpTo(r, FEDERATIONS_ANSWER_MAX_BYTES);
       // ONE SEAT'S ANSWER IS BOUNDED (kanban #1684): a seat that listed one federation's record thousands of times, each copy with 32
       // made-up signatures under the bonded guardians' public keys, cost the page 64,000 schnorr verifies a read on its main thread (minutes
       // frozen, every order with it). From each seat at most FEDERATION_ROWS_PER_SEAT rows of one federation and FEDERATIONS_PER_SEAT
