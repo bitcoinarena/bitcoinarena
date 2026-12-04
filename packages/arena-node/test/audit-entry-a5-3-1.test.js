@@ -37,15 +37,21 @@ test('audit entry r3-1: a stranger\'s lower entry under a head-to-head player\'s
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
     // the honest player: handout, entry with its committed move, stake and fee lock at both seats
-    const honest = await lockAndPlay(w, mk(1), { hidden: { move: ROCK, salt: salt() }, noMarks: true });
+    // AN HONEST ENTRY ID WITH ROOM BELOW IT (kanban #3919: red in a full run, 'no lower entry id in 16 tries' - an honest id near 00..00
+    // leaves a stranger few ids under it): the honest player is the first of up to 8 keys whose entry id starts at 0x40 or above
+    let honest = null, honestKey = null;
+    for (let j = 1; j <= 8 && !honest; j++) {
+      const h = await lockAndPlay(w, mk(j), { hidden: { move: ROCK, salt: salt() }, noMarks: true });
+      if (h.eid[0] >= 0x40 || j === 8) { honest = h; honestKey = mk(j).key; }
+    }
     assert.ok(w.nodes.every((d) => d.round.stakeSeen(honest.eid)), 'precondition: the honest player is staked at both seats');
     // the stranger: a handout and an entry under the honest player's PUBLIC key (no signature of his), a fresh session key per try
     let copy = null;
-    for (let i = 0; i < 16 && !copy; i++) {
-      const p = await lockAndPlay(w, { ...mk(9), name: `stranger-${i}`, key: mk(1).key }, { hidden: { move: PAPER, salt: salt() }, noMarks: true, only: [] });
+    for (let i = 0; i < 32 && !copy; i++) {
+      const p = await lockAndPlay(w, { ...mk(9), name: `stranger-${i}`, key: honestKey }, { hidden: { move: PAPER, salt: salt() }, noMarks: true, only: [] });
       if (Buffer.compare(Buffer.from(p.eid), Buffer.from(honest.eid)) < 0) copy = p;
     }
-    assert.ok(copy, 'no lower entry id in 16 tries');
+    assert.ok(copy, 'no lower entry id in 32 tries');
     // the stranger's own lock (refunding to the player's refund key) handed to both seats' ordinary lock doors, before the close
     const said = [];
     for (const d of w.nodes) {
