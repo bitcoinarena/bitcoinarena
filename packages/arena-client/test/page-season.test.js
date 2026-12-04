@@ -92,16 +92,19 @@ const settle = () => new Promise((r) => setImmediate(r));
 const seasonAsks = (asked) => asked.filter((u) => new URL(u).pathname === '/season');
 const rowsOf = (board) => (board.drawn ? board.drawn.rows : []).map((r) => ({ rank: r.rank, name: r.name, rounds: r.rounds, wins: r.wins, best: r.best, net: r.net, mine: !!r.mine, sign: r.sign }));
 
-test('opened from a tile: the game\'s seats in turn, the first that answers, the board drawn with the viewer\'s row marked', async () => {
+// THE SEATS AT ONCE (kanban #941, f0b521fdb8: a few raced, the first that answers; #3289, 410dde4ef6: eight at once): the board no longer asks
+// seat by seat - every seat of the game is asked together, and a seat that is down costs nothing. The header names its denominator
+// (kanban #2970, 51f7e1eb77: 'of the 13 nodes asked')
+test('opened from a tile: the game\'s seats at once, the first that answers, the board drawn with the viewer\'s row marked', async () => {
   const p = liftSeason({ seats: { 'https://seat-1.example': 'down' } });
   assert.equal(typeof p.window.ARENA_SEASON.open, 'function');
   p.window.ARENA_SEASON.open(GAME);
   assert.equal(p.box.classList.contains('show'), true);
   assert.equal(p.parts['.state'].textContent, 'Asking the nodes …');
   await settle();
-  assert.deepEqual(seasonAsks(p.asked), ['https://seat-1.example/season?game=nextblock&days=7&scope=network', 'https://seat-2.example/season?game=nextblock&days=7&scope=network']);
+  assert.deepEqual(seasonAsks(p.asked), [1, 2, 3].map((n) => `https://seat-${n}.example/season?game=nextblock&days=7&scope=network`));
   assert.equal(p.parts.h2.textContent, 'Tick Tock, Next Block');
-  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 7 days · 2 players ahead · from 13 of 13 nodes');
+  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 7 days · 2 players ahead · from 13 of the 13 nodes asked');
   const rows = rowsOf(p.parts['.board']);
   console.log('  SEASON:', JSON.stringify(rows));
   assert.deepEqual(rows, [
@@ -116,15 +119,16 @@ test('the day switch asks for 30 and 90 days at once, and marks the window it sh
   const p = liftSeason();
   p.window.ARENA_SEASON.open(GAME);
   await settle();
+  const asks = (days) => [1, 2, 3].map((n) => `https://seat-${n}.example/season?game=nextblock&days=${days}&scope=network`);
   p.days[1].click();
   await settle();
-  assert.equal(p.asked.at(-1), 'https://seat-1.example/season?game=nextblock&days=30&scope=network');
+  assert.deepEqual(seasonAsks(p.asked).slice(-3), asks(30));
   assert.deepEqual(p.days.map((b) => b.getAttribute('aria-pressed')), ['false', 'true', 'false']);
-  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 30 days · 2 players ahead · from 13 of 13 nodes');
+  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 30 days · 2 players ahead · from 13 of the 13 nodes asked');
   assert.equal(rowsOf(p.parts['.board'])[0].net, '+126 sat');
   p.days[2].click();
   await settle();
-  assert.equal(p.asked.at(-1), 'https://seat-1.example/season?game=nextblock&days=90&scope=network');
+  assert.deepEqual(seasonAsks(p.asked).slice(-3), asks(90));
   assert.equal(rowsOf(p.parts['.board'])[0].net, '+378 sat');
   const n = p.asked.length;
   p.days[2].click();
@@ -136,7 +140,7 @@ test('the day switch asks for 30 and 90 days at once, and marks the window it sh
   const [seven, thirty] = p.pending;
   thirty.resolve(); await settle();
   seven.resolve(); await settle();
-  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 30 days · 2 players ahead · from 13 of 13 nodes', 'the older ask drew over the newer');
+  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 30 days · 2 players ahead · from 13 of the 13 nodes asked', 'the older ask drew over the newer');
 });
 
 test('asked again every 30 s while open, never while closed; Back and Escape close it', async () => {
@@ -145,7 +149,7 @@ test('asked again every 30 s while open, never while closed; Back and Escape clo
   await settle();
   assert.deepEqual([...p.timers.values()].map((t) => t.ms), [30000], 'one ask pending, in 30 s');
   await p.fire();
-  assert.equal(seasonAsks(p.asked).length, 2);
+  assert.equal(seasonAsks(p.asked).length, 2 * GAME.nodes.length, 'twice, each time every seat at once');
   assert.deepEqual([...p.timers.values()].map((t) => t.ms), [30000], 'and the next one, never two');
   p.parts['.back'].click();
   assert.equal(p.box.classList.contains('show'), false);
