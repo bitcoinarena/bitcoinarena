@@ -32,7 +32,7 @@ import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-ra
 import { servedNodes, mergeServedRounds, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase } from '../../arena-protocol/src/purchase.js';
 import { itemOf } from '../../arena-protocol/src/items.js';
-import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';   // kanban #1540, #1723
+import { textUpTo, jsonUpTo, listedGames, dealtByLineage, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';   // kanban #1540, #1723
 // EVERY PEER ANSWER THIS MODULE READS IS READ UP TO A BOUND (kanban #2637, a bypass of #1469): `fetch` in server.js is the process's fetch
 // (looked up at each call, so main.js's routed fetch and a test's stand-in both still apply) with its answers capped at PEER_ANSWER_BYTES
 // (8 MiB, peer-read.js answersUpTo) - a bare r.json() / r.text() / r.arrayBuffer() on another seat's answer can no longer hold it whole.
@@ -322,6 +322,10 @@ import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 import { keptRead } from './kept-read.js';
 import { readBody, BODY_MOST } from './body-read.js';
 import { bodyBudget, messageBudget } from './body-budget.js';
+
+// kanban #3944: the most bytes of rows GET /games answers - half of what a reading seat takes of it (PEER_LISTING_BYTES), so what a seat
+// serves is read whole with room to spare; a longer listing is dealt by lineage (see the door)
+export const GAMES_LISTING_BYTES = PEER_LISTING_BYTES / 2;
 
 // ANOTHER SEAT'S ANSWER TO A SEAT-TO-SEAT GET, READ UP TO A CAP (kanban #1900, #1942, bypass of #1550 / #1744): verify.js
 // capped every peer pull before a signature, but server.js still read a peer's /entry-void (lateByPeers, run for any first
@@ -11240,9 +11244,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           type: gameTypeOf(p.manifest), version: p.manifest.version, info: p.info || null,
           // WHO PLAYS IT HERE NOW: its live rounds and the players in them, from this seat's own store
           live: liveNow()[toHex(p.gameId)] || { rounds: 0, players: 0 },
-          manifest: toHex(encodeManifest(p.manifest)) }));
+          manifest: toHex(encodeManifest(p.manifest)), lineage: `${p.manifest.gameName}\u0000${toHex(p.manifest.gameDevPubkey)}` }));
+        // THE LISTING AS A WHOLE IS BOUNDED, NOT ONLY EACH MANIFEST (kanban #3944, audit hosting a9 r2-1, gap in #3847 and #3874): ~130 versions
+        // of one developer's game, each manifest just under MAX_MANIFEST_BYTES and all taken by the update sweep, pushed this answer past
+        // PEER_LISTING_BYTES, and every reader dropped the whole listing - every honest game's update with it. A listing over
+        // GAMES_LISTING_BYTES is dealt by lineage (gameName + developer key, as listedGames reads it): one row per lineage in turn, each
+        // lineage's in the order taken, while the rows fit; `cut` says how many were left out. A listing within the bound is as before.
+        const rows = games.map((g) => { const { lineage, ...row } = g; return { row, lineage, bytes: Buffer.byteLength(JSON.stringify(row)) + 1 }; });
+        let budget = GAMES_LISTING_BYTES;
+        const all = rows.reduce((n, r) => n + r.bytes, 0) <= budget;
+        const kept = all ? rows : dealtByLineage(rows, (r) => r.lineage, (r) => (r.bytes <= budget ? (budget -= r.bytes, true) : false));
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=10', ...CORS });
-        return res.end(JSON.stringify({ node: toHex(round.pubkey), games }));
+        return res.end(JSON.stringify({ node: toHex(round.pubkey), games: kept.map((r) => r.row), ...(all ? {} : { cut: rows.length - kept.length }) }));
       }
       if (req.method === 'GET' && url.pathname === '/rounds' && /text\/html/.test(String(req.headers.accept || ''))) {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...CORS });
