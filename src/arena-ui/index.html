@@ -5252,21 +5252,172 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       return { round: withMarketTerms(r.round), roundId: ARENACLIENT.fromHex(r.roundIdHex), invite: r.invite, seed: r.seed,
         curve: window.ARENA_CURVE, LockClient, storage: vault(), nodes: r.nodes, order: Number(r.order) || 0 };
     }
-    // ONE TAB AT A TIME USES A KEPT ROUND'S WALLET (spec §24): its database is shared by every
-    // tab of this browser now, and two wallets over one database would spend the same notes. The
-    // tab that opens it holds a browser lock on the round for as long as it lives; another tab
-    // skips the round and says so, and takes it over once that tab is closed.
+    // ONE TAB AT A TIME USES A KEPT ROUND'S WALLET (spec §24, kanban #3790): its database is shared by every
+    // tab of this browser now, and two wallets over one database would spend the same notes. A tab claims a round
+    // with a heartbeated lease in storage (arena.round.held.<id>) and a BroadcastChannel liveness reply, using a
+    // short synchronous Web Lock only around the atomic claim update (never held across awaits or for the tab's
+    // life). A live tab (including a background-throttled tab that answers a ping) keeps exclusive access; a
+    // closed, crashed, or frozen tab releases on pagehide/freeze or expires once its heartbeat is stale and it no
+    // longer answers, so another tab reclaims the round and collects its payout instead of staying stuck.
     const heldRounds = new Set();
-    function holdRound(id) {
-      if (heldRounds.has(id)) return Promise.resolve(true);
-      if (!navigator.locks || typeof navigator.locks.request !== 'function') return Promise.resolve(true);
+    const ROUND_CLAIM_PREFIX = 'arena.round.held.';
+    const ROUND_CLAIM_CHANNEL = 'arena.round.claim';
+    const roundClaimCfg = () => (typeof window !== 'undefined' && window && window.ARENA_ROUND_CLAIM_CFG) || null;
+    const roundClaimNow = () => { const c = roundClaimCfg(); return c && typeof c.now === 'function' ? c.now() : Date.now(); };
+    const roundClaimTtl = () => { const c = roundClaimCfg(); return c && Number(c.ttlMs) > 0 ? Number(c.ttlMs) : 15000; };
+    const roundClaimBeatMs = () => { const c = roundClaimCfg(); return c && Number(c.beatMs) > 0 ? Number(c.beatMs) : 4000; };
+    const roundClaimPingMs = () => { const c = roundClaimCfg(); return c && Number(c.pingMs) > 0 ? Number(c.pingMs) : 1200; };
+    const roundTabId = (() => { const c = roundClaimCfg(); return (c && c.tabId) || (Math.random().toString(16).slice(2) + '-' + Date.now().toString(36)); })();
+    const holdingRounds = new Map();
+    let roundBeatTimer = null;
+    let roundClaimChan = null;
+    function readRoundClaim(id) {
+      try {
+        const raw = vault().getItem(ROUND_CLAIM_PREFIX + id);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed.tab === 'string' ? parsed : null;
+      } catch { return null; }
+    }
+    function writeRoundClaim(id) {
+      try { vault().setItem(ROUND_CLAIM_PREFIX + id, JSON.stringify({ tab: roundTabId, at: roundClaimNow() })); return true; }
+      catch { return false; }
+    }
+    function dropRoundClaim(id) {
+      try {
+        const cur = readRoundClaim(id);
+        if (cur && cur.tab === roundTabId) vault().removeItem(ROUND_CLAIM_PREFIX + id);
+      } catch { /* best effort */ }
+    }
+    function evictRoundClaim(id) {
+      heldRounds.delete(id);
+      const prefix = id + '.';
+      for (const k of [...roundWallets.keys()]) {
+        if (k === id || k.startsWith(prefix)) roundWallets.delete(k);
+      }
+      if (!heldRounds.size) stopRoundBeat();
+    }
+    function openRoundChannel() {
+      try {
+        if (typeof BroadcastChannel !== 'function') return null;
+        const ch = new BroadcastChannel(ROUND_CLAIM_CHANNEL);
+        if (typeof ch.unref === 'function') ch.unref();
+        return ch;
+      } catch { return null; }
+    }
+    function stopRoundBeat() {
+      if (roundBeatTimer !== null) { clearInterval(roundBeatTimer); roundBeatTimer = null; }
+      if (roundClaimChan) { try { roundClaimChan.close(); } catch { /* ignore */ } roundClaimChan = null; }
+    }
+    function startRoundBeat() {
+      if (!roundClaimChan) {
+        roundClaimChan = openRoundChannel();
+        if (roundClaimChan) {
+          roundClaimChan.addEventListener('message', (ev) => {
+            const m = (ev && ev.data) || {};
+            if (m.kind === 'ping' && m.id && m.from !== roundTabId && heldRounds.has(m.id)) {
+              const cur = readRoundClaim(m.id);
+              if (cur && cur.tab && cur.tab !== roundTabId) { evictRoundClaim(m.id); return; }
+              writeRoundClaim(m.id);
+              try { roundClaimChan.postMessage({ kind: 'pong', id: m.id, probeId: m.probeId, tab: roundTabId }); } catch { /* ignore */ }
+            } else if (m.kind === 'claimed' && m.id && m.tab && m.tab !== roundTabId && heldRounds.has(m.id)) {
+              evictRoundClaim(m.id);
+            }
+          });
+        }
+      }
+      if (roundBeatTimer === null) {
+        roundBeatTimer = setInterval(() => {
+          for (const id of [...heldRounds]) {
+            const cur = readRoundClaim(id);
+            if (cur && cur.tab && cur.tab !== roundTabId) evictRoundClaim(id);
+            else writeRoundClaim(id);
+          }
+          if (!heldRounds.size) stopRoundBeat();
+        }, roundClaimBeatMs());
+        if (roundBeatTimer && typeof roundBeatTimer.unref === 'function') roundBeatTimer.unref();
+      }
+    }
+    function announceRoundClaimed(id) {
+      if (!roundClaimChan) return;
+      try { roundClaimChan.postMessage({ kind: 'claimed', id, tab: roundTabId }); } catch { /* ignore */ }
+    }
+    function probeRoundHolder(id) {
+      const own = !roundClaimChan;
+      const ch = roundClaimChan || openRoundChannel();
+      if (!ch) return Promise.resolve(false);
       return new Promise((resolve) => {
-        navigator.locks.request('arena.round.' + id, { ifAvailable: true }, (lock) => {
-          if (!lock) { resolve(false); return null; }
-          heldRounds.add(id); resolve(true);
-          return new Promise(() => {});
-        }).catch(() => resolve(false));
+        const probeId = Math.random().toString(16).slice(2) + '-' + roundClaimNow();
+        let settled = false;
+        const finish = (alive) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { ch.removeEventListener('message', onMsg); } catch { /* ignore */ }
+          if (own) { try { ch.close(); } catch { /* ignore */ } }
+          resolve(alive);
+        };
+        const onMsg = (ev) => {
+          const m = (ev && ev.data) || {};
+          if (m.kind === 'pong' && m.id === id && m.probeId === probeId && m.tab !== roundTabId) finish(true);
+        };
+        const timer = setTimeout(() => finish(false), roundClaimPingMs());
+        if (timer && typeof timer.unref === 'function') timer.unref();
+        ch.addEventListener('message', onMsg);
+        try { ch.postMessage({ kind: 'ping', id, probeId, from: roundTabId }); } catch { finish(false); }
       });
+    }
+    function releaseRounds() {
+      for (const id of [...heldRounds]) { dropRoundClaim(id); evictRoundClaim(id); }
+      stopRoundBeat();
+    }
+    if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') window.addEventListener('pagehide', releaseRounds);
+    if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') document.addEventListener('freeze', releaseRounds);
+    function withRoundClaimMutex(id, fn) {
+      if (!navigator || !navigator.locks || typeof navigator.locks.request !== 'function') return Promise.resolve(fn());
+      return navigator.locks.request('arena.round.claim.' + id, { ifAvailable: true }, (lock) => (lock ? fn() : { busy: true }))
+        .catch(() => ({ busy: true }));
+    }
+    function holdRound(id) {
+      if (holdingRounds.has(id)) return holdingRounds.get(id);
+      if (heldRounds.has(id)) {
+        const cur = readRoundClaim(id);
+        if (!cur || !cur.tab || cur.tab === roundTabId) { writeRoundClaim(id); return Promise.resolve(true); }
+        evictRoundClaim(id);
+      }
+      const run = (async () => {
+        const ttl = roundClaimTtl();
+        const step1 = await withRoundClaimMutex(id, () => {
+          const cur = readRoundClaim(id);
+          if (!cur || !cur.tab || cur.tab === roundTabId) {
+            writeRoundClaim(id);
+            heldRounds.add(id);
+            startRoundBeat();
+            announceRoundClaimed(id);
+            return { ok: true };
+          }
+          if (roundClaimNow() - Number(cur.at || 0) < ttl) return { ok: false, live: true };
+          return { ok: false, stale: cur };
+        });
+        if (!step1 || step1.busy || step1.live) return false;
+        if (step1.ok) return true;
+        if (await probeRoundHolder(id)) return false;
+        const step2 = await withRoundClaimMutex(id, () => {
+          const after = readRoundClaim(id);
+          if (after && after.tab && after.tab !== roundTabId) {
+            const changed = after.tab !== step1.stale.tab || Number(after.at || 0) > Number(step1.stale.at || 0);
+            if (changed) return { ok: false };
+          }
+          writeRoundClaim(id);
+          heldRounds.add(id);
+          startRoundBeat();
+          announceRoundClaimed(id);
+          return { ok: true };
+        });
+        return !!(step2 && step2.ok);
+      })().finally(() => { holdingRounds.delete(id); });
+      holdingRounds.set(id, run);
+      return run;
     }
     // ONE WALLET PER ROUND in this tab - the one the withdraw collects into and pays from; none
     // while another tab of this browser holds the round.
@@ -5699,9 +5850,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           state: r.done ? 'done' : (k.uncollectable.includes(r) ? 'uncollectable' : 'open'), why: r.why || null }));
       }
       const newest = newestKept();
-      if (!newest) return;
+      if (!newest) { window.ARENA_ELSEWHERE = null; return; }
       window.ARENA_COLLECT = { roundIdHex: newest.roundIdHex, round: newest.round, stakeLock: newest.stakeLock };
       if (newest.done && window.ARENA_WITHDRAWABLE !== undefined) {
+        window.ARENA_ELSEWHERE = null;
         window.ARENA_COLLECT_LINE = [newest.done.payout, newest.done.stake].filter(Boolean).join(' · ');
         paintWallet();
         return;
@@ -5871,11 +6023,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
                   const got = BigInt(c.creditedMsat || 0);
                   collected += got;
                   // DONE ONLY WHEN EVERY PART IS (kanban #1163)
-                  if (ARENACLIENT.markCollectDone(vault(), r.roundIdHex, { payout: ARENACLIENT.owedToLine(look), stake: null }, r.seed, r.order || 0, { look, co: c })) stakeBack.delete(backKey(r));
+                  if (ARENACLIENT.markCollectDone(vault(), r.roundIdHex, { payout: ARENACLIENT.owedToLine(look), stake: null }, r.seed, r.order || 0, { look, co: c })) { stakeBack.delete(backKey(r)); if (window.ARENA_ELSEWHERE === r.roundIdHex) window.ARENA_ELSEWHERE = null; }
                   rows.push({ key: backKey(r), text: name + ': ' + sat(got) + ' brought back' });
                 } else rows.push({ key: backKey(r), text: name + ': ' + sat(look.owedMsat) + ' owed, not collected yet - ' + String(c.why || 'asked again on the next look').slice(0, 120) });
               } else if (look.final && look.inTabMsat === 0n) {
-                ARENACLIENT.markCollectDone(vault(), r.roundIdHex, { payout: ARENACLIENT.owedToLine(look), stake: null }, r.seed, r.order || 0, { look });
+                if (ARENACLIENT.markCollectDone(vault(), r.roundIdHex, { payout: ARENACLIENT.owedToLine(look), stake: null }, r.seed, r.order || 0, { look }) && window.ARENA_ELSEWHERE === r.roundIdHex) window.ARENA_ELSEWHERE = null;
               } else if (look.stake && look.stake.state === 'waiting' && look.stake.msat) {
                 waiting += BigInt(look.stake.msat);
                 rows.push({ key: backKey(r), text: name + ': ' + sat(look.stake.msat) + ' waiting - ' + (look.stake.how === 'refund' && look.stake.expiration
@@ -5927,6 +6079,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
       const own = await roundWallet(r);
       if (!own) return { ok: false, why: 'this round\'s withdrawal is open in another tab of this browser - withdraw it there, or close that tab' };
+      if (window.ARENA_ELSEWHERE === r.roundIdHex) window.ARENA_ELSEWHERE = null;
       const ask = roundAsk(r, own.LockClient);
       // THE ROUND'S WALLET IS ABOUT TO HOLD WHAT IS COLLECTED (comment 574): its empty note goes before the
       // collect, so a pay that fails - or throws before the last look below - leaves the next load joining this wallet
