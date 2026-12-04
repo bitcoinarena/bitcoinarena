@@ -17,9 +17,10 @@ import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { buildRules } from '../../arena-protocol/src/rules.js';
-import { CENSUS_ROLE_FLOOR_VERSION, ROUND_CLOCK_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
+import { ROUND_CLOCK_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
 import { HOSTED } from './plugins/hosted.js';
 
+const CENSUS_ROLE_FLOOR_VERSION = 36;   // 2.0 port: 2.0 counts the role floor for every round (#3571); the 1.9 gate's number
 const b32 = (n) => new Uint8Array(32).fill(n);
 const contract = (protocolVersion) => ({
   networkId: b32(0x4e), configHash: TRUCK_V3_CONFIG_HASH, censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7, gameId: NEXTBLOCK_GAME_ID,

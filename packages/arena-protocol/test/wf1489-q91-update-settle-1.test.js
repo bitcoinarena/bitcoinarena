@@ -12,9 +12,10 @@ import { NETWORK_ID_REGTEST } from '../src/genesis-ids.js';
 import { TEST_FEDERATION_ID } from '../src/test-federation.js';
 import { TEST_DONATION_SET_REGTEST } from '../src/test-donation-sets.js';
 import { donationSetId } from '../src/donation.js';
-import { CENSUS_ROLE_FLOOR_VERSION, ROUND_CLOCK_VERSION, SUPPORTED_PROTOCOL_VERSIONS, speaksVersion } from '../src/constants.js';
+import { ROUND_CLOCK_VERSION, SUPPORTED_PROTOCOL_VERSIONS, speaksVersion } from '../src/constants.js';
 import { versionInForce, writtenVersionRefusal } from '../src/version-in-force.js';
 
+const CENSUS_ROLE_FLOOR_VERSION = 36;   // 2.0 port: 2.0 counts the role floor for every round (#3571); the 1.9 gate's number
 const b32 = (n) => new Uint8Array(32).fill(n);
 const GAME = b32(0x5a);
 const round = (protocolVersion) => ({
