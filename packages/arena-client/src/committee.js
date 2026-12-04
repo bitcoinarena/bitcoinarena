@@ -14,7 +14,8 @@ import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { committeeFromChain, absenceFromChain, censusKeyRecordFromEvidence, evidenceNamesCensusKey } from '../../arena-protocol/src/client-committee.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
 import { blockHashOf, TESTNET4_ANCHOR_HEIGHT } from '../../arena-protocol/src/chain.js';
-import { networkOf } from '../../arena-protocol/src/constants.js';
+import { networkOf, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
+import { versionInForce, writtenVersionRefusal } from '../../arena-protocol/src/version-in-force.js';   // kanban #4189
 import { NETWORK_ID_TESTNET4, ARBITRATION_KEYS_TESTNET4, ARBITRATION_KEYS_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { genesisFor, committeesStand, censusKeyFirstHeight } from '../../arena-protocol/src/genesis.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -335,6 +336,16 @@ const seatingChecked = (certHex, o) => {
   if (!v) { v = verifySeating(fromHex(certHex), o); if (SEATING_CHECKED.size >= SEATING_CHECKED_MAX) SEATING_CHECKED.delete(SEATING_CHECKED.keys().next().value); SEATING_CHECKED.set(k, v); }
   return v;
 };
+/** THE PAGE'S VERSION FLOOR (kanban #4189): the refusal's words for a round (not of a series) below the version in force on its checked census, or null. */
+export function joinVersionRefusal(contract, entries) {
+  if (!contract || contract.seriesId instanceof Uint8Array || !Array.isArray(entries)) return null;
+  const network = networkOf(contract.networkId);
+  if (!network) return null;
+  const w = versionInForce(entries, { network, versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
+  const why = writtenVersionRefusal({ written: contract.protocolVersion, inForce: w });
+  return why ? `the round is refused: ${why}` : null;
+}
+
 export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
   roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
@@ -419,6 +430,11 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip });
   }
   if (!got.ok) return { ...got, censusRefused };
+  // A ROUND WRITTEN BELOW THE VERSION IN FORCE AT ITS CENSUS HEIGHT IS NOT JOINED (kanban #4189, ruling #4393 2): the seats refuse it as a new
+  // round by the same words; read off the census this page just checked. A series round is the seats' to judge (its run-out reads a census
+  // 1,008 blocks earlier, which this page does not hold).
+  { const why = joinVersionRefusal(contract, got.checkedCensus && got.checkedCensus.entries);
+    if (why) return { ok: false, why, censusRefused }; }
   keptCensus.set(toHex(contract.censusRoot), evidence.entries);
   keptChecked.set(toHex(contract.censusRoot), got.checkedCensus ? { ...got.checkedCensus, height: Number(contract.censusHeight), bondMin: typeof contract.bondMinSats === 'bigint' ? contract.bondMinSats : null } : got.checkedCensus);
   // (kanban #3730) the checked census's adverts name each key's own address: a seat's proof is believed there, not at a path relaying it

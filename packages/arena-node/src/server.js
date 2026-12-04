@@ -99,6 +99,7 @@ import { stakeWithinCeiling, isTestNetwork, maxRoundPoolSats, attestedGrossCapSa
 import { pruneTranscripts, pruneRelayed, pruneUnusedRounds, readUsedRoundsSliced, PRUNE_EVERY_MS } from './transcript-prune.js';
 import { maxPlayersPerRound } from '../../arena-protocol/src/replay-budget.js';
 import { bondWeightedMedian, bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
+import { versionInForce, writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';   // kanban #4189
 import { publicationFee, publisherPayoutMsat } from '../../arena-protocol/src/publisher-payout.js';
 import { seriesRoundIdOf, stakePointIsTheHandouts, entryId as idOfEntry } from '../../arena-protocol/src/contracts.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
@@ -884,6 +885,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // HOSTING STANDING (§25B.6, protocol 41, kanban #3982): { holder, anchorCensus(day), dayMs, networkIdHex } from main.js - the hosting book, the daily test
   hosting: hostingOpts = null,
   randomnessFor, chainFor, peers = [], headerBytes, bondProof, proposals: givenProposals = null,
+  // THE VERSION IN FORCE AT A CENSUS HEIGHT (kanban #4189): (contract, height) -> number | null | { pending: true }; none: read off this seat's census
+  inForceAt: givenInForceAt = null,
   // THE BALLOT'S PROPOSALS: { confirmedTx(txidHex, blockHashHex), lowestBondMinSats } - main.js reads bitcoind
   ballot = null,
   // THE SYNC SERVICE (kanban #3994, spec §24C.1): { oprf: { secretKey, publicKey } } - main.js keeps the key in a file beside the store,
@@ -7855,6 +7858,36 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // round that takes any federation is gated per entry, at its lock.
   const namedClaimGate = new NamedClaimGate({ versionOf: async (fid) => { const port = await portOfFederation(fromHex(fid)); return port && port.moduleVersion ? port.moduleVersion() : null; } });
   const namedClaimRefusalOf = (contract) => (takesAnyFederation(contract) || !(contract.federationId instanceof Uint8Array) ? null : namedClaimGate.refusal(contract, toHex(contract.federationId)));
+  // THE WRITTEN-VERSION FLOOR OF A NEW ROUND (kanban #4189, spec ruling #4393): a seat opens or takes a round it does not hold yet only if
+  // the round names the version in force at its census height (version-in-force.js: the census minimum of every role and 80 % of the
+  // bonded capital list it, #3921) or a higher one. The census is read once per height at 27 - every build of the line speaks it - with
+  // no floor of the round's own. A round already held keeps its version. A series or grid round keeps an older version while the
+  // version in force SERIES_RUN_OUT_BLOCKS before its census height was not above it. A round at this build's newest version reads
+  // nothing. No chain view: no floor (a seat without it opens what it opens today). -> null | { status, why }
+  const NEWEST_SPOKEN = Math.max(...SUPPORTED_PROTOCOL_VERSIONS);
+  const inForceAt = givenInForceAt || ((contract, height) => {
+    if (typeof chainFor !== 'function' || !(height > 0)) return null;
+    let c;
+    try { c = roster.censusFor(roundIdOf(contract), height, { asRoundsOwn: false, foreign: true, posted: { ...contract, protocolVersion: 27, bondMinSats: 0n } }); }
+    catch { return null; }
+    if (!c || !c.ok) return c && c.pending ? { pending: true } : null;
+    return versionInForce(c.entries, { network: networkOf(contract.networkId), versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
+  });
+  const writtenVersionFloor = (contract, { series = false } = {}) => {
+    if (!contract || !(contract.networkId instanceof Uint8Array) || Number(contract.protocolVersion) >= NEWEST_SPOKEN) return null;
+    const H = Number(contract.censusHeight);
+    const pendingWhy = 'the version in force at that round\'s census height is not known here yet - ask again shortly';
+    const w = inForceAt(contract, H);
+    if (w && w.pending) return { status: 503, why: pendingWhy };
+    if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
+    let before = null;
+    if (series) {
+      before = inForceAt(contract, H - SERIES_RUN_OUT_BLOCKS);
+      if (before && before.pending) return { status: 503, why: pendingWhy };
+    }
+    const why = writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, series, inForceBefore: Number.isInteger(before) ? before : null });
+    return why ? { status: 409, why } : null;
+  };
   const offerRefusal = (contract, { held = false } = {}) => seriesRefusal(contract) || droppedRefusal(contract) || donationInForceRefusal(contract) || reserveRefusal(contract)
     || namedClaimRefusalOf(contract)
     // A FEDERATION THIS SEAT HOLDS A RESERVE ALARM FOR (kanban #1108): no stake goes into it here, whatever the client picked
@@ -8980,6 +9013,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (probe) return { ok: true, probe: true };
     // AND A 2026.0.3 SERIES' BOND_MIN, ONCE FOR ALL ITS ROUNDS: they share its template's census height and floor
     { const r0 = seriesRound(t, 0); const bm = bondMinStands(r0, roundIdOf(r0)); if (!bm.ok) return { ok: false, code: 409, why: `series ${id.slice(0, 16)}: ${bm.why}` }; }
+    // AND ITS VERSION, THE ONE IN FORCE AT ITS CENSUS HEIGHT, OR AN OLDER ONE STILL RUNNING OUT (kanban #4189, ruling #4393 4) - a series this seat
+    // already kept (its grid file read back, persist false and not published) keeps its version
+    if (persist || published) {
+      const r0 = seriesRound(t, 0); const f = writtenVersionFloor(r0, { series: true });
+      if (f) return { ok: false, code: f.status, why: `series ${id.slice(0, 16)}: ${f.why}` };
+    }
     if (refuseSeries(t)) return { ok: false, code: 409, why: `series ${id.slice(0, 16)} is not written here: its game is not hosted, or its donation set or federation is refused` };
     if (persist && !published && !funded({ kind: 'series', contract: { stakeMsat: t.stakeMsat, seriesIdBytes: sid }, node: fundingView }))
       return { ok: false, code: 402, why: `this node stores nothing for a series nobody has funded (series ${id.slice(0, 16)})` };
@@ -13367,6 +13406,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // THE RULES IT NAMES, THIS BUILD'S OR REFUSED (§6rules.js): a round settled under rules this seat does not run is
         // not selectable here - refused by name, nothing of it stored
         { const ru = rulesStand(contract); if (!ru.ok) return text(res, 409, ru.why); }
+        // THE VERSION IT IS WRITTEN AT, THE ONE IN FORCE AT ITS CENSUS HEIGHT OR ABOVE, FOR A ROUND NOT HELD HERE (kanban #4189, ruling #4393):
+        // a creator who writes an older version switches off every fix gated above it (#3855 at 36, ... #3704 at 39). A round of a series
+        // this seat writes is held (its series was judged when taken).
+        if (!round.get(roundIdOf(contract)) && !(contract.seriesId instanceof Uint8Array && writers.some((w) => toHex(w.id) === toHex(contract.seriesId)))) {
+          const f = writtenVersionFloor(contract, { series: contract.seriesId instanceof Uint8Array });
+          if (f) return text(res, f.status, f.why);
+        }
         // THE CONFIG IT NAMES, THE ONE THE BALLOT MADE LIVE FOR A ROUND CREATED AT ITS CENSUS HEIGHT (27A.7.5): a round
         // created after an activation names the new hash, one created before keeps its own - anything else is not selectable here
         { const why = configRefusal(contract); if (why) return text(res, why.startsWith('the ballot is still counting') ? 503 : 409, why); }   // kanban #4076: 503 while undecided
