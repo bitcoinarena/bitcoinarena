@@ -24596,7 +24596,10 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
     // whenever that member came first in `nodes` - every honest seat then "named another committee" and was called a liar. A seating that comes
     // before another standing one (#738 order, the seats' own seatingBefore) is dropped from `handed`; two left at one index that are not ordered
     // and neither replaces the other (#2564) are equivocation: the round is refused, naming the signers they share.
-    if (!anchor && handed.size) {
+    // ON A TABLE'S ROUND TOO (kanban #4119, audit #1489 r80-census-1): the step ran only for a round of no table, so two colluding seats handing
+    // S (signed before T, fewer seated) at a table's index beat the #2595 guard (it acts on a certificate ONE seat hands) and the page derived
+    // the committee from S, naming every honest seat. Superseded is judged per index (the table's check-in), so it holds for tables as well.
+    if (handed.size) {
       const drawnKeys = (got.drawn[role] || []).map((k) => toHex(k));
       const drawnRank = new Map(drawnKeys.map((k, i) => [k, i]));
       const all = [...handed.entries()].map(([hk, e]) => ({ hk, e, hex: e.seated.map((k) => toHex(k)) }));
