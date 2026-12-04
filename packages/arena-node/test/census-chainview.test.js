@@ -22,7 +22,10 @@ import { PROTOCOL_VERSION } from '../../arena-protocol/src/constants.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { workOf, blockHashOf } from '../../arena-protocol/src/chain.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
-import { chainOf as minedChain, HARD } from '../../arena-protocol/tools/chainview.js';
+import { chainOf as minedChain } from '../../arena-protocol/tools/chainview.js';
+// THE HEAVIER CHAIN'S TARGET (kanban #3919): 0x2000ffff - about 2^8 hashes a header, 128 times an EASY header's work - is heavier all the
+// same; chainview.js's HARD (2^16 a header) put case 1 alone at 204 s on a loaded machine, past a 180 s per-file budget
+const HARD = 0x2000ffff;
 import {
   deriveCensus, chainViewOf, bestChainView, scanCensus, commitCensus, censusInputsId,
   censusRootMatchesRound,
@@ -57,10 +60,17 @@ const contract = {
 };
 const candidates = [{ txid: BOND_ID, vout: 0, pubkey: b32(0xEE), bondSats: 60000n, hostedGames: [NEXTBLOCK_GAME_ID], roles: ['game'] }];
 
+// MINED ONCE PER (transactions, tip, target) (kanban #3919): mining is deterministic, and the heavy chain cost ~80 s of proof of work -
+// cases 1 and 3 both mined the same heavy chain, which put this file past a 180 s budget (217 s measured). Nothing mutates a view.
+const mined = new Map();
 const view = (at, { tip = TIP, bits } = {}) => {
+  const key = `${at === WITH_BOND ? 'bond' : at === WITHOUT ? 'none' : JSON.stringify(Object.keys(at))}|${tip}|${bits}`;
+  if ((at === WITH_BOND || at === WITHOUT) && mined.has(key)) return mined.get(key);
   const blocks = [];
   for (let h = FROM; h <= tip; h++) blocks.push({ transactions: at[h] || [] });
-  return minedChain(blocks, FROM, bits === undefined ? {} : { bits });
+  const v = minedChain(blocks, FROM, bits === undefined ? {} : { bits });
+  if (at === WITH_BOND || at === WITHOUT) mined.set(key, v);
+  return v;
 };
 const derive = (views) => deriveCensus(views, {
   contract, candidates, resolve: () => ({ transaction: BOND }), bond: SET,
