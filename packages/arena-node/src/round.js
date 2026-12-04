@@ -3377,6 +3377,12 @@ export class Round {
     return { stake: one('SELECT round_id FROM stake_locks WHERE entry_id = ?'), fee: one('SELECT round_id FROM fee_locks WHERE entry_id = ?'),
       entry: one('SELECT round_id FROM entries WHERE entry_id = ?') };
   }
+  /** kanban #4350: does a stake or fee lock of ANOTHER entry (any round) hold this contract id here? Its forfeit would cancel this one too. */
+  contractIdHeldByAnother(contractId, entryIdBytes, exceptEntryId = null) {
+    const id = String(contractId), e = Buffer.from(entryIdBytes), x = exceptEntryId ? Buffer.from(exceptEntryId) : e;
+    return !!(this.db.prepare('SELECT 1 FROM stake_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? LIMIT 1').get(id, e, x)
+      || this.db.prepare('SELECT 1 FROM fee_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? LIMIT 1').get(id, e, x));
+  }
   stakeLock(entryIdBytes) {
     const r = this.db.prepare('SELECT outpoint, fields, contract_id, verified_ms FROM stake_locks WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
     return r ? { outpoint: r.outpoint, fields: JSON.parse(r.fields), contractId: r.contract_id, verifiedMs: Number(r.verified_ms) } : null;
