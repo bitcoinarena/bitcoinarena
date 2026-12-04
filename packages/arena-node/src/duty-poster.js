@@ -12,7 +12,7 @@
  *   ITS SEATS     the census's other nodes (their advertised addresses): the catalog of apps (GET /games), their chains (GET /headers),
  *                 their rounds (GET /rounds); its own seat for its federations' records (GET /federations)
  *   ITS WALLET    Bitcoin Core's wallet on the same bitcoind (arena.conf duty_wallet, else the only wallet loaded) - confirmed coins first,
- *                 at duty_fee_rate (0.1 sat/vB), raised to at most duty_max_fee_rate (1 sat/vB) near the committee time
+ *                 at duty_fee_rate (2 sat/vB), raised to at most duty_max_fee_rate (8 sat/vB) near the committee time
  *   ITS KEY       every grid it posts names this node's key as its creator and signs each series id with it (2026.0.3 creator), so
  *                 who posted a day is read from the series' own lines - and the publication fee is paid back to it from the series
  *
@@ -36,7 +36,7 @@ import { seriesId, isGridSeries } from '../../arena-protocol/src/series.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
-import { createGridBase, createDayDuty, DUTY_APPS } from './duty-day.js';
+import { createGridBase, createDayDuty, DUTY_APPS, dutyFeeRates } from './duty-day.js';
 import { buildGrid, publishGridTx, announceGrid, postSeriesLine } from './grid-build.js';
 import * as guard from './duty-guard.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
@@ -394,7 +394,7 @@ export async function peerTablesOf({ listings = [], local = [], order = [], nowM
 export function createDutyPoster({ call, walletCall, networkIdHex, censusEntriesAt, dutyCensus, chainBlocks, dir, env = {}, nodeSecret,
   fetchFn = fetch, log = (l) => console.log(l), now = Date.now, everyMs = DUTY_EVERY_MS }) {
   const setting = dutySetting(env.ARENA_DUTY_POST);
-  const feeRate = Number(env.ARENA_DUTY_FEE_RATE || 0.1), maxFeeRate = Number(env.ARENA_DUTY_MAX_FEE_RATE || 1);
+  const { feeRate, maxFeeRate } = dutyFeeRates(env);   // 2 / 8 sat/vB unless set (kanban #4084)
   const apps = String(env.ARENA_DUTY_APPS || DUTY_APPS.join(',')).split(',').map((x) => x.trim()).filter((x) => DUTY_APPS.includes(x));
   // THE FAMILIES POSTED FROM THEIR TEMPLATES (kanban #3970), read with the catalog each pass; ARENA_DUTY_TEMPLATES=0 posts none of them
   const templatesOn = env.ARENA_DUTY_TEMPLATES !== '0';

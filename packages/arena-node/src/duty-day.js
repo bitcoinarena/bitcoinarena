@@ -40,6 +40,17 @@ import { beaconBlockIn } from './publication-wait.js';
 import * as guard from './duty-guard.js';
 import { jsonUpTo, binaryUpTo, listedGames, PEER_LISTING_BYTES, PEER_ROUNDS_BYTES, PEER_ROUNDS_ROWS, PEER_HEADERS_SLACK, PEER_HEADERS_BYTES } from './peer-read.js';   // kanban #1723, #2018, #2052
 
+// THE DAY'S POSTING FEE (kanban #4084, measured 2026-12-04): at 0.1 sat/vB (the node's relay floor since Core 29.1) the postings paid 18-23 sat
+// and public testnet4 miners left them out for hours - their blocks take nothing under 1 sat/vB. 2 sat/vB, raised to at most 8 near the
+// committee time (the transaction stays replaceable). duty_fee_rate / duty_max_fee_rate still set either.
+export const DUTY_FEE_RATE_DEFAULT = 2, DUTY_MAX_FEE_RATE_DEFAULT = 8;
+/** The posting's fee rates from env (ARENA_DUTY_FEE_RATE, ARENA_DUTY_MAX_FEE_RATE) -> { feeRate, maxFeeRate }; the raise never under the first rate. */
+export function dutyFeeRates(env = {}) {
+  const feeRate = Number(env.ARENA_DUTY_FEE_RATE || DUTY_FEE_RATE_DEFAULT);
+  const maxFeeRate = Math.max(Number(env.ARENA_DUTY_MAX_FEE_RATE || DUTY_MAX_FEE_RATE_DEFAULT), feeRate);
+  return { feeRate, maxFeeRate };
+}
+
 export const DUTY_APPS = Object.freeze(['updown', 'rps', 'nextblock']);
 /** How many seats must have answered their rounds before an emergency grid is posted on what they say (fewer known: all of them). */
 export const DUTY_MIN_SEATS = 3;
@@ -272,7 +283,7 @@ const indexOfView = new WeakMap();
 
 export function createDayDuty(o) {
   const { game, item, networkId, local, dir, chain, chainCall, walletRpc, gridBase, openGrid, postSeries, fedsNow, seatCatalog, devOf = {},
-    creator = {}, stakeMsat, feeRate = 0.1, maxFeeRate = 1, dry = false, gridDry = false, fromDay = 0,
+    creator = {}, stakeMsat, feeRate = DUTY_FEE_RATE_DEFAULT, maxFeeRate = DUTY_MAX_FEE_RATE_DEFAULT, dry = false, gridDry = false, fromDay = 0,
     committeeLeadMs = guard.DUTY_DAY_COMMITTEE_LEAD_MS, rankCap = guard.DUTY_DAY_RANK_CAP, drawableByMs = guard.DUTY_DRAWABLE_BY_MS,
     emergencyOn = true, emergencyCommitteeLeadMs = guard.DUTY_EMERGENCY_COMMITTEE_LEAD_MS, seedWaitMs = guard.DUTY_SEED_WAIT_MS,
     drawSeats = 12, dryRank0 = false, seatsAgreeOn = null, role = 'primary', postedPrimary = async () => false, fetchFn = fetch, say = () => {}, now = Date.now, canPay = async () => ({ ok: true }),

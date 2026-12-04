@@ -12,6 +12,7 @@ import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { tweakPoint } from './curve.js';
 import { fundAtRate } from './fund-at-rate.js';
 import { dutySetting, walletVerdict } from './duty-poster.js';
+import { dutyFeeRates } from './duty-day.js';
 
 const DUST = 330n;
 const le64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
@@ -39,7 +40,7 @@ export function censusKeyAnchorSpend({ carrier, secret, funding, output }) {
  */
 export function createFeeCoin({ call, walletCall, env = {} }) {
   const setting = dutySetting(env.ARENA_DUTY_POST);
-  const feeRate = Number(env.ARENA_DUTY_FEE_RATE || 0.1);
+  const { feeRate } = dutyFeeRates(env);
   const named = String(env.ARENA_DUTY_WALLET || '').trim();
   async function fund(spk, value) {
     if (setting === 'off') return { ok: false, why: 'round posting is off (duty_post=off), and that wallet pays this too' };
@@ -82,7 +83,7 @@ export function createFeeCoin({ call, walletCall, env = {} }) {
  */
 export function createCensusKeyPoster({ call, walletCall, env = {} }) {
   const setting = dutySetting(env.ARENA_DUTY_POST);
-  const feeRate = Number(env.ARENA_DUTY_FEE_RATE || 0.1);
+  const { feeRate } = dutyFeeRates(env);
   return async function post({ body, output }) {
     if (setting === 'off') return { ok: false, why: 'round posting is off (duty_post=off)' };
     let listed; try { listed = await call('listwallets', []); } catch (e) { listed = e; }
