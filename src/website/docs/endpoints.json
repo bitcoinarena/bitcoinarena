@@ -9194,10 +9194,10 @@
  {
   "method": "GET",
   "path": "/dkg-attempts",
-  "params": "query epoch (hex 32)",
+  "params": "query epoch (hex 32), abandon?",
   "auth": "none",
   "returns": "200 JSON this node's attempt messages; 400; 409",
-  "purpose": "This signer node's messages of the claim key's numbered attempts (ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names. Each is signed or named by id, so a peer checks them itself.",
+  "purpose": "This signer node's messages of the claim key's numbered attempts (ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names. Each is signed or named by id, so a peer checks them itself. The attempts count from the committee's first seating close, kept on disk, and stop 30 s before the round's entry close (kanban #4082). A node serves its last four attempts and its newest SIGN; with abandon=j it signs ABANDON(j) for an attempt it did not sign whose window has ended (kanban #4083).",
   "audience": "node-to-node",
   "line": 17884,
   "summary": "Claim-key attempt messages",
@@ -9207,6 +9207,12 @@
     "required": true,
     "type": "string",
     "description": "Epoch id, 64 hex."
+   },
+   {
+    "name": "abandon",
+    "required": false,
+    "type": "string",
+    "description": "Attempt number j: this node signs ABANDON(j) when it did not sign j and j's window has ended (kanban #4083)."
    }
   ],
   "body": null,
@@ -9238,7 +9244,7 @@
   "params": "query epoch (hex 32); body: a peer's attempt proposal (text)",
   "auth": "none; checked by dkg.answerProposal",
   "returns": "200 JSON this node's answer (its SIGN or ABANDON); 400; 409",
-  "purpose": "A peer hands its proposal of a claim-key attempt; this node checks it and answers with its own signed message for that attempt (ruling #4055).",
+  "purpose": "A peer hands its proposal of a claim-key attempt; this node checks it and answers with its own signed message for that attempt (ruling #4055). A proposal for attempt k carries three ABANDONs of attempt k-1 from distinct seats (|S| - 4 below seven), nothing older (kanban #4083).",
   "audience": "node-to-node",
   "line": 17876,
   "summary": "Answer a claim-key attempt proposal",
