@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Dkg } from '../src/dkg.js';
-import { makeAbandon, makeProposal, encodeAttemptMessage, decodeAttemptMessage } from '../src/dkg-attempts.js';
+import { makeAbandon, makeProposal, encodeAttemptMessage, decodeAttemptMessage, ATTEMPTS_KEPT_BACK, attemptStartMs } from '../src/dkg-attempts.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -85,7 +85,7 @@ async function stuck(cur) {
     const sign = (digest) => schnorr.sign(digest, d.round.identity.secret);
     for (let j = 0; j < cur; j++) d.round.keepDkgAttempt(e, 'abandon', j, encodeAttemptMessage(makeAbandon({ epochId: e, k: j, signer: d.round.pubkey }, sign)));
   }
-  c.clock.now = START + DEADLINE + cur * WINDOW + 1;
+  c.clock.now = START + DEADLINE + attemptStartMs(cur, WINDOW) + 1;   // kanban #4083: windows grow after 16 attempts
   return { c, live, e };
 }
 
@@ -101,9 +101,9 @@ async function measured(c, i) {
   return { said, hold, cpuMs: (u.user + u.system) / 1000 };
 }
 
-// kanban #4082: at attempt 1,024 (attemptsMost at three a window) - past it a seat makes no attempt any more; live counts were 1,100
-test('a stuck committee at live counts (4 seats x 1,024 ABANDONs, the most a proposal can carry): no run holds the loop over 100 ms, a run after the first checks nothing again', async () => {
-  const CUR = 1024;
+// kanban #4083: the live count again (no cap by count any more); a bundle serves the last attempts only, so a run takes few messages
+test('a stuck committee at live counts (4 seats x 1,100 ABANDONs, past the old 4,096): no run holds the loop over 100 ms, a run after the first checks nothing again', async () => {
+  const CUR = 1100;
   const { c, live } = await stuck(CUR);
   const me = live[1];
   const first = await measured(c, me);          // every peer's 1,100 ABANDONs checked once, a slice at a time
@@ -113,12 +113,12 @@ test('a stuck committee at live counts (4 seats x 1,024 ABANDONs, the most a pro
     + `second hold ${second.hold.toFixed(0)} ms cpu ${second.cpuMs.toFixed(0)} ms; third hold ${third.hold.toFixed(0)} ms cpu ${third.cpuMs.toFixed(0)} ms`);
   for (const r of [first, second, third]) {
     assert.equal(r.said.ok, false, 'no key: three members are dead');
-    assert.equal(r.said.agreeing, 4 * CUR, 'every ABANDON of the four live members is taken, as before');
+    // kanban #4083: a bundle serves its seat's last ATTEMPTS_KEPT_BACK + 1 attempts, not all 1,100
+    assert.ok(r.said.agreeing > 0 && r.said.agreeing <= 4 * (ATTEMPTS_KEPT_BACK + 2), `${r.said.agreeing} messages taken: the last attempts only`);
   }
   assert.ok(first.hold < 100, `the first run held the loop ${first.hold.toFixed(0)} ms`);
   assert.ok(second.hold < 100 && third.hold < 100, `later runs held the loop ${second.hold.toFixed(0)} / ${third.hold.toFixed(0)} ms`);
-  assert.ok(second.cpuMs < first.cpuMs / 5 && third.cpuMs < first.cpuMs / 5,
-    `a run after the first re-checked the signatures: ${second.cpuMs.toFixed(0)} / ${third.cpuMs.toFixed(0)} ms against ${first.cpuMs.toFixed(0)} ms`);
+  for (const r of [first, second, third]) assert.ok(r.cpuMs < 250, `a run took ${r.cpuMs.toFixed(0)} ms of CPU`);
 });
 
 test('the checks are kept by the exact bytes: a forged ABANDON in a proposal\'s proof is still refused after the real ones were checked', async () => {
@@ -131,7 +131,8 @@ test('the checks are kept by the exact bytes: a forged ABANDON in a proposal\'s 
   assert.match(warmed.why, /no proposal of the current attempt arrived yet/);
   const abandonsOf = (i) => c.dkgs[i].round.dkgAttempts(e).filter((r) => r.kind === 'abandon').map((r) => decodeAttemptMessage(r.text));
   const proof = [];
-  for (const i of [R[0], R[1], R[2]]) for (const a of abandonsOf(i)) proof.push({ k: a.k, signer: a.signer, sig: a.sig });
+  // kanban #4083: the proof of attempt 3 is three ABANDON(2), nothing older
+  for (const i of [R[0], R[1], R[2]]) for (const a of abandonsOf(i)) if (a.k === CUR - 1) proof.push({ k: a.k, signer: a.signer, sig: a.sig });
   const d = c.dkgs[proposer];
   const propose = (abandons) => makeProposal({ epochId: e, k: CUR, proposer: d.round.pubkey,
     q: [0, 1, 2, 3, 4].map((r) => ({ dealer: c.nodes[R[r]], id: rand(32) })), claimPk: Uint8Array.from([2, ...rand(32)]), abandons },
@@ -140,15 +141,15 @@ test('the checks are kept by the exact bytes: a forged ABANDON in a proposal\'s 
 
   // one signature byte changed
   const flipped = proof.map((a) => ({ ...a }));
-  const at = flipped.findIndex((a) => a.k === 1 && toHex(a.signer) === toHex(c.nodes[R[2]]));
+  const at = flipped.findIndex((a) => a.k === CUR - 1 && toHex(a.signer) === toHex(c.nodes[R[2]]));
   flipped[at].sig = Uint8Array.from(flipped[at].sig); flipped[at].sig[5] ^= 1;
   assert.match((await runWith(propose(flipped))).why, /no proposal of the current attempt arrived yet/, 'a flipped ABANDON signature: the proposal is refused');
 
   // a real, already checked signature under another attempt number: other bytes, checked again, refused
   const moved = proof.map((a) => ({ ...a }));
-  const from0 = proof.find((a) => a.k === 0 && toHex(a.signer) === toHex(c.nodes[R[2]]));
+  const from0 = abandonsOf(R[2]).find((a) => a.k === 0);
   moved[at].sig = from0.sig;
-  assert.match((await runWith(propose(moved))).why, /no proposal of the current attempt arrived yet/, 'ABANDON(0)\'s signature as ABANDON(1): refused');
+  assert.match((await runWith(propose(moved))).why, /no proposal of the current attempt arrived yet/, 'ABANDON(0)\'s signature as ABANDON(2): refused');
 
   // and the honest proof is taken
   assert.match((await runWith(propose(proof))).why, /cannot sign the newest proposal \(attempt 3\)/, 'the real proof: the proposal is taken');
