@@ -1030,12 +1030,10 @@ test('the page withdraws nothing on a timer: its interval functions look, the pa
   }
   for (const f of ['redeemPayout', 'returnStake', 'refundKept', 'collectOwed'])
     assert.ok(!page.includes(`ARENACLIENT.${f}(`), `the page calls ${f} itself`);
-  // kanban #3265: one withdrawCollected, inside the Orange Pill Run's `pay` - the player's own paid entry, pressed in the game - and
-  // never on a timer (the timed functions above). Any other call is refused here
+  // kanban #3992: the one withdrawCollected the page had - inside the Orange Pill Run's `pay` (#3265) - ended with its round service and
+  // its bridge; the page calls it nowhere now
   const wc = [...page.matchAll(/ARENACLIENT\.withdrawCollected\(/g)].map((m) => m.index);
-  const oprPay = page.indexOf("        pay: async (invoice) => {");
-  assert.equal(wc.length, 1, 'the page calls withdrawCollected more than once');   // kanban #3892: 2.0's page has the Orange Pill Run payment too
-  assert.ok(oprPay > 0 && wc[0] > oprPay && wc[0] < page.indexOf('\n        },\n', oprPay), 'withdrawCollected is called outside the Orange Pill Run entry payment');
+  assert.equal(wc.length, 0, 'the page calls withdrawCollected (kanban #3992: none since the Orange Pill Run payment ended)');
   const calls = [...page.matchAll(/ARENACLIENT\.collectAndWithdraw\(/g)].map((m) => m.index);
   const withdrawAt = page.indexOf('window.ARENA_WITHDRAW = async function');
   assert.equal(calls.length, 1);

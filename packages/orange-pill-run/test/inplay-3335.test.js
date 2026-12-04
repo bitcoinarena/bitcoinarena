@@ -21,7 +21,9 @@ test('#3335 the game says a run starts and ends (begin, finish, a stopped replay
 });
 
 test('#3335 the page: bridge.playing sets the flag; ARENA_OPR_IN_PLAY holds at most 4 min; every background job checks it', () => {
-  for (const s of ['playing: (on) => { window.ARENA_OPR_PLAYING = on ? Date.now() : 0; }', 'window.ARENA_OPR_IN_PLAY = () =>']) assert.ok(page.includes(s), s);
+  // kanban #3992: the bridge (and its playing()) ended with the round service; the page's guard stays, never set, so it never holds a job
+  for (const s of ['window.ARENA_OPR_IN_PLAY = () =>']) assert.ok(page.includes(s), s);
+  assert.ok(!page.includes('playing: (on) => { window.ARENA_OPR_PLAYING'), 'no bridge sets the flag any more (kanban #3992)');
   const n = (page.match(/ARENA_OPR_IN_PLAY\(\)/g) || []).length;
   assert.ok(n >= 9, `${n} checks`);   // liquidation claims, owed scan, payout, pending, balance, 2 x block count, lobby 1 s, lobby 5 s
   const line = page.split('\n').find((l) => l.includes('window.ARENA_OPR_IN_PLAY = () =>'));

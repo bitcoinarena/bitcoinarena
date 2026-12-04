@@ -55,11 +55,9 @@ test('a made-up record is no host: future or junk times, addresses outside the l
   assert.deepEqual(r.hosts.get(V2), [L[2]]);
 });
 
-test('the Orange Pill Run tile: no nodes chip, and its title says no node hosts it', () => {
-  const at = HTML.indexOf("t.dataset.game = 'orange-pill-run';"); assert.ok(at > 0);
-  const tail = HTML.slice(at, HTML.indexOf('grid.appendChild(t);', at));
-  assert.match(tail, /t\.title = 'Orange Pill Run is not hosted by nodes: its daily round is run by bitcoinarena\.io itself, so this tile has no node count\.'/);
-  assert.match(tail, /if \(chips\[0\]\) chips\[0\]\.remove\(\)/, 'the nodes chip (the first) is not cloned');
+test('the Orange Pill Run\'s own tile is gone with its round service (kanban #3992): the nodes list the game like any other', () => {
+  assert.equal(HTML.includes("t.dataset.game = 'orange-pill-run';"), false);
+  assert.equal(HTML.includes('/api/opr/round'), false);
 });
 
 test('the lobby wires it: every read keeps the hosts, the seats past the cut are asked again and the tiles redrawn', () => {
