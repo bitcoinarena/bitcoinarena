@@ -490,9 +490,11 @@ export class OrderBook {
       + "AND (kind <> 'cancel' OR lower(entry_id) IN (SELECT order_id FROM market_orders WHERE round_id = ?)) ORDER BY event_id").all(rid, cutoff, rid);
     const pending = this.db.prepare('SELECT k, batch_id, record, own_sig FROM market_batches WHERE round_id = ? AND certificate IS NULL ORDER BY k').all(rid)
       .map((r) => ({ k: String(r.k), batchId: r.batch_id, record: JSON.parse(r.record), ownSig: r.own_sig }));
+    const ridHex = toHex(roundIdBytes);
+    const leading = [...this.leadingNow].filter((x) => x.startsWith(`${ridHex}:`)).map((x) => x.slice(ridHex.length + 1));   // kanban #4087
     return { seat: toHex(this.round.pubkey), k: String(k), orders,
       cancels: events.filter((e) => e.kind === 'cancel').map((e) => JSON.parse(e.body)),
-      sells: events.filter((e) => e.kind === 'sell').map((e) => JSON.parse(e.body)), pending };
+      sells: events.filter((e) => e.kind === 'sell').map((e) => JSON.parse(e.body)), pending, leading };
   }
 
   /** The round's entry close (ms), or Infinity when its contract cannot be read here. */
@@ -1298,7 +1300,19 @@ export class OrderBook {
    * LEAD BATCH k (the round's seat k mod n, at its cutoff). `dropCertificate` (a test of a leader that stops after collecting
    * the signatures): the certificate is not handed out. Answers { ok, batchId, orderIds, heldBy, certified, decided, timings }.
    */
-  async lead(roundIdBytes, k, { dropCertificate = false } = {}) {
+  /**
+   * THE BATCHES THIS SEAT IS LEADING NOW (kanban #4087, spec ruling #4357 1, comment 12645): "<round hex>:<k>", named in its proposals
+   * (`leading`), so the next leader knows k's set is still on its way and leaves k's orders out (#leadOnce).
+   */
+  leadingNow = new Set();
+
+  async lead(roundIdBytes, k, opts = {}) {
+    const key = `${toHex(roundIdBytes)}:${Number(k)}`;
+    this.leadingNow.add(key);
+    try { return await this.#leadOnce(roundIdBytes, k, opts); } finally { this.leadingNow.delete(key); }
+  }
+
+  async #leadOnce(roundIdBytes, k, { dropCertificate = false } = {}) {
     const m = this.market(roundIdBytes);
     if (!m.ok) return m;
     if (!this.leads(roundIdBytes, k)) return refuse(`batch ${k} is led by the round's seat ${BigInt(k) % BigInt(m.contract.nodes.length)}, not this one`);
@@ -1363,7 +1377,19 @@ export class OrderBook {
     for (const p of proposals) for (const o of p.orders || []) seen.set(o, (seen.get(o) || 0) + 1);
     // an order the leader itself holds tradable, unbatched, from before the cutoff and the close (its own #check asks the same)
     const limit = Math.min(this.cutoffOf(k), Number(m.contract.entryCloseMs));
-    const readyHere = (o) => { const r = this.db.prepare('SELECT batch, received_ms FROM market_orders WHERE order_id = ?').get(o); return !!r && r.batch === null && Number(r.received_ms) < limit; };
+    // THE PREVIOUS BATCH'S SET IS HELD, OR NONE CAN STILL COME (kanban #4087, spec ruling #4357 1 - option D): two overlapping leads (k-1's
+    // leader still collecting its proposals, BATCH_FETCH_MS 1 s > the 500 ms interval) put the same orders into k-1 and k and split the seats
+    // 4/3 for good. This leader takes an order that was tradable before k-1's cutoff only when it holds k-1's set (a record with its leader's
+    // signature: signed, certified or listed pending by a seat), k-1 is void here, k-1's leader answered that it leads nothing of k-1, or
+    // k-1's maxLag has passed; else such an order waits for a later batch. A normal batch costs nothing; a slow or dead k-1 leader at most maxLag.
+    const prevK = Number(k) - 1;
+    const prevLeader = toHex(this.leaderOf(m.contract, prevK)).toLowerCase();
+    const prevHeld = pending.has(String(prevK)) || [BATCH.SIGNED, BATCH.CERTIFIED, BATCH.VOID].includes(this.#state(ridBuf, prevK))
+      || proposals.some((p) => p && String(p.seat).toLowerCase() === prevLeader && !(Array.isArray(p.leading) && p.leading.map(String).includes(String(prevK)))
+        && !(Array.isArray(p.pending) && p.pending.some((x) => x && String(x.k) === String(prevK))));
+    const prevOpen = !prevHeld && this.now() - this.cutoffOf(prevK) < this.maxLagMs;
+    const readyHere = (o) => { const r = this.db.prepare('SELECT batch, received_ms FROM market_orders WHERE order_id = ?').get(o);
+      return !!r && r.batch === null && Number(r.received_ms) < limit && !(prevOpen && Number(r.received_ms) < this.cutoffOf(prevK)); };
     // ONE SET THE SAME THRESHOLD OF SEATS LISTED WHOLE (kanban #2103): R listed by one 5-seat subset and S by another went into one set,
     // and each seat missing one lock refused the whole set - 4 signatures with one seat down, a batch neither certified nor void. An
     // order joins only while at least the threshold of proposals list every order taken so far (most-listed first); the rest wait
