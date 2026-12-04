@@ -68,11 +68,12 @@ export async function entrySplit({ c, roundHex, nodes, needed = 5, fetcher = fet
  */
 // `submitOnly` (kanban #601: an order submitted before the guardians agree): the locks sent in one transaction and answered at once, with
 // `accepted` the promise of the federation's acceptance - the caller hands the entry to the seats meanwhile, the locks after it
-export async function lockEntry({ lc, c, split, stakePoint, player, claimPk, gate, expiry = 150, rand, submitOnly = false }) {
+// `rid` (kanban #3898): the round's id when `c` is a copy with the order's own stake (a market order) - its id is not the round's
+export async function lockEntry({ lc, c, split, stakePoint, player, claimPk, gate, expiry = 150, rand, submitOnly = false, rid = null }) {
   const refundPk = refundKeyOf(player);
   const zero = { txid: new Uint8Array(32), outIdx: 0n };
   const F = gate.pays ? rand(32) : null;
-  if (namedClaims(c)) return lockArena({ lc, c, split, stakePoint, player, refundPk, F, zero, submitOnly });
+  if (namedClaims(c)) return lockArena({ lc, c, split, stakePoint, player, refundPk, F, zero, submitOnly, rid });
   if (!split.shares.length && !(submitOnly && typeof lc.lockSubmit === 'function')) {
     // THE STAKE AND THE FEE IN ONE TRANSACTION when the client has `lockBoth` (as the page's join, page-lock.js): one transaction
     // for the guardians to agree on, not two - kanban #576, measured 2026-10-23 10:3xZ: with 20 market bots, federation A's 7
@@ -119,9 +120,9 @@ export async function lockEntry({ lc, c, split, stakePoint, player, claimPk, gat
  * settlement seats' node keys in seat order and its threshold, stake and fee lock and the donations in one transaction (arenaLockSubmit), each
  * output checked against the id computed here. The fields carry `arena: true`, so the seats are handed an Arena lock.
  */
-async function lockArena({ lc, c, split, stakePoint, player, refundPk, F, zero, submitOnly }) {
+async function lockArena({ lc, c, split, stakePoint, player, refundPk, F, zero, submitOnly, rid = null }) {
   if (typeof lc.arenaLockSubmit !== 'function') throw new Error('this round locks to an Arena lock (protocol 27), and this lock client has no arenaLockSubmit');
-  const roundId = roundIdOf(c);
+  const roundId = rid || roundIdOf(c);   // kanban #3898: a market order's copy of the contract carries the order's stake, not the round's id
   const { seatKeys, threshold } = namedClaimKeys(c);
   const entry = { playerPubkey: player };
   const stakeFields = { ...arenaLockFor({ kind: 'stake', entry, roundId, seatKeys, threshold, amountMsat: split.netMsat, imageBytes: stakePoint }), refundPk };
