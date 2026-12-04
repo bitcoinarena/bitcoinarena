@@ -102,7 +102,7 @@ test('opened from a tile: the game\'s seats in turn, the first that answers, the
   // A FEW AT ONCE (kanban #941, f0b521fdb): the page races its first 4 seats - all three asked together, the first that answers is drawn
   assert.deepEqual(seasonAsks(p.asked), ['https://seat-1.example/season?game=nextblock&days=7&scope=network', 'https://seat-2.example/season?game=nextblock&days=7&scope=network', 'https://seat-3.example/season?game=nextblock&days=7&scope=network']);
   assert.equal(p.parts.h2.textContent, 'Tick Tock, Next Block');
-  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 7 days · 2 players ahead · from 13 of 13 nodes');
+  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 7 days · 2 players ahead · from 13 of the 13 nodes asked');
   const rows = rowsOf(p.parts['.board']);
   console.log('  SEASON:', JSON.stringify(rows));
   assert.deepEqual(rows, [
@@ -121,7 +121,7 @@ test('the day switch asks for 30 and 90 days at once, and marks the window it sh
   await settle();
   assert.deepEqual(seasonAsks(p.asked).slice(-3), GAME.nodes.map((n) => n + '/season?game=nextblock&days=30&scope=network'));
   assert.deepEqual(p.days.map((b) => b.getAttribute('aria-pressed')), ['false', 'true', 'false']);
-  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 30 days · 2 players ahead · from 13 of 13 nodes');
+  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 30 days · 2 players ahead · from 13 of the 13 nodes asked');
   assert.equal(rowsOf(p.parts['.board'])[0].net, '+126 sat');
   p.days[2].click();
   await settle();
@@ -137,7 +137,7 @@ test('the day switch asks for 30 and 90 days at once, and marks the window it sh
   const held = (d) => p.pending.filter((x) => new URL(x.url).pathname === '/season' && new URL(x.url).searchParams.get('days') === d);
   for (const x of held('30')) x.resolve(); await settle();
   for (const x of held('7')) x.resolve(); await settle();
-  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 30 days · 2 players ahead · from 13 of 13 nodes', 'the older ask drew over the newer');
+  assert.equal(p.parts['.head'].textContent, 'Tick Tock, Next Block · last 30 days · 2 players ahead · from 13 of the 13 nodes asked', 'the older ask drew over the newer');
 });
 
 test('asked again every 30 s while open, never while closed; Back and Escape close it', async () => {

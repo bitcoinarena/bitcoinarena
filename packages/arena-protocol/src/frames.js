@@ -30,7 +30,8 @@ import {
   TYPE_CONFIG_PROPOSAL, TYPE_ABSENCE_ATTESTATION, TYPE_DEPARTURE_NOTICE, TYPE_EMERGENCY_DEPARTURE, TYPE_SPENT_SET, TYPE_ROUND_RESULT, TYPE_RESULT_FRONT, TYPE_HALT_OBSERVATION,
   TYPE_VALUE_ATTESTATION, TYPE_DONATION_PROPOSAL, TYPE_DONATION_APPROVAL, TYPE_DONATION_SET_KEYS_VESTING,
   TYPE_SIGNED_INPUT_BATCH, TYPE_AUDIT, TYPE_AUDIT_SLASH_PROOF, TYPE_FRAUD_PROOF, TYPE_RELEASE_EVIDENCE, TYPE_ABANDONED_PROOF, TYPE_THEFT_PROOF, TYPE_SEATING_SEEN, TYPE_HEARTBEAT, TYPE_HEARTBEAT_HEARD,
-  TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE,
+  TYPE_LOCK_SET, TYPE_LOCK_SET_CERTIFICATE, TYPE_REVEAL_SET, TYPE_REVEAL_SET_CERTIFICATE, TYPE_BOUND_PROOF,
+  TYPE_NAMED_CLAIM_EVIDENCE, TYPE_GUARDIAN_HALT_OBSERVATION, TYPE_CONTRIBUTION_AGREEMENT, TYPE_CONTRIBUTION_LEAVE, TYPE_CONTRIBUTION_TERMINATION, TYPE_HALT_ABANDONED_PROOF,
 } from './constants.js';
 
 /**
@@ -118,6 +119,19 @@ export const FRAMES = new Map([
   [TYPE_ABANDONED_PROOF, { name: 'AbandonedProof', authority: true }],
   // A guardian's bond after a mark of theft in its federation's signed history (§23A, ruling #1106): the proof a census key starts every guardian's bond on
   [TYPE_THEFT_PROOF, { name: 'TheftProof', authority: true }],
+  // DECLARED AND NEVER ENTERED HERE (frames.test on 2.0, kanban #3919): each is signed and decides something, so each is an authority.
+  // The record of a named-claim offence (§5A.3 rows (a)/(b), ruling #1131): what a slash of the named claim stands on.
+  [TYPE_NAMED_CLAIM_EVIDENCE, { name: 'NamedClaimEvidence', authority: true }],
+  // A guardian's own signed view in a halt (§23A.5, RULED #1289): with the seats' observations it proves the halt a liquidation takes.
+  [TYPE_GUARDIAN_HALT_OBSERVATION, { name: 'GuardianHaltObservation', authority: true }],
+  // A contribution agreement, its contributor's leave and its termination by the cold admin key (§27A.4.2, kanban #1346): who a donation set pays.
+  [TYPE_CONTRIBUTION_AGREEMENT, { name: 'ContributionAgreement', authority: true }],
+  [TYPE_CONTRIBUTION_LEAVE, { name: 'ContributionLeave', authority: true }],
+  [TYPE_CONTRIBUTION_TERMINATION, { name: 'ContributionTermination', authority: true }],
+  // A guardian's spent-set copy above the halt's bound (§5A.3 offence row, RULED #1262, kanban #1269): a slashing transaction commits to its id.
+  [TYPE_BOUND_PROOF, { name: 'BoundProof', authority: true }],
+  // A guardian the halt proof names abandoned (§23A.5 step 3, RULED on #3901 Q2): the proof its slash stands on.
+  [TYPE_HALT_ABANDONED_PROOF, { name: 'HaltAbandonedProof', authority: true }],
   // A halted federation's spent-note set (§23A.5): it decides which notes the liquidation pays.
   [TYPE_SPENT_SET, { name: 'SpentSet', authority: true }],
   // A price round's verdict (§13 RoundResult): who won the war, bulls or bears, by the attested tape. It moves no money.

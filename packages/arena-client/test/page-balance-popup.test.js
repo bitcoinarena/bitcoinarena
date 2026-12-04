@@ -79,7 +79,9 @@ test('the federations that hold funds, each with its health; a halted one says w
   assert.match(split.textContent, /Federation aaaaaaaa…Filling up · load 72 %2,000 sat/);
   assert.match(split.textContent, /Federation bbbbbbbb…Offline \(halted\)When it is paid back is read from the chain …1,000 sat/);
   await new Promise((r) => setTimeout(r, 20));
-  assert.match(split.textContent, /Paid back in about 15 blocks \(~5 h\), at block 157,085\./, 'halt 157,064 + 12 + 9 on testnet4, tip 157,070, 20 min a block');
+  // since #1093 part 8 (c91f5a52f, the owner 2026-11-03) a claim is paid when it is made, from the window's opening (halt + 12 on testnet4's
+  // short clocks) until 3 months after the halt - no wait for the window's end
+  assert.match(split.textContent, /Paid back from block 157,076, in about 6 blocks \(~2 h\)\. Claims stay open until block 157,712\./, 'halt 157,064 + 12 on testnet4, tip 157,070, 20 min a block');
   assert.equal(flat(split).filter((n) => n.className === 'hl warn').length, 1, 'the 72 % one amber');
   assert.equal(flat(split).filter((n) => n.className === 'hl bad').length, 1);
   assert.doesNotMatch(split.textContent, /All federations/, 'no debug rows with the toggle off');

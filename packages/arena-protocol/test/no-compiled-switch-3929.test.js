@@ -27,7 +27,8 @@ export function compiledSwitches(root = ROOT) {
 }
 
 // THE HISTORY at the 2.0 line when the rule was made (worktree-health-199, 2026-11-28). Nothing is added here: a new rule is a protocol
-// version or a ballot.
+// version or a ballot. The one exception, ruled: price-front-cutover.js PRICE_FRONT_CHECK_HEIGHT, release 2026.1.9.31's cut-over for the
+// rounds of 27..39, carried on 2.0 byte for byte as on 1.9 (spec ruling #4066 comment 12493: "the last compiled height of its kind").
 const HISTORY = Object.freeze(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compiled-switches-3929.json'), 'utf8')));
 
 test('#3929 no new or changed compiled activation height or date: new rules are protocol versions or ballots', () => {

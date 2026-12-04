@@ -532,6 +532,10 @@ export function marketLines({ picks, outcomes = new Map(), nowMs = Date.now() })
       // WHEN THE RESULT IS FINAL (2026-10-17: "show there if it's still pending (10 minute delay)"): the seats'
       // finality of an attested outcome and its time, so a client counts the objection window down on every result, won or lost
       ...(o && o.state === 'ATTESTED' ? { final: !!o.final, finalAtMs: Number(o.finalAtMs) || null } : {}), ...more });
+    // A REFUND IS IN TRANSIT UNTIL THIS BROWSER CREDITED IT (kanban #3009): `stakeBack` false - the order's collect record still open
+    const refundRow = (msat, said) => (p.stakeBack === false
+      ? { ...at('refund in transit', { backMsat: String(msat), final: false, finalAtMs: null }), text: `${said}: its ${sats(msat)} sats are on their way back - in your wallet once this page collects them` }
+      : null);
     // AN ORDER THE PAGE SAID WAS NOT PLACED, WITH ITS STAKE LOCKED (kanban #4036, feedback #625 after #3601): the page kept the pick under
     // `notPlaced` (why) instead of dropping it, so a reload still shows it. Until a result of the seats says otherwise its sats are in flight -
     // 'refund in transit' until this browser credited the stake back (`stakeBack` true: 'refunded'), never an open order or one waiting for good
@@ -566,6 +570,8 @@ export function marketLines({ picks, outcomes = new Map(), nowMs = Date.now() })
         }
       }
       // A VOID SHOWN IS DECIDED (kanban #2903, feedback #147): past its deadline or a source round's refund - the row is final, not pending for good
+      // kanban #3009: a VOID round's stake is in transit too until this browser credited it (measured: round 7758c770 VOID, one stake back, one not)
+      if (p.stakeBack === false) { lines.push(refundRow(p.stakeMsat, `${head}: VOID - ${o.why || 'its source round refunds it'}`)); continue; }
       lines.push({ ...at('void', { final: true }), text: `${head}: VOID - ${o.why || 'its source round refunds it'} · every stake comes back` });
       continue;
     }
@@ -605,6 +611,10 @@ export function marketLines({ picks, outcomes = new Map(), nowMs = Date.now() })
     // other side), and the claim's +0 read as "Up won · +0" in Past orders; the stake came back whole, so it is a refund, P&L 0, with or without a row
     const bookUnfilled = !p.market.scalar && p.order && p.bookClaim && p.bookClaim.unfilled === true && BigInt(p.bookClaim.outMsat) === BigInt(p.stakeMsat);
     if (bookUnfilled) { lines.push({ ...at('refunded', { backMsat: String(p.stakeMsat) }), text: `${head}: ${signed} · your order matched nobody: its ${sats(p.stakeMsat)} sats come back whole` }); continue; }
+    // NOT REFUNDED BEFORE IT IS IN THE WALLET (kanban #3009, feedback #347: "refunded ±0 final" 30 min while the 100 sat were still at the seats;
+    // measured 2026-11-19: the row said refunded at 06:04Z, the collect credited the stake at 06:06Z): `stakeBack` false - this browser's collect
+    // record of the order is still open - says the refund is on its way, not final; true (credited) or unknown (no record here) as before
+    if (!row && p.unfilled && p.stakeBack === false) { lines.push(refundRow(p.stakeMsat, `${head}: ${signed} · your order matched nobody`)); continue; }
     if (!row && p.unfilled) { lines.push({ ...at('refunded', { backMsat: String(p.stakeMsat) }), text: `${head}: ${signed} · your order matched nobody: its ${sats(p.stakeMsat)} sats come back whole` }); continue; }
     if (!row && notPlaced) { lines.push(notPlacedRow()); continue; }
     if (!row) { lines.push({ ...at('unknown'), text: `${head}: ${signed} · your pick is not in the seats' table` }); continue; }
@@ -634,9 +644,11 @@ export function marketLines({ picks, outcomes = new Map(), nowMs = Date.now() })
     const pay = mine.payoutMsat;
     // A FREE ROUND: nothing staked, so the pick was right or wrong and nothing more
     if (BigInt(p.stakeMsat) === 0n) lines.push({ ...at(won ? 'right' : 'wrong'), text: `${head}: ${signed} · ${won ? 'your pick was right' : 'your pick was wrong'} (free round)` });
+    else if (rebuilt.table.refunded && p.stakeBack === false) lines.push(refundRow(net, `${head}: ${signed} · nobody picked it`));
     else if (rebuilt.table.refunded) lines.push({ ...at('refunded', { backMsat: String(net) }), text: `${head}: ${signed} · nobody picked it: your ${sats(net)} sats come back` });
     // NOBODY ON THE OTHER SIDE (measured live 2026-10-13: the first paid Up/Down window, one order alone, read "you won
     // 0 sats" while the seats claimed nothing - an order nobody took the other side of fills nothing, and its lock comes back whole)
+    else if (!p.market.scalar && won && rebuilt.table.losingPoolMsat === 0n && p.stakeBack === false) lines.push(refundRow(mine.stakeMsat, `${head}: ${signed} · nobody took the other side`));
     else if (!p.market.scalar && won && rebuilt.table.losingPoolMsat === 0n) lines.push({ ...at('refunded', { backMsat: String(mine.stakeMsat) }), text: `${head}: ${signed} · nobody took the other side: your ${sats(mine.stakeMsat)} sats come back whole when the lock expires` });
     // AN ORDER IS WON OR LOST BY ITS BOOK, NEVER BY THE PARI-MUTUEL TABLE (kanban #3549, feedback #395): with the book not read (no seat answered
     // it, or not yet) the table's row said "Down won · -99 sats · final" for an order that matched nobody and came back whole. Until the book is

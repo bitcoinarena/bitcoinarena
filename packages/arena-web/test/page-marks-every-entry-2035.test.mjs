@@ -89,8 +89,9 @@ test('#2035 an entry made before the admin answer is told by the first report; w
 test('#2035 index.html names every entry before it goes out: each submitPick call and the run join', () => {
   const at = (re) => [...PAGE.matchAll(re)].map((m) => m.index);
   const picks = at(/ARENACLIENT\.submitPick\(/g);
-  assert.equal(picks.length, 2, 'a pick and a hidden move');
-  for (const i of picks) assert.match(PAGE.slice(i - 400, i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
+  assert.equal(picks.length, 3, 'a pick, a hidden move and a stake a hosted round\'s client asked for (#3978)');
+  // within 1,500 characters: since #3824 (f70802583) the session-key proof is made between the naming and the pick's submit
+  for (const i of picks) assert.match(PAGE.slice(i - 1500, i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
   const join = PAGE.indexOf('client.join = async function (entry) {');
   const sent = PAGE.indexOf('const out = await join(entry);', join);
   assert.match(PAGE.slice(join, sent), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
