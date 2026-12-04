@@ -39,7 +39,7 @@ import { lockAction, CLAIM } from '../../arena-protocol/src/lock-action.js';
 import { resultFinality } from './finality.js';
 import { FINAL } from '../../arena-protocol/src/objection.js';
 import { decodeRoundContract, decodeEntryContract, stakePointIsTheHandouts } from '../../arena-protocol/src/contracts.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { marketStateOf, attestedTable } from './game-market.js';
 import { isScalar } from '../../arena-protocol/src/manifest.js';
 import { pluginForRound } from './plugins.js';
@@ -91,6 +91,7 @@ export class StakeSecrets {
     // entry's commitment, are kept per entry - at most KEPT_ENTRIES each, the oldest dropped first. A failed open is not kept.
     this.mineKept = new Map();
     this.openedKept = new Map();
+    this.offeredKept = new Map();   // entry id hex -> a P a peer's settlement plan carried, checked here (kanban #4323, ruling #4408)
     this.round = round;
     this.curve = curve;
     this.peers = peers;
@@ -302,6 +303,28 @@ export class StakeSecrets {
   }
 
   /**
+   * A LOSER'S P CARRIED BY ANOTHER SEAT'S PLAN (kanban #4323, ruling #4408 3): from final_after + 30 min the settlement plan carries each claimed
+   * loser's opened P, and any seat checks it itself - no shares needed. Kept only when it opens the lock the entry names: P*G == the stake point
+   * for a point-locked stake (ruling #4360 A), else sha256(P) == the entry's H(P). { ok } or a refusal.
+   */
+  offer({ entryId, preimage }) {
+    if (!(preimage instanceof Uint8Array) || preimage.length !== 32) return { ok: false, why: 'a stake secret is 32 bytes' };
+    const k = toHex(entryId);
+    if (this.offeredKept.has(k)) return { ok: true, kept: true };
+    const found = this.handoutOf(entryId);
+    if (!found.ok) return found;
+    if (stakePointIsTheHandouts(found.entry, found.handout).ok) {
+      let at = null;
+      try { at = this.curve && typeof this.curve.pointFromScalar === 'function' ? this.curve.pointFromScalar(BigInt('0x' + toHex(preimage))) : null; } catch { at = null; }
+      if (!(at instanceof Uint8Array) || toHex(at) !== toHex(found.entry.stakePoint)) return { ok: false, why: 'that P is not the scalar of the entry\'s stake point' };
+    } else if (!(found.entry.stakeCommitment instanceof Uint8Array) || toHex(sha256(preimage)) !== toHex(found.entry.stakeCommitment)) {
+      return { ok: false, why: 'that P is not the preimage the entry committed to' };
+    }
+    keep(this.offeredKept, k, { ok: true, preimage: Uint8Array.from(preimage), held: 0, offered: true });
+    return { ok: true };
+  }
+
+  /**
    * THE 32 BYTES, OR A REFUSAL THAT SAYS HOW MANY SHORT IT WAS.
    *
    * Own share first, then the peers, and it STOPS at the threshold: asking a
@@ -312,6 +335,7 @@ export class StakeSecrets {
   async open({ roundId, entryId, needed = SHARES_NEEDED }) {
     const opened = this.openedKept.get(`${toHex(entryId)}:${needed}`);
     if (opened) return opened;
+    { const offered = this.offeredKept.get(toHex(entryId)); if (offered) return offered; }
     const found = this.handoutOf(entryId);
     if (!found.ok) return found;
 

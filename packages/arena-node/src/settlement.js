@@ -56,6 +56,7 @@ import { lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
 import { scalarFrom32, FIELD } from '../../arena-protocol/src/shares.js';
 import { FINAL, SUSPENDED, PROVISIONALLY_FINAL } from '../../arena-protocol/src/objection.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { windowsOf } from '../../arena-protocol/src/window.js';
 import { resultFinality } from './finality.js';
 import { encodeCommitments, decodeCommitments, encodeShare, decodeShare, commitmentListRefusal, decodePeerCommitment, peerCommitmentRefusal, leftOffLast, committedIds } from './pool-wire.js';
 import { sendPlanToJson, planKey } from './winnings-send.js';
@@ -187,6 +188,23 @@ export function cancelCarryDue(carried, key, nowMs, entries, everyMs = CANCEL_CA
 // round of a dropped posting was offered 120 times a restart, on every seat (24,271 lines in one seat's log). A seat just restarted
 // may still be reading the series, so a few offers stay: 16 are about 11 minutes. A restart asks again, so no round is given up for good.
 export const PLAN_OUT_OF_REACH_OFFERS = 16;
+// THE DEADLINE G (kanban #4323, ruling #4408 2): final_after + 30 min, the same instant at every seat. Before it a loser's lock whose P this seat
+// could not open holds the build; from it the plan carries every claimed loser's P, and a lock no seat holds a P for is left out.
+export const GATHER_DEADLINE_MS = 30n * 60n * 1000n;
+// THE P'S A COMMIT ASK CARRIES (ruling #4408 3-4): POST /settle-commit's body, JSON { opened: [[entry hex, P hex]], leftOut: [player key hex] }
+export const CARRIED_MOST = 256;
+export const OPENED_TOKEN = /opened=([0-9a-f]{64}):([0-9a-f]{64})/g;
+/** A commit ask's carried body, decoded and bounded, or null. */
+export function decodeCarried(bytes) {
+  if (!(bytes instanceof Uint8Array) || !bytes.length) return null;
+  let j;
+  try { j = JSON.parse(Buffer.from(bytes).toString('utf8')); } catch { return null; }
+  if (!j || typeof j !== 'object') return null;
+  const hex64 = (x) => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x);
+  const opened = Array.isArray(j.opened) ? j.opened.slice(0, CARRIED_MOST).filter((x) => Array.isArray(x) && hex64(x[0]) && hex64(x[1])) : [];
+  const leftOut = Array.isArray(j.leftOut) ? j.leftOut.slice(0, CARRIED_MOST).filter(hex64) : [];
+  return { opened, leftOut };
+}
 export function planOutOfReach({ agreed, needed, refused = [] }) {
   const gone = refused.filter((r) => /holds no such series/.test(String(r))).length;
   return gone > 0 && agreed + refused.length - gone < needed;
@@ -420,7 +438,7 @@ export class LockSettlement {
     if (this.round.putFedLockSplit && Array.isArray(got.split.settlements)) this.round.putFedLockSplit(roundIdBytes, got.split.settlements.map((x) => x.federation));
     const s = got.split.settlements.find((x) => x.federation === String(fid).toLowerCase());
     if (!s) return refuse(`that round's settlement moves nothing in federation ${String(fid).slice(0, 16)}`, 404);
-    const claims = [];
+    const claims = [], openedP = [];   // openedP: [entry id, P] of each claimed loser (kanban #4323, ruling #4408)
     for (const c of s.claims) {
       if (c.kind === 'fee') { claims.push(c); continue; }
       const entryId = got.lockEntry.get(toHex(c.pubkey));
@@ -428,16 +446,18 @@ export class LockSettlement {
       if (!opened.ok) {
         // ONE LOSER NEVER FREEZES A ROUND (kanban #4323, ruling #4360 C): a lock whose gathered shares do not open it is left out and the round planned again
         if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.fedMessage(roundIdBytes, fid);
+        if (!opened.definitive && this.#pastG(got.contract) && this.#leaveOutUnheld(roundIdBytes, c.pubkey, entryId, opened.why)) return this.fedMessage(roundIdBytes, fid);
         return refuse(`a loser's P could not be opened: ${opened.why}`);
       }
-      claims.push({ ...c, preimage: opened.preimage });
+      claims.push({ ...c, preimage: opened.preimage }); openedP.push([entryId, opened.preimage, c.pubkey]);
     }
     const port = await this.portForFederation(fid);
     if (!port || typeof port.settle !== 'function') return refuse(`this signer node cannot reach federation ${String(fid).slice(0, 16)}, so it builds nothing there`);
     const tx = await port.settle({ claimPk: got.claimPk, claims, payouts: s.payouts, nonce: s.nonce });
     const built = { ok: true, message: fromHex(tx.message), txid: tx.txid, settlement: s, plan: got.plan, claims, claimPk: got.claimPk,
       signerNode: got.held.signerNode, needed: receiptsNeeded(got.contract.settlementSlots), federation: String(fid).toLowerCase(),
-      nodes: got.contract.nodes };   // THE COMMITTEE THE LIST IS CHECKED AGAINST (kanban #2247, #2260): its size bounds the ids, its public shares judge each share
+      nodes: got.contract.nodes,   // THE COMMITTEE THE LIST IS CHECKED AGAINST (kanban #2247, #2260): its size bounds the ids, its public shares judge each share
+      ...this.#carryOf(roundIdBytes, got.contract, openedP) };
     this.built.set(key, built);
     return built;
   }
@@ -1151,7 +1171,7 @@ export class LockSettlement {
     const prior = this.byPlan.get(key);
     if (prior && prior.fp === fp) { this.built.set(key, prior.built); return prior.built; }
 
-    const claims = [];
+    const claims = [], openedP = [];   // openedP: [entry id, P] of each claimed loser (kanban #4323, ruling #4408)
     for (const c of plan.claims) {
       if (c.kind === 'fee') { claims.push(c); continue; }
       const entryId = lockEntry.get(toHex(c.pubkey));
@@ -1161,6 +1181,8 @@ export class LockSettlement {
         // seat (opened.definitive) - that lock is left out, expires back to its player, and the round is planned again without it. Too few
         // shares is not definitive (a seat down for a while): the round waits for them, as before.
         if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.message(roundIdBytes);
+        // FROM G NO SEAT HOLDING ITS P IS NOT A HOLD (kanban #4323, ruling #4408 4): left out here, taken back in as soon as any seat sends its P
+        if (!opened.definitive && this.#pastG(contract) && this.#leaveOutUnheld(roundIdBytes, c.pubkey, entryId, opened.why)) return this.message(roundIdBytes);
         return refuse(`a loser's P could not be opened: ${opened.why}`);
       }
       const lock = locks.get(toHex(c.pubkey));
@@ -1169,11 +1191,12 @@ export class LockSettlement {
         if (toHex(point) !== toHex(lock.fields.paymentImage.bytes))
           return refuse('the P the signer nodes opened is not the scalar of the point that loser\'s lock names');
       }
-      claims.push({ ...c, preimage: opened.preimage });
+      claims.push({ ...c, preimage: opened.preimage }); openedP.push([entryId, opened.preimage, c.pubkey]);
     }
     const tx = await (await this.portFor(roundIdBytes)).settle({ claimPk, claims, payouts: plan.payouts, nonce: plan.nonce });
     const built = { ok: true, message: fromHex(tx.message), txid: tx.txid, plan, claims, claimPk,
-      signerNode: held.signerNode, needed: receiptsNeeded(contract.settlementSlots), nodes: contract.nodes, ...(got.pool ? { pool: true } : {}) };   // the committee (kanban #2247, #2260)
+      signerNode: held.signerNode, needed: receiptsNeeded(contract.settlementSlots), nodes: contract.nodes, ...(got.pool ? { pool: true } : {}),   // the committee (kanban #2247, #2260)
+      ...this.#carryOf(roundIdBytes, contract, openedP) };
     this.built.set(key, built);
     this.byPlan.set(key, { fp, built });
     if (this.byPlan.size > 4096) this.byPlan.delete(this.byPlan.keys().next().value);
@@ -1231,10 +1254,72 @@ export class LockSettlement {
     if (m.has(pk)) return false;
     m.set(pk, String(why));
     try { if (typeof this.round.putLockUnopened === 'function') this.round.putLockUnopened(roundIdBytes, pubkey, why); } catch { /* kept in memory */ }
-    const rid = toHex(roundIdBytes);
-    for (const k of [...this.built.keys()]) if (k === rid || k.startsWith(`${rid}:fed:`)) this.built.delete(k);   // every part built on the old plan
-    this.byPlan.delete(rid);
+    this.#dropBuilt(toHex(roundIdBytes));   // every part built on the old plan
     return true;
+  }
+
+  #unheld = new Map();   // round id hex -> Map(player key hex -> { why, entry }): left out from G, no P held here (kanban #4323, ruling #4408)
+
+  /** Past the round's deadline G = final_after + 30 min (ruling #4408 2), by this seat's clock. */
+  #pastG(contract) {
+    try { return BigInt(Math.floor(Number(this.now()))) >= windowsOf(contract).finalAfterMs + GATHER_DEADLINE_MS; } catch { return false; }
+  }
+
+  /** From G, leave out a loser's lock whose P this seat does not hold: true when it was not left out before (the plan is built again). */
+  #leaveOutUnheld(roundIdBytes, pubkey, entryId, why) {
+    const rid = toHex(roundIdBytes);
+    let m = this.#unheld.get(rid);
+    if (!m) { m = new Map(); this.#unheld.set(rid, m); if (this.#unheld.size > 4096) this.#unheld.delete(this.#unheld.keys().next().value); }
+    const pk = toHex(pubkey);
+    if (m.has(pk)) return false;
+    m.set(pk, { why: `its secret could not be opened by any seat by final_after + 30 min (${String(why)})`, entry: entryId ? toHex(entryId) : null });
+    this.#dropBuilt(rid);
+    return true;
+  }
+
+  #dropBuilt(rid) {
+    for (const k of [...this.built.keys()]) if (k === rid || k.startsWith(`${rid}:fed:`)) this.built.delete(k);
+    this.byPlan.delete(rid);
+  }
+
+  /** The claimed losers' P a built settlement keeps beside its claims (ruling #4408 3), and its deadline G - carried only from G (carryFor). */
+  #carryOf(roundIdBytes, contract, openedP) {
+    let gAtMs = null;
+    try { gAtMs = windowsOf(contract).finalAfterMs + GATHER_DEADLINE_MS; } catch { gAtMs = null; }
+    return { openedP: openedP.filter(([e, p]) => e instanceof Uint8Array && p instanceof Uint8Array).map(([e, p, pk]) => [toHex(e), toHex(p), toHex(pk)]), gAtMs };
+  }
+
+  /** What a commit ask for `m` carries (ruling #4408 3-4), or null before G: every claimed loser's P, and the locks left out for want of one. */
+  carryFor(roundIdBytes, m) {
+    if (!m || m.gAtMs === null || m.gAtMs === undefined || BigInt(Math.floor(Number(this.now()))) < m.gAtMs) return null;
+    const u = this.#unheld.get(toHex(roundIdBytes));
+    return { opened: (m.openedP || []).map(([e, p]) => [e, p]), leftOut: u ? [...u.keys()] : [] };
+  }
+
+  /**
+   * A LOSER'S P ANOTHER SEAT SENT (ruling #4408 3-4): with its plan, or with its refusal of a plan that left that lock out. Checked by
+   * StakeSecrets.offer (P*G == the stake point, or H(P)); taken, a lock left out here for want of it is claimed by the next build. True when taken.
+   */
+  takeOpened(roundIdBytes, entryHex, pHex) {
+    if (!this.stakeSecrets || typeof this.stakeSecrets.offer !== 'function') return false;
+    const row = this.round.get(roundIdBytes);
+    let contract;
+    try { contract = decodeRoundContract(new Uint8Array(row.contract)); } catch { return false; }
+    if (!this.#pastG(contract)) return false;
+    let got;
+    try { got = this.stakeSecrets.offer({ entryId: fromHex(entryHex), preimage: fromHex(pHex) }); } catch { return false; }
+    if (!got || !got.ok) return false;
+    const rid = toHex(roundIdBytes);
+    const u = this.#unheld.get(rid);
+    if (u) for (const [pk, v] of [...u]) if (v.entry === String(entryHex).toLowerCase()) { u.delete(pk); this.#dropBuilt(rid); }
+    return true;
+  }
+
+  /** The P's peers sent with their refusals of a plan that left their locks out (ruling #4408 4), each taken as takeOpened takes it: how many. */
+  takeRefusedP(roundIdBytes, refused) {
+    let n = 0;
+    for (const why of refused || []) for (const [, e, p] of String(why).matchAll(OPENED_TOKEN)) if (this.takeOpened(roundIdBytes, e, p)) n++;
+    return n;
   }
 
   async planOf(roundIdBytes, { withSends = false } = {}) {
@@ -1260,7 +1345,8 @@ export class LockSettlement {
 
     const on = this.entriesOnRecord(roundIdBytes, contract);
     if (!on.ok) return on;
-    const unopened = this.#unopenedOf(roundIdBytes);   // the losers' locks left out (kanban #4323, ruling #4360 C)
+    // the losers' locks left out (kanban #4323): those whose shares do not open them (ruling #4360 C), and from G those no seat sent a P for (#4408)
+    const unopened = new Map([...this.#unopenedOf(roundIdBytes), ...[...(this.#unheld.get(key) || new Map())].map(([pk, v]) => [pk, v.why])]);
     // THE GAME'S PAYOUT RULE: §18A's curve or its manifest's top split - the table every seat settles by
     const rule = payoutRuleOfRound(contract, this.round.plugins);
     if (!rule.ok) return refuse(`no lock is claimed: ${rule.why}`);
@@ -1411,8 +1497,11 @@ export class LockSettlement {
         body: settleCommitAskBody({ txid: m.txid, federation, ask, at: askedAt }) });
       cq = `${cq}&ask=${ask}&at=${askedAt}`;
     }
+    // FROM G THE ASK CARRIES THE LOSERS' P (kanban #4323, ruling #4408 3): a seat that gathered too few shares checks each P*G itself
+    const carry = this.carryFor(roundIdBytes, m);
+    const carried = carry ? { body: Buffer.from(JSON.stringify(carry)) } : {};
     const asked = await askPeers(this.peersFor(roundIdBytes), async (base, signal) => {
-      const r = await this.fetcher(`${base}/settle-commit?${cq}`, { method: 'POST', headers, signal });
+      const r = await this.fetcher(`${base}/settle-commit?${cq}`, { method: 'POST', headers, signal, ...carried });
       if (!r.ok) return { why: String(await whyUpTo(r)).trim() };
       return { commitment: decodePeerCommitment(new Uint8Array(await binaryUpTo(r, PEER_FROST_BYTES))) };   // its nonces are points, or it is refused (kanban #2331, #2345)
     }, { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: m.needed - 1, counts: (x) => !!x.commitment });
@@ -1426,6 +1515,8 @@ export class LockSettlement {
       if (value && value.commitment && !bad) signers.push({ base, commitment: value.commitment });
       else refused.push(`${base}: ${bad || (value ? value.why : error.message)}`);
     }
+    // A SEAT THAT HOLDS THE P OF A LOCK THIS PLAN LEFT OUT refuses it and sends that P (ruling #4408 4): taken, the next build claims the lock
+    if (carry) this.takeRefusedP(roundIdBytes, refused);
     return { signers, refused };
   }
 
@@ -1487,8 +1578,10 @@ export class LockSettlement {
   }
 
   /** ROUND ONE: this signer node's nonce commitment for the settlement it would sign. */
-  async commit(roundIdBytes, { txid = null, entry = null, federation = null, header = null, ask = null, at: askedAt = null, own = false } = {}) {
+  async commit(roundIdBytes, { txid = null, entry = null, federation = null, header = null, ask = null, at: askedAt = null, own = false, carried = null } = {}) {
     const build = () => (federation ? this.fedMessage(roundIdBytes, federation) : entry ? this.lateMessage(roundIdBytes, entry) : this.message(roundIdBytes));
+    // THE LOSERS' P THE ASKER'S PLAN CARRIES FROM G (kanban #4323, ruling #4408 3): each checked here (P*G == the stake point) before the build
+    if (carried && !entry && !own) for (const [e, p] of carried.opened) this.takeOpened(roundIdBytes, e, p);
     let m = await build();
     // AN ORDER BOOK REBUILT OTHERWISE THAN THE ASKER'S, OR NOT AT ALL (kanban #740): the asker built bytes this seat did not - the other
     // seats' certified batches are read again (the read kept for the round may be older than a batch this seat missed), and with one
@@ -1498,6 +1591,12 @@ export class LockSettlement {
     // A COMMITMENT ONLY TO THE BYTES THE ASKER BUILT (measured on a 5-of-7): a signer node that rebuilt another
     // settlement - it saw a run end differently - would otherwise commit, and its share over its own bytes spoils the
     // combined signature for everyone. It refuses by name, and the threshold of the others decides.
+    // A PLAN THAT LEAVES OUT A LOCK THIS SEAT HOLDS THE P OF is refused with that P (ruling #4408 4): the asker's next build claims it
+    if (txid && carried && !entry && String(txid).toLowerCase() !== String(m.txid).toLowerCase() && this.carryFor(roundIdBytes, m)) {
+      const left = new Set(carried.leftOut);
+      const sent = (m.openedP || []).filter(([, , pk]) => left.has(pk)).map(([e, p]) => `opened=${e}:${p}`);
+      if (sent.length) return refuse(`this signer node holds the P of a lock that plan leaves out: ${sent.join(' ')}`, 409);
+    }
     if (txid && String(txid).toLowerCase() !== String(m.txid).toLowerCase())
       return refuse(`this signer node rebuilt settlement ${String(m.txid).slice(0, 16)}, not ${String(txid).slice(0, 16)}: it commits to no other bytes`, 409);
     const key = federation ? `${toHex(roundIdBytes)}:fed:${String(federation).toLowerCase()}` : entry ? `${toHex(roundIdBytes)}:${toHex(entry)}` : toHex(roundIdBytes);
