@@ -19,6 +19,8 @@ import { decodeInputBatch, batchTicks, batchId, splitSignedBatch } from '../../a
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { checkBatchPrices } from '../../arena-protocol/src/price-sample.js';
 import { LATE_JOIN_LAST_ENTRY_MS, entryItemDigest } from '../../arena-protocol/src/contracts.js';
+// SESSION-KEY SIGNATURES ARE VERIFIED PER RFC 8032, without ZIP-215's laxness (kanban #4321, ruling #4400): a malleated copy is refused at the door
+const STRICT = Object.freeze({ zip215: false });
 /** How long after a round's entry close an entry new to a seat is still taken (kanban #1216). */
 export const ENTRY_CLOSE_GRACE_MS = 15000n;
 import { LATE_JOIN_MS } from '../../arena-protocol/src/series.js';
@@ -1079,7 +1081,7 @@ export class Round {
     if (!requiresEntryProof(asks)) return null;
     const id = entryId(contract);
     const pf = proof || this.entryProof(id);
-    if (!entryProofHolds({ entryId: id, sessionPubkey: contract.sessionPubkey, proof: pf, verify: (sig, msg, pk) => ed25519.verify(sig, msg, pk) }))
+    if (!entryProofHolds({ entryId: id, sessionPubkey: contract.sessionPubkey, proof: pf, verify: (sig, msg, pk) => ed25519.verify(sig, msg, pk, STRICT) }))
       throw Object.assign(new Error(`that round (protocol ${asks.protocolVersion}) takes an entry only with its entry proof: the session key's signature over the entry id (ARENA/v1/EntryProof, kanban #3824)${pf ? ' - this one does not verify' : ' - none came with it'}`), { code: ENTRY_PROOF });
     return pf;
   }
@@ -1214,7 +1216,7 @@ export class Round {
     if (!contract) throw new Error('no such entry');
     const sessionPubkey = decodeEntryContract(contract).sessionPubkey;
     let ok = false;
-    try { ok = ed25519.verify(signature, id, sessionPubkey); } catch { ok = false; }
+    try { ok = ed25519.verify(signature, id, sessionPubkey, STRICT); } catch { ok = false; }
     if (!ok) throw new Error('the batch\'s signature does not verify under the entry\'s session key');
     // AND THE SIGNATURE IS KEPT BESIDE THE BATCH (kanban #1567): a reloaded page re-publishes a batch only on its own
     // signature, verified under its own session key, and never signs one it did not record (GET /batch-signatures)
@@ -1237,7 +1239,7 @@ export class Round {
     const e = decodeEntryContract(contract);
     if (!same(e.roundId, c.roundId)) return { ok: false, why: 'entry is not in this round' };
     let ok = false;
-    try { ok = ed25519.verify(signature, checkpointId(c), e.sessionPubkey); } catch { ok = false; }
+    try { ok = ed25519.verify(signature, checkpointId(c), e.sessionPubkey, STRICT); } catch { ok = false; }
     if (!ok) return { ok: false, why: 'the mark\'s signature does not verify under the entry\'s session key' };
     if (!batchBytes.length) return { ok: true, taken: 0 };
     let prev = GENESIS;
@@ -1257,7 +1259,7 @@ export class Round {
       let sig = null;
       try { sig = signatures && signatures[i] ? new Uint8Array(signatures[i]) : null; } catch { sig = null; }
       if (!sig || sig.length !== 64) return null;
-      try { return ed25519.verify(sig, batchId(decodeInputBatch(bodies[i])), e.sessionPubkey) ? sig : null; } catch { return null; }
+      try { return ed25519.verify(sig, batchId(decodeInputBatch(bodies[i])), e.sessionPubkey, STRICT) ? sig : null; } catch { return null; }
     };
     let taken = 0;
     for (let i = 0; i < bodies.length; i++) { try { this.batch(bodies[i], sigOf(i)); taken++; } catch { /* held already, or refused: the mark says which */ } }
@@ -1589,6 +1591,41 @@ export class Round {
    * the core, and that is deliberate - a daemon that recomputed the state
    * would be a second simulator, and then two of them could disagree.
    */
+  /**
+   * KEEP THE LOWEST VALID SIGNATURE OF A STORED MARK (kanban #4321, ruling #4400 B): `bytes` is the canonical signed mark, already verified
+   * under the entry's session key, with the id of the mark stored at that tick. Replaced only when its signature is lower bytewise and this
+   * seat has not yet signed a result for the entry. True when replaced.
+   */
+  lowerMarkSignature(roundId, entryId, tick, bytes) {
+    const row = this.db.prepare('SELECT bytes FROM checkpoints WHERE round_id = ? AND entry_id = ? AND tick = ?').get(roundId, entryId, tick);
+    if (!row) return false;
+    const have = new Uint8Array(row.bytes);
+    if (have.length !== bytes.length || same(have, bytes)) return false;
+    const n = have.length;
+    const a = have.subarray(n - 64), b = bytes.subarray(n - 64);
+    if (!same(have.subarray(0, n - 64), bytes.subarray(0, n - 64))) return false;   // another body: not this rule's (equivocation is by id)
+    let lower = false;
+    for (let i = 0; i < 64; i++) { if (b[i] !== a[i]) { lower = b[i] < a[i]; break; } }
+    if (!lower || this.hasResult(roundId, entryId, this.pubkey)) return false;
+    this.db.prepare('UPDATE checkpoints SET bytes = ? WHERE round_id = ? AND entry_id = ? AND tick = ?').run(bytes, roundId, entryId, tick);
+    return true;
+  }
+
+  /** A peer's copy of a mark this seat holds (kanban #4321, ruling #4400 B): checked under the session key (strict), then lowerMarkSignature. */
+  offerMarkCopy(bytes) {
+    let c, signature;
+    try { ({ body: c, signature } = (() => { const x = splitSigned(bytes); return { body: decodeCheckpoint(x.body), signature: x.signature }; })()); } catch { return false; }
+    const canon = joinSigned(encodeCheckpoint(c), signature);
+    const e = this.db.prepare('SELECT contract FROM entries WHERE entry_id = ?').get(c.entryId);
+    if (!e) return false;
+    const at = this.db.prepare('SELECT checkpoint_id FROM checkpoints WHERE round_id = ? AND entry_id = ? AND tick = ?').get(c.roundId, c.entryId, c.tick);
+    const id = checkpointId(c);
+    if (!at || !same(new Uint8Array(at.checkpoint_id), id)) return false;
+    let ok = false;
+    try { ok = ed25519.verify(signature, id, decodeEntryContract(new Uint8Array(e.contract)).sessionPubkey, STRICT); } catch { ok = false; }
+    return ok && this.lowerMarkSignature(c.roundId, c.entryId, c.tick, canon);
+  }
+
   checkpoint(bytes, { live = false } = {}) {   // `live` (kanban #4275): the player's own /play frame - only its lag refusal is remembered
     // The wire record is the checkpoint and then the 64 bytes that sign its
     // id. A message of any other length is refused before anything is parsed,
@@ -1640,7 +1677,7 @@ export class Round {
     // THE PLAYER'S SESSION KEY IS STILL ED25519 and is not a node key: it
     // signs marks, it bonds nothing, and 26's one-key ruling is about
     // `node_pubkey`.
-    try { ok = ed25519.verify(signature, id, sessionPubkey); } catch { ok = false; }
+    try { ok = ed25519.verify(signature, id, sessionPubkey, STRICT); } catch { ok = false; }
     if (!ok) throw new Error('the signature does not verify under the entry\'s session key');
 
     // A FIRST MARK SIGNED AFTER join_tick + THE START DEADLINE IS FORFEIT (§15).
@@ -1679,7 +1716,10 @@ export class Round {
       'SELECT checkpoint_id FROM checkpoints WHERE round_id = ? AND entry_id = ? AND tick = ?')
       .get(c.roundId, c.entryId, c.tick);
     if (at) {
-      if (same(new Uint8Array(at.checkpoint_id), id)) return this.receiptFor(id);
+      // ONE SIGNATURE PER MARK (kanban #4321, ruling #4400 B): Ed25519 lets a player sign one mark many times; a seat that holds two valid
+      // signatures over one id keeps the lowest, bytewise, until it signs the run - so seats handed different copies converge on one
+      // transcript hash. In an honest run (one signature per mark) nothing changes.
+      if (same(new Uint8Array(at.checkpoint_id), id)) { this.lowerMarkSignature(c.roundId, c.entryId, c.tick, bytes); return this.receiptFor(id); }
 
       // KEPT, THEN REFUSED. The mark does not become a checkpoint and the
       // chain the committee carries is untouched - but the two signed marks
@@ -4159,7 +4199,7 @@ export class Round {
     if (!round) return null;
     const joined = decodeEntryContract(new Uint8Array(entry.contract));
     let ok = false;
-    try { ok = ed25519.verify(signature, checkpointId(c), joined.sessionPubkey); } catch { ok = false; }
+    try { ok = ed25519.verify(signature, checkpointId(c), joined.sessionPubkey, STRICT); } catch { ok = false; }
     if (!ok) return null;
     let decided;
     try {
@@ -4379,7 +4419,7 @@ export class Round {
     const e = this.db.prepare('SELECT contract FROM entries WHERE entry_id = ?').get(c.entryId);
     if (!e) throw new Error('no such entry');
     let ok = false;
-    try { ok = ed25519.verify(signature, checkpointId(c), decodeEntryContract(new Uint8Array(e.contract)).sessionPubkey); } catch { ok = false; }
+    try { ok = ed25519.verify(signature, checkpointId(c), decodeEntryContract(new Uint8Array(e.contract)).sessionPubkey, STRICT); } catch { ok = false; }
     if (!ok) throw new Error('that mark is not signed by the entry\'s session key');
     return c;
   }
