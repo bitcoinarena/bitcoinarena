@@ -197,6 +197,8 @@ export class Dkg {
     // read and decoded every row of the epoch on each call (1.3 s at attempt ~1,600, polled by every peer); and this node's own messages
     // of each epoch, decoded once and kept as they are written, not read again from disk on every run
     this.bundleKept = new Map();
+    // kanban #4088: which member each peer endpoint is (url without trailing slash -> key hex), named by the caller from the census
+    this.peerKeys = new Map();
     this.mineKept = new Map();
     // WHICH PEERS ARE DONE FOR AN EPOCH (kanban #791, measured 2026-10-30 01:3xZ on second-host seat 3: 25,000 /dkg requests served and
     // 39,000 sent a minute - a committee one member never deals to is run every second until its entry closes, up to 5,878 runs a
@@ -924,13 +926,37 @@ export class Dkg {
     const signedK = [...mine.sign.keys()].sort((a, b) => b - a)[0];
     let agreeing = 0;
     let p = null;
+    // how many members of p's Q signed exactly p, an equivocator of that attempt not counted
+    const signersOf = (pp) => {
+      const qd = new Set(pp.q.map((h) => toHex(h.dealer)));
+      const by = pool.signs.get(pp.k) || new Map();
+      return [...by.entries()].filter(([who, s]) => qd.has(who) && toHex(s.proposal) === toHex(pp.digest) && !equivocated(who, pp.k)).length;
+    };
+    let formFrom = null;
     if (signedK !== undefined) {
       p = pool.proposals.get(signedK) || mine.seen.get(signedK) || mine.proposal.get(signedK) || null;
       if (p) {
+        agreeing = signersOf(p);
+        if (agreeing >= t) formFrom = p;
+      }
+    }
+    // kanban #4106: A Q MEMBER THAT MISSED THE FORMING ATTEMPT (restarted, or its loop held past the push, in that one window) - t members
+    // of Q signed a valid proposal naming this node, this node holds every dealing of Q by the named ids and they combine to its claim
+    // key: that key exists, and this node's share of it is fixed by those dealings. It keeps it without a SIGN of its own (a share is no
+    // signature: it signs nothing it abandoned). Before, it ABANDONed the attempt on its next run and never held a share of a key whose Q
+    // names it - no attestation, no lock, and the holders counted it as qualified.
+    if (!formFrom)
+      for (const k of [...pool.proposals.keys()].sort((a, b) => b - a)) {
+        const pp = pool.proposals.get(k);
+        if (!pp.q.some((h) => toHex(h.dealer) === meHex) || !pp.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id))) continue;
+        const n2 = signersOf(pp);
+        if (n2 >= t) { formFrom = pp; p = pp; agreeing = n2; break; }
+      }
+    if (formFrom) {
+      const formedK = formFrom.k;
+      {
         const qd = new Set(p.q.map((h) => toHex(h.dealer)));
-        const by = pool.signs.get(signedK) || new Map();
-        agreeing = [...by.entries()].filter(([who, s]) => qd.has(who) && toHex(s.proposal) === toHex(p.digest) && !equivocated(who, signedK)).length;
-        if (agreeing >= t) {
+        {
           const qContributions = decoded.filter((c) => qd.has(toHex(c.from)));
           const qStored = stored.filter((r) => qd.has(toHex(r.dealer)));
           const opened = [];
@@ -947,7 +973,7 @@ export class Dkg {
           const combined = combineShares({ opened, signerNodes: S.filter((k) => qd.has(toHex(k))), contributions: qContributions, curve: this.curve });
           if (!combined.ok) return combined;
           if (toHex(combined.groupPublicKey) !== toHex(p.claimPk)) return { ok: false, why: 'the combined key is not the one the proposal names' };
-          this.keepAttempt(epochIdBytes, 'formed', signedK, JSON.stringify({ k: signedK, q: [...qd] }));
+          this.keepAttempt(epochIdBytes, 'formed', formedK, JSON.stringify({ k: formedK, q: [...qd] }));
           this.dropAttemptChecks(id);        // kanban #4067: a formed key is never run again
           this.mineKept.delete(id);
           this.round.putEpoch({
@@ -955,9 +981,10 @@ export class Dkg {
             share: scalarTo32(combined.share), signerNodeNo: combined.signerNode,
             groupPubkey: combined.groupPublicKey, negated: combined.negated,
           });
-          console.log(`[claim-key] ${id.slice(0, 16)}: the key formed in attempt ${signedK} among ${qd.size} of the committee's ${n} (threshold ${t}, ${agreeing} signed)`
+          console.log(`[claim-key] ${id.slice(0, 16)}: the key formed in attempt ${formedK} among ${qd.size} of the committee's ${n} (threshold ${t}, ${agreeing} signed)`
+            + (formedK !== signedK ? ' - kept without a SIGN of this node: it missed that attempt (kanban #4106)' : '')
             + (qd.size < n ? `; left out: ${S.filter((k) => !qd.has(toHex(k))).map((k) => toHex(k).slice(0, 16)).join(', ')}` : ''));
-          return { ok: true, signerNode: combined.signerNode, groupPublicKey: combined.groupPublicKey, negated: combined.negated, qualified: qd.size, of: n, attempt: signedK };
+          return { ok: true, signerNode: combined.signerNode, groupPublicKey: combined.groupPublicKey, negated: combined.negated, qualified: qd.size, of: n, attempt: formedK };
         }
       }
     }
@@ -1074,6 +1101,14 @@ export class Dkg {
    * ASK EACH PEER NOT YET HEARD FROM FOR ITS OWN CONTRIBUTION: fetched side by side and bounded (kanban #2541), each answer then taken
    * in turn. What a committee peer's GET /dkg serves is the one way a contribution of another dealer is stored (kanban #3852).
    */
+  /** Name the member behind each peer endpoint (kanban #4088): [{ url, key }] (key hex or bytes). */
+  namePeers(pairs) {
+    for (const { url, key } of pairs || []) {
+      if (!url || !key) continue;
+      Dkg.keep(this.peerKeys, String(url).replace(/\/+$/, ''), typeof key === 'string' ? key : toHex(key), 8192);
+    }
+  }
+
   async pull(id, peers, done) {
     const got = []; const refused = [];
     const toAsk = peers.filter((peer) => !done.got.has(peer));
@@ -1084,6 +1119,13 @@ export class Dkg {
         if (a.status !== 'fulfilled') throw a.reason;
         const r = a.value;
         if (!r.ok) { refused.push(`${peer}: ${r.status} ${r.text().trim()}`); continue; }
+        // kanban #4088: a peer's GET /dkg serves ITS OWN deal - one in another member's name is refused (the #3852 fix closed POST only:
+        // one member served forged deals "from" honest members off its own GET, first kept per dealer, and no key formed)
+        const who = this.peerKeys.get(peer.replace(/\/+$/, ''));
+        if (who) {
+          let from = null; try { from = toHex(decodeContribution(r.bytes).from); } catch { /* take() says */ }
+          if (from && from !== who) { refused.push(`${peer}: it served a deal in another member's name (${from.slice(0, 16)}), not its own`); continue; }
+        }
         const took = await this.take(r.bytes);    // fetched from the peer's own GET /dkg: kept (kanban #3852)
         if (took.ok) { got.push(peer); done.got.add(peer); } else refused.push(`${peer}: ${took.why}`);
       } catch (e) { refused.push(`${peer}: ${e.message}`); }
