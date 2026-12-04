@@ -40,6 +40,17 @@ const UNKNOWN_SPAN = new Uint8Array(32);
 import { decodeConfigProposalBody } from '../../arena-protocol/src/ballot.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { stateOf, isLate, PROPOSAL_STATE as S } from './proposals.js';
+import { TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS } from '../../arena-protocol/src/constants.js';
+/**
+ * VERSION 40 IN FORCE AT A PROPOSAL'S PUBLICATION (kanban #4089, ruling #4402 VERSIONS; #3921's activation): the bonds whose nodes list 40 hold at
+ * least TWO_ZERO_CAPITAL_BPS of the census's bonded capital at that height. (#3921 also asks each role's census minimum of a ROUND's contract;
+ * a proposal names no round, so for the ballot the capital share is the test.) Census entries [{ bondSats, protocolVersions }].
+ */
+export function versionFortyInForce(entries) {
+  let all = 0n, listing = 0n;
+  for (const e of entries || []) { const b = BigInt((e && e.bondSats) || 0); all += b; if (Array.isArray(e && e.protocolVersions) && e.protocolVersions.includes(TWO_ZERO_VERSION)) listing += b; }
+  return all > 0n && listing * 10000n >= all * BigInt(TWO_ZERO_CAPITAL_BPS);
+}
 
 /** THE FEWEST CONFIRMATIONS AN OUTCOME IS WRITTEN AT (kanban #1152): a one- or two-block reorg never moves a decided proposal - a repeal's included. */
 export const MIN_DECIDE_DEPTH = MIN_DEPTH;     // the protocol's (ballot.js), for a proposal published at or after BALLOT_DEPTH_HEIGHT (kanban #1196)
@@ -136,6 +147,18 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
   // A DEPOSIT THAT BACKS TWO KEPT PROPOSALS BACKS NONE (kanban #1840, proposals.js counts): such a proposal is not tallied,
   // not live, and its phase is 'void' - the same answer at every seat that holds both
   const counted = (p) => (typeof proposals.counts === 'function' ? proposals.counts(p.id) : true);
+  // SIGHTINGS ON CHAIN FROM VERSION 40 (kanban #4089, ruling #4402): a bound proposal published where 40 is in force has SEEN-by a bond exactly when
+  // that bond's keyed vote (any choice) is mined inside its voting phase - every seat reads the same blocks. It is counted like any other (the
+  // off-chain sightings, the late keep and vouch() are not asked), and it passes only when the bonds that voted hold more than half of the census
+  // weight at its publication. true / false, or null while its census is not readable yet. Below 40: #2776 as before.
+  const onChainRule = new Map();
+  const sightedOnChain = async (p) => {
+    if (!(keyedOf(p) || boundOf(p))) return false;
+    if (onChainRule.has(p.id)) return onChainRule.get(p.id);
+    let c = null; try { c = await censusAt(p.networkId, p.publishedAt); } catch { c = null; }
+    if (!c) return null;
+    const v = versionFortyInForce(c); onChainRule.set(p.id, v); return v;
+  };
   // A LIST OF SOURCES IS NOT A GAME'S CONFIG (kanban #921): each class keeps to its own chain
   const passedAll = (net) => proposals.list().filter((p) => { if (p.networkId !== net || !counted(p)) return false; const o = outcomeOf(p); return !!(o && o.passed); })
     .map((p) => { const b = bodyOf(p); return { id: fromHex(p.id), class: b.class, parent: b.parent, configHash: b.configHash, config: b.config, activationHeight: p.activationHeight }; });
@@ -407,13 +430,14 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
         // grow and arrive by the peer pull, so a seat does not decide "failed" for want of them at the decide depth - it keeps pulling and
         // decides at activation_height - 1 at the latest: passed if the quorum is held by then (counted below), failed otherwise.
         if (stateOf(p) === S.COUNTING && isLate(p) && tip >= p.activationHeight - 1
-          && (typeof proposals.twinOf !== 'function' || proposals.twinOf(p.id) === p.id)) {
+          && (typeof proposals.twinOf !== 'function' || proposals.twinOf(p.id) === p.id) && (await sightedOnChain(p)) === false) {
           const outcome = { passed: false, why: `no census majority signed that it held it before its voting ended by ${p.activationHeight - 1}, the block before its activation (kanban #2432, #2700)`,
             decidedAt: tip, sightingsWeight: p.late && p.late.agreed ? p.late.agreed.weight : null };
           if (proposals.decide(p.id, outcome)) { decided++; log(`[ballot] proposal ${p.id.slice(0, 16)} FAILED at ${tip}: ${outcome.why}`); }
           open.delete(p.id); heldOutcome.delete(p.id); continue;
         }
-        if (stateOf(p) !== S.COUNTING || !counted(p)) { open.delete(p.id); heldOutcome.delete(p.id); continue; }       // decided, orphaned, or void (#1840): not counted
+        const onChain = isLate(p) ? await sightedOnChain(p) : null;   // kanban #4089: a late record of a version-40 proposal is counted
+        if (stateOf(p) !== S.COUNTING || !(counted(p) || (onChain === true && typeof proposals.standsInGroup === 'function' && proposals.standsInGroup(p.id)))) { open.delete(p.id); heldOutcome.delete(p.id); continue; }       // decided, orphaned, or void (#1840): not counted
         const rule = ruleOf(p);
         if (rule.invalid) {                                     // invalid on its face (kanban #1196): never counted
           open.delete(p.id);
@@ -539,6 +563,15 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
           // ITS ANCHOR: the last voting block's hash - it commits to the publication, the census and every vote below it
           const outcome = { ...tallyJson(o.result), decidedAt: tip, census: o.census.length,
             anchor: o.readHash ? { height: o.readTo, hash: o.readHash } : null };
+          // kanban #4089 (ruling #4402 2): at 40 the sightings quorum is the bonds that voted, any choice, in the phase - more than half the weight
+          const fortyRule = await sightedOnChain(p);
+          if (fortyRule === null) continue;                       // its census is not readable yet: decided at a later pass
+          if (fortyRule) {
+            const seen = BigInt(o.result.yesSats) + BigInt(o.result.noSats) + BigInt(o.result.abstainSats), total = BigInt(o.result.totalSats);
+            outcome.sightingsRule = 'keyed votes in the phase (kanban #4089)';
+            outcome.sightingsWeight = String(seen);
+            if (outcome.passed && !(seen * 2n > total)) Object.assign(outcome, { passed: false, why: `bonds holding ${seen} of ${total} sat voted in its phase, not more than half of the census weight (kanban #4089, ruling #4402)` });
+          }
           if (proposals.decide(p.id, outcome)) {
             decided++;
             log(`[ballot] proposal ${p.id.slice(0, 16)} ${outcome.passed ? 'PASSED' : 'FAILED'} at ${tip}: turnout ${outcome.turnoutPct} %, approval ${outcome.approvalPct} % `
