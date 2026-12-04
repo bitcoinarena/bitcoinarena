@@ -21,7 +21,7 @@ import { ticksGone } from '../../arena-protocol/src/day-round.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 // A day round is a shared world at protocol 40, so each entry names the copied-run rule (§13D, ruled #3615/#3663; ported to 2.0 in
 // fd30b78fd, after this test was written; kanban #3919).
-import { COPIED_RUN_RULE_HASH } from '../../arena-protocol/src/copied-run.js';
+import { COPIED_RUN_RULE_HASH_40 as COPIED_RUN_RULE_HASH } from '../../arena-protocol/src/copied-run.js';   // kanban #4093: a 40 day round binds the amended rule (ruling #4355)
 import { oprRegistration } from '../../orange-pill-run/plugin/opr.js';
 import * as sim from '../../orange-pill-run/src/sim/index.js';
 import { checkLevel } from '../../orange-pill-run/src/level-check.mjs';
