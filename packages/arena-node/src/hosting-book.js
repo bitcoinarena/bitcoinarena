@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE SEAT'S HOSTING BOOK (multiplayer_p2p.md §25B.6, protocol 41, kanban #3982): the HOSTING_ATTESTs it holds (its own as a prober, and every
+// one the probers hand it - POST /hosting/attest), the bundles behind the hosting roots it read on the chain, and its verdict on each:
+//
+//   posting   the day's duty node commits, in its primary posting of day D, the root of day D-1 (bundleFor): the nodes of D-1's anchor census
+//             without standing, and the 5 passing attests that prove each other node's standing. The bundle is kept here and served
+//             (GET /hosting/standing?root=)
+//   checking  a seat reading a round of 41 finds the root that governs its census (hosting-standing.js governingHostingRoot) and asks verdict(root):
+//             held and standing -> the nodes with standing; not held yet -> fetched from the seats in the background and the census is "not yet";
+//             refused (a forged proof, or a node named without standing that this seat holds 5 passes of) -> it governs nothing here
+//
+// Attests are kept HOSTING_KEEP_DAYS days; one row per (node, day, prober, time) - a prober's later word replaces its earlier one when standing
+// is read (its retry).
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
+import { verifyHostingAttest, buildHostingBundle, checkHostingBundle, drawHostingProbers, hostingDayOf, HOSTING_DAY_MS }
+  from '../../arena-protocol/src/hosting-standing.js';
+
+export const HOSTING_KEEP_DAYS = 4;
+/** At most this many attests one POST takes, and one GET /hosting/attests answers. */
+export const ATTESTS_PER_POST = 256;
+/** A root not found at any seat is asked again after this long. */
+export const BUNDLE_ASK_AGAIN_MS = 30000;
+const HEX64 = /^[0-9a-f]{64}$/;
+
+export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetchBundle = null, nowMs = () => Date.now(), dayMs = HOSTING_DAY_MS, say = () => {} }) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS hosting_attests (node TEXT NOT NULL, day INTEGER NOT NULL, prober TEXT NOT NULL, at_ms INTEGER NOT NULL, passed INTEGER NOT NULL,
+      bytes BLOB NOT NULL, PRIMARY KEY (node, day, prober, at_ms));
+    CREATE TABLE IF NOT EXISTS hosting_bundles (root TEXT PRIMARY KEY, day INTEGER NOT NULL, body TEXT NOT NULL, kept_ms INTEGER NOT NULL);
+  `);
+  const verdicts = new Map();      // root hex -> { ok: true, day, standing: Set } | { ok: false, refused: true, why }
+  const asking = new Map();        // root hex -> { atMs, p }
+  const nid = () => (typeof networkIdHex === 'function' ? networkIdHex() : networkIdHex);
+  const today = () => hostingDayOf(nowMs(), dayMs);
+  let pruned = 0;
+  const prune = () => {
+    if (nowMs() - pruned < 3600000) return;
+    pruned = nowMs();
+    try { db.prepare('DELETE FROM hosting_attests WHERE day < ?').run(today() - HOSTING_KEEP_DAYS); } catch { /* next time */ }
+    try { db.prepare('DELETE FROM hosting_bundles WHERE day < ?').run(today() - HOSTING_KEEP_DAYS - 2); } catch { /* next time */ }
+  };
+
+  /** One attest, checked and kept: { ok, attest, fresh } or { ok: false, why }. Only the last HOSTING_KEEP_DAYS days and today+1. */
+  function take(bytes) {
+    const v = verifyHostingAttest(bytes, { verify });
+    if (!v.ok) return v;
+    const a = v.attest, t = today();
+    if (a.day < t - HOSTING_KEEP_DAYS || a.day > t + 1) return { ok: false, why: `an attest of day ${a.day}, this seat keeps ${t - HOSTING_KEEP_DAYS} to ${t + 1}` };
+    let fresh = false;
+    try { fresh = db.prepare('INSERT OR IGNORE INTO hosting_attests (node, day, prober, at_ms, passed, bytes) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(a.node, a.day, a.prober, Number(a.at), a.passed ? 1 : 0, Buffer.from(bytes)).changes > 0; } catch (e) { return { ok: false, why: e.message }; }
+    prune();
+    return { ok: true, attest: a, fresh };
+  }
+  /** Lines of hex (POST /hosting/attest): { took, refused: [why] }. */
+  function takeLines(textBody) {
+    const lines = String(textBody || '').split(/\s+/).filter(Boolean).slice(0, ATTESTS_PER_POST);
+    let took = 0; const refused = [];
+    for (const l of lines) {
+      let b; try { if (!/^[0-9a-f]+$/i.test(l)) throw new Error('not hex'); b = fromHex(l.toLowerCase()); } catch { refused.push('a line that is not hex'); continue; }
+      const t = take(b);
+      if (t.ok) took++; else refused.push(t.why);
+    }
+    return { took, refused: refused.slice(0, 16) };
+  }
+  /** The attests held for a day (and a node): [{ attest, hex }]. */
+  function held(day, node = null) {
+    const rows = node ? db.prepare('SELECT bytes FROM hosting_attests WHERE day = ? AND node = ? LIMIT 4096').all(day, String(node).toLowerCase())
+      : db.prepare('SELECT bytes FROM hosting_attests WHERE day = ? LIMIT 65536').all(day);
+    const out = [];
+    for (const r of rows) { const v = verifyHostingAttest(new Uint8Array(r.bytes), { verify }); if (v.ok) out.push({ attest: v.attest, hex: toHex(new Uint8Array(r.bytes)) }); }
+    return out;
+  }
+  /** How many distinct drawn probers this seat holds a pass of, for `node` on `day` (their last word). */
+  function seenPasses(node, day, probers) {
+    const drawn = new Set(probers), last = new Map();
+    for (const x of held(day, node)) if (drawn.has(x.attest.prober) && (!last.has(x.attest.prober) || BigInt(x.attest.at) > BigInt(last.get(x.attest.prober).at))) last.set(x.attest.prober, x.attest);
+    return [...last.values()].filter((a) => a.passed).length;
+  }
+
+  const keepBundle = (b) => {
+    try { db.prepare('INSERT OR REPLACE INTO hosting_bundles (root, day, body, kept_ms) VALUES (?, ?, ?, ?)').run(b.root, b.day, JSON.stringify(b), nowMs()); } catch { /* memory only */ }
+  };
+  const bundleBody = (root) => {
+    const r = String(root || '').toLowerCase();
+    if (!HEX64.test(r)) return null;
+    try { const row = db.prepare('SELECT body FROM hosting_bundles WHERE root = ?').get(r); return row ? JSON.parse(row.body) : null; } catch { return null; }
+  };
+
+  /** Check a bundle against the anchor census of its day: the verdict, kept. */
+  async function judge(root, b) {
+    const ac = await anchorCensus(b.day);
+    if (!ac || !ac.ok) return { ok: false, notYet: true, why: `the anchor census of day ${b.day} cannot be read here yet: ${(ac && ac.why) || 'not read'}` };
+    if (ac.anchor !== b.anchor) return { ok: false, refused: true, why: `the bundle names anchor ${b.anchor}, the day's anchor is ${ac.anchor}` };
+    const seen = (node) => seenPasses(node, b.day, drawHostingProbers({ networkId: fromHex(nid()), day: b.day, subject: node, entries: ac.probers }));
+    const c = checkHostingBundle(b, { networkId: fromHex(nid()), root, entries: ac.subjects, proberEntries: ac.probers, verify, seen });
+    // the proofs it carries are attests this seat holds from now on
+    if (c.ok) for (const list of Object.values(b.proofs)) for (const h of list) { try { take(fromHex(h)); } catch { /* checked above */ } }
+    const v = c.ok ? { ok: true, day: b.day, standing: c.standing, noStanding: c.noStanding } : { ok: false, refused: true, why: c.why };
+    verdicts.set(root, v);
+    if (verdicts.size > 64) verdicts.delete(verdicts.keys().next().value);
+    if (c.ok) keepBundle({ ...b, root });
+    say({ hosting: c.ok ? 'root stands' : 'root refused', root: root.slice(0, 16), day: b.day, ...(c.ok ? { standing: c.standing.size, without: c.noStanding.size } : { why: c.why }) });
+    return v;
+  }
+
+  /** Fetch (if not held) and judge a root in the background; one at a time per root, again after BUNDLE_ASK_AGAIN_MS. */
+  function ensure(root) {
+    const r = String(root).toLowerCase();
+    const had = asking.get(r);
+    if (had && (had.p || nowMs() - had.atMs < BUNDLE_ASK_AGAIN_MS)) return had.p || Promise.resolve(null);
+    const p = (async () => {
+      let b = bundleBody(r);
+      if (!b && typeof fetchBundle === 'function') { try { b = await fetchBundle(r); } catch { b = null; } }
+      if (!b) return null;
+      return judge(r, b);
+    })().catch((e) => { say({ hosting: 'root not judged', root: r.slice(0, 16), why: e.message }); return null; })
+      .finally(() => { asking.set(r, { atMs: nowMs(), p: null }); if (asking.size > 256) asking.delete(asking.keys().next().value); });
+    asking.set(r, { atMs: nowMs(), p });
+    return p;
+  }
+
+  /**
+   * THE VERDICT ON A ROOT, synchronously (the census derivation asks it): { ok: true, standing } | { ok: false, refused: true, why } (governs
+   * nothing) | { ok: false, notYet: true, why } (asked for in the background).
+   */
+  function verdict(root) {
+    const r = String(root).toLowerCase();
+    const v = verdicts.get(r);
+    if (v) return v;
+    ensure(r);
+    return { ok: false, notYet: true, why: `the bundle of hosting root ${r.slice(0, 16)} is not judged here yet` };
+  }
+
+  /** THE BUNDLE OF TEST DAY `day`, as this node would post it (the duty node, its primary of day + 1): built, checked, kept. */
+  async function bundleFor(day) {
+    const ac = await anchorCensus(day);
+    if (!ac || !ac.ok) return { ok: false, why: `the anchor census of day ${day} cannot be read: ${(ac && ac.why) || 'not read'}` };
+    const b = buildHostingBundle({ networkId: fromHex(nid()), day, anchor: ac.anchor, entries: ac.subjects, proberEntries: ac.probers, held: held(day) });
+    const v = await judge(b.root, b);
+    if (!v.ok) return { ok: false, why: `this node's own bundle does not stand: ${v.why}` };
+    return { ok: true, bundle: b };
+  }
+
+  return { take, takeLines, held, seenPasses, verdict, ensure, bundleFor, bundleBody, judge };
+}

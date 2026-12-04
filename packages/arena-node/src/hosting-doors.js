@@ -12,15 +12,24 @@
 // order cut to n. A prober computes the same bytes and times the download (HOSTING_MIN_MBPS). Streamed as made, with backpressure: a slow
 // reader holds one chunk, never 16 MiB.
 //
-// NOT A TRAFFIC PUMP (#3912-#3915): the probe sends up to 16 MiB for one GET, so it is held hard - PROBE_PER_ASKER per asking address in
-// PROBE_WINDOW_MS, PROBE_ALL in all, PROBE_AT_ONCE at a time (else 429 / 503, nothing sent). The daily test needs nine probers a node a day
-// and "Test now" three: 12 in 10 minutes is about 2.7 Mbit/s at most on average. Before mainnet a prober proves a bonded census key (as the
-// relay will, §25.3); /hosting/ready is cheap (one small file read and hashed) and held to READY_PER_ASKER a minute.
+// NOT A TRAFFIC PUMP (#3912-#3915): the probe sends up to 16 MiB for one GET, so it is held hard. FROM #3982 (ruling on kanban #3976 (2)) it
+// answers only a caller that proves a census key: the ask names the prober's key and time and is signed by it (hosting-standing.js
+// checkHostingProbeAsk; `isCensusKey` the newest chain census this node read), PROBE_PER_KEY_DAY asks per key and day (the daily test's slot and
+// one retry; "Test now" asks three census peers and is counted on their keys), PROBE_ALL in all in PROBE_WINDOW_MS, and ONE at a time - two
+// probes sharing the line halve each other and fail a node that would pass: a second caller gets 429 with retry-after and asks again inside
+// its slot. A door built without `isCensusKey` (a test) keeps the by-address stopgap of #3976. /hosting/ready is cheap (one small file read
+// and hashed) and held to READY_PER_ASKER a minute.
+//
+// GET /hosting/ready?game=<id>&nonce=<n> (#3982, step 2 of the daily test): the same signed answer for a game this node hosts and holds a client
+// of, with no round - the round id signed as 32 zero bytes. GET /hosting/client?game=<id>: that client's bytes (step 4), signed as served under
+// the asset kind (its hash is its name).
 import { createHash } from 'node:crypto';
 import { canonicalAddress, askerAddress } from './reach-check.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { signHostingReady, HOSTING_PROBE_BYTES } from '../../arena-protocol/src/hosting.js';
-import { servingCheck, ownOriginCheck } from './hosted-client.js';
+import { checkHostingProbeAsk, hostingDayOf, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
+import { SERVED_HEADER, SERVED_KIND, servedHeader } from '../../arena-protocol/src/served-sig.js';
+import { servingCheck, ownOriginCheck, clientOf, SERVED_COMMON } from './hosted-client.js';
 
 export const PROBE_TAG = 'ARENA/v1/HostingProbe';
 export const PROBE_CHUNK = 64 * 1024;
@@ -28,6 +37,10 @@ export const PROBE_WINDOW_MS = 10 * 60000;
 export const PROBE_PER_ASKER = 4;
 export const PROBE_ALL = 12;
 export const PROBE_AT_ONCE = 2;
+/** From #3982: asks per prober key and day, and one probe at a time. */
+export const PROBE_PER_KEY_DAY = 2;
+export const PROBE_AT_ONCE_KEYED = 1;
+export const PROBE_RETRY_AFTER_S = 20;
 export const READY_PER_ASKER = 60;
 export const READY_ALL = 1200;
 const HEX32 = /^[0-9a-f]{64}$/;
@@ -68,14 +81,38 @@ function limiter({ perAsker, all, windowMs, nowMs }) {
  * itself (a stream) and resolves when done.
  */
 export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, sign, ownAddress = (req) => `http://${String(req.headers.host || '')}`, nowMs = () => Date.now(), env = process.env,
-  probeWindowMs = PROBE_WINDOW_MS, probePerAsker = PROBE_PER_ASKER, probeAll = PROBE_ALL, probeAtOnce = PROBE_AT_ONCE } = {}) {
+  probeWindowMs = PROBE_WINDOW_MS, probePerAsker = PROBE_PER_ASKER, probeAll = PROBE_ALL, probeAtOnce = null, isCensusKey = null, verify = null, dayMs = HOSTING_DAY_MS,
+  perKeyDay = PROBE_PER_KEY_DAY } = {}) {
+  const keyed = typeof isCensusKey === 'function' && typeof verify === 'function';
+  const atOnce = probeAtOnce ?? (keyed ? PROBE_AT_ONCE_KEYED : PROBE_AT_ONCE);
+  const byKey = new Map();   // `${day}:${key}` -> asks taken
   const readyLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs });
   const probeLimit = limiter({ perAsker: probePerAsker, all: probeAll, windowMs: probeWindowMs, nowMs });
+  const keyedLimit = limiter({ perAsker: probeAll, all: probeAll, windowMs: probeWindowMs, nowMs });
   let running = 0;
   const ipOf = (req) => canonicalAddress(askerAddress(req, { env }));
 
-  function ready(req, { round, nonce }) {
+  // A GAME THIS NODE HOSTS AND HOLDS A CLIENT OF (the daily test's steps 2 and 4): { ok, g, client } or { ok: false, status, why }
+  const gameClient = (game) => {
+    const g = hosted.get(String(game || '').toLowerCase());
+    if (!g) return { ok: false, status: 404, why: 'this node does not host that game' };
+    const client = clientOf(g);
+    return client.ok ? { ok: true, g, client } : { ok: false, status: 404, why: client.why };
+  };
+
+  function ready(req, { round, nonce, game = null }) {
     const r = String(round || '').toLowerCase(), n = String(nonce || '').toLowerCase();
+    if (game !== null && game !== undefined && !round) {
+      const gh = String(game).toLowerCase();
+      if (!HEX32.test(gh) || !HEX32.test(n)) return { status: 400, body: { ok: false, why: 'GET /hosting/ready?game=<64 hex>&nonce=<64 hex>' } };
+      const no = readyLimit(ipOf(req));
+      if (no) return { status: 429, body: { ok: false, why: no } };
+      const gc = gameClient(gh);
+      if (!gc.ok) return { status: gc.status, body: { ok: false, why: gc.why } };
+      const own = ownOriginCheck(ownAddress(req));
+      if (!own.ok) return { status: own.status, body: { ok: false, why: own.why } };
+      return { status: 200, body: signHostingReady({ node: nodePubkey, round: '00'.repeat(32), game: gh, client: gc.client.hash, nonce: n, time: Math.floor(nowMs() / 1000) }, sign) };
+    }
     if (!HEX32.test(r) || !HEX32.test(n)) return { status: 400, body: { ok: false, why: 'GET /hosting/ready?round=<64 hex>&nonce=<64 hex>' } };
     const no = readyLimit(ipOf(req));
     if (no) return { status: 429, body: { ok: false, why: no } };
@@ -90,15 +127,44 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
     return { status: 200, body: a };
   }
 
-  async function probe(req, res, { seed, n }) {
+  /** GET /hosting/client?game=<id>: the client's bytes, signed as served (asset kind, its hash its name). { status, headers, body } or { status, why }. */
+  function client(req, { game }) {
+    const gh = String(game || '').toLowerCase();
+    if (!HEX32.test(gh)) return { status: 400, why: 'GET /hosting/client?game=<64 hex>' };
+    const no = readyLimit(ipOf(req));
+    if (no) return { status: 429, why: no };
+    const gc = gameClient(gh);
+    if (!gc.ok) return { status: gc.status, why: gc.why };
+    const h = fromHex(gc.client.hash);
+    const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: h, bodyHash: h, time: Math.floor(nowMs() / 1000), nodeKey: nodePubkey, sign });
+    return { status: 200, body: gc.client.bytes, headers: { 'content-type': 'application/octet-stream', 'content-length': gc.client.bytes.length, 'cache-control': 'no-store',
+      'content-security-policy': "default-src 'none'; sandbox", [SERVED_HEADER]: signed, 'x-arena-client': gc.client.hash, ...SERVED_COMMON } };
+  }
+
+  async function probe(req, res, { seed, n, prober = null, at = null, sig = null }) {
     const s = String(seed || '').toLowerCase();
     const len = Number(n);
     const refuse = (status, why) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify({ ok: false, why })); };
     if (!HEX32.test(s) || !/^[1-9][0-9]{0,8}$/.test(String(n ?? '')) || len > HOSTING_PROBE_BYTES)
       return refuse(400, `GET /hosting/probe?seed=<64 hex>&n=<1 to ${HOSTING_PROBE_BYTES}>`);
-    if (running >= probeAtOnce) return refuse(503, 'this node is sending another probe now: try again in a few seconds');
-    const no = probeLimit(ipOf(req));
-    if (no) return refuse(429, no);
+    if (keyed) {
+      const q = { seed: s, n: len, prober: String(prober || '').toLowerCase(), at, sig: String(sig || '').toLowerCase() };
+      const c = checkHostingProbeAsk(q, { subject: nodePubkey, verify, nowMs: nowMs() });
+      if (!c.ok) return refuse(401, c.why);
+      let isKey = false; try { isKey = isCensusKey(q.prober) === true; } catch { isKey = false; }
+      if (!isKey) return refuse(403, 'the probe answers a census key only, and that key is not in the census this node read');
+      if (running >= atOnce) { res.setHeader('retry-after', String(PROBE_RETRY_AFTER_S)); return refuse(429, 'this node is sending another probe now: ask again in your slot'); }
+      const k = `${hostingDayOf(nowMs(), dayMs)}:${q.prober}`, had = byKey.get(k) || 0;
+      if (had >= perKeyDay) return refuse(429, `at most ${perKeyDay} probes a day from one key`);
+      const no = keyedLimit('all');
+      if (no) { res.setHeader('retry-after', String(PROBE_RETRY_AFTER_S)); return refuse(429, no); }
+      byKey.set(k, had + 1);
+      if (byKey.size > 20000) for (const x of byKey.keys()) if (!x.startsWith(`${hostingDayOf(nowMs(), dayMs)}:`)) byKey.delete(x);
+    } else {
+      if (running >= atOnce) return refuse(503, 'this node is sending another probe now: try again in a few seconds');
+      const no = probeLimit(ipOf(req));
+      if (no) return refuse(429, no);
+    }
     running++;
     try {
       const seedBytes = fromHex(s);
@@ -116,5 +182,5 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
     } finally { running--; }
   }
 
-  return { ready, probe };
+  return { ready, probe, client };
 }

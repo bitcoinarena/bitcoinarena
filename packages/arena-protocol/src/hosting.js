@@ -8,8 +8,9 @@
 //   digest = taggedHash("ARENA/v1/HostingReady", round id (32) || game id (32) || client hash (32) || nonce (32) || u64 BE time, unix seconds)
 //   answer = { v: 1, node, round, game, client, nonce, time, sig }   all hex but v and time; sig BIP-340 by node over digest
 //
-// The numbers of the daily hosting test are code constants here (§25B.6), changed like any other (§27A). The test itself, HOSTING_ATTEST and
-// the draw filter are a later step (#3982); /hosting/probe's bytes are arena-node hosting-doors.js probeChunk.
+// The numbers of the daily hosting test are code constants here (§25B.6), changed like any other (§27A). HOSTING_ATTEST, the probers' draw, the
+// root and the draw filter are hosting-standing.js (#3982); the test a prober runs is arena-node hosting-test.js; /hosting/probe's bytes are
+// arena-node hosting-doors.js probeChunk.
 import { Writer } from './encode.js';
 import { taggedHash, fromHex, toHex } from './hash.js';
 

@@ -287,7 +287,7 @@ export function createDayDuty(o) {
     committeeLeadMs = guard.DUTY_DAY_COMMITTEE_LEAD_MS, rankCap = guard.DUTY_DAY_RANK_CAP, drawableByMs = guard.DUTY_DRAWABLE_BY_MS,
     emergencyOn = true, emergencyCommitteeLeadMs = guard.DUTY_EMERGENCY_COMMITTEE_LEAD_MS, seedWaitMs = guard.DUTY_SEED_WAIT_MS,
     drawSeats = 12, dryRank0 = false, seatsAgreeOn = null, role = 'primary', postedPrimary = async () => false, fetchFn = fetch, say = () => {}, now = Date.now, canPay = async () => ({ ok: true }),
-    announce = null, publicSend = null, creatorOf = null, seriesInfoOf = null, creators = [], seriesRefused = null,
+    announce = null, publicSend = null, creatorOf = null, seriesInfoOf = null, creators = [], seriesRefused = null, hostingMarkerFor = null,
     // FIELDS THE CALLER SETS ON THE DAY'S ROUNDS (kanban #1398: a head-to-head game's 60 s objection window, once every seat takes it); none by default
     extraFields = () => ({}) } = o;
   // A DAY ROUND'S CLOCK (kanban #3990 ruling 12090, duty-guard.js dayClockOf): its day D and the timeline scaled to it on a regtest devnet; the
@@ -401,6 +401,16 @@ export function createDayDuty(o) {
     // "how many a day" (§25A.4): never more than the template names
     if (tpl && times.slots > tpl.perDay) times.slots = tpl.perDay;
     const marker = backup ? backupMarkerOutput(slot, item) : dutyMarkerOutput(slot, plan ? emergencyItem : item);
+    // THE HOSTING ROOT (§25B.6, protocol 41, kanban #3982): a day's primary - never its backup or an emergency grid - carries the root of the nodes
+    // without hosting standing on the last whole test day ("ARN" 'H'); the first confirmed of a day governs every census of 41 after it
+    let hostingOut = null;
+    if (!backup && !plan && typeof hostingMarkerFor === 'function') {
+      try {
+        const hm = await hostingMarkerFor();
+        if (hm && hm.ok) { hostingOut = hm.output; say({ dutyDay: 'hosting root', item, slot, day: hm.day, root: String(hm.root).slice(0, 16), without: hm.without }); }
+        else if (hm) say({ dutyDay: 'no hosting root', item, slot, why: hm.why });
+      } catch (e) { say({ dutyDay: 'no hosting root', item, slot, why: e.message }); }
+    }
     const per = (extra) => postFeds.map((f) => ({ donationSetId: base.donationSetId, federationId: fromHex(f), ...extra }));
     // A TEMPLATE'S TABLES: each stake of the shape its own series in every federation (ruling 12016: "Each stake of a shape is its own series
     // or grid"); stake 0 is a free round of the network
@@ -410,7 +420,7 @@ export function createDayDuty(o) {
       : tpl ? tpl.stakesSat.flatMap((k) => per({ stakeMsat: BigInt(k) * 1000n })) : game === 'rps' ? [...per({}), ...per({})] : per({});
     const kind = { ...creator, fields: { ...base.fields, ...extraFields(game, base), censusHeight: base.censusHeight }, tableFields, stakeMsat: tpl ? undefined : stakeMsat, mustDraw: true,
       base, ...(game === 'updown' || (tpl && base.marketTerms) ? { stakeExpiryFor: (t) => { const n = marketExpiryBlocks(t, base.marketTerms); if (!n.ok) throw new Error(n.why); return n.blocks; } } : {}) };
-    const got = await openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker], waitBeacon: false,
+    const got = await openGrid(kind, { feeRate, maxFeeRate, committeeTimeMs: BigInt(times.committeeMs), extraOutputs: [marker, ...(hostingOut ? [hostingOut] : [])], waitBeacon: false,
       slots: times.slots, windowMs: BigInt(shape.periodMs), entryAfterStartMs: BigInt(shape.entryAfterStartMs), firstCloseMs: BigInt(times.firstStartMs + shape.entryAfterStartMs) });
     if (got.dry) { say({ dutyDay: 'grid dry', item, slot, emergency: !!plan, version: base.version, accepted: got.accepted, reject: got.reject, rounds: got.rounds, bytes: got.bytes, feeSat: got.feeSat,
       series: (got.series || []).length, firstStart: got.firstStart, lastClose: got.lastClose, committeeTime: got.committeeTime }); return null; }

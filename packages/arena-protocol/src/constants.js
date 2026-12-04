@@ -25,7 +25,7 @@ export const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982)
 // 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
 // copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
@@ -66,6 +66,13 @@ export const runsTwoZeroRule = (v, since) => { const n = Number(v); return Numbe
  * otherwise the highest version that does. Nothing switches on a date, and one operator updating early cuts no seat off.
  */
 export const TWO_ZERO_CAPITAL_BPS = 8000n;
+/**
+ * HOSTING STANDING IS AN ELIGIBILITY RULE OF THE DRAW (§25B.6, kanban #3982, #3925 steps 8 + 9 - one version): from 41 a round's census holds only the
+ * nodes the governing hosting root proves standing for (hosting-standing.js), and a signed answer of /play or /asset whose body is not the manifest's
+ * is a slash proof (#3983). 41 includes 40 (runsTwoZeroRule); a creator writes it only where the nodes listing it meet TWO_ZERO_CAPITAL_BPS of the
+ * census's capital (the rule 40 is written by, duty-poster.js gridProtocolOf).
+ */
+export const HOSTING_VERSION = 41;
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -733,6 +740,8 @@ export const TYPE_SEATING_SEEN = 0x38;
 export const TYPE_HEARTBEAT = 0x39;
 /** A heartbeat committee member's HEARD: who it held a HEARTBEAT of at the slot's close; a heartbeat certificate carries them (kanban #727). */
 export const TYPE_HEARTBEAT_HEARD = 0x3a;
+/** A prober's signed result of one node's daily hosting test (§25B.6, protocol 41, kanban #3982). 0x54-0x57 are arena-client's sync records. */
+export const TYPE_HOSTING_ATTEST = 0x58;
 // MAKING THE CENSUS KEY (5A.3B, census-dkg.js): never read as the claim key's messages, or the other way round.
 export const TYPE_CENSUS_DEAL = 0x3b;
 export const TYPE_CENSUS_COMPLAINT = 0x3d;
@@ -1022,6 +1031,13 @@ export const TAG = {
   heartbeat: 'ARENA/v1/Heartbeat',
   heartbeatHeard: 'ARENA/v1/HeartbeatHeard',
   heartbeatDraw: 'ARENA/v1/HeartbeatDraw',
+  // §25B.6 protocol 41 the daily hosting test (kanban #3982): a prober's HOSTING_ATTEST, the draw of a node's probers and of their times, a
+  // prober's signed ask at /hosting/probe, and the root of the nodes without standing a day's duty posting commits
+  hostingAttest: 'ARENA/v1/HostingAttest',
+  hostingProbers: 'ARENA/v1/HostingProbers',
+  hostingProbeTime: 'ARENA/v1/HostingProbeTime',
+  hostingProbeAsk: 'ARENA/v1/HostingProbeAsk',
+  hostingNoStanding: 'ARENA/v1/HostingNoStanding',
   // §23A.5 a guardian's signed copy of a halted federation's spent-note set
   spentSet: 'ARENA/v1/SpentSet',
   // §13 who won a price round: BULLS / BEARS / FLAT by its attested open and close

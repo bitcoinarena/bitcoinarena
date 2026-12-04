@@ -77,7 +77,8 @@ export function bondedChainSlot(port = lockPort()) {
   };
   const mined = (contract) => {
     const blocks = [];
-    for (let h = CENSUS_HEIGHT - 20; h <= CENSUS_HEIGHT + 10; h++) blocks.push({ transactions: h === CENSUS_HEIGHT - 20 ? slot.bonds || [] : [] });
+    // `slot.extra` (kanban #3982): more transactions by height - a duty posting's hosting marker below the census height
+    for (let h = CENSUS_HEIGHT - 20; h <= CENSUS_HEIGHT + 10; h++) blocks.push({ transactions: [...(h === CENSUS_HEIGHT - 20 ? slot.bonds || [] : []), ...((slot.extra && slot.extra[h]) || [])] });
     if (contract) blocks[1] = { transactions: [publicationOf(contract)] };
     // MINED AT THE ROUND'S OWN CLOCK: the first eleven blocks at its committee second, then one second a block - so the
     // view's earliest median time past is not after the committee time, and the beacon (the first block whose median time

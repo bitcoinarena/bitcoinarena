@@ -619,7 +619,7 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982)
 // 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
 // copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
@@ -660,6 +660,13 @@ const runsTwoZeroRule = (v, since) => { const n = Number(v); return Number.isInt
  * otherwise the highest version that does. Nothing switches on a date, and one operator updating early cuts no seat off.
  */
 const TWO_ZERO_CAPITAL_BPS = 8000n;
+/**
+ * HOSTING STANDING IS AN ELIGIBILITY RULE OF THE DRAW (§25B.6, kanban #3982, #3925 steps 8 + 9 - one version): from 41 a round's census holds only the
+ * nodes the governing hosting root proves standing for (hosting-standing.js), and a signed answer of /play or /asset whose body is not the manifest's
+ * is a slash proof (#3983). 41 includes 40 (runsTwoZeroRule); a creator writes it only where the nodes listing it meet TWO_ZERO_CAPITAL_BPS of the
+ * census's capital (the rule 40 is written by, duty-poster.js gridProtocolOf).
+ */
+const HOSTING_VERSION = 41;
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -1327,6 +1334,8 @@ const TYPE_SEATING_SEEN = 0x38;
 const TYPE_HEARTBEAT = 0x39;
 /** A heartbeat committee member's HEARD: who it held a HEARTBEAT of at the slot's close; a heartbeat certificate carries them (kanban #727). */
 const TYPE_HEARTBEAT_HEARD = 0x3a;
+/** A prober's signed result of one node's daily hosting test (§25B.6, protocol 41, kanban #3982). 0x54-0x57 are arena-client's sync records. */
+const TYPE_HOSTING_ATTEST = 0x58;
 // MAKING THE CENSUS KEY (5A.3B, census-dkg.js): never read as the claim key's messages, or the other way round.
 const TYPE_CENSUS_DEAL = 0x3b;
 const TYPE_CENSUS_COMPLAINT = 0x3d;
@@ -1616,6 +1625,13 @@ const TAG = {
   heartbeat: 'ARENA/v1/Heartbeat',
   heartbeatHeard: 'ARENA/v1/HeartbeatHeard',
   heartbeatDraw: 'ARENA/v1/HeartbeatDraw',
+  // §25B.6 protocol 41 the daily hosting test (kanban #3982): a prober's HOSTING_ATTEST, the draw of a node's probers and of their times, a
+  // prober's signed ask at /hosting/probe, and the root of the nodes without standing a day's duty posting commits
+  hostingAttest: 'ARENA/v1/HostingAttest',
+  hostingProbers: 'ARENA/v1/HostingProbers',
+  hostingProbeTime: 'ARENA/v1/HostingProbeTime',
+  hostingProbeAsk: 'ARENA/v1/HostingProbeAsk',
+  hostingNoStanding: 'ARENA/v1/HostingNoStanding',
   // §23A.5 a guardian's signed copy of a halted federation's spent-note set
   spentSet: 'ARENA/v1/SpentSet',
   // §13 who won a price round: BULLS / BEARS / FLAT by its attested open and close
@@ -4070,6 +4086,43 @@ function transcriptBelongsToEntry(transcript, entry, blockTicks, ownClock = fals
     };
 
   return { ok: true, joinTick: entry.joinTick, endsAt: ends, reaches };
+}
+
+// ---- arena-protocol/src/inputs-read.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+/**
+ * NOBODY READS ANOTHER ENTRY'S INPUTS WHILE A SHARED-WORLD ROUND RUNS (kanban #4093, spec ruling #4355 part 1, comment 12639; #4012 C made
+ * binding). §13D took "the later joiner is the copy" from join order, and the round clock lets an earlier joiner trail by up to 1,500 ticks:
+ * one that read a later joiner's inputs live (GET /replay/transcript) replayed them and had the honest original ruled the copy. The doors that
+ * answer an entry's inputs (GET /transcript, /replay/transcript, /canonical) of a running shared-world round now answer only a request signed by
+ * that entry's session key (the player's own page, a reload) or by a key of the round's committee (a seat), 403 to anyone else until the
+ * round's end. A door rule, in no signed byte.
+ *
+ * The request carries INPUTS_READ_HEADER: "<signer hex>:<atMs>:<signature hex>" over inputsReadDigest(round, entry, atMs) - an Ed25519
+ * signature for a session key, a BIP-340 one for a committee node key - and atMs within INPUTS_READ_SKEW_MS of the seat's clock.
+ */
+
+
+const INPUTS_READ_HEADER = 'x-arena-inputs-read';
+const INPUTS_READ_SKEW_MS = 5 * 60 * 1000;
+
+// kanban #4093: not `hexOf` - the page bundler (arena-client tools/bundle.js) concatenates modules and payout-spend.js has a top-level hexOf
+const inputsHexOf = (b) => (b instanceof Uint8Array ? toHex(b) : String(b || '').toLowerCase());
+/** What the reader signs: one round, one entry, one moment. */
+const inputsReadDigest = (roundId, entryId, atMs) => sha256(new TextEncoder().encode(`ARENA/v1/InputsRead:${inputsHexOf(roundId)}:${inputsHexOf(entryId)}:${Math.floor(Number(atMs))}`));
+
+/** The header value: `sign(digest)` answers the 64-byte signature (sync or async) of `signer` (32-byte key). */
+async function inputsReadHeader({ roundId, entryId, signer, sign, atMs = Date.now() }) {
+  const at = Math.floor(Number(atMs));
+  const sig = await sign(inputsReadDigest(roundId, entryId, at));
+  return `${inputsHexOf(signer)}:${at}:${toHex(sig)}`;
+}
+
+/** Parses a header value: { signer (hex), atMs, signature (hex) } or null. */
+function parseInputsRead(value) {
+  const m = /^([0-9a-f]{64}):(\d{1,16}):([0-9a-f]{128})$/.exec(String(value || '').trim().toLowerCase());
+  return m ? { signer: m[1], atMs: Number(m[2]), signature: m[3] } : null;
 }
 
 // ---- arena-protocol/src/tick.js
@@ -19182,7 +19235,15 @@ function donationSetStands(recipients) {
  * half a donation in the federation and half over Lightning - each key once, each label short, the shares summing to
  * exactly 10000 as for an LNURL set.
  */
+/**
+ * AT MOST THIS MANY RECIPIENTS IN A SET OF KEYS (kanban #4143, audit #4138): a game's donation set had no bound (the #3148 byte cap covers only
+ * the network's sets, network-check.js), and every check of a 65535-key set lifted each key on the seat's thread - ~7 s per paid entry,
+ * repeated at every re-posted lock and at settlement. Refused before any key is read. 2048 is above the most keys a network set fits in
+ * NETWORK_PACKAGE_MAX_SET_BYTES (65535 bytes, ~1771 keys), so every set that stood under that cap still stands; one check costs ~0.2 s at most.
+ */
+const DONATION_SET_MAX_RECIPIENTS = 2048;
 function keySetStands(recipients) {
+  if (recipients.length > DONATION_SET_MAX_RECIPIENTS) return { ok: false, why: `a set of keys names at most ${DONATION_SET_MAX_RECIPIENTS} recipients, this one ${recipients.length}` };
   let sum = 0;
   const seen = new Set();
   for (const [at, r] of recipients.entries()) {
@@ -29939,6 +30000,9 @@ async function findLock({ roundId, playerPubkey, nodes, fetcher = fetch } = {}) 
           lock = { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(l.fields), entryId: l.entryId };
           key = `${l.outpoint}|${JSON.stringify(l.fields)}|${(l.entryId || '').toLowerCase()}`;
         } catch { continue; }
+        // ONLY A LOCK THAT REFUNDS TO THIS PLAYER (kanban #4209, audit #4138; #1238's rule): one seat named another player's real held lock beside
+        // the winner's, no seat could give a forfeit of it, and the winner's stake owed by forfeit read 'waiting' and could not be redeemed
+        if (toHex(lock.fields.refundPk) !== refund) continue;
         got.push({ key, lock });
         if (got.length >= LOCKS_PER_SEAT) break;   // kanban #1531: no more of one seat's answer counts
       }
@@ -33106,6 +33170,20 @@ const COPIED_RUN_RULE_TEXT = 'ARENA rule copied-run v2 (§13D, kanban #3615 and 
   + 'earlier tick forfeits (FORFEIT, score 0, its stake as §13B). Equal join ticks: neither forfeits. The earlier entry is never touched.';
 /** The hash an entry into a round under §13D names (contracts.js `copiedRunRule`). */
 const COPIED_RUN_RULE_HASH = ruleHash(COPIED_RUN_RULE_TEXT);
+/**
+ * §13D AS AMENDED (kanban #4093, spec ruling #4355, 2026-12-04): from version 40 (TWO_ZERO_VERSION) an entry binds the amended text's own hash.
+ * A round of 39 keeps the hash above; at or above the 1.9.31 cut-over height its runs are judged by the amended rule all the same.
+ */
+const COPIED_RUN_RULE_TEXT_40 = 'ARENA rule copied-run v3 (§13D as amended by kanban #4355, RULED 2026-12-04): in a shared-world round each '
+  + 'entry\'s inputs are reduced to their change list, (tick - joinTick, word) for every tick whose five input values differ from the tick '
+  + 'before (the first tick compared with no input; a release is a change). Of two entries whose change lists share a common prefix of at least '
+  + `${COPIED_RUN_MIN_CHANGES} changes (same relative tick, same word, from the first change of both), the one whose matched span this seat `
+  + 'receipted later (the round-clock tick of the first mark covering it) forfeits (FORFEIT, score 0, its stake as §13B), whichever joined first; '
+  + 'equal ticks, a missing mark or equal join ticks: neither forfeits. While the round runs, an entry\'s inputs are served only to its own '
+  + 'session key or a key of the round\'s committee.';
+const COPIED_RUN_RULE_HASH_40 = ruleHash(COPIED_RUN_RULE_TEXT_40);
+/** The rule hash an entry into this round names: the amended text's from version 40, the first text's at 39. */
+const copiedRunRuleHashFor = (contract) => (Number(contract && contract.protocolVersion) >= TWO_ZERO_VERSION ? COPIED_RUN_RULE_HASH_40 : COPIED_RUN_RULE_HASH);
 
 /** Whether §13D governs a round: written at COPIED_RUN_VERSION or later AND its config shares one world (its game says which). */
 function copiedRunApplies(contract, sharedWorld) {
@@ -33164,6 +33242,28 @@ function copiedRunOf(run, others) {
   }
   return null;
 }
+
+/**
+ * §13D AS AMENDED (kanban #4093, spec ruling #4355 part 2, comment 12639): "who played it first" is decided by when the matched changes were
+ * CARRIED, and doubt never forfeits. For two entries whose change lists share at least COPIED_RUN_MIN_CHANGES changes, `receivedTick(entryId,
+ * run, k)` answers the round-clock tick at which THIS seat receipted the mark committing to the matched span (the first mark that covers the k-th
+ * change), or null. The later joiner B is the copy when the earlier joiner A's span was receipted before B's; A is the copy when A's was receipted
+ * after B's (A trailed and replayed B); equal ticks, a missing mark or equal join ticks: neither. Answers the entry `run` copies (`{ of, changes,
+ * why }`) or null. `others` are `{ entryId (hex), run }` of every other entry of the round, earlier and later joiners alike.
+ */
+function copiedRunByReceipt(me, others, receivedTick) {
+  const sorted = [...others].filter((o) => o.run.joinTick !== me.run.joinTick)
+    .sort((x, y) => x.run.joinTick - y.run.joinTick || (x.entryId < y.entryId ? -1 : x.entryId > y.entryId ? 1 : 0));
+  for (const o of sorted) {
+    const k = sharedChanges(o.run, me.run);
+    if (k < COPIED_RUN_MIN_CHANGES) continue;
+    const mine = receivedTick(me.entryId, me.run, k), theirs = receivedTick(o.entryId, o.run, k);
+    if (!Number.isInteger(mine) || !Number.isInteger(theirs) || mine === theirs) continue;   // cannot be ordered at this seat: neither forfeits
+    if (mine > theirs) return { of: o.entryId, changes: k, why: `its first ${k} input changes are ${o.run.joinTick < me.run.joinTick ? 'the earlier' : 'a later'} run's, receipted here ${mine - theirs} ticks after that run's (§13D as amended, #4355)` };
+  }
+  return null;
+}
+
 
 // ---- arena-protocol/src/series-line.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -34737,7 +34837,7 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
     // AND THE ORDER, after the pick (protocol contracts.js ORDER_MARKER): its limit price and expiry
     ...(order ? { limitPrice, orderExpiryMs } : {}),
     // THE COPIED-RUN RULE (§13D, kanban #3612): on a shared-world round of protocol 39 or later the player accepts it before staking, by its hash
-    ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: COPIED_RUN_RULE_HASH } : {}),
+    ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(round) } : {}),
     // A BOT'S ENTRY (kanban #581: a market maker script, never a player): marked, so the leaderboard and its payouts leave it out
     ...(bot === true ? { bot: true } : {}),
     stakeMsat: stakeOf(round),
@@ -38643,6 +38743,7 @@ async function contributionSharesAgreed({ rid, nodes, fetcher = (u) => fetch(u) 
 
 
 
+
 // THE RULE A PLAYER CHECKS AN INVOICE WITH, IMPORTED AND NOT REWRITTEN.
 //
 // `server.js` says at its own /invoice door that this rule "lives on their
@@ -40322,7 +40423,7 @@ class Client {
   async #homeForged(roundId, entryId) {
     if (this.homeRefusedWhy) return false;
     try {
-      const r = await readWithOneRetry(fetch, `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
+      const r = await readWithOneRetry(fetch, `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, await this.inputsReadInit(roundId, entryId));
       if (!r.ok) return false;
       const t = decodeTranscript(new Uint8Array(await r.arrayBuffer()));
       if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId)) return false;
@@ -40580,6 +40681,21 @@ class Client {
    * hash to what was asked for. 25.1's rule about chain providers is the same
    * rule - a provider may omit, and it may not forge.
    */
+  /**
+   * THE PLAYER'S OWN READ OF ITS INPUTS, SIGNED (kanban #4093, ruling #4355 part 1): while a shared-world round runs, the seats answer an entry's
+   * inputs (GET /transcript) only to a request signed by that entry's session key. The key is the entry's (entryFor, kept per entry); a read
+   * that cannot be signed goes unsigned, as before.
+   */
+  async inputsReadInit(roundId, entryId) {
+    try {
+      if (!this.sessionKeyOf) this.sessionKeyOf = new Map();
+      const k = toHex(entryId);
+      if (!this.sessionKeyOf.has(k)) this.sessionKeyOf.set(k, (await this.entryFor(entryId)).sessionPubkey);
+      const value = await inputsReadHeader({ roundId, entryId, signer: this.sessionKeyOf.get(k), sign: this.sign });
+      return { headers: { [INPUTS_READ_HEADER]: value } };
+    } catch { return undefined; }
+  }
+
   async entryFor(id) {
     const r = await readWithOneRetry(fetch, `${this.base}/entry?id=${toHex(id)}`);
     if (!r.ok) throw new Error(`the node has no entry ${toHex(id)}: ${(await r.text()).trim()}`);
@@ -40631,7 +40747,7 @@ class Client {
         + 'back does not resume it');
 
     const r = await readWithOneRetry(fetch,
-      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
+      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, await this.inputsReadInit(roundId, entryId));
     if (!r.ok) throw new Error(`the node refused the transcript: ${(await r.text()).trim()}`);
 
     let t;
@@ -40834,7 +40950,7 @@ class Client {
     const shown = await Promise.all((this.peers || []).map(async (base) => {
       try {
         const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`;
-        const r = await readWithOneRetry(fetch, `${base}/transcript?${q}`);
+        const r = await readWithOneRetry(fetch, `${base}/transcript?${q}`, await this.inputsReadInit(roundId, entryId));
         if (!r.ok) return null;
         const pt = decodeTranscript(await bytesCapped(r, TRANSCRIPT_MAX_BYTES));   // kanban #2720: bounded
         if (pt.batches.length <= n || toHex(pt.roundId) !== toHex(roundId) || toHex(pt.entryId) !== toHex(entryId)) return null;
@@ -51720,8 +51836,9 @@ async function provenHostingOrigins(rows, { prove }) {
 //   digest = taggedHash("ARENA/v1/HostingReady", round id (32) || game id (32) || client hash (32) || nonce (32) || u64 BE time, unix seconds)
 //   answer = { v: 1, node, round, game, client, nonce, time, sig }   all hex but v and time; sig BIP-340 by node over digest
 //
-// The numbers of the daily hosting test are code constants here (§25B.6), changed like any other (§27A). The test itself, HOSTING_ATTEST and
-// the draw filter are a later step (#3982); /hosting/probe's bytes are arena-node hosting-doors.js probeChunk.
+// The numbers of the daily hosting test are code constants here (§25B.6), changed like any other (§27A). HOSTING_ATTEST, the probers' draw, the
+// root and the draw filter are hosting-standing.js (#3982); the test a prober runs is arena-node hosting-test.js; /hosting/probe's bytes are
+// arena-node hosting-doors.js probeChunk.
 
 
 
