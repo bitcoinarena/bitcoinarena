@@ -70,6 +70,7 @@ import { pluginForRound, hostedPlugins, itemUnlocksOf } from './plugins.js';
 const ATTESTED_NO_RUN = 'that round\'s game is attested: its result is its attestors\' outcome (GET /outcome), not a run - nothing of it is replayed';
 import { committeeSeedFromBeacon, beaconFromChain, beaconIsTheChains } from '../../arena-protocol/src/beacon.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { INPUTS_READ_HEADER, inputsReadDigest } from '../../arena-protocol/src/inputs-read.js';   // kanban #4093
 import { postTranscript, relayTargets, RELAY_TIMEOUT_MS } from './relay.js';
 
 /**
@@ -221,8 +222,17 @@ export const OBJECTION_VARIANTS_PER_ENTRY = 3;
 const OBJECTION_REFERENCE_RETRY_MS = 30000;
 /** Entries whose objection-door memory (reference run, variants replayed) is kept at once; the oldest goes first. */
 const OBJECTION_MEMORY_ENTRIES = 512;
-async function peerFetch(url) {
-  return fetch(url, { signal: AbortSignal.timeout(PEER_WAIT_MS) });
+async function peerFetch(url, headers = undefined) {
+  return fetch(url, { signal: AbortSignal.timeout(PEER_WAIT_MS), ...(headers ? { headers } : {}) });
+}
+/** kanban #4093 (ruling #4355 part 1): a seat's read of an entry's inputs, signed by its node key - a running shared-world round's doors answer only that */
+function seatReadHeaders(round, roundIdBytes, entryIdBytes) {
+  try {
+    if (!round || !round.identity || !round.identity.secret) return undefined;
+    const at = Math.floor(Number(typeof round.now === 'function' ? round.now() : Date.now()));
+    const sig = schnorr.sign(inputsReadDigest(roundIdBytes, entryIdBytes, at), round.identity.secret);
+    return { [INPUTS_READ_HEADER]: `${hex(round.pubkey)}:${at}:${hex(sig)}` };
+  } catch { return undefined; }
 }
 /** The body of a peer's answer, at most `cap` bytes, read under the fetch's own deadline; throws past the cap. */
 async function peerBody(answer, cap = PEER_BODY_MAX_BYTES) {
@@ -2259,7 +2269,7 @@ export class Verifier {
           mem.askedMs.set('at', now);
           const got = await Promise.all(this.peersOf(roundIdBytes).slice(0, 9).map(async (peer) => {
             try {
-              const r = await peerFetch(`${peer}/replay/transcript?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`);
+              const r = await peerFetch(`${peer}/replay/transcript?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`, seatReadHeaders(this.round, roundIdBytes, entryIdBytes));
               if (r.status !== 200) { try { await r.body?.cancel(); } catch { /* gone */ } return null; }
               return await peerJson(r);
             } catch { return null; }
@@ -2621,7 +2631,7 @@ export class Verifier {
     if (hex(hashOfTranscript(empty)) === hex(transcriptHash)) return encodeTranscript(empty);
     for (const peer of this.peersOf(roundIdBytes)) {
       try {
-        const answer = await peerFetch(`${peer}/canonical?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`);
+        const answer = await peerFetch(`${peer}/canonical?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`, seatReadHeaders(this.round, roundIdBytes, entryIdBytes));
         if (!answer.ok) continue;
         const bytes = await peerBody(answer);
         if (hex(transcriptBytesHash(bytes)) === hex(transcriptHash)) return bytes;
@@ -2683,7 +2693,7 @@ export class Verifier {
     const h2h = !!this.#headToHead(contract), out = new Set(), peers = this.peersOf(roundIdBytes);
     await Promise.all(peers.map(async (peer) => {
       try {
-        const answer = await peerFetch(`${peer}/canonical?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`);
+        const answer = await peerFetch(`${peer}/canonical?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`, seatReadHeaders(this.round, roundIdBytes, entryIdBytes));
         if (!answer.ok) { try { await answer.body?.cancel(); } catch { /* gone */ } return; }
         const bytes = await peerBody(answer);
         if (h2h) { if (bytes.length >= 33 && hex(bytes.slice(0, 32)) === hex(entryIdBytes)) out.add(hex(transcriptBytesHash(bytes))); return; }
