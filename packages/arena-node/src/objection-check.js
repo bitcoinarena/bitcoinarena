@@ -18,7 +18,7 @@
 // signed by a committee member; the replay under the round's own core gives the claimed result, and it differs from the
 // signed one.
 import { decodeObjectionBundle, objectionId } from '../../arena-protocol/src/objection.js';
-import { decodeTranscript, transcriptHash, checkTranscript, transcriptBelongsToEntry, flatten } from '../../arena-protocol/src/transcript.js';
+import { decodeTranscript, transcriptHash, transcriptHashFor, checkTranscript, transcriptBelongsToEntry, flatten } from '../../arena-protocol/src/transcript.js';
 import { decodeCheckpoint, checkpointId, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { ed25519 } from '@noble/curves/ed25519.js';   // kanban #4170
 import { splitSignedReceipt, decodeCheckpointReceipt, receiptId, SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
@@ -195,7 +195,7 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   // 3. THE TRANSCRIPT'S HASH: the bytes carried are the transcript the objection names.
   let t;
   try { t = decodeTranscript(b.transcript); } catch (e) { return no('transcript-hash', `the transcript does not decode: ${e.message}`); }
-  const th = transcriptHash(t);
+  const th = transcriptHashFor(t, contract && contract.protocolVersion);   // kanban #4321 (ruling #4400 A)
   if (hex(th) !== hex(o.transcriptHash))
     return no('transcript-hash', `the transcript carried hashes to ${hex(th).slice(0, 16)}, and the objection names ${hex(o.transcriptHash).slice(0, 16)}`);
 

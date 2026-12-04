@@ -31,7 +31,7 @@ import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
 import { worldSecretFits } from '../../arena-protocol/src/seed.js';
 import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunRuleHashFor, copiedRunOf, copiedRunByReceipt, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612, #4093
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #4093: the one 1.9.31 cut-over height (ruling #4355 VERSIONS)
-import { encodeTranscript, decodeTranscript, transcriptHash, checkTranscript, GENESIS, flatten } from '../../arena-protocol/src/transcript.js';
+import { encodeTranscript, decodeTranscript, transcriptHash, transcriptHashFor, checkTranscript, GENESIS, flatten } from '../../arena-protocol/src/transcript.js';
 import {
   decodeCheckpoint, checkpointId, NO_PREVIOUS, splitSigned, encodeCheckpoint, joinSigned,
 } from '../../arena-protocol/src/checkpoint.js';
@@ -2183,7 +2183,8 @@ export class Round {
       roundId: t.roundId,
       entryId: t.entryId,
       bytes: encodeTranscript(t),
-      hash: transcriptHash(t),
+      // kanban #4321 (ruling #4400 A): from version 40 over the marks' bodies, not the signatures this seat happens to hold
+      hash: transcriptHashFor(t, (() => { try { const row = this.get(roundIdBytes); return row ? decodeRoundContract(new Uint8Array(row.contract)).protocolVersion : null; } catch { return null; } })()),
       ticks: ok.ticks,
       marks: ok.marks,
       dropped: marks.length - live,
