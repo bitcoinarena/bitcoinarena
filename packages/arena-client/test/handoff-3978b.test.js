@@ -127,6 +127,8 @@ test('#3978b the page: the notice\'s times, the running flag, a looking handoff,
   assert.doesNotMatch(html, /askedStake\.fields/, 'ruling 12093: no fields travel');
   // (6) the handoff goes in the fragment only: the page logs the hoster, never the address it navigates to
   const handoff = html.slice(html.indexOf('window.ARENA_HANDOFF = async (o) => {'), html.indexOf('// THE WAY BACK (§25B.4)'));
-  assert.match(handoff, /location\.assign\(url\);/);
+  // the navigation goes through goHosted (kanban #4406): the url as before, or in the login page's frame the handoff to the page, which navigates
+  assert.match(handoff, /goHosted\(url, pick\.hoster\.origin, h\);/);
+  assert.match(html, /const goHosted = \(url, hoster, h\) => \{ if \(window\.ARENA_FRAME\) window\.ARENA_FRAME\.openRound\(hoster, h\); else location\.assign\(url\); \};/);
   assert.doesNotMatch(handoff, /console\.[a-z]+\([^;]*\burl\b/, 'no log line carries the handoff address');
 });
