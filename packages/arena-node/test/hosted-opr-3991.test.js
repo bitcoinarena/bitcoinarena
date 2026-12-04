@@ -22,7 +22,9 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { signedBatchOf, splitSignedBatch } from '../../arena-protocol/src/batch.js';
 import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from '../../arena-protocol/src/checkpoint.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
-import { entryId } from '../../arena-protocol/src/contracts.js';
+import { entryId, encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
+import { createRequire } from 'node:module';
+const require3991 = createRequire(import.meta.url);
 import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { ticksGone } from '../../arena-protocol/src/day-round.js';
@@ -129,6 +131,12 @@ test('#3991 the hosted client\'s batches and marks are the devnet player\'s byte
     feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH_40, attempt: 0 };
   r.enter(e, { proof: ed25519.sign(entryProofDigest(entryId(e)), session) });
   const eid = entryId(e);
+  // THE ENTRY AS THE CLIENT READS IT (measured on dn3991): the games' frozen client library refuses a day round's entry (its attempt marker), so
+  // the game script carries the tree's decoder - which reads it back to the same id
+  { const lib = require3991(ROOT + 'tools/hosted-games/lib/arena-client.js');
+    assert.throws(() => lib.decodeEntryContract(encodeEntryContract(e)), /neither its federation/);
+    assert.equal(toHex(entryId(decodeEntryContract(encodeEntryContract(e)))), toHex(eid));
+    assert.match(readFileSync(ROOT + 'packages/orange-pill-run/client/src/hosted-run.js', 'utf8'), /import \{ decodeEntryContract, entryId \} from "\.\.\/\.\.\/\.\.\/arena-protocol\/src\/contracts\.js"/); }
   // the level the seats hold, the seed the core derives
   const candles = DAY.candles, seed = CORE.levelSeed(candles, toHex(rid)).seed;
   setDayLevelSource((contract, core) => ({ candles, seed: sandboxFor(core).call('levelSeed', { candles, roundId: toHex(rid), config: {} }).seed }));
