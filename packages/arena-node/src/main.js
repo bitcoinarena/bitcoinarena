@@ -602,7 +602,9 @@ if (url) {
         return census.entries.map((e) => ({ pubkey: e.pubkey, outpoint: `${Buffer.from(e.txid).toString('hex')}:${e.vout}`, bondSats: e.bondSats,
           height: Number.isInteger(e.height) ? e.height : null, maturity: e.advert && Number.isInteger(e.advert.bondMaturityHeight) ? e.advert.bondMaturityHeight : null,
           // kanban #2741: the scalars each node declares (proposal_deposit_sats prices a proposal, its bond-weighted median - proposals.js)
-          ...(e.advert && e.advert.declares ? { advert: { declares: e.advert.declares } } : {}) }));
+          ...(e.advert && e.advert.declares ? { advert: { declares: e.advert.declares } } : {}),
+          // kanban #4089: the versions each node lists, for the version in force at a proposal's publication (#3921 capital share)
+          ...(e.advert && Array.isArray(e.advert.protocolVersions) ? { protocolVersions: [...e.advert.protocolVersions] } : {}) }));
       },
       // THE WHOLE CENSUS AT A HEIGHT, ADVERTS AND ALL: a founding's trigger height is the chain's, not any round's - the
       // seats' newest rounds name census heights days back, and their views end at those rounds' beacons (measured live 2026-10-15:
