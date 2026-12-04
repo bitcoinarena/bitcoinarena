@@ -240,25 +240,11 @@ async fetch(request, env, ctx) {
     return fetch(`${env.FAUCET_ORIGIN}${url.pathname.slice('/api/faucet'.length)}${url.search}`, { method: request.method, headers,
       body: request.method === 'POST' ? (url.pathname === '/api/faucet/feedback/screenshot' ? await request.arrayBuffer() : await request.text()) : undefined });
   }
-  // THE ORANGE PILL RUN ROUND SERVICE (kanban #3248-#3250, #3256): /api/opr/* passed on to arena-opr, whose address is a secret of this Worker
-  // (OPR_ORIGIN; unset: off), with the caller's address under this Worker's key (OPR_WORKER_KEY, as the faucet's #1434), the player's NIP-98
-  // sign-in and, on the admin paths only, the admin code. GET and POST only; nothing is cached
-  // CROSS-ORIGIN FOR THE TESTNET PAGE (kanban #3328): testnet.bitcoinarena.io (Pages) and its previews call it here, as they call the faucet; CORS for
-  // those pages only (no cookie rides along: the sign-in is the player's NIP-98 header, the admin code a header)
-  if (url.pathname.startsWith('/api/opr/')) {
-    const oo = request.headers.get('origin') || '';
-    const oprCors = /^https:\/\/(testnet|testnet-stage)\.bitcoinarena\.io$|^https:\/\/([a-z0-9-]+\.)?bitcoin-arena-site\.pages\.dev$/.test(oo) ? { 'access-control-allow-origin': oo, vary: 'origin' } : {};
-    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...oprCors, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'authorization, content-type, x-arena-admin', 'access-control-max-age': '86400' } });
-    if (!env.OPR_ORIGIN) return new Response('{"ok":false,"why":"the round service is off"}', { status: 503, headers: { 'content-type': 'application/json', ...oprCors } });
-    if (request.method !== 'GET' && request.method !== 'POST') return new Response('{"ok":false,"why":"GET or POST"}', { status: 405, headers: { 'content-type': 'application/json', ...oprCors } });
-    const path = url.pathname.slice('/api/opr'.length);
-    if (!/^\/[a-z0-9/_-]{1,80}$/.test(path)) return new Response('{"ok":false,"why":"no such route"}', { status: 404, headers: { 'content-type': 'application/json', ...oprCors } });
-    const headers = new Headers({ 'content-type': 'application/json', 'x-arena-ip': request.headers.get('cf-connecting-ip') || '' });
-    if (env.OPR_WORKER_KEY) headers.set('x-arena-worker', env.OPR_WORKER_KEY);
-    if (request.headers.get('authorization')) headers.set('authorization', request.headers.get('authorization'));
-    if (path.startsWith('/admin/') && request.headers.get('x-arena-admin')) headers.set('x-arena-admin', request.headers.get('x-arena-admin'));
-    const r = await fetch(`${env.OPR_ORIGIN}${path}${url.search}`, { method: request.method, headers, body: request.method === 'POST' ? await request.text() : undefined });
-    return new Response(r.body, { status: r.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow', ...oprCors } });
+  // THE ORANGE PILL RUN ROUND SERVICE HAS ENDED (kanban #3992, #3926 step 7, spec §25A.8; it was #3248-#3250, #3256, #3328): Orange Pill Run is a
+  // game of the network - listed by the nodes, its day rounds hosted by their committees, its entries made on the login page. /api/opr/* is
+  // passed on to nothing any more: it answers 410 with the reason, for every method (no CORS: no page of ours calls it)
+  if (url.pathname === '/api/opr' || url.pathname.startsWith('/api/opr/')) {
+    return new Response(JSON.stringify({ ok: false, why: 'Orange Pill Run is a game of the network now: its rounds are hosted by the nodes, its round service has ended' }), { status: 410, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' } });
   }
   // A PHONE'S BENCHMARK LINES (the page's ?bench=1): logged for wrangler tail and Workers Logs, stored only with the bench key, nothing served back
   if (url.pathname === '/__bench' && request.method === 'POST') {

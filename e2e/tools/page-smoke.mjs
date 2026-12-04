@@ -93,20 +93,13 @@ async function main() {
       if (!has) bad('owner page lacks Check my node'); await o.close(); }
     console.log(at(), 'page errors', errs.length, JSON.stringify(errs.slice(0, 5)));
     if (process.env.NOOPR) return;
-    // Orange Pill Run: a run in today's round
-    const p2 = await ctx.newPage(); await p2.goto(BASE + '/?game=orange-pill-run', { waitUntil: 'domcontentloaded' });
-    await p2.waitForSelector('#arena-client', { timeout: 60000 }); const f = await (await p2.$('#arena-client')).contentFrame();
-    await f.waitForSelector('#startBtn', { timeout: 60000 }); console.log(at(), 'OPR loaded');
-    const st = async () => p2.evaluate(() => { const o = window.ARENA_OPR, fw = document.getElementById('arena-client').contentWindow; return { bal: o && o.balance(), button: fw.OPR && fw.OPR.intro && fw.OPR.intro.button }; });
-    let s2; for (let i = 0; i < 40; i++) { s2 = await st(); if (s2.button && !s2.button.disabled) break; await p2.waitForTimeout(3000); }
-    console.log(at(), 'OPR', JSON.stringify(s2));
-    if (!s2.button || s2.button.disabled) { bad('OPR play button disabled'); return; }
-    await f.click('#startBtn'); await f.waitForFunction(() => window.OPR.state().running, null, { timeout: 30000 }); console.log(at(), 'OPR run started');
-    for (let i = 0; i < 400; i++) { const r = await f.evaluate(() => window.OPR.state()); if (!r.running) break;
-      await p2.keyboard.down('Space'); await p2.waitForTimeout(120 + (i * 37) % 160); await p2.keyboard.up('Space'); await p2.waitForTimeout(250 + (i * 53) % 400); }
-    let r; for (let i = 0; i < 40; i++) { r = await f.evaluate(() => window.OPR.result); if (r && (r.entryKind === 'paid' || r.entryKind === 'not-paid' || r.entryKind === 'free') && !r.sending) break; await p2.waitForTimeout(3000); }
-    console.log(at(), 'OPR result', JSON.stringify(r).slice(0, 400)); await p2.screenshot({ path: `${OUT}/opr-result.png` });
-    if (!r || r.sending) bad('OPR run not recorded');
+    // Orange Pill Run (kanban #3992, spec §25A.8): a game of the network - no round service, no frame of its own, no bridge; its day round is
+    // played at a hoster like the other hosted games (#3991). The link names the network's game and never opens the service's frame.
+    const p2 = await ctx.newPage(); const asked = []; p2.on('request', (q) => { if (/\/api\/opr(\/|$)/.test(q.url())) asked.push(q.url()); });
+    await p2.goto(BASE + '/?game=orange-pill-run', { waitUntil: 'domcontentloaded' }); await p2.waitForTimeout(8000);
+    const legacy = await p2.evaluate(() => ({ bridge: !!window.ARENA_OPR, frame: !!document.querySelector('#arena-client[src*="orange-pill-run"]') }));
+    console.log(at(), 'OPR as a network game:', JSON.stringify(legacy), 'asked /api/opr', asked.length); await p2.screenshot({ path: `${OUT}/opr.png` });
+    if (legacy.bridge || legacy.frame || asked.length) bad('the page still runs the Orange Pill Run round service');
   } finally { await browser.close(); console.log(at(), fails ? `SMOKE FAIL ${fails}` : 'SMOKE PASS'); }
 }
 if (import.meta.url === `file://${process.argv[1]}`) main().then(() => process.exit(fails ? 1 : 0), (e) => { console.log(at(), 'SMOKE FAIL', e && e.stack || e); process.exit(1); });
