@@ -396,6 +396,11 @@ export class LockSettlement {
       // AN ENTRY STILL IN ITS RE-RUN WINDOW IS LEFT OUT, AND THE ROUND SETTLES WITHOUT IT (§13A, RULED 2026-09-24,
       // slice C3a): SUSPENDED, or PROVISIONALLY_FINAL on a re-run. It is not in the payout table, and its lock is neither
       // claimed nor forfeited here; what becomes of it after is `lockAfterSettlement`'s to say.
+      // BUT NOT ON AN OBJECTION NOBODY HAS CHECKED YET (kanban #4280, audit #4138): POST /objection is open to anyone and the pending row is
+      // written before the bundle is looked at - a stranger's junk timed before final_after left the leader out of the round's one settlement
+      // (stake back only, no share) and was refused a moment later. Until its check answers, nothing is settled: junk only delays (#1225)
+      if (standing.state === SUSPENDED && standing.pendingObjection)
+        return refuse(`nothing is settled while an objection to ${toHex(entryId).slice(0, 16)} is still being checked`);
       if (standing.state === SUSPENDED || (standing.state === PROVISIONALLY_FINAL && standing.rerun)) {
         if (fallback) { noFinal(); continue; }
         leftOut.push({ entryId, why: 'left out of the round\'s settlement: still in its re-run window' });
