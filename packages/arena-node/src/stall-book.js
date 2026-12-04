@@ -47,7 +47,19 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     CREATE TABLE IF NOT EXISTS stall_notes (round_id BLOB NOT NULL, stage INTEGER NOT NULL, signer TEXT NOT NULL, close_ms INTEGER NOT NULL, bytes BLOB NOT NULL,
       PRIMARY KEY (round_id, stage, signer));
     CREATE TABLE IF NOT EXISTS stall_noted (round_id BLOB NOT NULL, stage INTEGER NOT NULL, PRIMARY KEY (round_id, stage));
+    CREATE TABLE IF NOT EXISTS hosting_probes (round_id BLOB NOT NULL, node TEXT NOT NULL, tries INTEGER NOT NULL, misses INTEGER NOT NULL, last_ms INTEGER NOT NULL,
+      PRIMARY KEY (round_id, node));
   `);
+  // THE HOSTING PROBES (§25B.6 last bullet, kanban #4407): what this seat saw when it probed its round's hoster ranks 1-3 in the entry window
+  // (server.js lookAtHosters). A rank that missed at least HOSTING_MISS_OF of at least HOSTING_MISS_OF probes is listed in this seat's HOSTING note
+  const HOSTING_MISS_OF = 2;
+  const probed = (rid, node, answered, atMs) => db.prepare(`INSERT INTO hosting_probes (round_id, node, tries, misses, last_ms) VALUES (?, ?, 1, ?, ?)
+    ON CONFLICT (round_id, node) DO UPDATE SET tries = tries + 1, misses = misses + excluded.misses, last_ms = excluded.last_ms`).run(rid, String(node).toLowerCase(), answered ? 0 : 1, Number(atMs));
+  const probesOf = (rid, node) => db.prepare('SELECT tries, misses, last_ms FROM hosting_probes WHERE round_id = ? AND node = ?').get(rid, String(node).toLowerCase()) || null;
+  function hostingSilent(rid) {
+    const out = db.prepare('SELECT node FROM hosting_probes WHERE round_id = ? AND tries >= ? AND misses >= ?').all(rid, HOSTING_MISS_OF, HOSTING_MISS_OF).map((r) => r.node).filter((k) => k !== me());
+    return out.length ? out.sort() : null;
+  }
   const me = () => toHex(round.pubkey);
   let lastTick = null;
   const contractOfStall = (rid) => { const row = round.get(rid); if (!row) return null; try { return decodeRoundContract(new Uint8Array(row.contract)); } catch { return null; } };
@@ -125,7 +137,9 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const entriesDueMs = win.ownFinalAfterMs + NO_QUORUM_FINAL_GRACE_MS;
     const due = [[STALL_STAGE.RESULT, BigInt(nowMs) >= win.ownFinalAfterMs && upAt(win.ownFinalAfterMs), () => resultSilent(rid, seats, win.rerunDeadlineMs)],
       [STALL_STAGE.FINAL, BigInt(nowMs) >= entriesDueMs && upAt(entriesDueMs), () => finalSilent(rid, c, seats), true],
-      [STALL_STAGE.SETTLEMENT, settlementNotesCount(c, settlementPointOf) && BigInt(nowMs) >= win.finalAfterMs + STALL_SETTLEMENT_WAIT_MS, () => settlementSilent(rid)]];
+      [STALL_STAGE.SETTLEMENT, settlementNotesCount(c, settlementPointOf) && BigInt(nowMs) >= win.finalAfterMs + STALL_SETTLEMENT_WAIT_MS, () => settlementSilent(rid)],
+      // HOSTING (kanban #4407): once the entry window has closed, the ranks 1-3 this seat probed that did not answer; rounds of 41 only; once
+      [STALL_STAGE.HOSTING, Number(c.protocolVersion) >= 41 && BigInt(nowMs) >= BigInt(c.entryCloseMs) + 60000n, () => hostingSilent(rid), true]];
     for (const [stage, now, listOf, once = false] of due) {
       if (!now || db.prepare('SELECT 1 FROM stall_noted WHERE round_id = ? AND stage = ?').get(rid, stage)) continue;
       const silent = listOf();
@@ -150,7 +164,8 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
     const made = [];
     const rows = db.prepare(`SELECT DISTINCT round_id FROM no_quorum WHERE outcome = 'VOID' AND decided_ms > ?
       UNION SELECT DISTINCT round_id FROM settle_passes WHERE made_ms > ?
-      UNION SELECT DISTINCT round_id FROM final_sigs WHERE seen_ms > ?`).all(since, since, Number(now - STALL_FINAL_LOOK_MS));
+      UNION SELECT DISTINCT round_id FROM final_sigs WHERE seen_ms > ?
+      UNION SELECT DISTINCT round_id FROM hosting_probes WHERE last_ms > ?`).all(since, since, Number(now - STALL_FINAL_LOOK_MS), since);
     for (const r of rows) {
       const rid = new Uint8Array(r.round_id), c = contractOfStall(rid);
       if (!c || !stallsOut(c)) continue;
@@ -266,5 +281,32 @@ export function stallBook({ round, presence, verify, sign, log = () => {}, seatR
       certOf: (ridHex, role) => { const h = claim.certs && claim.certs[`${ridHex}:${role}`]; return h ? fromHex(h) : presence.heldCert(fromHex(ridHex), role); } });
   }
 
-  return { take, tick, noteRound, answer, roundsIn, forPosting, check, resultSilent, settlementSilent, notesIn };
+  /** The round a miss names as this seat reads it (hosting-standing.js hostingMissStands roundOf): its seats and the test day its entry window closed in. */
+  function missRoundOf(ridHex, dayMs = 86400000) {
+    let rid; try { rid = fromHex(String(ridHex)); } catch { return null; }
+    const c = contractOfStall(rid);
+    if (!c) return null;
+    return { seats: round.signerNodes(rid).map((k) => toHex(k)), day: Math.floor(Number(c.entryCloseMs) / dayMs) };
+  }
+  /** THE MISSES OF A TEST DAY (kanban #4407): each node named by HOSTING_MISS_QUORUM HOSTING notes of one round whose entry window closed that day. */
+  function missesOfDay(day, dayMs = 86400000) {
+    const byRound = new Map();
+    for (const r of db.prepare('SELECT round_id, bytes FROM stall_notes WHERE stage = ?').all(STALL_STAGE.HOSTING)) {
+      const h = toHex(new Uint8Array(r.round_id)); (byRound.get(h) || byRound.set(h, []).get(h)).push(new Uint8Array(r.bytes));
+    }
+    const out = [], named = new Set();
+    for (const [rh, list] of byRound) {
+      const ro = missRoundOf(rh, dayMs);
+      if (!ro || ro.day !== day) continue;
+      const seats = new Set(ro.seats), byNode = new Map();
+      for (const bytes of list) {
+        const v = verifyStallNote(bytes, { verify });
+        if (!v.ok || !seats.has(v.note.signer)) continue;
+        for (const k of v.note.silent) if (k !== v.note.signer) (byNode.get(k) || byNode.set(k, new Map()).get(k)).set(v.note.signer, toHex(bytes));
+      }
+      for (const [node, by] of byNode) if (by.size >= 5 && !named.has(node)) { named.add(node); out.push({ node, round: rh, notes: [...by.values()].slice(0, 5) }); }
+    }
+    return out;
+  }
+  return { take, tick, noteRound, answer, roundsIn, forPosting, check, resultSilent, settlementSilent, notesIn, probed, probesOf, hostingSilent, missRoundOf, missesOfDay };
 }

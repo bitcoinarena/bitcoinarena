@@ -27,6 +27,7 @@ import { taggedHash, bytesToBigInt, toHex, fromHex } from './hash.js';
 import { TAG, TYPE_HOSTING_ATTEST, PROTOCOL_VERSION, speaksVersion, HOSTING_VERSION } from './constants.js';
 import { parseTransaction, commitmentsOf, OP_RETURN } from './tx.js';
 import { HOSTING_PROBERS, HOSTING_PASSES } from './hosting.js';
+import { verifyStallNote, STALL_STAGE, HOSTING_MISS_QUORUM } from './stall.js';
 
 export { HOSTING_VERSION, HOSTING_PROBERS, HOSTING_PASSES };
 /** The test's day: 86,400,000 ms everywhere (a regtest devnet passes its own). */
@@ -232,6 +233,41 @@ export function governingHostingRoot(view, censusHeight, { censusDay = null, sta
   return best;
 }
 
+// ---- A HOSTER THAT FAILS IN A ROUND (§25B.6 last bullet, kanban #4407, ruling 12701 (7) on #4392) ----
+/** The ranks each seat probes during a round's entry window: 1 to 3. */
+export const HOSTING_MISS_RANKS = 3;
+/** A node's hoster rank key at a round: taggedHash("ARENA/v1/Hoster", round_id || node_pubkey) - the login page's own (arena-client handoff.js handoffRankKey). */
+export function hosterRankKey(roundId, node) {
+  const m = new Uint8Array(64); m.set(fromHex(hx(roundId)), 0); m.set(fromHex(hx(node)), 32);
+  return toHex(taggedHash('ARENA/v1/Hoster', m));
+}
+/** The round's hosters in rank order (hex keys, each once), rank 1 first. */
+export function hosterOrder(roundId, nodes) {
+  return [...new Set((nodes || []).map(hx))].map((k) => [hosterRankKey(roundId, k), k]).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((x) => x[1]);
+}
+/**
+ * DOES A MISS STAND: `m` { round (hex), notes: [hex] } names `node` by HOSTING_MISS_QUORUM HOSTING notes of that round from distinct seats of it,
+ * none the node itself. `roundOf(roundHex)` -> { seats: [hex], day } (the checker's own reading of the round: its game seats and the test day its
+ * entry window closed in) or null. -> { ok, day } or { ok: false, why }.
+ */
+export function hostingMissStands(node, m, { roundOf, verify }) {
+  const s = hx(node);
+  if (!m || !/^[0-9a-f]{64}$/.test(String(m.round)) || !Array.isArray(m.notes)) return { ok: false, why: 'a miss names a round and its notes' };
+  const r = roundOf ? roundOf(m.round) : null;
+  if (!r || !Array.isArray(r.seats)) return { ok: false, why: `this checker does not hold round ${String(m.round).slice(0, 16)} the miss names` };
+  const seats = new Set(r.seats.map(hx)), by = new Set();
+  for (const h of m.notes) {
+    let bytes; try { bytes = fromHex(String(h)); } catch { return { ok: false, why: 'a miss note is not hex' }; }
+    const v = verifyStallNote(bytes, { verify });
+    if (!v.ok) return { ok: false, why: `a miss note: ${v.why}` };
+    const n = v.note;
+    if (n.stage !== STALL_STAGE.HOSTING || n.roundId !== m.round || !n.silent.includes(s)) return { ok: false, why: `a miss note does not name ${s.slice(0, 16)} as a missed hoster of round ${m.round.slice(0, 16)}` };
+    if (n.signer !== s && seats.has(n.signer)) by.add(n.signer);
+  }
+  if (by.size < HOSTING_MISS_QUORUM) return { ok: false, why: `${by.size} seats of round ${m.round.slice(0, 16)} name ${s.slice(0, 16)} as missed; it takes ${HOSTING_MISS_QUORUM}` };
+  return { ok: true, day: r.day };
+}
+
 // ---- THE BUNDLE A ROOT STANDS ON ----
 /**
  * WHAT A DUTY NODE POSTS FOR DAY `day`: from the anchor census `entries` (the subjects: read at 41 without the hosting filter, so a node without
@@ -239,7 +275,10 @@ export function governingHostingRoot(view, censusHeight, { censusDay = null, sta
  * `held`: [{ attest, hex }]), the nodes without standing and, for each node with it, HOSTING_PASSES passing attests. -> { day, anchor, root (hex),
  * noStanding: [hex], proofs: { node hex: [attest hex] } }
  */
-export function buildHostingBundle({ networkId, day, anchor, entries, proberEntries = entries, held }) {
+export function buildHostingBundle({ networkId, day, anchor, entries, proberEntries = entries, held, misses = [] }) {
+  // A MISS IN A ROUND OF THE DAY (kanban #4407): `misses` [{ node, round, notes: [hex] }] that stand (hostingMissStands), each of a round whose entry
+  // window closed in `day`: the node has no standing that day whatever its tests say, and the bundle carries the miss that proves it
+  const missed = new Map(); for (const m of misses || []) if (m && m.node && !missed.has(hx(m.node))) missed.set(hx(m.node), { round: hx(m.round), notes: [...m.notes] });
   const subjects = hostingSubjectsOf(entries);
   const byNode = new Map();
   for (const x of held || []) if (x && x.attest && x.attest.day === day) (byNode.get(x.attest.node) || byNode.set(x.attest.node, []).get(x.attest.node)).push(x);
@@ -248,13 +287,16 @@ export function buildHostingBundle({ networkId, day, anchor, entries, proberEntr
     const probers = drawHostingProbers({ networkId, day, subject: s, entries: proberEntries });
     const mine = byNode.get(s) || [];
     const st = hostingStandingOf({ subject: s, day, attests: mine.map((x) => x.attest), probers });
-    if (!st.standing) { noStanding.push(s); continue; }
+    if (!st.standing || missed.has(s)) { noStanding.push(s); continue; }
     const want = new Set(st.passes.slice(0, HOSTING_PASSES));
     const pick = new Map();
     for (const x of mine) if (want.has(x.attest.prober) && x.attest.passed && (!pick.has(x.attest.prober) || BigInt(x.attest.at) > BigInt(pick.get(x.attest.prober).attest.at))) pick.set(x.attest.prober, x);
     proofs[s] = [...pick.values()].sort((a, b) => (a.attest.prober < b.attest.prober ? -1 : 1)).map((x) => x.hex);
   }
-  return { day, anchor, root: toHex(hostingRoot({ day, anchor, noStanding })), noStanding, proofs };
+  const out = { day, anchor, root: toHex(hostingRoot({ day, anchor, noStanding })), noStanding, proofs };
+  const ms = {}; for (const k of noStanding) if (missed.has(k)) ms[k] = missed.get(k);
+  if (Object.keys(ms).length) out.misses = ms;
+  return out;
 }
 
 /**
@@ -264,7 +306,7 @@ export function buildHostingBundle({ networkId, day, anchor, entries, proberEntr
  * nodes without a proof; every proof is HOSTING_PASSES passing attests of that day, for that node, by distinct probers drawn for it.
  * { ok, standing: Set(hex), noStanding: Set(hex) } or { ok: false, why, node? }.
  */
-export function checkHostingBundle(b, { networkId, root, entries, proberEntries = entries, verify, seen = null }) {
+export function checkHostingBundle(b, { networkId, root, entries, proberEntries = entries, verify, seen = null, missRoundOf = null }) {
   if (!b || !dayOk(b.day) || !Number.isInteger(b.anchor) || !Array.isArray(b.noStanding) || !b.proofs || typeof b.proofs !== 'object')
     return { ok: false, why: 'not a hosting bundle: { day, anchor, noStanding, proofs }' };
   const listed = b.noStanding.map(hx);
@@ -275,7 +317,12 @@ export function checkHostingBundle(b, { networkId, root, entries, proberEntries 
   const standing = new Set();
   for (const s of subjects) {
     if (out.has(s)) {
-      if (seen && Number(seen(s)) >= HOSTING_PASSES) return { ok: false, node: s, why: `the root names ${s.slice(0, 16)} without standing, and this seat holds ${HOSTING_PASSES} passing tests of it for that day` };
+      if (seen && Number(seen(s)) >= HOSTING_PASSES) {
+        // ITS PASSES DO NOT KEEP A NODE THAT MISSED IN A ROUND OF THE DAY (kanban #4407): the bundle's miss must stand here, of a round of that day
+        const m = b.misses && b.misses[s] ? hostingMissStands(s, b.misses[s], { roundOf: missRoundOf, verify }) : null;
+        if (!(m && m.ok && m.day === b.day)) return { ok: false, node: s, why: `the root names ${s.slice(0, 16)} without standing, and this seat holds ${HOSTING_PASSES} passing tests of it for that day`
+          + (m && !m.ok ? ` (its miss: ${m.why})` : m && m.ok ? ` (its miss is of day ${m.day}, not ${b.day})` : '') };
+      }
       continue;
     }
     const proof = b.proofs[s];
