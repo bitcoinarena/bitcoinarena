@@ -155,6 +155,8 @@ export function openStore(path = ':memory:') {
     -- The bytes are kept whole. The node cannot recompute a state hash -
     -- nothing in this package imports the core - so what it serves has to be
     -- what it was given, byte for byte.
+    -- kanban #4275: the marks this seat refused for lag (behind the round clock) while the round was open - never taken after the close
+    CREATE TABLE IF NOT EXISTS lag_refused_marks (checkpoint_id BLOB PRIMARY KEY, round_id BLOB NOT NULL, refused_ms INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS checkpoints (
       round_id      BLOB NOT NULL,
       entry_id      BLOB NOT NULL REFERENCES entries(entry_id),
