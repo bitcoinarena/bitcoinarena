@@ -313,7 +313,7 @@ import { readReserve, guardianDialAt } from './federation-reserve.js';
 // kanban #3133: a peer name is checked where it resolves
 import { setDialLocalOk } from './dial-guard.js';
 import { thresholdOf as thresholdOfFederation, recordStatusName } from '../../arena-protocol/src/federation-record.js';
-import { Roster, endpointsOf, NO_CHAIN_VIEW_WHY, findSeriesPublication as findSeriesPublicationIndexed } from './roster.js';
+import { Roster, endpointsOf, endpointKeysOf, NO_CHAIN_VIEW_WHY, findSeriesPublication as findSeriesPublicationIndexed } from './roster.js';
 import { createSeriesPull, PULL_EVERY_MS } from './series-pull.js';
 import { requiresEntryProof, entryProofHolds, entryProofFromHeader, ENTRY_PROOF_HEADER } from '../../arena-protocol/src/entry-proof.js';
 import { createEntryRelay, RELAY_HEADER, lookAtMembers, seatView, LOCKS_MAX_BYTES } from './entry-relay.js';
@@ -5796,7 +5796,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (dkg.signerNodeFor(signerNodes).ok) return;
     const peersOf = () => {
       const found = new Set();
-      for (const role of ['settlement', 'game']) for (const u of committeePeers(rid, role).peers) found.add(u);   // kept at seating when the roster cannot say (kanban #735)
+      for (const role of ['settlement', 'game']) {
+        for (const u of committeePeers(rid, role).peers) found.add(u);   // kept at seating when the roster cannot say (kanban #735)
+        // kanban #4088: which member each endpoint is, so a GET /dkg answer is kept only as that member's own deal
+        const picked = roster.committeeFor(rid, role);
+        if (picked.ok) dkg.namePeers(endpointKeysOf(picked.committee, round.pubkey, addressBook.endpointOf));
+        else { try { dkg.namePeers(round.roundPeers(rid, role).map((p) => ({ url: String(p.endpoint).replace(/^ws(s?):/, 'http$1:'), key: p.node }))); } catch { /* none kept */ } }
+      }
       return [...found];
     };
     claimKeyRuns.add(key);
