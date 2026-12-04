@@ -2038,6 +2038,7 @@ export function ledgerRows(storage, federationId) {
 }
 function ledgerRowsKept(storage, federationId) {
   if (!storage) return [];
+  const fed = fedHexOf(federationId);
   const base = ledgerKey(federationId);
   let rows = [];
   try { const raw = storage.getItem(base); const l = raw ? JSON.parse(raw) : []; rows = Array.isArray(l) ? l : []; } catch { rows = []; }
@@ -2047,7 +2048,39 @@ function ledgerRowsKept(storage, federationId) {
     try { const l = JSON.parse(storage.getItem(k)); for (const r of Array.isArray(l) ? l : [l]) if (r) own.push({ k, r }); } catch { /* that row unreadable */ }
   }
   own.sort((a, b) => (Number(a.r.atMs) || 0) - (Number(b.r.atMs) || 0) || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
-  return [...rows, ...own.map((x) => x.r)];
+  const all = [...rows, ...own.map((x) => x.r)];
+  if (!fed || !all.some((r) => r && r.kind === 'stake' && r.read === true && r.round)) return all;
+  // kanban #3717: hide any earlier `read: true` stake row copied into this federation by an older page when the lock belongs
+  // to another federation (named on the saved lock, or already recorded as a non-read stake row in another federation's ledger)
+  const otherStakes = new Set();
+  const otherRounds = new Set();
+  for (const k of storageKeys(storage)) {
+    if (!k.startsWith(LEDGER_PREFIX) || k.startsWith(LEDGER_READ_PREFIX)) continue;
+    const kFed = ledgerFedOfKey(k);
+    if (!kFed || kFed === fed) continue;
+    let l; try { l = JSON.parse(storage.getItem(k)); } catch { continue; }
+    for (const r of Array.isArray(l) ? l : [l]) {
+      if (r && r.kind === 'stake' && !r.read && r.round) {
+        const rr = String(r.round).toLowerCase();
+        if (r.player) otherStakes.add(`${rr}.${String(r.player).toLowerCase()}`);
+        else otherRounds.add(rr);
+      }
+    }
+  }
+  return all.filter((r) => {
+    if (!(r && r.kind === 'stake' && r.read === true && r.round)) return true;
+    const rr = String(r.round).toLowerCase();
+    const pp = r.player ? String(r.player).toLowerCase() : '';
+    if (otherRounds.has(rr) || (pp && otherStakes.has(`${rr}.${pp}`))) return false;
+    if (pp) {
+      try {
+        const j = JSON.parse(storage.getItem(`arena.lock.saved.${rr}.${pp}`) || 'null');
+        const lockFed = j && j.federationId ? fedHexOf(j.federationId) : '';
+        if (lockFed && lockFed !== fed) return false;
+      } catch { /* unreadable saved lock */ }
+    }
+    return true;
+  });
 }
 /**
  * WHAT THE WALLET HISTORY DRAWS (2026-10-04 15:45: "One line: Stake round xxx -100 sat. The 100 is the
@@ -2100,21 +2133,60 @@ const lockTotalMsat = (j) => BigInt(j.fields && j.fields.amountMsat ? j.fields.a
   + BigInt(j.feeLock && j.feeLock.fields && j.feeLock.fields.amountMsat ? j.feeLock.fields.amountMsat : 0);
 /**
  * THE STAKES THIS TAB KEPT BEFORE THE HISTORY EXISTED, READ ONCE (per federation): every arena.lock.saved.<round>.<player>
- * without a stake row becomes one, its time unknown (null). A saved lock does not name its federation; the tab's paying
- * rounds are of the one federation it deposits into, which is the one asked for here.
+ * without a stake row becomes one, its time unknown (null). A saved lock that names its federation is read only into that
+ * federation; a legacy saved lock without one is skipped when any federation's ledger already holds a stake row for that
+ * round and player (kanban #3717).
  */
 export function ledgerReadSavedStakes(storage, federationId) {
-  if (!storage || !fedHexOf(federationId)) return 0;
-  const flag = `${LEDGER_READ_PREFIX}${fedHexOf(federationId)}`;
+  const fed = fedHexOf(federationId);
+  if (!storage || !fed) return 0;
+  const flag = `${LEDGER_READ_PREFIX}${fed}`;
   try { if (storage.getItem(flag)) return 0; } catch { return 0; }
-  const rows = ledgerRows(storage, federationId);
+  const ownSeen = new Set();
+  const ownRounds = new Set();
+  const anySeen = new Set();
+  const anyRounds = new Set();
+  const note = (r, isOwn) => {
+    if (!(r && r.kind === 'stake' && r.round)) return;
+    const rr = String(r.round).toLowerCase();
+    if (r.player) {
+      const tag = `${rr}.${String(r.player).toLowerCase()}`;
+      anySeen.add(tag);
+      if (isOwn) ownSeen.add(tag);
+    } else {
+      anyRounds.add(rr);
+      if (isOwn) ownRounds.add(rr);
+    }
+  };
+  for (const r of ledgerRows(storage, federationId)) note(r, true);
+  const base = ledgerKey(federationId);
+  for (const k of storageKeys(storage)) {
+    if (!k.startsWith(LEDGER_PREFIX) || k.startsWith(LEDGER_READ_PREFIX)) continue;
+    const kFed = ledgerFedOfKey(k);
+    const isOwn = kFed === fed || k === base || k.startsWith(`${base}.`);
+    let l; try { l = JSON.parse(storage.getItem(k)); } catch { continue; }
+    for (const r of Array.isArray(l) ? l : [l]) note(r, isOwn);
+  }
   let added = 0;
   for (const k of storageKeys(storage)) {
     const m = /^arena\.lock\.saved\.([0-9a-f]{64})\.([0-9a-f]{16})$/.exec(k);
-    if (!m || rows.some((r) => r.kind === 'stake' && r.round === m[1] && r.player === m[2])) continue;
+    if (!m) continue;
     let j; try { j = JSON.parse(storage.getItem(k)); } catch { continue; }
+    if (!j || typeof j !== 'object') continue;
+    const lockFed = j.federationId ? fedHexOf(j.federationId) : '';
+    const tag = `${m[1]}.${m[2]}`;
+    if (lockFed) {
+      if (lockFed !== fed) continue;
+      if (ownSeen.has(tag) || ownRounds.has(m[1])) continue;
+    } else {
+      if (anySeen.has(tag) || anyRounds.has(m[1])) continue;
+    }
     // EACH ITS OWN ROW (kanban #1179), keyed by its round and player: two tabs reading at once write one
-    if (ledgerAppend(storage, federationId, { atMs: null, kind: 'stake', round: m[1], player: m[2], entry: j.committedTo || null, msat: String(lockTotalMsat(j)), read: true }, `read-${m[1]}-${m[2]}`)) added++;
+    if (ledgerAppend(storage, federationId, { atMs: null, kind: 'stake', round: m[1], player: m[2], entry: j.committedTo || null, msat: String(lockTotalMsat(j)), read: true }, `read-${m[1]}-${m[2]}`)) {
+      ownSeen.add(tag);
+      anySeen.add(tag);
+      added++;
+    }
   }
   try { storage.setItem(flag, String(Date.now())); } catch { return 0; }
   return added;
@@ -2315,8 +2387,10 @@ export function saveLock(storage, { roundId, playerPubkey, stake, lock, federati
   // a new lock takes the place of none or of a refused one; a kept lock is never written over by another
   lockRecordStep(was === 'none' || was === 'refused' ? 'intent' : was, state);
   // THE RECORD FIRST, WITH ROOM (kanban #1162: a raw write the browser refused lost a lock already made); the history after it
+  const fed = fedHexOf(federationId);
   putRoomy(storage, savedLockKey(roundId, playerPubkey), JSON.stringify({
     v: 2, state, stateMs: Date.now(),
+    ...(fed ? { federationId: fed } : {}),
     preimage: toHex(stake.preimage), body: toHex(stake.body),
     outpoint: { txid: toHex(lock.outpoint.txid), outIdx: String(lock.outpoint.outIdx) },
     fields: lockFieldsToJson(lock.fields), committedTo: null, entry: null,
