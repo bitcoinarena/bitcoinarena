@@ -4795,6 +4795,18 @@ export class Round {
     return r ? { txid: r.txid, claims: JSON.parse(r.claims), payouts: Number(r.payouts) } : null;
   }
 
+  /** A loser's lock left out of its round's settlement, with why (kanban #4323, ruling #4360 C): kept once. */
+  putLockUnopened(roundIdBytes, pubkeyBytes, why) {
+    this.db.prepare('INSERT OR IGNORE INTO lock_unopened (round_id, pubkey, why) VALUES (?, ?, ?)')
+      .run(Buffer.from(roundIdBytes), Buffer.from(pubkeyBytes), String(why).slice(0, 500));
+  }
+
+  /** The locks left out of a round's settlement: Map player key hex -> why. */
+  lockUnopened(roundIdBytes) {
+    const rows = this.db.prepare('SELECT pubkey, why FROM lock_unopened WHERE round_id = ?').all(Buffer.from(roundIdBytes));
+    return new Map(rows.map((r) => [Buffer.from(r.pubkey).toString('hex'), r.why]));
+  }
+
   /** What the round's settlement paid each winner, in the table's order (slice C3b-1): [{ pubkey, msat }] or null. */
   putLockSettlementShares(roundIdBytes, shares) {
     this.db.prepare('INSERT OR REPLACE INTO lock_settlement_shares (round_id, shares) VALUES (?, ?)')

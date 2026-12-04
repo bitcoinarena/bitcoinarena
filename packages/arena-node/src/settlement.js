@@ -228,6 +228,8 @@ function planSummary(txid, p) {
     pooled: (p.unpaid || []).filter((u) => !/fee share/.test(u.why)).map((u) => ({ pk: toHex(u.pubkey), owedMsat: String(u.owedMsat), why: u.why })),
     feePoolMsat: String(p.feePoolMsat || 0n), feeInputFeesMsat: String(p.feeInputFeesMsat || 0n), feePaidMsat: String(p.feePaidMsat || 0n),
     feeHole: p.feeHole ? p.feeHole.why : null,
+    // THE LOCKS LEFT OUT (kanban #4323, ruling #4360 C): a loser whose P could not be opened - its lock expires back to it
+    ...(p.unopened ? { unopened: p.unopened.map((u) => ({ pk: toHex(u.pubkey), msat: String(u.amountMsat), why: u.why })) } : {}),
   };
 }
 
@@ -510,7 +512,11 @@ export class LockSettlement {
       if (c.kind === 'fee') { claims.push(c); continue; }
       const entryId = got.lockEntry.get(toHex(c.pubkey));
       const opened = await this.stakeSecrets.open({ roundId: roundIdBytes, entryId, needed: receiptsNeeded(got.contract.settlementSlots) });
-      if (!opened.ok) return refuse(`a loser's P could not be opened: ${opened.why}`);
+      if (!opened.ok) {
+        // ONE LOSER NEVER FREEZES A ROUND (kanban #4323, ruling #4360 C): a lock whose gathered shares do not open it is left out and the round planned again
+        if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.fedMessage(roundIdBytes, fid);
+        return refuse(`a loser's P could not be opened: ${opened.why}`);
+      }
       claims.push({ ...c, preimage: opened.preimage });
     }
     const port = await this.portForFederation(fid);
@@ -1270,7 +1276,13 @@ export class LockSettlement {
       if (c.kind === 'fee') { claims.push(c); continue; }
       const entryId = lockEntry.get(toHex(c.pubkey));
       const opened = await this.stakeSecrets.open({ roundId: roundIdBytes, entryId, needed: receiptsNeeded(contract.settlementSlots) });
-      if (!opened.ok) return refuse(`a loser's P could not be opened: ${opened.why}`);
+      if (!opened.ok) {
+        // ONE LOSER NEVER FREEZES A ROUND (kanban #4323, ruling #4360 C): shares gathered that do not open the stake are the same at every
+        // seat (opened.definitive) - that lock is left out, expires back to its player, and the round is planned again without it. Too few
+        // shares is not definitive (a seat down for a while): the round waits for them, as before.
+        if (opened.definitive && this.#leaveOut(roundIdBytes, c.pubkey, opened.why)) return this.message(roundIdBytes);
+        return refuse(`a loser's P could not be opened: ${opened.why}`);
+      }
       const lock = locks.get(toHex(c.pubkey));
       if (lock.fields.paymentImage.kind === 'point') {
         const point = this.curve.pointFromScalar(scalarFrom32(opened.preimage) % FIELD);
@@ -1351,6 +1363,33 @@ export class LockSettlement {
     return filled;
   }
 
+  #unopened = new Map();   // round id hex -> Map(player key hex -> why): the losers' locks left out of its settlement (kanban #4323)
+
+  /** The losers' locks left out of a round's settlement (ruling #4360 C): this process's, else the store's. */
+  #unopenedOf(roundIdBytes) {
+    const key = toHex(roundIdBytes);
+    let m = this.#unopened.get(key);
+    if (!m) {
+      try { m = typeof this.round.lockUnopened === 'function' ? this.round.lockUnopened(roundIdBytes) : new Map(); } catch { m = new Map(); }
+      this.#unopened.set(key, m);
+      if (this.#unopened.size > 4096) this.#unopened.delete(this.#unopened.keys().next().value);
+    }
+    return m;
+  }
+
+  /** Leave one loser's lock out of its round's settlement: true when it was not left out before (the plan is then built again). */
+  #leaveOut(roundIdBytes, pubkey, why) {
+    const m = this.#unopenedOf(roundIdBytes);
+    const pk = toHex(pubkey);
+    if (m.has(pk)) return false;
+    m.set(pk, String(why));
+    try { if (typeof this.round.putLockUnopened === 'function') this.round.putLockUnopened(roundIdBytes, pubkey, why); } catch { /* kept in memory */ }
+    const rid = toHex(roundIdBytes);
+    for (const k of [...this.built.keys()]) if (k === rid || k.startsWith(`${rid}:fed:`)) this.built.delete(k);   // every part built on the old plan
+    this.byPlan.delete(rid);
+    return true;
+  }
+
   async planOf(roundIdBytes, { withSends = false, fallback = false } = {}) {
     const key = toHex(roundIdBytes);
     const row = this.round.get(roundIdBytes);
@@ -1375,6 +1414,7 @@ export class LockSettlement {
 
     const onRecord = this.entriesOnRecord(roundIdBytes, contract, { fallback: !!fallback });
     if (!onRecord.ok) return onRecord;
+    const unopened = this.#unopenedOf(roundIdBytes);   // the losers' locks left out (kanban #4323, ruling #4360 C)
     // THE GAME'S PAYOUT RULE: §18A's curve or its manifest's top split - the table every seat settles by
     const rule = payoutRuleOfRound(contract, this.round.plugins);
     if (!rule.ok) return refuse(`no lock is claimed: ${rule.why}`);
@@ -1443,7 +1483,7 @@ export class LockSettlement {
       const got = federationPlans({ roundId: roundIdBytes, entries: on.entries, minScore: contract.minScore, payoutShares, locks, feeLocks,
         signerNodes: sn && audited ? { ...sn, auditReserveKey: RESERVE_LATER_PK } : sn, contract, donationSet: ds && ds.ok ? ds.set : null,
         // kanban #2993 (audit settle r2-1): the fee set in force, as the one-federation path has it (else websites got the 10 % default)
-        ...this.roundFees(contract), ...(gf.gifts ? { gifts: gf.gifts } : {}) },
+        ...this.roundFees(contract), ...(gf.gifts ? { gifts: gf.gifts } : {}), ...(unopened.size ? { unopened } : {}) },
         { ...fed, reserveKeyOf: (fid) => reserveKeys.get(fid) || null });
       if (!got.ok) return refuse(`no lock is claimed: ${got.why}`);
       return { ok: true, anyFed: true, plan: got.plan, split: got.split, base: { plan: got.plan, entryOf: lockEntry }, contract, claimPk, held, locks, lockEntry,
@@ -1461,7 +1501,8 @@ export class LockSettlement {
     if (!sn.ok) return refuse(sn.why);
     const args = { roundId: roundIdBytes, entries: on.entries, minScore: contract.minScore, payoutShares, locks, fees,
       feeLocks, signerNodes: sn.signerNodes, contract, addressed,
-      donationSet: ds && ds.ok ? ds.set : null, ...this.roundFees(contract), ...(fb ? { fallback: fb } : {}), ...(gf.gifts ? { gifts: gf.gifts } : {}) };
+      donationSet: ds && ds.ok ? ds.set : null, ...this.roundFees(contract), ...(fb ? { fallback: fb } : {}), ...(gf.gifts ? { gifts: gf.gifts } : {}),
+      ...(unopened.size ? { unopened } : {}) };
     let plan = lockSettlement(args);
     if (!plan.ok) return refuse(`no lock is claimed: ${plan.why}`);
     if (plan.nothing) return refuse(`no lock is claimed: ${plan.why}`, 409, plan.noFill ? REFUSAL.NOTHING_CLAIMED : null);
