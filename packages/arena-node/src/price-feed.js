@@ -1015,7 +1015,15 @@ export class PriceFeed {
     // reading came in here during the exchange (from any seat's answer, a POST /price-reading, or a peer result's counted readings), the whole
     // committee is asked again: the last exchange's answers, results included, are all taken after the last reading this seat counts. Each
     // key adds at most two readings an end (a third is never kept), so this ends after at most 4 x committee + 1 exchanges.
-    if (!(this.now() - (this.endsAsked.get(rh) ?? -Infinity) < ASK_RESULTS_EVERY_MS)) {
+    // ONE EXCHANGE AT A TIME, AND A SECOND CALL WAITS FOR IT (kanban #4273, audit #4138; a bypass of #2077): endsAsked is set before the
+    // exchange awaits its answers, so a second GET /round-result while one seat held its own answer open skipped the exchange and signed at
+    // once on the results taken before the others signed - the honest seats split 4/2. A call that finds the round's exchange running waits
+    // for it, then signs on what it took (the legacy path shares its running ask the same way, #2395)
+    if (!this.endsRunning) this.endsRunning = new Map();
+    const runningExchange = this.endsRunning.get(rh);
+    if (runningExchange) { try { await runningExchange; } catch { /* its own caller reports it */ } }
+    else if (!(this.now() - (this.endsAsked.get(rh) ?? -Infinity) < ASK_RESULTS_EVERY_MS)) {
+      const exchange = (async () => {
       if (!this.peerResults) this.peerResults = new Map();
       if (!this.endsSeq) this.endsSeq = new Map();
       for (let pass = 0; pass <= 4 * c.committee.length; pass++) {
@@ -1036,6 +1044,9 @@ export class PriceFeed {
         for (const x of m.values()) this.#peerResult(x, rid, rh, c, endTick, kClose);   // takes their counted readings here too
         if ((this.endsSeq.get(rh) || 0) === before) break;
       }
+      })();
+      this.endsRunning.set(rh, exchange);
+      try { await exchange; } finally { if (this.endsRunning.get(rh) === exchange) this.endsRunning.delete(rh); }
     }
     const me = toHex(this.round.identity.pubkey || this.round.pubkey);
     // each checked first: its readings are taken here as they verify, so what fits is judged against everything held
