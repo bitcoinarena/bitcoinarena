@@ -35,6 +35,14 @@ export const LIBS = Object.freeze([
   ['curve', 'tools/hosted-games/lib/arena-curve.js', 'd8832a9024b75d11e24016d15629b8b4f344977cabc9829a9ee51a24aaab3f61'],
   ['client', 'tools/hosted-games/lib/arena-client.js', '74049eb0a8c990cd1ce7486791fceb17d7e8f34b64583913af1ef0f8d6ccf9e0'],
   ['hosted', 'tools/hosted-games/hosted.js', null]]);
+/**
+ * UP OR DOWN'S OWN NEWER LIBRARY (kanban #4414, #4410 ruling 12921 point 3): its 2.0 manifest names its market's kind (book) in the duty
+ * template, which the library above (before #4410) misreads; its client takes the page bundle as built at 2.0 commit 83c8908b8 (arena-client.js
+ * 182b1d4e, the market kind and the Round Contract's market_kind in it), frozen here beside the old one. Rock Paper Scissors and Orange Pill
+ * Run keep theirs: their clients, manifests and game ids do not move.
+ */
+export const LIBS_BOOK = Object.freeze(LIBS.map((l) => (l[0] === 'client'
+  ? ['client', 'tools/hosted-games/lib/arena-client-182b1d4e.js', '182b1d4e4787263eb1b42bc86f8852ed85aec534ef9ff18a2b769ca1ef1e168d'] : l)));
 
 const STYLE = `:root{color-scheme:dark;--bg:#0b0e13;--panel:#141922;--line:#2a3242;--dim:#8b95a5;--btc:#f7931a;--win:#2fd38a;--loss:#ff5d5d;--draw:#9aa7ff}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:#e6edf3;font:15px/1.45 system-ui,-apple-system,sans-serif}
@@ -66,7 +74,7 @@ export const GAMES = Object.freeze({
 <section class="card"><div class="table"><div>You<b id="mine">?</b></div><div>Opponent<b id="theirs">?</b></div></div><p id="verdict" class="verdict"></p></section>
 <p id="say">Loading …</p>
 </main>` },
-  'btc-updown-15m': { title: 'Up or Down', script: 'tools/hosted-games/updown.js', body: `<main>
+  'btc-updown-15m': { title: 'Up or Down', script: 'tools/hosted-games/updown.js', libs: LIBS_BOOK, card: 4414, body: `<main>
 <header><h1>Up or Down</h1><span id="stake" class="chip">…</span></header>
 <button id="back" type="button">Back to the lobby</button>
 <p id="who">Reading the market from its nodes …</p>
@@ -137,7 +145,7 @@ header { flex-wrap: nowrap; align-items: center; } header p#who { flex: 1 1 auto
 export function scriptsOf(game, root = ROOT) {
   const g = GAMES[game];
   if (!g) throw new Error(`no hosted client for ${game}: ${Object.keys(GAMES).join(', ')}`);
-  return [...LIBS, ['game', g.script, null]].map(([key, p, pinned]) => {
+  return [...(g.libs || LIBS), ['game', g.script, null]].map(([key, p, pinned]) => {
     const bytes = readFileSync(join(root, p)), hash = sha(bytes);
     if (pinned && hash !== pinned) throw new Error(`${p} is not the frozen library (sha-256 ${hash.slice(0, 16)}, pinned ${pinned.slice(0, 16)})`);
     return { key, path: p, hash, bytes };
