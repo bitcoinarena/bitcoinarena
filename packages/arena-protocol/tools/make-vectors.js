@@ -324,7 +324,9 @@ out.tagged = {
 {
   const seed = taggedHash('BLWP/test/founding-beacon', new Uint8Array(0));
   const height = 200, nominal = 7, bondMinGuardian = 50000n;
-  const mk = (n, op, bond, capable = true) => ({ pubkey: b32(n), txid: b32(0x40 + n), vout: 0, bondSats: BigInt(bond),
+  // `operator`: the census-bound operator (kanban #3385, operator-binding.js operatorOf) - here each advert's operatorId, as if its operator
+  // key signed it; a node without it is its own operator
+  const mk = (n, op, bond, capable = true) => ({ pubkey: b32(n), txid: b32(0x40 + n), vout: 0, bondSats: BigInt(bond), operator: op,
     advert: { operatorId: op, guardianCapable: capable, guardianEndpoint: capable ? `wss://g${n}` : '', protocolVersions: n === 11 || n === 12 ? [23] : [23, 24] } });
   const entries = [[1, 50000], [2, 60000], [3, 86667], [4, 86666], [5, 200000], [6, 50000], [7, 90000], [8, 55000], [9, 50000], [10, 120000], [11, 70000], [12, 50000]]
     .map(([n, bond]) => mk(n, `op${n}`, bond));
@@ -340,14 +342,14 @@ out.tagged = {
     return { what, guardingOpen, seatedFirst: seatedFirst.map((n) => toHex(b32(n))),
       ...(rest.pressureBond ? { pressureBond: String(rest.pressureBond), atPressureBond: d.atPressureBond } : {}),
       ...(rest.candidateVersion ? { candidateVersion: rest.candidateVersion } : {}),
-      ...(extra.length ? { extra: extra.map((e) => ({ pubkey: toHex(e.pubkey), txid: toHex(e.txid), vout: e.vout, bondSats: String(e.bondSats), advert: e.advert })) } : {}),
+      ...(extra.length ? { extra: extra.map((e) => ({ pubkey: toHex(e.pubkey), txid: toHex(e.txid), vout: e.vout, bondSats: String(e.bondSats), operator: e.operator, advert: e.advert })) } : {}),
       foundingId: toHex(foundingId(seed, height, rest.pressureBond ?? null)),
       eligible: d.eligible, seatedFirstCount: d.seatedFirst, drawn: d.drawn.map(hex), alternates: d.alternates.map(hex), why: d.why };
   };
   out.founding = {
     seed: toHex(seed), height, nominal, bondMinGuardian: String(bondMinGuardian),
     plainIdAtTheTagSwitch: { height: 160000, foundingId: toHex(foundingId(seed, 160000)) },
-    entries: entries.map((e) => ({ pubkey: toHex(e.pubkey), txid: toHex(e.txid), vout: e.vout, bondSats: String(e.bondSats), advert: e.advert })),
+    entries: entries.map((e) => ({ pubkey: toHex(e.pubkey), txid: toHex(e.txid), vout: e.vout, bondSats: String(e.bondSats), operator: e.operator, advert: e.advert })),
     cases: [
       drawCase('The plain draw: bond-weighted tickets over the eligible operators, one ticket per operator.', { guardingOpen: ['busy'] }),
       drawCase('A succession: the old guardians seated first in the order given, the missing seats drawn.', { guardingOpen: ['busy'], seatedFirst: [1, 6, 9] }),

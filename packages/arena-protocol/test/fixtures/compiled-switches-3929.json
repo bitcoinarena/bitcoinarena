@@ -17,6 +17,7 @@
  "arena-protocol/src/guardian-founding.js:FOUNDING_PRESSURE_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: null, })",
  "arena-protocol/src/old-series.js:OLD_TESTNET4_SERIES_BOND_HEIGHT": "154300",
  "arena-protocol/src/place-eligibility.js:PLACE_COUNTED_FEES_FROM_MS": "Object.freeze({ regtest: null, testnet4: null, mainnet: null, bitcoin: null })",
+ "arena-protocol/src/price-front-cutover.js:PRICE_FRONT_CHECK_HEIGHT": "Object.freeze({ regtest: 0, testnet4: 166000, mainnet: 980000, })",
  "arena-protocol/src/stall.js:STALL_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, })",
  "arena-node/src/bounty-season.js:NODE_BOT_EXCLUDED_FROM_MS": "1794812798412"
 }
