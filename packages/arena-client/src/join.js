@@ -360,8 +360,10 @@ function countRandomness(nodes, reads, committee = 0) {
   // a committee behind one host can make that read a refusal, never another world
   const hostOfRead = (u) => { try { const x = new URL(String(u)); if (x.hostname) return x.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return src(u); };
   const hostVals = new Map();
-  for (const k of nodes) { const h = hostOfRead(k); if (!gone.has(src(k)) && !hostVals.has(h)) hostVals.set(h, new Map()); }
-  for (const s of said) { const m = hostVals.get(hostOfRead(s.node)); if (m) { const h = toHex(s.hash); m.set(h, (m.get(h) || 0) + 1); } }
+  // A HOST THAT NAMED NO VALUE IS NO VOTER OF THE HOST BAR (kanban #4174, audit #4138): one committee seat on its own host that answered
+  // 409 or nothing beside six seats behind one host made the bar 1 of 2 and stopped every world seed of its rounds - the #1523 effect again.
+  // Silence still never lowers the seat bar above
+  for (const s of said) { const h = hostOfRead(s.node); if (!hostVals.has(h)) hostVals.set(h, new Map()); const m = hostVals.get(h); const v = toHex(s.hash); m.set(v, (m.get(v) || 0) + 1); }
   let hostsFor = 0;
   for (const m of hostVals.values()) {
     const r = [...m].sort((a, b) => b[1] - a[1]);
