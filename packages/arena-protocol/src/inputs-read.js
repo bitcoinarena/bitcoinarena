@@ -16,15 +16,16 @@ import { sha256, toHex } from './hash.js';
 export const INPUTS_READ_HEADER = 'x-arena-inputs-read';
 export const INPUTS_READ_SKEW_MS = 5 * 60 * 1000;
 
-const hexOf = (b) => (b instanceof Uint8Array ? toHex(b) : String(b || '').toLowerCase());
+// kanban #4093: not `hexOf` - the page bundler (arena-client tools/bundle.js) concatenates modules and payout-spend.js has a top-level hexOf
+const inputsHexOf = (b) => (b instanceof Uint8Array ? toHex(b) : String(b || '').toLowerCase());
 /** What the reader signs: one round, one entry, one moment. */
-export const inputsReadDigest = (roundId, entryId, atMs) => sha256(new TextEncoder().encode(`ARENA/v1/InputsRead:${hexOf(roundId)}:${hexOf(entryId)}:${Math.floor(Number(atMs))}`));
+export const inputsReadDigest = (roundId, entryId, atMs) => sha256(new TextEncoder().encode(`ARENA/v1/InputsRead:${inputsHexOf(roundId)}:${inputsHexOf(entryId)}:${Math.floor(Number(atMs))}`));
 
 /** The header value: `sign(digest)` answers the 64-byte signature (sync or async) of `signer` (32-byte key). */
 export async function inputsReadHeader({ roundId, entryId, signer, sign, atMs = Date.now() }) {
   const at = Math.floor(Number(atMs));
   const sig = await sign(inputsReadDigest(roundId, entryId, at));
-  return `${hexOf(signer)}:${at}:${toHex(sig)}`;
+  return `${inputsHexOf(signer)}:${at}:${toHex(sig)}`;
 }
 
 /** Parses a header value: { signer (hex), atMs, signature (hex) } or null. */
