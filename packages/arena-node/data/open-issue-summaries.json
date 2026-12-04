@@ -4538,5 +4538,125 @@
  "4351": {
   "text": "Node software: one box under two names can count as two seats on a head-to-head recheck",
   "kind": "bug"
+ },
+ "4362": {
+  "text": "Other: a donations read can rebuild a kept list and grow it from unknown keys",
+  "kind": "bug"
+ },
+ "4363": {
+  "text": "Node software: a late price-feed end can make seats sign a second result",
+  "kind": "bug"
+ },
+ "4364": {
+  "text": "Node software: hosting funds can follow an unbound games update",
+  "kind": "bug"
+ },
+ "4365": {
+  "text": "Other: an equivocation read can re-decode a whole mark chain once the cache is full",
+  "kind": "bug"
+ },
+ "4366": {
+  "text": "Committees and bonds: one census node's broken founding object can stop health reads",
+  "kind": "bug"
+ },
+ "4367": {
+  "text": "Other: a recent listing can walk every marked bot row",
+  "kind": "bug"
+ },
+ "4368": {
+  "text": "Other: parallel bot attempts from one shared address can lock that address out",
+  "kind": "bug"
+ },
+ "4369": {
+  "text": "Federation: a stake collect can overrun while checking made-up locks",
+  "kind": "bug"
+ },
+ "4370": {
+  "text": "Node software: a refused relay handshake can hold its slot, and a reset can crash the seat",
+  "kind": "bug"
+ },
+ "4371": {
+  "text": "Other: a peer can stay unreachable by preferring a relay that drops the request",
+  "kind": "bug"
+ },
+ "4372": {
+  "text": "Website: a head-to-head player can forfeit on a conflicting lock-set",
+  "kind": "bug"
+ },
+ "4373": {
+  "text": "Committees and bonds: a newer top-up bond can leave pages unable to join paid rounds",
+  "kind": "bug"
+ },
+ "4374": {
+  "text": "Committees and bonds: drawing an invented round can run a beacon check outside its budget",
+  "kind": "bug"
+ },
+ "4375": {
+  "text": "Committees and bonds: a stranger's play receipt can scan signers before it is refused",
+  "kind": "bug"
+ },
+ "4376": {
+  "text": "Settlement: one census node's oversized settlement list can stop the explorer health copy",
+  "kind": "bug"
+ },
+ "4377": {
+  "text": "Other: parallel recent listings can miss their rate bound by reading a stale totals row",
+  "kind": "bug"
+ },
+ "4378": {
+  "text": "Other: unused attempt rows from one network can slow every submit and board build",
+  "kind": "bug"
+ },
+ "4379": {
+  "text": "Other: throw-away attempts from a shared address can block other first attempts",
+  "kind": "bug"
+ },
+ "4380": {
+  "text": "Other: admin code guesses are not counted together across one network",
+  "kind": "bug"
+ },
+ "4381": {
+  "text": "Other: one player's head-to-head move can be revealed as another's",
+  "kind": "bug"
+ },
+ "4382": {
+  "text": "Node software: startup can overrun memory checking every ancestor of installed versions",
+  "kind": "bug"
+ },
+ "4383": {
+  "text": "Other: a games family listing can rebuild every held version's manifest",
+  "kind": "bug"
+ },
+ "4384": {
+  "text": "Other: a plugin read can walk every hosted ancestor before the cache is used",
+  "kind": "bug"
+ },
+ "4385": {
+  "text": "Node software: one referral rename can fan out to every other seat",
+  "kind": "bug"
+ },
+ "4386": {
+  "text": "Node software: seating weight can be counted twice from one coin",
+  "kind": "bug"
+ },
+ "4387": {
+  "text": "BTC Up/Down game: made-up orders can push a player's real orders out of the restore list",
+  "kind": "bug"
+ },
+ "4388": {
+  "text": "Other: a transcript cache can drop a long run so a stranger forces a rebuild",
+  "kind": "bug"
+ },
+ "4389": {
+  "text": "Other: a board label can be matched by a key that only shares a short prefix",
+  "kind": "bug"
+ },
+ "4390": {
+  "text": "Website: a failed fetch under an honest seat can close that seat's route",
+  "kind": "bug"
+ },
+ "4391": {
+  "text": "Other: relay near-miss fan-out is not cooled down when spread across one network",
+  "kind": "bug"
  }
 }
