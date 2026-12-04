@@ -11459,6 +11459,13 @@ async function bytesUpTo(r, max) {
   return all;
 }
 
+/** A seat's JSON answer read up to `max` bytes (bytesUpTo, kanban #4125); a stand-in answer with no body stream nor bytes (tests) is read by its json(). */
+async function answerJsonUpTo(r, max) {
+  const streams = r.body && typeof r.body.getReader === 'function';
+  if (!streams && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function') return r.json();
+  return JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max)));
+}
+
 // ---- arena-client/src/headers.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -37973,6 +37980,9 @@ function createTrustedGuardianKeys({ fetcher = wsAskClientConfig, timeoutMs = 60
 
 
 
+// ONE SEAT'S /federations ANSWER IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip bomb (~100 KB on the wire, ~100 MB
+// inflated) was held and parsed whole on every balance, deposit pick and evacuation read; over the bound = that seat failed.
+const FEDERATIONS_ANSWER_MAX_BYTES = 1024 * 1024;
 
 
 // THE PAGE'S TRUSTED GUARDIAN KEYS (kanban #2609): createTrustedGuardianKeys().guardianKeysOf is what a page hands federationStatuses
@@ -38065,7 +38075,7 @@ async function federationStatuses({ nodes, census, verify, fetcher = fetch, only
       const r = await readWithOneRetry(fetcher, `${String(u).replace(/\/+$/, '')}/federations`, { signal: AbortSignal.timeout(STATUS_ASK_MS) });
       if (closed) return;
       if (!r.ok) { failed.push(`${u}: ${r.status}`); return; }
-      const j = await r.json();
+      const j = await answerJsonUpTo(r, FEDERATIONS_ANSWER_MAX_BYTES);
       // ONE SEAT'S ANSWER IS BOUNDED (kanban #1684): a seat that listed one federation's record thousands of times, each copy with 32
       // made-up signatures under the bonded guardians' public keys, cost the page 64,000 schnorr verifies a read on its main thread (minutes
       // frozen, every order with it). From each seat at most FEDERATION_ROWS_PER_SEAT rows of one federation and FEDERATIONS_PER_SEAT
@@ -44799,6 +44809,10 @@ const gameTypeOf = (m) => (m && m.resultType === 2 ? 'market' : m && m.resultTyp
 
 
 
+// ONE SEAT'S GAME LIST IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip answer of ~100 KB on the wire inflated to ~100 MB
+// was held and parsed whole at every page load; GAMES_PER_SEAT counted rows only after it. Honest lists are far under it; over = that seat refused.
+const GAMES_ANSWER_MAX_BYTES = 2 * 1024 * 1024;
+
 const GAMES_ANSWER_MS = 6000;
 /** How long GET /games waits for the last seats once three quarters of them answered (kanban #3289). */
 const GAMES_MOST_MS = 500;
@@ -44843,7 +44857,7 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
   const answers = await Promise.all(unique.map((node) => {
     const abort = new AbortController();
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
-      .then(async (r) => ({ r, body: r.ok ? await r.json() : null }), (e) => ({ e }));
+      .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
     one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS); });
     return Promise.race([one, settled.then(() => { abort.abort(); return { e: new Error(`did not answer within ${GAMES_MOST_MS} ms of three quarters of the seats`) }; })]);
   }));
