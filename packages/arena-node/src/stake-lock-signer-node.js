@@ -526,6 +526,10 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
     if (namedFirstByAnother(round, entry, entryIdBytes, 'stake', outpoint, stakeNamers)) return { ok: false, why: stakeNamedFirstWhy };
     const back = returnedHere(round, outpoint);
     if (back) return { ok: false, why: back };
+    // ONE CONTRACT ID IS ONE LOCK (kanban #4350, audit #4138): a forfeit is the claim key's signature over the contract id alone, and the claim key
+    // is the committee's in every round it seats - a player who made two locks with equal fields (same stake point, amount, refund key, expiration)
+    // in two rounds had round 1's return as a valid Cancel of his round-2 lock
+    if (typeof round.contractIdHeldByAnother === 'function' && round.contractIdHeldByAnother(id, entryIdBytes, nowBack ? now.entryId : null)) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };
     // ONE DONATION OUTPUT IS ONE ENTRY'S, AGAIN AT THE WRITE (kanban #2092): verifyDonationOutputs read donationOutputAt before the
     // federation was asked, so two hand-overs of two entries naming the same donation outputs, in flight together, both passed - one
     // entry played on the other's donation, and its rows (INSERT OR REPLACE) relabelled the first entry's. Read again here, and the rows
@@ -610,6 +614,7 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
   if (!at.ok) return at;   // kanban #3039: expired, and the entry's own lock
   if (feeTaken()) return { ok: false, why: 'that fee lock already pays the fee of another entry in this round: one lock is one entry' };
   { const back = returnedHere(round, outpoint); if (back) return { ok: false, why: back }; }
+  if (typeof round.contractIdHeldByAnother === 'function' && round.contractIdHeldByAnother(id, entryIdBytes, feeHolder())) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };   // kanban #4350
   if (namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, feeNamers)) return { ok: false, why: feeNamedFirstWhy };
   const feeBackNow = feeHolder();
   if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { peerStakedLower: stakedAtPeer(feeNamers, entryIdBytes), except: feeBackNow }))
