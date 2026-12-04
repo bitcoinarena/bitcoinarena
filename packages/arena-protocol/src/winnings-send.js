@@ -83,7 +83,7 @@ export function lowestLiveGateway(listed) {
  */
 export const PAYOUT_GATEWAY_TAG = 'ARENA/v1/PayoutGateway';
 export const PAYOUT_GATEWAY_DELTA_MAX = 144;
-const urlKey = (u) => { try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '')}`; } catch { return String(u || '').replace(/\/+$/, ''); } };
+export const gatewayUrlKey = (u) => { try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '')}`; } catch { return String(u || '').replace(/\/+$/, ''); } };
 export function payoutGatewayOrder({ payoutId, seated, listed, feeMax = GATEWAY_SEND_FEE_LIMIT }) {
   const id = payoutId instanceof Uint8Array ? payoutId : fromHex(String(payoutId));
   const live = (Array.isArray(listed) ? listed : []).filter((g) => g && g.live === true && gatewayTermsWithinLimits(g));
@@ -92,7 +92,7 @@ export function payoutGatewayOrder({ payoutId, seated, listed, feeMax = GATEWAY_
   for (const s of Array.isArray(seated) ? seated : []) {
     if (!s || typeof s.node !== 'string' || !/^[0-9a-f]{64,66}$/i.test(s.node) || seen.has(s.node.toLowerCase())) continue;
     seen.add(s.node.toLowerCase());
-    const g = live.find((x) => urlKey(x.url) === urlKey(s.url) && String(x.lightningPublicKey).toLowerCase() === String(s.lightningPublicKey).toLowerCase());
+    const g = live.find((x) => gatewayUrlKey(x.url) === gatewayUrlKey(s.url) && String(x.lightningPublicKey).toLowerCase() === String(s.lightningPublicKey).toLowerCase());
     if (!g) continue;
     let base = 0n, ppm = 0n;
     try { base = BigInt(g.sendFeeDefault.baseMsat); ppm = BigInt(g.sendFeeDefault.ppm); } catch { continue; }
@@ -129,14 +129,20 @@ export function payoutGateway({ payoutId, seated, listed, failed = [], feeMax = 
  * @param payeeOf   (invoice) => hex node key its signature recovers to (bolt11.js `invoicePayee` with the caller's curve); throws if none
  * @returns {{ ok: true, invoiceMsat: bigint, gateway: object } | { ok: false, why: string }}
  */
-export function sendPlanStands({ plan, payoutMsat, gateways, height, metadata, network, payee, payeeOf }) {
+// `seated` (kanban #4330 step 3, ruling #4359): the seated gateways of the payout's federation and epoch - given, the payout gateway is
+// payoutGateway({ payoutId, seated, listed: gateways, failed, feeMax }) and none is a HELD payout; left out (a round below the cut-over), the
+// lowest live key as before.
+export function sendPlanStands({ plan, payoutMsat, gateways, height, metadata, network, payee, payeeOf, seated, payoutId, failed = [], feeMax = GATEWAY_SEND_FEE_LIMIT }) {
   if (!plan || typeof plan.invoice !== 'string') return refuse('the send plan carries no invoice');
   if (typeof payee !== 'string' || !payee || typeof payeeOf !== 'function')
     return refuse('this signer node holds no invoice of its own from that address, so who the plan pays is not checked');
-  const gw = lowestLiveGateway(gateways);
-  if (!gw) return refuse('this signer node sees no live gateway on the round\'s federation');
+  const bySeat = seated !== undefined;
+  const gw = bySeat ? payoutGateway({ payoutId, seated, listed: gateways, failed, feeMax }) : lowestLiveGateway(gateways);
+  if (!gw) return refuse(bySeat ? 'HELD: no seated gateway of the round\'s federation and epoch is left for that payout here'
+    : 'this signer node sees no live gateway on the round\'s federation');
   if (String(plan.gatewayUrl) !== String(gw.url))
-    return refuse(`the plan names gateway ${plan.gatewayUrl} and the lowest live key this signer node sees is at ${gw.url}`);
+    return refuse(bySeat ? `the plan names gateway ${plan.gatewayUrl} and the seated payout gateway this signer node orders first is at ${gw.url}`
+      : `the plan names gateway ${plan.gatewayUrl} and the lowest live key this signer node sees is at ${gw.url}`);
   if (!gw.modulePublicKey || String(plan.gatewayPk).toLowerCase() !== String(gw.modulePublicKey).toLowerCase())
     return refuse('the plan\'s gateway key is not that gateway\'s own module key');
   const invoiceMsat = sendableInvoiceMsat(payoutMsat, gw.sendFeeDefault);
