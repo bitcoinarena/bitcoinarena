@@ -18,11 +18,11 @@ import { oprBody } from '../../../tools/manifest-v40.mjs';
 import { inlineHashes, playCsp } from '../src/hosted-client.js';
 import { assetRefsOf } from '../src/plugin-check.js';
 import { handoffEntersInGame } from '../../arena-client/src/handoff.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { signedBatchOf, splitSignedBatch } from '../../arena-protocol/src/batch.js';
 import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from '../../arena-protocol/src/checkpoint.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
-import { entryId, encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
+import { entryId, encodeEntryContract, decodeEntryContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { createRequire } from 'node:module';
 const require3991 = createRequire(import.meta.url);
 import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
@@ -194,4 +194,44 @@ test('#3991 the game script loads in a page and says why it does not play withou
   assert.equal(typeof W.ARENA_OPR_HOSTED.cutsOf, 'function');
   assert.equal(JSON.stringify(W.ARENA_OPR_HOSTED.cutsOf(61)), "[[0,60],[60,61]]");
   assert.match(String(said.say), /^Not played: this page lacks the client library/);
+});
+
+// ------------------------------------------------------------ the script's own flow, in a page, up to the run's start (measured on dn3991: two
+// faults the unit tests above could not see - the frozen library's entry decoder, a name read before its line - each stopped the client)
+test('#3991 the game script reads the entry and the level from the seats and waits for its join tick', async () => {
+  const contract = dayContract(), rid = toHex(roundId(contract));
+  const session = ed25519.utils.randomSecretKey(), pub = ed25519.getPublicKey(session);
+  const e = { roundId: fromHex(rid), playerPubkey: b32(0x51), sessionPubkey: pub, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 2 ** 30,
+    worldSecret: b32(0), vssSharesRef: b32(0), stakePoint: new Uint8Array(33), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0), outIdx: 0n },
+    feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH_40, attempt: 1 };
+  const eid = toHex(entryId(e)), candles = DAY.candles, seed = CORE.levelSeed(candles, rid).seed;
+  const cents = candles.map(([t, ...p]) => [t, ...p.map((c) => Math.round(c * 100))]);
+  const board = { day: { start: '2026-12-01T00:00:00.000Z', end: '2026-12-02T00:00:00.000Z', attempts: 5, runTicks: 10800 }, level: { seed, levelHash: 'ab', candles: cents }, runs: [], boards: { players: [], automated: [] } };
+  const seats = ['http://s1', 'http://s2', 'http://s3', 'http://s4', 'http://s5'];
+  const steps = [], said = {};
+  const el = (id) => new Proxy({ id, hidden: false, textContent: '', className: '', style: {}, dataset: {}, childElementCount: 0 },
+    { get: (o, k) => (k in o ? o[k] : k === 'getContext' ? () => new Proxy({}, { get: () => () => ({ addColorStop() {} }) }) : typeof k === 'string' ? () => el(id + '.' + k) : undefined),
+      set: (o, k, v) => { o[k] = v; if (k === 'textContent') said[id] = v; return true; } });
+  const els = new Map(), doc = { getElementById: (id) => { if (!els.has(id)) els.set(id, el(id)); return els.get(id); }, createElement: () => el('new'), addEventListener() {}, documentElement: {}, body: el('body') };
+  const lib = require3991(ROOT + 'tools/hosted-games/lib/arena-client.js');
+  const fetchStub = async (u) => { const s = String(u);
+    if (s.includes('/entry?id=')) return new Response(encodeEntryContract(e));
+    if (s.includes('/day-board?round=')) return new Response(JSON.stringify(board));
+    return new Response('no', { status: 404 }); };
+  const W = { document: doc, addEventListener() {}, getComputedStyle: () => ({ getPropertyValue: () => '' }), matchMedia: () => ({ matches: false }), devicePixelRatio: 1,
+    requestAnimationFrame() {}, setTimeout, clearTimeout, console, fetch: fetchStub, Response, AbortSignal, TextEncoder, Uint8Array, Promise, Math, Date, JSON, BigInt,
+    location: { host: 'x', pathname: '/play/' + rid, hash: '' }, localStorage: null, sessionStorage: null,
+    ARENACLIENT: lib,
+    ARENA_HOSTED: { ready: Promise.resolve(), handoff: { round: rid, entry: eid, hoster: 'aa'.repeat(32), rank: 1, committee: seats.map((s) => ({ node: 'aa'.repeat(32), endpoint: s })) },
+      seats, round: { ...contract, startTimeMs: contract.startTimeMs, gameVerifySlots: 7 }, sessionPub: pub, sessionPubHex: toHex(pub), step: (s, x) => steps.push([s, x]), back() {} } };
+  W.window = W; W.globalThis = W;
+  runInNewContext(readFileSync(ROOT + OPR_SCRIPT, 'utf8'), W);
+  for (let i = 0; i < 100 && !(W.ARENA_OPR_HOSTED.run || W.ARENA_OPR_HOSTED.stopped); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(W.ARENA_OPR_HOSTED.stopped, undefined, `stopped: ${W.ARENA_OPR_HOSTED.stopped}`);
+  assert.equal(W.ARENA_OPR_HOSTED.run.seed, seed);
+  assert.equal(W.ARENA_OPR_HOSTED.run.attempt, 1);
+  assert.equal(W.ARENA_OPR_HOSTED.run.joinTick, 2 ** 30);
+  assert.equal(W.ARENA_OPR_HOSTED.run.levelSeats, 5);
+  assert.ok(steps.some(([s]) => s === 'level'));
+  assert.match(String(said.say), /Your run starts in/);
 });
