@@ -45341,7 +45341,11 @@ function confirmRows(views, seatOf = (v) => v.seat) {
   const rows = first.rows.map((r) => {
     const bySeat = new Map();
     for (const v of views) {
-      const o = (v.rows || []).find((x) => x && (r.name ? x.name === r.name : x.player === r.player));   // a row with no name: by its key
+      // A NAME IS NOT A KEY (kanban #4132, audit #4138): names are not unique, so a second key that takes a player's name and ranks above it
+      // was every honest seat's first row of that name, and its key moved onto the player's row. Under a name the view shows more than once
+      // the row with this row's own key answers; with none of them carrying it, the view names nobody for this row. A row with no name: by its key.
+      const same = (v.rows || []).filter((x) => x && (r.name ? x.name === r.name : x.player === r.player));
+      const o = same.length === 1 ? same[0] : same.find((x) => x.player === r.player) || null;
       if (o && typeof o.player === 'string') { const k = seatOf(v); if (!bySeat.has(k)) bySeat.set(k, new Set()); bySeat.get(k).add(o.player); }
     }
     const count = new Map();
