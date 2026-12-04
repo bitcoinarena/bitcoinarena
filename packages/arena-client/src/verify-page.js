@@ -421,6 +421,68 @@ async function frameStore(seed) {
   };
 }
 
+// ONE WALLET, ONE FRAMED APP (kanban #4415, follow-up of #4406): the app's frame has an opaque origin, so its own one-tab-per-phrase guard
+// (#1164: navigator.locks + the arena.seed.held.* heartbeats) guards nothing across frames - two tabs of this page on one wallet would run
+// two apps, each with the wallet's keys in its own memory, and could spend the same e-cash note twice. This page holds the wallet's lock at
+// its own origin before it frames the app and for as long as the frame runs; a second tab of the same wallet is told so and waits (the
+// lock comes free when the first tab signs out, leaves for a round or closes). Where Web Locks cannot be had (a local copy opened as a
+// file), a heartbeat in this page's storage stands in: 'arena.wallet.held.<id>', refreshed every 4 s, another tab's under 12 s old holds.
+export const WALLET_BUSY = 'This wallet is open in another tab. It opens here when that tab signs out or closes.';
+export async function walletLockName(seed) {
+  return `arena.wallet.${(await sha256(new Uint8Array([...enc.encode('ARENA/v1/WalletLockId'), ...seed]))).slice(0, 16)}`;
+}
+const HELD_FRESH_MS = 12000, HELD_BEAT_MS = 4000;
+const navLocks = () => (typeof navigator !== 'undefined' && navigator && navigator.locks && typeof navigator.locks.request === 'function' ? navigator.locks : null);
+// -> { ok: true, release(), waited } once this tab holds the wallet; { ok: false, why } when stopped (signal) before it did
+export async function holdWallet(seed, { locks = navLocks(), kept = store, onBusy = () => {}, signal = null, now = () => Date.now(),
+  timers = { setInterval: (f, ms) => setInterval(f, ms), clearInterval: (i) => clearInterval(i), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) },
+  tab = hex(crypto.getRandomValues(new Uint8Array(8))) } = {}) {
+  const name = await walletLockName(seed);
+  if (signal && signal.aborted) return { ok: false, why: 'stopped' };
+  if (locks) {
+    let release; const held = new Promise((r) => { release = r; });
+    let got;
+    try {
+      got = await new Promise((resolve, reject) => {
+        locks.request(name, { mode: 'exclusive', ifAvailable: true }, (lock) => { resolve(!!lock); return lock ? held : null; }).catch(reject);
+      });
+    } catch { got = null; }   // no locks here (an opaque origin): the heartbeat below
+    if (got === true) return { ok: true, name, release, waited: false };
+    if (got === false) {
+      onBusy();
+      try {
+        await new Promise((resolve, reject) => {
+          locks.request(name, signal ? { mode: 'exclusive', signal } : { mode: 'exclusive' }, () => { resolve(); return held; }).catch(reject);
+        });
+      } catch { return { ok: false, why: 'stopped' }; }
+      if (signal && signal.aborted) { release(); return { ok: false, why: 'stopped' }; }
+      return { ok: true, name, release, waited: true };
+    }
+  }
+  const key = `arena.wallet.held.${name.slice('arena.wallet.'.length)}`;
+  const other = () => { let h = null; try { h = JSON.parse(kept.get(key) || 'null'); } catch { h = null; } return !!(h && h.tab !== tab && now() - Number(h.at) < HELD_FRESH_MS); };
+  let waited = false;
+  for (;;) {
+    if (signal && signal.aborted) return { ok: false, why: 'stopped' };
+    if (!other()) {
+      kept.set(key, JSON.stringify({ tab, at: now() }));
+      await timers.sleep(300);   // two tabs that wrote at once: the one whose word stands holds it
+      if (!other()) break;
+    }
+    if (!waited) { waited = true; onBusy(); }
+    await timers.sleep(2000);
+  }
+  const beat = timers.setInterval(() => kept.set(key, JSON.stringify({ tab, at: now() })), HELD_BEAT_MS);
+  let done = false;
+  const release = () => {
+    if (done) return; done = true; timers.clearInterval(beat);
+    let h = null; try { h = JSON.parse(kept.get(key) || 'null'); } catch { h = null; }
+    if (h && h.tab === tab) kept.del(key);
+  };
+  if (typeof addEventListener === 'function') addEventListener('pagehide', release);
+  return { ok: true, name, release, waited };
+}
+
 function startLogin() {
   const localOk = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:';
   $('trust').textContent = TRUST_SENTENCE;
@@ -429,7 +491,7 @@ function startLogin() {
   const refusal = secretRefusal(location, { top: window.top === window });
   const say = (id, t) => { $(id).textContent = t; };
   const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step' : 'hidden'; };
-  let picked = null, checked = null, seed = null, frame = null, fstore = null;
+  let picked = null, checked = null, seed = null, frame = null, fstore = null, held = null, waiting = null;
 
   // 1. the first-run question
   const askPublisher = async () => {
@@ -529,6 +591,17 @@ function startLogin() {
     const own = await checkOwnDirectory(checked.files, location.href);
     if (!own.ok) { say('notice', `Not started: ${own.why} - ${own.path}: expected ${String(own.expected).slice(0, 16)}…, got ${String(own.got || 'nothing').slice(0, 16)}…`); $('notice').className = 'notice bad'; return; }
     say('bar-files', `${checked.verified} files verified at the node, ${own.checked} here`);
+    // one wallet, one framed app (kanban #4415): this tab holds the wallet before the app gets its keys
+    if (waiting) waiting.abort();
+    if (held) { held.release(); held = null; }
+    const stop = new AbortController(); waiting = stop;
+    const mine = seed;
+    const h = await holdWallet(mine, { signal: stop.signal, onBusy: () => { say('notice', WALLET_BUSY); $('notice').className = 'notice bad'; } });
+    if (waiting === stop) waiting = null;
+    if (!h.ok) return;
+    if (seed !== mine || stop.signal.aborted) { h.release(); return; }
+    held = h;
+    if (h.waited) { say('notice', ''); $('notice').className = 'hidden'; }
     fstore = await frameStore(seed);
     frame = el('iframe', { sandbox: 'allow-scripts', title: 'Bitcoin Arena', referrerpolicy: 'no-referrer' });
     frame.src = new URL('index.html', location.href).href;
@@ -552,7 +625,7 @@ function startLogin() {
       say('notice', `This round is operated by its drawn nodes and hosted by node ${String(h.hoster).slice(0, 8)} at ${new URL(url).host}. You are leaving this page for it; a node never asks for your name, PIN or words.`);
       $('notice').className = 'notice';
       setTimeout(() => location.assign(url), 2000);
-    } else if (m.t === 'sign-out') { seed = null; fstore = null; frame.remove(); frame = null; show('signin-step'); say('signin-state', 'Signed out.'); }
+    } else if (m.t === 'sign-out') { seed = null; fstore = null; frame.remove(); frame = null; if (held) { held.release(); held = null; } show('signin-step'); say('signin-state', 'Signed out.'); }
   });
   const returned = new URLSearchParams(location.search).get('returned');
   if (returned && /^[0-9a-f]{64}$/.test(returned)) say('returned', `Back from round ${returned.slice(0, 16)}. Sign in again to see your result.`);
