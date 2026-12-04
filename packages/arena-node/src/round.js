@@ -3098,15 +3098,33 @@ export class Round {
    * arrived in [fromMs, toMs + 5 s) - a FINAL counts only when signed within 5 s of its arrival, so its own time is then within the
    * window or just past it; the protocol's servedNodes reads the signed time itself.
    */
+  // kanban #4020: a round's FINALs in key order (entry, run, signer), as finalSigRowsBetween reads them - ORDER BY round_id alone left their
+  // order to the sort, and servedNodes reads a signer's first FINAL on a round
   finalSigsBetween(fromMs, toMs) {
     const byRound = new Map();
-    for (const r of this.db.prepare('SELECT round_id, bytes FROM final_sigs WHERE seen_ms >= ? AND seen_ms < ? ORDER BY round_id')
+    for (const r of this.db.prepare('SELECT round_id, bytes FROM final_sigs WHERE seen_ms >= ? AND seen_ms < ? ORDER BY round_id, entry_id, run_id, signer_pubkey')
       .all(Number(fromMs) - 5000, Number(toMs) + 5000)) {
       const k = toHex(r.round_id);
       if (!byRound.has(k)) byRound.set(k, { roundId: new Uint8Array(r.round_id), finals: [] });
       byRound.get(k).finals.push(new Uint8Array(r.bytes));
     }
     return [...byRound.values()];
+  }
+
+  /**
+   * THE FINAL ROWS THAT CAME IN [fromMs, toMs), each as it is kept (kanban #4020): GET /served's rounded read (server.js servedFinalsOf) -
+   * its round, its key in final_sigs (entry, run and signer, one byte a character: `row`, ordered as the key), its bytes and when it came; in finalSigsBetween's order.
+   */
+  finalSigRowsBetween(fromMs, toMs) {
+    let last = { rid: null };
+    return this.db.prepare('SELECT round_id, entry_id, run_id, signer_pubkey, bytes, seen_ms FROM final_sigs WHERE seen_ms >= ? AND seen_ms < ? ORDER BY round_id, entry_id, run_id, signer_pubkey')
+      .all(Number(fromMs), Number(toMs))
+      .map((r) => {
+        const rid = toHex(r.round_id);
+        if (rid !== last.rid) last = { rid, roundId: new Uint8Array(r.round_id) };   // the rows of one round share its id
+        return { roundId: last.roundId, rid: last.rid, row: Buffer.concat([r.entry_id, r.run_id, r.signer_pubkey]).toString('latin1'),
+          bytes: new Uint8Array(r.bytes), seenMs: Number(r.seen_ms) };
+      });
   }
 
   /**

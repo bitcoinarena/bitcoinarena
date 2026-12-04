@@ -29,7 +29,7 @@ import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT }
 import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
 import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-random.js';
-import { servedNodes, mergeServedRounds, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX } from '../../arena-protocol/src/served-nodes.js';
+import { servedNodes, mergeServedRounds, servedFinalFacts, servedNodesOfFacts, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX } from '../../arena-protocol/src/served-nodes.js';
 import { decodePurchase } from '../../arena-protocol/src/purchase.js';
 import { itemOf } from '../../arena-protocol/src/items.js';
 import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES, answersUpTo } from './peer-read.js';   // kanban #1540, #1723
@@ -174,7 +174,7 @@ import { createHalts, wsSessionCount, silentFederation } from './halts.js';
 import { reserveMembersOf } from './reserve-members.js';
 import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.js';
 import { produceSpentSet, publishSpentSet } from './spent-set-producer.js';
-import { verifySchnorrKept, verifyEd25519Kept } from './verified.js';
+import { verifySchnorrKept, verifyEd25519Kept, keptVerifierOf } from './verified.js';
 import { DrawnAttestor, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
 import { CLOCKS as FEDERATION_CLOCKS } from '../../arena-protocol/src/federation-slash.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
@@ -7574,6 +7574,74 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // federation it holds a record of, signs once the last session has not moved for abandon_blocks, and keeps its peers' observations
   const fedClocks = FEDERATION_CLOCKS[String(chain || '').replace(/^bitcoin-/, '')] || FEDERATION_CLOCKS.mainnet;
   const schnorrVerify = verifySchnorrKept;   // kept per (sig, msg, key) - verified.js (kanban #576)
+  // kanban #3947: GET /served's check of this seat's own held FINALs, kept per (sig, msg, key) - room for SERVED_HELD_MAX rounds of 7 FINALs
+  const verifyHeldFinal = keptVerifierOf((sg, m, k) => schnorr.verify(sg, m, k), SERVED_HELD_MAX * 7);
+  // GET /SERVED'S FINALS, READ ONCE PER ROUNDED WINDOW (kanban #4020, follow-up of #3947): #3947 checks each held FINAL once, but every
+  // window that differed by a millisecond still read, decoded and looked up every FINAL in it again (the door cache answers only the same
+  // query). The window is rounded OUT to SERVED_STEP_MS - its start down, its end up - and the FINALs of that wider window are read once,
+  // with what does not depend on the window (protocol servedFinalFacts); each asked window inside it is then answered from those facts,
+  // cut back to exactly the rows it reads (servedFinalsOf), so it lists no row outside it and leaves out none inside it.
+  // Only the facts are shared: the answer's root names the exact from and to (protocol servedNodesRoot), so each window is answered on its own.
+  // THE STEP, 10 MINUTES: a window that moves with the clock (a page's "last 24 h", a purchase's anchor time) crosses a step at most once in
+  // the DOOR_SLOW_CACHE_MS (60 s) the facts are kept, so one read serves it; the wider read is at most two steps more - 20 minutes on a
+  // 24 h window, 1.4 % more rows read and kept. A shorter step re-reads more often, a longer one reads and keeps more rows than asked.
+  const SERVED_STEP_MS = 10 * 60 * 1000;
+  // rows that came this long before the facts were read are all in the store (a FINAL is kept with this seat's clock when it came); later
+  // ones are read again on every request (servedFinalsOf)
+  const SERVED_TAIL_MS = 5000;
+  // at most SERVED_FACTS_WINDOWS windows and SERVED_FACTS_ROWS FINALs in all, the one used longest ago dropped first (a kept FINAL is about
+  // 1.2 KB with its bytes, measured: 48,000 are about 58 MB, within the door cache's DOOR_CACHE_BYTES); a window over that alone is answered
+  // as before, without being kept
+  const SERVED_FACTS_WINDOWS = 8, SERVED_FACTS_ROWS = 48000;
+  const servedFacts = new Map();
+  let servedFactsRows = 0;
+  // rows (round.finalSigRowsBetween, by round) -> [[round hex, servedFinalFacts round]], each fact's `final` its row
+  const servedRoundsOf = (rows, committeeOf = () => null) => {
+    const byRound = new Map();
+    for (const r of rows) {
+      if (!byRound.has(r.rid)) byRound.set(r.rid, { roundId: r.roundId, committee: committeeOf(r.rid) || round.signerNodes(r.roundId), finals: [] });
+      byRound.get(r.rid).finals.push(r);
+    }
+    const facts = servedFinalFacts({ rounds: [...byRound.values()], verify: verifyHeldFinal });
+    return [...byRound.keys()].map((rid, i) => [rid, facts[i]]);
+  };
+  const byRow = (a, b) => (a.final.row < b.final.row ? -1 : a.final.row > b.final.row ? 1 : 0);
+  /** GET /served's rounds over [from, to): what round.finalSigsBetween(from, to) reads, as servedFinalFacts rounds, from the rounded window's facts. */
+  function servedFinalsOf(from, to) {
+    const lo = from - 5000, hi = to + 5000;   // what finalSigsBetween reads (round.js): a FINAL counts when signed within 5 s of its arrival
+    const wf = Math.floor(lo / SERVED_STEP_MS) * SERVED_STEP_MS, wt = Math.ceil(hi / SERVED_STEP_MS) * SERVED_STEP_MS;
+    const k = `${wf}:${wt}`, t = Date.now();
+    let e = servedFacts.get(k);
+    if (e) { servedFacts.delete(k); servedFactsRows -= e.n; if (t - e.made >= DOOR_SLOW_CACHE_MS) e = null; }
+    if (!e) {
+      const fresh = round.now() - SERVED_TAIL_MS, cut = Math.min(wt, fresh);
+      const rows = cut > wf ? round.finalSigRowsBetween(wf, cut) : [];
+      e = { made: t, fresh, rounds: new Map(servedRoundsOf(rows)), n: rows.length };
+    }
+    if (e.n <= SERVED_FACTS_ROWS) {
+      servedFacts.set(k, e); servedFactsRows += e.n;
+      while (servedFacts.size > SERVED_FACTS_WINDOWS || servedFactsRows > SERVED_FACTS_ROWS) { const o = servedFacts.keys().next().value; servedFactsRows -= servedFacts.get(o).n; servedFacts.delete(o); }
+    }
+    // WHAT CAME SINCE: new FINALs, and held ones replaced - final_sigs keeps the latest per seat and run, and a replaced row comes again
+    // with this seat's clock now; no other write changes or removes a row. Each such row stands for its key, in place of the one kept.
+    const recent = round.finalSigRowsBetween(e.fresh, Number.MAX_SAFE_INTEGER);
+    const gone = new Set(recent.map((r) => r.rid + r.row));
+    const inside = (r) => r.seenMs >= lo && r.seenMs < hi;
+    const out = new Map();
+    for (const [rid, r] of e.rounds) {
+      const finals = r.finals.filter((f) => inside(f.final) && !(gone.size && gone.has(rid + f.final.row)));
+      if (finals.length) out.set(rid, { ...r, finals });
+    }
+    const late = recent.filter(inside);
+    if (late.length) {
+      for (const [rid, r] of servedRoundsOf(late, (x) => e.rounds.get(x)?.committee)) {
+        const had = out.get(rid);
+        if (had) had.finals = [...had.finals, ...r.finals].sort(byRow); else out.set(rid, r);
+      }
+      return [...out.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, r]) => r);
+    }
+    return [...out.values()];
+  }
   // WHAT THIS NODE RUNS ON, SAID TO THE NETWORK (kanban #984): measured and signed hourly, handed to every seat; each seat keeps every node's last record
   const nodeFacts = round.db ? createNodeFactsBook({ db: round.db, verify: schnorrVerify,
     isBonded: (hex) => { const now = fedRecords && fedRecords.censusNow ? fedRecords.censusNow() : { ok: false }; return now.ok ? now.entries.some((e) => toHex(e.pubkey) === hex) : null; } }) : null;
@@ -11746,8 +11814,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // own FINALs, so the seats decided one signal differently. The answer stays bounded by SERVED_HELD_MAX and SERVED_ANSWER_BYTES_MAX
         if (!Number.isSafeInteger(to) || !Number.isSafeInteger(from) || from < 0 || to <= from || to - from > 14 * SERVED_WINDOW_MS)
           return text(res, 400, 'GET /served?to=<ms>[&from=<ms>] - a window of at most 14 days');
-        const rounds = round.finalSigsBetween(from, to).map((r) => ({ ...r, committee: round.signerNodes(r.roundId) }));
-        const got = servedNodes({ rounds, fromMs: from, toMs: to, verify: (sg, m, k) => schnorr.verify(sg, m, k) });
+        // kanban #3947: the seat's own held FINALs are checked once, not again for every window that differs by a millisecond (verified.js);
+        // kanban #4020: and read once per window rounded out to SERVED_STEP_MS, each asked window cut back to exactly its own rows
+        const rounds = servedFinalsOf(from, to);
+        const got = servedNodesOfFacts({ rounds, fromMs: from, toMs: to });
         // ?finals=1 hands over what it read: the rounds with their committees and the signed FINALs, so a reader merges every
         // seat's (protocol mergeServedRounds) - each seat holds only the rounds it sat on
         // KANBAN #3069: a market round (btc-updown) never gets a FINAL - it settles on an attested outcome - so its committee's service is
@@ -11756,7 +11826,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (url.searchParams.get('finals') === '1') {
           // kanban #3147: each round with its contract and census height, so a reader draws its committee before it credits it
           const contractOf = (rid) => { try { const row = round.get(rid); if (!row) return {}; const c = decodeRoundContract(new Uint8Array(row.contract)); return { contract: toHex(new Uint8Array(row.contract)), censusHeight: Number(c.censusHeight) }; } catch { return {}; } };
-          const byId = new Map(rounds.map((r) => [toHex(r.roundId), { roundId: toHex(r.roundId), committee: r.committee.map(toHex), finals: r.finals.map(toHex), ...contractOf(r.roundId) }]));
+          const byId = new Map(rounds.map((r) => [toHex(r.roundId), { roundId: toHex(r.roundId), committee: r.committee.map(toHex), finals: r.finals.map((f) => toHex(f.final.bytes)), ...contractOf(r.roundId) }]));
           try {
             for (const a of round.attestationsBetween(from, to)) {
               const k = toHex(a.roundId);
