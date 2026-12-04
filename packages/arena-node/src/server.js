@@ -6505,7 +6505,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // address answer a few KiB. A bare arrayBuffer() / json() buffered whatever one peer sent inside the deadline.
   const PEER_PART_BYTES = 64 * 1024;
   let takeTurn = 0;
-  const takeAcceptedEntry = async (rid, entryHex, from) => {
+  const takeAcceptedEntry = async (rid, entryHex, from, { certified = false } = {}) => {
     const eid = fromHex(entryHex), needed = roundThreshold(decodeRoundContract(new Uint8Array(round.get(rid).contract)).settlementSlots);
     // A BAD PEER IS SKIPPED AND THE NEXT ONE ASKED (kanban #1870, #1901; #1507's rule): a peer that hands over the true entry bytes and then fails its handout
     // (an error status, a timeout, too many bytes, bytes that do not decode, a handout that is not the entry's or that takeHandout refuses) ended the take at
@@ -6528,7 +6528,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // would say, and this seat's own signature no longer waits on its peers'. Everything about the entry is checked below as before.
       // kanban #2063: only results about THIS entry (its reveal record, verify.js) - a VOID still counts here: taking the entry gives it no seat,
       // and a late lock it lacks comes only through takeEntryParts below, which counts seated results alone
-      const held = from.length >= needed;
+      // OR THE ROUND'S CERTIFIED LOCK SET NAMES IT (kanban #4130): a threshold of seats signed that its stake was seen before the close
+      const held = from.length >= needed || certified;
       const signers = held ? null : await verifier.signersNaming(rid, eid, entry.playerPubkey, { entry });
       if (!held && signers.size < needed) return { ok: false, why: `${signers.size} of ${needed} seats signed a result naming it, ${from.length} hold it` };
       const ref = entry.vssSharesRef;
@@ -6548,7 +6549,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (why) { failed.push(`${base} ${why}`); continue; }
       }
       try { round.enter(entry, { accepted: true }); } catch (e) { return { ok: false, why: e.message }; }
-      console.log(`[entry] ${entryHex.slice(0, 16)} taken from ${base} past the door: ${held ? `${from.length} seats hold it` : `${signers.size} seats signed results naming it`} (§17)`);
+      console.log(`[entry] ${entryHex.slice(0, 16)} taken from ${base} past the door: ${held ? `${from.length} seats hold it${certified ? ', the certified lock set names it' : ''}` : `${signers.size} seats signed results naming it`} (§17)`);
       return { ok: true };
     }
     return { ok: false, why: failed.length ? failed.join('; ').slice(0, 300) : 'no peer that holds it handed the entry over' };
@@ -6761,6 +6762,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   // A SEAT SIGNS FOR A HEAD-TO-HEAD ROUND ONLY ONCE IT KNOWS WHO IS IN IT (kanban #1071): false when the wait ran out at the result window, and this seat stays silent
   const asksPeers = seatView((...a) => fetch(...a));   // the capped door (kanban #2637); seatView reads with jsonUpTo too
+  // the entries the round's one certified lock set names (kanban #4130): null for a round below 28, without a certificate, or contested
+  const certifiedMembers = (rid) => {
+    try {
+      if (!lockSetRound(rid) || lockSets.conflicted(rid)) return null;
+      const cert = lockSets.certified(rid);
+      return cert && Array.isArray(cert.entries) ? new Set(cert.entries.map(String)) : null;
+    } catch { return null; }
+  };
   const membersKnown = async (rid, c) => {
     const held = () => new Set(round.entriesOf(rid).map(({ entryId: e }) => toHex(e)));
     // A FREE ROUND THIS SEAT HOLDS NOTHING OF: no backup rule refuses a free entry, and nothing of it is signed here
@@ -6772,7 +6781,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let every = finality.everyMs ?? 2000;
     for (;;) {
       const look = await lookAtMembers({ roundId: rid, roundHex: toHex(rid), peers, slots: c.settlementSlots, needed: roundThreshold(c.settlementSlots),
-        players: found.plugin.manifest.players, held: held(), viewOf: asksPeers,
+        players: found.plugin.manifest.players, held: held(), viewOf: asksPeers, certified: certifiedMembers(rid),
         take: takeAcceptedEntry,
         voidEntry: (r, e) => { const why = 'fewer seats than the round\'s threshold took this entry, so it is no member (§17)';
           round.putEntryVoid({ entryId: fromHex(e), roundId: r, firstMark: new Uint8Array(0), evidenceKind: 'below-threshold', why });
