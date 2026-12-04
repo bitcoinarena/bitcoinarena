@@ -15948,5 +15948,19 @@
   "query": [],
   "body": null,
   "responses": []
+ },
+ {
+  "method": "POST",
+  "path": "/served-proof",
+  "params": "body JSON {header, path, bodyHash, sums, sigs, pageHashes}",
+  "auth": "none (the subject's x-arena-served signature and the release's signed sums are the proof)",
+  "returns": "200 JSON when the proof stands and is kept; 400 with why",
+  "purpose": "A page's proof that a node served a file other than its signed release names (kanban #4396 ruling 12713 Q5, §25B.7): the release sums, the path listed under another hash and the subject's own x-arena-served signature over (that path, the wrong body). It becomes this seat's own signed PAGE_CHECK (mismatch), kept, served and handed to every census seat.",
+  "audience": "player/page",
+  "line": 17233,
+  "summary": "Hand in a served-file mismatch proof",
+  "query": [],
+  "body": null,
+  "responses": []
  }
 ]
