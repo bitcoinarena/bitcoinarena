@@ -742,6 +742,8 @@ export const TYPE_HEARTBEAT = 0x39;
 export const TYPE_HEARTBEAT_HEARD = 0x3a;
 /** A prober's signed result of one node's daily hosting test (§25B.6, protocol 41, kanban #3982). 0x54-0x57 are arena-client's sync records. */
 export const TYPE_HOSTING_ATTEST = 0x58;
+/** A false-client slash proof (§25B.7, protocol 41, kanban #3983): a node's signed serving header over a body its manifest does not name - its own type byte. */
+export const TYPE_CLIENT_SLASH_PROOF = 0x59;
 // MAKING THE CENSUS KEY (5A.3B, census-dkg.js): never read as the claim key's messages, or the other way round.
 export const TYPE_CENSUS_DEAL = 0x3b;
 export const TYPE_CENSUS_COMPLAINT = 0x3d;

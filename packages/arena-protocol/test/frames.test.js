@@ -81,7 +81,9 @@ test('one type carries no authority, and it is the ghost', () => {
   // 68 since the signed input batch (kanban #1503): the only form a player's batch is taken in - it writes ticks and loads.
   // 79 since seven declared types were entered (kanban #3919): the named-claim evidence, the guardian's halt observation, the contribution
   // agreement, leave and termination, the bound proof and the halt-abandoned proof - each decides a slash, a liquidation or a payout
-  assert.equal(FRAMES.size, 79,   /* +7 (#3919) */ 'a type was added without saying what it decides');
+  // 81 since the hosting attest (§25B.6, kanban #3982: five passes give a node standing in the draw) and the false-client slash proof (§25B.7, kanban
+  // #3983: a slashing transaction commits to its fraud proof) - each decides who is drawn or slashed.
+  assert.equal(FRAMES.size, 81,   /* +7 (#3919), +2 (#3982, #3983) */ 'a type was added without saying what it decides');
 });
 
 /**
