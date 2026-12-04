@@ -11818,6 +11818,3708 @@ function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random } 
   return all.slice(0, Math.max(2, n));
 }
 
+// ---- arena-protocol/src/seating.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// RESERVE SEATS (multiplayer_p2p.md §5A.7, RULED 2026-09-28).
+//
+// A node drawn up to 72 h ahead may be offline when its round comes, so each role draws more nodes than it seats
+// (sortition.js drawCommittee: 9 for 7 seats) and seats the ones that show up:
+//
+//   present = drawn nodes that signed PRESENT(round_id, role, node_pubkey) before seating_close = start_time - 120 s
+//   seated  = the first min(slots, |present|) present nodes in score order
+//   a round opens for entries iff |seated| >= threshold
+//
+// The seated nodes sign SEATING(round_id, role, seated list); a seating is valid only with the signature of EVERY node it
+// seats, and each node signs at most one seating per round and role that can still stand. Two valid seatings for one round
+// and role always share a signer (2 x threshold > drawn), so two certificates are proof of equivocation by that signer: the
+// round is void (§13C) and the signer's bond is slashable (§5A.3B).
+//
+// A SECOND SIGNATURE ONLY AFTER A MEMBER OF THE FIRST SIGNED ANOTHER (kanban #738, measured 2026-10-27 23:30Z: one overloaded seat
+// signed the seating of 5 it held at the close, six signed the seating of 7, and no certificate formed). Seatings are ordered: S
+// comes before T when T seats at least as many and its i-th seated ranks no lower in the draw than S's i-th, for every i of S.
+// A node that signed S, holding no certificate, signs S' only when a member of S other than itself signed a seating that does
+// not come before S, S' is the seating of the PRESENTs it holds now and comes after S, it is in S', and another node signed S'
+// already (arena-node seating-agent.js resign). An honest node's signatures then come one after another in that order, the
+// seating it left never completes, and two certificates still prove equivocation only by a node that broke this rule. A client enters a round only with a certificate it checked against the draw
+// it computes itself (client-committee.js). The round contract is unchanged (2026-10-11, decision A): it names the
+// round; who serves it is this certificate.
+
+
+
+
+/** seating_close is this long before the round's start: round i+1 is seated before round i (90 s earlier) starts. */
+const SEATING_LEAD_MS = 120000n;
+const ROLE_BYTE = Object.freeze({ game: 1, settlement: 2 });
+const roleOfSeat = (b) => Object.keys(ROLE_BYTE).find((k) => ROLE_BYTE[k] === b);
+const SEATING_ROLES = Object.freeze(['game', 'settlement']);
+
+/**
+ * When a round's seating closes: start_time - 120 s. A MARKET'S (2026-10-11: "Der prediction market läuft immer z.B.
+ * zwischen 19:45 und 20:00. Man darf davor und danach nicht am Markt teilnehmen") is seated 120 s before its WINDOW opens
+ * (attested.js marketWindowOf: entry_close - period), so its seats are certified when its first order may come.
+ */
+const seatingCloseMs = (contract, window = null) =>
+  (window && window.startMs < BigInt(contract.startTimeMs) ? window.startMs : BigInt(contract.startTimeMs)) - SEATING_LEAD_MS;
+
+/** The threshold a seated committee needs (receiptsNeeded): 5 of 7, 2 of 2. */
+const seatedThreshold = (slots) => (slots === 7 ? 5 : slots === 2 ? 2 : Math.floor(slots / 2) + 1);
+
+const is32Seat = (b) => b instanceof Uint8Array && b.length === 32;
+const sameBytesSeat = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const cmpSeat = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+
+// ---- PRESENT ----
+function presentBody({ roundId, role, nodePubkey }) {
+  if (!is32Seat(roundId) || !is32Seat(nodePubkey) || !ROLE_BYTE[role]) throw new Error('a PRESENT names a round, a role and a node key');
+  const w = new Writer();
+  w.u8(TYPE_PRESENT); w.u16(PROTOCOL_VERSION); w.bytes32(roundId); w.u8(ROLE_BYTE[role]); w.bytes32(nodePubkey);
+  return w.finish();
+}
+const presentId = (p) => taggedHash(TAG.seatPresent, presentBody(p));
+/** A node's PRESENT, signed with its node key: `sign(messageId)` answers 64 bytes. */
+function signPresent({ roundId, role, nodePubkey }, sign) {
+  const body = presentBody({ roundId, role, nodePubkey });
+  return Uint8Array.from([...body, ...sign(taggedHash(TAG.seatPresent, body))]);
+}
+function decodePresent(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_PRESENT) throw new Error('that is not a PRESENT');
+  if (!speaksVersion(r.u16())) throw new Error('a PRESENT of another protocol version');
+  const roundId = r.bytes32(); const role = roleOfSeat(r.u8()); const nodePubkey = r.bytes32(); const signature = r.bytes(64);
+  if (!role) throw new Error('a PRESENT for no role');
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the PRESENT');
+  return { roundId, role, nodePubkey, signature };
+}
+/** A PRESENT that stands: decodes, names this round, and is signed by the node it names. */
+function verifyPresent(bytes, { roundId, verify }) {
+  let p; try { p = decodePresent(bytes); } catch (e) { return { ok: false, why: e.message }; }
+  if (roundId && !sameBytesSeat(p.roundId, roundId)) return { ok: false, why: 'that PRESENT names another round' };
+  let good = false; try { good = verify(p.signature, presentId(p), p.nodePubkey); } catch { good = false; }
+  return good ? { ok: true, present: p } : { ok: false, why: 'that PRESENT is not signed by the node it names' };
+}
+
+// ---- SEATED: who serves ----
+/**
+ * THE SEATED, from the draw (node keys in score order) and the keys a node holds a PRESENT from: the first min(slots,
+ * |present|) present ones in score order. A node seats itself only in that order - a node ranked below a present one is
+ * seated only if that one is too.
+ */
+function seatedFrom({ drawn, present, slots }) {
+  const held = new Set([...present].map((k) => (typeof k === 'string' ? k : toHex(k))));
+  return drawn.filter((k) => held.has(toHex(k))).slice(0, slots);
+}
+
+// ---- SEATING ----
+function seatingBody({ roundId, role, seated }) {
+  if (!is32Seat(roundId) || !ROLE_BYTE[role] || !Array.isArray(seated) || !seated.every(is32Seat)) throw new Error('a SEATING names a round, a role and its seated node keys');
+  const w = new Writer();
+  w.u8(TYPE_SEATING); w.u16(PROTOCOL_VERSION); w.bytes32(roundId); w.u8(ROLE_BYTE[role]);
+  w.vec(seated, (k, ww) => ww.bytes32(k));
+  return w.finish();
+}
+const seatingId = (s) => taggedHash(TAG.seating, seatingBody(s));
+/** One seated node's signature over a seating. */
+const signSeating = (s, sign) => sign(seatingId(s));
+/** THE CERTIFICATE: the body and every signature over it, sorted by node key. */
+function encodeSeatingCertificate({ roundId, role, seated, signatures }) {
+  const w = new Writer();
+  const body = seatingBody({ roundId, role, seated });
+  w.bytes(body, body.length);
+  const sigs = [...signatures].sort((a, b) => cmpSeat(a.nodePubkey, b.nodePubkey));
+  w.vec(sigs, (x, ww) => { ww.bytes32(x.nodePubkey); ww.bytes(x.signature, 64); });
+  return w.finish();
+}
+function decodeSeatingCertificate(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_SEATING) throw new Error('that is not a SEATING');
+  if (!speaksVersion(r.u16())) throw new Error('a SEATING of another protocol version');
+  const roundId = r.bytes32(); const role = roleOfSeat(r.u8());
+  if (!role) throw new Error('a SEATING for no role');
+  const seated = r.vec((rr) => rr.bytes32());
+  const signatures = r.vec((rr) => ({ nodePubkey: rr.bytes32(), signature: rr.bytes(64) }));
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the SEATING');
+  return { roundId, role, seated, signatures };
+}
+
+/**
+ * A CERTIFICATE THAT STANDS for this round and role, against the draw the checker computed itself: the seated are drawn
+ * nodes, in score order, no more than the slots and at least the threshold, each once - and EVERY seated node signed it.
+ */
+function verifySeating(bytes, { roundId, role, drawn, slots, verify }) {
+  let c; try { c = decodeSeatingCertificate(bytes); } catch (e) { return { ok: false, why: e.message }; }
+  if (roundId && !sameBytesSeat(c.roundId, roundId)) return { ok: false, why: 'that seating names another round' };
+  if (role && c.role !== role) return { ok: false, why: `that seating is for ${c.role}, not ${role}` };
+  const t = seatedThreshold(slots);
+  if (c.seated.length > slots) return { ok: false, why: `that seating seats ${c.seated.length}, more than the round's ${slots} seats` };
+  if (c.seated.length < t) return { ok: false, why: `that seating seats ${c.seated.length}, fewer than the ${t} a round needs: it opens no entries` };
+  const rank = new Map(drawn.map((k, i) => [toHex(k), i]));
+  let last = -1;
+  for (const k of c.seated) {
+    const i = rank.get(toHex(k));
+    if (i === undefined) return { ok: false, why: `that seating seats ${toHex(k).slice(0, 16)}, which the draw did not draw` };
+    if (i <= last) return { ok: false, why: 'that seating is not in score order (or seats a node twice)' };
+    last = i;
+  }
+  const id = seatingId(c);
+  const by = new Map(c.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
+  for (const k of c.seated) {
+    const sig = by.get(toHex(k));
+    if (!sig) return { ok: false, why: `seated node ${toHex(k).slice(0, 16)} did not sign that seating` };
+    let good = false; try { good = verify(sig, id, k); } catch { good = false; }
+    if (!good) return { ok: false, why: `seated node ${toHex(k).slice(0, 16)}'s signature on that seating does not verify` };
+  }
+  return { ok: true, seating: c, id };
+}
+
+/**
+ * TWO SEATINGS FOR ONE ROUND AND ROLE (§5A.7): each valid against the same draw, and different - proof of equivocation by
+ * every node that signed both. Answers those nodes (never empty while 2 x threshold > drawn).
+ */
+function seatingEquivocation(a, b, check) {
+  const x = verifySeating(a, check), y = verifySeating(b, check);
+  if (!x.ok) return { ok: false, why: `the first seating does not stand: ${x.why}` };
+  if (!y.ok) return { ok: false, why: `the second seating does not stand: ${y.why}` };
+  if (!sameBytesSeat(x.seating.roundId, y.seating.roundId) || x.seating.role !== y.seating.role) return { ok: false, why: 'those seatings are for different rounds or roles' };
+  if (sameBytesSeat(x.id, y.id)) return { ok: false, why: 'that is one seating twice, not two' };
+  const inB = new Set(y.seating.seated.map(toHex));
+  const both = x.seating.seated.filter((k) => inB.has(toHex(k)));
+  if (!both.length) return { ok: false, why: 'those seatings share no signer' };
+  return { ok: true, signers: both, roundId: x.seating.roundId, role: x.seating.role };
+}
+
+/**
+ * THE ORDER OF SEATINGS (kanban #738, shared with the page by kanban #2537): seating `a` comes before seating `b` (node keys hex, both
+ * in score order, `drawnKeys` the round's draw in score order) when `b` seats at least as many and its i-th seated ranks no lower in
+ * the draw than `a`'s i-th, for every i of `a`. Honest seats re-sign only forward in this order, so a certificate for a seating that
+ * comes before another standing one is made of signatures its signers gave up (superseded, #1812). Not part of any encoding.
+ */
+function seatingBefore(drawnKeys, a, b) {
+  if (a.join(',') === b.join(',') || b.length < a.length) return false;
+  const r = new Map(drawnKeys.map((k, i) => [typeof k === 'string' ? k : toHex(k), i]));
+  return a.every((k, i) => r.has(k) && r.has(b[i]) && r.get(b[i]) <= r.get(k));
+}
+
+// ---- arena-protocol/src/sortition.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// Committee selection: bond-weighted, linear, and decided in integers.
+
+
+
+
+
+
+
+/**
+ * HOW MANY SIGNER NODES THIS ROUND GIVES THE POOL A ROLE SERVES IN.
+ *
+ * 5A.7 sizes the two pools, not the four roles - "GAME/VERIFY: 7 slots,
+ * threshold 5; SETTLEMENT: 7 slots, threshold 5" - so the mapping is the one
+ * 22A already uses for the fee shares, imported rather than written twice: a
+ * second copy of a protocol mapping is a second place for it to drift.
+ *
+ * A role with no pool has no committee, and that is answered rather than
+ * silently given zero signer nodes.
+ */
+function slotsForRole(contract, role) {
+  const pool = poolOfRole(role);
+  if (pool === GAME_VERIFY) return contract.gameVerifySlots;
+  if (pool === SETTLEMENT) return contract.settlementSlots;
+  return undefined;
+}
+
+/**
+ * A node's ticket for a role. Deterministic, and unchooseable in advance
+ * because the committee seed is not known when the bond is funded.
+ */
+function ticketFor(committeeSeed, entry, role) {
+  const w = new Writer();
+  w.bytes32(committeeSeed);
+  w.bytes32(entry.txid);
+  w.u32(entry.vout);
+  w.u8(roleByte(role));
+  return bytesToBigInt(taggedHash(TAG.ticket, w.finish()));
+}
+
+/**
+ * Selection weight: LINEAR in the bond, floored, never below one.
+ *
+ * A comment rather than a line of code, because square root looks like the
+ * obvious anti-whale choice and somebody will try to reintroduce it. Under
+ * sqrt, four nodes at 1x have total weight 4 against one node at 4x with
+ * weight 2 - so splitting a bond DOUBLES a node's chances, which is the exact
+ * opposite of what the anti-whale intent wanted.
+ */
+function weightOf(bondSats, bondMin) {
+  if (bondMin <= 0n) throw new Error('bondMin must be positive');
+  const w = bondSats / bondMin;
+  return w < 1n ? 1n : w;
+}
+
+/**
+ * Selects `slots` entries for a role.
+ *
+ * The score is ticket/weight, and it is NEVER computed. Cross-multiplied
+ * BigInts instead: a float comparison here is a consensus bug whose only
+ * symptom is two nodes disagreeing when their scores are close, which is the
+ * worst failure profile there is - rare, unreproducible, and load-dependent.
+ */
+/**
+ * HOW MANY A ROLE DRAWS (§5A.7 reserve seats, RULED 2026-09-28): more nodes than it seats, so a drawn node that
+ * is offline when its round comes is replaced - two reserves over the seats, capped where two seatings could stop sharing a
+ * signer (`2 x threshold > drawn`): 9 for 7 seats (threshold 5), 3 for 2 (threshold 2). The census may hold fewer.
+ */
+/**
+ * THE ROLE A DRAW IS TICKETED ON: its own, and for a v2 round (2026.0.2) the settlement pool's for both - one
+ * ordered list, so the seats of both roles are one set and the round's signer nodes are those 7.
+ */
+const drawRoleOf = (contract, role) => (namesNoDraw(contract) ? 'settlement' : role);
+
+function drawnForRole(contract, role) {
+  const slots = slotsForRole(contract, role);
+  if (!Number.isInteger(slots)) return undefined;
+  const t = slots === 7 ? 5 : slots === 2 ? 2 : Math.floor(slots / 2) + 1;
+  return Math.min(slots + 2, 2 * t - 1);
+}
+
+function selectCommittee({ entries, contract, role, exclude, committeeSeed, count }) {
+  // EVERY NUMBER THAT DECIDES THE COMMITTEE COMES OFF THE CONTRACT.
+  //
+  // All three used to be arguments. Section 6 on the slot counts: "echoed for
+  // readability; MUST equal genesis_parameters... A contract disagreeing with
+  // the network it names is invalid, NOT A SMALLER COMMITTEE." Nobody had to
+  // forge a census to shrink one - a smaller `slots` did it. And the seed
+  // decides who wins the tickets, while `bondMin` normalises the weights, so a
+  // caller free to choose either chose the committee as surely as the seed.
+  const slots = slotsForRole(contract, role);
+  if (!Number.isInteger(slots))
+    throw new Error(`that round names no committee size for ${role}`);
+  // THE SEED IS THE BEACON'S, AND IT IS AN ARGUMENT.
+  //
+  // It used to be read off `contract.committeeSeed` - thirty-two bytes the
+  // round's AUTHOR wrote - so the lottery was a function of a value the
+  // creator chose. Measured on a fixed census of eight bonded nodes with two
+  // slots: 34 offline candidate seeds were enough to assign a chosen pair, and
+  // since the assigned set became the only trusted list that is the whole
+  // committee. That is v4.4's grinding attack, which 5A.5 exists to close:
+  //
+  //   committee_seed = H(census_root_gv || census_root_settle
+  //                      || round_id || round_randomness)
+  //
+  // and the spec's Round Contract (v4.6.2) carries `randomness_rule`,
+  // `committee_time` and `entry_open_time` - and NO
+  // committee seed, because a contract cannot name one: `round_id` hashes the
+  // contract, so a contract carrying the seed derived from its own id has no
+  // fixed point. Measured, six iterations, never equal.
+  //
+  // So the caller brings the seed its beacon produced. No fallback to the
+  // field: a caller with no beacon gets a refusal, because "I have no
+  // randomness" and "the committee is whatever the contract says" must never
+  // be the same answer.
+  if (!(committeeSeed instanceof Uint8Array) || committeeSeed.length !== 32)
+    throw new Error('a committee is drawn on the seed its beacon produced, not on one a contract names');
+  // A POSITIVE FLOOR, because the weight is bond/floor and a floor of zero is
+  // not a small floor - it is a division by zero, and `weightOf` threw from
+  // underneath here rather than this answering. It is also the thing 5A.3
+  // warns about: a floor of nothing makes identity free, "the flaw that made
+  // v4.4 unsafe".
+  if (typeof contract.bondMinSats !== 'bigint' || contract.bondMinSats <= 0n)
+    throw new Error('that round names no positive bond floor to weigh against');
+  // A ROLE'S OWN FLOOR, WHERE THE CONTRACT NAMES ITS RULES (§6 bond_min per rolerules.js): the role's floor weighs and
+  // admits; one draw for both roles (a v2 round) takes the higher. A contract naming no rules: its bond_min, as before.
+  // census.js drawFloorSats: from protocol 36 the floor meetsCensusMinimum counts at above is this one (kanban #3571, #3855).
+  const bondMin = drawFloorSats(contract, role);
+
+  // AND THE CENSUS HAS TO BE BIG ENOUGH TO HOLD A ROUND AT ALL.
+  //
+  // Without this the function ended in `slice(0, slots)`, so a census with one
+  // eligible node and a contract naming two slots gave back a COMMITTEE OF
+  // ONE - silently, with no refusal anywhere - which is the thing section 13
+  // exists to prevent arriving through the front door. `census_min_nodes` is
+  // the network's own answer to "too small", and on all three networks it is
+  // at least the slot count, so meeting it also means there are enough nodes
+  // to fill the signer nodes.
+  //
+  // BEFORE EXCLUSIONS, on purpose: `exclude` is for a re-draw, and excluding a
+  // node does not unbond it. What is measured here is the census, not the
+  // attempt.
+  const enough = meetsCensusMinimum(entries, contract, role);
+  if (!enough.ok) throw new Error(enough.why);
+
+  const excluded = new Set((exclude || []).map((e) => outpointKey(e)));
+
+  // ONE NODE KEY, ONE SEAT (RULED 2026-09-30, after testnet4 round 5eaa0966: a census still holding extra bond
+  // rows under two node keys seated node 7 and node 4 twice in the game pool and node 2 twice in settlement, and the
+  // stake's handout could not be dealt - "two signer nodes of that handout are one key"). A node key is drawn at most
+  // once: all its bonds for the role count as ONE entry - their sats summed into its weight, its ticket drawn on its
+  // lowest outpoint - so extra bond rows under one key never fill two seats. An outpoint excluded for a re-draw
+  // excludes its key.
+  const keyOf = (e) => toHex(e.pubkey);
+  const out = new Set(entries.filter((e) => excluded.has(outpointKey(e))).map(keyOf));
+  const byKey = new Map();
+  for (const e of entries) {
+    // the role, and for game/verify the round's game hosted (census.js eligibleFor)
+    // ONE DRAW FOR BOTH ROLES (2026.0.2): a v2 round's node serves both, so it is eligible for both
+    if (!drawEligible(e, contract, role) || out.has(keyOf(e))) continue;
+    const had = byKey.get(keyOf(e));
+    if (!had) { byKey.set(keyOf(e), { entry: e, bondSats: e.bondSats }); continue; }
+    had.bondSats += e.bondSats;
+    if (compareEntries(e, had.entry) < 0) had.entry = e;
+  }
+  // FEWER NODE KEYS THAN SEATS: each key once, as each entry was once before - never a key twice to fill a seat. The
+  // census minimum above is what refuses a census too small to hold a round (roster.test pins the smaller honest answer).
+
+  const scored = [...byKey.values()].filter(({ bondSats }) => bondSats >= bondMin).map(({ entry, bondSats }) => ({
+    entry,
+    ticket: ticketFor(committeeSeed, entry, drawRoleOf(contract, role)),
+    weight: weightOf(bondSats, bondMin),
+  }));
+
+  scored.sort((a, b) => {
+    const left = a.ticket * b.weight;
+    const right = b.ticket * a.weight;
+    if (left < right) return -1;
+    if (left > right) return 1;
+    // A tie is astronomically unlikely and must still be decided the same way
+    // everywhere, so it falls back to the census order.
+    return compareEntries(a.entry, b.entry);
+  });
+
+  // `count` is the reserve draw (drawCommittee, §5A.7): the same order, more of it
+  return scored.slice(0, Number.isInteger(count) ? count : slots).map((s) => s.entry);
+}
+
+/** THE DRAW (§5A.7): the role's `drawnForRole` lowest scores, in score order - of whom at most `slots` are seated. */
+const drawCommittee = (args) => selectCommittee({ ...args, count: drawnForRole(args.contract, args.role) });
+
+const outpointKey = (e) => {
+  let s = '';
+  for (let i = 0; i < 32; i++) s += e.txid[i].toString(16).padStart(2, '0');
+  return s + ':' + e.vout;
+};
+
+/**
+ * A ROUND'S ATTESTORS (kanban #630, protocol 21): ATTESTORS_DRAWN node keys of its census, drawn as its committees are (one key one
+ * seat, weighed by bond) but on their own seed - H("ARENA/v1/AttestorDraw" || committee seed) - so every node draws the same seven from
+ * the round's beacon, before the round, and not the settlement committee. An outcome stands with ATTEST_DRAW_THRESHOLD of them.
+ */
+const ATTESTORS_DRAWN = 7;
+const ATTEST_DRAW_THRESHOLD = 5;
+function drawAttestors({ entries, contract, committeeSeed }) {
+  if (!(committeeSeed instanceof Uint8Array) || committeeSeed.length !== 32)
+    throw new Error('a round\'s attestors are drawn on the seed its beacon produced');
+  return selectCommittee({ entries, contract, role: 'settlement', committeeSeed: taggedHash(TAG.attestorDraw, committeeSeed), count: ATTESTORS_DRAWN });
+}
+
+// ---- arena-protocol/src/known-games.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// GENERATED by packages/arena-protocol/tools/known-games.js from each game's signed manifest - do not edit by hand.
+//
+// The games this client lets a player stake on (§0A.6, §5), by game_id: each with the cores (sim_wasm_hash)
+// and, per core, the configs its manifest lists, and the configs the game plays as one world per round (seed.js asks
+// them through known-game.js sharedWorldOf). A paying round naming any other game, or a core or config its
+// game does not list, is refused by `gameIsKnownGood` (known-game.js).
+const KNOWN_GOOD_GAMES = Object.freeze({
+  '495516ae59539661062cd72fd8716afbb378bd386297ab09b20aba0a2cd44150': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
+      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
+      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  'c693585b01cef147f311e39c304f7b40f99774afc032f58db35ef8094cfa78dc': Object.freeze({
+    name: 'nextblock',
+    // 2026.0.2: manifest version 2, parent 495516ae, requires the round that names no draw
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
+      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
+      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  'd09982face63f0f097c0d5358bb00152d44a0f4cd2bbd76eb8cfd129afc0a5d3': Object.freeze({
+    name: 'btc-close',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'd6f5a5555f9089e167d41d62cc0f09c4c3f13776e15ab29c0a18f13048d926c6',
+    attested: Object.freeze({ outcomes: Object.freeze(['above 100k','between','below 90k']), attestors: Object.freeze(['54c08074d9d9fdabed70d5ad9f7d46fbb84370b277cd88fbd96bd87de3fa01d2', 'c7e6f51dba95e5b0ea999a066d17244963a47af07d8b87d2f36b5e0a2f14477d', 'd7abf30bda6d21708f7498e7a972436d22584c0624741d4cc5385faa396b8f61']),
+      threshold: 2, devKey: 'd372fd794e1c9af6e1fc819b5d1f033f65b79a95ad46c1c660c32eb429d7848f', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
+  }),
+  'a1d5b445f5c223769a295d43e541dfedba431cd58d813f0dc75708dc5b094f8b': Object.freeze({
+    name: 'btc-close',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'd6f5a5555f9089e167d41d62cc0f09c4c3f13776e15ab29c0a18f13048d926c6',
+    attested: Object.freeze({ outcomes: Object.freeze(['above 100k','between','below 90k']), attestors: Object.freeze(['54c08074d9d9fdabed70d5ad9f7d46fbb84370b277cd88fbd96bd87de3fa01d2', 'c7e6f51dba95e5b0ea999a066d17244963a47af07d8b87d2f36b5e0a2f14477d', 'd7abf30bda6d21708f7498e7a972436d22584c0624741d4cc5385faa396b8f61']),
+      threshold: 2, devKey: 'd372fd794e1c9af6e1fc819b5d1f033f65b79a95ad46c1c660c32eb429d7848f', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
+  }),
+  'fc4e9ec3d268b5dd89078ffa68f4f51cb8eaea601e6c705c428e5fd92c9d09ab': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'ce97df184bd2a5281886159c2a23b954d158f94c1e41bc10bafc46cf912ae37a',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
+      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '647425b6e6a053a0e29ff6fc188b4b3b64360b7703cf956a0c2e62d96bcc8ae9': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'ce97df184bd2a5281886159c2a23b954d158f94c1e41bc10bafc46cf912ae37a',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
+      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '850a05e817c295c677cdddd0833e390955daa351008eb49fcb144b9ae023ff0b': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: '9daa58a96bc560d9b4f60a8328634a7457a2b4af6b748a7847f9bac3ce181076',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
+      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  'fc98353b00f69133210b6e3e79392f3a1faf6bdde466e50459627a7081129f4b': Object.freeze({
+    name: 'rock-paper-scissors',
+    cores: Object.freeze({
+      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  'd92d4349351bdc9a840e70c62cfbf5b2c6f72d66da40a3f33f4679b9e9d26d0c': Object.freeze({
+    name: 'rock-paper-scissors',
+    cores: Object.freeze({
+      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '322d870270344015dd8278df5c6c58b962e3b7f3f1c83c5f3cbf2ee8986d40f3': Object.freeze({
+    name: 'rock-paper-scissors',
+    cores: Object.freeze({
+      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  'c55f026bdb01b09725e493145ee569a5a11f87f423db3f9d6101f247143aed40': Object.freeze({
+    name: 'rock-paper-scissors',
+    cores: Object.freeze({
+      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '4cf2bfcbb9f44821f8f108d4b3860b8615b12a0b390b695158a526a6e5a9f2c0': Object.freeze({
+    name: 'rock-paper-scissors',
+    cores: Object.freeze({
+      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '1e9ab4b7d402d51f46def727e6db58da0ad70c4afafc295c82357d612543cd50': Object.freeze({
+    name: 'rock-paper-scissors',
+    cores: Object.freeze({
+      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  'a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea': Object.freeze({
+    name: 'rock-paper-scissors',
+    // 2026.0.2: manifest version 2, parent 1e9ab4b7, requires the round that names no draw
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '90f462c823bdd382dce3a72c2bf25999575d727e8ea81459b8b4dce80b63339c': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 3, parent a75f54fd - version 2 in every term, with the new client ("← Arena")
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '672415c814e61b47ce038cd7f9a9431be8b41123c59502c371d5cd6a79c7684f': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  'f5f3f18753b4167fe36d2e18f72c72b6e5cfea93cd5ef98c716d3b9137890375': Object.freeze({
+    name: 'btc-updown-15m',
+    // 2026.0.2: manifest version 2, parent 672415c8, requires the round that names no draw
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '122a4478c7bf905996155e8136b165706a9f1a2b45a72d92871ec96c5a6e3a40': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 3, parent f5f3f187 - version 2 in every term, with the new client (back button on its own row)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '6f4174f6ccf973683fc36faae6afe42ab73f0ad4cf1e69b657c7a05e5034eedb': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 4, parent 122a4478 - version 3 in every term, with the new client ("← Arena")
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '8b9fceafac13fe11ccb81df7cd3eb67809d96c40b027689cfd570a660f7cbaaa': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 5, parent 6f4174f6 - version 4 in every term, with the new client (an order's progress in the sheet)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '33b8b298a55ed50e9da12d2cee8a394f206841c7702c3ea8f613ab331dcc5b31': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 6, parent 8b9fceaf - version 5 in every term, with the new client (My orders as cards)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  'c5478ded0e29d0f394d30b97400729b28bb852806bed60cf9366e18f2f314256': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 7, parent 33b8b298 - version 6 in every term, with the new client (the history)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '50ae86410ae55b8c2d3d08c5edf5b6fb53cd0834900b58b0fdef02ac999bb9ea': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 8, parent c5478ded - version 7 in every term, with the new client (the desktop exchange view)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  'ade9f9792562e603f307b638160a5fef51c17665082aa713692060cd089002af': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 9, parent 50ae8641 - version 8 in every term, with the new client (past orders)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '5c77c967d4e2c6798ec4fbc2bba246e8ff14779ead6da9b004e4f74c2e9ff519': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 10, parent ade9f979 - version 9 in every term, with the new client (its history logic in one tested block)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '51f7c1fb4997064fb90f8bed8b17502e57f12eedbca58a2bcf3f3bb28e82ab8e': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 11, parent 5c77c967 - version 10 in every term, with the new client (the totals in one line on a phone)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '7432324ab5a82bebb6bfba44a964204ab5c26b04fd41c83239a198b1f109a781': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 12, parent 51f7c1fb - version 11 in every term, with the new client (the amount's − / + steps, kept)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  'fa9a348f9ac4441a05e8ee134d4f3615c758e907626539ef453107e306aaef72': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 13, parent 7432324a - version 12 in every term but the fee: 0.4 % nodes, 0.6 % donation of which 0.2 % protocol reserve
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  'fe07fe23585bc61ae8dfd2f1ef4a15258025ca416ed3772920fd624ff0b852ac': Object.freeze({
+    name: 'btc-updown-15m',
+    //: manifest version 14, parent fa9a348f - version 13 in every term, with the new client (a phone's Compact / Advanced switch)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '0860b4a7b5007bf5e21d421b66a3773bba892d9a8747602d5a8bb4cdaf3e3584': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 15, parent fe07fe23 - version 14 in every term, with the new client (every order's round with its day)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '8be37be1196aa62cca1f7066b40ccad10f7b33555b5315b3b174568e3585fa8c': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 16, parent 0860b4a7 - version 15 in every term, with the new client (everything drawn by React, kanban #564)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '5add5235b912410e9afaf2d7b38fab7deeb82fe455bbc730f5c38da1d7b81dbc': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 17, parent 8be37be1 - version 16 in every term, its client's comments cleaned
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '600ef6dde43f818e8ff46a78da9fb8c907fcbaa01ea5af59a756dc2c62459613': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 18, parent 5add5235 - version 17 in every term, its client both halves of the book: Buy or Sell (kanban #588)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  'ac082fd8491611d4f2a8c1d1b977b2b3389d1e2f12fee3832fdf6ce0c3bf6d9a': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 19, parent 600ef6dd - version 18 in every term, a cancel on each resting sell (kanban #591)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '04f468bf514c2af3cefee153d1cccf7b06c18ce1cb08f8e5fede7e92338857d6': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 20, parent ac082fd8 - version 19 in every term but its clients: only the pages with no names or ticket numbers (kanban #523)
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '5fba7f5e0d4eb5da10c1eb6472ba862f8099e7c2e94be4645c483eb3a03b4a4f': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 21, parent 04f468bf - version 20 in every term, each order's times on its card and in the past orders
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '9a49869c11c5cd52cf0e5a2ca49f42a549c20f7b86f1fbd9fba0f065bc608556': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 22, parent 5fba7f5e - version 21 in every term, the card's times named submitted, placed, lock
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '90fcf7464f555e003049361ee370f392c766146dd840032cd6954640047711ea': Object.freeze({
+    name: 'btc-updown-15m',
+    // manifest version 23, parent 9a49869c - version 22 in every term, each order's transaction id to the explorer
+    requiredProtocolVersion: 2,
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
+      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+  }),
+  '13699356aae534eeb753de4d441dc223698f429f25aeb30ea3e25f4b4e24993e': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 4, parent 90f462c8 - version 3's rules (core f86afd62, the same decide), the table drawn by React (kanban #564, #523)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '62a940ae282fe143b65802e2a36a1dd46618738fb55c12ab1f77e5955637573e': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 5, parent 13699356 - version 4 in every term, everything drawn by React (kanban #564)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  'e3e5752cf61d753fa790fe86d4c4cc830555d344dc69faa48beb7abd148f4493': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 6, parent 62a940ae - version 5 in every term but its client: a reveal phase, the result stands at 0:00 (kanban #951)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '147fad8e7a8ff4d4c20c7043a4ad6c2b8f7a00a4c98feccc289122b29d586f42': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 7, parent e3e5752c - version 6 in every term but its client: one countdown while a move is missing, the match's opponent kept (kanban #1361)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '05d00dfe326f6941900543a15c828579126934f30a37f6eb2c1195cee602ad0e': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 8, parent 147fad8e - version 7 in every term but its client: the result held from its arrival (kanban #1361)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '769a47545b1f2316653c3f7d2b88bd1bbdbd6a543960a7c209fc4bccf8ce6c62': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 9, parent 05d00dfe - version 8 in every term but its client: the score read from the rounds before the newest (kanban #1361)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '62899c8a8ae6f72f56d2994bb53b07e7cb0d6a6c32d0211c963cfeae0a7a2333': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 10, parent 769a4754 - version 9 in every term but its client: the hands drawn as SVG, nothing cut off above the title, a paid round's stake and fees said (kanban #1481)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '71036e7a85aad1ed25e549bdcea82ce7479ab349294af74b90f7f827f0904116': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 11, parent 62899c8a - version 10 in every term but its client: the result from the open moves at once, "signed" added when the seats' signed result arrives (kanban #2864)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '6bd6c0d1dbbd3a082c509576c6cc8b7d5e1cd3c9d7a739f12875101727aa6459': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 12, parent 71036e7a - version 11 in every term but its client: a move from a round the player was alone in is never entered again, no reveal before the result shows every player in, a move outside 0-2 never decides (kanban #2930, feedback #242/#248/#249)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '1e13b8e3eaffe11884b1a80fa4b004d90c56f136f4c208311ac4ebf1dfda79ff': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 13, parent 6bd6c0d1 - version 12 in every term but its client: it asks the seats for a round's players only for the round on screen, at most every 4 s with a back-off on 404, and reads its own round's result at most every 3 s until settled (kanban #3290)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  '045c0d33570f564a5b1a1fa08774e580bce44f9877204d4423703a67920c94da': Object.freeze({
+    name: 'rock-paper-scissors',
+    //: manifest version 14, parent 1e13b8e3 - version 13 in every term but its client: in reveal and result a move the opponent did not show is never drawn (the idle open hand, not a rock fist; kanban #3234, feedback #342/#182); the line that a result is provisional or signed has a row of its own, never over the cost line (kanban #3564, feedback #423) - signed again before any seat hosted it (was c0404aab)
+    requiredProtocolVersion: 2,
+    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
+    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+  'b8b88e233baac6671c8ac6da8193f816d7f552423a3888b184018b7b49839651': Object.freeze({
+    name: 'nextblock',
+    // 2026.0.3: manifest version 3, parent c693585b, sells the larger truck (core f0cc7b7b), protocol 10 - added by hand
+    // from the generator's output for known-v3.js, which would drop the hand-kept fields above (seatsPerTable)
+    cores: Object.freeze({
+      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
+      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
+      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
+      'f0cc7b7b2e75e350149ff8a6e58a1cc861a3ab4969d1c81b2206564b57ffb7a8': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 10,
+  }),
+  //: manifest version 4, parent b8b88e23 - version 3 in every term, requiring protocol 11 (its items pay the reserves)
+  '76f505108cfdb664e7f390c2a9390ad21ddb85d46966743695b02be3242bc93b': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
+      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
+      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
+      'f0cc7b7b2e75e350149ff8a6e58a1cc861a3ab4969d1c81b2206564b57ffb7a8': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 11,
+  }),
+  //: manifest version 5, parent 76f50510 (kanban #523) - version 4 in every term but its cores and clients: the two cores with their
+  // comments cleaned of names, ticket numbers and blwp (a5c5766a the truck, 0847c99f the truck that knows the larger truck), their bundles
+  '09bfe97a6a2b640b69ee9f4a175d25e091ee7229e536f1f3e1adc431f60afb1b': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '0847c99f60e694e106fce0a79ac252b3e6170a343db52a95e3b5052a7e00a5f1': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      'a5c5766a7902b6703ebe9382cea9154adc777af3e5cafa766265e971efa52c5a': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 11,
+  }),
+  //: manifest version 6, parent 09bfe97a (kanban #523) - version 5 in every term but the game's mark: the icon and the wordmark cleaned
+  'd325744b4a6b7351a8ba28ae235ef7f72e843eeac6ce5e05d65374aed77f8659': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '0847c99f60e694e106fce0a79ac252b3e6170a343db52a95e3b5052a7e00a5f1': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+      'a5c5766a7902b6703ebe9382cea9154adc777af3e5cafa766265e971efa52c5a': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 11,
+  }),
+  // UP/DOWN VERSION 24 (kanban #630): no attestor keys - each round's 7 are drawn from its census, 5 decide; protocol 2, as version 23
+  '8e47d27fd39597cfa6e29412efa450a994f013b5db8d553ce55304da000cb3ca': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
+      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+    requiredProtocolVersion: 2,
+  }),
+  // UP/DOWN VERSION 25 (kanban #2836, feedback #084; re-signed for #2908's amount stepper, never rolled before): version 24 in every term, with a client that quotes a market buy at the book's best
+  // ask and promises no payout without one
+  '30d66419115bf8c72cbf651de809212859f28448e632c55ca0d1762d29338946': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
+      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+    requiredProtocolVersion: 2,
+  }),
+  'f8df58ed305a4f0ef36fcc9d6c8a2956ace5a85520c1ee69872d38e23fb8fc60': Object.freeze({
+    name: 'btc-updown-15m',
+    // UP/DOWN VERSION 26 (kanban #3075, #3079, #3080, #3601; feedback #351, #358, #359, #429): version 25 in every term, with a client that says when a locked order's window closes, shows no cancel past an order's expiry and no Buy in a window the seats have not got ready, and never drops an order attempt without a word
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
+      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+    requiredProtocolVersion: 2,
+  }),
+  'bb29d4291673b4bd019216bc8da4d749ef3996e6184aa5d1f68a4feea3b0ed8c': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '8cbc74b27bee78727fa395fcc5e5181beb4072f837adbee0e9ea278ff427d387': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 11,
+  }),
+  // NEXT BLOCK VERSION 8 (kanban #2911, feedback #191): version 7 with core 7d197042 - the score's apron left forward from any door
+  'b6f824f777b069a02c56569162440ca935f780b2aef21038c939e24be7d668a6': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '7d1970426bc7146ef2cddcf2d4ad1aa1e53647a9dbef3bc1cfc319aae161fca7': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 11,
+  }),
+  // ROCK PAPER SCISSORS VERSION 15 (kanban #4044, spec ruling 12268 on #4038): manifest version 15, parent 045c0d33 - version 14 in every term under a
+  // new id, so its committees are drawn only among nodes that advertise it; one committee and one key per table, as version 14
+  'bb105b55f0c539ab3bd943486c93d589ba59fbe2f024c6e8f08379385998bec0': Object.freeze({
+    name: 'rock-paper-scissors',
+    requiredProtocolVersion: 2,
+    seatsPerTable: true,
+    cores: Object.freeze({
+      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+  }),
+
+  // UP/DOWN VERSION 27 (kanban #4044, spec ruling 12268 on #4038): manifest version 27, parent f8df58ed - version 26 in every term under a new id
+  '264ff2c6f75c52d064ada6a4f111c937aad2708f5c0cf9b381de29228894680a': Object.freeze({
+    name: 'btc-updown-15m',
+    cores: Object.freeze({
+
+    }),
+    sharedWorld: Object.freeze([]),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
+      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
+    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
+    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
+    periodMs: '900000',
+    requiredProtocolVersion: 2,
+  }),
+
+  // NEXT BLOCK VERSION 9 (kanban #4044, spec ruling 12268 on #4038): manifest version 9, parent b6f824f7 - version 8 in every term under a new id, with
+  // version 8's rules
+  '9db73c4e7bc71b2ed191997120a695a62095e4c48429fc7f673513e508bbd5f2': Object.freeze({
+    name: 'nextblock',
+    cores: Object.freeze({
+      '7d1970426bc7146ef2cddcf2d4ad1aa1e53647a9dbef3bc1cfc319aae161fca7': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
+    }),
+    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
+    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
+    requiredProtocolVersion: 11,
+  }),
+
+});
+
+// ---- arena-protocol/src/known-game.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A PAYING ROUND PLAYS A GAME THIS CLIENT KNOWS, ON A CORE AND CONFIG THAT GAME LISTS, OR IT IS REFUSED (§5, §0A.6;
+//).
+//
+// Section 5 (v4.6): "The sim_wasm_hash is chosen by the round creator, so the client must not accept it blindly. For
+// real-money rounds the client MUST verify the hash against its known-good list of reproducibly built core versions,
+// and MUST refuse ... for unknown hashes." Since games are plugins the list is per game: a round names its game
+// (game_id, §0A.3), and a core is known only as a core of the game the round names, under a config that game lists for
+// it. This client refuses. There is no override: no flag, no query parameter, nothing that lets an unknown game through.
+// (§0A.6's confirmed stake on an unlisted game, shown with its developer key and manifest id, is the lobby's,.)
+//
+// F2's second clause rests on it (FEDERATION.md): the player's key is theirs only if the code that decides the round is
+// code they can know.
+
+
+
+
+
+const isGameBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
+
+/** The configs (hex) the round's game shares one world under, as this client knows the game - none for a game it does not. */
+function sharedWorldOf(gameId) {
+  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  return game && Array.isArray(game.sharedWorld) ? [...game.sharedWorld] : [];
+}
+
+/** The id of the game dev's donation set its manifest names (§0A.8), as this client knows the game - or null. */
+function gameDonationSetIdOf(gameId) {
+  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  return game && typeof game.gameDonationSetId === 'string' ? game.gameDonationSetId : null;
+}
+
+/**
+ * THE MARKET THIS CLIENT PINS FOR A GAME (§0A.7a): an attested game's outcomes, attestor keys (hex),
+ * threshold, developer key and the networks it is pinned for - or null for a game it does not pin, or one that is not attested.
+ */
+function marketOf(gameId) {
+  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  return game && game.attested ? { gameId: toHex(gameId), name: game.name, known: true, ...game.attested } : null;
+}
+
+const isZero32 = (b) => isGameBytes32(b) && b.every((x) => x === 0);
+
+// `networkId`: the round's network - a pinned market is good only on the networks it is pinned for. `confirmed`: game ids
+// (hex) of ATTESTED games the player confirmed a second time on this page (§0A.6) - an unpinned market is let through only
+// then, and only with no core and no config (there is nothing of it to run).
+function gameIsKnownGood(gameId, simCoreHash, configHash, { networkId = null, confirmed = null, protocolVersion } = {}) {
+  if (!isGameBytes32(gameId)) return { ok: false, why: 'that round names no 32-byte game, so nothing says which game decides it' };
+  const game = KNOWN_GOOD_GAMES[toHex(gameId)];
+  // THE VERSION THE GAME REQUIRES (manifest.js REQUIRED_VERSION_MARKER): this build must speak it, and the
+  // round must run it or a later one. A pinned game that requires none passes as before.
+  if (game && game.requiredProtocolVersion) {
+    if (!speaksVersion(game.requiredProtocolVersion))
+      return { ok: false, why: `${game.name} requires protocol version ${protocolVersionName(game.requiredProtocolVersion)}, which this client does not speak: update the page` };
+    if (!(Number.isInteger(protocolVersion) && protocolVersion >= game.requiredProtocolVersion))
+      return { ok: false, why: `${game.name} requires protocol version ${protocolVersionName(game.requiredProtocolVersion)}; that round runs ${Number.isInteger(protocolVersion) ? protocolVersionName(protocolVersion) : 'none'}` };
+  }
+  // A MARKET (§0A.7a): no core, no config; pinned for this network, or confirmed twice by the player
+  if ((game && game.attested) || (!game && confirmed && confirmed.has && confirmed.has(toHex(gameId)))) {
+    if (!isZero32(simCoreHash) || (configHash !== undefined && !isZero32(configHash)))
+      return { ok: false, why: 'that round names a core or a config, and its game is a market: a market has nothing to run (§0A.7a)' };
+    if (!game) return { ok: true, game: 'an unpinned market the player confirmed', confirmed: true };
+    const nets = game.attested.networks || [];
+    if (nets.length && !(networkId instanceof Uint8Array && nets.includes(toHex(networkId))))
+      return { ok: false, why: `market ${game.name} is pinned only for network${nets.length === 1 ? '' : 's'} ${nets.map((n) => n.slice(0, 16)).join(', ')}: refused on this one` };
+    return { ok: true, game: game.name, market: true };
+  }
+  if (!game)
+    return { ok: false, why: `that round plays game ${toHex(gameId).slice(0, 16)}..., which is not on this client's known-good list `
+      + 'of games: a paying round on an unknown game is refused (§5, §0A.6)' };
+  if (!isGameBytes32(simCoreHash))
+    return { ok: false, why: 'that round names no 32-byte core hash, so nothing says which simulation decides it' };
+  const hex = toHex(simCoreHash);
+  const configs = game.cores[hex];
+  if (!configs)
+    return { ok: false, why: `that round runs core ${hex.slice(0, 16)}..., which ${game.name}'s manifest does not list: `
+      + 'a paying round on an unknown core is refused (§5)' };
+  // AND THE CONFIG IT RUNS, when the caller names one (as coreIsKnownGood had it before games: a round always carries one)
+  if (configHash === undefined) return { ok: true, game: game.name };
+  if (!isGameBytes32(configHash))
+    return { ok: false, why: 'that round names no 32-byte config hash, so nothing says which rules decide it' };
+  if (!configs.includes(toHex(configHash)))
+    return { ok: false, why: `that round runs core ${hex.slice(0, 16)}... under config ${toHex(configHash).slice(0, 16)}..., which is `
+      + `not a config ${game.name} lists for that core: refused, as an unknown core is (§5, §27A.6)` };
+  return { ok: true, game: game.name };
+}
+
+/**
+ * THE NODE FEE AND DONATION A PINNED GAME CHARGES: a market's own (its manifest's terms), else the market default
+ * 0.5 % + 0.5 % (2026-10-09), else a game's network 5 % and the player's donation choice (null). null for a game this
+ * client does not pin - the caller then knows its rate another way (an unpinned market the player confirmed: its manifest).
+ */
+function feeOfKnownGame(gameId) {
+  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  if (!game) return null;
+  if (game.fee) return { nodeBps: game.fee.nodeBps, donationBps: game.fee.donationBps, reserveBps: game.fee.reserveBps || 0 };   // the reserve inside the donation
+  return game.attested ? { nodeBps: 50, donationBps: 50 } : { nodeBps: 500, donationBps: null };
+}
+
+/**
+ * A PINNED MARKET'S TERMS: its resolution delay and void deadline as the generator wrote them (decimal ms), the
+ * ones its rounds' lock span is checked by on the page (lock-expiry.js); null for a game, or a market pinned without terms.
+ */
+function termsOfKnownGame(gameId) {
+  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  if (!game || !game.terms) return null;
+  return { resolveAfterCloseMs: BigInt(game.terms.resolveAfterCloseMs), deadlineAfterResolveMs: BigInt(game.terms.deadlineAfterResolveMs) };
+}
+
+/**
+ * A PINNED MARKET'S ROUND PERIOD (kanban #1852, #1515): the grid its rounds run on, as its manifest's round_period says it - 0n for a
+ * market on no grid. The page checks a period market's outcome was observed at its round's own window end (attested.js marketWindowOf),
+ * as the seats do: an attestation of another window is not this round's outcome.
+ */
+function periodOfKnownGame(gameId) {
+  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
+  return game && game.attested && game.periodMs ? BigInt(game.periodMs) : 0n;
+}
+
+/**
+ * A TABLE'S ANCHOR (2026-10-13 pick (c): "A waiting player gets one committee and one key for that table, then
+ * 8-second rounds on that key until the table is empty"). For a round of a game whose known entry says `seatsPerTable` - a v2 round of
+ * a grid series, one series being one table - the round the table is drawn and seated by: its series' round 0. Every round of the
+ * table draws its committee on that round's id (beacon.js committeeSeedFromBeacon) and takes that round's seating certificate, so
+ * all of them name one committee and one claim key (the seats' DKG is per committee). null for every other round: it draws and seats
+ * itself, as before.
+ */
+function tableAnchorOf(contract) {
+  if (!contract || !(contract.seriesId instanceof Uint8Array) || !Number.isInteger(contract.roundIndex)) return null;
+  if (!(Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= 2)) return null;
+  const known = KNOWN_GOOD_GAMES[toHex(contract.gameId)];
+  if (!known || known.seatsPerTable !== true) return null;
+  const body = new Uint8Array(36); body.set(contract.seriesId, 0);      // round 0's id: H(series_id || 0), as contracts.js roundId
+  return { anchorId: taggedHash(TAG.seriesRound, body), first: contract.roundIndex === 0 };
+}
+
+// ---- arena-protocol/src/ancestor-endpoint.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE ENDPOINT OF A CARRIED BOND (measured 2026-10-10 05:35Z: a paid join on testnet4 was refused at the
+// session - "no proven endpoint: the bond output commits to a different advertisement").
+//
+// §0A.9: bonds cross from the BLWP ancestor without a spend. The bond output stays where it is and keeps committing to its
+// ANCESTOR advertisement; its operator re-affirms it for the new network (an "ARNF" payload signed by the bond's key) and
+// then names its Bitcoin Arena terms - endpoint, hosted games - in an advertisement update ("ARNA", signed by the same key).
+// The census reads it that way (reaffirm.js, advert-update.js). The door a PLAYER walks through read only the first half:
+// a bond that commits to an Arena advertisement. So no seat with a carried bond could be reached.
+//
+// This is the second half, from raw bytes only, as `acceptAdvert` is: the bond, its re-affirmation and its update, each
+// proved into a header of the chain the client agreed, read out of their own outputs and witnesses. Nothing here checks a
+// signature (this package carries no crypto): the answer names the update's signature over its id, as `acceptAdvert`
+// names an advertisement's, and lists the two more a client must verify - the ancestor body's and the re-affirmation's -
+// all three by the bond's node key. `arena-client` refuses the session unless every one verifies.
+
+
+
+
+
+
+
+
+// the networks with an ancestor, by the marker names the protocol uses, and the id a re-affirmation names for each
+const ANCESTOR_NETWORK_IDS = Object.freeze({ testnet: NETWORK_ID_TESTNET4, regtest: NETWORK_ID_REGTEST });
+const sameBytesAE = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+function parsedAE(proof, what) {
+  if (!proof || !(proof.transaction instanceof Uint8Array)) return { why: `no ${what} was given` };
+  try { return { tx: parseTransaction(proof.transaction) }; } catch (e) { return { why: `the ${what} is not a transaction: ${e.message}` }; }
+}
+const headerOfAE = (chain, txid, proof) => chain.find((h) => provesTransaction(h, txid, proof.branch || [], proof.position | 0)) || null;
+
+/**
+ * `chain`: the agreed headers; the bond as `{ transaction, branch, position }`, and `update` and `reaffirm` in the same
+ * shape. Answers { ok, endpoint, nodePubkey, signature, advertId, advert, txid, bondVout, header, checks: [{ what,
+ * signature, message, key }] } or { ok: false, why }.
+ */
+function acceptAncestorEndpoint({ chain, transaction, branch, position, update, reaffirm }) {
+  if (!Array.isArray(chain) || !chain.length) return { ok: false, why: 'no chain to prove the bond into' };
+  const b = parsedAE({ transaction }, 'bond');
+  if (!b.tx) return { ok: false, why: b.why };
+  const header = headerOfAE(chain, b.tx.txid, { branch, position });
+  if (!header) return { ok: false, why: 'the bond is not in any block of that chain' };
+  const network = Object.keys(ANCESTOR_NETWORK_IDS).find((n) => paysMarkerProgram(b.tx, ancestorMarker(n)));
+  if (!network) return { ok: false, why: 'the bond output commits to a different advertisement, and it is no carried ancestor bond either' };
+
+  // 1. THE ANCESTOR BODY THE BOND COMMITS TO: who the node is, and which output is its bond
+  const commitments = commitmentsOf(b.tx).filter((c) => c.length === 32);
+  let body = null;
+  for (const item of witnessRunsOf(b.tx)) {
+    try {
+      const s = splitSignedAdvert(item);
+      if (commitments.some((c) => sameBytesAE(c, ancestorAdvertId(s.body)))) { body = { ...s, advert: decodeAncestorAdvert(s.body) }; break; }
+    } catch { /* not a signed body */ }
+  }
+  if (!body) return { ok: false, why: 'the ancestor bond carries no advertisement its output commits to' };
+  const seen = recognizeBond(b.tx, body.advert.bondVout, body.advert, { network, ancestor: true });
+  if (!seen.ok) return { ok: false, why: seen.why };
+  const nodePubkey = body.advert.nodePubkey;
+  const bondVout = body.advert.bondVout;
+
+  // 2. ITS RE-AFFIRMATION FOR THIS NETWORK: without one an ancestor bond does not count here
+  const r = parsedAE(reaffirm, 're-affirmation');
+  if (!r.tx) return { ok: false, why: `an ancestor bond counts only re-affirmed: ${r.why}` };
+  if (!headerOfAE(chain, r.tx.txid, reaffirm)) return { ok: false, why: 'the re-affirmation is not in any block of that chain' };
+  if (!paysBondMarker(r.tx, network)) return { ok: false, why: 'a re-affirmation pays the bond marker, and that transaction does not' };
+  const prefix = ANCESTOR_NETWORK_IDS[network].subarray(0, 8);
+  const payload = commitmentsOf(r.tx).map(readReaffirmationPayload).find((p) => p && sameBytesAE(p.networkPrefix, prefix));
+  if (!payload) return { ok: false, why: 'that transaction re-affirms nothing for this network' };
+
+  // 3. ITS ADVERTISEMENT UPDATE: the endpoint and the hosted games, for this bond, by this bond's key
+  const u = parsedAE(update, 'advertisement update');
+  if (!u.tx) return { ok: false, why: `an ancestor bond names its endpoint in an update: ${u.why}` };
+  if (!headerOfAE(chain, u.tx.txid, update)) return { ok: false, why: 'the advertisement update is not in any block of that chain' };
+  const read = readAdvertUpdate(u.tx, { network });
+  if (!read.ok) return { ok: false, why: read.why };
+  if (!sameBytesAE(read.bondTxid, b.tx.txid) || read.bondVout !== bondVout) return { ok: false, why: 'the update names another bond' };
+  if (!sameBytesAE(read.nodePubkey, nodePubkey)) return { ok: false, why: 'the update is by another key than the bond\'s' };
+
+  return {
+    ok: true, endpoint: read.advert.endpoint, nodePubkey, signature: read.signature, advertId: read.advertId, advert: read.advert,
+    txid: b.tx.txid, bondVout, bondSats: seen.valueSats, header,
+    checks: [
+      { what: 'the ancestor advertisement the bond commits to', signature: body.signature, message: ancestorAdvertId(body.body), key: nodePubkey },
+      { what: 'the re-affirmation', signature: payload.signature,
+        message: reaffirmationMessage({ networkId: ANCESTOR_NETWORK_IDS[network], bondTxid: b.tx.txid, bondVout }), key: nodePubkey },
+    ],
+  };
+}
+
+// ---- arena-protocol/src/committee-seed.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE COMMITTEE SEED, ALONE IN ITS MODULE (2026-10-04): the round's shared world (seed.js) is H(committee_seed ||
+// "world") (§5A.5), so seed.js needs this one formula - and beacon.js, which also reads the chain and the genesis, is not a
+// module the page's bundle may carry. Both import it from here; there is one copy.
+
+
+
+const catSeedParts = (...parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+};
+const isSeedPart32 = (b) => b instanceof Uint8Array && b.length === 32;
+
+/**
+ * THE SEED, EXACTLY AS 5A.5 WRITES IT.
+ *
+ * Four 32-byte inputs in that order and nothing else. The order is not a
+ * detail: two nodes concatenating differently would select different
+ * committees from identical facts, which is the one thing a committee cannot
+ * survive.
+ */
+function committeeSeedFrom({
+  censusRootGameVerify, censusRootSettlement, roundId, roundRandomness,
+}) {
+  for (const [name, value] of [
+    ['the game/verify census root', censusRootGameVerify],
+    ['the settlement census root', censusRootSettlement],
+    ['the round id', roundId],
+    ['the round randomness', roundRandomness],
+  ]) if (!isSeedPart32(value)) throw new TypeError(`${name} is not 32 bytes`);
+
+  return taggedHash(TAG.committeeSeed,
+    catSeedParts(censusRootGameVerify, censusRootSettlement, roundId, roundRandomness));
+}
+
+
+// ---- arena-protocol/src/beacon.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE COMMITTEE SEED, AND WHY IT CANNOT BE A NUMBER THE ROUND'S CREATOR KNOWS.
+//
+// Section 5A.5:
+//
+//     committee_seed = H(census_root_game_verify || census_root_settlement
+//                        || round_id || round_randomness)
+//
+// with the hard rule that `round_randomness` is "a public randomness beacon
+// value that DOES NOT EXIST YET when round_id is published. The Round Contract
+// commits to WHICH beacon round will be used, not to its value."
+//
+// THE ATTACK THIS CLOSES, in the spec's own words: in v4.4 "the creator chose
+// round_id while public_randomness was already known, so committee selection
+// was a pure function of a value the attacker controlled. Grinding round_ids
+// offline until both committees consisted of his own nodes was trivial and
+// undetectable - 5A.11's 'committee cannot be overwritten' check passed,
+// because nothing was overwritten."
+//
+// So the ordering is the security property, not the hashing. Two nodes given
+// the same published value must reach the same signer node list, and a value the
+// creator could have known when they chose their round must not be usable at
+// all. The first is arithmetic; the second is evidence, and evidence is what
+// this file asks the caller for and refuses to assume.
+
+
+
+
+
+const cat_beacon = (...parts) => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+};
+
+const is32_beacon = (b) => b instanceof Uint8Array && b.length === 32;
+
+// committeeSeedFrom lives in committee-seed.js (one copy; seed.js needs it for the round's world)
+
+/**
+ * WAS THIS VALUE UNKNOWABLE WHEN THE ROUND WAS MADE?
+ *
+ * A beacon is only worth anything if it came AFTER the round it seeds, and a
+ * hash on its own carries no date - so the caller brings the height it was
+ * published at, and the contract is asked what it already knew.
+ *
+ * WHAT THE CONTRACT CAN PROVE TODAY, and it is less than the whole rule: it
+ * commits to `census_height`, so a beacon at or below that height is one whose
+ * chain state the creator demonstrably had in hand - refused. Above it, this
+ * check cannot yet say whether the creator had already seen the block, because
+ * the contract carries no publication height and no `committee_time`: 5A.5
+ * ties the beacon to `committee_time`, and that field does not exist here.
+ * Until it does, this refuses what it can prove and says so rather than
+ * implying a guarantee it cannot make.
+ *
+ * It is deliberately not a default: a caller with no height gets a refusal,
+ * because "I do not know when this was published" and "it was published late
+ * enough" must never be the same answer.
+ */
+function beaconIsAfterRound(contract, { height, timeMs } = {}) {
+  // WHICH BEACON, AND WHEN: both are the contract's now, and 5A.5 ties the
+  // randomness to `committee_time` rather than to anything about the census.
+  // Before this the check measured the beacon against `census_height` and said
+  // so - what it could prove, not what the rule asks - because the field did
+  // not exist. It does now.
+  if (!contract || typeof contract.committeeTimeMs !== 'bigint')
+    return { ok: false, why: 'that round names no committee time, so nothing says when its beacon is due' };
+  if (typeof contract.randomnessRule !== 'string' || !contract.randomnessRule)
+    return { ok: false, why: 'that round names no randomness rule, so nothing says which beacon seeds it' };
+
+  const network = contract.networkId ? networkOf(contract.networkId) : null;
+  if (network === null)
+    return { ok: false, why: 'that round names a network this build has no genesis for' };
+  const source = genesisFor(network).randomnessSource;
+  if (contract.randomnessRule !== source)
+    return {
+      ok: false,
+      why: `that round names randomness rule "${contract.randomnessRule}" where ${network} was `
+        + `born reading "${source}"`,
+    };
+
+  // AND A FALLBACK IS THE SAME BEACON OR IT IS NOTHING.
+  //
+  // Spec v4.6.2 has no fallback beacon: §6 dropped `randomness_fallback`, and
+  // 5A.5's beacon is the first Bitcoin block after committee_time. On a network
+  // born reading `bitcoin-block-hash` that IS the rule - there is nothing else
+  // a fallback could name - so the only honest values are absent, empty, or
+  // the born rule itself. Anything else is a
+  // SECOND randomness source, and a second source is a second committee: a
+  // creator who could fall back to a beacon of their own choosing would pick
+  // the one that signer nodes their nodes, which is 5A.5's whole attack with an extra
+  // step.
+  //
+  // The field does not encode, so a foreign fallback cannot arrive over the
+  // wire at all - `decodeRoundContract` produces none. This refuses one on a
+  // contract OBJECT, which is the only place it could still appear.
+  const fallback = contract.randomnessFallback;
+  if (fallback !== undefined && fallback !== null && fallback !== ''
+      && fallback !== source)
+    return {
+      ok: false,
+      why: `that round names randomness fallback "${fallback}" where ${network} was born `
+        + `reading "${source}" - a fallback is the same beacon or it is nothing`,
+    };
+
+  // A BEACON WITH NO TIME IS NOT A LATE BEACON. "I do not know when this was
+  // published" and "it was published after committee_time" must never be the
+  // same answer, so a caller with no timestamp gets a refusal.
+  if (typeof timeMs !== 'bigint')
+    return { ok: false, why: 'that randomness names no time, so nothing says it came after committee_time' };
+  if (timeMs <= contract.committeeTimeMs)
+    return {
+      ok: false,
+      why: `that randomness is from ${timeMs}, at or before this round's committee time `
+        + `${contract.committeeTimeMs} - the creator could have held it when the round was made`,
+    };
+
+  return { ok: true, height, timeMs, provenAfter: contract.committeeTimeMs };
+}
+
+function committeeSeedFromBeacon(contract, { roundId, randomness, height, timeMs }) {
+  const later = beaconIsAfterRound(contract, { height, timeMs });
+  if (!later.ok) return later;
+  if (!is32_beacon(contract.censusRoot))
+    return { ok: false, why: 'that round names no census root' };
+
+  // ONE ROOT WHERE THE SPEC NAMES TWO. 5A.5 hashes the game/verify root and
+  // the settlement root; this contract carries a single `censusRoot`, so both
+  // positions are filled from it and the seed is honest about that rather than
+  // silently hashing 32 fewer bytes. Two roots is a contract field and belongs
+  // with the letter that adds one.
+  try {
+    return {
+      ok: true,
+      seed: committeeSeedFrom({
+        censusRootGameVerify: contract.censusRoot,
+        censusRootSettlement: contract.censusRoot,
+        roundId,
+        roundRandomness: randomness,
+      }),
+      height,
+      timeMs,
+      rootsAreOne: true,
+    };
+  } catch (err) { return { ok: false, why: err.message }; }
+}
+
+/**
+ * BIP-113's span: a block's time is the median of ELEVEN, itself included.
+ *
+ * Bitcoin Core's `CBlockIndex::GetMedianTimePast` walks back eleven entries
+ * starting at the block itself, so the median covers heights N-10..N. Written
+ * out rather than guessed, because eleven-with-itself and eleven-before-it are
+ * different numbers on the same chain.
+ */
+const MEDIAN_TIME_SPAN = 11;
+
+/**
+ * The median time past at `at`, in seconds, from headers in height order.
+ *
+ * `headers[0]` is `firstHeight`. Answers null when the view does not reach
+ * back far enough - "I cannot compute it here" and "it is early" must never
+ * be the same answer.
+ */
+function medianTimePast(headers, firstHeight, at) {
+  const last = at - firstHeight;
+  const first = last - MEDIAN_TIME_SPAN + 1;
+  if (first < 0 || last >= headers.length) return null;
+  const times = [];
+  for (let i = first; i <= last; i++) times.push(blockTimeOf(headers[i]));
+  times.sort((a, b) => a - b);
+  return times[(MEDIAN_TIME_SPAN - 1) >> 1];
+}
+
+/**
+ * WHICH BLOCK SEEDS THIS ROUND'S COMMITTEE, from the chain and nothing else.
+ *
+ * 5A.5 (spec v4.6.2) names a beacon by TIME - the first Bitcoin block whose
+ * median-time-past is after committee_time - so that every node lands on the
+ * same value without anybody naming it (`genesis.randomnessSource` is
+ * `bitcoin-block-hash`). round_randomness is hash(beacon_block) itself - the
+ * double SHA-256 of its 80-byte header in internal order, `blockHashOf` below -
+ * and the callers seed with that block hash and nothing else (§5A.5 and §12,
+ * RULED 2026-09-24: no height term; BIP34 already commits the height, and both
+ * uses re-hash it under their own tag). The height only chooses and checks the
+ * block. But a source is not a selection: two honest nodes
+ * polling at different moments would take different tips, derive different
+ * seeds and signer node different committees. This is the missing half.
+ *
+ * THE HEIGHT IS DERIVED, NEVER NAMED. It is not on the contract, not on the
+ * entry and not an argument: an author who names the height picks the block,
+ * and picking the block is grinding the committee, which is the whole attack
+ * 5A.5 exists to close. What the contract commits to is `committee_time` and
+ * the source, and that is the commitment.
+ *
+ * THE FIRST BLOCK WHOSE MEDIAN TIME PAST IS AFTER `committee_time`. Not the
+ * tip, which moves; not the header's own nTime, which a miner may write two
+ * hours ahead and which need not increase. STRICTLY after, and that is a
+ * correction to the instruction rather than a liberty: `beaconIsAfterRound`
+ * already refuses a beacon AT committee_time - the creator could have held it
+ * when the round was made - so selecting a block at that instant would hand
+ * the validator a block it must reject. Selection and validation agree, and
+ * the stricter of the two wins.
+ *
+ * AND DEEP ENOUGH, by the round's own `censusConfirmations` rather than a
+ * second knob. A hash one block deep can be reorged out, and a reorg that
+ * changes the seed changes who sits. Too shallow is refused - not assigned on,
+ * not closed on, not invented around.
+ */
+function beaconFromChain(contract, view) {
+  if (!contract || typeof contract.committeeTimeMs !== 'bigint')
+    return { ok: false, why: 'that round names no committee time, so nothing says which block seeds it' };
+  if (!Number.isInteger(contract.censusConfirmations) || contract.censusConfirmations < 1)
+    return { ok: false, why: 'that round names no confirmation depth, so nothing says when a beacon is settled' };
+
+  // HEADERS, WHICH IS WHAT A PROVIDER SERVES. 25.1's sources hand 80-byte
+  // headers back to back and `agreedChain` weighs those; a beacon needs a
+  // hash and a time and neither is in a transaction, so asking for whole
+  // blocks here would demand of a provider something the protocol never asks
+  // it for. Mined and linked are still checked, by the same function the
+  // work comparison uses.
+  if (!view || !Array.isArray(view.headers) || !view.headers.length)
+    return { ok: false, why: 'a chain view is at least one header' };
+  if (!Number.isInteger(view.firstHeight))
+    return { ok: false, why: 'a chain view says which height it starts at' };
+  const chain = chainWork(view.headers);
+  if (!chain.ok)
+    return { ok: false, why: `this view is not a chain: ${chain.why}` };
+
+  const headers = view.headers;
+  const firstHeight = view.firstHeight;
+  const tipHeight = firstHeight + headers.length - 1;
+  const after = contract.committeeTimeMs;
+  let chosen = null;
+  for (let h = firstHeight; h <= tipHeight; h++) {
+    const mtp = medianTimePast(headers, firstHeight, h);
+    if (mtp === null) continue;                  // no median here yet
+    if (BigInt(mtp) * 1000n > after) { chosen = { height: h, mtp }; break; }
+  }
+
+  if (chosen === null) {
+    const reach = medianTimePast(headers, firstHeight, tipHeight);
+    return {
+      ok: false,
+      why: reach === null
+        ? `this view is ${headers.length} blocks and a median time past is taken over `
+          + `${MEDIAN_TIME_SPAN}, so it says nothing about when any of them was`
+        : `no block in this view is after this round's committee time ${after}: the `
+          + `last one's median time past is ${BigInt(reach) * 1000n}`,
+    };
+  }
+
+  // AND THE VIEW HAS TO REACH BACK FAR ENOUGH TO KNOW IT IS THE FIRST.
+  //
+  // Found by running this on a real regtest, not by reading it: the answer was
+  // window-dependent. A node reading 64 headers to the tip named block 69; a
+  // node whose view began at 103 named block 112 - of the same chain, for the
+  // same round. "The first block in THIS VIEW after committee_time" is not
+  // "the first block after committee_time" unless the view starts before that
+  // instant, and two honest nodes with different windows would have joined
+  // different committees, which is the whole property this rule exists for.
+  //
+  // So: if the EARLIEST median this view can compute is already after
+  // committee_time, the view may be starting too late to see the real first
+  // block, and it says so instead of answering. A view that reaches back
+  // before the instant can answer, and every such view answers the same.
+  const earliest = medianTimePast(headers, firstHeight, firstHeight + MEDIAN_TIME_SPAN - 1);
+  if (earliest !== null && BigInt(earliest) * 1000n > after)
+    return {
+      ok: false,
+      why: `this view begins at height ${firstHeight} and its earliest median time is `
+        + `${BigInt(earliest) * 1000n}, already after this round's committee time ${after}: `
+        + 'it cannot say which block is the FIRST one, only which is the first it holds',
+    };
+
+  const depth = tipHeight - chosen.height + 1;
+  if (depth < contract.censusConfirmations)
+    return {
+      ok: false,
+      why: `the block that seeds this round is ${depth} deep and this round asks for `
+        + `${contract.censusConfirmations}: a hash that shallow can be reorged out, and a `
+        + 'reorg that changes the seed changes who sits',
+    };
+
+  return {
+    ok: true,
+    height: chosen.height,
+    hash: blockHashOf(headers[chosen.height - firstHeight]),
+    timeMs: BigInt(chosen.mtp) * 1000n,
+    depth,
+  };
+}
+
+/**
+ * IS THE BEACON SOMEBODY HANDED ME THE ONE THIS CHAIN NAMES?
+ *
+ * `beaconFromChain` derives the answer; this refuses a different one. They are
+ * two directions of the same rule and both are needed, because a node does not
+ * always derive its own: `roster.js` and `verify.js` take a beacon from their
+ * caller, and `beaconIsAfterRound` only asks whether it came AFTER
+ * committee_time. Late is not the same as right. A block six hours past
+ * committee_time is late, and if it is not the FIRST such block then whoever
+ * chose it chose the seed, which is the grinding this letter closes with one
+ * extra step.
+ *
+ * So: same height, same hash, same time, or a refusal that names both.
+ */
+function beaconIsTheChains(contract, beacon, view) {
+  const named = beaconFromChain(contract, view);
+  if (!named.ok) return named;
+  if (!beacon || typeof beacon !== 'object')
+    return { ok: false, why: 'no beacon was offered to check against the chain' };
+
+  if (beacon.height !== named.height)
+    return {
+      ok: false,
+      why: `that beacon is block ${beacon.height} where this chain names ${named.height} `
+        + `as the first after committee time ${contract.committeeTimeMs}: a later block is `
+        + 'a block somebody chose',
+    };
+  if (!(beacon.hash instanceof Uint8Array) || toHex(beacon.hash) !== toHex(named.hash))
+    return {
+      ok: false,
+      why: `that beacon carries a hash block ${named.height} does not have`,
+    };
+  if (beacon.timeMs !== named.timeMs)
+    return {
+      ok: false,
+      why: `that beacon says it was published at ${beacon.timeMs} where block `
+        + `${named.height}'s median time past is ${named.timeMs}`,
+    };
+  return { ok: true, height: named.height, hash: named.hash, timeMs: named.timeMs, depth: named.depth };
+}
+
+// ---- arena-protocol/src/client-committee.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE CLIENT BUILDS THE COMMITTEE ITSELF (spec 5A.6: "a client MUST NOT take a census, a committee or an
+// endpoint on the word of any API"). Until this the page asked every node GET /committee and took the set when they
+// agreed - so a set of colluding seats could name any committee and be dealt a player's stake.
+//
+// Here the client derives it from what it checks itself:
+//   HEADERS   the chain it agreed from independent providers (directory.js agreedChain), from a compiled-in anchor;
+//   CENSUS    every entry of the round's census as EVIDENCE a seat hands over (GET /census): its bond transaction proven
+//             into one of those headers, the advertisement it commits to, the output rebuilt as the bond from the
+//             network's arbitration set and a curve, its maturity, its floor - and, for a carried bond, its
+//             re-affirmation and update, proved and signed by the bond's key. The verified set must hash to the round's
+//             own census_root (censusRootOf, the seat's own function): an entry left out, added or altered is another
+//             root, and the round is refused. Spentness at census_height is in that root.
+//   BEACON    the first block whose median time is past committee_time, deep enough - off the same headers
+//             (beaconFromChain), its hash the randomness (committeeSeedFromBeacon);
+//   SORTITION selectCommittee over the verified entries, the function a seat's Roster.committeeFor runs.
+// This package carries no curve and no signature scheme: `bond` brings the curve operations, `verify` BIP-340.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const sameCC = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
+const bytesOfCC = (v) => (v instanceof Uint8Array ? v : typeof v === 'string' ? fromHex(v) : null);
+// A BRANCH IS A LIST OR THE PROOF DOES NOT READ (kanban #2160, #2228, #2301): `(p.branch || []).map` threw a TypeError for a string branch
+const proofOf = (p) => {
+  if (!p) return null;
+  if (p.branch !== undefined && p.branch !== null && !Array.isArray(p.branch)) throw new Error('its branch is not a list');
+  return { transaction: bytesOfCC(p.transaction), branch: (p.branch || []).map(bytesOfCC), position: p.position | 0 };
+};
+
+// THE HEADERS BY THEIR MERKLE ROOT, once per header set: a proof's root is computed once and looked up, instead of
+// re-deriving it against each of ~2,000 headers (measured on testnet4: 280 ms an entry, 2 s a census, before this)
+const ROOTS = new WeakMap();
+function rootsOf(headers) {
+  let m = ROOTS.get(headers);
+  if (!m) { m = new Map(); headers.forEach((h, i) => m.set(toHex(h.subarray(36, 68)), i)); ROOTS.set(headers, m); }
+  return m;
+}
+
+/** The height of the agreed header that proves `txid` with this branch, or null. */
+function provenAt(headers, firstHeight, txid, proof) {
+  let root;
+  try { root = merkleRootFromProof(txid, proof.branch, proof.position); } catch { return null; }
+  const i = rootsOf(headers).get(toHex(root));
+  return i === undefined || !provesTransaction(headers[i], txid, proof.branch, proof.position) ? null : firstHeight + i;
+}
+
+/** The Arena advertisement a bond transaction commits to, with its signature. */
+function committedSigned(tx) {
+  const commitments = commitmentsOf(tx).filter((c) => c.length === 32);
+  for (const item of witnessRunsOf(tx)) {
+    try {
+      const { body, signature } = splitSignedAdvert(item);
+      const advert = decodeAdvert(body);
+      const id = advertId(advert);
+      if (commitments.some((c) => sameCC(c, id))) return { advert, signature, id };
+    } catch { /* not a signed body */ }
+  }
+  return null;
+}
+
+/**
+ * ONE CENSUS ENTRY FROM ITS EVIDENCE, as RESOLVE and the update/re-affirmation steps of deriveCensus make it - or why not.
+ * `item` is { transaction, branch, position, update?, reaffirm? } (hex or bytes), each proved into `headers`.
+ */
+// EVIDENCE THAT DOES NOT READ IS A REFUSED ENTRY, NEVER A THROW (kanban #2160, #2228, #2301): one seat's entry with odd-length hex or a branch
+// that is not a list threw out of censusFromEvidence and clientCommittee, so the client never asked the honest seats and named nobody
+function entryFromEvidence(item, opts) {
+  try { return readEntryFromEvidence(item, opts); }
+  catch (e) { return { ok: false, why: `the evidence does not read: ${e && e.message ? e.message : String(e)}` }; }
+}
+function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, verify }) {
+  const network = networkOf(contract.networkId);
+  if (!network) return { ok: false, why: 'that round names a network this client has no genesis for' };
+  const b = proofOf(item);
+  if (!b || !b.transaction) return { ok: false, why: 'no bond transaction' };
+  let tx; try { tx = parseTransaction(b.transaction); } catch (e) { return { ok: false, why: `the bond is not a transaction: ${e.message}` }; }
+  const height = provenAt(headers, firstHeight, tx.txid, b);
+  if (height === null) return { ok: false, why: `bond ${toHex([...tx.txid].reverse()).slice(0, 16)} is not in any block of the agreed headers` };
+  const sig = (s, m, k) => { try { return verify(s, m, k) === true; } catch { return false; } };
+
+  let advert, id, ancestor = false, vout, bondSats, ownSignature = null;
+  const r = proofOf(item.reaffirm);
+  if (r && r.transaction) {
+    // A CARRIED BOND (spec 0A.9): its ancestor body, its re-affirmation and its update, proved and signed by the bond's key
+    // the three headers its proofs name, found by root - acceptAncestorEndpoint proves each into the chain it is handed
+    const named = [height, (() => { try { return provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r); } catch { return null; } })(),
+      (() => { const u0 = proofOf(item.update); try { return u0 && u0.transaction ? provenAt(headers, firstHeight, parseTransaction(u0.transaction).txid, u0) : null; } catch { return null; } })()]
+      .filter((h) => h !== null).map((h) => headers[h - firstHeight]);
+    const carried = acceptAncestorEndpoint({ chain: named, transaction: b.transaction, branch: b.branch, position: b.position,
+      update: proofOf(item.update), reaffirm: r });
+    if (!carried.ok) return { ok: false, why: carried.why };
+    // the re-affirmation's signature, as the seat's census checks it (reaffirmedBonds); the update's below
+    for (const c of carried.checks.filter((x) => /re-affirmation/.test(x.what)))
+      if (!sig(c.signature, c.message, c.key)) return { ok: false, why: `${c.what} is not signed by the bond's key` };
+    const rHeight = provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r);
+    if (rHeight === null || rHeight < height || rHeight > contract.censusHeight)
+      return { ok: false, why: 'its re-affirmation is not between the bond and the census height' };
+    ancestor = true; vout = carried.bondVout;
+    // the bond's own body, for its key and the resolve filters (the ancestor's layout)
+    let body = null;
+    for (const w of witnessRunsOf(tx)) { try { body = decodeAncestorAdvert(splitSignedAdvert(w).body); if (body.nodePubkey && sameCC(body.nodePubkey, carried.nodePubkey)) break; body = null; } catch { body = null; } }
+    if (!body) return { ok: false, why: 'the carried bond\'s ancestor body does not read' };
+    advert = body; id = new Uint8Array(32).fill(1);         // the ancestor's id is not a leaf field; it only marks "resolved"
+  } else {
+    // THE ADVERTISEMENT THE OUTPUT COMMITS TO. Its own signature is not asked, as a seat's census does not ask it
+    // (BOND_UNCHECKED): the output key is rebuilt from the node key it names, so the body is bound to the money anyway.
+    const c = committedSigned(tx);
+    if (!c) return { ok: false, why: 'the bond carries no advertisement its output commits to' };
+    advert = c.advert; id = c.id; vout = advert.bondVout; ownSignature = c.signature;
+  }
+  const seen = recognizeBond(tx, vout, advert, { network, bond, ...(ancestor ? { ancestor: true } : {}) });
+  if (!seen.ok) return { ok: false, why: seen.why };
+  bondSats = seen.valueSats;
+  const matures = maturityStands(advert, height, network, { txid: tx.txid, vout }, contract.censusHeight);   // #3669
+  if (!matures.ok) return { ok: false, why: matures.why };
+  // RESOLVE's filters, on the body the bond committed to
+  // FROM PROTOCOL 19 THE FLOOR IS THE NODE'S SUM (kanban #544), asked over the whole census below - as a seat's census asks it.
+  // Asked per output here, a node's 32,000 top-up was refused where every seat counted it, and no paid round could be joined (#543).
+  if (!sumsBonds(contract) && bondSats < contract.bondMinSats) return { ok: false, why: `that bond is ${bondSats} where this round's floor is ${contract.bondMinSats}` };
+  // ROLES AND VERSION OFF THE NEWEST ADVERTISEMENT (2026.0.2): a bond whose update announces this round's
+  // version counts - asked of its first advertisement, every node that announced version 2 by update was refused (the seats'
+  // census had the same order, fixed in e8f039d8). The update, when there is one, is asked below.
+  const updated = !!(proofOf(item.update) && proofOf(item.update).transaction);
+  // FROM PROTOCOL 19 THE NODE'S NEWEST BODY DECIDES (kanban #4285): asked after every output of the node is read (censusFromEvidence)
+  if (!sumsBonds(contract)) {
+    if (!updated && !(advert.roles || []).length) return { ok: false, why: 'that advertisement declares no role' };
+    if (!updated && !(advert.protocolVersions || []).includes(contract.protocolVersion)) return { ok: false, why: 'that advertisement does not speak this round\'s version' };
+  }
+  let entry = { txid: tx.txid, vout, pubkey: advert.nodePubkey, bondSats, height, roles: advert.roles, hostedGames: advert.hostedGames, advert, advertId: id,
+    ...(ancestor ? { ancestor: true } : {}) };
+  // kanban #4285: the own body as newestPerNode ranks it - its height, its timestamp, whether the node's key signed it
+  entry.own = { height, ts: typeof advert.timestamp === 'bigint' ? advert.timestamp : null, advert, advertId: id, roles: advert.roles, hostedGames: advert.hostedGames,
+    signed: !ancestor && ownSignature instanceof Uint8Array && sig(ownSignature, id, advert.nodePubkey) };
+
+  // ITS NEWEST UPDATE (§5A.2), when the seat says there is one: proved, for this bond, by this bond's key, at or below the
+  // census height. A seat handing an older one, or none, makes the root differ - so omission is caught there.
+  const u = proofOf(item.update);
+  if (u && u.transaction) {
+    const read = readAdvertUpdate(u.transaction, { network });
+    if (!read.ok) return { ok: false, why: read.why };
+    const uHeight = provenAt(headers, firstHeight, read.txid, u);
+    if (uHeight === null || uHeight < height || uHeight > contract.censusHeight) return { ok: false, why: 'its update is not between the bond and the census height' };
+    // FROM PROTOCOL 19 THE NODE'S NEWEST UPDATE DECIDES FOR EACH OF ITS OUTPUTS (kanban #544, census.js newestPerNode): a seat hands
+    // an output the update of another output of the same node - signed by this bond's key, so it is this node's (kanban #543)
+    if (!sumsBonds(contract) && (!sameCC(read.bondTxid, tx.txid) || read.bondVout !== vout)) return { ok: false, why: 'its update names another bond' };
+    if (!sameCC(read.nodePubkey, entry.pubkey) || !sig(read.signature, read.advertId, entry.pubkey)) return { ok: false, why: 'its update is not signed by the bond\'s key' };
+    const roles = read.advert.roles || [];
+    if (!sumsBonds(contract) && (!roles.length || !(read.advert.protocolVersions || []).includes(contract.protocolVersion)))
+      return { ok: false, why: 'its newest update declares no role or not this round\'s version' };
+    // each output keeps its own maturity and template (census.js ownMaturity)
+    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
+    entry = { ...entry, advert: advertNow, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames,
+      upd: { height: uHeight, pos: Number.isInteger(u.position) ? u.position : 0, txid: read.txid, ts: typeof read.advert.timestamp === 'bigint' ? read.advert.timestamp : null,
+        advert: read.advert, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames } };
+  }
+  return { ok: true, entry };
+}
+
+/**
+ * THE ROUND'S CENSUS, CHECKED BY THE CLIENT: every evidence item an entry, and the set's root the round's census_root.
+ * Answers { ok, entries, root } or { ok: false, why, refused: [{ i, why }] }.
+ */
+/**
+ * FROM PROTOCOL 19 THE NODE'S NEWEST ADVERTISEMENT, OVER ALL ITS OUTPUTS, DECIDES FOR EACH OF THEM (kanban #4285, audit #4138; census.js
+ * newestPerNode, kanban #544): the seats let a node's newest body - an update, or another output's own newer body the node's key signed and
+ * that is newer than every body of the node in an earlier block (#3142's freshOwn) - give every output of the node its roles, games and
+ * version, each output keeping its own maturity. The client read each output on its own body, so a node that added a bond announcing a new
+ * role set or protocol version made every client's root differ from the seats': no round of that census could be joined. Then the filters
+ * the seats run after it: a role, this round's version, serving.
+ */
+function newestBodyDecides(entries, contract) {
+  const hexOf = (x) => (x ? toHex(x) : '');
+  const nodeOf = (e) => `${hexOf(e.pubkey)}|${String((e.own && e.own.advert && e.own.advert.operatorId) || '')}`;
+  // freshness of each own body: strictly newer than every body of the node seen in an earlier block (own bodies and updates)
+  const bodies = [];
+  for (const e of entries) {
+    if (e.own) bodies.push({ node: nodeOf(e), height: e.own.height, ts: e.own.ts });
+    if (e.upd) bodies.push({ node: nodeOf(e), height: e.upd.height, ts: e.upd.ts });
+  }
+  const freshOf = (e) => {
+    if (!e.own || e.own.ts === null) return false;
+    return bodies.every((b) => b.node !== nodeOf(e) || b.height >= e.own.height || b.ts === null || e.own.ts > b.ts);
+  };
+  const best = new Map();
+  for (const e of entries) {
+    const c = e.upd ? { u: e.upd, height: e.upd.height, pos: e.upd.pos, tie: hexOf(e.upd.txid), signed: true }
+      : { own: e, height: e.height, pos: -1, tie: hexOf(e.txid), signed: !!(e.own && e.own.signed) && freshOf(e) };
+    const k = nodeOf(e), b = best.get(k);
+    if (b && c.signed !== b.signed) { if (c.signed) best.set(k, c); continue; }
+    if (!b || c.height > b.height || (c.height === b.height && (c.pos > b.pos || (c.pos === b.pos && c.tie > b.tie)))) best.set(k, c);
+  }
+  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);
+  const kept = [], out = [];
+  for (const raw of entries) {
+    let e = raw;
+    const d = best.get(nodeOf(e));
+    let body = e.upd ? { advert: e.upd.advert, roles: e.upd.roles } : { advert: e.own ? e.own.advert : e.advert, roles: e.roles };
+    if (d && d.u && d.u !== e.upd) {
+      e = { ...e, advert: ownMaturity(d.u.advert, e.own ? e.own.advert : e.advert), advertId: d.u.advertId, roles: d.u.roles, hostedGames: d.u.hostedGames };
+      body = { advert: d.u.advert, roles: d.u.roles };
+    } else if (d && d.own && d.own !== raw) {
+      e = { ...e, advert: ownMaturity(d.own.own.advert, e.own ? e.own.advert : e.advert), advertId: d.own.own.advertId, roles: d.own.own.roles, hostedGames: d.own.own.hostedGames };
+      body = { advert: d.own.own.advert, roles: d.own.own.roles };
+    }
+    const roles = body.roles || [], versions = (body.advert && body.advert.protocolVersions) || [];
+    if (!roles.length) { out.push({ i: -1, why: 'the advertisement that decides that output declares no role' }); continue; }
+    if (body.advert && body.advert.serving === false) { out.push({ i: -1, why: 'the advertisement that decides that output says serving = false' }); continue; }
+    if (!versions.includes(contract.protocolVersion)) { out.push({ i: -1, why: 'the advertisement that decides that output does not speak this round\'s version' }); continue; }
+    const { own: _o, upd: _u, ...clean } = e; void _o; void _u;
+    kept.push(clean);
+  }
+  return { kept, out };
+}
+
+function censusFromEvidence(evidence, { contract, headers, firstHeight, bond, verify }) {
+  if (!Array.isArray(evidence) || !evidence.length) return { ok: false, why: 'no census evidence to check' };
+  const entries = [], refused = [];
+  evidence.forEach((item, i) => {
+    const got = entryFromEvidence(item, { contract, headers, firstHeight, bond, verify });
+    if (got.ok) entries.push(got.entry); else refused.push({ i, why: got.why });
+  });
+  if (sumsBonds(contract)) {
+    const decided = newestBodyDecides(entries, contract);
+    entries.splice(0, entries.length, ...decided.kept);
+    refused.push(...decided.out);
+    const f = floorOnSums(entries, contract);
+    entries.splice(0, entries.length, ...f.kept);
+    refused.push(...f.out.map((e) => ({ i: -1, why: e.why })));
+  }
+  let census;
+  try { census = censusRootOf(entries, { censusHeight: contract.censusHeight, censusConfirmations: contract.censusConfirmations }); }
+  catch (e) { return { ok: false, why: `that census cannot be committed: ${e.message}`, refused }; }
+  if (!sameCC(census.root, contract.censusRoot))
+    return { ok: false, why: `the census the seats handed over hashes to ${toHex(census.root).slice(0, 16)}, and this round names `
+      + `${toHex(contract.censusRoot).slice(0, 16)}: an entry was left out, added or altered${refused.length ? ` (${refused.length} refused: ${refused[0].why})` : ''}`, refused };
+  return { ok: true, entries: census.entries, root: census.root, refused };
+}
+
+/**
+ * THE COMMITTEE, FROM THE CLIENT'S OWN CHECKS: the census above, the beacon off the same headers, and the sortition a seat
+ * runs. `roles`: which committees to draw. Answers { ok, committees: { role: [pubkeys] }, beacon, census } or { ok: false, why }.
+ */
+function committeeFromChain({ contract, roundId, headers, firstHeight, evidence, bond, verify, roles = ['game', 'settlement'], census: checked = null }) {
+  // `census`: one this client already checked for this round's census_root (every round of a series shares it)
+  const census = checked && sameCC(checked.root, contract.censusRoot) ? { ok: true, ...checked }
+    : censusFromEvidence(evidence, { contract, headers, firstHeight, bond, verify });
+  if (!census.ok) return census;
+  const beacon = beaconFromChain(contract, { headers, firstHeight });
+  if (!beacon.ok) return { ok: false, why: `no beacon: ${beacon.why}` };
+  // A TABLE'S ROUNDS DRAW ON THE TABLE'S FIRST ROUND (pick (c), known-game.js tableAnchorOf), as the seats do
+  const anchor = tableAnchorOf(contract);
+  const seeded = committeeSeedFromBeacon(contract, { roundId: anchor ? anchor.anchorId : roundId, randomness: beacon.hash, height: beacon.height, timeMs: beacon.timeMs });
+  if (!seeded.ok) return { ok: false, why: seeded.why };
+  const committees = {};
+  // THE DRAW (§5A.7 reserve seats): more than the seats, in score order - a seating certificate is checked
+  // against it, and the committee is who that certificate seats; before one, the draw's first slots
+  const drawn = {};
+  for (const role of roles) {
+    try { drawn[role] = drawCommittee({ entries: census.entries, contract, role, committeeSeed: seeded.seed }).map((e) => e.pubkey); }
+    catch (e) { return { ok: false, why: `the ${role} committee cannot be drawn: ${e.message}` }; }
+    committees[role] = drawn[role].slice(0, slotsForRole(contract, role));
+  }
+  // AND ITS DRAWN ATTESTORS (kanban #630): the 7 a drawn game's outcome is checked against - null where the census cannot hold the draw
+  let attestors = null;
+  try { attestors = drawAttestors({ entries: census.entries, contract, committeeSeed: seeded.seed }).map((e) => e.pubkey); } catch { attestors = null; }
+  return { ok: true, committees, drawn, attestors, beacon: { height: beacon.height, hash: beacon.hash }, census: { root: census.root, entries: census.entries.length },
+    checkedCensus: { root: census.root, entries: census.entries } };
+}
+
+// ---- arena-client/src/explorer-check.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A SECOND, INDEPENDENT VIEW OF THE CHAIN (§5A.4, §25.1): "paying rounds need headers from >= 2 independent sources". By
+// default both of a page's header sources are the round's own nodes (join.js) - two parties, but both of the network being checked.
+// An Esplora-style block explorer (mempool.space and its kind: GET /block-height/<h> -> the block hash) is a party outside it. It serves
+// no header blob, so it is asked as a SPOT CHECK: the block the agreed chain has at a height - the census height, the tip - must be the
+// block the explorer names there. A mismatch refuses the round by name; an explorer that cannot be reached is said, not taken as agreement.
+
+
+/** The display hash (big-endian hex, as explorers write it) of a block hash in internal byte order. */
+const displayHash = (internal) => toHex(Uint8Array.from(internal).reverse());
+
+/**
+ * Does the explorer at `base` name the same block at each of `points` [{ height, hash (internal bytes) }]? Answers { ok, checked,
+ * why } - ok false with `mismatch` when it names another block, with `unreachable` when it could not be asked.
+ */
+async function explorerAgrees({ base, points, fetcher = fetch, timeoutMs = 8000 } = {}) {
+  if (!base) return { ok: false, unreachable: true, checked: 0, why: 'no explorer is configured' };
+  let checked = 0;
+  for (const p of points || []) {
+    const want = displayHash(p.hash);
+    let said;
+    try {
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+      const r = await fetcher(`${String(base).replace(/\/+$/, '')}/block-height/${p.height}`, ctl ? { signal: ctl.signal } : {});
+      if (timer) clearTimeout(timer);
+      if (!r.ok) return { ok: false, unreachable: true, checked, why: `the explorer answered ${r.status} for block ${p.height}` };
+      said = String(await r.text()).trim().toLowerCase();
+    } catch (e) { return { ok: false, unreachable: true, checked, why: `the explorer could not be asked for block ${p.height}: ${e.message}` }; }
+    if (said !== want) return { ok: false, mismatch: true, checked, why: `the explorer names block ${said.slice(0, 16)}… at height ${p.height} and the nodes' chain ${want.slice(0, 16)}…: not one chain, the round is refused` };
+    checked++;
+  }
+  return { ok: true, checked, why: `the explorer names the same block at ${checked} height${checked === 1 ? '' : 's'}` };
+}
+
+// ---- arena-client/src/bond.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE BOND, IN A BLOCK THAT WAS ACTUALLY MINED.
+//
+// Section 25.1 gives a browser three lines of work: headers from several
+// independent sources with most work winning, "bond transaction plus a merkle
+// proof, from any chain API", and then "verify: proof against header,
+// H(advertisement) against the bond output's commitment".
+//
+// The first line is `headers.js` and it needs AGREEMENT, because the weight of
+// a chain means nothing except in comparison. This line does not, and the
+// difference is worth saying out loud rather than copying the pattern: a bond
+// proof carries its own proof. It rebuilds a merkle root that a mined header
+// already commits to, so a provider cannot forge one at any price - the only
+// lie available is to withhold it, and withholding is answered by asking the
+// next provider, not by taking a vote.
+//
+// SO ONE PROVIDER IS ENOUGH HERE, and two are needed there, and neither is a
+// preference.
+
+
+
+
+/**
+ * Does this proof land in a block of this chain?
+ *
+ * The chain is re-checked here rather than taken on the caller's word - it is
+ * one pass over headers that are already in hand, and it is the difference
+ * between "a block" and "80 bytes somebody handed me". Every header in a chain
+ * that passes has met the target it claims, so a fabricated header carrying a
+ * merkle root of the attacker's choosing cannot be the block a bond is proven
+ * into: the chain holding it is not a chain.
+ *
+ * The txid is computed from the transaction, never accepted beside it, for the
+ * same reason it is computed in `acceptAdvert`.
+ */
+function provenBond({ chain, transaction, branch, position }) {
+  const linked = chainWork(chain || []);
+  if (!linked.ok)
+    return { ok: false, why: `that is not a mined chain: ${linked.why}` };
+
+  let tx;
+  try { tx = parseTransaction(transaction); }
+  catch (e) { return { ok: false, why: `that is not a transaction: ${e.message}` }; }
+
+  for (const header of chain) {
+    if (!provesTransaction(header, tx.txid, branch, position)) continue;
+    return {
+      ok: true,
+      txid: tx.txid,
+      transaction,
+      branch,
+      position,
+      header,
+      blockHash: blockHashOf(header),
+    };
+  }
+  return {
+    ok: false,
+    why: `the transaction ${toHex(tx.txid.slice().reverse())} is not proven `
+      + 'into any block of that chain',
+  };
+}
+
+/**
+ * Ask providers for a bond until one of them proves it.
+ *
+ * IN ORDER, AND THE FIRST PROOF WINS, which is not laziness: a proof is not an
+ * opinion, so there is nothing for a second provider to add except the same
+ * bytes. What a second provider is for is the case where the first says
+ * nothing - "omission is answered by asking a second one" - and that is why
+ * every refusal is kept and handed back rather than swallowed.
+ *
+ * A provider is a function, like a header provider is, and for the same
+ * reason: the shape a chain API puts a merkle proof in is nobody's standard,
+ * and writing one API's field names into the client would be adopting a second
+ * protocol without saying so.
+ */
+async function askForBond(providers, { chain, ask, timeoutMs = 10000 } = {}) {
+  const refused = [];
+  for (let at = 0; at < (providers || []).length; at++) {
+    let timer;
+    try {
+      const stop = new AbortController();
+      const offer = await Promise.race([
+        Promise.resolve().then(() => providers[at](ask, { signal: stop.signal })),
+        new Promise((_, no) => {
+          timer = setTimeout(() => {
+            stop.abort();
+            no(new Error(`no answer in ${timeoutMs} ms`));
+          }, timeoutMs);
+          if (timer.unref) timer.unref();
+        }),
+      ]);
+      const seen = provenBond({ chain, ...offer });
+      // A CARRIED BOND'S OTHER TWO PROOFS travel with it: its re-affirmation and its advertisement update,
+      // proved where the endpoint is read (directory.js reach), not here
+      if (seen.ok) return { ...seen, update: offer.update || null, reaffirm: offer.reaffirm || null, from: at, refused };
+      refused.push(`provider ${at}: ${seen.why}`);
+    } catch (e) {
+      refused.push(`provider ${at}: ${e.message}`);
+    } finally { clearTimeout(timer); }
+  }
+  return {
+    ok: false,
+    why: refused.length
+      ? 'no provider proved that bond into the chain'
+      : 'no providers to ask for the bond',
+    refused,
+  };
+}
+
+// ---- arena-client/src/node-discovery.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE NODES, FOUND ON THE FLY (2026-10-13: "The client may not have a hard coded node list it must be found on
+// the fly"). A page starts from any node it can reach (a bootstrap, not a list), and every census it checks itself - each entry's
+// bond and advertisement proved against headers it agreed (client-committee.js) - names the network's nodes: each bond's
+// advertisement carries the node's endpoint. Those are the nodes this page talks to from then on, kept for its next start.
+
+
+/** The https root of a node's advertised endpoint (wss -> https, ws -> http), or null for none. */
+function endpointRoot(endpoint) {
+  const s = String(endpoint || '').trim();
+  if (!/^(wss?|https?):\/\//i.test(s)) return null;
+  return s.replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
+}
+
+// AN ENDPOINT THE SEATS REFUSE IS NOT LEARNED BY THE PAGE EITHER (kanban #3107, #3108; wf1489 refute of #3082/#2856): a bond's advert
+// endpoint is the bond holder's choice. The seats dial one only where peerEndpointRefusal (arena-node address-book.js) takes it, but the
+// page took every one raw, kept it in localStorage (arena.nodes.*) and asked it again at every start - one bond committing
+// 'http://127.0.0.1:18777/lnurlp/tips/cb?amount=1000&x=' or 'http://192.168.1.1/admin' made every player's browser send GET <that>/games
+// ... to its own machine or LAN, the query swallowing the door. The same rule here, in the page's own words: an http(s)/ws(s) origin with
+// at most one path segment, no query, fragment or user info, and never a loopback / private / link-local / ULA literal or a local-only name
+// - unless the page itself is served from a local host (a devnet), where its nodes are local too.
+const ND_LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|intranet|localdomain|home\.arpa)$/;
+// ONE RULE FOR THE SEAT, THE PAGE AND PUBLIC-FETCH (kanban #3124, #3125; wf1489 refute of #3107/#3108): the seat's peerEndpointRefusal
+// (arena-node address-book.js) refused IP literals and localhost only, so a bond committing 'http://127.0.0.1.nip.io:18777/lnurlp',
+// 'http://localtest.me:18777/lnurlp' or 'http://host.docker.internal:18777/x' was dialed by every seat on its own loopback or LAN. The
+// names below lead back to an address spelled inside them (public wildcard DNS made for exactly that), and a name carrying an internal
+// IPv4 address in dots or dashes ('10-0-0-1.example', '192.168.1.1.anything') is refused too. The seat and public-fetch now call this
+// function, so the copies cannot drift. NOT *.ts.net: live seats announce their tailnet names (public-fetch refuses them on its own).
+const ND_REBIND_NAME = /(^|\.)(nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me|vcap\.me|localhost\.direct|rbndr\.us|1u\.ms|localho\.st|local\.gd)$/;   // the last four: more public rebinding names
+function ndEmbeddedInternalV4(h) {
+  const parts = h.split(/[.-]/);
+  for (let i = 0; i + 4 <= parts.length; i++) {
+    const q = parts.slice(i, i + 4);
+    if (q.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255) && ndInternalV4(q.map(Number).join('.'))) return true;
+  }
+  return false;
+}
+function ndInternalV4(h) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const [a, b, c] = m.slice(1, 4).map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32)
+    || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100)
+    || (a === 203 && b === 0 && c === 113);
+}
+function ndInternalV6(h) {
+  const [head, tail] = h.includes('::') ? h.split('::') : [h, null];
+  const hs = head ? head.split(':') : [], ts = tail ? tail.split(':') : [];
+  const all = [...hs, ...(tail === null ? [] : new Array(Math.max(0, 8 - hs.length - ts.length)).fill('0')), ...ts];
+  if (all.length !== 8) return true;
+  const w = all.map((x) => parseInt(x || '0', 16));
+  if (w.some((x) => !Number.isFinite(x) || x < 0 || x > 0xffff)) return true;
+  const v4 = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  if (w.slice(0, 5).every((x) => x === 0) && (w[5] === 0xffff || w[5] === 0)) return (w[5] === 0 && w[6] === 0 && w[7] <= 1) || ndInternalV4(v4(w[6], w[7]));
+  if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every((x) => x === 0)) return ndInternalV4(v4(w[6], w[7]));
+  if (w[0] === 0x2002) return ndInternalV4(v4(w[1], w[2]));
+  return (w[0] & 0xfe00) === 0xfc00 || (w[0] & 0xffc0) === 0xfe80 || (w[0] & 0xffc0) === 0xfec0 || (w[0] & 0xff00) === 0xff00
+    || (w[0] === 0x100 && w[1] === 0 && w[2] === 0 && w[3] === 0) || (w[0] === 0x2001 && w[1] === 0xdb8);
+}
+/** True for a loopback / private / link-local / ULA literal, a local-only name (localhost, *.local, *.lan, a bare single label ...), a name made to
+ * resolve to the address it spells (*.nip.io, localtest.me ...) or one carrying an internal IPv4 address (kanban #3124). */
+function localHostName(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/, '');
+  if (!h) return true;
+  if (h.includes(':')) return ndInternalV6(h);
+  if (/^[\d.]+$|^0x/i.test(h)) return !/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || ndInternalV4(h);
+  return !h.includes('.') || ND_LOCAL_NAME.test(h) || ND_REBIND_NAME.test(h) || ndEmbeddedInternalV4(h);   // kanban #3124
+}
+/**
+ * Why the page does not ask `endpoint` as a node, or null - the seats' peerEndpointRefusal, page side (kanban #3107, #3108). `localOk`:
+ * the page itself is served from a local host (a devnet; the page passes localHostName(its own hostname) - no file here reads the page).
+ */
+function nodeEndpointRefusal(endpoint, { localOk = false } = {}) {
+  const s = String(endpoint || '');
+  let u; try { u = new URL(s); } catch { return 'not a URL'; }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return 'not an http(s) or ws(s) endpoint';
+  if (u.username || u.password) return 'an endpoint carries no user info';
+  if (u.search || u.hash || s.includes('?') || s.includes('#')) return 'an endpoint carries no query or fragment';
+  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return 'an endpoint is an origin with at most one path segment';
+  if (!localOk && localHostName(u.hostname)) return 'an endpoint on a loopback or private address';
+  return null;
+}
+/** The node roots a page kept from an earlier start, without those it must not ask (lists kept before kanban #3107/#3108 are cleaned). */
+function keptNodes(kept, opts = {}) {
+  return (Array.isArray(kept) ? kept : []).filter((n) => typeof n === 'string' && !nodeEndpointRefusal(n, opts));
+}
+
+/** Every node a checked census names, by its advertised endpoint: one root per node key, in the order of their keys. */
+function censusEndpoints(entries, opts = {}) {
+  const byKey = new Map();
+  for (const e of entries || []) {
+    const at = e && e.advert && e.advert.endpoint;
+    if (!at || nodeEndpointRefusal(at, opts)) continue;   // kanban #3107, #3108
+    const root = endpointRoot(at);
+    if (!root || !e.pubkey) continue;
+    const k = toHex(e.pubkey);
+    if (!byKey.has(k)) byKey.set(k, root);
+  }
+  return [...byKey.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((x) => x[1]);
+}
+
+/** `known` with every root of `found` it lacks, appended - nothing known is dropped or reordered. */
+function mergeNodes(known, found) {
+  const out = [...(known || [])];
+  const have = new Set(out.map((n) => String(n).replace(/\/+$/, '')));
+  for (const n of found || []) { const r = String(n).replace(/\/+$/, ''); if (!have.has(r)) { have.add(r); out.push(r); } }
+  return out;
+}
+
+// ---- arena-client/src/directory.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// WHERE TO TALK, AND WHY.
+//
+// Section 25.1: "A client finds nodes by reading Bitcoin. There is no
+// directory, no relay network and no seed list belonging to this protocol."
+// This file is the client's half of step 4 - "where do I reach them? the
+// NodeAdvertisement, carried by the bond funding transaction".
+//
+// WHAT IT REPLACES. The endpoint used to be `BLWP_NODE`, a page global. Every
+// stranger who loaded the page reached whatever address whoever shipped the
+// page had written into it, and there was nothing in the client that could
+// tell a real node from any other server. Section 25.1 is normative about
+// exactly that: a client "MUST NOT take a census, a committee or an endpoint on
+// the word of any API, including one operated by the same party that ships the
+// client", because "there is no symptom to notice and nothing for the player to
+// check".
+//
+// A PAGE MAY STILL CARRY THE BYTES. That is not the same thing and it is the
+// whole design: the page hands over a transaction, a branch and headers, and
+// none of those are things it can choose. The txid is computed from the
+// transaction, the branch has to rebuild a header's own merkle root, and the
+// endpoint is only read out of a body an output of that transaction commits
+// to. A page that swaps the endpoint is refused by name.
+//
+// WHAT IS STILL MISSING, AND IT IS NOT THIS SLICE. Where the headers come from.
+// One source cannot be weighed: "block headers from several independent
+// sources, most work wins", and then "a list provider can omit but not forge,
+// and omission is answered by asking a second one". `mostWork` is here and takes
+// as many chains as it is given - nothing fetches yet, and until something does,
+// a client is only as sure as the chain it was handed.
+
+
+
+
+
+
+const BONDS_KEPT = new WeakMap();   // proof headers -> (bond providers -> a bond that held), see discover
+
+
+
+
+
+/**
+ * Is this a socket address at all?
+ *
+ * Section 25.1: "Then connect `wss://` to the `endpoint` from the verified
+ * advertisement." The endpoint is a string a bonded operator committed to on
+ * chain, which makes it THEIRS - it does not make it a URL. Without this the
+ * client would take whatever was committed and hand it to `WebSocket` after a
+ * blind `replace(/^ws/, 'http')`, so a body carrying `http://...`, a bare
+ * host, or something that is not an address at all would become the base a
+ * round is played on.
+ *
+ * `ws://` is allowed for loopback only, because a test node on this machine
+ * has no certificate and refusing it would mean the tests could not drive the
+ * real door. Nothing else: a plaintext socket to another host is exactly the
+ * one thing a committed endpoint must not be able to ask a player for.
+ */
+const LOOPBACK = /^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
+// THE ROUND DOOR TAKES NO MORE THAN THE NODE LIST (kanban #3124, #3125; wf1489 refute of #3108): node-discovery's nodeEndpointRefusal kept a
+// LAN/loopback/query endpoint out of the page's node list, but Client.at plays the round on the proven committee node's raw advert
+// endpoint, and this took any wss://host/any/path?query and ws://127.0.0.1:<port>/<anything>?<query> - a bond committing
+// 'wss://192.168.1.1/admin/cgi?x=' made every player's browser send <that>/round/... to its own LAN, the query swallowing the door. Now the
+// same shape as the node list (an origin with at most one path segment, no query, fragment or user info), and never a loopback / private /
+// local-only host (localHostName) - unless `localOk` is true (the page passes it to Client.at only when it is itself served from a local
+// host: a devnet; no file here reads the page). ws:// stays loopback only: taken when `localOk` is true, and when it is not given at all
+// (the tests and tools in Node that drive a node on this machine); `localOk: false` (a page on a public host) refuses it too.
+function isSocketAddress(endpoint, { localOk } = {}) {
+  if (typeof endpoint !== 'string') return false;
+  if (!/^wss?:\/\/[^/?#\s]+(\/|$)/.test(endpoint)) return false;
+  let u; try { u = new URL(endpoint); } catch { return false; }
+  if (u.username || u.password || u.search || u.hash || endpoint.includes('?') || endpoint.includes('#')) return false;
+  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return false;
+  if (u.protocol === 'ws:') return LOOPBACK.test(endpoint) && localOk !== false;
+  return localOk === true || !localHostName(u.hostname);
+}
+
+/**
+ * The endpoint, or the reason there is not one.
+ *
+ * The proof is tried against every header of the best chain rather than
+ * against a header named by the caller: being handed a header is not being
+ * handed a block, and a header that is not in the chain the client accepted is
+ * one somebody made up. The transaction has to be in a block that is in the
+ * chain, not merely in something 80 bytes long.
+ *
+ * AND THE NODE HAS TO BE ONE OF THIS ROUND'S. Section 25.1 is four steps, and
+ * step 3 - "which are on the committee?" - is computed rather than fetched, so
+ * the answer is already in the round's own contract. Step 4 is "where do I
+ * reach THEM". Proving an advertisement without reading step 3's answer proves
+ * only that somebody, somewhere, posted a bond: a page could hand over a real,
+ * bonded, header-proven node with no standing in this round and the client
+ * would open the round there and publish its whole section 11 transcript to a
+ * stranger before the first receipt refused. A committee is therefore
+ * REQUIRED, not optional - an absent one is a refusal, because the version of
+ * this that takes an empty list and shrugs is the version that ships.
+ */
+function reach({
+  chain, chains, transaction, signedAdvert, branch, position, committee, bond, network, update, reaffirm, localOk,
+}) {
+  if (!committee || !committee.length)
+    return { ok: false, why: 'no committee to check the node against' };
+
+  // A CHAIN THAT WAS ALREADY AGREED, or a list to weigh here. `chain` is what
+  // `agreedChain` hands back after two independent providers were compared,
+  // and it is the one a live client should be passing: weighing a single list
+  // handed over by one party is arithmetic, not evidence. Both are re-checked
+  // - every header must link and must have met the target it claims - so a
+  // fabricated block cannot be the one a bond is proven into whichever door it
+  // came through.
+  let headers; let work; let from = null;
+  if (chain) {
+    const linked = chainWork(chain);
+    if (!linked.ok) return { ok: false, why: `that is not a mined chain: ${linked.why}` };
+    headers = chain; work = linked.work;
+  } else {
+    const best = mostWork(chains || []);
+    if (!best) return { ok: false, why: 'no chain of headers to check against' };
+    headers = best.headers; work = best.work; from = best.at;
+  }
+
+  let refusal = 'the transaction is not in any block of that chain';
+  // A CARRIED BOND (§0A.9): an ancestor bond with its re-affirmation and its advertisement update, all three
+  // proved into this chain; the three signatures by the bond's key are listed for Client.at to verify (`checks`)
+  if (update || reaffirm) {
+    const carried = acceptAncestorEndpoint({ chain: headers, transaction, branch, position, update, reaffirm });
+    if (carried.ok) {
+      if (!committee.some((n) => toHex(n) === toHex(carried.nodePubkey)))
+        return { ok: false, why: `the advertisement is for ${toHex(carried.nodePubkey)}, which is not on this round's committee` };
+      if (!isSocketAddress(carried.endpoint, { localOk }))
+        return { ok: false, why: `the advertisement's endpoint ${JSON.stringify(carried.endpoint)} is not a secure socket address` };
+      return { ok: true, endpoint: carried.endpoint, nodePubkey: carried.nodePubkey, signature: carried.signature,
+        advertId: carried.advertId, txid: carried.txid, blockHash: blockHashOf(carried.header), work, from, checks: carried.checks };
+    }
+    refusal = carried.why;
+  }
+  for (const header of headers) {
+    // The bond option travels with it: a page holding the network's
+    // arbitration set and a curve can have the output key rebuilt, and one
+    // that holds neither gets exactly what it got before.
+    const seen = acceptAdvert({ transaction, signedAdvert, header, branch, position, bond, network });
+    if (!seen.ok) {
+      // A header that proves the transaction and then fails on the commitment
+      // is a more specific answer than "not in this one", and it is the answer
+      // that matters: the block is real and the endpoint was swapped anyway.
+      if (seen.why !== 'the transaction is not in that block') refusal = seen.why;
+      continue;
+    }
+
+    if (!committee.some((n) => toHex(n) === toHex(seen.nodePubkey))) {
+      return {
+        ok: false,
+        why: `the advertisement is for ${toHex(seen.nodePubkey)}, `
+          + "which is not on this round's committee",
+      };
+    }
+    if (!isSocketAddress(seen.endpoint, { localOk })) {
+      return {
+        ok: false,
+        why: `the advertisement's endpoint ${JSON.stringify(seen.endpoint)} `
+          + 'is not a secure socket address',
+      };
+    }
+
+    return {
+      ok: true,
+      endpoint: seen.endpoint,
+      nodePubkey: seen.nodePubkey,
+      signature: seen.signature,
+      advertId: advertId(seen.advert),
+      txid: seen.txid,
+      blockHash: blockHashOf(header),
+      work,
+      from,
+    };
+  }
+  return { ok: false, why: refusal };
+}
+
+/**
+ * The base URL a client talks to, from a proven advertisement only.
+ *
+ * Throws rather than answering, because there is no degraded mode here: a
+ * client that could not prove where to go has nothing to fall back to that
+ * would not be the page's word again.
+ *
+ * THIS DOES NOT CHECK THE SIGNATURE - it cannot, because verifying is
+ * asynchronous in a browser and this answer is wanted synchronously, and
+ * because a curve does not belong in this package. It is a gate, not the door:
+ * `Client.at` is the door, it is asynchronous, and nothing is sent to the node
+ * until the signature has verified there.
+ */
+function endpointFor(discovery) {
+  const seen = reach(discovery);
+  if (!seen.ok) throw new Error(`no proven endpoint: ${seen.why}`);
+  // 25.1 connects `wss://` to the endpoint; the client's own base is the HTTP
+  // origin of the same node, and `connect()` turns it back into a socket.
+  return seen.endpoint.replace(/^ws/, 'http');
+}
+
+/**
+ * THE WHOLE OF STEP 4, FROM PROVIDERS RATHER THAN FROM A PAGE.
+ *
+ * Everything above this was a library nothing used. `reach` verified whatever
+ * chain it was handed, which proves that a chain and a proof agree with each
+ * other and NOTHING about Bitcoin: a page that wrote both wrote a consistent
+ * pair. Section 25.1 is normative about what a CLIENT does, so until the door
+ * asks providers itself, the chain source is not the client's chain source.
+ *
+ * A PROVIDER IS A FUNCTION AND THE CLIENT SPEAKS BITCOIN'S OWN SHAPES:
+ * 80-byte headers back to back, and a merkle proof as 32-byte hashes with an
+ * index. No explorer's JSON is parsed in here and no host or path is written
+ * here. Translating a real chain API into these functions is an adapter, it
+ * belongs to whoever runs the page or the node, and it is deliberately not
+ * part of this package - a client that spoke one explorer's schema would have
+ * adopted a second protocol without saying so.
+ *
+ * `anchor` is an argument for the same reason: which block a deployment
+ * anchors on is a constant somebody must choose, and choosing it here would
+ * settle it by accident.
+ */
+/** Two, and it is the whole property rather than a setting. */
+const PROVIDERS_NEEDED = 2;
+
+/** How long the client waits on a provider before giving up on it. */
+const PROVIDER_WAIT_MS = 10000;
+
+/**
+ * THE BLOCK A CLIENT ANCHORS A ROUND'S CHAIN TO, by the round's own network id: the client's constants, never
+ * a page's. Testnet4: block 154000; any other network: mainnet's genesis, as before.
+ */
+function chainAnchorFor(networkId) {
+  if (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4)) return TESTNET4_ANCHOR;
+  return BITCOIN_MAINNET_GENESIS;
+}
+
+async function discover({
+  headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk,
+}) {
+  // THE RULES ARE THE CLIENT'S. THE PAGE SAYS WHERE TO ASK, AND NOTHING ELSE.
+  //
+  // Each of these was a caller's argument, which meant a page's argument, and
+  // each one alone undoes the whole chain source:
+  //
+  //   least       set it to 1 and "several independent sources, most work
+  //               wins" becomes one source, whose short chain and whose
+  //               hidden block are the same bytes. Measured before this was
+  //               refused: a page passing `least: 1` opened a round on a
+  //               single provider it also supplied.
+  //   timeoutMs   how long a client waits is the client's patience, not the
+  //               page's. Zero refuses every honest provider; enormous hangs
+  //               the run on one the page controls.
+  //
+  // `ask` is deliberately NOT here. It names the range of chain to fetch, and
+  // a lie about it can only omit - which is what a second provider answers.
+  // AND EVERY PROVIDER HAS TO SAY WHO IT IS.
+  //
+  // "Several independent SOURCES" is the rule, and a source is a server, not a
+  // call. Two functions closing over one address are one source however they
+  // are listed, and on this path the page writes the functions - so without a
+  // declared tag the two-provider floor counted calls, which is weaker than
+  // the words and is the same shape of hole as `least`: a rule that held in
+  // the library and never fired at the door.
+  //
+  // A tag is a DECLARATION and not a proof. A page that puts two different
+  // tags on one machine is believed, and cannot be caught from in here: two
+  // honest providers on the same chain return the same bytes, so there is no
+  // signal to read. What the tag buys is that the obvious case - one address
+  // listed twice - is refused, and that a lie has to be written down as a lie
+  // rather than being the default.
+  for (const [what, list] of [['header', headers], ['bond', bonds]]) {
+    const said = new Map();
+    for (let i = 0; i < (list || []).length; i++) {
+      const tag = list[i] && list[i].tag;
+      if (typeof tag !== 'string' || !tag.length)
+        return {
+          ok: false,
+          why: `${what} provider ${i} does not say which source it is: a `
+            + 'provider must carry a tag, or two calls to one server count as two sources',
+        };
+      if (said.has(tag))
+        return {
+          ok: false,
+          why: `${what} providers ${said.get(tag)} and ${i} are the same source, `
+            + `${tag}: one server listed twice is not two`,
+        };
+      said.set(tag, i);
+    }
+  }
+
+  for (const [name, value] of [['least', least], ['timeoutMs', timeoutMs]]) {
+    if (value !== undefined)
+      return {
+        ok: false,
+        why: `${name} is the client's own and may not be supplied: how many `
+          + 'providers must agree, and how long to wait for them, are not '
+          + 'settings for whoever handed over the providers',
+      };
+  }
+
+  // THE ANCHOR IS THE CLIENT'S, AND A PAGE THAT OFFERS ONE IS REFUSED.
+  //
+  // This was the last hop where the whole chain source came apart. Weighing,
+  // mining and the bond proof were all honest, and then the block everything
+  // was anchored TO arrived from the page - so an attacker who supplied the
+  // providers supplied the block he wanted to sit on, and his own little mined
+  // world contained it by construction. An anchor somebody else chooses is not
+  // an anchor; it is the same trust, one level down, wearing the word.
+  //
+  // Genesis is the one block that needs no decision from anybody: it is
+  // mainnet's identity, it cannot go stale, and anyone can check it. Whether a
+  // deployment later anchors on a nearer block to avoid carrying history is a
+  // constant somebody must choose, and choosing it here would settle it by
+  // accident.
+  if (anchor !== undefined)
+    return {
+      ok: false,
+      why: 'the anchor is the client\'s own and may not be supplied: a block '
+        + 'chosen by whoever handed over the chain is not a block the client knows',
+    };
+
+  // A CHAIN THIS PAGE HAS ALREADY PROVED IS NOT PROVED AGAIN FOR THE NEXT ROUND (2026-09-18 16:45).
+  //
+  // Measured in two real browsers: on PLAY again both tabs joined the next round and neither got a client, because
+  // this read wants both signer nodes inside PROVIDER_WAIT_MS and a starved tab took 8746 ms for 240 bytes - where
+  // curl on the same host gets them in 0.52 s. The page then sat in a joined round with nothing publishing, and the
+  // other tab was shown no truck at all for the whole round.
+  //
+  // Headers do not change behind us: a chain proved a minute ago is the same chain, and the round that follows is
+  // played under it. So a caller may hand back what it proved, and only a page that has never proved one reads.
+  // WHAT IS NOT REUSED IS THE BOND: it is checked against the chain every time, and a bond in a block the old proof
+  // does not reach refuses here - which is the one case that falls back to a fresh read rather than failing.
+  let chain = proved && proved.ok && Array.isArray(proved.headers) && proved.headers.length ? proved : null;
+  let reusedChain = !!chain;
+  if (!chain) {
+    chain = await agreedChain(headers, {
+      anchor: chainAnchorFor(networkId), ask,
+      least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
+    });
+    if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
+  }
+
+  // A BOND ALREADY PROVEN INTO THIS SAME PROOF BY THESE SAME PROVIDERS IS NOT ASKED AGAIN (2026-10-02, the join's
+  // 2-3 s): the page proves the chain and the bond at the PLAY click (warmTheSession) and the session hands back that very
+  // proof - asked again it was 0.29 s of a funded paid join after the lock. Kept by the proof's headers and the providers
+  // themselves (the objects, not their words), only an answer that held.
+  const keptBonds = BONDS_KEPT.get(chain.headers);
+  let bond = keptBonds && keptBonds.get(bonds);
+  if (!bond) {
+    bond = await askForBond(bonds, {
+      chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS,
+    });
+    if (bond.ok && chain.headers && typeof chain.headers === 'object' && bonds && typeof bonds === 'object') {
+      if (!BONDS_KEPT.has(chain.headers)) BONDS_KEPT.set(chain.headers, new WeakMap());
+      BONDS_KEPT.get(chain.headers).set(bonds, bond);
+    }
+  }
+  if (!bond.ok && reusedChain) {
+    // THE KEPT PROOF DID NOT CARRY THIS ROUND'S BOND: read the chain afresh once and try again, rather than playing
+    // under a chain that cannot reach it. IF THAT READ FAILS, the answer is still the BOND's own refusal: the kept
+    // proof was good enough to be asked, and replacing the reason with "no chain" would name the wrong fault.
+    const bondWhy = bond.why, bondRefused = bond.refused;
+    reusedChain = false;
+    const fresh = await agreedChain(headers, {
+      anchor: chainAnchorFor(networkId), ask,
+      least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
+    });
+    if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
+    chain = fresh;
+    bond = await askForBond(bonds, { chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS });
+  }
+  if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused };
+
+  // THE ROUND'S NETWORK'S MARKER (2026-10-16 06:24Z on his phone: "Not joined ... no proven endpoint: that
+  // transaction has no dust output to BOND_MARKER"): acceptAdvert looks for the regtest marker unless it is told the network, and
+  // this door never told it - every seat bonded on testnet4 itself (bond template 2, 580d64fc) was refused at the player's PLAY
+  const network = networkOf(networkId);
+  const seen = reach({
+    ...(network ? { network } : {}),
+    chain: chain.headers,
+    transaction: bond.transaction,
+    branch: bond.branch,
+    position: bond.position,
+    signedAdvert,
+    committee,
+    update: bond.update || undefined,
+    reaffirm: bond.reaffirm || undefined,
+    localOk,   // kanban #3125
+  });
+  if (!seen.ok) return seen;
+  return {
+    ...seen,
+    work: chain.work,
+    agreed: chain.agreed,
+    fromChain: chain.from,
+    fromBond: bond.from,
+    // WHAT WAS PROVED, so the next round of this same page can be opened from it instead of reading the headers
+    // again, and whether this call read or reused.
+    chain,
+    reusedChain,
+  };
+}
+
+// ---- arena-protocol/src/identity-proof.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A SEAT'S KEY, PROVEN AT THE ADDRESS IT WAS ASKED AT (kanban #3800, RULED 2026-11-26 on the #3730 PR's open point; protocol 34).
+//
+// GET /identity?nonce=<fresh 32 bytes> answers the seat's BIP-340 signature over identityProofDigest(nonce) (kanban #2982/#3253). That digest
+// names only the nonce, so a box that passes the ask on to a round seat's public door hands back the seat's real signature, and the box's own
+// path "proves" the seat's key: one extra voice where the link does not name the real seat (the limit #3730 left, kanban #3773).
+//
+// So the seat also signs the address it was asked at: identityBoundDigest(nonce, at), `at` the Host of the request as the seat got it (host
+// and port as a URL's `host` spells them, lower case). The asker checks that `at` is the host it asked. A relay that reaches the seat by the
+// seat's own public name (a tunnel, a CDN: the name routes the request) gets a proof bound to the seat's host, never its own.
+//
+// What it cannot stop: a seat reachable on a raw address (an IP and port, no name in front) takes any Host a relay sends, and signs that.
+// The Host header is the only word of the address the seat has: X-Forwarded-Host is not read, because a relay sets it through every proxy.
+//
+// The answer keeps the unbound signature beside the bound one (rounds below 34 and older pages read it, as today); the page counts a key's
+// voice for a URL of a round of 34+ only with the bound proof (seat-identity.js `bound`), and rounds below 34 keep today's rule.
+
+
+
+const IDENTITY_BOUND_VERSION = 34;
+/** Whether a round of protocol version `v` counts a seat's voice for a URL only with a proof bound to that URL's host (kanban #3800). */
+const bindsIdentity = (v) => Number.isInteger(Number(v)) && Number(v) >= IDENTITY_BOUND_VERSION;
+
+/**
+ * A host as both sides spell it: lower case, the name without trailing dots, the port kept where one is named (a URL's `host`, a request's
+ * Host header). '' for nothing.
+ */
+function identityHostKey(host) {
+  const h = String(host ?? '').trim().toLowerCase();
+  if (!h) return '';
+  if (h.startsWith('[')) return h;                       // an IPv6 literal, [..] and an optional port, as it is
+  const m = /^(.*?)(:\d+)?$/.exec(h);
+  return m[1].replace(/\.+$/, '') + (m[2] || '');
+}
+
+/** The bound digest: the nonce (32 bytes, fixed, so the two parts cannot be shifted into each other) then the host key's UTF-8. */
+function identityBoundDigest(nonce, at) {
+  if (!(nonce instanceof Uint8Array) || nonce.length !== 32) throw new Error('an identity proof is over a 32-byte nonce');
+  const host = utf8Encode(identityHostKey(at));
+  const msg = new Uint8Array(32 + host.length);
+  msg.set(nonce, 0); msg.set(host, 32);
+  return taggedHash('ARENA/v1/NodeIdentityProofAt', msg);
+}
+
+// ---- arena-client/src/seat-identity.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// ONE SEAT, ONE VOTE, HOWEVER MANY URLS A LINK GIVES IT (kanban #3574, audit client-a7-1-1, the gap in #3350).
+//
+// A join or lobby link's node= list is the link author's: one box named under several paths (http://liar.test/a, /b, /c) was several
+// "seats", and its unsigned answers outvoted the round's real ones. Counting by host alone is wrong the other way: the live seats share one
+// public host and differ by path (https://h/guardian-1 .. /guardian-7), and one vote per host would make seven seats one.
+//
+// So a host's URLs are separate seats only when each of them PROVES a distinct node key of the round's key set: GET /identity?nonce=<fresh>
+// answers the seat's BIP-340 signature over identityProofDigest(nonce) (arena-node server.js, kanban #2982/#3253) - a box cannot sign for a
+// key it does not hold, and the fresh nonce keeps it from replaying another seat's answer. Every URL of a host that proves no key of the set
+// (no answer, a bad signature, a key the round did not draw) is that host's one seat together. A URL alone on its host is a seat by itself,
+// as before - asked too once any host has several URLs, so a relayed proof meets the seat's own (kanban #3730, below). A seat with several
+// URLs is asked at each, and its answers count as one vote - none when they disagree (seatVoice).
+//
+// What this cannot stop: one box under several HOSTNAMES (evil0.example, evil1.example, ...: wildcard DNS) that answer no identity is still
+// one seat per hostname. Where the answers a door counts carry their own signatures (a lock-set certificate, a signed fee proposal) the door
+// checks those instead; where they do not, the most a door can do is keep those seats from outnumbering the round's proven ones.
+
+
+
+
+
+/** The digest a seat signs at GET /identity?nonce= (the same as arena-node's identityProofDigest). */
+const identityProofDigest = (nonce) => taggedHash('ARENA/v1/NodeIdentityProof', nonce);
+
+const seatUrlTrimmed = (u) => String(u).replace(/\/+$/, '');
+/** A URL's host as seats are grouped by it: its hostname, lower case, without a trailing dot (ports and paths of one box are one host). */
+const hostOf = (u) => {
+  try { const x = new URL(String(u)); if (x.hostname) return x.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ }
+  return seatUrlTrimmed(u);
+};
+/** The node list with each source once (origin + first path segment, join.js sourceKey; the first spelling kept) - the #3350 step. */
+const distinctSources = (nodes) => {
+  const seen = new Set(), out = [];
+  for (const n of nodes || []) { const k = sourceKey(String(n)) || seatUrlTrimmed(n); if (!seen.has(k)) { seen.add(k); out.push(n); } }
+  return out;
+};
+const seatKeyHex = (k) => { try { return (typeof k === 'string' ? k : toHex(k)).toLowerCase(); } catch { return ''; } };
+
+// A PROVEN KEY IS KEPT A WHILE (the IDENTITY_KEEP_MS of join.js: a seat's key does not change behind its URL, and a page asks often); only
+// a proof is kept - a URL that proved nothing is asked again the next time
+const PROOF_KEEP_MS = 300000;
+const PROVEN_KEYS = new Map(), PROVEN_KEYS_MAX = 2000;
+const forgetProofs = () => PROVEN_KEYS.clear();
+const proofNonce = () => { const n = new Uint8Array(32); globalThis.crypto.getRandomValues(n); return n; };
+
+// A PROOF BOUND TO THE ADDRESS ASKED (kanban #3800, RULED 2026-11-26, protocol 34): the seat signs, beside the nonce, the Host it was asked
+// at (`at`, `atSig`: arena-protocol identity-proof.js). With `bound` (a round of 34+, bindsIdentity) a URL proves a key only where `at` is
+// the URL's own host, or the host the page's alt route for it reaches (window.ARENA_VIA_ALT: the page's own routes, never the link's) - a
+// box that relays a seat's /identity gets the seat's host signed, not its own, so its path proves nothing. Without it: today's rule.
+const askedHosts = (base) => {
+  const out = new Set();
+  const add = (u) => { try { const h = identityHostKey(new URL(String(u)).host); if (h) out.add(h); } catch { /* not a URL */ } };
+  add(base);
+  const via = typeof globalThis.ARENA_VIA_ALT === 'function' ? globalThis.ARENA_VIA_ALT : null;
+  if (via) { try { add(via(String(base))); } catch { /* no route */ } }
+  return out;
+};
+
+/**
+ * The node key the seat at `base` proves over a fresh nonce (64 hex, lower case), or null. `verify(sig, msg, key)`: BIP-340. `bound`: only a
+ * proof bound to the host asked counts (kanban #3800).
+ */
+async function provenKeyAt(base, { fetcher = fetch, verify, ms = 8000, now = Date.now(), bound = false } = {}) {
+  base = seatUrlTrimmed(base);
+  const keptAs = `${bound ? 'bound' : 'any'} ${base}`;   // a key proven unbound never stands for a bound ask
+  const kept = PROVEN_KEYS.get(keptAs);
+  if (kept && now - kept.at < PROOF_KEEP_MS) return kept.key;
+  if (typeof verify !== 'function') return null;
+  try {
+    const nonce = proofNonce();
+    const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
+    if (!r || !r.ok) return null;
+    const j = JSON.parse(await r.text());
+    const key = j && typeof j.node === 'string' ? j.node.toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return null;
+    if (bound) {
+      const at = typeof j.at === 'string' ? identityHostKey(j.at) : '';
+      if (!at || !askedHosts(base).has(at) || !/^[0-9a-f]{128}$/i.test(String(j.atSig))) return null;
+      if (!verify(fromHex(String(j.atSig).toLowerCase()), identityBoundDigest(nonce, at), fromHex(key))) return null;
+    } else if (!verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key))) return null;
+    if (PROVEN_KEYS.size >= PROVEN_KEYS_MAX) PROVEN_KEYS.delete(PROVEN_KEYS.keys().next().value);
+    PROVEN_KEYS.set(keptAs, { key, at: now });
+    return key;
+  } catch { return null; }
+}
+
+// A PROOF IS A KEY'S, NOT AN ADDRESS'S (kanban #3730, audit client-a8-1-1, the gap in #3574): the signed digest names only the nonce, so a
+// box that passes GET /identity?nonce= on to a round seat's public door hands back that seat's real signature, and its own path "proves" the
+// seat's key. One box under three paths relaying to three seats was three proven seats, and its unsigned settlement outvoted the honest two -
+// while the honest seats, alone on their hosts, were never asked, so nothing saw the same key proven twice. The digest stays as it is (the
+// node side's #3585 ruling: GET /identity and its digest are unchanged); what changes is where a proof is believed:
+// - once any host of the list has several URLs (proofs are asked at all), EVERY URL is asked, so a relayed key meets the seat's own URL and
+//   the two are one seat: one key, one seat, whatever the hosts;
+// - where the key's census advert names an address and one of the URLs proving the key IS that address (as named, or through the page's
+//   alt routes, window.ARENA_VIA_ALT: the live seats advertise one host and are reached at another), only that URL keeps the key - a relaying
+//   path proves nothing and stays in its host's one seat, and the seat keeps its voice (#3585's rule, page side);
+// - otherwise a key proven at several URLs is one seat whose URLs must agree (seatVoice): a relay can stall that seat's vote, not cast it.
+// A box relaying a round seat the link does not name at all still proves that key - one more voice, as one more hostname of the box would
+// be (the limit stated above) - in a round below 34. From 34 (kanban #3800) the proof is bound to the host asked (`bound`, above), and the
+// relayed proof names the seat's host, not the box's.
+/** A seat URL as adverts and links are compared: scheme and host lower case, no trailing slash. */
+const seatUrlKey = (u) => {
+  try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase().replace(/\.+$/, '')}${x.pathname.replace(/\/+$/, '')}`; } catch { return seatUrlTrimmed(u); }
+};
+// THE ADDRESSES THE CHECKED CENSUSES' ADVERTS NAME (kanban #3730): committee.js notes each census this page checked (noteAdverts), and
+// seatsOf reads them unless the caller names its own
+const ADVERTS = new Map(), ADVERT_KEYS_MAX = 5000;
+/** Note the advert endpoints of a checked census's entries ([{ pubkey, advert: { endpoint } }]) for seatsOf. */
+function noteAdverts(entries) {
+  for (const e of entries || []) {
+    let k = null, root = null;
+    try { k = e && e.pubkey ? seatKeyHex(e.pubkey) : null; root = e && e.advert && e.advert.endpoint ? endpointRoot(e.advert.endpoint) : null; } catch { k = null; }
+    if (!k || !/^[0-9a-f]{64}$/.test(k) || !root) continue;
+    if (!ADVERTS.has(k)) { if (ADVERTS.size >= ADVERT_KEYS_MAX) ADVERTS.delete(ADVERTS.keys().next().value); ADVERTS.set(k, new Set()); }
+    ADVERTS.get(k).add(root);
+  }
+}
+const forgetAdverts = () => ADVERTS.clear();
+const advertLookup = (advertised) => {
+  if (advertised === undefined) return (k) => ADVERTS.get(k) || null;
+  if (!advertised) return () => null;
+  if (typeof advertised === 'function') return (k) => advertised(k);
+  const m = advertised instanceof Map ? advertised : new Map(Object.entries(advertised));
+  const byKey = new Map();
+  for (const [k, v] of m) byKey.set(seatKeyHex(k), v);
+  return (k) => byKey.get(k) || null;
+};
+// an advert's address as the page reaches it: as named, and through the page's alt routes where it has them
+const advertKeys = (roots) => {
+  const out = new Set();
+  const via = typeof globalThis.ARENA_VIA_ALT === 'function' ? globalThis.ARENA_VIA_ALT : null;
+  for (const r of roots || []) { out.add(seatUrlKey(r)); if (via) { try { out.add(seatUrlKey(via(String(r)))); } catch { /* no route */ } } }
+  return out;
+};
+
+/**
+ * THE SEATS BEHIND A NODE LIST: [{ id, urls, key }] in the list's order. `keys`: the round's node keys (bytes or hex) - a host's URL is a
+ * seat of its own only when it proves one of them (and no other URL proved the same key: those are one seat). `verify`: BIP-340
+ * (the page's curve.verify). `advertised`: the addresses the census adverts name per key (key hex -> URLs; a Map, an object or a function;
+ * by default the adverts of the censuses this page checked, noteAdverts; null for none) - where one of a key's URLs is its advert's, the
+ * key is that URL's alone (kanban #3730). Without keys or verify every host is one seat.
+ */
+// `bound` (kanban #3800): a round of 34+ (bindsIdentity) - a URL proves a key only with a proof bound to its host.
+async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false } = {}) {
+  const want = new Set((keys || []).map(seatKeyHex).filter(Boolean));
+  const sources = distinctSources(nodes);
+  const order = new Map(sources.map((u, i) => [u, i]));
+  const byHost = new Map();
+  for (const u of sources) { const h = hostOf(u); if (!byHost.has(h)) byHost.set(h, []); byHost.get(h).push(u); }
+  // proofs are asked only where some host has several URLs - and then of every URL (kanban #3730)
+  const asking = want.size > 0 && typeof verify === 'function' && [...byHost.values()].some((us) => us.length > 1);
+  const seats = [];
+  if (!asking) {
+    for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });
+  } else {
+    const proven = await Promise.all(sources.map((u) => provenKeyAt(u, { fetcher, verify, ms, bound })));
+    const byKey = new Map();
+    sources.forEach((u, i) => { const k = proven[i]; if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
+    const advertOf = advertLookup(advertised);
+    const keyed = new Set();
+    for (const [k, us] of byKey) {
+      let roots = null;
+      try { roots = advertOf(k); } catch { roots = null; }
+      const named = roots ? advertKeys([...roots]) : null;
+      const own = named && us.length > 1 ? us.filter((u) => named.has(seatUrlKey(u))) : [];
+      const keep = own.length ? own : us;
+      seats.push({ id: `key:${k}`, urls: keep, key: k });
+      for (const u of keep) keyed.add(u);
+    }
+    for (const [host, urls] of byHost) { const rest = urls.filter((u) => !keyed.has(u)); if (rest.length) seats.push({ id: `host:${host}`, urls: rest, key: null }); }
+  }
+  const first = (s) => Math.min(...s.urls.map((u) => order.get(u)));
+  return seats.map((s) => ({ ...s, urls: [...s.urls].sort((x, y) => order.get(x) - order.get(y)) }))
+    .sort((x, y) => first(x) - first(y)).map(({ id, urls, key }) => ({ id, urls, key }));
+}
+
+/**
+ * ONE SEAT'S VOICE: its URLs' answers as one vote. `answers` are the answers of the seat's URLs; `keyOf(a)` what an answer says, or null
+ * for no answer (a refusal, a timeout). The first answer when every answer that said something says the same, else null - a seat whose
+ * URLs disagree has no vote.
+ */
+function seatVoice(answers, keyOf) {
+  let first = null, k0 = null;
+  for (const a of answers || []) {
+    const k = keyOf(a);
+    if (k === null || k === undefined) continue;
+    if (first === null) { first = a; k0 = k; } else if (k !== k0) return null;
+  }
+  return first;
+}
+
+// ---- arena-client/src/committee.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE COMMITTEE THIS CLIENT DEALS TO, BUILT BY THE CLIENT (spec 5A.6). It used to be asked of every node
+// (`fetchSettlementSignerNodes`, GET /committee) and taken when they agreed - seats that agree can name anybody. Now:
+//   1. the headers, agreed from the round's nodes' GET /headers (at least two sources, most work, from the network's
+//      compiled-in anchor - directory.js chainAnchorFor);
+//   2. the round's census as evidence from GET /census, every entry checked against those headers and the set against
+//      the round's census_root (arena-protocol client-committee.js);
+//   3. the beacon off the same headers, and the seat's own sortition.
+// The nodes' /committee answers are still read, and only compared: a seat naming another set is named in the answer.
+// Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// A SEAT'S ANSWER IS READ UP TO A BOUND (kanban #2740, #1489 r6-census-1): GET /census, /committee and /seating were read whole (json, arrayBuffer,
+// text), bounded only by READ_MS - one seat streaming 64 MiB of whitespace made the tab hold all of it before the honest providers were asked
+// (a phone's tab froze; the join never finished). Each is read chunk by chunk up to its cap, the stream cancelled past it (that seat refused).
+const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024, SEATING_ANSWER_MAX = 256 * 1024;
+// the reader itself now lives in reread.js, shared with join.js fetchRound (kanban #3848)
+// a test's stand-in answer with no stream and no arrayBuffer is read by its own json()/text()
+const jsonUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max))));
+const textUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.text === 'function' ? r.text() : new TextDecoder().decode(await bytesUpTo(r, max)));
+
+/**
+ * THE ARBITRATION SET AND BOND TERMS A BOND IS REBUILT WITH, per network: genesis' own (testnetShape: 5 of the 7 keys,
+ * template-1 maturity 100). Read from genesis-ids.js rather than genesis.js, which the page's bundle does not carry;
+ * client-committee.test.js holds them equal to genesisFor(network).
+ */
+const BOND_TERMS = Object.freeze({
+  testnet4: Object.freeze({ arbitrationKeys: ARBITRATION_KEYS_TESTNET4, arbitrationK: 5, bondMaturity: 100 }),
+  regtest: Object.freeze({ arbitrationKeys: ARBITRATION_KEYS_REGTEST, arbitrationK: 5, bondMaturity: 100 }),
+});
+
+const CHAIN_KEPT_MS = 180000;
+const COMPARE_GRACE_MS = 400;
+const SEATING_ASK_MS = 6000;
+/**
+ * A TABLE'S SEATING IS READ ONCE, NOT ONCE PER ROUND (§5A.7, RULED 2026-11-11, kanban #1449; measured on the live page: one idle page sent the seats 616
+ * seating asks in 45 s - 22 rounds of 4 tables x 2 roles x 14 seats - 5.5x the distinct (seat, table, role) triples). Each seat's answer is kept per
+ * (seat, table, role) with the committee this page drew itself when it was kept, and is reused for the table's later rounds while the page's own draw for
+ * the new round (census and beacon, §5A.6) is the same seats and the answer is under `seating_keep_ms`. A different draw or the age asks again; so does
+ * the read of every seat after a seat differs (`every`). The check stays what it was: every round's committee is still built here and compared with a
+ * signed seating; only the asking is shared.
+ */
+const SEATING_KEEP_MS = 60000;
+const SEATINGS = new Map();
+const forgetSeatings = () => SEATINGS.clear();
+/** The kept answer of (seat, table, role) when it may stand for this round: the same draw, under SEATING_KEEP_MS, and not a read of every seat - else null. */
+// A READ OF EVERY SEAT AT MOST ONCE PER SEATING_FRESH_MS (kanban #3912, measured 2026-11-28 through the tn4 tunnel: one page asked every seat GET /seating of
+// the same round and anchor once a second - a seat differed, so each committee read re-read every seat fresh, past the kept answers): an answer a fresh
+// read (`every`) took stands for the next fresh reads of that (seat, table, role) and draw for SEATING_FRESH_MS; a kept answer of a plain read never does.
+const SEATING_FRESH_MS = 15000;
+function keptSeating(keyOf, drawnKey, { every = false, now = Date.now() } = {}) {
+  const kept = SEATINGS.get(keyOf);
+  if (!kept || kept.drawn !== drawnKey) return null;
+  if (every) return kept.fresh && now - kept.at < SEATING_FRESH_MS ? kept.said : null;
+  return now - kept.at < SEATING_KEEP_MS ? kept.said : null;
+}
+/**
+ * DOES SEATING `a` REPLACE SEATING `b` (kanban #2564; the seats' rule, seating-agent.js `replaces`, #1681 / #1741): `a` leaves out at least one member of `b`, and
+ * each node it seats that `b` did not ranks after every member of `b` in the round's draw (`drawn`, score order) - `b` less a withholding member, the next
+ * reserves in. Never both ways round. Keys as bytes or hex.
+ */
+function seatingReplaces(a, b, drawn) {
+  const hx = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
+  const A = (a || []).map(hx), B = (b || []).map(hx), rank = new Map((drawn || []).map((k, i) => [hx(k), i]));
+  const inA = new Set(A), inB = new Set(B);
+  if (!B.some((k) => !inA.has(k)) || !A.every((k) => rank.has(k)) || !B.every((k) => rank.has(k))) return false;
+  const last = Math.max(...B.map((k) => rank.get(k)));
+  return A.filter((k) => !inB.has(k)).every((k) => rank.get(k) > last);
+}
+
+/** Keep a seat's answer: a certificate (ok) or "no seating certificate" (404); a failed read is not kept. */
+function keepSeatingAnswer(keyOf, drawnKey, said, { now = Date.now(), fresh = false } = {}) {
+  if (!said || !(said.ok || said.status === 404)) return;
+  SEATINGS.delete(keyOf); SEATINGS.set(keyOf, { said, at: now, drawn: drawnKey, fresh: !!fresh });
+  if (SEATINGS.size > 2048) SEATINGS.delete(SEATINGS.keys().next().value);
+}
+/** Resolves once every promise settled, or `graceMs` after more than half did - whichever is first (kanban #625: no wait for the slowest seat). */
+function majorityThenGrace(promises, graceMs) {
+  return new Promise((resolve) => {
+    let done = 0, timer = null;
+    const one = () => {
+      done++;
+      if (done === promises.length) { clearTimeout(timer); resolve(); }
+      else if (!timer && done * 2 > promises.length) timer = setTimeout(resolve, graceMs);
+    };
+    if (!promises.length) resolve();
+    for (const p of promises) Promise.resolve(p).then(one, one);
+  });
+}
+const keptChains = new Map();     // network:explorer -> [{ at, chain, firstHeight }], newest last
+const keptCensus = new Map();     // round's census root -> evidence
+const keptTooOld = new Map();     // round's census root -> the nodes a seat left out for their protocol version
+const keptChecked = new Map();    // round's census root -> the census this client checked (entries), for the series' other rounds
+
+const baseOf = (u) => String(u).replace(/\/+$/, '');
+// ONE SOURCE PER SEAT, as join.js counts its chain sources (sourceKey): the origin and the first path segment - testnet4's
+// seats share one public host and are told apart by their path
+const originOf = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return String(u); } };
+
+/** The height of the network's anchor block: testnet4's compiled-in one, else Bitcoin's genesis. */
+const anchorHeightFor = (networkId) => (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4) ? TESTNET4_ANCHOR_HEIGHT : 0);
+
+/**
+ * THE AGREED CHAIN THE PAGE READS FOR A ROUND (kanban #4174, ruling #4395 1): headers from at least `least` of the seats as independent
+ * sources (headers.js agreedChain), anchored, kept CHAIN_KEPT_MS like the committee's read. -> { ok, chain: { headers }, firstHeight } | { ok: false, why }
+ */
+async function agreedChainFor(contract, nodes, { fetcher = fetch, least = 2, nowMs = Date.now(), anchorAt = null } = {}) {
+  return chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt });
+}
+async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer = null }) {
+  // ONE AGREED CHAIN FOR EVERY ROUND IT HOLDS (kanban #618, 2026-10-24: "Order submitted in 16.78 s"; measured on UI 363: 16.2 s of
+  // a first order were this read, done again for every round - the lobby's round and the order's, same census and beacon - because the
+  // kept chain was keyed by the round's committee time): a chain read in the last CHAIN_KEPT_MS serves any round whose census height it
+  // holds and whose beacon - the first block after committee_time (beacon.js) - is already in it; else it is read again
+  const key = `${toHex(contract.networkId)}:${explorer || ''}`;
+  const serves = (k) => {
+    if (!k || nowMs - k.at >= CHAIN_KEPT_MS) return false;
+    const last = k.firstHeight + k.chain.headers.length - 1;
+    if (Number(contract.censusHeight) < k.firstHeight || Number(contract.censusHeight) > last) return false;
+    const timeOf = (h) => BigInt(new DataView(h.buffer, h.byteOffset + 68, 4).getUint32(0, true)) * 1000n;
+    return k.chain.headers.some((h) => timeOf(h) > BigInt(contract.committeeTimeMs));
+  };
+  const had = (keptChains.get(key) || []).filter(serves).pop();
+  if (had) return had;
+  // ONE READ AT A TIME PER CHAIN (kanban #3289, measured on the live page 2026-11-22 at 390x844: 16 GET /headers of 686 KB each, 11 MB, in one
+  // RPS load - the games screen's federation check, the lobby's round and the warm-up each read the same chain at once, none kept yet): a
+  // caller that finds a read of this chain under way waits for it and takes it if it serves its round; else it reads, as before
+  const going = chainReads.get(key);
+  if (going) { const got = await going.catch(() => null); if (got && got.ok && serves(got)) return got; }
+  const read = readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs });
+  chainReads.set(key, read);
+  try { return await read; } finally { if (chainReads.get(key) === read) chainReads.delete(key); }
+}
+const chainReads = new Map();     // network:explorer -> the chain read under way
+async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
+  const anchor = anchorAt ? anchorAt.hash : chainAnchorFor(contract.networkId);
+  // A FEW SEATS, NOT EVERY ONE (headers.js headerSources): two must agree, two may be slow
+  const picked = headerSources(nodes);
+  const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
+  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor });
+  // AND THE OTHER SEATS WHEN TOO FEW OF THOSE ANSWERED (playtest 2026-10-24 21:08Z: "no agreed headers: only 1 of 4 providers gave a
+  // chain" - two of the four picked were second-host seats answering /headers in 4-15 s right after a restart, while 12 others answered in
+  // 0.2 s): every seat not asked yet is asked, the same two needed to agree
+  if (!chain.ok) {
+    const askedKeys = new Set(picked.map(originOf));
+    const rest = headerSources(nodes, { n: 64 }).filter((u) => !askedKeys.has(originOf(u)));
+    if (rest.length) {
+      const more = rest.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
+      const again = await agreedChain(more, { least: Math.min(least, more.length), anchor });
+      chain = again.ok ? again : { ...chain, why: `${chain.why}; the other ${rest.length} seat(s): ${again.why}` };
+    }
+  }
+  if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
+  const at = chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(anchor));
+  if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
+  const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
+  // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the
+  // explorer's - another block refuses the round by name. The TIP is asked too and only said: testnet4 reorganises 11-14 blocks deep,
+  // so a tip that differs can be either side's lag. An explorer that cannot be asked is said, never taken as agreement.
+  let explorerSaid = null;
+  if (explorer) {
+    const at = (height) => (height >= firstHeight && height < firstHeight + chain.headers.length ? [{ height, hash: blockHashOf(chain.headers[height - firstHeight]) }] : []);
+    const census = await explorerAgrees({ base: explorer, points: at(Number(contract.censusHeight)), fetcher });
+    if (census.mismatch) return { ok: false, why: `the census does not stand outside the network: ${census.why}`, explorer: { census } };
+    const tip = await explorerAgrees({ base: explorer, points: at(firstHeight + chain.headers.length - 1), fetcher });
+    explorerSaid = { census, tip };
+  }
+  const got = { ok: true, at: nowMs, chain, firstHeight, explorer: explorerSaid };
+  keptChains.set(key, [...(keptChains.get(key) || []).filter((k) => nowMs - k.at < CHAIN_KEPT_MS).slice(-3), got]);
+  return got;
+}
+
+/** How many independent providers a bond list must come from before the client pays (§25.1 RULED 2026-11-07, kanban #1312/#1333). */
+const CENSUS_PROVIDERS_TO_LOCK = 2;
+/**
+ * THE BOND LIST FROM TWO PROVIDERS, AS THEIR UNION (§25.1 RULED 2026-11-07, kanban #1312/#1333): "Omission is the attack, so the second source is
+ * normative: a client that pays takes bond lists from at least two independent providers and uses the union ... A list that one provider serves
+ * alone is enough to look, not to lock." Each provider is a distinct node (its endpoint root); the entries are joined by bond outpoint, so a bond
+ * one of them left out is back in the union - and a union that no longer matches the round's census_root is then refused by the root check.
+ * One provider alone answers { ok: false, lookOnly: true }. Not yet here: §25.1's completeness from BIP158 filters since a census checkpoint
+ * (no filter source in the browser yet).
+ */
+async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK }) {
+  const key = toHex(contract.censusRoot);
+  if (keptCensus.has(key) && !skip.size) return { ok: true, entries: keptCensus.get(key), from: 'kept' };
+  // ONE READ OF A CENSUS AT A TIME (kanban #3289, measured on the live page: 56 GET /census in one load, every seat asked by each of four
+  // callers at the same moment): with nothing skipped, a caller that finds a read of the same census root under way takes its answer
+  // when it stands (`providers` distinct seats); else it reads, as before
+  if (!skip.size && providers === CENSUS_PROVIDERS_TO_LOCK) {
+    const going = censusReads.get(key);
+    if (going) { const got = await going.catch(() => null); if (got && got.ok) return got; }
+    const read = readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
+    censusReads.set(key, read);
+    try { return await read; } finally { if (censusReads.get(key) === read) censusReads.delete(key); }
+  }
+  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
+}
+const censusReads = new Map();    // census root -> the read under way
+async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key }) {
+  // EVERY SEAT ASKED AT ONCE, THE FIRST `providers` DISTINCT ONES THAT HAND A USABLE CENSUS TAKEN (kanban #3010, feedback #348: an RPS tap with 7-9 s on the
+  // timer was "too late"; measured live 2026-11-19 05:42Z, one tap's seat wait was 5.7 s while guardian-2/-3/-4 and fed2-7 answered "signal timed
+  // out" over tn4): the seats were asked one after another, each read allowed READ_MS, so a slow seat early in the list held the tap until it answered.
+  // The set required is unchanged - `providers` distinct seats, each list checked as before; only the order of asking is: all at once, the slow tail
+  // not waited for once enough have answered.
+  const refused = [], got = [], roots = new Set();
+  const asked = [];
+  const ask = async (u) => {
+    const root = String(baseOf(u)).toLowerCase();
+    try {
+      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${roundIdHex}`);
+      if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
+      const j = await jsonUpTo(r, CENSUS_ANSWER_MAX);   // kanban #2740: bounded
+      if (!j || !Array.isArray(j.entries)) { refused.push(`${u}: no entries`); return; }
+      // A PROVIDER LISTING ONE BOND TWICE IS REFUSED ON ITS OWN, before the union (kanban #2160, #2228, #2301): in the union its repeat
+      // made the census uncommittable and its honest co-provider was skipped with it - on three seats the join was refused
+      const twice = repeatedBondIn(j.entries);
+      if (twice) { refused.push(`${u}: lists one bond twice`); return; }
+      if (got.length >= providers || roots.has(root)) return;
+      // the nodes this seat left out for their protocol version: shown, never counted
+      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))));
+      roots.add(root); got.push({ from: u, entries: j.entries });
+    } catch (e) { refused.push(`${u}: ${e.message}`); }
+  };
+  const seen = new Set();
+  for (const u of nodes) {
+    const root = String(baseOf(u)).toLowerCase();
+    if (skip.has(u) || seen.has(root)) continue;
+    seen.add(root); asked.push(ask(u));
+  }
+  await new Promise((resolve) => {
+    let left = asked.length;
+    if (!left) return resolve();
+    for (const a of asked) a.then(() => { left--; if (got.length >= providers || left === 0) resolve(); });
+  });
+  if (!got.length) return { ok: false, why: `no node handed over the census: ${refused.join('; ')}` };
+  if (got.length < providers) return { ok: false, lookOnly: true, from: got[0].from, entries: got[0].entries, refused,
+    why: `only ${got.length} provider handed over the census - a bond list one provider serves alone is enough to look, not to lock (${refused.join('; ') || 'no other answered'})` };
+  return { ok: true, entries: unionOfEntries(got.map((g) => g.entries)), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), refused };
+}
+/**
+ * Census entries from several providers, joined by bond; the first copy of each bond is kept. A seat's GET /census entry is the bond's evidence
+ * ({ transaction, position, branch, update }), so a bond is its raw transaction there; an entry naming txid and vout is keyed by them (#1333:
+ * keyed by txid:vout alone, the 18 live entries all became "undefined:undefined" - one entry, a root that never matched).
+ */
+// A BOND IS KEYED BY WHAT IT READS AS, NOT HOW IT IS SPELLED (kanban #1708, then #2160, #2228, #2301): lower-casing was not enough - fromHex
+// reads ' d', '+d' and 'd ' as 0x0d too, so a repeat spelled that way kept two copies, censusRootOf threw 'duplicate outpoint' and both
+// providers were skipped, the honest one with the liar. The key is the transaction's txid (witness bytes do not change it), with the
+// re-affirmation's for a carried bond - the client derives one entry from exactly that pair.
+const txidKeyOf = (t) => {
+  if (t === undefined || t === null) return '';
+  try { return toHex(parseTransaction(t instanceof Uint8Array ? t : fromHex(String(t))).txid); }
+  catch { return `raw:${typeof t === 'string' ? t.toLowerCase() : JSON.stringify(t)}`; }
+};
+// THE TRANSACTION FIRST (kanban #2500, #1489 a44-refute-48-s2): an entry carrying its transaction was keyed by the txid / vout fields the
+// provider wrote beside it whenever it wrote them, so one seat repeating a bond with made-up txid / vout fields slipped past the own-list
+// repeat check, the union threw 'duplicate outpoint' and the honest co-provider was skipped with it. An entry with a transaction is keyed
+// by that transaction (what the client derives the bond from); provider-written txid / vout key only an entry that carries none.
+const bondKeyOf = (e) => (e && e.transaction !== undefined
+  ? `t:${txidKeyOf(e.transaction)}:${e.reaffirm && typeof e.reaffirm === 'object' ? txidKeyOf(e.reaffirm.transaction) : ''}`
+  : e && e.txid !== undefined && e.vout !== undefined
+    ? `o:${Array.isArray(e.txid) || e.txid instanceof Uint8Array ? toHex(Uint8Array.from(e.txid)) : String(e.txid)}:${e.vout}`
+    : `j:${JSON.stringify(e)}`);
+/** The first bond one provider's own list holds twice, or null (kanban #2160, #2228, #2301). */
+const repeatedBondIn = (list) => {
+  const seen = new Set();
+  for (const e of list) { const k = bondKeyOf(e); if (seen.has(k)) return k; seen.add(k); }
+  return null;
+};
+function unionOfEntries(lists) {
+  const byBond = new Map();
+  for (const list of lists) for (const e of list || []) {
+    const k = bondKeyOf(e);
+    if (!byBond.has(k)) byBond.set(k, e);
+  }
+  return [...byBond.values()];
+}
+
+/**
+ * THIS ROUND'S COMMITTEES, AS THIS CLIENT DERIVES THEM. `curve`: the page's (ARENA_CURVE: bondTweakPoint, bondCombine, verify).
+ * Answers { ok, committees: { game, settlement }, beacon, census, headers: { from, agreed, firstHeight, count }, seats: [{ node,
+ * agrees, why }] } or { ok: false, why }. `compare: false` skips asking the nodes' /committee.
+ */
+// `anchorAt` ({ hash, height }) is for a test's own chain only: a page never passes it, and takes the network's compiled-in one.
+// A SEATING CERTIFICATE CHECKED ONCE (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; profiled on live UI 604: 2.1 s of every minute of an
+// RPS page went to verifySeating - every seat hands the same table certificate, for every round of the table): its answer kept under everything it was
+// checked with - the certificate, the round, the role, the drawn keys, the slots
+const SEATING_CHECKED = new Map(), SEATING_CHECKED_MAX = 5000;
+const seatingChecked = (certHex, o) => {
+  const k = [String(certHex), toHex(o.roundId), o.role, (o.drawn || []).map((x) => toHex(x.key || x)).join(','), JSON.stringify(o.slots)].join('|');
+  let v = SEATING_CHECKED.get(k);
+  if (!v) { v = verifySeating(fromHex(certHex), o); if (SEATING_CHECKED.size >= SEATING_CHECKED_MAX) SEATING_CHECKED.delete(SEATING_CHECKED.keys().next().value); SEATING_CHECKED.set(k, v); }
+  return v;
+};
+async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
+  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
+  if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
+  if (!curve || typeof curve.bondTweakPoint !== 'function' || typeof curve.bondCombine !== 'function' || typeof curve.verify !== 'function')
+    return { ok: false, why: 'this page brings no curve to rebuild the bonds with' };
+  const network = networkOf(contract.networkId);
+  // A CONTRACT BOUND TO ITS GENESIS (§5A.7 / §27A.62026-10-16: "the client refuses to join and names the
+  // mismatched parameter, at join time"): where the network's genesis binds (mainnet; a binding test genesis passed as `genesis`), a
+  // contract naming other committee slots, threshold or census confirmations is refused by that parameter's name, as the seat refuses
+  // it at POST /round. testnet4's genesis does not bind (2026-10-14 ruling): its contracts keep their own values.
+  const binds = committeesStand(contract, genesis || (network ? genesisFor(network) : null));
+  if (!binds.ok) return { ok: false, why: `the round is refused: ${binds.why}`, genesisOff: binds.off };
+  if (!network) return { ok: false, why: 'that round names a network this client has no genesis for' };
+  const g = BOND_TERMS[network];
+  if (!g) return { ok: false, why: `this client carries no bond terms for ${network}` };
+  const t0 = Date.now();
+  let [chain, evidence] = await Promise.all([chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceFor(roundIdHex, contract, nodes, { fetcher })]);
+  if (!chain.ok) {
+    // A CENSUS THAT DOES NOT STAND OUTSIDE THE NETWORK IS OBJECTED (§5A.4): handed to every seat, each checks it on its
+    // own chain against the same explorer; upheld, the round takes no new entry there - so other clients refuse it too
+    if (chain.explorer && chain.explorer.census && chain.explorer.census.mismatch && explorer) {
+      chain.objected = await Promise.all(nodes.map(async (u) => {
+        try { const r = await fetcher(`${baseOf(u)}/census-objection`, { method: 'POST', body: JSON.stringify({ round: roundIdHex, explorer }) }); return { node: u, upheld: r.ok }; }
+        catch { return { node: u, upheld: false }; }
+      }));
+    }
+    return chain;
+  }
+  const t1 = Date.now();
+  const roundId = Uint8Array.from(roundIdHex.match(/../g).map((h) => parseInt(h, 16)));
+  // A CENSUS THAT DOES NOT HASH TO THE CONTRACT'S ROOT NAMES ITS SEAT, AND THE NEXT SEAT IS ASKED (the spec's "The client computes the
+  // committee itself": "A census entry missing from what a node sent shows as a root that does not match the contract's census_root,
+  // and the client asks another source"measured 2026-10-16: one seat's census with an entry dropped refused the whole
+  // round and named nobody)
+  const censusRefused = []; const skip = new Set();
+  let got;
+  const tryEntries = (entries, census) => {
+    try {
+      return committeeFromChain({ contract, roundId, headers: chain.chain.headers, firstHeight: chain.firstHeight, evidence: entries, roles,
+        bond: { arbitrationKeys: g.arbitrationKeys, arbitrationK: g.arbitrationK, bondMaturity: g.bondMaturity, tweakPoint: curve.bondTweakPoint, combine: curve.bondCombine },
+        verify: curve.verify, census });
+    } catch (e) { return { ok: false, why: `that census cannot be committed: ${e && e.message ? e.message : String(e)}` }; }
+  };
+  const refusedWhy = /^(the census the seats handed over hashes to |that census cannot be committed: )/;
+  for (;;) {
+    if (!evidence.ok) return { ...evidence, why: evidence.why + (censusRefused.length ? `; ${censusRefused.map((x) => `${x.node}: ${x.why}`).join('; ')}` : ''), censusRefused };
+    // A THROW WHILE CHECKING A PROVIDER'S EVIDENCE IS THAT PROVIDER'S FAULT (kanban #2160, #2228, #2301): it was thrown out of the join,
+    // nobody named and no other seat asked
+    got = tryEntries(evidence.entries, skip.size ? null : keptChecked.get(toHex(contract.censusRoot)) || null);
+    // A CENSUS THAT CANNOT BE COMMITTED IS A PROVIDER'S FAULT TOO (kanban #1708): a union with one outpoint twice (any encoding of one bond)
+    // threw in censusRootOf, which is not a root mismatch, so the loop stopped and never asked the other seats - its providers are skipped
+    if (got.ok || evidence.from === 'kept' || !refusedWhy.test(String(got.why))) break;
+    censusRefused.push({ node: evidence.from, why: `its census ${String(got.why).replace(/^the census the seats handed over |^that census /, '')}` });
+    // each provider of a union that did not hash to the root is skipped (#1333: skipping the joined "a + b" skipped nobody, and the same pair came back forever)
+    // - BUT NOT AN HONEST ONE WITH THE LIAR (kanban #2532, #1489 a44-refute-48-s2): the union keeps the first copy of each bond, so one seat
+    // listed first with a broken copy of a true bond (a wrong position or branch, the same txid) dropped the honest copy, and both providers
+    // were skipped - on three seats the last one alone was look-only and the join refused. Each provider's own list is checked alone then:
+    // when some stand and some do not, only those that do not are skipped (the next union pairs the others again); when none or all
+    // stand alone, every provider of the union is skipped, as before.
+    const providers = evidence.fromNodes || [evidence.from];
+    let faulty = providers;
+    if (providers.length > 1 && Array.isArray(evidence.lists) && evidence.lists.length === providers.length) {
+      const alone = evidence.lists.map((entries) => tryEntries(entries, null));
+      const bad = providers.filter((_, i) => !alone[i].ok);
+      if (bad.length && bad.length < providers.length) faulty = bad;
+    }
+    for (const n of faulty) skip.add(n);
+    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip });
+  }
+  if (!got.ok) return { ...got, censusRefused };
+  keptCensus.set(toHex(contract.censusRoot), evidence.entries);
+  keptChecked.set(toHex(contract.censusRoot), got.checkedCensus ? { ...got.checkedCensus, height: Number(contract.censusHeight), bondMin: typeof contract.bondMinSats === 'bigint' ? contract.bondMinSats : null } : got.checkedCensus);
+  // (kanban #3730) the checked census's adverts name each key's own address: a seat's proof is believed there, not at a path relaying it
+  try { noteAdverts(got.checkedCensus && got.checkedCensus.entries); } catch { /* nothing noted */ }
+  // THE SEATING (§5A.7 reserve seats): each role's certificate, asked of the seats and checked against the draw
+  // this client made itself - every seated node signed it, in score order, within the seats and at least the threshold. A
+  // checked certificate's seated are the committee. `seating[role]`: { seated, from } checked; { missing } when a seat
+  // speaks seating but none handed one that stands; null where no seat speaks seating at all (seats before).
+  got.seating = {};
+  // A TABLE'S ROUND IS SEATED BY ITS TABLE'S FIRST ROUND (pick (c)): that round's certificate, asked and checked as its own
+  const anchor = tableAnchorOf(contract);
+  const seatId = anchor ? anchor.anchorId : roundId;
+  const seatHex = toHex(seatId);
+  // the seatings a standing certificate superseded, per role, as sorted keys (kanban #2537): a seat still naming one is behind, not lying
+  const supersededOf = {};
+  // ONE READ OF A ROLE'S SEATING. `every`: wait for every seat, not for a majority and the grace. `fresh` (kanban #3870): skip the kept
+  // answers (#1449) but still wait only for a majority and the grace.
+  const askSeating = async (role, every = false, fresh = false) => {
+    let spoke = false; const refused = [];
+    // A CERTIFICATE OF ANOTHER ROUND (kanban #1389, the owner's playtest 2026-11-09 ~11:05Z, UI 594: the old test host's seats, on an older tree, seated each
+    // round of an RPS table on its own and answered that round's certificate, where the table's first round seats it): no lie about this round's
+    // seating, so it does not refuse the round when a checked certificate stands - it is said in the console; with none standing it still counts
+    const other = [];
+    let found = null;
+    // HOW MANY SEATS HAND EACH CERTIFICATE THAT CHECKS (kanban #2595): `${index}|seated hex` -> { seated, from, index, n }
+    const handed = new Map();
+    // EVERY SEAT ASKED AT ONCE, EACH WITHIN SEATING_ASK_MS (kanban #625, measured 2026-10-24 20:07Z: asked one after the other with no
+    // limit, a restarting seat held an order's committee 20 s): read in the seats' order once more than half answered and the grace passed
+    const said = new Array(nodes.length).fill(null);
+    const drawnKey = (got.drawn[role] || []).map((k) => toHex(k)).join(',');
+    const asked = nodes.map(async (u, i) => {
+      const keyOf = `${baseOf(u)}|${seatHex}|${role}`, kept = keptSeating(keyOf, drawnKey, { every: every || fresh });
+      if (kept) { said[i] = kept; return; }
+      try {
+        const r = await fetcher(`${baseOf(u)}/seating?round=${seatHex}&role=${role}${anchor ? `&at=${toHex(roundId)}` : ''}`, { signal: AbortSignal.timeout(SEATING_ASK_MS) });
+        said[i] = { status: r.status, ok: r.ok, body: await textUpTo(r, SEATING_ANSWER_MAX) };   // kanban #2740: bounded
+        keepSeatingAnswer(keyOf, drawnKey, said[i], { fresh: every || fresh });
+      } catch { said[i] = null; }
+    });
+    if (every) await Promise.all(asked); else await majorityThenGrace(asked, COMPARE_GRACE_MS);
+    for (const [i, u] of nodes.entries()) {
+      try {
+        const r = said[i];
+        if (!r) continue;
+        const body = r.body;
+        if (r.status === 404 && /no seating certificate/.test(body)) { spoke = true; continue; }
+        if (!r.ok) continue;
+        spoke = true;
+        const answered = JSON.parse(body), cert = answered.cert;
+        // AN INDEX IS ONLY A TABLE'S (kanban #2813, #1489 r22-census-1; #2537 did not hold): `index` is unsigned JSON, and on a round of no table the
+        // certificate was checked against this round whatever it said - one seat answering a superseded seating with index 999 beat every honest
+        // seat's certified one (the highest index stands). With no table anchor every seating is this round's own: index 0
+        const index = anchor ? (Number.isInteger(answered.index) && answered.index >= 0 ? answered.index : 0) : 0;
+        // A TABLE'S LATER SEATING (kanban #1020): a check-in of this table at or before this round; of those a seat hands, the newest stands
+        if (anchor && index > contract.roundIndex) { refused.push(`${u}: a seating of a later round of the table`); continue; }
+        const v = seatingChecked(cert, { roundId: anchor && index > 0 ? seriesRoundIdOf(contract.seriesId, index) : seatId, role, drawn: got.drawn[role], slots: slotsForRole(contract, role), verify: curve.verify });
+        if (v.ok) {
+          // OF TWO CERTIFICATES THAT CHECK, THE REPLACEMENT (kanban #2564, feedback #019, measured 2026-11-12 on RPS round 12594418 of federation 337ae01a: the
+          // drawn fed2 seats held the seating without fed2-2 - it withheld, and they moved to the next one (#1509) - while the seven guardian seats, not drawn,
+          // kept the first certificate they saw, with fed2-2; this client took guardian-1's, derived 6 where the committee's seats name 5, and refused the
+          // round): the seats' own rule (seating-agent #1681) - of a seating and the one that replaces it, the replacement stands - is applied here too
+          if (!found || index > found.index || (index === found.index && seatingReplaces(v.seating.seated, found.seated, got.drawn[role])))
+            found = { seated: v.seating.seated, from: u, index };
+          { const hk = `${index}|${v.seating.seated.map((k) => toHex(k)).join(',')}`;
+            const e = handed.get(hk) || handed.set(hk, { seated: v.seating.seated, from: u, index, n: 0 }).get(hk); e.n++; }
+          continue;
+        }
+        if (/names another round/.test(String(v.why))) other.push(`${u}: ${v.why}`); else refused.push(`${u}: ${v.why}`);
+      } catch { /* that seat says nothing */ }
+    }
+    // NOT THE FIRST CERTIFICATE THAT CHECKS, THE LATEST (kanban #2537, wf1489 r13 census-1): one member that drove the honest seats on and then
+    // signed the seating they left completes it with their old signatures (#1812); the seats refuse it as superseded, and the page took it
+    // whenever that member came first in `nodes` - every honest seat then "named another committee" and was called a liar. A seating that comes
+    // before another standing one (#738 order, the seats' own seatingBefore) is dropped from `handed`; two left at one index that are not ordered
+    // and neither replaces the other (#2564) are equivocation: the round is refused, naming the signers they share.
+    // ON A TABLE'S ROUND TOO (kanban #4119, audit #1489 r80-census-1): the step ran only for a round of no table, so two colluding seats handing
+    // S (signed before T, fewer seated) at a table's index beat the #2595 guard (it acts on a certificate ONE seat hands) and the page derived
+    // the committee from S, naming every honest seat. Superseded is judged per index (the table's check-in), so it holds for tables as well.
+    if (handed.size) {
+      const drawnKeys = (got.drawn[role] || []).map((k) => toHex(k));
+      const all = [...handed.entries()].map(([hk, e]) => ({ hk, e, hex: e.seated.map((k) => toHex(k)) }));
+      const superseded = all.filter((x) => all.some((y) => y.e.index === x.e.index && seatingBefore(drawnKeys, x.hex, y.hex)));
+      for (const x of superseded) {
+        (supersededOf[role] || (supersededOf[role] = new Set())).add([...x.hex].sort().join(','));
+        handed.delete(x.hk);
+      }
+      if (superseded.length) {
+        console.warn(`[arena] #2537 ${role} seating of ${seatHex.slice(0, 8)}: ${superseded.map((x) => x.e.from).join(', ')} handed a superseded seating`);
+        if (found && superseded.some((x) => x.hex.join(',') === found.seated.map((k) => toHex(k)).join(','))) {
+          let best = null;
+          for (const e of handed.values()) if (!best || e.index > best.index || (e.index === best.index && (e.n > best.n || (e.n === best.n && seatingReplaces(e.seated, best.seated, got.drawn[role]))))) best = e;
+          found = best ? { seated: best.seated, from: best.from, index: best.index } : null;
+        }
+      }
+      if (found) {
+        const fh = found.seated.map((k) => toHex(k));
+        for (const e of handed.values()) {
+          const eh = e.seated.map((k) => toHex(k));
+          if (e.index !== found.index || eh.join(',') === fh.join(',')) continue;
+          if (seatingReplaces(e.seated, found.seated, got.drawn[role]) || seatingReplaces(found.seated, e.seated, got.drawn[role])) continue;
+          const shared = eh.filter((k) => fh.includes(k));
+          refused.push(`${e.from}: a ${role} seating that is not ordered with ${found.from}'s - equivocation by ${shared.map((k) => k.slice(0, 8)).join(', ') || 'no shared signer'}`);
+        }
+      }
+    }
+    // A CERTIFICATE THAT DID NOT CHECK IS KEPT BESIDE THE ONE THAT DID (measured 2026-10-16 on live testnet4: guardian-1 handing a
+    // seating with another node seated was refused here, and guardian-2's standing certificate dropped that refusal - the lying seat
+    // went unnamed); settlementSignerNodesFrom refuses the round on it
+    // A CERTIFICATE ONE SEAT ALONE HANDS DOES NOT OVERRIDE, AT ITS INDEX, ONE MORE SEATS HAND (kanban #2595): an ordered #738 pair is replace-shaped as well -
+    // S of the fewer PRESENTs, then T every honest seat moved to - and S stands once the member that signed T first signs S late (wf1489 r6 census-1). The
+    // seats hold T; that member served S from its own door, this client took it by the rule above, and every honest seat was named for answering T. The
+    // replacement is still taken when more than one seat hands it (#2564: the drawn seats that moved), or when no other one is handed by more seats.
+    if (found) {
+      const at = [...handed.values()].filter((e) => e.index === found.index);
+      const mine = at.find((e) => e.seated.map((k) => toHex(k)).join(',') === found.seated.map((k) => toHex(k)).join(','));
+      const most = Math.max(...at.map((e) => e.n));
+      if (mine && mine.n === 1 && most > 1) {
+        let best = null;
+        for (const e of at) if (e.n === most && (!best || seatingReplaces(e.seated, best.seated, got.drawn[role]))) best = e;
+        found = { seated: best.seated, from: best.from, index: best.index };
+      }
+    }
+    if (found && other.length) console.warn(`[arena] #1389 ${role} seating of ${seatHex.slice(0, 8)}: ${other.length} seat(s) answered another round's certificate (an older seat): ${other.join('; ')}`);
+    return { found, spoke, refused: found ? refused : [...refused, ...other], other, answered: said.some(Boolean) };
+  };
+  const keepSeating = (role, s) => {
+    // NO ANSWER AT ALL IS NOT "NO SEATING" (kanban #1036, the owner's Android 2026-11-02 ~17:05Z: every seat refused, and the client's list held the offline b36828fa; reproduced
+    // with the game role's read failing, 6 of 12 live rounds refused, 0 of 12 with it working): the client's draw stood in for the certificate, an offline node at the top of a
+    // draw is what seating leaves out, so a read that came back empty looked like every seat lying. `unread` says so.
+    got.seating[role] = s.found ? { ...s.found, refused: s.refused } : s.spoke ? { missing: true, refused: s.refused } : s.answered ? null : { unread: true, refused: s.refused };
+    if (s.found) got.committees[role] = s.found.seated;
+  };
+  for (const role of roles) {
+    let s = await askSeating(role);
+    if (!s.found && !s.answered) s = await askSeating(role);
+    keepSeating(role, s);
+  }
+  // EVERY SEAT'S ANSWER FOR EVERY ROLE, against this client's own (the settlement role alone was compared). A seat agrees
+  // when every role it answered is the client's; null when it answered none (a seat that does not hold the round: not a lie)
+  const seats = [];
+  if (compare) {
+    // NOT HELD FOR THE SLOWEST SEAT (kanban #625, measured 2026-10-24 19:10Z: one stalled seat held an order's committee 4.9 s while
+    // every other seat answered in ms): once more than half the seats answered, the rest get COMPARE_GRACE_MS more; one that has not
+    // answered by then is named as not answering (agrees null - as a seat that does not hold the round), and a lie it tells later is
+    // still no part of the committee this client derived itself
+    const judge = (role, keys) => {
+      const mine = (got.committees[role] || []).map(toHex).sort().join(',');
+      // A SEATING THE STANDING ONE SUPERSEDED (kanban #2537): this client holds a certificate after it, so that answer is a seating the seats left -
+      // said in the console, not counted, and nobody is called a liar for it (the seat that served it would otherwise close the round anyway)
+      if (keys.join(',') !== mine && supersededOf[role] && supersededOf[role].has(keys.join(',')))
+        return { agrees: null, why: `names the ${role} seating a later certificate superseded (kanban #2537)` };
+      const agrees = keys.join(',') === mine;
+      return { agrees, why: agrees ? null : `names another ${role} committee (${keys.map((k) => k.slice(0, 8)).join(', ') || 'none'}) than the one this client derived (${mine.split(',').map((k) => k.slice(0, 8)).join(', ')})` };
+    };
+    const verdict = (said) => {
+      const answered = Object.values(said).filter((x) => x.agrees !== null);
+      const differ = Object.values(said).filter((x) => x.agrees === false);
+      return { agrees: answered.length ? !differ.length : null, why: differ.length ? differ.map((x) => x.why).join('; ') : answered.length ? null : Object.values(said).map((x) => x.why).join('; ') };
+    };
+    const answeredBy = new Set(); let closed = false;
+    const each = nodes.map(async (u) => {
+      const said = {};
+      for (const role of roles) {
+        try {
+          const r = await readWithOneRetry(fetcher, `${baseOf(u)}/committee?role=${role}&round=${roundIdHex}`);
+          if (!r.ok) { said[role] = { agrees: null, why: `answered ${r.status}` }; continue; }
+          const b = await bytesUpTo(r, COMMITTEE_ANSWER_MAX);   // kanban #2740: bounded
+          const keys = []; for (let i = 0; i + 32 <= b.length; i += 32) keys.push(toHex(b.subarray(i, i + 32)));
+          said[role] = { keys: keys.sort(), ...judge(role, keys) };
+        } catch (e) { said[role] = { agrees: null, why: e.message }; }
+      }
+      if (closed) return;
+      seats.push({ node: u, ...verdict(said), roles: said });
+      answeredBy.add(u);
+    });
+    await majorityThenGrace(each, COMPARE_GRACE_MS);
+    closed = true;
+    for (const u of nodes) if (!answeredBy.has(u)) seats.push({ node: u, agrees: null, why: `no committee answer within ${COMPARE_GRACE_MS} ms of the other seats` });
+    // A SEAT THAT DIFFERS IS ASKED ABOUT ONCE MORE BEFORE ANYONE IS CALLED A LIAR (kanban #1036, the owner 2026-11-02: "Eine Runde darf fuer den client nicht fehlschlagen, nur
+    // weil eine Node offline ist"): the certificate may be what this client missed, in a read that came back empty or in the seats that fell outside the grace. Every seat is
+    // waited for now, and the comparison is made again on what they hand.
+    if (seats.some((s) => s.agrees === false)) {
+      // ONE SEAT DOES NOT HOLD EVERY JOIN (kanban #3870, wf1489 r40 census-2: one seat answering /committee with a made-up list and letting
+      // GET /seating run to SEATING_ASK_MS held every join 2 x 6 s - 12.8 s against 46 ms): a role whose first read already found a checked
+      // certificate is read again fresh (no kept answers) but waits only for a majority and the grace, as the first read; only a role with no
+      // certificate yet still waits for every seat. The roles are read side by side, not one after the other.
+      const again = await Promise.all(roles.map((role) => {
+        const had = got.seating[role] && Array.isArray(got.seating[role].seated);
+        return had ? askSeating(role, false, true) : askSeating(role, true);
+      }));
+      for (const [i, role] of roles.entries()) {
+        const s = again[i];
+        if (s.found || !got.seating[role] || got.seating[role].unread) {
+          if (!s.found || !got.seating[role] || !(got.seating[role].index > s.found.index)) keepSeating(role, s);
+        }
+      }
+      for (const s of seats) {
+        if (!s.roles) continue;
+        for (const [role, x] of Object.entries(s.roles)) if (x.keys) Object.assign(x, judge(role, x.keys));
+        Object.assign(s, verdict(s.roles));
+      }
+    }
+  }
+  return { ...got, censusRefused, explorer: chain.explorer || null, headers: { from: chain.chain.from, agreed: chain.chain.agreed, firstHeight: chain.firstHeight, count: chain.chain.headers.length },
+    seats, ms: { chainAndCensus: t1 - t0, total: Date.now() - t0 } };
+}
+
+/**
+ * WHAT A JOIN DEALS TO (replaces `fetchSettlementSignerNodes`): the settlement committee this client derived. Refused when the client
+ * cannot derive it - and, by the spec's "The client computes the committee itself" (RULED 2026-09-28), when ANY seat's committee
+ * answer or seating certificate differs from the client's own computation: "the round is refused, the lobby says which node answered
+ * what, and no share is sealed, no stake locked, no entry signed" (measured 2026-10-16 on live testnet4: one seat
+ * forging its /committee was named and the join still dealt to the client's seven). Kanban #2643: against a certificate the client checked itself, an
+ * unsigned differing answer is named, not refusing, unless at least as many seats differ as agree.
+ */
+async function clientSettlementSignerNodes(roundIdHex, contract, nodes, opts = {}) {
+  return settlementSignerNodesFrom(await clientCommittee(roundIdHex, contract, nodes, opts));
+}
+/** The decision of clientSettlementSignerNodes over a derivation (clientCommittee's answer): the signer nodes, or a refusal naming who answered what. */
+function settlementSignerNodesFrom(got) {
+  if (!got || !got.ok) throw new Error(`this client could not build the round's committee itself: ${got ? got.why : 'nothing derived'}`);
+  // NO ENTRY WITHOUT A CHECKED SEATING where the seats seat (§5A.7): the stake is dealt to who a certificate seats
+  for (const role of ['game', 'settlement']) {
+    const st = got.seating && got.seating[role];
+    if (st && st.missing) throw new Error(`that round has no seats yet: no certificate naming its ${role} seats stands${st.refused.length ? ` (${st.refused[0]})` : ''} - nothing is entered (§5A.7)`);
+  }
+  const named = [], who = [];
+  // AN UNSIGNED ANSWER AGAINST A CHECKED CERTIFICATE IS NAMED, IT DOES NOT CLOSE THE ROUND (kanban #2643, wf1489 r1 census-2): a seat's
+  // /committee list and a seating certificate that does not verify carry no signature - they prove nothing and risk no bond - so where
+  // this client holds a certificate it checked itself (every seated node's signature, score order, threshold), ONE seat answering junk
+  // refused every round for every client. Against such a certificate a differing seat is named (on `refused` and in the console) and the
+  // round stands, unless at least as many seats differ as agree; a role with no checked certificate is refused as before.
+  const certified = (role) => !!(got.seating && got.seating[role] && Array.isArray(got.seating[role].seated));
+  const contra = [];
+  for (const s of got.seats || []) {
+    if (s.agrees !== false) continue;
+    const differ = s.roles ? Object.entries(s.roles).filter(([, x]) => x && x.agrees === false).map(([r]) => r) : ['game', 'settlement'];
+    if (differ.length && differ.every(certified)) contra.push(s); else { named.push(`${s.node} ${s.why}`); who.push(s.node); }
+  }
+  const agreeing = (got.seats || []).filter((s) => s.agrees === true).length;
+  const outvoted = contra.length < agreeing;
+  if (!outvoted) for (const s of contra) { named.push(`${s.node} ${s.why}`); who.push(s.node); }
+  const noted = outvoted ? contra.map((s) => `${s.node} ${s.why} (unsigned, against a checked certificate)`) : [];
+  // NOT A LIE, AN UNANSWERED READ (kanban #1036): the client has no certificate to hold the seats against, so nobody is named, the round is not closed, and the next try reads again
+  if (who.length && ['game', 'settlement'].some((role) => got.seating && got.seating[role] && got.seating[role].unread)) {
+    console.warn(`[arena] #1036 seating unread: ${named.join('; ')}`);
+    throw new Error('the seats did not answer in time - nothing is sealed, locked or signed. Try again.');
+  }
+  for (const role of ['game', 'settlement']) {
+    const st = got.seating && got.seating[role];
+    for (const why of (st && Array.isArray(st.refused) ? st.refused : [])) (certified(role) ? noted : named).push(`a ${role} seating certificate that does not match this client's draw - ${why}`);
+  }
+  if (noted.length) console.warn(`[arena] #2643 named, the checked certificate stands: ${noted.join('; ')}`);
+  if (named.length) {
+    // ONE LINE ON THE SCREEN (kanban #1036, the owner's phone: nine seats with two lists of seven ids each filled it and could not be read): who, in a few words; the rest on
+    // the error's `detail` and in the console, as "the lobby says which node answered what" asks
+    const detail = named.join('; ');
+    console.warn(`[arena] the round is refused: ${detail}`);
+    const line = who.length === 1 && named.length === 1 ? `${who[0]} names other seats than this client worked out` : who.length ? `${who.length} seat${who.length === 1 ? '' : 's'} name other seats than this client worked out` : 'a seating certificate does not match this client\'s draw';
+    const e = new Error(`the round is refused: ${line} - nothing is sealed, locked or signed`);
+    e.detail = detail;
+    throw e;
+  }
+  return { signerNodes: got.committees.settlement, agreed: (got.seats || []).filter((s) => s.agrees).length,
+    refused: [...(got.censusRefused || []).map((x) => `${x.node}: ${x.why}`), ...noted], derived: got };
+}
+
+/**
+ * THE NODES LEFT OUT FOR THEIR PROTOCOL VERSION (scope 3, "the page shows node X: protocol too old"): as the seat that
+ * handed over the census named them ([{ node, speaks }]), or []. Shown beside the facts, never counted: the census root decides.
+ */
+const tooOldFor = (contract) => keptTooOld.get(toHex(contract.censusRoot)) || [];
+/** The census this client checked for a round's census root (its entries, with their advertisements), or null. */
+// null for a contract naming no census root (the page hands this whole, and names no contract field itself: join.test.js)
+const checkedCensusFor = (contract) => { if (!contract || !(contract.censusRoot instanceof Uint8Array)) return null; const c = keptChecked.get(toHex(contract.censusRoot)); return c ? c.entries : null; };
+/**
+ * THE NEWEST CENSUS THIS CLIENT CHECKED, and how many nodes it bonds (2026-10-12: "in the same settings
+ * window show how many nodes the network currently has"): the census at the highest height among the rounds this page checked,
+ * its distinct node keys counted. null before any census is checked.
+ */
+// AT THE NETWORK'S FLOOR, NOT ONE ROUND'S BRACKET (kanban #3304, audit census-a5-2-1): a round's census holds only the nodes bonded at or above ITS
+// bond_min, and any round may name a stricter one (every seat takes it) - checked one block later it became "the network's bonded nodes", so
+// served rounds of the smaller-bond nodes were dropped from an item purchase's served list and the collect scan. The census of the lowest
+// bond_min checked is taken, the newest of those.
+function newestCheckedCensus() {
+  let best = null;
+  const lower = (a, b) => (a.bondMin !== null && a.bondMin !== undefined && b.bondMin !== null && b.bondMin !== undefined && a.bondMin !== b.bondMin ? a.bondMin < b.bondMin : null);
+  for (const c of keptChecked.values()) {
+    if (!c || !Array.isArray(c.entries)) continue;
+    const lo = best ? lower(c, best) : true;
+    if (!best || lo === true || (lo === null && (c.height || 0) > (best.height || 0))) best = c;
+  }
+  if (!best) return null;
+  const keys = new Set(best.entries.map((e) => toHex(e.pubkey)));
+  return { height: best.height || null, nodes: keys.size, entries: best.entries };
+}
+
+/**
+ * A ROUND'S DRAWN ATTESTORS, AS THIS PAGE DERIVES THEM (kanban #630): its contract read by id from the seats (it hashes to the id), and
+ * the 7 drawn on the census and beacon this page checks itself (client-committee.js attestors) - hex keys, or null. Kept per round:
+ * a round's draw never changes.
+ */
+const ATTESTORS_KEPT = new Map();
+async function roundAttestors(roundIdHex, nodes, { curve, fetcher = fetch } = {}) {
+  if (ATTESTORS_KEPT.has(roundIdHex)) return ATTESTORS_KEPT.get(roundIdHex);
+  let contract;
+  try { contract = (await fetchRound(roundIdHex, nodes, { fetcher })).contract; } catch { return null; }
+  if (!contract) return null;
+  const got = await clientCommittee(roundIdHex, contract, nodes, { curve, fetcher, compare: false, roles: ['settlement'] });
+  const keys = got && got.ok && Array.isArray(got.attestors) ? got.attestors.map((k) => toHex(k)) : null;
+  if (keys) { ATTESTORS_KEPT.set(roundIdHex, keys); if (ATTESTORS_KEPT.size > 500) ATTESTORS_KEPT.delete(ATTESTORS_KEPT.keys().next().value); }
+  return keys;
+}
+
 // ---- arena-client/src/bip39-wordlist.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -12914,357 +16616,6 @@ async function dealHandout({ preimage, signerNodes, roundId, playerPubkey,
     shares,
   };
   return { ok: true, handout, id: handoutId(handout) };
-}
-
-// ---- arena-protocol/src/identity-proof.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A SEAT'S KEY, PROVEN AT THE ADDRESS IT WAS ASKED AT (kanban #3800, RULED 2026-11-26 on the #3730 PR's open point; protocol 34).
-//
-// GET /identity?nonce=<fresh 32 bytes> answers the seat's BIP-340 signature over identityProofDigest(nonce) (kanban #2982/#3253). That digest
-// names only the nonce, so a box that passes the ask on to a round seat's public door hands back the seat's real signature, and the box's own
-// path "proves" the seat's key: one extra voice where the link does not name the real seat (the limit #3730 left, kanban #3773).
-//
-// So the seat also signs the address it was asked at: identityBoundDigest(nonce, at), `at` the Host of the request as the seat got it (host
-// and port as a URL's `host` spells them, lower case). The asker checks that `at` is the host it asked. A relay that reaches the seat by the
-// seat's own public name (a tunnel, a CDN: the name routes the request) gets a proof bound to the seat's host, never its own.
-//
-// What it cannot stop: a seat reachable on a raw address (an IP and port, no name in front) takes any Host a relay sends, and signs that.
-// The Host header is the only word of the address the seat has: X-Forwarded-Host is not read, because a relay sets it through every proxy.
-//
-// The answer keeps the unbound signature beside the bound one (rounds below 34 and older pages read it, as today); the page counts a key's
-// voice for a URL of a round of 34+ only with the bound proof (seat-identity.js `bound`), and rounds below 34 keep today's rule.
-
-
-
-const IDENTITY_BOUND_VERSION = 34;
-/** Whether a round of protocol version `v` counts a seat's voice for a URL only with a proof bound to that URL's host (kanban #3800). */
-const bindsIdentity = (v) => Number.isInteger(Number(v)) && Number(v) >= IDENTITY_BOUND_VERSION;
-
-/**
- * A host as both sides spell it: lower case, the name without trailing dots, the port kept where one is named (a URL's `host`, a request's
- * Host header). '' for nothing.
- */
-function identityHostKey(host) {
-  const h = String(host ?? '').trim().toLowerCase();
-  if (!h) return '';
-  if (h.startsWith('[')) return h;                       // an IPv6 literal, [..] and an optional port, as it is
-  const m = /^(.*?)(:\d+)?$/.exec(h);
-  return m[1].replace(/\.+$/, '') + (m[2] || '');
-}
-
-/** The bound digest: the nonce (32 bytes, fixed, so the two parts cannot be shifted into each other) then the host key's UTF-8. */
-function identityBoundDigest(nonce, at) {
-  if (!(nonce instanceof Uint8Array) || nonce.length !== 32) throw new Error('an identity proof is over a 32-byte nonce');
-  const host = utf8Encode(identityHostKey(at));
-  const msg = new Uint8Array(32 + host.length);
-  msg.set(nonce, 0); msg.set(host, 32);
-  return taggedHash('ARENA/v1/NodeIdentityProofAt', msg);
-}
-
-// ---- arena-client/src/node-discovery.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE NODES, FOUND ON THE FLY (2026-10-13: "The client may not have a hard coded node list it must be found on
-// the fly"). A page starts from any node it can reach (a bootstrap, not a list), and every census it checks itself - each entry's
-// bond and advertisement proved against headers it agreed (client-committee.js) - names the network's nodes: each bond's
-// advertisement carries the node's endpoint. Those are the nodes this page talks to from then on, kept for its next start.
-
-
-/** The https root of a node's advertised endpoint (wss -> https, ws -> http), or null for none. */
-function endpointRoot(endpoint) {
-  const s = String(endpoint || '').trim();
-  if (!/^(wss?|https?):\/\//i.test(s)) return null;
-  return s.replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
-}
-
-// AN ENDPOINT THE SEATS REFUSE IS NOT LEARNED BY THE PAGE EITHER (kanban #3107, #3108; wf1489 refute of #3082/#2856): a bond's advert
-// endpoint is the bond holder's choice. The seats dial one only where peerEndpointRefusal (arena-node address-book.js) takes it, but the
-// page took every one raw, kept it in localStorage (arena.nodes.*) and asked it again at every start - one bond committing
-// 'http://127.0.0.1:18777/lnurlp/tips/cb?amount=1000&x=' or 'http://192.168.1.1/admin' made every player's browser send GET <that>/games
-// ... to its own machine or LAN, the query swallowing the door. The same rule here, in the page's own words: an http(s)/ws(s) origin with
-// at most one path segment, no query, fragment or user info, and never a loopback / private / link-local / ULA literal or a local-only name
-// - unless the page itself is served from a local host (a devnet), where its nodes are local too.
-const ND_LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|intranet|localdomain|home\.arpa)$/;
-// ONE RULE FOR THE SEAT, THE PAGE AND PUBLIC-FETCH (kanban #3124, #3125; wf1489 refute of #3107/#3108): the seat's peerEndpointRefusal
-// (arena-node address-book.js) refused IP literals and localhost only, so a bond committing 'http://127.0.0.1.nip.io:18777/lnurlp',
-// 'http://localtest.me:18777/lnurlp' or 'http://host.docker.internal:18777/x' was dialed by every seat on its own loopback or LAN. The
-// names below lead back to an address spelled inside them (public wildcard DNS made for exactly that), and a name carrying an internal
-// IPv4 address in dots or dashes ('10-0-0-1.example', '192.168.1.1.anything') is refused too. The seat and public-fetch now call this
-// function, so the copies cannot drift. NOT *.ts.net: live seats announce their tailnet names (public-fetch refuses them on its own).
-const ND_REBIND_NAME = /(^|\.)(nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me|vcap\.me|localhost\.direct|rbndr\.us|1u\.ms|localho\.st|local\.gd)$/;   // the last four: more public rebinding names
-function ndEmbeddedInternalV4(h) {
-  const parts = h.split(/[.-]/);
-  for (let i = 0; i + 4 <= parts.length; i++) {
-    const q = parts.slice(i, i + 4);
-    if (q.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255) && ndInternalV4(q.map(Number).join('.'))) return true;
-  }
-  return false;
-}
-function ndInternalV4(h) {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!m) return false;
-  const [a, b, c] = m.slice(1, 4).map(Number);
-  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32)
-    || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100)
-    || (a === 203 && b === 0 && c === 113);
-}
-function ndInternalV6(h) {
-  const [head, tail] = h.includes('::') ? h.split('::') : [h, null];
-  const hs = head ? head.split(':') : [], ts = tail ? tail.split(':') : [];
-  const all = [...hs, ...(tail === null ? [] : new Array(Math.max(0, 8 - hs.length - ts.length)).fill('0')), ...ts];
-  if (all.length !== 8) return true;
-  const w = all.map((x) => parseInt(x || '0', 16));
-  if (w.some((x) => !Number.isFinite(x) || x < 0 || x > 0xffff)) return true;
-  const v4 = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
-  if (w.slice(0, 5).every((x) => x === 0) && (w[5] === 0xffff || w[5] === 0)) return (w[5] === 0 && w[6] === 0 && w[7] <= 1) || ndInternalV4(v4(w[6], w[7]));
-  if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every((x) => x === 0)) return ndInternalV4(v4(w[6], w[7]));
-  if (w[0] === 0x2002) return ndInternalV4(v4(w[1], w[2]));
-  return (w[0] & 0xfe00) === 0xfc00 || (w[0] & 0xffc0) === 0xfe80 || (w[0] & 0xffc0) === 0xfec0 || (w[0] & 0xff00) === 0xff00
-    || (w[0] === 0x100 && w[1] === 0 && w[2] === 0 && w[3] === 0) || (w[0] === 0x2001 && w[1] === 0xdb8);
-}
-/** True for a loopback / private / link-local / ULA literal, a local-only name (localhost, *.local, *.lan, a bare single label ...), a name made to
- * resolve to the address it spells (*.nip.io, localtest.me ...) or one carrying an internal IPv4 address (kanban #3124). */
-function localHostName(hostname) {
-  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/, '');
-  if (!h) return true;
-  if (h.includes(':')) return ndInternalV6(h);
-  if (/^[\d.]+$|^0x/i.test(h)) return !/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || ndInternalV4(h);
-  return !h.includes('.') || ND_LOCAL_NAME.test(h) || ND_REBIND_NAME.test(h) || ndEmbeddedInternalV4(h);   // kanban #3124
-}
-/**
- * Why the page does not ask `endpoint` as a node, or null - the seats' peerEndpointRefusal, page side (kanban #3107, #3108). `localOk`:
- * the page itself is served from a local host (a devnet; the page passes localHostName(its own hostname) - no file here reads the page).
- */
-function nodeEndpointRefusal(endpoint, { localOk = false } = {}) {
-  const s = String(endpoint || '');
-  let u; try { u = new URL(s); } catch { return 'not a URL'; }
-  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return 'not an http(s) or ws(s) endpoint';
-  if (u.username || u.password) return 'an endpoint carries no user info';
-  if (u.search || u.hash || s.includes('?') || s.includes('#')) return 'an endpoint carries no query or fragment';
-  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return 'an endpoint is an origin with at most one path segment';
-  if (!localOk && localHostName(u.hostname)) return 'an endpoint on a loopback or private address';
-  return null;
-}
-/** The node roots a page kept from an earlier start, without those it must not ask (lists kept before kanban #3107/#3108 are cleaned). */
-function keptNodes(kept, opts = {}) {
-  return (Array.isArray(kept) ? kept : []).filter((n) => typeof n === 'string' && !nodeEndpointRefusal(n, opts));
-}
-
-/** Every node a checked census names, by its advertised endpoint: one root per node key, in the order of their keys. */
-function censusEndpoints(entries, opts = {}) {
-  const byKey = new Map();
-  for (const e of entries || []) {
-    const at = e && e.advert && e.advert.endpoint;
-    if (!at || nodeEndpointRefusal(at, opts)) continue;   // kanban #3107, #3108
-    const root = endpointRoot(at);
-    if (!root || !e.pubkey) continue;
-    const k = toHex(e.pubkey);
-    if (!byKey.has(k)) byKey.set(k, root);
-  }
-  return [...byKey.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((x) => x[1]);
-}
-
-/** `known` with every root of `found` it lacks, appended - nothing known is dropped or reordered. */
-function mergeNodes(known, found) {
-  const out = [...(known || [])];
-  const have = new Set(out.map((n) => String(n).replace(/\/+$/, '')));
-  for (const n of found || []) { const r = String(n).replace(/\/+$/, ''); if (!have.has(r)) { have.add(r); out.push(r); } }
-  return out;
-}
-
-// ---- arena-client/src/seat-identity.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// ONE SEAT, ONE VOTE, HOWEVER MANY URLS A LINK GIVES IT (kanban #3574, audit client-a7-1-1, the gap in #3350).
-//
-// A join or lobby link's node= list is the link author's: one box named under several paths (http://liar.test/a, /b, /c) was several
-// "seats", and its unsigned answers outvoted the round's real ones. Counting by host alone is wrong the other way: the live seats share one
-// public host and differ by path (https://h/guardian-1 .. /guardian-7), and one vote per host would make seven seats one.
-//
-// So a host's URLs are separate seats only when each of them PROVES a distinct node key of the round's key set: GET /identity?nonce=<fresh>
-// answers the seat's BIP-340 signature over identityProofDigest(nonce) (arena-node server.js, kanban #2982/#3253) - a box cannot sign for a
-// key it does not hold, and the fresh nonce keeps it from replaying another seat's answer. Every URL of a host that proves no key of the set
-// (no answer, a bad signature, a key the round did not draw) is that host's one seat together. A URL alone on its host is a seat by itself,
-// as before - asked too once any host has several URLs, so a relayed proof meets the seat's own (kanban #3730, below). A seat with several
-// URLs is asked at each, and its answers count as one vote - none when they disagree (seatVoice).
-//
-// What this cannot stop: one box under several HOSTNAMES (evil0.example, evil1.example, ...: wildcard DNS) that answer no identity is still
-// one seat per hostname. Where the answers a door counts carry their own signatures (a lock-set certificate, a signed fee proposal) the door
-// checks those instead; where they do not, the most a door can do is keep those seats from outnumbering the round's proven ones.
-
-
-
-
-
-/** The digest a seat signs at GET /identity?nonce= (the same as arena-node's identityProofDigest). */
-const identityProofDigest = (nonce) => taggedHash('ARENA/v1/NodeIdentityProof', nonce);
-
-const seatUrlTrimmed = (u) => String(u).replace(/\/+$/, '');
-/** A URL's host as seats are grouped by it: its hostname, lower case, without a trailing dot (ports and paths of one box are one host). */
-const hostOf = (u) => {
-  try { const x = new URL(String(u)); if (x.hostname) return x.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ }
-  return seatUrlTrimmed(u);
-};
-/** The node list with each source once (origin + first path segment, join.js sourceKey; the first spelling kept) - the #3350 step. */
-const distinctSources = (nodes) => {
-  const seen = new Set(), out = [];
-  for (const n of nodes || []) { const k = sourceKey(String(n)) || seatUrlTrimmed(n); if (!seen.has(k)) { seen.add(k); out.push(n); } }
-  return out;
-};
-const seatKeyHex = (k) => { try { return (typeof k === 'string' ? k : toHex(k)).toLowerCase(); } catch { return ''; } };
-
-// A PROVEN KEY IS KEPT A WHILE (the IDENTITY_KEEP_MS of join.js: a seat's key does not change behind its URL, and a page asks often); only
-// a proof is kept - a URL that proved nothing is asked again the next time
-const PROOF_KEEP_MS = 300000;
-const PROVEN_KEYS = new Map(), PROVEN_KEYS_MAX = 2000;
-const forgetProofs = () => PROVEN_KEYS.clear();
-const proofNonce = () => { const n = new Uint8Array(32); globalThis.crypto.getRandomValues(n); return n; };
-
-// A PROOF BOUND TO THE ADDRESS ASKED (kanban #3800, RULED 2026-11-26, protocol 34): the seat signs, beside the nonce, the Host it was asked
-// at (`at`, `atSig`: arena-protocol identity-proof.js). With `bound` (a round of 34+, bindsIdentity) a URL proves a key only where `at` is
-// the URL's own host, or the host the page's alt route for it reaches (window.ARENA_VIA_ALT: the page's own routes, never the link's) - a
-// box that relays a seat's /identity gets the seat's host signed, not its own, so its path proves nothing. Without it: today's rule.
-const askedHosts = (base) => {
-  const out = new Set();
-  const add = (u) => { try { const h = identityHostKey(new URL(String(u)).host); if (h) out.add(h); } catch { /* not a URL */ } };
-  add(base);
-  const via = typeof globalThis.ARENA_VIA_ALT === 'function' ? globalThis.ARENA_VIA_ALT : null;
-  if (via) { try { add(via(String(base))); } catch { /* no route */ } }
-  return out;
-};
-
-/**
- * The node key the seat at `base` proves over a fresh nonce (64 hex, lower case), or null. `verify(sig, msg, key)`: BIP-340. `bound`: only a
- * proof bound to the host asked counts (kanban #3800).
- */
-async function provenKeyAt(base, { fetcher = fetch, verify, ms = 8000, now = Date.now(), bound = false } = {}) {
-  base = seatUrlTrimmed(base);
-  const keptAs = `${bound ? 'bound' : 'any'} ${base}`;   // a key proven unbound never stands for a bound ask
-  const kept = PROVEN_KEYS.get(keptAs);
-  if (kept && now - kept.at < PROOF_KEEP_MS) return kept.key;
-  if (typeof verify !== 'function') return null;
-  try {
-    const nonce = proofNonce();
-    const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
-    if (!r || !r.ok) return null;
-    const j = JSON.parse(await r.text());
-    const key = j && typeof j.node === 'string' ? j.node.toLowerCase() : '';
-    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return null;
-    if (bound) {
-      const at = typeof j.at === 'string' ? identityHostKey(j.at) : '';
-      if (!at || !askedHosts(base).has(at) || !/^[0-9a-f]{128}$/i.test(String(j.atSig))) return null;
-      if (!verify(fromHex(String(j.atSig).toLowerCase()), identityBoundDigest(nonce, at), fromHex(key))) return null;
-    } else if (!verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key))) return null;
-    if (PROVEN_KEYS.size >= PROVEN_KEYS_MAX) PROVEN_KEYS.delete(PROVEN_KEYS.keys().next().value);
-    PROVEN_KEYS.set(keptAs, { key, at: now });
-    return key;
-  } catch { return null; }
-}
-
-// A PROOF IS A KEY'S, NOT AN ADDRESS'S (kanban #3730, audit client-a8-1-1, the gap in #3574): the signed digest names only the nonce, so a
-// box that passes GET /identity?nonce= on to a round seat's public door hands back that seat's real signature, and its own path "proves" the
-// seat's key. One box under three paths relaying to three seats was three proven seats, and its unsigned settlement outvoted the honest two -
-// while the honest seats, alone on their hosts, were never asked, so nothing saw the same key proven twice. The digest stays as it is (the
-// node side's #3585 ruling: GET /identity and its digest are unchanged); what changes is where a proof is believed:
-// - once any host of the list has several URLs (proofs are asked at all), EVERY URL is asked, so a relayed key meets the seat's own URL and
-//   the two are one seat: one key, one seat, whatever the hosts;
-// - where the key's census advert names an address and one of the URLs proving the key IS that address (as named, or through the page's
-//   alt routes, window.ARENA_VIA_ALT: the live seats advertise one host and are reached at another), only that URL keeps the key - a relaying
-//   path proves nothing and stays in its host's one seat, and the seat keeps its voice (#3585's rule, page side);
-// - otherwise a key proven at several URLs is one seat whose URLs must agree (seatVoice): a relay can stall that seat's vote, not cast it.
-// A box relaying a round seat the link does not name at all still proves that key - one more voice, as one more hostname of the box would
-// be (the limit stated above) - in a round below 34. From 34 (kanban #3800) the proof is bound to the host asked (`bound`, above), and the
-// relayed proof names the seat's host, not the box's.
-/** A seat URL as adverts and links are compared: scheme and host lower case, no trailing slash. */
-const seatUrlKey = (u) => {
-  try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase().replace(/\.+$/, '')}${x.pathname.replace(/\/+$/, '')}`; } catch { return seatUrlTrimmed(u); }
-};
-// THE ADDRESSES THE CHECKED CENSUSES' ADVERTS NAME (kanban #3730): committee.js notes each census this page checked (noteAdverts), and
-// seatsOf reads them unless the caller names its own
-const ADVERTS = new Map(), ADVERT_KEYS_MAX = 5000;
-/** Note the advert endpoints of a checked census's entries ([{ pubkey, advert: { endpoint } }]) for seatsOf. */
-function noteAdverts(entries) {
-  for (const e of entries || []) {
-    let k = null, root = null;
-    try { k = e && e.pubkey ? seatKeyHex(e.pubkey) : null; root = e && e.advert && e.advert.endpoint ? endpointRoot(e.advert.endpoint) : null; } catch { k = null; }
-    if (!k || !/^[0-9a-f]{64}$/.test(k) || !root) continue;
-    if (!ADVERTS.has(k)) { if (ADVERTS.size >= ADVERT_KEYS_MAX) ADVERTS.delete(ADVERTS.keys().next().value); ADVERTS.set(k, new Set()); }
-    ADVERTS.get(k).add(root);
-  }
-}
-const forgetAdverts = () => ADVERTS.clear();
-const advertLookup = (advertised) => {
-  if (advertised === undefined) return (k) => ADVERTS.get(k) || null;
-  if (!advertised) return () => null;
-  if (typeof advertised === 'function') return (k) => advertised(k);
-  const m = advertised instanceof Map ? advertised : new Map(Object.entries(advertised));
-  const byKey = new Map();
-  for (const [k, v] of m) byKey.set(seatKeyHex(k), v);
-  return (k) => byKey.get(k) || null;
-};
-// an advert's address as the page reaches it: as named, and through the page's alt routes where it has them
-const advertKeys = (roots) => {
-  const out = new Set();
-  const via = typeof globalThis.ARENA_VIA_ALT === 'function' ? globalThis.ARENA_VIA_ALT : null;
-  for (const r of roots || []) { out.add(seatUrlKey(r)); if (via) { try { out.add(seatUrlKey(via(String(r)))); } catch { /* no route */ } } }
-  return out;
-};
-
-/**
- * THE SEATS BEHIND A NODE LIST: [{ id, urls, key }] in the list's order. `keys`: the round's node keys (bytes or hex) - a host's URL is a
- * seat of its own only when it proves one of them (and no other URL proved the same key: those are one seat). `verify`: BIP-340
- * (the page's curve.verify). `advertised`: the addresses the census adverts name per key (key hex -> URLs; a Map, an object or a function;
- * by default the adverts of the censuses this page checked, noteAdverts; null for none) - where one of a key's URLs is its advert's, the
- * key is that URL's alone (kanban #3730). Without keys or verify every host is one seat.
- */
-// `bound` (kanban #3800): a round of 34+ (bindsIdentity) - a URL proves a key only with a proof bound to its host.
-async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false } = {}) {
-  const want = new Set((keys || []).map(seatKeyHex).filter(Boolean));
-  const sources = distinctSources(nodes);
-  const order = new Map(sources.map((u, i) => [u, i]));
-  const byHost = new Map();
-  for (const u of sources) { const h = hostOf(u); if (!byHost.has(h)) byHost.set(h, []); byHost.get(h).push(u); }
-  // proofs are asked only where some host has several URLs - and then of every URL (kanban #3730)
-  const asking = want.size > 0 && typeof verify === 'function' && [...byHost.values()].some((us) => us.length > 1);
-  const seats = [];
-  if (!asking) {
-    for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });
-  } else {
-    const proven = await Promise.all(sources.map((u) => provenKeyAt(u, { fetcher, verify, ms, bound })));
-    const byKey = new Map();
-    sources.forEach((u, i) => { const k = proven[i]; if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
-    const advertOf = advertLookup(advertised);
-    const keyed = new Set();
-    for (const [k, us] of byKey) {
-      let roots = null;
-      try { roots = advertOf(k); } catch { roots = null; }
-      const named = roots ? advertKeys([...roots]) : null;
-      const own = named && us.length > 1 ? us.filter((u) => named.has(seatUrlKey(u))) : [];
-      const keep = own.length ? own : us;
-      seats.push({ id: `key:${k}`, urls: keep, key: k });
-      for (const u of keep) keyed.add(u);
-    }
-    for (const [host, urls] of byHost) { const rest = urls.filter((u) => !keyed.has(u)); if (rest.length) seats.push({ id: `host:${host}`, urls: rest, key: null }); }
-  }
-  const first = (s) => Math.min(...s.urls.map((u) => order.get(u)));
-  return seats.map((s) => ({ ...s, urls: [...s.urls].sort((x, y) => order.get(x) - order.get(y)) }))
-    .sort((x, y) => first(x) - first(y)).map(({ id, urls, key }) => ({ id, urls, key }));
-}
-
-/**
- * ONE SEAT'S VOICE: its URLs' answers as one vote. `answers` are the answers of the seat's URLs; `keyOf(a)` what an answer says, or null
- * for no answer (a refusal, a timeout). The first answer when every answer that said something says the same, else null - a seat whose
- * URLs disagree has no vote.
- */
-function seatVoice(answers, keyOf) {
-  let first = null, k0 = null;
-  for (const a of answers || []) {
-    const k = keyOf(a);
-    if (k === null || k === undefined) continue;
-    if (first === null) { first = a; k0 = k; } else if (k !== k0) return null;
-  }
-  return first;
 }
 
 // ---- arena-protocol/src/final-sig.js
@@ -16086,3350 +19437,6 @@ function roundSplitBps(fees) {
 }
 /** A market's rates from a fee set, as bookLockSettlement takes them: the reserve inside the donation's part. */
 const marketBps = (fees) => ({ nodeBps: fees.marketNodeBps, donationBps: fees.marketDonationBps + fees.marketReserveBps, reserveBps: fees.marketReserveBps });
-
-// ---- arena-protocol/src/seating.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// RESERVE SEATS (multiplayer_p2p.md §5A.7, RULED 2026-09-28).
-//
-// A node drawn up to 72 h ahead may be offline when its round comes, so each role draws more nodes than it seats
-// (sortition.js drawCommittee: 9 for 7 seats) and seats the ones that show up:
-//
-//   present = drawn nodes that signed PRESENT(round_id, role, node_pubkey) before seating_close = start_time - 120 s
-//   seated  = the first min(slots, |present|) present nodes in score order
-//   a round opens for entries iff |seated| >= threshold
-//
-// The seated nodes sign SEATING(round_id, role, seated list); a seating is valid only with the signature of EVERY node it
-// seats, and each node signs at most one seating per round and role that can still stand. Two valid seatings for one round
-// and role always share a signer (2 x threshold > drawn), so two certificates are proof of equivocation by that signer: the
-// round is void (§13C) and the signer's bond is slashable (§5A.3B).
-//
-// A SECOND SIGNATURE ONLY AFTER A MEMBER OF THE FIRST SIGNED ANOTHER (kanban #738, measured 2026-10-27 23:30Z: one overloaded seat
-// signed the seating of 5 it held at the close, six signed the seating of 7, and no certificate formed). Seatings are ordered: S
-// comes before T when T seats at least as many and its i-th seated ranks no lower in the draw than S's i-th, for every i of S.
-// A node that signed S, holding no certificate, signs S' only when a member of S other than itself signed a seating that does
-// not come before S, S' is the seating of the PRESENTs it holds now and comes after S, it is in S', and another node signed S'
-// already (arena-node seating-agent.js resign). An honest node's signatures then come one after another in that order, the
-// seating it left never completes, and two certificates still prove equivocation only by a node that broke this rule. A client enters a round only with a certificate it checked against the draw
-// it computes itself (client-committee.js). The round contract is unchanged (2026-10-11, decision A): it names the
-// round; who serves it is this certificate.
-
-
-
-
-/** seating_close is this long before the round's start: round i+1 is seated before round i (90 s earlier) starts. */
-const SEATING_LEAD_MS = 120000n;
-const ROLE_BYTE = Object.freeze({ game: 1, settlement: 2 });
-const roleOfSeat = (b) => Object.keys(ROLE_BYTE).find((k) => ROLE_BYTE[k] === b);
-const SEATING_ROLES = Object.freeze(['game', 'settlement']);
-
-/**
- * When a round's seating closes: start_time - 120 s. A MARKET'S (2026-10-11: "Der prediction market läuft immer z.B.
- * zwischen 19:45 und 20:00. Man darf davor und danach nicht am Markt teilnehmen") is seated 120 s before its WINDOW opens
- * (attested.js marketWindowOf: entry_close - period), so its seats are certified when its first order may come.
- */
-const seatingCloseMs = (contract, window = null) =>
-  (window && window.startMs < BigInt(contract.startTimeMs) ? window.startMs : BigInt(contract.startTimeMs)) - SEATING_LEAD_MS;
-
-/** The threshold a seated committee needs (receiptsNeeded): 5 of 7, 2 of 2. */
-const seatedThreshold = (slots) => (slots === 7 ? 5 : slots === 2 ? 2 : Math.floor(slots / 2) + 1);
-
-const is32Seat = (b) => b instanceof Uint8Array && b.length === 32;
-const sameBytesSeat = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-const cmpSeat = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
-
-// ---- PRESENT ----
-function presentBody({ roundId, role, nodePubkey }) {
-  if (!is32Seat(roundId) || !is32Seat(nodePubkey) || !ROLE_BYTE[role]) throw new Error('a PRESENT names a round, a role and a node key');
-  const w = new Writer();
-  w.u8(TYPE_PRESENT); w.u16(PROTOCOL_VERSION); w.bytes32(roundId); w.u8(ROLE_BYTE[role]); w.bytes32(nodePubkey);
-  return w.finish();
-}
-const presentId = (p) => taggedHash(TAG.seatPresent, presentBody(p));
-/** A node's PRESENT, signed with its node key: `sign(messageId)` answers 64 bytes. */
-function signPresent({ roundId, role, nodePubkey }, sign) {
-  const body = presentBody({ roundId, role, nodePubkey });
-  return Uint8Array.from([...body, ...sign(taggedHash(TAG.seatPresent, body))]);
-}
-function decodePresent(bytes) {
-  const r = new Reader(bytes);
-  if (r.u8() !== TYPE_PRESENT) throw new Error('that is not a PRESENT');
-  if (!speaksVersion(r.u16())) throw new Error('a PRESENT of another protocol version');
-  const roundId = r.bytes32(); const role = roleOfSeat(r.u8()); const nodePubkey = r.bytes32(); const signature = r.bytes(64);
-  if (!role) throw new Error('a PRESENT for no role');
-  if (r.at !== bytes.length) throw new Error('trailing bytes after the PRESENT');
-  return { roundId, role, nodePubkey, signature };
-}
-/** A PRESENT that stands: decodes, names this round, and is signed by the node it names. */
-function verifyPresent(bytes, { roundId, verify }) {
-  let p; try { p = decodePresent(bytes); } catch (e) { return { ok: false, why: e.message }; }
-  if (roundId && !sameBytesSeat(p.roundId, roundId)) return { ok: false, why: 'that PRESENT names another round' };
-  let good = false; try { good = verify(p.signature, presentId(p), p.nodePubkey); } catch { good = false; }
-  return good ? { ok: true, present: p } : { ok: false, why: 'that PRESENT is not signed by the node it names' };
-}
-
-// ---- SEATED: who serves ----
-/**
- * THE SEATED, from the draw (node keys in score order) and the keys a node holds a PRESENT from: the first min(slots,
- * |present|) present ones in score order. A node seats itself only in that order - a node ranked below a present one is
- * seated only if that one is too.
- */
-function seatedFrom({ drawn, present, slots }) {
-  const held = new Set([...present].map((k) => (typeof k === 'string' ? k : toHex(k))));
-  return drawn.filter((k) => held.has(toHex(k))).slice(0, slots);
-}
-
-// ---- SEATING ----
-function seatingBody({ roundId, role, seated }) {
-  if (!is32Seat(roundId) || !ROLE_BYTE[role] || !Array.isArray(seated) || !seated.every(is32Seat)) throw new Error('a SEATING names a round, a role and its seated node keys');
-  const w = new Writer();
-  w.u8(TYPE_SEATING); w.u16(PROTOCOL_VERSION); w.bytes32(roundId); w.u8(ROLE_BYTE[role]);
-  w.vec(seated, (k, ww) => ww.bytes32(k));
-  return w.finish();
-}
-const seatingId = (s) => taggedHash(TAG.seating, seatingBody(s));
-/** One seated node's signature over a seating. */
-const signSeating = (s, sign) => sign(seatingId(s));
-/** THE CERTIFICATE: the body and every signature over it, sorted by node key. */
-function encodeSeatingCertificate({ roundId, role, seated, signatures }) {
-  const w = new Writer();
-  const body = seatingBody({ roundId, role, seated });
-  w.bytes(body, body.length);
-  const sigs = [...signatures].sort((a, b) => cmpSeat(a.nodePubkey, b.nodePubkey));
-  w.vec(sigs, (x, ww) => { ww.bytes32(x.nodePubkey); ww.bytes(x.signature, 64); });
-  return w.finish();
-}
-function decodeSeatingCertificate(bytes) {
-  const r = new Reader(bytes);
-  if (r.u8() !== TYPE_SEATING) throw new Error('that is not a SEATING');
-  if (!speaksVersion(r.u16())) throw new Error('a SEATING of another protocol version');
-  const roundId = r.bytes32(); const role = roleOfSeat(r.u8());
-  if (!role) throw new Error('a SEATING for no role');
-  const seated = r.vec((rr) => rr.bytes32());
-  const signatures = r.vec((rr) => ({ nodePubkey: rr.bytes32(), signature: rr.bytes(64) }));
-  if (r.at !== bytes.length) throw new Error('trailing bytes after the SEATING');
-  return { roundId, role, seated, signatures };
-}
-
-/**
- * A CERTIFICATE THAT STANDS for this round and role, against the draw the checker computed itself: the seated are drawn
- * nodes, in score order, no more than the slots and at least the threshold, each once - and EVERY seated node signed it.
- */
-function verifySeating(bytes, { roundId, role, drawn, slots, verify }) {
-  let c; try { c = decodeSeatingCertificate(bytes); } catch (e) { return { ok: false, why: e.message }; }
-  if (roundId && !sameBytesSeat(c.roundId, roundId)) return { ok: false, why: 'that seating names another round' };
-  if (role && c.role !== role) return { ok: false, why: `that seating is for ${c.role}, not ${role}` };
-  const t = seatedThreshold(slots);
-  if (c.seated.length > slots) return { ok: false, why: `that seating seats ${c.seated.length}, more than the round's ${slots} seats` };
-  if (c.seated.length < t) return { ok: false, why: `that seating seats ${c.seated.length}, fewer than the ${t} a round needs: it opens no entries` };
-  const rank = new Map(drawn.map((k, i) => [toHex(k), i]));
-  let last = -1;
-  for (const k of c.seated) {
-    const i = rank.get(toHex(k));
-    if (i === undefined) return { ok: false, why: `that seating seats ${toHex(k).slice(0, 16)}, which the draw did not draw` };
-    if (i <= last) return { ok: false, why: 'that seating is not in score order (or seats a node twice)' };
-    last = i;
-  }
-  const id = seatingId(c);
-  const by = new Map(c.signatures.map((x) => [toHex(x.nodePubkey), x.signature]));
-  for (const k of c.seated) {
-    const sig = by.get(toHex(k));
-    if (!sig) return { ok: false, why: `seated node ${toHex(k).slice(0, 16)} did not sign that seating` };
-    let good = false; try { good = verify(sig, id, k); } catch { good = false; }
-    if (!good) return { ok: false, why: `seated node ${toHex(k).slice(0, 16)}'s signature on that seating does not verify` };
-  }
-  return { ok: true, seating: c, id };
-}
-
-/**
- * TWO SEATINGS FOR ONE ROUND AND ROLE (§5A.7): each valid against the same draw, and different - proof of equivocation by
- * every node that signed both. Answers those nodes (never empty while 2 x threshold > drawn).
- */
-function seatingEquivocation(a, b, check) {
-  const x = verifySeating(a, check), y = verifySeating(b, check);
-  if (!x.ok) return { ok: false, why: `the first seating does not stand: ${x.why}` };
-  if (!y.ok) return { ok: false, why: `the second seating does not stand: ${y.why}` };
-  if (!sameBytesSeat(x.seating.roundId, y.seating.roundId) || x.seating.role !== y.seating.role) return { ok: false, why: 'those seatings are for different rounds or roles' };
-  if (sameBytesSeat(x.id, y.id)) return { ok: false, why: 'that is one seating twice, not two' };
-  const inB = new Set(y.seating.seated.map(toHex));
-  const both = x.seating.seated.filter((k) => inB.has(toHex(k)));
-  if (!both.length) return { ok: false, why: 'those seatings share no signer' };
-  return { ok: true, signers: both, roundId: x.seating.roundId, role: x.seating.role };
-}
-
-/**
- * THE ORDER OF SEATINGS (kanban #738, shared with the page by kanban #2537): seating `a` comes before seating `b` (node keys hex, both
- * in score order, `drawnKeys` the round's draw in score order) when `b` seats at least as many and its i-th seated ranks no lower in
- * the draw than `a`'s i-th, for every i of `a`. Honest seats re-sign only forward in this order, so a certificate for a seating that
- * comes before another standing one is made of signatures its signers gave up (superseded, #1812). Not part of any encoding.
- */
-function seatingBefore(drawnKeys, a, b) {
-  if (a.join(',') === b.join(',') || b.length < a.length) return false;
-  const r = new Map(drawnKeys.map((k, i) => [typeof k === 'string' ? k : toHex(k), i]));
-  return a.every((k, i) => r.has(k) && r.has(b[i]) && r.get(b[i]) <= r.get(k));
-}
-
-// ---- arena-protocol/src/sortition.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// Committee selection: bond-weighted, linear, and decided in integers.
-
-
-
-
-
-
-
-/**
- * HOW MANY SIGNER NODES THIS ROUND GIVES THE POOL A ROLE SERVES IN.
- *
- * 5A.7 sizes the two pools, not the four roles - "GAME/VERIFY: 7 slots,
- * threshold 5; SETTLEMENT: 7 slots, threshold 5" - so the mapping is the one
- * 22A already uses for the fee shares, imported rather than written twice: a
- * second copy of a protocol mapping is a second place for it to drift.
- *
- * A role with no pool has no committee, and that is answered rather than
- * silently given zero signer nodes.
- */
-function slotsForRole(contract, role) {
-  const pool = poolOfRole(role);
-  if (pool === GAME_VERIFY) return contract.gameVerifySlots;
-  if (pool === SETTLEMENT) return contract.settlementSlots;
-  return undefined;
-}
-
-/**
- * A node's ticket for a role. Deterministic, and unchooseable in advance
- * because the committee seed is not known when the bond is funded.
- */
-function ticketFor(committeeSeed, entry, role) {
-  const w = new Writer();
-  w.bytes32(committeeSeed);
-  w.bytes32(entry.txid);
-  w.u32(entry.vout);
-  w.u8(roleByte(role));
-  return bytesToBigInt(taggedHash(TAG.ticket, w.finish()));
-}
-
-/**
- * Selection weight: LINEAR in the bond, floored, never below one.
- *
- * A comment rather than a line of code, because square root looks like the
- * obvious anti-whale choice and somebody will try to reintroduce it. Under
- * sqrt, four nodes at 1x have total weight 4 against one node at 4x with
- * weight 2 - so splitting a bond DOUBLES a node's chances, which is the exact
- * opposite of what the anti-whale intent wanted.
- */
-function weightOf(bondSats, bondMin) {
-  if (bondMin <= 0n) throw new Error('bondMin must be positive');
-  const w = bondSats / bondMin;
-  return w < 1n ? 1n : w;
-}
-
-/**
- * Selects `slots` entries for a role.
- *
- * The score is ticket/weight, and it is NEVER computed. Cross-multiplied
- * BigInts instead: a float comparison here is a consensus bug whose only
- * symptom is two nodes disagreeing when their scores are close, which is the
- * worst failure profile there is - rare, unreproducible, and load-dependent.
- */
-/**
- * HOW MANY A ROLE DRAWS (§5A.7 reserve seats, RULED 2026-09-28): more nodes than it seats, so a drawn node that
- * is offline when its round comes is replaced - two reserves over the seats, capped where two seatings could stop sharing a
- * signer (`2 x threshold > drawn`): 9 for 7 seats (threshold 5), 3 for 2 (threshold 2). The census may hold fewer.
- */
-/**
- * THE ROLE A DRAW IS TICKETED ON: its own, and for a v2 round (2026.0.2) the settlement pool's for both - one
- * ordered list, so the seats of both roles are one set and the round's signer nodes are those 7.
- */
-const drawRoleOf = (contract, role) => (namesNoDraw(contract) ? 'settlement' : role);
-
-function drawnForRole(contract, role) {
-  const slots = slotsForRole(contract, role);
-  if (!Number.isInteger(slots)) return undefined;
-  const t = slots === 7 ? 5 : slots === 2 ? 2 : Math.floor(slots / 2) + 1;
-  return Math.min(slots + 2, 2 * t - 1);
-}
-
-function selectCommittee({ entries, contract, role, exclude, committeeSeed, count }) {
-  // EVERY NUMBER THAT DECIDES THE COMMITTEE COMES OFF THE CONTRACT.
-  //
-  // All three used to be arguments. Section 6 on the slot counts: "echoed for
-  // readability; MUST equal genesis_parameters... A contract disagreeing with
-  // the network it names is invalid, NOT A SMALLER COMMITTEE." Nobody had to
-  // forge a census to shrink one - a smaller `slots` did it. And the seed
-  // decides who wins the tickets, while `bondMin` normalises the weights, so a
-  // caller free to choose either chose the committee as surely as the seed.
-  const slots = slotsForRole(contract, role);
-  if (!Number.isInteger(slots))
-    throw new Error(`that round names no committee size for ${role}`);
-  // THE SEED IS THE BEACON'S, AND IT IS AN ARGUMENT.
-  //
-  // It used to be read off `contract.committeeSeed` - thirty-two bytes the
-  // round's AUTHOR wrote - so the lottery was a function of a value the
-  // creator chose. Measured on a fixed census of eight bonded nodes with two
-  // slots: 34 offline candidate seeds were enough to assign a chosen pair, and
-  // since the assigned set became the only trusted list that is the whole
-  // committee. That is v4.4's grinding attack, which 5A.5 exists to close:
-  //
-  //   committee_seed = H(census_root_gv || census_root_settle
-  //                      || round_id || round_randomness)
-  //
-  // and the spec's Round Contract (v4.6.2) carries `randomness_rule`,
-  // `committee_time` and `entry_open_time` - and NO
-  // committee seed, because a contract cannot name one: `round_id` hashes the
-  // contract, so a contract carrying the seed derived from its own id has no
-  // fixed point. Measured, six iterations, never equal.
-  //
-  // So the caller brings the seed its beacon produced. No fallback to the
-  // field: a caller with no beacon gets a refusal, because "I have no
-  // randomness" and "the committee is whatever the contract says" must never
-  // be the same answer.
-  if (!(committeeSeed instanceof Uint8Array) || committeeSeed.length !== 32)
-    throw new Error('a committee is drawn on the seed its beacon produced, not on one a contract names');
-  // A POSITIVE FLOOR, because the weight is bond/floor and a floor of zero is
-  // not a small floor - it is a division by zero, and `weightOf` threw from
-  // underneath here rather than this answering. It is also the thing 5A.3
-  // warns about: a floor of nothing makes identity free, "the flaw that made
-  // v4.4 unsafe".
-  if (typeof contract.bondMinSats !== 'bigint' || contract.bondMinSats <= 0n)
-    throw new Error('that round names no positive bond floor to weigh against');
-  // A ROLE'S OWN FLOOR, WHERE THE CONTRACT NAMES ITS RULES (§6 bond_min per rolerules.js): the role's floor weighs and
-  // admits; one draw for both roles (a v2 round) takes the higher. A contract naming no rules: its bond_min, as before.
-  // census.js drawFloorSats: from protocol 36 the floor meetsCensusMinimum counts at above is this one (kanban #3571, #3855).
-  const bondMin = drawFloorSats(contract, role);
-
-  // AND THE CENSUS HAS TO BE BIG ENOUGH TO HOLD A ROUND AT ALL.
-  //
-  // Without this the function ended in `slice(0, slots)`, so a census with one
-  // eligible node and a contract naming two slots gave back a COMMITTEE OF
-  // ONE - silently, with no refusal anywhere - which is the thing section 13
-  // exists to prevent arriving through the front door. `census_min_nodes` is
-  // the network's own answer to "too small", and on all three networks it is
-  // at least the slot count, so meeting it also means there are enough nodes
-  // to fill the signer nodes.
-  //
-  // BEFORE EXCLUSIONS, on purpose: `exclude` is for a re-draw, and excluding a
-  // node does not unbond it. What is measured here is the census, not the
-  // attempt.
-  const enough = meetsCensusMinimum(entries, contract, role);
-  if (!enough.ok) throw new Error(enough.why);
-
-  const excluded = new Set((exclude || []).map((e) => outpointKey(e)));
-
-  // ONE NODE KEY, ONE SEAT (RULED 2026-09-30, after testnet4 round 5eaa0966: a census still holding extra bond
-  // rows under two node keys seated node 7 and node 4 twice in the game pool and node 2 twice in settlement, and the
-  // stake's handout could not be dealt - "two signer nodes of that handout are one key"). A node key is drawn at most
-  // once: all its bonds for the role count as ONE entry - their sats summed into its weight, its ticket drawn on its
-  // lowest outpoint - so extra bond rows under one key never fill two seats. An outpoint excluded for a re-draw
-  // excludes its key.
-  const keyOf = (e) => toHex(e.pubkey);
-  const out = new Set(entries.filter((e) => excluded.has(outpointKey(e))).map(keyOf));
-  const byKey = new Map();
-  for (const e of entries) {
-    // the role, and for game/verify the round's game hosted (census.js eligibleFor)
-    // ONE DRAW FOR BOTH ROLES (2026.0.2): a v2 round's node serves both, so it is eligible for both
-    if (!drawEligible(e, contract, role) || out.has(keyOf(e))) continue;
-    const had = byKey.get(keyOf(e));
-    if (!had) { byKey.set(keyOf(e), { entry: e, bondSats: e.bondSats }); continue; }
-    had.bondSats += e.bondSats;
-    if (compareEntries(e, had.entry) < 0) had.entry = e;
-  }
-  // FEWER NODE KEYS THAN SEATS: each key once, as each entry was once before - never a key twice to fill a seat. The
-  // census minimum above is what refuses a census too small to hold a round (roster.test pins the smaller honest answer).
-
-  const scored = [...byKey.values()].filter(({ bondSats }) => bondSats >= bondMin).map(({ entry, bondSats }) => ({
-    entry,
-    ticket: ticketFor(committeeSeed, entry, drawRoleOf(contract, role)),
-    weight: weightOf(bondSats, bondMin),
-  }));
-
-  scored.sort((a, b) => {
-    const left = a.ticket * b.weight;
-    const right = b.ticket * a.weight;
-    if (left < right) return -1;
-    if (left > right) return 1;
-    // A tie is astronomically unlikely and must still be decided the same way
-    // everywhere, so it falls back to the census order.
-    return compareEntries(a.entry, b.entry);
-  });
-
-  // `count` is the reserve draw (drawCommittee, §5A.7): the same order, more of it
-  return scored.slice(0, Number.isInteger(count) ? count : slots).map((s) => s.entry);
-}
-
-/** THE DRAW (§5A.7): the role's `drawnForRole` lowest scores, in score order - of whom at most `slots` are seated. */
-const drawCommittee = (args) => selectCommittee({ ...args, count: drawnForRole(args.contract, args.role) });
-
-const outpointKey = (e) => {
-  let s = '';
-  for (let i = 0; i < 32; i++) s += e.txid[i].toString(16).padStart(2, '0');
-  return s + ':' + e.vout;
-};
-
-/**
- * A ROUND'S ATTESTORS (kanban #630, protocol 21): ATTESTORS_DRAWN node keys of its census, drawn as its committees are (one key one
- * seat, weighed by bond) but on their own seed - H("ARENA/v1/AttestorDraw" || committee seed) - so every node draws the same seven from
- * the round's beacon, before the round, and not the settlement committee. An outcome stands with ATTEST_DRAW_THRESHOLD of them.
- */
-const ATTESTORS_DRAWN = 7;
-const ATTEST_DRAW_THRESHOLD = 5;
-function drawAttestors({ entries, contract, committeeSeed }) {
-  if (!(committeeSeed instanceof Uint8Array) || committeeSeed.length !== 32)
-    throw new Error('a round\'s attestors are drawn on the seed its beacon produced');
-  return selectCommittee({ entries, contract, role: 'settlement', committeeSeed: taggedHash(TAG.attestorDraw, committeeSeed), count: ATTESTORS_DRAWN });
-}
-
-// ---- arena-protocol/src/known-games.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// GENERATED by packages/arena-protocol/tools/known-games.js from each game's signed manifest - do not edit by hand.
-//
-// The games this client lets a player stake on (§0A.6, §5), by game_id: each with the cores (sim_wasm_hash)
-// and, per core, the configs its manifest lists, and the configs the game plays as one world per round (seed.js asks
-// them through known-game.js sharedWorldOf). A paying round naming any other game, or a core or config its
-// game does not list, is refused by `gameIsKnownGood` (known-game.js).
-const KNOWN_GOOD_GAMES = Object.freeze({
-  '495516ae59539661062cd72fd8716afbb378bd386297ab09b20aba0a2cd44150': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'c693585b01cef147f311e39c304f7b40f99774afc032f58db35ef8094cfa78dc': Object.freeze({
-    name: 'nextblock',
-    // 2026.0.2: manifest version 2, parent 495516ae, requires the round that names no draw
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'd09982face63f0f097c0d5358bb00152d44a0f4cd2bbd76eb8cfd129afc0a5d3': Object.freeze({
-    name: 'btc-close',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'd6f5a5555f9089e167d41d62cc0f09c4c3f13776e15ab29c0a18f13048d926c6',
-    attested: Object.freeze({ outcomes: Object.freeze(['above 100k','between','below 90k']), attestors: Object.freeze(['54c08074d9d9fdabed70d5ad9f7d46fbb84370b277cd88fbd96bd87de3fa01d2', 'c7e6f51dba95e5b0ea999a066d17244963a47af07d8b87d2f36b5e0a2f14477d', 'd7abf30bda6d21708f7498e7a972436d22584c0624741d4cc5385faa396b8f61']),
-      threshold: 2, devKey: 'd372fd794e1c9af6e1fc819b5d1f033f65b79a95ad46c1c660c32eb429d7848f', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-  }),
-  'a1d5b445f5c223769a295d43e541dfedba431cd58d813f0dc75708dc5b094f8b': Object.freeze({
-    name: 'btc-close',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'd6f5a5555f9089e167d41d62cc0f09c4c3f13776e15ab29c0a18f13048d926c6',
-    attested: Object.freeze({ outcomes: Object.freeze(['above 100k','between','below 90k']), attestors: Object.freeze(['54c08074d9d9fdabed70d5ad9f7d46fbb84370b277cd88fbd96bd87de3fa01d2', 'c7e6f51dba95e5b0ea999a066d17244963a47af07d8b87d2f36b5e0a2f14477d', 'd7abf30bda6d21708f7498e7a972436d22584c0624741d4cc5385faa396b8f61']),
-      threshold: 2, devKey: 'd372fd794e1c9af6e1fc819b5d1f033f65b79a95ad46c1c660c32eb429d7848f', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-  }),
-  'fc4e9ec3d268b5dd89078ffa68f4f51cb8eaea601e6c705c428e5fd92c9d09ab': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'ce97df184bd2a5281886159c2a23b954d158f94c1e41bc10bafc46cf912ae37a',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
-      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '647425b6e6a053a0e29ff6fc188b4b3b64360b7703cf956a0c2e62d96bcc8ae9': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'ce97df184bd2a5281886159c2a23b954d158f94c1e41bc10bafc46cf912ae37a',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
-      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '850a05e817c295c677cdddd0833e390955daa351008eb49fcb144b9ae023ff0b': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: '9daa58a96bc560d9b4f60a8328634a7457a2b4af6b748a7847f9bac3ce181076',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['128a875bfbe1b6f7a426ad0dabc8b87288e1ca18b2aee2a8a13872f372bf4779', '1dd88fb738cb409f2ec319c6efd32f63a4f4c4288890a0c1b6d8e4d2ca5530de', '89c9eba543b9dcbd6aa66006e5ebe865de391c78e391dc3b51a55f99d0027fa3']),
-      threshold: 2, devKey: 'e47762fea394d539fe33a117bb410e318e8ae6c0e23d333babe3bed0e8e998d8', networks: Object.freeze(['9855e6790b51f0a6ec3ee1a4d83f4de9ad4be7bffb169f0525ad00a59ced5b38']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'fc98353b00f69133210b6e3e79392f3a1faf6bdde466e50459627a7081129f4b': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'd92d4349351bdc9a840e70c62cfbf5b2c6f72d66da40a3f33f4679b9e9d26d0c': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '322d870270344015dd8278df5c6c58b962e3b7f3f1c83c5f3cbf2ee8986d40f3': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'c55f026bdb01b09725e493145ee569a5a11f87f423db3f9d6101f247143aed40': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '4cf2bfcbb9f44821f8f108d4b3860b8615b12a0b390b695158a526a6e5a9f2c0': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '1e9ab4b7d402d51f46def727e6db58da0ad70c4afafc295c82357d612543cd50': Object.freeze({
-    name: 'rock-paper-scissors',
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea': Object.freeze({
-    name: 'rock-paper-scissors',
-    // 2026.0.2: manifest version 2, parent 1e9ab4b7, requires the round that names no draw
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '90f462c823bdd382dce3a72c2bf25999575d727e8ea81459b8b4dce80b63339c': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 3, parent a75f54fd - version 2 in every term, with the new client ("← Arena")
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'd65609877c2681c17a8c97a4203c26172464ffd2f598624e5abf1aafdcaf4434': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '672415c814e61b47ce038cd7f9a9431be8b41123c59502c371d5cd6a79c7684f': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'f5f3f18753b4167fe36d2e18f72c72b6e5cfea93cd5ef98c716d3b9137890375': Object.freeze({
-    name: 'btc-updown-15m',
-    // 2026.0.2: manifest version 2, parent 672415c8, requires the round that names no draw
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '122a4478c7bf905996155e8136b165706a9f1a2b45a72d92871ec96c5a6e3a40': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 3, parent f5f3f187 - version 2 in every term, with the new client (back button on its own row)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '6f4174f6ccf973683fc36faae6afe42ab73f0ad4cf1e69b657c7a05e5034eedb': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 4, parent 122a4478 - version 3 in every term, with the new client ("← Arena")
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '8b9fceafac13fe11ccb81df7cd3eb67809d96c40b027689cfd570a660f7cbaaa': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 5, parent 6f4174f6 - version 4 in every term, with the new client (an order's progress in the sheet)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '33b8b298a55ed50e9da12d2cee8a394f206841c7702c3ea8f613ab331dcc5b31': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 6, parent 8b9fceaf - version 5 in every term, with the new client (My orders as cards)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'c5478ded0e29d0f394d30b97400729b28bb852806bed60cf9366e18f2f314256': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 7, parent 33b8b298 - version 6 in every term, with the new client (the history)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '50ae86410ae55b8c2d3d08c5edf5b6fb53cd0834900b58b0fdef02ac999bb9ea': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 8, parent c5478ded - version 7 in every term, with the new client (the desktop exchange view)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'ade9f9792562e603f307b638160a5fef51c17665082aa713692060cd089002af': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 9, parent 50ae8641 - version 8 in every term, with the new client (past orders)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '5c77c967d4e2c6798ec4fbc2bba246e8ff14779ead6da9b004e4f74c2e9ff519': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 10, parent ade9f979 - version 9 in every term, with the new client (its history logic in one tested block)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '51f7c1fb4997064fb90f8bed8b17502e57f12eedbca58a2bcf3f3bb28e82ab8e': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 11, parent 5c77c967 - version 10 in every term, with the new client (the totals in one line on a phone)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '7432324ab5a82bebb6bfba44a964204ab5c26b04fd41c83239a198b1f109a781': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 12, parent 51f7c1fb - version 11 in every term, with the new client (the amount's − / + steps, kept)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 50, donationBps: 50 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'fa9a348f9ac4441a05e8ee134d4f3615c758e907626539ef453107e306aaef72': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 13, parent 7432324a - version 12 in every term but the fee: 0.4 % nodes, 0.6 % donation of which 0.2 % protocol reserve
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'fe07fe23585bc61ae8dfd2f1ef4a15258025ca416ed3772920fd624ff0b852ac': Object.freeze({
-    name: 'btc-updown-15m',
-    //: manifest version 14, parent fa9a348f - version 13 in every term, with the new client (a phone's Compact / Advanced switch)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '0860b4a7b5007bf5e21d421b66a3773bba892d9a8747602d5a8bb4cdaf3e3584': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 15, parent fe07fe23 - version 14 in every term, with the new client (every order's round with its day)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '8be37be1196aa62cca1f7066b40ccad10f7b33555b5315b3b174568e3585fa8c': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 16, parent 0860b4a7 - version 15 in every term, with the new client (everything drawn by React, kanban #564)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '5add5235b912410e9afaf2d7b38fab7deeb82fe455bbc730f5c38da1d7b81dbc': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 17, parent 8be37be1 - version 16 in every term, its client's comments cleaned
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '600ef6dde43f818e8ff46a78da9fb8c907fcbaa01ea5af59a756dc2c62459613': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 18, parent 5add5235 - version 17 in every term, its client both halves of the book: Buy or Sell (kanban #588)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  'ac082fd8491611d4f2a8c1d1b977b2b3389d1e2f12fee3832fdf6ce0c3bf6d9a': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 19, parent 600ef6dd - version 18 in every term, a cancel on each resting sell (kanban #591)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '04f468bf514c2af3cefee153d1cccf7b06c18ce1cb08f8e5fede7e92338857d6': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 20, parent ac082fd8 - version 19 in every term but its clients: only the pages with no names or ticket numbers (kanban #523)
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '5fba7f5e0d4eb5da10c1eb6472ba862f8099e7c2e94be4645c483eb3a03b4a4f': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 21, parent 04f468bf - version 20 in every term, each order's times on its card and in the past orders
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '9a49869c11c5cd52cf0e5a2ca49f42a549c20f7b86f1fbd9fba0f065bc608556': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 22, parent 5fba7f5e - version 21 in every term, the card's times named submitted, placed, lock
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '90fcf7464f555e003049361ee370f392c766146dd840032cd6954640047711ea': Object.freeze({
-    name: 'btc-updown-15m',
-    // manifest version 23, parent 9a49869c - version 22 in every term, each order's transaction id to the explorer
-    requiredProtocolVersion: 2,
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze(['3b74d3284f0a1a5148e39b826feaa9b222cc6717a24fbcc9a0cb00f39fb1935d', '6e304439f7f82be4f16baf3668df9a324181f21bd755d5c44e413913b5c444ab', '7072d7a4eb29dbe9ebc380a6d10cbcd65707f243d58d9f3ad9280445fd32f70d']),
-      threshold: 2, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60, reserveBps: 20 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-  }),
-  '13699356aae534eeb753de4d441dc223698f429f25aeb30ea3e25f4b4e24993e': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 4, parent 90f462c8 - version 3's rules (core f86afd62, the same decide), the table drawn by React (kanban #564, #523)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '62a940ae282fe143b65802e2a36a1dd46618738fb55c12ab1f77e5955637573e': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 5, parent 13699356 - version 4 in every term, everything drawn by React (kanban #564)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'e3e5752cf61d753fa790fe86d4c4cc830555d344dc69faa48beb7abd148f4493': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 6, parent 62a940ae - version 5 in every term but its client: a reveal phase, the result stands at 0:00 (kanban #951)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '147fad8e7a8ff4d4c20c7043a4ad6c2b8f7a00a4c98feccc289122b29d586f42': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 7, parent e3e5752c - version 6 in every term but its client: one countdown while a move is missing, the match's opponent kept (kanban #1361)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '05d00dfe326f6941900543a15c828579126934f30a37f6eb2c1195cee602ad0e': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 8, parent 147fad8e - version 7 in every term but its client: the result held from its arrival (kanban #1361)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '769a47545b1f2316653c3f7d2b88bd1bbdbd6a543960a7c209fc4bccf8ce6c62': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 9, parent 05d00dfe - version 8 in every term but its client: the score read from the rounds before the newest (kanban #1361)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '62899c8a8ae6f72f56d2994bb53b07e7cb0d6a6c32d0211c963cfeae0a7a2333': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 10, parent 769a4754 - version 9 in every term but its client: the hands drawn as SVG, nothing cut off above the title, a paid round's stake and fees said (kanban #1481)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '71036e7a85aad1ed25e549bdcea82ce7479ab349294af74b90f7f827f0904116': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 11, parent 62899c8a - version 10 in every term but its client: the result from the open moves at once, "signed" added when the seats' signed result arrives (kanban #2864)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '6bd6c0d1dbbd3a082c509576c6cc8b7d5e1cd3c9d7a739f12875101727aa6459': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 12, parent 71036e7a - version 11 in every term but its client: a move from a round the player was alone in is never entered again, no reveal before the result shows every player in, a move outside 0-2 never decides (kanban #2930, feedback #242/#248/#249)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '1e13b8e3eaffe11884b1a80fa4b004d90c56f136f4c208311ac4ebf1dfda79ff': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 13, parent 6bd6c0d1 - version 12 in every term but its client: it asks the seats for a round's players only for the round on screen, at most every 4 s with a back-off on 404, and reads its own round's result at most every 3 s until settled (kanban #3290)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  '045c0d33570f564a5b1a1fa08774e580bce44f9877204d4423703a67920c94da': Object.freeze({
-    name: 'rock-paper-scissors',
-    //: manifest version 14, parent 1e13b8e3 - version 13 in every term but its client: in reveal and result a move the opponent did not show is never drawn (the idle open hand, not a rock fist; kanban #3234, feedback #342/#182); the line that a result is provisional or signed has a row of its own, never over the cost line (kanban #3564, feedback #423) - signed again before any seat hosted it (was c0404aab)
-    requiredProtocolVersion: 2,
-    // ONE COMMITTEE AND ONE KEY PER TABLE (2026-10-13 ~21:10Z, pick (c)): a table's rounds - one grid series -
-    // are drawn and seated once, by the table's first round, and every 8 s round after plays on that committee's claim key
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-  'b8b88e233baac6671c8ac6da8193f816d7f552423a3888b184018b7b49839651': Object.freeze({
-    name: 'nextblock',
-    // 2026.0.3: manifest version 3, parent c693585b, sells the larger truck (core f0cc7b7b), protocol 10 - added by hand
-    // from the generator's output for known-v3.js, which would drop the hand-kept fields above (seatsPerTable)
-    cores: Object.freeze({
-      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
-      'f0cc7b7b2e75e350149ff8a6e58a1cc861a3ab4969d1c81b2206564b57ffb7a8': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 10,
-  }),
-  //: manifest version 4, parent b8b88e23 - version 3 in every term, requiring protocol 11 (its items pay the reserves)
-  '76f505108cfdb664e7f390c2a9390ad21ddb85d46966743695b02be3242bc93b': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '2069b4c2ab39466c79000aac1b091c75b066b814a0952f8037011691538a774e': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      '68e2b3d6757dc26a76f95eaf0b57799f4e965267ae70a2e79ce4228154acb589': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      '7e2123d1990d1443fcac12dc6c7575059935d89d794822bc69c67b184870ce20': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'd15c39bb83b7cb63ce2b232a7b62b0078d78d9944013ce42799c80a29bf005ef': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1']),
-      'de2f263da7ddf892699713ccd43041fb2ea881df9994fbe9f32581904e32e6c8': Object.freeze(['bbae68dc11e6e25f3dbb4d225cd52f2d4b32095a61a3bd1d8ced655eed82a5f1', 'dbb493445fd56ba099bf8651a444f7c6de4b36add1cb01275bd1857920bd0801']),
-      'f0cc7b7b2e75e350149ff8a6e58a1cc861a3ab4969d1c81b2206564b57ffb7a8': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  //: manifest version 5, parent 76f50510 (kanban #523) - version 4 in every term but its cores and clients: the two cores with their
-  // comments cleaned of names, ticket numbers and blwp (a5c5766a the truck, 0847c99f the truck that knows the larger truck), their bundles
-  '09bfe97a6a2b640b69ee9f4a175d25e091ee7229e536f1f3e1adc431f60afb1b': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '0847c99f60e694e106fce0a79ac252b3e6170a343db52a95e3b5052a7e00a5f1': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'a5c5766a7902b6703ebe9382cea9154adc777af3e5cafa766265e971efa52c5a': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  //: manifest version 6, parent 09bfe97a (kanban #523) - version 5 in every term but the game's mark: the icon and the wordmark cleaned
-  'd325744b4a6b7351a8ba28ae235ef7f72e843eeac6ce5e05d65374aed77f8659': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '0847c99f60e694e106fce0a79ac252b3e6170a343db52a95e3b5052a7e00a5f1': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-      'a5c5766a7902b6703ebe9382cea9154adc777af3e5cafa766265e971efa52c5a': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  // UP/DOWN VERSION 24 (kanban #630): no attestor keys - each round's 7 are drawn from its census, 5 decide; protocol 2, as version 23
-  '8e47d27fd39597cfa6e29412efa450a994f013b5db8d553ce55304da000cb3ca': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
-      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-    requiredProtocolVersion: 2,
-  }),
-  // UP/DOWN VERSION 25 (kanban #2836, feedback #084; re-signed for #2908's amount stepper, never rolled before): version 24 in every term, with a client that quotes a market buy at the book's best
-  // ask and promises no payout without one
-  '30d66419115bf8c72cbf651de809212859f28448e632c55ca0d1762d29338946': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
-      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-    requiredProtocolVersion: 2,
-  }),
-  'f8df58ed305a4f0ef36fcc9d6c8a2956ace5a85520c1ee69872d38e23fb8fc60': Object.freeze({
-    name: 'btc-updown-15m',
-    // UP/DOWN VERSION 26 (kanban #3075, #3079, #3080, #3601; feedback #351, #358, #359, #429): version 25 in every term, with a client that says when a locked order's window closes, shows no cancel past an order's expiry and no Buy in a window the seats have not got ready, and never drops an order attempt without a word
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
-      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-    requiredProtocolVersion: 2,
-  }),
-  'bb29d4291673b4bd019216bc8da4d749ef3996e6184aa5d1f68a4feea3b0ed8c': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '8cbc74b27bee78727fa395fcc5e5181beb4072f837adbee0e9ea278ff427d387': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  // NEXT BLOCK VERSION 8 (kanban #2911, feedback #191): version 7 with core 7d197042 - the score's apron left forward from any door
-  'b6f824f777b069a02c56569162440ca935f780b2aef21038c939e24be7d668a6': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '7d1970426bc7146ef2cddcf2d4ad1aa1e53647a9dbef3bc1cfc319aae161fca7': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-  // ROCK PAPER SCISSORS VERSION 15 (kanban #4044, spec ruling 12268 on #4038): manifest version 15, parent 045c0d33 - version 14 in every term under a
-  // new id, so its committees are drawn only among nodes that advertise it; one committee and one key per table, as version 14
-  'bb105b55f0c539ab3bd943486c93d589ba59fbe2f024c6e8f08379385998bec0': Object.freeze({
-    name: 'rock-paper-scissors',
-    requiredProtocolVersion: 2,
-    seatsPerTable: true,
-    cores: Object.freeze({
-      'f86afd62734989cca3004021d00879af5d57008958908ca28973100625d7f031': Object.freeze(['0d562087b31feef63e89c7b558f725f6ca44a1eb1e88f5c2779ea8055ae36172']),
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-  }),
-
-  // UP/DOWN VERSION 27 (kanban #4044, spec ruling 12268 on #4038): manifest version 27, parent f8df58ed - version 26 in every term under a new id
-  '264ff2c6f75c52d064ada6a4f111c937aad2708f5c0cf9b381de29228894680a': Object.freeze({
-    name: 'btc-updown-15m',
-    cores: Object.freeze({
-
-    }),
-    sharedWorld: Object.freeze([]),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    attested: Object.freeze({ outcomes: Object.freeze(['Up','Down']), attestors: Object.freeze([]),
-      threshold: 0, devKey: '65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a', networks: Object.freeze(['1060078b1d4458b32c47aa68279f2260ad8e731ae365ce3f22260dbdc92d7a15']), attestDraw: Object.freeze({ count: 7, threshold: 5 }) }),
-    fee: Object.freeze({ nodeBps: 40, donationBps: 60 }),
-    terms: Object.freeze({ resolveAfterCloseMs: '0', deadlineAfterResolveMs: '600000' }),
-    periodMs: '900000',
-    requiredProtocolVersion: 2,
-  }),
-
-  // NEXT BLOCK VERSION 9 (kanban #4044, spec ruling 12268 on #4038): manifest version 9, parent b6f824f7 - version 8 in every term under a new id, with
-  // version 8's rules
-  '9db73c4e7bc71b2ed191997120a695a62095e4c48429fc7f673513e508bbd5f2': Object.freeze({
-    name: 'nextblock',
-    cores: Object.freeze({
-      '7d1970426bc7146ef2cddcf2d4ad1aa1e53647a9dbef3bc1cfc319aae161fca7': Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d', 'f51759b6bdc6c738e46910816936c84d72d57e33d2cf04816618912557a76a7c']),
-    }),
-    sharedWorld: Object.freeze(['2170f25079f5652ba0633f4b44032c1c9b4dac094e6df99dd001e74b5586293d']),
-    gameDonationSetId: 'a5dc55c1ffef31fae9b7450fb687334675089bb33aea54c667e233c9b3c23779',
-    requiredProtocolVersion: 11,
-  }),
-
-});
-
-// ---- arena-protocol/src/known-game.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A PAYING ROUND PLAYS A GAME THIS CLIENT KNOWS, ON A CORE AND CONFIG THAT GAME LISTS, OR IT IS REFUSED (§5, §0A.6;
-//).
-//
-// Section 5 (v4.6): "The sim_wasm_hash is chosen by the round creator, so the client must not accept it blindly. For
-// real-money rounds the client MUST verify the hash against its known-good list of reproducibly built core versions,
-// and MUST refuse ... for unknown hashes." Since games are plugins the list is per game: a round names its game
-// (game_id, §0A.3), and a core is known only as a core of the game the round names, under a config that game lists for
-// it. This client refuses. There is no override: no flag, no query parameter, nothing that lets an unknown game through.
-// (§0A.6's confirmed stake on an unlisted game, shown with its developer key and manifest id, is the lobby's,.)
-//
-// F2's second clause rests on it (FEDERATION.md): the player's key is theirs only if the code that decides the round is
-// code they can know.
-
-
-
-
-
-const isGameBytes32 = (b) => b instanceof Uint8Array && b.length === 32;
-
-/** The configs (hex) the round's game shares one world under, as this client knows the game - none for a game it does not. */
-function sharedWorldOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  return game && Array.isArray(game.sharedWorld) ? [...game.sharedWorld] : [];
-}
-
-/** The id of the game dev's donation set its manifest names (§0A.8), as this client knows the game - or null. */
-function gameDonationSetIdOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  return game && typeof game.gameDonationSetId === 'string' ? game.gameDonationSetId : null;
-}
-
-/**
- * THE MARKET THIS CLIENT PINS FOR A GAME (§0A.7a): an attested game's outcomes, attestor keys (hex),
- * threshold, developer key and the networks it is pinned for - or null for a game it does not pin, or one that is not attested.
- */
-function marketOf(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  return game && game.attested ? { gameId: toHex(gameId), name: game.name, known: true, ...game.attested } : null;
-}
-
-const isZero32 = (b) => isGameBytes32(b) && b.every((x) => x === 0);
-
-// `networkId`: the round's network - a pinned market is good only on the networks it is pinned for. `confirmed`: game ids
-// (hex) of ATTESTED games the player confirmed a second time on this page (§0A.6) - an unpinned market is let through only
-// then, and only with no core and no config (there is nothing of it to run).
-function gameIsKnownGood(gameId, simCoreHash, configHash, { networkId = null, confirmed = null, protocolVersion } = {}) {
-  if (!isGameBytes32(gameId)) return { ok: false, why: 'that round names no 32-byte game, so nothing says which game decides it' };
-  const game = KNOWN_GOOD_GAMES[toHex(gameId)];
-  // THE VERSION THE GAME REQUIRES (manifest.js REQUIRED_VERSION_MARKER): this build must speak it, and the
-  // round must run it or a later one. A pinned game that requires none passes as before.
-  if (game && game.requiredProtocolVersion) {
-    if (!speaksVersion(game.requiredProtocolVersion))
-      return { ok: false, why: `${game.name} requires protocol version ${protocolVersionName(game.requiredProtocolVersion)}, which this client does not speak: update the page` };
-    if (!(Number.isInteger(protocolVersion) && protocolVersion >= game.requiredProtocolVersion))
-      return { ok: false, why: `${game.name} requires protocol version ${protocolVersionName(game.requiredProtocolVersion)}; that round runs ${Number.isInteger(protocolVersion) ? protocolVersionName(protocolVersion) : 'none'}` };
-  }
-  // A MARKET (§0A.7a): no core, no config; pinned for this network, or confirmed twice by the player
-  if ((game && game.attested) || (!game && confirmed && confirmed.has && confirmed.has(toHex(gameId)))) {
-    if (!isZero32(simCoreHash) || (configHash !== undefined && !isZero32(configHash)))
-      return { ok: false, why: 'that round names a core or a config, and its game is a market: a market has nothing to run (§0A.7a)' };
-    if (!game) return { ok: true, game: 'an unpinned market the player confirmed', confirmed: true };
-    const nets = game.attested.networks || [];
-    if (nets.length && !(networkId instanceof Uint8Array && nets.includes(toHex(networkId))))
-      return { ok: false, why: `market ${game.name} is pinned only for network${nets.length === 1 ? '' : 's'} ${nets.map((n) => n.slice(0, 16)).join(', ')}: refused on this one` };
-    return { ok: true, game: game.name, market: true };
-  }
-  if (!game)
-    return { ok: false, why: `that round plays game ${toHex(gameId).slice(0, 16)}..., which is not on this client's known-good list `
-      + 'of games: a paying round on an unknown game is refused (§5, §0A.6)' };
-  if (!isGameBytes32(simCoreHash))
-    return { ok: false, why: 'that round names no 32-byte core hash, so nothing says which simulation decides it' };
-  const hex = toHex(simCoreHash);
-  const configs = game.cores[hex];
-  if (!configs)
-    return { ok: false, why: `that round runs core ${hex.slice(0, 16)}..., which ${game.name}'s manifest does not list: `
-      + 'a paying round on an unknown core is refused (§5)' };
-  // AND THE CONFIG IT RUNS, when the caller names one (as coreIsKnownGood had it before games: a round always carries one)
-  if (configHash === undefined) return { ok: true, game: game.name };
-  if (!isGameBytes32(configHash))
-    return { ok: false, why: 'that round names no 32-byte config hash, so nothing says which rules decide it' };
-  if (!configs.includes(toHex(configHash)))
-    return { ok: false, why: `that round runs core ${hex.slice(0, 16)}... under config ${toHex(configHash).slice(0, 16)}..., which is `
-      + `not a config ${game.name} lists for that core: refused, as an unknown core is (§5, §27A.6)` };
-  return { ok: true, game: game.name };
-}
-
-/**
- * THE NODE FEE AND DONATION A PINNED GAME CHARGES: a market's own (its manifest's terms), else the market default
- * 0.5 % + 0.5 % (2026-10-09), else a game's network 5 % and the player's donation choice (null). null for a game this
- * client does not pin - the caller then knows its rate another way (an unpinned market the player confirmed: its manifest).
- */
-function feeOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  if (!game) return null;
-  if (game.fee) return { nodeBps: game.fee.nodeBps, donationBps: game.fee.donationBps, reserveBps: game.fee.reserveBps || 0 };   // the reserve inside the donation
-  return game.attested ? { nodeBps: 50, donationBps: 50 } : { nodeBps: 500, donationBps: null };
-}
-
-/**
- * A PINNED MARKET'S TERMS: its resolution delay and void deadline as the generator wrote them (decimal ms), the
- * ones its rounds' lock span is checked by on the page (lock-expiry.js); null for a game, or a market pinned without terms.
- */
-function termsOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  if (!game || !game.terms) return null;
-  return { resolveAfterCloseMs: BigInt(game.terms.resolveAfterCloseMs), deadlineAfterResolveMs: BigInt(game.terms.deadlineAfterResolveMs) };
-}
-
-/**
- * A PINNED MARKET'S ROUND PERIOD (kanban #1852, #1515): the grid its rounds run on, as its manifest's round_period says it - 0n for a
- * market on no grid. The page checks a period market's outcome was observed at its round's own window end (attested.js marketWindowOf),
- * as the seats do: an attestation of another window is not this round's outcome.
- */
-function periodOfKnownGame(gameId) {
-  const game = isGameBytes32(gameId) ? KNOWN_GOOD_GAMES[toHex(gameId)] : null;
-  return game && game.attested && game.periodMs ? BigInt(game.periodMs) : 0n;
-}
-
-/**
- * A TABLE'S ANCHOR (2026-10-13 pick (c): "A waiting player gets one committee and one key for that table, then
- * 8-second rounds on that key until the table is empty"). For a round of a game whose known entry says `seatsPerTable` - a v2 round of
- * a grid series, one series being one table - the round the table is drawn and seated by: its series' round 0. Every round of the
- * table draws its committee on that round's id (beacon.js committeeSeedFromBeacon) and takes that round's seating certificate, so
- * all of them name one committee and one claim key (the seats' DKG is per committee). null for every other round: it draws and seats
- * itself, as before.
- */
-function tableAnchorOf(contract) {
-  if (!contract || !(contract.seriesId instanceof Uint8Array) || !Number.isInteger(contract.roundIndex)) return null;
-  if (!(Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= 2)) return null;
-  const known = KNOWN_GOOD_GAMES[toHex(contract.gameId)];
-  if (!known || known.seatsPerTable !== true) return null;
-  const body = new Uint8Array(36); body.set(contract.seriesId, 0);      // round 0's id: H(series_id || 0), as contracts.js roundId
-  return { anchorId: taggedHash(TAG.seriesRound, body), first: contract.roundIndex === 0 };
-}
-
-// ---- arena-protocol/src/ancestor-endpoint.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE ENDPOINT OF A CARRIED BOND (measured 2026-10-10 05:35Z: a paid join on testnet4 was refused at the
-// session - "no proven endpoint: the bond output commits to a different advertisement").
-//
-// §0A.9: bonds cross from the BLWP ancestor without a spend. The bond output stays where it is and keeps committing to its
-// ANCESTOR advertisement; its operator re-affirms it for the new network (an "ARNF" payload signed by the bond's key) and
-// then names its Bitcoin Arena terms - endpoint, hosted games - in an advertisement update ("ARNA", signed by the same key).
-// The census reads it that way (reaffirm.js, advert-update.js). The door a PLAYER walks through read only the first half:
-// a bond that commits to an Arena advertisement. So no seat with a carried bond could be reached.
-//
-// This is the second half, from raw bytes only, as `acceptAdvert` is: the bond, its re-affirmation and its update, each
-// proved into a header of the chain the client agreed, read out of their own outputs and witnesses. Nothing here checks a
-// signature (this package carries no crypto): the answer names the update's signature over its id, as `acceptAdvert`
-// names an advertisement's, and lists the two more a client must verify - the ancestor body's and the re-affirmation's -
-// all three by the bond's node key. `arena-client` refuses the session unless every one verifies.
-
-
-
-
-
-
-
-
-// the networks with an ancestor, by the marker names the protocol uses, and the id a re-affirmation names for each
-const ANCESTOR_NETWORK_IDS = Object.freeze({ testnet: NETWORK_ID_TESTNET4, regtest: NETWORK_ID_REGTEST });
-const sameBytesAE = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-
-function parsedAE(proof, what) {
-  if (!proof || !(proof.transaction instanceof Uint8Array)) return { why: `no ${what} was given` };
-  try { return { tx: parseTransaction(proof.transaction) }; } catch (e) { return { why: `the ${what} is not a transaction: ${e.message}` }; }
-}
-const headerOfAE = (chain, txid, proof) => chain.find((h) => provesTransaction(h, txid, proof.branch || [], proof.position | 0)) || null;
-
-/**
- * `chain`: the agreed headers; the bond as `{ transaction, branch, position }`, and `update` and `reaffirm` in the same
- * shape. Answers { ok, endpoint, nodePubkey, signature, advertId, advert, txid, bondVout, header, checks: [{ what,
- * signature, message, key }] } or { ok: false, why }.
- */
-function acceptAncestorEndpoint({ chain, transaction, branch, position, update, reaffirm }) {
-  if (!Array.isArray(chain) || !chain.length) return { ok: false, why: 'no chain to prove the bond into' };
-  const b = parsedAE({ transaction }, 'bond');
-  if (!b.tx) return { ok: false, why: b.why };
-  const header = headerOfAE(chain, b.tx.txid, { branch, position });
-  if (!header) return { ok: false, why: 'the bond is not in any block of that chain' };
-  const network = Object.keys(ANCESTOR_NETWORK_IDS).find((n) => paysMarkerProgram(b.tx, ancestorMarker(n)));
-  if (!network) return { ok: false, why: 'the bond output commits to a different advertisement, and it is no carried ancestor bond either' };
-
-  // 1. THE ANCESTOR BODY THE BOND COMMITS TO: who the node is, and which output is its bond
-  const commitments = commitmentsOf(b.tx).filter((c) => c.length === 32);
-  let body = null;
-  for (const item of witnessRunsOf(b.tx)) {
-    try {
-      const s = splitSignedAdvert(item);
-      if (commitments.some((c) => sameBytesAE(c, ancestorAdvertId(s.body)))) { body = { ...s, advert: decodeAncestorAdvert(s.body) }; break; }
-    } catch { /* not a signed body */ }
-  }
-  if (!body) return { ok: false, why: 'the ancestor bond carries no advertisement its output commits to' };
-  const seen = recognizeBond(b.tx, body.advert.bondVout, body.advert, { network, ancestor: true });
-  if (!seen.ok) return { ok: false, why: seen.why };
-  const nodePubkey = body.advert.nodePubkey;
-  const bondVout = body.advert.bondVout;
-
-  // 2. ITS RE-AFFIRMATION FOR THIS NETWORK: without one an ancestor bond does not count here
-  const r = parsedAE(reaffirm, 're-affirmation');
-  if (!r.tx) return { ok: false, why: `an ancestor bond counts only re-affirmed: ${r.why}` };
-  if (!headerOfAE(chain, r.tx.txid, reaffirm)) return { ok: false, why: 'the re-affirmation is not in any block of that chain' };
-  if (!paysBondMarker(r.tx, network)) return { ok: false, why: 'a re-affirmation pays the bond marker, and that transaction does not' };
-  const prefix = ANCESTOR_NETWORK_IDS[network].subarray(0, 8);
-  const payload = commitmentsOf(r.tx).map(readReaffirmationPayload).find((p) => p && sameBytesAE(p.networkPrefix, prefix));
-  if (!payload) return { ok: false, why: 'that transaction re-affirms nothing for this network' };
-
-  // 3. ITS ADVERTISEMENT UPDATE: the endpoint and the hosted games, for this bond, by this bond's key
-  const u = parsedAE(update, 'advertisement update');
-  if (!u.tx) return { ok: false, why: `an ancestor bond names its endpoint in an update: ${u.why}` };
-  if (!headerOfAE(chain, u.tx.txid, update)) return { ok: false, why: 'the advertisement update is not in any block of that chain' };
-  const read = readAdvertUpdate(u.tx, { network });
-  if (!read.ok) return { ok: false, why: read.why };
-  if (!sameBytesAE(read.bondTxid, b.tx.txid) || read.bondVout !== bondVout) return { ok: false, why: 'the update names another bond' };
-  if (!sameBytesAE(read.nodePubkey, nodePubkey)) return { ok: false, why: 'the update is by another key than the bond\'s' };
-
-  return {
-    ok: true, endpoint: read.advert.endpoint, nodePubkey, signature: read.signature, advertId: read.advertId, advert: read.advert,
-    txid: b.tx.txid, bondVout, bondSats: seen.valueSats, header,
-    checks: [
-      { what: 'the ancestor advertisement the bond commits to', signature: body.signature, message: ancestorAdvertId(body.body), key: nodePubkey },
-      { what: 'the re-affirmation', signature: payload.signature,
-        message: reaffirmationMessage({ networkId: ANCESTOR_NETWORK_IDS[network], bondTxid: b.tx.txid, bondVout }), key: nodePubkey },
-    ],
-  };
-}
-
-// ---- arena-protocol/src/committee-seed.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE COMMITTEE SEED, ALONE IN ITS MODULE (2026-10-04): the round's shared world (seed.js) is H(committee_seed ||
-// "world") (§5A.5), so seed.js needs this one formula - and beacon.js, which also reads the chain and the genesis, is not a
-// module the page's bundle may carry. Both import it from here; there is one copy.
-
-
-
-const catSeedParts = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
-const isSeedPart32 = (b) => b instanceof Uint8Array && b.length === 32;
-
-/**
- * THE SEED, EXACTLY AS 5A.5 WRITES IT.
- *
- * Four 32-byte inputs in that order and nothing else. The order is not a
- * detail: two nodes concatenating differently would select different
- * committees from identical facts, which is the one thing a committee cannot
- * survive.
- */
-function committeeSeedFrom({
-  censusRootGameVerify, censusRootSettlement, roundId, roundRandomness,
-}) {
-  for (const [name, value] of [
-    ['the game/verify census root', censusRootGameVerify],
-    ['the settlement census root', censusRootSettlement],
-    ['the round id', roundId],
-    ['the round randomness', roundRandomness],
-  ]) if (!isSeedPart32(value)) throw new TypeError(`${name} is not 32 bytes`);
-
-  return taggedHash(TAG.committeeSeed,
-    catSeedParts(censusRootGameVerify, censusRootSettlement, roundId, roundRandomness));
-}
-
-
-// ---- arena-protocol/src/beacon.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE COMMITTEE SEED, AND WHY IT CANNOT BE A NUMBER THE ROUND'S CREATOR KNOWS.
-//
-// Section 5A.5:
-//
-//     committee_seed = H(census_root_game_verify || census_root_settlement
-//                        || round_id || round_randomness)
-//
-// with the hard rule that `round_randomness` is "a public randomness beacon
-// value that DOES NOT EXIST YET when round_id is published. The Round Contract
-// commits to WHICH beacon round will be used, not to its value."
-//
-// THE ATTACK THIS CLOSES, in the spec's own words: in v4.4 "the creator chose
-// round_id while public_randomness was already known, so committee selection
-// was a pure function of a value the attacker controlled. Grinding round_ids
-// offline until both committees consisted of his own nodes was trivial and
-// undetectable - 5A.11's 'committee cannot be overwritten' check passed,
-// because nothing was overwritten."
-//
-// So the ordering is the security property, not the hashing. Two nodes given
-// the same published value must reach the same signer node list, and a value the
-// creator could have known when they chose their round must not be usable at
-// all. The first is arithmetic; the second is evidence, and evidence is what
-// this file asks the caller for and refuses to assume.
-
-
-
-
-
-const cat_beacon = (...parts) => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-};
-
-const is32_beacon = (b) => b instanceof Uint8Array && b.length === 32;
-
-// committeeSeedFrom lives in committee-seed.js (one copy; seed.js needs it for the round's world)
-
-/**
- * WAS THIS VALUE UNKNOWABLE WHEN THE ROUND WAS MADE?
- *
- * A beacon is only worth anything if it came AFTER the round it seeds, and a
- * hash on its own carries no date - so the caller brings the height it was
- * published at, and the contract is asked what it already knew.
- *
- * WHAT THE CONTRACT CAN PROVE TODAY, and it is less than the whole rule: it
- * commits to `census_height`, so a beacon at or below that height is one whose
- * chain state the creator demonstrably had in hand - refused. Above it, this
- * check cannot yet say whether the creator had already seen the block, because
- * the contract carries no publication height and no `committee_time`: 5A.5
- * ties the beacon to `committee_time`, and that field does not exist here.
- * Until it does, this refuses what it can prove and says so rather than
- * implying a guarantee it cannot make.
- *
- * It is deliberately not a default: a caller with no height gets a refusal,
- * because "I do not know when this was published" and "it was published late
- * enough" must never be the same answer.
- */
-function beaconIsAfterRound(contract, { height, timeMs } = {}) {
-  // WHICH BEACON, AND WHEN: both are the contract's now, and 5A.5 ties the
-  // randomness to `committee_time` rather than to anything about the census.
-  // Before this the check measured the beacon against `census_height` and said
-  // so - what it could prove, not what the rule asks - because the field did
-  // not exist. It does now.
-  if (!contract || typeof contract.committeeTimeMs !== 'bigint')
-    return { ok: false, why: 'that round names no committee time, so nothing says when its beacon is due' };
-  if (typeof contract.randomnessRule !== 'string' || !contract.randomnessRule)
-    return { ok: false, why: 'that round names no randomness rule, so nothing says which beacon seeds it' };
-
-  const network = contract.networkId ? networkOf(contract.networkId) : null;
-  if (network === null)
-    return { ok: false, why: 'that round names a network this build has no genesis for' };
-  const source = genesisFor(network).randomnessSource;
-  if (contract.randomnessRule !== source)
-    return {
-      ok: false,
-      why: `that round names randomness rule "${contract.randomnessRule}" where ${network} was `
-        + `born reading "${source}"`,
-    };
-
-  // AND A FALLBACK IS THE SAME BEACON OR IT IS NOTHING.
-  //
-  // Spec v4.6.2 has no fallback beacon: §6 dropped `randomness_fallback`, and
-  // 5A.5's beacon is the first Bitcoin block after committee_time. On a network
-  // born reading `bitcoin-block-hash` that IS the rule - there is nothing else
-  // a fallback could name - so the only honest values are absent, empty, or
-  // the born rule itself. Anything else is a
-  // SECOND randomness source, and a second source is a second committee: a
-  // creator who could fall back to a beacon of their own choosing would pick
-  // the one that signer nodes their nodes, which is 5A.5's whole attack with an extra
-  // step.
-  //
-  // The field does not encode, so a foreign fallback cannot arrive over the
-  // wire at all - `decodeRoundContract` produces none. This refuses one on a
-  // contract OBJECT, which is the only place it could still appear.
-  const fallback = contract.randomnessFallback;
-  if (fallback !== undefined && fallback !== null && fallback !== ''
-      && fallback !== source)
-    return {
-      ok: false,
-      why: `that round names randomness fallback "${fallback}" where ${network} was born `
-        + `reading "${source}" - a fallback is the same beacon or it is nothing`,
-    };
-
-  // A BEACON WITH NO TIME IS NOT A LATE BEACON. "I do not know when this was
-  // published" and "it was published after committee_time" must never be the
-  // same answer, so a caller with no timestamp gets a refusal.
-  if (typeof timeMs !== 'bigint')
-    return { ok: false, why: 'that randomness names no time, so nothing says it came after committee_time' };
-  if (timeMs <= contract.committeeTimeMs)
-    return {
-      ok: false,
-      why: `that randomness is from ${timeMs}, at or before this round's committee time `
-        + `${contract.committeeTimeMs} - the creator could have held it when the round was made`,
-    };
-
-  return { ok: true, height, timeMs, provenAfter: contract.committeeTimeMs };
-}
-
-function committeeSeedFromBeacon(contract, { roundId, randomness, height, timeMs }) {
-  const later = beaconIsAfterRound(contract, { height, timeMs });
-  if (!later.ok) return later;
-  if (!is32_beacon(contract.censusRoot))
-    return { ok: false, why: 'that round names no census root' };
-
-  // ONE ROOT WHERE THE SPEC NAMES TWO. 5A.5 hashes the game/verify root and
-  // the settlement root; this contract carries a single `censusRoot`, so both
-  // positions are filled from it and the seed is honest about that rather than
-  // silently hashing 32 fewer bytes. Two roots is a contract field and belongs
-  // with the letter that adds one.
-  try {
-    return {
-      ok: true,
-      seed: committeeSeedFrom({
-        censusRootGameVerify: contract.censusRoot,
-        censusRootSettlement: contract.censusRoot,
-        roundId,
-        roundRandomness: randomness,
-      }),
-      height,
-      timeMs,
-      rootsAreOne: true,
-    };
-  } catch (err) { return { ok: false, why: err.message }; }
-}
-
-/**
- * BIP-113's span: a block's time is the median of ELEVEN, itself included.
- *
- * Bitcoin Core's `CBlockIndex::GetMedianTimePast` walks back eleven entries
- * starting at the block itself, so the median covers heights N-10..N. Written
- * out rather than guessed, because eleven-with-itself and eleven-before-it are
- * different numbers on the same chain.
- */
-const MEDIAN_TIME_SPAN = 11;
-
-/**
- * The median time past at `at`, in seconds, from headers in height order.
- *
- * `headers[0]` is `firstHeight`. Answers null when the view does not reach
- * back far enough - "I cannot compute it here" and "it is early" must never
- * be the same answer.
- */
-function medianTimePast(headers, firstHeight, at) {
-  const last = at - firstHeight;
-  const first = last - MEDIAN_TIME_SPAN + 1;
-  if (first < 0 || last >= headers.length) return null;
-  const times = [];
-  for (let i = first; i <= last; i++) times.push(blockTimeOf(headers[i]));
-  times.sort((a, b) => a - b);
-  return times[(MEDIAN_TIME_SPAN - 1) >> 1];
-}
-
-/**
- * WHICH BLOCK SEEDS THIS ROUND'S COMMITTEE, from the chain and nothing else.
- *
- * 5A.5 (spec v4.6.2) names a beacon by TIME - the first Bitcoin block whose
- * median-time-past is after committee_time - so that every node lands on the
- * same value without anybody naming it (`genesis.randomnessSource` is
- * `bitcoin-block-hash`). round_randomness is hash(beacon_block) itself - the
- * double SHA-256 of its 80-byte header in internal order, `blockHashOf` below -
- * and the callers seed with that block hash and nothing else (§5A.5 and §12,
- * RULED 2026-09-24: no height term; BIP34 already commits the height, and both
- * uses re-hash it under their own tag). The height only chooses and checks the
- * block. But a source is not a selection: two honest nodes
- * polling at different moments would take different tips, derive different
- * seeds and signer node different committees. This is the missing half.
- *
- * THE HEIGHT IS DERIVED, NEVER NAMED. It is not on the contract, not on the
- * entry and not an argument: an author who names the height picks the block,
- * and picking the block is grinding the committee, which is the whole attack
- * 5A.5 exists to close. What the contract commits to is `committee_time` and
- * the source, and that is the commitment.
- *
- * THE FIRST BLOCK WHOSE MEDIAN TIME PAST IS AFTER `committee_time`. Not the
- * tip, which moves; not the header's own nTime, which a miner may write two
- * hours ahead and which need not increase. STRICTLY after, and that is a
- * correction to the instruction rather than a liberty: `beaconIsAfterRound`
- * already refuses a beacon AT committee_time - the creator could have held it
- * when the round was made - so selecting a block at that instant would hand
- * the validator a block it must reject. Selection and validation agree, and
- * the stricter of the two wins.
- *
- * AND DEEP ENOUGH, by the round's own `censusConfirmations` rather than a
- * second knob. A hash one block deep can be reorged out, and a reorg that
- * changes the seed changes who sits. Too shallow is refused - not assigned on,
- * not closed on, not invented around.
- */
-function beaconFromChain(contract, view) {
-  if (!contract || typeof contract.committeeTimeMs !== 'bigint')
-    return { ok: false, why: 'that round names no committee time, so nothing says which block seeds it' };
-  if (!Number.isInteger(contract.censusConfirmations) || contract.censusConfirmations < 1)
-    return { ok: false, why: 'that round names no confirmation depth, so nothing says when a beacon is settled' };
-
-  // HEADERS, WHICH IS WHAT A PROVIDER SERVES. 25.1's sources hand 80-byte
-  // headers back to back and `agreedChain` weighs those; a beacon needs a
-  // hash and a time and neither is in a transaction, so asking for whole
-  // blocks here would demand of a provider something the protocol never asks
-  // it for. Mined and linked are still checked, by the same function the
-  // work comparison uses.
-  if (!view || !Array.isArray(view.headers) || !view.headers.length)
-    return { ok: false, why: 'a chain view is at least one header' };
-  if (!Number.isInteger(view.firstHeight))
-    return { ok: false, why: 'a chain view says which height it starts at' };
-  const chain = chainWork(view.headers);
-  if (!chain.ok)
-    return { ok: false, why: `this view is not a chain: ${chain.why}` };
-
-  const headers = view.headers;
-  const firstHeight = view.firstHeight;
-  const tipHeight = firstHeight + headers.length - 1;
-  const after = contract.committeeTimeMs;
-  let chosen = null;
-  for (let h = firstHeight; h <= tipHeight; h++) {
-    const mtp = medianTimePast(headers, firstHeight, h);
-    if (mtp === null) continue;                  // no median here yet
-    if (BigInt(mtp) * 1000n > after) { chosen = { height: h, mtp }; break; }
-  }
-
-  if (chosen === null) {
-    const reach = medianTimePast(headers, firstHeight, tipHeight);
-    return {
-      ok: false,
-      why: reach === null
-        ? `this view is ${headers.length} blocks and a median time past is taken over `
-          + `${MEDIAN_TIME_SPAN}, so it says nothing about when any of them was`
-        : `no block in this view is after this round's committee time ${after}: the `
-          + `last one's median time past is ${BigInt(reach) * 1000n}`,
-    };
-  }
-
-  // AND THE VIEW HAS TO REACH BACK FAR ENOUGH TO KNOW IT IS THE FIRST.
-  //
-  // Found by running this on a real regtest, not by reading it: the answer was
-  // window-dependent. A node reading 64 headers to the tip named block 69; a
-  // node whose view began at 103 named block 112 - of the same chain, for the
-  // same round. "The first block in THIS VIEW after committee_time" is not
-  // "the first block after committee_time" unless the view starts before that
-  // instant, and two honest nodes with different windows would have joined
-  // different committees, which is the whole property this rule exists for.
-  //
-  // So: if the EARLIEST median this view can compute is already after
-  // committee_time, the view may be starting too late to see the real first
-  // block, and it says so instead of answering. A view that reaches back
-  // before the instant can answer, and every such view answers the same.
-  const earliest = medianTimePast(headers, firstHeight, firstHeight + MEDIAN_TIME_SPAN - 1);
-  if (earliest !== null && BigInt(earliest) * 1000n > after)
-    return {
-      ok: false,
-      why: `this view begins at height ${firstHeight} and its earliest median time is `
-        + `${BigInt(earliest) * 1000n}, already after this round's committee time ${after}: `
-        + 'it cannot say which block is the FIRST one, only which is the first it holds',
-    };
-
-  const depth = tipHeight - chosen.height + 1;
-  if (depth < contract.censusConfirmations)
-    return {
-      ok: false,
-      why: `the block that seeds this round is ${depth} deep and this round asks for `
-        + `${contract.censusConfirmations}: a hash that shallow can be reorged out, and a `
-        + 'reorg that changes the seed changes who sits',
-    };
-
-  return {
-    ok: true,
-    height: chosen.height,
-    hash: blockHashOf(headers[chosen.height - firstHeight]),
-    timeMs: BigInt(chosen.mtp) * 1000n,
-    depth,
-  };
-}
-
-/**
- * IS THE BEACON SOMEBODY HANDED ME THE ONE THIS CHAIN NAMES?
- *
- * `beaconFromChain` derives the answer; this refuses a different one. They are
- * two directions of the same rule and both are needed, because a node does not
- * always derive its own: `roster.js` and `verify.js` take a beacon from their
- * caller, and `beaconIsAfterRound` only asks whether it came AFTER
- * committee_time. Late is not the same as right. A block six hours past
- * committee_time is late, and if it is not the FIRST such block then whoever
- * chose it chose the seed, which is the grinding this letter closes with one
- * extra step.
- *
- * So: same height, same hash, same time, or a refusal that names both.
- */
-function beaconIsTheChains(contract, beacon, view) {
-  const named = beaconFromChain(contract, view);
-  if (!named.ok) return named;
-  if (!beacon || typeof beacon !== 'object')
-    return { ok: false, why: 'no beacon was offered to check against the chain' };
-
-  if (beacon.height !== named.height)
-    return {
-      ok: false,
-      why: `that beacon is block ${beacon.height} where this chain names ${named.height} `
-        + `as the first after committee time ${contract.committeeTimeMs}: a later block is `
-        + 'a block somebody chose',
-    };
-  if (!(beacon.hash instanceof Uint8Array) || toHex(beacon.hash) !== toHex(named.hash))
-    return {
-      ok: false,
-      why: `that beacon carries a hash block ${named.height} does not have`,
-    };
-  if (beacon.timeMs !== named.timeMs)
-    return {
-      ok: false,
-      why: `that beacon says it was published at ${beacon.timeMs} where block `
-        + `${named.height}'s median time past is ${named.timeMs}`,
-    };
-  return { ok: true, height: named.height, hash: named.hash, timeMs: named.timeMs, depth: named.depth };
-}
-
-// ---- arena-protocol/src/client-committee.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE CLIENT BUILDS THE COMMITTEE ITSELF (spec 5A.6: "a client MUST NOT take a census, a committee or an
-// endpoint on the word of any API"). Until this the page asked every node GET /committee and took the set when they
-// agreed - so a set of colluding seats could name any committee and be dealt a player's stake.
-//
-// Here the client derives it from what it checks itself:
-//   HEADERS   the chain it agreed from independent providers (directory.js agreedChain), from a compiled-in anchor;
-//   CENSUS    every entry of the round's census as EVIDENCE a seat hands over (GET /census): its bond transaction proven
-//             into one of those headers, the advertisement it commits to, the output rebuilt as the bond from the
-//             network's arbitration set and a curve, its maturity, its floor - and, for a carried bond, its
-//             re-affirmation and update, proved and signed by the bond's key. The verified set must hash to the round's
-//             own census_root (censusRootOf, the seat's own function): an entry left out, added or altered is another
-//             root, and the round is refused. Spentness at census_height is in that root.
-//   BEACON    the first block whose median time is past committee_time, deep enough - off the same headers
-//             (beaconFromChain), its hash the randomness (committeeSeedFromBeacon);
-//   SORTITION selectCommittee over the verified entries, the function a seat's Roster.committeeFor runs.
-// This package carries no curve and no signature scheme: `bond` brings the curve operations, `verify` BIP-340.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-const sameCC = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
-const bytesOfCC = (v) => (v instanceof Uint8Array ? v : typeof v === 'string' ? fromHex(v) : null);
-// A BRANCH IS A LIST OR THE PROOF DOES NOT READ (kanban #2160, #2228, #2301): `(p.branch || []).map` threw a TypeError for a string branch
-const proofOf = (p) => {
-  if (!p) return null;
-  if (p.branch !== undefined && p.branch !== null && !Array.isArray(p.branch)) throw new Error('its branch is not a list');
-  return { transaction: bytesOfCC(p.transaction), branch: (p.branch || []).map(bytesOfCC), position: p.position | 0 };
-};
-
-// THE HEADERS BY THEIR MERKLE ROOT, once per header set: a proof's root is computed once and looked up, instead of
-// re-deriving it against each of ~2,000 headers (measured on testnet4: 280 ms an entry, 2 s a census, before this)
-const ROOTS = new WeakMap();
-function rootsOf(headers) {
-  let m = ROOTS.get(headers);
-  if (!m) { m = new Map(); headers.forEach((h, i) => m.set(toHex(h.subarray(36, 68)), i)); ROOTS.set(headers, m); }
-  return m;
-}
-
-/** The height of the agreed header that proves `txid` with this branch, or null. */
-function provenAt(headers, firstHeight, txid, proof) {
-  let root;
-  try { root = merkleRootFromProof(txid, proof.branch, proof.position); } catch { return null; }
-  const i = rootsOf(headers).get(toHex(root));
-  return i === undefined || !provesTransaction(headers[i], txid, proof.branch, proof.position) ? null : firstHeight + i;
-}
-
-/** The Arena advertisement a bond transaction commits to, with its signature. */
-function committedSigned(tx) {
-  const commitments = commitmentsOf(tx).filter((c) => c.length === 32);
-  for (const item of witnessRunsOf(tx)) {
-    try {
-      const { body, signature } = splitSignedAdvert(item);
-      const advert = decodeAdvert(body);
-      const id = advertId(advert);
-      if (commitments.some((c) => sameCC(c, id))) return { advert, signature, id };
-    } catch { /* not a signed body */ }
-  }
-  return null;
-}
-
-/**
- * ONE CENSUS ENTRY FROM ITS EVIDENCE, as RESOLVE and the update/re-affirmation steps of deriveCensus make it - or why not.
- * `item` is { transaction, branch, position, update?, reaffirm? } (hex or bytes), each proved into `headers`.
- */
-// EVIDENCE THAT DOES NOT READ IS A REFUSED ENTRY, NEVER A THROW (kanban #2160, #2228, #2301): one seat's entry with odd-length hex or a branch
-// that is not a list threw out of censusFromEvidence and clientCommittee, so the client never asked the honest seats and named nobody
-function entryFromEvidence(item, opts) {
-  try { return readEntryFromEvidence(item, opts); }
-  catch (e) { return { ok: false, why: `the evidence does not read: ${e && e.message ? e.message : String(e)}` }; }
-}
-function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, verify }) {
-  const network = networkOf(contract.networkId);
-  if (!network) return { ok: false, why: 'that round names a network this client has no genesis for' };
-  const b = proofOf(item);
-  if (!b || !b.transaction) return { ok: false, why: 'no bond transaction' };
-  let tx; try { tx = parseTransaction(b.transaction); } catch (e) { return { ok: false, why: `the bond is not a transaction: ${e.message}` }; }
-  const height = provenAt(headers, firstHeight, tx.txid, b);
-  if (height === null) return { ok: false, why: `bond ${toHex([...tx.txid].reverse()).slice(0, 16)} is not in any block of the agreed headers` };
-  const sig = (s, m, k) => { try { return verify(s, m, k) === true; } catch { return false; } };
-
-  let advert, id, ancestor = false, vout, bondSats, ownSignature = null;
-  const r = proofOf(item.reaffirm);
-  if (r && r.transaction) {
-    // A CARRIED BOND (spec 0A.9): its ancestor body, its re-affirmation and its update, proved and signed by the bond's key
-    // the three headers its proofs name, found by root - acceptAncestorEndpoint proves each into the chain it is handed
-    const named = [height, (() => { try { return provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r); } catch { return null; } })(),
-      (() => { const u0 = proofOf(item.update); try { return u0 && u0.transaction ? provenAt(headers, firstHeight, parseTransaction(u0.transaction).txid, u0) : null; } catch { return null; } })()]
-      .filter((h) => h !== null).map((h) => headers[h - firstHeight]);
-    const carried = acceptAncestorEndpoint({ chain: named, transaction: b.transaction, branch: b.branch, position: b.position,
-      update: proofOf(item.update), reaffirm: r });
-    if (!carried.ok) return { ok: false, why: carried.why };
-    // the re-affirmation's signature, as the seat's census checks it (reaffirmedBonds); the update's below
-    for (const c of carried.checks.filter((x) => /re-affirmation/.test(x.what)))
-      if (!sig(c.signature, c.message, c.key)) return { ok: false, why: `${c.what} is not signed by the bond's key` };
-    const rHeight = provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r);
-    if (rHeight === null || rHeight < height || rHeight > contract.censusHeight)
-      return { ok: false, why: 'its re-affirmation is not between the bond and the census height' };
-    ancestor = true; vout = carried.bondVout;
-    // the bond's own body, for its key and the resolve filters (the ancestor's layout)
-    let body = null;
-    for (const w of witnessRunsOf(tx)) { try { body = decodeAncestorAdvert(splitSignedAdvert(w).body); if (body.nodePubkey && sameCC(body.nodePubkey, carried.nodePubkey)) break; body = null; } catch { body = null; } }
-    if (!body) return { ok: false, why: 'the carried bond\'s ancestor body does not read' };
-    advert = body; id = new Uint8Array(32).fill(1);         // the ancestor's id is not a leaf field; it only marks "resolved"
-  } else {
-    // THE ADVERTISEMENT THE OUTPUT COMMITS TO. Its own signature is not asked, as a seat's census does not ask it
-    // (BOND_UNCHECKED): the output key is rebuilt from the node key it names, so the body is bound to the money anyway.
-    const c = committedSigned(tx);
-    if (!c) return { ok: false, why: 'the bond carries no advertisement its output commits to' };
-    advert = c.advert; id = c.id; vout = advert.bondVout; ownSignature = c.signature;
-  }
-  const seen = recognizeBond(tx, vout, advert, { network, bond, ...(ancestor ? { ancestor: true } : {}) });
-  if (!seen.ok) return { ok: false, why: seen.why };
-  bondSats = seen.valueSats;
-  const matures = maturityStands(advert, height, network, { txid: tx.txid, vout }, contract.censusHeight);   // #3669
-  if (!matures.ok) return { ok: false, why: matures.why };
-  // RESOLVE's filters, on the body the bond committed to
-  // FROM PROTOCOL 19 THE FLOOR IS THE NODE'S SUM (kanban #544), asked over the whole census below - as a seat's census asks it.
-  // Asked per output here, a node's 32,000 top-up was refused where every seat counted it, and no paid round could be joined (#543).
-  if (!sumsBonds(contract) && bondSats < contract.bondMinSats) return { ok: false, why: `that bond is ${bondSats} where this round's floor is ${contract.bondMinSats}` };
-  // ROLES AND VERSION OFF THE NEWEST ADVERTISEMENT (2026.0.2): a bond whose update announces this round's
-  // version counts - asked of its first advertisement, every node that announced version 2 by update was refused (the seats'
-  // census had the same order, fixed in e8f039d8). The update, when there is one, is asked below.
-  const updated = !!(proofOf(item.update) && proofOf(item.update).transaction);
-  // FROM PROTOCOL 19 THE NODE'S NEWEST BODY DECIDES (kanban #4285): asked after every output of the node is read (censusFromEvidence)
-  if (!sumsBonds(contract)) {
-    if (!updated && !(advert.roles || []).length) return { ok: false, why: 'that advertisement declares no role' };
-    if (!updated && !(advert.protocolVersions || []).includes(contract.protocolVersion)) return { ok: false, why: 'that advertisement does not speak this round\'s version' };
-  }
-  let entry = { txid: tx.txid, vout, pubkey: advert.nodePubkey, bondSats, height, roles: advert.roles, hostedGames: advert.hostedGames, advert, advertId: id,
-    ...(ancestor ? { ancestor: true } : {}) };
-  // kanban #4285: the own body as newestPerNode ranks it - its height, its timestamp, whether the node's key signed it
-  entry.own = { height, ts: typeof advert.timestamp === 'bigint' ? advert.timestamp : null, advert, advertId: id, roles: advert.roles, hostedGames: advert.hostedGames,
-    signed: !ancestor && ownSignature instanceof Uint8Array && sig(ownSignature, id, advert.nodePubkey) };
-
-  // ITS NEWEST UPDATE (§5A.2), when the seat says there is one: proved, for this bond, by this bond's key, at or below the
-  // census height. A seat handing an older one, or none, makes the root differ - so omission is caught there.
-  const u = proofOf(item.update);
-  if (u && u.transaction) {
-    const read = readAdvertUpdate(u.transaction, { network });
-    if (!read.ok) return { ok: false, why: read.why };
-    const uHeight = provenAt(headers, firstHeight, read.txid, u);
-    if (uHeight === null || uHeight < height || uHeight > contract.censusHeight) return { ok: false, why: 'its update is not between the bond and the census height' };
-    // FROM PROTOCOL 19 THE NODE'S NEWEST UPDATE DECIDES FOR EACH OF ITS OUTPUTS (kanban #544, census.js newestPerNode): a seat hands
-    // an output the update of another output of the same node - signed by this bond's key, so it is this node's (kanban #543)
-    if (!sumsBonds(contract) && (!sameCC(read.bondTxid, tx.txid) || read.bondVout !== vout)) return { ok: false, why: 'its update names another bond' };
-    if (!sameCC(read.nodePubkey, entry.pubkey) || !sig(read.signature, read.advertId, entry.pubkey)) return { ok: false, why: 'its update is not signed by the bond\'s key' };
-    const roles = read.advert.roles || [];
-    if (!sumsBonds(contract) && (!roles.length || !(read.advert.protocolVersions || []).includes(contract.protocolVersion)))
-      return { ok: false, why: 'its newest update declares no role or not this round\'s version' };
-    // each output keeps its own maturity and template (census.js ownMaturity)
-    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
-    entry = { ...entry, advert: advertNow, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames,
-      upd: { height: uHeight, pos: Number.isInteger(u.position) ? u.position : 0, txid: read.txid, ts: typeof read.advert.timestamp === 'bigint' ? read.advert.timestamp : null,
-        advert: read.advert, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames } };
-  }
-  return { ok: true, entry };
-}
-
-/**
- * THE ROUND'S CENSUS, CHECKED BY THE CLIENT: every evidence item an entry, and the set's root the round's census_root.
- * Answers { ok, entries, root } or { ok: false, why, refused: [{ i, why }] }.
- */
-/**
- * FROM PROTOCOL 19 THE NODE'S NEWEST ADVERTISEMENT, OVER ALL ITS OUTPUTS, DECIDES FOR EACH OF THEM (kanban #4285, audit #4138; census.js
- * newestPerNode, kanban #544): the seats let a node's newest body - an update, or another output's own newer body the node's key signed and
- * that is newer than every body of the node in an earlier block (#3142's freshOwn) - give every output of the node its roles, games and
- * version, each output keeping its own maturity. The client read each output on its own body, so a node that added a bond announcing a new
- * role set or protocol version made every client's root differ from the seats': no round of that census could be joined. Then the filters
- * the seats run after it: a role, this round's version, serving.
- */
-function newestBodyDecides(entries, contract) {
-  const hexOf = (x) => (x ? toHex(x) : '');
-  const nodeOf = (e) => `${hexOf(e.pubkey)}|${String((e.own && e.own.advert && e.own.advert.operatorId) || '')}`;
-  // freshness of each own body: strictly newer than every body of the node seen in an earlier block (own bodies and updates)
-  const bodies = [];
-  for (const e of entries) {
-    if (e.own) bodies.push({ node: nodeOf(e), height: e.own.height, ts: e.own.ts });
-    if (e.upd) bodies.push({ node: nodeOf(e), height: e.upd.height, ts: e.upd.ts });
-  }
-  const freshOf = (e) => {
-    if (!e.own || e.own.ts === null) return false;
-    return bodies.every((b) => b.node !== nodeOf(e) || b.height >= e.own.height || b.ts === null || e.own.ts > b.ts);
-  };
-  const best = new Map();
-  for (const e of entries) {
-    const c = e.upd ? { u: e.upd, height: e.upd.height, pos: e.upd.pos, tie: hexOf(e.upd.txid), signed: true }
-      : { own: e, height: e.height, pos: -1, tie: hexOf(e.txid), signed: !!(e.own && e.own.signed) && freshOf(e) };
-    const k = nodeOf(e), b = best.get(k);
-    if (b && c.signed !== b.signed) { if (c.signed) best.set(k, c); continue; }
-    if (!b || c.height > b.height || (c.height === b.height && (c.pos > b.pos || (c.pos === b.pos && c.tie > b.tie)))) best.set(k, c);
-  }
-  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);
-  const kept = [], out = [];
-  for (const raw of entries) {
-    let e = raw;
-    const d = best.get(nodeOf(e));
-    let body = e.upd ? { advert: e.upd.advert, roles: e.upd.roles } : { advert: e.own ? e.own.advert : e.advert, roles: e.roles };
-    if (d && d.u && d.u !== e.upd) {
-      e = { ...e, advert: ownMaturity(d.u.advert, e.own ? e.own.advert : e.advert), advertId: d.u.advertId, roles: d.u.roles, hostedGames: d.u.hostedGames };
-      body = { advert: d.u.advert, roles: d.u.roles };
-    } else if (d && d.own && d.own !== raw) {
-      e = { ...e, advert: ownMaturity(d.own.own.advert, e.own ? e.own.advert : e.advert), advertId: d.own.own.advertId, roles: d.own.own.roles, hostedGames: d.own.own.hostedGames };
-      body = { advert: d.own.own.advert, roles: d.own.own.roles };
-    }
-    const roles = body.roles || [], versions = (body.advert && body.advert.protocolVersions) || [];
-    if (!roles.length) { out.push({ i: -1, why: 'the advertisement that decides that output declares no role' }); continue; }
-    if (body.advert && body.advert.serving === false) { out.push({ i: -1, why: 'the advertisement that decides that output says serving = false' }); continue; }
-    if (!versions.includes(contract.protocolVersion)) { out.push({ i: -1, why: 'the advertisement that decides that output does not speak this round\'s version' }); continue; }
-    const { own: _o, upd: _u, ...clean } = e; void _o; void _u;
-    kept.push(clean);
-  }
-  return { kept, out };
-}
-
-function censusFromEvidence(evidence, { contract, headers, firstHeight, bond, verify }) {
-  if (!Array.isArray(evidence) || !evidence.length) return { ok: false, why: 'no census evidence to check' };
-  const entries = [], refused = [];
-  evidence.forEach((item, i) => {
-    const got = entryFromEvidence(item, { contract, headers, firstHeight, bond, verify });
-    if (got.ok) entries.push(got.entry); else refused.push({ i, why: got.why });
-  });
-  if (sumsBonds(contract)) {
-    const decided = newestBodyDecides(entries, contract);
-    entries.splice(0, entries.length, ...decided.kept);
-    refused.push(...decided.out);
-    const f = floorOnSums(entries, contract);
-    entries.splice(0, entries.length, ...f.kept);
-    refused.push(...f.out.map((e) => ({ i: -1, why: e.why })));
-  }
-  let census;
-  try { census = censusRootOf(entries, { censusHeight: contract.censusHeight, censusConfirmations: contract.censusConfirmations }); }
-  catch (e) { return { ok: false, why: `that census cannot be committed: ${e.message}`, refused }; }
-  if (!sameCC(census.root, contract.censusRoot))
-    return { ok: false, why: `the census the seats handed over hashes to ${toHex(census.root).slice(0, 16)}, and this round names `
-      + `${toHex(contract.censusRoot).slice(0, 16)}: an entry was left out, added or altered${refused.length ? ` (${refused.length} refused: ${refused[0].why})` : ''}`, refused };
-  return { ok: true, entries: census.entries, root: census.root, refused };
-}
-
-/**
- * THE COMMITTEE, FROM THE CLIENT'S OWN CHECKS: the census above, the beacon off the same headers, and the sortition a seat
- * runs. `roles`: which committees to draw. Answers { ok, committees: { role: [pubkeys] }, beacon, census } or { ok: false, why }.
- */
-function committeeFromChain({ contract, roundId, headers, firstHeight, evidence, bond, verify, roles = ['game', 'settlement'], census: checked = null }) {
-  // `census`: one this client already checked for this round's census_root (every round of a series shares it)
-  const census = checked && sameCC(checked.root, contract.censusRoot) ? { ok: true, ...checked }
-    : censusFromEvidence(evidence, { contract, headers, firstHeight, bond, verify });
-  if (!census.ok) return census;
-  const beacon = beaconFromChain(contract, { headers, firstHeight });
-  if (!beacon.ok) return { ok: false, why: `no beacon: ${beacon.why}` };
-  // A TABLE'S ROUNDS DRAW ON THE TABLE'S FIRST ROUND (pick (c), known-game.js tableAnchorOf), as the seats do
-  const anchor = tableAnchorOf(contract);
-  const seeded = committeeSeedFromBeacon(contract, { roundId: anchor ? anchor.anchorId : roundId, randomness: beacon.hash, height: beacon.height, timeMs: beacon.timeMs });
-  if (!seeded.ok) return { ok: false, why: seeded.why };
-  const committees = {};
-  // THE DRAW (§5A.7 reserve seats): more than the seats, in score order - a seating certificate is checked
-  // against it, and the committee is who that certificate seats; before one, the draw's first slots
-  const drawn = {};
-  for (const role of roles) {
-    try { drawn[role] = drawCommittee({ entries: census.entries, contract, role, committeeSeed: seeded.seed }).map((e) => e.pubkey); }
-    catch (e) { return { ok: false, why: `the ${role} committee cannot be drawn: ${e.message}` }; }
-    committees[role] = drawn[role].slice(0, slotsForRole(contract, role));
-  }
-  // AND ITS DRAWN ATTESTORS (kanban #630): the 7 a drawn game's outcome is checked against - null where the census cannot hold the draw
-  let attestors = null;
-  try { attestors = drawAttestors({ entries: census.entries, contract, committeeSeed: seeded.seed }).map((e) => e.pubkey); } catch { attestors = null; }
-  return { ok: true, committees, drawn, attestors, beacon: { height: beacon.height, hash: beacon.hash }, census: { root: census.root, entries: census.entries.length },
-    checkedCensus: { root: census.root, entries: census.entries } };
-}
-
-// ---- arena-client/src/explorer-check.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A SECOND, INDEPENDENT VIEW OF THE CHAIN (§5A.4, §25.1): "paying rounds need headers from >= 2 independent sources". By
-// default both of a page's header sources are the round's own nodes (join.js) - two parties, but both of the network being checked.
-// An Esplora-style block explorer (mempool.space and its kind: GET /block-height/<h> -> the block hash) is a party outside it. It serves
-// no header blob, so it is asked as a SPOT CHECK: the block the agreed chain has at a height - the census height, the tip - must be the
-// block the explorer names there. A mismatch refuses the round by name; an explorer that cannot be reached is said, not taken as agreement.
-
-
-/** The display hash (big-endian hex, as explorers write it) of a block hash in internal byte order. */
-const displayHash = (internal) => toHex(Uint8Array.from(internal).reverse());
-
-/**
- * Does the explorer at `base` name the same block at each of `points` [{ height, hash (internal bytes) }]? Answers { ok, checked,
- * why } - ok false with `mismatch` when it names another block, with `unreachable` when it could not be asked.
- */
-async function explorerAgrees({ base, points, fetcher = fetch, timeoutMs = 8000 } = {}) {
-  if (!base) return { ok: false, unreachable: true, checked: 0, why: 'no explorer is configured' };
-  let checked = 0;
-  for (const p of points || []) {
-    const want = displayHash(p.hash);
-    let said;
-    try {
-      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
-      const r = await fetcher(`${String(base).replace(/\/+$/, '')}/block-height/${p.height}`, ctl ? { signal: ctl.signal } : {});
-      if (timer) clearTimeout(timer);
-      if (!r.ok) return { ok: false, unreachable: true, checked, why: `the explorer answered ${r.status} for block ${p.height}` };
-      said = String(await r.text()).trim().toLowerCase();
-    } catch (e) { return { ok: false, unreachable: true, checked, why: `the explorer could not be asked for block ${p.height}: ${e.message}` }; }
-    if (said !== want) return { ok: false, mismatch: true, checked, why: `the explorer names block ${said.slice(0, 16)}… at height ${p.height} and the nodes' chain ${want.slice(0, 16)}…: not one chain, the round is refused` };
-    checked++;
-  }
-  return { ok: true, checked, why: `the explorer names the same block at ${checked} height${checked === 1 ? '' : 's'}` };
-}
-
-// ---- arena-client/src/bond.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE BOND, IN A BLOCK THAT WAS ACTUALLY MINED.
-//
-// Section 25.1 gives a browser three lines of work: headers from several
-// independent sources with most work winning, "bond transaction plus a merkle
-// proof, from any chain API", and then "verify: proof against header,
-// H(advertisement) against the bond output's commitment".
-//
-// The first line is `headers.js` and it needs AGREEMENT, because the weight of
-// a chain means nothing except in comparison. This line does not, and the
-// difference is worth saying out loud rather than copying the pattern: a bond
-// proof carries its own proof. It rebuilds a merkle root that a mined header
-// already commits to, so a provider cannot forge one at any price - the only
-// lie available is to withhold it, and withholding is answered by asking the
-// next provider, not by taking a vote.
-//
-// SO ONE PROVIDER IS ENOUGH HERE, and two are needed there, and neither is a
-// preference.
-
-
-
-
-/**
- * Does this proof land in a block of this chain?
- *
- * The chain is re-checked here rather than taken on the caller's word - it is
- * one pass over headers that are already in hand, and it is the difference
- * between "a block" and "80 bytes somebody handed me". Every header in a chain
- * that passes has met the target it claims, so a fabricated header carrying a
- * merkle root of the attacker's choosing cannot be the block a bond is proven
- * into: the chain holding it is not a chain.
- *
- * The txid is computed from the transaction, never accepted beside it, for the
- * same reason it is computed in `acceptAdvert`.
- */
-function provenBond({ chain, transaction, branch, position }) {
-  const linked = chainWork(chain || []);
-  if (!linked.ok)
-    return { ok: false, why: `that is not a mined chain: ${linked.why}` };
-
-  let tx;
-  try { tx = parseTransaction(transaction); }
-  catch (e) { return { ok: false, why: `that is not a transaction: ${e.message}` }; }
-
-  for (const header of chain) {
-    if (!provesTransaction(header, tx.txid, branch, position)) continue;
-    return {
-      ok: true,
-      txid: tx.txid,
-      transaction,
-      branch,
-      position,
-      header,
-      blockHash: blockHashOf(header),
-    };
-  }
-  return {
-    ok: false,
-    why: `the transaction ${toHex(tx.txid.slice().reverse())} is not proven `
-      + 'into any block of that chain',
-  };
-}
-
-/**
- * Ask providers for a bond until one of them proves it.
- *
- * IN ORDER, AND THE FIRST PROOF WINS, which is not laziness: a proof is not an
- * opinion, so there is nothing for a second provider to add except the same
- * bytes. What a second provider is for is the case where the first says
- * nothing - "omission is answered by asking a second one" - and that is why
- * every refusal is kept and handed back rather than swallowed.
- *
- * A provider is a function, like a header provider is, and for the same
- * reason: the shape a chain API puts a merkle proof in is nobody's standard,
- * and writing one API's field names into the client would be adopting a second
- * protocol without saying so.
- */
-async function askForBond(providers, { chain, ask, timeoutMs = 10000 } = {}) {
-  const refused = [];
-  for (let at = 0; at < (providers || []).length; at++) {
-    let timer;
-    try {
-      const stop = new AbortController();
-      const offer = await Promise.race([
-        Promise.resolve().then(() => providers[at](ask, { signal: stop.signal })),
-        new Promise((_, no) => {
-          timer = setTimeout(() => {
-            stop.abort();
-            no(new Error(`no answer in ${timeoutMs} ms`));
-          }, timeoutMs);
-          if (timer.unref) timer.unref();
-        }),
-      ]);
-      const seen = provenBond({ chain, ...offer });
-      // A CARRIED BOND'S OTHER TWO PROOFS travel with it: its re-affirmation and its advertisement update,
-      // proved where the endpoint is read (directory.js reach), not here
-      if (seen.ok) return { ...seen, update: offer.update || null, reaffirm: offer.reaffirm || null, from: at, refused };
-      refused.push(`provider ${at}: ${seen.why}`);
-    } catch (e) {
-      refused.push(`provider ${at}: ${e.message}`);
-    } finally { clearTimeout(timer); }
-  }
-  return {
-    ok: false,
-    why: refused.length
-      ? 'no provider proved that bond into the chain'
-      : 'no providers to ask for the bond',
-    refused,
-  };
-}
-
-// ---- arena-client/src/directory.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// WHERE TO TALK, AND WHY.
-//
-// Section 25.1: "A client finds nodes by reading Bitcoin. There is no
-// directory, no relay network and no seed list belonging to this protocol."
-// This file is the client's half of step 4 - "where do I reach them? the
-// NodeAdvertisement, carried by the bond funding transaction".
-//
-// WHAT IT REPLACES. The endpoint used to be `BLWP_NODE`, a page global. Every
-// stranger who loaded the page reached whatever address whoever shipped the
-// page had written into it, and there was nothing in the client that could
-// tell a real node from any other server. Section 25.1 is normative about
-// exactly that: a client "MUST NOT take a census, a committee or an endpoint on
-// the word of any API, including one operated by the same party that ships the
-// client", because "there is no symptom to notice and nothing for the player to
-// check".
-//
-// A PAGE MAY STILL CARRY THE BYTES. That is not the same thing and it is the
-// whole design: the page hands over a transaction, a branch and headers, and
-// none of those are things it can choose. The txid is computed from the
-// transaction, the branch has to rebuild a header's own merkle root, and the
-// endpoint is only read out of a body an output of that transaction commits
-// to. A page that swaps the endpoint is refused by name.
-//
-// WHAT IS STILL MISSING, AND IT IS NOT THIS SLICE. Where the headers come from.
-// One source cannot be weighed: "block headers from several independent
-// sources, most work wins", and then "a list provider can omit but not forge,
-// and omission is answered by asking a second one". `mostWork` is here and takes
-// as many chains as it is given - nothing fetches yet, and until something does,
-// a client is only as sure as the chain it was handed.
-
-
-
-
-
-
-const BONDS_KEPT = new WeakMap();   // proof headers -> (bond providers -> a bond that held), see discover
-
-
-
-
-
-/**
- * Is this a socket address at all?
- *
- * Section 25.1: "Then connect `wss://` to the `endpoint` from the verified
- * advertisement." The endpoint is a string a bonded operator committed to on
- * chain, which makes it THEIRS - it does not make it a URL. Without this the
- * client would take whatever was committed and hand it to `WebSocket` after a
- * blind `replace(/^ws/, 'http')`, so a body carrying `http://...`, a bare
- * host, or something that is not an address at all would become the base a
- * round is played on.
- *
- * `ws://` is allowed for loopback only, because a test node on this machine
- * has no certificate and refusing it would mean the tests could not drive the
- * real door. Nothing else: a plaintext socket to another host is exactly the
- * one thing a committed endpoint must not be able to ask a player for.
- */
-const LOOPBACK = /^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
-// THE ROUND DOOR TAKES NO MORE THAN THE NODE LIST (kanban #3124, #3125; wf1489 refute of #3108): node-discovery's nodeEndpointRefusal kept a
-// LAN/loopback/query endpoint out of the page's node list, but Client.at plays the round on the proven committee node's raw advert
-// endpoint, and this took any wss://host/any/path?query and ws://127.0.0.1:<port>/<anything>?<query> - a bond committing
-// 'wss://192.168.1.1/admin/cgi?x=' made every player's browser send <that>/round/... to its own LAN, the query swallowing the door. Now the
-// same shape as the node list (an origin with at most one path segment, no query, fragment or user info), and never a loopback / private /
-// local-only host (localHostName) - unless `localOk` is true (the page passes it to Client.at only when it is itself served from a local
-// host: a devnet; no file here reads the page). ws:// stays loopback only: taken when `localOk` is true, and when it is not given at all
-// (the tests and tools in Node that drive a node on this machine); `localOk: false` (a page on a public host) refuses it too.
-function isSocketAddress(endpoint, { localOk } = {}) {
-  if (typeof endpoint !== 'string') return false;
-  if (!/^wss?:\/\/[^/?#\s]+(\/|$)/.test(endpoint)) return false;
-  let u; try { u = new URL(endpoint); } catch { return false; }
-  if (u.username || u.password || u.search || u.hash || endpoint.includes('?') || endpoint.includes('#')) return false;
-  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return false;
-  if (u.protocol === 'ws:') return LOOPBACK.test(endpoint) && localOk !== false;
-  return localOk === true || !localHostName(u.hostname);
-}
-
-/**
- * The endpoint, or the reason there is not one.
- *
- * The proof is tried against every header of the best chain rather than
- * against a header named by the caller: being handed a header is not being
- * handed a block, and a header that is not in the chain the client accepted is
- * one somebody made up. The transaction has to be in a block that is in the
- * chain, not merely in something 80 bytes long.
- *
- * AND THE NODE HAS TO BE ONE OF THIS ROUND'S. Section 25.1 is four steps, and
- * step 3 - "which are on the committee?" - is computed rather than fetched, so
- * the answer is already in the round's own contract. Step 4 is "where do I
- * reach THEM". Proving an advertisement without reading step 3's answer proves
- * only that somebody, somewhere, posted a bond: a page could hand over a real,
- * bonded, header-proven node with no standing in this round and the client
- * would open the round there and publish its whole section 11 transcript to a
- * stranger before the first receipt refused. A committee is therefore
- * REQUIRED, not optional - an absent one is a refusal, because the version of
- * this that takes an empty list and shrugs is the version that ships.
- */
-function reach({
-  chain, chains, transaction, signedAdvert, branch, position, committee, bond, network, update, reaffirm, localOk,
-}) {
-  if (!committee || !committee.length)
-    return { ok: false, why: 'no committee to check the node against' };
-
-  // A CHAIN THAT WAS ALREADY AGREED, or a list to weigh here. `chain` is what
-  // `agreedChain` hands back after two independent providers were compared,
-  // and it is the one a live client should be passing: weighing a single list
-  // handed over by one party is arithmetic, not evidence. Both are re-checked
-  // - every header must link and must have met the target it claims - so a
-  // fabricated block cannot be the one a bond is proven into whichever door it
-  // came through.
-  let headers; let work; let from = null;
-  if (chain) {
-    const linked = chainWork(chain);
-    if (!linked.ok) return { ok: false, why: `that is not a mined chain: ${linked.why}` };
-    headers = chain; work = linked.work;
-  } else {
-    const best = mostWork(chains || []);
-    if (!best) return { ok: false, why: 'no chain of headers to check against' };
-    headers = best.headers; work = best.work; from = best.at;
-  }
-
-  let refusal = 'the transaction is not in any block of that chain';
-  // A CARRIED BOND (§0A.9): an ancestor bond with its re-affirmation and its advertisement update, all three
-  // proved into this chain; the three signatures by the bond's key are listed for Client.at to verify (`checks`)
-  if (update || reaffirm) {
-    const carried = acceptAncestorEndpoint({ chain: headers, transaction, branch, position, update, reaffirm });
-    if (carried.ok) {
-      if (!committee.some((n) => toHex(n) === toHex(carried.nodePubkey)))
-        return { ok: false, why: `the advertisement is for ${toHex(carried.nodePubkey)}, which is not on this round's committee` };
-      if (!isSocketAddress(carried.endpoint, { localOk }))
-        return { ok: false, why: `the advertisement's endpoint ${JSON.stringify(carried.endpoint)} is not a secure socket address` };
-      return { ok: true, endpoint: carried.endpoint, nodePubkey: carried.nodePubkey, signature: carried.signature,
-        advertId: carried.advertId, txid: carried.txid, blockHash: blockHashOf(carried.header), work, from, checks: carried.checks };
-    }
-    refusal = carried.why;
-  }
-  for (const header of headers) {
-    // The bond option travels with it: a page holding the network's
-    // arbitration set and a curve can have the output key rebuilt, and one
-    // that holds neither gets exactly what it got before.
-    const seen = acceptAdvert({ transaction, signedAdvert, header, branch, position, bond, network });
-    if (!seen.ok) {
-      // A header that proves the transaction and then fails on the commitment
-      // is a more specific answer than "not in this one", and it is the answer
-      // that matters: the block is real and the endpoint was swapped anyway.
-      if (seen.why !== 'the transaction is not in that block') refusal = seen.why;
-      continue;
-    }
-
-    if (!committee.some((n) => toHex(n) === toHex(seen.nodePubkey))) {
-      return {
-        ok: false,
-        why: `the advertisement is for ${toHex(seen.nodePubkey)}, `
-          + "which is not on this round's committee",
-      };
-    }
-    if (!isSocketAddress(seen.endpoint, { localOk })) {
-      return {
-        ok: false,
-        why: `the advertisement's endpoint ${JSON.stringify(seen.endpoint)} `
-          + 'is not a secure socket address',
-      };
-    }
-
-    return {
-      ok: true,
-      endpoint: seen.endpoint,
-      nodePubkey: seen.nodePubkey,
-      signature: seen.signature,
-      advertId: advertId(seen.advert),
-      txid: seen.txid,
-      blockHash: blockHashOf(header),
-      work,
-      from,
-    };
-  }
-  return { ok: false, why: refusal };
-}
-
-/**
- * The base URL a client talks to, from a proven advertisement only.
- *
- * Throws rather than answering, because there is no degraded mode here: a
- * client that could not prove where to go has nothing to fall back to that
- * would not be the page's word again.
- *
- * THIS DOES NOT CHECK THE SIGNATURE - it cannot, because verifying is
- * asynchronous in a browser and this answer is wanted synchronously, and
- * because a curve does not belong in this package. It is a gate, not the door:
- * `Client.at` is the door, it is asynchronous, and nothing is sent to the node
- * until the signature has verified there.
- */
-function endpointFor(discovery) {
-  const seen = reach(discovery);
-  if (!seen.ok) throw new Error(`no proven endpoint: ${seen.why}`);
-  // 25.1 connects `wss://` to the endpoint; the client's own base is the HTTP
-  // origin of the same node, and `connect()` turns it back into a socket.
-  return seen.endpoint.replace(/^ws/, 'http');
-}
-
-/**
- * THE WHOLE OF STEP 4, FROM PROVIDERS RATHER THAN FROM A PAGE.
- *
- * Everything above this was a library nothing used. `reach` verified whatever
- * chain it was handed, which proves that a chain and a proof agree with each
- * other and NOTHING about Bitcoin: a page that wrote both wrote a consistent
- * pair. Section 25.1 is normative about what a CLIENT does, so until the door
- * asks providers itself, the chain source is not the client's chain source.
- *
- * A PROVIDER IS A FUNCTION AND THE CLIENT SPEAKS BITCOIN'S OWN SHAPES:
- * 80-byte headers back to back, and a merkle proof as 32-byte hashes with an
- * index. No explorer's JSON is parsed in here and no host or path is written
- * here. Translating a real chain API into these functions is an adapter, it
- * belongs to whoever runs the page or the node, and it is deliberately not
- * part of this package - a client that spoke one explorer's schema would have
- * adopted a second protocol without saying so.
- *
- * `anchor` is an argument for the same reason: which block a deployment
- * anchors on is a constant somebody must choose, and choosing it here would
- * settle it by accident.
- */
-/** Two, and it is the whole property rather than a setting. */
-const PROVIDERS_NEEDED = 2;
-
-/** How long the client waits on a provider before giving up on it. */
-const PROVIDER_WAIT_MS = 10000;
-
-/**
- * THE BLOCK A CLIENT ANCHORS A ROUND'S CHAIN TO, by the round's own network id: the client's constants, never
- * a page's. Testnet4: block 154000; any other network: mainnet's genesis, as before.
- */
-function chainAnchorFor(networkId) {
-  if (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4)) return TESTNET4_ANCHOR;
-  return BITCOIN_MAINNET_GENESIS;
-}
-
-async function discover({
-  headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk,
-}) {
-  // THE RULES ARE THE CLIENT'S. THE PAGE SAYS WHERE TO ASK, AND NOTHING ELSE.
-  //
-  // Each of these was a caller's argument, which meant a page's argument, and
-  // each one alone undoes the whole chain source:
-  //
-  //   least       set it to 1 and "several independent sources, most work
-  //               wins" becomes one source, whose short chain and whose
-  //               hidden block are the same bytes. Measured before this was
-  //               refused: a page passing `least: 1` opened a round on a
-  //               single provider it also supplied.
-  //   timeoutMs   how long a client waits is the client's patience, not the
-  //               page's. Zero refuses every honest provider; enormous hangs
-  //               the run on one the page controls.
-  //
-  // `ask` is deliberately NOT here. It names the range of chain to fetch, and
-  // a lie about it can only omit - which is what a second provider answers.
-  // AND EVERY PROVIDER HAS TO SAY WHO IT IS.
-  //
-  // "Several independent SOURCES" is the rule, and a source is a server, not a
-  // call. Two functions closing over one address are one source however they
-  // are listed, and on this path the page writes the functions - so without a
-  // declared tag the two-provider floor counted calls, which is weaker than
-  // the words and is the same shape of hole as `least`: a rule that held in
-  // the library and never fired at the door.
-  //
-  // A tag is a DECLARATION and not a proof. A page that puts two different
-  // tags on one machine is believed, and cannot be caught from in here: two
-  // honest providers on the same chain return the same bytes, so there is no
-  // signal to read. What the tag buys is that the obvious case - one address
-  // listed twice - is refused, and that a lie has to be written down as a lie
-  // rather than being the default.
-  for (const [what, list] of [['header', headers], ['bond', bonds]]) {
-    const said = new Map();
-    for (let i = 0; i < (list || []).length; i++) {
-      const tag = list[i] && list[i].tag;
-      if (typeof tag !== 'string' || !tag.length)
-        return {
-          ok: false,
-          why: `${what} provider ${i} does not say which source it is: a `
-            + 'provider must carry a tag, or two calls to one server count as two sources',
-        };
-      if (said.has(tag))
-        return {
-          ok: false,
-          why: `${what} providers ${said.get(tag)} and ${i} are the same source, `
-            + `${tag}: one server listed twice is not two`,
-        };
-      said.set(tag, i);
-    }
-  }
-
-  for (const [name, value] of [['least', least], ['timeoutMs', timeoutMs]]) {
-    if (value !== undefined)
-      return {
-        ok: false,
-        why: `${name} is the client's own and may not be supplied: how many `
-          + 'providers must agree, and how long to wait for them, are not '
-          + 'settings for whoever handed over the providers',
-      };
-  }
-
-  // THE ANCHOR IS THE CLIENT'S, AND A PAGE THAT OFFERS ONE IS REFUSED.
-  //
-  // This was the last hop where the whole chain source came apart. Weighing,
-  // mining and the bond proof were all honest, and then the block everything
-  // was anchored TO arrived from the page - so an attacker who supplied the
-  // providers supplied the block he wanted to sit on, and his own little mined
-  // world contained it by construction. An anchor somebody else chooses is not
-  // an anchor; it is the same trust, one level down, wearing the word.
-  //
-  // Genesis is the one block that needs no decision from anybody: it is
-  // mainnet's identity, it cannot go stale, and anyone can check it. Whether a
-  // deployment later anchors on a nearer block to avoid carrying history is a
-  // constant somebody must choose, and choosing it here would settle it by
-  // accident.
-  if (anchor !== undefined)
-    return {
-      ok: false,
-      why: 'the anchor is the client\'s own and may not be supplied: a block '
-        + 'chosen by whoever handed over the chain is not a block the client knows',
-    };
-
-  // A CHAIN THIS PAGE HAS ALREADY PROVED IS NOT PROVED AGAIN FOR THE NEXT ROUND (2026-09-18 16:45).
-  //
-  // Measured in two real browsers: on PLAY again both tabs joined the next round and neither got a client, because
-  // this read wants both signer nodes inside PROVIDER_WAIT_MS and a starved tab took 8746 ms for 240 bytes - where
-  // curl on the same host gets them in 0.52 s. The page then sat in a joined round with nothing publishing, and the
-  // other tab was shown no truck at all for the whole round.
-  //
-  // Headers do not change behind us: a chain proved a minute ago is the same chain, and the round that follows is
-  // played under it. So a caller may hand back what it proved, and only a page that has never proved one reads.
-  // WHAT IS NOT REUSED IS THE BOND: it is checked against the chain every time, and a bond in a block the old proof
-  // does not reach refuses here - which is the one case that falls back to a fresh read rather than failing.
-  let chain = proved && proved.ok && Array.isArray(proved.headers) && proved.headers.length ? proved : null;
-  let reusedChain = !!chain;
-  if (!chain) {
-    chain = await agreedChain(headers, {
-      anchor: chainAnchorFor(networkId), ask,
-      least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
-    });
-    if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
-  }
-
-  // A BOND ALREADY PROVEN INTO THIS SAME PROOF BY THESE SAME PROVIDERS IS NOT ASKED AGAIN (2026-10-02, the join's
-  // 2-3 s): the page proves the chain and the bond at the PLAY click (warmTheSession) and the session hands back that very
-  // proof - asked again it was 0.29 s of a funded paid join after the lock. Kept by the proof's headers and the providers
-  // themselves (the objects, not their words), only an answer that held.
-  const keptBonds = BONDS_KEPT.get(chain.headers);
-  let bond = keptBonds && keptBonds.get(bonds);
-  if (!bond) {
-    bond = await askForBond(bonds, {
-      chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS,
-    });
-    if (bond.ok && chain.headers && typeof chain.headers === 'object' && bonds && typeof bonds === 'object') {
-      if (!BONDS_KEPT.has(chain.headers)) BONDS_KEPT.set(chain.headers, new WeakMap());
-      BONDS_KEPT.get(chain.headers).set(bonds, bond);
-    }
-  }
-  if (!bond.ok && reusedChain) {
-    // THE KEPT PROOF DID NOT CARRY THIS ROUND'S BOND: read the chain afresh once and try again, rather than playing
-    // under a chain that cannot reach it. IF THAT READ FAILS, the answer is still the BOND's own refusal: the kept
-    // proof was good enough to be asked, and replacing the reason with "no chain" would name the wrong fault.
-    const bondWhy = bond.why, bondRefused = bond.refused;
-    reusedChain = false;
-    const fresh = await agreedChain(headers, {
-      anchor: chainAnchorFor(networkId), ask,
-      least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
-    });
-    if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
-    chain = fresh;
-    bond = await askForBond(bonds, { chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS });
-  }
-  if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused };
-
-  // THE ROUND'S NETWORK'S MARKER (2026-10-16 06:24Z on his phone: "Not joined ... no proven endpoint: that
-  // transaction has no dust output to BOND_MARKER"): acceptAdvert looks for the regtest marker unless it is told the network, and
-  // this door never told it - every seat bonded on testnet4 itself (bond template 2, 580d64fc) was refused at the player's PLAY
-  const network = networkOf(networkId);
-  const seen = reach({
-    ...(network ? { network } : {}),
-    chain: chain.headers,
-    transaction: bond.transaction,
-    branch: bond.branch,
-    position: bond.position,
-    signedAdvert,
-    committee,
-    update: bond.update || undefined,
-    reaffirm: bond.reaffirm || undefined,
-    localOk,   // kanban #3125
-  });
-  if (!seen.ok) return seen;
-  return {
-    ...seen,
-    work: chain.work,
-    agreed: chain.agreed,
-    fromChain: chain.from,
-    fromBond: bond.from,
-    // WHAT WAS PROVED, so the next round of this same page can be opened from it instead of reading the headers
-    // again, and whether this call read or reused.
-    chain,
-    reusedChain,
-  };
-}
-
-// ---- arena-client/src/committee.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE COMMITTEE THIS CLIENT DEALS TO, BUILT BY THE CLIENT (spec 5A.6). It used to be asked of every node
-// (`fetchSettlementSignerNodes`, GET /committee) and taken when they agreed - seats that agree can name anybody. Now:
-//   1. the headers, agreed from the round's nodes' GET /headers (at least two sources, most work, from the network's
-//      compiled-in anchor - directory.js chainAnchorFor);
-//   2. the round's census as evidence from GET /census, every entry checked against those headers and the set against
-//      the round's census_root (arena-protocol client-committee.js);
-//   3. the beacon off the same headers, and the seat's own sortition.
-// The nodes' /committee answers are still read, and only compared: a seat naming another set is named in the answer.
-// Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// A SEAT'S ANSWER IS READ UP TO A BOUND (kanban #2740, #1489 r6-census-1): GET /census, /committee and /seating were read whole (json, arrayBuffer,
-// text), bounded only by READ_MS - one seat streaming 64 MiB of whitespace made the tab hold all of it before the honest providers were asked
-// (a phone's tab froze; the join never finished). Each is read chunk by chunk up to its cap, the stream cancelled past it (that seat refused).
-const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024, SEATING_ANSWER_MAX = 256 * 1024;
-// the reader itself now lives in reread.js, shared with join.js fetchRound (kanban #3848)
-// a test's stand-in answer with no stream and no arrayBuffer is read by its own json()/text()
-const jsonUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max))));
-const textUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.text === 'function' ? r.text() : new TextDecoder().decode(await bytesUpTo(r, max)));
-
-/**
- * THE ARBITRATION SET AND BOND TERMS A BOND IS REBUILT WITH, per network: genesis' own (testnetShape: 5 of the 7 keys,
- * template-1 maturity 100). Read from genesis-ids.js rather than genesis.js, which the page's bundle does not carry;
- * client-committee.test.js holds them equal to genesisFor(network).
- */
-const BOND_TERMS = Object.freeze({
-  testnet4: Object.freeze({ arbitrationKeys: ARBITRATION_KEYS_TESTNET4, arbitrationK: 5, bondMaturity: 100 }),
-  regtest: Object.freeze({ arbitrationKeys: ARBITRATION_KEYS_REGTEST, arbitrationK: 5, bondMaturity: 100 }),
-});
-
-const CHAIN_KEPT_MS = 180000;
-const COMPARE_GRACE_MS = 400;
-const SEATING_ASK_MS = 6000;
-/**
- * A TABLE'S SEATING IS READ ONCE, NOT ONCE PER ROUND (§5A.7, RULED 2026-11-11, kanban #1449; measured on the live page: one idle page sent the seats 616
- * seating asks in 45 s - 22 rounds of 4 tables x 2 roles x 14 seats - 5.5x the distinct (seat, table, role) triples). Each seat's answer is kept per
- * (seat, table, role) with the committee this page drew itself when it was kept, and is reused for the table's later rounds while the page's own draw for
- * the new round (census and beacon, §5A.6) is the same seats and the answer is under `seating_keep_ms`. A different draw or the age asks again; so does
- * the read of every seat after a seat differs (`every`). The check stays what it was: every round's committee is still built here and compared with a
- * signed seating; only the asking is shared.
- */
-const SEATING_KEEP_MS = 60000;
-const SEATINGS = new Map();
-const forgetSeatings = () => SEATINGS.clear();
-/** The kept answer of (seat, table, role) when it may stand for this round: the same draw, under SEATING_KEEP_MS, and not a read of every seat - else null. */
-// A READ OF EVERY SEAT AT MOST ONCE PER SEATING_FRESH_MS (kanban #3912, measured 2026-11-28 through the tn4 tunnel: one page asked every seat GET /seating of
-// the same round and anchor once a second - a seat differed, so each committee read re-read every seat fresh, past the kept answers): an answer a fresh
-// read (`every`) took stands for the next fresh reads of that (seat, table, role) and draw for SEATING_FRESH_MS; a kept answer of a plain read never does.
-const SEATING_FRESH_MS = 15000;
-function keptSeating(keyOf, drawnKey, { every = false, now = Date.now() } = {}) {
-  const kept = SEATINGS.get(keyOf);
-  if (!kept || kept.drawn !== drawnKey) return null;
-  if (every) return kept.fresh && now - kept.at < SEATING_FRESH_MS ? kept.said : null;
-  return now - kept.at < SEATING_KEEP_MS ? kept.said : null;
-}
-/**
- * DOES SEATING `a` REPLACE SEATING `b` (kanban #2564; the seats' rule, seating-agent.js `replaces`, #1681 / #1741): `a` leaves out at least one member of `b`, and
- * each node it seats that `b` did not ranks after every member of `b` in the round's draw (`drawn`, score order) - `b` less a withholding member, the next
- * reserves in. Never both ways round. Keys as bytes or hex.
- */
-function seatingReplaces(a, b, drawn) {
-  const hx = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
-  const A = (a || []).map(hx), B = (b || []).map(hx), rank = new Map((drawn || []).map((k, i) => [hx(k), i]));
-  const inA = new Set(A), inB = new Set(B);
-  if (!B.some((k) => !inA.has(k)) || !A.every((k) => rank.has(k)) || !B.every((k) => rank.has(k))) return false;
-  const last = Math.max(...B.map((k) => rank.get(k)));
-  return A.filter((k) => !inB.has(k)).every((k) => rank.get(k) > last);
-}
-
-/** Keep a seat's answer: a certificate (ok) or "no seating certificate" (404); a failed read is not kept. */
-function keepSeatingAnswer(keyOf, drawnKey, said, { now = Date.now(), fresh = false } = {}) {
-  if (!said || !(said.ok || said.status === 404)) return;
-  SEATINGS.delete(keyOf); SEATINGS.set(keyOf, { said, at: now, drawn: drawnKey, fresh: !!fresh });
-  if (SEATINGS.size > 2048) SEATINGS.delete(SEATINGS.keys().next().value);
-}
-/** Resolves once every promise settled, or `graceMs` after more than half did - whichever is first (kanban #625: no wait for the slowest seat). */
-function majorityThenGrace(promises, graceMs) {
-  return new Promise((resolve) => {
-    let done = 0, timer = null;
-    const one = () => {
-      done++;
-      if (done === promises.length) { clearTimeout(timer); resolve(); }
-      else if (!timer && done * 2 > promises.length) timer = setTimeout(resolve, graceMs);
-    };
-    if (!promises.length) resolve();
-    for (const p of promises) Promise.resolve(p).then(one, one);
-  });
-}
-const keptChains = new Map();     // network:explorer -> [{ at, chain, firstHeight }], newest last
-const keptCensus = new Map();     // round's census root -> evidence
-const keptTooOld = new Map();     // round's census root -> the nodes a seat left out for their protocol version
-const keptChecked = new Map();    // round's census root -> the census this client checked (entries), for the series' other rounds
-
-const baseOf = (u) => String(u).replace(/\/+$/, '');
-// ONE SOURCE PER SEAT, as join.js counts its chain sources (sourceKey): the origin and the first path segment - testnet4's
-// seats share one public host and are told apart by their path
-const originOf = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return String(u); } };
-
-/** The height of the network's anchor block: testnet4's compiled-in one, else Bitcoin's genesis. */
-const anchorHeightFor = (networkId) => (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4) ? TESTNET4_ANCHOR_HEIGHT : 0);
-
-async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer = null }) {
-  // ONE AGREED CHAIN FOR EVERY ROUND IT HOLDS (kanban #618, 2026-10-24: "Order submitted in 16.78 s"; measured on UI 363: 16.2 s of
-  // a first order were this read, done again for every round - the lobby's round and the order's, same census and beacon - because the
-  // kept chain was keyed by the round's committee time): a chain read in the last CHAIN_KEPT_MS serves any round whose census height it
-  // holds and whose beacon - the first block after committee_time (beacon.js) - is already in it; else it is read again
-  const key = `${toHex(contract.networkId)}:${explorer || ''}`;
-  const serves = (k) => {
-    if (!k || nowMs - k.at >= CHAIN_KEPT_MS) return false;
-    const last = k.firstHeight + k.chain.headers.length - 1;
-    if (Number(contract.censusHeight) < k.firstHeight || Number(contract.censusHeight) > last) return false;
-    const timeOf = (h) => BigInt(new DataView(h.buffer, h.byteOffset + 68, 4).getUint32(0, true)) * 1000n;
-    return k.chain.headers.some((h) => timeOf(h) > BigInt(contract.committeeTimeMs));
-  };
-  const had = (keptChains.get(key) || []).filter(serves).pop();
-  if (had) return had;
-  // ONE READ AT A TIME PER CHAIN (kanban #3289, measured on the live page 2026-11-22 at 390x844: 16 GET /headers of 686 KB each, 11 MB, in one
-  // RPS load - the games screen's federation check, the lobby's round and the warm-up each read the same chain at once, none kept yet): a
-  // caller that finds a read of this chain under way waits for it and takes it if it serves its round; else it reads, as before
-  const going = chainReads.get(key);
-  if (going) { const got = await going.catch(() => null); if (got && got.ok && serves(got)) return got; }
-  const read = readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs });
-  chainReads.set(key, read);
-  try { return await read; } finally { if (chainReads.get(key) === read) chainReads.delete(key); }
-}
-const chainReads = new Map();     // network:explorer -> the chain read under way
-async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
-  const anchor = anchorAt ? anchorAt.hash : chainAnchorFor(contract.networkId);
-  // A FEW SEATS, NOT EVERY ONE (headers.js headerSources): two must agree, two may be slow
-  const picked = headerSources(nodes);
-  const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
-  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor });
-  // AND THE OTHER SEATS WHEN TOO FEW OF THOSE ANSWERED (playtest 2026-10-24 21:08Z: "no agreed headers: only 1 of 4 providers gave a
-  // chain" - two of the four picked were second-host seats answering /headers in 4-15 s right after a restart, while 12 others answered in
-  // 0.2 s): every seat not asked yet is asked, the same two needed to agree
-  if (!chain.ok) {
-    const askedKeys = new Set(picked.map(originOf));
-    const rest = headerSources(nodes, { n: 64 }).filter((u) => !askedKeys.has(originOf(u)));
-    if (rest.length) {
-      const more = rest.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
-      const again = await agreedChain(more, { least: Math.min(least, more.length), anchor });
-      chain = again.ok ? again : { ...chain, why: `${chain.why}; the other ${rest.length} seat(s): ${again.why}` };
-    }
-  }
-  if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
-  const at = chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(anchor));
-  if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
-  const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
-  // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the
-  // explorer's - another block refuses the round by name. The TIP is asked too and only said: testnet4 reorganises 11-14 blocks deep,
-  // so a tip that differs can be either side's lag. An explorer that cannot be asked is said, never taken as agreement.
-  let explorerSaid = null;
-  if (explorer) {
-    const at = (height) => (height >= firstHeight && height < firstHeight + chain.headers.length ? [{ height, hash: blockHashOf(chain.headers[height - firstHeight]) }] : []);
-    const census = await explorerAgrees({ base: explorer, points: at(Number(contract.censusHeight)), fetcher });
-    if (census.mismatch) return { ok: false, why: `the census does not stand outside the network: ${census.why}`, explorer: { census } };
-    const tip = await explorerAgrees({ base: explorer, points: at(firstHeight + chain.headers.length - 1), fetcher });
-    explorerSaid = { census, tip };
-  }
-  const got = { ok: true, at: nowMs, chain, firstHeight, explorer: explorerSaid };
-  keptChains.set(key, [...(keptChains.get(key) || []).filter((k) => nowMs - k.at < CHAIN_KEPT_MS).slice(-3), got]);
-  return got;
-}
-
-/** How many independent providers a bond list must come from before the client pays (§25.1 RULED 2026-11-07, kanban #1312/#1333). */
-const CENSUS_PROVIDERS_TO_LOCK = 2;
-/**
- * THE BOND LIST FROM TWO PROVIDERS, AS THEIR UNION (§25.1 RULED 2026-11-07, kanban #1312/#1333): "Omission is the attack, so the second source is
- * normative: a client that pays takes bond lists from at least two independent providers and uses the union ... A list that one provider serves
- * alone is enough to look, not to lock." Each provider is a distinct node (its endpoint root); the entries are joined by bond outpoint, so a bond
- * one of them left out is back in the union - and a union that no longer matches the round's census_root is then refused by the root check.
- * One provider alone answers { ok: false, lookOnly: true }. Not yet here: §25.1's completeness from BIP158 filters since a census checkpoint
- * (no filter source in the browser yet).
- */
-async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK }) {
-  const key = toHex(contract.censusRoot);
-  if (keptCensus.has(key) && !skip.size) return { ok: true, entries: keptCensus.get(key), from: 'kept' };
-  // ONE READ OF A CENSUS AT A TIME (kanban #3289, measured on the live page: 56 GET /census in one load, every seat asked by each of four
-  // callers at the same moment): with nothing skipped, a caller that finds a read of the same census root under way takes its answer
-  // when it stands (`providers` distinct seats); else it reads, as before
-  if (!skip.size && providers === CENSUS_PROVIDERS_TO_LOCK) {
-    const going = censusReads.get(key);
-    if (going) { const got = await going.catch(() => null); if (got && got.ok) return got; }
-    const read = readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
-    censusReads.set(key, read);
-    try { return await read; } finally { if (censusReads.get(key) === read) censusReads.delete(key); }
-  }
-  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
-}
-const censusReads = new Map();    // census root -> the read under way
-async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key }) {
-  // EVERY SEAT ASKED AT ONCE, THE FIRST `providers` DISTINCT ONES THAT HAND A USABLE CENSUS TAKEN (kanban #3010, feedback #348: an RPS tap with 7-9 s on the
-  // timer was "too late"; measured live 2026-11-19 05:42Z, one tap's seat wait was 5.7 s while guardian-2/-3/-4 and fed2-7 answered "signal timed
-  // out" over tn4): the seats were asked one after another, each read allowed READ_MS, so a slow seat early in the list held the tap until it answered.
-  // The set required is unchanged - `providers` distinct seats, each list checked as before; only the order of asking is: all at once, the slow tail
-  // not waited for once enough have answered.
-  const refused = [], got = [], roots = new Set();
-  const asked = [];
-  const ask = async (u) => {
-    const root = String(baseOf(u)).toLowerCase();
-    try {
-      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${roundIdHex}`);
-      if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
-      const j = await jsonUpTo(r, CENSUS_ANSWER_MAX);   // kanban #2740: bounded
-      if (!j || !Array.isArray(j.entries)) { refused.push(`${u}: no entries`); return; }
-      // A PROVIDER LISTING ONE BOND TWICE IS REFUSED ON ITS OWN, before the union (kanban #2160, #2228, #2301): in the union its repeat
-      // made the census uncommittable and its honest co-provider was skipped with it - on three seats the join was refused
-      const twice = repeatedBondIn(j.entries);
-      if (twice) { refused.push(`${u}: lists one bond twice`); return; }
-      if (got.length >= providers || roots.has(root)) return;
-      // the nodes this seat left out for their protocol version: shown, never counted
-      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))));
-      roots.add(root); got.push({ from: u, entries: j.entries });
-    } catch (e) { refused.push(`${u}: ${e.message}`); }
-  };
-  const seen = new Set();
-  for (const u of nodes) {
-    const root = String(baseOf(u)).toLowerCase();
-    if (skip.has(u) || seen.has(root)) continue;
-    seen.add(root); asked.push(ask(u));
-  }
-  await new Promise((resolve) => {
-    let left = asked.length;
-    if (!left) return resolve();
-    for (const a of asked) a.then(() => { left--; if (got.length >= providers || left === 0) resolve(); });
-  });
-  if (!got.length) return { ok: false, why: `no node handed over the census: ${refused.join('; ')}` };
-  if (got.length < providers) return { ok: false, lookOnly: true, from: got[0].from, entries: got[0].entries, refused,
-    why: `only ${got.length} provider handed over the census - a bond list one provider serves alone is enough to look, not to lock (${refused.join('; ') || 'no other answered'})` };
-  return { ok: true, entries: unionOfEntries(got.map((g) => g.entries)), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), refused };
-}
-/**
- * Census entries from several providers, joined by bond; the first copy of each bond is kept. A seat's GET /census entry is the bond's evidence
- * ({ transaction, position, branch, update }), so a bond is its raw transaction there; an entry naming txid and vout is keyed by them (#1333:
- * keyed by txid:vout alone, the 18 live entries all became "undefined:undefined" - one entry, a root that never matched).
- */
-// A BOND IS KEYED BY WHAT IT READS AS, NOT HOW IT IS SPELLED (kanban #1708, then #2160, #2228, #2301): lower-casing was not enough - fromHex
-// reads ' d', '+d' and 'd ' as 0x0d too, so a repeat spelled that way kept two copies, censusRootOf threw 'duplicate outpoint' and both
-// providers were skipped, the honest one with the liar. The key is the transaction's txid (witness bytes do not change it), with the
-// re-affirmation's for a carried bond - the client derives one entry from exactly that pair.
-const txidKeyOf = (t) => {
-  if (t === undefined || t === null) return '';
-  try { return toHex(parseTransaction(t instanceof Uint8Array ? t : fromHex(String(t))).txid); }
-  catch { return `raw:${typeof t === 'string' ? t.toLowerCase() : JSON.stringify(t)}`; }
-};
-// THE TRANSACTION FIRST (kanban #2500, #1489 a44-refute-48-s2): an entry carrying its transaction was keyed by the txid / vout fields the
-// provider wrote beside it whenever it wrote them, so one seat repeating a bond with made-up txid / vout fields slipped past the own-list
-// repeat check, the union threw 'duplicate outpoint' and the honest co-provider was skipped with it. An entry with a transaction is keyed
-// by that transaction (what the client derives the bond from); provider-written txid / vout key only an entry that carries none.
-const bondKeyOf = (e) => (e && e.transaction !== undefined
-  ? `t:${txidKeyOf(e.transaction)}:${e.reaffirm && typeof e.reaffirm === 'object' ? txidKeyOf(e.reaffirm.transaction) : ''}`
-  : e && e.txid !== undefined && e.vout !== undefined
-    ? `o:${Array.isArray(e.txid) || e.txid instanceof Uint8Array ? toHex(Uint8Array.from(e.txid)) : String(e.txid)}:${e.vout}`
-    : `j:${JSON.stringify(e)}`);
-/** The first bond one provider's own list holds twice, or null (kanban #2160, #2228, #2301). */
-const repeatedBondIn = (list) => {
-  const seen = new Set();
-  for (const e of list) { const k = bondKeyOf(e); if (seen.has(k)) return k; seen.add(k); }
-  return null;
-};
-function unionOfEntries(lists) {
-  const byBond = new Map();
-  for (const list of lists) for (const e of list || []) {
-    const k = bondKeyOf(e);
-    if (!byBond.has(k)) byBond.set(k, e);
-  }
-  return [...byBond.values()];
-}
-
-/**
- * THIS ROUND'S COMMITTEES, AS THIS CLIENT DERIVES THEM. `curve`: the page's (ARENA_CURVE: bondTweakPoint, bondCombine, verify).
- * Answers { ok, committees: { game, settlement }, beacon, census, headers: { from, agreed, firstHeight, count }, seats: [{ node,
- * agrees, why }] } or { ok: false, why }. `compare: false` skips asking the nodes' /committee.
- */
-// `anchorAt` ({ hash, height }) is for a test's own chain only: a page never passes it, and takes the network's compiled-in one.
-// A SEATING CERTIFICATE CHECKED ONCE (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; profiled on live UI 604: 2.1 s of every minute of an
-// RPS page went to verifySeating - every seat hands the same table certificate, for every round of the table): its answer kept under everything it was
-// checked with - the certificate, the round, the role, the drawn keys, the slots
-const SEATING_CHECKED = new Map(), SEATING_CHECKED_MAX = 5000;
-const seatingChecked = (certHex, o) => {
-  const k = [String(certHex), toHex(o.roundId), o.role, (o.drawn || []).map((x) => toHex(x.key || x)).join(','), JSON.stringify(o.slots)].join('|');
-  let v = SEATING_CHECKED.get(k);
-  if (!v) { v = verifySeating(fromHex(certHex), o); if (SEATING_CHECKED.size >= SEATING_CHECKED_MAX) SEATING_CHECKED.delete(SEATING_CHECKED.keys().next().value); SEATING_CHECKED.set(k, v); }
-  return v;
-};
-async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
-  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
-  if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
-  if (!curve || typeof curve.bondTweakPoint !== 'function' || typeof curve.bondCombine !== 'function' || typeof curve.verify !== 'function')
-    return { ok: false, why: 'this page brings no curve to rebuild the bonds with' };
-  const network = networkOf(contract.networkId);
-  // A CONTRACT BOUND TO ITS GENESIS (§5A.7 / §27A.62026-10-16: "the client refuses to join and names the
-  // mismatched parameter, at join time"): where the network's genesis binds (mainnet; a binding test genesis passed as `genesis`), a
-  // contract naming other committee slots, threshold or census confirmations is refused by that parameter's name, as the seat refuses
-  // it at POST /round. testnet4's genesis does not bind (2026-10-14 ruling): its contracts keep their own values.
-  const binds = committeesStand(contract, genesis || (network ? genesisFor(network) : null));
-  if (!binds.ok) return { ok: false, why: `the round is refused: ${binds.why}`, genesisOff: binds.off };
-  if (!network) return { ok: false, why: 'that round names a network this client has no genesis for' };
-  const g = BOND_TERMS[network];
-  if (!g) return { ok: false, why: `this client carries no bond terms for ${network}` };
-  const t0 = Date.now();
-  let [chain, evidence] = await Promise.all([chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceFor(roundIdHex, contract, nodes, { fetcher })]);
-  if (!chain.ok) {
-    // A CENSUS THAT DOES NOT STAND OUTSIDE THE NETWORK IS OBJECTED (§5A.4): handed to every seat, each checks it on its
-    // own chain against the same explorer; upheld, the round takes no new entry there - so other clients refuse it too
-    if (chain.explorer && chain.explorer.census && chain.explorer.census.mismatch && explorer) {
-      chain.objected = await Promise.all(nodes.map(async (u) => {
-        try { const r = await fetcher(`${baseOf(u)}/census-objection`, { method: 'POST', body: JSON.stringify({ round: roundIdHex, explorer }) }); return { node: u, upheld: r.ok }; }
-        catch { return { node: u, upheld: false }; }
-      }));
-    }
-    return chain;
-  }
-  const t1 = Date.now();
-  const roundId = Uint8Array.from(roundIdHex.match(/../g).map((h) => parseInt(h, 16)));
-  // A CENSUS THAT DOES NOT HASH TO THE CONTRACT'S ROOT NAMES ITS SEAT, AND THE NEXT SEAT IS ASKED (the spec's "The client computes the
-  // committee itself": "A census entry missing from what a node sent shows as a root that does not match the contract's census_root,
-  // and the client asks another source"measured 2026-10-16: one seat's census with an entry dropped refused the whole
-  // round and named nobody)
-  const censusRefused = []; const skip = new Set();
-  let got;
-  const tryEntries = (entries, census) => {
-    try {
-      return committeeFromChain({ contract, roundId, headers: chain.chain.headers, firstHeight: chain.firstHeight, evidence: entries, roles,
-        bond: { arbitrationKeys: g.arbitrationKeys, arbitrationK: g.arbitrationK, bondMaturity: g.bondMaturity, tweakPoint: curve.bondTweakPoint, combine: curve.bondCombine },
-        verify: curve.verify, census });
-    } catch (e) { return { ok: false, why: `that census cannot be committed: ${e && e.message ? e.message : String(e)}` }; }
-  };
-  const refusedWhy = /^(the census the seats handed over hashes to |that census cannot be committed: )/;
-  for (;;) {
-    if (!evidence.ok) return { ...evidence, why: evidence.why + (censusRefused.length ? `; ${censusRefused.map((x) => `${x.node}: ${x.why}`).join('; ')}` : ''), censusRefused };
-    // A THROW WHILE CHECKING A PROVIDER'S EVIDENCE IS THAT PROVIDER'S FAULT (kanban #2160, #2228, #2301): it was thrown out of the join,
-    // nobody named and no other seat asked
-    got = tryEntries(evidence.entries, skip.size ? null : keptChecked.get(toHex(contract.censusRoot)) || null);
-    // A CENSUS THAT CANNOT BE COMMITTED IS A PROVIDER'S FAULT TOO (kanban #1708): a union with one outpoint twice (any encoding of one bond)
-    // threw in censusRootOf, which is not a root mismatch, so the loop stopped and never asked the other seats - its providers are skipped
-    if (got.ok || evidence.from === 'kept' || !refusedWhy.test(String(got.why))) break;
-    censusRefused.push({ node: evidence.from, why: `its census ${String(got.why).replace(/^the census the seats handed over |^that census /, '')}` });
-    // each provider of a union that did not hash to the root is skipped (#1333: skipping the joined "a + b" skipped nobody, and the same pair came back forever)
-    // - BUT NOT AN HONEST ONE WITH THE LIAR (kanban #2532, #1489 a44-refute-48-s2): the union keeps the first copy of each bond, so one seat
-    // listed first with a broken copy of a true bond (a wrong position or branch, the same txid) dropped the honest copy, and both providers
-    // were skipped - on three seats the last one alone was look-only and the join refused. Each provider's own list is checked alone then:
-    // when some stand and some do not, only those that do not are skipped (the next union pairs the others again); when none or all
-    // stand alone, every provider of the union is skipped, as before.
-    const providers = evidence.fromNodes || [evidence.from];
-    let faulty = providers;
-    if (providers.length > 1 && Array.isArray(evidence.lists) && evidence.lists.length === providers.length) {
-      const alone = evidence.lists.map((entries) => tryEntries(entries, null));
-      const bad = providers.filter((_, i) => !alone[i].ok);
-      if (bad.length && bad.length < providers.length) faulty = bad;
-    }
-    for (const n of faulty) skip.add(n);
-    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip });
-  }
-  if (!got.ok) return { ...got, censusRefused };
-  keptCensus.set(toHex(contract.censusRoot), evidence.entries);
-  keptChecked.set(toHex(contract.censusRoot), got.checkedCensus ? { ...got.checkedCensus, height: Number(contract.censusHeight), bondMin: typeof contract.bondMinSats === 'bigint' ? contract.bondMinSats : null } : got.checkedCensus);
-  // (kanban #3730) the checked census's adverts name each key's own address: a seat's proof is believed there, not at a path relaying it
-  try { noteAdverts(got.checkedCensus && got.checkedCensus.entries); } catch { /* nothing noted */ }
-  // THE SEATING (§5A.7 reserve seats): each role's certificate, asked of the seats and checked against the draw
-  // this client made itself - every seated node signed it, in score order, within the seats and at least the threshold. A
-  // checked certificate's seated are the committee. `seating[role]`: { seated, from } checked; { missing } when a seat
-  // speaks seating but none handed one that stands; null where no seat speaks seating at all (seats before).
-  got.seating = {};
-  // A TABLE'S ROUND IS SEATED BY ITS TABLE'S FIRST ROUND (pick (c)): that round's certificate, asked and checked as its own
-  const anchor = tableAnchorOf(contract);
-  const seatId = anchor ? anchor.anchorId : roundId;
-  const seatHex = toHex(seatId);
-  // the seatings a standing certificate superseded, per role, as sorted keys (kanban #2537): a seat still naming one is behind, not lying
-  const supersededOf = {};
-  // ONE READ OF A ROLE'S SEATING. `every`: wait for every seat, not for a majority and the grace. `fresh` (kanban #3870): skip the kept
-  // answers (#1449) but still wait only for a majority and the grace.
-  const askSeating = async (role, every = false, fresh = false) => {
-    let spoke = false; const refused = [];
-    // A CERTIFICATE OF ANOTHER ROUND (kanban #1389, the owner's playtest 2026-11-09 ~11:05Z, UI 594: the old test host's seats, on an older tree, seated each
-    // round of an RPS table on its own and answered that round's certificate, where the table's first round seats it): no lie about this round's
-    // seating, so it does not refuse the round when a checked certificate stands - it is said in the console; with none standing it still counts
-    const other = [];
-    let found = null;
-    // HOW MANY SEATS HAND EACH CERTIFICATE THAT CHECKS (kanban #2595): `${index}|seated hex` -> { seated, from, index, n }
-    const handed = new Map();
-    // EVERY SEAT ASKED AT ONCE, EACH WITHIN SEATING_ASK_MS (kanban #625, measured 2026-10-24 20:07Z: asked one after the other with no
-    // limit, a restarting seat held an order's committee 20 s): read in the seats' order once more than half answered and the grace passed
-    const said = new Array(nodes.length).fill(null);
-    const drawnKey = (got.drawn[role] || []).map((k) => toHex(k)).join(',');
-    const asked = nodes.map(async (u, i) => {
-      const keyOf = `${baseOf(u)}|${seatHex}|${role}`, kept = keptSeating(keyOf, drawnKey, { every: every || fresh });
-      if (kept) { said[i] = kept; return; }
-      try {
-        const r = await fetcher(`${baseOf(u)}/seating?round=${seatHex}&role=${role}${anchor ? `&at=${toHex(roundId)}` : ''}`, { signal: AbortSignal.timeout(SEATING_ASK_MS) });
-        said[i] = { status: r.status, ok: r.ok, body: await textUpTo(r, SEATING_ANSWER_MAX) };   // kanban #2740: bounded
-        keepSeatingAnswer(keyOf, drawnKey, said[i], { fresh: every || fresh });
-      } catch { said[i] = null; }
-    });
-    if (every) await Promise.all(asked); else await majorityThenGrace(asked, COMPARE_GRACE_MS);
-    for (const [i, u] of nodes.entries()) {
-      try {
-        const r = said[i];
-        if (!r) continue;
-        const body = r.body;
-        if (r.status === 404 && /no seating certificate/.test(body)) { spoke = true; continue; }
-        if (!r.ok) continue;
-        spoke = true;
-        const answered = JSON.parse(body), cert = answered.cert;
-        // AN INDEX IS ONLY A TABLE'S (kanban #2813, #1489 r22-census-1; #2537 did not hold): `index` is unsigned JSON, and on a round of no table the
-        // certificate was checked against this round whatever it said - one seat answering a superseded seating with index 999 beat every honest
-        // seat's certified one (the highest index stands). With no table anchor every seating is this round's own: index 0
-        const index = anchor ? (Number.isInteger(answered.index) && answered.index >= 0 ? answered.index : 0) : 0;
-        // A TABLE'S LATER SEATING (kanban #1020): a check-in of this table at or before this round; of those a seat hands, the newest stands
-        if (anchor && index > contract.roundIndex) { refused.push(`${u}: a seating of a later round of the table`); continue; }
-        const v = seatingChecked(cert, { roundId: anchor && index > 0 ? seriesRoundIdOf(contract.seriesId, index) : seatId, role, drawn: got.drawn[role], slots: slotsForRole(contract, role), verify: curve.verify });
-        if (v.ok) {
-          // OF TWO CERTIFICATES THAT CHECK, THE REPLACEMENT (kanban #2564, feedback #019, measured 2026-11-12 on RPS round 12594418 of federation 337ae01a: the
-          // drawn fed2 seats held the seating without fed2-2 - it withheld, and they moved to the next one (#1509) - while the seven guardian seats, not drawn,
-          // kept the first certificate they saw, with fed2-2; this client took guardian-1's, derived 6 where the committee's seats name 5, and refused the
-          // round): the seats' own rule (seating-agent #1681) - of a seating and the one that replaces it, the replacement stands - is applied here too
-          if (!found || index > found.index || (index === found.index && seatingReplaces(v.seating.seated, found.seated, got.drawn[role])))
-            found = { seated: v.seating.seated, from: u, index };
-          { const hk = `${index}|${v.seating.seated.map((k) => toHex(k)).join(',')}`;
-            const e = handed.get(hk) || handed.set(hk, { seated: v.seating.seated, from: u, index, n: 0 }).get(hk); e.n++; }
-          continue;
-        }
-        if (/names another round/.test(String(v.why))) other.push(`${u}: ${v.why}`); else refused.push(`${u}: ${v.why}`);
-      } catch { /* that seat says nothing */ }
-    }
-    // NOT THE FIRST CERTIFICATE THAT CHECKS, THE LATEST (kanban #2537, wf1489 r13 census-1): one member that drove the honest seats on and then
-    // signed the seating they left completes it with their old signatures (#1812); the seats refuse it as superseded, and the page took it
-    // whenever that member came first in `nodes` - every honest seat then "named another committee" and was called a liar. A seating that comes
-    // before another standing one (#738 order, the seats' own seatingBefore) is dropped from `handed`; two left at one index that are not ordered
-    // and neither replaces the other (#2564) are equivocation: the round is refused, naming the signers they share.
-    // ON A TABLE'S ROUND TOO (kanban #4119, audit #1489 r80-census-1): the step ran only for a round of no table, so two colluding seats handing
-    // S (signed before T, fewer seated) at a table's index beat the #2595 guard (it acts on a certificate ONE seat hands) and the page derived
-    // the committee from S, naming every honest seat. Superseded is judged per index (the table's check-in), so it holds for tables as well.
-    if (handed.size) {
-      const drawnKeys = (got.drawn[role] || []).map((k) => toHex(k));
-      const all = [...handed.entries()].map(([hk, e]) => ({ hk, e, hex: e.seated.map((k) => toHex(k)) }));
-      const superseded = all.filter((x) => all.some((y) => y.e.index === x.e.index && seatingBefore(drawnKeys, x.hex, y.hex)));
-      for (const x of superseded) {
-        (supersededOf[role] || (supersededOf[role] = new Set())).add([...x.hex].sort().join(','));
-        handed.delete(x.hk);
-      }
-      if (superseded.length) {
-        console.warn(`[arena] #2537 ${role} seating of ${seatHex.slice(0, 8)}: ${superseded.map((x) => x.e.from).join(', ')} handed a superseded seating`);
-        if (found && superseded.some((x) => x.hex.join(',') === found.seated.map((k) => toHex(k)).join(','))) {
-          let best = null;
-          for (const e of handed.values()) if (!best || e.index > best.index || (e.index === best.index && (e.n > best.n || (e.n === best.n && seatingReplaces(e.seated, best.seated, got.drawn[role]))))) best = e;
-          found = best ? { seated: best.seated, from: best.from, index: best.index } : null;
-        }
-      }
-      if (found) {
-        const fh = found.seated.map((k) => toHex(k));
-        for (const e of handed.values()) {
-          const eh = e.seated.map((k) => toHex(k));
-          if (e.index !== found.index || eh.join(',') === fh.join(',')) continue;
-          if (seatingReplaces(e.seated, found.seated, got.drawn[role]) || seatingReplaces(found.seated, e.seated, got.drawn[role])) continue;
-          const shared = eh.filter((k) => fh.includes(k));
-          refused.push(`${e.from}: a ${role} seating that is not ordered with ${found.from}'s - equivocation by ${shared.map((k) => k.slice(0, 8)).join(', ') || 'no shared signer'}`);
-        }
-      }
-    }
-    // A CERTIFICATE THAT DID NOT CHECK IS KEPT BESIDE THE ONE THAT DID (measured 2026-10-16 on live testnet4: guardian-1 handing a
-    // seating with another node seated was refused here, and guardian-2's standing certificate dropped that refusal - the lying seat
-    // went unnamed); settlementSignerNodesFrom refuses the round on it
-    // A CERTIFICATE ONE SEAT ALONE HANDS DOES NOT OVERRIDE, AT ITS INDEX, ONE MORE SEATS HAND (kanban #2595): an ordered #738 pair is replace-shaped as well -
-    // S of the fewer PRESENTs, then T every honest seat moved to - and S stands once the member that signed T first signs S late (wf1489 r6 census-1). The
-    // seats hold T; that member served S from its own door, this client took it by the rule above, and every honest seat was named for answering T. The
-    // replacement is still taken when more than one seat hands it (#2564: the drawn seats that moved), or when no other one is handed by more seats.
-    if (found) {
-      const at = [...handed.values()].filter((e) => e.index === found.index);
-      const mine = at.find((e) => e.seated.map((k) => toHex(k)).join(',') === found.seated.map((k) => toHex(k)).join(','));
-      const most = Math.max(...at.map((e) => e.n));
-      if (mine && mine.n === 1 && most > 1) {
-        let best = null;
-        for (const e of at) if (e.n === most && (!best || seatingReplaces(e.seated, best.seated, got.drawn[role]))) best = e;
-        found = { seated: best.seated, from: best.from, index: best.index };
-      }
-    }
-    if (found && other.length) console.warn(`[arena] #1389 ${role} seating of ${seatHex.slice(0, 8)}: ${other.length} seat(s) answered another round's certificate (an older seat): ${other.join('; ')}`);
-    return { found, spoke, refused: found ? refused : [...refused, ...other], other, answered: said.some(Boolean) };
-  };
-  const keepSeating = (role, s) => {
-    // NO ANSWER AT ALL IS NOT "NO SEATING" (kanban #1036, the owner's Android 2026-11-02 ~17:05Z: every seat refused, and the client's list held the offline b36828fa; reproduced
-    // with the game role's read failing, 6 of 12 live rounds refused, 0 of 12 with it working): the client's draw stood in for the certificate, an offline node at the top of a
-    // draw is what seating leaves out, so a read that came back empty looked like every seat lying. `unread` says so.
-    got.seating[role] = s.found ? { ...s.found, refused: s.refused } : s.spoke ? { missing: true, refused: s.refused } : s.answered ? null : { unread: true, refused: s.refused };
-    if (s.found) got.committees[role] = s.found.seated;
-  };
-  for (const role of roles) {
-    let s = await askSeating(role);
-    if (!s.found && !s.answered) s = await askSeating(role);
-    keepSeating(role, s);
-  }
-  // EVERY SEAT'S ANSWER FOR EVERY ROLE, against this client's own (the settlement role alone was compared). A seat agrees
-  // when every role it answered is the client's; null when it answered none (a seat that does not hold the round: not a lie)
-  const seats = [];
-  if (compare) {
-    // NOT HELD FOR THE SLOWEST SEAT (kanban #625, measured 2026-10-24 19:10Z: one stalled seat held an order's committee 4.9 s while
-    // every other seat answered in ms): once more than half the seats answered, the rest get COMPARE_GRACE_MS more; one that has not
-    // answered by then is named as not answering (agrees null - as a seat that does not hold the round), and a lie it tells later is
-    // still no part of the committee this client derived itself
-    const judge = (role, keys) => {
-      const mine = (got.committees[role] || []).map(toHex).sort().join(',');
-      // A SEATING THE STANDING ONE SUPERSEDED (kanban #2537): this client holds a certificate after it, so that answer is a seating the seats left -
-      // said in the console, not counted, and nobody is called a liar for it (the seat that served it would otherwise close the round anyway)
-      if (keys.join(',') !== mine && supersededOf[role] && supersededOf[role].has(keys.join(',')))
-        return { agrees: null, why: `names the ${role} seating a later certificate superseded (kanban #2537)` };
-      const agrees = keys.join(',') === mine;
-      return { agrees, why: agrees ? null : `names another ${role} committee (${keys.map((k) => k.slice(0, 8)).join(', ') || 'none'}) than the one this client derived (${mine.split(',').map((k) => k.slice(0, 8)).join(', ')})` };
-    };
-    const verdict = (said) => {
-      const answered = Object.values(said).filter((x) => x.agrees !== null);
-      const differ = Object.values(said).filter((x) => x.agrees === false);
-      return { agrees: answered.length ? !differ.length : null, why: differ.length ? differ.map((x) => x.why).join('; ') : answered.length ? null : Object.values(said).map((x) => x.why).join('; ') };
-    };
-    const answeredBy = new Set(); let closed = false;
-    const each = nodes.map(async (u) => {
-      const said = {};
-      for (const role of roles) {
-        try {
-          const r = await readWithOneRetry(fetcher, `${baseOf(u)}/committee?role=${role}&round=${roundIdHex}`);
-          if (!r.ok) { said[role] = { agrees: null, why: `answered ${r.status}` }; continue; }
-          const b = await bytesUpTo(r, COMMITTEE_ANSWER_MAX);   // kanban #2740: bounded
-          const keys = []; for (let i = 0; i + 32 <= b.length; i += 32) keys.push(toHex(b.subarray(i, i + 32)));
-          said[role] = { keys: keys.sort(), ...judge(role, keys) };
-        } catch (e) { said[role] = { agrees: null, why: e.message }; }
-      }
-      if (closed) return;
-      seats.push({ node: u, ...verdict(said), roles: said });
-      answeredBy.add(u);
-    });
-    await majorityThenGrace(each, COMPARE_GRACE_MS);
-    closed = true;
-    for (const u of nodes) if (!answeredBy.has(u)) seats.push({ node: u, agrees: null, why: `no committee answer within ${COMPARE_GRACE_MS} ms of the other seats` });
-    // A SEAT THAT DIFFERS IS ASKED ABOUT ONCE MORE BEFORE ANYONE IS CALLED A LIAR (kanban #1036, the owner 2026-11-02: "Eine Runde darf fuer den client nicht fehlschlagen, nur
-    // weil eine Node offline ist"): the certificate may be what this client missed, in a read that came back empty or in the seats that fell outside the grace. Every seat is
-    // waited for now, and the comparison is made again on what they hand.
-    if (seats.some((s) => s.agrees === false)) {
-      // ONE SEAT DOES NOT HOLD EVERY JOIN (kanban #3870, wf1489 r40 census-2: one seat answering /committee with a made-up list and letting
-      // GET /seating run to SEATING_ASK_MS held every join 2 x 6 s - 12.8 s against 46 ms): a role whose first read already found a checked
-      // certificate is read again fresh (no kept answers) but waits only for a majority and the grace, as the first read; only a role with no
-      // certificate yet still waits for every seat. The roles are read side by side, not one after the other.
-      const again = await Promise.all(roles.map((role) => {
-        const had = got.seating[role] && Array.isArray(got.seating[role].seated);
-        return had ? askSeating(role, false, true) : askSeating(role, true);
-      }));
-      for (const [i, role] of roles.entries()) {
-        const s = again[i];
-        if (s.found || !got.seating[role] || got.seating[role].unread) {
-          if (!s.found || !got.seating[role] || !(got.seating[role].index > s.found.index)) keepSeating(role, s);
-        }
-      }
-      for (const s of seats) {
-        if (!s.roles) continue;
-        for (const [role, x] of Object.entries(s.roles)) if (x.keys) Object.assign(x, judge(role, x.keys));
-        Object.assign(s, verdict(s.roles));
-      }
-    }
-  }
-  return { ...got, censusRefused, explorer: chain.explorer || null, headers: { from: chain.chain.from, agreed: chain.chain.agreed, firstHeight: chain.firstHeight, count: chain.chain.headers.length },
-    seats, ms: { chainAndCensus: t1 - t0, total: Date.now() - t0 } };
-}
-
-/**
- * WHAT A JOIN DEALS TO (replaces `fetchSettlementSignerNodes`): the settlement committee this client derived. Refused when the client
- * cannot derive it - and, by the spec's "The client computes the committee itself" (RULED 2026-09-28), when ANY seat's committee
- * answer or seating certificate differs from the client's own computation: "the round is refused, the lobby says which node answered
- * what, and no share is sealed, no stake locked, no entry signed" (measured 2026-10-16 on live testnet4: one seat
- * forging its /committee was named and the join still dealt to the client's seven). Kanban #2643: against a certificate the client checked itself, an
- * unsigned differing answer is named, not refusing, unless at least as many seats differ as agree.
- */
-async function clientSettlementSignerNodes(roundIdHex, contract, nodes, opts = {}) {
-  return settlementSignerNodesFrom(await clientCommittee(roundIdHex, contract, nodes, opts));
-}
-/** The decision of clientSettlementSignerNodes over a derivation (clientCommittee's answer): the signer nodes, or a refusal naming who answered what. */
-function settlementSignerNodesFrom(got) {
-  if (!got || !got.ok) throw new Error(`this client could not build the round's committee itself: ${got ? got.why : 'nothing derived'}`);
-  // NO ENTRY WITHOUT A CHECKED SEATING where the seats seat (§5A.7): the stake is dealt to who a certificate seats
-  for (const role of ['game', 'settlement']) {
-    const st = got.seating && got.seating[role];
-    if (st && st.missing) throw new Error(`that round has no seats yet: no certificate naming its ${role} seats stands${st.refused.length ? ` (${st.refused[0]})` : ''} - nothing is entered (§5A.7)`);
-  }
-  const named = [], who = [];
-  // AN UNSIGNED ANSWER AGAINST A CHECKED CERTIFICATE IS NAMED, IT DOES NOT CLOSE THE ROUND (kanban #2643, wf1489 r1 census-2): a seat's
-  // /committee list and a seating certificate that does not verify carry no signature - they prove nothing and risk no bond - so where
-  // this client holds a certificate it checked itself (every seated node's signature, score order, threshold), ONE seat answering junk
-  // refused every round for every client. Against such a certificate a differing seat is named (on `refused` and in the console) and the
-  // round stands, unless at least as many seats differ as agree; a role with no checked certificate is refused as before.
-  const certified = (role) => !!(got.seating && got.seating[role] && Array.isArray(got.seating[role].seated));
-  const contra = [];
-  for (const s of got.seats || []) {
-    if (s.agrees !== false) continue;
-    const differ = s.roles ? Object.entries(s.roles).filter(([, x]) => x && x.agrees === false).map(([r]) => r) : ['game', 'settlement'];
-    if (differ.length && differ.every(certified)) contra.push(s); else { named.push(`${s.node} ${s.why}`); who.push(s.node); }
-  }
-  const agreeing = (got.seats || []).filter((s) => s.agrees === true).length;
-  const outvoted = contra.length < agreeing;
-  if (!outvoted) for (const s of contra) { named.push(`${s.node} ${s.why}`); who.push(s.node); }
-  const noted = outvoted ? contra.map((s) => `${s.node} ${s.why} (unsigned, against a checked certificate)`) : [];
-  // NOT A LIE, AN UNANSWERED READ (kanban #1036): the client has no certificate to hold the seats against, so nobody is named, the round is not closed, and the next try reads again
-  if (who.length && ['game', 'settlement'].some((role) => got.seating && got.seating[role] && got.seating[role].unread)) {
-    console.warn(`[arena] #1036 seating unread: ${named.join('; ')}`);
-    throw new Error('the seats did not answer in time - nothing is sealed, locked or signed. Try again.');
-  }
-  for (const role of ['game', 'settlement']) {
-    const st = got.seating && got.seating[role];
-    for (const why of (st && Array.isArray(st.refused) ? st.refused : [])) (certified(role) ? noted : named).push(`a ${role} seating certificate that does not match this client's draw - ${why}`);
-  }
-  if (noted.length) console.warn(`[arena] #2643 named, the checked certificate stands: ${noted.join('; ')}`);
-  if (named.length) {
-    // ONE LINE ON THE SCREEN (kanban #1036, the owner's phone: nine seats with two lists of seven ids each filled it and could not be read): who, in a few words; the rest on
-    // the error's `detail` and in the console, as "the lobby says which node answered what" asks
-    const detail = named.join('; ');
-    console.warn(`[arena] the round is refused: ${detail}`);
-    const line = who.length === 1 && named.length === 1 ? `${who[0]} names other seats than this client worked out` : who.length ? `${who.length} seat${who.length === 1 ? '' : 's'} name other seats than this client worked out` : 'a seating certificate does not match this client\'s draw';
-    const e = new Error(`the round is refused: ${line} - nothing is sealed, locked or signed`);
-    e.detail = detail;
-    throw e;
-  }
-  return { signerNodes: got.committees.settlement, agreed: (got.seats || []).filter((s) => s.agrees).length,
-    refused: [...(got.censusRefused || []).map((x) => `${x.node}: ${x.why}`), ...noted], derived: got };
-}
-
-/**
- * THE NODES LEFT OUT FOR THEIR PROTOCOL VERSION (scope 3, "the page shows node X: protocol too old"): as the seat that
- * handed over the census named them ([{ node, speaks }]), or []. Shown beside the facts, never counted: the census root decides.
- */
-const tooOldFor = (contract) => keptTooOld.get(toHex(contract.censusRoot)) || [];
-/** The census this client checked for a round's census root (its entries, with their advertisements), or null. */
-// null for a contract naming no census root (the page hands this whole, and names no contract field itself: join.test.js)
-const checkedCensusFor = (contract) => { if (!contract || !(contract.censusRoot instanceof Uint8Array)) return null; const c = keptChecked.get(toHex(contract.censusRoot)); return c ? c.entries : null; };
-/**
- * THE NEWEST CENSUS THIS CLIENT CHECKED, and how many nodes it bonds (2026-10-12: "in the same settings
- * window show how many nodes the network currently has"): the census at the highest height among the rounds this page checked,
- * its distinct node keys counted. null before any census is checked.
- */
-// AT THE NETWORK'S FLOOR, NOT ONE ROUND'S BRACKET (kanban #3304, audit census-a5-2-1): a round's census holds only the nodes bonded at or above ITS
-// bond_min, and any round may name a stricter one (every seat takes it) - checked one block later it became "the network's bonded nodes", so
-// served rounds of the smaller-bond nodes were dropped from an item purchase's served list and the collect scan. The census of the lowest
-// bond_min checked is taken, the newest of those.
-function newestCheckedCensus() {
-  let best = null;
-  const lower = (a, b) => (a.bondMin !== null && a.bondMin !== undefined && b.bondMin !== null && b.bondMin !== undefined && a.bondMin !== b.bondMin ? a.bondMin < b.bondMin : null);
-  for (const c of keptChecked.values()) {
-    if (!c || !Array.isArray(c.entries)) continue;
-    const lo = best ? lower(c, best) : true;
-    if (!best || lo === true || (lo === null && (c.height || 0) > (best.height || 0))) best = c;
-  }
-  if (!best) return null;
-  const keys = new Set(best.entries.map((e) => toHex(e.pubkey)));
-  return { height: best.height || null, nodes: keys.size, entries: best.entries };
-}
-
-/**
- * A ROUND'S DRAWN ATTESTORS, AS THIS PAGE DERIVES THEM (kanban #630): its contract read by id from the seats (it hashes to the id), and
- * the 7 drawn on the census and beacon this page checks itself (client-committee.js attestors) - hex keys, or null. Kept per round:
- * a round's draw never changes.
- */
-const ATTESTORS_KEPT = new Map();
-async function roundAttestors(roundIdHex, nodes, { curve, fetcher = fetch } = {}) {
-  if (ATTESTORS_KEPT.has(roundIdHex)) return ATTESTORS_KEPT.get(roundIdHex);
-  let contract;
-  try { contract = (await fetchRound(roundIdHex, nodes, { fetcher })).contract; } catch { return null; }
-  if (!contract) return null;
-  const got = await clientCommittee(roundIdHex, contract, nodes, { curve, fetcher, compare: false, roles: ['settlement'] });
-  const keys = got && got.ok && Array.isArray(got.attestors) ? got.attestors.map((k) => toHex(k)) : null;
-  if (keys) { ATTESTORS_KEPT.set(roundIdHex, keys); if (ATTESTORS_KEPT.size > 500) ATTESTORS_KEPT.delete(ATTESTORS_KEPT.keys().next().value); }
-  return keys;
-}
 
 // ---- arena-client/src/reserves-page.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -28001,6 +28008,8 @@ function claimKeyEquivocation(a, b, { verify } = {}) {
 
 
 
+
+
 // kanban #3833: one seat's /bond and /api/round-result answers are read up to a bound (readJsonUpTo, as #2802 / #2816 on other doors), not
 // whole - a gzip body that inflates to ~100 MB held the paid join and froze the tab. Over the bound = that seat said nothing.
 
@@ -28913,15 +28922,27 @@ async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } = {}) {
  * So this is fetched and derived in one place, and the page has no second way
  * to get a seed.
  */
-async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch, verify = null } = {}) {
+async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch, verify = null, anchorAt = null, fromHeaders = true } = {}) {
   if (!entry) throw new Error('there is no entry to seed a world for');
   const id = typeof round === 'string' ? round : toHex(round);
+  // THE PAGE COMPUTES IT (kanban #4174, ruling #4395 1): the round's randomness is the hash of its beacon block (§5A.5: the first block whose
+  // median time past is after committee_time, beacon.js beaconFromChain), read from the headers the page takes from at least two seats as
+  // independent sources (§25A.3, the committee read's agreed chain, kept). A seat's GET /randomness is then never the source: a lying seat,
+  // a box under many paths, one seat on its own host change nothing. Only a page that cannot read agreed headers (or a chain that does not
+  // name the beacon yet) falls back to the vote by proven key below (#4395 2).
+  let own = null;
+  if (fromHeaders && contract && typeof contract.committeeTimeMs === 'bigint' && Array.isArray(nodes) && nodes.length) {
+    try {
+      const c = await agreedChainFor(contract, nodes, { fetcher, anchorAt });
+      if (c && c.ok) { const b = beaconFromChain(contract, { headers: c.chain.headers, firstHeight: c.firstHeight }); if (b.ok) own = b; }
+    } catch { own = null; }
+  }
   // THE COMMITTEE'S SIZE SETS THE BAR (kanban #2046): contract.nodes, the seats that hold this round
   const committee = contract && Array.isArray(contract.nodes) ? contract.nodes.length : 0;
   // BY PROVEN KEY WHERE THE PAGE CAN VERIFY (kanban #4174, ruling #4395 2): the committee's keys and the page's curve; else the host bar as before
   const v = verify || (globalThis.ARENA_CURVE && typeof globalThis.ARENA_CURVE.verify === 'function'
     ? (sg, m, k) => { try { return !!globalThis.ARENA_CURVE.verify(sg, m, k); } catch { return false; } } : null);
-  const beacon = await fetchRandomness(id, nodes, { fetcher, committee,
+  const beacon = own ? { randomness: own.hash, height: own.height, agreed: 'headers' } : await fetchRandomness(id, nodes, { fetcher, committee,
     ...(committee && v ? { keys: contract.nodes, verify: v, bound: bindsIdentity(contract.protocolVersion) } : {}) });
   return {
     // THE ONE FUNCTION (seed.js worldSeedWord): the round's contract chooses the rule - one world per round, or per player
