@@ -211,6 +211,7 @@ export function feedbackDecide({ text, ip = null, build = '', game = '', round =
 // re-posting made-up rounds every second pushed every real player's table out of its reading. Each row now names the callers (ipKey) that said
 // it; the list ranks them per network (below), and since #1912 a caller's extra rows are ranked behind, never deleted.
 export const OPPONENT_WANT_MS = 12000, OPPONENT_WANTS_MOST = 64, OPPONENT_WANTS_PER_CALLER = 2;
+export const OPPONENT_CALLERS = 64, OPPONENT_CALLERS_PER_NET = 4;   // kanban #4103: callers kept per row, and of one network
 export const OPPONENT_TAP_KEYS = 8;   // kanban #3729: distinct verified tap keys kept per round (a row's memory stays bounded)
 // A TAP IS SIGNED (kanban #2087, the owner 2026-11-14: "a signed tap only"): the bare `tapped: true` the door took was anyone's, so one caller
 // posting a real open round with it sent the bot to an empty table and past the real player's. A tap now counts only as { key, sig }: the
@@ -228,7 +229,15 @@ export function opponentWant(wants, round, nowMs = Date.now(), tap = null, who =
   // opponentWants gives each network's newest row before any network's second, so a caller's extra rows already sit behind every other's.
   if (!wants.has(round) && wants.size >= OPPONENT_WANTS_MOST && !opponentEvict(wants, who ? opponentNet(who) : `round:${round}`)) return { ok: false, why: 'too many tables just now' };
   const by = wants.get(round)?.by || new Set();
-  if (who) by.add(who);
+  // A ROW KEEPS A BOUNDED SET OF CALLERS (kanban #4103, audit r70-faucet-1): `by` grew by every caller that re-posted it, so one IPv6 /48
+  // (65,536 /64s) re-posting the open rounds grew the faucet's memory and every public GET /opponent walked all of them. The ranking needs
+  // networks only: a row keeps at most OPPONENT_CALLERS_PER_NET callers of one network (its newest) and OPPONENT_CALLERS in all (the newest).
+  if (who) {
+    by.delete(who); by.add(who);
+    const net = opponentNet(who), same = [...by].filter((c) => opponentNet(c) === net);
+    for (const c of same.slice(0, Math.max(0, same.length - OPPONENT_CALLERS_PER_NET))) by.delete(c);
+    for (const c of [...by].slice(0, Math.max(0, by.size - OPPONENT_CALLERS))) by.delete(c);
+  }
   // kanban #2901: the signed tap's key is kept (only a key whose signature over this round verified), so the bot can come at once for a key it
   // already saw play - a key is public; the bot still stakes for a known key only (rps-opponent.mjs KNOWN)
   // EVERY KEY THAT TAPPED, AND THE TAP KEY ONLY WHEN ONE KEY DID (kanban #3309, #3729, audit faucet a5-2-1 + a8-1-1): one key per row let a
