@@ -473,6 +473,8 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
     /** Is a kept record read keyed (kanban #2671): its votes name their bond. From its network's gate and its publication height. */
     keyed: (r) => !!r && isKeyed(r.networkId, Number(r.publishedAt)),
     counts,
+    // kanban #4089: the twin that stands for its group, late or not - a version-40 proposal's sightings are its keyed votes on chain
+    standsInGroup: (id) => standsFor(id) === id,
     /** The twin that stands for `id`'s group (kanban #2607): `id` itself when it has none; null when its deposit is void (#1840). */
     twinOf: standsFor,
     /** The ids of `id`'s twins, `id` first ([id] alone when it has none, [] when void). */
