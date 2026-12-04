@@ -6599,16 +6599,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // verified_ms) - the door rule every seat keeps since #2223. A lax peer that took late locks says so and is passed over; a peer that says nothing of
   // the time (an older build) is passed over too. No held-outcome rule here: an honest close pull (#1790) often runs after the attestation landed,
   // and a lock verified before the entry close was handed before any outcome could be known.
-  const takeEntryParts = async (rid, entryHex, from, { pick = null } = {}) => {
+  // `reached` (kanban #4116): an object the GET /order-locks read counts its peers into - { asked, answered }, answered being a peer that sent its
+  // locks (200) or said it verified none (404); a peer not reached, a timeout or any other status is no answer. POST /refused-lock keeps a lock
+  // only when every peer answered.
+  const takeEntryParts = async (rid, entryHex, from, { pick = null, reached = null } = {}) => {
     const eid = fromHex(entryHex), entry = decodeEntryContract(round.entry(eid));
     if (entry.stakeMsat === 0n) return null;
-    const ofPeers = async (path, read) => (await Promise.all([...new Set(from)].map(async (base) => {   // each peer once (kanban #1823: its answers are counted)
-      try { const r = await peerGet(`${base}${path}`); return r.ok ? await read(r) : (await dropSeatBody(r), null); } catch { return null; }
+    const ofPeers = async (path, read, count = null) => (await Promise.all([...new Set(from)].map(async (base) => {   // each peer once (kanban #1823: its answers are counted)
+      if (count) count.asked += 1;
+      try {
+        const r = await peerGet(`${base}${path}`);
+        if (!r.ok) { await dropSeatBody(r); if (count && r.status === 404) count.answered += 1; return null; }
+        const body = await read(r); if (count && body) count.answered += 1; return body;
+      } catch { return null; }
     }))).filter(Boolean);
     let why = null;
     if (!round.stakeLock(eid) || (round.feeLock && !round.feeLock(eid))) {
       // kanban #1900, #2368 (refute of #2327, which capped handLocks' read of the same door): read up to LOCKS_MAX_BYTES; past it the peer gave no answer
-      let answers = await ofPeers(`/order-locks?entry=${entryHex}`, (r) => seatJson(r, LOCKS_MAX_BYTES));
+      let answers = await ofPeers(`/order-locks?entry=${entryHex}`, (r) => seatJson(r, LOCKS_MAX_BYTES), reached);
       // A LOCK THIS SEAT'S DOOR WOULD REFUSE COMES ONLY FROM A THRESHOLD OF SEATS (kanban #1916, refute of #1760 / #1479 / feedback #007 via kanban #1489):
       // #1760 shut POST /lock and /fee-lock to a head-to-head lock new to a seat from the close, but here every entry this seat holds took its peers'
       // locks with no close check. So a player stood one lockless entry per move under fresh keys, read the honest reveal after the close, handed only
@@ -13364,20 +13372,37 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // the 2-of-2 never settled. So for an entry of this round held here that names the lock as its stake or fee lock and fits it (the player's
         // refund key; for a stake, the entry's stake point as the image) and lacks that lock, the peers are asked first with the close's own repair
         // (takeEntryParts, all its time and threshold rules); a lock it takes is settled with the round, refused here.
-        if (headToHeadReady && headToHeadRound(rid)) {
+        // EVERY ROUND'S, NOT ONLY A HEAD-TO-HEAD ONE'S (kanban #4115, state audit 2026-12-04, sm1-entry-1204-1): #4079 asked the peers on
+        // headToHeadRound only, so a pool's plain pick whose locks reached seats 0 and 1 before the close (the hand-on cut by a restart) was kept
+        // as refused at seat 2 past the close + grace, and returnedHere (#1639) refused seat 2's close pull (pullPickLocks): seats 0/1 counted the
+        // pick, seat 2 did not, and no threshold signed one settlement. Now any plain pick held here unseen goes through the close's own repair
+        // first: a pool's with pullPickLocks' { pick: { closeMs } } (the threshold and #2199 rules intact), a relayed round's as membersKnown does.
+        if (headToHeadReady) {
           const peers = verifier.peersOf(rid).map((p) => String(p).replace(/\/+$/, ''));
+          const ac = headToHeadRound(rid) ? null : attestedRoundOf(rid);
+          const partsOpts = ac ? (typeof ac.entryCloseMs === 'bigint' ? { pick: { closeMs: ac.entryCloseMs } } : null) : {};
           const img = fields.paymentImage || {};
           for (const kind of ['stake', 'fee']) {
             if (!peers.length || (kind === 'fee' && !round.feeLock)) continue;
             const eid = round.firstEntryNamingLock(rid, kind, outpoint);
             const stored = eid && round.entry(eid);
             if (!stored || round.entryVoid(eid) || (kind === 'stake' ? round.stakeLock(eid) : round.feeLock(eid))) continue;
+            if (!partsOpts || !plainPickRound(stored)) continue;   // an order: the order book replays it (kanban #4115)
             let e; try { e = decodeEntryContract(stored); } catch { continue; }
             if (toHex(refundKeyOf(e.playerPubkey)) !== toHex(fields.refundPk)) continue;
             if (kind === 'stake' && !(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) continue;
-            try { await takeEntryParts(rid, toHex(eid), peers); } catch (err) { console.log(`[entry] ${toHex(eid).slice(0, 16)}: the peers' locks could not be read at /refused-lock: ${err.message} (kanban #4079)`); }
+            const reached = { asked: 0, answered: 0 };
+            let threw = false;
+            try { await takeEntryParts(rid, toHex(eid), peers, { ...partsOpts, reached }); } catch (err) { threw = true; console.log(`[entry] ${toHex(eid).slice(0, 16)}: the peers' locks could not be read at /refused-lock: ${err.message} (kanban #4079)`); }
             if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
               return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds, and a seat of the round took it in time: it is settled with the round, never returned as refused (kanban #4079)`);
+            // KEPT ONLY ON EVERY PEER'S ANSWER (kanban #4116, state audit 2026-12-04, sm1-entry-1204-2): the ask above reaching no peer (seat 0 out of
+            // this seat's reach for a moment, a timeout, a throw) took nothing, and the door fell through and kept the lock as refused - returnedHere
+            // (#1639) then refused the close's repair once seat 0 was back, and the 2-of-2 never settled: #4079's split again. A lock is kept here only
+            // when every peer of the round answered GET /order-locks (its locks, or 404: none) and none of them got it taken; otherwise ask again later.
+            // (an entry with no stake asks no one - takeEntryParts reads nothing for it - and is kept as before)
+            if (threw || reached.answered < reached.asked)
+              return text(res, 503, `that lock is the ${kind} lock of an entry this signer node holds, and ${reached.asked - reached.answered} of the round's ${reached.asked} other seats could not be asked whether they took it in time: try again (kanban #4116)`);
           }
         }
         // A HELD ENTRY'S OWN LOCK IS NOT RETURNED WHILE THE LOCK DOORS STILL TAKE IT (kanban #2547, state audit 2026-11-12): during a drain
