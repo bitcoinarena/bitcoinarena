@@ -328,7 +328,7 @@ import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protoco
 import { stallsOut } from '../../arena-protocol/src/stall.js';
 import { censusRootOf } from '../../arena-protocol/src/census.js';
 import { decodeSeatingCertificate, encodeSeatingCertificate, signPresent, SEATING_ROLES, seatingCloseMs } from '../../arena-protocol/src/seating.js';
-import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS } from './dkg-attempts.js';
+import { attemptTimingOf, DKG_VOID_BEFORE_ENTRY_CLOSE_MS } from './dkg-attempts.js';
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
 import { donationSetId, donationOutputsExpected, encodeDonationSet, vestedShares, vestedSetsNear } from '../../arena-protocol/src/donation.js';
@@ -5761,20 +5761,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     } catch { /* the next ask */ }
   }
   /**
-   * THE CLAIM KEY'S CLOCK FROM THE ROUND (kanban #4056, ruling #4055): its DKG deadline D is the seating close + 30 s, and for a paying round
-   * no attempt is signed from 30 s before the entry close - a paying round with no key by then is VOID and takes no stake. A free round
-   * takes no stake, so its key is not cut off; nor is a run started for a round already past that time (a table's later ask, a key asked
-   * for again after the entries closed): that round is VOID by claimKeyVoid whatever forms, and the committee's key serves its next rounds.
+   * THE CLAIM KEY'S CLOCK FROM THE ROUND (kanban #4056, ruling #4055): its DKG deadline D is the seating close + 30 s (kept on disk with the
+   * committee's epoch at its first run, dkg.js seatingCloseOf), and no attempt is made from 30 s before the round's entry close - for every
+   * round and for a run started past that time too (kanban #4082, attemptTimingOf: #4056 cut off paying rounds only, and only for a run
+   * begun before it - live, keys asked for again by later rounds attempted for hours, past attempt 1,600). A paying round with no key by
+   * then is VOID and takes no stake (claimKeyVoid); the committee's next round asks again under its own entry close. A run begun past that
+   * time (`begunAtMs`) makes attempts for LATE_RUN_MS from its start - the round is VOID, the committee's key serves its next rounds.
    */
-  function claimKeyTiming(contract) {
-    const out = {};
+  function claimKeyTiming(contract, begunAtMs) {
+    let sc = null;
     try {
       let w = null; try { const m = marketWindowFor(contract); w = m && m.window ? m.window : null; } catch { w = null; }
-      out.seatingCloseMs = Number(seatingCloseMs(contract, w));
+      sc = Number(seatingCloseMs(contract, w));
     } catch { /* no seating close: the deadline counts from the first run */ }
-    const voidAtMs = Number(contract.entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
-    if (contract.stakeMsat > 0n && Number(round.now()) < voidAtMs) out.voidAtMs = voidAtMs;
-    return out;
+    return attemptTimingOf({ seatingCloseMs: sc, entryCloseMs: Number(contract.entryCloseMs), begunAtMs });
   }
   function makeClaimKey(rid) {
     if (claimKeyFor || !dkg.canDeal) return;
@@ -5800,19 +5800,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return [...found];
     };
     claimKeyRuns.add(key);
+    const begunAtMs = Number(round.now());   // kanban #4082: a run begun past its round's cut-off attempts for LATE_RUN_MS, then ends
     let tries = 0, waitMs = CLAIM_KEY_EVERY_MS, had = -1;
     const attempt = async () => {
       if (shuttingDown) { claimKeyRuns.delete(key); return; }
       let said;
       // the threshold of the round's settlement slots, not of how many nodes it names (kanban #675)
-      try { said = await dkg.run(signerNodes, peersOf(), { needed: roundThreshold(contract.settlementSlots), ...claimKeyTiming(contract) }); } catch (e) { said = { ok: false, why: e.message }; }
+      try { said = await dkg.run(signerNodes, peersOf(), { needed: roundThreshold(contract.settlementSlots), ...claimKeyTiming(contract, begunAtMs) }); } catch (e) { said = { ok: false, why: e.message }; }
       tries++;
       if (dkg.signerNodeFor(signerNodes).ok) {
         claimKeyRuns.delete(key);
         console.log(`[claim-key] ${key.slice(0, 16)}: this signer node holds the round's key (${tries} run(s))`);
         return;
       }
-      if (tries >= CLAIM_KEY_MIN_TRIES && Date.now() >= Number(contract.entryCloseMs)) {
+      // kanban #4082: a run that is VOID (past its round's entry close - 30 s, nothing signed) stops now - it makes no attempt any more
+      if ((said && said.void) || (tries >= CLAIM_KEY_MIN_TRIES && Date.now() >= Number(contract.entryCloseMs))) {
         claimKeyRuns.delete(key);
         claimKeyGaveUp.set(key, Date.now());
         if (claimKeyGaveUp.size > 4096) claimKeyGaveUp.delete(claimKeyGaveUp.keys().next().value);
