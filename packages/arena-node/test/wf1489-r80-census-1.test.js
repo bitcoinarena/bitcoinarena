@@ -150,7 +150,10 @@ function setup() {
   return { ...d, view, ev, contract: decodeRoundContract(new Uint8Array(d.round.get(d.rid).contract)) };
 }
 
-import { clientCommittee, settlementSignerNodesFrom, forgetSeatings } from '../../arena-client/src/committee.js';
+import * as committeeJs from '../../arena-client/src/committee.js';
+const { clientCommittee, settlementSignerNodesFrom } = committeeJs;
+// 2.0 keeps no seating answers across reads (1.9's #1449 cache): nothing to forget there
+const forgetSeatings = () => { if (typeof committeeJs.forgetSeatings === 'function') committeeJs.forgetSeatings(); };
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 
