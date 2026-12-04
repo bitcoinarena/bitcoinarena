@@ -1940,9 +1940,34 @@ export class Round {
     const me = entries.find((e) => toHex(e.entryId) === toHex(entryIdBytes));
     if (!me) return null;
     if (!this.copiedRuns) this.copiedRuns = new Map();
+    // ONE BUILD PER UNCHANGED RUN (kanban #4117, #1489 r70-play-2): POST /objection is public and asks this for any (round, entry), and the
+    // close, re-run and settlement ask it per entry - each ask built the canonical transcript (§13C) of this entry and of every earlier one.
+    // An earlier entry's run is kept with a cheap identity of what the transcript is chosen from (as handOver, #2743): its batch chain's length
+    // and head id, its marks' count and last id, the receipts on its marks and the round's quorum; any change builds it again.
+    if (!this.copiedRunOf) this.copiedRunOf = new Map();
+    const identity = (eid) => {
+      const b = this.db.prepare('SELECT COUNT(*) AS n, (SELECT batch_id FROM batches WHERE round_id = ? AND entry_id = ? ORDER BY seq DESC LIMIT 1) AS last FROM batches WHERE round_id = ? AND entry_id = ?')
+        .get(roundIdBytes, eid, roundIdBytes, eid);
+      const m = this.db.prepare('SELECT COUNT(*) AS n, (SELECT checkpoint_id FROM checkpoints WHERE round_id = ? AND entry_id = ? ORDER BY tick DESC LIMIT 1) AS last FROM checkpoints WHERE round_id = ? AND entry_id = ?')
+        .get(roundIdBytes, eid, roundIdBytes, eid);
+      const r = this.db.prepare('SELECT COUNT(*) AS n FROM receipts WHERE checkpoint_id IN (SELECT checkpoint_id FROM checkpoints WHERE round_id = ? AND entry_id = ?)')
+        .get(roundIdBytes, eid);
+      return `${b.n}:${b.last ? toHex(new Uint8Array(b.last)) : ''}:${m.n}:${m.last ? toHex(new Uint8Array(m.last)) : ''}:${r.n}:${neededForRound(this.db, roundIdBytes)}`;
+    };
     const runOfEntry = (e, given) => {
-      let t = given;
-      try { if (!t) t = this.canonicalTranscript(roundIdBytes, e.entryId); } catch { return null; }
+      if (given) return runOfTranscript(e, given);
+      const key = `${toHex(roundIdBytes)}:${toHex(e.entryId)}`;
+      const id = identity(e.entryId);
+      const kept = this.copiedRunOf.get(key);
+      if (kept && kept.id === id) return kept.run;
+      let t = null;
+      try { t = this.canonicalTranscript(roundIdBytes, e.entryId); } catch { t = null; }
+      const run = t ? runOfTranscript(e, t) : null;
+      this.copiedRunOf.delete(key); this.copiedRunOf.set(key, { id, run });
+      if (this.copiedRunOf.size > 256) this.copiedRunOf.delete(this.copiedRunOf.keys().next().value);
+      return run;
+    };
+    const runOfTranscript = (e, t) => {
       const key = `${toHex(roundIdBytes)}:${toHex(e.entryId)}:${toHex(t.hash)}`;
       let run = this.copiedRuns.get(key);
       if (!run) {
