@@ -17886,7 +17886,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/dkg-attempts') {
         const id = Buffer.from(url.searchParams.get('epoch') || '', 'hex');
         if (id.length !== 32) return text(res, 400, 'that is not an epoch id');
-        const said = dkg.attemptsBytes(new Uint8Array(id));
+        // kanban #4083: ?abandon=j - this node's ABANDON(j) only, what a seat that signed j needs before it signs again
+        const said = dkg.attemptsBytes(new Uint8Array(id), { abandon: url.searchParams.has('abandon') ? url.searchParams.get('abandon') : null });
         if (!said.ok) return text(res, 409, said.why);
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(said.text);
