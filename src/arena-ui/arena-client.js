@@ -619,7 +619,7 @@ const PROTOCOL_VERSION = 1;
  * until the last round of N has settled and refunded, then N leaves the list. A version joins the list only together
  * with its decoding - the layout read is still this build's. Every decoder asks `speaksVersion`, none compares itself.
  */
-const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40]);   // 40: TWO_ZERO_VERSION (kanban #3921)
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([PROTOCOL_VERSION, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41]);   // 40: TWO_ZERO_VERSION (kanban #3921); 41: HOSTING_VERSION (kanban #3982)
 // 39 (kanban #3680 ruling #3704, kanban #3612 rulings #3615/#3663): 1.9's number, the same rules here - the round clock from the join tick and the
 // copied run (§13D); 40 runs them too (cumulative, #3921). Written only once the page and every seat list it.
 // 38 (kanban #3948): 1.9's number, the same rule here - the kind of a market is fixed by its first certified order batch (KIND_BY_CERTIFICATE_VERSION);
@@ -660,6 +660,13 @@ const runsTwoZeroRule = (v, since) => { const n = Number(v); return Number.isInt
  * otherwise the highest version that does. Nothing switches on a date, and one operator updating early cuts no seat off.
  */
 const TWO_ZERO_CAPITAL_BPS = 8000n;
+/**
+ * HOSTING STANDING IS AN ELIGIBILITY RULE OF THE DRAW (§25B.6, kanban #3982, #3925 steps 8 + 9 - one version): from 41 a round's census holds only the
+ * nodes the governing hosting root proves standing for (hosting-standing.js), and a signed answer of /play or /asset whose body is not the manifest's
+ * is a slash proof (#3983). 41 includes 40 (runsTwoZeroRule); a creator writes it only where the nodes listing it meet TWO_ZERO_CAPITAL_BPS of the
+ * census's capital (the rule 40 is written by, duty-poster.js gridProtocolOf).
+ */
+const HOSTING_VERSION = 41;
 /**
  * THE VERSION THAT RUNS THE CENSUS KEY'S DAEMON (5A.3B, RULED 2026-11-02, kanban #1048 answer 2). A node that does not speak it cannot deal or sign, so a share given to it counts against
  * the threshold and nobody can use it: a node whose advertisement does not list this version is out of the key's census, in T and the shares alike. It is above BOND_SUM_VERSION, so
@@ -1327,6 +1334,8 @@ const TYPE_SEATING_SEEN = 0x38;
 const TYPE_HEARTBEAT = 0x39;
 /** A heartbeat committee member's HEARD: who it held a HEARTBEAT of at the slot's close; a heartbeat certificate carries them (kanban #727). */
 const TYPE_HEARTBEAT_HEARD = 0x3a;
+/** A prober's signed result of one node's daily hosting test (§25B.6, protocol 41, kanban #3982). 0x54-0x57 are arena-client's sync records. */
+const TYPE_HOSTING_ATTEST = 0x58;
 // MAKING THE CENSUS KEY (5A.3B, census-dkg.js): never read as the claim key's messages, or the other way round.
 const TYPE_CENSUS_DEAL = 0x3b;
 const TYPE_CENSUS_COMPLAINT = 0x3d;
@@ -1616,6 +1625,13 @@ const TAG = {
   heartbeat: 'ARENA/v1/Heartbeat',
   heartbeatHeard: 'ARENA/v1/HeartbeatHeard',
   heartbeatDraw: 'ARENA/v1/HeartbeatDraw',
+  // §25B.6 protocol 41 the daily hosting test (kanban #3982): a prober's HOSTING_ATTEST, the draw of a node's probers and of their times, a
+  // prober's signed ask at /hosting/probe, and the root of the nodes without standing a day's duty posting commits
+  hostingAttest: 'ARENA/v1/HostingAttest',
+  hostingProbers: 'ARENA/v1/HostingProbers',
+  hostingProbeTime: 'ARENA/v1/HostingProbeTime',
+  hostingProbeAsk: 'ARENA/v1/HostingProbeAsk',
+  hostingNoStanding: 'ARENA/v1/HostingNoStanding',
   // §23A.5 a guardian's signed copy of a halted federation's spent-note set
   spentSet: 'ARENA/v1/SpentSet',
   // §13 who won a price round: BULLS / BEARS / FLAT by its attested open and close
@@ -33805,8 +33821,10 @@ function countRandomness(nodes, reads, committee = 0) {
   // a committee behind one host can make that read a refusal, never another world
   const hostOfRead = (u) => { try { const x = new URL(String(u)); if (x.hostname) return x.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return src(u); };
   const hostVals = new Map();
-  for (const k of nodes) { const h = hostOfRead(k); if (!gone.has(src(k)) && !hostVals.has(h)) hostVals.set(h, new Map()); }
-  for (const s of said) { const m = hostVals.get(hostOfRead(s.node)); if (m) { const h = toHex(s.hash); m.set(h, (m.get(h) || 0) + 1); } }
+  // A HOST THAT NAMED NO VALUE IS NO VOTER OF THE HOST BAR (kanban #4174, audit #4138): one committee seat on its own host that answered
+  // 409 or nothing beside six seats behind one host made the bar 1 of 2 and stopped every world seed of its rounds - the #1523 effect again.
+  // Silence still never lowers the seat bar above
+  for (const s of said) { const h = hostOfRead(s.node); if (!hostVals.has(h)) hostVals.set(h, new Map()); const m = hostVals.get(h); const v = toHex(s.hash); m.set(v, (m.get(v) || 0) + 1); }
   let hostsFor = 0;
   for (const m of hostVals.values()) {
     const r = [...m].sort((a, b) => b[1] - a[1]);
@@ -39550,8 +39568,14 @@ class Client {
         const waiting = link.said.shift();
         if (waiting) waiting(typeof e.data === 'string' ? nodeSaid(e.data) : new Uint8Array(e.data));
       });
-      sock.addEventListener('open', () => { link.sock = sock; link.opening = null; resolve(link); });
-      sock.addEventListener('error', () => { link.opening = null; resolve(link); });
+      // THE UPGRADE HAS A DEADLINE TOO (kanban #4297, audit #4138; a bypass of #3214): a peer that takes the TCP connection and never answers the
+      // WebSocket upgrade held sendPeer before its `within` timer was armed - #feed, awaitPeers, mark and finish waited for good (a browser
+      // socket has no handshake deadline). Past peerAnswerMs the half-open socket is closed and the link answers with no socket (CLOSED)
+      let gaveUp = false;
+      const deadline = setTimeout(() => { gaveUp = true; link.opening = null; resolve(link); try { sock.close(); } catch { /* going */ } }, this.peerAnswerMs);
+      sock.addEventListener('open', () => { clearTimeout(deadline); if (gaveUp) { try { sock.close(); } catch { /* going */ } return; }
+        link.sock = sock; link.opening = null; resolve(link); });
+      sock.addEventListener('error', () => { clearTimeout(deadline); link.opening = null; resolve(link); });
       sock.addEventListener('close', () => {
         const waiting = link.said; link.said = [];
         for (const w of waiting) w(`${CLOSED}the socket to ${base} closed`);
@@ -39827,8 +39851,10 @@ class Client {
       peers = this.peers.filter((b) => this.peerFeed(b).ticks >= link.tick);
     }
     const bases = [this.base, ...peers];
+    // EACH ANSWER WITHIN ITS DEADLINE (kanban #4150, audit #4138): a home seat that keeps its socket open and stops answering held this
+    // relink - and with it the final mark - for good; the batches had their deadline (#3170/#3172), the marks did not
     const answers = await Promise.all([
-      this.send(link.bytes), ...peers.map((b) => this.sendPeer(b, link.bytes))]);
+      this.#sendWithin(link.bytes, this.batchAnswerMs), ...peers.map((b) => this.sendPeer(b, link.bytes, this.peerAnswerMs))]);
     const refused = [];
     const unreached = [];
     answers.forEach((a, i) => {
@@ -40104,8 +40130,12 @@ class Client {
     // `readReceipt` counts the signer and moves the head only when the mark is
     // LIVE, so the next checkpoint names this one exactly when enough of the
     // committee holds it - on the Daily's 2-of-2, both.
+    // A MARK'S ANSWERS EACH WITHIN ITS DEADLINE (kanban #4150, audit #4138): a home seat that keeps its /play socket open and stops answering
+    // held the first mark after its silence for good - the receipts of the six honest peers were never read, `marking` stayed set, every later
+    // mark was skipped and finish() never sent the final mark. A silent node's answer is now a refusal by name after batchAnswerMs (home) or
+    // peerAnswerMs (a peer), as a batch's is, and the peers' receipts carry the mark.
     const [answer, ...theirs] = await Promise.all([
-      this.send(built.bytes), ...to.map((b) => this.sendPeer(b, built.bytes))]);
+      this.#sendWithin(built.bytes, this.batchAnswerMs), ...to.map((b) => this.sendPeer(b, built.bytes, this.peerAnswerMs))]);
     // A PEER THAT NEVER GOT IT IS `unreached`, NOT `refused` - see CLOSED.
     const refused = [];
     const unreached = [];
@@ -51820,8 +51850,9 @@ async function provenHostingOrigins(rows, { prove }) {
 //   digest = taggedHash("ARENA/v1/HostingReady", round id (32) || game id (32) || client hash (32) || nonce (32) || u64 BE time, unix seconds)
 //   answer = { v: 1, node, round, game, client, nonce, time, sig }   all hex but v and time; sig BIP-340 by node over digest
 //
-// The numbers of the daily hosting test are code constants here (§25B.6), changed like any other (§27A). The test itself, HOSTING_ATTEST and
-// the draw filter are a later step (#3982); /hosting/probe's bytes are arena-node hosting-doors.js probeChunk.
+// The numbers of the daily hosting test are code constants here (§25B.6), changed like any other (§27A). HOSTING_ATTEST, the probers' draw, the
+// root and the draw filter are hosting-standing.js (#3982); the test a prober runs is arena-node hosting-test.js; /hosting/probe's bytes are
+// arena-node hosting-doors.js probeChunk.
 
 
 
