@@ -101,8 +101,9 @@ async function measured(c, i) {
   return { said, hold, cpuMs: (u.user + u.system) / 1000 };
 }
 
-test('a stuck committee at live counts (4 seats x 1,100 ABANDONs, past the old 4,096): no run holds the loop over 100 ms, a run after the first checks nothing again', async () => {
-  const CUR = 1100;
+// kanban #4082: at attempt 1,024 (attemptsMost at three a window) - past it a seat makes no attempt any more; live counts were 1,100
+test('a stuck committee at live counts (4 seats x 1,024 ABANDONs, the most a proposal can carry): no run holds the loop over 100 ms, a run after the first checks nothing again', async () => {
+  const CUR = 1024;
   const { c, live } = await stuck(CUR);
   const me = live[1];
   const first = await measured(c, me);          // every peer's 1,100 ABANDONs checked once, a slice at a time

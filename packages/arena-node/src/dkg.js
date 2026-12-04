@@ -30,7 +30,7 @@ import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import {
   DKG_ATTEMPT_WINDOW_MS, DKG_DEADLINE_AFTER_SEATING_MS, abandonsNeeded, proposerOf, makeAbandon, makeSign, makeProposal,
-  encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies, abandonDigest,
+  encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies, abandonDigest, attemptsMost,
 } from './dkg-attempts.js';
 
 /**
@@ -192,6 +192,11 @@ export class Dkg {
     // in the order the epochs were last run
     this.attemptChecks = new Map();
     this.attemptChecksHeld = 0;
+    // kanban #4082: each epoch's GET /dkg-attempts answer, made once and dropped when one of its rows or dealings is written - the door
+    // read and decoded every row of the epoch on each call (1.3 s at attempt ~1,600, polled by every peer); and this node's own messages
+    // of each epoch, decoded once and kept as they are written, not read again from disk on every run
+    this.bundleKept = new Map();
+    this.mineKept = new Map();
     // WHICH PEERS ARE DONE FOR AN EPOCH (kanban #791, measured 2026-10-30 01:3xZ on second-host seat 3: 25,000 /dkg requests served and
     // 39,000 sent a minute - a committee one member never deals to is run every second until its entry closes, up to 5,878 runs a
     // key, and every run posted this node's contribution to each peer again and fetched each peer's again): a peer that took this
@@ -336,6 +341,7 @@ export class Dkg {
     const fresh = this.round.rememberContribution({
       epochId: c.epochId, dealer: c.from, bytes: encodeContribution(c),
     });
+    this.bundleKept.delete(toHex(c.epochId));   // kanban #4082: the dealings a bundle serves may have changed
     return { ok: true, fresh, signerNode: mine.signerNode, from: c.from };
   }
 
@@ -499,6 +505,28 @@ export class Dkg {
     return { ok: true, shares };
   }
 
+  /** Keep one of this node's attempt rows (dkg_attempts, written once) and drop the epoch's kept GET /dkg-attempts answer (kanban #4082). */
+  keepAttempt(epochIdBytes, kind, k, text) {
+    const kept = this.round.keepDkgAttempt(epochIdBytes, kind, k, text);
+    this.bundleKept.delete(toHex(epochIdBytes));
+    return kept;
+  }
+
+  /**
+   * THE SEATING CLOSE AN EPOCH'S ATTEMPT CLOCK COUNTS FROM, KEPT ON DISK (kanban #4082), or null. Found live 2026-12-04: the clock (D =
+   * seating close + 30 s) lived only in memory, taken from whichever round a run was for since the process started. A seat restarted
+   * 8 min after its committee dealt (b1, the 12-03 roll) took a round 9 h later: its attempt 0 came when its peers were at attempt 1,648,
+   * each side abandoning what the other proposed, and no key formed for that committee all night. Now the first seating close a run
+   * names is written once with the epoch, and every later run - after a restart too, or for another round of the committee - counts from it.
+   */
+  seatingCloseOf(epochIdBytes) {
+    let text = this.round.dkgAttempt(epochIdBytes, 'clock', 0);
+    const tm = this.timing.get(toHex(epochIdBytes)) || {};
+    if (text === null && Number.isFinite(tm.seatingCloseMs)) text = this.keepAttempt(epochIdBytes, 'clock', 0, String(tm.seatingCloseMs));
+    const v = text === null ? NaN : Number(text);
+    return Number.isFinite(v) ? v : null;
+  }
+
   /** Whether an epoch's key forms among its qualified set (kanban #4051): a round committee's, on a `qualified` Dkg, threshold over half. */
   qualifiedEpoch(epochIdBytes, held) {
     if (!this.qualified || !held || !held.mine) return false;
@@ -518,7 +546,7 @@ export class Dkg {
   qualifiedDealers(epochIdBytes, held = this.round.epoch(epochIdBytes)) {
     if (!this.qualifiedEpoch(epochIdBytes, held)) return null;
     // kanban #4056: the Q of the attempt the share was kept from
-    const formed = this.round.dkgAttempts(epochIdBytes).find((r) => r.kind === 'formed');
+    const formed = this.round.newestDkgAttemptRow(epochIdBytes, 'formed');
     if (formed) { try { return new Set(JSON.parse(formed.text).q); } catch { return null; } }
     const kept = this.round.dkgSignedSet(epochIdBytes);
     if (!kept) return null;
@@ -532,18 +560,18 @@ export class Dkg {
     const id = toHex(where.epochId);
     const held = this.round.epoch(where.epochId);
     if (!this.qualifiedEpoch(where.epochId, held)) return null;
-    const startText = this.round.dkgAttempts(where.epochId).find((r) => r.kind === 'start');
-    const start = startText ? Number(startText.text) : this.started.get(id);
+    const startText = this.round.dkgAttempt(where.epochId, 'start', 0);
+    const start = startText !== null ? Number(startText) : this.started.get(id);
     if (!Number.isFinite(start)) return null;
-    const tm = this.timing.get(id) || {};
-    return Math.max(Number.isFinite(tm.seatingCloseMs) ? tm.seatingCloseMs + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs, start);
+    const sc = this.seatingCloseOf(where.epochId);
+    return Math.max(sc !== null ? sc + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs, start);
   }
 
   /** When this node kept its share of a committee's key from an attempt (ms, kanban #4056), or null (no share, or one made otherwise). */
   formedAtMs(signerNodes) {
     const where = this.epochFor(signerNodes);
     if (!where.ok) return null;
-    const formed = this.round.dkgAttempts(where.epochId).find((r) => r.kind === 'formed');
+    const formed = this.round.newestDkgAttemptRow(where.epochId, 'formed');
     return formed ? formed.atMs : null;
   }
 
@@ -665,10 +693,13 @@ export class Dkg {
     const now = this.now();
     if (!this.started.has(id)) Dkg.keep(this.started, id, now, 4096);
     // THE FIRST RUN, KEPT ON DISK: a restarted seat counts its attempts from the same start, not from a fresh one
-    const startText = this.round.keepDkgAttempt(epochIdBytes, 'start', 0, String(this.started.get(id)));
+    let startText = this.round.dkgAttempt(epochIdBytes, 'start', 0);
+    if (startText === null) startText = this.keepAttempt(epochIdBytes, 'start', 0, String(this.started.get(id)));
     const start = Number.isFinite(Number(startText)) ? Number(startText) : this.started.get(id);
     const tm = this.timing.get(id) || {};
-    const ref = Number.isFinite(tm.seatingCloseMs) ? tm.seatingCloseMs + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs;
+    // kanban #4082: the seating close kept on disk with the epoch - the same after a restart and for every round of the committee
+    const sc = this.seatingCloseOf(epochIdBytes);
+    const ref = sc !== null ? sc + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs;
     const late = ref <= start;
     const D = Math.max(ref, start);
     const W = this.windowMs;
@@ -687,22 +718,35 @@ export class Dkg {
     if (now < D)
       return { ok: false, have: stored.length, of: n, nextInMs: D - now,
         why: `${stored.length} of the committee's ${n} signer nodes have contributed; nothing is signed before the DKG deadline, in ${D - now} ms` };
+    const cur = Math.floor((now - D) / W);
     const voidAt = tm.voidAtMs;
-    const voided = Number.isFinite(voidAt) && now >= voidAt;
+    // kanban #4082: past the round's cut-off (ruling 5) - or past the last attempt a proposal can be carried for - no attempt is made
+    const pastCarry = cur > attemptsMost(n, t);
+    const voided = (Number.isFinite(voidAt) && now >= voidAt) || pastCarry;
 
-    // THIS NODE'S OWN MESSAGES, from disk (a restart signs nothing that contradicts them)
-    const mine = { proposal: new Map(), sign: new Map(), abandon: new Map(), seen: new Map() };
-    for (const r of this.round.dkgAttempts(epochIdBytes)) {
-      if (r.kind === 'formed' || r.kind === 'start') continue;
-      try { if (mine[r.kind]) mine[r.kind].set(r.k, decodeAttemptMessage(r.text)); } catch { /* not ours to read */ }
+    // THIS NODE'S OWN MESSAGES, from disk (a restart signs nothing that contradicts them) - kanban #4082: decoded once per epoch and kept
+    // as they are written (every row decoded again on each run was O(k) a run)
+    let mine = this.mineKept.get(id);
+    if (!mine) {
+      mine = { proposal: new Map(), sign: new Map(), abandon: new Map(), seen: new Map() };
+      for (const r of this.round.dkgAttempts(epochIdBytes)) {
+        if (r.kind === 'formed' || r.kind === 'start' || r.kind === 'clock') continue;
+        try { if (mine[r.kind]) mine[r.kind].set(r.k, decodeAttemptMessage(r.text)); } catch { /* not ours to read */ }
+      }
+      Dkg.keep(this.mineKept, id, mine, 256);
     }
+    // NOTHING SIGNED AND NO ATTEMPT TO MAKE (kanban #4082): nobody is asked
+    if (voided && !mine.sign.size)
+      return { ok: false, void: true, have: stored.length, of: n, agreeing: 0,
+        why: pastCarry ? `attempt ${cur} is past the last a proposal can carry (${attemptsMost(n, t)}): no attempt is made and this key does not form`
+          : `no claim key with ${t} signatures by 30 s before the entry close: the round is VOID and takes no stake (no attempt is made after it)` };
     // keep one of this node's messages, the refusals checked against what is on disk right before the write
     // (kanban #4067: those two rows asked for by key - reading every row of the epoch before each ABANDON was quadratic in the attempts)
     const keepMine = (m) => {
       const has = (kind, k) => this.round.hasDkgAttempt(epochIdBytes, kind, k);
       if (m.kind === 'sign' && (has('abandon', m.k) || this.round.newestDkgAttempt(epochIdBytes, 'sign') >= m.k)) return null;
       if (m.kind === 'abandon' && has('sign', m.k)) return null;
-      const text = this.round.keepDkgAttempt(epochIdBytes, m.kind, m.k, encodeAttemptMessage(m));
+      const text = this.keepAttempt(epochIdBytes, m.kind, m.k, encodeAttemptMessage(m));
       if (!text) return null;
       const kept = decodeAttemptMessage(text);
       mine[m.kind].set(m.k, kept);
@@ -783,7 +827,6 @@ export class Dkg {
       console.log(`[claim-key] ${id.slice(0, 16)}: ${who.slice(0, 16)} signed attempt ${k} after its ABANDON(${k}) - an equivocation, its signature is not counted (kanban #4056)`);
     }
 
-    const cur = Math.floor((now - D) / W);
     let proposedNow = null;
     if (!voided) {
       // (1) EVERY ATTEMPT WHOSE WINDOW ENDED, NOT SIGNED HERE: ABANDON
@@ -827,7 +870,7 @@ export class Dkg {
           && qc.every((c) => c.commitments.length === t);
         const key = holdsAll ? groupKeyOf(qc, this.curve) : null;
         if (key && key.ok && toHex(key.groupPublicKey) === toHex(p.claimPk)) {
-          this.round.keepDkgAttempt(epochIdBytes, 'seen', newest, encodeAttemptMessage(p));
+          this.keepAttempt(epochIdBytes, 'seen', newest, encodeAttemptMessage(p));
           mine.seen.set(newest, p);
           const s = keepMine(makeSign({ epochId: epochIdBytes, k: newest, signer: me, proposal: p.digest }, signHere));
           if (s) takeMsg(s);
@@ -884,8 +927,9 @@ export class Dkg {
           const combined = combineShares({ opened, signerNodes: S.filter((k) => qd.has(toHex(k))), contributions: qContributions, curve: this.curve });
           if (!combined.ok) return combined;
           if (toHex(combined.groupPublicKey) !== toHex(p.claimPk)) return { ok: false, why: 'the combined key is not the one the proposal names' };
-          this.round.keepDkgAttempt(epochIdBytes, 'formed', signedK, JSON.stringify({ k: signedK, q: [...qd] }));
+          this.keepAttempt(epochIdBytes, 'formed', signedK, JSON.stringify({ k: signedK, q: [...qd] }));
           this.dropAttemptChecks(id);        // kanban #4067: a formed key is never run again
+          this.mineKept.delete(id);
           this.round.putEpoch({
             epochId: epochIdBytes, signerNodes: S,
             share: scalarTo32(combined.share), signerNodeNo: combined.signerNode,
@@ -900,7 +944,8 @@ export class Dkg {
 
     if (voided)
       return { ok: false, void: true, have: stored.length, of: n, agreeing: messages,
-        why: `no claim key with ${t} signatures by 30 s before the entry close: the round is VOID and takes no stake (attempt ${Math.max(cur, 0)})` };
+        why: pastCarry ? `attempt ${cur} is past the last a proposal can carry (${attemptsMost(n, t)}): no attempt is made and this key does not form`
+          : `no claim key with ${t} signatures by 30 s before the entry close: the round is VOID and takes no stake (attempt ${Math.max(cur, 0)})` };
     const nextInMs = D + (cur + 1) * W - now;
     const why = signedK !== undefined && p
       ? `attempt ${signedK}: ${agreeing} of the ${p.q.length} members of its Q have signed it, and ${t} must before a share is kept`
@@ -932,9 +977,13 @@ export class Dkg {
     const held = this.round.epoch(epochIdBytes);
     if (!held || !held.mine) return { ok: false, why: 'this node has dealt nothing for that committee' };
     if (!this.qualifiedEpoch(epochIdBytes, held)) return { ok: false, why: 'that key is not agreed by attempts' };
+    // kanban #4082: the answer is kept until one of the epoch's rows or dealings is written - a call costs the same at attempt 1,000 as at 0
+    const id = toHex(epochIdBytes);
+    const kept = this.bundleKept.get(id);
+    if (kept !== undefined) return { ok: true, text: kept };
     const messages = []; let newest = null;
     for (const r of this.round.dkgAttempts(epochIdBytes)) {
-      if (r.kind === 'formed' || r.kind === 'seen' || r.kind === 'start') continue;
+      if (r.kind === 'formed' || r.kind === 'seen' || r.kind === 'start' || r.kind === 'clock') continue;
       try { const m = decodeAttemptMessage(r.text); messages.push(m); if (m.kind === 'proposal' && (!newest || m.k > newest.k)) newest = m; } catch { /* skipped */ }
     }
     let dealings = [];
@@ -942,7 +991,9 @@ export class Dkg {
       const named = new Set(newest.q.map((h) => toHex(h.dealer)));
       dealings = this.round.contributionsOf(epochIdBytes).filter((r) => named.has(toHex(r.dealer))).map((r) => new Uint8Array(r.bytes));
     }
-    return { ok: true, text: encodeBundle({ from: this.round.pubkey, messages, dealings }) };
+    const text = encodeBundle({ from: this.round.pubkey, messages, dealings });
+    Dkg.keep(this.bundleKept, id, text, 1024);
+    return { ok: true, text };
   }
 
   /**
