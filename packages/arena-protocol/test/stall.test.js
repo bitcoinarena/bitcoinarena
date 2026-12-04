@@ -83,7 +83,7 @@ test('a StallNote is its three fields, signed by the seat; it cannot list itself
   assert.match(verifyStallNote(signStallNote({ roundId: ROUND(1), stage: 1, silent: [key(1), key(5)] }, key(1), signBy(1)), { verify }).why, /lists itself/);
   assert.match(verifyStallNote(signStallNote({ roundId: ROUND(1), stage: 1, silent: [key(5)] }, key(1), signBy(2)), { verify }).why, /not signed by/);
   assert.throws(() => signStallNote({ roundId: ROUND(1), stage: 1, silent: [] }, key(1), signBy(1)), /lists the seats/);
-  assert.throws(() => signStallNote({ roundId: ROUND(1), stage: 4, silent: [key(5)] }, key(1), signBy(1)), /a round and a stage/);
+  assert.throws(() => signStallNote({ roundId: ROUND(1), stage: 5, silent: [key(5)] }, key(1), signBy(1)), /a round and a stage/);   // kanban #4407: 4 is HOSTING now
   assert.throws(() => decodeStallNote(Uint8Array.from([...signed, 0])), /trailing/);
   assert.deepEqual(silentSeats({ seats: [key(1), key(2), key(3)], answered: [hex(2)], me: key(1) }), [hex(3)]);
 });
