@@ -557,7 +557,10 @@ export function marketLines({ picks, outcomes = new Map(), nowMs = Date.now() })
       // deadline (attested.js marketVoided; a contradiction is DISPUTED), and the answer carries no evidence - one seat answering VOID (with
       // the pick's row, so market-page.js kept it) turned a winner's line into "every stake comes back". The page checks the deadline on its
       // own clock: entry close + the terms' resolution delay + deadline; before it, or for a market with no deadline, it is unverified.
-      if (!p.market.gameSource) {
+      // A MARKET ON A GAME TOO (kanban #4146, audit #4138 q90-page-settle-1): the guard ran only for attested markets, and one seat's bare VOID
+      // (gameOutcome.void, no source result, "not checked here") was drawn final and made a winner's order refund-only. Its VOID stands only as
+      // a refund this page verified over the source round's signed result (check.refund), or past the deadline on this page's own clock.
+      if (!(p.market.gameSource && o.check && o.check.verified === true && o.check.refund === true)) {
         const t = p.market.terms;
         const deadline = t && t.resolveAfterCloseMs != null && t.deadlineAfterResolveMs != null
           ? Number(p.entryCloseMs) + Number(t.resolveAfterCloseMs) + Number(t.deadlineAfterResolveMs) : null;
@@ -576,7 +579,7 @@ export function marketLines({ picks, outcomes = new Map(), nowMs = Date.now() })
       // A SEAT'S BARE "DISPUTED" IS NOT THE RESULT EITHER (kanban #3346, audit attest-a6-1-1; gap in #2719): the answer carries no proof this page
       // checks, and one seat's DISPUTED with the honest table copied in replaced a verified winner's line with "nothing is paid". As for VOID: only
       // what this page verified itself (check.disputed), or past the market's deadline on its own clock; before that it is unverified
-      if (!p.market.gameSource && !(o.check && o.check.verified === true && o.check.disputed === true)) {
+      if (!(o.check && o.check.verified === true && o.check.disputed === true)) {   // a market on a game too (kanban #4146)
         const t = p.market.terms;
         const deadline = t && t.resolveAfterCloseMs != null && t.deadlineAfterResolveMs != null
           ? Number(p.entryCloseMs) + Number(t.resolveAfterCloseMs) + Number(t.deadlineAfterResolveMs) : null;
