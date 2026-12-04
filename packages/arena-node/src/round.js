@@ -1851,6 +1851,21 @@ export class Round {
     return out;
   }
 
+  /**
+   * WHAT A RUN'S PUBLIC ANSWERS ARE BUILT FROM, AS ONE KEY (kanban #3943): the batch chain's length and head batch id (its ticks,
+   * liquidations, loads, samples and tapes are written with its batches only), the marks held and the receipts on them. Every one
+   * of these tables only grows, so an unchanged key is an unchanged run. null when nothing of the run is held.
+   */
+  runState(roundIdBytes, entryIdBytes) {
+    const head = this.db.prepare('SELECT batch_id FROM batches WHERE round_id = ? AND entry_id = ? ORDER BY seq DESC LIMIT 1').get(roundIdBytes, entryIdBytes);
+    const n = this.db.prepare('SELECT COUNT(*) AS n FROM batches WHERE round_id = ? AND entry_id = ?').get(roundIdBytes, entryIdBytes).n;
+    const marks = this.db.prepare('SELECT COUNT(*) AS n FROM checkpoints WHERE round_id = ? AND entry_id = ?').get(roundIdBytes, entryIdBytes).n;
+    if (n === 0 && marks === 0) return null;
+    const receipts = this.db.prepare('SELECT COUNT(*) AS n FROM receipts r JOIN checkpoints c ON c.checkpoint_id = r.checkpoint_id '
+      + 'WHERE c.round_id = ? AND c.entry_id = ?').get(roundIdBytes, entryIdBytes).n;
+    return `${n}:${head ? toHex(new Uint8Array(head.batch_id)) : ''}:${marks}:${receipts}`;
+  }
+
   #handOverBuilt(roundIdBytes, entryIdBytes) {
     const rows = this.db.prepare(
       'SELECT bytes FROM batches WHERE round_id = ? AND entry_id = ? ORDER BY seq')

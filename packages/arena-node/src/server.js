@@ -9258,6 +9258,37 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
     return `${url.pathname}?${parts.join('&')}`;
   };
+  // A RUN'S ANSWER IS KEPT UNTIL THE RUN CHANGES, NOT FOR HALF A SECOND (kanban #3943, audit play a9 r2-1, gap in #3057): a stranger asking
+  // GET /canonical and /replay/transcript once every 520 ms, just past DOOR_CACHE_MS, had the seat decode, check, encode and hash a closed
+  // 10,800-batch run on every ask (~270 ms of its thread each, 37 % of its time from one serial caller). Each door's answer for a (round, entry)
+  // is kept with round.runState - the chain's length and head, the marks and their receipts, all append-only - and built again only when that
+  // changes. A run with nothing held takes no key (#3827); at most RUN_ANSWERS_MOST answers and RUN_ANSWERS_BYTES are kept, oldest out first.
+  const RUN_ANSWERS_MOST = 256, RUN_ANSWERS_BYTES = 64 * 1048576;
+  const runAnswers = new Map();
+  let runAnswersBytes = 0;
+  const runAnswer = (door, rid, eid, build) => {
+    const state = round.runState(rid, eid);
+    if (state === null) return build();
+    const key = `${door}:${toHex(rid)}:${toHex(eid)}`;
+    const kept = runAnswers.get(key);
+    if (kept) { runAnswers.delete(key); runAnswersBytes -= kept.bytes; }
+    if (kept && kept.state === state) { runAnswers.set(key, kept); runAnswersBytes += kept.bytes; return kept.answer; }
+    const answer = build();
+    const bytes = answer.body.length + key.length + state.length;
+    if (bytes <= DOOR_CACHE_BODY_MOST) {
+      runAnswers.set(key, { state, answer, bytes }); runAnswersBytes += bytes;
+      while (runAnswers.size > RUN_ANSWERS_MOST || runAnswersBytes > RUN_ANSWERS_BYTES) {
+        const o = runAnswers.keys().next().value; runAnswersBytes -= runAnswers.get(o).bytes; runAnswers.delete(o);
+      }
+    }
+    return answer;
+  };
+  const sendRunAnswer = (res, a) => {
+    if (a.status >= 400) res.arenaWhy = a.why;
+    res.writeHead(a.status, a.headers);
+    return res.end(a.body);
+  };
+  const refusedAnswer = (status, msg) => ({ status, why: msg, headers: { 'content-type': 'text/plain', ...CORS }, body: Buffer.from(msg + '\n') });
   const doorCounts = new Map();
   const doorCount = (req, url) => {
     let who = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
@@ -12449,19 +12480,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/canonical') {
         const rid = Buffer.from(url.searchParams.get('round') || '', 'hex');
         const eid = Buffer.from(url.searchParams.get('entry') || '', 'hex');
-        let c;
-        try { c = round.canonicalTranscript(rid, eid); }
-        catch (e) { return text(res, 409, e.message); }
-        res.writeHead(200, {
-          'content-type': 'application/octet-stream',
-          'x-transcript-hash': toHex(c.hash),
-          'x-ticks': String(c.ticks),
-          'x-marks': String(c.marks),
-          'x-dropped': String(c.dropped),
-          'x-through-tick': String(c.throughTick),
-          ...CORS,
-        });
-        return res.end(Buffer.from(c.bytes));
+        // kanban #3943: built once per state of the run, a refusal too (one that comes after the whole chain is decoded costs as much)
+        return sendRunAnswer(res, runAnswer('canonical', rid, eid, () => {
+          let c;
+          try { c = round.canonicalTranscript(rid, eid); }
+          catch (e) { return refusedAnswer(409, e.message); }
+          return { status: 200, body: Buffer.from(c.bytes), headers: {
+            'content-type': 'application/octet-stream',
+            'x-transcript-hash': toHex(c.hash),
+            'x-ticks': String(c.ticks),
+            'x-marks': String(c.marks),
+            'x-dropped': String(c.dropped),
+            'x-through-tick': String(c.throughTick),
+            ...CORS,
+          } };
+        }));
       }
 
       // A GAME REPLAY (2026-09-25 18:39): a page, not the Unity build, that fetches the transcript, the entry and
@@ -12516,16 +12549,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const rid = Buffer.from(url.searchParams.get('round') || '', 'hex');
         const eid = Buffer.from(url.searchParams.get('entry') || '', 'hex');
         if (rid.length !== 32 || eid.length !== 32) return text(res, 400, 'a replay names a round and an entry');
-        const t = readTranscript(round.db, rid, eid);
-        if (!t.ticks.length) return text(res, 404, 'this node holds no transcript of that run');
-        // WHEN THE RUN WAS PLAYED (2026-09-26 14:25: Start and End are absolute timestamps): the first and the last
-        // checkpoint this node received of it - its tick and when it arrived. Beside the transcript, not in it: the
-        // transcript is what a seat replays and hashes; this is only when the node saw it.
-        const cp = (order) => round.db.prepare(`SELECT tick, received_ms FROM checkpoints WHERE round_id = ? AND entry_id = ? ORDER BY tick ${order} LIMIT 1`).get(rid, eid);
-        const first = cp('ASC'), last = cp('DESC');
-        const clock = first && last ? { firstTick: first.tick, firstMs: Number(first.received_ms), lastTick: last.tick, lastMs: Number(last.received_ms) } : null;
-        res.writeHead(200, { 'content-type': 'application/json', ...CORS });
-        return res.end(JSON.stringify({ ...t, clock }));
+        // kanban #3943: built once per state of the run (the clock below reads the marks, which the state counts)
+        return sendRunAnswer(res, runAnswer('replay', rid, eid, () => {
+          const t = readTranscript(round.db, rid, eid);
+          if (!t.ticks.length) return refusedAnswer(404, 'this node holds no transcript of that run');
+          // WHEN THE RUN WAS PLAYED (2026-09-26 14:25: Start and End are absolute timestamps): the first and the last
+          // checkpoint this node received of it - its tick and when it arrived. Beside the transcript, not in it: the
+          // transcript is what a seat replays and hashes; this is only when the node saw it.
+          const cp = (order) => round.db.prepare(`SELECT tick, received_ms FROM checkpoints WHERE round_id = ? AND entry_id = ? ORDER BY tick ${order} LIMIT 1`).get(rid, eid);
+          const first = cp('ASC'), last = cp('DESC');
+          const clock = first && last ? { firstTick: first.tick, firstMs: Number(first.received_ms), lastTick: last.tick, lastMs: Number(last.received_ms) } : null;
+          return { status: 200, headers: { 'content-type': 'application/json', ...CORS }, body: Buffer.from(JSON.stringify({ ...t, clock })) };
+        }));
       }
       // THE ROUND'S COMMITTEE ENDPOINTS, from the advertisements its census carries: where else the run is held. ws
       // becomes https (the link a player copies names one of these at random).
