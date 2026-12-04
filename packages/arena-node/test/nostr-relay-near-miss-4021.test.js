@@ -12,6 +12,9 @@ import WebSocket from 'ws';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { startRelay, eventId, liveIndex, compileFilter, eventTagSets } from '../src/nostr-relay.js';
 
+// kanban #4109 (ruling #4403): a filter naming kinds is indexed by (kind, value), so one for another kind is never reached; the idle
+// filters here name another AUTHOR instead (OTHER_AUTHOR) - reached through their tag values, checked, never matched: the near misses still charged.
+const OTHER_AUTHOR = 'f'.repeat(64);
 const hex = (b) => Buffer.from(b).toString('hex');
 const keyOf = (n) => { const sk = new Uint8Array(32); sk[0] = 9; sk[30] = (n >> 8) & 255; sk[31] = n & 255; return { sk, pk: hex(schnorr.getPublicKey(sk)) }; };
 const sign = (k, { kind, content = '', tags = [], created_at = Math.floor(Date.now() / 1000) }) => {
@@ -44,7 +47,7 @@ async function run({ flood }) {
       // 100 idle sockets x 20 subscriptions of {kinds:[1], '#p': VALUES}: each charged 200 values, 400,000 in all (the relay-wide budget)
       for (let s = 0; s < SOCKETS; s++) {
         const c = await client(r.port, '203.0.113.7'); socks.push(c);
-        for (let q = 0; q < REQS; q++) c.send(['REQ', `q${q}`, { kinds: [1], '#p': VALUES }]);
+        for (let q = 0; q < REQS; q++) c.send(['REQ', `q${q}`, { authors: [OTHER_AUTHOR], '#p': VALUES }]);
       }
       for (const c of socks) for (let q = 0; q < REQS; q++) assert.ok(await c.next((m) => m[0] === 'EOSE' && m[1] === `q${q}`), 'the idle subscription is kept');
     }
@@ -93,10 +96,11 @@ test('near misses: a stranger\'s idle filters that name the events\' tags but ne
 test('liveIndex counts, per subscription an event reached and did not match, the posting entries it walked; a match is charged nothing', () => {
   const L = liveIndex();
   const sub = (sid, ...fs) => { const s = fs.map(compileFilter); s.sid = sid; L.add(s); return s; };
-  const near = sub('near', { kinds: [1], '#p': ['a', 'b', 'c'] });            // names the event's tags, asks for another kind
+  const near = sub('near', { authors: [OTHER_AUTHOR], '#p': ['a', 'b', 'c'] });   // names the event's tags, asks for another author
+  const otherKind = sub('otherKind', { kinds: [1], '#p': ['a', 'b', 'c'] });   // kanban #4109: names the event's tags, asks for another kind - never reached
   const partial = sub('partial', { '#p': ['a'], '#e': ['nowhere'] });          // one of its two letters is hit
   const good = sub('good', { kinds: [24133], '#p': ['a', 'b', 'c'] });          // matches
-  const two = sub('two', { kinds: [1], '#p': ['a'] }, { '#p': ['b'] });         // its second filter matches: the subscription is sent the event
+  const two = sub('two', { authors: [OTHER_AUTHOR], '#p': ['a'] }, { '#p': ['b'] });         // its second filter matches: the subscription is sent the event
   const away = sub('away', { '#p': ['zzz'] });                                  // never reached
   const e = { id: 'ee', pubkey: 'pp', kind: 24133, created_at: 1, content: '', tags: [['p', 'a'], ['p', 'b'], ['p', 'c']] };
   const missed = [];
@@ -104,6 +108,7 @@ test('liveIndex counts, per subscription an event reached and did not match, the
   assert.deepEqual(hits.map((s) => s.sid).sort(), ['good', 'two']);
   assert.deepEqual(missed.map((s) => [s.sid, s.touches]).sort(), [['near', 3], ['partial', 1]]);
   assert.ok(!missed.includes(good) && !missed.includes(two) && !missed.includes(away));
+  assert.ok(!missed.includes(otherKind) && !hits.includes(otherKind) && otherKind.touches === undefined, 'kanban #4109: a filter for another kind is not checked');
   L.remove(near);
   const again = [];
   L.matching(e, eventTagSets(e), again);

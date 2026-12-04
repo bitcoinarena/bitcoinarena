@@ -38,8 +38,9 @@ const SUB_VALUES_PER_SOCKET = 4000, SUB_VALUES_TOTAL = 400000;
 // SUB_VALUES_PER_SOCKET x SUB_VALUE_CHARS characters (~512 KB), the relay's about SUB_VALUES_TOTAL x SUB_VALUE_CHARS.
 const SUB_VALUE_CHARS = 128;
 const tagCharge = (vals) => { let n = 0; for (const x of vals) n += Math.max(1, Math.ceil(x.length / SUB_VALUE_CHARS)); return n; };
+// kanban #4109 (ruling #4403): a filter naming kinds and tag values is kept under each (kind, value) pair, so its tag values count once per kind
 const valuesOf = (compiled) => compiled.reduce((t, c) => t + (c.ids ? c.ids.size : 0) + (c.authors ? c.authors.size : 0) + (c.kinds ? c.kinds.size : 0)
-  + c.tags.reduce((u, [, v]) => u + tagCharge(v), 0) + 1, 0);
+  + c.tags.reduce((u, [, v]) => u + tagCharge(v), 0) * (c.kinds && c.kinds.size ? c.kinds.size : 1) + 1, 0);
 // THE RELAY IS NOT ANYBODY'S DISK (kanban #1513, #1489 r1-nostr-3): the only limit was 60 messages per 10 s per socket, and sockets
 // are free, so one fresh key kept any number of events (kind 8, 9735, or 30078/30762/30009 under new `d`s, up to 64 KB each). Now:
 //   - per author at most AUTHOR_EVENTS events and AUTHOR_BYTES bytes; a new one past that pushes out that author's OWN oldest
@@ -240,6 +241,11 @@ export function matchesCompiled(c, e, tagSets) {
 //     letters it hits (a bit each) by walking only its own tag values; the filter's ids, authors, kinds, since and until are checked once,
 //     at its first hit, and a filter that fails them is skipped for the rest of that event;
 //   - one without tags under its ids, else its authors, else its kinds, else in `any` (it may match every event).
+// INDEXED BY KIND TOO (kanban #4109, ruling #4403 on #4028/#4021): a filter with #<letter> conditions that names kinds is posted under every
+// (kind, value) pair, not the value alone - so an event is never checked against a filter for another kind that names one of its values.
+// A stranger's kind-23194 events carrying honest players' keys as p tags reach no {kinds:[24133], '#p':[own key]} subscription and cost those
+// players' address nothing; the near misses #4028 charges are only the checks the index cannot avoid (a filter without kinds, or one whose
+// authors, since/until or second tag do not match).
 // An event's fan-out then costs its own tag values plus the posting entries those values reach - the kept filters that share a value with
 // it - not every value kept on the relay. Who gets what is unchanged: a filter matches exactly when matchesCompiled says so (NIP-01).
 // THE SUBSCRIPTIONS THAT WASTE THE MOST FAN-OUT WORK GIVE WAY (kanban #4021, ruling 2026-11-29 on #3953): idle filters may copy the tag values
@@ -311,7 +317,8 @@ const slideTo = (r, step) => {
 const ringAdd = (r, now, x, at = now) => { slideTo(r, now); if (now - at < r.b.length && at <= now) { r.b[at % r.b.length] += x; r.sum += x; } };
 const TAG_BITS_MOST = 30;   // a filter's letters as bits of one number; filterRefusal allows TAG_KEYS_MOST (8)
 export function liveIndex() {
-  const byId = new Map(), byAuthor = new Map(), byKind = new Map(), byTag = new Map(), any = new Set();
+  const byId = new Map(), byAuthor = new Map(), byKind = new Map(), byTag = new Map(), byKindTag = new Map(), any = new Set();
+  const kindKey = (kind, v) => `${kind}\u0000${v}`;
   const put = (m, k, x) => { let s = m.get(k); if (!s) m.set(k, (s = new Set())); s.add(x); };
   const pull = (m, k, x) => { const s = m.get(k); if (s && s.delete(x) && !s.size) m.delete(k); };
   let epoch = 0;
@@ -323,10 +330,12 @@ export function liveIndex() {
     const { c } = f, out = [];
     if (c.tags.length > TAG_BITS_MOST) { out.push([null, null, f]); return out; }   // not reached past filterRefusal: checked in full
     if (c.tags.length) {
+      const outer = c.kinds && c.kinds.size ? byKindTag : byTag;   // kanban #4109: under (kind, value) when it names kinds
       c.tags.forEach(([letter, want], i) => {
         const p = { f, bit: 1 << i };
-        let m = byTag.get(letter);
-        for (const v of want) out.push([m || (m = new Map()), v, p, letter]);
+        let m = outer.get(letter);
+        if (outer === byKindTag) { for (const k of c.kinds) for (const v of want) out.push([m || (m = new Map()), kindKey(k, v), p, letter, outer]); }
+        else for (const v of want) out.push([m || (m = new Map()), v, p, letter, outer]);
       });
       return out;
     }
@@ -341,18 +350,18 @@ export function liveIndex() {
       sub.posted = [];
       for (const c of sub) {
         const f = { c, sub, full: c.tags.length > TAG_BITS_MOST ? 0 : (2 ** c.tags.length) - 1, epoch: 0, mask: 0, dead: false };
-        for (const [m, k, x, letter] of postings(f)) {
+        for (const [m, k, x, letter, outer] of postings(f)) {
           if (!m) any.add(x);
-          else { if (letter !== undefined && !byTag.has(letter)) byTag.set(letter, m); put(m, k, x); }
-          sub.posted.push([m, k, x, letter]);
+          else { if (letter !== undefined && !outer.has(letter)) outer.set(letter, m); put(m, k, x); }
+          sub.posted.push([m, k, x, letter, outer]);
         }
       }
     },
     remove(sub) {
-      for (const [m, k, x, letter] of sub.posted || []) {
+      for (const [m, k, x, letter, outer] of sub.posted || []) {
         if (!m) { any.delete(x); continue; }
         pull(m, k, x);
-        if (letter !== undefined && !m.size && byTag.get(letter) === m) byTag.delete(letter);
+        if (letter !== undefined && !m.size && outer.get(letter) === m) outer.delete(letter);
       }
       sub.posted = [];
     },
@@ -374,9 +383,9 @@ export function liveIndex() {
         const s = m.get(k); if (s) for (const f of s) whole(f);
       }
       for (const [letter, have] of tagSets) {
-        const m = byTag.get(letter); if (!m) continue;
-        for (const v of have) {
-          const s = m.get(v); if (!s) continue;
+        const m = byTag.get(letter), mk = byKindTag.get(letter); if (!m && !mk) continue;
+        for (const v of have) for (const s of [m && m.get(v), mk && mk.get(kindKey(e.kind, v))]) {
+          if (!s) continue;
           for (const p of s) {
             const { f } = p;
             touch(f.sub);
