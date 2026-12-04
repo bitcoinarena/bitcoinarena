@@ -75,6 +75,8 @@ import { censusKeyFirstHeight, genesisFor } from '../../arena-protocol/src/genes
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { censusFirstBlock, chainCensusContract } from '../../arena-protocol/src/census.js';
+import { HOSTING_VERSION, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
+import { anchorHeight, DUTY_ANCHOR_BACK_MS } from '../../arena-protocol/src/duty.js';
 import { bondsOf } from '../../arena-protocol/src/abandoned-slash.js';
 import { readSeriesLines } from './series-line.js';
 import { TEST_DONATION_SET_REGTEST, TEST_DONATION_SET_TESTNET4, TEST_DONATION_SET_TESTNET4_BEFORE_SERIES_GENESIS } from '../../arena-protocol/src/test-donation-sets.js';
@@ -209,6 +211,12 @@ const syncOption = (() => {
 })();
 const options = { port, host, publicEndpoint: process.env[`ARENA_WSS_${port}`] || null, sync: syncOption, funded: fundingFromEnv(process.env), plugins: apps, owner: ownerFiles, operator: operatorFiles, pluginsDir, ...(fed.given ? { stakeLocks: fed.stakeLocks } : {}) };
 if (ln.given) options.lightning = ln.lightning;
+// HOSTING STANDING (§25B.6, protocol 41, kanban #3982): the seat's hosting book (server.js opens it on this node's store) answers whether a hosting
+// root stands; every census of a round of 41 this process derives - the roster's and the duty poster's - asks it through this holder. Until the
+// book is open a census of 41 is "not yet", never derived without the filter. The day: the UTC day, or a regtest devnet's ARENA_DUTY_DAY_MS.
+const hostingDayMs = process.env.ARENA_DONATION_NETWORK === 'regtest' && Number(process.env.ARENA_DUTY_DAY_MS) > 0 ? Number(process.env.ARENA_DUTY_DAY_MS) : HOSTING_DAY_MS;
+const hostingHolder = { book: null, dayMs: hostingDayMs,
+  verdict(root) { return this.book ? this.book.verdict(root) : { ok: false, notYet: true, why: 'the hosting book is not open yet' }; } };
 if (process.env.ARENA_CLOSE_AT_END === '1') options.closeAtEnd = true;
 // THE COMMITTEE'S PRICE FEED (§11): read BTC/USD every 5 s and lead / sign the attested price samples
 if (process.env.ARENA_PRICE_FEED === '1') options.priceFeed = true;
@@ -440,7 +448,7 @@ if (url) {
   // `hold` false (the duty poster, #702): read even within a minute of another failed block read - measured on seat 4 2026-10-26 11:43Z, old
   // rounds' views timing out every few seconds held every census read, so the day's anchor census was never read and the node had no duty
   // order. One census a day, read once and kept; a read that fails is said and asked again at the next pass
-  const chainCensusKept = async (kind, networkIdHex, height, contract, { hold = true } = {}) => {
+  const chainCensusKept = async (kind, networkIdHex, height, contract, { hold = true, hosting = true } = {}) => {
     const hash = String(await call('getblockhash', [height]));
     // the first block in the key (kanban #820): a census kept from the old window is not this one
     // AND THE CENSUS KEYS IT READS (kanban #1041 answer 4): a census kept before a key's anchor was read holds that key's bonds out. A key at or below this height is
@@ -460,7 +468,7 @@ if (url) {
         await warmCensusView(viewRead, networkOf(contract.networkId));   // kanban #4063: its blocks read in slices, not in the census's one hold
         return viewRead;
       };
-      const census = await censusWithFreshHashes({ read, derive: (view) => censusOfView(view, contract, { standingKeys }), cache: blocksKept });
+      const census = await censusWithFreshHashes({ read, derive: (view) => censusOfView(view, contract, { standingKeys, hosting: hosting ? hostingHolder : null }), cache: blocksKept });
       // A REORG DURING THE READ IS NOT KEPT UNDER THE KEY'S HASH (kanban #1841): the key's hash is read first, the walk takes minutes
       // and reads the top heights last - a chain that moved to another branch meanwhile derived that branch's census, and kept under
       // the old block's hash it was answered for three days once the chain went back to it. The census height is read again, and the
@@ -763,6 +771,34 @@ if (url) {
       return got;
     },
   });
+  // THE CENSUS AT A HOSTING TEST DAY'S ANCHOR (§25B.6, kanban #3982): the first block whose median time is past the day's start less 3 h (a regtest
+  // devnet's day: less D/8, as its duty anchors), read at 41 twice - without the hosting filter (the subjects: a node without standing is tested and
+  // comes back) and with it (the probers: a node without standing tests nobody). Kept per day once found.
+  {
+    const net = process.env.ARENA_DONATION_NETWORK;
+    const nid = net === 'testnet4' ? NETWORK_ID_TESTNET4 : net === 'regtest' ? NETWORK_ID_REGTEST : null;
+    const anchors = new Map();
+    const backMs = hostingDayMs === HOSTING_DAY_MS ? DUTY_ANCHOR_BACK_MS : hostingDayMs / 8;
+    options.hosting = { holder: hostingHolder, dayMs: hostingDayMs, networkIdHex: nid ? toHexMain(nid) : null,
+      anchorCensus: async (day) => {
+        if (!nid) return { ok: false, why: 'this node names no network' };
+        let h = anchors.get(day);
+        if (h === undefined) {
+          const tip = Number(await call('getblockcount'));
+          const mtpAt = async (x) => Number((await call('getblockheader', [await call('getblockhash', [x])])).mediantime);
+          h = await anchorHeight(day, { mtpAt, tip, low: Math.max(0, tip - 4 * 2016), slotMs: hostingDayMs, backMs });
+          if (h === null) return { ok: false, why: `the anchor block of day ${day} is not mined yet` };
+          anchors.set(day, h);
+          if (anchors.size > 16) anchors.delete(anchors.keys().next().value);
+        }
+        const contract = { ...chainCensusContract({ networkId: nid, height: h, bondMinSats: BigInt(process.env.ARENA_LOWEST_BOND_MIN_SATS || 50000) }), protocolVersion: HOSTING_VERSION };
+        const subjects = await chainCensusKept('hosting-subjects', toHexMain(nid), h, contract, { hold: false, hosting: false });
+        if (!subjects.ok) return { ok: false, why: subjects.why };
+        const probers = await chainCensusKept('hosting-probers', toHexMain(nid), h, contract, { hold: false, hosting: true });
+        if (!probers.ok) return { ok: false, notYet: !!probers.notYet, why: probers.why };
+        return { ok: true, anchor: h, subjects: subjects.entries, probers: probers.entries };
+      } };
+  }
   // THE NODE POSTS THE ROUNDS ITSELF (kanban #702, 2026-10-26: "The round runners must be an integrated part of the node. Who decides what
   // round is posted today? There is something in the spec"): the spec's day duty (duty-poster.js) on this node's own chain, census and
   // Bitcoin Core wallet - arena.conf duty_post (auto: while the wallet holds confirmed coins), duty_wallet, duty_fee_rate, duty_max_fee_rate
