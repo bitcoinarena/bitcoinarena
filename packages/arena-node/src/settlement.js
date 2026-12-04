@@ -723,7 +723,8 @@ export class LockSettlement {
     // says "not yet" - the combiner asks again - and never plans a book it may hold short, least of all one that claims nothing.
     const synced = await this.orderBook.sync(roundIdBytes);
     if (!synced.ok) return refuse(`not yet: reading the other seats' batches - ${synced.why}`, 409);
-    const pending = this.orderBook.pending(roundIdBytes);
+    // a batch still LAPSED at the settlement counts as not filled (kanban #4123, ruling #4356 part 2): its orders' locks go back by their expiry
+    const pending = this.orderBook.pending(roundIdBytes, { lapsedOut: true });
     if (pending.length) return refuse(`no lock is claimed: batch ${pending[0]} of the book is not decided at this seat`);
     const L = this.orderBook.ledger(roundIdBytes);
     if (!L.ok) return refuse(`no lock is claimed: ${L.why}`);
