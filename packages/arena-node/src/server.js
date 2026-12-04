@@ -81,6 +81,7 @@ import { namedClaims, namedClaimKeys } from '../../arena-protocol/src/arena-lock
 import { signerSetKey } from './named-settlement.js';
 import { capacityView, capacityPlea, bondIncentive, pressureOf, guardianWeights as capacityGuardianWeights, gatewayWeights as capacityGatewayWeights } from '../../arena-protocol/src/capacity.js';
 import { GATEWAY_MINIMUMS, GATEWAY_EPOCH_BLOCKS, pegInPastCap } from '../../arena-protocol/src/gateway-seats.js';
+import { readSeatedGateways } from './seated-gateways.js';   // kanban #4330 step 2
 import { addressScript, HRP_OF } from '../../arena-protocol/src/address.js';
 import { nostrBadges, badgesOn, imageBaseOf, badgeImage } from './nostr-badges.js';
 import { BADGES } from '../../arena-protocol/src/badges.js';
@@ -1138,6 +1139,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const absencesFile = db && db.arenaPath ? `${db.arenaPath}.held-absences.json` : null;
   // THE GATEWAY SEATINGS (§23A.9): `${federation}:${epoch}` -> the standing seating / this guardian's own signed one (gathered below)
   const gatewaySeatings = new Map(), ownSeatings = new Map();
+  // THE SEATED GATEWAYS (kanban #4330 step 2, rulings #4359/#4413): `${fid}:${epoch}` -> { seats, seated: [{ node, url, lightningPublicKey }], unread }
+  // - the standing seating's nodes, each with its own checked gateway claim (seated-gateways.js); what a payout may go through
+  const seatedGateways = new Map();
+  const seatedGatewaysOf = (fid, epoch) => { const k = seatedGateways.get(`${String(fid).toLowerCase()}:${epoch}`); return k ? k.seated : null; };
   // THE LIQUIDITY SEATINGS (§23A.10): the same, for the providers and their weights
   const liquiditySeatings = new Map(), ownLiquiditySeatings = new Map();
   const anchorGate = departureAnchorGate !== undefined ? departureAnchorGate
@@ -10171,6 +10176,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const me = toHex(round.pubkey);
       for (const { federation: fid } of fedRecords.list()) {
         const rec = fedRecords.recordOf(fid);
+        // kanban #4330 step 2: each standing seating's gateways read once (again while a seated node's claim is unread, or the seats changed)
+        for (const ep of [epoch, epoch - 1]) {
+          const st = gatewaySeatings.get(`${fid}:${ep}`);
+          if (!st || !Array.isArray(st.seats)) continue;
+          const kept = seatedGateways.get(`${fid}:${ep}`);
+          if (kept && kept.seats === st.seats.join(',') && !kept.unread.length) continue;
+          try {
+            const got = await readSeatedGateways({ federationId: fid, seats: st.seats, endpointOf, getJson, verify: schnorrVerify });
+            seatedGateways.set(`${fid}:${ep}`, { seats: st.seats.join(','), ...got });
+          } catch { /* read again next pass */ }
+        }
+        for (const k of [...seatedGateways.keys()]) if (Number(k.split(':')[1]) < epoch - 6) seatedGateways.delete(k);
         const seatedHex = (fedRecords.seatedGuardians(fid) || []).map((k) => toHex(k));
         if (!rec || !rec.record || !seatedHex.length) { liquiditySaid(fid, epoch, `not gathered: ${!rec || !rec.record ? 'no held record' : 'no seated guardians'}`); continue; }
         if (!seatedHex.includes(me)) liquiditySaid(fid, epoch, `not signed here: this node is not one of the ${seatedHex.length} seated guardians`);
