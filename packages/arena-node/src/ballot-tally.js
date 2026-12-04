@@ -150,8 +150,11 @@ export function createBallotTally({ proposals, tipHeight, votesAt, censusAt, ver
   // ballotForDuty and proposals.add already answered "not known" for it; now `live` answers null while one activates at or below
   // the tip, and `spans` ends the known history at the lowest such activation (UNKNOWN_SPAN, served for no round: server.js
   // configRefusal answers 503 there first). A recount after a reorg keeps its #1635 hold (outcomeOf) and still answers.
+  // kanban #4101 (bypass of #4076): server.js always gives proposals.js `censusAt`, so after a restart a record stored COUNTING is held
+  // hidden as unchecked (ORPHANED in the list) until recheck reads its census - minutes when cold. It was not COUNTING in the list, so
+  // `live` named the config it may replace and `spans` served rounds after its activation under it. Its activation counts here too.
   const undecidedFrom = (net) => {
-    let m = null;
+    let m = typeof proposals.openUncheckedFrom === 'function' ? proposals.openUncheckedFrom(net) : null;
     for (const p of proposals.list()) {
       if (p.networkId !== net || stateOf(p) !== S.COUNTING || !counted(p) || outcomeOf(p)) continue;
       if (Number.isFinite(p.activationHeight) && (m === null || p.activationHeight < m)) m = p.activationHeight;
