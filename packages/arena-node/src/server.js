@@ -182,6 +182,9 @@ import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck } from
 import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { createHostingBook } from './hosting-book.js';   // kanban #3982
 import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
+import { runHostingTest } from './hosting-test.js';   // kanban #3984
+import { hostingStatusOf } from './hosting-status.js';   // kanban #3984
+import { drawHostingProbers, hostingStandingOf, hostingDayOf } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3984
 import { hostingMarkerOutput } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3982
 import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
@@ -7396,7 +7399,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // kanban #3977: the address it hosts at - its public address, else the Host it was asked by (a local seat), as /play names it
     ownAddress: (req) => (publicEndpoint ? publicEndpoint : `http://${String(req.headers.host || '')}`),
     // kanban #3982 (ruling on #3976 (2)): a node with the hosting test answers the probe to a census key only - the newest chain census it read
-    ...(hostingBook ? { verify: verifyBip340, dayMs: hostingOpts.dayMs, isCensusKey: (hex) => hostingCensusKeys().has(String(hex).toLowerCase()) } : {}) });
+    ...(hostingBook ? { verify: verifyBip340, dayMs: hostingOpts.dayMs, isCensusKey: typeof hostingOpts.isCensusKey === 'function' ? hostingOpts.isCensusKey : (hex) => hostingCensusKeys().has(String(hex).toLowerCase()) } : {}) });
   let censusKeysKept = { atMs: 0, set: new Set() };
   const hostingCensusKeys = () => {
     if (Date.now() - censusKeysKept.atMs > 60000) {
@@ -7424,6 +7427,76 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     },
     say: (o) => console.log(`[hosting] ${JSON.stringify(o)}`) }) : null;
   if (hostingProber) { const t = setInterval(() => { hostingProber.tick().catch((e) => console.error(`[hosting] prober pass: ${e.message}`)); }, PROBER_TICK_MS); if (t.unref) t.unref(); }
+  // HOSTING SIMPLE TO USE (§25B.9, kanban #3984, hosting-status.js): "Test now" runs the same test from three census nodes; each runs it with its own
+  // key against the address it is asked to test (GET /hosting/test - the address must prove the node key at /identity, step 1, so nobody is made to
+  // test a stranger), at most TEST_ASKS_PER_HOUR in all and 3 an hour per node. The node keeps the newest result for its owner page's line.
+  const TEST_ASKS_PER_HOUR = 6;
+  let testAsks = [];
+  const testAsksBy = new Map();
+  let lastHostingTest = null, selfTestAtMs = 0;
+  const hostedClientGames = () => [...hosted.entries()].filter(([, g]) => g && g.manifest && Array.isArray(g.manifest.clients) && g.manifest.clients.length)
+    .map(([id, g]) => ({ id: String(id).toLowerCase(), clients: g.manifest.clients.map(toHex) }));
+  const testForPeer = async ({ node, address, games }) => {
+    const n = String(node || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(n) || !address) return { status: 400, body: { ok: false, why: 'GET /hosting/test?node=<64 hex>&address=<its public address>&games=<game ids, comma-separated>' } };
+    if (!hostingBook) return { status: 404, body: { ok: false, why: 'this node runs no hosting test (no chain of its own)' } };
+    const now = Date.now();
+    testAsks = testAsks.filter((t) => now - t < 3600000);
+    const mine = (testAsksBy.get(n) || []).filter((t) => now - t < 3600000);
+    if (testAsks.length >= TEST_ASKS_PER_HOUR || mine.length >= 3) return { status: 429, body: { ok: false, why: 'this node ran its share of tests for others this hour: ask again later' } };
+    const want = new Set(String(games || '').toLowerCase().split(',').filter((x) => /^[0-9a-f]{64}$/.test(x)));
+    const game = hostedClientGames().find((g) => want.has(g.id)) || null;
+    if (!game) return { status: 409, body: { ok: false, why: 'this node holds none of the games named, so it cannot run step 4' } };
+    testAsks.push(now); mine.push(now); testAsksBy.set(n, mine);
+    if (testAsksBy.size > 2000) testAsksBy.clear();
+    const r = await runHostingTest({ base: String(address), subject: n, prober: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
+      game, allowHttp: String(chain || '').endsWith('regtest'),
+      ...(Number(process.env.ARENA_HOSTING_PROBE_BYTES) > 0 && String(chain || '').endsWith('regtest') ? { n: Number(process.env.ARENA_HOSTING_PROBE_BYTES) } : {}) });
+    return { status: 200, body: { ok: true, prober: toHex(round.pubkey), ...r, ...(r.mbps ? { mbps: Math.round(r.mbps * 10) / 10 } : {}), ...(r.ttfbMs ? { ttfbMs: Math.round(r.ttfbMs) } : {}), ...(r.bodyMs ? { bodyMs: Math.round(r.bodyMs) } : {}) } };
+  };
+  /** "Test now": three census peers test this node at its public address. { ok, atMs, results: [{ peer, passed, step, why, mbps }] } */
+  const hostingSelfTest = async () => {
+    if (!publicEndpoint) return { ok: false, why: 'this node has no public address to be tested at' };
+    if (Date.now() - selfTestAtMs < 60000 && lastHostingTest) return { ok: true, ...lastHostingTest, again: 'tested less than a minute ago' };
+    selfTestAtMs = Date.now();
+    const me = toHex(round.pubkey), own = baseOf(publicEndpoint);
+    // the seats this node knows (networkSeats: its peers, its rounds' census, the newest chain census), itself left out, in a random order
+    const peers = [...new Set(networkSeats().map(baseOf))].filter((u) => u && u !== own).map((u) => ({ u, r: Math.random() })).sort((a, b) => a.r - b.r);
+    const games = hostedClientGames().map((g) => g.id).join(',');
+    const results = [];
+    for (const p of peers) {
+      if (results.length >= 3) break;
+      try {
+        const r = await fetch(`${p.u}/hosting/test?node=${me}&address=${encodeURIComponent(publicEndpoint)}&games=${games}`, { signal: AbortSignal.timeout(90000) });
+        const j = await r.json().catch(() => null);
+        if (r.status !== 200 || !j || j.busy) continue;
+        results.push({ peer: String(j.prober || ''), at: p.u, passed: !!j.passed, step: j.step ?? null, why: j.why || null, mbps: j.mbps || null });
+      } catch { /* the next peer */ }
+    }
+    if (!results.length) return { ok: false, why: 'no census node could run the test now: try again in a few minutes' };
+    lastHostingTest = { atMs: Date.now(), results };
+    console.log(`[hosting] test now: ${results.map((x) => `${x.peer.slice(0, 8) || x.at} ${x.passed ? `passed ${x.mbps} Mbit/s` : `failed at ${x.step}: ${x.why}`}`).join('; ')}`);
+    return { ok: true, ...lastHostingTest };
+  };
+  /** The owner page's line (hosting-status.js), from the attests this seat holds about itself and the anchor censuses. */
+  const hostingStatus = async () => {
+    const me = toHex(round.pubkey);
+    const days = [];
+    let inAnchorToday = false;
+    if (hostingBook && hostingOpts) {
+      const today = hostingDayOf(Date.now(), hostingOpts.dayMs);
+      try { const ac = await hostingOpts.anchorCensus(today); inAnchorToday = !!(ac && ac.ok && ac.subjects.some((e) => toHex(e.pubkey) === me)); } catch { inAnchorToday = false; }
+      for (let d = today - 1; d >= today - 3; d--) {
+        let ac = null; try { ac = await hostingOpts.anchorCensus(d); } catch { ac = null; }
+        const held = hostingBook.held(d, me).map((x) => x.attest);
+        if (!ac || !ac.ok) { days.push({ day: d, passes: 0, fails: 0, tested: false }); continue; }
+        const probers = drawHostingProbers({ networkId: fromHex(hostingOpts.networkIdHex), day: d, subject: me, entries: ac.probers });
+        const st = hostingStandingOf({ subject: me, day: d, attests: held, probers });
+        days.push({ day: d, passes: st.passes.length, fails: st.fails.length, tested: st.passes.length + st.fails.length > 0 });
+      }
+    }
+    return hostingStatusOf({ address: publicEndpoint || null, inAnchorToday, days, lastTest: lastHostingTest });
+  };
   // A FALSE CLIENT IS PROVABLE (§25B.7, protocol 41, kanban #3983, client-slash.js): a signed /play or /asset answer of a round this seat holds whose body
   // the round's manifest does not name becomes a fraud proof here - the accused's bond from the round's census, the proof kept (client_slash_proofs) and
   // handed to the slash starter like every other kind. `o` { round, kind, subject, bodyHash (hex), header }: from POST /served-report (any client that
@@ -11335,6 +11408,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         if (req.method === 'GET' && url.pathname === '/hosting/state') return hjson(200, { prober: hostingProber ? hostingProber.state() : null });
       }
+      // THE TEST FOR ANOTHER NODE'S "Test now" (kanban #3984), and the installer's own ask on this machine (loopback, no proxy in between)
+      if (req.method === 'GET' && url.pathname === '/hosting/test') {
+        const r = await testForPeer({ node: url.searchParams.get('node'), address: url.searchParams.get('address'), games: url.searchParams.get('games') });
+        res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
+        return res.end(JSON.stringify(r.body));
+      }
+      if (req.method === 'GET' && url.pathname === '/hosting/self-test') {
+        const ra = String((req.socket && req.socket.remoteAddress) || '');
+        const proxied = ['x-forwarded-for', 'cf-connecting-ip', 'forwarded', 'x-real-ip'].some((h) => req.headers[h] !== undefined);
+        if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ra) || proxied) return text(res, 403, 'the installer asks this on the node\'s own machine; an owner uses Test now');
+        const t = await hostingSelfTest();
+        const st = await hostingStatus();
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ test: t, status: st }));
+      }
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/asset/')) {
         const m = /^\/asset\/([0-9a-f]{64})$/.exec(url.pathname);
         if (!m) return text(res, 404, 'an asset is GET /asset/<sha256, 64 lower-case hex>');
@@ -11681,6 +11769,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         // THE SEATINGS THIS NODE MISSED (§5A.3): over the newest rounds held whose seating stands, drawn and not seated,
         // in a row - and from three on, the warning with the serving = false update offered
+        // HOSTING (§25B.9, kanban #3984): the one line - ready, test tomorrow, or not ready with the reason and the fix - and the warning before standing is lost
+        if (req.method === 'GET' && url.pathname === '/owner/hosting') return answer(200, await hostingStatus());
         if (req.method === 'GET' && url.pathname === '/owner/seatings') {
           const me = toHex(round.pubkey);
           const rows = [];
@@ -12483,6 +12573,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         // REFRESH NOW (kanban #3965, the stale warning's button): one pass of the node's own advertisement refresher - the games update sent when
         // the advertisement names fewer games or protocols than this node serves, the wallet and the updater read again. An installed node only.
+        if (url.pathname === '/owner/hosting-test') {
+          const a = owner.authorize(body, 'hosting-test');
+          if (!a.ok) return answer(a.status || 401, a);
+          const t = await hostingSelfTest();
+          return answer(t.ok ? 200 : 503, { ...t, status: await hostingStatus() });
+        }
         if (url.pathname === '/owner/advert-refresh') {
           const a = owner.authorize(body, 'advert-refresh');
           if (!a.ok) return answer(a.status || 401, a);
