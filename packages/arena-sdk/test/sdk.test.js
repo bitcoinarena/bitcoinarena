@@ -45,7 +45,9 @@ test('hello-world imports only itself and arena-sdk, and its game id is what the
 });
 
 test('rock-paper-scissors imports only itself and arena-sdk (plugin, tools, tests, its view); its four ids are the network\'s and its cores the hashed bytes', async () => {
-  for (const d of ['plugin', 'tools', 'test']) assert.deepEqual(outside('rock-paper-scissors', d), [], d);
+  for (const d of ['plugin', 'tools']) assert.deepEqual(outside('rock-paper-scissors', d), [], d);
+  // its client tests (client-v7, client-v10) build and render its view: esbuild and React beside itself, as its view takes React
+  assert.deepEqual(outside('rock-paper-scissors', 'test').filter((s) => !/: (?:esbuild|react|react-dom\/server)$/.test(s)), [], 'test');
   assert.deepEqual(outside('rock-paper-scissors', 'view').filter((s) => !/: react/.test(s)), [], 'view: React and itself only');
   const ids = {};
   for (const v of ['', '-v2', '-v3', '-v4']) ids[v || 'v1'] = Buffer.from((await import(`../../rock-paper-scissors/plugin/rock-paper-scissors${v}.js`)).GAME.gameId).toString('hex').slice(0, 16);
