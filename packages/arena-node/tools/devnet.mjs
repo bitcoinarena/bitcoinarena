@@ -211,12 +211,20 @@ function auditorDissent(k) {
   if (!existsSync(f)) writeFileSync(f, '');
   return f;
 }
+// A MIXED DEVNET (kanban #3918): DEVNET_DIR/mix.json {"<n>": {"tree": "<another line's packages/arena-node>", "fed": "<its custody bin dir>"}} runs node n
+// from that tree with that custody (fedimintd, arena-stake-lock) - read on every start, so `move <n> <tree> <fed>` (or editing it and `restart <n>`)
+// moves one node between lines; a node mix.json does not name runs this tree. The apps are taken from the node's own tree.
+const PKGS = resolve(NODE_PKG, '..');
+const mixOf = (k) => { try { return JSON.parse(readFileSync(path('mix.json'), 'utf8'))[String(k + 1)] || null; } catch { return null; } };
+const mixApp = (a, m) => (m && a.startsWith(PKGS) ? join(resolve(m.tree, '..'), a.slice(PKGS.length)) : a);
 function startNode(k, { invite, apps, extra = {} }) {
   const port = PLAN.nodes[k], client = path('clients', `node-${k + 1}`);
   mkdirSync(client, { recursive: true });
-  extra = { ...slashEnv(k), ...extra };
-  return startPart(`node-${k + 1}`, process.execPath, ['src/main.js', String(port), storeOf(k)], { env: fedEnv({
-    ARENA_STAKE_LOCK_BIN: LOCK, ARENA_FEDERATION_CLIENT_DIR: client, ARENA_FEDERATION_CLIENTS_DIR: path('clients', `node-${k + 1}-others`),
+  const m = mixOf(k);
+  extra = { ...slashEnv(k), ...extra, ...(m ? { PATH: [m.fed, dirname(process.execPath), env.PATH || ''].join(delimiter) } : {}) };
+  apps = apps.map((a) => mixApp(a, m));
+  return startPart(`node-${k + 1}`, process.execPath, ['src/main.js', String(port), storeOf(k)], { cwd: m ? m.tree : NODE_PKG, env: fedEnv({
+    ARENA_STAKE_LOCK_BIN: m ? join(m.fed, 'arena-stake-lock') : LOCK, ARENA_FEDERATION_CLIENT_DIR: client, ARENA_FEDERATION_CLIENTS_DIR: path('clients', `node-${k + 1}-others`),
     ARENA_FEDERATION_INVITE: invite, ARENA_CLOSE_AT_END: '1', ARENA_FUND_FREE_ROUNDS: '1', ARENA_DONATION_NETWORK: 'regtest',
     ARENA_LNURL_LOCAL_HOSTS: `127.0.0.1:${PLAN.lnurl}`,   // the devnet's own payee: a funding payout asks it past the #1809 guard (kanban #2323)
     ARENA_ATTACH_PROOF_DIR: path('runner', 'proof'), ARENA_FUNDED_ROUNDS_FILE: path('runner', 'funded.txt'),
@@ -284,8 +292,10 @@ async function up() {
     const up = PLAN.nodes.filter((_, k) => running(`node-${k + 1}`));
     if (up.length) throw new Error(`nodes ${up.join(', ')} run but the federation is not founded: run down first`);
     const t = Date.now();
-    const r = spawnSync(process.execPath, [join(HERE, 'testnet4-found.mjs'), ...PLAN.nodes.map((p, k) => `${p}:${stores[k]}`)],
-      { cwd: NODE_PKG, encoding: 'utf8', timeout: 900000, env: fedEnv({ ARENA_FEDERATION_NAME: 'devnet' }) });
+    // A MIXED DEVNET (kanban #3918) founds as DEVNET_FOUND_TREE's line with DEVNET_FOUND_FED's custody: the federation an older line already runs
+    const ft = env.DEVNET_FOUND_TREE || NODE_PKG, ff = env.DEVNET_FOUND_FED || FED;
+    const r = spawnSync(process.execPath, [join(ft, 'tools', 'testnet4-found.mjs'), ...PLAN.nodes.map((p, k) => `${p}:${stores[k]}`)],
+      { cwd: ft, encoding: 'utf8', timeout: 900000, env: fedEnv({ ARENA_FEDERATION_NAME: 'devnet', PATH: [ff, dirname(process.execPath), env.PATH || ''].join(delimiter) }) });
     writeFileSync(path('logs', 'found.log'), `${r.stdout || ''}${r.stderr || ''}`);
     const got = (r.stdout || '').split('\n').filter((l) => l.startsWith('{"founded"')).map((l) => JSON.parse(l)).pop();
     if (r.status !== 0 || !got) throw new Error(`the founding failed (logs/found.log): ${String(r.stderr || r.error || '').trim().split('\n').slice(-3).join(' | ')}`);
@@ -1076,6 +1086,25 @@ async function restartCmd() {
   say({ step: 'restart', node: n, was: stopped ? stopped.pid : null, pid: readPid(`node-${n}`).pid, version: env.ARENA_RELEASE_VERSION || 'the tree\'s' });
 }
 
+// move <n> <tree> <fed> (kanban #3918): node n moved to another line - its packages/arena-node tree and its custody bin dir - with its own store
+// and guardian db, as an operator's update (or its way back) moves it: written into mix.json, then the node restarted. `move <n> here` runs it
+// from this tree with FEDIMINT_BIN again. The store is the same file: a 1.9 store opened by 2.0 and back is what this measures.
+async function moveCmd() {
+  const n = Number(process.argv[3]), tree = process.argv[4], fed = process.argv[5];
+  if (!Number.isInteger(n) || n < 1 || n > PLAN.nodes.length || !tree || (tree !== 'here' && !fed)) throw new Error(`move <1..${PLAN.nodes.length}> <packages/arena-node of a tree> <custody bin dir> | move <n> here`);
+  let mix = {}; try { mix = JSON.parse(readFileSync(path('mix.json'), 'utf8')); } catch { mix = {}; }
+  if (tree === 'here') mix[String(n)] = { tree: NODE_PKG, fed: FED };
+  else {
+    if (!existsSync(join(tree, 'src', 'main.js'))) throw new Error(`${tree} is not a packages/arena-node (no src/main.js)`);
+    if (!existsSync(join(fed, 'fedimintd')) || !existsSync(join(fed, 'arena-stake-lock'))) throw new Error(`${fed} holds no fedimintd and arena-stake-lock`);
+    mix[String(n)] = { tree: resolve(tree), fed: resolve(fed) };
+  }
+  writeFileSync(path('mix.json'), JSON.stringify(mix, null, 1) + '\n');
+  const v = (() => { try { return readFileSync(join(mix[String(n)].tree, '..', '..', 'VERSION'), 'utf8').trim(); } catch { return null; } })();
+  say({ step: 'move', node: n, tree: mix[String(n)].tree, fed: mix[String(n)].fed, version: v });
+  await restartCmd();
+}
+
 // stop <n>: one node stopped and left down - not stepped out, its bond untouched (kanban #784: the §5A.3 absence rule, a stopped bonded node
 // leaves a protocol-22 census after a day); `restart <n>` brings it back
 async function stopCmd() {
@@ -1472,6 +1501,6 @@ async function playDay() {
 }
 
 const cmd = process.argv[2];
-const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
+const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, move: moveCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
 if (!run) { console.error('devnet.mjs up | liquidity | status | play [round] [--game name] | replay [round entry] | down | new-game <dir> [name]     (DEVNET_DIR, DEVNET_BASE_PORT, BITCOIN_BIN, FEDIMINT_BIN)'); process.exit(2); }
 run().catch((e) => { console.error(`devnet ${cmd}: ${e.message}`); process.exit(1); });
