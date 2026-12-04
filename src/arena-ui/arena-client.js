@@ -16776,6 +16776,3631 @@ function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random } 
   return all.slice(0, Math.max(2, n));
 }
 
+// ---- arena-protocol/src/ancestor-endpoint.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE ENDPOINT OF A CARRIED BOND (measured 2026-10-10 05:35Z: a paid join on testnet4 was refused at the
+// session - "no proven endpoint: the bond output commits to a different advertisement").
+//
+// §0A.9: bonds cross from the BLWP ancestor without a spend. The bond output stays where it is and keeps committing to its
+// ANCESTOR advertisement; its operator re-affirms it for the new network (an "ARNF" payload signed by the bond's key) and
+// then names its Bitcoin Arena terms - endpoint, hosted games - in an advertisement update ("ARNA", signed by the same key).
+// The census reads it that way (reaffirm.js, advert-update.js). The door a PLAYER walks through read only the first half:
+// a bond that commits to an Arena advertisement. So no seat with a carried bond could be reached.
+//
+// This is the second half, from raw bytes only, as `acceptAdvert` is: the bond, its re-affirmation and its update, each
+// proved into a header of the chain the client agreed, read out of their own outputs and witnesses. Nothing here checks a
+// signature (this package carries no crypto): the answer names the update's signature over its id, as `acceptAdvert`
+// names an advertisement's, and lists the two more a client must verify - the ancestor body's and the re-affirmation's -
+// all three by the bond's node key. `arena-client` refuses the session unless every one verifies.
+
+
+
+
+
+
+
+
+// the networks with an ancestor, by the marker names the protocol uses, and the id a re-affirmation names for each
+const ANCESTOR_NETWORK_IDS = Object.freeze({ testnet: NETWORK_ID_TESTNET4, regtest: NETWORK_ID_REGTEST });
+const sameBytesAE = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+function parsedAE(proof, what) {
+  if (!proof || !(proof.transaction instanceof Uint8Array)) return { why: `no ${what} was given` };
+  try { return { tx: parseTransaction(proof.transaction) }; } catch (e) { return { why: `the ${what} is not a transaction: ${e.message}` }; }
+}
+const headerOfAE = (chain, txid, proof) => chain.find((h) => provesTransaction(h, txid, proof.branch || [], proof.position | 0)) || null;
+
+/**
+ * `chain`: the agreed headers; the bond as `{ transaction, branch, position }`, and `update` and `reaffirm` in the same
+ * shape. Answers { ok, endpoint, nodePubkey, signature, advertId, advert, txid, bondVout, header, checks: [{ what,
+ * signature, message, key }] } or { ok: false, why }.
+ */
+function acceptAncestorEndpoint({ chain, transaction, branch, position, update, reaffirm }) {
+  if (!Array.isArray(chain) || !chain.length) return { ok: false, why: 'no chain to prove the bond into' };
+  const b = parsedAE({ transaction }, 'bond');
+  if (!b.tx) return { ok: false, why: b.why };
+  const header = headerOfAE(chain, b.tx.txid, { branch, position });
+  if (!header) return { ok: false, why: 'the bond is not in any block of that chain' };
+  const network = Object.keys(ANCESTOR_NETWORK_IDS).find((n) => paysMarkerProgram(b.tx, ancestorMarker(n)));
+  if (!network) return { ok: false, why: 'the bond output commits to a different advertisement, and it is no carried ancestor bond either' };
+
+  // 1. THE ANCESTOR BODY THE BOND COMMITS TO: who the node is, and which output is its bond
+  const commitments = commitmentsOf(b.tx).filter((c) => c.length === 32);
+  let body = null;
+  for (const item of witnessRunsOf(b.tx)) {
+    try {
+      const s = splitSignedAdvert(item);
+      if (commitments.some((c) => sameBytesAE(c, ancestorAdvertId(s.body)))) { body = { ...s, advert: decodeAncestorAdvert(s.body) }; break; }
+    } catch { /* not a signed body */ }
+  }
+  if (!body) return { ok: false, why: 'the ancestor bond carries no advertisement its output commits to' };
+  const seen = recognizeBond(b.tx, body.advert.bondVout, body.advert, { network, ancestor: true });
+  if (!seen.ok) return { ok: false, why: seen.why };
+  const nodePubkey = body.advert.nodePubkey;
+  const bondVout = body.advert.bondVout;
+
+  // 2. ITS RE-AFFIRMATION FOR THIS NETWORK: without one an ancestor bond does not count here
+  const r = parsedAE(reaffirm, 're-affirmation');
+  if (!r.tx) return { ok: false, why: `an ancestor bond counts only re-affirmed: ${r.why}` };
+  if (!headerOfAE(chain, r.tx.txid, reaffirm)) return { ok: false, why: 'the re-affirmation is not in any block of that chain' };
+  if (!paysBondMarker(r.tx, network)) return { ok: false, why: 'a re-affirmation pays the bond marker, and that transaction does not' };
+  const prefix = ANCESTOR_NETWORK_IDS[network].subarray(0, 8);
+  const payload = commitmentsOf(r.tx).map(readReaffirmationPayload).find((p) => p && sameBytesAE(p.networkPrefix, prefix));
+  if (!payload) return { ok: false, why: 'that transaction re-affirms nothing for this network' };
+
+  // 3. ITS ADVERTISEMENT UPDATE: the endpoint and the hosted games, for this bond, by this bond's key
+  const u = parsedAE(update, 'advertisement update');
+  if (!u.tx) return { ok: false, why: `an ancestor bond names its endpoint in an update: ${u.why}` };
+  if (!headerOfAE(chain, u.tx.txid, update)) return { ok: false, why: 'the advertisement update is not in any block of that chain' };
+  const read = readAdvertUpdate(u.tx, { network });
+  if (!read.ok) return { ok: false, why: read.why };
+  if (!sameBytesAE(read.bondTxid, b.tx.txid) || read.bondVout !== bondVout) return { ok: false, why: 'the update names another bond' };
+  if (!sameBytesAE(read.nodePubkey, nodePubkey)) return { ok: false, why: 'the update is by another key than the bond\'s' };
+
+  return {
+    ok: true, endpoint: read.advert.endpoint, nodePubkey, signature: read.signature, advertId: read.advertId, advert: read.advert,
+    txid: b.tx.txid, bondVout, bondSats: seen.valueSats, header,
+    checks: [
+      { what: 'the ancestor advertisement the bond commits to', signature: body.signature, message: ancestorAdvertId(body.body), key: nodePubkey },
+      { what: 'the re-affirmation', signature: payload.signature,
+        message: reaffirmationMessage({ networkId: ANCESTOR_NETWORK_IDS[network], bondTxid: b.tx.txid, bondVout }), key: nodePubkey },
+    ],
+  };
+}
+
+// ---- arena-protocol/src/stall.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// STALLED NODES LEAVE THE DRAW (multiplayer_p2p.md §5A.3 "Stalled in its rounds", protocol 26, RULED 2026-11-02, kanban #1044 option 2, #1052).
+//
+// 3 of a round's 7 seats can stop an entry at its result or a whole round at its settlement. That is silence, it leaves no bytes to slash,
+// and a player with friends on those seats gets a free bet at every such round. This does not stop the one bet. It stops doing it all day,
+// on the path absence already walks (presence.js): signed proofs in the census claim, checked at every seat and at the client.
+//
+//   StallNote    { round_id, stage, silent[] }, signed by a seat's node key, after a failed round only:
+//                RESULT      an entry of the round went VOID by no quorum; silent: the seats that gave this seat no signed result for it
+//                FINAL       an entry was short of its FINAL signatures at the moment entries are due (RULED 2026-11-03, #1066); silent: the seats that did not sign FINAL for it
+//                SETTLEMENT  the round's settlement has not landed 2 h after final_after; silent: the seats that gave no signed word at the step the seat's last pass stopped at
+//                            (plan, ack, commit or share), or refused there after signing FINAL. A seat that refused and never signed FINAL is not listed: the FINAL stage answers for it.
+//                            OFF behind STALL_SETTLEMENT_HEIGHT (RULED 2026-11-03, #1069): below it no seat signs such a note and no check counts one
+//   named        a round names a node when STALL_NOTE_QUORUM = 4 of its seats signed notes listing it, none of them itself. The lists need
+//                not be equal, so nobody has to converge on one set of bytes
+//   stalled      named by STALL_PROOF_ROUNDS = 3 rounds whose final_afters lie at least 1 h apart in the 72 h before the census block's median
+//                time, each a fresh draw and each a duty posting's round
+//   census       from protocol 26 every output of a stalled node is left out, after the absent; census_root is over what is left
+//   cap          nodes out by this rule hold at most 10 % of the census's weight, past absence. Past that those named longest ago are out
+//                and the rest stay in. The first always goes: on a small census that is 1 node
+//
+// THERE IS NO TIMER. A node is out while 3 proofs lie in the window, and back by itself when they do not; nobody decides anything, so nobody
+// can be asked. THE RULE MOVES THE DRAW ONLY: not pay, not absence, not the bond, not the census key.
+//
+// A FRAME IS BOUNDED, NOT STOPPED (#1052). 4 colluding seats can name 3 honest ones. A signed result cannot clear them, because the owner refused
+// a refutation spreading from seat to seat (#727): a claim stands on what it carries. Slashing a false note is refused too: an honest seat cut
+// off from a peer would sign one in good faith. What bounds it: a note needs a real failed round, which costs the signers that round's fee in the
+// open; 3 rounds an hour apart, each a fresh draw and a duty posting's; the cap; and the victim loses fees for the window and nothing else.
+
+
+
+
+
+
+
+
+/**
+ * WHEN THE RULE APPLIES: one height per network, named by the release after every seat of the network runs it (#1052); null is not named. Mainnet from
+ * genesis. The round's census height decides, so a round below the point never leaves a stalled node out, on any seat of any release.
+ */
+const STALL_HEIGHT = Object.freeze({
+  mainnet: 0,
+  testnet4: null,
+  regtest: 0,
+});
+/** Is this round's census one a stalled node leaves? */
+function stallsOut(contract) {
+  if (!contract || !runsTwoZeroRule(contract.protocolVersion, STALL_VERSION)) return false;
+  let net; try { net = networkOf(contract.networkId); } catch { return false; }
+  const point = Object.prototype.hasOwnProperty.call(STALL_HEIGHT, net) ? STALL_HEIGHT[net] : null;
+  return Number.isInteger(point) && Number(contract.censusHeight) >= point;
+}
+
+const STALL_STAGE = Object.freeze({ RESULT: 1, SETTLEMENT: 2, FINAL: 3 });
+const STALL_STAGE_NAMES = Object.freeze({ 1: 'RESULT', 2: 'SETTLEMENT', 3: 'FINAL' });
+/** Does a SETTLEMENT note count at this round? Under the stall rule, at or above the network's STALL_SETTLEMENT_HEIGHT. The round's census height decides, as for stallsOut. `pointOf` a harness's own. */
+function settlementNotesCount(contract, pointOf = stallSettlementPoint) {
+  if (!stallsOut(contract)) return false;
+  const point = pointOf(networkOf(contract.networkId));
+  return Number.isInteger(point) && Number(contract.censusHeight) >= point;
+}
+/** Does this verified note count at this round? RESULT and FINAL wherever the rule runs; SETTLEMENT as settlementNotesCount says. */
+const stallNoteCounts = (note, contract, pointOf = stallSettlementPoint) => note.stage !== STALL_STAGE.SETTLEMENT || settlementNotesCount(contract, pointOf);
+/** What a census says of an output it leaves out as stalled. */
+const STALLED_WHY = `named by ${STALL_NOTE_QUORUM} seats of each of ${STALL_PROOF_ROUNDS} failed duty rounds at least 1 h apart in the 72 h before the census: left out of the census, its bond untouched`;
+
+const hexOfStall = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
+const bytesOfStall = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => parseInt(x, 16));
+const is32Stall = (b) => b instanceof Uint8Array && b.length === 32;
+const cmpStall = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+
+/**
+ * A STALLED NODE IS OUT FOR A SEASON FROM ITS THIRD PROOF (§5A.3, RULED 2026-11-07 kanban #1304): 12,960 blocks from H3, the census height of the
+ * round of its third proof. CARRIED FORWARD BY CENSUS (RULED 2026-11-08 kanban #1350): a later census leaves it out by naming an earlier census that
+ * listed it - that census's root, a duty round naming it, and H3 - in place of the proofs; the proofs are checked once, while fresh. Each census names
+ * the newest earlier one that listed the node (with proofs or itself carried), so a checker reads only a census within its own view.
+ */
+const STALL_SEASON_BLOCKS = 12960;
+/** H3 of a stalled entry: a carried one's own, else the highest census height of its proofs' rounds (`heightOf(ridHex)` -> height or null). */
+function stallH3Of(entry, heightOf) {
+  if (entry && entry.carried) return Number(entry.carried.h3);
+  const hs = (entry && Array.isArray(entry.proofs) ? entry.proofs : []).map((p) => heightOf(hexOfStall(String(p.roundId || '')))).filter(Number.isInteger);
+  return hs.length ? Math.max(...hs) : null;
+}
+
+/** The window of a census whose block's median time past is `censusTimeMs`: (from, to]. */
+function stallWindow(censusTimeMs) {
+  const to = BigInt(censusTimeMs);
+  return { fromMs: to - STALL_WINDOW_MS, toMs: to };
+}
+/** The moment a proof counts at: the round's final_after, from its contract alone, the same everywhere. */
+const stallCloseMs = (contract) => windowsOf(contract).finalAfterMs;
+
+// ---- StallNote: one seat's list of who was silent in a failed round ----
+function stallNoteBody({ roundId, stage, silent }) {
+  if (!is32Stall(roundId) || !STALL_STAGE_NAMES[stage]) throw new Error('a StallNote names a round and a stage');
+  const list = [...new Map((silent || []).map((k) => (typeof k === 'string' ? bytesOfStall(k) : k)).map((k) => [toHex(k), k])).values()].sort(cmpStall);
+  if (!list.length || !list.every(is32Stall)) throw new Error('a StallNote lists the seats that were silent, node keys of 32 bytes');
+  const w = new Writer();
+  w.u8(TYPE_STALL_NOTE); w.u16(PROTOCOL_VERSION); w.bytes32(roundId); w.u8(stage);
+  w.vec(list, (k, ww) => ww.bytes32(k));
+  return w.finish();
+}
+const stallNoteId = (n) => taggedHash(TAG.stallNote, stallNoteBody(n));
+/** The note as it travels: its body, the seat's node key, the seat's BIP-340 signature over `stallNoteId`. `sign(digest)` -> 64 bytes. */
+function signStallNote({ roundId, stage, silent }, nodePubkey, sign) {
+  const body = stallNoteBody({ roundId, stage, silent });
+  const signed = sign(taggedHash(TAG.stallNote, body));
+  const out = new Uint8Array(body.length + 96);
+  out.set(body, 0); out.set(nodePubkey, body.length); out.set(signed, body.length + 32);
+  return out;
+}
+function decodeStallNote(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_STALL_NOTE) throw new Error('that is not a StallNote');
+  if (!speaksVersion(r.u16())) throw new Error('a StallNote of another protocol version');
+  const roundId = r.bytes32(); const stage = r.u8();
+  const silent = r.vec((rr) => rr.bytes32());
+  const nodePubkey = r.bytes32(); const signature = r.bytes(64);
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the StallNote');
+  if (!STALL_STAGE_NAMES[stage]) throw new Error('a StallNote of no stage');
+  if (!silent.length || !silent.every((k, i) => i === 0 || cmpStall(silent[i - 1], k) < 0)) throw new Error('a StallNote lists its silent seats sorted, each once');
+  return { roundId, stage, silent, nodePubkey, signature };
+}
+/** A note that stands: decodes, is signed by the seat it names, and does not list that seat. Answers { ok, note: { roundId, stage, silent, signer } } (hex) or { ok: false, why }. */
+function verifyStallNote(bytes, { verify }) {
+  let n; try { n = decodeStallNote(bytes); } catch (e) { return { ok: false, why: e.message }; }
+  const signer = toHex(n.nodePubkey), silent = n.silent.map(toHex);
+  if (silent.includes(signer)) return { ok: false, why: `the note of ${signer.slice(0, 16)} lists itself` };
+  let good = false; try { good = verify(n.signature, stallNoteId(n), n.nodePubkey) === true; } catch { good = false; }
+  return good ? { ok: true, note: { roundId: toHex(n.roundId), stage: n.stage, silent, signer } } : { ok: false, why: `that note is not signed by ${signer.slice(0, 16)}` };
+}
+/** The seats a note may list, as this seat holds them: the round's seats it holds no word of, never itself. */
+const silentSeats = ({ seats, answered, me }) => {
+  const heard = new Set([...answered].map(hexOfStall)), self = hexOfStall(me);
+  return [...seats].map(hexOfStall).filter((k) => k !== self && !heard.has(k)).sort();
+};
+
+/**
+ * THE SIGNERS WHOSE NOTES NAME `node` AT ONE ROUND: distinct seats of the round, not `node`, each note a verified one of this round listing it. Works on verified notes; a
+ * seat that signed two notes of one round (both stages) counts once. `seated` hex keys.
+ */
+function namedBy(node, notes, seated) {
+  const seats = new Set(seated.map(hexOfStall));
+  if (!seats.has(node)) return [];
+  const out = new Map();
+  for (const n of notes) if (n.signer !== node && seats.has(n.signer) && n.silent.includes(node) && !out.has(n.signer)) out.set(n.signer, n);
+  return [...out.values()];
+}
+
+/** The cap, in order: those named longest ago first (by the oldest proof, then key). `list` [{ node, sinceMs, weight }]; `baseWeight` the census's weight past absence. Answers the kept. */
+function stallCapKept(list, baseWeight) {
+  const order = [...list].sort((a, b) => (a.sinceMs === b.sinceMs ? (a.node < b.node ? -1 : 1) : (a.sinceMs < b.sinceMs ? -1 : 1)));
+  const kept = [];
+  let out = 0n;
+  for (const c of order) {
+    const w = BigInt(c.weight);
+    if (kept.length && (out + w) * 10000n > BigInt(baseWeight) * STALL_CAP_BPS) break;
+    kept.push(c); out += w;
+  }
+  return kept;
+}
+
+/**
+ * THE STALLED, AS A POSTING NODE FINDS THEM. `rounds` [{ roundId, closeMs, seatRound, seated, notes: [{ signer, silent, bytes }] }] the failed rounds it holds notes of, verified;
+ * `census` the chain census's node keys; `weightOf(node)` its weight; `baseWeight` the census's weight past absence; `dutyOf(ridHex)` as presence.js. Answers the claims sorted by
+ * node: [{ node, proofs: [{ roundId, seatRound, notes: [hex] }] }], each with the oldest 3 rounds that name it, closes at least 1 h apart, each a fresh draw, 4 notes each.
+ * A node may be drawn while it is named: a claim is made of what lies in the window at this census.
+ */
+function stalledFrom({ rounds, census, window, weightOf, baseWeight, dutyOf = null, carried = [] }) {
+  const inCensus = [...new Set([...census].map(hexOfStall))].sort();
+  const seen = new Map();
+  const isDuty = (rid) => { if (!dutyOf) return true; if (!seen.has(rid)) { const d = dutyOf(rid); seen.set(rid, !!(d && d.ok)); } return seen.get(rid); };
+  const inWin = (rounds || []).filter((r) => inWindow(window, r.closeMs))
+    .sort((a, b) => (a.closeMs === b.closeMs ? (a.roundId < b.roundId ? -1 : 1) : (a.closeMs < b.closeMs ? -1 : 1)));
+  const found = [];
+  for (const node of inCensus) {
+    const proofs = [];
+    let last = null, sinceMs = null;
+    const draws = new Set();
+    for (const r of inWin) {
+      if (proofs.length >= STALL_PROOF_ROUNDS) break;
+      if ((last !== null && r.closeMs - last < ABSENCE_PROOF_SPACING_MS) || draws.has(r.seatRound)) continue;
+      const by = namedBy(node, r.notes, r.seated);
+      if (by.length < STALL_NOTE_QUORUM || !isDuty(r.roundId)) continue;
+      last = r.closeMs; draws.add(r.seatRound);
+      if (sinceMs === null) sinceMs = r.closeMs;
+      proofs.push({ roundId: r.roundId, seatRound: r.seatRound, notes: by.sort((a, b) => (a.signer < b.signer ? -1 : 1)).slice(0, STALL_NOTE_QUORUM).map((n) => n.bytes) });
+    }
+    if (proofs.length >= STALL_PROOF_ROUNDS) found.push({ node, proofs, sinceMs, weight: weightOf(node) });
+  }
+  // AND THE ONES CARRIED FORWARD (kanban #1350): a node an earlier census listed, its season not over, not proven afresh here; in the cap's order
+  // they are named before any fresh one (their H3 is a height, far below any time in ms)
+  const fresh = new Set(found.map((f) => f.node));
+  for (const c of carried || []) {
+    const node = hexOfStall(c.node);
+    if (fresh.has(node) || !inCensus.includes(node)) continue;
+    found.push({ node, carried: c.carried, sinceMs: BigInt(c.carried.h3), weight: weightOf(node) });
+  }
+  return stallCapKept(found, baseWeight).sort((a, b) => (a.node < b.node ? -1 : 1)).map(({ node, proofs, carried: k }) => (k ? { node, carried: k } : { node, proofs }));
+}
+
+/**
+ * THE CHECK OF A STALL CLAIM - the same at every seat and at the client (#1052: "a claim without valid notes makes the census invalid, as for absence"). `claims` as stalledFrom
+ * answers; `census` the node keys a claimed node must be in (a seat: its chain census; the client: none); `roundOf(ridHex)` the checker's contract of a named round or null;
+ * `drawOf(ridHex, role)` its own draw of a seating, as presence.js, or null; `certOf(ridHex, role)` the certificate the claim carries or the checker holds; `dutyOf(ridHex)` as
+ * presence.js; `weightOf(node)` a claimed node's weight; `keptWeight` the weight of the census the root commits (null: the cap is not read here); `settlementPointOf` a harness's own. A SETTLEMENT note below its
+ * height is not counted, so a claim that rests on one falls short of its 4 seats. Answers { ok: true } or { ok: false, node, why, proof } - proof
+ * 'census', 'version', 'seat-round', 'not-duty', 'certificate', 'outside', 'not-seated', 'note', 'too-few', 'cap' - or { ok: false, notYet: true, node, why }.
+ */
+function checkStallProof(claims, { census = null, window, roundOf, drawOf, certOf, dutyOf = null, verify, weightOf, keptWeight = null, settlementPointOf = stallSettlementPoint,
+  censusHeight = null, earlierClaimOf = null }) {
+  const inCensus = census ? new Set([...census].map(hexOfStall)) : null;
+  const seatings = new Map();      // seat round -> who it seated
+  const list = [];
+  let last = '';
+  for (const c of claims || []) {
+    const node = hexOfStall(c.node);
+    if (node <= last) return { ok: false, node, proof: 'census', why: 'that stalled list is not sorted by node key, or names a node twice' };
+    last = node;
+    const short = node.slice(0, 16);
+    const wrong = (proof, why) => ({ ok: false, node, proof, why });
+    if (inCensus && !inCensus.has(node)) return wrong('census', `that census leaves out ${short} as stalled, and it is not in the chain census`);
+    // CARRIED FORWARD (kanban #1350): an earlier census that listed the node - a duty round naming its root, below this census - and its H3, the
+    // season not over at this census's height. A seat that holds the earlier claim reads the node in its stalled list with the same H3.
+    if (c.carried) {
+      const k = c.carried, root = hexOfStall(String(k.root || '')), rid = hexOfStall(String(k.roundId || '')), h3 = Number(k.h3);
+      if (!/^[0-9a-f]{64}$/.test(root) || !/^[0-9a-f]{64}$/.test(rid) || !Number.isInteger(h3) || h3 < 0) return wrong('carried', `the carried stall of ${short} names no census root, round and height`);
+      if (censusHeight === null || censusHeight === undefined) return wrong('carried', `a carried stall of ${short} is read against a census height, and none was given`);
+      if (!(Number(censusHeight) < h3 + STALL_SEASON_BLOCKS)) return wrong('carried', `${short}'s season out ended at block ${h3 + STALL_SEASON_BLOCKS}; this census is at ${censusHeight}`);
+      const earlier = roundOf(rid);
+      if (!earlier) return { ok: false, notYet: true, node, why: `the round ${rid.slice(0, 16)} naming the earlier census cannot be read here yet` };
+      if (hexOfStall(earlier.censusRoot) !== root) return wrong('carried', `the round ${rid.slice(0, 16)} names another census than ${root.slice(0, 16)}`);
+      if (!(Number(earlier.censusHeight) >= h3 && Number(earlier.censusHeight) < Number(censusHeight)))
+        return wrong('carried', `the earlier census (block ${earlier.censusHeight}) lies not between the third proof (${h3}) and this census (${censusHeight})`);
+      if (dutyOf) {
+        const du = dutyOf(rid);
+        if (!du) return { ok: false, notYet: true, node, why: `whether round ${rid.slice(0, 16)} is a duty posting's cannot be read here yet` };
+        if (!du.ok) return wrong('not-duty', `the round ${rid.slice(0, 16)} naming the earlier census is no duty posting's: ${du.why}`);
+      }
+      if (earlierClaimOf) {
+        const e = earlierClaimOf(root);
+        if (e) {
+          const x = (e.stalled || []).find((y) => hexOfStall(String(y.node || '')) === node);
+          if (!x) return wrong('carried', `the earlier census ${root.slice(0, 16)} does not list ${short} as stalled`);
+          const eh3 = stallH3Of(x, (r) => { const ct = roundOf(r); return ct ? Number(ct.censusHeight) : null; });
+          if (eh3 !== h3) return wrong('carried', `the earlier census lists ${short} from block ${eh3}, not ${h3}`);
+        }
+      }
+      list.push({ node, sinceMs: BigInt(h3), weight: weightOf(node) });
+      continue;
+    }
+    const closes = new Set(), draws = new Set(), named = new Set();
+    let sinceMs = null;
+    for (const p of Array.isArray(c.proofs) ? c.proofs : []) {
+      const rid = hexOfStall(String(p.roundId || '')), seatRound = hexOfStall(String(p.seatRound || rid));
+      if (named.has(rid)) return wrong('too-few', `the proof that ${short} stalled names one round twice`);
+      named.add(rid);
+      const contract = roundOf(rid);
+      if (!contract) return { ok: false, notYet: true, node, why: `the round ${rid.slice(0, 16)} that names ${short} cannot be read here yet` };
+      if (!stallsOut(contract)) return wrong('version', `the round ${rid.slice(0, 16)} that names ${short} is not under the stall rule`);
+      if (seatRound !== rid) {
+        const seat = roundOf(seatRound);
+        if (!seat) return { ok: false, notYet: true, node, why: `the seating ${seatRound.slice(0, 16)} that names ${short}'s seats cannot be read here yet` };
+        const a = tableAnchorOf(contract), b = tableAnchorOf(seat);
+        if (!a || !b || toHex(a.anchorId) !== toHex(b.anchorId) || !(seat.roundIndex <= contract.roundIndex))
+          return wrong('seat-round', `the seating ${seatRound.slice(0, 16)} does not seat round ${rid.slice(0, 16)}`);
+      }
+      const d = drawOf(seatRound, 'settlement');
+      if (!d) return { ok: false, notYet: true, node, why: `the seating ${seatRound.slice(0, 16)} cannot be drawn here yet` };
+      if (dutyOf) {
+        const du = dutyOf(rid);
+        if (!du) return { ok: false, notYet: true, node, why: `whether round ${rid.slice(0, 16)} is a duty posting's cannot be read here yet` };
+        if (!du.ok) return wrong('not-duty', `the round ${rid.slice(0, 16)} that names ${short} is no duty posting's: ${du.why}`);
+      }
+      let seated = seatings.get(seatRound);
+      if (!seated) {
+        const bytes = certOf(seatRound, 'settlement');
+        if (!bytes) return wrong('certificate', `the proof that ${short} stalled carries no certificate of seating ${seatRound.slice(0, 16)}`);
+        const got = provenSeating(bytes, { roundId: seatRound, role: 'settlement', drawn: d.drawn, slots: d.slots, closeMs: d.closeMs, verify });
+        if (!got.ok) return wrong('certificate', `the certificate of seating ${seatRound.slice(0, 16)} does not stand: ${got.why}`);
+        seated = got.seating.seated;
+        seatings.set(seatRound, seated);
+      }
+      const closeMs = stallCloseMs(contract);
+      if (!inWindow(window, closeMs)) return wrong('outside', `the round ${rid.slice(0, 16)} that names ${short} ends outside the census's 72 h`);
+      if (!seated.includes(node)) return wrong('not-seated', `${short} was not seated in round ${rid.slice(0, 16)}`);
+      const notes = [];
+      for (const h of Array.isArray(p.notes) ? p.notes : []) {
+        const v = verifyStallNote(bytesOfStall(h), { verify });
+        if (!v.ok) return wrong('note', `a note that names ${short} does not stand: ${v.why}`);
+        if (v.note.roundId !== rid) return wrong('note', `a note that names ${short} at ${rid.slice(0, 16)} is about another round`);
+        if (stallNoteCounts(v.note, contract, settlementPointOf)) notes.push(v.note);
+      }
+      const by = namedBy(node, notes, seated);
+      if (by.length < STALL_NOTE_QUORUM) return wrong('note', `${by.length} seats of round ${rid.slice(0, 16)} named ${short}; it takes ${STALL_NOTE_QUORUM}`);
+      closes.add(closeMs); draws.add(seatRound);
+      if (sinceMs === null || closeMs < sinceMs) sinceMs = closeMs;
+    }
+    const spaced = spacedCloses(closes);
+    if (spaced < STALL_PROOF_ROUNDS || draws.size < STALL_PROOF_ROUNDS)
+      return wrong('too-few', `that census leaves out ${short} on ${Math.min(spaced, draws.size)} rounds at least 1 h apart, each a fresh draw; it takes ${STALL_PROOF_ROUNDS}`);
+    list.push({ node, sinceMs, weight: weightOf(node) });
+  }
+  if (list.length && keptWeight !== null) {
+    const baseWeight = list.reduce((s, c) => s + BigInt(c.weight), BigInt(keptWeight));
+    const kept = new Set(stallCapKept(list, baseWeight).map((c) => c.node));
+    const over = list.find((c) => !kept.has(c.node));
+    if (over) return { ok: false, node: over.node, proof: 'cap', why: `that census leaves out ${over.node.slice(0, 16)} as stalled past the 10 % cap` };
+  }
+  return { ok: true };
+}
+
+// ---- arena-protocol/src/tag-switch.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE LAST BLWP/v1 TAGS BECOME ARENA/v1 AT ONE POINT (kanban #525, protocol 18; 2026-10-19 ~14:00Z: "both domains accepted
+// during the switch, the new one required from the upgrade height"). Eleven tags the 10-08 rename left behind - the duty, guardian,
+// gateway and liquidity tickets, the founding's id and setup code, the gateway and liquidity claims, the coin proofs and the two
+// seatings - move together. The point is one block height H per network and that block's time T (ms): a tag computed at a height
+// compares it with H, one computed at a time (an hour slot, a claim's atMs) with T, a seating's epoch by its first height (epoch x 144).
+//   - before the point (or with no point named), every tag is the old one, and a signature is accepted only under it;
+//   - from the point, every tag is the new one, and only it is accepted.
+// Tickets and ids are computed the same on every node, so nobody may switch alone: H is named here by the release that sets it,
+// after every seat of the network runs protocol 18. Kept as they are (ancestor.js, genesis-ids.js): Advert, BOND_MARKER,
+// PlayerWalletSecret, TestArbitration and the donors' wallet tag - they are on Bitcoin already or derive keys.
+
+const TAG_PAIRS = Object.freeze({
+  duty: Object.freeze(['BLWP/v1/DUTY', 'ARENA/v1/DUTY']),
+  guardianTicket: Object.freeze(['BLWP/v1/GUARDIAN', 'ARENA/v1/GUARDIAN']),
+  gatewayTicket: Object.freeze(['BLWP/v1/GATEWAY', 'ARENA/v1/GATEWAY']),
+  gatewayClaim: Object.freeze(['BLWP/v1/GATEWAY_CLAIM', 'ARENA/v1/GATEWAY_CLAIM']),
+  gatewaySeating: Object.freeze(['BLWP/v1/GATEWAY_SEATING', 'ARENA/v1/GATEWAY_SEATING']),
+  liquidityTicket: Object.freeze(['BLWP/v1/LIQUIDITY', 'ARENA/v1/LIQUIDITY']),
+  liquidityClaim: Object.freeze(['BLWP/v1/LIQUIDITY_CLAIM', 'ARENA/v1/LIQUIDITY_CLAIM']),
+  liquidityFunds: Object.freeze(['BLWP/v1/LIQUIDITY_FUNDS', 'ARENA/v1/LIQUIDITY_FUNDS']),
+  liquiditySeating: Object.freeze(['BLWP/v1/LIQUIDITY_SEATING', 'ARENA/v1/LIQUIDITY_SEATING']),
+  founding: Object.freeze(['BLWP/v1/FOUNDING', 'ARENA/v1/FOUNDING']),
+  foundingSetup: Object.freeze(['BLWP/v1/FOUNDING_SETUP', 'ARENA/v1/FOUNDING_SETUP']),
+});
+
+/** The point per network: { height, timeMs } or null (not named yet: the old tags everywhere). testnet4: 2026-10-19 ~20:45Z,
+ *  "Launch it as soon as possible" - H 157,064 (~00:50Z at one block per 20 min, after every seat, provider and installer node runs it),
+ *  T 2026-10-20 01:00:00Z. */
+const TAG_SWITCH = Object.freeze({
+  mainnet: null,
+  testnet4: Object.freeze({ height: 157064, timeMs: Date.parse('2026-10-20T01:00:00Z') }),
+  regtest: null,
+});
+
+const EPOCH_BLOCKS = 144;
+
+let network = 'testnet4';
+let given;   // a test's own point; undefined: the network's
+/** Which network's point this process uses (a node, a provider and a custody agent name theirs at start). */
+function setTagNetwork(name) {
+  if (!Object.prototype.hasOwnProperty.call(TAG_SWITCH, name)) throw new Error(`no tag switch for network ${name}`);
+  network = name;
+}
+/** A test's own point ({ height, timeMs } or null); undefined goes back to the network's. Answers the one it replaced. */
+function setTagSwitchForTests(sw) { const was = given; given = sw; return was; }
+const tagSwitch = () => (given !== undefined ? given : TAG_SWITCH[network]);
+
+const reached = (at, sw) => {
+  if (!sw || !at) return false;
+  if (at.height != null) return Number(at.height) >= sw.height;
+  if (at.epoch != null) return Number(at.epoch) * EPOCH_BLOCKS >= sw.height;
+  if (at.ms != null) return Number(at.ms) >= sw.timeMs;
+  return false;
+};
+
+/** The tag `name` is computed and signed under at `at` ({ height } | { epoch } | { ms }). */
+function tagAt(name, at, sw = tagSwitch()) {
+  const pair = TAG_PAIRS[name];
+  if (!pair) throw new Error(`no tag named ${name}`);
+  return reached(at, sw) ? pair[1] : pair[0];
+}
+
+/**
+ * The tags a signature made at `at` is accepted under. With no point named, the old one only (nothing changes). Once a point is
+ * named, before it both - the switch, while every seat moves to protocol 18 and still signs the old one - and from it the new one only.
+ */
+function tagsAccepted(name, at, sw = tagSwitch()) {
+  const pair = TAG_PAIRS[name];
+  if (!pair) throw new Error(`no tag named ${name}`);
+  if (!sw) return [pair[0]];
+  return reached(at, sw) ? [pair[1]] : [pair[0], pair[1]];
+}
+
+// ---- arena-protocol/src/duty.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE DUTY TO POST THE ROUNDS 24 H AHEAD (2026-10-13 ~18:35Z): "Wir müssen jeden Tag verlässlich follow up rounds
+// für alle Spiele und Networks posten, jeden Tag für die nächsten 24h. Das macht immer eine bestimmte deterministische node die gerade
+// Dienst hat ... diese node postet die Runden die in 24h starten. Wichtig ist dass keine gap entsteht. Wenn die Node ihren Slot verpasst,
+// macht die nächste Node, verantwortlich für die nächste Runde das ... Bis es gepostet ist. Nur eine node postet die runde."
+//
+//   SLOT          one UTC hour. Slot i's duty is the rounds of hour i + 24: [(i + 24) h, (i + 25) h), for every plan item (a game in a
+//                 network/federation) - one grid each.
+//   WHO           the census at the slot's anchor - the first block whose median time past is beyond the slot's start less 3 h, fixed for
+//                 everybody once it exists - ranked by H(duty tag || network_id || slot || node key) (BLWP/v1/DUTY, ARENA/v1/DUTY from the switch: tag-switch.js); the first is on duty.
+//   POSTED        a slot of an item is posted when a transaction carries its marker, OP_RETURN "ARN" 'D' slot item (duty marker), in the
+//                 chain or the mempool, beside the grid's series publications.
+//   MISSED        the duty node of the CURRENT slot posts every slot of the last DUTY_LOOKBACK_SLOTS not posted yet, oldest first, before
+//                 its own - so a missed slot falls to the next slot's node, and the next after that, until it is posted; at any moment
+//                 only the current slot's node posts, and a missed slot keeps more than 4 h of lead.
+
+
+
+
+
+
+
+const DUTY_SLOT_MS = 3600000;
+const DUTY_AHEAD_SLOTS = 24;
+const DUTY_LOOKBACK_SLOTS = 20;
+const DUTY_ANCHOR_BACK_MS = 3 * 3600000;
+/** A grid's committee time is its first start less this: long enough for the publication to confirm and its beacon to be 6 deep. */
+const DUTY_COMMITTEE_LEAD_MS = 6 * 3600000;
+
+const slotOf = (ms) => Math.floor(Number(ms) / DUTY_SLOT_MS);
+const slotStartMs = (slot) => slot * DUTY_SLOT_MS;
+/** The hour whose rounds slot `slot` posts: [start, end) ms. */
+const targetWindow = (slot) => ({ startMs: (slot + DUTY_AHEAD_SLOTS) * DUTY_SLOT_MS, endMs: (slot + DUTY_AHEAD_SLOTS + 1) * DUTY_SLOT_MS });
+
+/**
+ * THE SLOT'S ANCHOR HEIGHT: the first block whose median time past is beyond the slot's start less 3 h. `mtpAt(height)` the chain's
+ * median time past (s) at a height; `tip`. Median time never falls, so the answer is the same for everybody once the block exists;
+ * null while it does not.
+ */
+async function anchorHeight(slot, { mtpAt, tip, low = 0, slotMs = DUTY_SLOT_MS, backMs = DUTY_ANCHOR_BACK_MS }) {
+  const want = (slot * slotMs - backMs) / 1000;   // backMs: a regtest day round's shorter day, D/8 (kanban #3990)
+  if ((await mtpAt(tip)) <= want) return null;
+  let lo = low, hi = tip;                              // the first h with mtp > want, by bisection (mtp is non-decreasing)
+  while (lo < hi) { const mid = Math.floor((lo + hi) / 2); if ((await mtpAt(mid)) > want) hi = mid; else lo = mid + 1; }
+  return lo;
+}
+
+// (dutyU32, not u32: this module joins the client bundle, where another u32 already lives)
+const dutyU32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0, false); return b; };
+
+/**
+ * A node's rank for a slot: H_duty(network_id || slot || node key) - the tag by the slot's hour (tag-switch.js, kanban #525). `sw`: the
+ * tag switch to read it with - this process's network's unless given (a client names the contract's network's: dutyRoundStands below).
+ */
+function dutyTicket(networkId, slot, nodeKey, sw = undefined) {
+  const w = new Writer(); w.bytes32(networkId); w.u32(slot); w.bytes32(nodeKey);
+  const tag = sw === undefined ? tagAt('duty', { ms: slot * 3_600_000 }) : tagAt('duty', { ms: slot * 3_600_000 }, sw);
+  return bytesToBigInt(taggedHash(tag, w.finish()));
+}
+
+/** The slot's nodes in duty order (node keys, 32 bytes each; one per key): the first is on duty. */
+function dutyOrder({ networkId, slot, nodeKeys, sw = undefined }) {
+  const keys = [...new Map((nodeKeys || []).map((k) => [toHex(k), k])).values()];
+  return keys.map((k) => ({ k, t: dutyTicket(networkId, slot, k, sw) })).sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0)).map((x) => x.k);
+}
+
+/**
+ * THE DUTY ORDER IS NOT GRINDABLE (RULED 2026-11-07, kanban #1291 / #1325; §5A.3, §5A.4): a node's place is drawn by its BOND, never its key -
+ * ticket H_duty(network_id || d || bond outpoint), drawn bond-weighted as every committee is (sortition.js): all of a node key's bonds count as one,
+ * their sats summed into its weight and its ticket drawn on its lowest outpoint; the score ticket / weight, compared cross-multiplied in integers,
+ * lowest first. The weight is the bond in sats - linear, as the committees' (a day has no round contract, so no role floor to normalise by; a
+ * floor only rounds). A key hash could be ground by minting keys; an outpoint costs a bond.
+ */
+function dutyBondTicket(networkId, slot, entry, sw = undefined) {
+  const w = new Writer(); w.bytes32(networkId); w.u32(slot); w.bytes32(entry.txid); w.u32(entry.vout);
+  const tag = sw === undefined ? tagAt('duty', { ms: slot * 3_600_000 }) : tagAt('duty', { ms: slot * 3_600_000 }, sw);
+  return bytesToBigInt(taggedHash(tag, w.finish()));
+}
+const dutyOutpointCmp = (a, b) => { for (let i = 0; i < 32; i++) if (a.txid[i] !== b.txid[i]) return a.txid[i] - b.txid[i]; return a.vout - b.vout; };
+/** The day's node keys in duty order from census entries ({ pubkey, txid, vout, bondSats }): the first is on duty. */
+function dutyDrawOrder({ networkId, slot, entries, sw = undefined }) {
+  const byKey = new Map();
+  for (const e of entries || []) {
+    if (!e || !(e.pubkey instanceof Uint8Array) || !(e.txid instanceof Uint8Array)) continue;
+    const k = toHex(e.pubkey);
+    const had = byKey.get(k);
+    if (!had) { byKey.set(k, { entry: e, bondSats: BigInt(e.bondSats || 0) }); continue; }
+    had.bondSats += BigInt(e.bondSats || 0);
+    if (dutyOutpointCmp(e, had.entry) < 0) had.entry = e;
+  }
+  const scored = [...byKey.values()].filter((x) => x.bondSats > 0n)
+    .map(({ entry, bondSats }) => ({ k: entry.pubkey, t: dutyBondTicket(networkId, slot, entry, sw), w: bondSats, entry }));
+  scored.sort((a, b) => { const l = a.t * b.w, r = b.t * a.w; return l < r ? -1 : l > r ? 1 : dutyOutpointCmp(a.entry, b.entry); });
+  return scored.map((x) => x.k);
+}
+
+/** A plan item's 4-byte tag: the first 4 bytes of sha256 of its name ("rps-fed-337ae01a", "updown-fed-...") - fixed by the name. */
+const itemTag = (name) => sha256(new TextEncoder().encode(String(name))).subarray(0, 4);
+
+const MAGIC = [0x41, 0x52, 0x4e, 0x44];                   // "ARN" 'D'
+/** The duty marker's payload: "ARN" 'D' || slot (u32) || item tag (4 bytes) - 12 bytes. */
+function dutyMarkerPayload(slot, itemName) {
+  const p = new Uint8Array(12); p.set(MAGIC, 0); p.set(dutyU32(slot), 4); p.set(itemTag(itemName), 8); return p;
+}
+/** The output that carries it: zero value, OP_RETURN, one direct push. */
+function dutyMarkerOutput(slot, itemName) {
+  const payload = dutyMarkerPayload(slot, itemName);
+  const script = new Uint8Array(2 + payload.length); script[0] = OP_RETURN; script[1] = payload.length; script.set(payload, 2);
+  return { value: 0n, script };
+}
+/** The duty markers a transaction carries: [{ slot, tag hex }]. */
+function dutyMarkersOf(raw) {
+  let tx; try { tx = typeof raw === 'object' && raw.outputs ? raw : parseTransaction(raw); } catch { return []; }
+  return commitmentsOf(tx).filter((p) => p.length === 12 && MAGIC.every((b, i) => p[i] === b))
+    .map((p) => ({ slot: new DataView(p.buffer, p.byteOffset).getUint32(4, false), tag: toHex(p.subarray(8, 12)) }));
+}
+
+/**
+ * THE SERIES A POSTING PUBLISHES: the ids of its "ARN" SERIES outputs (36 bytes, kind 'S'), hex - so who posted a day can be read from
+ * the series' own signed lines, their creator key (kanban #702, 2026-10-26: "In health also say who posted that round")
+ */
+function postedSeriesOf(raw) {
+  let tx; try { tx = typeof raw === 'object' && raw.outputs ? raw : parseTransaction(raw); } catch { return []; }
+  return commitmentsOf(tx).filter((p) => p.length === 36 && p[0] === 0x41 && p[1] === 0x52 && p[2] === 0x4e && p[3] === 0x53).map((p) => toHex(p.subarray(4, 36)));
+}
+
+/** A slot before the current one counts as missed only this long into the current slot: a last-minute post has time to be seen. */
+const DUTY_MISS_GRACE_MS = 5 * 60000;
+
+/**
+ * WHAT THE CURRENT SLOT'S DUTY NODE POSTS NOW for one item: its own slot, and - from DUTY_MISS_GRACE_MS into its slot - every earlier
+ * slot of the last DUTY_LOOKBACK_SLOTS whose marker is not seen (`posted` a Set of slots), oldest first. [] for a node not on duty.
+ */
+function slotsToPost({ nowMs, onDuty, posted, lookback = DUTY_LOOKBACK_SLOTS }) {
+  if (!onDuty) return [];
+  const nowSlot = slotOf(nowMs);
+  const out = [];
+  const missedToo = Number(nowMs) - slotStartMs(nowSlot) >= DUTY_MISS_GRACE_MS;
+  if (missedToo) for (let i = nowSlot - lookback; i < nowSlot; i++) if (!posted.has(i)) out.push(i);
+  if (!posted.has(nowSlot)) out.push(nowSlot);
+  return out;
+}
+
+// ONE POSTING PER GAME PER DAY (2026-10-14 ~11:22Z: "Each game may only have one round posting per day and the fees must be as low
+// as possible"). The slot is a UTC day: day d's duty is the rounds of day d + 1 - one transaction per game carrying every federation's
+// series of it, at the lowest fee the network relays. Who posts: the census at the day's anchor in duty order, as above; the first is due
+// from the day's start, and each next one an hour after the one before it while the day's marker is not seen - so a missed post falls
+// to the next node within the same day, long before the grid's committee time (the next day's start less DUTY_COMMITTEE_LEAD_MS).
+const DUTY_DAY_MS = 86400000;
+const DUTY_FALLBACK_MS = 3600000;
+const daySlotOf = (ms) => Math.floor(Number(ms) / DUTY_DAY_MS);
+const dayStartMs = (slot) => slot * DUTY_DAY_MS;
+/** NO REGULAR POSTING AFTER 12:00 UTC OF THE POSTING DAY (kanban #742, 2026-10-29 ~23:20Z: "neue Runden wirklich um 12 gepostet werden,
+ *  nicht später außer emergency"): a day's primary and backup are posted between 00:00 and 12:00 UTC of the day before it, never after - a
+ *  rank-11 node that did not see the day's posting re-posted the 10-30 primaries at 20:51Z; after 12:00 only an emergency grid is posted. */
+const DUTY_POST_BY_MS = 12 * 3600000;
+/** The day whose rounds day `slot` posts: [start, end) ms - the next day. */
+const targetDay = (slot) => ({ startMs: (slot + 1) * DUTY_DAY_MS, endMs: (slot + 2) * DUTY_DAY_MS });
+/** Is the day's post due from the node at `rank` (0 = first in duty order) now? Not once the day's marker is seen (`posted`). */
+function dayPostDue({ nowMs, slot, rank, posted }) {
+  if (posted || !Number.isInteger(rank) || rank < 0) return false;
+  return Number(nowMs) >= dayStartMs(slot) + rank * DUTY_FALLBACK_MS && Number(nowMs) < dayStartMs(slot) + DUTY_POST_BY_MS;   // not after 12:00Z (#742)
+}
+
+// THE BACKUP GRID (2026-10-26, the owner: "Yes make it part of the design, in the spec" - a second grid for every day from another node, so
+// a day is never without a round; kanban #702). Every day gets a PRIMARY grid from the day's duty node (rank 1, above) and a BACKUP grid from
+// the next node in the same order (rank 2; rank 3 an hour later if rank 2 has not posted it, up to DUTY_BACKUP_RANK_CAP), posted on its
+// own: its own coins and publication, a census DUTY_BACKUP_CENSUS_DEPTH below the tip (the primary's is 6) taken from DUTY_BACKUP_AFTER_MS
+// into the day, so at a later block, and a committee time DUTY_BACKUP_COMMITTEE_LEAD_MS before the day (the primary's 12 h) - one fork,
+// reorg or conflicted coin does not take both. It carries the backup marker OP_RETURN "ARN" 'B' day item_tag (12 bytes) in place of the
+// duty marker. The node that posted the primary never posts the backup.
+//   PLAYED     one grid per window: a round of a backup series is offered, and takes entries, only while no round of the same game,
+//              federation and start from a series that is not a backup is drawn on that seat - the primary is played while its committee
+//              is drawable, otherwise the backup. A seat that holds an entry in a window's backup round takes none in its other rounds.
+//   MISSED     a backup nobody posted leaves the day to its primary (and to the emergency grid when that dies) - nothing more.
+const DUTY_BACKUP_AFTER_MS = 2 * 3600000;
+const DUTY_BACKUP_COMMITTEE_LEAD_MS = 9 * 3600000;
+const DUTY_BACKUP_CENSUS_DEPTH = 12;
+const DUTY_BACKUP_RANK_CAP = 3;
+const BACKUP_MAGIC = [0x41, 0x52, 0x4e, 0x42];            // "ARN" 'B'
+/** The backup marker's output: "ARN" 'B' || day (u32) || item tag - zero value, OP_RETURN, one direct push. */
+function backupMarkerOutput(slot, itemName) {
+  const payload = new Uint8Array(12); payload.set(BACKUP_MAGIC, 0); payload.set(dutyU32(slot), 4); payload.set(itemTag(itemName), 8);
+  const script = new Uint8Array(14); script[0] = OP_RETURN; script[1] = 12; script.set(payload, 2);
+  return { value: 0n, script };
+}
+/** Every duty and backup marker a transaction carries: [{ slot, tag hex, kind: 'D' | 'B' }]. */
+function dayMarkersOf(raw) {
+  let tx; try { tx = typeof raw === 'object' && raw.outputs ? raw : parseTransaction(raw); } catch { return []; }
+  return commitmentsOf(tx).filter((p) => p.length === 12 && p[0] === 0x41 && p[1] === 0x52 && p[2] === 0x4e && (p[3] === 0x44 || p[3] === 0x42))
+    .map((p) => ({ slot: new DataView(p.buffer, p.byteOffset).getUint32(4, false), tag: toHex(p.subarray(8, 12)), kind: p[3] === 0x42 ? 'B' : 'D' }));
+}
+/** Is a series publication a backup grid's: its transaction carries a backup marker. */
+const isBackupPublication = (raw) => dayMarkersOf(raw).some((m) => m.kind === 'B');
+/**
+ * Is the day's backup due from the node at `rank` (0 = the day's duty node, which never posts it) now: rank 1 from DUTY_BACKUP_AFTER_MS into
+ * the day, each next rank an hour later, up to `cap` - not once the day's backup marker is seen, never from the node that posted the primary.
+ */
+function backupPostDue({ nowMs, slot, rank, posted, postedPrimary = false, cap = DUTY_BACKUP_RANK_CAP }) {
+  if (posted || postedPrimary || !Number.isInteger(rank) || rank < 1) return false;
+  return Number(nowMs) >= dayStartMs(slot) + DUTY_BACKUP_AFTER_MS + (Math.min(rank, cap) - 1) * DUTY_FALLBACK_MS && Number(nowMs) < dayStartMs(slot) + DUTY_POST_BY_MS;
+}
+/**
+ * WHICH ROUNDS OF ONE WINDOW ARE PLAYED (the rule above), from what a seat sees of the rounds of one game, federation and start: `rows`
+ * [{ id, backup: bool|null, drawn: bool, entries: n, unseated?: bool }] -> the Set of ids offered. A row whose role is not known yet (its
+ * publication not read) counts as not a backup.
+ *
+ * A PRIMARY WHOSE ENTRY OPENED WITHOUT ITS SEATING CERTIFICATE IS NOT DRAWN FOR THIS RULE (kanban #1119, measured 2026-11-04 10:43Z: primary b3f22953
+ * stood uncertified all window, backup 7ac5dbc0 was seated, and every seat answered the backup played: false). `unseated`: the round's entry has
+ * opened on this seat's clock and this seat holds no certificate of both its roles - then the backup is played, unless the primary is certified after
+ * all before the backup takes an entry.
+ */
+function playedOfWindow(rows) {
+  const primaryDrawn = rows.some((r) => !r.backup && r.drawn && !r.unseated);
+  const backupTaken = rows.some((r) => r.backup && r.entries > 0);
+  const out = new Set();
+  for (const r of rows) if (r.backup ? !primaryDrawn || r.entries > 0 : !backupTaken || r.entries > 0) out.add(r.id);
+  return out;
+}
+
+// ONLY THE DUTY GRIDS' ROUNDS ARE ABSENCE PROOFS (multiplayer_p2p.md §5A.3 "Only the duty postings' rounds prove an absence", protocol
+// 22, kanban #727). A seating or heartbeat certificate proves a node absent only for a round of a DUTY posting of its day: the day's
+// primary grid, its backup grid or an emergency grid - a publication carrying the day marker ("ARN" 'D' or 'B', day, item tag) of one of
+// the protocol's duty items, posted by a node within the first DUTY_PROOF_RANKS of that day's duty order. Anyone can post a series, and
+// anyone can write a marker into an OP_RETURN; what nobody can do on demand is stand in the day's duty order - that is the chain
+// census's rank. A round of any other series (a table someone posted themselves, a test grid) proves nothing. The checker reads the
+// rank over the round's own census as its root commits it: every seat checks that root against its chain, the client against the root,
+// so every checker reads one list. (The duty node reads its own rank over the census at the day's anchor, duty-day.js orderOf; the two
+// differ by at most the bonds confirmed between the anchor and the series' census block. A posting at a rank the proof rule does not
+// take is played as before; its rounds prove nothing, which is all.)
+/** A proof round's creator is within the first 3 of its day's duty order: ranks 1-3 post the primary, 2-3 the backup, 1.. the emergency. */
+const DUTY_PROOF_RANKS = 3;
+/** The apps a day duty posts (duty-day.js DUTY_APPS): their items are `<app>-day`, their emergency grids' `<app>-day-emergency`. */
+const DUTY_PROOF_APPS = Object.freeze(['updown', 'rps', 'nextblock']);
+/** At most this many emergency grids of one day and app count (duty-guard.js DUTY_EMERGENCY_MAX posts at most 3). */
+const DUTY_EMERGENCY_CAP = 3;
+/** The duty items by their marker tag (hex): { app, item, emergency }. */
+const DUTY_PROOF_ITEMS = Object.freeze(Object.fromEntries(DUTY_PROOF_APPS.flatMap((app) => [
+  [toHex(itemTag(`${app}-day`)), Object.freeze({ app, item: `${app}-day`, emergency: false })],
+  [toHex(itemTag(`${app}-day-emergency`)), Object.freeze({ app, item: `${app}-day-emergency`, emergency: true })]])));
+/** The game names of the three apps' families (duty-guard.js DUTY_APP_NAMES): their further template shapes are `<app>-day-s<i>`. */
+const DUTY_PROOF_APP_NAMES = Object.freeze({ updown: 'btc-updown-15m', rps: 'rock-paper-scissors', nextblock: 'nextblock' });
+// EVERY LISTED FAMILY'S DAY ITEMS PROVE FROM PROTOCOL 40 (§25A.4, RULED 2026-11-29 on kanban #3970, comment 12041): "every day item that duty
+// posts for a LISTED family at the day's census ... is a duty-proof item, and its seatings and slots count for presence and for an absence claim
+// exactly as updown-day, rps-day and nextblock-day do today." The item names are the poster's (duty-poster.js templateFamilies): a family - a
+// game name under one developer key - posts `t-<name>-<dev 16 hex>-day` for its shape 0 and `...-day-s<i>` for its further shapes; a legacy
+// app's family keeps `<app>-day` (DUTY_PROOF_ITEMS) and posts `<app>-day-s<i>`; each with its `-emergency` item. A round's item is read against
+// ITS OWN game's family only (its manifest, gameIdOf = the contract's game id), so no family can mark another's rounds. Three bounds
+// (dutyRoundStands, presence.js): (a) the round's game is listed at the round's census (7 nodes, 34 %); (b) it counts only against a node that
+// census names as hosting the game; (c) the existing limits are counted over all items together. Below 40 nothing changes.
+/** A family's item base: `t-<name, lowercased, a-z0-9- only, 40 at most>-<the developer key's first 16 hex>`. */
+const familyItemBase = (name, devHex) => `t-${String(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)}-${String(devHex).toLowerCase().slice(0, 16)}`;
+/** Each plain day item of a family with `shapes` duty shapes (the poster's names; a legacy app's shape 0 is DUTY_PROOF_ITEMS'). */
+function familyDayItems({ name, devHex, shapes }) {
+  const app = Object.keys(DUTY_PROOF_APP_NAMES).find((a) => DUTY_PROOF_APP_NAMES[a] === name);
+  const base = familyItemBase(name, devHex), out = [];
+  for (let i = 0; i < Math.min(Number(shapes) || 0, 64); i++) {
+    if (app) { if (i) out.push(`${app}-day-s${i}`, `${base}-day-s${i}`); continue; }
+    out.push(i ? `${base}-day-s${i}` : `${base}-day`);
+  }
+  return out;
+}
+/**
+ * A ROUND'S OWN FAMILY'S DUTY ITEMS by marker tag (hex) -> { app, item, emergency, family: true, primaryTag }, from its game's manifest `m`
+ * (decoded: gameName, gameDevPubkey, duty). `app` is the plain item - one item's emergency grids answer to that item's primary alone. Empty
+ * for a manifest with no duty template.
+ */
+function familyDutyItemsOf(m) {
+  const out = new Map();
+  if (!m || typeof m.gameName !== 'string' || !(m.gameDevPubkey instanceof Uint8Array) || !Array.isArray(m.duty) || !m.duty.length) return out;
+  for (const item of familyDayItems({ name: m.gameName, devHex: toHex(m.gameDevPubkey), shapes: m.duty.length })) {
+    const primaryTag = toHex(itemTag(item));
+    if (DUTY_PROOF_ITEMS[primaryTag]) continue;
+    out.set(primaryTag, Object.freeze({ app: item, item, emergency: false, family: true, primaryTag }));
+    const e = `${item}-emergency`;
+    out.set(toHex(itemTag(e)), Object.freeze({ app: item, item: e, emergency: true, family: true, primaryTag }));
+  }
+  return out;
+}
+/**
+ * THE DUTY MARKER A PUBLICATION CARRIES: the first "ARN" 'D' / 'B' marker of a duty item - { slot, tag, kind, app, item, emergency,
+ * primaryTag, family? } - or null (no marker, or none of a duty item; a 'B' marker on an emergency item is none: a backup posts no emergency
+ * grid). `family` (familyDutyItemsOf of the round's own game, protocol 40) adds that family's items to the three apps'.
+ */
+const dutyMarkerOf = (raw, family = null) => dutyMarkerAmong(dayMarkersOf(raw), family);
+/** The same, over day markers already read (dayMarkersOf's). */
+function dutyMarkerAmong(marks, family = null) {
+  for (const m of marks || []) {
+    const it = DUTY_PROOF_ITEMS[m.tag] || (family instanceof Map ? family.get(m.tag) : null);
+    if (!it || (m.kind === 'B' && it.emergency)) continue;
+    return { ...m, app: it.app, item: it.item, emergency: it.emergency, primaryTag: it.primaryTag || toHex(itemTag(`${it.app}-day`)), ...(it.family ? { family: true } : {}) };
+  }
+  return null;
+}
+/** One day's postings are keyed by day, item and kind: one primary, one backup, DUTY_EMERGENCY_CAP emergency grids. */
+const dutyPostingKey = (m) => `${m.slot}:${m.tag}:${m.kind}`;
+/**
+ * THE DAY'S POSTINGS AMONG MARKED TRANSACTIONS IN CHAIN ORDER (`marked`: [{ txid, marker }] by height, then by position in the block -
+ * confirmed only): per day, item and kind the first confirmed transaction, and for an emergency item the first DUTY_EMERGENCY_CAP. The
+ * duty rule reads "posted" the same way (the first confirmed publication is the one reimbursed; a duplicate is the duplicating node's
+ * loss), so a node that posts a second primary of a day adds no proof round. Answers the Set of txids (hex) that count.
+ */
+function dutyPostingsOf(marked) {
+  const taken = new Map();
+  const out = new Set();
+  for (const { txid, marker } of marked || []) {
+    if (!marker) continue;
+    const k = dutyPostingKey(marker), n = taken.get(k) || 0;
+    if (n >= (marker.emergency ? DUTY_EMERGENCY_CAP : 1)) continue;
+    taken.set(k, n + 1);
+    out.add(String(txid).toLowerCase());
+  }
+  return out;
+}
+/**
+ * DOES THIS ROUND STAND AS A DUTY ROUND: `contract` names its creator and starts in the day the marker's slot posts (targetDay), and
+ * the creator is within the first DUTY_PROOF_RANKS of the day's duty order over `orderEntries` (the entries of the round's census as its
+ * root commits it: the order is drawn by bond, kanban #1325), `sw` the network's tag switch, `primaryConfirmed` whether the day's primary of the
+ * marker's app is confirmed (read for an emergency marker; kanban #1348). { ok, rank, marker } or { ok: false, why }.
+ */
+/** IS `m` THE DAY'S PRIMARY OF THE SAME APP AS THE EMERGENCY MARKER `of`: the same day (slot), the app's plain day item, kind 'D' (kanban #1348). */
+/** `m` may be a raw day marker (dayMarkersOf): it is the primary when it carries the plain item's tag (`of.primaryTag`) - kanban #3970. */
+const isPrimaryOf = (m, of) => !!m && !!of && m.kind === 'D' && !m.emergency && m.slot === of.slot
+  && (of.primaryTag ? m.tag === of.primaryTag : m.app === of.app);
+function dutyRoundStands({ contract, marker, orderEntries, sw = undefined, primaryConfirmed = null }) {
+  if (!marker) return { ok: false, why: 'its publication carries no duty marker: not a duty posting, so no proof' };
+  if (!contract || !(contract.creatorPubkey instanceof Uint8Array)) return { ok: false, why: 'it names no creator, so it is nobody\'s duty posting' };
+  if (!(contract.networkId instanceof Uint8Array) || typeof contract.startTimeMs !== 'bigint') return { ok: false, why: 'it names no network or no start' };
+  const day = targetDay(marker.slot);
+  const start = Number(contract.startTimeMs);
+  if (!(start >= day.startMs && start < day.endMs))
+    return { ok: false, why: `its publication is marked as day ${new Date(day.startMs).toISOString().slice(0, 10)}'s ${marker.item}, and the round starts on ${new Date(start).toISOString().slice(0, 10)}` };
+  const order = dutyDrawOrder({ networkId: contract.networkId, slot: marker.slot, entries: orderEntries, sw });
+  const creator = toHex(contract.creatorPubkey);
+  const rank = order.findIndex((k) => toHex(k) === creator);
+  if (rank < 0) return { ok: false, why: `its creator ${creator.slice(0, 16)} is not in the round's census, so not in its day's duty order` };
+  if (rank >= DUTY_PROOF_RANKS) return { ok: false, why: `its creator ${creator.slice(0, 16)} is rank ${rank + 1} of its day's duty order; a duty posting is by one of the first ${DUTY_PROOF_RANKS}` };
+  // A CONFLICTED PRIMARY'S CREATOR PROVES NOTHING BY ITS EMERGENCY GRIDS (§5A.3, RULED 2026-11-08 kanban #1348, chain-only): on a day with no confirmed
+  // primary of the item, the emergency grids of the day's rank-1 node count for no proofs - it could have killed its own primary with its own coins
+  // to run the day's proof rounds alone. Its rounds are still played; ranks 2 and 3's grids still count. `primaryConfirmed`: the checker's read of
+  // its chain (a seat) or of the primary's publication proven into its headers (the client); not known counts as none.
+  if (marker.emergency && rank === 0 && primaryConfirmed !== true)
+    return { ok: false, why: `its creator is rank 1 of its day's duty order and posted an emergency grid on a day with no confirmed ${marker.family ? marker.app : `${marker.app}-day`} primary: that grid proves nothing (§5A.3)` };
+  // FROM 40, ONLY A LISTED FAMILY'S ROUND, AND ONLY AGAINST ITS HOSTS (ruling 12041 on kanban #3970, bounds (a) and (b)): the round's game listed at
+  // the round's census (game-listing.js: 7 nodes, 34 %) - a game somebody hosts alone proves nothing - and `named` the census nodes hosting it
+  // (census.js eligibleFor's pool: a market every bonded node hosts names all): a node that does not host the game is never absent there.
+  // A family item below 40 is no duty item. The three apps' rounds below 40 stand exactly as before.
+  const v = Number(contract.protocolVersion);
+  if (marker.family && !(v >= TWO_ZERO_VERSION))
+    return { ok: false, why: `its publication is marked as ${marker.item}, a family's day item, and the round is protocol ${contract.protocolVersion}: below ${TWO_ZERO_VERSION} only the three apps' items prove` };
+  if (v >= TWO_ZERO_VERSION) {
+    const gameId = contract.gameId instanceof Uint8Array ? contract.gameId : null;
+    const l = gameId ? gameListing(orderEntries || [], gameId) : { listed: false, why: 'it names no game' };
+    if (l.listed !== true) return { ok: false, why: `its game is not listed at the round's census (${l.why}): a game not listed proves nothing` };
+    const all = !!(contract.event && contract.event.allBonded === true), gid = toHex(gameId);
+    const named = new Set((orderEntries || []).filter((e) => all || (Array.isArray(e.hostedGames) && e.hostedGames.some((g) => (g instanceof Uint8Array ? toHex(g) : String(g).toLowerCase()) === gid)))
+      .map((e) => (e.pubkey instanceof Uint8Array ? toHex(e.pubkey) : String(e.pubkey).toLowerCase())));
+    return { ok: true, rank: rank + 1, marker, named };
+  }
+  return { ok: true, rank: rank + 1, marker };
+}
+
+// ---- arena-protocol/src/creator.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A ROUND'S CREATOR (§6 `creator_pubkey` / `creator_signature`2026.0.3). A contract may name the x-only key of whoever
+// created it (contracts.js CREATOR_MARKER); the creator's BIP-340 signature over the round's id rides beside the contract, as the id
+// itself does - a signature cannot be inside the bytes it signs. "The creator gains no administrative power after publication - and
+// no influence over the committee either": the key says WHO published the round (whom a publication fee is paid back to),
+// and nothing else. A contract that names no creator needs no signature, and none is asked of it.
+//
+// No curve here: the verifier is the caller's (the seat's noble schnorr, the page's ARENA_CURVE), as for every signed record.
+
+
+
+
+/** What the creator signs: the round's id under its own tag. */
+const creatorMessage = (roundIdBytes) => taggedHash(TAG.roundCreator, roundIdBytes);
+
+/**
+ * DOES THIS SIGNATURE STAND FOR THIS CONTRACT? `verify(sig, msg, xOnlyKey)` BIP-340. { ok, why }: a contract naming no creator
+ * stands with none (and refuses one handed anyway - there is nobody it could be from); one naming a creator stands only with a
+ * 64-byte signature by that key over its id.
+ */
+function creatorSignatureStands(contract, signature, { verify }) {
+  const named = contract && contract.creatorPubkey instanceof Uint8Array;
+  if (!named) return signature ? { ok: false, why: 'that round names no creator, so no creator signature belongs to it' } : { ok: true, why: 'that round names no creator' };
+  if (!(signature instanceof Uint8Array) || signature.length !== 64) return { ok: false, why: 'that round names its creator, and comes without the creator\'s 64-byte signature over its id' };
+  let good = false;
+  try { good = !!verify(signature, creatorMessage(roundId(contract)), contract.creatorPubkey); } catch { good = false; }
+  return good ? { ok: true, why: 'signed by the creator the round names' } : { ok: false, why: 'that signature is not the named creator\'s over this round\'s id' };
+}
+
+/**
+ * A SERIES THAT NAMES ITS CREATOR: one signature over the SERIES id stands for every round of it - a grid of
+ * 10,800 rounds is published by one transaction and posted as one line, so it is signed once. The template's creator key is in
+ * the series id (it is in the template's bytes), so the signature binds the creator to every round the series makes. `seriesIdOf`
+ * is series.js seriesId (injected: series.js imports this package's contracts, as this file does). { ok, why } as above.
+ */
+const seriesCreatorMessage = (seriesIdBytes) => taggedHash(TAG.seriesCreator, seriesIdBytes);
+function seriesCreatorStands(template, signature, { verify, seriesIdOf }) {
+  const named = template && template.creatorPubkey instanceof Uint8Array;
+  if (!named) return signature ? { ok: false, why: 'that series names no creator, so no creator signature belongs to it' } : { ok: true, why: 'that series names no creator' };
+  if (!(signature instanceof Uint8Array) || signature.length !== 64) return { ok: false, why: 'that series names its creator, and comes without the creator\'s 64-byte signature over its id' };
+  let good = false;
+  try { good = !!verify(signature, seriesCreatorMessage(seriesIdOf(template)), template.creatorPubkey); } catch { good = false; }
+  return good ? { ok: true, why: 'signed by the creator the series names' } : { ok: false, why: 'that signature is not the named creator\'s over this series\' id' };
+}
+
+// ---- arena-protocol/src/publication.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A ROUND EXISTS ONLY ONCE ITS HASH IS ON BITCOIN, BELOW ITS BEACON BLOCK.
+//
+// Section 5A.5 (v4.6.2, P1): "a Round Contract exists only once its hash is in
+// a Bitcoin block before the beacon block."
+//
+//     publication_txid   a transaction carrying
+//                        OP_RETURN "ARN" ROUND H(RoundContract)   (36 bytes)
+//                        confirmed at a height strictly below the beacon block
+//
+// THE HOLE IT CLOSES. 4.6.1 ordered a contract against its beacon by timestamp
+// receipts, which were free: a creator published a thousand candidate rounds,
+// waited for the beacon, and promoted the one whose committee was his. On chain
+// every candidate costs a transaction, and the ordering is objective - the
+// beacon block's hash did not exist when the publication confirmed.
+//
+// WHY THE TXID IS NOT IN THE CONTRACT although section 6 lists it: the
+// transaction carries H(RoundContract), which is the round id, so a contract
+// holding that transaction's id has no fixed point. It rides beside the
+// contract, as `round_id` and `creator_signature` do.
+//
+// THE KIND BYTE IS OURS. The spec writes `ROUND` and fixes no value for it; it
+// is 0x52, 'R', in keeping with the ASCII "ARN". A vote (27A.7.3) is "ARN" 'V'
+// (ballot.js, 2026-10-13), 77 bytes: the kind byte keeps them apart.
+
+
+
+const PUBLICATION_MAGIC = Uint8Array.from([0x41, 0x52, 0x4e]);   // "ARN"
+const PUBLICATION_KIND_ROUND = 0x52;                             // 'R'
+const PUBLICATION_BYTES = 36;
+
+const pubIs32 = (b) => b instanceof Uint8Array && b.length === 32;
+
+/** The 36 bytes a round's publication carries: "ARN", ROUND, round id. */
+function publicationPayload(roundIdBytes) {
+  if (!pubIs32(roundIdBytes)) throw new TypeError('a publication commits to a 32-byte round id');
+  const out = new Uint8Array(PUBLICATION_BYTES);
+  out.set(PUBLICATION_MAGIC, 0);
+  out[3] = PUBLICATION_KIND_ROUND;
+  out.set(roundIdBytes, 4);
+  return out;
+}
+
+/** The output a creator adds to publish a round: zero value, one direct push. */
+function publicationOutput(roundIdBytes) {
+  const payload = publicationPayload(roundIdBytes);
+  const script = new Uint8Array(2 + PUBLICATION_BYTES);
+  script[0] = OP_RETURN;
+  script[1] = PUBLICATION_BYTES;
+  script.set(payload, 2);
+  return { value: 0n, script };
+}
+
+/** Does this parsed transaction publish that round? */
+function publishesRound(tx, roundIdBytes) {
+  const want = publicationPayload(roundIdBytes);
+  return commitmentsOf(tx).some((p) => p.length === PUBLICATION_BYTES
+    && p.every((b, i) => b === want[i]));
+}
+
+/**
+ * WHERE A ROUND WAS PUBLISHED, IN A CHAIN VIEW THIS NODE READ ITSELF.
+ *
+ * The same view the census is derived from - `{ firstHeight, blocks: [{
+ * header, transactions }] }` - so the height is the chain's, and nobody has to
+ * be believed about a txid. The LOWEST publication counts: a creator who
+ * publishes the same round twice gained nothing by the second.
+ */
+function findPublication(view, roundIdBytes) {
+  if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return null;
+  for (let i = 0; i < view.blocks.length; i++) {
+    for (const raw of view.blocks[i].transactions || []) {
+      let tx;
+      try { tx = parseTransaction(raw); } catch { continue; }
+      if (publishesRound(tx, roundIdBytes)) return { tx, height: view.firstHeight + i };
+    }
+  }
+  return null;
+}
+
+/** The time in a block header, in ms: four little-endian bytes at offset 68. */
+function headerTimeMs(header) {
+  const h = typeof header === 'string' ? Uint8Array.from(header.match(/../g).map((x) => parseInt(x, 16))) : header;
+  return BigInt(new DataView(h.buffer, h.byteOffset, h.byteLength).getUint32(68, true)) * 1000n;
+}
+
+/**
+ * THE LEAD OF A PUBLICATION (kanban #1015, 5A.5: "committee_time >= published_at + min_publication_lead", reference 5 minutes). published_at is the time in the header of the
+ * block that holds the publication, so every node reads the same number. A round whose committee forms sooner gave nobody the time to see it coming. Regtest mines on demand
+ * and is not held to it, and a free round is not published at all, so the roster does not ask.
+ */
+function publicationLeadHolds({ committeeTimeMs, publishedAtMs, network = null, leadMs = MIN_PUBLICATION_LEAD_MS }) {
+  if (network === 'regtest') return { ok: true };
+  if (typeof committeeTimeMs !== 'bigint' || typeof publishedAtMs !== 'bigint') return { ok: false, why: 'that round\'s publication has no time to measure its lead from' };
+  if (committeeTimeMs < publishedAtMs + leadMs)
+    return { ok: false, why: `that round's committee forms at ${committeeTimeMs}, ${committeeTimeMs - publishedAtMs} ms after its publication at ${publishedAtMs}, where this protocol asks for ${leadMs}` };
+  return { ok: true };
+}
+
+/**
+ * IS THIS ROUND PUBLISHED, AND BEFORE ITS BEACON?
+ *
+ * The heights are the caller's own chain's - where the transaction confirmed
+ * and which block the beacon rule named - never a number the creator wrote.
+ * Missing either is a refusal: "I do not know when it confirmed" and "it
+ * confirmed in time" must never be the same answer. So is an equal height,
+ * because a publication in the beacon block itself was made knowing nothing of
+ * that block's hash only if the miner says so.
+ */
+function publicationIsBeforeBeacon({ roundId, tx, txHeight, beaconHeight } = {}) {
+  if (!pubIs32(roundId)) return { ok: false, why: 'that publication names no 32-byte round id' };
+  if (!tx || !Array.isArray(tx.outputs)) return { ok: false, why: 'there is no publication transaction to read' };
+  if (!publishesRound(tx, roundId))
+    return { ok: false, why: 'that transaction does not carry OP_RETURN "ARN" ROUND and this round\'s id' };
+  if (!Number.isInteger(txHeight) || txHeight < 0)
+    return { ok: false, why: 'that publication names no height, so nothing says it came before the beacon' };
+  if (!Number.isInteger(beaconHeight) || beaconHeight < 0)
+    return { ok: false, why: 'there is no beacon height to measure the publication against' };
+  if (txHeight >= beaconHeight)
+    return {
+      ok: false,
+      why: `that round was published at height ${txHeight}, at or after its beacon block `
+        + `${beaconHeight} - its creator could have seen the beacon first`,
+    };
+  return { ok: true, txHeight, beaconHeight };
+}
+
+// ---- arena-protocol/src/series.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A ROUND SERIES: ONE PUBLICATION, A NEW ROUND EVERY 90 s, WRITTEN 72 h AHEAD (multiplayer_p2p.md §5A.5 "Round series";
+// 2026-09-28, 18738972 and HORIZON72-1131 / NODE72-1131).
+//
+// The unit anchored on chain is a SERIES: its template - every field of a Round Contract, its committee_time and its
+// start - is hashed once, and `OP_RETURN "ARN" SERIES series_id` publishes it. Round `i` of it is derived, never
+// authored: the template with start_time = series_start + i * 90 s and its entry closing at that start (every run of a
+// round starts together). Nothing per round is chosen after the beacon, so a series grinds no better than one round.
+//
+// THE TIMES ARE THE SPEC'S, counted back from the series' start:
+//
+//     committee_time(k)  = series_start(k) - committee lead   (mainnet 72 h, testnet4 24 h)
+//     census_height(k)   = the highest block whose MTP <= series_start(k) - census lead   (mainnet 72 h, testnet4 36 h)
+//     series_lead_min    = mainnet 72 h, testnet4 24 h: a node refuses a series whose start is less than that after
+//                          its committee_time; the writer still lays 72 h of rounds ahead on every network
+//
+// A ROUND OF A SERIES CARRIES ITS SERIES ID AND ITS INDEX, and its id is round_id(i) = H(series_id || i)
+// (ALL-BUT-MIN-1727, 2026-09-29 17:27; contracts.js). A node holds such a round only when its contract is
+// exactly the one the series derives - index inside 0 .. round_count - 1, entry window the derived one
+// (seriesRoundCheck) - and refuses entries, locks and settlements for any other.
+
+
+
+
+
+
+
+
+
+
+// THE GRID ITSELF LIVES IN constants.js (the manifest reads it there, so a client bundle carrying manifests
+// does not carry the series code); every series reader takes it from here as before.
+
+// LATE JOIN (2026-10-03: "Joining an existing round is possible with 45 seconds in"): a series may close each round's
+// entry LATE_JOIN_MS after its start instead of at it. The template's own entry_close - start is the series' late join
+// (0 or LATE_JOIN_MS), and every round derives the same: it is in the template's bytes, so in the series id.
+const LATE_JOIN_MS = 45000n;
+// The last entry of a late-join round is contracts.js LATE_JOIN_LAST_ENTRY_MS.
+
+const lateJoinOf = (template) => {
+  const late = template.entryCloseMs - template.startTimeMs;
+  return late === 0n || late === LATE_JOIN_MS ? late : null;
+};
+const SERIES_MAX_MS = 86400000n;                     // a series lasts at most 24 h
+
+// A GRID SERIES (2026-10-12: "Pick S ... Publish the grid as a short series, the format the spec
+// already has: one ARN S series_id output per table, two per grid"): an on-demand head-to-head grid - Rock Paper Scissors'
+// 2 tables of 8 s rounds - published as one series per table instead of one OP_RETURN per round (450 outputs, ~21,000 sat
+// at 1 sat/vB). Its own rule, in the owner's words: "lead of at least 45 minutes, as path B already uses; any start time; at
+// most 30 minutes of rounds; its own entry window". Still published on demand, about 1 h ahead: a series only in how it
+// is written on chain. Nothing per round is chosen after the beacon - every round is derived from the template.
+// 24 HOURS OF ROUNDS (2026-10-12 ~09:55Z: "Make sure each grid has 24 hours of gameplay, and cost as less as possible
+// on chain"): a grid runs at most a day - 10,800 slots of 8 s per table - published once a day for ~20 sat at 0.1 sat/vB;
+// the 30 minutes ruled at ~06:20Z gave way to it.
+// A template is one by `seriesGrid: true`, its period (`seriesPeriodMs`) and count (`seriesCount`) named; all three are
+// in its series id (H(template || period || count || 'G')), so a grid's id is never a day series' or a tail's.
+const GRID_SERIES_MAX_MS = SERIES_MAX_MS;            // 24 h
+const GRID_SERIES_LEAD_MIN_MS = 45n * 60000n;
+const GRID_ID_MARK = 0x47;                                  // 'G'
+const isGridSeries = (template) => !!template && template.seriesGrid === true;
+// A GRID'S ENTRY WINDOW IS ITS OWN: entry_close - start, as the template names it, for every round of it
+const gridLateOf = (template) => template.entryCloseMs - template.startTimeMs;
+const ROUNDS_PER_SERIES = Number(SERIES_MAX_MS / ROUND_PERIOD_MS);   // 960
+
+// A SERIES RUNS ON ITS GAME'S OWN round_period (§0A.7b.4 "Market rounds on their own 15 min period
+// instead of the 90 s grid"): a template may carry `seriesPeriodMs` - the node sets it from the game's manifest
+// (series-writer.js) - and every function here reads the period, and the day's round count, off the template. A template
+// without one is on the 90 s grid, as every series before this: its id, rounds and count are unchanged.
+const periodOf = (template, periodMs) => (periodMs !== undefined && periodMs !== null ? BigInt(periodMs)
+  : (template && template.seriesPeriodMs !== undefined && template.seriesPeriodMs !== null ? BigInt(template.seriesPeriodMs) : ROUND_PERIOD_MS));
+/** A day's rounds on a period: 960 on 90 s, 96 on 15 min. */
+const roundsPerSeries = (periodMs = ROUND_PERIOD_MS) => Number(SERIES_MAX_MS / BigInt(periodMs));
+const HOUR = 3600000n;
+// THE WRITER'S HORIZON IS 72 h ON EVERY NETWORK (TN24-1405): the schedule is laid 72 h ahead whatever the clock below.
+const SERIES_WRITE_AHEAD_MS = 72n * HOUR;
+
+/**
+ * THE SERIES CLOCK, PER NETWORK. Mainnet (CENSUS3D-1401): census cut, committee_time and lead are one 72 h.
+ * Testnet4 (TN24-1405, and the owner 14:1x: "Take the 36 h census lead"): committee_time 24 h before the start and a
+ * 24 h lead, so a round can be tested the next day - and the census 36 h before the start, because a census cut at the
+ * committee_time puts the beacon (the first block past committee_time) one block after the census block, below any
+ * publication that names that census: measured on census 154206, committee_time 1 s after its median and block 154207
+ * already past it. The 12 h between census and committee_time is the publication window.
+ */
+const SERIES_CLOCKS = Object.freeze({
+  mainnet: Object.freeze({ censusLeadMs: 72n * HOUR, committeeLeadMs: 72n * HOUR, leadMinMs: 72n * HOUR }),
+  testnet4: Object.freeze({ censusLeadMs: 36n * HOUR, committeeLeadMs: 24n * HOUR, leadMinMs: 24n * HOUR }),
+});
+const seriesSameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
+/** The clock a contract's network runs: testnet4's for its network id, mainnet's for every other. */
+const seriesClockFor = (networkId) => (seriesSameBytes(networkId, NETWORK_ID_TESTNET4) || isOldTestnet4Id(networkId)
+  ? SERIES_CLOCKS.testnet4 : SERIES_CLOCKS.mainnet);
+// the mainnet figures under their old names, for callers that name no network
+const SERIES_LEAD_MIN_MS = SERIES_CLOCKS.mainnet.leadMinMs;
+const SERIES_COMMITTEE_LEAD_MS = SERIES_CLOCKS.mainnet.committeeLeadMs;
+const SERIES_CENSUS_LEAD_MS = SERIES_CLOCKS.mainnet.censusLeadMs;
+const PUBLICATION_KIND_SERIES = 0x53;                // 'S', beside ROUND's 'R'
+
+const u64 = (v) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v)); return b; };
+const u32 = (v) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v); return b; };
+
+/** When series 0 starts on the network a contract names: its genesis parameter (ALL-BUT-MIN-1727). */
+function genesisSeriesStart(networkId) {
+  const network = networkOf(networkId);
+  if (!network) throw new Error('that contract names a network this build has no genesis for, so no series start');
+  return genesisFor(network).genesisSeriesStartMs;
+}
+
+/** series_start(k) = genesis_series_start + k * series_max. */
+function seriesStartOf(networkId, k) {
+  if (!Number.isInteger(k) || k < 0) throw new Error('a series is numbered 0, 1, 2 ...');
+  return genesisSeriesStart(networkId) + BigInt(k) * SERIES_MAX_MS;
+}
+
+/** The first series whose start is at or after `ms` on that network. */
+function seriesIndexAt(networkId, ms) {
+  const g = genesisSeriesStart(networkId);
+  const at = BigInt(ms);
+  return at <= g ? 0 : Number((at - g + SERIES_MAX_MS - 1n) / SERIES_MAX_MS);
+}
+
+/**
+ * SERIES k's TEMPLATE from any Round Contract of its committee: its start the network's genesis_series_start + k * 24 h
+ * (a series does not name its own start), committee_time its network's lead before it, entry closing at it.
+ */
+function seriesTemplate(contract, k) {
+  const start = seriesStartOf(contract.networkId, k);
+  const clock = seriesClockFor(contract.networkId);
+  return { ...contract, committeeTimeMs: start - clock.committeeLeadMs, startTimeMs: start, entryCloseMs: start };
+}
+
+/** HORIZON72-1131: a series whose start is less than 72 h after its committee_time is refused - listed, opened, entered never. */
+function seriesLeadIsValid(template) {
+  if (!template || typeof template.startTimeMs !== 'bigint' || typeof template.committeeTimeMs !== 'bigint')
+    return { ok: false, why: 'a series names its committee time and its start' };
+  const lead = template.startTimeMs - template.committeeTimeMs;
+  if (isGridSeries(template)) return gridIsValid(template, lead);
+  // A TAIL (the 82/90 fork, 2026-10-01: "the partial-day tail"): fewer rounds than a day's, starting on the 90 s grid
+  // inside its day and running to that day's end, on testnet4 only, with a committee lead of at least 12 h.
+  if (Number.isInteger(template.seriesCount) && template.seriesCount !== roundsPerSeries(periodOf(template))) return tailIsValid(template, lead);
+  const min = seriesClockFor(template.networkId).leadMinMs;
+  if (lead < min)
+    return { ok: false, why: `that series starts ${lead} ms after its committee time, and a round must exist ${min} ms (${min / HOUR} h) before its first entry` };
+  if (lateJoinOf(template) === null)
+    return { ok: false, why: `a series round's entry closes at its start or ${LATE_JOIN_MS} ms after it (late join)` };
+  // PICK B (old-series.js): series 3cfbe516 of testnet4's old id predates genesis_series_start - no grid to be on
+  if (isOldTestnet4Id(template.networkId) && isOldTestnet4Series(seriesId(template))) return { ok: true, leadMs: lead, oldSeries: true };
+  // ON THE GENESIS GRID (ALL-BUT-MIN-1727): a series starts at genesis_series_start + k * 24 h, never where it names
+  let g;
+  try { g = genesisSeriesStart(template.networkId); } catch (e) { return { ok: false, why: e.message }; }
+  if (template.startTimeMs < g || (template.startTimeMs - g) % SERIES_MAX_MS !== 0n)
+    return { ok: false, why: `that series starts at ${template.startTimeMs}, and a series starts at genesis_series_start ${g} + k * ${SERIES_MAX_MS} ms` };
+  return { ok: true, leadMs: lead };
+}
+
+function gridIsValid(template, lead) {
+  const period = template.seriesPeriodMs, count = template.seriesCount;
+  if (typeof period !== 'bigint' || period <= 0n) return { ok: false, why: 'a grid series names its period' };
+  if (!Number.isInteger(count) || count < 1) return { ok: false, why: 'a grid series names its round count' };
+  if (BigInt(count) * period > GRID_SERIES_MAX_MS)
+    return { ok: false, why: `a grid series of ${count} rounds every ${period} ms runs ${BigInt(count) * period} ms, and a grid runs at most ${GRID_SERIES_MAX_MS} ms (24 h)` };
+  if (lead < GRID_SERIES_LEAD_MIN_MS)
+    return { ok: false, why: `that grid starts ${lead} ms after its committee time, and a grid needs ${GRID_SERIES_LEAD_MIN_MS} ms (45 min)` };
+  if (typeof template.entryCloseMs !== 'bigint' || gridLateOf(template) < 0n)
+    return { ok: false, why: 'a grid round\'s entry closes at or after its start' };
+  return { ok: true, leadMs: lead, grid: true };
+}
+
+function tailIsValid(template, lead) {
+  if (seriesClockFor(template.networkId) !== SERIES_CLOCKS.testnet4) return { ok: false, why: 'a tail series is testnet4\'s only: the mainnet clock is one 72 h' };
+  if (lateJoinOf(template) === null) return { ok: false, why: `a series round's entry closes at its start or ${LATE_JOIN_MS} ms after it (late join)` };
+  let g;
+  try { g = genesisSeriesStart(template.networkId); } catch (e) { return { ok: false, why: e.message }; }
+  const into = template.startTimeMs - g;
+  if (template.startTimeMs < g || into % ROUND_PERIOD_MS !== 0n) return { ok: false, why: `a tail starts on the 90 s grid from genesis_series_start ${g}` };
+  const index = Number((into % SERIES_MAX_MS) / ROUND_PERIOD_MS);
+  if (index === 0 || template.seriesCount !== ROUNDS_PER_SERIES - index)
+    return { ok: false, why: `a tail from round ${index} of its day runs ${ROUNDS_PER_SERIES - index} rounds, to the day's end - not ${template.seriesCount}` };
+  if (lead < TAIL_COMMITTEE_LEAD_MIN_MS)
+    return { ok: false, why: `that tail starts ${lead} ms after its committee time, and a tail needs ${TAIL_COMMITTEE_LEAD_MIN_MS} ms (12 h)` };
+  return { ok: true, leadMs: lead, tail: true, fromIndex: index };
+}
+
+/** A contract without its series fields: what a series' template is. */
+const withoutSeries = (c) => { const { seriesId: _s, roundIndex: _i, seriesCount: _n, seriesCutFrom: _c, seriesPeriodMs: _p, seriesGrid: _g, ...rest } = c; void _s; void _i; void _n; void _c; void _p; void _g; return rest; };
+
+/**
+ * A HELD SERIES' ROUND COUNT AND CUT (the 82/90 tail, 2026-10-01): a template may carry `seriesCount` - a tail's
+ * rounds, fewer than a day's 960 - and `seriesCutFrom` - the index from which a held series is replaced by a tail. Neither
+ * is in the template's bytes; the count is in its series id (H(template || period || count)), the cut is the node's.
+ */
+const countOf = (template, count) => (count !== undefined ? count
+  : (template && Number.isInteger(template.seriesCount) ? template.seriesCount : roundsPerSeries(periodOf(template))));
+const TAIL_COMMITTEE_LEAD_MIN_MS = 12n * HOUR;
+
+// ONE TEMPLATE'S ID IS WORKED OUT ONCE PER PERIOD AND COUNT (measured on seat 3's start 2026-10-18:
+// seriesRoundCheck - every door that touches a round asks it - encoded and hashed every held template again on every ask,
+// 4.5 % of the main thread's first minute). Kept per template object: a series file read again makes new objects; nothing
+// changes a template after it is read.
+const idsOf = new WeakMap();   // template -> Map(`${periodMs}|${count}` -> id)
+
+/** series_id = H(template || round_period || round_count), tagged; a grid's with 'G' after its count. */
+function seriesId(template, { periodMs, count } = {}) {
+  periodMs = periodOf(template, periodMs);
+  count = countOf(template, count);
+  const memo = template && typeof template === 'object' ? (idsOf.get(template) || (idsOf.set(template, new Map()), idsOf.get(template))) : null;
+  const key = `${periodMs}|${count}`;
+  if (memo && memo.has(key)) return memo.get(key);
+  const id = seriesIdOf(template, periodMs, count);
+  if (memo) memo.set(key, id);
+  return id;
+}
+function seriesIdOf(template, periodMs, count) {
+  // a v2 template's `nodes` is no part of its id (2026.0.2): its rounds' seats are drawn after it
+  const body = encodeRoundContract(idBodyOf(withoutSeries(template)));
+  const bytes = new Uint8Array(body.length + 12 + (isGridSeries(template) ? 1 : 0));
+  bytes.set(body, 0);
+  bytes.set(u64(periodMs), body.length);
+  bytes.set(u32(count), body.length + 8);
+  if (isGridSeries(template)) bytes[body.length + 12] = GRID_ID_MARK;
+  return taggedHash('ARENA/v1/Series', bytes);
+}
+
+/** Round `i` of the series, derived: start = series_start + i * 90 s, entry closing at that start. */
+function seriesRound(template, i, { periodMs, count } = {}) {
+  periodMs = periodOf(template, periodMs);
+  count = countOf(template, count);
+  if (!Number.isInteger(i) || i < 0 || i >= count) throw new Error(`round ${i} is outside the series' 0 .. ${count - 1}`);
+  const start = template.startTimeMs + BigInt(i) * BigInt(periodMs);
+  const late = isGridSeries(template) ? gridLateOf(template)
+    : template.entryCloseMs !== undefined && lateJoinOf(template) !== null ? lateJoinOf(template) : 0n;
+  return { ...withoutSeries(template), startTimeMs: start, entryCloseMs: start + late,
+    seriesId: seriesId(template, { periodMs, count }), roundIndex: i };
+}
+
+/**
+ * IS THIS THE ROUND A SERIES THIS NODE HOLDS DERIVES? A contract naming no series is not a series round ({ ok, series:
+ * false }). One naming a series must name one of `templates` (the series this node holds), an index inside
+ * 0 .. round_count - 1, and be byte for byte `seriesRound(template, i)` - its entry window the derived one.
+ */
+/**
+ * A SERIES' RUN FITS ITS 90 s SLOT (the 82/90 hard fork, 2026-10-01; multiplayer_p2p.md "Timing": "a run lasts at
+ * most 82 seconds ... run ends <= start_time(i+1) - 8 s"): the run its rounds name (blockTicks, at the core's tick rate)
+ * ends at least 8 s before the next round starts. Asked of a series on a core that takes its rounds' run length; a core
+ * held to one length (the truck before the fork, 180 s) is that core's own and was posted before the rule.
+ */
+const SERIES_RESULT_CARD_MS = 8000n;
+function seriesRunFits(template, { periodMs } = {}) {
+  periodMs = periodOf(template, periodMs);
+  let runMs;
+  try { runMs = msForTicks(template.blockTicks).ms; } catch (e) { return { ok: false, why: `the series names no run length: ${e.message}` }; }
+  const most = BigInt(periodMs) - SERIES_RESULT_CARD_MS;
+  if (BigInt(runMs) > most)
+    return { ok: false, why: `a run of ${template.blockTicks} ticks is ${runMs} ms, and a round of a ${periodMs} ms series runs at most ${most} ms (its next start less ${SERIES_RESULT_CARD_MS} ms)` };
+  return { ok: true, runMs: BigInt(runMs) };
+}
+
+function seriesRoundCheck(contract, templates, { periodMs, count: given } = {}) {
+  if (!contract || contract.seriesId === undefined || contract.seriesId === null) return { ok: true, series: false };
+  const t = (templates || []).find((x) => seriesSameBytes(seriesId(x, { periodMs, count: given }), contract.seriesId));
+  const count = t ? countOf(t, given) : ROUNDS_PER_SERIES;
+  const hex = Array.from(contract.seriesId.subarray(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
+  if (!t) return { ok: false, series: true, why: `that round names series ${hex}, and this node holds no such series` };
+  if (!Number.isInteger(contract.roundIndex) || contract.roundIndex < 0 || contract.roundIndex >= count)
+    return { ok: false, series: true, why: `round ${contract.roundIndex} is outside series ${hex}'s 0 .. ${count - 1}` };
+  // REPLACED FROM ITS CUT (the 82/90 tail): a held series cut at index C takes no round from C on - a tail carries them.
+  if (Number.isInteger(t.seriesCutFrom) && contract.roundIndex >= t.seriesCutFrom)
+    return { ok: false, series: true, why: `round ${contract.roundIndex} of series ${hex} is replaced from index ${t.seriesCutFrom} by its 82 s tail: not announced, entered, locked or settled` };
+  const derived = seriesRound(t, contract.roundIndex, { periodMs: periodOf(t, periodMs), count });
+  if (contract.startTimeMs !== derived.startTimeMs || contract.entryCloseMs !== derived.entryCloseMs
+    || contract.committeeTimeMs !== derived.committeeTimeMs)
+    return { ok: false, series: true, why: `round ${contract.roundIndex} of series ${hex} opens and closes its entry at `
+      + `${derived.committeeTimeMs}..${derived.entryCloseMs}, and that contract names ${contract.committeeTimeMs}..${contract.entryCloseMs}` };
+  // A v2 ROUND'S `nodes` IS ITS SEATS' OWN ANSWER (2026.0.2): compared without it
+  if (!seriesSameBytes(encodeRoundContract(idBodyOf(contract)), encodeRoundContract(idBodyOf(derived))))
+    return { ok: false, series: true, why: `that contract is not round ${contract.roundIndex} of series ${hex} as the series derives it` };
+  return { ok: true, series: true, index: contract.roundIndex, template: t };
+}
+
+/** The indices of the series' rounds whose start lies in [fromMs, toMs]. */
+function seriesRoundsWithin(template, fromMs, toMs, { periodMs, count } = {}) {
+  periodMs = periodOf(template, periodMs);
+  count = countOf(template, count);
+  const p = BigInt(periodMs), s = template.startTimeMs, from = BigInt(fromMs), to = BigInt(toMs);
+  if (to < s) return [];
+  const first = from <= s ? 0n : (from - s + p - 1n) / p;
+  const last = (to - s) / p;
+  const out = [];
+  for (let i = first; i <= last && i < BigInt(count); i++) out.push(Number(i));
+  return out;
+}
+
+/** The 36 bytes a series' publication carries: "ARN", SERIES, series id. */
+function seriesPublicationPayload(seriesIdBytes) {
+  if (!(seriesIdBytes instanceof Uint8Array) || seriesIdBytes.length !== 32) throw new TypeError('a series publication commits to a 32-byte series id');
+  const out = new Uint8Array(PUBLICATION_BYTES);
+  out.set(PUBLICATION_MAGIC, 0);
+  out[3] = PUBLICATION_KIND_SERIES;
+  out.set(seriesIdBytes, 4);
+  return out;
+}
+
+/**
+ * WHERE A SERIES WAS PUBLISHED, IN A CHAIN VIEW THIS NODE READ ITSELF: the lowest block carrying its series payload - a
+ * series round has no publication of its own, the series' is its (§5A.5 for a series). Null when the view holds none.
+ */
+function findSeriesPublication(view, seriesIdBytes) {
+  if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return null;
+  const want = seriesPublicationPayload(seriesIdBytes);
+  for (let i = 0; i < view.blocks.length; i++) {
+    for (const raw of view.blocks[i].transactions || []) {
+      let tx;
+      try { tx = parseTransaction(raw); } catch { continue; }
+      if (commitmentsOf(tx).some((p) => p.length === want.length && p.every((b, j) => b === want[j]))) return { tx, height: view.firstHeight + i };
+    }
+  }
+  return null;
+}
+
+/** The output that publishes a series: zero value, one direct push. */
+function seriesPublicationOutput(seriesIdBytes) {
+  const payload = seriesPublicationPayload(seriesIdBytes);
+  const script = new Uint8Array(2 + PUBLICATION_BYTES);
+  script[0] = OP_RETURN;
+  script[1] = PUBLICATION_BYTES;
+  script.set(payload, 2);
+  return { value: 0n, script };
+}
+
+// ---- arena-protocol/src/client-committee.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE CLIENT BUILDS THE COMMITTEE ITSELF (spec 5A.6: "a client MUST NOT take a census, a committee or an
+// endpoint on the word of any API"). Until this the page asked every node GET /committee and took the set when they
+// agreed - so a set of colluding seats could name any committee and be dealt a player's stake.
+//
+// Here the client derives it from what it checks itself:
+//   HEADERS   the chain it agreed from independent providers (directory.js agreedChain), from a compiled-in anchor;
+//   CENSUS    every entry of the round's census as EVIDENCE a seat hands over (GET /census): its bond transaction proven
+//             into one of those headers, the advertisement it commits to, the output rebuilt as the bond from the
+//             network's arbitration set and a curve, its maturity, its floor - and, for a carried bond, its
+//             re-affirmation and update, proved and signed by the bond's key. The verified set must hash to the round's
+//             own census_root (censusRootOf, the seat's own function): an entry left out, added or altered is another
+//             root, and the round is refused. Spentness at census_height is in that root.
+//   BEACON    the first block whose median time is past committee_time, deep enough - off the same headers
+//             (beaconFromChain), its hash the randomness (committeeSeedFromBeacon);
+//   SORTITION selectCommittee over the verified entries, the function a seat's Roster.committeeFor runs.
+// This package carries no curve and no signature scheme: `bond` brings the curve operations, `verify` BIP-340.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+const sameCC = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
+const bytesOfCC = (v) => (v instanceof Uint8Array ? v : typeof v === 'string' ? fromHex(v) : null);
+// A BRANCH IS A LIST OR THE PROOF DOES NOT READ (kanban #2160, #2228, #2301): `(p.branch || []).map` threw a TypeError for a string branch
+const proofOf = (p) => {
+  if (!p) return null;
+  if (p.branch !== undefined && p.branch !== null && !Array.isArray(p.branch)) throw new Error('its branch is not a list');
+  return { transaction: bytesOfCC(p.transaction), branch: (p.branch || []).map(bytesOfCC), position: p.position | 0 };
+};
+
+// THE HEADERS BY THEIR MERKLE ROOT, once per header set: a proof's root is computed once and looked up, instead of
+// re-deriving it against each of ~2,000 headers (measured on testnet4: 280 ms an entry, 2 s a census, before this)
+const ROOTS = new WeakMap();
+function rootsOf(headers) {
+  let m = ROOTS.get(headers);
+  if (!m) { m = new Map(); headers.forEach((h, i) => m.set(toHex(h.subarray(36, 68)), i)); ROOTS.set(headers, m); }
+  return m;
+}
+
+/** The height of the agreed header that proves `txid` with this branch, or null. */
+function provenAt(headers, firstHeight, txid, proof) {
+  let root;
+  try { root = merkleRootFromProof(txid, proof.branch, proof.position); } catch { return null; }
+  const i = rootsOf(headers).get(toHex(root));
+  return i === undefined || !provesTransaction(headers[i], txid, proof.branch, proof.position) ? null : firstHeight + i;
+}
+
+/** The Arena advertisement a bond transaction commits to, with its signature. */
+function committedSigned(tx) {
+  const commitments = commitmentsOf(tx).filter((c) => c.length === 32);
+  for (const item of witnessRunsOf(tx)) {
+    try {
+      const { body, signature } = splitSignedAdvert(item);
+      const advert = decodeAdvert(body);
+      const id = advertId(advert);
+      if (commitments.some((c) => sameCC(c, id))) return { advert, signature, id };
+    } catch { /* not a signed body */ }
+  }
+  return null;
+}
+
+/**
+ * ONE CENSUS ENTRY FROM ITS EVIDENCE, as RESOLVE and the update/re-affirmation steps of deriveCensus make it - or why not.
+ * `item` is { transaction, branch, position, update?, reaffirm?, presig? } (hex or bytes), each proved into `headers`.
+ */
+// EVIDENCE THAT DOES NOT READ IS A REFUSED ENTRY, NEVER A THROW (kanban #2160, #2228, #2301): one seat's entry with odd-length hex or a branch
+// that is not a list threw out of censusFromEvidence and clientCommittee, so the client never asked the honest seats and named nobody
+function entryFromEvidence(item, opts) {
+  try { return readEntryFromEvidence(item, opts); }
+  catch (e) { return { ok: false, why: `the evidence does not read: ${e && e.message ? e.message : String(e)}` }; }
+}
+function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, verify }) {
+  const network = networkOf(contract.networkId);
+  if (!network) return { ok: false, why: 'that round names a network this client has no genesis for' };
+  const b = proofOf(item);
+  if (!b || !b.transaction) return { ok: false, why: 'no bond transaction' };
+  let tx; try { tx = parseTransaction(b.transaction); } catch (e) { return { ok: false, why: `the bond is not a transaction: ${e.message}` }; }
+  const height = provenAt(headers, firstHeight, tx.txid, b);
+  if (height === null) return { ok: false, why: `bond ${toHex([...tx.txid].reverse()).slice(0, 16)} is not in any block of the agreed headers` };
+  const sig = (s, m, k) => { try { return verify(s, m, k) === true; } catch { return false; } };
+
+  let advert, id, ancestor = false, vout, bondSats, ownSignature = null;
+  const r = proofOf(item.reaffirm);
+  if (r && r.transaction) {
+    // A CARRIED BOND (spec 0A.9): its ancestor body, its re-affirmation and its update, proved and signed by the bond's key
+    // the three headers its proofs name, found by root - acceptAncestorEndpoint proves each into the chain it is handed
+    const named = [height, (() => { try { return provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r); } catch { return null; } })(),
+      (() => { const u0 = proofOf(item.update); try { return u0 && u0.transaction ? provenAt(headers, firstHeight, parseTransaction(u0.transaction).txid, u0) : null; } catch { return null; } })()]
+      .filter((h) => h !== null).map((h) => headers[h - firstHeight]);
+    const carried = acceptAncestorEndpoint({ chain: named, transaction: b.transaction, branch: b.branch, position: b.position,
+      update: proofOf(item.update), reaffirm: r });
+    if (!carried.ok) return { ok: false, why: carried.why };
+    // the re-affirmation's signature, as the seat's census checks it (reaffirmedBonds); the update's below
+    for (const c of carried.checks.filter((x) => /re-affirmation/.test(x.what)))
+      if (!sig(c.signature, c.message, c.key)) return { ok: false, why: `${c.what} is not signed by the bond's key` };
+    const rHeight = provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r);
+    if (rHeight === null || rHeight < height || rHeight > contract.censusHeight)
+      return { ok: false, why: 'its re-affirmation is not between the bond and the census height' };
+    ancestor = true; vout = carried.bondVout;
+    // the bond's own body, for its key and the resolve filters (the ancestor's layout)
+    let body = null;
+    for (const w of witnessRunsOf(tx)) { try { body = decodeAncestorAdvert(splitSignedAdvert(w).body); if (body.nodePubkey && sameCC(body.nodePubkey, carried.nodePubkey)) break; body = null; } catch { body = null; } }
+    if (!body) return { ok: false, why: 'the carried bond\'s ancestor body does not read' };
+    advert = body; id = new Uint8Array(32).fill(1);         // the ancestor's id is not a leaf field; it only marks "resolved"
+  } else {
+    // THE ADVERTISEMENT THE OUTPUT COMMITS TO. Its own signature is not asked, as a seat's census does not ask it
+    // (BOND_UNCHECKED): the output key is rebuilt from the node key it names, so the body is bound to the money anyway.
+    const c = committedSigned(tx);
+    if (!c) return { ok: false, why: 'the bond carries no advertisement its output commits to' };
+    advert = c.advert; id = c.id; vout = advert.bondVout; ownSignature = c.signature;
+  }
+  const seen = recognizeBond(tx, vout, advert, { network, bond, ...(ancestor ? { ancestor: true } : {}) });
+  if (!seen.ok) return { ok: false, why: seen.why };
+  bondSats = seen.valueSats;
+  const matures = maturityStands(advert, height, network, { txid: tx.txid, vout }, contract.censusHeight);   // #3669
+  if (!matures.ok) return { ok: false, why: matures.why };
+  const named = bondNamesStandingKey(advert, height, bond && bond.standingKeys, Number(contract.censusConfirmations ?? 0));
+  if (!named.ok) return { ok: false, why: named.why };
+  // A TEMPLATE-3 BOND COUNTS ONLY WITH ITS slash_presig census_confirmations DEEP (5A.3B, RULED 2026-11-02, kanban #1053), as a seat's census asks it: one signature check over the bond, its
+  // advertisement and its census key, on the update that posted it, proved into the agreed headers. A seat that hands none has handed a bond the census does not count.
+  if (advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3) {
+    const p = proofOf(item.presig);
+    if (!p || !p.transaction) return { ok: false, why: 'a template-3 bond counts only with its slash_presig, and none was handed' };
+    const read = readAdvertUpdate(p.transaction, { network });
+    if (!read.ok) return { ok: false, why: read.why };
+    const pHeight = provenAt(headers, firstHeight, read.txid, p);
+    if (pHeight === null || pHeight < height || contract.censusHeight - pHeight + 1 < Math.max(1, Number(contract.censusConfirmations ?? 0)))
+      return { ok: false, why: 'its slash_presig is not between the bond and census_confirmations below the census height' };
+    if (!sameCC(read.bondTxid, tx.txid) || read.bondVout !== vout || !sameCC(read.nodePubkey, advert.nodePubkey) || !sig(read.signature, read.advertId, advert.nodePubkey))
+      return { ok: false, why: 'its slash_presig is not in an update of this bond by this bond\'s key' };
+    if (!read.advert.slashPresig || !bond || !bondPresigStands({ presig: read.advert.slashPresig, bond: { txid: tx.txid, vout, value: BigInt(bondSats), script: tx.outputs[vout].script },
+      advert, networkId: contract.networkId, tweakPoint: bond.tweakPoint, verify: sig }))
+      return { ok: false, why: 'its slash_presig does not verify over the bond, its advertisement and its census key' };
+  }
+  // RESOLVE's filters, on the body the bond committed to
+  // FROM PROTOCOL 19 THE FLOOR IS THE NODE'S SUM (kanban #544), asked over the whole census below - as a seat's census asks it.
+  // Asked per output here, a node's 32,000 top-up was refused where every seat counted it, and no paid round could be joined (#543).
+  if (!sumsBonds(contract) && bondSats < contract.bondMinSats) return { ok: false, why: `that bond is ${bondSats} where this round's floor is ${contract.bondMinSats}` };
+  // ROLES AND VERSION OFF THE NEWEST ADVERTISEMENT (2026.0.2): a bond whose update announces this round's
+  // version counts - asked of its first advertisement, every node that announced version 2 by update was refused (the seats'
+  // census had the same order, fixed in e8f039d8). The update, when there is one, is asked below.
+  const updated = !!(proofOf(item.update) && proofOf(item.update).transaction);
+  // FROM PROTOCOL 19 THE NODE'S NEWEST BODY DECIDES (kanban #4285): asked after every output of the node is read (censusFromEvidence)
+  if (!sumsBonds(contract)) {
+    if (!updated && !(advert.roles || []).length) return { ok: false, why: 'that advertisement declares no role' };
+    if (!updated && !(advert.protocolVersions || []).includes(contract.protocolVersion)) return { ok: false, why: 'that advertisement does not speak this round\'s version' };
+  }
+  let entry = { txid: tx.txid, vout, pubkey: advert.nodePubkey, bondSats, height, roles: advert.roles, hostedGames: advert.hostedGames, advert, advertId: id,
+    ...(ancestor ? { ancestor: true } : {}) };
+  // kanban #4285: the own body as newestPerNode ranks it - its height, its timestamp, whether the node's key signed it
+  entry.own = { height, ts: typeof advert.timestamp === 'bigint' ? advert.timestamp : null, advert, advertId: id, roles: advert.roles, hostedGames: advert.hostedGames,
+    signed: !ancestor && ownSignature instanceof Uint8Array && sig(ownSignature, id, advert.nodePubkey) };
+
+  // ITS NEWEST UPDATE (§5A.2), when the seat says there is one: proved, for this bond, by this bond's key, at or below the
+  // census height. A seat handing an older one, or none, makes the root differ - so omission is caught there.
+  const u = proofOf(item.update);
+  if (u && u.transaction) {
+    const read = readAdvertUpdate(u.transaction, { network });
+    if (!read.ok) return { ok: false, why: read.why };
+    const uHeight = provenAt(headers, firstHeight, read.txid, u);
+    if (uHeight === null || uHeight < height || uHeight > contract.censusHeight) return { ok: false, why: 'its update is not between the bond and the census height' };
+    // FROM PROTOCOL 19 THE NODE'S NEWEST UPDATE DECIDES FOR EACH OF ITS OUTPUTS (kanban #544, census.js newestPerNode): a seat hands
+    // an output the update of another output of the same node - signed by this bond's key, so it is this node's (kanban #543)
+    if (!sumsBonds(contract) && (!sameCC(read.bondTxid, tx.txid) || read.bondVout !== vout)) return { ok: false, why: 'its update names another bond' };
+    if (!sameCC(read.nodePubkey, entry.pubkey) || !sig(read.signature, read.advertId, entry.pubkey)) return { ok: false, why: 'its update is not signed by the bond\'s key' };
+    const roles = read.advert.roles || [];
+    if (!sumsBonds(contract) && (!roles.length || !(read.advert.protocolVersions || []).includes(contract.protocolVersion)))
+      return { ok: false, why: 'its newest update declares no role or not this round\'s version' };
+    // each output keeps its own maturity and template (census.js ownMaturity)
+    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, censusKey: entry.advert.censusKey, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
+    entry = { ...entry, advert: advertNow, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames,
+      upd: { height: uHeight, pos: Number.isInteger(u.position) ? u.position : 0, txid: read.txid, ts: typeof read.advert.timestamp === 'bigint' ? read.advert.timestamp : null,
+        advert: read.advert, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames } };
+  }
+  return { ok: true, entry };
+}
+
+/** Does any bond of this evidence name a census key? Only then has a client any standing key to read, and a census without one costs it nothing. */
+function evidenceNamesCensusKey(evidence) {
+  // AN ENTRY THAT DOES NOT READ NAMES NO KEY (kanban #3244, 1.9's #2160 on 2.0): one provider's odd-length hex or string branch threw here,
+  // before the evidence check that refuses that provider by name - clientCommittee threw and the join was refused while three seats served the true census
+  return (evidence || []).some((item) => {
+    try {
+      const b = proofOf(item);
+      if (!b || !b.transaction || item.reaffirm) return false;
+      const c = committedSigned(parseTransaction(b.transaction)); return !!c && c.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3;
+    } catch { return false; }
+  });
+}
+
+/**
+ * ONE STANDING KEY, CHECKED BY THE CLIENT (5A.3B, kanban #1048): "a client that cannot count a bond cannot check a draw". A seat hands the anchor with its merkle branch and the census the
+ * record names; here the anchor is proved into the agreed headers, the body read from the leaf it spends, the record held to its epoch's rule, every census entry rebuilt as a round's
+ * is, and its signatures counted against the shares of that census. So a seat can withhold a key and cannot make one up. Keys are read in chain order: a record's census reads the keys
+ * standing below it, in `bond.standingKeys`. `firstHeight` is the network's, `keyFirstHeight` where its keys begin. Answers { ok, key: { epoch, publicKey, height } } or { ok: false, why }.
+ */
+function censusKeyRecordFromEvidence({ item, evidence, networkId, network, genesis = null, keyFirstHeight, censusConfirmations, headers, firstHeight, bond, verify, sharesMax = undefined }) {
+  const b = proofOf(item);
+  if (!b || !b.transaction) return { ok: false, why: 'no anchor transaction' };
+  let tx; try { tx = parseTransaction(b.transaction); } catch (e) { return { ok: false, why: `the anchor is not a transaction: ${e.message}` }; }
+  const height = provenAt(headers, firstHeight, tx.txid, b);
+  if (height === null) return { ok: false, why: 'that anchor is not in any block of the agreed headers' };
+  const id = censusKeyAnchorIn(tx.outputs);
+  const body = id ? censusKeyBodyIn(tx, id) : null;
+  if (!body) return { ok: false, why: 'that transaction is no anchor with its body' };
+  const { record, signatures } = body;
+  if (!sameCC(record.networkId, networkId)) return { ok: false, why: 'that record is for another network' };
+  const due = censusKeyRecordDue({ record, height, network, firstHeight: keyFirstHeight, censusConfirmations });
+  if (!due.ok) return due;
+  const contract = censusKeyContract({ networkId, network, height: due.censusHeight, censusConfirmations, genesis });
+  const entries = [];
+  for (const piece of evidence || []) {
+    const got = entryFromEvidence(piece, { contract, headers, firstHeight, bond, verify });
+    if (!got.ok) return { ok: false, why: `that census holds an entry that does not stand: ${got.why}` };
+    entries.push(got.entry);
+  }
+  const counted = floorOnSums(entries, contract);
+  const draw = headers[censusKeyDrawHeight(record.epoch, network) - firstHeight];
+  if (!draw) return { ok: false, why: 'the agreed headers do not reach that key\'s draw' };
+  const shares = censusKeyShares({ entries: counted.kept, network, genesis, blockHash: Uint8Array.from(blockHashOf(draw)).reverse(), ...(sharesMax ? { sharesMax } : {}) });
+  const stands = censusKeyRecordStands({ record, signatures, networkId, shares, verify });
+  return stands.ok ? { ok: true, key: { epoch: record.epoch, publicKey: record.publicKey, height } } : stands;
+}
+
+/**
+ * THE ROUND'S CENSUS, CHECKED BY THE CLIENT: every evidence item an entry, and the set's root the round's census_root.
+ * Answers { ok, entries, root } or { ok: false, why, refused: [{ i, why }] }.
+ */
+/**
+ * FROM PROTOCOL 19 THE NODE'S NEWEST ADVERTISEMENT, OVER ALL ITS OUTPUTS, DECIDES FOR EACH OF THEM (kanban #4285, audit #4138; census.js
+ * newestPerNode, kanban #544): the seats let a node's newest body - an update, or another output's own newer body the node's key signed and
+ * that is newer than every body of the node in an earlier block (#3142's freshOwn) - give every output of the node its roles, games and
+ * version, each output keeping its own maturity. The client read each output on its own body, so a node that added a bond announcing a new
+ * role set or protocol version made every client's root differ from the seats': no round of that census could be joined. Then the filters
+ * the seats run after it: a role, this round's version, serving.
+ */
+function newestBodyDecides(entries, contract) {
+  const hexOf = (x) => (x ? toHex(x) : '');
+  const nodeOf = (e) => `${hexOf(e.pubkey)}|${String((e.own && e.own.advert && e.own.advert.operatorId) || '')}`;
+  // freshness of each own body: strictly newer than every body of the node seen in an earlier block (own bodies and updates)
+  const bodies = [];
+  for (const e of entries) {
+    if (e.own) bodies.push({ node: nodeOf(e), height: e.own.height, ts: e.own.ts });
+    if (e.upd) bodies.push({ node: nodeOf(e), height: e.upd.height, ts: e.upd.ts });
+  }
+  const freshOf = (e) => {
+    if (!e.own || e.own.ts === null) return false;
+    return bodies.every((b) => b.node !== nodeOf(e) || b.height >= e.own.height || b.ts === null || e.own.ts > b.ts);
+  };
+  const best = new Map();
+  for (const e of entries) {
+    const c = e.upd ? { u: e.upd, height: e.upd.height, pos: e.upd.pos, tie: hexOf(e.upd.txid), signed: true }
+      : { own: e, height: e.height, pos: -1, tie: hexOf(e.txid), signed: !!(e.own && e.own.signed) && freshOf(e) };
+    const k = nodeOf(e), b = best.get(k);
+    if (b && c.signed !== b.signed) { if (c.signed) best.set(k, c); continue; }
+    if (!b || c.height > b.height || (c.height === b.height && (c.pos > b.pos || (c.pos === b.pos && c.tie > b.tie)))) best.set(k, c);
+  }
+  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);   // 2.0: census.js ownMaturity keeps the census key too
+  const kept = [], out = [];
+  for (const raw of entries) {
+    let e = raw;
+    const d = best.get(nodeOf(e));
+    let body = e.upd ? { advert: e.upd.advert, roles: e.upd.roles } : { advert: e.own ? e.own.advert : e.advert, roles: e.roles };
+    if (d && d.u && d.u !== e.upd) {
+      e = { ...e, advert: ownMaturity(d.u.advert, e.own ? e.own.advert : e.advert), advertId: d.u.advertId, roles: d.u.roles, hostedGames: d.u.hostedGames };
+      body = { advert: d.u.advert, roles: d.u.roles };
+    } else if (d && d.own && d.own !== raw) {
+      e = { ...e, advert: ownMaturity(d.own.own.advert, e.own ? e.own.advert : e.advert), advertId: d.own.own.advertId, roles: d.own.own.roles, hostedGames: d.own.own.hostedGames };
+      body = { advert: d.own.own.advert, roles: d.own.own.roles };
+    }
+    const roles = body.roles || [], versions = (body.advert && body.advert.protocolVersions) || [];
+    if (!roles.length) { out.push({ i: -1, why: 'the advertisement that decides that output declares no role' }); continue; }
+    if (body.advert && body.advert.serving === false) { out.push({ i: -1, why: 'the advertisement that decides that output says serving = false' }); continue; }
+    if (!versions.includes(contract.protocolVersion)) { out.push({ i: -1, why: 'the advertisement that decides that output does not speak this round\'s version' }); continue; }
+    const { own: _o, upd: _u, ...clean } = e; void _o; void _u;
+    kept.push(clean);
+  }
+  return { kept, out };
+}
+
+function censusFromEvidence(evidence, { contract, headers, firstHeight, bond, verify }) {
+  if (!Array.isArray(evidence) || !evidence.length) return { ok: false, why: 'no census evidence to check' };
+  const entries = [], refused = [];
+  evidence.forEach((item, i) => {
+    const got = entryFromEvidence(item, { contract, headers, firstHeight, bond, verify });
+    if (got.ok) entries.push(got.entry); else refused.push({ i, why: got.why });
+  });
+  if (sumsBonds(contract)) {
+    const decided = newestBodyDecides(entries, contract);
+    entries.splice(0, entries.length, ...decided.kept);
+    refused.push(...decided.out);
+    const f = floorOnSums(entries, contract);
+    entries.splice(0, entries.length, ...f.kept);
+    refused.push(...f.out.map((e) => ({ i: -1, why: e.why })));
+  }
+  let census;
+  try { census = censusRootOf(entries, { censusHeight: contract.censusHeight, censusConfirmations: contract.censusConfirmations }); }
+  catch (e) { return { ok: false, why: `that census cannot be committed: ${e.message}`, refused }; }
+  if (!sameCC(census.root, contract.censusRoot))
+    return { ok: false, why: `the census the seats handed over hashes to ${toHex(census.root).slice(0, 16)}, and this round names `
+      + `${toHex(contract.censusRoot).slice(0, 16)}: an entry was left out, added or altered${refused.length ? ` (${refused.length} refused: ${refused[0].why})` : ''}`, refused };
+  return { ok: true, entries: census.entries, root: census.root, refused };
+}
+
+/**
+ * THE COMMITTEE, FROM THE CLIENT'S OWN CHECKS: the census above, the beacon off the same headers, and the sortition a seat
+ * runs. `roles`: which committees to draw. Answers { ok, committees: { role: [pubkeys] }, beacon, census } or { ok: false, why }.
+ */
+function committeeFromChain({ contract, roundId, headers, firstHeight, evidence, bond, verify, roles = ['game', 'settlement'], census: checked = null }) {
+  // `census`: one this client already checked for this round's census_root (every round of a series shares it)
+  const census = checked && sameCC(checked.root, contract.censusRoot) ? { ok: true, ...checked }
+    : censusFromEvidence(evidence, { contract, headers, firstHeight, bond, verify });
+  if (!census.ok) return census;
+  const beacon = beaconFromChain(contract, { headers, firstHeight });
+  if (!beacon.ok) return { ok: false, why: `no beacon: ${beacon.why}` };
+  // A TABLE'S ROUNDS DRAW ON THE TABLE'S FIRST ROUND (pick (c), known-game.js tableAnchorOf), as the seats do
+  const anchor = tableAnchorOf(contract);
+  const seeded = committeeSeedFromBeacon(contract, { roundId: anchor ? anchor.anchorId : roundId, randomness: beacon.hash, height: beacon.height, timeMs: beacon.timeMs });
+  if (!seeded.ok) return { ok: false, why: seeded.why };
+  const committees = {};
+  // THE DRAW (§5A.7 reserve seats): more than the seats, in score order - a seating certificate is checked
+  // against it, and the committee is who that certificate seats; before one, the draw's first slots
+  const drawn = {};
+  for (const role of roles) {
+    try { drawn[role] = drawCommittee({ entries: census.entries, contract, role, committeeSeed: seeded.seed }).map((e) => e.pubkey); }
+    catch (e) { return { ok: false, why: `the ${role} committee cannot be drawn: ${e.message}` }; }
+    committees[role] = drawn[role].slice(0, slotsForRole(contract, role));
+  }
+  // AND ITS DRAWN ATTESTORS (kanban #630): the 7 a drawn game's outcome is checked against - null where the census cannot hold the draw
+  let attestors = null;
+  try { attestors = drawAttestors({ entries: census.entries, contract, committeeSeed: seeded.seed }).map((e) => e.pubkey); } catch { attestors = null; }
+  return { ok: true, committees, drawn, attestors, beacon: { height: beacon.height, hash: beacon.hash }, census: { root: census.root, entries: census.entries.length },
+    checkedCensus: { root: census.root, entries: census.entries }, seed: seeded.seed };
+}
+
+/**
+ * THE CLIENT CHECKS A 22 ROUND'S ABSENT CLAIM ITSELF (§5A.3, kanban #727, the owner 2026-10-27: "absence only with proof" - every seat AND
+ * the client). `claim` is what GET /absent answers for the round's census root: { claims, certs, contracts } - each absent node with the
+ * seatings that prove it, the certificates of those seatings and the contracts of their rounds (hex). `evidenceOf(ridHex)` the census
+ * evidence of a named round (GET /census?round=, as for the round itself). Each named round is drawn here as committeeFromChain draws
+ * the client's own round - its contract by its id, its census from evidence hashing to its root, its beacon off the same headers - and
+ * every proof is checked on that draw (presence.js checkAbsenceProof): the certificate signed by that draw's seated, the node drawn
+ * there or left out already, listed present by none, at 3 different seating closes in the census's 24 h. A claimed node that is in the
+ * round's own census is refused too. What the client cannot see is a node a census left out that the claim does not name: that root is
+ * the seats' check against their chains, as every omission always was (§5A.6).
+ * AND ONLY A DUTY POSTING'S ROUND PROVES (kanban #727, duty.js dutyRoundStands): the claim hands over each named round's publication
+ * with its merkle branch (`publications[ridHex]` { transaction, branch, position }) and the creator's signature (`creators[ridHex]`,
+ * over the series id for a series round, the round id otherwise). The client proves the publication into its agreed headers, reads the
+ * duty marker off it (the day, the item), checks the creator signed, and reads the creator's rank in that day's duty order over the
+ * round's census it just checked. What it cannot see is whether an earlier posting of the same day and item exists (the first confirmed
+ * one counts): that is the seats' check against their chains, as completeness is.
+ * `entries`: the round's own census as this client checked it (committeeFromChain's checkedCensus.entries).
+ * Answers { ok: true, absent: [node hex], stalled? } or { ok: false, why, node? }.
+ */
+function absenceFromChain({ contract, claim, evidenceOf, headers, firstHeight, bond, verify, entries = null }) {
+  if (!dropsAbsent(contract)) return { ok: true, absent: [] };
+  if (!claim || !Array.isArray(claim.claims)) return { ok: false, why: 'no absent claim for that census root' };
+  const t = medianTimePast(headers, firstHeight, Number(contract.censusHeight));
+  if (t === null) return { ok: false, why: 'the agreed headers do not reach the census block\'s median time, so its 24 h cannot be read' };
+  const window = presenceWindow(BigInt(t) * 1000n);
+  const inRound = new Set((entries || []).map((e) => toHex(e.pubkey)));
+  for (const c of claim.claims) if (inRound.has(String(c.node).toLowerCase())) return { ok: false, node: c.node, why: `the claim names ${String(c.node).slice(0, 16)} absent, and the round's own census holds it` };
+  const drawn = new Map();
+  const checkedCensus = new Map();
+  const drawOf = (ridHex, role) => {
+    if (!drawn.has(ridHex)) {
+      let got = null;
+      try {
+        const hex = claim.contracts && claim.contracts[ridHex];
+        const c = hex ? decodeRoundContract(fromHex(hex)) : null;
+        if (c && toHex(roundId(c)) === ridHex) {
+          const kept = checkedCensus.get(toHex(c.censusRoot)) || null;
+          const r = committeeFromChain({ contract: c, roundId: fromHex(ridHex), headers, firstHeight, evidence: kept ? null : evidenceOf(ridHex), bond, verify, census: kept });
+          if (r.ok) { checkedCensus.set(toHex(c.censusRoot), r.checkedCensus); got = { contract: c, drawn: r.drawn, entries: r.checkedCensus.entries, seed: r.seed }; }
+        }
+      } catch { got = null; }
+      drawn.set(ridHex, got);
+    }
+    const d = drawn.get(ridHex);
+    if (!d) return null;
+    // A HEARTBEAT SLOT (kanban #727): its committee drawn here on the round's census and seed, the census every node of which it expects
+    const j = heartbeatSlotOf(role);
+    if (j !== null) {
+      // a round with no heartbeat slots (below 22, a table's later round) is a wrong proof, not one to ask again
+      if (!hasHeartbeats(d.contract)) return { heartbeat: null, drawn: [], census: null, closeMs: 0n };
+      try {
+        return { heartbeat: j, drawn: drawHeartbeat({ entries: d.entries, contract: d.contract, committeeSeed: d.seed, slot: j }).map((e) => toHex(e.pubkey)),
+          census: d.entries.map((e) => toHex(e.pubkey)), closeMs: heartbeatCloseMs(d.contract, j) };
+      } catch { return null; }
+    }
+    return { drawn: d.drawn[role].map(toHex), slots: slotsForRole(d.contract, role), closeMs: seatingCloseMs(d.contract) };
+  };
+  // IS THE NAMED ROUND A DUTY POSTING'S (above): its publication proven into the headers and publishing it, its creator's signature,
+  // the marker's day and item, the creator's rank over the round's checked census - the tag by the contract's network's switch
+  const dutyOf = (ridHex) => {
+    const d = drawn.get(ridHex);
+    if (!d) return null;
+    const c = d.contract;
+    const p = claim.publications && claim.publications[ridHex];
+    if (!p || !p.transaction) return { ok: false, why: 'its publication was not handed over with the claim' };
+    let tx; try { tx = parseTransaction(bytesOfCC(p.transaction)); } catch (e) { return { ok: false, why: `its publication is not a transaction: ${e.message}` }; }
+    if (provenAt(headers, firstHeight, tx.txid, proofOf(p)) === null) return { ok: false, why: 'its publication is not in any block of the agreed headers' };
+    const series = c.seriesId instanceof Uint8Array;
+    const publishes = series ? commitmentsOf(tx).some((x) => sameCC(x, seriesPublicationPayload(c.seriesId))) : publishesRound(tx, fromHex(ridHex));
+    if (!publishes) return { ok: false, why: 'the transaction handed over as its publication does not publish it' };
+    // FROM 40 THE ROUND'S OWN FAMILY'S ITEMS TOO (ruling 12041 on kanban #3970): read off its game's manifest, handed over beside the claim
+    // (`manifests[gameIdHex]`, the signed manifest, hex) and taken only when it hashes to the contract's game id
+    let family = null;
+    if (Number(c.protocolVersion) >= TWO_ZERO_VERSION && c.gameId instanceof Uint8Array) {
+      const gid = toHex(c.gameId), mh = claim.manifests && claim.manifests[gid];
+      if (mh) { try { const m = decodeManifest(bytesOfCC(mh)); if (toHex(gameIdOf(m)) === gid) family = familyDutyItemsOf(m); } catch { family = null; } }
+    }
+    const marker = dutyMarkerOf(tx, family);
+    if (!marker || !(c.creatorPubkey instanceof Uint8Array)) return dutyRoundStands({ contract: c, marker, orderEntries: [] });   // no marker, no creator: why
+    const sigHex = claim.creators && claim.creators[ridHex];
+    const sig = sigHex ? bytesOfCC(sigHex) : null;
+    let signed = false;
+    try { signed = !!sig && sig.length === 64 && verify(sig, series ? seriesCreatorMessage(c.seriesId) : creatorMessage(fromHex(ridHex)), c.creatorPubkey) === true; } catch { signed = false; }
+    if (!signed) return { ok: false, why: 'its creator\'s signature was not handed over, or is not the named creator\'s' };
+    // AN EMERGENCY GRID'S DAY PRIMARY (kanban #1348): handed over beside the publication (`primaries[ridHex]`), proven into the agreed headers and
+    // marked as the same day's primary of the same app - without it a rank-1 creator's emergency grid proves nothing
+    let primaryConfirmed = null;
+    if (marker.emergency) {
+      const q = claim.primaries && claim.primaries[ridHex];
+      primaryConfirmed = false;
+      if (q && q.transaction) {
+        try {
+          const ptx = parseTransaction(bytesOfCC(q.transaction));
+          primaryConfirmed = provenAt(headers, firstHeight, ptx.txid, proofOf(q)) !== null && dayMarkersOf(ptx).some((k) => isPrimaryOf(k, marker));
+        } catch { primaryConfirmed = false; }
+      }
+    }
+    return dutyRoundStands({ contract: c, marker, orderEntries: d.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null, primaryConfirmed });
+  };
+  const r = checkAbsenceProof(claim.claims, { window, verify, drawOf, dutyOf,
+    certOf: (ridHex, role) => { const h = claim.certs && claim.certs[`${ridHex}:${role}`]; return h ? fromHex(h) : null; } });
+  if (!r.ok) return { ok: false, node: r.node, why: r.notYet ? `${r.why}: its contract or census was not handed over` : r.why };
+  // AND THE STALLED (§5A.3 "Stalled in its rounds", protocol 26, kanban #1052): every note, on the seating drawn here from its round's contract and census, the round a duty posting's
+  // as above. A claimed node's weight is the one its seating's census gives: the client holds no census that left it out
+  const stalled = Array.isArray(claim.stalled) ? claim.stalled : [];
+  if (stalled.length) {
+    if (!stallsOut(contract)) return { ok: false, why: 'the claim leaves out stalled nodes and that round is not under the rule' };
+    for (const c of stalled) if (inRound.has(String(c.node).toLowerCase())) return { ok: false, node: c.node, why: `the claim names ${String(c.node).slice(0, 16)} stalled, and the round's own census holds it` };
+    const roundOf = (ridHex) => { drawOf(ridHex, 'settlement'); const d = drawn.get(ridHex); return d ? d.contract : null; };
+    const weightOf = (node) => {
+      const c = stalled.find((x) => String(x.node).toLowerCase() === node);
+      // a carried entry (kanban #1350): the weight the earlier census's round gives it, that round drawn here as any proof's
+      if (c && c.carried) drawOf(String(c.carried.roundId).toLowerCase(), 'settlement');
+      const d = c && c.carried ? drawn.get(String(c.carried.roundId).toLowerCase()) : c && c.proofs && c.proofs[0] ? drawn.get(String(c.proofs[0].seatRound).toLowerCase()) : null;
+      return (d ? d.entries : []).reduce((s, e) => (toHex(e.pubkey) === node ? s + BigInt(e.bondSats || 0) : s), 0n);
+    };
+    const s = checkStallProof(stalled, { window: stallWindow(BigInt(t) * 1000n), verify, roundOf, drawOf, dutyOf, weightOf, censusHeight: Number(contract.censusHeight),
+      keptWeight: entries && entries.length ? entries.reduce((n, e) => n + BigInt(e.bondSats || 0), 0n) : null,
+      certOf: (ridHex, role) => { const h = claim.certs && claim.certs[`${ridHex}:${role}`]; return h ? fromHex(h) : null; } });
+    if (!s.ok) return { ok: false, node: s.node, why: s.notYet ? `${s.why}: its contract or census was not handed over` : s.why };
+  }
+  // THE 75 % FLOOR (§5A.3, RULED 2026-11-07 kanban #1291, kanban #1325): the chain census this client can see itself is every census it
+  // checked here - each named round's, against its own root in the agreed headers - and the round's own with the nodes the claim leaves
+  // out added back at the weight those censuses give them. A committed census under 75 % of the largest is refused.
+  if (entries && entries.length) {
+    const floor = censusFloor({ entries, out: [...claim.claims, ...stalled].map((c) => String(c.node).toLowerCase()), seen: [...checkedCensus.values()].map((c) => c.entries) });
+    if (!floor.ok) return { ok: false, why: floor.why };
+  }
+  return { ok: true, absent: claim.claims.map((c) => String(c.node).toLowerCase()), ...(stalled.length ? { stalled: stalled.map((c) => String(c.node).toLowerCase()) } : {}) };
+}
+
+const weighOf = (list) => (list || []).reduce((n, e) => n + BigInt(e.bondSats || 0), 0n);
+/**
+ * THE CLIENT'S CENSUS FLOOR (kanban #1291): `entries` the round's committed census as checked, `out` the node keys (hex) a claim leaves
+ * out, `seen` the other censuses this client checked (entry lists). The chain census it sees: the largest of those, and the committed
+ * one plus each left-out node's largest weight among them. Answers { ok, committedSats, seenSats } or { ok: false, why, ... }.
+ */
+function censusFloor({ entries, out = [], seen = [] }) {
+  const committed = weighOf(entries);
+  let back = 0n;
+  for (const node of new Set(out)) {
+    let w = 0n;
+    for (const list of seen) { const v = (list || []).reduce((n, e) => (toHex(e.pubkey) === node ? n + BigInt(e.bondSats || 0) : n), 0n); if (v > w) w = v; }
+    back += w;
+  }
+  let seenSats = committed + back;
+  for (const list of seen) { const v = weighOf(list); if (v > seenSats) seenSats = v; }
+  if (committed * 10000n < seenSats * CLIENT_CENSUS_FLOOR_BPS) {
+    return { ok: false, committedSats: committed, seenSats, why: `that round's census weighs ${committed} bonded sats, under ${Number(CLIENT_CENSUS_FLOOR_BPS) / 100} % of the ${seenSats} this client sees on the chain itself (§5A.3)` };
+  }
+  return { ok: true, committedSats: committed, seenSats };
+}
+
+// ---- arena-client/src/explorer-check.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A SECOND, INDEPENDENT VIEW OF THE CHAIN (§5A.4, §25.1): "paying rounds need headers from >= 2 independent sources". By
+// default both of a page's header sources are the round's own nodes (join.js) - two parties, but both of the network being checked.
+// An Esplora-style block explorer (mempool.space and its kind: GET /block-height/<h> -> the block hash) is a party outside it. It serves
+// no header blob, so it is asked as a SPOT CHECK: the block the agreed chain has at a height - the census height, the tip - must be the
+// block the explorer names there. A mismatch refuses the round by name; an explorer that cannot be reached is said, not taken as agreement.
+
+
+/** The display hash (big-endian hex, as explorers write it) of a block hash in internal byte order. */
+const displayHash = (internal) => toHex(Uint8Array.from(internal).reverse());
+
+/**
+ * Does the explorer at `base` name the same block at each of `points` [{ height, hash (internal bytes) }]? Answers { ok, checked,
+ * why } - ok false with `mismatch` when it names another block, with `unreachable` when it could not be asked.
+ */
+async function explorerAgrees({ base, points, fetcher = fetch, timeoutMs = 8000 } = {}) {
+  if (!base) return { ok: false, unreachable: true, checked: 0, why: 'no explorer is configured' };
+  let checked = 0;
+  for (const p of points || []) {
+    const want = displayHash(p.hash);
+    let said;
+    try {
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
+      const r = await fetcher(`${String(base).replace(/\/+$/, '')}/block-height/${p.height}`, ctl ? { signal: ctl.signal } : {});
+      if (timer) clearTimeout(timer);
+      if (!r.ok) return { ok: false, unreachable: true, checked, why: `the explorer answered ${r.status} for block ${p.height}` };
+      said = String(await r.text()).trim().toLowerCase();
+    } catch (e) { return { ok: false, unreachable: true, checked, why: `the explorer could not be asked for block ${p.height}: ${e.message}` }; }
+    if (said !== want) return { ok: false, mismatch: true, checked, why: `the explorer names block ${said.slice(0, 16)}… at height ${p.height} and the nodes' chain ${want.slice(0, 16)}…: not one chain, the round is refused` };
+    checked++;
+  }
+  return { ok: true, checked, why: `the explorer names the same block at ${checked} height${checked === 1 ? '' : 's'}` };
+}
+
+// ---- arena-client/src/bond.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE BOND, IN A BLOCK THAT WAS ACTUALLY MINED.
+//
+// Section 25.1 gives a browser three lines of work: headers from several
+// independent sources with most work winning, "bond transaction plus a merkle
+// proof, from any chain API", and then "verify: proof against header,
+// H(advertisement) against the bond output's commitment".
+//
+// The first line is `headers.js` and it needs AGREEMENT, because the weight of
+// a chain means nothing except in comparison. This line does not, and the
+// difference is worth saying out loud rather than copying the pattern: a bond
+// proof carries its own proof. It rebuilds a merkle root that a mined header
+// already commits to, so a provider cannot forge one at any price - the only
+// lie available is to withhold it, and withholding is answered by asking the
+// next provider, not by taking a vote.
+//
+// SO ONE PROVIDER IS ENOUGH HERE, and two are needed there, and neither is a
+// preference.
+
+
+
+
+/**
+ * Does this proof land in a block of this chain?
+ *
+ * The chain is re-checked here rather than taken on the caller's word - it is
+ * one pass over headers that are already in hand, and it is the difference
+ * between "a block" and "80 bytes somebody handed me". Every header in a chain
+ * that passes has met the target it claims, so a fabricated header carrying a
+ * merkle root of the attacker's choosing cannot be the block a bond is proven
+ * into: the chain holding it is not a chain.
+ *
+ * The txid is computed from the transaction, never accepted beside it, for the
+ * same reason it is computed in `acceptAdvert`.
+ */
+function provenBond({ chain, transaction, branch, position }) {
+  const linked = chainWork(chain || []);
+  if (!linked.ok)
+    return { ok: false, why: `that is not a mined chain: ${linked.why}` };
+
+  let tx;
+  try { tx = parseTransaction(transaction); }
+  catch (e) { return { ok: false, why: `that is not a transaction: ${e.message}` }; }
+
+  for (const header of chain) {
+    if (!provesTransaction(header, tx.txid, branch, position)) continue;
+    return {
+      ok: true,
+      txid: tx.txid,
+      transaction,
+      branch,
+      position,
+      header,
+      blockHash: blockHashOf(header),
+    };
+  }
+  return {
+    ok: false,
+    why: `the transaction ${toHex(tx.txid.slice().reverse())} is not proven `
+      + 'into any block of that chain',
+  };
+}
+
+/**
+ * Ask providers for a bond until one of them proves it.
+ *
+ * IN ORDER, AND THE FIRST PROOF WINS, which is not laziness: a proof is not an
+ * opinion, so there is nothing for a second provider to add except the same
+ * bytes. What a second provider is for is the case where the first says
+ * nothing - "omission is answered by asking a second one" - and that is why
+ * every refusal is kept and handed back rather than swallowed.
+ *
+ * A provider is a function, like a header provider is, and for the same
+ * reason: the shape a chain API puts a merkle proof in is nobody's standard,
+ * and writing one API's field names into the client would be adopting a second
+ * protocol without saying so.
+ */
+async function askForBond(providers, { chain, ask, timeoutMs = 10000 } = {}) {
+  const refused = [];
+  for (let at = 0; at < (providers || []).length; at++) {
+    let timer;
+    try {
+      const stop = new AbortController();
+      const offer = await Promise.race([
+        Promise.resolve().then(() => providers[at](ask, { signal: stop.signal })),
+        new Promise((_, no) => {
+          timer = setTimeout(() => {
+            stop.abort();
+            no(new Error(`no answer in ${timeoutMs} ms`));
+          }, timeoutMs);
+          if (timer.unref) timer.unref();
+        }),
+      ]);
+      const seen = provenBond({ chain, ...offer });
+      // A CARRIED BOND'S OTHER TWO PROOFS travel with it: its re-affirmation and its advertisement update,
+      // proved where the endpoint is read (directory.js reach), not here
+      if (seen.ok) return { ...seen, update: offer.update || null, reaffirm: offer.reaffirm || null, from: at, refused };
+      refused.push(`provider ${at}: ${seen.why}`);
+    } catch (e) {
+      refused.push(`provider ${at}: ${e.message}`);
+    } finally { clearTimeout(timer); }
+  }
+  return {
+    ok: false,
+    why: refused.length
+      ? 'no provider proved that bond into the chain'
+      : 'no providers to ask for the bond',
+    refused,
+  };
+}
+
+// ---- arena-protocol/src/address-announcement.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A NODE SAYS WHERE IT IS NOW, OFF CHAIN (kanban #562, 2026-10-21 ~07:35Z: "1 default, 2 for updates so no needed updates").
+// A node's census entry names its endpoint, committed in its bond's advertisement (§25: "A committed endpoint cannot change cheaply").
+// The default is an address that does not change - a named tunnel or the operator's own domain. When it does change (a quick
+// tunnel's new name after a restart), the node signs an ADDRESS ANNOUNCEMENT with its node key - its endpoint now and when it said
+// so - and hands it to the seats. Whoever looks for the node (a seat, another guardian's P2P tunnel, the founding's code exchange)
+// takes the newest valid announcement of a census node over its census endpoint. No transaction, no fee, no wait for confirmations;
+// the census entry stays the node's identity and its bond, only the address moves.
+//
+//   { node, endpoint, atMs, sig }   node: hex x-only key (the census entry's), endpoint: http(s)/ws(s) URL, atMs: ms since 1970,
+//                                   sig: BIP-340 over H_tag(node || endpoint || atMs)
+
+
+
+const ADDRESS_ANNOUNCEMENT_TAG = 'BLWP/v1/ADDRESS_ANNOUNCEMENT';
+/** An announcement dated further ahead than this is refused (a clock far ahead would win every comparison). */
+const ADDRESS_FUTURE_MS = 10 * 60 * 1000;
+
+// kanban #3968: names of their own, the page bundle holds this file beside payout-spend.js (one top-level hexOf each)
+const announceHexOf = (k) => (typeof k === 'string' ? k : toHex(k)).toLowerCase();
+const announceIsEndpoint = (u) => { try { return ['http:', 'https:', 'ws:', 'wss:'].includes(new URL(String(u)).protocol); } catch { return false; } };
+
+/** The 32 bytes an announcement's signature covers. */
+function addressAnnouncementHash({ node, endpoint, atMs }) {
+  const w = new Writer();
+  w.bytes32(fromHex(announceHexOf(node))); w.str(String(endpoint)); w.u64(BigInt(atMs));
+  return taggedHash(ADDRESS_ANNOUNCEMENT_TAG, w.finish());
+}
+
+/** Sign one: `sign(digest)` with the node key. */
+function signAddressAnnouncement({ node, endpoint, atMs }, sign) {
+  if (!announceIsEndpoint(endpoint)) throw new Error(`an address announcement names an http(s) or ws(s) endpoint, not ${endpoint}`);
+  const a = { node: announceHexOf(node), endpoint: String(endpoint), atMs: Number(atMs) };
+  return { ...a, sig: toHex(sign(addressAnnouncementHash(a))) };
+}
+
+/** Check one: its shape, its date, its signature by the node it names. Answers { ok, why }. */
+function checkAddressAnnouncement(a, { verify, nowMs = Date.now() }) {
+  if (!a || typeof a !== 'object') return { ok: false, why: 'not an announcement' };
+  if (!/^[0-9a-f]{64}$/.test(String(a.node || ''))) return { ok: false, why: 'no node key' };
+  if (!announceIsEndpoint(a.endpoint)) return { ok: false, why: 'no http(s) or ws(s) endpoint' };
+  if (!Number.isSafeInteger(a.atMs) || a.atMs <= 0) return { ok: false, why: 'no date' };
+  if (a.atMs > nowMs + ADDRESS_FUTURE_MS) return { ok: false, why: 'dated in the future' };
+  if (!/^[0-9a-f]{128}$/.test(String(a.sig || ''))) return { ok: false, why: 'no signature' };
+  let good = false;
+  try { good = verify(fromHex(a.sig), addressAnnouncementHash(a), fromHex(a.node)); } catch { good = false; }
+  return good ? { ok: true } : { ok: false, why: 'the signature is not the node\'s' };
+}
+
+/** Of two announcements of one node, the one that stands: the later date (the first one kept on a tie). */
+const newerAnnouncement = (have, got) => (!have || got.atMs > have.atMs ? got : have);
+
+/**
+ * WHERE A CENSUS NODE IS: its newest valid announcement's endpoint, else its census endpoint. `announced` a Map node hex -> the
+ * announcement that stands (already checked). An announcement older than the advertisement it would override does not override it.
+ */
+function endpointOf(entry, announced) {
+  const census = entry && entry.advert ? entry.advert.endpoint || null : null;
+  const a = announced && entry ? announced.get(announceHexOf(entry.pubkey)) : null;
+  if (!a) return census;
+  // AN UNSIGNED BODY'S DATE SHADOWS NOTHING (kanban #3743): an entry whose body its node did not sign (census.js `nodeSigned` false - a
+  // stranger's own bond to the node's key) names a date the stranger chose, 2^52 ms put it ahead of every announcement for good. The node's
+  // own signed announcement stands over it whatever its date.
+  if (entry.nodeSigned === false) return a.endpoint;
+  const advertMs = entry.advert && entry.advert.timestamp !== undefined ? Number(entry.advert.timestamp) : 0;
+  return a.atMs >= advertMs ? a.endpoint : census;
+}
+
+/**
+ * THE ENTRY TO DIAL A NODE AT (kanban #3743): of a census's entries under `nodePubkey` (bytes or hex), the first whose body the node signed
+ * (census.js `nodeSigned`; an entry without the mark counts as signed), else the first - never a stranger's own bond to the node's key while
+ * the node's own entry is there. null when the census names no such node.
+ */
+function dialEntryOf(entries, nodePubkey) {
+  const node = announceHexOf(nodePubkey);
+  let first = null;
+  for (const e of entries || []) {
+    if (!e || !e.pubkey || announceHexOf(e.pubkey) !== node) continue;
+    if (e.nodeSigned !== false) return e;
+    if (!first) first = e;
+  }
+  return first;
+}
+
+// ---- arena-client/src/node-discovery.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE NODES, FOUND ON THE FLY (2026-10-13: "The client may not have a hard coded node list it must be found on
+// the fly"). A page starts from any node it can reach (a bootstrap, not a list), and every census it checks itself - each entry's
+// bond and advertisement proved against headers it agreed (client-committee.js) - names the network's nodes: each bond's
+// advertisement carries the node's endpoint. Those are the nodes this page talks to from then on, kept for its next start.
+
+
+
+/** The https root of a node's advertised endpoint (wss -> https, ws -> http), or null for none. */
+function endpointRoot(endpoint) {
+  const s = String(endpoint || '').trim();
+  if (!/^(wss?|https?):\/\//i.test(s)) return null;
+  return s.replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
+}
+
+// AN ENDPOINT THE SEATS REFUSE IS NOT LEARNED BY THE PAGE EITHER (kanban #3107, #3108; wf1489 refute of #3082/#2856): a bond's advert
+// endpoint is the bond holder's choice. The seats dial one only where peerEndpointRefusal (arena-node address-book.js) takes it, but the
+// page took every one raw, kept it in localStorage (arena.nodes.*) and asked it again at every start - one bond committing
+// 'http://127.0.0.1:18777/lnurlp/tips/cb?amount=1000&x=' or 'http://192.168.1.1/admin' made every player's browser send GET <that>/games
+// ... to its own machine or LAN, the query swallowing the door. The same rule here, in the page's own words: an http(s)/ws(s) origin with
+// at most one path segment, no query, fragment or user info, and never a loopback / private / link-local / ULA literal or a local-only name
+// - unless the page itself is served from a local host (a devnet), where its nodes are local too.
+const ND_LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|intranet|localdomain|home\.arpa)$/;
+// ONE RULE FOR THE SEAT, THE PAGE AND PUBLIC-FETCH (kanban #3124, #3125; wf1489 refute of #3107/#3108): the seat's peerEndpointRefusal
+// (arena-node address-book.js) refused IP literals and localhost only, so a bond committing 'http://127.0.0.1.nip.io:18777/lnurlp',
+// 'http://localtest.me:18777/lnurlp' or 'http://host.docker.internal:18777/x' was dialed by every seat on its own loopback or LAN. The
+// names below lead back to an address spelled inside them (public wildcard DNS made for exactly that), and a name carrying an internal
+// IPv4 address in dots or dashes ('10-0-0-1.example', '192.168.1.1.anything') is refused too. The seat and public-fetch now call this
+// function, so the copies cannot drift. NOT *.ts.net: live seats announce their tailnet names (public-fetch refuses them on its own).
+const ND_REBIND_NAME = /(^|\.)(nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me|vcap\.me|localhost\.direct|rbndr\.us|1u\.ms|localho\.st|local\.gd)$/;   // the last four: more public rebinding names
+function ndEmbeddedInternalV4(h) {
+  const parts = h.split(/[.-]/);
+  for (let i = 0; i + 4 <= parts.length; i++) {
+    const q = parts.slice(i, i + 4);
+    if (q.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255) && ndInternalV4(q.map(Number).join('.'))) return true;
+  }
+  return false;
+}
+function ndInternalV4(h) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const [a, b, c] = m.slice(1, 4).map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32)
+    || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100)
+    || (a === 203 && b === 0 && c === 113);
+}
+function ndInternalV6(h) {
+  const [head, tail] = h.includes('::') ? h.split('::') : [h, null];
+  const hs = head ? head.split(':') : [], ts = tail ? tail.split(':') : [];
+  const all = [...hs, ...(tail === null ? [] : new Array(Math.max(0, 8 - hs.length - ts.length)).fill('0')), ...ts];
+  if (all.length !== 8) return true;
+  const w = all.map((x) => parseInt(x || '0', 16));
+  if (w.some((x) => !Number.isFinite(x) || x < 0 || x > 0xffff)) return true;
+  const v4 = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  if (w.slice(0, 5).every((x) => x === 0) && (w[5] === 0xffff || w[5] === 0)) return (w[5] === 0 && w[6] === 0 && w[7] <= 1) || ndInternalV4(v4(w[6], w[7]));
+  if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every((x) => x === 0)) return ndInternalV4(v4(w[6], w[7]));
+  if (w[0] === 0x2002) return ndInternalV4(v4(w[1], w[2]));
+  return (w[0] & 0xfe00) === 0xfc00 || (w[0] & 0xffc0) === 0xfe80 || (w[0] & 0xffc0) === 0xfec0 || (w[0] & 0xff00) === 0xff00
+    || (w[0] === 0x100 && w[1] === 0 && w[2] === 0 && w[3] === 0) || (w[0] === 0x2001 && w[1] === 0xdb8);
+}
+/** True for a loopback / private / link-local / ULA literal, a local-only name (localhost, *.local, *.lan, a bare single label ...), a name made to
+ * resolve to the address it spells (*.nip.io, localtest.me ...) or one carrying an internal IPv4 address (kanban #3124). */
+function localHostName(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/, '');
+  if (!h) return true;
+  if (h.includes(':')) return ndInternalV6(h);
+  if (/^[\d.]+$|^0x/i.test(h)) return !/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || ndInternalV4(h);
+  return !h.includes('.') || ND_LOCAL_NAME.test(h) || ND_REBIND_NAME.test(h) || ndEmbeddedInternalV4(h);   // kanban #3124
+}
+/**
+ * Why the page does not ask `endpoint` as a node, or null - the seats' peerEndpointRefusal, page side (kanban #3107, #3108). `localOk`:
+ * the page itself is served from a local host (a devnet; the page passes localHostName(its own hostname) - no file here reads the page).
+ */
+function nodeEndpointRefusal(endpoint, { localOk = false } = {}) {
+  const s = String(endpoint || '');
+  let u; try { u = new URL(s); } catch { return 'not a URL'; }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return 'not an http(s) or ws(s) endpoint';
+  if (u.username || u.password) return 'an endpoint carries no user info';
+  if (u.search || u.hash || s.includes('?') || s.includes('#')) return 'an endpoint carries no query or fragment';
+  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return 'an endpoint is an origin with at most one path segment';
+  if (!localOk && localHostName(u.hostname)) return 'an endpoint on a loopback or private address';
+  return null;
+}
+/** The node roots a page kept from an earlier start, without those it must not ask (lists kept before kanban #3107/#3108 are cleaned). */
+function keptNodes(kept, opts = {}) {
+  return (Array.isArray(kept) ? kept : []).filter((n) => typeof n === 'string' && !nodeEndpointRefusal(n, opts));
+}
+
+/**
+ * Every node a checked census names, by its advertised endpoint: one root per node key, in the order of their keys. `opts.announced`
+ * (kanban #3968, §25A.3: address announcements are read by the page): a Map node hex -> a checked announcement; a newer one replaces
+ * the advertised endpoint until the advertisement is updated (address-announcement.js endpointOf).
+ */
+function censusEndpoints(entries, opts = {}) {
+  const byKey = new Map();
+  for (const e of entries || []) {
+    const at = e && e.advert && (opts.announced ? endpointOf(e, opts.announced) : e.advert.endpoint);
+    if (!at || nodeEndpointRefusal(at, opts)) continue;   // kanban #3107, #3108
+    const root = endpointRoot(at);
+    if (!root || !e.pubkey) continue;
+    const k = toHex(e.pubkey);
+    if (!byKey.has(k)) byKey.set(k, root);
+  }
+  return [...byKey.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((x) => x[1]);
+}
+
+/** `known` with every root of `found` it lacks, appended - nothing known is dropped or reordered. */
+function mergeNodes(known, found) {
+  const out = [...(known || [])];
+  const have = new Set(out.map((n) => String(n).replace(/\/+$/, '')));
+  for (const n of found || []) { const r = String(n).replace(/\/+$/, ''); if (!have.has(r)) { have.add(r); out.push(r); } }
+  return out;
+}
+
+// ---- arena-client/src/directory.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// WHERE TO TALK, AND WHY.
+//
+// Section 25.1: "A client finds nodes by reading Bitcoin. There is no
+// directory, no relay network and no seed list belonging to this protocol."
+// This file is the client's half of step 4 - "where do I reach them? the
+// NodeAdvertisement, carried by the bond funding transaction".
+//
+// WHAT IT REPLACES. The endpoint used to be `BLWP_NODE`, a page global. Every
+// stranger who loaded the page reached whatever address whoever shipped the
+// page had written into it, and there was nothing in the client that could
+// tell a real node from any other server. Section 25.1 is normative about
+// exactly that: a client "MUST NOT take a census, a committee or an endpoint on
+// the word of any API, including one operated by the same party that ships the
+// client", because "there is no symptom to notice and nothing for the player to
+// check".
+//
+// A PAGE MAY STILL CARRY THE BYTES. That is not the same thing and it is the
+// whole design: the page hands over a transaction, a branch and headers, and
+// none of those are things it can choose. The txid is computed from the
+// transaction, the branch has to rebuild a header's own merkle root, and the
+// endpoint is only read out of a body an output of that transaction commits
+// to. A page that swaps the endpoint is refused by name.
+//
+// WHAT IS STILL MISSING, AND IT IS NOT THIS SLICE. Where the headers come from.
+// One source cannot be weighed: "block headers from several independent
+// sources, most work wins", and then "a list provider can omit but not forge,
+// and omission is answered by asking a second one". `mostWork` is here and takes
+// as many chains as it is given - nothing fetches yet, and until something does,
+// a client is only as sure as the chain it was handed.
+
+
+
+
+
+
+const BONDS_KEPT = new WeakMap();   // proof headers -> (bond providers -> a bond that held), see discover
+
+
+
+// kanban #3124
+
+
+/**
+ * Is this a socket address at all?
+ *
+ * Section 25.1: "Then connect `wss://` to the `endpoint` from the verified
+ * advertisement." The endpoint is a string a bonded operator committed to on
+ * chain, which makes it THEIRS - it does not make it a URL. Without this the
+ * client would take whatever was committed and hand it to `WebSocket` after a
+ * blind `replace(/^ws/, 'http')`, so a body carrying `http://...`, a bare
+ * host, or something that is not an address at all would become the base a
+ * round is played on.
+ *
+ * `ws://` is allowed for loopback only, because a test node on this machine
+ * has no certificate and refusing it would mean the tests could not drive the
+ * real door. Nothing else: a plaintext socket to another host is exactly the
+ * one thing a committed endpoint must not be able to ask a player for.
+ */
+const LOOPBACK = /^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
+// THE ROUND DOOR TAKES NO MORE THAN THE NODE LIST (kanban #3124, #3125; wf1489 refute of #3108): node-discovery's nodeEndpointRefusal kept a
+// LAN/loopback/query endpoint out of the page's node list, but Client.at plays the round on the proven committee node's raw advert
+// endpoint, and this took any wss://host/any/path?query and ws://127.0.0.1:<port>/<anything>?<query> - a bond committing
+// 'wss://192.168.1.1/admin/cgi?x=' made every player's browser send <that>/round/... to its own LAN, the query swallowing the door. Now the
+// same shape as the node list (an origin with at most one path segment, no query, fragment or user info), and never a loopback / private /
+// local-only host (localHostName) - unless `localOk` is true (the page passes it to Client.at only when it is itself served from a local
+// host: a devnet; no file here reads the page). ws:// stays loopback only: taken when `localOk` is true, and when it is not given at all
+// (the tests and tools in Node that drive a node on this machine); `localOk: false` (a page on a public host) refuses it too.
+function isSocketAddress(endpoint, { localOk } = {}) {
+  if (typeof endpoint !== 'string') return false;
+  if (!/^wss?:\/\/[^/?#\s]+(\/|$)/.test(endpoint)) return false;
+  let u; try { u = new URL(endpoint); } catch { return false; }
+  if (u.username || u.password || u.search || u.hash || endpoint.includes('?') || endpoint.includes('#')) return false;
+  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return false;
+  if (u.protocol === 'ws:') return LOOPBACK.test(endpoint) && localOk !== false;
+  return localOk === true || !localHostName(u.hostname);
+}
+
+/**
+ * The endpoint, or the reason there is not one.
+ *
+ * The proof is tried against every header of the best chain rather than
+ * against a header named by the caller: being handed a header is not being
+ * handed a block, and a header that is not in the chain the client accepted is
+ * one somebody made up. The transaction has to be in a block that is in the
+ * chain, not merely in something 80 bytes long.
+ *
+ * AND THE NODE HAS TO BE ONE OF THIS ROUND'S. Section 25.1 is four steps, and
+ * step 3 - "which are on the committee?" - is computed rather than fetched, so
+ * the answer is already in the round's own contract. Step 4 is "where do I
+ * reach THEM". Proving an advertisement without reading step 3's answer proves
+ * only that somebody, somewhere, posted a bond: a page could hand over a real,
+ * bonded, header-proven node with no standing in this round and the client
+ * would open the round there and publish its whole section 11 transcript to a
+ * stranger before the first receipt refused. A committee is therefore
+ * REQUIRED, not optional - an absent one is a refusal, because the version of
+ * this that takes an empty list and shrugs is the version that ships.
+ */
+function reach({
+  chain, chains, transaction, signedAdvert, branch, position, committee, bond, network, update, reaffirm, localOk,
+}) {
+  if (!committee || !committee.length)
+    return { ok: false, why: 'no committee to check the node against' };
+
+  // A CHAIN THAT WAS ALREADY AGREED, or a list to weigh here. `chain` is what
+  // `agreedChain` hands back after two independent providers were compared,
+  // and it is the one a live client should be passing: weighing a single list
+  // handed over by one party is arithmetic, not evidence. Both are re-checked
+  // - every header must link and must have met the target it claims - so a
+  // fabricated block cannot be the one a bond is proven into whichever door it
+  // came through.
+  let headers; let work; let from = null;
+  if (chain) {
+    const linked = chainWork(chain);
+    if (!linked.ok) return { ok: false, why: `that is not a mined chain: ${linked.why}` };
+    headers = chain; work = linked.work;
+  } else {
+    const best = mostWork(chains || []);
+    if (!best) return { ok: false, why: 'no chain of headers to check against' };
+    headers = best.headers; work = best.work; from = best.at;
+  }
+
+  let refusal = 'the transaction is not in any block of that chain';
+  // A CARRIED BOND (§0A.9): an ancestor bond with its re-affirmation and its advertisement update, all three
+  // proved into this chain; the three signatures by the bond's key are listed for Client.at to verify (`checks`)
+  if (update || reaffirm) {
+    const carried = acceptAncestorEndpoint({ chain: headers, transaction, branch, position, update, reaffirm });
+    if (carried.ok) {
+      if (!committee.some((n) => toHex(n) === toHex(carried.nodePubkey)))
+        return { ok: false, why: `the advertisement is for ${toHex(carried.nodePubkey)}, which is not on this round's committee` };
+      if (!isSocketAddress(carried.endpoint, { localOk }))
+        return { ok: false, why: `the advertisement's endpoint ${JSON.stringify(carried.endpoint)} is not a secure socket address` };
+      return { ok: true, endpoint: carried.endpoint, nodePubkey: carried.nodePubkey, signature: carried.signature,
+        advertId: carried.advertId, txid: carried.txid, blockHash: blockHashOf(carried.header), work, from, checks: carried.checks };
+    }
+    refusal = carried.why;
+  }
+  for (const header of headers) {
+    // The bond option travels with it: a page holding the network's
+    // arbitration set and a curve can have the output key rebuilt, and one
+    // that holds neither gets exactly what it got before.
+    const seen = acceptAdvert({ transaction, signedAdvert, header, branch, position, bond, network });
+    if (!seen.ok) {
+      // A header that proves the transaction and then fails on the commitment
+      // is a more specific answer than "not in this one", and it is the answer
+      // that matters: the block is real and the endpoint was swapped anyway.
+      if (seen.why !== 'the transaction is not in that block') refusal = seen.why;
+      continue;
+    }
+
+    if (!committee.some((n) => toHex(n) === toHex(seen.nodePubkey))) {
+      return {
+        ok: false,
+        why: `the advertisement is for ${toHex(seen.nodePubkey)}, `
+          + "which is not on this round's committee",
+      };
+    }
+    if (!isSocketAddress(seen.endpoint, { localOk })) {
+      return {
+        ok: false,
+        why: `the advertisement's endpoint ${JSON.stringify(seen.endpoint)} `
+          + 'is not a secure socket address',
+      };
+    }
+
+    return {
+      ok: true,
+      endpoint: seen.endpoint,
+      nodePubkey: seen.nodePubkey,
+      signature: seen.signature,
+      advertId: advertId(seen.advert),
+      txid: seen.txid,
+      blockHash: blockHashOf(header),
+      work,
+      from,
+    };
+  }
+  return { ok: false, why: refusal };
+}
+
+/**
+ * The base URL a client talks to, from a proven advertisement only.
+ *
+ * Throws rather than answering, because there is no degraded mode here: a
+ * client that could not prove where to go has nothing to fall back to that
+ * would not be the page's word again.
+ *
+ * THIS DOES NOT CHECK THE SIGNATURE - it cannot, because verifying is
+ * asynchronous in a browser and this answer is wanted synchronously, and
+ * because a curve does not belong in this package. It is a gate, not the door:
+ * `Client.at` is the door, it is asynchronous, and nothing is sent to the node
+ * until the signature has verified there.
+ */
+function endpointFor(discovery) {
+  const seen = reach(discovery);
+  if (!seen.ok) throw new Error(`no proven endpoint: ${seen.why}`);
+  // 25.1 connects `wss://` to the endpoint; the client's own base is the HTTP
+  // origin of the same node, and `connect()` turns it back into a socket.
+  return seen.endpoint.replace(/^ws/, 'http');
+}
+
+/**
+ * THE WHOLE OF STEP 4, FROM PROVIDERS RATHER THAN FROM A PAGE.
+ *
+ * Everything above this was a library nothing used. `reach` verified whatever
+ * chain it was handed, which proves that a chain and a proof agree with each
+ * other and NOTHING about Bitcoin: a page that wrote both wrote a consistent
+ * pair. Section 25.1 is normative about what a CLIENT does, so until the door
+ * asks providers itself, the chain source is not the client's chain source.
+ *
+ * A PROVIDER IS A FUNCTION AND THE CLIENT SPEAKS BITCOIN'S OWN SHAPES:
+ * 80-byte headers back to back, and a merkle proof as 32-byte hashes with an
+ * index. No explorer's JSON is parsed in here and no host or path is written
+ * here. Translating a real chain API into these functions is an adapter, it
+ * belongs to whoever runs the page or the node, and it is deliberately not
+ * part of this package - a client that spoke one explorer's schema would have
+ * adopted a second protocol without saying so.
+ *
+ * `anchor` is an argument for the same reason: which block a deployment
+ * anchors on is a constant somebody must choose, and choosing it here would
+ * settle it by accident.
+ */
+/** Two, and it is the whole property rather than a setting. */
+const PROVIDERS_NEEDED = 2;
+
+/** How long the client waits on a provider before giving up on it. */
+const PROVIDER_WAIT_MS = 10000;
+
+/**
+ * THE BLOCK A CLIENT ANCHORS A ROUND'S CHAIN TO, by the round's own network id: the client's constants, never
+ * a page's. Testnet4: block 154000; any other network: mainnet's genesis, as before.
+ */
+function chainAnchorFor(networkId) {
+  if (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4)) return TESTNET4_ANCHOR;
+  return BITCOIN_MAINNET_GENESIS;
+}
+/**
+ * EVERY BLOCK A ROUND'S CHAIN MAY HOLD AS ITS ANCHOR (kanban #3980): chainAnchorFor's one - and for a regtest round also regtest's genesis
+ * (REGTEST_GENESIS, height 0 like mainnet's), so a page or a hosted client plays a round of a developer's own regtest devnet. Mainnet and
+ * testnet4 rounds: their one anchor, as before.
+ */
+function chainAnchorsFor(networkId) {
+  const one = chainAnchorFor(networkId);
+  return networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_REGTEST) ? [one, REGTEST_GENESIS] : [one];
+}
+
+async function discover({
+  headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk,
+}) {
+  // THE RULES ARE THE CLIENT'S. THE PAGE SAYS WHERE TO ASK, AND NOTHING ELSE.
+  //
+  // Each of these was a caller's argument, which meant a page's argument, and
+  // each one alone undoes the whole chain source:
+  //
+  //   least       set it to 1 and "several independent sources, most work
+  //               wins" becomes one source, whose short chain and whose
+  //               hidden block are the same bytes. Measured before this was
+  //               refused: a page passing `least: 1` opened a round on a
+  //               single provider it also supplied.
+  //   timeoutMs   how long a client waits is the client's patience, not the
+  //               page's. Zero refuses every honest provider; enormous hangs
+  //               the run on one the page controls.
+  //
+  // `ask` is deliberately NOT here. It names the range of chain to fetch, and
+  // a lie about it can only omit - which is what a second provider answers.
+  // AND EVERY PROVIDER HAS TO SAY WHO IT IS.
+  //
+  // "Several independent SOURCES" is the rule, and a source is a server, not a
+  // call. Two functions closing over one address are one source however they
+  // are listed, and on this path the page writes the functions - so without a
+  // declared tag the two-provider floor counted calls, which is weaker than
+  // the words and is the same shape of hole as `least`: a rule that held in
+  // the library and never fired at the door.
+  //
+  // A tag is a DECLARATION and not a proof. A page that puts two different
+  // tags on one machine is believed, and cannot be caught from in here: two
+  // honest providers on the same chain return the same bytes, so there is no
+  // signal to read. What the tag buys is that the obvious case - one address
+  // listed twice - is refused, and that a lie has to be written down as a lie
+  // rather than being the default.
+  for (const [what, list] of [['header', headers], ['bond', bonds]]) {
+    const said = new Map();
+    for (let i = 0; i < (list || []).length; i++) {
+      const tag = list[i] && list[i].tag;
+      if (typeof tag !== 'string' || !tag.length)
+        return {
+          ok: false,
+          why: `${what} provider ${i} does not say which source it is: a `
+            + 'provider must carry a tag, or two calls to one server count as two sources',
+        };
+      if (said.has(tag))
+        return {
+          ok: false,
+          why: `${what} providers ${said.get(tag)} and ${i} are the same source, `
+            + `${tag}: one server listed twice is not two`,
+        };
+      said.set(tag, i);
+    }
+  }
+
+  for (const [name, value] of [['least', least], ['timeoutMs', timeoutMs]]) {
+    if (value !== undefined)
+      return {
+        ok: false,
+        why: `${name} is the client's own and may not be supplied: how many `
+          + 'providers must agree, and how long to wait for them, are not '
+          + 'settings for whoever handed over the providers',
+      };
+  }
+
+  // THE ANCHOR IS THE CLIENT'S, AND A PAGE THAT OFFERS ONE IS REFUSED.
+  //
+  // This was the last hop where the whole chain source came apart. Weighing,
+  // mining and the bond proof were all honest, and then the block everything
+  // was anchored TO arrived from the page - so an attacker who supplied the
+  // providers supplied the block he wanted to sit on, and his own little mined
+  // world contained it by construction. An anchor somebody else chooses is not
+  // an anchor; it is the same trust, one level down, wearing the word.
+  //
+  // Genesis is the one block that needs no decision from anybody: it is
+  // mainnet's identity, it cannot go stale, and anyone can check it. Whether a
+  // deployment later anchors on a nearer block to avoid carrying history is a
+  // constant somebody must choose, and choosing it here would settle it by
+  // accident.
+  if (anchor !== undefined)
+    return {
+      ok: false,
+      why: 'the anchor is the client\'s own and may not be supplied: a block '
+        + 'chosen by whoever handed over the chain is not a block the client knows',
+    };
+
+  // A CHAIN THIS PAGE HAS ALREADY PROVED IS NOT PROVED AGAIN FOR THE NEXT ROUND (2026-09-18 16:45).
+  //
+  // Measured in two real browsers: on PLAY again both tabs joined the next round and neither got a client, because
+  // this read wants both signer nodes inside PROVIDER_WAIT_MS and a starved tab took 8746 ms for 240 bytes - where
+  // curl on the same host gets them in 0.52 s. The page then sat in a joined round with nothing publishing, and the
+  // other tab was shown no truck at all for the whole round.
+  //
+  // Headers do not change behind us: a chain proved a minute ago is the same chain, and the round that follows is
+  // played under it. So a caller may hand back what it proved, and only a page that has never proved one reads.
+  // WHAT IS NOT REUSED IS THE BOND: it is checked against the chain every time, and a bond in a block the old proof
+  // does not reach refuses here - which is the one case that falls back to a fresh read rather than failing.
+  let chain = proved && proved.ok && Array.isArray(proved.headers) && proved.headers.length ? proved : null;
+  let reusedChain = !!chain;
+  if (!chain) {
+    chain = await agreedChain(headers, {
+      anchor: chainAnchorsFor(networkId), ask,
+      least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
+    });
+    if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
+  }
+
+  // A BOND ALREADY PROVEN INTO THIS SAME PROOF BY THESE SAME PROVIDERS IS NOT ASKED AGAIN (2026-10-02, the join's
+  // 2-3 s): the page proves the chain and the bond at the PLAY click (warmTheSession) and the session hands back that very
+  // proof - asked again it was 0.29 s of a funded paid join after the lock. Kept by the proof's headers and the providers
+  // themselves (the objects, not their words), only an answer that held.
+  const keptBonds = BONDS_KEPT.get(chain.headers);
+  let bond = keptBonds && keptBonds.get(bonds);
+  if (!bond) {
+    bond = await askForBond(bonds, {
+      chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS,
+    });
+    if (bond.ok && chain.headers && typeof chain.headers === 'object' && bonds && typeof bonds === 'object') {
+      if (!BONDS_KEPT.has(chain.headers)) BONDS_KEPT.set(chain.headers, new WeakMap());
+      BONDS_KEPT.get(chain.headers).set(bonds, bond);
+    }
+  }
+  if (!bond.ok && reusedChain) {
+    // THE KEPT PROOF DID NOT CARRY THIS ROUND'S BOND: read the chain afresh once and try again, rather than playing
+    // under a chain that cannot reach it. IF THAT READ FAILS, the answer is still the BOND's own refusal: the kept
+    // proof was good enough to be asked, and replacing the reason with "no chain" would name the wrong fault.
+    const bondWhy = bond.why, bondRefused = bond.refused;
+    reusedChain = false;
+    const fresh = await agreedChain(headers, {
+      anchor: chainAnchorsFor(networkId), ask,
+      least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
+    });
+    if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
+    chain = fresh;
+    bond = await askForBond(bonds, { chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS });
+  }
+  if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused };
+
+  // THE ROUND'S NETWORK'S MARKER (2026-10-16 06:24Z on his phone: "Not joined ... no proven endpoint: that
+  // transaction has no dust output to BOND_MARKER"): acceptAdvert looks for the regtest marker unless it is told the network, and
+  // this door never told it - every seat bonded on testnet4 itself (bond template 2, 580d64fc) was refused at the player's PLAY
+  const network = networkOf(networkId);
+  const seen = reach({
+    ...(network ? { network } : {}),
+    chain: chain.headers,
+    transaction: bond.transaction,
+    branch: bond.branch,
+    position: bond.position,
+    signedAdvert,
+    committee,
+    update: bond.update || undefined,
+    reaffirm: bond.reaffirm || undefined,
+    localOk,   // kanban #3125
+  });
+  if (!seen.ok) return seen;
+  return {
+    ...seen,
+    work: chain.work,
+    agreed: chain.agreed,
+    fromChain: chain.from,
+    fromBond: bond.from,
+    // WHAT WAS PROVED, so the next round of this same page can be opened from it instead of reading the headers
+    // again, and whether this call read or reused.
+    chain,
+    reusedChain,
+  };
+}
+
+// ---- arena-protocol/src/identity-proof.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A SEAT'S KEY, PROVEN AT THE ADDRESS IT WAS ASKED AT (kanban #3800, RULED 2026-11-26 on the #3730 PR's open point; protocol 34).
+//
+// GET /identity?nonce=<fresh 32 bytes> answers the seat's BIP-340 signature over identityProofDigest(nonce) (kanban #2982/#3253). That digest
+// names only the nonce, so a box that passes the ask on to a round seat's public door hands back the seat's real signature, and the box's own
+// path "proves" the seat's key: one extra voice where the link does not name the real seat (the limit #3730 left, kanban #3773).
+//
+// So the seat also signs the address it was asked at: identityBoundDigest(nonce, at), `at` the Host of the request as the seat got it (host
+// and port as a URL's `host` spells them, lower case). The asker checks that `at` is the host it asked. A relay that reaches the seat by the
+// seat's own public name (a tunnel, a CDN: the name routes the request) gets a proof bound to the seat's host, never its own.
+//
+// What it cannot stop: a seat reachable on a raw address (an IP and port, no name in front) takes any Host a relay sends, and signs that.
+// The Host header is the only word of the address the seat has: X-Forwarded-Host is not read, because a relay sets it through every proxy.
+//
+// The answer keeps the unbound signature beside the bound one (rounds below 34 and older pages read it, as today); the page counts a key's
+// voice for a URL of a round of 34+ only with the bound proof (seat-identity.js `bound`), and rounds below 34 keep today's rule.
+
+
+
+const IDENTITY_BOUND_VERSION = 34;
+/** Whether a round of protocol version `v` counts a seat's voice for a URL only with a proof bound to that URL's host (kanban #3800). */
+const bindsIdentity = (v) => Number.isInteger(Number(v)) && Number(v) >= IDENTITY_BOUND_VERSION;
+
+/**
+ * A host as both sides spell it: lower case, the name without trailing dots, the port kept where one is named (a URL's `host`, a request's
+ * Host header). '' for nothing.
+ */
+function identityHostKey(host) {
+  const h = String(host ?? '').trim().toLowerCase();
+  if (!h) return '';
+  if (h.startsWith('[')) return h;                       // an IPv6 literal, [..] and an optional port, as it is
+  const m = /^(.*?)(:\d+)?$/.exec(h);
+  return m[1].replace(/\.+$/, '') + (m[2] || '');
+}
+
+/** The bound digest: the nonce (32 bytes, fixed, so the two parts cannot be shifted into each other) then the host key's UTF-8. */
+function identityBoundDigest(nonce, at) {
+  if (!(nonce instanceof Uint8Array) || nonce.length !== 32) throw new Error('an identity proof is over a 32-byte nonce');
+  const host = utf8Encode(identityHostKey(at));
+  const msg = new Uint8Array(32 + host.length);
+  msg.set(nonce, 0); msg.set(host, 32);
+  return taggedHash('ARENA/v1/NodeIdentityProofAt', msg);
+}
+
+// ---- arena-client/src/seat-identity.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// ONE SEAT, ONE VOTE, HOWEVER MANY URLS A LINK GIVES IT (kanban #3574, audit client-a7-1-1, the gap in #3350).
+//
+// A join or lobby link's node= list is the link author's: one box named under several paths (http://liar.test/a, /b, /c) was several
+// "seats", and its unsigned answers outvoted the round's real ones. Counting by host alone is wrong the other way: the live seats share one
+// public host and differ by path (https://h/guardian-1 .. /guardian-7), and one vote per host would make seven seats one.
+//
+// So a host's URLs are separate seats only when each of them PROVES a distinct node key of the round's key set: GET /identity?nonce=<fresh>
+// answers the seat's BIP-340 signature over identityProofDigest(nonce) (arena-node server.js, kanban #2982/#3253) - a box cannot sign for a
+// key it does not hold, and the fresh nonce keeps it from replaying another seat's answer. Every URL of a host that proves no key of the set
+// (no answer, a bad signature, a key the round did not draw) is that host's one seat together. A URL alone on its host is a seat by itself,
+// as before - asked too once any host has several URLs, so a relayed proof meets the seat's own (kanban #3730, below). A seat with several
+// URLs is asked at each, and its answers count as one vote - none when they disagree (seatVoice).
+//
+// What this cannot stop: one box under several HOSTNAMES (evil0.example, evil1.example, ...: wildcard DNS) that answer no identity is still
+// one seat per hostname. Where the answers a door counts carry their own signatures (a lock-set certificate, a signed fee proposal) the door
+// checks those instead; where they do not, the most a door can do is keep those seats from outnumbering the round's proven ones.
+
+
+
+
+
+/** The digest a seat signs at GET /identity?nonce= (the same as arena-node's identityProofDigest). */
+const identityProofDigest = (nonce) => taggedHash('ARENA/v1/NodeIdentityProof', nonce);
+
+const seatUrlTrimmed = (u) => String(u).replace(/\/+$/, '');
+/** A URL's host as seats are grouped by it: its hostname, lower case, without a trailing dot (ports and paths of one box are one host). */
+const hostOf = (u) => {
+  try { const x = new URL(String(u)); if (x.hostname) return x.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ }
+  return seatUrlTrimmed(u);
+};
+/** The node list with each source once (origin + first path segment, join.js sourceKey; the first spelling kept) - the #3350 step. */
+const distinctSources = (nodes) => {
+  const seen = new Set(), out = [];
+  for (const n of nodes || []) { const k = sourceKey(String(n)) || seatUrlTrimmed(n); if (!seen.has(k)) { seen.add(k); out.push(n); } }
+  return out;
+};
+const seatKeyHex = (k) => { try { return (typeof k === 'string' ? k : toHex(k)).toLowerCase(); } catch { return ''; } };
+
+// A PROVEN KEY IS KEPT A WHILE (the IDENTITY_KEEP_MS of join.js: a seat's key does not change behind its URL, and a page asks often); only
+// a proof is kept - a URL that proved nothing is asked again the next time
+const PROOF_KEEP_MS = 300000;
+const PROVEN_KEYS = new Map(), PROVEN_KEYS_MAX = 2000;
+const forgetProofs = () => PROVEN_KEYS.clear();
+const proofNonce = () => { const n = new Uint8Array(32); globalThis.crypto.getRandomValues(n); return n; };
+
+// A PROOF BOUND TO THE ADDRESS ASKED (kanban #3800, RULED 2026-11-26, protocol 34): the seat signs, beside the nonce, the Host it was asked
+// at (`at`, `atSig`: arena-protocol identity-proof.js). With `bound` (a round of 34+, bindsIdentity) a URL proves a key only where `at` is
+// the URL's own host, or the host the page's alt route for it reaches (window.ARENA_VIA_ALT: the page's own routes, never the link's) - a
+// box that relays a seat's /identity gets the seat's host signed, not its own, so its path proves nothing. Without it: today's rule.
+const askedHosts = (base) => {
+  const out = new Set();
+  const add = (u) => { try { const h = identityHostKey(new URL(String(u)).host); if (h) out.add(h); } catch { /* not a URL */ } };
+  add(base);
+  const via = typeof globalThis.ARENA_VIA_ALT === 'function' ? globalThis.ARENA_VIA_ALT : null;
+  if (via) { try { add(via(String(base))); } catch { /* no route */ } }
+  return out;
+};
+
+/**
+ * The node key the seat at `base` proves over a fresh nonce (64 hex, lower case), or null. `verify(sig, msg, key)`: BIP-340. `bound`: only a
+ * proof bound to the host asked counts (kanban #3800).
+ */
+async function provenKeyAt(base, { fetcher = fetch, verify, ms = 8000, now = Date.now(), bound = false } = {}) {
+  base = seatUrlTrimmed(base);
+  const keptAs = `${bound ? 'bound' : 'any'} ${base}`;   // a key proven unbound never stands for a bound ask
+  const kept = PROVEN_KEYS.get(keptAs);
+  if (kept && now - kept.at < PROOF_KEEP_MS) return kept.key;
+  if (typeof verify !== 'function') return null;
+  try {
+    const nonce = proofNonce();
+    const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
+    if (!r || !r.ok) return null;
+    const j = JSON.parse(await r.text());
+    const key = j && typeof j.node === 'string' ? j.node.toLowerCase() : '';
+    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return null;
+    if (bound) {
+      const at = typeof j.at === 'string' ? identityHostKey(j.at) : '';
+      if (!at || !askedHosts(base).has(at) || !/^[0-9a-f]{128}$/i.test(String(j.atSig))) return null;
+      if (!verify(fromHex(String(j.atSig).toLowerCase()), identityBoundDigest(nonce, at), fromHex(key))) return null;
+    } else if (!verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key))) return null;
+    if (PROVEN_KEYS.size >= PROVEN_KEYS_MAX) PROVEN_KEYS.delete(PROVEN_KEYS.keys().next().value);
+    PROVEN_KEYS.set(keptAs, { key, at: now });
+    return key;
+  } catch { return null; }
+}
+
+// A PROOF IS A KEY'S, NOT AN ADDRESS'S (kanban #3730, audit client-a8-1-1, the gap in #3574): the signed digest names only the nonce, so a
+// box that passes GET /identity?nonce= on to a round seat's public door hands back that seat's real signature, and its own path "proves" the
+// seat's key. One box under three paths relaying to three seats was three proven seats, and its unsigned settlement outvoted the honest two -
+// while the honest seats, alone on their hosts, were never asked, so nothing saw the same key proven twice. The digest stays as it is (the
+// node side's #3585 ruling: GET /identity and its digest are unchanged); what changes is where a proof is believed:
+// - once any host of the list has several URLs (proofs are asked at all), EVERY URL is asked, so a relayed key meets the seat's own URL and
+//   the two are one seat: one key, one seat, whatever the hosts;
+// - where the key's census advert names an address and one of the URLs proving the key IS that address (as named, or through the page's
+//   alt routes, window.ARENA_VIA_ALT: the live seats advertise one host and are reached at another), only that URL keeps the key - a relaying
+//   path proves nothing and stays in its host's one seat, and the seat keeps its voice (#3585's rule, page side);
+// - otherwise a key proven at several URLs is one seat whose URLs must agree (seatVoice): a relay can stall that seat's vote, not cast it.
+// A box relaying a round seat the link does not name at all still proves that key - one more voice, as one more hostname of the box would
+// be (the limit stated above) - in a round below 34. From 34 (kanban #3800) the proof is bound to the host asked (`bound`, above), and the
+// relayed proof names the seat's host, not the box's.
+/** A seat URL as adverts and links are compared: scheme and host lower case, no trailing slash. */
+const seatUrlKey = (u) => {
+  try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase().replace(/\.+$/, '')}${x.pathname.replace(/\/+$/, '')}`; } catch { return seatUrlTrimmed(u); }
+};
+// THE ADDRESSES THE CHECKED CENSUSES' ADVERTS NAME (kanban #3730): committee.js notes each census this page checked (noteAdverts), and
+// seatsOf reads them unless the caller names its own
+const ADVERTS = new Map(), ADVERT_KEYS_MAX = 5000;
+/** Note the advert endpoints of a checked census's entries ([{ pubkey, advert: { endpoint } }]) for seatsOf. */
+function noteAdverts(entries) {
+  for (const e of entries || []) {
+    let k = null, root = null;
+    try { k = e && e.pubkey ? seatKeyHex(e.pubkey) : null; root = e && e.advert && e.advert.endpoint ? endpointRoot(e.advert.endpoint) : null; } catch { k = null; }
+    if (!k || !/^[0-9a-f]{64}$/.test(k) || !root) continue;
+    if (!ADVERTS.has(k)) { if (ADVERTS.size >= ADVERT_KEYS_MAX) ADVERTS.delete(ADVERTS.keys().next().value); ADVERTS.set(k, new Set()); }
+    ADVERTS.get(k).add(root);
+  }
+}
+const forgetAdverts = () => ADVERTS.clear();
+const advertLookup = (advertised) => {
+  if (advertised === undefined) return (k) => ADVERTS.get(k) || null;
+  if (!advertised) return () => null;
+  if (typeof advertised === 'function') return (k) => advertised(k);
+  const m = advertised instanceof Map ? advertised : new Map(Object.entries(advertised));
+  const byKey = new Map();
+  for (const [k, v] of m) byKey.set(seatKeyHex(k), v);
+  return (k) => byKey.get(k) || null;
+};
+// an advert's address as the page reaches it: as named, and through the page's alt routes where it has them
+const advertKeys = (roots) => {
+  const out = new Set();
+  const via = typeof globalThis.ARENA_VIA_ALT === 'function' ? globalThis.ARENA_VIA_ALT : null;
+  for (const r of roots || []) { out.add(seatUrlKey(r)); if (via) { try { out.add(seatUrlKey(via(String(r)))); } catch { /* no route */ } } }
+  return out;
+};
+
+/**
+ * THE SEATS BEHIND A NODE LIST: [{ id, urls, key }] in the list's order. `keys`: the round's node keys (bytes or hex) - a host's URL is a
+ * seat of its own only when it proves one of them (and no other URL proved the same key: those are one seat). `verify`: BIP-340
+ * (the page's curve.verify). `advertised`: the addresses the census adverts name per key (key hex -> URLs; a Map, an object or a function;
+ * by default the adverts of the censuses this page checked, noteAdverts; null for none) - where one of a key's URLs is its advert's, the
+ * key is that URL's alone (kanban #3730). Without keys or verify every host is one seat.
+ */
+// `bound` (kanban #3800): a round of 34+ (bindsIdentity) - a URL proves a key only with a proof bound to its host.
+async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false } = {}) {
+  const want = new Set((keys || []).map(seatKeyHex).filter(Boolean));
+  const sources = distinctSources(nodes);
+  const order = new Map(sources.map((u, i) => [u, i]));
+  const byHost = new Map();
+  for (const u of sources) { const h = hostOf(u); if (!byHost.has(h)) byHost.set(h, []); byHost.get(h).push(u); }
+  // proofs are asked only where some host has several URLs - and then of every URL (kanban #3730)
+  const asking = want.size > 0 && typeof verify === 'function' && [...byHost.values()].some((us) => us.length > 1);
+  const seats = [];
+  if (!asking) {
+    for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });
+  } else {
+    const proven = await Promise.all(sources.map((u) => provenKeyAt(u, { fetcher, verify, ms, bound })));
+    const byKey = new Map();
+    sources.forEach((u, i) => { const k = proven[i]; if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
+    const advertOf = advertLookup(advertised);
+    const keyed = new Set();
+    for (const [k, us] of byKey) {
+      let roots = null;
+      try { roots = advertOf(k); } catch { roots = null; }
+      const named = roots ? advertKeys([...roots]) : null;
+      const own = named && us.length > 1 ? us.filter((u) => named.has(seatUrlKey(u))) : [];
+      const keep = own.length ? own : us;
+      seats.push({ id: `key:${k}`, urls: keep, key: k });
+      for (const u of keep) keyed.add(u);
+    }
+    for (const [host, urls] of byHost) { const rest = urls.filter((u) => !keyed.has(u)); if (rest.length) seats.push({ id: `host:${host}`, urls: rest, key: null }); }
+  }
+  const first = (s) => Math.min(...s.urls.map((u) => order.get(u)));
+  return seats.map((s) => ({ ...s, urls: [...s.urls].sort((x, y) => order.get(x) - order.get(y)) }))
+    .sort((x, y) => first(x) - first(y)).map(({ id, urls, key }) => ({ id, urls, key }));
+}
+
+/**
+ * ONE SEAT'S VOICE: its URLs' answers as one vote. `answers` are the answers of the seat's URLs; `keyOf(a)` what an answer says, or null
+ * for no answer (a refusal, a timeout). The first answer when every answer that said something says the same, else null - a seat whose
+ * URLs disagree has no vote.
+ */
+function seatVoice(answers, keyOf) {
+  let first = null, k0 = null;
+  for (const a of answers || []) {
+    const k = keyOf(a);
+    if (k === null || k === undefined) continue;
+    if (first === null) { first = a; k0 = k; } else if (k !== k0) return null;
+  }
+  return first;
+}
+
+// ---- arena-client/src/committee.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE COMMITTEE THIS CLIENT DEALS TO, BUILT BY THE CLIENT (spec 5A.6). It used to be asked of every node
+// (`fetchSettlementSignerNodes`, GET /committee) and taken when they agreed - seats that agree can name anybody. Now:
+//   1. the headers, agreed from the round's nodes' GET /headers (at least two sources, most work, from the network's
+//      compiled-in anchor - directory.js chainAnchorFor);
+//   2. the round's census as evidence from GET /census, every entry checked against those headers and the set against
+//      the round's census_root (arena-protocol client-committee.js);
+//   3. the beacon off the same headers, and the seat's own sortition.
+// The nodes' /committee answers are still read, and only compared: a seat naming another set is named in the answer.
+// Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// A SEAT'S ANSWER IS READ UP TO A BOUND (kanban #2740, #1489 r6-census-1): GET /census, /committee and /seating were read whole (json, arrayBuffer,
+// text), bounded only by READ_MS - one seat streaming 64 MiB of whitespace made the tab hold all of it before the honest providers were asked
+// (a phone's tab froze; the join never finished). Each is read chunk by chunk up to its cap, the stream cancelled past it (that seat refused).
+const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024, SEATING_ANSWER_MAX = 256 * 1024;
+// the reader itself now lives in reread.js, shared with join.js fetchRound (kanban #3848)
+// a test's stand-in answer with no stream and no arrayBuffer is read by its own json()/text()
+const jsonUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max))));
+const textUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.text === 'function' ? r.text() : new TextDecoder().decode(await bytesUpTo(r, max)));
+
+/**
+ * THE ARBITRATION SET AND BOND TERMS A BOND IS REBUILT WITH, per network: genesis' own (testnetShape: 5 of the 7 keys,
+ * template-1 maturity 100). Read from genesis-ids.js rather than genesis.js, which the page's bundle does not carry;
+ * client-committee.test.js holds them equal to genesisFor(network).
+ */
+const BOND_TERMS = Object.freeze({
+  testnet4: Object.freeze({ arbitrationKeys: ARBITRATION_KEYS_TESTNET4, arbitrationK: 5, bondMaturity: 100 }),
+  regtest: Object.freeze({ arbitrationKeys: ARBITRATION_KEYS_REGTEST, arbitrationK: 5, bondMaturity: 100 }),
+});
+
+const CHAIN_KEPT_MS = 180000;
+const STANDING_KEPT = new Map();  // network id -> { below, keys }: the keys read, and the census height they were read for
+const CENSUS_KEY_SEATS_ASKED = 3;
+const COMPARE_GRACE_MS = 400;
+const SEATING_ASK_MS = 6000;
+/** Resolves once every promise settled, or `graceMs` after more than half did - whichever is first (kanban #625: no wait for the slowest seat). */
+/**
+ * DOES SEATING `a` REPLACE SEATING `b` (kanban #2564; the seats' rule, seating-agent.js `replaces`, #1681 / #1741): `a` leaves out at least one member of `b`, and
+ * each node it seats that `b` did not ranks after every member of `b` in the round's draw (`drawn`, score order) - `b` less a withholding member, the next
+ * reserves in. Never both ways round. Keys as bytes or hex.
+ */
+function seatingReplaces(a, b, drawn) {
+  const hx = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
+  const A = (a || []).map(hx), B = (b || []).map(hx), rank = new Map((drawn || []).map((k, i) => [hx(k), i]));
+  const inA = new Set(A), inB = new Set(B);
+  if (!B.some((k) => !inA.has(k)) || !A.every((k) => rank.has(k)) || !B.every((k) => rank.has(k))) return false;
+  const last = Math.max(...B.map((k) => rank.get(k)));
+  return A.filter((k) => !inB.has(k)).every((k) => rank.get(k) > last);
+}
+
+function majorityThenGrace(promises, graceMs) {
+  return new Promise((resolve) => {
+    let done = 0, timer = null;
+    const one = () => {
+      done++;
+      if (done === promises.length) { clearTimeout(timer); resolve(); }
+      else if (!timer && done * 2 > promises.length) timer = setTimeout(resolve, graceMs);
+    };
+    if (!promises.length) resolve();
+    for (const p of promises) Promise.resolve(p).then(one, one);
+  });
+}
+const keptChains = new Map();     // network:explorer -> [{ at, chain, firstHeight }], newest last
+const keptCensus = new Map();     // round's census root -> evidence
+const keptTooOld = new Map();     // round's census root -> the nodes a seat left out for their protocol version
+const keptChecked = new Map();    // round's census root -> the census this client checked (entries), for the series' other rounds
+const keptAbsence = new Map();    // a 22 round's census root -> the absent claim this client checked against it (kanban #727)
+
+const baseOf = (u) => String(u).replace(/\/+$/, '');
+// ONE SOURCE PER SEAT, as join.js counts its chain sources (sourceKey): the origin and the first path segment - testnet4's
+// seats share one public host and are told apart by their path
+const originOf = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return String(u); } };
+
+/** The height of the network's anchor block: testnet4's compiled-in one, else Bitcoin's genesis. */
+const anchorHeightFor = (networkId) => (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4) ? TESTNET4_ANCHOR_HEIGHT : 0);
+
+/**
+ * THE AGREED CHAIN THE PAGE READS FOR A ROUND (kanban #4174, ruling #4395 1): headers from at least `least` of the seats as independent
+ * sources (headers.js agreedChain), anchored, kept CHAIN_KEPT_MS like the committee's read. -> { ok, chain: { headers }, firstHeight } | { ok: false, why }
+ */
+async function agreedChainFor(contract, nodes, { fetcher = fetch, least = 2, nowMs = Date.now(), anchorAt = null } = {}) {
+  return chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt });
+}
+async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer = null }) {
+  // ONE AGREED CHAIN FOR EVERY ROUND IT HOLDS (kanban #618, 2026-10-24: "Order submitted in 16.78 s"; measured on UI 363: 16.2 s of
+  // a first order were this read, done again for every round - the lobby's round and the order's, same census and beacon - because the
+  // kept chain was keyed by the round's committee time): a chain read in the last CHAIN_KEPT_MS serves any round whose census height it
+  // holds and whose beacon - the first block after committee_time (beacon.js) - is already in it; else it is read again
+  const key = `${toHex(contract.networkId)}:${explorer || ''}`;
+  const serves = (k) => {
+    if (!k || nowMs - k.at >= CHAIN_KEPT_MS) return false;
+    const last = k.firstHeight + k.chain.headers.length - 1;
+    if (Number(contract.censusHeight) < k.firstHeight || Number(contract.censusHeight) > last) return false;
+    const timeOf = (h) => BigInt(new DataView(h.buffer, h.byteOffset + 68, 4).getUint32(0, true)) * 1000n;
+    return k.chain.headers.some((h) => timeOf(h) > BigInt(contract.committeeTimeMs));
+  };
+  const had = (keptChains.get(key) || []).filter(serves).pop();
+  if (had) return had;
+  // ONE READ AT A TIME PER CHAIN (kanban #3289, measured on the live page 2026-11-22 at 390x844: 16 GET /headers of 686 KB each, 11 MB, in one
+  // RPS load - the games screen's federation check, the lobby's round and the warm-up each read the same chain at once, none kept yet): a
+  // caller that finds a read of this chain under way waits for it and takes it if it serves its round; else it reads, as before
+  const going = chainReads.get(key);
+  if (going) { const got = await going.catch(() => null); if (got && got.ok && serves(got)) return got; }
+  const read = readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs });
+  chainReads.set(key, read);
+  try { return await read; } finally { if (chainReads.get(key) === read) chainReads.delete(key); }
+}
+const chainReads = new Map();     // network:explorer -> the chain read under way
+async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
+  const anchor = anchorAt ? anchorAt.hash : chainAnchorsFor(contract.networkId);
+  // A FEW SEATS, NOT EVERY ONE (headers.js headerSources): two must agree, two may be slow
+  const picked = headerSources(nodes);
+  const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
+  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor });
+  // AND THE OTHER SEATS WHEN TOO FEW OF THOSE ANSWERED (playtest 2026-10-24 21:08Z: "no agreed headers: only 1 of 4 providers gave a
+  // chain" - two of the four picked were second-host seats answering /headers in 4-15 s right after a restart, while 12 others answered in
+  // 0.2 s): every seat not asked yet is asked, the same two needed to agree
+  if (!chain.ok) {
+    const askedKeys = new Set(picked.map(originOf));
+    const rest = headerSources(nodes, { n: 64 }).filter((u) => !askedKeys.has(originOf(u)));
+    if (rest.length) {
+      const more = rest.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
+      const again = await agreedChain(more, { least: Math.min(least, more.length), anchor });
+      chain = again.ok ? again : { ...chain, why: `${chain.why}; the other ${rest.length} seat(s): ${again.why}` };
+    }
+  }
+  if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
+  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
+  const at = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
+  if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
+  const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
+  // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the
+  // explorer's - another block refuses the round by name. The TIP is asked too and only said: testnet4 reorganises 11-14 blocks deep,
+  // so a tip that differs can be either side's lag. An explorer that cannot be asked is said, never taken as agreement.
+  let explorerSaid = null;
+  if (explorer) {
+    const at = (height) => (height >= firstHeight && height < firstHeight + chain.headers.length ? [{ height, hash: blockHashOf(chain.headers[height - firstHeight]) }] : []);
+    const census = await explorerAgrees({ base: explorer, points: at(Number(contract.censusHeight)), fetcher });
+    if (census.mismatch) return { ok: false, why: `the census does not stand outside the network: ${census.why}`, explorer: { census } };
+    const tip = await explorerAgrees({ base: explorer, points: at(firstHeight + chain.headers.length - 1), fetcher });
+    explorerSaid = { census, tip };
+  }
+  const got = { ok: true, at: nowMs, chain, firstHeight, explorer: explorerSaid };
+  keptChains.set(key, [...(keptChains.get(key) || []).filter((k) => nowMs - k.at < CHAIN_KEPT_MS).slice(-3), got]);
+  return got;
+}
+
+/** How many independent providers a bond list must come from before the client pays (§25.1 RULED 2026-11-07, kanban #1312/#1333). */
+const CENSUS_PROVIDERS_TO_LOCK = 2;
+/**
+ * THE BOND LIST FROM TWO PROVIDERS, AS THEIR UNION (§25.1 RULED 2026-11-07, kanban #1312/#1333): "Omission is the attack, so the second source is
+ * normative: a client that pays takes bond lists from at least two independent providers and uses the union ... A list that one provider serves
+ * alone is enough to look, not to lock." Each provider is a distinct node (its endpoint root); the entries are joined by bond outpoint, so a bond
+ * one of them left out is back in the union - and a union that no longer matches the round's census_root is then refused by the root check.
+ * One provider alone answers { ok: false, lookOnly: true }. Not yet here: §25.1's completeness from BIP158 filters since a census checkpoint
+ * (no filter source in the browser yet).
+ */
+async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK }) {
+  const key = toHex(contract.censusRoot);
+  if (keptCensus.has(key) && !skip.size) return { ok: true, entries: keptCensus.get(key), from: 'kept' };
+  // ONE READ OF A CENSUS AT A TIME (kanban #3289, measured on the live page: 56 GET /census in one load, every seat asked by each of four
+  // callers at the same moment): with nothing skipped, a caller that finds a read of the same census root under way takes its answer
+  // when it stands (`providers` distinct seats); else it reads, as before
+  if (!skip.size && providers === CENSUS_PROVIDERS_TO_LOCK) {
+    const going = censusReads.get(key);
+    if (going) { const got = await going.catch(() => null); if (got && got.ok) return got; }
+    const read = readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
+    censusReads.set(key, read);
+    try { return await read; } finally { if (censusReads.get(key) === read) censusReads.delete(key); }
+  }
+  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
+}
+const censusReads = new Map();    // census root -> the read under way
+async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key }) {
+  // EVERY SEAT ASKED AT ONCE, THE FIRST `providers` DISTINCT ONES THAT HAND A USABLE CENSUS TAKEN (kanban #3010, feedback #348: an RPS tap with 7-9 s on the
+  // timer was "too late"; measured live 2026-11-19 05:42Z, one tap's seat wait was 5.7 s while guardian-2/-3/-4 and fed2-7 answered "signal timed
+  // out" over tn4): the seats were asked one after another, each read allowed READ_MS, so a slow seat early in the list held the tap until it answered.
+  // The set required is unchanged - `providers` distinct seats, each list checked as before; only the order of asking is: all at once, the slow tail
+  // not waited for once enough have answered.
+  const refused = [], got = [], roots = new Set();
+  const asked = [];
+  const ask = async (u) => {
+    const root = String(baseOf(u)).toLowerCase();
+    try {
+      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${roundIdHex}`);
+      if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
+      const j = await jsonUpTo(r, CENSUS_ANSWER_MAX);   // kanban #2740: bounded
+      if (!j || !Array.isArray(j.entries)) { refused.push(`${u}: no entries`); return; }
+      if (got.length >= providers || roots.has(root)) return;
+      // the nodes this seat left out for their protocol version: shown, never counted
+      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))));
+      roots.add(root); got.push({ from: u, entries: j.entries });
+    } catch (e) { refused.push(`${u}: ${e.message}`); }
+  };
+  const seen = new Set();
+  for (const u of nodes) {
+    const root = String(baseOf(u)).toLowerCase();
+    if (skip.has(u) || seen.has(root)) continue;
+    seen.add(root); asked.push(ask(u));
+  }
+  await new Promise((resolve) => {
+    let left = asked.length;
+    if (!left) return resolve();
+    for (const a of asked) a.then(() => { left--; if (got.length >= providers || left === 0) resolve(); });
+  });
+  if (!got.length) return { ok: false, why: `no node handed over the census: ${refused.join('; ')}` };
+  if (got.length < providers) return { ok: false, lookOnly: true, from: got[0].from, entries: got[0].entries, refused,
+    why: `only ${got.length} provider handed over the census - a bond list one provider serves alone is enough to look, not to lock (${refused.join('; ') || 'no other answered'})` };
+  return { ok: true, entries: unionOfEntries(got.map((g) => g.entries)), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), refused };
+}
+/**
+ * Census entries from several providers, joined by bond; the first copy of each bond is kept. A seat's GET /census entry is the bond's evidence
+ * ({ transaction, position, branch, update }), so a bond is its raw transaction there; an entry naming txid and vout is keyed by them (#1333:
+ * keyed by txid:vout alone, the 18 live entries all became "undefined:undefined" - one entry, a root that never matched).
+ */
+// A BOND IS KEYED BY WHAT IT READS AS, NOT HOW IT IS SPELLED (kanban #1708, then on 1.9 #2160, #2228, #2301; ported to 2.0 with #2500): lower-casing was not enough - fromHex
+// reads ' d', '+d' and 'd ' as 0x0d too, so a repeat spelled that way kept two copies, censusRootOf threw 'duplicate outpoint' and both
+// providers were skipped, the honest one with the liar. The key is the transaction's txid (witness bytes do not change it), with the
+// re-affirmation's for a carried bond - the client derives one entry from exactly that pair.
+const txidKeyOf = (t) => {
+  if (t === undefined || t === null) return '';
+  try { return toHex(parseTransaction(t instanceof Uint8Array ? t : fromHex(String(t))).txid); }
+  catch { return `raw:${typeof t === 'string' ? t.toLowerCase() : JSON.stringify(t)}`; }
+};
+// THE TRANSACTION FIRST (kanban #2500, #1489 a44-refute-48-s2): an entry carrying its transaction was keyed by the txid / vout fields the
+// provider wrote beside it whenever it wrote them, so one seat repeating a bond with made-up txid / vout fields kept two copies in the
+// union (1.9: past the own-list repeat check), the union threw 'duplicate outpoint' and the honest co-provider was skipped with it. An entry with a transaction is keyed
+// by that transaction (what the client derives the bond from); provider-written txid / vout key only an entry that carries none.
+const bondKeyOf = (e) => (e && e.transaction !== undefined
+  ? `t:${txidKeyOf(e.transaction)}:${e.reaffirm && typeof e.reaffirm === 'object' ? txidKeyOf(e.reaffirm.transaction) : ''}`
+  : e && e.txid !== undefined && e.vout !== undefined
+    ? `o:${Array.isArray(e.txid) || e.txid instanceof Uint8Array ? toHex(Uint8Array.from(e.txid)) : String(e.txid)}:${e.vout}`
+    : `j:${JSON.stringify(e)}`);
+function unionOfEntries(lists) {
+  const byBond = new Map();
+  for (const list of lists) for (const e of list || []) {
+    const k = bondKeyOf(e);
+    if (!byBond.has(k)) byBond.set(k, e);
+  }
+  return [...byBond.values()];
+}
+
+/**
+ * THE CENSUS KEYS THAT STAND, AS THIS CLIENT CHECKS THEM (5A.3B, kanban #1048): "the records from a seat, each checked against its signatures and its anchor in the chain the client reads".
+ * Asked of a few seats, since a seat can leave a key out and cannot make one up (client-committee.js censusKeyRecordFromEvidence): every anchor one of them hands is judged, in chain order,
+ * each against the census it names. Only a census holding a template-3 bond comes here. A record that does not stand is left out and said, and the bond naming it then fails
+ * as any other evidence does. `chain`: { headers, firstHeight }. Answers { ok, keys, refused }.
+ */
+async function standingKeysFor({ contract, nodes, chain, bond, verify, genesis = null, fetcher = fetch }) {
+  const network = networkOf(contract.networkId);
+  const seen = new Map();          // transaction hex -> { item, from }
+  let doorFirst = null;
+  const refused = [];
+  await Promise.all(headerSources(nodes, { n: CENSUS_KEY_SEATS_ASKED }).map(async (u) => {
+    try {
+      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census-key/records`);
+      if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
+      const j = await r.json();
+      if (Number.isInteger(j && j.firstHeight)) doorFirst = j.firstHeight;
+      for (const item of (j && Array.isArray(j.records) ? j.records : [])) if (item && item.transaction && !seen.has(item.transaction)) seen.set(item.transaction, { item, from: u });
+    } catch (e) { refused.push(`${u}: ${e.message}`); }
+  }));
+  // REGTEST ALONE TAKES A SEAT'S WORD FOR WHERE KEYS BEGIN: a harness names its own, and a network with a page has its height in this build
+  const keyFirstHeight = network === 'regtest' ? doorFirst : censusKeyFirstHeight(network, genesis);
+  if (keyFirstHeight === null || keyFirstHeight === undefined) return { ok: false, why: `${network} names no first census key height` };
+  const keys = genesis && genesis.censusKey0 ? [{ epoch: 0, publicKey: genesis.censusKey0.publicKey, height: 0 }] : [];
+  const taken = new Set(keys.map((k) => k.epoch));
+  for (const { item, from } of [...seen.values()].sort((a, b) => a.item.height - b.item.height || a.item.position - b.item.position)) {
+    if (item.height > Number(contract.censusHeight)) continue;
+    let evidence = null;
+    try { const r = await readWithOneRetry(fetcher, `${baseOf(from)}/census-key/census?height=${Number(item.censusHeight)}`); if (r.ok) evidence = (await r.json()).entries; } catch { /* said below */ }
+    if (!evidence) { refused.push(`${from}: no census at ${item.censusHeight}`); continue; }
+    const got = censusKeyRecordFromEvidence({ item, evidence, networkId: contract.networkId, network, genesis, keyFirstHeight, censusConfirmations: Number(contract.censusConfirmations ?? 0),
+      headers: chain.headers, firstHeight: chain.firstHeight, bond: { ...bond, standingKeys: keys }, verify });
+    if (!got.ok) { refused.push(`${from}: ${got.why}`); continue; }
+    if (taken.has(got.key.epoch)) continue;       // the first valid record of an epoch stands
+    taken.add(got.key.epoch);
+    keys.push(got.key);
+  }
+  return { ok: true, keys, refused };
+}
+
+/** The absent claim of a 22 round's census root, checked here (client-committee.js absenceFromChain); no claim held anywhere: none. */
+async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entries, bond, verify }) {
+  const rootHex = toHex(contract.censusRoot);
+  let claim = null, from = null;
+  for (const u of nodes) {
+    try { const r = await fetcher(`${baseOf(u)}/absent?root=${rootHex}`); if (r.ok) { const j = await r.json(); if (j && Array.isArray(j.claims)) { claim = j; from = u; break; } } } catch { /* the next */ }
+  }
+  if (!claim) return { ok: true, absent: [] };
+  const evidence = new Map();
+  for (const rid of Object.keys(claim.contracts || {}).slice(0, 64)) {
+    for (const u of [from, ...nodes.filter((x) => x !== from)]) {
+      try { const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${rid}`); if (r.ok) { const j = await r.json(); if (j && Array.isArray(j.entries)) { evidence.set(rid, j.entries); break; } } } catch { /* the next */ }
+    }
+  }
+  const r = absenceFromChain({ contract, claim, evidenceOf: (rid) => evidence.get(rid) || [], headers, firstHeight, bond, verify, entries });
+  return r.ok ? r : { ...r, from };
+}
+
+/**
+ * THIS ROUND'S COMMITTEES, AS THIS CLIENT DERIVES THEM. `curve`: the page's (ARENA_CURVE: bondTweakPoint, bondCombine, verify).
+ * Answers { ok, committees: { game, settlement }, beacon, census, headers: { from, agreed, firstHeight, count }, seats: [{ node,
+ * agrees, why }] } or { ok: false, why }. `compare: false` skips asking the nodes' /committee.
+ */
+// `anchorAt` ({ hash, height }) is for a test's own chain only: a page never passes it, and takes the network's compiled-in one.
+// A SEATING CERTIFICATE CHECKED ONCE (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; profiled on live UI 604: 2.1 s of every minute of an
+// RPS page went to verifySeating - every seat hands the same table certificate, for every round of the table): its answer kept under everything it was
+// checked with - the certificate, the round, the role, the drawn keys, the slots
+const SEATING_CHECKED = new Map(), SEATING_CHECKED_MAX = 5000;
+const seatingChecked = (certHex, o) => {
+  const k = [String(certHex), toHex(o.roundId), o.role, (o.drawn || []).map((x) => toHex(x.key || x)).join(','), JSON.stringify(o.slots)].join('|');
+  let v = SEATING_CHECKED.get(k);
+  if (!v) { v = verifySeating(fromHex(certHex), o); if (SEATING_CHECKED.size >= SEATING_CHECKED_MAX) SEATING_CHECKED.delete(SEATING_CHECKED.keys().next().value); SEATING_CHECKED.set(k, v); }
+  return v;
+};
+async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
+  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
+  if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
+  if (!curve || typeof curve.bondTweakPoint !== 'function' || typeof curve.bondCombine !== 'function' || typeof curve.verify !== 'function')
+    return { ok: false, why: 'this page brings no curve to rebuild the bonds with' };
+  const network = networkOf(contract.networkId);
+  // A CONTRACT BOUND TO ITS GENESIS (§5A.7 / §27A.62026-10-16: "the client refuses to join and names the
+  // mismatched parameter, at join time"): where the network's genesis binds (mainnet; a binding test genesis passed as `genesis`), a
+  // contract naming other committee slots, threshold or census confirmations is refused by that parameter's name, as the seat refuses
+  // it at POST /round. testnet4's genesis does not bind (2026-10-14 ruling): its contracts keep their own values.
+  const binds = committeesStand(contract, genesis || (network ? genesisFor(network) : null));
+  if (!binds.ok) return { ok: false, why: `the round is refused: ${binds.why}`, genesisOff: binds.off };
+  if (!network) return { ok: false, why: 'that round names a network this client has no genesis for' };
+  const g = BOND_TERMS[network];
+  if (!g) return { ok: false, why: `this client carries no bond terms for ${network}` };
+  const t0 = Date.now();
+  let [chain, evidence] = await Promise.all([chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceFor(roundIdHex, contract, nodes, { fetcher })]);
+  if (!chain.ok) {
+    // A CENSUS THAT DOES NOT STAND OUTSIDE THE NETWORK IS OBJECTED (§5A.4): handed to every seat, each checks it on its
+    // own chain against the same explorer; upheld, the round takes no new entry there - so other clients refuse it too
+    if (chain.explorer && chain.explorer.census && chain.explorer.census.mismatch && explorer) {
+      chain.objected = await Promise.all(nodes.map(async (u) => {
+        try { const r = await fetcher(`${baseOf(u)}/census-objection`, { method: 'POST', body: JSON.stringify({ round: roundIdHex, explorer }) }); return { node: u, upheld: r.ok }; }
+        catch { return { node: u, upheld: false }; }
+      }));
+    }
+    return chain;
+  }
+  const t1 = Date.now();
+  // THE TERMS EVERY BOND HERE IS REBUILT WITH, AND THE KEYS A TEMPLATE-3 BOND MAY NAME: read only when this census holds such a bond, so a network with none asks nothing new
+  const bondTerms = { arbitrationKeys: g.arbitrationKeys, arbitrationK: g.arbitrationK, bondMaturity: g.bondMaturity, tweakPoint: curve.bondTweakPoint, combine: curve.bondCombine };
+  const withKeys = async (evidenceNow) => {
+    if (network !== 'regtest' && censusKeyFirstHeight(network, genesis) === null) return bondTerms;
+    const name = toHex(contract.networkId), height = Number(contract.censusHeight);
+    let kept = STANDING_KEPT.get(name);
+    if (!kept || kept.below < height) {
+      if (!evidenceNamesCensusKey(evidenceNow.entries)) return bondTerms;
+      const read = await standingKeysFor({ contract, nodes, chain: { headers: chain.chain.headers, firstHeight: chain.firstHeight }, bond: bondTerms, verify: curve.verify, genesis, fetcher });
+      if (!read.ok) return bondTerms;
+      kept = { below: height, keys: read.keys };
+      STANDING_KEPT.set(name, kept);
+    }
+    return { ...bondTerms, standingKeys: kept.keys.filter((k) => k.height <= height) };
+  };
+  const roundId = Uint8Array.from(roundIdHex.match(/../g).map((h) => parseInt(h, 16)));
+  // A CENSUS THAT DOES NOT HASH TO THE CONTRACT'S ROOT NAMES ITS SEAT, AND THE NEXT SEAT IS ASKED (the spec's "The client computes the
+  // committee itself": "A census entry missing from what a node sent shows as a root that does not match the contract's census_root,
+  // and the client asks another source"measured 2026-10-16: one seat's census with an entry dropped refused the whole
+  // round and named nobody)
+  const censusRefused = []; const skip = new Set();
+  let got, bondRead = bondTerms;
+  const tryEntries = (entries, census) => {
+    try {
+      return committeeFromChain({ contract, roundId, headers: chain.chain.headers, firstHeight: chain.firstHeight, evidence: entries, roles,
+        bond: bondRead, verify: curve.verify, census });
+    } catch (e) { return { ok: false, why: `that census cannot be committed: ${e && e.message ? e.message : String(e)}` }; }
+  };
+  const refusedWhy = /^(the census the seats handed over hashes to |that census cannot be committed: )/;
+  for (;;) {
+    if (!evidence.ok) return { ...evidence, why: evidence.why + (censusRefused.length ? `; ${censusRefused.map((x) => `${x.node}: ${x.why}`).join('; ')}` : ''), censusRefused };
+    bondRead = await withKeys(evidence);
+    // A THROW WHILE CHECKING A PROVIDER'S EVIDENCE IS THAT PROVIDER'S FAULT (kanban #2532, as 1.9's #2160): a refusal by name, never a throw out of the join
+    got = tryEntries(evidence.entries, skip.size ? null : keptChecked.get(toHex(contract.censusRoot)) || null);
+    // A CENSUS THAT CANNOT BE COMMITTED IS A PROVIDER'S FAULT TOO (kanban #1708): a union with one outpoint twice (any encoding of one bond)
+    // threw in censusRootOf, which is not a root mismatch, so the loop stopped and never asked the other seats - its providers are skipped
+    if (got.ok || evidence.from === 'kept' || !refusedWhy.test(String(got.why))) break;
+    censusRefused.push({ node: evidence.from, why: `its census ${String(got.why).replace(/^the census the seats handed over |^that census /, '')}` });
+    // each provider of a union that did not hash to the root is skipped (#1333: skipping the joined "a + b" skipped nobody, and the same pair came back forever)
+    // - BUT NOT AN HONEST ONE WITH THE LIAR (kanban #2532, #1489 a44-refute-48-s2): the union keeps the first copy of each bond, so one seat
+    // listed first with a broken copy of a true bond (a wrong position or branch, the same txid) dropped the honest copy, and both providers
+    // were skipped - on three seats the last one alone was look-only and the join refused. Each provider's own list is checked alone then:
+    // when some stand and some do not, only those that do not are skipped (the next union pairs the others again); when none or all
+    // stand alone, every provider of the union is skipped, as before.
+    const providers = evidence.fromNodes || [evidence.from];
+    let faulty = providers;
+    if (providers.length > 1 && Array.isArray(evidence.lists) && evidence.lists.length === providers.length) {
+      const alone = evidence.lists.map((entries) => tryEntries(entries, null));
+      const bad = providers.filter((_, i) => !alone[i].ok);
+      if (bad.length && bad.length < providers.length) faulty = bad;
+    }
+    for (const n of faulty) skip.add(n);
+    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip });
+  }
+  if (!got.ok) return { ...got, censusRefused };
+  keptCensus.set(toHex(contract.censusRoot), evidence.entries);
+  keptChecked.set(toHex(contract.censusRoot), got.checkedCensus ? { ...got.checkedCensus, height: Number(contract.censusHeight), bondMin: typeof contract.bondMinSats === 'bigint' ? contract.bondMinSats : null } : got.checkedCensus);
+  // (kanban #3730) the checked census's adverts name each key's own address: a seat's proof is believed there, not at a path relaying it
+  try { noteAdverts(got.checkedCensus && got.checkedCensus.entries); } catch { /* nothing noted */ }
+  // A 22 CENSUS LEAVES OUT A NODE ONLY WITH PROOF, AND THE CLIENT CHECKS IT TOO (§5A.3, kanban #727, the owner 2026-10-27): the claim held
+  // for the root (GET /absent), each named seating drawn here from its round's contract and census evidence, every certificate checked
+  // on that draw. A wrong proof refuses the round. No claim at any node: nothing named, nothing to check - an omission without a claim
+  // is a root no honest seat serves.
+  if (dropsAbsent(contract)) {
+    const rootHex = toHex(contract.censusRoot);
+    let absence = keptAbsence.get(rootHex);
+    if (!absence) {
+      absence = await absenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
+        bond: bondRead, verify: curve.verify });
+      if (absence.ok) keptAbsence.set(rootHex, absence);
+    }
+    if (!absence.ok) return { ok: false, why: `the round's census leaves out a node without proof: ${absence.why}`, absentRefused: absence };
+    got.absent = absence.absent;
+    if (absence.stalled) got.stalled = absence.stalled;
+  }
+  // THE SEATING (§5A.7 reserve seats): each role's certificate, asked of the seats and checked against the draw
+  // this client made itself - every seated node signed it, in score order, within the seats and at least the threshold. A
+  // checked certificate's seated are the committee. `seating[role]`: { seated, from } checked; { missing } when a seat
+  // speaks seating but none handed one that stands; null where no seat speaks seating at all (seats before).
+  got.seating = {};
+  // A TABLE'S ROUND IS SEATED BY ITS TABLE'S FIRST ROUND (pick (c)): that round's certificate, asked and checked as its own
+  const anchor = tableAnchorOf(contract);
+  const seatId = anchor ? anchor.anchorId : roundId;
+  const seatHex = toHex(seatId);
+  // the seatings a standing certificate superseded, per role, as sorted keys (kanban #2537): a seat still naming one is behind, not lying
+  const supersededOf = {};
+  // ONE READ OF A ROLE'S SEATING. `every`: wait for every seat, not for a majority and the grace. `fresh` (kanban #3870): a read again that
+  // still waits only for a majority and the grace (2.0 keeps no answers between reads, so every read is fresh).
+  const askSeating = async (role, every = false, fresh = false) => {
+    let spoke = false; const refused = [];
+    // A CERTIFICATE OF ANOTHER ROUND (kanban #1389, the owner's playtest 2026-11-09 ~11:05Z, UI 594: the old test host's seats, on an older tree, seated each
+    // round of an RPS table on its own and answered that round's certificate, where the table's first round seats it): no lie about this round's
+    // seating, so it does not refuse the round when a checked certificate stands - it is said in the console; with none standing it still counts
+    const other = [];
+    let found = null;
+    // HOW MANY SEATS HAND EACH CERTIFICATE THAT CHECKS (kanban #2595): `${index}|seated hex` -> { seated, from, index, n }
+    const handed = new Map();
+    // EVERY SEAT ASKED AT ONCE, EACH WITHIN SEATING_ASK_MS (kanban #625, measured 2026-10-24 20:07Z: asked one after the other with no
+    // limit, a restarting seat held an order's committee 20 s): read in the seats' order once more than half answered and the grace passed
+    const said = new Array(nodes.length).fill(null);
+    const asked = nodes.map(async (u, i) => {
+      try { const r = await fetcher(`${baseOf(u)}/seating?round=${seatHex}&role=${role}${anchor ? `&at=${toHex(roundId)}` : ''}`, { signal: AbortSignal.timeout(SEATING_ASK_MS) }); said[i] = { status: r.status, ok: r.ok, body: await textUpTo(r, SEATING_ANSWER_MAX) }; }
+      catch { said[i] = null; }
+    });
+    if (every) await Promise.all(asked); else await majorityThenGrace(asked, COMPARE_GRACE_MS);
+    for (const [i, u] of nodes.entries()) {
+      try {
+        const r = said[i];
+        if (!r) continue;
+        const body = r.body;
+        if (r.status === 404 && /no seating certificate/.test(body)) { spoke = true; continue; }
+        if (!r.ok) continue;
+        spoke = true;
+        const answered = JSON.parse(body), cert = answered.cert;
+        // AN INDEX IS ONLY A TABLE'S (kanban #2813, #1489 r22-census-1; #2537 did not hold): `index` is unsigned JSON, and on a round of no table the
+        // certificate was checked against this round whatever it said - one seat answering a superseded seating with index 999 beat every honest
+        // seat's certified one (the highest index stands). With no table anchor every seating is this round's own: index 0
+        const index = anchor ? (Number.isInteger(answered.index) && answered.index >= 0 ? answered.index : 0) : 0;
+        // A TABLE'S LATER SEATING (kanban #1020): a check-in of this table at or before this round; of those a seat hands, the newest stands
+        if (anchor && index > contract.roundIndex) { refused.push(`${u}: a seating of a later round of the table`); continue; }
+        const v = seatingChecked(cert, { roundId: anchor && index > 0 ? seriesRoundIdOf(contract.seriesId, index) : seatId, role, drawn: got.drawn[role], slots: slotsForRole(contract, role), verify: curve.verify });
+        if (v.ok) {
+          // OF TWO CERTIFICATES THAT CHECK, THE REPLACEMENT (kanban #2564, feedback #019, measured 2026-11-12 on RPS round 12594418 of federation 337ae01a: the
+          // drawn fed2 seats held the seating without fed2-2 - it withheld, and they moved to the next one (#1509) - while the seven guardian seats, not drawn,
+          // kept the first certificate they saw, with fed2-2; this client took guardian-1's, derived 6 where the committee's seats name 5, and refused the
+          // round): the seats' own rule (seating-agent #1681) - of a seating and the one that replaces it, the replacement stands - is applied here too
+          if (!found || index > found.index || (index === found.index && seatingReplaces(v.seating.seated, found.seated, got.drawn[role])))
+            found = { seated: v.seating.seated, from: u, index };
+          { const hk = `${index}|${v.seating.seated.map((k) => toHex(k)).join(',')}`;
+            const e = handed.get(hk) || handed.set(hk, { seated: v.seating.seated, from: u, index, n: 0 }).get(hk); e.n++; }
+          continue;
+        }
+        if (/names another round/.test(String(v.why))) other.push(`${u}: ${v.why}`); else refused.push(`${u}: ${v.why}`);
+      } catch { /* that seat says nothing */ }
+    }
+    // NOT THE FIRST CERTIFICATE THAT CHECKS, THE LATEST (kanban #2537, wf1489 r13 census-1): one member that drove the honest seats on and then
+    // signed the seating they left completes it with their old signatures (#1812); the seats refuse it as superseded, and the page took it
+    // whenever that member came first in `nodes` - every honest seat then "named another committee" and was called a liar. A seating that comes
+    // before another standing one (#738 order, the seats' own seatingBefore) is dropped from `handed`; two left at one index that are not ordered
+    // and neither replaces the other (#2564) are equivocation: the round is refused, naming the signers they share.
+    // ON A TABLE'S ROUND TOO (kanban #4119, audit #1489 r80-census-1): the step ran only for a round of no table, so two colluding seats handing
+    // S (signed before T, fewer seated) at a table's index beat the #2595 guard (it acts on a certificate ONE seat hands) and the page derived
+    // the committee from S, naming every honest seat. Superseded is judged per index (the table's check-in), so it holds for tables as well.
+    if (handed.size) {
+      const drawnKeys = (got.drawn[role] || []).map((k) => toHex(k));
+      const drawnRank = new Map(drawnKeys.map((k, i) => [k, i]));
+      const all = [...handed.entries()].map(([hk, e]) => ({ hk, e, hex: e.seated.map((k) => toHex(k)) }));
+      const superseded = all.filter((x) => all.some((y) => y.e.index === x.e.index && seatingBefore(drawnRank, x.hex, y.hex)));
+      for (const x of superseded) {
+        (supersededOf[role] || (supersededOf[role] = new Set())).add([...x.hex].sort().join(','));
+        handed.delete(x.hk);
+      }
+      if (superseded.length) {
+        console.warn(`[arena] #2537 ${role} seating of ${seatHex.slice(0, 8)}: ${superseded.map((x) => x.e.from).join(', ')} handed a superseded seating`);
+        if (found && superseded.some((x) => x.hex.join(',') === found.seated.map((k) => toHex(k)).join(','))) {
+          let best = null;
+          for (const e of handed.values()) if (!best || e.index > best.index || (e.index === best.index && (e.n > best.n || (e.n === best.n && seatingReplaces(e.seated, best.seated, got.drawn[role]))))) best = e;
+          found = best ? { seated: best.seated, from: best.from, index: best.index } : null;
+        }
+      }
+      if (found) {
+        const fh = found.seated.map((k) => toHex(k));
+        for (const e of handed.values()) {
+          const eh = e.seated.map((k) => toHex(k));
+          if (e.index !== found.index || eh.join(',') === fh.join(',')) continue;
+          if (seatingReplaces(e.seated, found.seated, got.drawn[role]) || seatingReplaces(found.seated, e.seated, got.drawn[role])) continue;
+          const shared = eh.filter((k) => fh.includes(k));
+          refused.push(`${e.from}: a ${role} seating that is not ordered with ${found.from}'s - equivocation by ${shared.map((k) => k.slice(0, 8)).join(', ') || 'no shared signer'}`);
+        }
+      }
+    }
+    // A CERTIFICATE THAT DID NOT CHECK IS KEPT BESIDE THE ONE THAT DID (measured 2026-10-16 on live testnet4: guardian-1 handing a
+    // seating with another node seated was refused here, and guardian-2's standing certificate dropped that refusal - the lying seat
+    // went unnamed); settlementSignerNodesFrom refuses the round on it
+    // A CERTIFICATE ONE SEAT ALONE HANDS DOES NOT OVERRIDE, AT ITS INDEX, ONE MORE SEATS HAND (kanban #2595): an ordered #738 pair is replace-shaped as well -
+    // S of the fewer PRESENTs, then T every honest seat moved to - and S stands once the member that signed T first signs S late (wf1489 r6 census-1). The
+    // seats hold T; that member served S from its own door, this client took it by the rule above, and every honest seat was named for answering T. The
+    // replacement is still taken when more than one seat hands it (#2564: the drawn seats that moved), or when no other one is handed by more seats.
+    if (found) {
+      const at = [...handed.values()].filter((e) => e.index === found.index);
+      const mine = at.find((e) => e.seated.map((k) => toHex(k)).join(',') === found.seated.map((k) => toHex(k)).join(','));
+      const most = Math.max(...at.map((e) => e.n));
+      if (mine && mine.n === 1 && most > 1) {
+        let best = null;
+        for (const e of at) if (e.n === most && (!best || seatingReplaces(e.seated, best.seated, got.drawn[role]))) best = e;
+        found = { seated: best.seated, from: best.from, index: best.index };
+      }
+    }
+    if (found && other.length) console.warn(`[arena] #1389 ${role} seating of ${seatHex.slice(0, 8)}: ${other.length} seat(s) answered another round's certificate (an older seat): ${other.join('; ')}`);
+    return { found, spoke, refused: found ? refused : [...refused, ...other], other, answered: said.some(Boolean) };
+  };
+  const keepSeating = (role, s) => {
+    // NO ANSWER AT ALL IS NOT "NO SEATING" (kanban #1036, the owner's Android 2026-11-02 ~17:05Z: every seat refused, and the client's list held the offline b36828fa; reproduced
+    // with the game role's read failing, 6 of 12 live rounds refused, 0 of 12 with it working): the client's draw stood in for the certificate, an offline node at the top of a
+    // draw is what seating leaves out, so a read that came back empty looked like every seat lying. `unread` says so.
+    got.seating[role] = s.found ? { ...s.found, refused: s.refused } : s.spoke ? { missing: true, refused: s.refused } : s.answered ? null : { unread: true, refused: s.refused };
+    if (s.found) got.committees[role] = s.found.seated;
+  };
+  for (const role of roles) {
+    let s = await askSeating(role);
+    if (!s.found && !s.answered) s = await askSeating(role);
+    keepSeating(role, s);
+  }
+  // EVERY SEAT'S ANSWER FOR EVERY ROLE, against this client's own (the settlement role alone was compared). A seat agrees
+  // when every role it answered is the client's; null when it answered none (a seat that does not hold the round: not a lie)
+  const seats = [];
+  if (compare) {
+    // NOT HELD FOR THE SLOWEST SEAT (kanban #625, measured 2026-10-24 19:10Z: one stalled seat held an order's committee 4.9 s while
+    // every other seat answered in ms): once more than half the seats answered, the rest get COMPARE_GRACE_MS more; one that has not
+    // answered by then is named as not answering (agrees null - as a seat that does not hold the round), and a lie it tells later is
+    // still no part of the committee this client derived itself
+    const judge = (role, keys) => {
+      const mine = (got.committees[role] || []).map(toHex).sort().join(',');
+      // A SEATING THE STANDING ONE SUPERSEDED (kanban #2537): this client holds a certificate after it, so that answer is a seating the seats left -
+      // said in the console, not counted, and nobody is called a liar for it (the seat that served it would otherwise close the round anyway)
+      if (keys.join(',') !== mine && supersededOf[role] && supersededOf[role].has(keys.join(',')))
+        return { agrees: null, why: `names the ${role} seating a later certificate superseded (kanban #2537)` };
+      const agrees = keys.join(',') === mine;
+      return { agrees, why: agrees ? null : `names another ${role} committee (${keys.map((k) => k.slice(0, 8)).join(', ') || 'none'}) than the one this client derived (${mine.split(',').map((k) => k.slice(0, 8)).join(', ')})` };
+    };
+    const verdict = (said) => {
+      const answered = Object.values(said).filter((x) => x.agrees !== null);
+      const differ = Object.values(said).filter((x) => x.agrees === false);
+      return { agrees: answered.length ? !differ.length : null, why: differ.length ? differ.map((x) => x.why).join('; ') : answered.length ? null : Object.values(said).map((x) => x.why).join('; ') };
+    };
+    const answeredBy = new Set(); let closed = false;
+    const each = nodes.map(async (u) => {
+      const said = {};
+      for (const role of roles) {
+        try {
+          const r = await readWithOneRetry(fetcher, `${baseOf(u)}/committee?role=${role}&round=${roundIdHex}`);
+          if (!r.ok) { said[role] = { agrees: null, why: `answered ${r.status}` }; continue; }
+          const b = await bytesUpTo(r, COMMITTEE_ANSWER_MAX);   // kanban #2740: bounded
+          const keys = []; for (let i = 0; i + 32 <= b.length; i += 32) keys.push(toHex(b.subarray(i, i + 32)));
+          said[role] = { keys: keys.sort(), ...judge(role, keys) };
+        } catch (e) { said[role] = { agrees: null, why: e.message }; }
+      }
+      if (closed) return;
+      seats.push({ node: u, ...verdict(said), roles: said });
+      answeredBy.add(u);
+    });
+    await majorityThenGrace(each, COMPARE_GRACE_MS);
+    closed = true;
+    for (const u of nodes) if (!answeredBy.has(u)) seats.push({ node: u, agrees: null, why: `no committee answer within ${COMPARE_GRACE_MS} ms of the other seats` });
+    // A SEAT THAT DIFFERS IS ASKED ABOUT ONCE MORE BEFORE ANYONE IS CALLED A LIAR (kanban #1036, the owner 2026-11-02: "Eine Runde darf fuer den client nicht fehlschlagen, nur
+    // weil eine Node offline ist"): the certificate may be what this client missed, in a read that came back empty or in the seats that fell outside the grace. Every seat is
+    // waited for now, and the comparison is made again on what they hand.
+    if (seats.some((s) => s.agrees === false)) {
+      // ONE SEAT DOES NOT HOLD EVERY JOIN (kanban #3870, wf1489 r40 census-2: one seat answering /committee with a made-up list and letting
+      // GET /seating run to SEATING_ASK_MS held every join 2 x 6 s - 12.8 s against 46 ms): a role whose first read already found a checked
+      // certificate is read again fresh (no kept answers) but waits only for a majority and the grace, as the first read; only a role with no
+      // certificate yet still waits for every seat. The roles are read side by side, not one after the other.
+      const again = await Promise.all(roles.map((role) => {
+        const had = got.seating[role] && Array.isArray(got.seating[role].seated);
+        return had ? askSeating(role, false, true) : askSeating(role, true);
+      }));
+      for (const [i, role] of roles.entries()) {
+        const s = again[i];
+        if (s.found || !got.seating[role] || got.seating[role].unread) {
+          if (!s.found || !got.seating[role] || !(got.seating[role].index > s.found.index)) keepSeating(role, s);
+        }
+      }
+      for (const s of seats) {
+        if (!s.roles) continue;
+        for (const [role, x] of Object.entries(s.roles)) if (x.keys) Object.assign(x, judge(role, x.keys));
+        Object.assign(s, verdict(s.roles));
+      }
+    }
+  }
+  return { ...got, censusRefused, explorer: chain.explorer || null, headers: { from: chain.chain.from, agreed: chain.chain.agreed, firstHeight: chain.firstHeight, count: chain.chain.headers.length },
+    seats, ms: { chainAndCensus: t1 - t0, total: Date.now() - t0 } };
+}
+
+/**
+ * WHAT A JOIN DEALS TO (replaces `fetchSettlementSignerNodes`): the settlement committee this client derived. Refused when the client
+ * cannot derive it - and, by the spec's "The client computes the committee itself" (RULED 2026-09-28), when ANY seat's committee
+ * answer or seating certificate differs from the client's own computation: "the round is refused, the lobby says which node answered
+ * what, and no share is sealed, no stake locked, no entry signed" (measured 2026-10-16 on live testnet4: one seat
+ * forging its /committee was named and the join still dealt to the client's seven). Kanban #2643: against a certificate the client checked itself, an
+ * unsigned differing answer is named, not refusing, unless at least as many seats differ as agree.
+ */
+async function clientSettlementSignerNodes(roundIdHex, contract, nodes, opts = {}) {
+  return settlementSignerNodesFrom(await clientCommittee(roundIdHex, contract, nodes, opts));
+}
+/** The decision of clientSettlementSignerNodes over a derivation (clientCommittee's answer): the signer nodes, or a refusal naming who answered what. */
+function settlementSignerNodesFrom(got) {
+  if (!got || !got.ok) throw new Error(`this client could not build the round's committee itself: ${got ? got.why : 'nothing derived'}`);
+  // NO ENTRY WITHOUT A CHECKED SEATING where the seats seat (§5A.7): the stake is dealt to who a certificate seats
+  for (const role of ['game', 'settlement']) {
+    const st = got.seating && got.seating[role];
+    if (st && st.missing) throw new Error(`that round has no seats yet: no certificate naming its ${role} seats stands${st.refused.length ? ` (${st.refused[0]})` : ''} - nothing is entered (§5A.7)`);
+  }
+  const named = [], who = [];
+  // AN UNSIGNED ANSWER AGAINST A CHECKED CERTIFICATE IS NAMED, IT DOES NOT CLOSE THE ROUND (kanban #2643, wf1489 r1 census-2): a seat's
+  // /committee list and a seating certificate that does not verify carry no signature - they prove nothing and risk no bond - so where
+  // this client holds a certificate it checked itself (every seated node's signature, score order, threshold), ONE seat answering junk
+  // refused every round for every client. Against such a certificate a differing seat is named (on `refused` and in the console) and the
+  // round stands, unless at least as many seats differ as agree; a role with no checked certificate is refused as before.
+  const certified = (role) => !!(got.seating && got.seating[role] && Array.isArray(got.seating[role].seated));
+  const contra = [];
+  for (const s of got.seats || []) {
+    if (s.agrees !== false) continue;
+    const differ = s.roles ? Object.entries(s.roles).filter(([, x]) => x && x.agrees === false).map(([r]) => r) : ['game', 'settlement'];
+    if (differ.length && differ.every(certified)) contra.push(s); else { named.push(`${s.node} ${s.why}`); who.push(s.node); }
+  }
+  const agreeing = (got.seats || []).filter((s) => s.agrees === true).length;
+  const outvoted = contra.length < agreeing;
+  if (!outvoted) for (const s of contra) { named.push(`${s.node} ${s.why}`); who.push(s.node); }
+  const noted = outvoted ? contra.map((s) => `${s.node} ${s.why} (unsigned, against a checked certificate)`) : [];
+  // NOT A LIE, AN UNANSWERED READ (kanban #1036): the client has no certificate to hold the seats against, so nobody is named, the round is not closed, and the next try reads again
+  if (who.length && ['game', 'settlement'].some((role) => got.seating && got.seating[role] && got.seating[role].unread)) {
+    console.warn(`[arena] #1036 seating unread: ${named.join('; ')}`);
+    throw new Error('the seats did not answer in time - nothing is sealed, locked or signed. Try again.');
+  }
+  for (const role of ['game', 'settlement']) {
+    const st = got.seating && got.seating[role];
+    for (const why of (st && Array.isArray(st.refused) ? st.refused : [])) (certified(role) ? noted : named).push(`a ${role} seating certificate that does not match this client's draw - ${why}`);
+  }
+  if (noted.length) console.warn(`[arena] #2643 named, the checked certificate stands: ${noted.join('; ')}`);
+  if (named.length) {
+    // ONE LINE ON THE SCREEN (kanban #1036, the owner's phone: nine seats with two lists of seven ids each filled it and could not be read): who, in a few words; the rest on
+    // the error's `detail` and in the console, as "the lobby says which node answered what" asks
+    const detail = named.join('; ');
+    console.warn(`[arena] the round is refused: ${detail}`);
+    const line = who.length === 1 && named.length === 1 ? `${who[0]} names other seats than this client worked out` : who.length ? `${who.length} seat${who.length === 1 ? '' : 's'} name other seats than this client worked out` : 'a seating certificate does not match this client\'s draw';
+    const e = new Error(`the round is refused: ${line} - nothing is sealed, locked or signed`);
+    e.detail = detail;
+    throw e;
+  }
+  return { signerNodes: got.committees.settlement, agreed: (got.seats || []).filter((s) => s.agrees).length,
+    refused: [...(got.censusRefused || []).map((x) => `${x.node}: ${x.why}`), ...noted], derived: got };
+}
+
+/**
+ * THE NODES LEFT OUT FOR THEIR PROTOCOL VERSION (scope 3, "the page shows node X: protocol too old"): as the seat that
+ * handed over the census named them ([{ node, speaks }]), or []. Shown beside the facts, never counted: the census root decides.
+ */
+const tooOldFor = (contract) => keptTooOld.get(toHex(contract.censusRoot)) || [];
+/** The census this client checked for a round's census root (its entries, with their advertisements), or null. */
+// null for a contract naming no census root (the page hands this whole, and names no contract field itself: join.test.js)
+const checkedCensusFor = (contract) => { if (!contract || !(contract.censusRoot instanceof Uint8Array)) return null; const c = keptChecked.get(toHex(contract.censusRoot)); return c ? c.entries : null; };
+/**
+ * THE NEWEST CENSUS THIS CLIENT CHECKED, and how many nodes it bonds (2026-10-12: "in the same settings
+ * window show how many nodes the network currently has"): the census at the highest height among the rounds this page checked,
+ * its distinct node keys counted. null before any census is checked.
+ */
+// AT THE NETWORK'S FLOOR, NOT ONE ROUND'S BRACKET (kanban #3304, audit census-a5-2-1): a round's census holds only the nodes bonded at or above ITS
+// bond_min, and any round may name a stricter one (every seat takes it) - checked one block later it became "the network's bonded nodes", so
+// served rounds of the smaller-bond nodes were dropped from an item purchase's served list and the collect scan. The census of the lowest
+// bond_min checked is taken, the newest of those.
+function newestCheckedCensus() {
+  let best = null;
+  const lower = (a, b) => (a.bondMin !== null && a.bondMin !== undefined && b.bondMin !== null && b.bondMin !== undefined && a.bondMin !== b.bondMin ? a.bondMin < b.bondMin : null);
+  for (const c of keptChecked.values()) {
+    if (!c || !Array.isArray(c.entries)) continue;
+    const lo = best ? lower(c, best) : true;
+    if (!best || lo === true || (lo === null && (c.height || 0) > (best.height || 0))) best = c;
+  }
+  if (!best) return null;
+  const keys = new Set(best.entries.map((e) => toHex(e.pubkey)));
+  return { height: best.height || null, nodes: keys.size, entries: best.entries };
+}
+// THE CENSUS A GAME IS LISTED BY (§25A.2, kanban #3967): the newest this page verified
+setListingCensus(newestCheckedCensus);
+
+/**
+ * A ROUND'S DRAWN ATTESTORS, AS THIS PAGE DERIVES THEM (kanban #630): its contract read by id from the seats (it hashes to the id), and
+ * the 7 drawn on the census and beacon this page checks itself (client-committee.js attestors) - hex keys, or null. Kept per round:
+ * a round's draw never changes.
+ */
+const ATTESTORS_KEPT = new Map();
+async function roundAttestors(roundIdHex, nodes, { curve, fetcher = fetch } = {}) {
+  if (ATTESTORS_KEPT.has(roundIdHex)) return ATTESTORS_KEPT.get(roundIdHex);
+  let contract;
+  try { contract = (await fetchRound(roundIdHex, nodes, { fetcher })).contract; } catch { return null; }
+  if (!contract) return null;
+  const got = await clientCommittee(roundIdHex, contract, nodes, { curve, fetcher, compare: false, roles: ['settlement'] });
+  const keys = got && got.ok && Array.isArray(got.attestors) ? got.attestors.map((k) => toHex(k)) : null;
+  if (keys) { ATTESTORS_KEPT.set(roundIdHex, keys); if (ATTESTORS_KEPT.size > 500) ATTESTORS_KEPT.delete(ATTESTORS_KEPT.keys().next().value); }
+  return keys;
+}
+
 // ---- arena-client/src/bip39-wordlist.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -17872,448 +21497,6 @@ async function dealHandout({ preimage, signerNodes, roundId, playerPubkey,
     shares,
   };
   return { ok: true, handout, id: handoutId(handout) };
-}
-
-// ---- arena-protocol/src/identity-proof.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A SEAT'S KEY, PROVEN AT THE ADDRESS IT WAS ASKED AT (kanban #3800, RULED 2026-11-26 on the #3730 PR's open point; protocol 34).
-//
-// GET /identity?nonce=<fresh 32 bytes> answers the seat's BIP-340 signature over identityProofDigest(nonce) (kanban #2982/#3253). That digest
-// names only the nonce, so a box that passes the ask on to a round seat's public door hands back the seat's real signature, and the box's own
-// path "proves" the seat's key: one extra voice where the link does not name the real seat (the limit #3730 left, kanban #3773).
-//
-// So the seat also signs the address it was asked at: identityBoundDigest(nonce, at), `at` the Host of the request as the seat got it (host
-// and port as a URL's `host` spells them, lower case). The asker checks that `at` is the host it asked. A relay that reaches the seat by the
-// seat's own public name (a tunnel, a CDN: the name routes the request) gets a proof bound to the seat's host, never its own.
-//
-// What it cannot stop: a seat reachable on a raw address (an IP and port, no name in front) takes any Host a relay sends, and signs that.
-// The Host header is the only word of the address the seat has: X-Forwarded-Host is not read, because a relay sets it through every proxy.
-//
-// The answer keeps the unbound signature beside the bound one (rounds below 34 and older pages read it, as today); the page counts a key's
-// voice for a URL of a round of 34+ only with the bound proof (seat-identity.js `bound`), and rounds below 34 keep today's rule.
-
-
-
-const IDENTITY_BOUND_VERSION = 34;
-/** Whether a round of protocol version `v` counts a seat's voice for a URL only with a proof bound to that URL's host (kanban #3800). */
-const bindsIdentity = (v) => Number.isInteger(Number(v)) && Number(v) >= IDENTITY_BOUND_VERSION;
-
-/**
- * A host as both sides spell it: lower case, the name without trailing dots, the port kept where one is named (a URL's `host`, a request's
- * Host header). '' for nothing.
- */
-function identityHostKey(host) {
-  const h = String(host ?? '').trim().toLowerCase();
-  if (!h) return '';
-  if (h.startsWith('[')) return h;                       // an IPv6 literal, [..] and an optional port, as it is
-  const m = /^(.*?)(:\d+)?$/.exec(h);
-  return m[1].replace(/\.+$/, '') + (m[2] || '');
-}
-
-/** The bound digest: the nonce (32 bytes, fixed, so the two parts cannot be shifted into each other) then the host key's UTF-8. */
-function identityBoundDigest(nonce, at) {
-  if (!(nonce instanceof Uint8Array) || nonce.length !== 32) throw new Error('an identity proof is over a 32-byte nonce');
-  const host = utf8Encode(identityHostKey(at));
-  const msg = new Uint8Array(32 + host.length);
-  msg.set(nonce, 0); msg.set(host, 32);
-  return taggedHash('ARENA/v1/NodeIdentityProofAt', msg);
-}
-
-// ---- arena-protocol/src/address-announcement.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A NODE SAYS WHERE IT IS NOW, OFF CHAIN (kanban #562, 2026-10-21 ~07:35Z: "1 default, 2 for updates so no needed updates").
-// A node's census entry names its endpoint, committed in its bond's advertisement (§25: "A committed endpoint cannot change cheaply").
-// The default is an address that does not change - a named tunnel or the operator's own domain. When it does change (a quick
-// tunnel's new name after a restart), the node signs an ADDRESS ANNOUNCEMENT with its node key - its endpoint now and when it said
-// so - and hands it to the seats. Whoever looks for the node (a seat, another guardian's P2P tunnel, the founding's code exchange)
-// takes the newest valid announcement of a census node over its census endpoint. No transaction, no fee, no wait for confirmations;
-// the census entry stays the node's identity and its bond, only the address moves.
-//
-//   { node, endpoint, atMs, sig }   node: hex x-only key (the census entry's), endpoint: http(s)/ws(s) URL, atMs: ms since 1970,
-//                                   sig: BIP-340 over H_tag(node || endpoint || atMs)
-
-
-
-const ADDRESS_ANNOUNCEMENT_TAG = 'BLWP/v1/ADDRESS_ANNOUNCEMENT';
-/** An announcement dated further ahead than this is refused (a clock far ahead would win every comparison). */
-const ADDRESS_FUTURE_MS = 10 * 60 * 1000;
-
-// kanban #3968: names of their own, the page bundle holds this file beside payout-spend.js (one top-level hexOf each)
-const announceHexOf = (k) => (typeof k === 'string' ? k : toHex(k)).toLowerCase();
-const announceIsEndpoint = (u) => { try { return ['http:', 'https:', 'ws:', 'wss:'].includes(new URL(String(u)).protocol); } catch { return false; } };
-
-/** The 32 bytes an announcement's signature covers. */
-function addressAnnouncementHash({ node, endpoint, atMs }) {
-  const w = new Writer();
-  w.bytes32(fromHex(announceHexOf(node))); w.str(String(endpoint)); w.u64(BigInt(atMs));
-  return taggedHash(ADDRESS_ANNOUNCEMENT_TAG, w.finish());
-}
-
-/** Sign one: `sign(digest)` with the node key. */
-function signAddressAnnouncement({ node, endpoint, atMs }, sign) {
-  if (!announceIsEndpoint(endpoint)) throw new Error(`an address announcement names an http(s) or ws(s) endpoint, not ${endpoint}`);
-  const a = { node: announceHexOf(node), endpoint: String(endpoint), atMs: Number(atMs) };
-  return { ...a, sig: toHex(sign(addressAnnouncementHash(a))) };
-}
-
-/** Check one: its shape, its date, its signature by the node it names. Answers { ok, why }. */
-function checkAddressAnnouncement(a, { verify, nowMs = Date.now() }) {
-  if (!a || typeof a !== 'object') return { ok: false, why: 'not an announcement' };
-  if (!/^[0-9a-f]{64}$/.test(String(a.node || ''))) return { ok: false, why: 'no node key' };
-  if (!announceIsEndpoint(a.endpoint)) return { ok: false, why: 'no http(s) or ws(s) endpoint' };
-  if (!Number.isSafeInteger(a.atMs) || a.atMs <= 0) return { ok: false, why: 'no date' };
-  if (a.atMs > nowMs + ADDRESS_FUTURE_MS) return { ok: false, why: 'dated in the future' };
-  if (!/^[0-9a-f]{128}$/.test(String(a.sig || ''))) return { ok: false, why: 'no signature' };
-  let good = false;
-  try { good = verify(fromHex(a.sig), addressAnnouncementHash(a), fromHex(a.node)); } catch { good = false; }
-  return good ? { ok: true } : { ok: false, why: 'the signature is not the node\'s' };
-}
-
-/** Of two announcements of one node, the one that stands: the later date (the first one kept on a tie). */
-const newerAnnouncement = (have, got) => (!have || got.atMs > have.atMs ? got : have);
-
-/**
- * WHERE A CENSUS NODE IS: its newest valid announcement's endpoint, else its census endpoint. `announced` a Map node hex -> the
- * announcement that stands (already checked). An announcement older than the advertisement it would override does not override it.
- */
-function endpointOf(entry, announced) {
-  const census = entry && entry.advert ? entry.advert.endpoint || null : null;
-  const a = announced && entry ? announced.get(announceHexOf(entry.pubkey)) : null;
-  if (!a) return census;
-  // AN UNSIGNED BODY'S DATE SHADOWS NOTHING (kanban #3743): an entry whose body its node did not sign (census.js `nodeSigned` false - a
-  // stranger's own bond to the node's key) names a date the stranger chose, 2^52 ms put it ahead of every announcement for good. The node's
-  // own signed announcement stands over it whatever its date.
-  if (entry.nodeSigned === false) return a.endpoint;
-  const advertMs = entry.advert && entry.advert.timestamp !== undefined ? Number(entry.advert.timestamp) : 0;
-  return a.atMs >= advertMs ? a.endpoint : census;
-}
-
-/**
- * THE ENTRY TO DIAL A NODE AT (kanban #3743): of a census's entries under `nodePubkey` (bytes or hex), the first whose body the node signed
- * (census.js `nodeSigned`; an entry without the mark counts as signed), else the first - never a stranger's own bond to the node's key while
- * the node's own entry is there. null when the census names no such node.
- */
-function dialEntryOf(entries, nodePubkey) {
-  const node = announceHexOf(nodePubkey);
-  let first = null;
-  for (const e of entries || []) {
-    if (!e || !e.pubkey || announceHexOf(e.pubkey) !== node) continue;
-    if (e.nodeSigned !== false) return e;
-    if (!first) first = e;
-  }
-  return first;
-}
-
-// ---- arena-client/src/node-discovery.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE NODES, FOUND ON THE FLY (2026-10-13: "The client may not have a hard coded node list it must be found on
-// the fly"). A page starts from any node it can reach (a bootstrap, not a list), and every census it checks itself - each entry's
-// bond and advertisement proved against headers it agreed (client-committee.js) - names the network's nodes: each bond's
-// advertisement carries the node's endpoint. Those are the nodes this page talks to from then on, kept for its next start.
-
-
-
-/** The https root of a node's advertised endpoint (wss -> https, ws -> http), or null for none. */
-function endpointRoot(endpoint) {
-  const s = String(endpoint || '').trim();
-  if (!/^(wss?|https?):\/\//i.test(s)) return null;
-  return s.replace(/^ws(s?):/i, 'http$1:').replace(/\/+$/, '');
-}
-
-// AN ENDPOINT THE SEATS REFUSE IS NOT LEARNED BY THE PAGE EITHER (kanban #3107, #3108; wf1489 refute of #3082/#2856): a bond's advert
-// endpoint is the bond holder's choice. The seats dial one only where peerEndpointRefusal (arena-node address-book.js) takes it, but the
-// page took every one raw, kept it in localStorage (arena.nodes.*) and asked it again at every start - one bond committing
-// 'http://127.0.0.1:18777/lnurlp/tips/cb?amount=1000&x=' or 'http://192.168.1.1/admin' made every player's browser send GET <that>/games
-// ... to its own machine or LAN, the query swallowing the door. The same rule here, in the page's own words: an http(s)/ws(s) origin with
-// at most one path segment, no query, fragment or user info, and never a loopback / private / link-local / ULA literal or a local-only name
-// - unless the page itself is served from a local host (a devnet), where its nodes are local too.
-const ND_LOCAL_NAME = /(^|\.)(localhost|local|internal|lan|intranet|localdomain|home\.arpa)$/;
-// ONE RULE FOR THE SEAT, THE PAGE AND PUBLIC-FETCH (kanban #3124, #3125; wf1489 refute of #3107/#3108): the seat's peerEndpointRefusal
-// (arena-node address-book.js) refused IP literals and localhost only, so a bond committing 'http://127.0.0.1.nip.io:18777/lnurlp',
-// 'http://localtest.me:18777/lnurlp' or 'http://host.docker.internal:18777/x' was dialed by every seat on its own loopback or LAN. The
-// names below lead back to an address spelled inside them (public wildcard DNS made for exactly that), and a name carrying an internal
-// IPv4 address in dots or dashes ('10-0-0-1.example', '192.168.1.1.anything') is refused too. The seat and public-fetch now call this
-// function, so the copies cannot drift. NOT *.ts.net: live seats announce their tailnet names (public-fetch refuses them on its own).
-const ND_REBIND_NAME = /(^|\.)(nip\.io|sslip\.io|xip\.io|traefik\.me|localtest\.me|lvh\.me|vcap\.me|localhost\.direct|rbndr\.us|1u\.ms|localho\.st|local\.gd)$/;   // the last four: more public rebinding names
-function ndEmbeddedInternalV4(h) {
-  const parts = h.split(/[.-]/);
-  for (let i = 0; i + 4 <= parts.length; i++) {
-    const q = parts.slice(i, i + 4);
-    if (q.every((x) => /^\d{1,3}$/.test(x) && Number(x) <= 255) && ndInternalV4(q.map(Number).join('.'))) return true;
-  }
-  return false;
-}
-function ndInternalV4(h) {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!m) return false;
-  const [a, b, c] = m.slice(1, 4).map(Number);
-  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32)
-    || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100)
-    || (a === 203 && b === 0 && c === 113);
-}
-function ndInternalV6(h) {
-  const [head, tail] = h.includes('::') ? h.split('::') : [h, null];
-  const hs = head ? head.split(':') : [], ts = tail ? tail.split(':') : [];
-  const all = [...hs, ...(tail === null ? [] : new Array(Math.max(0, 8 - hs.length - ts.length)).fill('0')), ...ts];
-  if (all.length !== 8) return true;
-  const w = all.map((x) => parseInt(x || '0', 16));
-  if (w.some((x) => !Number.isFinite(x) || x < 0 || x > 0xffff)) return true;
-  const v4 = (hi, lo) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
-  if (w.slice(0, 5).every((x) => x === 0) && (w[5] === 0xffff || w[5] === 0)) return (w[5] === 0 && w[6] === 0 && w[7] <= 1) || ndInternalV4(v4(w[6], w[7]));
-  if (w[0] === 0x64 && w[1] === 0xff9b && w.slice(2, 6).every((x) => x === 0)) return ndInternalV4(v4(w[6], w[7]));
-  if (w[0] === 0x2002) return ndInternalV4(v4(w[1], w[2]));
-  return (w[0] & 0xfe00) === 0xfc00 || (w[0] & 0xffc0) === 0xfe80 || (w[0] & 0xffc0) === 0xfec0 || (w[0] & 0xff00) === 0xff00
-    || (w[0] === 0x100 && w[1] === 0 && w[2] === 0 && w[3] === 0) || (w[0] === 0x2001 && w[1] === 0xdb8);
-}
-/** True for a loopback / private / link-local / ULA literal, a local-only name (localhost, *.local, *.lan, a bare single label ...), a name made to
- * resolve to the address it spells (*.nip.io, localtest.me ...) or one carrying an internal IPv4 address (kanban #3124). */
-function localHostName(hostname) {
-  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.$/, '');
-  if (!h) return true;
-  if (h.includes(':')) return ndInternalV6(h);
-  if (/^[\d.]+$|^0x/i.test(h)) return !/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || ndInternalV4(h);
-  return !h.includes('.') || ND_LOCAL_NAME.test(h) || ND_REBIND_NAME.test(h) || ndEmbeddedInternalV4(h);   // kanban #3124
-}
-/**
- * Why the page does not ask `endpoint` as a node, or null - the seats' peerEndpointRefusal, page side (kanban #3107, #3108). `localOk`:
- * the page itself is served from a local host (a devnet; the page passes localHostName(its own hostname) - no file here reads the page).
- */
-function nodeEndpointRefusal(endpoint, { localOk = false } = {}) {
-  const s = String(endpoint || '');
-  let u; try { u = new URL(s); } catch { return 'not a URL'; }
-  if (!['http:', 'https:', 'ws:', 'wss:'].includes(u.protocol)) return 'not an http(s) or ws(s) endpoint';
-  if (u.username || u.password) return 'an endpoint carries no user info';
-  if (u.search || u.hash || s.includes('?') || s.includes('#')) return 'an endpoint carries no query or fragment';
-  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return 'an endpoint is an origin with at most one path segment';
-  if (!localOk && localHostName(u.hostname)) return 'an endpoint on a loopback or private address';
-  return null;
-}
-/** The node roots a page kept from an earlier start, without those it must not ask (lists kept before kanban #3107/#3108 are cleaned). */
-function keptNodes(kept, opts = {}) {
-  return (Array.isArray(kept) ? kept : []).filter((n) => typeof n === 'string' && !nodeEndpointRefusal(n, opts));
-}
-
-/**
- * Every node a checked census names, by its advertised endpoint: one root per node key, in the order of their keys. `opts.announced`
- * (kanban #3968, §25A.3: address announcements are read by the page): a Map node hex -> a checked announcement; a newer one replaces
- * the advertised endpoint until the advertisement is updated (address-announcement.js endpointOf).
- */
-function censusEndpoints(entries, opts = {}) {
-  const byKey = new Map();
-  for (const e of entries || []) {
-    const at = e && e.advert && (opts.announced ? endpointOf(e, opts.announced) : e.advert.endpoint);
-    if (!at || nodeEndpointRefusal(at, opts)) continue;   // kanban #3107, #3108
-    const root = endpointRoot(at);
-    if (!root || !e.pubkey) continue;
-    const k = toHex(e.pubkey);
-    if (!byKey.has(k)) byKey.set(k, root);
-  }
-  return [...byKey.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((x) => x[1]);
-}
-
-/** `known` with every root of `found` it lacks, appended - nothing known is dropped or reordered. */
-function mergeNodes(known, found) {
-  const out = [...(known || [])];
-  const have = new Set(out.map((n) => String(n).replace(/\/+$/, '')));
-  for (const n of found || []) { const r = String(n).replace(/\/+$/, ''); if (!have.has(r)) { have.add(r); out.push(r); } }
-  return out;
-}
-
-// ---- arena-client/src/seat-identity.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// ONE SEAT, ONE VOTE, HOWEVER MANY URLS A LINK GIVES IT (kanban #3574, audit client-a7-1-1, the gap in #3350).
-//
-// A join or lobby link's node= list is the link author's: one box named under several paths (http://liar.test/a, /b, /c) was several
-// "seats", and its unsigned answers outvoted the round's real ones. Counting by host alone is wrong the other way: the live seats share one
-// public host and differ by path (https://h/guardian-1 .. /guardian-7), and one vote per host would make seven seats one.
-//
-// So a host's URLs are separate seats only when each of them PROVES a distinct node key of the round's key set: GET /identity?nonce=<fresh>
-// answers the seat's BIP-340 signature over identityProofDigest(nonce) (arena-node server.js, kanban #2982/#3253) - a box cannot sign for a
-// key it does not hold, and the fresh nonce keeps it from replaying another seat's answer. Every URL of a host that proves no key of the set
-// (no answer, a bad signature, a key the round did not draw) is that host's one seat together. A URL alone on its host is a seat by itself,
-// as before - asked too once any host has several URLs, so a relayed proof meets the seat's own (kanban #3730, below). A seat with several
-// URLs is asked at each, and its answers count as one vote - none when they disagree (seatVoice).
-//
-// What this cannot stop: one box under several HOSTNAMES (evil0.example, evil1.example, ...: wildcard DNS) that answer no identity is still
-// one seat per hostname. Where the answers a door counts carry their own signatures (a lock-set certificate, a signed fee proposal) the door
-// checks those instead; where they do not, the most a door can do is keep those seats from outnumbering the round's proven ones.
-
-
-
-
-
-/** The digest a seat signs at GET /identity?nonce= (the same as arena-node's identityProofDigest). */
-const identityProofDigest = (nonce) => taggedHash('ARENA/v1/NodeIdentityProof', nonce);
-
-const seatUrlTrimmed = (u) => String(u).replace(/\/+$/, '');
-/** A URL's host as seats are grouped by it: its hostname, lower case, without a trailing dot (ports and paths of one box are one host). */
-const hostOf = (u) => {
-  try { const x = new URL(String(u)); if (x.hostname) return x.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ }
-  return seatUrlTrimmed(u);
-};
-/** The node list with each source once (origin + first path segment, join.js sourceKey; the first spelling kept) - the #3350 step. */
-const distinctSources = (nodes) => {
-  const seen = new Set(), out = [];
-  for (const n of nodes || []) { const k = sourceKey(String(n)) || seatUrlTrimmed(n); if (!seen.has(k)) { seen.add(k); out.push(n); } }
-  return out;
-};
-const seatKeyHex = (k) => { try { return (typeof k === 'string' ? k : toHex(k)).toLowerCase(); } catch { return ''; } };
-
-// A PROVEN KEY IS KEPT A WHILE (the IDENTITY_KEEP_MS of join.js: a seat's key does not change behind its URL, and a page asks often); only
-// a proof is kept - a URL that proved nothing is asked again the next time
-const PROOF_KEEP_MS = 300000;
-const PROVEN_KEYS = new Map(), PROVEN_KEYS_MAX = 2000;
-const forgetProofs = () => PROVEN_KEYS.clear();
-const proofNonce = () => { const n = new Uint8Array(32); globalThis.crypto.getRandomValues(n); return n; };
-
-// A PROOF BOUND TO THE ADDRESS ASKED (kanban #3800, RULED 2026-11-26, protocol 34): the seat signs, beside the nonce, the Host it was asked
-// at (`at`, `atSig`: arena-protocol identity-proof.js). With `bound` (a round of 34+, bindsIdentity) a URL proves a key only where `at` is
-// the URL's own host, or the host the page's alt route for it reaches (window.ARENA_VIA_ALT: the page's own routes, never the link's) - a
-// box that relays a seat's /identity gets the seat's host signed, not its own, so its path proves nothing. Without it: today's rule.
-const askedHosts = (base) => {
-  const out = new Set();
-  const add = (u) => { try { const h = identityHostKey(new URL(String(u)).host); if (h) out.add(h); } catch { /* not a URL */ } };
-  add(base);
-  const via = typeof globalThis.ARENA_VIA_ALT === 'function' ? globalThis.ARENA_VIA_ALT : null;
-  if (via) { try { add(via(String(base))); } catch { /* no route */ } }
-  return out;
-};
-
-/**
- * The node key the seat at `base` proves over a fresh nonce (64 hex, lower case), or null. `verify(sig, msg, key)`: BIP-340. `bound`: only a
- * proof bound to the host asked counts (kanban #3800).
- */
-async function provenKeyAt(base, { fetcher = fetch, verify, ms = 8000, now = Date.now(), bound = false } = {}) {
-  base = seatUrlTrimmed(base);
-  const keptAs = `${bound ? 'bound' : 'any'} ${base}`;   // a key proven unbound never stands for a bound ask
-  const kept = PROVEN_KEYS.get(keptAs);
-  if (kept && now - kept.at < PROOF_KEEP_MS) return kept.key;
-  if (typeof verify !== 'function') return null;
-  try {
-    const nonce = proofNonce();
-    const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
-    if (!r || !r.ok) return null;
-    const j = JSON.parse(await r.text());
-    const key = j && typeof j.node === 'string' ? j.node.toLowerCase() : '';
-    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return null;
-    if (bound) {
-      const at = typeof j.at === 'string' ? identityHostKey(j.at) : '';
-      if (!at || !askedHosts(base).has(at) || !/^[0-9a-f]{128}$/i.test(String(j.atSig))) return null;
-      if (!verify(fromHex(String(j.atSig).toLowerCase()), identityBoundDigest(nonce, at), fromHex(key))) return null;
-    } else if (!verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key))) return null;
-    if (PROVEN_KEYS.size >= PROVEN_KEYS_MAX) PROVEN_KEYS.delete(PROVEN_KEYS.keys().next().value);
-    PROVEN_KEYS.set(keptAs, { key, at: now });
-    return key;
-  } catch { return null; }
-}
-
-// A PROOF IS A KEY'S, NOT AN ADDRESS'S (kanban #3730, audit client-a8-1-1, the gap in #3574): the signed digest names only the nonce, so a
-// box that passes GET /identity?nonce= on to a round seat's public door hands back that seat's real signature, and its own path "proves" the
-// seat's key. One box under three paths relaying to three seats was three proven seats, and its unsigned settlement outvoted the honest two -
-// while the honest seats, alone on their hosts, were never asked, so nothing saw the same key proven twice. The digest stays as it is (the
-// node side's #3585 ruling: GET /identity and its digest are unchanged); what changes is where a proof is believed:
-// - once any host of the list has several URLs (proofs are asked at all), EVERY URL is asked, so a relayed key meets the seat's own URL and
-//   the two are one seat: one key, one seat, whatever the hosts;
-// - where the key's census advert names an address and one of the URLs proving the key IS that address (as named, or through the page's
-//   alt routes, window.ARENA_VIA_ALT: the live seats advertise one host and are reached at another), only that URL keeps the key - a relaying
-//   path proves nothing and stays in its host's one seat, and the seat keeps its voice (#3585's rule, page side);
-// - otherwise a key proven at several URLs is one seat whose URLs must agree (seatVoice): a relay can stall that seat's vote, not cast it.
-// A box relaying a round seat the link does not name at all still proves that key - one more voice, as one more hostname of the box would
-// be (the limit stated above) - in a round below 34. From 34 (kanban #3800) the proof is bound to the host asked (`bound`, above), and the
-// relayed proof names the seat's host, not the box's.
-/** A seat URL as adverts and links are compared: scheme and host lower case, no trailing slash. */
-const seatUrlKey = (u) => {
-  try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase().replace(/\.+$/, '')}${x.pathname.replace(/\/+$/, '')}`; } catch { return seatUrlTrimmed(u); }
-};
-// THE ADDRESSES THE CHECKED CENSUSES' ADVERTS NAME (kanban #3730): committee.js notes each census this page checked (noteAdverts), and
-// seatsOf reads them unless the caller names its own
-const ADVERTS = new Map(), ADVERT_KEYS_MAX = 5000;
-/** Note the advert endpoints of a checked census's entries ([{ pubkey, advert: { endpoint } }]) for seatsOf. */
-function noteAdverts(entries) {
-  for (const e of entries || []) {
-    let k = null, root = null;
-    try { k = e && e.pubkey ? seatKeyHex(e.pubkey) : null; root = e && e.advert && e.advert.endpoint ? endpointRoot(e.advert.endpoint) : null; } catch { k = null; }
-    if (!k || !/^[0-9a-f]{64}$/.test(k) || !root) continue;
-    if (!ADVERTS.has(k)) { if (ADVERTS.size >= ADVERT_KEYS_MAX) ADVERTS.delete(ADVERTS.keys().next().value); ADVERTS.set(k, new Set()); }
-    ADVERTS.get(k).add(root);
-  }
-}
-const forgetAdverts = () => ADVERTS.clear();
-const advertLookup = (advertised) => {
-  if (advertised === undefined) return (k) => ADVERTS.get(k) || null;
-  if (!advertised) return () => null;
-  if (typeof advertised === 'function') return (k) => advertised(k);
-  const m = advertised instanceof Map ? advertised : new Map(Object.entries(advertised));
-  const byKey = new Map();
-  for (const [k, v] of m) byKey.set(seatKeyHex(k), v);
-  return (k) => byKey.get(k) || null;
-};
-// an advert's address as the page reaches it: as named, and through the page's alt routes where it has them
-const advertKeys = (roots) => {
-  const out = new Set();
-  const via = typeof globalThis.ARENA_VIA_ALT === 'function' ? globalThis.ARENA_VIA_ALT : null;
-  for (const r of roots || []) { out.add(seatUrlKey(r)); if (via) { try { out.add(seatUrlKey(via(String(r)))); } catch { /* no route */ } } }
-  return out;
-};
-
-/**
- * THE SEATS BEHIND A NODE LIST: [{ id, urls, key }] in the list's order. `keys`: the round's node keys (bytes or hex) - a host's URL is a
- * seat of its own only when it proves one of them (and no other URL proved the same key: those are one seat). `verify`: BIP-340
- * (the page's curve.verify). `advertised`: the addresses the census adverts name per key (key hex -> URLs; a Map, an object or a function;
- * by default the adverts of the censuses this page checked, noteAdverts; null for none) - where one of a key's URLs is its advert's, the
- * key is that URL's alone (kanban #3730). Without keys or verify every host is one seat.
- */
-// `bound` (kanban #3800): a round of 34+ (bindsIdentity) - a URL proves a key only with a proof bound to its host.
-async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false } = {}) {
-  const want = new Set((keys || []).map(seatKeyHex).filter(Boolean));
-  const sources = distinctSources(nodes);
-  const order = new Map(sources.map((u, i) => [u, i]));
-  const byHost = new Map();
-  for (const u of sources) { const h = hostOf(u); if (!byHost.has(h)) byHost.set(h, []); byHost.get(h).push(u); }
-  // proofs are asked only where some host has several URLs - and then of every URL (kanban #3730)
-  const asking = want.size > 0 && typeof verify === 'function' && [...byHost.values()].some((us) => us.length > 1);
-  const seats = [];
-  if (!asking) {
-    for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });
-  } else {
-    const proven = await Promise.all(sources.map((u) => provenKeyAt(u, { fetcher, verify, ms, bound })));
-    const byKey = new Map();
-    sources.forEach((u, i) => { const k = proven[i]; if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
-    const advertOf = advertLookup(advertised);
-    const keyed = new Set();
-    for (const [k, us] of byKey) {
-      let roots = null;
-      try { roots = advertOf(k); } catch { roots = null; }
-      const named = roots ? advertKeys([...roots]) : null;
-      const own = named && us.length > 1 ? us.filter((u) => named.has(seatUrlKey(u))) : [];
-      const keep = own.length ? own : us;
-      seats.push({ id: `key:${k}`, urls: keep, key: k });
-      for (const u of keep) keyed.add(u);
-    }
-    for (const [host, urls] of byHost) { const rest = urls.filter((u) => !keyed.has(u)); if (rest.length) seats.push({ id: `host:${host}`, urls: rest, key: null }); }
-  }
-  const first = (s) => Math.min(...s.urls.map((u) => order.get(u)));
-  return seats.map((s) => ({ ...s, urls: [...s.urls].sort((x, y) => order.get(x) - order.get(y)) }))
-    .sort((x, y) => first(x) - first(y)).map(({ id, urls, key }) => ({ id, urls, key }));
-}
-
-/**
- * ONE SEAT'S VOICE: its URLs' answers as one vote. `answers` are the answers of the seat's URLs; `keyOf(a)` what an answer says, or null
- * for no answer (a refusal, a timeout). The first answer when every answer that said something says the same, else null - a seat whose
- * URLs disagree has no vote.
- */
-function seatVoice(answers, keyOf) {
-  let first = null, k0 = null;
-  for (const a of answers || []) {
-    const k = keyOf(a);
-    if (k === null || k === undefined) continue;
-    if (first === null) { first = a; k0 = k; } else if (k !== k0) return null;
-  }
-  return first;
 }
 
 // ---- arena-protocol/src/final-sig.js
@@ -21668,3182 +24851,6 @@ function roundSplitBps(fees) {
 }
 /** A market's rates from a fee set, as bookLockSettlement takes them: the reserve inside the donation's part. */
 const marketBps = (fees) => ({ nodeBps: fees.marketNodeBps, donationBps: fees.marketDonationBps + fees.marketReserveBps, reserveBps: fees.marketReserveBps });
-
-// ---- arena-protocol/src/ancestor-endpoint.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE ENDPOINT OF A CARRIED BOND (measured 2026-10-10 05:35Z: a paid join on testnet4 was refused at the
-// session - "no proven endpoint: the bond output commits to a different advertisement").
-//
-// §0A.9: bonds cross from the BLWP ancestor without a spend. The bond output stays where it is and keeps committing to its
-// ANCESTOR advertisement; its operator re-affirms it for the new network (an "ARNF" payload signed by the bond's key) and
-// then names its Bitcoin Arena terms - endpoint, hosted games - in an advertisement update ("ARNA", signed by the same key).
-// The census reads it that way (reaffirm.js, advert-update.js). The door a PLAYER walks through read only the first half:
-// a bond that commits to an Arena advertisement. So no seat with a carried bond could be reached.
-//
-// This is the second half, from raw bytes only, as `acceptAdvert` is: the bond, its re-affirmation and its update, each
-// proved into a header of the chain the client agreed, read out of their own outputs and witnesses. Nothing here checks a
-// signature (this package carries no crypto): the answer names the update's signature over its id, as `acceptAdvert`
-// names an advertisement's, and lists the two more a client must verify - the ancestor body's and the re-affirmation's -
-// all three by the bond's node key. `arena-client` refuses the session unless every one verifies.
-
-
-
-
-
-
-
-
-// the networks with an ancestor, by the marker names the protocol uses, and the id a re-affirmation names for each
-const ANCESTOR_NETWORK_IDS = Object.freeze({ testnet: NETWORK_ID_TESTNET4, regtest: NETWORK_ID_REGTEST });
-const sameBytesAE = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-
-function parsedAE(proof, what) {
-  if (!proof || !(proof.transaction instanceof Uint8Array)) return { why: `no ${what} was given` };
-  try { return { tx: parseTransaction(proof.transaction) }; } catch (e) { return { why: `the ${what} is not a transaction: ${e.message}` }; }
-}
-const headerOfAE = (chain, txid, proof) => chain.find((h) => provesTransaction(h, txid, proof.branch || [], proof.position | 0)) || null;
-
-/**
- * `chain`: the agreed headers; the bond as `{ transaction, branch, position }`, and `update` and `reaffirm` in the same
- * shape. Answers { ok, endpoint, nodePubkey, signature, advertId, advert, txid, bondVout, header, checks: [{ what,
- * signature, message, key }] } or { ok: false, why }.
- */
-function acceptAncestorEndpoint({ chain, transaction, branch, position, update, reaffirm }) {
-  if (!Array.isArray(chain) || !chain.length) return { ok: false, why: 'no chain to prove the bond into' };
-  const b = parsedAE({ transaction }, 'bond');
-  if (!b.tx) return { ok: false, why: b.why };
-  const header = headerOfAE(chain, b.tx.txid, { branch, position });
-  if (!header) return { ok: false, why: 'the bond is not in any block of that chain' };
-  const network = Object.keys(ANCESTOR_NETWORK_IDS).find((n) => paysMarkerProgram(b.tx, ancestorMarker(n)));
-  if (!network) return { ok: false, why: 'the bond output commits to a different advertisement, and it is no carried ancestor bond either' };
-
-  // 1. THE ANCESTOR BODY THE BOND COMMITS TO: who the node is, and which output is its bond
-  const commitments = commitmentsOf(b.tx).filter((c) => c.length === 32);
-  let body = null;
-  for (const item of witnessRunsOf(b.tx)) {
-    try {
-      const s = splitSignedAdvert(item);
-      if (commitments.some((c) => sameBytesAE(c, ancestorAdvertId(s.body)))) { body = { ...s, advert: decodeAncestorAdvert(s.body) }; break; }
-    } catch { /* not a signed body */ }
-  }
-  if (!body) return { ok: false, why: 'the ancestor bond carries no advertisement its output commits to' };
-  const seen = recognizeBond(b.tx, body.advert.bondVout, body.advert, { network, ancestor: true });
-  if (!seen.ok) return { ok: false, why: seen.why };
-  const nodePubkey = body.advert.nodePubkey;
-  const bondVout = body.advert.bondVout;
-
-  // 2. ITS RE-AFFIRMATION FOR THIS NETWORK: without one an ancestor bond does not count here
-  const r = parsedAE(reaffirm, 're-affirmation');
-  if (!r.tx) return { ok: false, why: `an ancestor bond counts only re-affirmed: ${r.why}` };
-  if (!headerOfAE(chain, r.tx.txid, reaffirm)) return { ok: false, why: 'the re-affirmation is not in any block of that chain' };
-  if (!paysBondMarker(r.tx, network)) return { ok: false, why: 'a re-affirmation pays the bond marker, and that transaction does not' };
-  const prefix = ANCESTOR_NETWORK_IDS[network].subarray(0, 8);
-  const payload = commitmentsOf(r.tx).map(readReaffirmationPayload).find((p) => p && sameBytesAE(p.networkPrefix, prefix));
-  if (!payload) return { ok: false, why: 'that transaction re-affirms nothing for this network' };
-
-  // 3. ITS ADVERTISEMENT UPDATE: the endpoint and the hosted games, for this bond, by this bond's key
-  const u = parsedAE(update, 'advertisement update');
-  if (!u.tx) return { ok: false, why: `an ancestor bond names its endpoint in an update: ${u.why}` };
-  if (!headerOfAE(chain, u.tx.txid, update)) return { ok: false, why: 'the advertisement update is not in any block of that chain' };
-  const read = readAdvertUpdate(u.tx, { network });
-  if (!read.ok) return { ok: false, why: read.why };
-  if (!sameBytesAE(read.bondTxid, b.tx.txid) || read.bondVout !== bondVout) return { ok: false, why: 'the update names another bond' };
-  if (!sameBytesAE(read.nodePubkey, nodePubkey)) return { ok: false, why: 'the update is by another key than the bond\'s' };
-
-  return {
-    ok: true, endpoint: read.advert.endpoint, nodePubkey, signature: read.signature, advertId: read.advertId, advert: read.advert,
-    txid: b.tx.txid, bondVout, bondSats: seen.valueSats, header,
-    checks: [
-      { what: 'the ancestor advertisement the bond commits to', signature: body.signature, message: ancestorAdvertId(body.body), key: nodePubkey },
-      { what: 'the re-affirmation', signature: payload.signature,
-        message: reaffirmationMessage({ networkId: ANCESTOR_NETWORK_IDS[network], bondTxid: b.tx.txid, bondVout }), key: nodePubkey },
-    ],
-  };
-}
-
-// ---- arena-protocol/src/stall.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// STALLED NODES LEAVE THE DRAW (multiplayer_p2p.md §5A.3 "Stalled in its rounds", protocol 26, RULED 2026-11-02, kanban #1044 option 2, #1052).
-//
-// 3 of a round's 7 seats can stop an entry at its result or a whole round at its settlement. That is silence, it leaves no bytes to slash,
-// and a player with friends on those seats gets a free bet at every such round. This does not stop the one bet. It stops doing it all day,
-// on the path absence already walks (presence.js): signed proofs in the census claim, checked at every seat and at the client.
-//
-//   StallNote    { round_id, stage, silent[] }, signed by a seat's node key, after a failed round only:
-//                RESULT      an entry of the round went VOID by no quorum; silent: the seats that gave this seat no signed result for it
-//                FINAL       an entry was short of its FINAL signatures at the moment entries are due (RULED 2026-11-03, #1066); silent: the seats that did not sign FINAL for it
-//                SETTLEMENT  the round's settlement has not landed 2 h after final_after; silent: the seats that gave no signed word at the step the seat's last pass stopped at
-//                            (plan, ack, commit or share), or refused there after signing FINAL. A seat that refused and never signed FINAL is not listed: the FINAL stage answers for it.
-//                            OFF behind STALL_SETTLEMENT_HEIGHT (RULED 2026-11-03, #1069): below it no seat signs such a note and no check counts one
-//   named        a round names a node when STALL_NOTE_QUORUM = 4 of its seats signed notes listing it, none of them itself. The lists need
-//                not be equal, so nobody has to converge on one set of bytes
-//   stalled      named by STALL_PROOF_ROUNDS = 3 rounds whose final_afters lie at least 1 h apart in the 72 h before the census block's median
-//                time, each a fresh draw and each a duty posting's round
-//   census       from protocol 26 every output of a stalled node is left out, after the absent; census_root is over what is left
-//   cap          nodes out by this rule hold at most 10 % of the census's weight, past absence. Past that those named longest ago are out
-//                and the rest stay in. The first always goes: on a small census that is 1 node
-//
-// THERE IS NO TIMER. A node is out while 3 proofs lie in the window, and back by itself when they do not; nobody decides anything, so nobody
-// can be asked. THE RULE MOVES THE DRAW ONLY: not pay, not absence, not the bond, not the census key.
-//
-// A FRAME IS BOUNDED, NOT STOPPED (#1052). 4 colluding seats can name 3 honest ones. A signed result cannot clear them, because the owner refused
-// a refutation spreading from seat to seat (#727): a claim stands on what it carries. Slashing a false note is refused too: an honest seat cut
-// off from a peer would sign one in good faith. What bounds it: a note needs a real failed round, which costs the signers that round's fee in the
-// open; 3 rounds an hour apart, each a fresh draw and a duty posting's; the cap; and the victim loses fees for the window and nothing else.
-
-
-
-
-
-
-
-
-/**
- * WHEN THE RULE APPLIES: one height per network, named by the release after every seat of the network runs it (#1052); null is not named. Mainnet from
- * genesis. The round's census height decides, so a round below the point never leaves a stalled node out, on any seat of any release.
- */
-const STALL_HEIGHT = Object.freeze({
-  mainnet: 0,
-  testnet4: null,
-  regtest: 0,
-});
-/** Is this round's census one a stalled node leaves? */
-function stallsOut(contract) {
-  if (!contract || !runsTwoZeroRule(contract.protocolVersion, STALL_VERSION)) return false;
-  let net; try { net = networkOf(contract.networkId); } catch { return false; }
-  const point = Object.prototype.hasOwnProperty.call(STALL_HEIGHT, net) ? STALL_HEIGHT[net] : null;
-  return Number.isInteger(point) && Number(contract.censusHeight) >= point;
-}
-
-const STALL_STAGE = Object.freeze({ RESULT: 1, SETTLEMENT: 2, FINAL: 3 });
-const STALL_STAGE_NAMES = Object.freeze({ 1: 'RESULT', 2: 'SETTLEMENT', 3: 'FINAL' });
-/** Does a SETTLEMENT note count at this round? Under the stall rule, at or above the network's STALL_SETTLEMENT_HEIGHT. The round's census height decides, as for stallsOut. `pointOf` a harness's own. */
-function settlementNotesCount(contract, pointOf = stallSettlementPoint) {
-  if (!stallsOut(contract)) return false;
-  const point = pointOf(networkOf(contract.networkId));
-  return Number.isInteger(point) && Number(contract.censusHeight) >= point;
-}
-/** Does this verified note count at this round? RESULT and FINAL wherever the rule runs; SETTLEMENT as settlementNotesCount says. */
-const stallNoteCounts = (note, contract, pointOf = stallSettlementPoint) => note.stage !== STALL_STAGE.SETTLEMENT || settlementNotesCount(contract, pointOf);
-/** What a census says of an output it leaves out as stalled. */
-const STALLED_WHY = `named by ${STALL_NOTE_QUORUM} seats of each of ${STALL_PROOF_ROUNDS} failed duty rounds at least 1 h apart in the 72 h before the census: left out of the census, its bond untouched`;
-
-const hexOfStall = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
-const bytesOfStall = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => parseInt(x, 16));
-const is32Stall = (b) => b instanceof Uint8Array && b.length === 32;
-const cmpStall = (a, b) => { for (let i = 0; i < 32; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
-
-/**
- * A STALLED NODE IS OUT FOR A SEASON FROM ITS THIRD PROOF (§5A.3, RULED 2026-11-07 kanban #1304): 12,960 blocks from H3, the census height of the
- * round of its third proof. CARRIED FORWARD BY CENSUS (RULED 2026-11-08 kanban #1350): a later census leaves it out by naming an earlier census that
- * listed it - that census's root, a duty round naming it, and H3 - in place of the proofs; the proofs are checked once, while fresh. Each census names
- * the newest earlier one that listed the node (with proofs or itself carried), so a checker reads only a census within its own view.
- */
-const STALL_SEASON_BLOCKS = 12960;
-/** H3 of a stalled entry: a carried one's own, else the highest census height of its proofs' rounds (`heightOf(ridHex)` -> height or null). */
-function stallH3Of(entry, heightOf) {
-  if (entry && entry.carried) return Number(entry.carried.h3);
-  const hs = (entry && Array.isArray(entry.proofs) ? entry.proofs : []).map((p) => heightOf(hexOfStall(String(p.roundId || '')))).filter(Number.isInteger);
-  return hs.length ? Math.max(...hs) : null;
-}
-
-/** The window of a census whose block's median time past is `censusTimeMs`: (from, to]. */
-function stallWindow(censusTimeMs) {
-  const to = BigInt(censusTimeMs);
-  return { fromMs: to - STALL_WINDOW_MS, toMs: to };
-}
-/** The moment a proof counts at: the round's final_after, from its contract alone, the same everywhere. */
-const stallCloseMs = (contract) => windowsOf(contract).finalAfterMs;
-
-// ---- StallNote: one seat's list of who was silent in a failed round ----
-function stallNoteBody({ roundId, stage, silent }) {
-  if (!is32Stall(roundId) || !STALL_STAGE_NAMES[stage]) throw new Error('a StallNote names a round and a stage');
-  const list = [...new Map((silent || []).map((k) => (typeof k === 'string' ? bytesOfStall(k) : k)).map((k) => [toHex(k), k])).values()].sort(cmpStall);
-  if (!list.length || !list.every(is32Stall)) throw new Error('a StallNote lists the seats that were silent, node keys of 32 bytes');
-  const w = new Writer();
-  w.u8(TYPE_STALL_NOTE); w.u16(PROTOCOL_VERSION); w.bytes32(roundId); w.u8(stage);
-  w.vec(list, (k, ww) => ww.bytes32(k));
-  return w.finish();
-}
-const stallNoteId = (n) => taggedHash(TAG.stallNote, stallNoteBody(n));
-/** The note as it travels: its body, the seat's node key, the seat's BIP-340 signature over `stallNoteId`. `sign(digest)` -> 64 bytes. */
-function signStallNote({ roundId, stage, silent }, nodePubkey, sign) {
-  const body = stallNoteBody({ roundId, stage, silent });
-  const signed = sign(taggedHash(TAG.stallNote, body));
-  const out = new Uint8Array(body.length + 96);
-  out.set(body, 0); out.set(nodePubkey, body.length); out.set(signed, body.length + 32);
-  return out;
-}
-function decodeStallNote(bytes) {
-  const r = new Reader(bytes);
-  if (r.u8() !== TYPE_STALL_NOTE) throw new Error('that is not a StallNote');
-  if (!speaksVersion(r.u16())) throw new Error('a StallNote of another protocol version');
-  const roundId = r.bytes32(); const stage = r.u8();
-  const silent = r.vec((rr) => rr.bytes32());
-  const nodePubkey = r.bytes32(); const signature = r.bytes(64);
-  if (r.at !== bytes.length) throw new Error('trailing bytes after the StallNote');
-  if (!STALL_STAGE_NAMES[stage]) throw new Error('a StallNote of no stage');
-  if (!silent.length || !silent.every((k, i) => i === 0 || cmpStall(silent[i - 1], k) < 0)) throw new Error('a StallNote lists its silent seats sorted, each once');
-  return { roundId, stage, silent, nodePubkey, signature };
-}
-/** A note that stands: decodes, is signed by the seat it names, and does not list that seat. Answers { ok, note: { roundId, stage, silent, signer } } (hex) or { ok: false, why }. */
-function verifyStallNote(bytes, { verify }) {
-  let n; try { n = decodeStallNote(bytes); } catch (e) { return { ok: false, why: e.message }; }
-  const signer = toHex(n.nodePubkey), silent = n.silent.map(toHex);
-  if (silent.includes(signer)) return { ok: false, why: `the note of ${signer.slice(0, 16)} lists itself` };
-  let good = false; try { good = verify(n.signature, stallNoteId(n), n.nodePubkey) === true; } catch { good = false; }
-  return good ? { ok: true, note: { roundId: toHex(n.roundId), stage: n.stage, silent, signer } } : { ok: false, why: `that note is not signed by ${signer.slice(0, 16)}` };
-}
-/** The seats a note may list, as this seat holds them: the round's seats it holds no word of, never itself. */
-const silentSeats = ({ seats, answered, me }) => {
-  const heard = new Set([...answered].map(hexOfStall)), self = hexOfStall(me);
-  return [...seats].map(hexOfStall).filter((k) => k !== self && !heard.has(k)).sort();
-};
-
-/**
- * THE SIGNERS WHOSE NOTES NAME `node` AT ONE ROUND: distinct seats of the round, not `node`, each note a verified one of this round listing it. Works on verified notes; a
- * seat that signed two notes of one round (both stages) counts once. `seated` hex keys.
- */
-function namedBy(node, notes, seated) {
-  const seats = new Set(seated.map(hexOfStall));
-  if (!seats.has(node)) return [];
-  const out = new Map();
-  for (const n of notes) if (n.signer !== node && seats.has(n.signer) && n.silent.includes(node) && !out.has(n.signer)) out.set(n.signer, n);
-  return [...out.values()];
-}
-
-/** The cap, in order: those named longest ago first (by the oldest proof, then key). `list` [{ node, sinceMs, weight }]; `baseWeight` the census's weight past absence. Answers the kept. */
-function stallCapKept(list, baseWeight) {
-  const order = [...list].sort((a, b) => (a.sinceMs === b.sinceMs ? (a.node < b.node ? -1 : 1) : (a.sinceMs < b.sinceMs ? -1 : 1)));
-  const kept = [];
-  let out = 0n;
-  for (const c of order) {
-    const w = BigInt(c.weight);
-    if (kept.length && (out + w) * 10000n > BigInt(baseWeight) * STALL_CAP_BPS) break;
-    kept.push(c); out += w;
-  }
-  return kept;
-}
-
-/**
- * THE STALLED, AS A POSTING NODE FINDS THEM. `rounds` [{ roundId, closeMs, seatRound, seated, notes: [{ signer, silent, bytes }] }] the failed rounds it holds notes of, verified;
- * `census` the chain census's node keys; `weightOf(node)` its weight; `baseWeight` the census's weight past absence; `dutyOf(ridHex)` as presence.js. Answers the claims sorted by
- * node: [{ node, proofs: [{ roundId, seatRound, notes: [hex] }] }], each with the oldest 3 rounds that name it, closes at least 1 h apart, each a fresh draw, 4 notes each.
- * A node may be drawn while it is named: a claim is made of what lies in the window at this census.
- */
-function stalledFrom({ rounds, census, window, weightOf, baseWeight, dutyOf = null, carried = [] }) {
-  const inCensus = [...new Set([...census].map(hexOfStall))].sort();
-  const seen = new Map();
-  const isDuty = (rid) => { if (!dutyOf) return true; if (!seen.has(rid)) { const d = dutyOf(rid); seen.set(rid, !!(d && d.ok)); } return seen.get(rid); };
-  const inWin = (rounds || []).filter((r) => inWindow(window, r.closeMs))
-    .sort((a, b) => (a.closeMs === b.closeMs ? (a.roundId < b.roundId ? -1 : 1) : (a.closeMs < b.closeMs ? -1 : 1)));
-  const found = [];
-  for (const node of inCensus) {
-    const proofs = [];
-    let last = null, sinceMs = null;
-    const draws = new Set();
-    for (const r of inWin) {
-      if (proofs.length >= STALL_PROOF_ROUNDS) break;
-      if ((last !== null && r.closeMs - last < ABSENCE_PROOF_SPACING_MS) || draws.has(r.seatRound)) continue;
-      const by = namedBy(node, r.notes, r.seated);
-      if (by.length < STALL_NOTE_QUORUM || !isDuty(r.roundId)) continue;
-      last = r.closeMs; draws.add(r.seatRound);
-      if (sinceMs === null) sinceMs = r.closeMs;
-      proofs.push({ roundId: r.roundId, seatRound: r.seatRound, notes: by.sort((a, b) => (a.signer < b.signer ? -1 : 1)).slice(0, STALL_NOTE_QUORUM).map((n) => n.bytes) });
-    }
-    if (proofs.length >= STALL_PROOF_ROUNDS) found.push({ node, proofs, sinceMs, weight: weightOf(node) });
-  }
-  // AND THE ONES CARRIED FORWARD (kanban #1350): a node an earlier census listed, its season not over, not proven afresh here; in the cap's order
-  // they are named before any fresh one (their H3 is a height, far below any time in ms)
-  const fresh = new Set(found.map((f) => f.node));
-  for (const c of carried || []) {
-    const node = hexOfStall(c.node);
-    if (fresh.has(node) || !inCensus.includes(node)) continue;
-    found.push({ node, carried: c.carried, sinceMs: BigInt(c.carried.h3), weight: weightOf(node) });
-  }
-  return stallCapKept(found, baseWeight).sort((a, b) => (a.node < b.node ? -1 : 1)).map(({ node, proofs, carried: k }) => (k ? { node, carried: k } : { node, proofs }));
-}
-
-/**
- * THE CHECK OF A STALL CLAIM - the same at every seat and at the client (#1052: "a claim without valid notes makes the census invalid, as for absence"). `claims` as stalledFrom
- * answers; `census` the node keys a claimed node must be in (a seat: its chain census; the client: none); `roundOf(ridHex)` the checker's contract of a named round or null;
- * `drawOf(ridHex, role)` its own draw of a seating, as presence.js, or null; `certOf(ridHex, role)` the certificate the claim carries or the checker holds; `dutyOf(ridHex)` as
- * presence.js; `weightOf(node)` a claimed node's weight; `keptWeight` the weight of the census the root commits (null: the cap is not read here); `settlementPointOf` a harness's own. A SETTLEMENT note below its
- * height is not counted, so a claim that rests on one falls short of its 4 seats. Answers { ok: true } or { ok: false, node, why, proof } - proof
- * 'census', 'version', 'seat-round', 'not-duty', 'certificate', 'outside', 'not-seated', 'note', 'too-few', 'cap' - or { ok: false, notYet: true, node, why }.
- */
-function checkStallProof(claims, { census = null, window, roundOf, drawOf, certOf, dutyOf = null, verify, weightOf, keptWeight = null, settlementPointOf = stallSettlementPoint,
-  censusHeight = null, earlierClaimOf = null }) {
-  const inCensus = census ? new Set([...census].map(hexOfStall)) : null;
-  const seatings = new Map();      // seat round -> who it seated
-  const list = [];
-  let last = '';
-  for (const c of claims || []) {
-    const node = hexOfStall(c.node);
-    if (node <= last) return { ok: false, node, proof: 'census', why: 'that stalled list is not sorted by node key, or names a node twice' };
-    last = node;
-    const short = node.slice(0, 16);
-    const wrong = (proof, why) => ({ ok: false, node, proof, why });
-    if (inCensus && !inCensus.has(node)) return wrong('census', `that census leaves out ${short} as stalled, and it is not in the chain census`);
-    // CARRIED FORWARD (kanban #1350): an earlier census that listed the node - a duty round naming its root, below this census - and its H3, the
-    // season not over at this census's height. A seat that holds the earlier claim reads the node in its stalled list with the same H3.
-    if (c.carried) {
-      const k = c.carried, root = hexOfStall(String(k.root || '')), rid = hexOfStall(String(k.roundId || '')), h3 = Number(k.h3);
-      if (!/^[0-9a-f]{64}$/.test(root) || !/^[0-9a-f]{64}$/.test(rid) || !Number.isInteger(h3) || h3 < 0) return wrong('carried', `the carried stall of ${short} names no census root, round and height`);
-      if (censusHeight === null || censusHeight === undefined) return wrong('carried', `a carried stall of ${short} is read against a census height, and none was given`);
-      if (!(Number(censusHeight) < h3 + STALL_SEASON_BLOCKS)) return wrong('carried', `${short}'s season out ended at block ${h3 + STALL_SEASON_BLOCKS}; this census is at ${censusHeight}`);
-      const earlier = roundOf(rid);
-      if (!earlier) return { ok: false, notYet: true, node, why: `the round ${rid.slice(0, 16)} naming the earlier census cannot be read here yet` };
-      if (hexOfStall(earlier.censusRoot) !== root) return wrong('carried', `the round ${rid.slice(0, 16)} names another census than ${root.slice(0, 16)}`);
-      if (!(Number(earlier.censusHeight) >= h3 && Number(earlier.censusHeight) < Number(censusHeight)))
-        return wrong('carried', `the earlier census (block ${earlier.censusHeight}) lies not between the third proof (${h3}) and this census (${censusHeight})`);
-      if (dutyOf) {
-        const du = dutyOf(rid);
-        if (!du) return { ok: false, notYet: true, node, why: `whether round ${rid.slice(0, 16)} is a duty posting's cannot be read here yet` };
-        if (!du.ok) return wrong('not-duty', `the round ${rid.slice(0, 16)} naming the earlier census is no duty posting's: ${du.why}`);
-      }
-      if (earlierClaimOf) {
-        const e = earlierClaimOf(root);
-        if (e) {
-          const x = (e.stalled || []).find((y) => hexOfStall(String(y.node || '')) === node);
-          if (!x) return wrong('carried', `the earlier census ${root.slice(0, 16)} does not list ${short} as stalled`);
-          const eh3 = stallH3Of(x, (r) => { const ct = roundOf(r); return ct ? Number(ct.censusHeight) : null; });
-          if (eh3 !== h3) return wrong('carried', `the earlier census lists ${short} from block ${eh3}, not ${h3}`);
-        }
-      }
-      list.push({ node, sinceMs: BigInt(h3), weight: weightOf(node) });
-      continue;
-    }
-    const closes = new Set(), draws = new Set(), named = new Set();
-    let sinceMs = null;
-    for (const p of Array.isArray(c.proofs) ? c.proofs : []) {
-      const rid = hexOfStall(String(p.roundId || '')), seatRound = hexOfStall(String(p.seatRound || rid));
-      if (named.has(rid)) return wrong('too-few', `the proof that ${short} stalled names one round twice`);
-      named.add(rid);
-      const contract = roundOf(rid);
-      if (!contract) return { ok: false, notYet: true, node, why: `the round ${rid.slice(0, 16)} that names ${short} cannot be read here yet` };
-      if (!stallsOut(contract)) return wrong('version', `the round ${rid.slice(0, 16)} that names ${short} is not under the stall rule`);
-      if (seatRound !== rid) {
-        const seat = roundOf(seatRound);
-        if (!seat) return { ok: false, notYet: true, node, why: `the seating ${seatRound.slice(0, 16)} that names ${short}'s seats cannot be read here yet` };
-        const a = tableAnchorOf(contract), b = tableAnchorOf(seat);
-        if (!a || !b || toHex(a.anchorId) !== toHex(b.anchorId) || !(seat.roundIndex <= contract.roundIndex))
-          return wrong('seat-round', `the seating ${seatRound.slice(0, 16)} does not seat round ${rid.slice(0, 16)}`);
-      }
-      const d = drawOf(seatRound, 'settlement');
-      if (!d) return { ok: false, notYet: true, node, why: `the seating ${seatRound.slice(0, 16)} cannot be drawn here yet` };
-      if (dutyOf) {
-        const du = dutyOf(rid);
-        if (!du) return { ok: false, notYet: true, node, why: `whether round ${rid.slice(0, 16)} is a duty posting's cannot be read here yet` };
-        if (!du.ok) return wrong('not-duty', `the round ${rid.slice(0, 16)} that names ${short} is no duty posting's: ${du.why}`);
-      }
-      let seated = seatings.get(seatRound);
-      if (!seated) {
-        const bytes = certOf(seatRound, 'settlement');
-        if (!bytes) return wrong('certificate', `the proof that ${short} stalled carries no certificate of seating ${seatRound.slice(0, 16)}`);
-        const got = provenSeating(bytes, { roundId: seatRound, role: 'settlement', drawn: d.drawn, slots: d.slots, closeMs: d.closeMs, verify });
-        if (!got.ok) return wrong('certificate', `the certificate of seating ${seatRound.slice(0, 16)} does not stand: ${got.why}`);
-        seated = got.seating.seated;
-        seatings.set(seatRound, seated);
-      }
-      const closeMs = stallCloseMs(contract);
-      if (!inWindow(window, closeMs)) return wrong('outside', `the round ${rid.slice(0, 16)} that names ${short} ends outside the census's 72 h`);
-      if (!seated.includes(node)) return wrong('not-seated', `${short} was not seated in round ${rid.slice(0, 16)}`);
-      const notes = [];
-      for (const h of Array.isArray(p.notes) ? p.notes : []) {
-        const v = verifyStallNote(bytesOfStall(h), { verify });
-        if (!v.ok) return wrong('note', `a note that names ${short} does not stand: ${v.why}`);
-        if (v.note.roundId !== rid) return wrong('note', `a note that names ${short} at ${rid.slice(0, 16)} is about another round`);
-        if (stallNoteCounts(v.note, contract, settlementPointOf)) notes.push(v.note);
-      }
-      const by = namedBy(node, notes, seated);
-      if (by.length < STALL_NOTE_QUORUM) return wrong('note', `${by.length} seats of round ${rid.slice(0, 16)} named ${short}; it takes ${STALL_NOTE_QUORUM}`);
-      closes.add(closeMs); draws.add(seatRound);
-      if (sinceMs === null || closeMs < sinceMs) sinceMs = closeMs;
-    }
-    const spaced = spacedCloses(closes);
-    if (spaced < STALL_PROOF_ROUNDS || draws.size < STALL_PROOF_ROUNDS)
-      return wrong('too-few', `that census leaves out ${short} on ${Math.min(spaced, draws.size)} rounds at least 1 h apart, each a fresh draw; it takes ${STALL_PROOF_ROUNDS}`);
-    list.push({ node, sinceMs, weight: weightOf(node) });
-  }
-  if (list.length && keptWeight !== null) {
-    const baseWeight = list.reduce((s, c) => s + BigInt(c.weight), BigInt(keptWeight));
-    const kept = new Set(stallCapKept(list, baseWeight).map((c) => c.node));
-    const over = list.find((c) => !kept.has(c.node));
-    if (over) return { ok: false, node: over.node, proof: 'cap', why: `that census leaves out ${over.node.slice(0, 16)} as stalled past the 10 % cap` };
-  }
-  return { ok: true };
-}
-
-// ---- arena-protocol/src/tag-switch.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE LAST BLWP/v1 TAGS BECOME ARENA/v1 AT ONE POINT (kanban #525, protocol 18; 2026-10-19 ~14:00Z: "both domains accepted
-// during the switch, the new one required from the upgrade height"). Eleven tags the 10-08 rename left behind - the duty, guardian,
-// gateway and liquidity tickets, the founding's id and setup code, the gateway and liquidity claims, the coin proofs and the two
-// seatings - move together. The point is one block height H per network and that block's time T (ms): a tag computed at a height
-// compares it with H, one computed at a time (an hour slot, a claim's atMs) with T, a seating's epoch by its first height (epoch x 144).
-//   - before the point (or with no point named), every tag is the old one, and a signature is accepted only under it;
-//   - from the point, every tag is the new one, and only it is accepted.
-// Tickets and ids are computed the same on every node, so nobody may switch alone: H is named here by the release that sets it,
-// after every seat of the network runs protocol 18. Kept as they are (ancestor.js, genesis-ids.js): Advert, BOND_MARKER,
-// PlayerWalletSecret, TestArbitration and the donors' wallet tag - they are on Bitcoin already or derive keys.
-
-const TAG_PAIRS = Object.freeze({
-  duty: Object.freeze(['BLWP/v1/DUTY', 'ARENA/v1/DUTY']),
-  guardianTicket: Object.freeze(['BLWP/v1/GUARDIAN', 'ARENA/v1/GUARDIAN']),
-  gatewayTicket: Object.freeze(['BLWP/v1/GATEWAY', 'ARENA/v1/GATEWAY']),
-  gatewayClaim: Object.freeze(['BLWP/v1/GATEWAY_CLAIM', 'ARENA/v1/GATEWAY_CLAIM']),
-  gatewaySeating: Object.freeze(['BLWP/v1/GATEWAY_SEATING', 'ARENA/v1/GATEWAY_SEATING']),
-  liquidityTicket: Object.freeze(['BLWP/v1/LIQUIDITY', 'ARENA/v1/LIQUIDITY']),
-  liquidityClaim: Object.freeze(['BLWP/v1/LIQUIDITY_CLAIM', 'ARENA/v1/LIQUIDITY_CLAIM']),
-  liquidityFunds: Object.freeze(['BLWP/v1/LIQUIDITY_FUNDS', 'ARENA/v1/LIQUIDITY_FUNDS']),
-  liquiditySeating: Object.freeze(['BLWP/v1/LIQUIDITY_SEATING', 'ARENA/v1/LIQUIDITY_SEATING']),
-  founding: Object.freeze(['BLWP/v1/FOUNDING', 'ARENA/v1/FOUNDING']),
-  foundingSetup: Object.freeze(['BLWP/v1/FOUNDING_SETUP', 'ARENA/v1/FOUNDING_SETUP']),
-});
-
-/** The point per network: { height, timeMs } or null (not named yet: the old tags everywhere). testnet4: 2026-10-19 ~20:45Z,
- *  "Launch it as soon as possible" - H 157,064 (~00:50Z at one block per 20 min, after every seat, provider and installer node runs it),
- *  T 2026-10-20 01:00:00Z. */
-const TAG_SWITCH = Object.freeze({
-  mainnet: null,
-  testnet4: Object.freeze({ height: 157064, timeMs: Date.parse('2026-10-20T01:00:00Z') }),
-  regtest: null,
-});
-
-const EPOCH_BLOCKS = 144;
-
-let network = 'testnet4';
-let given;   // a test's own point; undefined: the network's
-/** Which network's point this process uses (a node, a provider and a custody agent name theirs at start). */
-function setTagNetwork(name) {
-  if (!Object.prototype.hasOwnProperty.call(TAG_SWITCH, name)) throw new Error(`no tag switch for network ${name}`);
-  network = name;
-}
-/** A test's own point ({ height, timeMs } or null); undefined goes back to the network's. Answers the one it replaced. */
-function setTagSwitchForTests(sw) { const was = given; given = sw; return was; }
-const tagSwitch = () => (given !== undefined ? given : TAG_SWITCH[network]);
-
-const reached = (at, sw) => {
-  if (!sw || !at) return false;
-  if (at.height != null) return Number(at.height) >= sw.height;
-  if (at.epoch != null) return Number(at.epoch) * EPOCH_BLOCKS >= sw.height;
-  if (at.ms != null) return Number(at.ms) >= sw.timeMs;
-  return false;
-};
-
-/** The tag `name` is computed and signed under at `at` ({ height } | { epoch } | { ms }). */
-function tagAt(name, at, sw = tagSwitch()) {
-  const pair = TAG_PAIRS[name];
-  if (!pair) throw new Error(`no tag named ${name}`);
-  return reached(at, sw) ? pair[1] : pair[0];
-}
-
-/**
- * The tags a signature made at `at` is accepted under. With no point named, the old one only (nothing changes). Once a point is
- * named, before it both - the switch, while every seat moves to protocol 18 and still signs the old one - and from it the new one only.
- */
-function tagsAccepted(name, at, sw = tagSwitch()) {
-  const pair = TAG_PAIRS[name];
-  if (!pair) throw new Error(`no tag named ${name}`);
-  if (!sw) return [pair[0]];
-  return reached(at, sw) ? [pair[1]] : [pair[0], pair[1]];
-}
-
-// ---- arena-protocol/src/duty.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE DUTY TO POST THE ROUNDS 24 H AHEAD (2026-10-13 ~18:35Z): "Wir müssen jeden Tag verlässlich follow up rounds
-// für alle Spiele und Networks posten, jeden Tag für die nächsten 24h. Das macht immer eine bestimmte deterministische node die gerade
-// Dienst hat ... diese node postet die Runden die in 24h starten. Wichtig ist dass keine gap entsteht. Wenn die Node ihren Slot verpasst,
-// macht die nächste Node, verantwortlich für die nächste Runde das ... Bis es gepostet ist. Nur eine node postet die runde."
-//
-//   SLOT          one UTC hour. Slot i's duty is the rounds of hour i + 24: [(i + 24) h, (i + 25) h), for every plan item (a game in a
-//                 network/federation) - one grid each.
-//   WHO           the census at the slot's anchor - the first block whose median time past is beyond the slot's start less 3 h, fixed for
-//                 everybody once it exists - ranked by H(duty tag || network_id || slot || node key) (BLWP/v1/DUTY, ARENA/v1/DUTY from the switch: tag-switch.js); the first is on duty.
-//   POSTED        a slot of an item is posted when a transaction carries its marker, OP_RETURN "ARN" 'D' slot item (duty marker), in the
-//                 chain or the mempool, beside the grid's series publications.
-//   MISSED        the duty node of the CURRENT slot posts every slot of the last DUTY_LOOKBACK_SLOTS not posted yet, oldest first, before
-//                 its own - so a missed slot falls to the next slot's node, and the next after that, until it is posted; at any moment
-//                 only the current slot's node posts, and a missed slot keeps more than 4 h of lead.
-
-
-
-
-
-
-
-const DUTY_SLOT_MS = 3600000;
-const DUTY_AHEAD_SLOTS = 24;
-const DUTY_LOOKBACK_SLOTS = 20;
-const DUTY_ANCHOR_BACK_MS = 3 * 3600000;
-/** A grid's committee time is its first start less this: long enough for the publication to confirm and its beacon to be 6 deep. */
-const DUTY_COMMITTEE_LEAD_MS = 6 * 3600000;
-
-const slotOf = (ms) => Math.floor(Number(ms) / DUTY_SLOT_MS);
-const slotStartMs = (slot) => slot * DUTY_SLOT_MS;
-/** The hour whose rounds slot `slot` posts: [start, end) ms. */
-const targetWindow = (slot) => ({ startMs: (slot + DUTY_AHEAD_SLOTS) * DUTY_SLOT_MS, endMs: (slot + DUTY_AHEAD_SLOTS + 1) * DUTY_SLOT_MS });
-
-/**
- * THE SLOT'S ANCHOR HEIGHT: the first block whose median time past is beyond the slot's start less 3 h. `mtpAt(height)` the chain's
- * median time past (s) at a height; `tip`. Median time never falls, so the answer is the same for everybody once the block exists;
- * null while it does not.
- */
-async function anchorHeight(slot, { mtpAt, tip, low = 0, slotMs = DUTY_SLOT_MS, backMs = DUTY_ANCHOR_BACK_MS }) {
-  const want = (slot * slotMs - backMs) / 1000;   // backMs: a regtest day round's shorter day, D/8 (kanban #3990)
-  if ((await mtpAt(tip)) <= want) return null;
-  let lo = low, hi = tip;                              // the first h with mtp > want, by bisection (mtp is non-decreasing)
-  while (lo < hi) { const mid = Math.floor((lo + hi) / 2); if ((await mtpAt(mid)) > want) hi = mid; else lo = mid + 1; }
-  return lo;
-}
-
-// (dutyU32, not u32: this module joins the client bundle, where another u32 already lives)
-const dutyU32 = (n) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n >>> 0, false); return b; };
-
-/**
- * A node's rank for a slot: H_duty(network_id || slot || node key) - the tag by the slot's hour (tag-switch.js, kanban #525). `sw`: the
- * tag switch to read it with - this process's network's unless given (a client names the contract's network's: dutyRoundStands below).
- */
-function dutyTicket(networkId, slot, nodeKey, sw = undefined) {
-  const w = new Writer(); w.bytes32(networkId); w.u32(slot); w.bytes32(nodeKey);
-  const tag = sw === undefined ? tagAt('duty', { ms: slot * 3_600_000 }) : tagAt('duty', { ms: slot * 3_600_000 }, sw);
-  return bytesToBigInt(taggedHash(tag, w.finish()));
-}
-
-/** The slot's nodes in duty order (node keys, 32 bytes each; one per key): the first is on duty. */
-function dutyOrder({ networkId, slot, nodeKeys, sw = undefined }) {
-  const keys = [...new Map((nodeKeys || []).map((k) => [toHex(k), k])).values()];
-  return keys.map((k) => ({ k, t: dutyTicket(networkId, slot, k, sw) })).sort((a, b) => (a.t < b.t ? -1 : a.t > b.t ? 1 : 0)).map((x) => x.k);
-}
-
-/**
- * THE DUTY ORDER IS NOT GRINDABLE (RULED 2026-11-07, kanban #1291 / #1325; §5A.3, §5A.4): a node's place is drawn by its BOND, never its key -
- * ticket H_duty(network_id || d || bond outpoint), drawn bond-weighted as every committee is (sortition.js): all of a node key's bonds count as one,
- * their sats summed into its weight and its ticket drawn on its lowest outpoint; the score ticket / weight, compared cross-multiplied in integers,
- * lowest first. The weight is the bond in sats - linear, as the committees' (a day has no round contract, so no role floor to normalise by; a
- * floor only rounds). A key hash could be ground by minting keys; an outpoint costs a bond.
- */
-function dutyBondTicket(networkId, slot, entry, sw = undefined) {
-  const w = new Writer(); w.bytes32(networkId); w.u32(slot); w.bytes32(entry.txid); w.u32(entry.vout);
-  const tag = sw === undefined ? tagAt('duty', { ms: slot * 3_600_000 }) : tagAt('duty', { ms: slot * 3_600_000 }, sw);
-  return bytesToBigInt(taggedHash(tag, w.finish()));
-}
-const dutyOutpointCmp = (a, b) => { for (let i = 0; i < 32; i++) if (a.txid[i] !== b.txid[i]) return a.txid[i] - b.txid[i]; return a.vout - b.vout; };
-/** The day's node keys in duty order from census entries ({ pubkey, txid, vout, bondSats }): the first is on duty. */
-function dutyDrawOrder({ networkId, slot, entries, sw = undefined }) {
-  const byKey = new Map();
-  for (const e of entries || []) {
-    if (!e || !(e.pubkey instanceof Uint8Array) || !(e.txid instanceof Uint8Array)) continue;
-    const k = toHex(e.pubkey);
-    const had = byKey.get(k);
-    if (!had) { byKey.set(k, { entry: e, bondSats: BigInt(e.bondSats || 0) }); continue; }
-    had.bondSats += BigInt(e.bondSats || 0);
-    if (dutyOutpointCmp(e, had.entry) < 0) had.entry = e;
-  }
-  const scored = [...byKey.values()].filter((x) => x.bondSats > 0n)
-    .map(({ entry, bondSats }) => ({ k: entry.pubkey, t: dutyBondTicket(networkId, slot, entry, sw), w: bondSats, entry }));
-  scored.sort((a, b) => { const l = a.t * b.w, r = b.t * a.w; return l < r ? -1 : l > r ? 1 : dutyOutpointCmp(a.entry, b.entry); });
-  return scored.map((x) => x.k);
-}
-
-/** A plan item's 4-byte tag: the first 4 bytes of sha256 of its name ("rps-fed-337ae01a", "updown-fed-...") - fixed by the name. */
-const itemTag = (name) => sha256(new TextEncoder().encode(String(name))).subarray(0, 4);
-
-const MAGIC = [0x41, 0x52, 0x4e, 0x44];                   // "ARN" 'D'
-/** The duty marker's payload: "ARN" 'D' || slot (u32) || item tag (4 bytes) - 12 bytes. */
-function dutyMarkerPayload(slot, itemName) {
-  const p = new Uint8Array(12); p.set(MAGIC, 0); p.set(dutyU32(slot), 4); p.set(itemTag(itemName), 8); return p;
-}
-/** The output that carries it: zero value, OP_RETURN, one direct push. */
-function dutyMarkerOutput(slot, itemName) {
-  const payload = dutyMarkerPayload(slot, itemName);
-  const script = new Uint8Array(2 + payload.length); script[0] = OP_RETURN; script[1] = payload.length; script.set(payload, 2);
-  return { value: 0n, script };
-}
-/** The duty markers a transaction carries: [{ slot, tag hex }]. */
-function dutyMarkersOf(raw) {
-  let tx; try { tx = typeof raw === 'object' && raw.outputs ? raw : parseTransaction(raw); } catch { return []; }
-  return commitmentsOf(tx).filter((p) => p.length === 12 && MAGIC.every((b, i) => p[i] === b))
-    .map((p) => ({ slot: new DataView(p.buffer, p.byteOffset).getUint32(4, false), tag: toHex(p.subarray(8, 12)) }));
-}
-
-/**
- * THE SERIES A POSTING PUBLISHES: the ids of its "ARN" SERIES outputs (36 bytes, kind 'S'), hex - so who posted a day can be read from
- * the series' own signed lines, their creator key (kanban #702, 2026-10-26: "In health also say who posted that round")
- */
-function postedSeriesOf(raw) {
-  let tx; try { tx = typeof raw === 'object' && raw.outputs ? raw : parseTransaction(raw); } catch { return []; }
-  return commitmentsOf(tx).filter((p) => p.length === 36 && p[0] === 0x41 && p[1] === 0x52 && p[2] === 0x4e && p[3] === 0x53).map((p) => toHex(p.subarray(4, 36)));
-}
-
-/** A slot before the current one counts as missed only this long into the current slot: a last-minute post has time to be seen. */
-const DUTY_MISS_GRACE_MS = 5 * 60000;
-
-/**
- * WHAT THE CURRENT SLOT'S DUTY NODE POSTS NOW for one item: its own slot, and - from DUTY_MISS_GRACE_MS into its slot - every earlier
- * slot of the last DUTY_LOOKBACK_SLOTS whose marker is not seen (`posted` a Set of slots), oldest first. [] for a node not on duty.
- */
-function slotsToPost({ nowMs, onDuty, posted, lookback = DUTY_LOOKBACK_SLOTS }) {
-  if (!onDuty) return [];
-  const nowSlot = slotOf(nowMs);
-  const out = [];
-  const missedToo = Number(nowMs) - slotStartMs(nowSlot) >= DUTY_MISS_GRACE_MS;
-  if (missedToo) for (let i = nowSlot - lookback; i < nowSlot; i++) if (!posted.has(i)) out.push(i);
-  if (!posted.has(nowSlot)) out.push(nowSlot);
-  return out;
-}
-
-// ONE POSTING PER GAME PER DAY (2026-10-14 ~11:22Z: "Each game may only have one round posting per day and the fees must be as low
-// as possible"). The slot is a UTC day: day d's duty is the rounds of day d + 1 - one transaction per game carrying every federation's
-// series of it, at the lowest fee the network relays. Who posts: the census at the day's anchor in duty order, as above; the first is due
-// from the day's start, and each next one an hour after the one before it while the day's marker is not seen - so a missed post falls
-// to the next node within the same day, long before the grid's committee time (the next day's start less DUTY_COMMITTEE_LEAD_MS).
-const DUTY_DAY_MS = 86400000;
-const DUTY_FALLBACK_MS = 3600000;
-const daySlotOf = (ms) => Math.floor(Number(ms) / DUTY_DAY_MS);
-const dayStartMs = (slot) => slot * DUTY_DAY_MS;
-/** NO REGULAR POSTING AFTER 12:00 UTC OF THE POSTING DAY (kanban #742, 2026-10-29 ~23:20Z: "neue Runden wirklich um 12 gepostet werden,
- *  nicht später außer emergency"): a day's primary and backup are posted between 00:00 and 12:00 UTC of the day before it, never after - a
- *  rank-11 node that did not see the day's posting re-posted the 10-30 primaries at 20:51Z; after 12:00 only an emergency grid is posted. */
-const DUTY_POST_BY_MS = 12 * 3600000;
-/** The day whose rounds day `slot` posts: [start, end) ms - the next day. */
-const targetDay = (slot) => ({ startMs: (slot + 1) * DUTY_DAY_MS, endMs: (slot + 2) * DUTY_DAY_MS });
-/** Is the day's post due from the node at `rank` (0 = first in duty order) now? Not once the day's marker is seen (`posted`). */
-function dayPostDue({ nowMs, slot, rank, posted }) {
-  if (posted || !Number.isInteger(rank) || rank < 0) return false;
-  return Number(nowMs) >= dayStartMs(slot) + rank * DUTY_FALLBACK_MS && Number(nowMs) < dayStartMs(slot) + DUTY_POST_BY_MS;   // not after 12:00Z (#742)
-}
-
-// THE BACKUP GRID (2026-10-26, the owner: "Yes make it part of the design, in the spec" - a second grid for every day from another node, so
-// a day is never without a round; kanban #702). Every day gets a PRIMARY grid from the day's duty node (rank 1, above) and a BACKUP grid from
-// the next node in the same order (rank 2; rank 3 an hour later if rank 2 has not posted it, up to DUTY_BACKUP_RANK_CAP), posted on its
-// own: its own coins and publication, a census DUTY_BACKUP_CENSUS_DEPTH below the tip (the primary's is 6) taken from DUTY_BACKUP_AFTER_MS
-// into the day, so at a later block, and a committee time DUTY_BACKUP_COMMITTEE_LEAD_MS before the day (the primary's 12 h) - one fork,
-// reorg or conflicted coin does not take both. It carries the backup marker OP_RETURN "ARN" 'B' day item_tag (12 bytes) in place of the
-// duty marker. The node that posted the primary never posts the backup.
-//   PLAYED     one grid per window: a round of a backup series is offered, and takes entries, only while no round of the same game,
-//              federation and start from a series that is not a backup is drawn on that seat - the primary is played while its committee
-//              is drawable, otherwise the backup. A seat that holds an entry in a window's backup round takes none in its other rounds.
-//   MISSED     a backup nobody posted leaves the day to its primary (and to the emergency grid when that dies) - nothing more.
-const DUTY_BACKUP_AFTER_MS = 2 * 3600000;
-const DUTY_BACKUP_COMMITTEE_LEAD_MS = 9 * 3600000;
-const DUTY_BACKUP_CENSUS_DEPTH = 12;
-const DUTY_BACKUP_RANK_CAP = 3;
-const BACKUP_MAGIC = [0x41, 0x52, 0x4e, 0x42];            // "ARN" 'B'
-/** The backup marker's output: "ARN" 'B' || day (u32) || item tag - zero value, OP_RETURN, one direct push. */
-function backupMarkerOutput(slot, itemName) {
-  const payload = new Uint8Array(12); payload.set(BACKUP_MAGIC, 0); payload.set(dutyU32(slot), 4); payload.set(itemTag(itemName), 8);
-  const script = new Uint8Array(14); script[0] = OP_RETURN; script[1] = 12; script.set(payload, 2);
-  return { value: 0n, script };
-}
-/** Every duty and backup marker a transaction carries: [{ slot, tag hex, kind: 'D' | 'B' }]. */
-function dayMarkersOf(raw) {
-  let tx; try { tx = typeof raw === 'object' && raw.outputs ? raw : parseTransaction(raw); } catch { return []; }
-  return commitmentsOf(tx).filter((p) => p.length === 12 && p[0] === 0x41 && p[1] === 0x52 && p[2] === 0x4e && (p[3] === 0x44 || p[3] === 0x42))
-    .map((p) => ({ slot: new DataView(p.buffer, p.byteOffset).getUint32(4, false), tag: toHex(p.subarray(8, 12)), kind: p[3] === 0x42 ? 'B' : 'D' }));
-}
-/** Is a series publication a backup grid's: its transaction carries a backup marker. */
-const isBackupPublication = (raw) => dayMarkersOf(raw).some((m) => m.kind === 'B');
-/**
- * Is the day's backup due from the node at `rank` (0 = the day's duty node, which never posts it) now: rank 1 from DUTY_BACKUP_AFTER_MS into
- * the day, each next rank an hour later, up to `cap` - not once the day's backup marker is seen, never from the node that posted the primary.
- */
-function backupPostDue({ nowMs, slot, rank, posted, postedPrimary = false, cap = DUTY_BACKUP_RANK_CAP }) {
-  if (posted || postedPrimary || !Number.isInteger(rank) || rank < 1) return false;
-  return Number(nowMs) >= dayStartMs(slot) + DUTY_BACKUP_AFTER_MS + (Math.min(rank, cap) - 1) * DUTY_FALLBACK_MS && Number(nowMs) < dayStartMs(slot) + DUTY_POST_BY_MS;
-}
-/**
- * WHICH ROUNDS OF ONE WINDOW ARE PLAYED (the rule above), from what a seat sees of the rounds of one game, federation and start: `rows`
- * [{ id, backup: bool|null, drawn: bool, entries: n, unseated?: bool }] -> the Set of ids offered. A row whose role is not known yet (its
- * publication not read) counts as not a backup.
- *
- * A PRIMARY WHOSE ENTRY OPENED WITHOUT ITS SEATING CERTIFICATE IS NOT DRAWN FOR THIS RULE (kanban #1119, measured 2026-11-04 10:43Z: primary b3f22953
- * stood uncertified all window, backup 7ac5dbc0 was seated, and every seat answered the backup played: false). `unseated`: the round's entry has
- * opened on this seat's clock and this seat holds no certificate of both its roles - then the backup is played, unless the primary is certified after
- * all before the backup takes an entry.
- */
-function playedOfWindow(rows) {
-  const primaryDrawn = rows.some((r) => !r.backup && r.drawn && !r.unseated);
-  const backupTaken = rows.some((r) => r.backup && r.entries > 0);
-  const out = new Set();
-  for (const r of rows) if (r.backup ? !primaryDrawn || r.entries > 0 : !backupTaken || r.entries > 0) out.add(r.id);
-  return out;
-}
-
-// ONLY THE DUTY GRIDS' ROUNDS ARE ABSENCE PROOFS (multiplayer_p2p.md §5A.3 "Only the duty postings' rounds prove an absence", protocol
-// 22, kanban #727). A seating or heartbeat certificate proves a node absent only for a round of a DUTY posting of its day: the day's
-// primary grid, its backup grid or an emergency grid - a publication carrying the day marker ("ARN" 'D' or 'B', day, item tag) of one of
-// the protocol's duty items, posted by a node within the first DUTY_PROOF_RANKS of that day's duty order. Anyone can post a series, and
-// anyone can write a marker into an OP_RETURN; what nobody can do on demand is stand in the day's duty order - that is the chain
-// census's rank. A round of any other series (a table someone posted themselves, a test grid) proves nothing. The checker reads the
-// rank over the round's own census as its root commits it: every seat checks that root against its chain, the client against the root,
-// so every checker reads one list. (The duty node reads its own rank over the census at the day's anchor, duty-day.js orderOf; the two
-// differ by at most the bonds confirmed between the anchor and the series' census block. A posting at a rank the proof rule does not
-// take is played as before; its rounds prove nothing, which is all.)
-/** A proof round's creator is within the first 3 of its day's duty order: ranks 1-3 post the primary, 2-3 the backup, 1.. the emergency. */
-const DUTY_PROOF_RANKS = 3;
-/** The apps a day duty posts (duty-day.js DUTY_APPS): their items are `<app>-day`, their emergency grids' `<app>-day-emergency`. */
-const DUTY_PROOF_APPS = Object.freeze(['updown', 'rps', 'nextblock']);
-/** At most this many emergency grids of one day and app count (duty-guard.js DUTY_EMERGENCY_MAX posts at most 3). */
-const DUTY_EMERGENCY_CAP = 3;
-/** The duty items by their marker tag (hex): { app, item, emergency }. */
-const DUTY_PROOF_ITEMS = Object.freeze(Object.fromEntries(DUTY_PROOF_APPS.flatMap((app) => [
-  [toHex(itemTag(`${app}-day`)), Object.freeze({ app, item: `${app}-day`, emergency: false })],
-  [toHex(itemTag(`${app}-day-emergency`)), Object.freeze({ app, item: `${app}-day-emergency`, emergency: true })]])));
-/** The game names of the three apps' families (duty-guard.js DUTY_APP_NAMES): their further template shapes are `<app>-day-s<i>`. */
-const DUTY_PROOF_APP_NAMES = Object.freeze({ updown: 'btc-updown-15m', rps: 'rock-paper-scissors', nextblock: 'nextblock' });
-// EVERY LISTED FAMILY'S DAY ITEMS PROVE FROM PROTOCOL 40 (§25A.4, RULED 2026-11-29 on kanban #3970, comment 12041): "every day item that duty
-// posts for a LISTED family at the day's census ... is a duty-proof item, and its seatings and slots count for presence and for an absence claim
-// exactly as updown-day, rps-day and nextblock-day do today." The item names are the poster's (duty-poster.js templateFamilies): a family - a
-// game name under one developer key - posts `t-<name>-<dev 16 hex>-day` for its shape 0 and `...-day-s<i>` for its further shapes; a legacy
-// app's family keeps `<app>-day` (DUTY_PROOF_ITEMS) and posts `<app>-day-s<i>`; each with its `-emergency` item. A round's item is read against
-// ITS OWN game's family only (its manifest, gameIdOf = the contract's game id), so no family can mark another's rounds. Three bounds
-// (dutyRoundStands, presence.js): (a) the round's game is listed at the round's census (7 nodes, 34 %); (b) it counts only against a node that
-// census names as hosting the game; (c) the existing limits are counted over all items together. Below 40 nothing changes.
-/** A family's item base: `t-<name, lowercased, a-z0-9- only, 40 at most>-<the developer key's first 16 hex>`. */
-const familyItemBase = (name, devHex) => `t-${String(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)}-${String(devHex).toLowerCase().slice(0, 16)}`;
-/** Each plain day item of a family with `shapes` duty shapes (the poster's names; a legacy app's shape 0 is DUTY_PROOF_ITEMS'). */
-function familyDayItems({ name, devHex, shapes }) {
-  const app = Object.keys(DUTY_PROOF_APP_NAMES).find((a) => DUTY_PROOF_APP_NAMES[a] === name);
-  const base = familyItemBase(name, devHex), out = [];
-  for (let i = 0; i < Math.min(Number(shapes) || 0, 64); i++) {
-    if (app) { if (i) out.push(`${app}-day-s${i}`, `${base}-day-s${i}`); continue; }
-    out.push(i ? `${base}-day-s${i}` : `${base}-day`);
-  }
-  return out;
-}
-/**
- * A ROUND'S OWN FAMILY'S DUTY ITEMS by marker tag (hex) -> { app, item, emergency, family: true, primaryTag }, from its game's manifest `m`
- * (decoded: gameName, gameDevPubkey, duty). `app` is the plain item - one item's emergency grids answer to that item's primary alone. Empty
- * for a manifest with no duty template.
- */
-function familyDutyItemsOf(m) {
-  const out = new Map();
-  if (!m || typeof m.gameName !== 'string' || !(m.gameDevPubkey instanceof Uint8Array) || !Array.isArray(m.duty) || !m.duty.length) return out;
-  for (const item of familyDayItems({ name: m.gameName, devHex: toHex(m.gameDevPubkey), shapes: m.duty.length })) {
-    const primaryTag = toHex(itemTag(item));
-    if (DUTY_PROOF_ITEMS[primaryTag]) continue;
-    out.set(primaryTag, Object.freeze({ app: item, item, emergency: false, family: true, primaryTag }));
-    const e = `${item}-emergency`;
-    out.set(toHex(itemTag(e)), Object.freeze({ app: item, item: e, emergency: true, family: true, primaryTag }));
-  }
-  return out;
-}
-/**
- * THE DUTY MARKER A PUBLICATION CARRIES: the first "ARN" 'D' / 'B' marker of a duty item - { slot, tag, kind, app, item, emergency,
- * primaryTag, family? } - or null (no marker, or none of a duty item; a 'B' marker on an emergency item is none: a backup posts no emergency
- * grid). `family` (familyDutyItemsOf of the round's own game, protocol 40) adds that family's items to the three apps'.
- */
-const dutyMarkerOf = (raw, family = null) => dutyMarkerAmong(dayMarkersOf(raw), family);
-/** The same, over day markers already read (dayMarkersOf's). */
-function dutyMarkerAmong(marks, family = null) {
-  for (const m of marks || []) {
-    const it = DUTY_PROOF_ITEMS[m.tag] || (family instanceof Map ? family.get(m.tag) : null);
-    if (!it || (m.kind === 'B' && it.emergency)) continue;
-    return { ...m, app: it.app, item: it.item, emergency: it.emergency, primaryTag: it.primaryTag || toHex(itemTag(`${it.app}-day`)), ...(it.family ? { family: true } : {}) };
-  }
-  return null;
-}
-/** One day's postings are keyed by day, item and kind: one primary, one backup, DUTY_EMERGENCY_CAP emergency grids. */
-const dutyPostingKey = (m) => `${m.slot}:${m.tag}:${m.kind}`;
-/**
- * THE DAY'S POSTINGS AMONG MARKED TRANSACTIONS IN CHAIN ORDER (`marked`: [{ txid, marker }] by height, then by position in the block -
- * confirmed only): per day, item and kind the first confirmed transaction, and for an emergency item the first DUTY_EMERGENCY_CAP. The
- * duty rule reads "posted" the same way (the first confirmed publication is the one reimbursed; a duplicate is the duplicating node's
- * loss), so a node that posts a second primary of a day adds no proof round. Answers the Set of txids (hex) that count.
- */
-function dutyPostingsOf(marked) {
-  const taken = new Map();
-  const out = new Set();
-  for (const { txid, marker } of marked || []) {
-    if (!marker) continue;
-    const k = dutyPostingKey(marker), n = taken.get(k) || 0;
-    if (n >= (marker.emergency ? DUTY_EMERGENCY_CAP : 1)) continue;
-    taken.set(k, n + 1);
-    out.add(String(txid).toLowerCase());
-  }
-  return out;
-}
-/**
- * DOES THIS ROUND STAND AS A DUTY ROUND: `contract` names its creator and starts in the day the marker's slot posts (targetDay), and
- * the creator is within the first DUTY_PROOF_RANKS of the day's duty order over `orderEntries` (the entries of the round's census as its
- * root commits it: the order is drawn by bond, kanban #1325), `sw` the network's tag switch, `primaryConfirmed` whether the day's primary of the
- * marker's app is confirmed (read for an emergency marker; kanban #1348). { ok, rank, marker } or { ok: false, why }.
- */
-/** IS `m` THE DAY'S PRIMARY OF THE SAME APP AS THE EMERGENCY MARKER `of`: the same day (slot), the app's plain day item, kind 'D' (kanban #1348). */
-/** `m` may be a raw day marker (dayMarkersOf): it is the primary when it carries the plain item's tag (`of.primaryTag`) - kanban #3970. */
-const isPrimaryOf = (m, of) => !!m && !!of && m.kind === 'D' && !m.emergency && m.slot === of.slot
-  && (of.primaryTag ? m.tag === of.primaryTag : m.app === of.app);
-function dutyRoundStands({ contract, marker, orderEntries, sw = undefined, primaryConfirmed = null }) {
-  if (!marker) return { ok: false, why: 'its publication carries no duty marker: not a duty posting, so no proof' };
-  if (!contract || !(contract.creatorPubkey instanceof Uint8Array)) return { ok: false, why: 'it names no creator, so it is nobody\'s duty posting' };
-  if (!(contract.networkId instanceof Uint8Array) || typeof contract.startTimeMs !== 'bigint') return { ok: false, why: 'it names no network or no start' };
-  const day = targetDay(marker.slot);
-  const start = Number(contract.startTimeMs);
-  if (!(start >= day.startMs && start < day.endMs))
-    return { ok: false, why: `its publication is marked as day ${new Date(day.startMs).toISOString().slice(0, 10)}'s ${marker.item}, and the round starts on ${new Date(start).toISOString().slice(0, 10)}` };
-  const order = dutyDrawOrder({ networkId: contract.networkId, slot: marker.slot, entries: orderEntries, sw });
-  const creator = toHex(contract.creatorPubkey);
-  const rank = order.findIndex((k) => toHex(k) === creator);
-  if (rank < 0) return { ok: false, why: `its creator ${creator.slice(0, 16)} is not in the round's census, so not in its day's duty order` };
-  if (rank >= DUTY_PROOF_RANKS) return { ok: false, why: `its creator ${creator.slice(0, 16)} is rank ${rank + 1} of its day's duty order; a duty posting is by one of the first ${DUTY_PROOF_RANKS}` };
-  // A CONFLICTED PRIMARY'S CREATOR PROVES NOTHING BY ITS EMERGENCY GRIDS (§5A.3, RULED 2026-11-08 kanban #1348, chain-only): on a day with no confirmed
-  // primary of the item, the emergency grids of the day's rank-1 node count for no proofs - it could have killed its own primary with its own coins
-  // to run the day's proof rounds alone. Its rounds are still played; ranks 2 and 3's grids still count. `primaryConfirmed`: the checker's read of
-  // its chain (a seat) or of the primary's publication proven into its headers (the client); not known counts as none.
-  if (marker.emergency && rank === 0 && primaryConfirmed !== true)
-    return { ok: false, why: `its creator is rank 1 of its day's duty order and posted an emergency grid on a day with no confirmed ${marker.family ? marker.app : `${marker.app}-day`} primary: that grid proves nothing (§5A.3)` };
-  // FROM 40, ONLY A LISTED FAMILY'S ROUND, AND ONLY AGAINST ITS HOSTS (ruling 12041 on kanban #3970, bounds (a) and (b)): the round's game listed at
-  // the round's census (game-listing.js: 7 nodes, 34 %) - a game somebody hosts alone proves nothing - and `named` the census nodes hosting it
-  // (census.js eligibleFor's pool: a market every bonded node hosts names all): a node that does not host the game is never absent there.
-  // A family item below 40 is no duty item. The three apps' rounds below 40 stand exactly as before.
-  const v = Number(contract.protocolVersion);
-  if (marker.family && !(v >= TWO_ZERO_VERSION))
-    return { ok: false, why: `its publication is marked as ${marker.item}, a family's day item, and the round is protocol ${contract.protocolVersion}: below ${TWO_ZERO_VERSION} only the three apps' items prove` };
-  if (v >= TWO_ZERO_VERSION) {
-    const gameId = contract.gameId instanceof Uint8Array ? contract.gameId : null;
-    const l = gameId ? gameListing(orderEntries || [], gameId) : { listed: false, why: 'it names no game' };
-    if (l.listed !== true) return { ok: false, why: `its game is not listed at the round's census (${l.why}): a game not listed proves nothing` };
-    const all = !!(contract.event && contract.event.allBonded === true), gid = toHex(gameId);
-    const named = new Set((orderEntries || []).filter((e) => all || (Array.isArray(e.hostedGames) && e.hostedGames.some((g) => (g instanceof Uint8Array ? toHex(g) : String(g).toLowerCase()) === gid)))
-      .map((e) => (e.pubkey instanceof Uint8Array ? toHex(e.pubkey) : String(e.pubkey).toLowerCase())));
-    return { ok: true, rank: rank + 1, marker, named };
-  }
-  return { ok: true, rank: rank + 1, marker };
-}
-
-// ---- arena-protocol/src/creator.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A ROUND'S CREATOR (§6 `creator_pubkey` / `creator_signature`2026.0.3). A contract may name the x-only key of whoever
-// created it (contracts.js CREATOR_MARKER); the creator's BIP-340 signature over the round's id rides beside the contract, as the id
-// itself does - a signature cannot be inside the bytes it signs. "The creator gains no administrative power after publication - and
-// no influence over the committee either": the key says WHO published the round (whom a publication fee is paid back to),
-// and nothing else. A contract that names no creator needs no signature, and none is asked of it.
-//
-// No curve here: the verifier is the caller's (the seat's noble schnorr, the page's ARENA_CURVE), as for every signed record.
-
-
-
-
-/** What the creator signs: the round's id under its own tag. */
-const creatorMessage = (roundIdBytes) => taggedHash(TAG.roundCreator, roundIdBytes);
-
-/**
- * DOES THIS SIGNATURE STAND FOR THIS CONTRACT? `verify(sig, msg, xOnlyKey)` BIP-340. { ok, why }: a contract naming no creator
- * stands with none (and refuses one handed anyway - there is nobody it could be from); one naming a creator stands only with a
- * 64-byte signature by that key over its id.
- */
-function creatorSignatureStands(contract, signature, { verify }) {
-  const named = contract && contract.creatorPubkey instanceof Uint8Array;
-  if (!named) return signature ? { ok: false, why: 'that round names no creator, so no creator signature belongs to it' } : { ok: true, why: 'that round names no creator' };
-  if (!(signature instanceof Uint8Array) || signature.length !== 64) return { ok: false, why: 'that round names its creator, and comes without the creator\'s 64-byte signature over its id' };
-  let good = false;
-  try { good = !!verify(signature, creatorMessage(roundId(contract)), contract.creatorPubkey); } catch { good = false; }
-  return good ? { ok: true, why: 'signed by the creator the round names' } : { ok: false, why: 'that signature is not the named creator\'s over this round\'s id' };
-}
-
-/**
- * A SERIES THAT NAMES ITS CREATOR: one signature over the SERIES id stands for every round of it - a grid of
- * 10,800 rounds is published by one transaction and posted as one line, so it is signed once. The template's creator key is in
- * the series id (it is in the template's bytes), so the signature binds the creator to every round the series makes. `seriesIdOf`
- * is series.js seriesId (injected: series.js imports this package's contracts, as this file does). { ok, why } as above.
- */
-const seriesCreatorMessage = (seriesIdBytes) => taggedHash(TAG.seriesCreator, seriesIdBytes);
-function seriesCreatorStands(template, signature, { verify, seriesIdOf }) {
-  const named = template && template.creatorPubkey instanceof Uint8Array;
-  if (!named) return signature ? { ok: false, why: 'that series names no creator, so no creator signature belongs to it' } : { ok: true, why: 'that series names no creator' };
-  if (!(signature instanceof Uint8Array) || signature.length !== 64) return { ok: false, why: 'that series names its creator, and comes without the creator\'s 64-byte signature over its id' };
-  let good = false;
-  try { good = !!verify(signature, seriesCreatorMessage(seriesIdOf(template)), template.creatorPubkey); } catch { good = false; }
-  return good ? { ok: true, why: 'signed by the creator the series names' } : { ok: false, why: 'that signature is not the named creator\'s over this series\' id' };
-}
-
-// ---- arena-protocol/src/publication.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A ROUND EXISTS ONLY ONCE ITS HASH IS ON BITCOIN, BELOW ITS BEACON BLOCK.
-//
-// Section 5A.5 (v4.6.2, P1): "a Round Contract exists only once its hash is in
-// a Bitcoin block before the beacon block."
-//
-//     publication_txid   a transaction carrying
-//                        OP_RETURN "ARN" ROUND H(RoundContract)   (36 bytes)
-//                        confirmed at a height strictly below the beacon block
-//
-// THE HOLE IT CLOSES. 4.6.1 ordered a contract against its beacon by timestamp
-// receipts, which were free: a creator published a thousand candidate rounds,
-// waited for the beacon, and promoted the one whose committee was his. On chain
-// every candidate costs a transaction, and the ordering is objective - the
-// beacon block's hash did not exist when the publication confirmed.
-//
-// WHY THE TXID IS NOT IN THE CONTRACT although section 6 lists it: the
-// transaction carries H(RoundContract), which is the round id, so a contract
-// holding that transaction's id has no fixed point. It rides beside the
-// contract, as `round_id` and `creator_signature` do.
-//
-// THE KIND BYTE IS OURS. The spec writes `ROUND` and fixes no value for it; it
-// is 0x52, 'R', in keeping with the ASCII "ARN". A vote (27A.7.3) is "ARN" 'V'
-// (ballot.js, 2026-10-13), 77 bytes: the kind byte keeps them apart.
-
-
-
-const PUBLICATION_MAGIC = Uint8Array.from([0x41, 0x52, 0x4e]);   // "ARN"
-const PUBLICATION_KIND_ROUND = 0x52;                             // 'R'
-const PUBLICATION_BYTES = 36;
-
-const pubIs32 = (b) => b instanceof Uint8Array && b.length === 32;
-
-/** The 36 bytes a round's publication carries: "ARN", ROUND, round id. */
-function publicationPayload(roundIdBytes) {
-  if (!pubIs32(roundIdBytes)) throw new TypeError('a publication commits to a 32-byte round id');
-  const out = new Uint8Array(PUBLICATION_BYTES);
-  out.set(PUBLICATION_MAGIC, 0);
-  out[3] = PUBLICATION_KIND_ROUND;
-  out.set(roundIdBytes, 4);
-  return out;
-}
-
-/** The output a creator adds to publish a round: zero value, one direct push. */
-function publicationOutput(roundIdBytes) {
-  const payload = publicationPayload(roundIdBytes);
-  const script = new Uint8Array(2 + PUBLICATION_BYTES);
-  script[0] = OP_RETURN;
-  script[1] = PUBLICATION_BYTES;
-  script.set(payload, 2);
-  return { value: 0n, script };
-}
-
-/** Does this parsed transaction publish that round? */
-function publishesRound(tx, roundIdBytes) {
-  const want = publicationPayload(roundIdBytes);
-  return commitmentsOf(tx).some((p) => p.length === PUBLICATION_BYTES
-    && p.every((b, i) => b === want[i]));
-}
-
-/**
- * WHERE A ROUND WAS PUBLISHED, IN A CHAIN VIEW THIS NODE READ ITSELF.
- *
- * The same view the census is derived from - `{ firstHeight, blocks: [{
- * header, transactions }] }` - so the height is the chain's, and nobody has to
- * be believed about a txid. The LOWEST publication counts: a creator who
- * publishes the same round twice gained nothing by the second.
- */
-function findPublication(view, roundIdBytes) {
-  if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return null;
-  for (let i = 0; i < view.blocks.length; i++) {
-    for (const raw of view.blocks[i].transactions || []) {
-      let tx;
-      try { tx = parseTransaction(raw); } catch { continue; }
-      if (publishesRound(tx, roundIdBytes)) return { tx, height: view.firstHeight + i };
-    }
-  }
-  return null;
-}
-
-/** The time in a block header, in ms: four little-endian bytes at offset 68. */
-function headerTimeMs(header) {
-  const h = typeof header === 'string' ? Uint8Array.from(header.match(/../g).map((x) => parseInt(x, 16))) : header;
-  return BigInt(new DataView(h.buffer, h.byteOffset, h.byteLength).getUint32(68, true)) * 1000n;
-}
-
-/**
- * THE LEAD OF A PUBLICATION (kanban #1015, 5A.5: "committee_time >= published_at + min_publication_lead", reference 5 minutes). published_at is the time in the header of the
- * block that holds the publication, so every node reads the same number. A round whose committee forms sooner gave nobody the time to see it coming. Regtest mines on demand
- * and is not held to it, and a free round is not published at all, so the roster does not ask.
- */
-function publicationLeadHolds({ committeeTimeMs, publishedAtMs, network = null, leadMs = MIN_PUBLICATION_LEAD_MS }) {
-  if (network === 'regtest') return { ok: true };
-  if (typeof committeeTimeMs !== 'bigint' || typeof publishedAtMs !== 'bigint') return { ok: false, why: 'that round\'s publication has no time to measure its lead from' };
-  if (committeeTimeMs < publishedAtMs + leadMs)
-    return { ok: false, why: `that round's committee forms at ${committeeTimeMs}, ${committeeTimeMs - publishedAtMs} ms after its publication at ${publishedAtMs}, where this protocol asks for ${leadMs}` };
-  return { ok: true };
-}
-
-/**
- * IS THIS ROUND PUBLISHED, AND BEFORE ITS BEACON?
- *
- * The heights are the caller's own chain's - where the transaction confirmed
- * and which block the beacon rule named - never a number the creator wrote.
- * Missing either is a refusal: "I do not know when it confirmed" and "it
- * confirmed in time" must never be the same answer. So is an equal height,
- * because a publication in the beacon block itself was made knowing nothing of
- * that block's hash only if the miner says so.
- */
-function publicationIsBeforeBeacon({ roundId, tx, txHeight, beaconHeight } = {}) {
-  if (!pubIs32(roundId)) return { ok: false, why: 'that publication names no 32-byte round id' };
-  if (!tx || !Array.isArray(tx.outputs)) return { ok: false, why: 'there is no publication transaction to read' };
-  if (!publishesRound(tx, roundId))
-    return { ok: false, why: 'that transaction does not carry OP_RETURN "ARN" ROUND and this round\'s id' };
-  if (!Number.isInteger(txHeight) || txHeight < 0)
-    return { ok: false, why: 'that publication names no height, so nothing says it came before the beacon' };
-  if (!Number.isInteger(beaconHeight) || beaconHeight < 0)
-    return { ok: false, why: 'there is no beacon height to measure the publication against' };
-  if (txHeight >= beaconHeight)
-    return {
-      ok: false,
-      why: `that round was published at height ${txHeight}, at or after its beacon block `
-        + `${beaconHeight} - its creator could have seen the beacon first`,
-    };
-  return { ok: true, txHeight, beaconHeight };
-}
-
-// ---- arena-protocol/src/series.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A ROUND SERIES: ONE PUBLICATION, A NEW ROUND EVERY 90 s, WRITTEN 72 h AHEAD (multiplayer_p2p.md §5A.5 "Round series";
-// 2026-09-28, 18738972 and HORIZON72-1131 / NODE72-1131).
-//
-// The unit anchored on chain is a SERIES: its template - every field of a Round Contract, its committee_time and its
-// start - is hashed once, and `OP_RETURN "ARN" SERIES series_id` publishes it. Round `i` of it is derived, never
-// authored: the template with start_time = series_start + i * 90 s and its entry closing at that start (every run of a
-// round starts together). Nothing per round is chosen after the beacon, so a series grinds no better than one round.
-//
-// THE TIMES ARE THE SPEC'S, counted back from the series' start:
-//
-//     committee_time(k)  = series_start(k) - committee lead   (mainnet 72 h, testnet4 24 h)
-//     census_height(k)   = the highest block whose MTP <= series_start(k) - census lead   (mainnet 72 h, testnet4 36 h)
-//     series_lead_min    = mainnet 72 h, testnet4 24 h: a node refuses a series whose start is less than that after
-//                          its committee_time; the writer still lays 72 h of rounds ahead on every network
-//
-// A ROUND OF A SERIES CARRIES ITS SERIES ID AND ITS INDEX, and its id is round_id(i) = H(series_id || i)
-// (ALL-BUT-MIN-1727, 2026-09-29 17:27; contracts.js). A node holds such a round only when its contract is
-// exactly the one the series derives - index inside 0 .. round_count - 1, entry window the derived one
-// (seriesRoundCheck) - and refuses entries, locks and settlements for any other.
-
-
-
-
-
-
-
-
-
-
-// THE GRID ITSELF LIVES IN constants.js (the manifest reads it there, so a client bundle carrying manifests
-// does not carry the series code); every series reader takes it from here as before.
-
-// LATE JOIN (2026-10-03: "Joining an existing round is possible with 45 seconds in"): a series may close each round's
-// entry LATE_JOIN_MS after its start instead of at it. The template's own entry_close - start is the series' late join
-// (0 or LATE_JOIN_MS), and every round derives the same: it is in the template's bytes, so in the series id.
-const LATE_JOIN_MS = 45000n;
-// The last entry of a late-join round is contracts.js LATE_JOIN_LAST_ENTRY_MS.
-
-const lateJoinOf = (template) => {
-  const late = template.entryCloseMs - template.startTimeMs;
-  return late === 0n || late === LATE_JOIN_MS ? late : null;
-};
-const SERIES_MAX_MS = 86400000n;                     // a series lasts at most 24 h
-
-// A GRID SERIES (2026-10-12: "Pick S ... Publish the grid as a short series, the format the spec
-// already has: one ARN S series_id output per table, two per grid"): an on-demand head-to-head grid - Rock Paper Scissors'
-// 2 tables of 8 s rounds - published as one series per table instead of one OP_RETURN per round (450 outputs, ~21,000 sat
-// at 1 sat/vB). Its own rule, in the owner's words: "lead of at least 45 minutes, as path B already uses; any start time; at
-// most 30 minutes of rounds; its own entry window". Still published on demand, about 1 h ahead: a series only in how it
-// is written on chain. Nothing per round is chosen after the beacon - every round is derived from the template.
-// 24 HOURS OF ROUNDS (2026-10-12 ~09:55Z: "Make sure each grid has 24 hours of gameplay, and cost as less as possible
-// on chain"): a grid runs at most a day - 10,800 slots of 8 s per table - published once a day for ~20 sat at 0.1 sat/vB;
-// the 30 minutes ruled at ~06:20Z gave way to it.
-// A template is one by `seriesGrid: true`, its period (`seriesPeriodMs`) and count (`seriesCount`) named; all three are
-// in its series id (H(template || period || count || 'G')), so a grid's id is never a day series' or a tail's.
-const GRID_SERIES_MAX_MS = SERIES_MAX_MS;            // 24 h
-const GRID_SERIES_LEAD_MIN_MS = 45n * 60000n;
-const GRID_ID_MARK = 0x47;                                  // 'G'
-const isGridSeries = (template) => !!template && template.seriesGrid === true;
-// A GRID'S ENTRY WINDOW IS ITS OWN: entry_close - start, as the template names it, for every round of it
-const gridLateOf = (template) => template.entryCloseMs - template.startTimeMs;
-const ROUNDS_PER_SERIES = Number(SERIES_MAX_MS / ROUND_PERIOD_MS);   // 960
-
-// A SERIES RUNS ON ITS GAME'S OWN round_period (§0A.7b.4 "Market rounds on their own 15 min period
-// instead of the 90 s grid"): a template may carry `seriesPeriodMs` - the node sets it from the game's manifest
-// (series-writer.js) - and every function here reads the period, and the day's round count, off the template. A template
-// without one is on the 90 s grid, as every series before this: its id, rounds and count are unchanged.
-const periodOf = (template, periodMs) => (periodMs !== undefined && periodMs !== null ? BigInt(periodMs)
-  : (template && template.seriesPeriodMs !== undefined && template.seriesPeriodMs !== null ? BigInt(template.seriesPeriodMs) : ROUND_PERIOD_MS));
-/** A day's rounds on a period: 960 on 90 s, 96 on 15 min. */
-const roundsPerSeries = (periodMs = ROUND_PERIOD_MS) => Number(SERIES_MAX_MS / BigInt(periodMs));
-const HOUR = 3600000n;
-// THE WRITER'S HORIZON IS 72 h ON EVERY NETWORK (TN24-1405): the schedule is laid 72 h ahead whatever the clock below.
-const SERIES_WRITE_AHEAD_MS = 72n * HOUR;
-
-/**
- * THE SERIES CLOCK, PER NETWORK. Mainnet (CENSUS3D-1401): census cut, committee_time and lead are one 72 h.
- * Testnet4 (TN24-1405, and the owner 14:1x: "Take the 36 h census lead"): committee_time 24 h before the start and a
- * 24 h lead, so a round can be tested the next day - and the census 36 h before the start, because a census cut at the
- * committee_time puts the beacon (the first block past committee_time) one block after the census block, below any
- * publication that names that census: measured on census 154206, committee_time 1 s after its median and block 154207
- * already past it. The 12 h between census and committee_time is the publication window.
- */
-const SERIES_CLOCKS = Object.freeze({
-  mainnet: Object.freeze({ censusLeadMs: 72n * HOUR, committeeLeadMs: 72n * HOUR, leadMinMs: 72n * HOUR }),
-  testnet4: Object.freeze({ censusLeadMs: 36n * HOUR, committeeLeadMs: 24n * HOUR, leadMinMs: 24n * HOUR }),
-});
-const seriesSameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
-/** The clock a contract's network runs: testnet4's for its network id, mainnet's for every other. */
-const seriesClockFor = (networkId) => (seriesSameBytes(networkId, NETWORK_ID_TESTNET4) || isOldTestnet4Id(networkId)
-  ? SERIES_CLOCKS.testnet4 : SERIES_CLOCKS.mainnet);
-// the mainnet figures under their old names, for callers that name no network
-const SERIES_LEAD_MIN_MS = SERIES_CLOCKS.mainnet.leadMinMs;
-const SERIES_COMMITTEE_LEAD_MS = SERIES_CLOCKS.mainnet.committeeLeadMs;
-const SERIES_CENSUS_LEAD_MS = SERIES_CLOCKS.mainnet.censusLeadMs;
-const PUBLICATION_KIND_SERIES = 0x53;                // 'S', beside ROUND's 'R'
-
-const u64 = (v) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(v)); return b; };
-const u32 = (v) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v); return b; };
-
-/** When series 0 starts on the network a contract names: its genesis parameter (ALL-BUT-MIN-1727). */
-function genesisSeriesStart(networkId) {
-  const network = networkOf(networkId);
-  if (!network) throw new Error('that contract names a network this build has no genesis for, so no series start');
-  return genesisFor(network).genesisSeriesStartMs;
-}
-
-/** series_start(k) = genesis_series_start + k * series_max. */
-function seriesStartOf(networkId, k) {
-  if (!Number.isInteger(k) || k < 0) throw new Error('a series is numbered 0, 1, 2 ...');
-  return genesisSeriesStart(networkId) + BigInt(k) * SERIES_MAX_MS;
-}
-
-/** The first series whose start is at or after `ms` on that network. */
-function seriesIndexAt(networkId, ms) {
-  const g = genesisSeriesStart(networkId);
-  const at = BigInt(ms);
-  return at <= g ? 0 : Number((at - g + SERIES_MAX_MS - 1n) / SERIES_MAX_MS);
-}
-
-/**
- * SERIES k's TEMPLATE from any Round Contract of its committee: its start the network's genesis_series_start + k * 24 h
- * (a series does not name its own start), committee_time its network's lead before it, entry closing at it.
- */
-function seriesTemplate(contract, k) {
-  const start = seriesStartOf(contract.networkId, k);
-  const clock = seriesClockFor(contract.networkId);
-  return { ...contract, committeeTimeMs: start - clock.committeeLeadMs, startTimeMs: start, entryCloseMs: start };
-}
-
-/** HORIZON72-1131: a series whose start is less than 72 h after its committee_time is refused - listed, opened, entered never. */
-function seriesLeadIsValid(template) {
-  if (!template || typeof template.startTimeMs !== 'bigint' || typeof template.committeeTimeMs !== 'bigint')
-    return { ok: false, why: 'a series names its committee time and its start' };
-  const lead = template.startTimeMs - template.committeeTimeMs;
-  if (isGridSeries(template)) return gridIsValid(template, lead);
-  // A TAIL (the 82/90 fork, 2026-10-01: "the partial-day tail"): fewer rounds than a day's, starting on the 90 s grid
-  // inside its day and running to that day's end, on testnet4 only, with a committee lead of at least 12 h.
-  if (Number.isInteger(template.seriesCount) && template.seriesCount !== roundsPerSeries(periodOf(template))) return tailIsValid(template, lead);
-  const min = seriesClockFor(template.networkId).leadMinMs;
-  if (lead < min)
-    return { ok: false, why: `that series starts ${lead} ms after its committee time, and a round must exist ${min} ms (${min / HOUR} h) before its first entry` };
-  if (lateJoinOf(template) === null)
-    return { ok: false, why: `a series round's entry closes at its start or ${LATE_JOIN_MS} ms after it (late join)` };
-  // PICK B (old-series.js): series 3cfbe516 of testnet4's old id predates genesis_series_start - no grid to be on
-  if (isOldTestnet4Id(template.networkId) && isOldTestnet4Series(seriesId(template))) return { ok: true, leadMs: lead, oldSeries: true };
-  // ON THE GENESIS GRID (ALL-BUT-MIN-1727): a series starts at genesis_series_start + k * 24 h, never where it names
-  let g;
-  try { g = genesisSeriesStart(template.networkId); } catch (e) { return { ok: false, why: e.message }; }
-  if (template.startTimeMs < g || (template.startTimeMs - g) % SERIES_MAX_MS !== 0n)
-    return { ok: false, why: `that series starts at ${template.startTimeMs}, and a series starts at genesis_series_start ${g} + k * ${SERIES_MAX_MS} ms` };
-  return { ok: true, leadMs: lead };
-}
-
-function gridIsValid(template, lead) {
-  const period = template.seriesPeriodMs, count = template.seriesCount;
-  if (typeof period !== 'bigint' || period <= 0n) return { ok: false, why: 'a grid series names its period' };
-  if (!Number.isInteger(count) || count < 1) return { ok: false, why: 'a grid series names its round count' };
-  if (BigInt(count) * period > GRID_SERIES_MAX_MS)
-    return { ok: false, why: `a grid series of ${count} rounds every ${period} ms runs ${BigInt(count) * period} ms, and a grid runs at most ${GRID_SERIES_MAX_MS} ms (24 h)` };
-  if (lead < GRID_SERIES_LEAD_MIN_MS)
-    return { ok: false, why: `that grid starts ${lead} ms after its committee time, and a grid needs ${GRID_SERIES_LEAD_MIN_MS} ms (45 min)` };
-  if (typeof template.entryCloseMs !== 'bigint' || gridLateOf(template) < 0n)
-    return { ok: false, why: 'a grid round\'s entry closes at or after its start' };
-  return { ok: true, leadMs: lead, grid: true };
-}
-
-function tailIsValid(template, lead) {
-  if (seriesClockFor(template.networkId) !== SERIES_CLOCKS.testnet4) return { ok: false, why: 'a tail series is testnet4\'s only: the mainnet clock is one 72 h' };
-  if (lateJoinOf(template) === null) return { ok: false, why: `a series round's entry closes at its start or ${LATE_JOIN_MS} ms after it (late join)` };
-  let g;
-  try { g = genesisSeriesStart(template.networkId); } catch (e) { return { ok: false, why: e.message }; }
-  const into = template.startTimeMs - g;
-  if (template.startTimeMs < g || into % ROUND_PERIOD_MS !== 0n) return { ok: false, why: `a tail starts on the 90 s grid from genesis_series_start ${g}` };
-  const index = Number((into % SERIES_MAX_MS) / ROUND_PERIOD_MS);
-  if (index === 0 || template.seriesCount !== ROUNDS_PER_SERIES - index)
-    return { ok: false, why: `a tail from round ${index} of its day runs ${ROUNDS_PER_SERIES - index} rounds, to the day's end - not ${template.seriesCount}` };
-  if (lead < TAIL_COMMITTEE_LEAD_MIN_MS)
-    return { ok: false, why: `that tail starts ${lead} ms after its committee time, and a tail needs ${TAIL_COMMITTEE_LEAD_MIN_MS} ms (12 h)` };
-  return { ok: true, leadMs: lead, tail: true, fromIndex: index };
-}
-
-/** A contract without its series fields: what a series' template is. */
-const withoutSeries = (c) => { const { seriesId: _s, roundIndex: _i, seriesCount: _n, seriesCutFrom: _c, seriesPeriodMs: _p, seriesGrid: _g, ...rest } = c; void _s; void _i; void _n; void _c; void _p; void _g; return rest; };
-
-/**
- * A HELD SERIES' ROUND COUNT AND CUT (the 82/90 tail, 2026-10-01): a template may carry `seriesCount` - a tail's
- * rounds, fewer than a day's 960 - and `seriesCutFrom` - the index from which a held series is replaced by a tail. Neither
- * is in the template's bytes; the count is in its series id (H(template || period || count)), the cut is the node's.
- */
-const countOf = (template, count) => (count !== undefined ? count
-  : (template && Number.isInteger(template.seriesCount) ? template.seriesCount : roundsPerSeries(periodOf(template))));
-const TAIL_COMMITTEE_LEAD_MIN_MS = 12n * HOUR;
-
-// ONE TEMPLATE'S ID IS WORKED OUT ONCE PER PERIOD AND COUNT (measured on seat 3's start 2026-10-18:
-// seriesRoundCheck - every door that touches a round asks it - encoded and hashed every held template again on every ask,
-// 4.5 % of the main thread's first minute). Kept per template object: a series file read again makes new objects; nothing
-// changes a template after it is read.
-const idsOf = new WeakMap();   // template -> Map(`${periodMs}|${count}` -> id)
-
-/** series_id = H(template || round_period || round_count), tagged; a grid's with 'G' after its count. */
-function seriesId(template, { periodMs, count } = {}) {
-  periodMs = periodOf(template, periodMs);
-  count = countOf(template, count);
-  const memo = template && typeof template === 'object' ? (idsOf.get(template) || (idsOf.set(template, new Map()), idsOf.get(template))) : null;
-  const key = `${periodMs}|${count}`;
-  if (memo && memo.has(key)) return memo.get(key);
-  const id = seriesIdOf(template, periodMs, count);
-  if (memo) memo.set(key, id);
-  return id;
-}
-function seriesIdOf(template, periodMs, count) {
-  // a v2 template's `nodes` is no part of its id (2026.0.2): its rounds' seats are drawn after it
-  const body = encodeRoundContract(idBodyOf(withoutSeries(template)));
-  const bytes = new Uint8Array(body.length + 12 + (isGridSeries(template) ? 1 : 0));
-  bytes.set(body, 0);
-  bytes.set(u64(periodMs), body.length);
-  bytes.set(u32(count), body.length + 8);
-  if (isGridSeries(template)) bytes[body.length + 12] = GRID_ID_MARK;
-  return taggedHash('ARENA/v1/Series', bytes);
-}
-
-/** Round `i` of the series, derived: start = series_start + i * 90 s, entry closing at that start. */
-function seriesRound(template, i, { periodMs, count } = {}) {
-  periodMs = periodOf(template, periodMs);
-  count = countOf(template, count);
-  if (!Number.isInteger(i) || i < 0 || i >= count) throw new Error(`round ${i} is outside the series' 0 .. ${count - 1}`);
-  const start = template.startTimeMs + BigInt(i) * BigInt(periodMs);
-  const late = isGridSeries(template) ? gridLateOf(template)
-    : template.entryCloseMs !== undefined && lateJoinOf(template) !== null ? lateJoinOf(template) : 0n;
-  return { ...withoutSeries(template), startTimeMs: start, entryCloseMs: start + late,
-    seriesId: seriesId(template, { periodMs, count }), roundIndex: i };
-}
-
-/**
- * IS THIS THE ROUND A SERIES THIS NODE HOLDS DERIVES? A contract naming no series is not a series round ({ ok, series:
- * false }). One naming a series must name one of `templates` (the series this node holds), an index inside
- * 0 .. round_count - 1, and be byte for byte `seriesRound(template, i)` - its entry window the derived one.
- */
-/**
- * A SERIES' RUN FITS ITS 90 s SLOT (the 82/90 hard fork, 2026-10-01; multiplayer_p2p.md "Timing": "a run lasts at
- * most 82 seconds ... run ends <= start_time(i+1) - 8 s"): the run its rounds name (blockTicks, at the core's tick rate)
- * ends at least 8 s before the next round starts. Asked of a series on a core that takes its rounds' run length; a core
- * held to one length (the truck before the fork, 180 s) is that core's own and was posted before the rule.
- */
-const SERIES_RESULT_CARD_MS = 8000n;
-function seriesRunFits(template, { periodMs } = {}) {
-  periodMs = periodOf(template, periodMs);
-  let runMs;
-  try { runMs = msForTicks(template.blockTicks).ms; } catch (e) { return { ok: false, why: `the series names no run length: ${e.message}` }; }
-  const most = BigInt(periodMs) - SERIES_RESULT_CARD_MS;
-  if (BigInt(runMs) > most)
-    return { ok: false, why: `a run of ${template.blockTicks} ticks is ${runMs} ms, and a round of a ${periodMs} ms series runs at most ${most} ms (its next start less ${SERIES_RESULT_CARD_MS} ms)` };
-  return { ok: true, runMs: BigInt(runMs) };
-}
-
-function seriesRoundCheck(contract, templates, { periodMs, count: given } = {}) {
-  if (!contract || contract.seriesId === undefined || contract.seriesId === null) return { ok: true, series: false };
-  const t = (templates || []).find((x) => seriesSameBytes(seriesId(x, { periodMs, count: given }), contract.seriesId));
-  const count = t ? countOf(t, given) : ROUNDS_PER_SERIES;
-  const hex = Array.from(contract.seriesId.subarray(0, 8), (b) => b.toString(16).padStart(2, '0')).join('');
-  if (!t) return { ok: false, series: true, why: `that round names series ${hex}, and this node holds no such series` };
-  if (!Number.isInteger(contract.roundIndex) || contract.roundIndex < 0 || contract.roundIndex >= count)
-    return { ok: false, series: true, why: `round ${contract.roundIndex} is outside series ${hex}'s 0 .. ${count - 1}` };
-  // REPLACED FROM ITS CUT (the 82/90 tail): a held series cut at index C takes no round from C on - a tail carries them.
-  if (Number.isInteger(t.seriesCutFrom) && contract.roundIndex >= t.seriesCutFrom)
-    return { ok: false, series: true, why: `round ${contract.roundIndex} of series ${hex} is replaced from index ${t.seriesCutFrom} by its 82 s tail: not announced, entered, locked or settled` };
-  const derived = seriesRound(t, contract.roundIndex, { periodMs: periodOf(t, periodMs), count });
-  if (contract.startTimeMs !== derived.startTimeMs || contract.entryCloseMs !== derived.entryCloseMs
-    || contract.committeeTimeMs !== derived.committeeTimeMs)
-    return { ok: false, series: true, why: `round ${contract.roundIndex} of series ${hex} opens and closes its entry at `
-      + `${derived.committeeTimeMs}..${derived.entryCloseMs}, and that contract names ${contract.committeeTimeMs}..${contract.entryCloseMs}` };
-  // A v2 ROUND'S `nodes` IS ITS SEATS' OWN ANSWER (2026.0.2): compared without it
-  if (!seriesSameBytes(encodeRoundContract(idBodyOf(contract)), encodeRoundContract(idBodyOf(derived))))
-    return { ok: false, series: true, why: `that contract is not round ${contract.roundIndex} of series ${hex} as the series derives it` };
-  return { ok: true, series: true, index: contract.roundIndex, template: t };
-}
-
-/** The indices of the series' rounds whose start lies in [fromMs, toMs]. */
-function seriesRoundsWithin(template, fromMs, toMs, { periodMs, count } = {}) {
-  periodMs = periodOf(template, periodMs);
-  count = countOf(template, count);
-  const p = BigInt(periodMs), s = template.startTimeMs, from = BigInt(fromMs), to = BigInt(toMs);
-  if (to < s) return [];
-  const first = from <= s ? 0n : (from - s + p - 1n) / p;
-  const last = (to - s) / p;
-  const out = [];
-  for (let i = first; i <= last && i < BigInt(count); i++) out.push(Number(i));
-  return out;
-}
-
-/** The 36 bytes a series' publication carries: "ARN", SERIES, series id. */
-function seriesPublicationPayload(seriesIdBytes) {
-  if (!(seriesIdBytes instanceof Uint8Array) || seriesIdBytes.length !== 32) throw new TypeError('a series publication commits to a 32-byte series id');
-  const out = new Uint8Array(PUBLICATION_BYTES);
-  out.set(PUBLICATION_MAGIC, 0);
-  out[3] = PUBLICATION_KIND_SERIES;
-  out.set(seriesIdBytes, 4);
-  return out;
-}
-
-/**
- * WHERE A SERIES WAS PUBLISHED, IN A CHAIN VIEW THIS NODE READ ITSELF: the lowest block carrying its series payload - a
- * series round has no publication of its own, the series' is its (§5A.5 for a series). Null when the view holds none.
- */
-function findSeriesPublication(view, seriesIdBytes) {
-  if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return null;
-  const want = seriesPublicationPayload(seriesIdBytes);
-  for (let i = 0; i < view.blocks.length; i++) {
-    for (const raw of view.blocks[i].transactions || []) {
-      let tx;
-      try { tx = parseTransaction(raw); } catch { continue; }
-      if (commitmentsOf(tx).some((p) => p.length === want.length && p.every((b, j) => b === want[j]))) return { tx, height: view.firstHeight + i };
-    }
-  }
-  return null;
-}
-
-/** The output that publishes a series: zero value, one direct push. */
-function seriesPublicationOutput(seriesIdBytes) {
-  const payload = seriesPublicationPayload(seriesIdBytes);
-  const script = new Uint8Array(2 + PUBLICATION_BYTES);
-  script[0] = OP_RETURN;
-  script[1] = PUBLICATION_BYTES;
-  script.set(payload, 2);
-  return { value: 0n, script };
-}
-
-// ---- arena-protocol/src/client-committee.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE CLIENT BUILDS THE COMMITTEE ITSELF (spec 5A.6: "a client MUST NOT take a census, a committee or an
-// endpoint on the word of any API"). Until this the page asked every node GET /committee and took the set when they
-// agreed - so a set of colluding seats could name any committee and be dealt a player's stake.
-//
-// Here the client derives it from what it checks itself:
-//   HEADERS   the chain it agreed from independent providers (directory.js agreedChain), from a compiled-in anchor;
-//   CENSUS    every entry of the round's census as EVIDENCE a seat hands over (GET /census): its bond transaction proven
-//             into one of those headers, the advertisement it commits to, the output rebuilt as the bond from the
-//             network's arbitration set and a curve, its maturity, its floor - and, for a carried bond, its
-//             re-affirmation and update, proved and signed by the bond's key. The verified set must hash to the round's
-//             own census_root (censusRootOf, the seat's own function): an entry left out, added or altered is another
-//             root, and the round is refused. Spentness at census_height is in that root.
-//   BEACON    the first block whose median time is past committee_time, deep enough - off the same headers
-//             (beaconFromChain), its hash the randomness (committeeSeedFromBeacon);
-//   SORTITION selectCommittee over the verified entries, the function a seat's Roster.committeeFor runs.
-// This package carries no curve and no signature scheme: `bond` brings the curve operations, `verify` BIP-340.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-const sameCC = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
-const bytesOfCC = (v) => (v instanceof Uint8Array ? v : typeof v === 'string' ? fromHex(v) : null);
-// A BRANCH IS A LIST OR THE PROOF DOES NOT READ (kanban #2160, #2228, #2301): `(p.branch || []).map` threw a TypeError for a string branch
-const proofOf = (p) => {
-  if (!p) return null;
-  if (p.branch !== undefined && p.branch !== null && !Array.isArray(p.branch)) throw new Error('its branch is not a list');
-  return { transaction: bytesOfCC(p.transaction), branch: (p.branch || []).map(bytesOfCC), position: p.position | 0 };
-};
-
-// THE HEADERS BY THEIR MERKLE ROOT, once per header set: a proof's root is computed once and looked up, instead of
-// re-deriving it against each of ~2,000 headers (measured on testnet4: 280 ms an entry, 2 s a census, before this)
-const ROOTS = new WeakMap();
-function rootsOf(headers) {
-  let m = ROOTS.get(headers);
-  if (!m) { m = new Map(); headers.forEach((h, i) => m.set(toHex(h.subarray(36, 68)), i)); ROOTS.set(headers, m); }
-  return m;
-}
-
-/** The height of the agreed header that proves `txid` with this branch, or null. */
-function provenAt(headers, firstHeight, txid, proof) {
-  let root;
-  try { root = merkleRootFromProof(txid, proof.branch, proof.position); } catch { return null; }
-  const i = rootsOf(headers).get(toHex(root));
-  return i === undefined || !provesTransaction(headers[i], txid, proof.branch, proof.position) ? null : firstHeight + i;
-}
-
-/** The Arena advertisement a bond transaction commits to, with its signature. */
-function committedSigned(tx) {
-  const commitments = commitmentsOf(tx).filter((c) => c.length === 32);
-  for (const item of witnessRunsOf(tx)) {
-    try {
-      const { body, signature } = splitSignedAdvert(item);
-      const advert = decodeAdvert(body);
-      const id = advertId(advert);
-      if (commitments.some((c) => sameCC(c, id))) return { advert, signature, id };
-    } catch { /* not a signed body */ }
-  }
-  return null;
-}
-
-/**
- * ONE CENSUS ENTRY FROM ITS EVIDENCE, as RESOLVE and the update/re-affirmation steps of deriveCensus make it - or why not.
- * `item` is { transaction, branch, position, update?, reaffirm?, presig? } (hex or bytes), each proved into `headers`.
- */
-// EVIDENCE THAT DOES NOT READ IS A REFUSED ENTRY, NEVER A THROW (kanban #2160, #2228, #2301): one seat's entry with odd-length hex or a branch
-// that is not a list threw out of censusFromEvidence and clientCommittee, so the client never asked the honest seats and named nobody
-function entryFromEvidence(item, opts) {
-  try { return readEntryFromEvidence(item, opts); }
-  catch (e) { return { ok: false, why: `the evidence does not read: ${e && e.message ? e.message : String(e)}` }; }
-}
-function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, verify }) {
-  const network = networkOf(contract.networkId);
-  if (!network) return { ok: false, why: 'that round names a network this client has no genesis for' };
-  const b = proofOf(item);
-  if (!b || !b.transaction) return { ok: false, why: 'no bond transaction' };
-  let tx; try { tx = parseTransaction(b.transaction); } catch (e) { return { ok: false, why: `the bond is not a transaction: ${e.message}` }; }
-  const height = provenAt(headers, firstHeight, tx.txid, b);
-  if (height === null) return { ok: false, why: `bond ${toHex([...tx.txid].reverse()).slice(0, 16)} is not in any block of the agreed headers` };
-  const sig = (s, m, k) => { try { return verify(s, m, k) === true; } catch { return false; } };
-
-  let advert, id, ancestor = false, vout, bondSats, ownSignature = null;
-  const r = proofOf(item.reaffirm);
-  if (r && r.transaction) {
-    // A CARRIED BOND (spec 0A.9): its ancestor body, its re-affirmation and its update, proved and signed by the bond's key
-    // the three headers its proofs name, found by root - acceptAncestorEndpoint proves each into the chain it is handed
-    const named = [height, (() => { try { return provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r); } catch { return null; } })(),
-      (() => { const u0 = proofOf(item.update); try { return u0 && u0.transaction ? provenAt(headers, firstHeight, parseTransaction(u0.transaction).txid, u0) : null; } catch { return null; } })()]
-      .filter((h) => h !== null).map((h) => headers[h - firstHeight]);
-    const carried = acceptAncestorEndpoint({ chain: named, transaction: b.transaction, branch: b.branch, position: b.position,
-      update: proofOf(item.update), reaffirm: r });
-    if (!carried.ok) return { ok: false, why: carried.why };
-    // the re-affirmation's signature, as the seat's census checks it (reaffirmedBonds); the update's below
-    for (const c of carried.checks.filter((x) => /re-affirmation/.test(x.what)))
-      if (!sig(c.signature, c.message, c.key)) return { ok: false, why: `${c.what} is not signed by the bond's key` };
-    const rHeight = provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r);
-    if (rHeight === null || rHeight < height || rHeight > contract.censusHeight)
-      return { ok: false, why: 'its re-affirmation is not between the bond and the census height' };
-    ancestor = true; vout = carried.bondVout;
-    // the bond's own body, for its key and the resolve filters (the ancestor's layout)
-    let body = null;
-    for (const w of witnessRunsOf(tx)) { try { body = decodeAncestorAdvert(splitSignedAdvert(w).body); if (body.nodePubkey && sameCC(body.nodePubkey, carried.nodePubkey)) break; body = null; } catch { body = null; } }
-    if (!body) return { ok: false, why: 'the carried bond\'s ancestor body does not read' };
-    advert = body; id = new Uint8Array(32).fill(1);         // the ancestor's id is not a leaf field; it only marks "resolved"
-  } else {
-    // THE ADVERTISEMENT THE OUTPUT COMMITS TO. Its own signature is not asked, as a seat's census does not ask it
-    // (BOND_UNCHECKED): the output key is rebuilt from the node key it names, so the body is bound to the money anyway.
-    const c = committedSigned(tx);
-    if (!c) return { ok: false, why: 'the bond carries no advertisement its output commits to' };
-    advert = c.advert; id = c.id; vout = advert.bondVout; ownSignature = c.signature;
-  }
-  const seen = recognizeBond(tx, vout, advert, { network, bond, ...(ancestor ? { ancestor: true } : {}) });
-  if (!seen.ok) return { ok: false, why: seen.why };
-  bondSats = seen.valueSats;
-  const matures = maturityStands(advert, height, network, { txid: tx.txid, vout }, contract.censusHeight);   // #3669
-  if (!matures.ok) return { ok: false, why: matures.why };
-  const named = bondNamesStandingKey(advert, height, bond && bond.standingKeys, Number(contract.censusConfirmations ?? 0));
-  if (!named.ok) return { ok: false, why: named.why };
-  // A TEMPLATE-3 BOND COUNTS ONLY WITH ITS slash_presig census_confirmations DEEP (5A.3B, RULED 2026-11-02, kanban #1053), as a seat's census asks it: one signature check over the bond, its
-  // advertisement and its census key, on the update that posted it, proved into the agreed headers. A seat that hands none has handed a bond the census does not count.
-  if (advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3) {
-    const p = proofOf(item.presig);
-    if (!p || !p.transaction) return { ok: false, why: 'a template-3 bond counts only with its slash_presig, and none was handed' };
-    const read = readAdvertUpdate(p.transaction, { network });
-    if (!read.ok) return { ok: false, why: read.why };
-    const pHeight = provenAt(headers, firstHeight, read.txid, p);
-    if (pHeight === null || pHeight < height || contract.censusHeight - pHeight + 1 < Math.max(1, Number(contract.censusConfirmations ?? 0)))
-      return { ok: false, why: 'its slash_presig is not between the bond and census_confirmations below the census height' };
-    if (!sameCC(read.bondTxid, tx.txid) || read.bondVout !== vout || !sameCC(read.nodePubkey, advert.nodePubkey) || !sig(read.signature, read.advertId, advert.nodePubkey))
-      return { ok: false, why: 'its slash_presig is not in an update of this bond by this bond\'s key' };
-    if (!read.advert.slashPresig || !bond || !bondPresigStands({ presig: read.advert.slashPresig, bond: { txid: tx.txid, vout, value: BigInt(bondSats), script: tx.outputs[vout].script },
-      advert, networkId: contract.networkId, tweakPoint: bond.tweakPoint, verify: sig }))
-      return { ok: false, why: 'its slash_presig does not verify over the bond, its advertisement and its census key' };
-  }
-  // RESOLVE's filters, on the body the bond committed to
-  // FROM PROTOCOL 19 THE FLOOR IS THE NODE'S SUM (kanban #544), asked over the whole census below - as a seat's census asks it.
-  // Asked per output here, a node's 32,000 top-up was refused where every seat counted it, and no paid round could be joined (#543).
-  if (!sumsBonds(contract) && bondSats < contract.bondMinSats) return { ok: false, why: `that bond is ${bondSats} where this round's floor is ${contract.bondMinSats}` };
-  // ROLES AND VERSION OFF THE NEWEST ADVERTISEMENT (2026.0.2): a bond whose update announces this round's
-  // version counts - asked of its first advertisement, every node that announced version 2 by update was refused (the seats'
-  // census had the same order, fixed in e8f039d8). The update, when there is one, is asked below.
-  const updated = !!(proofOf(item.update) && proofOf(item.update).transaction);
-  // FROM PROTOCOL 19 THE NODE'S NEWEST BODY DECIDES (kanban #4285): asked after every output of the node is read (censusFromEvidence)
-  if (!sumsBonds(contract)) {
-    if (!updated && !(advert.roles || []).length) return { ok: false, why: 'that advertisement declares no role' };
-    if (!updated && !(advert.protocolVersions || []).includes(contract.protocolVersion)) return { ok: false, why: 'that advertisement does not speak this round\'s version' };
-  }
-  let entry = { txid: tx.txid, vout, pubkey: advert.nodePubkey, bondSats, height, roles: advert.roles, hostedGames: advert.hostedGames, advert, advertId: id,
-    ...(ancestor ? { ancestor: true } : {}) };
-  // kanban #4285: the own body as newestPerNode ranks it - its height, its timestamp, whether the node's key signed it
-  entry.own = { height, ts: typeof advert.timestamp === 'bigint' ? advert.timestamp : null, advert, advertId: id, roles: advert.roles, hostedGames: advert.hostedGames,
-    signed: !ancestor && ownSignature instanceof Uint8Array && sig(ownSignature, id, advert.nodePubkey) };
-
-  // ITS NEWEST UPDATE (§5A.2), when the seat says there is one: proved, for this bond, by this bond's key, at or below the
-  // census height. A seat handing an older one, or none, makes the root differ - so omission is caught there.
-  const u = proofOf(item.update);
-  if (u && u.transaction) {
-    const read = readAdvertUpdate(u.transaction, { network });
-    if (!read.ok) return { ok: false, why: read.why };
-    const uHeight = provenAt(headers, firstHeight, read.txid, u);
-    if (uHeight === null || uHeight < height || uHeight > contract.censusHeight) return { ok: false, why: 'its update is not between the bond and the census height' };
-    // FROM PROTOCOL 19 THE NODE'S NEWEST UPDATE DECIDES FOR EACH OF ITS OUTPUTS (kanban #544, census.js newestPerNode): a seat hands
-    // an output the update of another output of the same node - signed by this bond's key, so it is this node's (kanban #543)
-    if (!sumsBonds(contract) && (!sameCC(read.bondTxid, tx.txid) || read.bondVout !== vout)) return { ok: false, why: 'its update names another bond' };
-    if (!sameCC(read.nodePubkey, entry.pubkey) || !sig(read.signature, read.advertId, entry.pubkey)) return { ok: false, why: 'its update is not signed by the bond\'s key' };
-    const roles = read.advert.roles || [];
-    if (!sumsBonds(contract) && (!roles.length || !(read.advert.protocolVersions || []).includes(contract.protocolVersion)))
-      return { ok: false, why: 'its newest update declares no role or not this round\'s version' };
-    // each output keeps its own maturity and template (census.js ownMaturity)
-    const advertNow = sumsBonds(contract) ? { ...read.advert, bondMaturityHeight: entry.advert.bondMaturityHeight, censusKey: entry.advert.censusKey, bondScriptTemplateVersion: entry.advert.bondScriptTemplateVersion } : read.advert;
-    entry = { ...entry, advert: advertNow, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames,
-      upd: { height: uHeight, pos: Number.isInteger(u.position) ? u.position : 0, txid: read.txid, ts: typeof read.advert.timestamp === 'bigint' ? read.advert.timestamp : null,
-        advert: read.advert, advertId: read.advertId, roles, hostedGames: read.advert.hostedGames } };
-  }
-  return { ok: true, entry };
-}
-
-/** Does any bond of this evidence name a census key? Only then has a client any standing key to read, and a census without one costs it nothing. */
-function evidenceNamesCensusKey(evidence) {
-  // AN ENTRY THAT DOES NOT READ NAMES NO KEY (kanban #3244, 1.9's #2160 on 2.0): one provider's odd-length hex or string branch threw here,
-  // before the evidence check that refuses that provider by name - clientCommittee threw and the join was refused while three seats served the true census
-  return (evidence || []).some((item) => {
-    try {
-      const b = proofOf(item);
-      if (!b || !b.transaction || item.reaffirm) return false;
-      const c = committedSigned(parseTransaction(b.transaction)); return !!c && c.advert.bondScriptTemplateVersion === BOND_TEMPLATE_V3;
-    } catch { return false; }
-  });
-}
-
-/**
- * ONE STANDING KEY, CHECKED BY THE CLIENT (5A.3B, kanban #1048): "a client that cannot count a bond cannot check a draw". A seat hands the anchor with its merkle branch and the census the
- * record names; here the anchor is proved into the agreed headers, the body read from the leaf it spends, the record held to its epoch's rule, every census entry rebuilt as a round's
- * is, and its signatures counted against the shares of that census. So a seat can withhold a key and cannot make one up. Keys are read in chain order: a record's census reads the keys
- * standing below it, in `bond.standingKeys`. `firstHeight` is the network's, `keyFirstHeight` where its keys begin. Answers { ok, key: { epoch, publicKey, height } } or { ok: false, why }.
- */
-function censusKeyRecordFromEvidence({ item, evidence, networkId, network, genesis = null, keyFirstHeight, censusConfirmations, headers, firstHeight, bond, verify, sharesMax = undefined }) {
-  const b = proofOf(item);
-  if (!b || !b.transaction) return { ok: false, why: 'no anchor transaction' };
-  let tx; try { tx = parseTransaction(b.transaction); } catch (e) { return { ok: false, why: `the anchor is not a transaction: ${e.message}` }; }
-  const height = provenAt(headers, firstHeight, tx.txid, b);
-  if (height === null) return { ok: false, why: 'that anchor is not in any block of the agreed headers' };
-  const id = censusKeyAnchorIn(tx.outputs);
-  const body = id ? censusKeyBodyIn(tx, id) : null;
-  if (!body) return { ok: false, why: 'that transaction is no anchor with its body' };
-  const { record, signatures } = body;
-  if (!sameCC(record.networkId, networkId)) return { ok: false, why: 'that record is for another network' };
-  const due = censusKeyRecordDue({ record, height, network, firstHeight: keyFirstHeight, censusConfirmations });
-  if (!due.ok) return due;
-  const contract = censusKeyContract({ networkId, network, height: due.censusHeight, censusConfirmations, genesis });
-  const entries = [];
-  for (const piece of evidence || []) {
-    const got = entryFromEvidence(piece, { contract, headers, firstHeight, bond, verify });
-    if (!got.ok) return { ok: false, why: `that census holds an entry that does not stand: ${got.why}` };
-    entries.push(got.entry);
-  }
-  const counted = floorOnSums(entries, contract);
-  const draw = headers[censusKeyDrawHeight(record.epoch, network) - firstHeight];
-  if (!draw) return { ok: false, why: 'the agreed headers do not reach that key\'s draw' };
-  const shares = censusKeyShares({ entries: counted.kept, network, genesis, blockHash: Uint8Array.from(blockHashOf(draw)).reverse(), ...(sharesMax ? { sharesMax } : {}) });
-  const stands = censusKeyRecordStands({ record, signatures, networkId, shares, verify });
-  return stands.ok ? { ok: true, key: { epoch: record.epoch, publicKey: record.publicKey, height } } : stands;
-}
-
-/**
- * THE ROUND'S CENSUS, CHECKED BY THE CLIENT: every evidence item an entry, and the set's root the round's census_root.
- * Answers { ok, entries, root } or { ok: false, why, refused: [{ i, why }] }.
- */
-/**
- * FROM PROTOCOL 19 THE NODE'S NEWEST ADVERTISEMENT, OVER ALL ITS OUTPUTS, DECIDES FOR EACH OF THEM (kanban #4285, audit #4138; census.js
- * newestPerNode, kanban #544): the seats let a node's newest body - an update, or another output's own newer body the node's key signed and
- * that is newer than every body of the node in an earlier block (#3142's freshOwn) - give every output of the node its roles, games and
- * version, each output keeping its own maturity. The client read each output on its own body, so a node that added a bond announcing a new
- * role set or protocol version made every client's root differ from the seats': no round of that census could be joined. Then the filters
- * the seats run after it: a role, this round's version, serving.
- */
-function newestBodyDecides(entries, contract) {
-  const hexOf = (x) => (x ? toHex(x) : '');
-  const nodeOf = (e) => `${hexOf(e.pubkey)}|${String((e.own && e.own.advert && e.own.advert.operatorId) || '')}`;
-  // freshness of each own body: strictly newer than every body of the node seen in an earlier block (own bodies and updates)
-  const bodies = [];
-  for (const e of entries) {
-    if (e.own) bodies.push({ node: nodeOf(e), height: e.own.height, ts: e.own.ts });
-    if (e.upd) bodies.push({ node: nodeOf(e), height: e.upd.height, ts: e.upd.ts });
-  }
-  const freshOf = (e) => {
-    if (!e.own || e.own.ts === null) return false;
-    return bodies.every((b) => b.node !== nodeOf(e) || b.height >= e.own.height || b.ts === null || e.own.ts > b.ts);
-  };
-  const best = new Map();
-  for (const e of entries) {
-    const c = e.upd ? { u: e.upd, height: e.upd.height, pos: e.upd.pos, tie: hexOf(e.upd.txid), signed: true }
-      : { own: e, height: e.height, pos: -1, tie: hexOf(e.txid), signed: !!(e.own && e.own.signed) && freshOf(e) };
-    const k = nodeOf(e), b = best.get(k);
-    if (b && c.signed !== b.signed) { if (c.signed) best.set(k, c); continue; }
-    if (!b || c.height > b.height || (c.height === b.height && (c.pos > b.pos || (c.pos === b.pos && c.tie > b.tie)))) best.set(k, c);
-  }
-  const ownMaturity = (advert, own) => (own ? { ...advert, bondMaturityHeight: own.bondMaturityHeight, censusKey: own.censusKey, bondScriptTemplateVersion: own.bondScriptTemplateVersion } : advert);   // 2.0: census.js ownMaturity keeps the census key too
-  const kept = [], out = [];
-  for (const raw of entries) {
-    let e = raw;
-    const d = best.get(nodeOf(e));
-    let body = e.upd ? { advert: e.upd.advert, roles: e.upd.roles } : { advert: e.own ? e.own.advert : e.advert, roles: e.roles };
-    if (d && d.u && d.u !== e.upd) {
-      e = { ...e, advert: ownMaturity(d.u.advert, e.own ? e.own.advert : e.advert), advertId: d.u.advertId, roles: d.u.roles, hostedGames: d.u.hostedGames };
-      body = { advert: d.u.advert, roles: d.u.roles };
-    } else if (d && d.own && d.own !== raw) {
-      e = { ...e, advert: ownMaturity(d.own.own.advert, e.own ? e.own.advert : e.advert), advertId: d.own.own.advertId, roles: d.own.own.roles, hostedGames: d.own.own.hostedGames };
-      body = { advert: d.own.own.advert, roles: d.own.own.roles };
-    }
-    const roles = body.roles || [], versions = (body.advert && body.advert.protocolVersions) || [];
-    if (!roles.length) { out.push({ i: -1, why: 'the advertisement that decides that output declares no role' }); continue; }
-    if (body.advert && body.advert.serving === false) { out.push({ i: -1, why: 'the advertisement that decides that output says serving = false' }); continue; }
-    if (!versions.includes(contract.protocolVersion)) { out.push({ i: -1, why: 'the advertisement that decides that output does not speak this round\'s version' }); continue; }
-    const { own: _o, upd: _u, ...clean } = e; void _o; void _u;
-    kept.push(clean);
-  }
-  return { kept, out };
-}
-
-function censusFromEvidence(evidence, { contract, headers, firstHeight, bond, verify }) {
-  if (!Array.isArray(evidence) || !evidence.length) return { ok: false, why: 'no census evidence to check' };
-  const entries = [], refused = [];
-  evidence.forEach((item, i) => {
-    const got = entryFromEvidence(item, { contract, headers, firstHeight, bond, verify });
-    if (got.ok) entries.push(got.entry); else refused.push({ i, why: got.why });
-  });
-  if (sumsBonds(contract)) {
-    const decided = newestBodyDecides(entries, contract);
-    entries.splice(0, entries.length, ...decided.kept);
-    refused.push(...decided.out);
-    const f = floorOnSums(entries, contract);
-    entries.splice(0, entries.length, ...f.kept);
-    refused.push(...f.out.map((e) => ({ i: -1, why: e.why })));
-  }
-  let census;
-  try { census = censusRootOf(entries, { censusHeight: contract.censusHeight, censusConfirmations: contract.censusConfirmations }); }
-  catch (e) { return { ok: false, why: `that census cannot be committed: ${e.message}`, refused }; }
-  if (!sameCC(census.root, contract.censusRoot))
-    return { ok: false, why: `the census the seats handed over hashes to ${toHex(census.root).slice(0, 16)}, and this round names `
-      + `${toHex(contract.censusRoot).slice(0, 16)}: an entry was left out, added or altered${refused.length ? ` (${refused.length} refused: ${refused[0].why})` : ''}`, refused };
-  return { ok: true, entries: census.entries, root: census.root, refused };
-}
-
-/**
- * THE COMMITTEE, FROM THE CLIENT'S OWN CHECKS: the census above, the beacon off the same headers, and the sortition a seat
- * runs. `roles`: which committees to draw. Answers { ok, committees: { role: [pubkeys] }, beacon, census } or { ok: false, why }.
- */
-function committeeFromChain({ contract, roundId, headers, firstHeight, evidence, bond, verify, roles = ['game', 'settlement'], census: checked = null }) {
-  // `census`: one this client already checked for this round's census_root (every round of a series shares it)
-  const census = checked && sameCC(checked.root, contract.censusRoot) ? { ok: true, ...checked }
-    : censusFromEvidence(evidence, { contract, headers, firstHeight, bond, verify });
-  if (!census.ok) return census;
-  const beacon = beaconFromChain(contract, { headers, firstHeight });
-  if (!beacon.ok) return { ok: false, why: `no beacon: ${beacon.why}` };
-  // A TABLE'S ROUNDS DRAW ON THE TABLE'S FIRST ROUND (pick (c), known-game.js tableAnchorOf), as the seats do
-  const anchor = tableAnchorOf(contract);
-  const seeded = committeeSeedFromBeacon(contract, { roundId: anchor ? anchor.anchorId : roundId, randomness: beacon.hash, height: beacon.height, timeMs: beacon.timeMs });
-  if (!seeded.ok) return { ok: false, why: seeded.why };
-  const committees = {};
-  // THE DRAW (§5A.7 reserve seats): more than the seats, in score order - a seating certificate is checked
-  // against it, and the committee is who that certificate seats; before one, the draw's first slots
-  const drawn = {};
-  for (const role of roles) {
-    try { drawn[role] = drawCommittee({ entries: census.entries, contract, role, committeeSeed: seeded.seed }).map((e) => e.pubkey); }
-    catch (e) { return { ok: false, why: `the ${role} committee cannot be drawn: ${e.message}` }; }
-    committees[role] = drawn[role].slice(0, slotsForRole(contract, role));
-  }
-  // AND ITS DRAWN ATTESTORS (kanban #630): the 7 a drawn game's outcome is checked against - null where the census cannot hold the draw
-  let attestors = null;
-  try { attestors = drawAttestors({ entries: census.entries, contract, committeeSeed: seeded.seed }).map((e) => e.pubkey); } catch { attestors = null; }
-  return { ok: true, committees, drawn, attestors, beacon: { height: beacon.height, hash: beacon.hash }, census: { root: census.root, entries: census.entries.length },
-    checkedCensus: { root: census.root, entries: census.entries }, seed: seeded.seed };
-}
-
-/**
- * THE CLIENT CHECKS A 22 ROUND'S ABSENT CLAIM ITSELF (§5A.3, kanban #727, the owner 2026-10-27: "absence only with proof" - every seat AND
- * the client). `claim` is what GET /absent answers for the round's census root: { claims, certs, contracts } - each absent node with the
- * seatings that prove it, the certificates of those seatings and the contracts of their rounds (hex). `evidenceOf(ridHex)` the census
- * evidence of a named round (GET /census?round=, as for the round itself). Each named round is drawn here as committeeFromChain draws
- * the client's own round - its contract by its id, its census from evidence hashing to its root, its beacon off the same headers - and
- * every proof is checked on that draw (presence.js checkAbsenceProof): the certificate signed by that draw's seated, the node drawn
- * there or left out already, listed present by none, at 3 different seating closes in the census's 24 h. A claimed node that is in the
- * round's own census is refused too. What the client cannot see is a node a census left out that the claim does not name: that root is
- * the seats' check against their chains, as every omission always was (§5A.6).
- * AND ONLY A DUTY POSTING'S ROUND PROVES (kanban #727, duty.js dutyRoundStands): the claim hands over each named round's publication
- * with its merkle branch (`publications[ridHex]` { transaction, branch, position }) and the creator's signature (`creators[ridHex]`,
- * over the series id for a series round, the round id otherwise). The client proves the publication into its agreed headers, reads the
- * duty marker off it (the day, the item), checks the creator signed, and reads the creator's rank in that day's duty order over the
- * round's census it just checked. What it cannot see is whether an earlier posting of the same day and item exists (the first confirmed
- * one counts): that is the seats' check against their chains, as completeness is.
- * `entries`: the round's own census as this client checked it (committeeFromChain's checkedCensus.entries).
- * Answers { ok: true, absent: [node hex], stalled? } or { ok: false, why, node? }.
- */
-function absenceFromChain({ contract, claim, evidenceOf, headers, firstHeight, bond, verify, entries = null }) {
-  if (!dropsAbsent(contract)) return { ok: true, absent: [] };
-  if (!claim || !Array.isArray(claim.claims)) return { ok: false, why: 'no absent claim for that census root' };
-  const t = medianTimePast(headers, firstHeight, Number(contract.censusHeight));
-  if (t === null) return { ok: false, why: 'the agreed headers do not reach the census block\'s median time, so its 24 h cannot be read' };
-  const window = presenceWindow(BigInt(t) * 1000n);
-  const inRound = new Set((entries || []).map((e) => toHex(e.pubkey)));
-  for (const c of claim.claims) if (inRound.has(String(c.node).toLowerCase())) return { ok: false, node: c.node, why: `the claim names ${String(c.node).slice(0, 16)} absent, and the round's own census holds it` };
-  const drawn = new Map();
-  const checkedCensus = new Map();
-  const drawOf = (ridHex, role) => {
-    if (!drawn.has(ridHex)) {
-      let got = null;
-      try {
-        const hex = claim.contracts && claim.contracts[ridHex];
-        const c = hex ? decodeRoundContract(fromHex(hex)) : null;
-        if (c && toHex(roundId(c)) === ridHex) {
-          const kept = checkedCensus.get(toHex(c.censusRoot)) || null;
-          const r = committeeFromChain({ contract: c, roundId: fromHex(ridHex), headers, firstHeight, evidence: kept ? null : evidenceOf(ridHex), bond, verify, census: kept });
-          if (r.ok) { checkedCensus.set(toHex(c.censusRoot), r.checkedCensus); got = { contract: c, drawn: r.drawn, entries: r.checkedCensus.entries, seed: r.seed }; }
-        }
-      } catch { got = null; }
-      drawn.set(ridHex, got);
-    }
-    const d = drawn.get(ridHex);
-    if (!d) return null;
-    // A HEARTBEAT SLOT (kanban #727): its committee drawn here on the round's census and seed, the census every node of which it expects
-    const j = heartbeatSlotOf(role);
-    if (j !== null) {
-      // a round with no heartbeat slots (below 22, a table's later round) is a wrong proof, not one to ask again
-      if (!hasHeartbeats(d.contract)) return { heartbeat: null, drawn: [], census: null, closeMs: 0n };
-      try {
-        return { heartbeat: j, drawn: drawHeartbeat({ entries: d.entries, contract: d.contract, committeeSeed: d.seed, slot: j }).map((e) => toHex(e.pubkey)),
-          census: d.entries.map((e) => toHex(e.pubkey)), closeMs: heartbeatCloseMs(d.contract, j) };
-      } catch { return null; }
-    }
-    return { drawn: d.drawn[role].map(toHex), slots: slotsForRole(d.contract, role), closeMs: seatingCloseMs(d.contract) };
-  };
-  // IS THE NAMED ROUND A DUTY POSTING'S (above): its publication proven into the headers and publishing it, its creator's signature,
-  // the marker's day and item, the creator's rank over the round's checked census - the tag by the contract's network's switch
-  const dutyOf = (ridHex) => {
-    const d = drawn.get(ridHex);
-    if (!d) return null;
-    const c = d.contract;
-    const p = claim.publications && claim.publications[ridHex];
-    if (!p || !p.transaction) return { ok: false, why: 'its publication was not handed over with the claim' };
-    let tx; try { tx = parseTransaction(bytesOfCC(p.transaction)); } catch (e) { return { ok: false, why: `its publication is not a transaction: ${e.message}` }; }
-    if (provenAt(headers, firstHeight, tx.txid, proofOf(p)) === null) return { ok: false, why: 'its publication is not in any block of the agreed headers' };
-    const series = c.seriesId instanceof Uint8Array;
-    const publishes = series ? commitmentsOf(tx).some((x) => sameCC(x, seriesPublicationPayload(c.seriesId))) : publishesRound(tx, fromHex(ridHex));
-    if (!publishes) return { ok: false, why: 'the transaction handed over as its publication does not publish it' };
-    // FROM 40 THE ROUND'S OWN FAMILY'S ITEMS TOO (ruling 12041 on kanban #3970): read off its game's manifest, handed over beside the claim
-    // (`manifests[gameIdHex]`, the signed manifest, hex) and taken only when it hashes to the contract's game id
-    let family = null;
-    if (Number(c.protocolVersion) >= TWO_ZERO_VERSION && c.gameId instanceof Uint8Array) {
-      const gid = toHex(c.gameId), mh = claim.manifests && claim.manifests[gid];
-      if (mh) { try { const m = decodeManifest(bytesOfCC(mh)); if (toHex(gameIdOf(m)) === gid) family = familyDutyItemsOf(m); } catch { family = null; } }
-    }
-    const marker = dutyMarkerOf(tx, family);
-    if (!marker || !(c.creatorPubkey instanceof Uint8Array)) return dutyRoundStands({ contract: c, marker, orderEntries: [] });   // no marker, no creator: why
-    const sigHex = claim.creators && claim.creators[ridHex];
-    const sig = sigHex ? bytesOfCC(sigHex) : null;
-    let signed = false;
-    try { signed = !!sig && sig.length === 64 && verify(sig, series ? seriesCreatorMessage(c.seriesId) : creatorMessage(fromHex(ridHex)), c.creatorPubkey) === true; } catch { signed = false; }
-    if (!signed) return { ok: false, why: 'its creator\'s signature was not handed over, or is not the named creator\'s' };
-    // AN EMERGENCY GRID'S DAY PRIMARY (kanban #1348): handed over beside the publication (`primaries[ridHex]`), proven into the agreed headers and
-    // marked as the same day's primary of the same app - without it a rank-1 creator's emergency grid proves nothing
-    let primaryConfirmed = null;
-    if (marker.emergency) {
-      const q = claim.primaries && claim.primaries[ridHex];
-      primaryConfirmed = false;
-      if (q && q.transaction) {
-        try {
-          const ptx = parseTransaction(bytesOfCC(q.transaction));
-          primaryConfirmed = provenAt(headers, firstHeight, ptx.txid, proofOf(q)) !== null && dayMarkersOf(ptx).some((k) => isPrimaryOf(k, marker));
-        } catch { primaryConfirmed = false; }
-      }
-    }
-    return dutyRoundStands({ contract: c, marker, orderEntries: d.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null, primaryConfirmed });
-  };
-  const r = checkAbsenceProof(claim.claims, { window, verify, drawOf, dutyOf,
-    certOf: (ridHex, role) => { const h = claim.certs && claim.certs[`${ridHex}:${role}`]; return h ? fromHex(h) : null; } });
-  if (!r.ok) return { ok: false, node: r.node, why: r.notYet ? `${r.why}: its contract or census was not handed over` : r.why };
-  // AND THE STALLED (§5A.3 "Stalled in its rounds", protocol 26, kanban #1052): every note, on the seating drawn here from its round's contract and census, the round a duty posting's
-  // as above. A claimed node's weight is the one its seating's census gives: the client holds no census that left it out
-  const stalled = Array.isArray(claim.stalled) ? claim.stalled : [];
-  if (stalled.length) {
-    if (!stallsOut(contract)) return { ok: false, why: 'the claim leaves out stalled nodes and that round is not under the rule' };
-    for (const c of stalled) if (inRound.has(String(c.node).toLowerCase())) return { ok: false, node: c.node, why: `the claim names ${String(c.node).slice(0, 16)} stalled, and the round's own census holds it` };
-    const roundOf = (ridHex) => { drawOf(ridHex, 'settlement'); const d = drawn.get(ridHex); return d ? d.contract : null; };
-    const weightOf = (node) => {
-      const c = stalled.find((x) => String(x.node).toLowerCase() === node);
-      // a carried entry (kanban #1350): the weight the earlier census's round gives it, that round drawn here as any proof's
-      if (c && c.carried) drawOf(String(c.carried.roundId).toLowerCase(), 'settlement');
-      const d = c && c.carried ? drawn.get(String(c.carried.roundId).toLowerCase()) : c && c.proofs && c.proofs[0] ? drawn.get(String(c.proofs[0].seatRound).toLowerCase()) : null;
-      return (d ? d.entries : []).reduce((s, e) => (toHex(e.pubkey) === node ? s + BigInt(e.bondSats || 0) : s), 0n);
-    };
-    const s = checkStallProof(stalled, { window: stallWindow(BigInt(t) * 1000n), verify, roundOf, drawOf, dutyOf, weightOf, censusHeight: Number(contract.censusHeight),
-      keptWeight: entries && entries.length ? entries.reduce((n, e) => n + BigInt(e.bondSats || 0), 0n) : null,
-      certOf: (ridHex, role) => { const h = claim.certs && claim.certs[`${ridHex}:${role}`]; return h ? fromHex(h) : null; } });
-    if (!s.ok) return { ok: false, node: s.node, why: s.notYet ? `${s.why}: its contract or census was not handed over` : s.why };
-  }
-  // THE 75 % FLOOR (§5A.3, RULED 2026-11-07 kanban #1291, kanban #1325): the chain census this client can see itself is every census it
-  // checked here - each named round's, against its own root in the agreed headers - and the round's own with the nodes the claim leaves
-  // out added back at the weight those censuses give them. A committed census under 75 % of the largest is refused.
-  if (entries && entries.length) {
-    const floor = censusFloor({ entries, out: [...claim.claims, ...stalled].map((c) => String(c.node).toLowerCase()), seen: [...checkedCensus.values()].map((c) => c.entries) });
-    if (!floor.ok) return { ok: false, why: floor.why };
-  }
-  return { ok: true, absent: claim.claims.map((c) => String(c.node).toLowerCase()), ...(stalled.length ? { stalled: stalled.map((c) => String(c.node).toLowerCase()) } : {}) };
-}
-
-const weighOf = (list) => (list || []).reduce((n, e) => n + BigInt(e.bondSats || 0), 0n);
-/**
- * THE CLIENT'S CENSUS FLOOR (kanban #1291): `entries` the round's committed census as checked, `out` the node keys (hex) a claim leaves
- * out, `seen` the other censuses this client checked (entry lists). The chain census it sees: the largest of those, and the committed
- * one plus each left-out node's largest weight among them. Answers { ok, committedSats, seenSats } or { ok: false, why, ... }.
- */
-function censusFloor({ entries, out = [], seen = [] }) {
-  const committed = weighOf(entries);
-  let back = 0n;
-  for (const node of new Set(out)) {
-    let w = 0n;
-    for (const list of seen) { const v = (list || []).reduce((n, e) => (toHex(e.pubkey) === node ? n + BigInt(e.bondSats || 0) : n), 0n); if (v > w) w = v; }
-    back += w;
-  }
-  let seenSats = committed + back;
-  for (const list of seen) { const v = weighOf(list); if (v > seenSats) seenSats = v; }
-  if (committed * 10000n < seenSats * CLIENT_CENSUS_FLOOR_BPS) {
-    return { ok: false, committedSats: committed, seenSats, why: `that round's census weighs ${committed} bonded sats, under ${Number(CLIENT_CENSUS_FLOOR_BPS) / 100} % of the ${seenSats} this client sees on the chain itself (§5A.3)` };
-  }
-  return { ok: true, committedSats: committed, seenSats };
-}
-
-// ---- arena-client/src/explorer-check.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A SECOND, INDEPENDENT VIEW OF THE CHAIN (§5A.4, §25.1): "paying rounds need headers from >= 2 independent sources". By
-// default both of a page's header sources are the round's own nodes (join.js) - two parties, but both of the network being checked.
-// An Esplora-style block explorer (mempool.space and its kind: GET /block-height/<h> -> the block hash) is a party outside it. It serves
-// no header blob, so it is asked as a SPOT CHECK: the block the agreed chain has at a height - the census height, the tip - must be the
-// block the explorer names there. A mismatch refuses the round by name; an explorer that cannot be reached is said, not taken as agreement.
-
-
-/** The display hash (big-endian hex, as explorers write it) of a block hash in internal byte order. */
-const displayHash = (internal) => toHex(Uint8Array.from(internal).reverse());
-
-/**
- * Does the explorer at `base` name the same block at each of `points` [{ height, hash (internal bytes) }]? Answers { ok, checked,
- * why } - ok false with `mismatch` when it names another block, with `unreachable` when it could not be asked.
- */
-async function explorerAgrees({ base, points, fetcher = fetch, timeoutMs = 8000 } = {}) {
-  if (!base) return { ok: false, unreachable: true, checked: 0, why: 'no explorer is configured' };
-  let checked = 0;
-  for (const p of points || []) {
-    const want = displayHash(p.hash);
-    let said;
-    try {
-      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : null;
-      const r = await fetcher(`${String(base).replace(/\/+$/, '')}/block-height/${p.height}`, ctl ? { signal: ctl.signal } : {});
-      if (timer) clearTimeout(timer);
-      if (!r.ok) return { ok: false, unreachable: true, checked, why: `the explorer answered ${r.status} for block ${p.height}` };
-      said = String(await r.text()).trim().toLowerCase();
-    } catch (e) { return { ok: false, unreachable: true, checked, why: `the explorer could not be asked for block ${p.height}: ${e.message}` }; }
-    if (said !== want) return { ok: false, mismatch: true, checked, why: `the explorer names block ${said.slice(0, 16)}… at height ${p.height} and the nodes' chain ${want.slice(0, 16)}…: not one chain, the round is refused` };
-    checked++;
-  }
-  return { ok: true, checked, why: `the explorer names the same block at ${checked} height${checked === 1 ? '' : 's'}` };
-}
-
-// ---- arena-client/src/bond.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE BOND, IN A BLOCK THAT WAS ACTUALLY MINED.
-//
-// Section 25.1 gives a browser three lines of work: headers from several
-// independent sources with most work winning, "bond transaction plus a merkle
-// proof, from any chain API", and then "verify: proof against header,
-// H(advertisement) against the bond output's commitment".
-//
-// The first line is `headers.js` and it needs AGREEMENT, because the weight of
-// a chain means nothing except in comparison. This line does not, and the
-// difference is worth saying out loud rather than copying the pattern: a bond
-// proof carries its own proof. It rebuilds a merkle root that a mined header
-// already commits to, so a provider cannot forge one at any price - the only
-// lie available is to withhold it, and withholding is answered by asking the
-// next provider, not by taking a vote.
-//
-// SO ONE PROVIDER IS ENOUGH HERE, and two are needed there, and neither is a
-// preference.
-
-
-
-
-/**
- * Does this proof land in a block of this chain?
- *
- * The chain is re-checked here rather than taken on the caller's word - it is
- * one pass over headers that are already in hand, and it is the difference
- * between "a block" and "80 bytes somebody handed me". Every header in a chain
- * that passes has met the target it claims, so a fabricated header carrying a
- * merkle root of the attacker's choosing cannot be the block a bond is proven
- * into: the chain holding it is not a chain.
- *
- * The txid is computed from the transaction, never accepted beside it, for the
- * same reason it is computed in `acceptAdvert`.
- */
-function provenBond({ chain, transaction, branch, position }) {
-  const linked = chainWork(chain || []);
-  if (!linked.ok)
-    return { ok: false, why: `that is not a mined chain: ${linked.why}` };
-
-  let tx;
-  try { tx = parseTransaction(transaction); }
-  catch (e) { return { ok: false, why: `that is not a transaction: ${e.message}` }; }
-
-  for (const header of chain) {
-    if (!provesTransaction(header, tx.txid, branch, position)) continue;
-    return {
-      ok: true,
-      txid: tx.txid,
-      transaction,
-      branch,
-      position,
-      header,
-      blockHash: blockHashOf(header),
-    };
-  }
-  return {
-    ok: false,
-    why: `the transaction ${toHex(tx.txid.slice().reverse())} is not proven `
-      + 'into any block of that chain',
-  };
-}
-
-/**
- * Ask providers for a bond until one of them proves it.
- *
- * IN ORDER, AND THE FIRST PROOF WINS, which is not laziness: a proof is not an
- * opinion, so there is nothing for a second provider to add except the same
- * bytes. What a second provider is for is the case where the first says
- * nothing - "omission is answered by asking a second one" - and that is why
- * every refusal is kept and handed back rather than swallowed.
- *
- * A provider is a function, like a header provider is, and for the same
- * reason: the shape a chain API puts a merkle proof in is nobody's standard,
- * and writing one API's field names into the client would be adopting a second
- * protocol without saying so.
- */
-async function askForBond(providers, { chain, ask, timeoutMs = 10000 } = {}) {
-  const refused = [];
-  for (let at = 0; at < (providers || []).length; at++) {
-    let timer;
-    try {
-      const stop = new AbortController();
-      const offer = await Promise.race([
-        Promise.resolve().then(() => providers[at](ask, { signal: stop.signal })),
-        new Promise((_, no) => {
-          timer = setTimeout(() => {
-            stop.abort();
-            no(new Error(`no answer in ${timeoutMs} ms`));
-          }, timeoutMs);
-          if (timer.unref) timer.unref();
-        }),
-      ]);
-      const seen = provenBond({ chain, ...offer });
-      // A CARRIED BOND'S OTHER TWO PROOFS travel with it: its re-affirmation and its advertisement update,
-      // proved where the endpoint is read (directory.js reach), not here
-      if (seen.ok) return { ...seen, update: offer.update || null, reaffirm: offer.reaffirm || null, from: at, refused };
-      refused.push(`provider ${at}: ${seen.why}`);
-    } catch (e) {
-      refused.push(`provider ${at}: ${e.message}`);
-    } finally { clearTimeout(timer); }
-  }
-  return {
-    ok: false,
-    why: refused.length
-      ? 'no provider proved that bond into the chain'
-      : 'no providers to ask for the bond',
-    refused,
-  };
-}
-
-// ---- arena-client/src/directory.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// WHERE TO TALK, AND WHY.
-//
-// Section 25.1: "A client finds nodes by reading Bitcoin. There is no
-// directory, no relay network and no seed list belonging to this protocol."
-// This file is the client's half of step 4 - "where do I reach them? the
-// NodeAdvertisement, carried by the bond funding transaction".
-//
-// WHAT IT REPLACES. The endpoint used to be `BLWP_NODE`, a page global. Every
-// stranger who loaded the page reached whatever address whoever shipped the
-// page had written into it, and there was nothing in the client that could
-// tell a real node from any other server. Section 25.1 is normative about
-// exactly that: a client "MUST NOT take a census, a committee or an endpoint on
-// the word of any API, including one operated by the same party that ships the
-// client", because "there is no symptom to notice and nothing for the player to
-// check".
-//
-// A PAGE MAY STILL CARRY THE BYTES. That is not the same thing and it is the
-// whole design: the page hands over a transaction, a branch and headers, and
-// none of those are things it can choose. The txid is computed from the
-// transaction, the branch has to rebuild a header's own merkle root, and the
-// endpoint is only read out of a body an output of that transaction commits
-// to. A page that swaps the endpoint is refused by name.
-//
-// WHAT IS STILL MISSING, AND IT IS NOT THIS SLICE. Where the headers come from.
-// One source cannot be weighed: "block headers from several independent
-// sources, most work wins", and then "a list provider can omit but not forge,
-// and omission is answered by asking a second one". `mostWork` is here and takes
-// as many chains as it is given - nothing fetches yet, and until something does,
-// a client is only as sure as the chain it was handed.
-
-
-
-
-
-
-const BONDS_KEPT = new WeakMap();   // proof headers -> (bond providers -> a bond that held), see discover
-
-
-
-// kanban #3124
-
-
-/**
- * Is this a socket address at all?
- *
- * Section 25.1: "Then connect `wss://` to the `endpoint` from the verified
- * advertisement." The endpoint is a string a bonded operator committed to on
- * chain, which makes it THEIRS - it does not make it a URL. Without this the
- * client would take whatever was committed and hand it to `WebSocket` after a
- * blind `replace(/^ws/, 'http')`, so a body carrying `http://...`, a bare
- * host, or something that is not an address at all would become the base a
- * round is played on.
- *
- * `ws://` is allowed for loopback only, because a test node on this machine
- * has no certificate and refusing it would mean the tests could not drive the
- * real door. Nothing else: a plaintext socket to another host is exactly the
- * one thing a committed endpoint must not be able to ask a player for.
- */
-const LOOPBACK = /^ws:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/;
-// THE ROUND DOOR TAKES NO MORE THAN THE NODE LIST (kanban #3124, #3125; wf1489 refute of #3108): node-discovery's nodeEndpointRefusal kept a
-// LAN/loopback/query endpoint out of the page's node list, but Client.at plays the round on the proven committee node's raw advert
-// endpoint, and this took any wss://host/any/path?query and ws://127.0.0.1:<port>/<anything>?<query> - a bond committing
-// 'wss://192.168.1.1/admin/cgi?x=' made every player's browser send <that>/round/... to its own LAN, the query swallowing the door. Now the
-// same shape as the node list (an origin with at most one path segment, no query, fragment or user info), and never a loopback / private /
-// local-only host (localHostName) - unless `localOk` is true (the page passes it to Client.at only when it is itself served from a local
-// host: a devnet; no file here reads the page). ws:// stays loopback only: taken when `localOk` is true, and when it is not given at all
-// (the tests and tools in Node that drive a node on this machine); `localOk: false` (a page on a public host) refuses it too.
-function isSocketAddress(endpoint, { localOk } = {}) {
-  if (typeof endpoint !== 'string') return false;
-  if (!/^wss?:\/\/[^/?#\s]+(\/|$)/.test(endpoint)) return false;
-  let u; try { u = new URL(endpoint); } catch { return false; }
-  if (u.username || u.password || u.search || u.hash || endpoint.includes('?') || endpoint.includes('#')) return false;
-  if (u.pathname.replace(/\/+$/, '').split('/').filter(Boolean).length > 1) return false;
-  if (u.protocol === 'ws:') return LOOPBACK.test(endpoint) && localOk !== false;
-  return localOk === true || !localHostName(u.hostname);
-}
-
-/**
- * The endpoint, or the reason there is not one.
- *
- * The proof is tried against every header of the best chain rather than
- * against a header named by the caller: being handed a header is not being
- * handed a block, and a header that is not in the chain the client accepted is
- * one somebody made up. The transaction has to be in a block that is in the
- * chain, not merely in something 80 bytes long.
- *
- * AND THE NODE HAS TO BE ONE OF THIS ROUND'S. Section 25.1 is four steps, and
- * step 3 - "which are on the committee?" - is computed rather than fetched, so
- * the answer is already in the round's own contract. Step 4 is "where do I
- * reach THEM". Proving an advertisement without reading step 3's answer proves
- * only that somebody, somewhere, posted a bond: a page could hand over a real,
- * bonded, header-proven node with no standing in this round and the client
- * would open the round there and publish its whole section 11 transcript to a
- * stranger before the first receipt refused. A committee is therefore
- * REQUIRED, not optional - an absent one is a refusal, because the version of
- * this that takes an empty list and shrugs is the version that ships.
- */
-function reach({
-  chain, chains, transaction, signedAdvert, branch, position, committee, bond, network, update, reaffirm, localOk,
-}) {
-  if (!committee || !committee.length)
-    return { ok: false, why: 'no committee to check the node against' };
-
-  // A CHAIN THAT WAS ALREADY AGREED, or a list to weigh here. `chain` is what
-  // `agreedChain` hands back after two independent providers were compared,
-  // and it is the one a live client should be passing: weighing a single list
-  // handed over by one party is arithmetic, not evidence. Both are re-checked
-  // - every header must link and must have met the target it claims - so a
-  // fabricated block cannot be the one a bond is proven into whichever door it
-  // came through.
-  let headers; let work; let from = null;
-  if (chain) {
-    const linked = chainWork(chain);
-    if (!linked.ok) return { ok: false, why: `that is not a mined chain: ${linked.why}` };
-    headers = chain; work = linked.work;
-  } else {
-    const best = mostWork(chains || []);
-    if (!best) return { ok: false, why: 'no chain of headers to check against' };
-    headers = best.headers; work = best.work; from = best.at;
-  }
-
-  let refusal = 'the transaction is not in any block of that chain';
-  // A CARRIED BOND (§0A.9): an ancestor bond with its re-affirmation and its advertisement update, all three
-  // proved into this chain; the three signatures by the bond's key are listed for Client.at to verify (`checks`)
-  if (update || reaffirm) {
-    const carried = acceptAncestorEndpoint({ chain: headers, transaction, branch, position, update, reaffirm });
-    if (carried.ok) {
-      if (!committee.some((n) => toHex(n) === toHex(carried.nodePubkey)))
-        return { ok: false, why: `the advertisement is for ${toHex(carried.nodePubkey)}, which is not on this round's committee` };
-      if (!isSocketAddress(carried.endpoint, { localOk }))
-        return { ok: false, why: `the advertisement's endpoint ${JSON.stringify(carried.endpoint)} is not a secure socket address` };
-      return { ok: true, endpoint: carried.endpoint, nodePubkey: carried.nodePubkey, signature: carried.signature,
-        advertId: carried.advertId, txid: carried.txid, blockHash: blockHashOf(carried.header), work, from, checks: carried.checks };
-    }
-    refusal = carried.why;
-  }
-  for (const header of headers) {
-    // The bond option travels with it: a page holding the network's
-    // arbitration set and a curve can have the output key rebuilt, and one
-    // that holds neither gets exactly what it got before.
-    const seen = acceptAdvert({ transaction, signedAdvert, header, branch, position, bond, network });
-    if (!seen.ok) {
-      // A header that proves the transaction and then fails on the commitment
-      // is a more specific answer than "not in this one", and it is the answer
-      // that matters: the block is real and the endpoint was swapped anyway.
-      if (seen.why !== 'the transaction is not in that block') refusal = seen.why;
-      continue;
-    }
-
-    if (!committee.some((n) => toHex(n) === toHex(seen.nodePubkey))) {
-      return {
-        ok: false,
-        why: `the advertisement is for ${toHex(seen.nodePubkey)}, `
-          + "which is not on this round's committee",
-      };
-    }
-    if (!isSocketAddress(seen.endpoint, { localOk })) {
-      return {
-        ok: false,
-        why: `the advertisement's endpoint ${JSON.stringify(seen.endpoint)} `
-          + 'is not a secure socket address',
-      };
-    }
-
-    return {
-      ok: true,
-      endpoint: seen.endpoint,
-      nodePubkey: seen.nodePubkey,
-      signature: seen.signature,
-      advertId: advertId(seen.advert),
-      txid: seen.txid,
-      blockHash: blockHashOf(header),
-      work,
-      from,
-    };
-  }
-  return { ok: false, why: refusal };
-}
-
-/**
- * The base URL a client talks to, from a proven advertisement only.
- *
- * Throws rather than answering, because there is no degraded mode here: a
- * client that could not prove where to go has nothing to fall back to that
- * would not be the page's word again.
- *
- * THIS DOES NOT CHECK THE SIGNATURE - it cannot, because verifying is
- * asynchronous in a browser and this answer is wanted synchronously, and
- * because a curve does not belong in this package. It is a gate, not the door:
- * `Client.at` is the door, it is asynchronous, and nothing is sent to the node
- * until the signature has verified there.
- */
-function endpointFor(discovery) {
-  const seen = reach(discovery);
-  if (!seen.ok) throw new Error(`no proven endpoint: ${seen.why}`);
-  // 25.1 connects `wss://` to the endpoint; the client's own base is the HTTP
-  // origin of the same node, and `connect()` turns it back into a socket.
-  return seen.endpoint.replace(/^ws/, 'http');
-}
-
-/**
- * THE WHOLE OF STEP 4, FROM PROVIDERS RATHER THAN FROM A PAGE.
- *
- * Everything above this was a library nothing used. `reach` verified whatever
- * chain it was handed, which proves that a chain and a proof agree with each
- * other and NOTHING about Bitcoin: a page that wrote both wrote a consistent
- * pair. Section 25.1 is normative about what a CLIENT does, so until the door
- * asks providers itself, the chain source is not the client's chain source.
- *
- * A PROVIDER IS A FUNCTION AND THE CLIENT SPEAKS BITCOIN'S OWN SHAPES:
- * 80-byte headers back to back, and a merkle proof as 32-byte hashes with an
- * index. No explorer's JSON is parsed in here and no host or path is written
- * here. Translating a real chain API into these functions is an adapter, it
- * belongs to whoever runs the page or the node, and it is deliberately not
- * part of this package - a client that spoke one explorer's schema would have
- * adopted a second protocol without saying so.
- *
- * `anchor` is an argument for the same reason: which block a deployment
- * anchors on is a constant somebody must choose, and choosing it here would
- * settle it by accident.
- */
-/** Two, and it is the whole property rather than a setting. */
-const PROVIDERS_NEEDED = 2;
-
-/** How long the client waits on a provider before giving up on it. */
-const PROVIDER_WAIT_MS = 10000;
-
-/**
- * THE BLOCK A CLIENT ANCHORS A ROUND'S CHAIN TO, by the round's own network id: the client's constants, never
- * a page's. Testnet4: block 154000; any other network: mainnet's genesis, as before.
- */
-function chainAnchorFor(networkId) {
-  if (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4)) return TESTNET4_ANCHOR;
-  return BITCOIN_MAINNET_GENESIS;
-}
-/**
- * EVERY BLOCK A ROUND'S CHAIN MAY HOLD AS ITS ANCHOR (kanban #3980): chainAnchorFor's one - and for a regtest round also regtest's genesis
- * (REGTEST_GENESIS, height 0 like mainnet's), so a page or a hosted client plays a round of a developer's own regtest devnet. Mainnet and
- * testnet4 rounds: their one anchor, as before.
- */
-function chainAnchorsFor(networkId) {
-  const one = chainAnchorFor(networkId);
-  return networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_REGTEST) ? [one, REGTEST_GENESIS] : [one];
-}
-
-async function discover({
-  headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk,
-}) {
-  // THE RULES ARE THE CLIENT'S. THE PAGE SAYS WHERE TO ASK, AND NOTHING ELSE.
-  //
-  // Each of these was a caller's argument, which meant a page's argument, and
-  // each one alone undoes the whole chain source:
-  //
-  //   least       set it to 1 and "several independent sources, most work
-  //               wins" becomes one source, whose short chain and whose
-  //               hidden block are the same bytes. Measured before this was
-  //               refused: a page passing `least: 1` opened a round on a
-  //               single provider it also supplied.
-  //   timeoutMs   how long a client waits is the client's patience, not the
-  //               page's. Zero refuses every honest provider; enormous hangs
-  //               the run on one the page controls.
-  //
-  // `ask` is deliberately NOT here. It names the range of chain to fetch, and
-  // a lie about it can only omit - which is what a second provider answers.
-  // AND EVERY PROVIDER HAS TO SAY WHO IT IS.
-  //
-  // "Several independent SOURCES" is the rule, and a source is a server, not a
-  // call. Two functions closing over one address are one source however they
-  // are listed, and on this path the page writes the functions - so without a
-  // declared tag the two-provider floor counted calls, which is weaker than
-  // the words and is the same shape of hole as `least`: a rule that held in
-  // the library and never fired at the door.
-  //
-  // A tag is a DECLARATION and not a proof. A page that puts two different
-  // tags on one machine is believed, and cannot be caught from in here: two
-  // honest providers on the same chain return the same bytes, so there is no
-  // signal to read. What the tag buys is that the obvious case - one address
-  // listed twice - is refused, and that a lie has to be written down as a lie
-  // rather than being the default.
-  for (const [what, list] of [['header', headers], ['bond', bonds]]) {
-    const said = new Map();
-    for (let i = 0; i < (list || []).length; i++) {
-      const tag = list[i] && list[i].tag;
-      if (typeof tag !== 'string' || !tag.length)
-        return {
-          ok: false,
-          why: `${what} provider ${i} does not say which source it is: a `
-            + 'provider must carry a tag, or two calls to one server count as two sources',
-        };
-      if (said.has(tag))
-        return {
-          ok: false,
-          why: `${what} providers ${said.get(tag)} and ${i} are the same source, `
-            + `${tag}: one server listed twice is not two`,
-        };
-      said.set(tag, i);
-    }
-  }
-
-  for (const [name, value] of [['least', least], ['timeoutMs', timeoutMs]]) {
-    if (value !== undefined)
-      return {
-        ok: false,
-        why: `${name} is the client's own and may not be supplied: how many `
-          + 'providers must agree, and how long to wait for them, are not '
-          + 'settings for whoever handed over the providers',
-      };
-  }
-
-  // THE ANCHOR IS THE CLIENT'S, AND A PAGE THAT OFFERS ONE IS REFUSED.
-  //
-  // This was the last hop where the whole chain source came apart. Weighing,
-  // mining and the bond proof were all honest, and then the block everything
-  // was anchored TO arrived from the page - so an attacker who supplied the
-  // providers supplied the block he wanted to sit on, and his own little mined
-  // world contained it by construction. An anchor somebody else chooses is not
-  // an anchor; it is the same trust, one level down, wearing the word.
-  //
-  // Genesis is the one block that needs no decision from anybody: it is
-  // mainnet's identity, it cannot go stale, and anyone can check it. Whether a
-  // deployment later anchors on a nearer block to avoid carrying history is a
-  // constant somebody must choose, and choosing it here would settle it by
-  // accident.
-  if (anchor !== undefined)
-    return {
-      ok: false,
-      why: 'the anchor is the client\'s own and may not be supplied: a block '
-        + 'chosen by whoever handed over the chain is not a block the client knows',
-    };
-
-  // A CHAIN THIS PAGE HAS ALREADY PROVED IS NOT PROVED AGAIN FOR THE NEXT ROUND (2026-09-18 16:45).
-  //
-  // Measured in two real browsers: on PLAY again both tabs joined the next round and neither got a client, because
-  // this read wants both signer nodes inside PROVIDER_WAIT_MS and a starved tab took 8746 ms for 240 bytes - where
-  // curl on the same host gets them in 0.52 s. The page then sat in a joined round with nothing publishing, and the
-  // other tab was shown no truck at all for the whole round.
-  //
-  // Headers do not change behind us: a chain proved a minute ago is the same chain, and the round that follows is
-  // played under it. So a caller may hand back what it proved, and only a page that has never proved one reads.
-  // WHAT IS NOT REUSED IS THE BOND: it is checked against the chain every time, and a bond in a block the old proof
-  // does not reach refuses here - which is the one case that falls back to a fresh read rather than failing.
-  let chain = proved && proved.ok && Array.isArray(proved.headers) && proved.headers.length ? proved : null;
-  let reusedChain = !!chain;
-  if (!chain) {
-    chain = await agreedChain(headers, {
-      anchor: chainAnchorsFor(networkId), ask,
-      least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
-    });
-    if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
-  }
-
-  // A BOND ALREADY PROVEN INTO THIS SAME PROOF BY THESE SAME PROVIDERS IS NOT ASKED AGAIN (2026-10-02, the join's
-  // 2-3 s): the page proves the chain and the bond at the PLAY click (warmTheSession) and the session hands back that very
-  // proof - asked again it was 0.29 s of a funded paid join after the lock. Kept by the proof's headers and the providers
-  // themselves (the objects, not their words), only an answer that held.
-  const keptBonds = BONDS_KEPT.get(chain.headers);
-  let bond = keptBonds && keptBonds.get(bonds);
-  if (!bond) {
-    bond = await askForBond(bonds, {
-      chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS,
-    });
-    if (bond.ok && chain.headers && typeof chain.headers === 'object' && bonds && typeof bonds === 'object') {
-      if (!BONDS_KEPT.has(chain.headers)) BONDS_KEPT.set(chain.headers, new WeakMap());
-      BONDS_KEPT.get(chain.headers).set(bonds, bond);
-    }
-  }
-  if (!bond.ok && reusedChain) {
-    // THE KEPT PROOF DID NOT CARRY THIS ROUND'S BOND: read the chain afresh once and try again, rather than playing
-    // under a chain that cannot reach it. IF THAT READ FAILS, the answer is still the BOND's own refusal: the kept
-    // proof was good enough to be asked, and replacing the reason with "no chain" would name the wrong fault.
-    const bondWhy = bond.why, bondRefused = bond.refused;
-    reusedChain = false;
-    const fresh = await agreedChain(headers, {
-      anchor: chainAnchorsFor(networkId), ask,
-      least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
-    });
-    if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
-    chain = fresh;
-    bond = await askForBond(bonds, { chain: chain.headers, ask, timeoutMs: PROVIDER_WAIT_MS });
-  }
-  if (!bond.ok) return { ok: false, why: `no bond: ${bond.why}`, refused: bond.refused };
-
-  // THE ROUND'S NETWORK'S MARKER (2026-10-16 06:24Z on his phone: "Not joined ... no proven endpoint: that
-  // transaction has no dust output to BOND_MARKER"): acceptAdvert looks for the regtest marker unless it is told the network, and
-  // this door never told it - every seat bonded on testnet4 itself (bond template 2, 580d64fc) was refused at the player's PLAY
-  const network = networkOf(networkId);
-  const seen = reach({
-    ...(network ? { network } : {}),
-    chain: chain.headers,
-    transaction: bond.transaction,
-    branch: bond.branch,
-    position: bond.position,
-    signedAdvert,
-    committee,
-    update: bond.update || undefined,
-    reaffirm: bond.reaffirm || undefined,
-    localOk,   // kanban #3125
-  });
-  if (!seen.ok) return seen;
-  return {
-    ...seen,
-    work: chain.work,
-    agreed: chain.agreed,
-    fromChain: chain.from,
-    fromBond: bond.from,
-    // WHAT WAS PROVED, so the next round of this same page can be opened from it instead of reading the headers
-    // again, and whether this call read or reused.
-    chain,
-    reusedChain,
-  };
-}
-
-// ---- arena-client/src/committee.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE COMMITTEE THIS CLIENT DEALS TO, BUILT BY THE CLIENT (spec 5A.6). It used to be asked of every node
-// (`fetchSettlementSignerNodes`, GET /committee) and taken when they agreed - seats that agree can name anybody. Now:
-//   1. the headers, agreed from the round's nodes' GET /headers (at least two sources, most work, from the network's
-//      compiled-in anchor - directory.js chainAnchorFor);
-//   2. the round's census as evidence from GET /census, every entry checked against those headers and the set against
-//      the round's census_root (arena-protocol client-committee.js);
-//   3. the beacon off the same headers, and the seat's own sortition.
-// The nodes' /committee answers are still read, and only compared: a seat naming another set is named in the answer.
-// Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-// A SEAT'S ANSWER IS READ UP TO A BOUND (kanban #2740, #1489 r6-census-1): GET /census, /committee and /seating were read whole (json, arrayBuffer,
-// text), bounded only by READ_MS - one seat streaming 64 MiB of whitespace made the tab hold all of it before the honest providers were asked
-// (a phone's tab froze; the join never finished). Each is read chunk by chunk up to its cap, the stream cancelled past it (that seat refused).
-const CENSUS_ANSWER_MAX = 4 * 1024 * 1024, COMMITTEE_ANSWER_MAX = 64 * 1024, SEATING_ANSWER_MAX = 256 * 1024;
-// the reader itself now lives in reread.js, shared with join.js fetchRound (kanban #3848)
-// a test's stand-in answer with no stream and no arrayBuffer is read by its own json()/text()
-const jsonUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function' ? r.json() : JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max))));
-const textUpTo = async (r, max) => (r.body === undefined && typeof r.arrayBuffer !== 'function' && typeof r.text === 'function' ? r.text() : new TextDecoder().decode(await bytesUpTo(r, max)));
-
-/**
- * THE ARBITRATION SET AND BOND TERMS A BOND IS REBUILT WITH, per network: genesis' own (testnetShape: 5 of the 7 keys,
- * template-1 maturity 100). Read from genesis-ids.js rather than genesis.js, which the page's bundle does not carry;
- * client-committee.test.js holds them equal to genesisFor(network).
- */
-const BOND_TERMS = Object.freeze({
-  testnet4: Object.freeze({ arbitrationKeys: ARBITRATION_KEYS_TESTNET4, arbitrationK: 5, bondMaturity: 100 }),
-  regtest: Object.freeze({ arbitrationKeys: ARBITRATION_KEYS_REGTEST, arbitrationK: 5, bondMaturity: 100 }),
-});
-
-const CHAIN_KEPT_MS = 180000;
-const STANDING_KEPT = new Map();  // network id -> { below, keys }: the keys read, and the census height they were read for
-const CENSUS_KEY_SEATS_ASKED = 3;
-const COMPARE_GRACE_MS = 400;
-const SEATING_ASK_MS = 6000;
-/** Resolves once every promise settled, or `graceMs` after more than half did - whichever is first (kanban #625: no wait for the slowest seat). */
-/**
- * DOES SEATING `a` REPLACE SEATING `b` (kanban #2564; the seats' rule, seating-agent.js `replaces`, #1681 / #1741): `a` leaves out at least one member of `b`, and
- * each node it seats that `b` did not ranks after every member of `b` in the round's draw (`drawn`, score order) - `b` less a withholding member, the next
- * reserves in. Never both ways round. Keys as bytes or hex.
- */
-function seatingReplaces(a, b, drawn) {
-  const hx = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
-  const A = (a || []).map(hx), B = (b || []).map(hx), rank = new Map((drawn || []).map((k, i) => [hx(k), i]));
-  const inA = new Set(A), inB = new Set(B);
-  if (!B.some((k) => !inA.has(k)) || !A.every((k) => rank.has(k)) || !B.every((k) => rank.has(k))) return false;
-  const last = Math.max(...B.map((k) => rank.get(k)));
-  return A.filter((k) => !inB.has(k)).every((k) => rank.get(k) > last);
-}
-
-function majorityThenGrace(promises, graceMs) {
-  return new Promise((resolve) => {
-    let done = 0, timer = null;
-    const one = () => {
-      done++;
-      if (done === promises.length) { clearTimeout(timer); resolve(); }
-      else if (!timer && done * 2 > promises.length) timer = setTimeout(resolve, graceMs);
-    };
-    if (!promises.length) resolve();
-    for (const p of promises) Promise.resolve(p).then(one, one);
-  });
-}
-const keptChains = new Map();     // network:explorer -> [{ at, chain, firstHeight }], newest last
-const keptCensus = new Map();     // round's census root -> evidence
-const keptTooOld = new Map();     // round's census root -> the nodes a seat left out for their protocol version
-const keptChecked = new Map();    // round's census root -> the census this client checked (entries), for the series' other rounds
-const keptAbsence = new Map();    // a 22 round's census root -> the absent claim this client checked against it (kanban #727)
-
-const baseOf = (u) => String(u).replace(/\/+$/, '');
-// ONE SOURCE PER SEAT, as join.js counts its chain sources (sourceKey): the origin and the first path segment - testnet4's
-// seats share one public host and are told apart by their path
-const originOf = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return String(u); } };
-
-/** The height of the network's anchor block: testnet4's compiled-in one, else Bitcoin's genesis. */
-const anchorHeightFor = (networkId) => (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4) ? TESTNET4_ANCHOR_HEIGHT : 0);
-
-async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer = null }) {
-  // ONE AGREED CHAIN FOR EVERY ROUND IT HOLDS (kanban #618, 2026-10-24: "Order submitted in 16.78 s"; measured on UI 363: 16.2 s of
-  // a first order were this read, done again for every round - the lobby's round and the order's, same census and beacon - because the
-  // kept chain was keyed by the round's committee time): a chain read in the last CHAIN_KEPT_MS serves any round whose census height it
-  // holds and whose beacon - the first block after committee_time (beacon.js) - is already in it; else it is read again
-  const key = `${toHex(contract.networkId)}:${explorer || ''}`;
-  const serves = (k) => {
-    if (!k || nowMs - k.at >= CHAIN_KEPT_MS) return false;
-    const last = k.firstHeight + k.chain.headers.length - 1;
-    if (Number(contract.censusHeight) < k.firstHeight || Number(contract.censusHeight) > last) return false;
-    const timeOf = (h) => BigInt(new DataView(h.buffer, h.byteOffset + 68, 4).getUint32(0, true)) * 1000n;
-    return k.chain.headers.some((h) => timeOf(h) > BigInt(contract.committeeTimeMs));
-  };
-  const had = (keptChains.get(key) || []).filter(serves).pop();
-  if (had) return had;
-  // ONE READ AT A TIME PER CHAIN (kanban #3289, measured on the live page 2026-11-22 at 390x844: 16 GET /headers of 686 KB each, 11 MB, in one
-  // RPS load - the games screen's federation check, the lobby's round and the warm-up each read the same chain at once, none kept yet): a
-  // caller that finds a read of this chain under way waits for it and takes it if it serves its round; else it reads, as before
-  const going = chainReads.get(key);
-  if (going) { const got = await going.catch(() => null); if (got && got.ok && serves(got)) return got; }
-  const read = readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs });
-  chainReads.set(key, read);
-  try { return await read; } finally { if (chainReads.get(key) === read) chainReads.delete(key); }
-}
-const chainReads = new Map();     // network:explorer -> the chain read under way
-async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
-  const anchor = anchorAt ? anchorAt.hash : chainAnchorsFor(contract.networkId);
-  // A FEW SEATS, NOT EVERY ONE (headers.js headerSources): two must agree, two may be slow
-  const picked = headerSources(nodes);
-  const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
-  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor });
-  // AND THE OTHER SEATS WHEN TOO FEW OF THOSE ANSWERED (playtest 2026-10-24 21:08Z: "no agreed headers: only 1 of 4 providers gave a
-  // chain" - two of the four picked were second-host seats answering /headers in 4-15 s right after a restart, while 12 others answered in
-  // 0.2 s): every seat not asked yet is asked, the same two needed to agree
-  if (!chain.ok) {
-    const askedKeys = new Set(picked.map(originOf));
-    const rest = headerSources(nodes, { n: 64 }).filter((u) => !askedKeys.has(originOf(u)));
-    if (rest.length) {
-      const more = rest.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
-      const again = await agreedChain(more, { least: Math.min(least, more.length), anchor });
-      chain = again.ok ? again : { ...chain, why: `${chain.why}; the other ${rest.length} seat(s): ${again.why}` };
-    }
-  }
-  if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };
-  const held = anchorAt ? anchorAt.hash : chain.anchor;   // kanban #3980: the anchor the agreed chain holds (a regtest round has two)
-  const at = held ? chain.headers.findIndex((h) => toHex(blockHashOf(h)) === toHex(held)) : -1;
-  if (at < 0) return { ok: false, why: 'the agreed headers do not hold the anchor' };
-  const firstHeight = (anchorAt ? anchorAt.height : anchorHeightFor(contract.networkId)) - at;
-  // A PARTY OUTSIDE THE NETWORK (§5A.4): with an explorer named, the agreed chain's block at the CENSUS HEIGHT must be the
-  // explorer's - another block refuses the round by name. The TIP is asked too and only said: testnet4 reorganises 11-14 blocks deep,
-  // so a tip that differs can be either side's lag. An explorer that cannot be asked is said, never taken as agreement.
-  let explorerSaid = null;
-  if (explorer) {
-    const at = (height) => (height >= firstHeight && height < firstHeight + chain.headers.length ? [{ height, hash: blockHashOf(chain.headers[height - firstHeight]) }] : []);
-    const census = await explorerAgrees({ base: explorer, points: at(Number(contract.censusHeight)), fetcher });
-    if (census.mismatch) return { ok: false, why: `the census does not stand outside the network: ${census.why}`, explorer: { census } };
-    const tip = await explorerAgrees({ base: explorer, points: at(firstHeight + chain.headers.length - 1), fetcher });
-    explorerSaid = { census, tip };
-  }
-  const got = { ok: true, at: nowMs, chain, firstHeight, explorer: explorerSaid };
-  keptChains.set(key, [...(keptChains.get(key) || []).filter((k) => nowMs - k.at < CHAIN_KEPT_MS).slice(-3), got]);
-  return got;
-}
-
-/** How many independent providers a bond list must come from before the client pays (§25.1 RULED 2026-11-07, kanban #1312/#1333). */
-const CENSUS_PROVIDERS_TO_LOCK = 2;
-/**
- * THE BOND LIST FROM TWO PROVIDERS, AS THEIR UNION (§25.1 RULED 2026-11-07, kanban #1312/#1333): "Omission is the attack, so the second source is
- * normative: a client that pays takes bond lists from at least two independent providers and uses the union ... A list that one provider serves
- * alone is enough to look, not to lock." Each provider is a distinct node (its endpoint root); the entries are joined by bond outpoint, so a bond
- * one of them left out is back in the union - and a union that no longer matches the round's census_root is then refused by the root check.
- * One provider alone answers { ok: false, lookOnly: true }. Not yet here: §25.1's completeness from BIP158 filters since a census checkpoint
- * (no filter source in the browser yet).
- */
-async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK }) {
-  const key = toHex(contract.censusRoot);
-  if (keptCensus.has(key) && !skip.size) return { ok: true, entries: keptCensus.get(key), from: 'kept' };
-  // ONE READ OF A CENSUS AT A TIME (kanban #3289, measured on the live page: 56 GET /census in one load, every seat asked by each of four
-  // callers at the same moment): with nothing skipped, a caller that finds a read of the same census root under way takes its answer
-  // when it stands (`providers` distinct seats); else it reads, as before
-  if (!skip.size && providers === CENSUS_PROVIDERS_TO_LOCK) {
-    const going = censusReads.get(key);
-    if (going) { const got = await going.catch(() => null); if (got && got.ok) return got; }
-    const read = readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
-    censusReads.set(key, read);
-    try { return await read; } finally { if (censusReads.get(key) === read) censusReads.delete(key); }
-  }
-  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key });
-}
-const censusReads = new Map();    // census root -> the read under way
-async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key }) {
-  // EVERY SEAT ASKED AT ONCE, THE FIRST `providers` DISTINCT ONES THAT HAND A USABLE CENSUS TAKEN (kanban #3010, feedback #348: an RPS tap with 7-9 s on the
-  // timer was "too late"; measured live 2026-11-19 05:42Z, one tap's seat wait was 5.7 s while guardian-2/-3/-4 and fed2-7 answered "signal timed
-  // out" over tn4): the seats were asked one after another, each read allowed READ_MS, so a slow seat early in the list held the tap until it answered.
-  // The set required is unchanged - `providers` distinct seats, each list checked as before; only the order of asking is: all at once, the slow tail
-  // not waited for once enough have answered.
-  const refused = [], got = [], roots = new Set();
-  const asked = [];
-  const ask = async (u) => {
-    const root = String(baseOf(u)).toLowerCase();
-    try {
-      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${roundIdHex}`);
-      if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
-      const j = await jsonUpTo(r, CENSUS_ANSWER_MAX);   // kanban #2740: bounded
-      if (!j || !Array.isArray(j.entries)) { refused.push(`${u}: no entries`); return; }
-      if (got.length >= providers || roots.has(root)) return;
-      // the nodes this seat left out for their protocol version: shown, never counted
-      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))));
-      roots.add(root); got.push({ from: u, entries: j.entries });
-    } catch (e) { refused.push(`${u}: ${e.message}`); }
-  };
-  const seen = new Set();
-  for (const u of nodes) {
-    const root = String(baseOf(u)).toLowerCase();
-    if (skip.has(u) || seen.has(root)) continue;
-    seen.add(root); asked.push(ask(u));
-  }
-  await new Promise((resolve) => {
-    let left = asked.length;
-    if (!left) return resolve();
-    for (const a of asked) a.then(() => { left--; if (got.length >= providers || left === 0) resolve(); });
-  });
-  if (!got.length) return { ok: false, why: `no node handed over the census: ${refused.join('; ')}` };
-  if (got.length < providers) return { ok: false, lookOnly: true, from: got[0].from, entries: got[0].entries, refused,
-    why: `only ${got.length} provider handed over the census - a bond list one provider serves alone is enough to look, not to lock (${refused.join('; ') || 'no other answered'})` };
-  return { ok: true, entries: unionOfEntries(got.map((g) => g.entries)), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), refused };
-}
-/**
- * Census entries from several providers, joined by bond; the first copy of each bond is kept. A seat's GET /census entry is the bond's evidence
- * ({ transaction, position, branch, update }), so a bond is its raw transaction there; an entry naming txid and vout is keyed by them (#1333:
- * keyed by txid:vout alone, the 18 live entries all became "undefined:undefined" - one entry, a root that never matched).
- */
-// A BOND IS KEYED BY WHAT IT READS AS, NOT HOW IT IS SPELLED (kanban #1708, then on 1.9 #2160, #2228, #2301; ported to 2.0 with #2500): lower-casing was not enough - fromHex
-// reads ' d', '+d' and 'd ' as 0x0d too, so a repeat spelled that way kept two copies, censusRootOf threw 'duplicate outpoint' and both
-// providers were skipped, the honest one with the liar. The key is the transaction's txid (witness bytes do not change it), with the
-// re-affirmation's for a carried bond - the client derives one entry from exactly that pair.
-const txidKeyOf = (t) => {
-  if (t === undefined || t === null) return '';
-  try { return toHex(parseTransaction(t instanceof Uint8Array ? t : fromHex(String(t))).txid); }
-  catch { return `raw:${typeof t === 'string' ? t.toLowerCase() : JSON.stringify(t)}`; }
-};
-// THE TRANSACTION FIRST (kanban #2500, #1489 a44-refute-48-s2): an entry carrying its transaction was keyed by the txid / vout fields the
-// provider wrote beside it whenever it wrote them, so one seat repeating a bond with made-up txid / vout fields kept two copies in the
-// union (1.9: past the own-list repeat check), the union threw 'duplicate outpoint' and the honest co-provider was skipped with it. An entry with a transaction is keyed
-// by that transaction (what the client derives the bond from); provider-written txid / vout key only an entry that carries none.
-const bondKeyOf = (e) => (e && e.transaction !== undefined
-  ? `t:${txidKeyOf(e.transaction)}:${e.reaffirm && typeof e.reaffirm === 'object' ? txidKeyOf(e.reaffirm.transaction) : ''}`
-  : e && e.txid !== undefined && e.vout !== undefined
-    ? `o:${Array.isArray(e.txid) || e.txid instanceof Uint8Array ? toHex(Uint8Array.from(e.txid)) : String(e.txid)}:${e.vout}`
-    : `j:${JSON.stringify(e)}`);
-function unionOfEntries(lists) {
-  const byBond = new Map();
-  for (const list of lists) for (const e of list || []) {
-    const k = bondKeyOf(e);
-    if (!byBond.has(k)) byBond.set(k, e);
-  }
-  return [...byBond.values()];
-}
-
-/**
- * THE CENSUS KEYS THAT STAND, AS THIS CLIENT CHECKS THEM (5A.3B, kanban #1048): "the records from a seat, each checked against its signatures and its anchor in the chain the client reads".
- * Asked of a few seats, since a seat can leave a key out and cannot make one up (client-committee.js censusKeyRecordFromEvidence): every anchor one of them hands is judged, in chain order,
- * each against the census it names. Only a census holding a template-3 bond comes here. A record that does not stand is left out and said, and the bond naming it then fails
- * as any other evidence does. `chain`: { headers, firstHeight }. Answers { ok, keys, refused }.
- */
-async function standingKeysFor({ contract, nodes, chain, bond, verify, genesis = null, fetcher = fetch }) {
-  const network = networkOf(contract.networkId);
-  const seen = new Map();          // transaction hex -> { item, from }
-  let doorFirst = null;
-  const refused = [];
-  await Promise.all(headerSources(nodes, { n: CENSUS_KEY_SEATS_ASKED }).map(async (u) => {
-    try {
-      const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census-key/records`);
-      if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
-      const j = await r.json();
-      if (Number.isInteger(j && j.firstHeight)) doorFirst = j.firstHeight;
-      for (const item of (j && Array.isArray(j.records) ? j.records : [])) if (item && item.transaction && !seen.has(item.transaction)) seen.set(item.transaction, { item, from: u });
-    } catch (e) { refused.push(`${u}: ${e.message}`); }
-  }));
-  // REGTEST ALONE TAKES A SEAT'S WORD FOR WHERE KEYS BEGIN: a harness names its own, and a network with a page has its height in this build
-  const keyFirstHeight = network === 'regtest' ? doorFirst : censusKeyFirstHeight(network, genesis);
-  if (keyFirstHeight === null || keyFirstHeight === undefined) return { ok: false, why: `${network} names no first census key height` };
-  const keys = genesis && genesis.censusKey0 ? [{ epoch: 0, publicKey: genesis.censusKey0.publicKey, height: 0 }] : [];
-  const taken = new Set(keys.map((k) => k.epoch));
-  for (const { item, from } of [...seen.values()].sort((a, b) => a.item.height - b.item.height || a.item.position - b.item.position)) {
-    if (item.height > Number(contract.censusHeight)) continue;
-    let evidence = null;
-    try { const r = await readWithOneRetry(fetcher, `${baseOf(from)}/census-key/census?height=${Number(item.censusHeight)}`); if (r.ok) evidence = (await r.json()).entries; } catch { /* said below */ }
-    if (!evidence) { refused.push(`${from}: no census at ${item.censusHeight}`); continue; }
-    const got = censusKeyRecordFromEvidence({ item, evidence, networkId: contract.networkId, network, genesis, keyFirstHeight, censusConfirmations: Number(contract.censusConfirmations ?? 0),
-      headers: chain.headers, firstHeight: chain.firstHeight, bond: { ...bond, standingKeys: keys }, verify });
-    if (!got.ok) { refused.push(`${from}: ${got.why}`); continue; }
-    if (taken.has(got.key.epoch)) continue;       // the first valid record of an epoch stands
-    taken.add(got.key.epoch);
-    keys.push(got.key);
-  }
-  return { ok: true, keys, refused };
-}
-
-/** The absent claim of a 22 round's census root, checked here (client-committee.js absenceFromChain); no claim held anywhere: none. */
-async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entries, bond, verify }) {
-  const rootHex = toHex(contract.censusRoot);
-  let claim = null, from = null;
-  for (const u of nodes) {
-    try { const r = await fetcher(`${baseOf(u)}/absent?root=${rootHex}`); if (r.ok) { const j = await r.json(); if (j && Array.isArray(j.claims)) { claim = j; from = u; break; } } } catch { /* the next */ }
-  }
-  if (!claim) return { ok: true, absent: [] };
-  const evidence = new Map();
-  for (const rid of Object.keys(claim.contracts || {}).slice(0, 64)) {
-    for (const u of [from, ...nodes.filter((x) => x !== from)]) {
-      try { const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${rid}`); if (r.ok) { const j = await r.json(); if (j && Array.isArray(j.entries)) { evidence.set(rid, j.entries); break; } } } catch { /* the next */ }
-    }
-  }
-  const r = absenceFromChain({ contract, claim, evidenceOf: (rid) => evidence.get(rid) || [], headers, firstHeight, bond, verify, entries });
-  return r.ok ? r : { ...r, from };
-}
-
-/**
- * THIS ROUND'S COMMITTEES, AS THIS CLIENT DERIVES THEM. `curve`: the page's (ARENA_CURVE: bondTweakPoint, bondCombine, verify).
- * Answers { ok, committees: { game, settlement }, beacon, census, headers: { from, agreed, firstHeight, count }, seats: [{ node,
- * agrees, why }] } or { ok: false, why }. `compare: false` skips asking the nodes' /committee.
- */
-// `anchorAt` ({ hash, height }) is for a test's own chain only: a page never passes it, and takes the network's compiled-in one.
-// A SEATING CERTIFICATE CHECKED ONCE (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; profiled on live UI 604: 2.1 s of every minute of an
-// RPS page went to verifySeating - every seat hands the same table certificate, for every round of the table): its answer kept under everything it was
-// checked with - the certificate, the round, the role, the drawn keys, the slots
-const SEATING_CHECKED = new Map(), SEATING_CHECKED_MAX = 5000;
-const seatingChecked = (certHex, o) => {
-  const k = [String(certHex), toHex(o.roundId), o.role, (o.drawn || []).map((x) => toHex(x.key || x)).join(','), JSON.stringify(o.slots)].join('|');
-  let v = SEATING_CHECKED.get(k);
-  if (!v) { v = verifySeating(fromHex(certHex), o); if (SEATING_CHECKED.size >= SEATING_CHECKED_MAX) SEATING_CHECKED.delete(SEATING_CHECKED.keys().next().value); SEATING_CHECKED.set(k, v); }
-  return v;
-};
-async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
-  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
-  if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
-  if (!curve || typeof curve.bondTweakPoint !== 'function' || typeof curve.bondCombine !== 'function' || typeof curve.verify !== 'function')
-    return { ok: false, why: 'this page brings no curve to rebuild the bonds with' };
-  const network = networkOf(contract.networkId);
-  // A CONTRACT BOUND TO ITS GENESIS (§5A.7 / §27A.62026-10-16: "the client refuses to join and names the
-  // mismatched parameter, at join time"): where the network's genesis binds (mainnet; a binding test genesis passed as `genesis`), a
-  // contract naming other committee slots, threshold or census confirmations is refused by that parameter's name, as the seat refuses
-  // it at POST /round. testnet4's genesis does not bind (2026-10-14 ruling): its contracts keep their own values.
-  const binds = committeesStand(contract, genesis || (network ? genesisFor(network) : null));
-  if (!binds.ok) return { ok: false, why: `the round is refused: ${binds.why}`, genesisOff: binds.off };
-  if (!network) return { ok: false, why: 'that round names a network this client has no genesis for' };
-  const g = BOND_TERMS[network];
-  if (!g) return { ok: false, why: `this client carries no bond terms for ${network}` };
-  const t0 = Date.now();
-  let [chain, evidence] = await Promise.all([chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceFor(roundIdHex, contract, nodes, { fetcher })]);
-  if (!chain.ok) {
-    // A CENSUS THAT DOES NOT STAND OUTSIDE THE NETWORK IS OBJECTED (§5A.4): handed to every seat, each checks it on its
-    // own chain against the same explorer; upheld, the round takes no new entry there - so other clients refuse it too
-    if (chain.explorer && chain.explorer.census && chain.explorer.census.mismatch && explorer) {
-      chain.objected = await Promise.all(nodes.map(async (u) => {
-        try { const r = await fetcher(`${baseOf(u)}/census-objection`, { method: 'POST', body: JSON.stringify({ round: roundIdHex, explorer }) }); return { node: u, upheld: r.ok }; }
-        catch { return { node: u, upheld: false }; }
-      }));
-    }
-    return chain;
-  }
-  const t1 = Date.now();
-  // THE TERMS EVERY BOND HERE IS REBUILT WITH, AND THE KEYS A TEMPLATE-3 BOND MAY NAME: read only when this census holds such a bond, so a network with none asks nothing new
-  const bondTerms = { arbitrationKeys: g.arbitrationKeys, arbitrationK: g.arbitrationK, bondMaturity: g.bondMaturity, tweakPoint: curve.bondTweakPoint, combine: curve.bondCombine };
-  const withKeys = async (evidenceNow) => {
-    if (network !== 'regtest' && censusKeyFirstHeight(network, genesis) === null) return bondTerms;
-    const name = toHex(contract.networkId), height = Number(contract.censusHeight);
-    let kept = STANDING_KEPT.get(name);
-    if (!kept || kept.below < height) {
-      if (!evidenceNamesCensusKey(evidenceNow.entries)) return bondTerms;
-      const read = await standingKeysFor({ contract, nodes, chain: { headers: chain.chain.headers, firstHeight: chain.firstHeight }, bond: bondTerms, verify: curve.verify, genesis, fetcher });
-      if (!read.ok) return bondTerms;
-      kept = { below: height, keys: read.keys };
-      STANDING_KEPT.set(name, kept);
-    }
-    return { ...bondTerms, standingKeys: kept.keys.filter((k) => k.height <= height) };
-  };
-  const roundId = Uint8Array.from(roundIdHex.match(/../g).map((h) => parseInt(h, 16)));
-  // A CENSUS THAT DOES NOT HASH TO THE CONTRACT'S ROOT NAMES ITS SEAT, AND THE NEXT SEAT IS ASKED (the spec's "The client computes the
-  // committee itself": "A census entry missing from what a node sent shows as a root that does not match the contract's census_root,
-  // and the client asks another source"measured 2026-10-16: one seat's census with an entry dropped refused the whole
-  // round and named nobody)
-  const censusRefused = []; const skip = new Set();
-  let got, bondRead = bondTerms;
-  const tryEntries = (entries, census) => {
-    try {
-      return committeeFromChain({ contract, roundId, headers: chain.chain.headers, firstHeight: chain.firstHeight, evidence: entries, roles,
-        bond: bondRead, verify: curve.verify, census });
-    } catch (e) { return { ok: false, why: `that census cannot be committed: ${e && e.message ? e.message : String(e)}` }; }
-  };
-  const refusedWhy = /^(the census the seats handed over hashes to |that census cannot be committed: )/;
-  for (;;) {
-    if (!evidence.ok) return { ...evidence, why: evidence.why + (censusRefused.length ? `; ${censusRefused.map((x) => `${x.node}: ${x.why}`).join('; ')}` : ''), censusRefused };
-    bondRead = await withKeys(evidence);
-    // A THROW WHILE CHECKING A PROVIDER'S EVIDENCE IS THAT PROVIDER'S FAULT (kanban #2532, as 1.9's #2160): a refusal by name, never a throw out of the join
-    got = tryEntries(evidence.entries, skip.size ? null : keptChecked.get(toHex(contract.censusRoot)) || null);
-    // A CENSUS THAT CANNOT BE COMMITTED IS A PROVIDER'S FAULT TOO (kanban #1708): a union with one outpoint twice (any encoding of one bond)
-    // threw in censusRootOf, which is not a root mismatch, so the loop stopped and never asked the other seats - its providers are skipped
-    if (got.ok || evidence.from === 'kept' || !refusedWhy.test(String(got.why))) break;
-    censusRefused.push({ node: evidence.from, why: `its census ${String(got.why).replace(/^the census the seats handed over |^that census /, '')}` });
-    // each provider of a union that did not hash to the root is skipped (#1333: skipping the joined "a + b" skipped nobody, and the same pair came back forever)
-    // - BUT NOT AN HONEST ONE WITH THE LIAR (kanban #2532, #1489 a44-refute-48-s2): the union keeps the first copy of each bond, so one seat
-    // listed first with a broken copy of a true bond (a wrong position or branch, the same txid) dropped the honest copy, and both providers
-    // were skipped - on three seats the last one alone was look-only and the join refused. Each provider's own list is checked alone then:
-    // when some stand and some do not, only those that do not are skipped (the next union pairs the others again); when none or all
-    // stand alone, every provider of the union is skipped, as before.
-    const providers = evidence.fromNodes || [evidence.from];
-    let faulty = providers;
-    if (providers.length > 1 && Array.isArray(evidence.lists) && evidence.lists.length === providers.length) {
-      const alone = evidence.lists.map((entries) => tryEntries(entries, null));
-      const bad = providers.filter((_, i) => !alone[i].ok);
-      if (bad.length && bad.length < providers.length) faulty = bad;
-    }
-    for (const n of faulty) skip.add(n);
-    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip });
-  }
-  if (!got.ok) return { ...got, censusRefused };
-  keptCensus.set(toHex(contract.censusRoot), evidence.entries);
-  keptChecked.set(toHex(contract.censusRoot), got.checkedCensus ? { ...got.checkedCensus, height: Number(contract.censusHeight), bondMin: typeof contract.bondMinSats === 'bigint' ? contract.bondMinSats : null } : got.checkedCensus);
-  // (kanban #3730) the checked census's adverts name each key's own address: a seat's proof is believed there, not at a path relaying it
-  try { noteAdverts(got.checkedCensus && got.checkedCensus.entries); } catch { /* nothing noted */ }
-  // A 22 CENSUS LEAVES OUT A NODE ONLY WITH PROOF, AND THE CLIENT CHECKS IT TOO (§5A.3, kanban #727, the owner 2026-10-27): the claim held
-  // for the root (GET /absent), each named seating drawn here from its round's contract and census evidence, every certificate checked
-  // on that draw. A wrong proof refuses the round. No claim at any node: nothing named, nothing to check - an omission without a claim
-  // is a root no honest seat serves.
-  if (dropsAbsent(contract)) {
-    const rootHex = toHex(contract.censusRoot);
-    let absence = keptAbsence.get(rootHex);
-    if (!absence) {
-      absence = await absenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
-        bond: bondRead, verify: curve.verify });
-      if (absence.ok) keptAbsence.set(rootHex, absence);
-    }
-    if (!absence.ok) return { ok: false, why: `the round's census leaves out a node without proof: ${absence.why}`, absentRefused: absence };
-    got.absent = absence.absent;
-    if (absence.stalled) got.stalled = absence.stalled;
-  }
-  // THE SEATING (§5A.7 reserve seats): each role's certificate, asked of the seats and checked against the draw
-  // this client made itself - every seated node signed it, in score order, within the seats and at least the threshold. A
-  // checked certificate's seated are the committee. `seating[role]`: { seated, from } checked; { missing } when a seat
-  // speaks seating but none handed one that stands; null where no seat speaks seating at all (seats before).
-  got.seating = {};
-  // A TABLE'S ROUND IS SEATED BY ITS TABLE'S FIRST ROUND (pick (c)): that round's certificate, asked and checked as its own
-  const anchor = tableAnchorOf(contract);
-  const seatId = anchor ? anchor.anchorId : roundId;
-  const seatHex = toHex(seatId);
-  // the seatings a standing certificate superseded, per role, as sorted keys (kanban #2537): a seat still naming one is behind, not lying
-  const supersededOf = {};
-  // ONE READ OF A ROLE'S SEATING. `every`: wait for every seat, not for a majority and the grace. `fresh` (kanban #3870): a read again that
-  // still waits only for a majority and the grace (2.0 keeps no answers between reads, so every read is fresh).
-  const askSeating = async (role, every = false, fresh = false) => {
-    let spoke = false; const refused = [];
-    // A CERTIFICATE OF ANOTHER ROUND (kanban #1389, the owner's playtest 2026-11-09 ~11:05Z, UI 594: the old test host's seats, on an older tree, seated each
-    // round of an RPS table on its own and answered that round's certificate, where the table's first round seats it): no lie about this round's
-    // seating, so it does not refuse the round when a checked certificate stands - it is said in the console; with none standing it still counts
-    const other = [];
-    let found = null;
-    // HOW MANY SEATS HAND EACH CERTIFICATE THAT CHECKS (kanban #2595): `${index}|seated hex` -> { seated, from, index, n }
-    const handed = new Map();
-    // EVERY SEAT ASKED AT ONCE, EACH WITHIN SEATING_ASK_MS (kanban #625, measured 2026-10-24 20:07Z: asked one after the other with no
-    // limit, a restarting seat held an order's committee 20 s): read in the seats' order once more than half answered and the grace passed
-    const said = new Array(nodes.length).fill(null);
-    const asked = nodes.map(async (u, i) => {
-      try { const r = await fetcher(`${baseOf(u)}/seating?round=${seatHex}&role=${role}${anchor ? `&at=${toHex(roundId)}` : ''}`, { signal: AbortSignal.timeout(SEATING_ASK_MS) }); said[i] = { status: r.status, ok: r.ok, body: await textUpTo(r, SEATING_ANSWER_MAX) }; }
-      catch { said[i] = null; }
-    });
-    if (every) await Promise.all(asked); else await majorityThenGrace(asked, COMPARE_GRACE_MS);
-    for (const [i, u] of nodes.entries()) {
-      try {
-        const r = said[i];
-        if (!r) continue;
-        const body = r.body;
-        if (r.status === 404 && /no seating certificate/.test(body)) { spoke = true; continue; }
-        if (!r.ok) continue;
-        spoke = true;
-        const answered = JSON.parse(body), cert = answered.cert;
-        // AN INDEX IS ONLY A TABLE'S (kanban #2813, #1489 r22-census-1; #2537 did not hold): `index` is unsigned JSON, and on a round of no table the
-        // certificate was checked against this round whatever it said - one seat answering a superseded seating with index 999 beat every honest
-        // seat's certified one (the highest index stands). With no table anchor every seating is this round's own: index 0
-        const index = anchor ? (Number.isInteger(answered.index) && answered.index >= 0 ? answered.index : 0) : 0;
-        // A TABLE'S LATER SEATING (kanban #1020): a check-in of this table at or before this round; of those a seat hands, the newest stands
-        if (anchor && index > contract.roundIndex) { refused.push(`${u}: a seating of a later round of the table`); continue; }
-        const v = seatingChecked(cert, { roundId: anchor && index > 0 ? seriesRoundIdOf(contract.seriesId, index) : seatId, role, drawn: got.drawn[role], slots: slotsForRole(contract, role), verify: curve.verify });
-        if (v.ok) {
-          // OF TWO CERTIFICATES THAT CHECK, THE REPLACEMENT (kanban #2564, feedback #019, measured 2026-11-12 on RPS round 12594418 of federation 337ae01a: the
-          // drawn fed2 seats held the seating without fed2-2 - it withheld, and they moved to the next one (#1509) - while the seven guardian seats, not drawn,
-          // kept the first certificate they saw, with fed2-2; this client took guardian-1's, derived 6 where the committee's seats name 5, and refused the
-          // round): the seats' own rule (seating-agent #1681) - of a seating and the one that replaces it, the replacement stands - is applied here too
-          if (!found || index > found.index || (index === found.index && seatingReplaces(v.seating.seated, found.seated, got.drawn[role])))
-            found = { seated: v.seating.seated, from: u, index };
-          { const hk = `${index}|${v.seating.seated.map((k) => toHex(k)).join(',')}`;
-            const e = handed.get(hk) || handed.set(hk, { seated: v.seating.seated, from: u, index, n: 0 }).get(hk); e.n++; }
-          continue;
-        }
-        if (/names another round/.test(String(v.why))) other.push(`${u}: ${v.why}`); else refused.push(`${u}: ${v.why}`);
-      } catch { /* that seat says nothing */ }
-    }
-    // NOT THE FIRST CERTIFICATE THAT CHECKS, THE LATEST (kanban #2537, wf1489 r13 census-1): one member that drove the honest seats on and then
-    // signed the seating they left completes it with their old signatures (#1812); the seats refuse it as superseded, and the page took it
-    // whenever that member came first in `nodes` - every honest seat then "named another committee" and was called a liar. A seating that comes
-    // before another standing one (#738 order, the seats' own seatingBefore) is dropped from `handed`; two left at one index that are not ordered
-    // and neither replaces the other (#2564) are equivocation: the round is refused, naming the signers they share.
-    // ON A TABLE'S ROUND TOO (kanban #4119, audit #1489 r80-census-1): the step ran only for a round of no table, so two colluding seats handing
-    // S (signed before T, fewer seated) at a table's index beat the #2595 guard (it acts on a certificate ONE seat hands) and the page derived
-    // the committee from S, naming every honest seat. Superseded is judged per index (the table's check-in), so it holds for tables as well.
-    if (handed.size) {
-      const drawnKeys = (got.drawn[role] || []).map((k) => toHex(k));
-      const drawnRank = new Map(drawnKeys.map((k, i) => [k, i]));
-      const all = [...handed.entries()].map(([hk, e]) => ({ hk, e, hex: e.seated.map((k) => toHex(k)) }));
-      const superseded = all.filter((x) => all.some((y) => y.e.index === x.e.index && seatingBefore(drawnRank, x.hex, y.hex)));
-      for (const x of superseded) {
-        (supersededOf[role] || (supersededOf[role] = new Set())).add([...x.hex].sort().join(','));
-        handed.delete(x.hk);
-      }
-      if (superseded.length) {
-        console.warn(`[arena] #2537 ${role} seating of ${seatHex.slice(0, 8)}: ${superseded.map((x) => x.e.from).join(', ')} handed a superseded seating`);
-        if (found && superseded.some((x) => x.hex.join(',') === found.seated.map((k) => toHex(k)).join(','))) {
-          let best = null;
-          for (const e of handed.values()) if (!best || e.index > best.index || (e.index === best.index && (e.n > best.n || (e.n === best.n && seatingReplaces(e.seated, best.seated, got.drawn[role]))))) best = e;
-          found = best ? { seated: best.seated, from: best.from, index: best.index } : null;
-        }
-      }
-      if (found) {
-        const fh = found.seated.map((k) => toHex(k));
-        for (const e of handed.values()) {
-          const eh = e.seated.map((k) => toHex(k));
-          if (e.index !== found.index || eh.join(',') === fh.join(',')) continue;
-          if (seatingReplaces(e.seated, found.seated, got.drawn[role]) || seatingReplaces(found.seated, e.seated, got.drawn[role])) continue;
-          const shared = eh.filter((k) => fh.includes(k));
-          refused.push(`${e.from}: a ${role} seating that is not ordered with ${found.from}'s - equivocation by ${shared.map((k) => k.slice(0, 8)).join(', ') || 'no shared signer'}`);
-        }
-      }
-    }
-    // A CERTIFICATE THAT DID NOT CHECK IS KEPT BESIDE THE ONE THAT DID (measured 2026-10-16 on live testnet4: guardian-1 handing a
-    // seating with another node seated was refused here, and guardian-2's standing certificate dropped that refusal - the lying seat
-    // went unnamed); settlementSignerNodesFrom refuses the round on it
-    // A CERTIFICATE ONE SEAT ALONE HANDS DOES NOT OVERRIDE, AT ITS INDEX, ONE MORE SEATS HAND (kanban #2595): an ordered #738 pair is replace-shaped as well -
-    // S of the fewer PRESENTs, then T every honest seat moved to - and S stands once the member that signed T first signs S late (wf1489 r6 census-1). The
-    // seats hold T; that member served S from its own door, this client took it by the rule above, and every honest seat was named for answering T. The
-    // replacement is still taken when more than one seat hands it (#2564: the drawn seats that moved), or when no other one is handed by more seats.
-    if (found) {
-      const at = [...handed.values()].filter((e) => e.index === found.index);
-      const mine = at.find((e) => e.seated.map((k) => toHex(k)).join(',') === found.seated.map((k) => toHex(k)).join(','));
-      const most = Math.max(...at.map((e) => e.n));
-      if (mine && mine.n === 1 && most > 1) {
-        let best = null;
-        for (const e of at) if (e.n === most && (!best || seatingReplaces(e.seated, best.seated, got.drawn[role]))) best = e;
-        found = { seated: best.seated, from: best.from, index: best.index };
-      }
-    }
-    if (found && other.length) console.warn(`[arena] #1389 ${role} seating of ${seatHex.slice(0, 8)}: ${other.length} seat(s) answered another round's certificate (an older seat): ${other.join('; ')}`);
-    return { found, spoke, refused: found ? refused : [...refused, ...other], other, answered: said.some(Boolean) };
-  };
-  const keepSeating = (role, s) => {
-    // NO ANSWER AT ALL IS NOT "NO SEATING" (kanban #1036, the owner's Android 2026-11-02 ~17:05Z: every seat refused, and the client's list held the offline b36828fa; reproduced
-    // with the game role's read failing, 6 of 12 live rounds refused, 0 of 12 with it working): the client's draw stood in for the certificate, an offline node at the top of a
-    // draw is what seating leaves out, so a read that came back empty looked like every seat lying. `unread` says so.
-    got.seating[role] = s.found ? { ...s.found, refused: s.refused } : s.spoke ? { missing: true, refused: s.refused } : s.answered ? null : { unread: true, refused: s.refused };
-    if (s.found) got.committees[role] = s.found.seated;
-  };
-  for (const role of roles) {
-    let s = await askSeating(role);
-    if (!s.found && !s.answered) s = await askSeating(role);
-    keepSeating(role, s);
-  }
-  // EVERY SEAT'S ANSWER FOR EVERY ROLE, against this client's own (the settlement role alone was compared). A seat agrees
-  // when every role it answered is the client's; null when it answered none (a seat that does not hold the round: not a lie)
-  const seats = [];
-  if (compare) {
-    // NOT HELD FOR THE SLOWEST SEAT (kanban #625, measured 2026-10-24 19:10Z: one stalled seat held an order's committee 4.9 s while
-    // every other seat answered in ms): once more than half the seats answered, the rest get COMPARE_GRACE_MS more; one that has not
-    // answered by then is named as not answering (agrees null - as a seat that does not hold the round), and a lie it tells later is
-    // still no part of the committee this client derived itself
-    const judge = (role, keys) => {
-      const mine = (got.committees[role] || []).map(toHex).sort().join(',');
-      // A SEATING THE STANDING ONE SUPERSEDED (kanban #2537): this client holds a certificate after it, so that answer is a seating the seats left -
-      // said in the console, not counted, and nobody is called a liar for it (the seat that served it would otherwise close the round anyway)
-      if (keys.join(',') !== mine && supersededOf[role] && supersededOf[role].has(keys.join(',')))
-        return { agrees: null, why: `names the ${role} seating a later certificate superseded (kanban #2537)` };
-      const agrees = keys.join(',') === mine;
-      return { agrees, why: agrees ? null : `names another ${role} committee (${keys.map((k) => k.slice(0, 8)).join(', ') || 'none'}) than the one this client derived (${mine.split(',').map((k) => k.slice(0, 8)).join(', ')})` };
-    };
-    const verdict = (said) => {
-      const answered = Object.values(said).filter((x) => x.agrees !== null);
-      const differ = Object.values(said).filter((x) => x.agrees === false);
-      return { agrees: answered.length ? !differ.length : null, why: differ.length ? differ.map((x) => x.why).join('; ') : answered.length ? null : Object.values(said).map((x) => x.why).join('; ') };
-    };
-    const answeredBy = new Set(); let closed = false;
-    const each = nodes.map(async (u) => {
-      const said = {};
-      for (const role of roles) {
-        try {
-          const r = await readWithOneRetry(fetcher, `${baseOf(u)}/committee?role=${role}&round=${roundIdHex}`);
-          if (!r.ok) { said[role] = { agrees: null, why: `answered ${r.status}` }; continue; }
-          const b = await bytesUpTo(r, COMMITTEE_ANSWER_MAX);   // kanban #2740: bounded
-          const keys = []; for (let i = 0; i + 32 <= b.length; i += 32) keys.push(toHex(b.subarray(i, i + 32)));
-          said[role] = { keys: keys.sort(), ...judge(role, keys) };
-        } catch (e) { said[role] = { agrees: null, why: e.message }; }
-      }
-      if (closed) return;
-      seats.push({ node: u, ...verdict(said), roles: said });
-      answeredBy.add(u);
-    });
-    await majorityThenGrace(each, COMPARE_GRACE_MS);
-    closed = true;
-    for (const u of nodes) if (!answeredBy.has(u)) seats.push({ node: u, agrees: null, why: `no committee answer within ${COMPARE_GRACE_MS} ms of the other seats` });
-    // A SEAT THAT DIFFERS IS ASKED ABOUT ONCE MORE BEFORE ANYONE IS CALLED A LIAR (kanban #1036, the owner 2026-11-02: "Eine Runde darf fuer den client nicht fehlschlagen, nur
-    // weil eine Node offline ist"): the certificate may be what this client missed, in a read that came back empty or in the seats that fell outside the grace. Every seat is
-    // waited for now, and the comparison is made again on what they hand.
-    if (seats.some((s) => s.agrees === false)) {
-      // ONE SEAT DOES NOT HOLD EVERY JOIN (kanban #3870, wf1489 r40 census-2: one seat answering /committee with a made-up list and letting
-      // GET /seating run to SEATING_ASK_MS held every join 2 x 6 s - 12.8 s against 46 ms): a role whose first read already found a checked
-      // certificate is read again fresh (no kept answers) but waits only for a majority and the grace, as the first read; only a role with no
-      // certificate yet still waits for every seat. The roles are read side by side, not one after the other.
-      const again = await Promise.all(roles.map((role) => {
-        const had = got.seating[role] && Array.isArray(got.seating[role].seated);
-        return had ? askSeating(role, false, true) : askSeating(role, true);
-      }));
-      for (const [i, role] of roles.entries()) {
-        const s = again[i];
-        if (s.found || !got.seating[role] || got.seating[role].unread) {
-          if (!s.found || !got.seating[role] || !(got.seating[role].index > s.found.index)) keepSeating(role, s);
-        }
-      }
-      for (const s of seats) {
-        if (!s.roles) continue;
-        for (const [role, x] of Object.entries(s.roles)) if (x.keys) Object.assign(x, judge(role, x.keys));
-        Object.assign(s, verdict(s.roles));
-      }
-    }
-  }
-  return { ...got, censusRefused, explorer: chain.explorer || null, headers: { from: chain.chain.from, agreed: chain.chain.agreed, firstHeight: chain.firstHeight, count: chain.chain.headers.length },
-    seats, ms: { chainAndCensus: t1 - t0, total: Date.now() - t0 } };
-}
-
-/**
- * WHAT A JOIN DEALS TO (replaces `fetchSettlementSignerNodes`): the settlement committee this client derived. Refused when the client
- * cannot derive it - and, by the spec's "The client computes the committee itself" (RULED 2026-09-28), when ANY seat's committee
- * answer or seating certificate differs from the client's own computation: "the round is refused, the lobby says which node answered
- * what, and no share is sealed, no stake locked, no entry signed" (measured 2026-10-16 on live testnet4: one seat
- * forging its /committee was named and the join still dealt to the client's seven). Kanban #2643: against a certificate the client checked itself, an
- * unsigned differing answer is named, not refusing, unless at least as many seats differ as agree.
- */
-async function clientSettlementSignerNodes(roundIdHex, contract, nodes, opts = {}) {
-  return settlementSignerNodesFrom(await clientCommittee(roundIdHex, contract, nodes, opts));
-}
-/** The decision of clientSettlementSignerNodes over a derivation (clientCommittee's answer): the signer nodes, or a refusal naming who answered what. */
-function settlementSignerNodesFrom(got) {
-  if (!got || !got.ok) throw new Error(`this client could not build the round's committee itself: ${got ? got.why : 'nothing derived'}`);
-  // NO ENTRY WITHOUT A CHECKED SEATING where the seats seat (§5A.7): the stake is dealt to who a certificate seats
-  for (const role of ['game', 'settlement']) {
-    const st = got.seating && got.seating[role];
-    if (st && st.missing) throw new Error(`that round has no seats yet: no certificate naming its ${role} seats stands${st.refused.length ? ` (${st.refused[0]})` : ''} - nothing is entered (§5A.7)`);
-  }
-  const named = [], who = [];
-  // AN UNSIGNED ANSWER AGAINST A CHECKED CERTIFICATE IS NAMED, IT DOES NOT CLOSE THE ROUND (kanban #2643, wf1489 r1 census-2): a seat's
-  // /committee list and a seating certificate that does not verify carry no signature - they prove nothing and risk no bond - so where
-  // this client holds a certificate it checked itself (every seated node's signature, score order, threshold), ONE seat answering junk
-  // refused every round for every client. Against such a certificate a differing seat is named (on `refused` and in the console) and the
-  // round stands, unless at least as many seats differ as agree; a role with no checked certificate is refused as before.
-  const certified = (role) => !!(got.seating && got.seating[role] && Array.isArray(got.seating[role].seated));
-  const contra = [];
-  for (const s of got.seats || []) {
-    if (s.agrees !== false) continue;
-    const differ = s.roles ? Object.entries(s.roles).filter(([, x]) => x && x.agrees === false).map(([r]) => r) : ['game', 'settlement'];
-    if (differ.length && differ.every(certified)) contra.push(s); else { named.push(`${s.node} ${s.why}`); who.push(s.node); }
-  }
-  const agreeing = (got.seats || []).filter((s) => s.agrees === true).length;
-  const outvoted = contra.length < agreeing;
-  if (!outvoted) for (const s of contra) { named.push(`${s.node} ${s.why}`); who.push(s.node); }
-  const noted = outvoted ? contra.map((s) => `${s.node} ${s.why} (unsigned, against a checked certificate)`) : [];
-  // NOT A LIE, AN UNANSWERED READ (kanban #1036): the client has no certificate to hold the seats against, so nobody is named, the round is not closed, and the next try reads again
-  if (who.length && ['game', 'settlement'].some((role) => got.seating && got.seating[role] && got.seating[role].unread)) {
-    console.warn(`[arena] #1036 seating unread: ${named.join('; ')}`);
-    throw new Error('the seats did not answer in time - nothing is sealed, locked or signed. Try again.');
-  }
-  for (const role of ['game', 'settlement']) {
-    const st = got.seating && got.seating[role];
-    for (const why of (st && Array.isArray(st.refused) ? st.refused : [])) (certified(role) ? noted : named).push(`a ${role} seating certificate that does not match this client's draw - ${why}`);
-  }
-  if (noted.length) console.warn(`[arena] #2643 named, the checked certificate stands: ${noted.join('; ')}`);
-  if (named.length) {
-    // ONE LINE ON THE SCREEN (kanban #1036, the owner's phone: nine seats with two lists of seven ids each filled it and could not be read): who, in a few words; the rest on
-    // the error's `detail` and in the console, as "the lobby says which node answered what" asks
-    const detail = named.join('; ');
-    console.warn(`[arena] the round is refused: ${detail}`);
-    const line = who.length === 1 && named.length === 1 ? `${who[0]} names other seats than this client worked out` : who.length ? `${who.length} seat${who.length === 1 ? '' : 's'} name other seats than this client worked out` : 'a seating certificate does not match this client\'s draw';
-    const e = new Error(`the round is refused: ${line} - nothing is sealed, locked or signed`);
-    e.detail = detail;
-    throw e;
-  }
-  return { signerNodes: got.committees.settlement, agreed: (got.seats || []).filter((s) => s.agrees).length,
-    refused: [...(got.censusRefused || []).map((x) => `${x.node}: ${x.why}`), ...noted], derived: got };
-}
-
-/**
- * THE NODES LEFT OUT FOR THEIR PROTOCOL VERSION (scope 3, "the page shows node X: protocol too old"): as the seat that
- * handed over the census named them ([{ node, speaks }]), or []. Shown beside the facts, never counted: the census root decides.
- */
-const tooOldFor = (contract) => keptTooOld.get(toHex(contract.censusRoot)) || [];
-/** The census this client checked for a round's census root (its entries, with their advertisements), or null. */
-// null for a contract naming no census root (the page hands this whole, and names no contract field itself: join.test.js)
-const checkedCensusFor = (contract) => { if (!contract || !(contract.censusRoot instanceof Uint8Array)) return null; const c = keptChecked.get(toHex(contract.censusRoot)); return c ? c.entries : null; };
-/**
- * THE NEWEST CENSUS THIS CLIENT CHECKED, and how many nodes it bonds (2026-10-12: "in the same settings
- * window show how many nodes the network currently has"): the census at the highest height among the rounds this page checked,
- * its distinct node keys counted. null before any census is checked.
- */
-// AT THE NETWORK'S FLOOR, NOT ONE ROUND'S BRACKET (kanban #3304, audit census-a5-2-1): a round's census holds only the nodes bonded at or above ITS
-// bond_min, and any round may name a stricter one (every seat takes it) - checked one block later it became "the network's bonded nodes", so
-// served rounds of the smaller-bond nodes were dropped from an item purchase's served list and the collect scan. The census of the lowest
-// bond_min checked is taken, the newest of those.
-function newestCheckedCensus() {
-  let best = null;
-  const lower = (a, b) => (a.bondMin !== null && a.bondMin !== undefined && b.bondMin !== null && b.bondMin !== undefined && a.bondMin !== b.bondMin ? a.bondMin < b.bondMin : null);
-  for (const c of keptChecked.values()) {
-    if (!c || !Array.isArray(c.entries)) continue;
-    const lo = best ? lower(c, best) : true;
-    if (!best || lo === true || (lo === null && (c.height || 0) > (best.height || 0))) best = c;
-  }
-  if (!best) return null;
-  const keys = new Set(best.entries.map((e) => toHex(e.pubkey)));
-  return { height: best.height || null, nodes: keys.size, entries: best.entries };
-}
-// THE CENSUS A GAME IS LISTED BY (§25A.2, kanban #3967): the newest this page verified
-setListingCensus(newestCheckedCensus);
-
-/**
- * A ROUND'S DRAWN ATTESTORS, AS THIS PAGE DERIVES THEM (kanban #630): its contract read by id from the seats (it hashes to the id), and
- * the 7 drawn on the census and beacon this page checks itself (client-committee.js attestors) - hex keys, or null. Kept per round:
- * a round's draw never changes.
- */
-const ATTESTORS_KEPT = new Map();
-async function roundAttestors(roundIdHex, nodes, { curve, fetcher = fetch } = {}) {
-  if (ATTESTORS_KEPT.has(roundIdHex)) return ATTESTORS_KEPT.get(roundIdHex);
-  let contract;
-  try { contract = (await fetchRound(roundIdHex, nodes, { fetcher })).contract; } catch { return null; }
-  if (!contract) return null;
-  const got = await clientCommittee(roundIdHex, contract, nodes, { curve, fetcher, compare: false, roles: ['settlement'] });
-  const keys = got && got.ok && Array.isArray(got.attestors) ? got.attestors.map((k) => toHex(k)) : null;
-  if (keys) { ATTESTORS_KEPT.set(roundIdHex, keys); if (ATTESTORS_KEPT.size > 500) ATTESTORS_KEPT.delete(ATTESTORS_KEPT.keys().next().value); }
-  return keys;
-}
 
 // ---- arena-client/src/reserves-page.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -33612,6 +33619,8 @@ function claimKeyEquivocation(a, b, { verify } = {}) {
 
 
 
+
+
 // kanban #3833: one seat's /bond and /api/round-result answers are read up to a bound (readJsonUpTo, as #2802 / #2816 on other doors), not
 // whole - a gzip body that inflates to ~100 MB held the paid join and froze the tab. Over the bound = that seat said nothing.
 
@@ -34510,15 +34519,27 @@ async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } = {}) {
  * So this is fetched and derived in one place, and the page has no second way
  * to get a seed.
  */
-async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch, verify = null } = {}) {
+async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch, verify = null, anchorAt = null, fromHeaders = true } = {}) {
   if (!entry) throw new Error('there is no entry to seed a world for');
   const id = typeof round === 'string' ? round : toHex(round);
+  // THE PAGE COMPUTES IT (kanban #4174, ruling #4395 1): the round's randomness is the hash of its beacon block (§5A.5: the first block whose
+  // median time past is after committee_time, beacon.js beaconFromChain), read from the headers the page takes from at least two seats as
+  // independent sources (§25A.3, the committee read's agreed chain, kept). A seat's GET /randomness is then never the source: a lying seat,
+  // a box under many paths, one seat on its own host change nothing. Only a page that cannot read agreed headers (or a chain that does not
+  // name the beacon yet) falls back to the vote by proven key below (#4395 2).
+  let own = null;
+  if (fromHeaders && contract && typeof contract.committeeTimeMs === 'bigint' && Array.isArray(nodes) && nodes.length) {
+    try {
+      const c = await agreedChainFor(contract, nodes, { fetcher, anchorAt });
+      if (c && c.ok) { const b = beaconFromChain(contract, { headers: c.chain.headers, firstHeight: c.firstHeight }); if (b.ok) own = b; }
+    } catch { own = null; }
+  }
   // THE COMMITTEE'S SIZE SETS THE BAR (kanban #2046): contract.nodes, the seats that hold this round
   const committee = contract && Array.isArray(contract.nodes) ? contract.nodes.length : 0;
   // BY PROVEN KEY WHERE THE PAGE CAN VERIFY (kanban #4174, ruling #4395 2): the committee's keys and the page's curve; else the host bar as before
   const v = verify || (globalThis.ARENA_CURVE && typeof globalThis.ARENA_CURVE.verify === 'function'
     ? (sg, m, k) => { try { return !!globalThis.ARENA_CURVE.verify(sg, m, k); } catch { return false; } } : null);
-  const beacon = await fetchRandomness(id, nodes, { fetcher, committee,
+  const beacon = own ? { randomness: own.hash, height: own.height, agreed: 'headers' } : await fetchRandomness(id, nodes, { fetcher, committee,
     ...(committee && v ? { keys: contract.nodes, verify: v, bound: bindsIdentity(contract.protocolVersion) } : {}) });
   return {
     // THE ONE FUNCTION (seed.js worldSeedWord): the round's contract chooses the rule - one world per round, or per player
