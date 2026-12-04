@@ -257,6 +257,11 @@ export class WinningsSend {
       if (!pr.ok) return refuse(`this signer node could not read the address's own invoice: ${pr.why}`);
       const stands = sendPlanStands({ plan: p, payoutMsat: w.payout.msat, gateways: g.gateways, height: g.height, metadata: pr.metadata, network: this.network,
         payee: pr.payee, payeeOf });
+      // A DONATION INVOICE THIS SEAT CANNOT CHECK IS NAMED THE SAME WAY (kanban #4118, audit #1489 r70-settle-1): an LNURL that answers each
+      // seat with an invoice of another node key (a multi-node provider, or an operator on purpose) failed the payee check here, and only an
+      // address that did not answer at all was named - the proposer never planned it HELD, and the walk-away's settlement never formed. Any
+      // reason a donation row's invoice does not stand here now names the recipient, so it is planned HELD (hole 1 (a)); winners' rows as before.
+      if (!stands.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (its invoice does not stand here: ${stands.why})`);
       if (!stands.ok) return refuse(`the send plan does not stand here: ${stands.why}`);
       rows.push({ entryId: w.entryId, roundId: roundIdBytes, attempt: Number(p.attempt || 0), address: w.address, invoice: p.invoice,
         paymentHash: p.paymentHash, invoiceMsat: stands.invoiceMsat, payoutMsat: w.payout.msat, owedMsat: w.payout.owedMsat,
