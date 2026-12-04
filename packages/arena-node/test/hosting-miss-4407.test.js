@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A HOSTER THAT FAILS IN A ROUND, AT A SEAT (§25B.6 last bullet, kanban #4407): the seat's probes of its round's hoster ranks 1-3 are kept; once the
+// entry window has closed it signs one HOSTING note listing the ranks that missed two probes (rounds of protocol 41 only, never itself); the notes
+// of the other seats are taken as stall notes; five seats naming a node at a round of a test day make the day's miss that the hosting bundle carries.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { openStore } from '../src/store.js';
+import { stallBook } from '../src/stall-book.js';
+import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
+import { STALL_STAGE, signStallNote, verifyStallNote } from '../../arena-protocol/src/stall.js';
+import { hostingMissStands } from '../../arena-protocol/src/hosting-standing.js';
+import { contractFor } from './window-fixture.js';
+
+const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
+const secretOf = (i) => new Uint8Array(32).fill(i);
+const keyOf = (i) => schnorr.getPublicKey(secretOf(i));
+const hexOf = (i) => toHex(keyOf(i));
+const SEATS = [0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27], ME = 0x21;
+
+function seatFor(version) {
+  const c = { ...contractFor(SEATS.map(keyOf), 0n, ['wss://r.example']), protocolVersion: version };
+  const rid = roundId(c);
+  const round = { db: openStore(), pubkey: keyOf(ME), get: () => ({ contract: encodeRoundContract(c) }), signerNodes: () => SEATS.map(keyOf) };
+  const presence = { drawOf: () => ({ drawn: SEATS.map(hexOf) }), heldCert: () => null };
+  return { c, rid, round, book: stallBook({ round, presence, verify, sign: (d) => schnorr.sign(d, secretOf(ME)) }) };
+}
+
+test('#4407 a seat lists the ranks that missed two of its probes in one HOSTING note, once the entry window has closed; 41 only', () => {
+  const { c, rid, book } = seatFor(41);
+  const close = Number(c.entryCloseMs), t = close - 120000;
+  book.probed(rid, hexOf(0x22), false, t); book.probed(rid, hexOf(0x22), false, t + 60000);   // two misses: listed
+  book.probed(rid, hexOf(0x23), true, t); book.probed(rid, hexOf(0x23), false, t + 60000);    // one miss of two: not listed
+  book.probed(rid, hexOf(ME), false, t); book.probed(rid, hexOf(ME), false, t + 60000);        // itself: never
+  assert.deepEqual({ ...book.probesOf(rid, hexOf(0x22)) }, { tries: 2, misses: 2, last_ms: t + 60000 });
+  assert.deepEqual(book.noteRound(rid, c, close - 1), [], 'nothing before the window closed');
+  const made = book.noteRound(rid, c, close + 61000);
+  const hosting = made.map((b) => verifyStallNote(b, { verify }).note).filter((n) => n.stage === STALL_STAGE.HOSTING);
+  assert.equal(hosting.length, 1);
+  assert.deepEqual(hosting[0].silent, [hexOf(0x22)]);
+  assert.equal(hosting[0].signer, hexOf(ME));
+  assert.deepEqual(book.noteRound(rid, c, close + 120000).filter((b) => verifyStallNote(b, { verify }).note.stage === STALL_STAGE.HOSTING), [], 'once');
+  // a round of 40: the hosting rule does not run there
+  const old = seatFor(40);
+  old.book.probed(old.rid, hexOf(0x22), false, t); old.book.probed(old.rid, hexOf(0x22), false, t + 60000);
+  assert.equal(old.book.noteRound(old.rid, old.c, close + 61000).length, 0);
+});
+
+test('#4407 five seats\' HOSTING notes of a round make the day\'s miss; four do not; the miss stands at a seat that holds the round', () => {
+  const { c, rid, book } = seatFor(41);
+  const day = Math.floor(Number(c.entryCloseMs) / 86400000);
+  const noteBy = (s) => signStallNote({ roundId: rid, stage: STALL_STAGE.HOSTING, silent: [keyOf(0x22)] }, keyOf(s), (d) => schnorr.sign(d, secretOf(s)));
+  for (const s of [0x23, 0x24, 0x25, 0x26]) assert.equal(book.take(noteBy(s)).ok, true);
+  assert.deepEqual(book.missesOfDay(day), [], 'four seats are not enough');
+  assert.equal(book.take(noteBy(0x27)).ok, true);
+  const got = book.missesOfDay(day);
+  assert.equal(got.length, 1); assert.equal(got[0].node, hexOf(0x22)); assert.equal(got[0].notes.length, 5);
+  assert.deepEqual(book.missesOfDay(day + 1), [], 'a round of another day');
+  const st = hostingMissStands(got[0].node, got[0], { roundOf: (r) => book.missRoundOf(r), verify });
+  assert.equal(st.ok, true, st.why); assert.equal(st.day, day);
+  // a note by a node not drawn for the round is not taken
+  assert.match(book.take(signStallNote({ roundId: rid, stage: STALL_STAGE.HOSTING, silent: [keyOf(0x22)] }, keyOf(0x30), (d) => schnorr.sign(d, secretOf(0x30)))).why, /not drawn/);
+});
