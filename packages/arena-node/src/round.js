@@ -3790,7 +3790,8 @@ export class Round {
     for (const r of this.db.prepare('SELECT round_id, entry_id, attempt, state FROM winnings_sends UNION ALL '
       + 'SELECT round_id, entry_id, attempt, state FROM donation_sends ORDER BY entry_id, attempt').all()) {
       const k = Buffer.from(r.entry_id).toString('hex');
-      out.set(k, { roundId: new Uint8Array(r.round_id), state: r.state });
+      // AN EARLIER ATTEMPT PAID ENDS THE SEND (kanban #4104): its later re-send left unfunded is no unpaid send
+      out.set(k, { roundId: new Uint8Array(r.round_id), state: out.has(k) && out.get(k).state === 'PAID' ? 'PAID' : r.state });
     }
     const rounds = new Map();
     for (const v of out.values()) if (v.state !== 'PAID') rounds.set(Buffer.from(v.roundId).toString('hex'), v.roundId);
