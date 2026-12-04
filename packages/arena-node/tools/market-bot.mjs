@@ -15,6 +15,11 @@
  *   app> BOT_DIR=<this bot's folder> [BOT_NAME=m1] [PRICE=coinbase|kraken] [LEVELS=2] [STEP_CENTS=2] [EDGE_CENTS=1] [SHARES=100]
  *   [MAX_ORDERS=4 per window] [TAKES=0 per window] [TAKE_CENTS=2] [TAKE_SHARES=SHARES] [TAKE_BASE=0.3] [TAKE_AHEAD_S=45] [SPREAD_S=600] [LOOP_S=120] [AHEAD_S=120] [GATEWAY=<url>] [LNCLI= PAYER_DIR= PAYER_RPC= for deposits] [SPOOL_DIR=<shared folder>] [TARGET_MSAT=2000000] [PEER_WAIT_S=60] [DRY=1]
  *   node tools/market-bot.mjs
+ *
+ * ON A DEVNET (kanban #3898; devnet.mjs /open-paid?game=btc-updown-15m opens the window): NODES its seven seats, INVITE_FILE its invite-code,
+ * LNCLI / PAYER_DIR / PAYER_RPC its payer lnd with ARENA_TN4_NETWORK=regtest and GATEWAY its gateway, and on a slashing devnet
+ * ARENA_REGTEST_CENSUS_KEY_0=<devnet>/census/key0.json (the committee's census key 0, as tn4-rps-paid.mjs). An order of a regtest round is
+ * never told to the live explorer (mark-bot.mjs).
  */
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, copyFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,15 +29,13 @@ import { randomBytes } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { feldmanGroup } from '../src/curve.js';
 import { lockFieldsToJson } from '../src/stake-lock-signer-node.js';
-import { attestedClaimKey, playerFor, feeBpsForRound } from '../../arena-client/src/join.js';
+import { attestedClaimKey, playerFor } from '../../arena-client/src/join.js';
 import { addressBook } from './signer-addresses.mjs';
-import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
-import { netStakeMsat } from '../../arena-protocol/src/payout.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { clientSettlementSignerNodes } from '../../arena-client/src/committee.js';
 import { decodeRoundContract, roundId, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { markBot, entryKeys } from './mark-bot.mjs';   // kanban #2035: every live entry marked bot in the explorer
-import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
+import { dealHandout, encodeHandout } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
@@ -42,6 +45,8 @@ import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
 import { TICK, sellId } from '../../arena-protocol/src/order-book.js';
 import { lockEntry } from './entry-locks.mjs';
 import { saveLock, lookOwed, collectOwed } from '../../arena-client/src/page-lock.js';
+import { heldGame } from '../../arena-protocol/src/game-registry.js';
+import { holdMarkets, orderSplit, orderEntry, marksLive, roundNetwork, regtestGenesis } from './market-order.mjs';
 
 const env = process.env;
 for (const k of ['NODES', 'BOOK_BOT', 'BOT_DIR', ...(env.DRY ? [] : ['INVITE_FILE', 'WASM_PKG'])]) if (!env[k]) { console.error(`${k} is needed`); process.exit(2); }
@@ -327,7 +332,6 @@ async function topUp(needMsat) {
 // ---- ONE ORDER: the page's join for a market order, with the bot mark ----
 async function placeOrder(c, rid, rung, orderIndex, signers, closeMs, marginMs = AHEAD_MS) {
   const t0 = Date.now();
-  const r = { ...c, orderStakeMsat: rung.stakeMsat };
   // THE SEATED SIGNER NODES (the seating certificate's settlement committee), not the contract's list: a seated round's shares are
   // dealt to them - measured 2026-10-22 22:50Z, shares dealt to c.nodes: "this node is not one of the signer nodes that handout was dealt to"
   // KEPT AS THE PAGE KEEPS THEM (kanban #601: the first order of a pass waited 7.1 s and 24.6 s before its lock): the round's attested
@@ -342,12 +346,12 @@ async function placeOrder(c, rid, rung, orderIndex, signers, closeMs, marginMs =
   const rule = await feeRuleOf(w);
   steps.feeRuleMs = Date.now() - ts; ts = Date.now();
   const oc = { ...c, stakeMsat: rung.stakeMsat };
-  // A MARKET ORDER PAYS THE MARKET'S OWN FEE (join.js feeBpsForRound: Up/Down's 1 %) out of its stake, and no reserve or developer
-  // outputs (reserves.js: "a market's reserves are a later slice") - measured 2026-10-22 22:42Z: an entry built with a game's split
-  // was refused, "charged 2020 where 1% of 40406 is 404"
-  const feeBps = feeBpsForRound(r);
-  const feeMsat = entryFeeMsat(rung.stakeMsat, feeBps);
-  const split = { feeMsat, donationMsat: 0n, netMsat: netStakeMsat({ stakeMsat: rung.stakeMsat, feeMsat, donationMsat: 0n }), shares: [], reserveKey: null };
+  // A MARKET ORDER PAYS THE MARKET'S OWN FEE (its signed manifest's node fee and donation, Up/Down's 1 %) out of its stake, and no reserve or
+  // developer outputs (reserves.js: "a market's reserves are a later slice") - measured 2026-10-22 22:42Z: an entry built with a game's split
+  // was refused, "charged 2020 where 1% of 40406 is 404". From the HELD MANIFEST (kanban #3898, market-order.mjs orderSplit): on 2.0 no
+  // compiled table knows the market, and a round of protocol 27+ unknown here was charged a game's 10 %
+  const split = orderSplit(c, rung.stakeMsat);
+  const feeBps = split.feeBps;
   // WHETHER THE ROUND MINTS FEE LOCKS is the seats' decision on the ROUND's stake, not this order's (measured 22:58Z: a 49 c order's
   // own stake said no fee lock, the seats said "this round mints fee locks ... an entry that brings no fee lock is not taken")
   const gate = feeLockPays({ contract: c, fees: { ppm: BigInt(rule.fee_ppm), baseMsat: BigInt(rule.fee_base_msat) }, feeBps });
@@ -358,7 +362,7 @@ async function placeOrder(c, rid, rung, orderIndex, signers, closeMs, marginMs =
   if (closeMs - Date.now() < marginMs) throw new Error('its window closes before this order would stand: not placed');
   const seed = Uint8Array.from(Buffer.from(readFileSync(join(DIR, 'seed.hex'), 'utf8').trim(), 'hex'));
   // the order's own key (join.js playerFor with its order number): the payout and refund key the bot finds again from its seed
-  const player = playerFor({ ...r, id: rid }, { seed, curve: feldmanGroup, order: orderIndex }).pubkey;
+  const player = playerFor({ ...c, orderStakeMsat: rung.stakeMsat, id: rid }, { seed, curve: feldmanGroup, order: orderIndex }).pubkey;
   const p = (() => { for (;;) { const s = rand(32); const v = scalarFrom32(s); if (v > 0n && v < FIELD) return s; } })();
   const point = feldmanGroup.pointFromScalar(scalarFrom32(p) % FIELD);
   // the lock lasts the round's own stake expiry (a market's window and settlement, 1800+ blocks), not lockEntry's 150 for a short game -
@@ -367,7 +371,7 @@ async function placeOrder(c, rid, rung, orderIndex, signers, closeMs, marginMs =
   const io0 = { ...io };
   // SUBMITTED BEFORE THE GUARDIANS AGREE (kanban #601, 2026-10-23 "Sofort eingereicht"): the locks sent, the entry handed to the seats
   // while the federation accepts them, the locks to the seats once it did
-  const locks = await lockEntry({ lc: w, c: oc, split, stakePoint: point, player, claimPk: att.claimPk, gate, rand, expiry: Number(c.stakeExpiryBlocks), submitOnly: true });
+  const locks = await lockEntry({ lc: w, c: oc, rid, split, stakePoint: point, player, claimPk: att.claimPk, gate, rand, expiry: Number(c.stakeExpiryBlocks), submitOnly: true });   // rid: kanban #3898
   const lockMs = Date.now() - tLock;
   steps.lockPuts = io.puts - io0.puts; steps.lockWrites = io.writes - io0.writes; steps.lockWriteMs = io.writeMs - io0.writeMs;
   if (env.DEBUG) say({ step: 'locks', gate: gate.pays, gateWhy: gate.why, fee: !!locks.fee, feeLock: locks.entryFields.feeLockOutpoint && toHex(locks.entryFields.feeLockOutpoint.txid).slice(0, 12), feeMsat: split.feeMsat, netMsat: split.netMsat });
@@ -380,14 +384,13 @@ async function placeOrder(c, rid, rung, orderIndex, signers, closeMs, marginMs =
   saveLock(storage, { roundId: rid, playerPubkey: player, stake: { preimage: p, body: encodeHandout(dealt.handout) }, lock: { outpoint: locks.stake.outpoint,
     fields: locks.stake.fields, feeLock: locks.fee ? { preimage: locks.fee.preimage, outpoint: locks.fee.outpoint, fields: locks.fee.fields } : null } });
   const session = ed25519.utils.randomSecretKey();
-  // the entry as tn4-rps-paid.mjs builds a paid one, with the order's pick, limit price (until the market closes) and the bot mark
-  const entry = { roundId: rid, playerPubkey: player, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(p), stakeMsat: rung.stakeMsat,
-    feeMsat: split.feeMsat, donationMsat: split.donationMsat, joinTick: 0, worldSecret: new Uint8Array(32), vssSharesRef: handoutId(dealt.handout),
-    stakePoint: dealt.handout.commitments[0], ...locks.entryFields, claimKeyAttestationRef: att.ref,
-    pick: Number(rung.outcome), limitPrice: Number(rung.price), orderExpiryMs: 0n, bot: true };
+  // the entry as tn4-rps-paid.mjs builds a paid one, with the order's pick, limit price (until the market closes) and the bot mark - and on a
+  // round of protocol 40 or later its entry proof (market-order.mjs orderEntry, kanban #3898/#3824)
+  const { entry, headers: proofHeaders } = orderEntry({ rid, player, session, preimage: p, rung, split, handout: dealt.handout, entryFields: locks.entryFields, claimKeyRef: att.ref });
   const eid = entryId(entry);
   // MARKED BOT IN THE EXPLORER AS IT GOES OUT (kanban #2035): by the admin code, so the real-player count stays true
-  markBot(entryKeys(eid, entry)).then((m) => { if (!m.ok) say({ step: 'not marked bot', entry: toHex(eid).slice(0, 16), why: m.why }); });
+  // NOT A DEVNET'S (kanban #3898): a regtest round's entries are not the live explorer's, and nothing of a devnet is written there
+  if (marksLive(c)) markBot(entryKeys(eid, entry)).then((m) => { if (!m.ok) say({ step: 'not marked bot', entry: toHex(eid).slice(0, 16), why: m.why }); });
   // EVERY SEAT AT ONCE (2026-10-23 ~19:45Z: "Wie lange dauert nun eine btc up down Order über die api?"): the seats were handed the
   // order one after another - handout, entry, fee lock, lock, each lock checked by that seat with the federation - so an order waited for
   // seven seats in a row. Each seat's four posts stay in order; the seats run side by side. `ms`: the whole order, the locks at the
@@ -408,7 +411,7 @@ async function placeOrder(c, rid, rung, orderIndex, signers, closeMs, marginMs =
     try {
       const h = await fetch(`${n}/handout`, { method: 'POST', body: encodeHandout(dealt.handout), signal: limit() });
       const hWhy = h.status >= 300 ? (await h.text()).trim().slice(0, 200) : null;
-      const en = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), signal: limit() });
+      const en = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), headers: proofHeaders, signal: limit() });
       const enWhy = en.status >= 300 ? (await en.text()).trim().slice(0, 200) : null;
       if (en.status >= 200 && en.status < 300 && submittedMs === null) submittedMs = Date.now() - t0;
       // A SEAT THAT REFUSED THE ENTRY GETS NO LOCKS (2026-10-24, the explorer: "Some show 404"): a node not seated for the round
@@ -493,6 +496,8 @@ async function collectPass() {
         roundOf.set(o.round, got);
       }
       const c = roundOf.get(o.round), rid = fromHex(o.round);
+      // THE MARKET'S FEE IS ITS HELD MANIFEST'S (kanban #3898): the look reads the order's net stake by it (page-lock.js)
+      if (!heldGame(c.gameId)) await holdManifestsOf([{ game: { id: toHex(c.gameId) } }]);
       const ask = { round: c, roundId: rid, invite: inviteText, seed, curve: feldmanGroup, LockClient: LockClientCls, storage, nodes, order: o.order };
       const look = await lookOwed({ ...ask, client: w });
       if (look.payoutMsat > 0n || look.stakeMsat > 0n || look.refundMsat > 0n) {
@@ -510,7 +515,7 @@ async function collectPass() {
 
 // ---- THE TAKER (TAKES, above) ----
 // this pass's taker buy, or null: the favoured side (a tie is Up, the market's rule) at its fair value + TAKE_CENTS, 1..99 cents
-function takeOf(fair, taken, startMs, closeMs) {
+function takeOf(fair, taken, startMs, closeMs, feeBps) {
   if (!(TAKES > taken)) return null;
   const span = closeMs - TAKE_AHEAD_MS - startMs;
   if (Date.now() < startMs + (span / TAKES) * (taken + unitOf(`${NAME}:${startMs}:take:${taken}`))) return null;   // not yet its slot
@@ -518,7 +523,7 @@ function takeOf(fair, taken, startMs, closeMs) {
   const outcome = fair >= 0.5 ? 0 : 1;
   const priceCents = Math.min(99, Math.max(1, Math.round((outcome === 0 ? fair : 1 - fair) * 100) + TAKE_CENTS));
   return { key: `take:${taken}`, outcome, priceCents, price: BigInt(priceCents) * TICK, shares: TAKE_SHARES,
-    stakeMsat: stakeFor({ shares: TAKE_SHARES, priceCents }) };
+    stakeMsat: stakeFor({ shares: TAKE_SHARES, priceCents, feeBps }) };
 }
 
 // ---- THE SELLER (SELLS, above): the book of the window read from the seats; each of this bot's orders in it that holds
@@ -559,9 +564,26 @@ async function sellPass(row, fair, closeAt) {
 
 // ---- THE LOOP ----
 const seatedOf = new Map();   // round id -> its seating certificate's signer nodes
+const REGTEST_GENESIS = regtestGenesis(env, readFileSync);
+// THE MARKETS' SIGNED MANIFESTS, HELD AS THE PAGE HOLDS THEM (kanban #3898, market-order.mjs): read again when a window names a game not held
+// yet, at most every MANIFESTS_AGAIN_MS
+const MANIFESTS_AGAIN_MS = 300000;
+let manifestsAt = -Infinity;
+async function holdManifestsOf(windows) {
+  if (windows.every((r) => !r.game || !r.game.id || heldGame(r.game.id)) || Date.now() - manifestsAt < MANIFESTS_AGAIN_MS) return;
+  manifestsAt = Date.now();
+  try {
+    const got = await holdMarkets({ nodes, game: GAME });
+    say({ step: 'manifests', held: got.held.map((x) => x.slice(0, 16)), ...(got.refused.length ? { refused: got.refused.slice(0, 4) } : {}) });
+  } catch (e) { say({ step: 'manifests', why: String(e.message).slice(0, 200) }); }
+}
+// the market's own entry fee rate (its node fee and donation, from its held manifest); null while no seat served it
+const marketBpsOf = (row) => { if (!row.game || !heldGame(row.game.id)) return null; try { return orderSplit({ gameId: fromHex(row.game.id) }, 0n).feeBps; } catch { return null; } };
+
 async function pass() {
   const windows = await openWindows();
   if (!windows.length) { say({ step: 'no open window' }); return; }
+  await holdManifestsOf(windows);
   const last = await lastPrice();
   for (const row of windows) {
     const start = Number(row.windowStartMs), end = start + WINDOW_MS;
@@ -572,7 +594,10 @@ async function pass() {
     const fair = fairUp({ beat, last, msLeft: end - Date.now() });
     // ONLY ONE SIDE (ONLY_SIDE=up|down, a measuring knob): one bot quoting only Down above its fair value crosses another's Up -
     // measured 2026-10-27: two bots on the same price both bought the favourite every window and no order ever filled
-    const ladder = quoteLadder({ fair, levels: LEVELS, stepCents: STEP, edgeCents: EDGE, shares: SHARES })
+    // NO ORDER IN A MARKET WHOSE FEE IS NOT KNOWN HERE (kanban #3898): its rate is its signed manifest's, never a guess
+    const feeBps = marketBpsOf(row);
+    if (feeBps === null) { say({ step: 'quote', round: row.id.slice(0, 16), why: `no seat served the signed manifest of game ${String(row.game && row.game.id).slice(0, 16)}: nothing is quoted` }); continue; }
+    const ladder = quoteLadder({ fair, levels: LEVELS, stepCents: STEP, edgeCents: EDGE, shares: SHARES, feeBps })
       .filter((q) => !ONLY_SIDE || Number(q.outcome) === (ONLY_SIDE === 'down' ? 1 : 0));
     const done = new Set(placed[row.id] || []);
     const made = [...done].filter((k) => !k.startsWith('take:')).length, taken = done.size - made;
@@ -580,7 +605,7 @@ async function pass() {
     // refused it - "an order stakes 1000 to 100000000 msat" - and the retry of that rung then failed in the lock record, "a stake lock goes
     // accepted -> committed, not -> accepted"): such a rung is not placed
     const todo = makerTurn ? ladder.filter((q) => q.stakeMsat >= MIN_ORDER_MSAT && !done.has(`${q.outcome}:${q.priceCents}`)).slice(0, Math.max(0, MAX_ORDERS - made)) : [];
-    const take = takeOf(fair, taken, start, closeAt);
+    const take = takeOf(fair, taken, start, closeAt, feeBps);
     if (take) todo.push(take);
     if (SELLS > 0 && !DRY) { try { await sellPass(row, fair, closeAt); } catch (e) { say({ step: 'sell pass failed', round: row.id.slice(0, 16), why: String(e.message).slice(0, 200) }); } }
     say({ step: 'quote', round: row.id.slice(0, 16), window: new Date(start).toISOString().slice(11, 16), beat, last, fair: Number(fair.toFixed(4)),
@@ -596,7 +621,9 @@ async function pass() {
     // first, threw "that round has no signer nodes yet" and ended the pass before the seated one was asked)
     let seated = seatedOf.get(row.id);
     if (!seated) {
-      try { seated = await clientSettlementSignerNodes(row.id, c, nodes, { curve: pageCurve }); }
+      // A SLASHING DEVNET'S CENSUS KEY 0 (kanban #3898, as tn4-rps-paid.mjs): no compiled-in genesis names it
+      const genesis = roundNetwork(c) === 'regtest' ? REGTEST_GENESIS : null;
+      try { seated = await clientSettlementSignerNodes(row.id, c, nodes, { curve: pageCurve, ...(genesis ? { genesis } : {}) }); }
       catch (e) { say({ step: 'not seated', round: row.id.slice(0, 16), why: String(e.message).slice(0, 160) }); continue; }
       seatedOf.set(row.id, seated);
     }
