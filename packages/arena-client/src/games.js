@@ -15,6 +15,10 @@ import { gameInfoDigest } from '../../arena-protocol/src/game-info.js';
 import { decodeManifest, gameIdOf, isAttested, manifestBodyId } from '../../arena-protocol/src/manifest.js';
 import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { answerJsonUpTo } from './reread.js';
+// ONE SEAT'S GAME LIST IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip answer of ~100 KB on the wire inflated to ~100 MB
+// was held and parsed whole at every page load; GAMES_PER_SEAT counted rows only after it. Honest lists are far under it; over = that seat refused.
+export const GAMES_ANSWER_MAX_BYTES = 2 * 1024 * 1024;
 
 const GAMES_ANSWER_MS = 6000;
 /** How long GET /games waits for the last seats once three quarters of them answered (kanban #3289). */
@@ -60,7 +64,7 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
   const answers = await Promise.all(unique.map((node) => {
     const abort = new AbortController();
     const one = fetcher(`${node}/games`, { signal: AbortSignal.any ? AbortSignal.any([abort.signal, AbortSignal.timeout(answerMs)]) : AbortSignal.timeout(answerMs) })
-      .then(async (r) => ({ r, body: r.ok ? await r.json() : null }), (e) => ({ e }));
+      .then(async (r) => ({ r, body: r.ok ? await answerJsonUpTo(r, GAMES_ANSWER_MAX_BYTES) : null })).catch((e) => ({ e }));   // an over-long answer is that seat's refusal
     one.then(() => { answeredCount += 1; if (unique.length >= 4 && answeredCount * 4 >= unique.length * 3) setTimeout(settle, GAMES_MOST_MS); });
     return Promise.race([one, settled.then(() => { abort.abort(); return { e: new Error(`did not answer within ${GAMES_MOST_MS} ms of three quarters of the seats`) }; })]);
   }));
