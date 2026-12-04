@@ -2294,8 +2294,12 @@ async function keptLockStake(ask) {
       console.error(`[arena] #1162 the stake lock is made and could not be kept in this browser (${e && e.message}): the entry still names it; the intent keeps its transaction`);
     }
     if (made.accepted && kept) {
-      made.accepted.then(() => { try { stepLockRecord(storage, who, 'accepted', { acceptedMs: Date.now() }, { expect: ['submitted'] }); } catch { /* committed already */ } }, () => {
+      made.accepted.then(() => { try { stepLockRecord(storage, who, 'accepted', { acceptedMs: Date.now() }, { expect: ['submitted'] }); } catch { /* committed already */ } }, (e) => {
         // the lock client's refusal is its word only; the record stays submitted and the next load reads the federation (reconcileKeptLock)
+        // kanban #3782: but a transaction the guardians rejected moved nothing - the stake row saveLock wrote is booked back
+        if (federationId && lockRefusedByFederation(e)) {
+          try { recordRefusedLock(storage, federationId, { roundId, playerPubkey, txid: toHex(made.outpoint.txid), msat: lockRowMsat(made) }); } catch { /* no row, the money is not touched */ }
+        }
       });
     }
     return Object.assign(made, { kept });
@@ -2308,6 +2312,33 @@ async function keptLockStake(ask) {
  * preimage is kept where the player's seed already is (the tab's storage), and
  * its handout as the bytes the signer nodes took. `state` (kanban #1162): submitted while the guardians' acceptance is still to come.
  */
+/**
+ * A STAKE LOCK THE GUARDIANS REJECTED, BOOKED BACK (kanban #3782, feedback #512, round a045a388): saveLock writes the stake row (and the donation
+ * row) when the lock is submitted, before the guardians answer. A lock they then rejected ("The note is already spent", #3665, past the relock
+ * window) moved nothing: its good input notes come back by the mint client's own refund (fedimint#9497, build-wasm.sh), with no page code
+ * involved, so no row was ever written for them - the balance grew back by the inputs while the history kept the stake taken off. One
+ * 'returned' row naming the round and the rejected transaction books back what the history took off for it (`msat`: stake, fee lock and
+ * donations, as saveLock's rows). Keyed by that transaction (refused-<txid>), so two tabs write it once; and written only while this round and
+ * player have more stake rows than rows booked back, so a stake row the browser refused is never booked back. Rescan's reissue (recoverStuck,
+ * #3087) books only what the history still lacks (#3139), so this row is not counted twice there. Answers whether it was written.
+ */
+export const lockRefusedByFederation = (e) => /did not accept the lock transaction/i.test(String((e && e.message) || e));
+export function lockRowMsat(lock) {
+  const lockMsat = BigInt(lock.fields && lock.fields.amountMsat ? lock.fields.amountMsat : 0n)
+    + BigInt(lock.feeLock && lock.feeLock.fields && lock.feeLock.fields.amountMsat ? lock.feeLock.fields.amountMsat : 0n);
+  return lockMsat + (lock.donations || []).reduce((t, d) => t + BigInt(d.amountMsat), 0n);
+}
+export function recordRefusedLock(storage, federationId, { roundId, playerPubkey, txid, msat }) {
+  if (!storage || !fedHexOf(federationId) || !/^[0-9a-f]{64}$/i.test(String(txid || '')) || !(BigInt(msat) > 0n)) return false;
+  const round = toHex(roundId), player = toHex(playerPubkey).slice(0, 16), tx = String(txid).toLowerCase();
+  const rows = ledgerRowsKept(storage, federationId);
+  if (rows.some((r) => r && r.kind === 'returned' && r.refusedTx === tx)) return false;
+  const staked = rows.filter((r) => r && r.kind === 'stake' && r.round === round && r.player === player).length;
+  const back = rows.filter((r) => r && r.kind === 'returned' && r.refusedTx && r.round === round && r.player === player).length;
+  if (staked <= back) return false;
+  return ledgerAppend(storage, federationId, { kind: 'returned', msat: String(BigInt(msat)), round, player, refusedTx: tx }, `refused-${tx}`);
+}
+
 export function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted' }) {
   const lockMsat = BigInt(lock.fields && lock.fields.amountMsat ? lock.fields.amountMsat : 0n)
     + BigInt(lock.feeLock && lock.feeLock.fields && lock.feeLock.fields.amountMsat ? lock.feeLock.fields.amountMsat : 0n);
