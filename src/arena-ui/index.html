@@ -3960,6 +3960,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // move nowhere - the reveal answered "this tab hid no move" and the entry, its stake locked, was forfeit in the same tab. The page's own copy is
     // read with the stored lists, so a failed write still reveals in this page.
     const hiddenInPage = new Map();
+    // the rounds whose reveal this page has set already (the tap's timer, or the re-arm after a reload: kanban #3958)
+    const revealArmed = new Set();
     const hiddenPhrase = () => { try { const p = String(window.sessionStorage.getItem('arena.player.seed') || '').slice(0, 16).toLowerCase(); return /^[0-9a-f]{16}$/.test(p) ? p : null; } catch { return null; } };
     const hiddenList = (st) => { try { const a = JSON.parse(st.getItem(HIDDEN_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
     function readHidden() {
@@ -8952,6 +8954,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // UNCOVERED AS THE COUNTDOWN ENDS (kanban #947, the owner 2026-11-01: "Das Ergebnis sollte angezeigt werden wenn der countdown auf 0:00 geht"): not at the client's next once-a-second look
           { const row = (window.ARENA_LOBBY_ROWS || []).find((r) => r && r.id === id), left = row ? Number(row.entryCloseMs) - Date.now() : -1;
             // AND THE MOVES READ AT ONCE, so the client's next look finds them here and asks nobody
+            if (left > 0) revealArmed.add(id);
             if (left > 0) setTimeout(async () => { const g = window.ARENA_GAME; if (!g || !g.reveal) return; g.reveal(id).catch(() => {});
               for (let i = 0; i < 16; i++) { await new Promise((ok) => setTimeout(ok, 200)); const got = await g.reveals(id).catch(() => ({})); if (Object.keys(got).length >= 2) break; } }, left + 120); }
           // THE TAP, TOLD AT ONCE (kanban #926, measured 2026-11-01): an entry lands about 4 s after it, so an opponent that waited to see it had no time left in an 8 s round
@@ -9046,8 +9049,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // round holds lockless entries (round.js LOCKLESS_PER_SEAT, #1745) that the seats sign VOID - one stranger's entry with no stake made every honest
           // answer three players and the signed verdict never reached the page. In a head-to-head answer of more than two players the rows signed VOID
           // (other than this tab's own entry) are left out before the count; an answer that still lists more than two is dropped as before (#2241)
+          // AND BEFORE THE SEATS DECIDE, AN ENTRY THEY DID NOT SEAT (kanban #3958, audit h2h-a9-3-1, the gap in #3861): in the reveal window nothing is
+          // signed yet, so the stranger's lockless row was not VOID yet, every answer still listed three players and result() was null - the RPS client
+          // reveals only on a result naming both players. A seat now marks each row `seated` (its own seatedEntriesOf: the round's lock-backed entries
+          // it seats); a row it marks seated: false (other than this tab's own entry) is left out by the same rule. Seats without the mark: as before.
           const voidOut = (ps) => (needs === 2 && Array.isArray(ps) && ps.length > 2 && ps.every((p) => p && typeof p === 'object')
-            ? ps.filter((p) => !(p.outcome === 'VOID' && Number(p.signedBy) > 0) || (h && p.entry === h.entryIdHex)) : ps);
+            ? ps.filter((p) => !((p.outcome === 'VOID' && Number(p.signedBy) > 0) || p.seated === false) || (h && p.entry === h.entryIdHex)) : ps);
           const validAnswer = (j) => {
             if (!j || typeof j !== 'object') return null;
             if (!j.players) return { ...j, players: [] };
@@ -9305,6 +9312,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         back: () => { const q = new URLSearchParams(location.search.replace(/^\?/, '')); q.delete('game'); q.delete('round'); q.delete('play');
           location.search = q.toString(); },
       };
+      // A KEPT HIDDEN MOVE IS REVEALED AFTER A RELOAD TOO (kanban #3958, audit h2h-a9-3-1): the only reveal the page set was the timer at the tap
+      // (hide, above). A tab reloaded or reopened between the tap and the reveal window left the reveal to the game client, and the RPS client
+      // reveals only on a result() naming both players - which one stranger's lockless entry kept null in the reveal window (each seat listed
+      // three unsigned rows): the move kept in the store for exactly this case was never revealed, the entry was signed FORFEIT and the opponent
+      // won as the lone revealer. Now, when a head-to-head game opens, each move this tab hid in the game's rounds whose close is ahead, or at most
+      // H2H_REARM_AFTER_CLOSE_MS behind, is revealed at its close (+120 ms, as the tap's timer), whatever result() says. reveal() itself waits for
+      // the round's certified lock set (protocol 28) and posts nothing for an entry that is not in it; a round the tap's timer covers is not set twice.
+      const H2H_REARM_AFTER_CLOSE_MS = 60000;
+      const rearmHiddenReveals = (g, now) => {
+        for (const h of g.hiddenAll()) {
+          const id = h && h.roundIdHex, close = Number(h && h.entryCloseMs);
+          if (!id || !Number.isFinite(close) || now > close + H2H_REARM_AFTER_CLOSE_MS || revealArmed.has(id)) continue;
+          revealArmed.add(id);
+          setTimeout(() => { Promise.resolve().then(() => g.reveal(id)).catch(() => {}); }, Math.max(0, close + 120 - now));
+        }
+      };
+      if (game.manifest && game.manifest.resultType === 3) rearmHiddenReveals(window.ARENA_GAME, Date.now());
       // THE BAR'S ←: back to the games, as the client's own did - over the leaderboard or the shop too
       { const wbBack = document.getElementById('arena-wb-back');
         if (wbBack) wbBack.onclick = () => { const sheet = document.querySelector('#arena-season.show .back, #arena-shop.show .back'); if (sheet) sheet.click(); window.ARENA_GAME.back(); }; }

@@ -11370,6 +11370,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const settled = stateOf(round, rid) ? { state: stateOf(round, rid) } : null;
         const shares = settled && settled.state === 'ACCEPTED' && round.lockSettlementShares ? round.lockSettlementShares(rid) : null;
         const nobodyWon = !!(shares && !shares.length);
+        // WHICH ENTRIES THIS SEAT SEATS (kanban #3958, audit h2h-a9-3-1): every entry it holds is listed, a paid round's lockless entries too
+        // (round.js LOCKLESS_PER_SEAT, #1745), and before the decision none of them is signed - one stranger's entry made a head-to-head answer
+        // three unsigned players and the page's result null in the reveal window. Each row says whether it is one of the round's seated entries
+        // (seatedEntriesOf: the lock-backed entries it seats, every entry of a free round), so a reader can leave the others out.
+        let seatedIds = null;
+        try { seatedIds = new Set(round.seatedEntriesOf(rid, c.stakeMsat).map(({ entryId }) => toHex(entryId))); } catch { seatedIds = null; }
         const players = round.entriesOf(rid).map(({ entryId, entry }) => {
           const signed = round.results(rid, entryId);
           const tally = new Map();
@@ -11387,6 +11393,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const player = toHex(entry.playerPubkey);
           return { entry: toHex(entryId), player, name: names.get(player) || `${displayNameFromKey(entry.playerPubkey)} (no lobby name)`, stakeMsat: String(entry.stakeMsat),
             outcome: best ? best.outcome : null, score: best ? best.score : null, signedBy: best ? best.signers : 0,
+            ...(seatedIds ? { seated: seatedIds.has(toHex(entryId)) } : {}),
             wonMsat: won ? String(won.owedMsat) : '0', winningsState: won ? won.state : (entry.stakeMsat === 0n ? 'FREE' : 'NONE'),
             ...playerBalance({ entry, best, won, settled, nobodyWon, minScore: c.minScore }) };
         });
