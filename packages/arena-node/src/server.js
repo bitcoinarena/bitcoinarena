@@ -13364,18 +13364,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // the 2-of-2 never settled. So for an entry of this round held here that names the lock as its stake or fee lock and fits it (the player's
         // refund key; for a stake, the entry's stake point as the image) and lacks that lock, the peers are asked first with the close's own repair
         // (takeEntryParts, all its time and threshold rules); a lock it takes is settled with the round, refused here.
-        if (headToHeadReady && headToHeadRound(rid)) {
+        // EVERY ROUND'S, NOT ONLY A HEAD-TO-HEAD ONE'S (kanban #4115, state audit 2026-12-04, sm1-entry-1204-1): #4079 asked the peers on
+        // headToHeadRound only, so a pool's plain pick whose locks reached seats 0 and 1 before the close (the hand-on cut by a restart) was kept
+        // as refused at seat 2 past the close + grace, and returnedHere (#1639) refused seat 2's close pull (pullPickLocks): seats 0/1 counted the
+        // pick, seat 2 did not, and no threshold signed one settlement. Now any plain pick held here unseen goes through the close's own repair
+        // first: a pool's with pullPickLocks' { pick: { closeMs } } (the threshold and #2199 rules intact), a relayed round's as membersKnown does.
+        if (headToHeadReady) {
           const peers = verifier.peersOf(rid).map((p) => String(p).replace(/\/+$/, ''));
+          const ac = headToHeadRound(rid) ? null : attestedRoundOf(rid);
+          const partsOpts = ac ? (typeof ac.entryCloseMs === 'bigint' ? { pick: { closeMs: ac.entryCloseMs } } : null) : {};
           const img = fields.paymentImage || {};
           for (const kind of ['stake', 'fee']) {
             if (!peers.length || (kind === 'fee' && !round.feeLock)) continue;
             const eid = round.firstEntryNamingLock(rid, kind, outpoint);
             const stored = eid && round.entry(eid);
             if (!stored || round.entryVoid(eid) || (kind === 'stake' ? round.stakeLock(eid) : round.feeLock(eid))) continue;
+            if (!partsOpts || !plainPickRound(stored)) continue;   // an order: the order book replays it (kanban #4115)
             let e; try { e = decodeEntryContract(stored); } catch { continue; }
             if (toHex(refundKeyOf(e.playerPubkey)) !== toHex(fields.refundPk)) continue;
             if (kind === 'stake' && !(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) continue;
-            try { await takeEntryParts(rid, toHex(eid), peers); } catch (err) { console.log(`[entry] ${toHex(eid).slice(0, 16)}: the peers' locks could not be read at /refused-lock: ${err.message} (kanban #4079)`); }
+            try { await takeEntryParts(rid, toHex(eid), peers, partsOpts); } catch (err) { console.log(`[entry] ${toHex(eid).slice(0, 16)}: the peers' locks could not be read at /refused-lock: ${err.message} (kanban #4079)`); }
             if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
               return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds, and a seat of the round took it in time: it is settled with the round, never returned as refused (kanban #4079)`);
           }
