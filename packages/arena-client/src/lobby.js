@@ -708,7 +708,7 @@ export function ceilingWords(c, contract) {
 export function approvalWords(f, tooOld = []) {
   // NODES LEFT OUT FOR THEIR PROTOCOL VERSION (scope 3): "node X: protocol too old"
   const old = Array.isArray(tooOld) && tooOld.length
-    ? ` · left out, protocol too old: ${tooOld.map((x) => `${String(x.node).slice(0, 8)} (speaks ${(x.speaks || []).map(protocolVersionName).join(', ') || 'none'})`).join(', ')}` : '';
+    ? ` · left out, protocol too old: ${tooOld.map((x) => `${String(x && x.node).slice(0, 8)} (speaks ${(Array.isArray(x && x.speaks) ? x.speaks : []).map(protocolVersionName).join(', ') || 'none'})`).join(', ')}` : '';
   if (!f || f.pending) return ' · selected nodes: pending (§5A.5)' + old;
   const ops = !f.censusKnown ? 'operators not read yet' : `${f.operators.length} operator${f.operators.length === 1 ? '' : 's'}${f.operators.length ? ` (${f.operators.map((o) => o.slice(0, 8)).join(', ')})` : ''}`;
   return ` · ${ops} · in both committees: ${f.both} of ${f.of}` + (f.operatorsPlaying.length
