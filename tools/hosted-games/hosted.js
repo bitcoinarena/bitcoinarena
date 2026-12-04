@@ -90,6 +90,18 @@
     if (o.pick !== undefined) r.pick = Number(o.pick);
     return r;
   }
+  /**
+   * A MARKET ORDER FOR THE CONFIRMATION PAGE (§25B.4 kind order, kanban #4414): side (the outcome bought), price (on the confirm scale), size
+   * (shares, one pays 1 sat), expiry (ms). The page shows them with the most it can lose and makes the order's entry on Confirm.
+   */
+  function orderRequest(C, h, o) {
+    var r = { type: C.CONFIRM_REQUEST, v: 1, id: String(o.id), round: h.round, kind: 'order', side: Number(o.side), price: Number(o.price), size: Number(o.size), expiry: Number(o.expiry) };
+    if (r.side !== 0 && r.side !== 1) throw new Error('an order buys outcome 0 or 1');
+    if (!Number.isInteger(r.price) || r.price < 1 || r.price >= C.CONFIRM_PRICE_SCALE) throw new Error('an order\'s price lies inside the scale');
+    if (!Number.isSafeInteger(r.size) || r.size < 1) throw new Error('an order buys at least one share');
+    if (!Number.isSafeInteger(r.expiry) || r.expiry < 0) throw new Error('an order\'s expiry is ms');
+    return r;
+  }
   /** Whether a message is the answer to request `id` from the confirmation window `win` at origin `origin`: the answer, or null. */
   function answerOf(event, C, win, origin, id) {
     if (!event || event.source !== win || event.origin !== origin) return null;
@@ -108,7 +120,7 @@
   function clock(ms) { var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 
   W.ARENA_HOSTED = { httpOf: httpOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, roundOfPath: roundOfPath, keptKey: keptKey, handoffOf: handoffOf,
-    backOrigin: backOrigin, stakeRequest: stakeRequest, answerOf: answerOf, readyOf: readyOf, stakeSatsOf: stakeSatsOf, clock: clock };
+    backOrigin: backOrigin, stakeRequest: stakeRequest, orderRequest: orderRequest, answerOf: answerOf, readyOf: readyOf, stakeSatsOf: stakeSatsOf, clock: clock };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
   // ------------------------------------------------------------ the page
@@ -155,7 +167,10 @@
 
   // THE CONFIRMATION WINDOW (§25B.4): a stake the login page makes, asked from a tap
   var asking = null;
-  A.askStake = function (o) {
+  A.askStake = function (o) { return ask(o, 'stake'); };
+  /** A market order, asked from a tap (kanban #4414): { side, price, size, expiry }; answered as a stake is, { ok, result: { entry } }. */
+  A.askOrder = function (o) { return ask(o, 'order'); };
+  var ask = function (o, kind) {
     var h = A.handoff;
     if (!h) return Promise.reject(new Error('no handoff'));
     if (asking) return Promise.reject(new Error('a request is already open in your login page\'s window'));
@@ -163,11 +178,12 @@
     if (!origin) return Promise.reject(new Error('the login page this round came from has no origin a window can answer from'));
     var id = 'r' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
     var req;
-    try { req = stakeRequest(C, h, Object.assign({ id: id, session: A.sessionPubHex }, o)); } catch (e) { return Promise.reject(e); }
+    try { req = kind === 'order' ? orderRequest(C, h, Object.assign({ id: id }, o)) : stakeRequest(C, h, Object.assign({ id: id, session: A.sessionPubHex }, o)); } catch (e) { return Promise.reject(e); }
     // opened on the tap itself (no await before it): a browser opens a window only from a player's gesture
     var win = W.open(C.confirmUrl(h), 'arena-confirm-' + h.round.slice(0, 16));
     if (!win) return Promise.reject(new Error('this browser did not open your login page\'s window: allow pop-ups for this address and tap again'));
-    A.step('asking', { kind: 'stake', id: id, stake: req.stake, commit: !!req.commit, pick: req.pick === undefined ? null : req.pick });
+    A.step('asking', kind === 'order' ? { kind: 'order', id: id, side: req.side, price: req.price, size: req.size, expiry: req.expiry }
+      : { kind: 'stake', id: id, stake: req.stake, commit: !!req.commit, pick: req.pick === undefined ? null : req.pick });
     asking = new Promise(function (resolve) {
       var sent = false;
       var t0 = Date.now();
