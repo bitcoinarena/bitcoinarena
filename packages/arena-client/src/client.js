@@ -2109,7 +2109,23 @@ export class Client {
     // Measured before: a home seat appended 120 forged ticks to its own store and refused the player's next batch; this
     // resume signed the forgery and fed it to the honest peer, which stored it as the player's, and the player's real
     // inputs went on 120 ticks late. Nothing served is signed here - ever.
-    const frames = await this.#ownFrames(t, entry, roundId, entryId);
+    // A HOME SEAT THAT SERVES A BATCH THIS CLIENT NEVER SIGNED, WHILE THIS TAB HOLDS ITS OWN CHAIN, IS THAT SEAT'S FAULT ALONE (kanban #4202,
+    // audit #4138; the #3002 rule for #homeForged): one forged batch and a dropped socket ended the honest run at the reconnect. With
+    // `published` held here, the seat is named on `homeFault`, nothing it served is taken, nothing rewinds, and the peers carry the run.
+    let frames;
+    try { frames = await this.#ownFrames(t, entry, roundId, entryId, { end: !this.published.length }); }
+    catch (e) {
+      if (!(e && e.nodeFault && this.published.length && this.homeFault)) throw e;
+      let same = 0;
+      while (same < Math.min(t.batches.length, this.published.length)
+        && toHex(batchId(t.batches[same])) === toHex(splitSignedBatch(this.published[same].bytes).id)) same++;
+      this.homeHolds = Math.min(this.homeHolds, same);
+      const { adopted, receipts, headWithheld } = await this.carriedHead({ roundId, entryId });
+      if (adopted) this.head = adopted;
+      const kept = headWithheld ? this.head : adopted;
+      return { ticks: ok.ticks, batches: t.batches.length, nextTick: this.nextTick, batchHead: this.batchHead, head: this.head, receipts,
+        homeFault: this.homeFault, live: kept !== null, witnessed: kept ? this.witnessed(kept) : 0, transcript: t };
+    }
     // AND IT IS NOT SHORTER THAN WHAT THIS PLAYER ALREADY PUBLISHED (kanban #2410, feedback #014 by Hexbox Tools). Every
     // served batch being the player's is not enough: a home seat that cut its store back to a prefix of the player's own
     // batches served a chain that verifies, the resume rewound nextTick/batchHead to it and the client signed a second
@@ -2124,7 +2140,15 @@ export class Client {
     // A served chain that is a prefix of `published` and holds at least what that seat took is kept as it is: nothing rewinds, the chain
     // goes on from `published`, and #homeCatchUp feeds the seat the rest. A fork, or less than the seat itself took, is still its fault.
     const carried = this.#notBehindPublished(t);
-    if (!carried) await this.#notBehindPeers(t, entry, roundId, entryId);
+    let homeCount = null;
+    if (!carried) {
+      const longer = await this.#notBehindPeers(t, entry, roundId, entryId);
+      // A PEER'S LONGER CHAIN THAT EXTENDS THE HOME SEAT'S IS THE PLAYER'S RUN (kanban #4202, audit #4138, q91-2b): after a reload `published`
+      // is empty, and the designed #2515/#3215 state - the home seat refused a batch, the peers carried it - was read as the home seat's
+      // fault and ended the run. A peer chain every batch of which verifies under this entry's session key, with the home chain a prefix
+      // of it, is taken as this client's own (its frames as the player signed them); the home seat is fed the rest (#homeCatchUp).
+      if (longer) { homeCount = t.batches.length; t = longer.t; frames = longer.frames; }
+    }
 
     const before = this.nextTick;
     const last = t.batches[t.batches.length - 1];
@@ -2156,7 +2180,7 @@ export class Client {
       const b = t.batches[i];
       this.published.push({ bytes: frames[i], through: batchTicks(b).at(-1) + 1 });
     }
-    this.homeHolds = t.batches.length;
+    this.homeHolds = homeCount === null ? t.batches.length : homeCount;
 
     // AND THE COUNT OF WHAT THIS CLIENT HAS ACCEPTED IS RECONCILED WITH IT.
     //
@@ -2281,11 +2305,27 @@ export class Client {
         if (sigs.length < (k + 1) * W) return null;
         const sig = sigs.slice(k * W, (k + 1) * W);
         if (!sig.some((x) => x !== 0) || !(await this.verifySession(sig, batchId(pt.batches[k]), entry.sessionPubkey))) return null;
-        return { base, batches: pt.batches.length };
+        // kanban #4202: adoptable when the home chain is a prefix of it and every batch of it verifies under the session key
+        let frames = null;
+        const prefix = t.batches.every((b, i) => toHex(batchId(b)) === toHex(batchId(pt.batches[i])));
+        if (prefix) {
+          frames = [];
+          for (let i = 0; i < pt.batches.length; i++) {
+            const si = sigs.slice(i * W, (i + 1) * W);
+            if (!si.some((x) => x !== 0) || !(await this.verifySession(si, batchId(pt.batches[i]), entry.sessionPubkey))) { frames = null; break; }
+            frames.push(joinSignedBatch(encodeInputBatch(pt.batches[i]), si));
+          }
+        }
+        return { base, batches: pt.batches.length, t: pt, frames };
       } catch { return null; }
     }));
+    const adoptable = shown.find((x) => x && x.frames);
+    if (adoptable) {
+      for (let i = 0; i < adoptable.t.batches.length; i++) this.signedFrames.set(toHex(batchId(adoptable.t.batches[i])), adoptable.frames[i]);
+      return adoptable;
+    }
     const longer = shown.find(Boolean);
-    if (!longer) return;
+    if (!longer) return null;
     this.#servedBehind(t, `the node at ${this.base} serves ${n} batches for this entry, shorter than the ${longer.batches} `
       + `this player signed that the committee node at ${longer.base} holds - this client does not rewind and sign again `
       + 'on an older head, and that node is not trusted with this run');
