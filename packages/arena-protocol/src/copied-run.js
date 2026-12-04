@@ -92,3 +92,25 @@ export function copiedRunOf(run, others) {
   }
   return null;
 }
+
+/**
+ * §13D AS AMENDED (kanban #4093, spec ruling #4355 part 2, comment 12639): "who played it first" is decided by when the matched changes were
+ * CARRIED, and doubt never forfeits. For two entries whose change lists share at least COPIED_RUN_MIN_CHANGES changes, `receivedTick(entryId,
+ * run, k)` answers the round-clock tick at which THIS seat receipted the mark committing to the matched span (the first mark that covers the k-th
+ * change), or null. The later joiner B is the copy when the earlier joiner A's span was receipted before B's; A is the copy when A's was receipted
+ * after B's (A trailed and replayed B); equal ticks, a missing mark or equal join ticks: neither. Answers the entry `run` copies (`{ of, changes,
+ * why }`) or null. `others` are `{ entryId (hex), run }` of every other entry of the round, earlier and later joiners alike.
+ */
+export function copiedRunByReceipt(me, others, receivedTick) {
+  const sorted = [...others].filter((o) => o.run.joinTick !== me.run.joinTick)
+    .sort((x, y) => x.run.joinTick - y.run.joinTick || (x.entryId < y.entryId ? -1 : x.entryId > y.entryId ? 1 : 0));
+  for (const o of sorted) {
+    const k = sharedChanges(o.run, me.run);
+    if (k < COPIED_RUN_MIN_CHANGES) continue;
+    const mine = receivedTick(me.entryId, me.run, k), theirs = receivedTick(o.entryId, o.run, k);
+    if (!Number.isInteger(mine) || !Number.isInteger(theirs) || mine === theirs) continue;   // cannot be ordered at this seat: neither forfeits
+    if (mine > theirs) return { of: o.entryId, changes: k, why: `its first ${k} input changes are ${o.run.joinTick < me.run.joinTick ? 'the earlier' : 'a later'} run's, receipted here ${mine - theirs} ticks after that run's (§13D as amended, #4355)` };
+  }
+  return null;
+}
+

@@ -41,6 +41,7 @@ import {
 import {
   GENESIS, decodeTranscript, checkTranscript, transcriptBelongsToEntry, flatten,
 } from '../../arena-protocol/src/transcript.js';
+import { INPUTS_READ_HEADER, inputsReadHeader } from '../../arena-protocol/src/inputs-read.js';   // kanban #4093
 import { batchId, batchTicks, signBatch, encodeInputBatch, joinSignedBatch, splitSignedBatch, SIGNED_BATCH_SIGNATURE_BYTES } from '../../arena-protocol/src/batch.js';
 import { centsToTapeUnits } from '../../arena-protocol/src/price-sample.js';
 import { fromHex, toHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -1742,7 +1743,7 @@ export class Client {
   async #homeForged(roundId, entryId) {
     if (this.homeRefusedWhy) return false;
     try {
-      const r = await readWithOneRetry(fetch, `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
+      const r = await readWithOneRetry(fetch, `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, await this.inputsReadInit(roundId, entryId));
       if (!r.ok) return false;
       const t = decodeTranscript(new Uint8Array(await r.arrayBuffer()));
       if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId)) return false;
@@ -2000,6 +2001,21 @@ export class Client {
    * hash to what was asked for. 25.1's rule about chain providers is the same
    * rule - a provider may omit, and it may not forge.
    */
+  /**
+   * THE PLAYER'S OWN READ OF ITS INPUTS, SIGNED (kanban #4093, ruling #4355 part 1): while a shared-world round runs, the seats answer an entry's
+   * inputs (GET /transcript) only to a request signed by that entry's session key. The key is the entry's (entryFor, kept per entry); a read
+   * that cannot be signed goes unsigned, as before.
+   */
+  async inputsReadInit(roundId, entryId) {
+    try {
+      if (!this.sessionKeyOf) this.sessionKeyOf = new Map();
+      const k = toHex(entryId);
+      if (!this.sessionKeyOf.has(k)) this.sessionKeyOf.set(k, (await this.entryFor(entryId)).sessionPubkey);
+      const value = await inputsReadHeader({ roundId, entryId, signer: this.sessionKeyOf.get(k), sign: this.sign });
+      return { headers: { [INPUTS_READ_HEADER]: value } };
+    } catch { return undefined; }
+  }
+
   async entryFor(id) {
     const r = await readWithOneRetry(fetch, `${this.base}/entry?id=${toHex(id)}`);
     if (!r.ok) throw new Error(`the node has no entry ${toHex(id)}: ${(await r.text()).trim()}`);
@@ -2051,7 +2067,7 @@ export class Client {
         + 'back does not resume it');
 
     const r = await readWithOneRetry(fetch,
-      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
+      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, await this.inputsReadInit(roundId, entryId));
     if (!r.ok) throw new Error(`the node refused the transcript: ${(await r.text()).trim()}`);
 
     let t;
@@ -2252,7 +2268,7 @@ export class Client {
     const shown = await Promise.all((this.peers || []).map(async (base) => {
       try {
         const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`;
-        const r = await readWithOneRetry(fetch, `${base}/transcript?${q}`);
+        const r = await readWithOneRetry(fetch, `${base}/transcript?${q}`, await this.inputsReadInit(roundId, entryId));
         if (!r.ok) return null;
         const pt = decodeTranscript(await bytesCapped(r, TRANSCRIPT_MAX_BYTES));   // kanban #2720: bounded
         if (pt.batches.length <= n || toHex(pt.roundId) !== toHex(roundId) || toHex(pt.entryId) !== toHex(entryId)) return null;
