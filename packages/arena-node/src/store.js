@@ -1095,6 +1095,14 @@ export function openStore(path = ':memory:') {
       claims       TEXT NOT NULL,
       payouts      INTEGER NOT NULL
     );
+    -- A LOSER'S LOCK LEFT OUT OF ITS ROUND'S SETTLEMENT (kanban #4323, ruling #4360 C): its shares were gathered and do not open its stake,
+    -- the same at every seat. Kept so the round's plan rebuilt from the store (summaries, restarts) leaves the same lock out.
+    CREATE TABLE IF NOT EXISTS lock_unopened (
+      round_id     BLOB NOT NULL,
+      pubkey       BLOB NOT NULL,
+      why          TEXT NOT NULL,
+      PRIMARY KEY (round_id, pubkey)
+    );
     -- EVERY SETTLEMENT TXID THIS SEAT SIGNED OR WAS HANDED FOR A ROUND (kanban #1171): two askers with other bytes are two transactions; only one lands.
     -- Each with what it moves, so the federation is asked about every one before the round's row says REFUSED, and a landed one is found after a restart
     CREATE TABLE IF NOT EXISTS lock_settlement_txids (
