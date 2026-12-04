@@ -3783,7 +3783,8 @@ export class LockSettlement {
     }, { boundMs: this.peerReadMs });
     for (const { value } of asked) {
       const rows = value && value.rows;
-      if (!Array.isArray(rows) || !rows.length) continue;
+      // kanban #4243: a plan whose rows are not all objects is no plan - one seat's [null] threw out of planKey and check on every pass
+      if (!Array.isArray(rows) || !rows.length || !rows.every((r) => r && typeof r === 'object' && !Array.isArray(r))) continue;
       const same = plans.find((p) => planKey(p.rows) === planKey(rows));
       if (!same) plans.push({ rows, from: value.from });
       else if (!same.from && value.from) same.from = value.from;
@@ -3792,7 +3793,7 @@ export class LockSettlement {
     const mine = this.round.sendAttemptsOf(roundIdBytes).filter((x) => x.attempt === 0);
     for (const { rows, from } of plans) {
       if (mine.length && !(planKey(rows) < planKey(mine))) break;
-      const took = await this.winnings.check(roundIdBytes, base, rows, { from });
+      let took; try { took = await this.winnings.check(roundIdBytes, base, rows, { from }); } catch { continue; }   // kanban #4243: one seat's plan never throws out
       if (took.ok) { this.built.delete(toHex(roundIdBytes)); return took; }
     }
     return null;
