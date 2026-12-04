@@ -9873,11 +9873,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // signed a list naming a provider it keeps it (held across a restart, 'liquidity-own'); an empty read is still no list (#926)
         if (seatedHex.includes(me) && !ownLiquiditySeatings.has(`${fid}:${epoch}`) && !(liquiditySeatings.get(`${fid}:${epoch}`)?.providers?.length)) {
           const lnKeys = [], claims = [];
-          for (const node of seatedHex) { const ep = endpointOf(node); const g = ep && await getJson(`${ep}/gateway-claim`); if (g && g.node === node && checkGatewayClaim(g, schnorrVerify).ok) lnKeys.push(g.lightningPubkey); }
-          for (const e of entries) { const ep = endpointOf(toHex(e.pubkey)); const c = ep && await getJson(`${ep}/liquidity-claim`); if (c && c.node === toHex(e.pubkey) && checkLiquidityClaim(c, schnorrVerify).ok) claims.push(c); }
+          // EACH CLAIM READ IS TOTAL (kanban #4348, audit #4138; as #3196/#3208 made the seating reads): one census node answering a claim whose
+          // channels hold null, or a guardian whose gatewayUrl is an object, threw out of the checks and gatherLiquidity rejected at every seated
+          // guardian on every pass - no liquidity seating signed for any federation. A claim that throws is no claim
+          const holds = (check) => { try { return !!check().ok; } catch { return false; } };
+          for (const node of seatedHex) { const ep = endpointOf(node); const g = ep && await getJson(`${ep}/gateway-claim`); if (g && g.node === node && holds(() => checkGatewayClaim(g, schnorrVerify))) lnKeys.push(g.lightningPubkey); }
+          for (const e of entries) { const ep = endpointOf(toHex(e.pubkey)); const c = ep && await getJson(`${ep}/liquidity-claim`); if (c && c.node === toHex(e.pubkey) && holds(() => checkLiquidityClaim(c, schnorrVerify))) claims.push(c); }
           // each provider's free balance as this node's chain proves it (its coins signed and unspent); no chain, the claimed one
           const proven = typeof chainTxOut === 'function' ? new Map() : null;
-          if (proven) for (const c of claims) proven.set(c.node, await provenFreeSats({ claim: c, curve: messageCurve, txOut: chainTxOut }));
+          if (proven) for (const c of claims) { let v = null; try { v = await provenFreeSats({ claim: c, curve: messageCurve, txOut: chainTxOut }); } catch { v = null; } proven.set(c.node, v); }
           const providers = liquiditySeatingFrom({ claims, federationLnKeys: lnKeys, proven });
           if (!providers.length) { liquiditySaid(fid, epoch, `not signed: no provider read, ${claims.length} claim(s), ${lnKeys.length} gateway key(s)`); }
           else { ownLiquiditySeatings.set(`${fid}:${epoch}`, signLiquiditySeating({ federationId: fid, epoch, providers }, me, (h) => schnorr.sign(h, round.identity.secret)));
