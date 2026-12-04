@@ -29,6 +29,8 @@ import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { isCompressedPoint } from '../../arena-protocol/src/point.js';
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { httpProvider, headerSources, HEADER_SOURCES_ASKED } from './headers.js';
+import { agreedChainFor } from './committee.js';   // kanban #4174: the beacon from the agreed headers (a call-time import: committee.js imports this file)
+import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
 export { headerSources, HEADER_SOURCES_ASKED };
 import { seedHexFromInput } from './bip39.js';
 import { NO_SHARES, dealHandout, encodeHandout, decodeHandout } from '../../arena-protocol/src/handout.js';
@@ -946,15 +948,27 @@ export async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } 
  * So this is fetched and derived in one place, and the page has no second way
  * to get a seed.
  */
-export async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch, verify = null } = {}) {
+export async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch, verify = null, anchorAt = null, fromHeaders = true } = {}) {
   if (!entry) throw new Error('there is no entry to seed a world for');
   const id = typeof round === 'string' ? round : toHex(round);
+  // THE PAGE COMPUTES IT (kanban #4174, ruling #4395 1): the round's randomness is the hash of its beacon block (§5A.5: the first block whose
+  // median time past is after committee_time, beacon.js beaconFromChain), read from the headers the page takes from at least two seats as
+  // independent sources (§25A.3, the committee read's agreed chain, kept). A seat's GET /randomness is then never the source: a lying seat,
+  // a box under many paths, one seat on its own host change nothing. Only a page that cannot read agreed headers (or a chain that does not
+  // name the beacon yet) falls back to the vote by proven key below (#4395 2).
+  let own = null;
+  if (fromHeaders && contract && typeof contract.committeeTimeMs === 'bigint' && Array.isArray(nodes) && nodes.length) {
+    try {
+      const c = await agreedChainFor(contract, nodes, { fetcher, anchorAt });
+      if (c && c.ok) { const b = beaconFromChain(contract, { headers: c.chain.headers, firstHeight: c.firstHeight }); if (b.ok) own = b; }
+    } catch { own = null; }
+  }
   // THE COMMITTEE'S SIZE SETS THE BAR (kanban #2046): contract.nodes, the seats that hold this round
   const committee = contract && Array.isArray(contract.nodes) ? contract.nodes.length : 0;
   // BY PROVEN KEY WHERE THE PAGE CAN VERIFY (kanban #4174, ruling #4395 2): the committee's keys and the page's curve; else the host bar as before
   const v = verify || (globalThis.ARENA_CURVE && typeof globalThis.ARENA_CURVE.verify === 'function'
     ? (sg, m, k) => { try { return !!globalThis.ARENA_CURVE.verify(sg, m, k); } catch { return false; } } : null);
-  const beacon = await fetchRandomness(id, nodes, { fetcher, committee,
+  const beacon = own ? { randomness: own.hash, height: own.height, agreed: 'headers' } : await fetchRandomness(id, nodes, { fetcher, committee,
     ...(committee && v ? { keys: contract.nodes, verify: v, bound: bindsIdentity(contract.protocolVersion) } : {}) });
   return {
     // THE ONE FUNCTION (seed.js worldSeedWord): the round's contract chooses the rule - one world per round, or per player
