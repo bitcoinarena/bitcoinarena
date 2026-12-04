@@ -521,6 +521,10 @@ if (url) {
   // this round's committee time"; stopping at the beacon, "the block that
   // seeds this round is 1 deep and this round asks for 6". Never past the tip.
   const VIEW_REREAD_MS = 10000;
+  const VIEW_RECHECK_MS = VIEW_REREAD_MS;   // kanban #4147: a complete view's last block compared with the chain's, at most this often
+  // ...and the tip asked once for all views at most every 5 s (kanban #4147: one getblockcount per view per pass would scale with the views)
+  let tipSeen = { atMs: 0, p: null };
+  const sharedTip = () => { if (!tipSeen.p || Date.now() - tipSeen.atMs >= 5000) tipSeen = { atMs: Date.now(), p: call('getblockcount').then(Number) }; return tipSeen.p; };
   const toHexMain = (b) => Buffer.from(b).toString('hex');
   const viewOf = async (contract) => {
     const seen = await beacon.refresh(contract);
@@ -743,6 +747,23 @@ if (url) {
             Object.defineProperty(view, 'readAtMs', { value: Date.now(), enumerable: false, writable: true });
             Object.defineProperty(view, 'tipAtRead', { value: tip, enumerable: false });
             views.set(key, view);
+          })().catch(() => {}).finally(() => reading.delete(key)));
+        // A COMPLETE VIEW IS TIED TO THE CHAIN IT WAS READ FROM (kanban #4147, audit #4138 q90-reorg-gossip-2): once at its beacon's depth it was
+        // never read again, so a reorg past the beacon left this seat checking the new branch's beacon against the old branch's view - GET
+        // /committee answered 409 "that beacon carries a hash block 36 does not have" until a restart. Once a new tip shows (asked at most every
+        // VIEW_RECHECK_MS), the chain's block at the view's last height is compared with the view's: another one reads the whole view again.
+        else if (had && !had.shortOfBeacon && contract && !reading.has(key) && Array.isArray(had.blocks) && had.blocks.length
+          && Date.now() - (had.checkedAtMs || had.readAtMs || 0) >= VIEW_RECHECK_MS)
+          reading.set(key, (async () => {
+            had.checkedAtMs = Date.now();
+            const tip = await sharedTip();
+            if (tip === (had.tipChecked ?? had.tipAtRead)) return;
+            had.tipChecked = tip;
+            const lastAt = had.firstHeight + had.blocks.length - 1;
+            const onChain = String(await call('getblockhash', [lastAt]));
+            if (onChain === toHexMain(Buffer.from(blockHashOf(had.blocks[had.blocks.length - 1].header)).reverse())) return;
+            console.log(`[chain] view ${key}: block ${lastAt} is another on the chain now (a reorganisation) - read again (kanban #4147)`);
+            views.set(key, await viewOf(contract));
           })().catch(() => {}).finally(() => reading.delete(key)));
         return had;
       }
