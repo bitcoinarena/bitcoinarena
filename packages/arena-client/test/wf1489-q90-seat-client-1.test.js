@@ -16,11 +16,14 @@ const LONE = 'https://lone-seat.example';
 const ok = (b) => ({ ok: true, status: 200, headers: { get: () => '1000' }, arrayBuffer: async () => b.buffer.slice(0), text: async () => '' });
 const conflict = () => ({ ok: false, status: 409, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0), text: async () => 'no beacon read yet' });
 
-// WITHOUT THE COMMITTEE'S KEYS (a caller that cannot verify) the #3351 host bar stays: a lone seat answering its own 32 bytes is a refusal by
-// name there, never another world; with keys the vote is by proven key (ruling #4395 2, the tests below) and the seed stands.
-test('wf1489 q90 seat-client #1: without keys a lone seat answering its own 32 bytes is a refusal by name, never its world', async () => {
+// WITHOUT THE COMMITTEE'S KEYS (a caller that cannot verify) there is no host bar any more (ruling #4395 3): six of seven seats naming one beacon
+// is the round's randomness, a lone seat answering its own 32 bytes is outvoted and named, never its world and never a refusal of the six.
+test('wf1489 q90 seat-client #1: without keys a lone seat answering its own 32 bytes is outvoted - the six seats\' beacon stands (#4395 3)', async () => {
   const fetcher = async (url) => (String(url).startsWith(LONE) ? ok(BAD) : ok(GOOD));
-  await assert.rejects(fetchRandomness('ab'.repeat(32), [...HONEST, LONE], { fetcher, committee: 7 }), /named hosts/);
+  const got = await fetchRandomness('ab'.repeat(32), [...HONEST, LONE], { fetcher, committee: 7 });
+  assert.ok(Buffer.from(got.randomness).equals(Buffer.from(GOOD)));
+  assert.equal(got.agreed, 6);
+  assert.ok(got.refused.some((r) => r.startsWith(LONE)), 'the lone seat is named');
 });
 for (const [name, lone] of [['answers 409', async () => conflict()],
   ['does not answer', async () => { throw new Error('connect timeout'); }]]) {
