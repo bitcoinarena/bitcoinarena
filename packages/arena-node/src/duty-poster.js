@@ -20,7 +20,7 @@
  * and posts nothing: the day falls to the next node an hour later (duty.js dayPostDue). arena.conf duty_post: auto (the default: on while the
  * wallet holds confirmed coins), on, off.
  */
-import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS } from '../../arena-protocol/src/constants.js';   // #1399, #1486
+import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS, HOSTING_VERSION } from '../../arena-protocol/src/constants.js';   // #1399, #1486
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';   // #1399
 import { join } from 'node:path';
 import { appendFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -162,6 +162,13 @@ export async function gridProtocolOf({ templateVersion, required, floor, drawabl
       if (!(c && c.ok)) { tried.push(`protocol ${v}: ${(c && c.why) || 'its nodes hold under 80 % of the bonded capital'}`); return false; }
       return true;
     };
+    // 41 THE SAME WAY (kanban #3982, §25B.6 "activated by census support"): a day of 40 is written at HOSTING_VERSION once the nodes listing 41
+    // meet the census minimum and TWO_ZERO_CAPITAL_BPS of the capital - otherwise at 40 as before, and nothing of 41 is said
+    if (want >= TWO_ZERO_VERSION && want < HOSTING_VERSION && speaks.includes(HOSTING_VERSION)) {
+      const kept = tried.length;
+      if (await fits(HOSTING_VERSION)) return { version: HOSTING_VERSION, raised: true, why: null };
+      tried.length = kept;
+    }
     if (await fits(want)) return { version: want, raised: want > base, why: null };
     const floorBelow = Number(required || 0);
     if (floorBelow >= TWO_ZERO_VERSION) return { version: want, raised: false, why: tried.join('; ') };
@@ -628,7 +635,9 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       announce, publicSend: env.ARENA_DUTY_ESPLORA === '0' ? null : publicSend,
       // WHO A DAY MARKER IS FROM (kanban #1168): the creator of a series this seat holds or was announced; ARENA_DUTY_CREATORS the creator
       // keys (hex, comma-separated) the operator counts as duty posters beside the day's duty order - a runner whose key is not a census node
-      creatorOf, seriesInfoOf, seriesRefused, creators: String(env.ARENA_DUTY_CREATORS || '').split(',').map((x) => x.trim()).filter(Boolean) });
+      creatorOf, seriesInfoOf, seriesRefused, creators: String(env.ARENA_DUTY_CREATORS || '').split(',').map((x) => x.trim()).filter(Boolean),
+      // THE HOSTING ROOT IN THE DAY'S PRIMARY (§25B.6, kanban #3982): the seat's bundle of the last whole test day
+      hostingMarkerFor: async () => (seat && typeof seat.hostingMarkerFor === 'function' ? seat.hostingMarkerFor() : null) });
     engines.set(key, e);
     return e;
   };

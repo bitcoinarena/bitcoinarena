@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// HOSTING IS PART OF THE ROLES (multiplayer_p2p.md §25B.6, protocol 41, kanban #3982, #3925 step 8). A node is drawn for a round of 41 or later
+// only if it holds hosting standing at the round's census height, and standing is earned by the daily hosting test:
+//
+//   DAY         the UTC day (a regtest devnet: its duty day, ARENA_DUTY_DAY_MS, as the day rounds take it - day-round.js dayLengthFits)
+//   PROBERS     for each node of the census at the day's anchor (duty.js anchorHeight: the first block whose median time is past the day's start
+//               less 3 h), HOSTING_PROBERS (9) of that census's nodes, the node itself left out: drawn by bond - every output of a key summed into
+//               its weight, its ticket H("ARENA/v1/HostingProbers" || network || day || subject || its lowest outpoint), score ticket / weight,
+//               lowest first (the duty order's rule, kanban #1325: an outpoint costs a bond, a key does not). The census is read at 41, so a
+//               node the hosting root in force there leaves out (no standing) is no prober: "a prober that itself has no standing does not count"
+//   SLOT        prober i (0 = first drawn) tests in slot i of HOSTING_PROBERS equal slots of the day, at H("ARENA/v1/HostingProbeTime" || ...)
+//               into the slot's first part - so the nine tests are spread over the day and nobody can choose the minute
+//   ATTEST      HOSTING_ATTEST { node, day, prober, passed, at } signed by the prober (BIP-340 over its tagged id), handed to the node and the seats
+//   STANDING    for day d: at least HOSTING_PASSES (5) of the node's 9 drawn probers attest passed = 1 for day d
+//   ROOT        the duty posting made on day D (it posts day D+1's rounds) commits, in an OP_RETURN "ARN" 'H' || day u32 || root, the nodes of
+//               day D-1's anchor census WITHOUT standing; the bundle beside it (GET /hosting/standing) carries, for every node of that census
+//               with standing, the 5 passing attests that prove it. A round of 41 is governed by the newest such marker confirmed at or below
+//               its census height (the first confirmed of a day), at most HOSTING_ROOT_STALE_DAYS old; its census is the chain census less
+//               every output of a node the bundle does not prove standing for. No marker in force: no filter (the first day of 41)
+//
+// Kanban #4392 holds the spec question on the timing (posting of day D from the tests of D-1), the carrier and the bundle; built as asked there.
+import { Writer, Reader } from './encode.js';
+import { taggedHash, bytesToBigInt, toHex, fromHex } from './hash.js';
+import { TAG, TYPE_HOSTING_ATTEST, PROTOCOL_VERSION, speaksVersion, HOSTING_VERSION } from './constants.js';
+import { parseTransaction, commitmentsOf, OP_RETURN } from './tx.js';
+import { HOSTING_PROBERS, HOSTING_PASSES } from './hosting.js';
+
+export { HOSTING_VERSION, HOSTING_PROBERS, HOSTING_PASSES };
+/** The test's day: 86,400,000 ms everywhere (a regtest devnet passes its own). */
+export const HOSTING_DAY_MS = 86400000;
+/** A root older than this many days before its round's census governs nothing (the duty postings stopped: no stale set keeps nodes out). */
+export const HOSTING_ROOT_STALE_DAYS = 3;
+/** A prober's test time lies in the first part of its slot: the slot less this margin, so a test that takes its full minutes ends inside it. */
+export const HOSTING_SLOT_MARGIN_MS = 10 * 60000;
+/** An attest's length: type, version, node, day, prober, passed, at, signature. */
+export const HOSTING_ATTEST_BYTES = 1 + 2 + 32 + 4 + 32 + 1 + 8 + 64;
+/** How far a prober's signed probe ask's time may be from the node's clock. */
+export const HOSTING_ASK_SKEW_MS = 5 * 60000;
+
+/** Does a round of version `v` run the draw filter? */
+export const runsHostingRule = (v) => Number.isInteger(Number(v)) && Number(v) >= HOSTING_VERSION;
+
+const hx = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
+const b32 = (k, what) => {
+  const b = typeof k === 'string' ? fromHex(k.toLowerCase()) : k;
+  if (!(b instanceof Uint8Array) || b.length !== 32) throw new Error(`a hosting record names a 32-byte ${what}`);
+  return b;
+};
+const dayOk = (d) => Number.isInteger(d) && d >= 0 && d <= 0xffffffff;
+
+/** The day of a moment, and a day's start. */
+export const hostingDayOf = (ms, dayMs = HOSTING_DAY_MS) => Math.floor(Number(ms) / Number(dayMs));
+export const hostingDayStartMs = (day, dayMs = HOSTING_DAY_MS) => day * Number(dayMs);
+
+// ---- HOSTING_ATTEST ----
+function attestBody({ node, day, prober, passed, at }) {
+  if (!dayOk(day)) throw new Error('a HOSTING_ATTEST names a day');
+  if (typeof passed !== 'boolean') throw new Error('a HOSTING_ATTEST says passed or not');
+  const w = new Writer();
+  w.u8(TYPE_HOSTING_ATTEST); w.u16(PROTOCOL_VERSION); w.bytes32(b32(node, 'node key')); w.u32(day); w.bytes32(b32(prober, 'prober key'));
+  w.u8(passed ? 1 : 0); w.u64(BigInt(at));
+  return w.finish();
+}
+/** The id a prober signs. */
+export const hostingAttestId = (a) => taggedHash(TAG.hostingAttest, attestBody(a));
+/** The attest's bytes, signed: `sign(id)` with the prober's key. */
+export function signHostingAttest(a, sign) {
+  const body = attestBody(a);
+  return Uint8Array.from([...body, ...sign(taggedHash(TAG.hostingAttest, body))]);
+}
+export function decodeHostingAttest(bytes) {
+  const r = new Reader(bytes);
+  if (r.u8() !== TYPE_HOSTING_ATTEST) throw new Error('that is not a HOSTING_ATTEST');
+  if (!speaksVersion(r.u16())) throw new Error('a HOSTING_ATTEST of another protocol version');
+  const node = r.bytes32(); const day = r.u32(); const prober = r.bytes32(); const p = r.u8(); const at = r.u64(); const signature = r.bytes(64);
+  if (p > 1) throw new Error('a HOSTING_ATTEST says passed 0 or 1');
+  if (r.at !== bytes.length) throw new Error('trailing bytes after the HOSTING_ATTEST');
+  return { node, day, prober, passed: p === 1, at, signature };
+}
+/** An attest that stands: decodes and is signed by the prober it names. { ok, attest: { node hex, day, prober hex, passed, at } } or why not. */
+export function verifyHostingAttest(bytes, { verify }) {
+  let a; try { a = decodeHostingAttest(bytes); } catch (e) { return { ok: false, why: e.message }; }
+  let good = false; try { good = verify(a.signature, hostingAttestId(a), a.prober) === true; } catch { good = false; }
+  if (!good) return { ok: false, why: 'that HOSTING_ATTEST is not signed by the prober it names' };
+  return { ok: true, attest: { node: toHex(a.node), day: a.day, prober: toHex(a.prober), passed: a.passed, at: a.at } };
+}
+
+// ---- WHO PROBES A NODE, AND WHEN ----
+const cmpOut = (a, b) => { for (let i = 0; i < 32; i++) if (a.txid[i] !== b.txid[i]) return a.txid[i] - b.txid[i]; return a.vout - b.vout; };
+function proberTicket(networkId, day, subject, entry) {
+  const w = new Writer(); w.bytes32(b32(networkId, 'network id')); w.u32(day); w.bytes32(b32(subject, 'node key')); w.bytes32(entry.txid); w.u32(entry.vout);
+  return bytesToBigInt(taggedHash(TAG.hostingProbers, w.finish()));
+}
+/**
+ * THE NODE'S PROBERS FOR A DAY: up to HOSTING_PROBERS node keys (hex) of `entries` (the census at the day's anchor, read at 41: { pubkey, txid,
+ * vout, bondSats }), the subject left out, in draw order (rank 0 first).
+ */
+export function drawHostingProbers({ networkId, day, subject, entries, count = HOSTING_PROBERS }) {
+  const me = hx(subject);
+  const byKey = new Map();
+  for (const e of entries || []) {
+    if (!e || !(e.pubkey instanceof Uint8Array) || !(e.txid instanceof Uint8Array)) continue;
+    const k = toHex(e.pubkey);
+    if (k === me) continue;
+    const had = byKey.get(k);
+    if (!had) { byKey.set(k, { entry: e, w: BigInt(e.bondSats || 0) }); continue; }
+    had.w += BigInt(e.bondSats || 0);
+    if (cmpOut(e, had.entry) < 0) had.entry = e;
+  }
+  const scored = [...byKey.entries()].filter(([, x]) => x.w > 0n).map(([k, x]) => ({ k, t: proberTicket(networkId, day, me, x.entry), w: x.w, entry: x.entry }));
+  scored.sort((a, b) => { const l = a.t * b.w, r = b.t * a.w; return l < r ? -1 : l > r ? 1 : cmpOut(a.entry, b.entry); });
+  return scored.slice(0, count).map((x) => x.k);
+}
+/** The node keys a census holds (hex, sorted, once each): the subjects of a day's test. */
+export const hostingSubjectsOf = (entries) => [...new Set((entries || []).filter((e) => e && e.pubkey instanceof Uint8Array && BigInt(e.bondSats || 0) > 0n).map((e) => toHex(e.pubkey)))].sort();
+
+/** When prober `rank` tests `subject` on `day`: { slotFromMs, slotToMs, atMs }. */
+export function hostingProbeTime({ networkId, day, subject, prober, rank, dayMs = HOSTING_DAY_MS, probers = HOSTING_PROBERS }) {
+  if (!Number.isInteger(rank) || rank < 0 || rank >= probers) throw new Error(`a prober's rank is 0 to ${probers - 1}`);
+  const len = Math.floor(Number(dayMs) / probers);
+  const from = hostingDayStartMs(day, dayMs) + rank * len;
+  const room = Math.max(1, len - Math.min(HOSTING_SLOT_MARGIN_MS, Math.floor(len / 2)));
+  const w = new Writer(); w.bytes32(b32(networkId, 'network id')); w.u32(day); w.bytes32(b32(subject, 'node key')); w.bytes32(b32(prober, 'prober key'));
+  const off = Number(bytesToBigInt(taggedHash(TAG.hostingProbeTime, w.finish())) % BigInt(room));
+  return { slotFromMs: from, slotToMs: from + len, atMs: from + off };
+}
+
+// ---- A PROBER'S SIGNED ASK AT GET /hosting/probe (ruling on kanban #3976 (2): the door answers only a census key) ----
+/** The 32 bytes a prober signs: the node asked, the seed, the length, the prober, the time (ms). */
+export function hostingProbeAskDigest({ subject, seed, n, prober, atMs }) {
+  const w = new Writer(); w.bytes32(b32(subject, 'node key')); w.bytes32(b32(seed, 'seed')); w.u32(Number(n)); w.bytes32(b32(prober, 'prober key')); w.u64(BigInt(atMs));
+  return taggedHash(TAG.hostingProbeAsk, w.finish());
+}
+/** The query of a signed ask: { seed, n, prober, at, sig } (hex but n and at). */
+export function signHostingProbeAsk({ subject, seed, n, prober, atMs }, sign) {
+  return { seed: hx(seed), n: Number(n), prober: hx(prober), at: Number(atMs), sig: toHex(sign(hostingProbeAskDigest({ subject, seed, n, prober, atMs }))) };
+}
+/** Whether an ask stands at node `subject` now: signed by the prober it names, at a time near `nowMs`. { ok, why }. Who may ask is the door's. */
+export function checkHostingProbeAsk(q, { subject, verify, nowMs = Date.now(), skewMs = HOSTING_ASK_SKEW_MS }) {
+  if (!q || !/^[0-9a-f]{64}$/.test(String(q.prober || '')) || !/^[0-9a-f]{128}$/.test(String(q.sig || ''))) return { ok: false, why: 'the probe is asked by a census key: prober=<64 hex>&at=<ms>&sig=<128 hex>' };
+  const at = Number(q.at);
+  if (!Number.isSafeInteger(at) || Math.abs(at - Number(nowMs)) > skewMs) return { ok: false, why: 'that probe ask\'s time is too far from this node\'s clock' };
+  let good = false;
+  try { good = verify(fromHex(q.sig), hostingProbeAskDigest({ subject, seed: q.seed, n: q.n, prober: q.prober, atMs: at }), fromHex(q.prober)) === true; } catch { good = false; }
+  return good ? { ok: true, why: null } : { ok: false, why: 'that probe ask is not signed by the key it names' };
+}
+
+// ---- STANDING ----
+/**
+ * A NODE'S STANDING FOR A DAY from the attests held (`attests`: verified { node, day, prober, passed }): the passes of distinct drawn probers
+ * (`probers`, hex). { standing, passes: [prober hex], fails: [prober hex] } - a prober's later word replaces its earlier one (its retry).
+ */
+export function hostingStandingOf({ subject, day, attests, probers, passes = HOSTING_PASSES }) {
+  const me = hx(subject), drawn = new Set((probers || []).map(hx));
+  const last = new Map();
+  for (const a of attests || []) {
+    if (!a || a.node !== me || a.day !== day || !drawn.has(a.prober)) continue;
+    const had = last.get(a.prober);
+    if (!had || BigInt(a.at) > BigInt(had.at)) last.set(a.prober, a);
+  }
+  const p = [...last.values()].filter((a) => a.passed).map((a) => a.prober).sort();
+  const f = [...last.values()].filter((a) => !a.passed).map((a) => a.prober).sort();
+  return { standing: p.length >= passes, passes: p, fails: f };
+}
+
+/** THE ROOT: H("ARENA/v1/HostingNoStanding" || day u32 || anchor u32 || the node keys without standing, sorted, once each). */
+export function hostingRoot({ day, anchor, noStanding }) {
+  if (!dayOk(day) || !Number.isInteger(anchor) || anchor < 0) throw new Error('a hosting root names its day and its anchor height');
+  const keys = [...new Set((noStanding || []).map(hx))].sort();
+  const w = new Writer(); w.u32(day); w.u32(anchor); w.vec(keys.map((k) => fromHex(k)), (k, ww) => ww.bytes32(k));
+  return taggedHash(TAG.hostingNoStanding, w.finish());
+}
+
+const H_MAGIC = [0x41, 0x52, 0x4e, 0x48];   // "ARN" 'H'
+/** The marker's payload: "ARN" 'H' || day (u32) || root (32) - 40 bytes. */
+export function hostingMarkerPayload(day, root) {
+  if (!dayOk(day)) throw new Error('a hosting marker names a day');
+  const p = new Uint8Array(40); p.set(H_MAGIC, 0); new DataView(p.buffer).setUint32(4, day, false); p.set(b32(root, 'root'), 8); return p;
+}
+/** The output that carries it: zero value, OP_RETURN, one direct push. */
+export function hostingMarkerOutput(day, root) {
+  const payload = hostingMarkerPayload(day, root);
+  const script = new Uint8Array(2 + payload.length); script[0] = OP_RETURN; script[1] = payload.length; script.set(payload, 2);
+  return { value: 0n, script };
+}
+/** The hosting markers a transaction carries: [{ day, root hex }]. */
+export function hostingMarkersOf(raw) {
+  let tx; try { tx = typeof raw === 'object' && raw.outputs ? raw : parseTransaction(raw); } catch { return []; }
+  return commitmentsOf(tx).filter((p) => p.length === 40 && H_MAGIC.every((b, i) => p[i] === b))
+    .map((p) => ({ day: new DataView(p.buffer, p.byteOffset).getUint32(4, false), root: toHex(p.subarray(8, 40)) }));
+}
+/** Does a transaction carry a day's duty marker ("ARN" 'D', 12 bytes): only a duty posting's hosting marker governs. */
+const carriesDutyMarker = (tx) => commitmentsOf(tx).some((p) => p.length === 12 && p[0] === 0x41 && p[1] === 0x52 && p[2] === 0x4e && p[3] === 0x44);
+
+const markersKept = new WeakMap();
+/** Does `raw` hold the four bytes "ARN" 'H' anywhere (a block without them is not parsed). */
+function holdsHostingMagic(raw) {
+  for (let i = 0, n = raw.length - 3; i < n; i++) if (raw[i] === 0x41 && raw[i + 1] === 0x52 && raw[i + 2] === 0x4e && raw[i + 3] === 0x48) return true;
+  return false;
+}
+function markersOfBlock(block) {
+  let got = markersKept.get(block);
+  if (got) return got;
+  got = [];
+  for (const raw of (block && block.transactions) || []) {
+    if (!(raw instanceof Uint8Array) || !holdsHostingMagic(raw)) continue;
+    let tx; try { tx = parseTransaction(raw); } catch { continue; }
+    const ms = hostingMarkersOf(tx);
+    if (ms.length && carriesDutyMarker(tx)) for (const m of ms) got.push(m);
+  }
+  markersKept.set(block, got);
+  return got;
+}
+
+/**
+ * THE HOSTING ROOT THAT GOVERNS A CENSUS AT `censusHeight` in `view` ({ firstHeight, blocks }): the newest day's first-confirmed hosting marker of a
+ * duty posting at or below that height, not more than `staleDays` days before `censusDay` (the day of the census block's median time; null: not
+ * bounded). { day, root, height } or null.
+ */
+export function governingHostingRoot(view, censusHeight, { censusDay = null, staleDays = HOSTING_ROOT_STALE_DAYS } = {}) {
+  if (!view || !Array.isArray(view.blocks)) return null;
+  const first = Number(view.firstHeight);
+  let best = null;
+  for (let h = first, top = Math.min(Number(censusHeight), first + view.blocks.length - 1); h <= top; h++) {
+    for (const m of markersOfBlock(view.blocks[h - first])) if (!best || m.day > best.day) best = { ...m, height: h };
+  }
+  if (!best) return null;
+  if (censusDay !== null && best.day < censusDay - staleDays) return null;
+  return best;
+}
+
+// ---- THE BUNDLE A ROOT STANDS ON ----
+/**
+ * WHAT A DUTY NODE POSTS FOR DAY `day`: from the anchor census `entries` (the subjects: read at 41 without the hosting filter, so a node without
+ * standing is tested and comes back), `proberEntries` (the same census with the filter of the root in force at the anchor: the probers) and the attests it holds (verified records + their bytes as hex,
+ * `held`: [{ attest, hex }]), the nodes without standing and, for each node with it, HOSTING_PASSES passing attests. -> { day, anchor, root (hex),
+ * noStanding: [hex], proofs: { node hex: [attest hex] } }
+ */
+export function buildHostingBundle({ networkId, day, anchor, entries, proberEntries = entries, held }) {
+  const subjects = hostingSubjectsOf(entries);
+  const byNode = new Map();
+  for (const x of held || []) if (x && x.attest && x.attest.day === day) (byNode.get(x.attest.node) || byNode.set(x.attest.node, []).get(x.attest.node)).push(x);
+  const noStanding = [], proofs = {};
+  for (const s of subjects) {
+    const probers = drawHostingProbers({ networkId, day, subject: s, entries: proberEntries });
+    const mine = byNode.get(s) || [];
+    const st = hostingStandingOf({ subject: s, day, attests: mine.map((x) => x.attest), probers });
+    if (!st.standing) { noStanding.push(s); continue; }
+    const want = new Set(st.passes.slice(0, HOSTING_PASSES));
+    const pick = new Map();
+    for (const x of mine) if (want.has(x.attest.prober) && x.attest.passed && (!pick.has(x.attest.prober) || BigInt(x.attest.at) > BigInt(pick.get(x.attest.prober).attest.at))) pick.set(x.attest.prober, x);
+    proofs[s] = [...pick.values()].sort((a, b) => (a.attest.prober < b.attest.prober ? -1 : 1)).map((x) => x.hex);
+  }
+  return { day, anchor, root: toHex(hostingRoot({ day, anchor, noStanding })), noStanding, proofs };
+}
+
+/**
+ * DOES A BUNDLE STAND, at a checker that holds the anchor census `entries` and `proberEntries` (as buildHostingBundle) and `seen(node hex)` -> the number of passing attests of
+ * distinct drawn probers it holds itself for that node and day (the absence rule's "seen": a root that leaves out a node this checker holds standing
+ * for is refused, so a poster cannot hide passes it did not collect). Checks: the root is the bundle's set; the set is exactly the anchor census's
+ * nodes without a proof; every proof is HOSTING_PASSES passing attests of that day, for that node, by distinct probers drawn for it.
+ * { ok, standing: Set(hex), noStanding: Set(hex) } or { ok: false, why, node? }.
+ */
+export function checkHostingBundle(b, { networkId, root, entries, proberEntries = entries, verify, seen = null }) {
+  if (!b || !dayOk(b.day) || !Number.isInteger(b.anchor) || !Array.isArray(b.noStanding) || !b.proofs || typeof b.proofs !== 'object')
+    return { ok: false, why: 'not a hosting bundle: { day, anchor, noStanding, proofs }' };
+  const listed = b.noStanding.map(hx);
+  for (let i = 1; i < listed.length; i++) if (!(listed[i - 1] < listed[i])) return { ok: false, why: 'the bundle\'s nodes without standing are not sorted, or one is named twice' };
+  if (toHex(hostingRoot({ day: b.day, anchor: b.anchor, noStanding: listed })) !== hx(root)) return { ok: false, why: 'the bundle\'s set does not hash to the root posted' };
+  const subjects = hostingSubjectsOf(entries), inCensus = new Set(subjects), out = new Set(listed);
+  for (const k of listed) if (!inCensus.has(k)) return { ok: false, node: k, why: `the root names ${k.slice(0, 16)} without standing, and it is not in the census of the day's anchor` };
+  const standing = new Set();
+  for (const s of subjects) {
+    if (out.has(s)) {
+      if (seen && Number(seen(s)) >= HOSTING_PASSES) return { ok: false, node: s, why: `the root names ${s.slice(0, 16)} without standing, and this seat holds ${HOSTING_PASSES} passing tests of it for that day` };
+      continue;
+    }
+    const proof = b.proofs[s];
+    if (!Array.isArray(proof) || proof.length < HOSTING_PASSES) return { ok: false, node: s, why: `the bundle carries no proof that ${s.slice(0, 16)} has standing, and the root does not name it without` };
+    const probers = new Set(drawHostingProbers({ networkId, day: b.day, subject: s, entries: proberEntries }));
+    const by = new Set();
+    for (const h of proof) {
+      let bytes; try { bytes = fromHex(String(h)); } catch { return { ok: false, node: s, why: 'a proof attest is not hex' }; }
+      const v = verifyHostingAttest(bytes, { verify });
+      if (!v.ok) return { ok: false, node: s, why: `a proof of ${s.slice(0, 16)}: ${v.why}` };
+      const a = v.attest;
+      if (a.node !== s || a.day !== b.day || !a.passed) return { ok: false, node: s, why: `a proof of ${s.slice(0, 16)} is not a pass of that node on day ${b.day}` };
+      if (!probers.has(a.prober)) return { ok: false, node: s, why: `a proof of ${s.slice(0, 16)} is signed by ${a.prober.slice(0, 16)}, who is not drawn to test it that day` };
+      by.add(a.prober);
+    }
+    if (by.size < HOSTING_PASSES) return { ok: false, node: s, why: `the proof of ${s.slice(0, 16)} has ${by.size} distinct probers, it takes ${HOSTING_PASSES}` };
+    standing.add(s);
+  }
+  for (const k of Object.keys(b.proofs)) if (!inCensus.has(hx(k))) return { ok: false, node: hx(k), why: `the bundle proves standing of ${hx(k).slice(0, 16)}, which is not in the census of the day's anchor` };
+  return { ok: true, standing, noStanding: out };
+}
+
+/** The census entries a hosting verdict keeps: only nodes it proves standing for (a node new since the anchor has none yet: tested on its first day). */
+export const withHostingStanding = (entries, standing) => (entries || []).filter((e) => standing.has(toHex(e.pubkey)));

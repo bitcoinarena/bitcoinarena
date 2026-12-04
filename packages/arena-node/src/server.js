@@ -180,6 +180,9 @@ import { withAssetsFrom } from './plugin-assets.js';   // kanban #3975
 import { PACKAGE_FORMAT_V2 } from './plugin-check.js';   // kanban #3975
 import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck } from './hosted-client.js';   // kanban #3975, #3977
 import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
+import { createHostingBook } from './hosting-book.js';   // kanban #3982
+import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
+import { hostingMarkerOutput } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3982
 import { servedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
@@ -869,6 +872,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // WSS FROM THE NODE ITSELF (spec §25.3,: "Node software SHOULD make certificate provisioning a first-class setup
   // step"): { cert, key } PEM - the same doors and sockets over https/wss on the same port; none, plain http as ever
   tls = null,
+  // HOSTING STANDING (§25B.6, protocol 41, kanban #3982): { holder, anchorCensus(day), dayMs, networkIdHex } from main.js - the hosting book, the daily test
+  hosting: hostingOpts = null,
   randomnessFor, chainFor, peers = [], headerBytes, bondProof, proposals: givenProposals = null,
   // THE BALLOT'S PROPOSALS: { confirmedTx(txidHex, blockHashHex), lowestBondMinSats } - main.js reads bitcoind
   ballot = null,
@@ -4521,8 +4526,22 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const c = round.contractOf(fromHex(rid)); if (!c) return true;
     try { return playedHere(fromHex(rid), c).played; } catch { return true; }
   } });
+  // HOSTING STANDING (§25B.6, protocol 41, kanban #3982, hosting-book.js): the attests this seat holds, the bundles behind the hosting roots on the
+  // chain and its verdict on each - the roster's census of a round of 41 keeps only the nodes the governing root proves standing for
+  const verifyBip340 = (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } };
+  const hostingBook = hostingOpts && typeof hostingOpts.anchorCensus === 'function' ? createHostingBook({ db: round.db, networkIdHex: () => hostingOpts.networkIdHex,
+    verify: verifyBip340, anchorCensus: hostingOpts.anchorCensus, dayMs: hostingOpts.dayMs,
+    fetchBundle: async (root) => {
+      for (const u of networkSeats()) {
+        try { const r = await fetch(`${u}/hosting/standing?root=${root}`, { signal: AbortSignal.timeout(10000) }); if (!r.ok) continue; const b = await r.json(); if (b && b.root === root) return b; } catch { /* the next seat */ }
+      }
+      return null;
+    },
+    say: (o) => console.log(`[hosting] ${JSON.stringify(o)}`) }) : null;
+  if (hostingBook && hostingOpts.holder) hostingOpts.holder.book = hostingBook;
   const roster = new Roster(round, {
     ...(chainFor ? { chainFor } : {}),
+    ...(hostingOpts && hostingOpts.holder ? { hosting: hostingOpts.holder } : {}),
     // The same beacon the verifier reads: one source, so a node cannot assign
     // one committee and sign results against another.
     ...(randomnessFor ? { randomnessFor } : {}),
@@ -7373,7 +7392,36 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     roundOf: (rid) => { const row = round.get(rid); return row ? decodeRoundContract(new Uint8Array(row.contract)) : null; },
     committeeOf: (rid, role) => roster.committeeFor(rid, role), nodePubkey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret),
     // kanban #3977: the address it hosts at - its public address, else the Host it was asked by (a local seat), as /play names it
-    ownAddress: (req) => (publicEndpoint ? publicEndpoint : `http://${String(req.headers.host || '')}`) });
+    ownAddress: (req) => (publicEndpoint ? publicEndpoint : `http://${String(req.headers.host || '')}`),
+    // kanban #3982 (ruling on #3976 (2)): a node with the hosting test answers the probe to a census key only - the newest chain census it read
+    ...(hostingBook ? { verify: verifyBip340, dayMs: hostingOpts.dayMs, isCensusKey: (hex) => hostingCensusKeys().has(String(hex).toLowerCase()) } : {}) });
+  let censusKeysKept = { atMs: 0, set: new Set() };
+  const hostingCensusKeys = () => {
+    if (Date.now() - censusKeysKept.atMs > 60000) {
+      let es = []; try { es = fedRecords && fedRecords.censusNewest ? fedRecords.censusNewest() : []; } catch { es = []; }
+      censusKeysKept = { atMs: Date.now(), set: new Set(es.map((e) => toHex(e.pubkey))) };
+    }
+    return censusKeysKept.set;
+  };
+  // THIS NODE AS A PROBER (kanban #3982, hosting-prober.js): once a minute, the nodes it is drawn to test today, each at its time in its slot
+  const hostingProber = hostingBook ? createHostingProber({ selfKey: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
+    networkIdHex: () => hostingOpts.networkIdHex, anchorCensus: hostingOpts.anchorCensus, dayMs: hostingOpts.dayMs,
+    // a devnet's seats answer plain http on regtest; everywhere else a browser takes only https
+    allowHttp: String(chain || '').endsWith('regtest'),
+    ...(Number(process.env.ARENA_HOSTING_PROBE_BYTES) > 0 && String(chain || '').endsWith('regtest') ? { n: Number(process.env.ARENA_HOSTING_PROBE_BYTES) } : {}),
+    addressOf: (nodeHex, entry) => { let e = null; try { e = entry ? addressBook.endpointOf(entry) : null; } catch { e = null; } const at = e || (entry && entry.advert && entry.advert.endpoint) || null; return at ? baseOf(at) : null; },
+    gameOf: (entry) => {
+      const named = ((entry && entry.advert && entry.advert.hostedGames) || []).map((g) => (g instanceof Uint8Array ? toHex(g) : String(g).toLowerCase()));
+      for (const id of named.sort()) { const g = hosted.get(id); if (g && g.manifest && Array.isArray(g.manifest.clients) && g.manifest.clients.length) return { id, clients: g.manifest.clients.map(toHex) }; }
+      return null;
+    },
+    keep: (bytes) => hostingBook.take(bytes),
+    deliver: async (bytes, subjectBase) => {
+      const body = toHex(bytes);
+      await Promise.all([...new Set([subjectBase, ...networkSeats()])].map((u) => fetch(`${u}/hosting/attest`, { method: 'POST', body, signal: AbortSignal.timeout(8000) }).catch(() => null)));
+    },
+    say: (o) => console.log(`[hosting] ${JSON.stringify(o)}`) }) : null;
+  if (hostingProber) { const t = setInterval(() => { hostingProber.tick().catch((e) => console.error(`[hosting] prober pass: ${e.message}`)); }, PROBER_TICK_MS); if (t.unref) t.unref(); }
   const releaseHere = () => {
     if (releaseHereKept) return releaseHereKept;
     const read = (f) => { try { return readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8').trim(); } catch { return null; } };
@@ -11181,11 +11229,35 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return res.end(req.method === 'HEAD' ? undefined : a.body);
       }
       if (req.method === 'GET' && url.pathname === '/hosting/ready') {
-        const r = hostingDoors.ready(req, { round: url.searchParams.get('round'), nonce: url.searchParams.get('nonce') });
+        const r = hostingDoors.ready(req, { round: url.searchParams.get('round'), nonce: url.searchParams.get('nonce'), game: url.searchParams.get('game') });
         res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         return res.end(JSON.stringify(r.body));
       }
-      if (req.method === 'GET' && url.pathname === '/hosting/probe') return hostingDoors.probe(req, res, { seed: url.searchParams.get('seed'), n: url.searchParams.get('n') });
+      if (req.method === 'GET' && url.pathname === '/hosting/probe') return hostingDoors.probe(req, res, { seed: url.searchParams.get('seed'), n: url.searchParams.get('n'),
+        prober: url.searchParams.get('prober'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig') });
+      // THE DAILY HOSTING TEST'S RECORDS (kanban #3982, hosting-book.js): a prober's client door (step 4), its attests in, the attests and bundles out
+      if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/hosting/client') {
+        const a = hostingDoors.client(req, { game: url.searchParams.get('game') });
+        if (a.status !== 200) return text(res, a.status, a.why);
+        res.writeHead(200, a.headers);
+        return res.end(req.method === 'HEAD' ? undefined : a.body);
+      }
+      if (url.pathname === '/hosting/attest' || url.pathname === '/hosting/attests' || url.pathname === '/hosting/standing' || url.pathname === '/hosting/state') {
+        if (!hostingBook) return text(res, 404, 'this node runs no hosting test (no chain of its own)');
+        const hjson = (code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(JSON.stringify(body)); };
+        if (req.method === 'POST' && url.pathname === '/hosting/attest') return hjson(201, hostingBook.takeLines(Buffer.from(await read(req)).toString('utf8')));
+        if (req.method === 'GET' && url.pathname === '/hosting/attests') {
+          const day = Number(url.searchParams.get('day')), node = url.searchParams.get('node');
+          if (!Number.isInteger(day) || day < 0) return text(res, 400, 'GET /hosting/attests?day=<day number>[&node=<64 hex>]');
+          if (node !== null && !/^[0-9a-f]{64}$/i.test(node)) return text(res, 400, 'node: a node key, 64 hex');
+          return hjson(200, { day, attests: hostingBook.held(day, node).slice(0, 4096).map((x) => x.hex) });
+        }
+        if (req.method === 'GET' && url.pathname === '/hosting/standing') {
+          const b = hostingBook.bundleBody(url.searchParams.get('root'));
+          return b ? json(res, 200, b) : text(res, 404, 'no hosting bundle is held here for that root');
+        }
+        if (req.method === 'GET' && url.pathname === '/hosting/state') return hjson(200, { prober: hostingProber ? hostingProber.state() : null });
+      }
       if ((req.method === 'GET' || req.method === 'HEAD') && url.pathname.startsWith('/asset/')) {
         const m = /^\/asset\/([0-9a-f]{64})$/.exec(url.pathname);
         if (!m) return text(res, 404, 'an asset is GET /asset/<sha256, 64 lower-case hex>');
@@ -18954,6 +19026,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       announcedCreatorOf: (idHex) => { const e = announced.get(String(idHex)); return e && e.creator ? String(e.creator) : null; },
       // a 22 census less its absent (kanban #727)
       lessAbsent: postingLessAbsent,
+      // the hosting root for the day's primary posting (kanban #3982): { ok, output, day, root, without } or why not
+      // (the last whole test day on the hosting clock: a devnet's day may be shorter than the duty's UTC day)
+      hostingMarkerFor: hostingBook ? async () => {
+        const day = Math.floor(Date.now() / hostingOpts.dayMs) - 1;
+        const got = await hostingBook.bundleFor(day);
+        if (!got.ok) return got;
+        return { ok: true, output: hostingMarkerOutput(day, got.bundle.root), day, root: got.bundle.root, without: got.bundle.noStanding.length };
+      } : null,
       // and the whole announced grid: its game and first close, so a marker counts only for its own app's day (kanban #1204 FED-C1)
       announcedOf: (idHex) => announced.get(String(idHex)) || null,
       // every grid announced here, for the on-demand tables of POST /h2h-want (kanban #3970: a table published for a want is not published twice)
