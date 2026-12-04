@@ -318,7 +318,8 @@ import { moveTargets } from './reserve-move.js';
 import { FUNDING_SCHEDULES, activeNodesBefore, activeInWeeks, capStands, encodeFundingProposal, fundingProposalId, encodeFundingSignal, fundingSignalId, encodeFundingComment, fundingCommentId } from '../../arena-protocol/src/funding.js';
 import { RESERVES_VERSION as ITEM_RESERVES_FROM } from '../../arena-protocol/src/constants.js';
 import { Forfeit, lockFateOf, LOCK_FATE } from './forfeit.js';
-import { LockSettlement, locksStake, SUBMITTING } from './settlement.js';
+import { LockSettlement, locksStake, SUBMITTING, decodeCarried, CARRIED_MOST } from './settlement.js';
+const CARRIED_BODY_MOST = 64 + CARRIED_MOST * 140 * 2;   // a commit ask's carried P (kanban #4323, ruling #4408): entry, P and player key hex per loser, bounded
 import { decodeCommitments, encodeCommitments, encodeShare, COMMITMENT_BYTES, MOST_COMMITMENTS } from './pool-wire.js';
 import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 import { keptRead } from './kept-read.js';
@@ -13629,8 +13630,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (url.pathname === '/settle-commit') {
           // SIGNED BY A SEAT OF THE ROUND (kanban #2386, #2389): the pair is drawn into that seat's own bucket and spent only on a list it signs;
           // an unsigned ask (a seat on an older build) draws from the one bucket all unsigned asks share
+          // FROM G THE ASK CARRIES THE LOSERS' P (kanban #4323, ruling #4408 3): a small JSON body, each P checked against its stake point
+          let carried = null;
+          try { carried = decodeCarried(await read(req, CARRIED_BODY_MOST)); } catch (e) { return text(res, e && e.tooLarge ? 413 : 400, e.message); }
           const got = await settlements.commit(r8, { txid: url.searchParams.get('txid'), entry, federation, header: req.headers[SEND_PLAN_ASK_HEADER] || null,
-            ask: url.searchParams.get('ask'), at: url.searchParams.get('at') });
+            ask: url.searchParams.get('ask'), at: url.searchParams.get('at'), carried });
           if (!got.ok) return text(res, got.status || 409, got.why);
           res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
           return res.end(Buffer.from(encodeCommitments([got.commitment])));

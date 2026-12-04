@@ -60,7 +60,7 @@ function seat(openOf) {
   const settled = [];
   const port = { fees: async () => NO_FEES, settle: async (x) => { settled.push(x); return { message: '00', txid: 'ab'.repeat(32) }; } };
   const stakeSecrets = { open: async ({ entryId }) => openOf(ENTRIES[idx(entryId)]) };
-  const ls = new LockSettlement(round, { curve, port, stakeSecrets, random: (n) => crypto.getRandomValues(new Uint8Array(n)),
+  const ls = new LockSettlement(round, { curve, port, stakeSecrets, random: (n) => crypto.getRandomValues(new Uint8Array(n)), now: () => NOW,   // before G (ruling #4408)
     dkg: { signerNodeFor: () => ({ ok: true, signerNode: { id: 1 }, pool: { groupPublicKey: CLAIM_PK } }) },
     feesFor: () => IN_FORCE, donationTargetFor: () => ({ ok: true, target: TARGET }), reserveKeyFor: async () => RK,
     signerNodesFor: () => ({ gameVerify: NODES, settlement: NODES }), winnings: { sendsFor: () => new Map() } });
@@ -101,7 +101,7 @@ test('#4323 C: one loser whose shares do not open its stake is left out; the rou
   assert.equal(stakeClaims(again.plan.claims).length, 1);
 });
 
-test('#4323 C: too few shares is not definitive - the round waits, nothing is left out', async () => {
+test('#4323 C: too few shares is not definitive - before G (ruling #4408) the round waits, nothing is left out', async () => {
   const { ls } = seat((e) => (e === L2 ? { ok: false, held: 3, why: '3 of 5 shares: a stake nobody can open stays in flight' } : { ok: true, preimage: b32(0x55) }));
   const m = await ls.message(RID);
   assert.equal(m.ok, false);
