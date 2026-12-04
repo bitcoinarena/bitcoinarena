@@ -264,7 +264,8 @@ export async function buildBundle({ out, version, ref = 'HEAD', cache = join(hom
     if (refused.length) throw new Error(`the page is not a frontend bundle: ${refused.join('; ')}`);
     const { csp, cspLegacy } = bundleCsp(raw);
     const files = withPolicyMeta(raw, { csp, cspLegacy });
-    const list = pageHashesText({ csp, cspLegacy, files });
+    // kanban #4394 ruling 12711 Q2: the entry document named on its own line - the login page
+    const list = pageHashesText({ csp, cspLegacy, entry: files['verify.html'] ? 'verify.html' : null, files });
     const bundle = sha(list);
     const { cid } = directoryCid(files);
     const pointer = publisher !== null ? pagePointerText({ publisher, version, seq, places, cid, bundle }) : null;
