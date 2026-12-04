@@ -88,7 +88,7 @@ export const STATE = Object.freeze({ MATCHES: 'matches', MISMATCH: 'mismatch', N
  *   no answer / foreign publisher / not checked yet otherwise.
  * -> { state, since, checkers, operators, mismatches (the last 30 days, newest first), bundle, version? }
  */
-export function pageStateOf(checks, { nowMs, operatorOf = () => null, proven = () => false, newestBundle = null, selfOf = null } = {}) {
+export function pageStateOf(checks, { nowMs, operatorOf = () => null, proven = () => false, newestBundle = null, newestSinceMs = null, selfOf = null } = {}) {
   const live = (checks || []).filter((c) => c && c.valid !== false && c.checker !== selfOf && c.atMs <= nowMs + 10 * 60e3 && nowMs - c.atMs <= HISTORY_MS);
   const opOf = (k) => { const o = operatorOf(k); return o ? `op:${o}` : `node:${k}`; };
   const day = live.filter((c) => nowMs - c.atMs <= DAY_MS);
@@ -111,8 +111,14 @@ export function pageStateOf(checks, { nowMs, operatorOf = () => null, proven = (
     const cur = dayMatch.filter((c) => c.bundle === newestBundle);
     const q = quorum(cur);
     if (q.ok) return out(STATE.MATCHES, { bundle: newestBundle, checkers: q.checkers, operators: q.operators });
-    const older = quorum(dayMatch.filter((c) => c.bundle !== newestBundle));
-    if (older.ok) return out(STATE.OUTDATED, { bundle: dayMatch.find((c) => c.bundle !== newestBundle).bundle, checkers: older.checkers, operators: older.operators });
+    // ruling 12711 Q5: "outdated" only for checks made more than 24 h after the newest pointer was first held at the seats (`newestSinceMs`);
+    // before that the place serves the older release, and "matches release <older>" is what is true
+    const olderAll = dayMatch.filter((c) => c.bundle !== newestBundle);
+    const late = olderAll.filter((c) => newestSinceMs === null || c.atMs - newestSinceMs > DAY_MS);
+    const older = quorum(late);
+    if (older.ok) return out(STATE.OUTDATED, { bundle: late[0].bundle, checkers: older.checkers, operators: older.operators });
+    const early = quorum(olderAll);
+    if (early.ok) return out(STATE.MATCHES, { bundle: olderAll[0].bundle, older: true, checkers: early.checkers, operators: early.operators });
   } else {
     // the bundle most checkers saw matching (a node that changed release in the day is judged on its newest)
     const byBundle = new Map();

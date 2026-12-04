@@ -208,7 +208,7 @@ test('#3997 the plan: a light check at a random moment in every 6 h window, the 
   assert.equal(seen.full, 2, 'once a day');
   assert.ok(seen.light >= 5 && seen.light <= 8, `about four light checks a day besides the full ones, got ${seen.light}`);
   plan.soon('s1');
-  assert.deepEqual(plan.due(['s1']), [{ subject: 's1', full: false }]);
+  assert.deepEqual(plan.due(['s1']), [{ subject: 's1', full: false, asked: true }]);   // kanban #4394 Q4: marked asked
   assert.deepEqual(plan.due(['s1']), [], 'once');
   const files = parsePageHashes(pageHashesText({ csp: 'x', files: FILES })).files;
   assert.equal(entryOf(files), 'verify.html');
