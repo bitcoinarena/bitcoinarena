@@ -267,7 +267,7 @@ export async function fetchRound(id, nodes, { fetcher = fetch } = {}) {
 const RANDOMNESS = new Map();
 // `keys` + `verify` (kanban #4174, ruling #4395 2): the round's committee keys (contract.nodes) and BIP-340 verify - the vote then counts
 // COMMITTEE MEMBERS BY PROVEN KEY (GET /identity at each URL, seat-identity.js provenKeyAt), each key once, more than half of the committee;
-// a URL that proves no committee key is no voter, and no host bar is asked. `bound`: a round whose proofs are bound to the host (34+).
+// a URL that proves no committee key is no voter (there is no host bar any more, #4395 3). `bound`: a round whose proofs are bound to the host (34+).
 export async function fetchRandomness(id, nodes, { fetcher = fetch, committee = 0, keys = null, verify = null, bound = false, ms = 8000 } = {}) {
   if (!Array.isArray(nodes) || !nodes.length)
     throw new Error('no node to ask for this round\'s randomness');
@@ -400,26 +400,10 @@ function countRandomness(nodes, reads, committee = 0) {
     throw new Error(`only ${n} of ${named} named nodes name this round's randomness (more than half must): `
       + [...refused, ...absent.map((x) => x.absent)].join('; '));
   }
-  // AND MORE THAN HALF OF THE HOSTS (kanban #3351, audit client a6-1-2; the #3307 rule at this door): the link names the URLs, so one box
-  // under 8 paths beside a round's 7 seats was 8 voters of 15 and its own 32 bytes seeded the player's world. Each voting host now gives
-  // one word (the value most of its addresses name, none on a tie), and the value must also be held by more than half of the voting hosts;
-  // otherwise it is a refusal by name. This bar is set when the caller knows the round's committee (worldSeedFor, the read after the stake is
-  // locked); seats behind one host still count one by one for the seat bar above (#2046), and one seat that lies from its own host beside
-  // a committee behind one host can make that read a refusal, never another world
-  const hostOfRead = (u) => { try { const x = new URL(String(u)); if (x.hostname) return x.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return src(u); };
-  const hostVals = new Map();
-  // A HOST THAT NAMED NO VALUE IS NO VOTER OF THE HOST BAR (kanban #4174, audit #4138): one committee seat on its own host that answered
-  // 409 or nothing beside six seats behind one host made the bar 1 of 2 and stopped every world seed of its rounds - the #1523 effect again.
-  // Silence still never lowers the seat bar above
-  for (const s of said) { const h = hostOfRead(s.node); if (!hostVals.has(h)) hostVals.set(h, new Map()); const m = hostVals.get(h); const v = toHex(s.hash); m.set(v, (m.get(v) || 0) + 1); }
-  let hostsFor = 0;
-  for (const m of hostVals.values()) {
-    const r = [...m].sort((a, b) => b[1] - a[1]);
-    if (r.length && r[0][0] === won && (r.length === 1 || r[0][1] > r[1][1])) hostsFor += 1;
-  }
-  if (committee > 0 && 2 * hostsFor <= hostVals.size)
-    throw new Error(`only ${hostsFor} of ${hostVals.size} named hosts name this round's randomness ${won} (more than half must): `
-      + said.filter((s) => toHex(s.hash) !== won).map((s) => `${s.node} says ${toHex(s.hash)}`).concat(refused).join('; '));
+  // NO HOST BAR (kanban #4174, ruling #4395 3): #3351's "more than half of the hosts" was a stand-in for not knowing the seats' keys, and one
+  // committee seat on its own host beside six behind one host tied it 1 to 1 and stopped every world seed of its rounds. The page now computes
+  // the seed from the agreed headers (#4395 1) and, where it cannot, counts committee members by proven key (countRandomnessByKey, #4395 2) -
+  // a box under many paths proves no key and is no voter there. A caller with neither keys nor a verify has the seat bar above only.
   const kept = said.filter((s) => toHex(s.hash) === won);
   for (const s of said) if (toHex(s.hash) !== won) refused.push(`${s.node}: named randomness ${toHex(s.hash)}, not the ${n} of ${named} nodes' ${won}`);
   return { randomness: kept[0].hash, height: kept[0].height, agreed: kept.length, refused };
@@ -965,7 +949,7 @@ export async function worldSeedFor({ entry, round, nodes, contract, fetcher = fe
   }
   // THE COMMITTEE'S SIZE SETS THE BAR (kanban #2046): contract.nodes, the seats that hold this round
   const committee = contract && Array.isArray(contract.nodes) ? contract.nodes.length : 0;
-  // BY PROVEN KEY WHERE THE PAGE CAN VERIFY (kanban #4174, ruling #4395 2): the committee's keys and the page's curve; else the host bar as before
+  // BY PROVEN KEY WHERE THE PAGE CAN VERIFY (kanban #4174, ruling #4395 2): the committee's keys and the page's curve; else the seat bar alone (#4395 3)
   const v = verify || (globalThis.ARENA_CURVE && typeof globalThis.ARENA_CURVE.verify === 'function'
     ? (sg, m, k) => { try { return !!globalThis.ARENA_CURVE.verify(sg, m, k); } catch { return false; } } : null);
   const beacon = own ? { randomness: own.hash, height: own.height, agreed: 'headers' } : await fetchRandomness(id, nodes, { fetcher, committee,
