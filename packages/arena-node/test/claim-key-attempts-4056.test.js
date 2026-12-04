@@ -83,7 +83,7 @@ function committee({ size = 7, opts = {} } = {}) {
   };
   const epoch = () => dkgs[0].epochFor(nodes).epochId;
   // a seat's attempt messages (and 'seen' / 'formed'); its kept start time is no message
-  const rows = (i) => dkgs[i].round.dkgAttempts(epoch()).filter((r) => r.kind !== 'start');
+  const rows = (i) => dkgs[i].round.dkgAttempts(epoch()).filter((r) => r.kind !== 'start' && r.kind !== 'clock');   // kanban #4082: the kept clock is no message
   return Object.assign(c, { dkgs, nodes, byRank, peersOf, clock, dead, runAll, said, epoch, rows, extra, size });
 }
 
