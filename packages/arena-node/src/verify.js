@@ -1231,6 +1231,7 @@ export class Verifier {
         body = JSON.parse((await capped(answer, 65536 + 1024 * 1024)).toString('utf8'));
       } catch { continue; }
       for (const r of (body && Array.isArray(body.reveals) ? body.reveals : [])) {
+        if (!r || typeof r !== 'object' || typeof r.entry !== 'string' || (r.salt !== undefined && typeof r.salt !== 'string')) continue;   // kanban #4327: a row that is no object is no reveal - never a throw out of the pull
         if (String(r.entry) !== hex(entryIdBytes) || !/^[0-9a-f]{64}$/i.test(String(r.salt))) continue;
         const salt = new Uint8Array(Buffer.from(String(r.salt), 'hex'));
         if (opens(r.move, salt)) out.add(hex(transcriptBytesHash(this.#revealRecord(entryIdBytes, { move: r.move, salt }))));
@@ -1364,6 +1365,7 @@ export class Verifier {
         body = JSON.parse((await capped(answer, 65536 + byId.size * 1024)).toString('utf8'));
       } catch (e) { down.push(`${peer}: ${String(e && e.message || e).slice(0, 60)}`); continue; }
       for (const r of (body && Array.isArray(body.reveals) ? body.reveals : [])) {
+        if (!r || typeof r !== 'object' || typeof r.entry !== 'string' || (r.salt !== undefined && typeof r.salt !== 'string')) continue;   // kanban #4327: a row that is no object is no reveal - never a throw out of the pull
         const entry = byId.get(String(r.entry));
         if (!entry || !(entry.commit instanceof Uint8Array) || !Number.isInteger(r.move) || r.move < 0 || r.move >= moveCount) continue;
         const salt = /^[0-9a-f]{64}$/i.test(String(r.salt)) ? new Uint8Array(Buffer.from(r.salt, 'hex')) : null;
@@ -2712,6 +2714,7 @@ export class Verifier {
           if (!answer.ok) { try { await answer.body?.cancel(); } catch { /* gone */ } return; }
           const body = JSON.parse((await capped(answer, 65536 + (this.round.entriesOf(roundIdBytes).length + 64) * 1024)).toString('utf8'));
           for (const r of (body && Array.isArray(body.reveals) ? body.reveals : [])) {
+            if (!r || typeof r !== 'object' || typeof r.entry !== 'string' || (r.salt !== undefined && typeof r.salt !== 'string')) continue;   // kanban #4327: a row that is no object is no reveal - never a throw out of the pull
             if (String(r.entry).toLowerCase() !== hex(entryIdBytes) || !Number.isInteger(r.move) || r.move < 0 || r.move > 254) continue;
             if (!/^[0-9a-f]{64}$/i.test(String(r.salt))) continue;
             const rv = { move: r.move, salt: new Uint8Array(Buffer.from(r.salt, 'hex')) };
