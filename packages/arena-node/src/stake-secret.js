@@ -37,7 +37,7 @@ import { isQualifier } from '../../arena-protocol/src/payout.js';
 import { lockAction, CLAIM } from '../../arena-protocol/src/lock-action.js';
 import { resultFinality, settledResult, finalRerunResult } from './finality.js';
 import { FINAL } from '../../arena-protocol/src/objection.js';
-import { decodeRoundContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
+import { decodeRoundContract, decodeEntryContract, stakePointIsTheHandouts } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { marketStateOf, attestedTable } from './game-market.js';
 import { isScalar } from '../../arena-protocol/src/manifest.js';
@@ -389,12 +389,24 @@ export class StakeSecrets {
     // one secret and hashed another is caught HERE - five signer nodes open it, the
     // hash does not match, and nothing is claimed. The lock expires and the
     // player is refunded, so the cheat gains nothing and needs no proof system.
+    // A STAKE LOCKED TO ITS POINT IS OPENED BY THE POINT, NOT BY H(P) (kanban #4323, audit #4138): every share above is on the published
+    // polynomial and its constant term's commitment A0 is the entry's stake point (stakePointIsTheHandouts) - the point the lock pays to - so
+    // `needed` of them rebuild exactly that scalar. stakeCommitment is the player's own word beside it: a loser who wrote a random H(P) there
+    // made reconstruct refuse, P was never opened and the whole round's settlement was refused. For such an entry the H(P) check is not asked.
+    const byPoint = stakePointIsTheHandouts(found.entry, found.handout).ok;
     let preimage;
     try {
       preimage = reconstruct([...bySignerNode.values()].slice(0, needed),
-        { needed, stakeCommitment: found.entry.stakeCommitment });
+        { needed, ...(byPoint ? {} : { stakeCommitment: found.entry.stakeCommitment }) });
     } catch (e) {
       return { ok: false, held: bySignerNode.size, why: `those shares do not open that stake: ${e.message}` };
+    }
+    // THE OPENING OF A POINT-LOCKED STAKE IS P WITH P*G = THE STAKE POINT (ruling #4360 A, comment 12677): checked here, not assumed
+    if (byPoint) {
+      let at = null;
+      try { at = this.curve && typeof this.curve.pointFromScalar === 'function' ? this.curve.pointFromScalar(BigInt('0x' + toHex(preimage))) : null; } catch { at = null; }
+      if (!(at instanceof Uint8Array) || toHex(at) !== toHex(found.entry.stakePoint))
+        return { ok: false, held: bySignerNode.size, why: 'those shares do not open that stake: the rebuilt P is not the scalar of the entry\'s stake point' };
     }
     const done = { ok: true, preimage, held: bySignerNode.size, signerNodes: [...bySignerNode.keys()] };
     keep(this.openedKept, `${toHex(entryId)}:${needed}`, done);
