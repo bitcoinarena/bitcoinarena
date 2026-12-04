@@ -3165,12 +3165,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }));
     return mergeServedRounds(held.filter(Boolean), { bonded: bondedNodeKeys(), drawn: drawnOfServed }).rounds;   // kanban #2739, #3147
   };
+  let fundingSeatKeys = new Map();   // kanban #4122: root -> census key, for the funding claims (seatKeysByRoot)
   const fundingBook = round.db ? createFundingBook({ bindHeightFor: (net) => ballotBindHeight(isRegtestNet(net) ? 'regtest' : toHex(fromHex(net)) === toHex(NETWORK_ID_TESTNET4) ? 'testnet4' : 'mainnet'),   // kanban #2576
     endTimeAt: typeof blockHeaderTimeAt === 'function' ? blockHeaderTimeAt : null, feeChainFrom: (netHex) => { const n = networkOf(fromHex(String(netHex))); return n && Object.prototype.hasOwnProperty.call(FEE_SIGNAL_CHAIN_HEIGHT, n) ? FEE_SIGNAL_CHAIN_HEIGHT[n] : null; },   // kanban #1283
     db: round.db, schedule: fundingSchedule, log: (l) => console.log(l),
     // BEFORE A FEE DECISION, EVERY SEAT'S APPROVALS AND SIGNALS (ruled on #1245, kanban #1231): GET /funding-items of each network seat this seat reaches
     pull: async (pid) => {
       let seats = []; try { seats = networkSeats(); } catch { seats = []; }
+      try { fundingSeatKeys = seatKeysByRoot(); } catch { fundingSeatKeys = new Map(); }   // kanban #4122: each root's census key, read with the seats
       // kanban #2488: a seat that did not answer is named in `missing` - the signal's decide asks again before it writes its outcome once
       const missing = [];
       // with when each seat first held it (kanban #1279) and WHICH seat says so (kanban #1607): one seat's claim alone never backdates a signal.
@@ -3194,6 +3196,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       items.missing = missing;
       return items;
     },
+    seatKeyOf: (u) => fundingSeatKeys.get(baseOf(u)) || null,
     // THE PROTOCOL DEVELOPERS OF A NETWORK: the keys of the network's donation set in force at this seat's tip - their
     // majority answers a fee proposal that changes a donation; a set of LNURLs names no key, and none can approve
     devKeysOf: async (networkHex) => {
