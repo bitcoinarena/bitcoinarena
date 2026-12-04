@@ -695,6 +695,10 @@ test('no file in the client reads an address off the page', () => {
   const guilty = [];
   for (const file of readdirSync(dir)) {
     if (!file.endsWith('.js')) continue;
+    // THE VERIFY PAGE IS ITS OWN PAGE, NOT THE GAME CLIENT (kanban #3998/#3999, spec §24C.3-§24C.6; kanban #3919): verify-page.js is bundled
+    // alone into src/arena-ui/verify.html (tools/bundle-verify.js) and reads its own location - its #check route, its framing (window.top)
+    // and the node a player picked, which it checks file by file before any login. The game client's bundle never carries it.
+    if (file === 'verify-page.js') continue;
     const text = readFileSync(dir + file, 'utf8')
       .replace(/\/\/[^\n]*/g, '')                    // comments name it on purpose
       .replace(/\/\*[\s\S]*?\*\//g, '')

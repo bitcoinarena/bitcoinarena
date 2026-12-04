@@ -4,13 +4,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { findLock, LOCKS_FOUND_MAX } from '../src/page-lock.js';
+import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
+import { toHex as hexOf } from '../../arena-protocol/src/hash.js';
+// since #4209 (f5f6f0f57) the page keeps only locks that refund to its own player (a 32-byte key, refundKeyOf): the fixture names it
+const REFUND = hexOf(refundKeyOf(new Uint8Array(32).fill(2)));
 const BUNDLE = createRequire(import.meta.url)('../dist/arena-client.js');
 const TEMPLATE = createRequire(import.meta.url)('../../../src/arena-ui/arena-client.js');
 
 const roundId = new Uint8Array(32).fill(3);
-const playerPubkey = new Uint8Array(33).fill(2);
+const playerPubkey = new Uint8Array(32).fill(2);
 const fake = (i, tag = '11') => ({ outpoint: `${i.toString(16).padStart(64, '0')}:0`, entryId: i.toString(16).padStart(64, '0'),
-  fields: { paymentImage: { kind: 'hash', bytes: tag.repeat(32) }, amountMsat: '1000', claimPk: '02' + '22'.repeat(32), refundPk: '02' + '33'.repeat(32), expiration: 100 } });
+  fields: { paymentImage: { kind: 'hash', bytes: tag.repeat(32) }, amountMsat: '1000', claimPk: '02' + '22'.repeat(32), refundPk: REFUND, expiration: 100 } });
 const real = fake(0xabc, '44');
 const flood = Array.from({ length: 5000 }, (_, i) => fake(i + 1));
 const fetcher = async (url) => ({ ok: true, status: 200, json: async () => (url.startsWith('http://evil') ? flood : [real]), text: async () => JSON.stringify(url.startsWith('http://evil') ? flood : [real]) });

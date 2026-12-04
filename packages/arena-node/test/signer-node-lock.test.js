@@ -173,10 +173,13 @@ test('#1215 a second entry of the same player key with its own lock is refused -
       const joined = await fetch(`http://127.0.0.1:${s.d.port}/entry`, { method: 'POST', body: encodeEntryContract(second) });
       assert.equal(joined.status, 201, await joined.text());
       const eid2 = entryId(second);
-      await s.port.put(out2, s.fields);
+      // ITS OWN LOCK (kanban #3919): since #4350 (bfce9bc42) one contract id is one lock - the same fields under a second outpoint are the first
+      // lock's contract and refused as such, before the player-key rule this case measures. The second lock is its own contract: one block later
+      const fields2 = { ...s.fields, expiration: s.fields.expiration + (typeof s.fields.expiration === 'bigint' ? 1n : 1) };
+      await s.port.put(out2, fields2);
       const status = s.port.status.bind(s.port);
       s.port.status = async (o) => { await new Promise((r) => setTimeout(r, 80)); return status(o); };
-      const hand = (eid) => fetch(`http://127.0.0.1:${s.d.port}/lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(s.fields)) })
+      const hand = (eid) => fetch(`http://127.0.0.1:${s.d.port}/lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(eid === eid2 ? fields2 : s.fields)) })
         .then(async (r) => ({ status: r.status, said: (await r.text()).trim() }));
       const got = mode === 'at-once' ? await Promise.all([hand(s.eid), hand(eid2)]) : [await hand(s.eid), await hand(eid2)];
       const kept = [s.d.round.stakeLock(s.eid), s.d.round.stakeLock(eid2)].filter(Boolean).length;
