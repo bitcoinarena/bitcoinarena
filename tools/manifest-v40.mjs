@@ -82,7 +82,7 @@ export const RULED = Object.freeze({
  * A GAME'S FIRST MANIFEST (kanban #3989, step 4 of #3926; spec §25A.8): Orange Pill Run becomes a game of the network with version 1 - no
  * placed manifest to build on, no parent. Its duty template names the DAY ROUND as ruled (comment 12010 on #3986, point 12): the UTC day,
  * free, one a day, each entry one attempt of 10,800 ticks from its own join tick, 5 attempts, entries from 600 s, the level the attested
- * value of #3988 (day-level.js DAY_LEVEL_VALUE_ID). Its info as the other games' (#3966): its title, no icon (its hosted client is #3991),
+ * value of #3988 (day-level.js DAY_LEVEL_VALUE_ID). Its info as the other games' (#3966): its title, no icon, its hosted client (#3991),
  * "arcade", any orientation, the newest version only, live counts over the game. Its round facts: one world per round - every player of a
  * day plays the same level (the copied-run rule of §13D compares runs on one level). min_score 0: a free board ranks every run.
  * Its developer is the release key set (kanban #3989, ruling 12109), like the other three: its body id and game id are known now.
@@ -101,7 +101,9 @@ export function oprBody(dev = RELEASE_DEV_SET) {
   const body = { gameName: OPR_NAME, version: 1, parentManifestId: NO_PARENT, resultType: RESULT_TYPE.REPLAY,
     cores: [{ hash: fromHex(OPR_CORE_HASH), configs: [fromHex(OPR_CONFIG_HASH)] }], runTicksMax: OPR_RUN_TICKS, roundPeriodMs: 0n,
     payoutRule: PAYOUT_RULE.RANK_CURVE, rankNumerator: 3, rankDenominator: 4, minScore: 0,
-    clients: [], gameDonationSetId: donationSetId(OPR_DONATION_SET),
+    // ITS CLIENT IS THE HOSTED ONE (kanban #3991 part 2, §25B.3): the one HTML file a node serves at /play for a day round's entry
+    // (tools/hosted-games/client.mjs orange-pill-run) - so this body, its id and its game id move with that client's hash
+    clients: [fromHex(hostedGameClient('orange-pill-run'))], gameDonationSetId: donationSetId(OPR_DONATION_SET),
     info: f.info, duty: f.duty, roundFacts: f.roundFacts, requiredProtocolVersion: TWO_ZERO_VERSION, ...developerFields(dev) };
   encodeManifestBody(body);   // held to the encoder's rules here, before anyone signs it
   return body;
