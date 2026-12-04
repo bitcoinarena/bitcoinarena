@@ -43,6 +43,8 @@ export const CHECKER_SENTENCE = 'This checked the code this page sent. It finds 
 export const TRUST_SENTENCE = 'You trust the place you got this page from, once. A content address (IPFS) or a local copy whose SHA-256 you checked trusts nobody.';
 export const NODE_NEVER_ASKS = 'Sign in only on your verify page. No node ever asks for your name, PIN or words.';
 export const PEERS_LIMIT = 'Other nodes check every node\'s page, but they cannot catch a page served differently to one player.';
+// kanban #4396 ruling 12713 Q4 (a): until the page verifies the chain census itself, the list says what it is
+export const NOT_CHAIN_CHECKED = 'Nodes as announced by nodes, not yet checked against the chain.';
 // Bitcoin Arena's pinned 2-of-3 release key set (kanban #3920; release-publishers.js BITCOIN_ARENA - a test holds the two equal)
 export const BUILT_IN = { name: 'Bitcoin Arena', genesis: { threshold: 2, keys: [
   'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892',
@@ -151,7 +153,8 @@ export function parseList(bytes) {
   const lines = dec.decode(bytes).split('\n');
   if (lines[lines.length - 1] === '') lines.pop();
   if (lines[0] !== 'arena-page-hashes/1' || !(lines[1] || '').startsWith('csp ')) throw new Error('not a PAGE-SHA256SUMS');
-  const first = (lines[2] || '').startsWith('csp-legacy ') ? 3 : 2;
+  let first = (lines[2] || '').startsWith('csp-legacy ') ? 3 : 2;
+  if ((lines[first] || '').startsWith('entry ')) first++;   // kanban #4394 ruling 12711 Q2: the entry document named on its own line
   const files = new Map();
   for (const l of lines.slice(first)) { const m = /^([0-9a-f]{64}) {2}(\d+) {2}(.+)$/.exec(l); if (!m) throw new Error('not a PAGE-SHA256SUMS line'); files.set(m[3], { sha256: m[1], size: Number(m[2]) }); }
   return files;
@@ -161,6 +164,34 @@ function parsePointer(bytes) {
   if (lines[0] !== 'arena-page-pointer/1') return null;
   const get1 = (k) => { const l = lines.find((x) => x.startsWith(`${k} `)); return l ? l.slice(k.length + 1) : null; };
   return { publisher: get1('publisher'), version: get1('version'), bundle: get1('bundle') };
+}
+async function getWithHeader(url, name, { ms = 15000 } = {}) {
+  try {
+    const r = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(ms) });
+    return r.ok ? { bytes: new Uint8Array(await r.arrayBuffer()), header: r.headers.get(name) } : { bytes: null, header: null };
+  } catch { return { bytes: null, header: null }; }
+}
+/** The proof posted to the census seats (POST /served-proof); -> how many took it. */
+export async function postProof(proof, seats) {
+  let n = 0;
+  await Promise.all(seats.slice(0, 64).map(async (s) => { try { const r = await fetch(`${s}/served-proof`, { method: 'POST', body: JSON.stringify(proof), credentials: 'omit', signal: AbortSignal.timeout(15000) }); if (r.ok) n++; } catch { /* the next */ } }));
+  return n;
+}
+/**
+ * THE APP FROM THIS PAGE'S OWN DIRECTORY, CHECKED BEFORE THE FRAME GETS ITS URL (ruling 12713 Q1): every listed file outside legacy/ read at
+ * `base` (this page's directory) and held to its line of the picked release's list; this page itself among them (its own verify.html - a
+ * directory of another release cannot run with this list). -> { ok, checked } or { ok: false, path, expected, got, why }.
+ */
+export async function checkOwnDirectory(files, base) {
+  let checked = 0;
+  for (const [path, want] of files) {
+    if (path.startsWith('legacy/')) continue;
+    const b = await get(new URL(path.split('/').map(encodeURIComponent).join('/'), base).href, { ms: 60000 });
+    const got = b ? await sha256(b) : null;
+    if (!b || b.length !== want.size || got !== want.sha256) return { ok: false, path, expected: want.sha256, got, why: b ? 'this page\'s own directory holds another file than the release the node runs' : 'this page\'s own directory does not hold a file of that release' };
+    checked++;
+  }
+  return { ok: true, checked };
 }
 async function get(url, { ms = 15000 } = {}) {
   try {
@@ -327,9 +358,15 @@ export async function checkPick(node, { localOk = false, onStep = () => {} } = {
     if (path.startsWith('legacy/')) continue;
     if (done.has(`${want.sha256}:${want.size}`)) { verified++; continue; }   // verified under the same hash before: not fetched again
     onStep(`checking ${path}`);
-    const b = await get(`${base}/app/${bundle}/${path.split('/').map(encodeURIComponent).join('/')}`, { ms: 60000 });
+    const a = await getWithHeader(`${base}/app/${bundle}/${path.split('/').map(encodeURIComponent).join('/')}`, 'x-arena-served', { ms: 60000 });
+    const b = a.bytes;
     const got = b ? await sha256(b) : null;
-    if (!b || b.length !== want.size || got !== want.sha256) return { ok: false, why: b ? 'a file of the node\'s page is not the one the signed list names' : 'the node did not serve a file of its page', path, expected: want.sha256, got };
+    if (!b || b.length !== want.size || got !== want.sha256) {
+      // A SIGNED WRONG ANSWER IS EVIDENCE (ruling 12713 Q5, §25B.7): the node's own serving header over a body the release does not list, posted
+      // to the census seats, who check it themselves; an answer without that header proves nothing and is not sent - the node is only skipped
+      const proof = b && a.header ? { header: a.header, path, bodyHash: got, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
+      return { ok: false, why: b ? 'a file of the node\'s page is not the one the signed list names' : 'the node did not serve a file of its page', path, expected: want.sha256, got, proof };
+    }
     done.add(`${want.sha256}:${want.size}`); verified++;
   }
   store.set(VERIFIED_KEY, JSON.stringify([...done].slice(-4096)));
@@ -388,7 +425,7 @@ function startLogin() {
     $('nodes').replaceChildren(...r.listed.map(row));
     $('nodes-apart').replaceChildren(...r.apart.map(row));
     $('apart-head').className = r.apart.length ? '' : 'hidden';
-    say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended.` : 'No node answered. Enter a node\'s address.');
+    say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended. ${NOT_CHAIN_CHECKED}` : 'No node answered. Enter a node\'s address.');
   };
   $('address-go').onclick = async () => { const a = $('address').value.trim(); if (!a) return; const f = await nodeFacts({ endpoint: a }, { localOk }); if (!f) { say('nodes-state', 'That address did not answer as a node.'); return; } pick({ ...f, page: { state: STATE.NOT_CHECKED, checkers: 0 } }); };
   // 3. the pick, checked
@@ -401,6 +438,11 @@ function startLogin() {
     if (!c.ok) {
       say('signin-state', `Stopped: ${c.why}${c.path ? ` - ${c.path}: expected ${String(c.expected).slice(0, 16)}…, got ${String(c.got || 'nothing').slice(0, 16)}…` : ''}. No name or PIN is taken. Choose another node.`);
       $('signin-state').className = 'bad';
+      if (c.proof) {
+        let seats = []; try { seats = (JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint).filter((e) => e && e !== n.endpoint); } catch { seats = []; }
+        const took = await postProof(c.proof, seats);
+        say('check-step', `The node's signed wrong answer was handed to ${took} other node(s) as a proof.`);
+      }
       return;
     }
     checked = c;
@@ -447,8 +489,12 @@ function startLogin() {
   // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses
   const runApp = async () => {
     show('app-step');
-    fstore = await frameStore(seed);
     $('pin').value = '';
+    // the app's files, from this page's own directory, each held to the picked release's list before the frame gets its URL (ruling 12713 Q1)
+    const own = await checkOwnDirectory(checked.files, location.href);
+    if (!own.ok) { say('notice', `Not started: ${own.why} - ${own.path}: expected ${String(own.expected).slice(0, 16)}…, got ${String(own.got || 'nothing').slice(0, 16)}…`); $('notice').className = 'notice bad'; return; }
+    say('bar-files', `${checked.verified} files verified at the node, ${own.checked} here`);
+    fstore = await frameStore(seed);
     frame = el('iframe', { sandbox: 'allow-scripts', title: 'Bitcoin Arena', referrerpolicy: 'no-referrer' });
     frame.src = new URL('index.html', location.href).href;
     $('app').replaceChildren(frame);
@@ -458,7 +504,7 @@ function startLogin() {
     const m = ev.data;
     if (!m || typeof m !== 'object' || m.proto !== FRAME_PROTOCOL) return;
     const reply = (o) => frame.contentWindow.postMessage({ proto: FRAME_PROTOCOL, ...o }, '*');
-    if (m.t === 'ready' && seed) reply({ t: 'boot', files: {}, config: picked.config || {}, wallet: { seed: hex(seed) } });
+    if (m.t === 'ready' && seed) reply({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(seed) } });   // ruling 12713 Q1: config and wallet only
     else if (m.t === 'store-get') reply({ t: 'store-value', key: m.key, value: await fstore.get(m.key), id: m.id ?? null });
     else if (m.t === 'store-put') reply({ t: 'store-done', key: m.key, ok: await fstore.put(m.key, m.value), id: m.id ?? null });
     else if (m.t === 'store-del') reply({ t: 'store-done', key: m.key, ok: fstore.del(m.key), id: m.id ?? null });

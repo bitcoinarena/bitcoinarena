@@ -31,6 +31,10 @@ const { createSyncService } = await imp('packages/arena-node/src/sync-service.js
 const S = await imp('packages/arena-client/src/sync-crypto.js');
 const { encodePageCheck, pathHashOf, RESULT } = await imp('packages/arena-client/src/page-check.js');
 const { handoffDecode } = await imp('packages/arena-client/src/handoff.js');
+const { servedHeader, servedStands, SERVED_KIND } = await imp('packages/arena-protocol/src/served-sig.js');
+const { appServedSubject } = await imp('packages/arena-node/src/page-checks.js');
+const proofs = [];
+let placeTampered = false;
 const require = createRequire(join(process.env.PLAYWRIGHT_DIR || join(process.env.HOME, 'wf1489/smoke-pw'), 'package.json'));
 const { chromium } = require('playwright');
 const { schnorr } = await import('@noble/curves/secp256k1.js');
@@ -52,11 +56,33 @@ const PUB_STRING = pubs.publisherString(PUB);
 const sigsOf = (b) => keys3.slice(0, 2).map((k, i) => `${raw3[i]} ${sign(null, b, k.privateKey).toString('base64')}`).join('\n') + '\n';
 
 // the release the nodes serve
-const FILES = { 'verify.html': '<!doctype html><html><head><title>v</title></head><body>v</body></html>', 'index.html': '<!doctype html><html><head><title>a</title></head><body>a</body></html>', 'assets/a.js': 'a()\n' };
+// the place: verify.html as the build makes it, and a test app that speaks arena-frame/1
+const source = { 'verify.html': readFileSync(join(ROOT, 'src/arena-ui/verify.html')) };
+const verifyHtml = withPolicyMeta(source, bundleCsp(source))['verify.html'];
+const APP = `<!doctype html><html><head><title>test app</title></head><body><pre id=out>waiting</pre><script>
+const P = 'arena-frame/1'; let boot = null;
+const tell = (o) => parent.postMessage({ proto: P, ...o }, '*');
+const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+addEventListener('message', async (e) => {
+  if (e.source !== parent) return; const m = e.data; if (!m || m.proto !== P) return;
+  if (m.t === 'boot') { boot = m; tell({ t: 'store-put', key: 'history', value: 'round 1 won', id: 1 }); }
+  if (m.t === 'store-done' && m.id === 1) tell({ t: 'store-get', key: 'history', id: 2 });
+  if (m.t === 'store-value' && m.id === 2) {
+    const seedSha = hex(await crypto.subtle.digest('SHA-256', new Uint8Array(boot.wallet.seed.match(/../g).map((x) => parseInt(x, 16)))));
+    let storage = 'none'; try { storage = typeof localStorage.getItem('x'); } catch (err) { storage = 'refused: ' + err.name; }
+    document.getElementById('out').textContent = JSON.stringify({ seedSha, value: m.value, frontend_pk: boot.config.frontend_pk, node: boot.config.node, origin: String(self.origin), storage });
+    if (location.hash !== '#stay' && !boot.stay) setTimeout(() => tell({ t: 'open-round', hoster: boot.config.endpoint, handoff: { v: 1, round: '11'.repeat(32), entry: null, game: '22'.repeat(32), client: '33'.repeat(32),
+      session: '44'.repeat(48), committee: [{ node: boot.config.node, endpoint: boot.config.endpoint }], name: 'Test game', rank: 1, hoster: boot.config.node, expires: Date.now() + 3600e3, back: 'https://evil.example/' } }), 1500);
+  }
+});
+tell({ t: 'ready' });
+</script></body></html>`;
+// the release IS the place's directory (ruling 12713 Q1: the page holds its own files to the picked release's list before the frame runs them)
+const FILES = { 'verify.html': verifyHtml, 'index.html': APP, 'assets/a.js': 'a()\n' };
 const list = pageHashesText({ csp: "default-src 'none'", files: FILES });
 const bundle = sha(list);
 const sums = Buffer.from(`${bundle}  PAGE-SHA256SUMS\n`);
-const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, PUT', 'access-control-allow-headers': 'content-type', 'access-control-expose-headers': 'retry-after' };
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, PUT', 'access-control-allow-headers': 'content-type', 'access-control-expose-headers': 'retry-after, x-arena-served' };
 
 // four nodes, each with its own sync service and operator
 const N = 4;
@@ -92,7 +118,13 @@ for (const n of nodes) {
       return json(r.body, r.status, r.headers || {});
     }
     const m = /^\/app\/([0-9a-f]{64})\/(.+)$/.exec(u.pathname);
-    if (m && m[1] === bundle && FILES[decodeURIComponent(m[2])] !== undefined) { const p = decodeURIComponent(m[2]); return send(n.i === N - 1 && p === 'assets/a.js' ? 'changed()\n' : FILES[p]); }
+    if (m && m[1] === bundle && FILES[decodeURIComponent(m[2])] !== undefined) {
+      const p = decodeURIComponent(m[2]); const body = Buffer.from(n.i === N - 1 && p === 'assets/a.js' ? 'changed()\n' : FILES[p]);
+      // every /app/ answer signed as a node signs it (x-arena-served kind 3) - the changed one too: the proof the page hands on
+      const served = servedHeader({ kind: SERVED_KIND.APP, subject: appServedSubject(bundle, p), bodyHash: Buffer.from(sha(body), 'hex'), time: Math.floor(Date.now() / 1000), nodeKey: Buffer.from(n.key, 'hex'), sign: (d) => schnorr.sign(d, n.secret) });
+      return send(body, 'application/octet-stream', 200, { 'x-arena-served': served, 'access-control-expose-headers': 'x-arena-served' });
+    }
+    if (u.pathname === '/served-proof' && req.method === 'POST') { const b = await readBody(req); try { proofs.push({ at: n.i, ...JSON.parse(b.toString('utf8')) }); } catch { /* not one */ } return json({ ok: true }); }
     if (u.pathname.startsWith('/play/')) return send(`<!doctype html><title>hosted by ${n.key.slice(0, 8)}</title><p>hosted round</p>`, 'text/html');
     res.writeHead(404, CORS); res.end();
   });
@@ -103,31 +135,11 @@ const now = Date.now();
 for (const n of nodes) for (const c of nodes) if (c !== n) n.checks.push(hex(encodePageCheck({ subject: Buffer.from(n.key, 'hex'), checker: Buffer.from(c.key, 'hex'), bundle: Buffer.from(bundle, 'hex'),
   result: n.i === N - 1 ? RESULT.MISMATCH : RESULT.MATCH, pathHash: pathHashOf('assets/a.js'), bodyHash: Buffer.from(sha(n.i === N - 1 ? 'changed()\n' : 'a()\n'), 'hex'), atMs: now - 60e3 }, c.secret)));
 
-// the place: verify.html as the build makes it, and a test app that speaks arena-frame/1
-const source = { 'verify.html': readFileSync(join(ROOT, 'src/arena-ui/verify.html')) };
-const verifyHtml = withPolicyMeta(source, bundleCsp(source))['verify.html'];
-const APP = `<!doctype html><html><head><title>test app</title></head><body><pre id=out>waiting</pre><script>
-const P = 'arena-frame/1'; let boot = null;
-const tell = (o) => parent.postMessage({ proto: P, ...o }, '*');
-const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
-addEventListener('message', async (e) => {
-  if (e.source !== parent) return; const m = e.data; if (!m || m.proto !== P) return;
-  if (m.t === 'boot') { boot = m; tell({ t: 'store-put', key: 'history', value: 'round 1 won', id: 1 }); }
-  if (m.t === 'store-done' && m.id === 1) tell({ t: 'store-get', key: 'history', id: 2 });
-  if (m.t === 'store-value' && m.id === 2) {
-    const seedSha = hex(await crypto.subtle.digest('SHA-256', new Uint8Array(boot.wallet.seed.match(/../g).map((x) => parseInt(x, 16)))));
-    let storage = 'none'; try { storage = typeof localStorage.getItem('x'); } catch (err) { storage = 'refused: ' + err.name; }
-    document.getElementById('out').textContent = JSON.stringify({ seedSha, value: m.value, frontend_pk: boot.config.frontend_pk, node: boot.config.node, origin: String(self.origin), storage });
-    if (location.hash !== '#stay' && !boot.stay) setTimeout(() => tell({ t: 'open-round', hoster: boot.config.endpoint, handoff: { v: 1, round: '11'.repeat(32), entry: null, game: '22'.repeat(32), client: '33'.repeat(32),
-      session: '44'.repeat(48), committee: [{ node: boot.config.node, endpoint: boot.config.endpoint }], name: 'Test game', rank: 1, hoster: boot.config.node, expires: Date.now() + 3600e3, back: 'https://evil.example/' } }), 1500);
-  }
-});
-tell({ t: 'ready' });
-</script></body></html>`;
 const place = await serve((req, res) => {
   const p = new URL(req.url, 'https://x').pathname;
   if (p === '/verify.html' || /^\/ipfs\/bafy[a-z0-9]+\/verify\.html$/.test(p)) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(verifyHtml); }
-  if (p === '/index.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(APP); }
+  if (p === '/index.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(placeTampered ? APP.replace('test app', 'test app, changed') : APP); }
+  if (p === '/assets/a.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); return res.end(FILES['assets/a.js']); }
   res.writeHead(404); res.end();
 });
 const PLACE = `https://localhost:${place.port}`;
@@ -168,12 +180,19 @@ try {
   await p1.waitForFunction(() => /Stopped/.test(document.getElementById('signin-state').textContent), null, { timeout: 30000 });
   const stopped = await p1.textContent('#signin-state');
   step('a changed page stops the pick, names the file and both hashes', /assets\/a\.js: expected [0-9a-f]{16}…, got [0-9a-f]{16}…/.test(stopped) && await p1.$eval('#signin-form', (e) => e.className === 'hidden'), stopped);
+  // ruling 12713 Q5: the node's signed wrong answer goes to the other census seats as a proof they can check
+  await p1.waitForFunction(() => /as a proof/.test(document.getElementById('check-step').textContent), null, { timeout: 30000 }).catch(() => {});
+  const p0 = proofs[0];
+  const proofOk = !!p0 && servedStands(p0.header, { kind: SERVED_KIND.APP, subject: appServedSubject(bundle, p0.path), bodyHash: Buffer.from(p0.bodyHash, 'hex'), node: Buffer.from(nodes[3].key, 'hex'), verify: (sg, m, k) => schnorr.verify(sg, m, k) }).ok;
+  step('the signed wrong answer is handed to the other seats as a proof that stands', proofOk && !proofs.some((x) => x.at === 3) && sha(p0.pageHashes) === bundle,
+    { seats: proofs.map((x) => x.at + 1), path: p0 && p0.path, said: await p1.textContent('#check-step') });
   await p1.click('#back-to-list');
   await p1.waitForFunction(() => document.querySelectorAll('#nodes li').length >= 3, null, { timeout: 30000 });
   await p1.click(`#nodes li[data-node="${nodes[1].key}"] button`);
   await p1.waitForSelector('#signin-form:not(.hidden)', { timeout: 30000 });
   const bar = (await p1.textContent('#bar')).replace(/\s+/g, ' ').trim();
   step('the bar: node, operator, release, publisher, files verified, time', bar.includes(nodes[1].base) && bar.includes('op-2') && bar.includes('2026.2.0 of Test publisher 3999') && /3 files verified/.test(bar), bar);
+  step('the list says it is not yet checked against the chain (ruling 12713 Q4)', /not yet checked against the chain/.test(await p1.textContent('#nodes-state')), null);
   await p1.fill('#name', 'alice3999'); await p1.fill('#pin', '482913');
   await p1.click('#create');
   await p1.waitForSelector('#words-box:not(.hidden)', { timeout: 30000 });
@@ -217,6 +236,19 @@ try {
   const a4 = await appResult(p4);
   step('the 24 words open the same wallet', a4.seedSha === a1.seedSha, { same: a4.seedSha === a1.seedSha });
   await ctx4.close();
+  // ---- the page's own directory holds another app than the release: nothing runs (ruling 12713 Q1) ----
+  placeTampered = true;
+  const ctx5 = await browser.newContext({ ignoreHTTPSErrors: true });
+  const p5 = await ctx5.newPage(); watch(p5, 'b5');
+  await p5.goto(`${PLACE}/verify.html?node=${encodeURIComponent(nodes[0].base)}`);
+  await answerPublisher(p5);
+  await p5.click(`#nodes li[data-node="${nodes[0].key}"] button`);
+  await p5.waitForSelector('#signin-form:not(.hidden)', { timeout: 30000 });
+  await p5.fill('#words-in', words.join(' '));
+  await p5.click('#words-go');
+  await p5.waitForFunction(() => /Not started/.test(document.getElementById('notice').textContent), null, { timeout: 30000 });
+  step('own directory holds another index.html than the release: the app is not started', !(await p5.$('#app iframe')), (await p5.textContent('#notice')).slice(0, 200));
+  await ctx5.close(); placeTampered = false;
   // ---- a path-style gateway: no secret field ----
   const ctx3 = await browser.newContext({ ignoreHTTPSErrors: true });
   const p3 = await ctx3.newPage(); watch(p3, 'b3');

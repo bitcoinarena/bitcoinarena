@@ -60,7 +60,11 @@ export function parsePageHashes(bytes) {
   const hasLegacyLine = !!lines[2] && lines[2].startsWith('csp-legacy ');
   if (hasLegacyLine && (lines[2].length < 12 || /[\r\0]/.test(lines[2]))) throw new Error('line 3 is not "csp-legacy <policy>"');
   const cspLegacy = hasLegacyLine ? lines[2].slice(11) : null;
-  const first = hasLegacyLine ? 3 : 2;
+  let first = hasLegacyLine ? 3 : 2;
+  // THE ENTRY DOCUMENT, NAMED (kanban #4394 ruling 12711 Q2): an optional line "entry <path>" after the csp lines; without it the entry is
+  // verify.html, else index.html (entryOf). A list naming an entry that is not one of its files does not stand.
+  let entry = null;
+  if (lines[first] && lines[first].startsWith('entry ')) { entry = lines[first].slice(6); first++; }
   const files = new Map();
   let last = null;
   for (const [i, line] of lines.slice(first).entries()) {
@@ -74,11 +78,12 @@ export function parsePageHashes(bytes) {
     files.set(path, { sha256: m[1], size: Number(m[2]) });
   }
   if (!files.size) throw new Error('the list names no file');
+  if (entry !== null && !files.has(entry)) throw new Error(`the list names entry ${JSON.stringify(entry.slice(0, 64))}, which is not one of its files`);
   if (files.size > FILES_MOST) throw new Error(`the list names over ${FILES_MOST} files`);
   const legacy = [...files.keys()].some(isLegacyPath);
   if (legacy && cspLegacy === null) throw new Error(`the list names files under ${LEGACY_PREFIX} and has no "csp-legacy <policy>" line 3`);
   if (!legacy && cspLegacy !== null) throw new Error(`the list has a csp-legacy line and names no file under ${LEGACY_PREFIX}: the loose policy ends with them`);
-  return { csp, cspLegacy, files };
+  return { csp, cspLegacy, entry, files };
 }
 
 /** The policy a listed document carries (its meta and, at a place that sends headers, its header without frame-ancestors). */
@@ -108,8 +113,8 @@ export function appBundle(dir) {
     if (kept && keptStamp === stamp) return kept;
     try {
       const bytes = readFileSync(listPath);
-      const { csp, cspLegacy, files } = parsePageHashes(bytes);
-      kept = { ok: true, bundle: createHash('sha256').update(bytes).digest('hex'), csp, cspLegacy, files, dir, list: bytes };
+      const { csp, cspLegacy, entry, files } = parsePageHashes(bytes);
+      kept = { ok: true, bundle: createHash('sha256').update(bytes).digest('hex'), csp, cspLegacy, entry, files, dir, list: bytes };
     } catch (e) { kept = { ok: false, why: `this node's ${PAGE_HASHES_FILE} is not one: ${e.message}` }; }
     keptStamp = stamp; checked.clear();
     return kept;
@@ -135,11 +140,12 @@ export function appBundle(dir) {
 }
 
 /** PAGE-SHA256SUMS written (§24C.2): the csp line(s), then each file's line sorted by path (byte order). Round-trips with parsePageHashes. */
-export function pageHashesText({ csp, cspLegacy = null, files }) {
+export function pageHashesText({ csp, cspLegacy = null, entry = null, files }) {
   for (const c of [csp, ...(cspLegacy === null ? [] : [cspLegacy])]) if (typeof c !== 'string' || !c || /[\r\n\0]/.test(c)) throw new Error('a csp is one line');
   const lines = Object.keys(files).sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
     .map((p) => { const b = Buffer.from(files[p]); return `${createHash('sha256').update(b).digest('hex')}  ${b.length}  ${p}`; });
-  const text = Buffer.from([PAGE_HASHES_HEAD, `csp ${csp}`, ...(cspLegacy === null ? [] : [`csp-legacy ${cspLegacy}`]), ...lines].join('\n') + '\n');
+  if (entry !== null && (typeof entry !== 'string' || !Object.prototype.hasOwnProperty.call(files, entry))) throw new Error('the entry is one of the listed files');
+  const text = Buffer.from([PAGE_HASHES_HEAD, `csp ${csp}`, ...(cspLegacy === null ? [] : [`csp-legacy ${cspLegacy}`]), ...(entry === null ? [] : [`entry ${entry}`]), ...lines].join('\n') + '\n');
   parsePageHashes(text);   // nothing written that a node would not read
   return text;
 }

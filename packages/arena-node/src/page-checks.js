@@ -41,16 +41,17 @@ export const httpBaseOf = (endpoint) => String(endpoint || '').replace(/^ws(s?):
 /** The subject of the served header of an /app/ answer: SHA-256 of "/app/<bundle id>/<path>". */
 export const appServedSubject = (bundle, path) => fromHex(sha(Buffer.from(`/app/${bundle}/${path}`, 'utf8')));
 
-/** The entry document of a list: verify.html when listed (the login page, §24C.3), else index.html, else the first HTML file. */
-export function entryOf(files) {
+/** The entry document of a list: the one it names (ruling 12711 Q2, "entry <path>"), else verify.html (the login page, §24C.3), else index.html. */
+export function entryOf(files, named = null) {
+  if (named && files.has(named)) return named;
   const paths = [...files.keys()];
   return ['verify.html', 'index.html'].find((p) => files.has(p)) || paths.find((p) => /\.html?$/i.test(p)) || paths[0];
 }
 /** The paths a check reads: the whole list (full), or the entry and `n` others drawn at random (light). */
-export function pathsToCheck(files, { full = false, n = LIGHT_FILES, random = Math.random } = {}) {
+export function pathsToCheck(files, { full = false, n = LIGHT_FILES, random = Math.random, entry: named = null } = {}) {
   const all = [...files.keys()];
-  if (full) return all;
-  const entry = entryOf(files);
+  const entry = entryOf(files, named);
+  if (full) return [entry, ...all.filter((p) => p !== entry)];
   const rest = all.filter((p) => p !== entry).map((p) => [random(), p]).sort((a, b) => a[0] - b[0]).slice(0, n).map(([, p]) => p);
   return [entry, ...rest];
 }
@@ -84,6 +85,9 @@ export async function compareFiles({ list, paths, get, headers = true }) {
   for (const path of paths) {
     const want = list.files.get(path);
     const r = await get(path, want.size);
+    // ruling 12711 Q3: 404 or 410 - the place SAYS it does not serve a file of the release it claims - is a mismatch (unproven: no signed body);
+    // no answer at all, a timeout or a 5xx is "no answer"
+    if (r && (r.status === 404 || r.status === 410)) return { result: RESULT.MISMATCH, path, got: null, expected: want.sha256, served: null, why: `answered ${r.status}` };
     if (!r || r.status !== 200 || !r.bytes) { if (!missing) missing = { result: RESULT.NO_ANSWER, path, got: null, expected: want.sha256, status: r ? r.status : 0 }; continue; }
     const got = r.over ? sha(Buffer.concat([r.bytes, Buffer.from('+')])) : sha(r.bytes);
     const served = r.headers ? r.headers[SERVED_HEADER] || null : null;
@@ -113,7 +117,7 @@ export async function checkNode({ base, verify, full = false, random = Math.rand
   if (sumsLine(sums.bytes, PAGE_HASHES_FILE) !== bundle || (claimed && claimed !== bundle))
     return { result: RESULT.MISMATCH, bundle, path: PAGE_HASHES_FILE, got: bundle, expected: sumsLine(sums.bytes, PAGE_HASHES_FILE), release, why: 'the page hashes are not the ones the signed sums name' };
   let list; try { list = parsePageHashes(hashes.bytes); } catch (e) { return { result: RESULT.MISMATCH, bundle, path: PAGE_HASHES_FILE, got: bundle, expected: null, release, why: e.message }; }
-  const paths = pathsToCheck(list.files, { full, random });
+  const paths = pathsToCheck(list.files, { full, random, entry: list.entry });
   const c = await compareFiles({ list, paths, get: (p, size) => get(`/app/${bundle}/${p.split('/').map(encodeURIComponent).join('/')}`, size + 1) });
   // the pointer of that publisher, when the node holds one (a place is checked against the newest this node knows)
   let pointer = null;
@@ -133,7 +137,7 @@ export async function checkPlace({ place, known, full = false, random = Math.ran
   const base = String(place).replace(/\/+$/, '');
   const cache = new Map();
   const get = async (p, size) => { if (!cache.has(p)) cache.set(p, await browserGet(`${base}/${p.split('/').map(encodeURIComponent).join('/')}`, { fetchImpl, most: size })); return cache.get(p); };
-  const paths = pathsToCheck(newest.list.files, { full, random });
+  const paths = pathsToCheck(newest.list.files, { full, random, entry: newest.list.entry });
   // a place cannot send headers (GitHub Pages): each document carries its policy inside its bytes (ruling 12080 Q4) - bytes only
   const c = await compareFiles({ list: newest.list, paths, get: (p, size) => get(p, size + 1), headers: false });
   if (c.result !== RESULT.MISMATCH) return { ...c, bundle: newest.bundle };
@@ -197,14 +201,15 @@ export function createPageCheckBook({ db, nowMs = () => Date.now(), isCensusNode
     }
     return { ok: true, kept, check: c };
   }
-  /** Age out: mismatches after 30 days, everything else after 2 days. */
+  /** Age out: mismatches after 30 days, everything else after 2 days; a mismatch carried with the subject's signed serving header (a proof)
+   *  stays until the proof is filed and judged (ruling 12711 Q6) - kept here, it is what is filed. */
   const prune = () => {
     const now = nowMs();
-    db.prepare('DELETE FROM page_checks WHERE at_ms < ? OR (result != 1 AND at_ms < ?)').run(now - HISTORY_MS, now - 2 * DAY_MS);
+    db.prepare('DELETE FROM page_checks WHERE (at_ms < ? AND NOT (result = 1 AND served IS NOT NULL)) OR (result != 1 AND at_ms < ?)').run(now - HISTORY_MS, now - 2 * DAY_MS);
   };
   const about = (subject) => db.prepare('SELECT * FROM page_checks WHERE subject = ? ORDER BY at_ms DESC LIMIT 2000').all(String(subject).toLowerCase()).map(rowOf).filter(Boolean);
   const since = (ms, limit = 2000) => db.prepare('SELECT * FROM page_checks WHERE at_ms > ? ORDER BY at_ms ASC LIMIT ?').all(Number(ms) || 0, Math.min(Math.max(1, Number(limit) || 2000), 2000)).map(rowOf).filter(Boolean);
-  const stateOf = (subject, { newestBundle = null } = {}) => pageStateOf(about(subject), { nowMs: nowMs(), operatorOf, proven: isProven, newestBundle, selfOf: String(subject).toLowerCase() });
+  const stateOf = (subject, { newestBundle = null, newestSinceMs = null } = {}) => pageStateOf(about(subject), { nowMs: nowMs(), operatorOf, proven: isProven, newestBundle, newestSinceMs, selfOf: String(subject).toLowerCase() });
   const wire = (c) => ({ check: c.hex, ...(c.path ? { path: c.path } : {}), ...(c.served ? { served: c.served } : {}) });
   return { take, prune, about, since, stateOf, wire, keepList, listOf: (b) => lists.get(b) || null, isProven };
 }
@@ -230,7 +235,7 @@ export function createCheckPlan({ nowMs = () => Date.now(), random = Math.random
           if (n.light <= now) n.light = draw(lightMs, now);
           asked.delete(s); continue;
         }
-        if (n.light <= now || asked.has(s)) { out.push({ subject: s, full: false }); n.light = draw(lightMs, now); asked.delete(s); }
+        if (n.light <= now || asked.has(s)) { out.push({ subject: s, full: false, ...(asked.has(s) ? { asked: true } : {}) }); n.light = draw(lightMs, now); asked.delete(s); }
       }
       return out;
     },
