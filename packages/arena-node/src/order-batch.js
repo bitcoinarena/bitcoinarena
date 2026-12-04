@@ -244,6 +244,8 @@ export class OrderBook {
   isBook(roundIdBytes) {
     const m = this.market(roundIdBytes);
     if (!m.ok) return false;
+    // A ROUND THAT NAMES ITS KIND IS THAT KIND (kanban #1425): its door took only that type, so nothing is read from the batches
+    if (m.contract.marketKind) return m.contract.marketKind === 'book';
     if (!this.holdsCertifiedOrder(roundIdBytes)) return false;
     // POOL FIRST (kanban #3854, ruling comment 11620, protocol 35): a backed plain pick makes the round a pool, whatever orders were certified -
     // one late minimum order no longer refunds every plain pick. Rounds below 35 keep #1417 option B. From 38 (kanban #3948) the kind is the
@@ -875,7 +877,9 @@ export class OrderBook {
     // WHAT KEEPS A POOL A POOL IS A CONDITION OF THE SIGNATURE (kanban #3948, spec 0A.7b.4c rule 2, protocol 38): a seat holding a plain pick of
     // the round whose stake lock it verified signs no batch holding an order while no certified batch of the round holds one - this leader's
     // own set (lead), a peer's (POST /batch) and a late signature (#lateSign) alike. Once the round is a book such a pick is wrongType there.
-    if (record.orders.length && kindByCertificate(m.contract.protocolVersion) && !this.holdsCertifiedOrder(roundIdBytes)) {
+    // A ROUND NAMED A POOL (kanban #1425) certifies no order; a round named a book needs no pool guard (its door took no plain pick)
+    if (record.orders.length && m.contract.marketKind === 'pool') return refuse('pool: the round names itself a pool (kanban #1425)');
+    if (record.orders.length && !m.contract.marketKind && kindByCertificate(m.contract.protocolVersion) && !this.holdsCertifiedOrder(roundIdBytes)) {
       const pick = this.#backedPlainPick(roundIdBytes);
       if (pick !== null) return refuse(`pool: plain pick ${pick}`);
     }
@@ -1932,7 +1936,7 @@ export class OrderBook {
   kindPending(roundIdBytes) {
     if (this.isBook(roundIdBytes)) return [];
     // kanban #3854: a protocol-35 round with a backed plain pick is a pool whatever a pending batch holds - its kind is decided
-    { const m = this.market(roundIdBytes); if (m.ok && this.#poolFirst(roundIdBytes, m.contract)) return []; }
+    { const m = this.market(roundIdBytes); if (m.ok && (m.contract.marketKind || this.#poolFirst(roundIdBytes, m.contract))) return []; }
     return this.db.prepare('SELECT k, record FROM market_batches WHERE round_id = ? AND certificate IS NULL ORDER BY k').all(Buffer.from(roundIdBytes))
       .filter((r) => { try { return (JSON.parse(r.record).orders || []).length > 0; } catch { return true; } }).map((r) => Number(r.k));
   }

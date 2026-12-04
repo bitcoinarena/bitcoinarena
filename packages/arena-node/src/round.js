@@ -895,7 +895,10 @@ export class Round {
         // (and a lockless order a pool's picks). An entry counts here once this seat has seen its stake
         // AND THE KIND IS THE CERTIFIED BATCHES' (§0A.7b, kanban #1411/#1417): a plain pick is refused once a certified batch holds an order here; an
         // order is taken while no batch is certified - a round that ends with none is a pool, and its orders' stakes come back
-        if (!order && typeof this.isBookRound === 'function' && this.isBookRound(contract.roundId))
+        // A ROUND THAT NAMES ITS KIND (kanban #1425, ruling #1417 for 2.0): the door refuses the other type outright, nothing inferred
+        if (asks.marketKind === 'book' && !order) throw new Error('that round names itself an order book: it takes orders, not a plain pick');
+        if (asks.marketKind === 'pool' && order) throw new Error('that round names itself a pool: it takes plain picks, not orders');
+        if (!asks.marketKind && !order && typeof this.isBookRound === 'function' && this.isBookRound(contract.roundId))
           throw new Error('that round is an order book: it takes orders, not a plain pick');
         if (order) {
           // A SCALAR MARKET TRADES ITS TWO SIDES TOO (§0A.7e): a share is worth its side's part of a sat at the value
