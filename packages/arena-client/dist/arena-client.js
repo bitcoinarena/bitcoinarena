@@ -3753,6 +3753,43 @@ function transcriptBelongsToEntry(transcript, entry, blockTicks) {
   return { ok: true, joinTick: entry.joinTick, endsAt: ends, reaches };
 }
 
+// ---- arena-protocol/src/inputs-read.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+/**
+ * NOBODY READS ANOTHER ENTRY'S INPUTS WHILE A SHARED-WORLD ROUND RUNS (kanban #4093, spec ruling #4355 part 1, comment 12639; #4012 C made
+ * binding). §13D took "the later joiner is the copy" from join order, and the round clock lets an earlier joiner trail by up to 1,500 ticks:
+ * one that read a later joiner's inputs live (GET /replay/transcript) replayed them and had the honest original ruled the copy. The doors that
+ * answer an entry's inputs (GET /transcript, /replay/transcript, /canonical) of a running shared-world round now answer only a request signed by
+ * that entry's session key (the player's own page, a reload) or by a key of the round's committee (a seat), 403 to anyone else until the
+ * round's end. A door rule, in no signed byte.
+ *
+ * The request carries INPUTS_READ_HEADER: "<signer hex>:<atMs>:<signature hex>" over inputsReadDigest(round, entry, atMs) - an Ed25519
+ * signature for a session key, a BIP-340 one for a committee node key - and atMs within INPUTS_READ_SKEW_MS of the seat's clock.
+ */
+
+
+const INPUTS_READ_HEADER = 'x-arena-inputs-read';
+const INPUTS_READ_SKEW_MS = 5 * 60 * 1000;
+
+// kanban #4093: not `hexOf` - the page bundler (arena-client tools/bundle.js) concatenates modules and payout-spend.js has a top-level hexOf
+const inputsHexOf = (b) => (b instanceof Uint8Array ? toHex(b) : String(b || '').toLowerCase());
+/** What the reader signs: one round, one entry, one moment. */
+const inputsReadDigest = (roundId, entryId, atMs) => sha256(new TextEncoder().encode(`ARENA/v1/InputsRead:${inputsHexOf(roundId)}:${inputsHexOf(entryId)}:${Math.floor(Number(atMs))}`));
+
+/** The header value: `sign(digest)` answers the 64-byte signature (sync or async) of `signer` (32-byte key). */
+async function inputsReadHeader({ roundId, entryId, signer, sign, atMs = Date.now() }) {
+  const at = Math.floor(Number(atMs));
+  const sig = await sign(inputsReadDigest(roundId, entryId, at));
+  return `${inputsHexOf(signer)}:${at}:${toHex(sig)}`;
+}
+
+/** Parses a header value: { signer (hex), atMs, signature (hex) } or null. */
+function parseInputsRead(value) {
+  const m = /^([0-9a-f]{64}):(\d{1,16}):([0-9a-f]{128})$/.exec(String(value || '').trim().toLowerCase());
+  return m ? { signer: m[1], atMs: Number(m[2]), signature: m[3] } : null;
+}
+
 // ---- arena-protocol/src/tick.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -24027,6 +24064,9 @@ async function findLock({ roundId, playerPubkey, nodes, fetcher = fetch } = {}) 
           lock = { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(l.fields), entryId: l.entryId };
           key = `${l.outpoint}|${JSON.stringify(l.fields)}|${(l.entryId || '').toLowerCase()}`;
         } catch { continue; }
+        // ONLY A LOCK THAT REFUNDS TO THIS PLAYER (kanban #4209, audit #4138; #1238's rule): one seat named another player's real held lock beside
+        // the winner's, no seat could give a forfeit of it, and the winner's stake owed by forfeit read 'waiting' and could not be redeemed
+        if (toHex(lock.fields.refundPk) !== refund) continue;
         got.push({ key, lock });
         if (got.length >= LOCKS_PER_SEAT) break;   // kanban #1531: no more of one seat's answer counts
       }
@@ -27172,6 +27212,28 @@ function copiedRunOf(run, others) {
   }
   return null;
 }
+
+/**
+ * §13D AS AMENDED (kanban #4093, spec ruling #4355 part 2, comment 12639): "who played it first" is decided by when the matched changes were
+ * CARRIED, and doubt never forfeits. For two entries whose change lists share at least COPIED_RUN_MIN_CHANGES changes, `receivedTick(entryId,
+ * run, k)` answers the round-clock tick at which THIS seat receipted the mark committing to the matched span (the first mark that covers the k-th
+ * change), or null. The later joiner B is the copy when the earlier joiner A's span was receipted before B's; A is the copy when A's was receipted
+ * after B's (A trailed and replayed B); equal ticks, a missing mark or equal join ticks: neither. Answers the entry `run` copies (`{ of, changes,
+ * why }`) or null. `others` are `{ entryId (hex), run }` of every other entry of the round, earlier and later joiners alike.
+ */
+function copiedRunByReceipt(me, others, receivedTick) {
+  const sorted = [...others].filter((o) => o.run.joinTick !== me.run.joinTick)
+    .sort((x, y) => x.run.joinTick - y.run.joinTick || (x.entryId < y.entryId ? -1 : x.entryId > y.entryId ? 1 : 0));
+  for (const o of sorted) {
+    const k = sharedChanges(o.run, me.run);
+    if (k < COPIED_RUN_MIN_CHANGES) continue;
+    const mine = receivedTick(me.entryId, me.run, k), theirs = receivedTick(o.entryId, o.run, k);
+    if (!Number.isInteger(mine) || !Number.isInteger(theirs) || mine === theirs) continue;   // cannot be ordered at this seat: neither forfeits
+    if (mine > theirs) return { of: o.entryId, changes: k, why: `its first ${k} input changes are ${o.run.joinTick < me.run.joinTick ? 'the earlier' : 'a later'} run's, receipted here ${mine - theirs} ticks after that run's (§13D as amended, #4355)` };
+  }
+  return null;
+}
+
 
 // ---- arena-protocol/src/publication.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -33089,6 +33151,7 @@ async function fetchDonationSet({ round, nodes, fetcher = (u) => fetch(u), verif
 
 
 
+
 // THE RULE A PLAYER CHECKS AN INVOICE WITH, IMPORTED AND NOT REWRITTEN.
 //
 // `server.js` says at its own /invoice door that this rule "lives on their
@@ -34784,7 +34847,7 @@ class Client {
   async #homeForged(roundId, entryId) {
     if (this.homeRefusedWhy) return false;
     try {
-      const r = await readWithOneRetry(fetch, `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
+      const r = await readWithOneRetry(fetch, `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, await this.inputsReadInit(roundId, entryId));
       if (!r.ok) return false;
       const t = decodeTranscript(new Uint8Array(await r.arrayBuffer()));
       if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId)) return false;
@@ -35042,6 +35105,21 @@ class Client {
    * hash to what was asked for. 25.1's rule about chain providers is the same
    * rule - a provider may omit, and it may not forge.
    */
+  /**
+   * THE PLAYER'S OWN READ OF ITS INPUTS, SIGNED (kanban #4093, ruling #4355 part 1): while a shared-world round runs, the seats answer an entry's
+   * inputs (GET /transcript) only to a request signed by that entry's session key. The key is the entry's (entryFor, kept per entry); a read
+   * that cannot be signed goes unsigned, as before.
+   */
+  async inputsReadInit(roundId, entryId) {
+    try {
+      if (!this.sessionKeyOf) this.sessionKeyOf = new Map();
+      const k = toHex(entryId);
+      if (!this.sessionKeyOf.has(k)) this.sessionKeyOf.set(k, (await this.entryFor(entryId)).sessionPubkey);
+      const value = await inputsReadHeader({ roundId, entryId, signer: this.sessionKeyOf.get(k), sign: this.sign });
+      return { headers: { [INPUTS_READ_HEADER]: value } };
+    } catch { return undefined; }
+  }
+
   async entryFor(id) {
     const r = await readWithOneRetry(fetch, `${this.base}/entry?id=${toHex(id)}`);
     if (!r.ok) throw new Error(`the node has no entry ${toHex(id)}: ${(await r.text()).trim()}`);
@@ -35093,7 +35171,7 @@ class Client {
         + 'back does not resume it');
 
     const r = await readWithOneRetry(fetch,
-      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
+      `${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, await this.inputsReadInit(roundId, entryId));
     if (!r.ok) throw new Error(`the node refused the transcript: ${(await r.text()).trim()}`);
 
     let t;
@@ -35294,7 +35372,7 @@ class Client {
     const shown = await Promise.all((this.peers || []).map(async (base) => {
       try {
         const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`;
-        const r = await readWithOneRetry(fetch, `${base}/transcript?${q}`);
+        const r = await readWithOneRetry(fetch, `${base}/transcript?${q}`, await this.inputsReadInit(roundId, entryId));
         if (!r.ok) return null;
         const pt = decodeTranscript(await bytesCapped(r, TRANSCRIPT_MAX_BYTES));   // kanban #2720: bounded
         if (pt.batches.length <= n || toHex(pt.roundId) !== toHex(roundId) || toHex(pt.entryId) !== toHex(entryId)) return null;
