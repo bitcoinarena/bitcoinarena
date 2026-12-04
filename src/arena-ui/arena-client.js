@@ -20712,8 +20712,20 @@ function settlementNonce(roundId) {
 // `payoutShares`: THE ROUND'S GAME'S TOP SPLIT (manifest.js payoutRuleForRound), or null for §18A's curve. The
 // table the locks are claimed and paid by is `lockActions`' over it, so a split round settles by the split and nothing
 // else here changes: the payouts are the table's rows, scaled to the claimed locks as any table's are.
-function lockSettlement({ roundId, entries, minScore = 0, locks, fees, feeLocks = new Map(), signerNodes = null, contract = null,
-  sends = new Map(), addressed = null, requireSends = false, donationSet = null, payoutShares = null, feeBps = undefined, websitePct = undefined, gifts = null }) {
+// `unopened`: ONE LOSER NEVER FREEZES A ROUND (kanban #4323, ruling #4360 C): a Map, player key hex -> why, of the losers whose P the signer
+// nodes could not open. Each such lock is left OUT - it expires back to its player - and the round settles for everybody else: the winners
+// are paid from the other losers' locks (the table's rows scaled to what is claimed), the fee locks claimed. The plan names each lock it
+// left out (`unopened`). Empty or absent, the plan is exactly what it was.
+function lockSettlement(args) {
+  const dropped = [];
+  const plan = lockSettlementOf({ ...args, dropped });
+  if (plan.ok && dropped.length) plan.unopened = dropped;
+  return plan;
+}
+
+function lockSettlementOf({ roundId, entries, minScore = 0, locks, fees, feeLocks = new Map(), signerNodes = null, contract = null,
+  sends = new Map(), addressed = null, requireSends = false, donationSet = null, payoutShares = null, feeBps = undefined, websitePct = undefined, gifts = null,
+  unopened = null, dropped = [] }) {
   // `feeBps` / `websitePct`: the fees in force at the round (fee-proposal.js) - a version-11 round's node fee and the
   // website's share of it; unset, today's (4 % and 10 %; 20 % until 2026-10-25, kanban #675)
   // `gifts`: a protocol-27 game round's { recipients, reserveKey, split } - its fee locks hold the developers' and the reserves' parts too
@@ -20742,6 +20754,8 @@ function lockSettlement({ roundId, entries, minScore = 0, locks, fees, feeLocks 
     const net = netStakeMsat(a.entry);
     if (lock.amountMsat !== net)
       return refuse(`a loser's lock holds ${lock.amountMsat} msat and its entry's net stake is ${net}`);
+    const why = unopened instanceof Map ? unopened.get(toHex(a.entry.pubkey)) : undefined;
+    if (why !== undefined) { dropped.push({ pubkey: a.entry.pubkey, amountMsat: net, why: String(why) }); continue; }
     claims.push({ pubkey: a.entry.pubkey, outpoint: lock.outpoint, amountMsat: net, atTheDoor: !!a.entry.atTheDoor });
   }
   const forfeits = h.actions.filter((a) => a.action === RETURN).map((a) => a.entry.pubkey);
@@ -20763,7 +20777,9 @@ function lockSettlement({ roundId, entries, minScore = 0, locks, fees, feeLocks 
   const poolMsat = claims.reduce((s, c) => s + c.amountMsat, 0n);
   // A PROTOCOL-31 TIE'S ODD MSAT IS THE RESERVES' (kanban #2687, ruling #2776): the table hands it to no player
   const tieReserveMsat = h.reserveMsat || 0n;
-  if (owed.owedMsat + tieReserveMsat !== poolMsat)
+  // a lock left out (#4360 C) is owed by the table and not claimed: what the winners get from the loser pool shrinks by its stake
+  const droppedMsat = dropped.reduce((s, d) => s + d.amountMsat, 0n);
+  if (owed.owedMsat + tieReserveMsat !== poolMsat + droppedMsat)
     return refuse(`the table hands out ${owed.owedMsat} msat${tieReserveMsat ? ` and ${tieReserveMsat} to the reserves` : ''} and the claimed locks hold ${poolMsat}`);
   for (const row of owed.rows) {
     const e = h.table.activated.find((x) => toHex(x.pubkey) === toHex(row.pubkey));
@@ -28204,7 +28220,10 @@ async function fetchRound(id, nodes, { fetcher = fetch } = {}) {
 // changes, and the session asked all its nodes again after the page had - kept per round and node list, the promise
 // itself, so a second asker shares the first's reads; a refusal is not kept.
 const RANDOMNESS = new Map();
-async function fetchRandomness(id, nodes, { fetcher = fetch, committee = 0 } = {}) {
+// `keys` + `verify` (kanban #4174, ruling #4395 2): the round's committee keys (contract.nodes) and BIP-340 verify - the vote then counts
+// COMMITTEE MEMBERS BY PROVEN KEY (GET /identity at each URL, seat-identity.js provenKeyAt), each key once, more than half of the committee;
+// a URL that proves no committee key is no voter, and no host bar is asked. `bound`: a round whose proofs are bound to the host (34+).
+async function fetchRandomness(id, nodes, { fetcher = fetch, committee = 0, keys = null, verify = null, bound = false, ms = 8000 } = {}) {
   if (!Array.isArray(nodes) || !nodes.length)
     throw new Error('no node to ask for this round\'s randomness');
   const seats = Number.isInteger(committee) && committee > 0 ? committee : 0;
@@ -28218,8 +28237,16 @@ async function fetchRandomness(id, nodes, { fetcher = fetch, committee = 0 } = {
   // ONLY A WHOLE ANSWER IS KEPT (kanban #1869, #1898): the warm read at the Join click is the one worldSeedFor is answered from
   // after the stake is locked, so a read some seats refused (a seat that had not read the beacon block yet) is not kept either -
   // the next read asks every node again. A refusal is dropped as before.
+  const want = Array.isArray(keys) && keys.length && typeof verify === 'function'
+    ? new Set(keys.map((k) => (k instanceof Uint8Array ? toHex(k) : String(k)).toLowerCase())) : null;
   let got;
-  try { got = countRandomness(nodes, await reads, seats); } catch (e) { drop(); throw e; }
+  try {
+    if (want) {
+      const urls = [...new Set(nodes)];
+      const proven = await Promise.all(urls.map((u) => provenKeyAt(u, { fetcher, verify, ms, bound }).catch(() => null)));
+      got = countRandomnessByKey(await reads, new Map(urls.map((u, i) => [u, proven[i]])), want);
+    } else got = countRandomness(nodes, await reads, seats);
+  } catch (e) { drop(); throw e; }
   if (got.refused.length) drop();
   return got;
 }
@@ -28253,6 +28280,40 @@ async function readRandomness(id, nodes, fetcher) {
     }
   }));
   return reads;
+}
+
+/**
+ * THE VOTE BY PROVEN COMMITTEE KEY (kanban #4174, ruling #4395 2): a voter is a committee member whose key a URL proved; its URLs' answers are
+ * one voice (seatVoice: URLs that disagree give none). A value needs more than half of the committee's members, whatever host each sits
+ * behind - six seats behind one host and one lying seat on its own: 6 of 7. Answers from URLs that prove no committee key are not counted
+ * (#3351's paths of one box). Same answer shape as countRandomness.
+ */
+function countRandomnessByKey(reads, keyOfUrl, want) {
+  const refused = reads.filter((x) => x.refused).map((x) => x.refused);
+  const byKey = new Map();
+  for (const r of reads) {
+    const k = keyOfUrl.get(r.node);
+    if (!k || !want.has(k)) { if (r.hash) refused.push(`${r.node}: proves no key of the round's committee, so its answer is not counted`); continue; }
+    if (!byKey.has(k)) byKey.set(k, []);
+    byKey.get(k).push(r);
+  }
+  const count = new Map();
+  for (const [k, rs] of byKey) {
+    const v = seatVoice(rs, (a) => (a.hash ? toHex(a.hash) : null));
+    if (!v) continue;
+    const h = toHex(v.hash);
+    if (!count.has(h)) count.set(h, { keys: new Set(), reads: [] });
+    count.get(h).keys.add(k); count.get(h).reads.push(v);
+  }
+  const best = [...count].sort((a, b) => b[1].keys.size - a[1].keys.size)[0];
+  const n = best ? best[1].keys.size : 0;
+  if (2 * n <= want.size)
+    throw new Error(`only ${n} of ${want.size} committee members (by proven key) name this round's randomness (more than half must): `
+      + [...[...count].filter(([h]) => !best || h !== best[0]).map(([h, c]) => `${c.keys.size} name ${h}`), ...refused].join('; '));
+  const won = best[0];
+  for (const r of reads) if (r.hash && toHex(r.hash) !== won && keyOfUrl.get(r.node) && want.has(keyOfUrl.get(r.node))) refused.push(`${r.node}: named randomness ${toHex(r.hash)}, not the ${n} of ${want.size} committee members' ${won}`);
+  const kept = best[1].reads;
+  return { randomness: kept[0].hash, height: kept[0].height, agreed: n, refused };
 }
 
 function countRandomness(nodes, reads, committee = 0) {
@@ -28842,12 +28903,16 @@ async function fetchSettlementSignerNodes(id, nodes, { fetcher = fetch } = {}) {
  * So this is fetched and derived in one place, and the page has no second way
  * to get a seed.
  */
-async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch } = {}) {
+async function worldSeedFor({ entry, round, nodes, contract, fetcher = fetch, verify = null } = {}) {
   if (!entry) throw new Error('there is no entry to seed a world for');
   const id = typeof round === 'string' ? round : toHex(round);
   // THE COMMITTEE'S SIZE SETS THE BAR (kanban #2046): contract.nodes, the seats that hold this round
   const committee = contract && Array.isArray(contract.nodes) ? contract.nodes.length : 0;
-  const beacon = await fetchRandomness(id, nodes, { fetcher, committee });
+  // BY PROVEN KEY WHERE THE PAGE CAN VERIFY (kanban #4174, ruling #4395 2): the committee's keys and the page's curve; else the host bar as before
+  const v = verify || (globalThis.ARENA_CURVE && typeof globalThis.ARENA_CURVE.verify === 'function'
+    ? (sg, m, k) => { try { return !!globalThis.ARENA_CURVE.verify(sg, m, k); } catch { return false; } } : null);
+  const beacon = await fetchRandomness(id, nodes, { fetcher, committee,
+    ...(committee && v ? { keys: contract.nodes, verify: v, bound: bindsIdentity(contract.protocolVersion) } : {}) });
   return {
     // THE ONE FUNCTION (seed.js worldSeedWord): the round's contract chooses the rule - one world per round, or per player
     seedWord: worldSeedWord({ entry, roundRandomness: beacon.randomness, contract, roundId: fromHex(id), sharedWorld: sharedWorldOf(contract.gameId) }),
