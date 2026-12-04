@@ -208,6 +208,7 @@ h1 .brandmark{height:26px;width:auto;vertical-align:-5px;margin-right:10px}
 <div id="view"></div>
 <p class="sub" id="public-line" hidden><a id="public"></a></p>
 <p class="sub" id="sync-line" hidden></p>
+<p class="sub" id="hosting-line" hidden><span id="hosting-text"></span> <button class="mini" id="hosting-test" type="button">Test now</button> <span id="hosting-said"></span></p>
 </main>
 <script type="module">
 // The node's address: this page is <base>/Dashboard/owner, its doors are <base>/owner...
@@ -559,6 +560,7 @@ async function area() {
   gatewayWatch(); setInterval(gatewayWatch, 300000);   // kanban #2773
   outsideReachPanel();   // kanban #3932
   unpaidWatch(); setInterval(unpaidWatch, 300000);   // kanban #3936
+  hostingWatch(); setInterval(hostingWatch, 300000);   // kanban #3984
   roundsPanel();
   contributionsPanel();
   capacityPlea();
@@ -949,6 +951,27 @@ async function gatewayWatch() {
 // share of the rounds missed, the amount and the address (GET /owner/standing advertUnpaid); read again every 5 minutes, gone once it is paid
 // AND BEFORE IT FAILS (kanban #3965): the advertisement stale (red, with the reason and "Refresh now" - POST /owner/advert-refresh), the wallet below
 // the fee reserve (yellow; red below one update) with the balance, the amount and the address, the auto-update service not running (yellow)
+// HOSTING (§25B.9, kanban #3984): one line with one of three states - "Hosting: ready" (address, last test), "Hosting: test tomorrow" (a new node)
+// or "Hosting: not ready - <the one reason> - <the one thing to do>" (red on the Overview, with what is at stake) - and a yellow line before the node
+// loses standing; "Test now" runs the test from three census nodes and shows each one's result in a few seconds (it changes no standing)
+let hostingBusy = false;
+async function hostingWatch() {
+  let st = null; try { st = await getOk('/owner/hosting'); } catch { st = null; }
+  if (!st || !st.line) return;
+  $('hosting-text').textContent = st.line + (st.state === 'not-ready' && st.stake ? '. ' + st.stake : '') + (st.warning ? ' Warning: ' + st.warning + '.' : '');
+  $('hosting-line').hidden = false;
+  need('hosting', st.state === 'not-ready' ? 'bad' : st.warning ? 'warn' : null, st.state === 'not-ready' ? `${st.line}. ${st.stake}` : st.warning ? `Hosting: ${st.warning}` : '', 'overview');
+}
+async function hostingTestNow() {
+  if (hostingBusy) return;
+  hostingBusy = true; $('hosting-test').disabled = true; $('hosting-said').textContent = 'Testing from three other nodes...';
+  try {
+    const r = await post('/owner/hosting-test', signed('hosting-test', {}));
+    $('hosting-said').textContent = (r.results || []).map((x) => (x.passed ? `passed (${x.mbps} Mbit/s)` : `failed: ${x.why}`)).join('; ');
+  } catch (e) { $('hosting-said').textContent = 'Not tested: ' + e.message; }
+  hostingBusy = false; $('hosting-test').disabled = false; hostingWatch();
+}
+$('hosting-test').addEventListener('click', hostingTestNow);
 let refreshBusy = false, refreshSaid = null;
 async function advertRefreshNow() {
   refreshBusy = true; refreshSaid = null; unpaidWatch(true);

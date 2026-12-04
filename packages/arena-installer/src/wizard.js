@@ -32,6 +32,7 @@ import { newerVersion } from '../../arena-node/src/release-latest.js';
 import { detectBitcoind, diskCheck, installCore, configureCore, coreArgs, syncStatus, freeCorePorts, NEEDS } from './bitcoind.js';
 import { createHash } from 'node:crypto';
 import * as reachKit from './reach.js';
+import { hostingSelfCheck } from './hosting-check.js';   // kanban #3984
 import { DatabaseSync } from 'node:sqlite';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen } from './wallet.js';
 import { onchainAction, resumeOpen } from './onchain-action.js';
@@ -147,7 +148,7 @@ export async function repairCorePorts({ state, network, coreKit = { freeCorePort
 
 export function createWizard({ state, release, seatPort = reachKit.DEFAULT_NODE_PORT, bridgePort = null, test = testConnection, install = installService,
   // tailscale: the test host app's own CLI when it is installed, else the one in PATH
-  fetcher = fetch, reach = reachKit, cloudflared = 'cloudflared', tailscale = process.env.ARENA_TAILSCALE || (process.platform === 'darwin' && existsSync('/Applications/Tailscale.app/Contents/MacOS/Tailscale') ? '/Applications/Tailscale.app/Contents/MacOS/Tailscale' : 'tailscale'),
+  fetcher = fetch, hostingCheck = hostingSelfCheck, reach = reachKit, cloudflared = 'cloudflared', tailscale = process.env.ARENA_TAILSCALE || (process.platform === 'darwin' && existsSync('/Applications/Tailscale.app/Contents/MacOS/Tailscale') ? '/Applications/Tailscale.app/Contents/MacOS/Tailscale' : 'tailscale'),
   tailscaleSh = undefined, workersKit = workersKitDefault, chainKit = { coinsOf, broadcast, seen: txSeen },
   coreKit = { detectBitcoind, diskCheck, installCore, configureCore, coreArgs, syncStatus, freeCorePorts, installProgram },
   lndKit = { installLnd, configureLnd, lndArgs, createLndWallet, testLnd, installProgram, lndFunds, lndOpenChannel, lndChannels },
@@ -469,18 +470,24 @@ const serviceRun = async (b) => {
       if (!o.ok) reachTest = { ok: false, why: o.why, fix: o.fix, outside: o.check };
       else reachTest = { ...reachTest, outside: { reached: o.check.reached, asked: o.check.asked, unchecked: !!o.unchecked } };
     }
+    // HOSTING (§25B.9, kanban #3984): no step for it - the node is tested from outside at its public address and the one line is said; never fails the install
+    let hosting = null;
+    if (process.env.ARENA_HOSTING_CHECK !== '0' && (!reachTest || reachTest.ok)) {
+      hosting = await hostingCheck({ port, fetcher });
+      log(`[service] ${hosting.line || `hosting: not tested (${hosting.why})`}${(hosting.results || []).length ? ` - ${hosting.results.map((x) => (x.passed ? `passed ${x.mbps} Mbit/s` : `failed: ${x.why}`)).join('; ')}` : ''}`);
+    }
     let login = null;
     if (s.owner.mode === 'seed') { stage('login'); login = await ownerLogin(signedBySeed(r.identity)); }
     else if (nostrKey) {
       stage('login');
       login = await ownerLogin(signOwnerRequest({ node: r.identity, action: 'login', args: {}, secret: nostrKey, sign: (m, k) => schnorr.sign(m, k), pubkeyOf: (k) => schnorr.getPublicKey(k) }));
     }
-    state.save({ service: { port, identity: r.identity, startedInMs: r.ms, boot: r.boot, linger: r.linger, reachTest, atMs: Date.now() } });
+    state.save({ service: { port, identity: r.identity, startedInMs: r.ms, boot: r.boot, linger: r.linger, reachTest, hosting, atMs: Date.now() } });
     if (reachTest && !reachTest.ok) return { ok: false, why: `the node runs, but not at its public address: ${reachTest.why}`, identity: r.identity };
     if (login && !login.ok) return { ok: false, why: `the node runs, but the owner login failed: ${login.why}`, identity: r.identity };
     if (login) mark('service', { ownerLoginMs: Date.now() });
     saveLaunchers();
-    return { ok: true, identity: r.identity, ms: r.ms, boot: r.boot, linger: r.linger, reachTest, url: s.reach.url, login, ...(publisherSaid ? { publisherSaid } : {}),
+    return { ok: true, identity: r.identity, ms: r.ms, boot: r.boot, linger: r.linger, reachTest, hosting, url: s.reach.url, login, ...(publisherSaid ? { publisherSaid } : {}),
       template: s.owner.mode === 'nostr' && !nostrKey ? ownerEventTemplate({ node: r.identity, action: 'login' }) : null };
   };
 
