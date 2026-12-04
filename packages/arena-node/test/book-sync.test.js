@@ -77,14 +77,15 @@ test('a seat that missed a batch certificate reads the other seats\' batches bef
     let kB = await nextK();
     while (lagging.some((d) => d.orderBook.leads(w.rid, kB))) kB = await nextK();
     // the two lagging seats stay cut off from batch A here (their certificate reads answer nothing): asked to sign B, which leaves out the Up
-    // order they hold unbatched, they refuse it (kanban #1330) - a seat that can read A first signs (acceptSynced) - and B is certified by five
+    // order they hold unbatched - under #1330 they refused it; since RULING #4361 (b) the record carries the seven proposals, only the two
+    // lagging ones name the Up order (the five hold it batched), so its omission is justified and B is certified by all seven
     // they stay lagging until step 6: no read before they sign (syncBeforeSign off), or the first batch they sign would bring A to them
     const leadB = w.nodes.find((d) => d.orderBook.leads(w.rid, kB));
     assert.equal(lagging.includes(leadB), false, 'a lagging seat leads batch B');
     for (const d of lagging) d.orderBook.syncBeforeSign = false;
     const b = await leadB.orderBook.lead(w.rid, kB);
     assert.equal(b.ok, true, b.why);
-    assert.deepEqual([b.certified, b.heldBy, b.orderIds], [true, 5, [toHex(down.eid)]]);
+    assert.deepEqual([b.certified, b.heldBy, b.orderIds], [true, 7, [toHex(down.eid)]]);
     // THE NEXT READ: the four other healthy seats are asked after=A and hand batch B only; the two lagging ones, which listed nothing to
     // that seat before, are asked for the whole list - it is B alone there too
     { asks.length = 0;

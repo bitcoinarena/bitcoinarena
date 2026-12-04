@@ -769,10 +769,11 @@ export class OrderBook {
    * THE GUARD OF -> SIGNED (kanban #1150), read inside the move's transaction: no batch held here above k (a seat signs upward only),
    * none below k undecided, and no order, cancel or sell of the set in another batch here (one signed sell executed twice).
    */
-  #signGuard(rid, k, c, record) {
+  #signGuard(rid, k, c, record, justified = new Set()) {
     // A BATCH THAT LEAVES OUT AN ORDER THIS SEAT REPORTED BEFORE THE CUTOFF (kanban #1330): refused - a leader that then cannot reach the threshold
-    // voids, and the next leader takes the union
-    const left = this.#omitted(rid, k, record);
+    // voids, and the next leader takes the union. NARROWED BY RULING #4361 (b): not an order fewer than the threshold of the carried
+    // proposals name as tradable - the threshold cannot trade it in this batch; it stays in the book for the next
+    const left = this.#omitted(rid, k, record).filter((id) => !justified.has(id));
     if (left.length) return refuse(`batch ${k} leaves out order ${left[0].slice(0, 16)} this seat reported before the cutoff: it signs no batch without it`);
     const above = this.db.prepare('SELECT k, certificate FROM market_batches WHERE round_id = ? AND k > ? ORDER BY k DESC LIMIT 1').get(rid, k);
     if (above) return refuse(`this seat holds batch ${above.k} (${above.certificate ? 'certified' : 'signed'}): it signs no batch below one it holds`);
@@ -783,6 +784,41 @@ export class OrderBook {
     const eventAt = this.db.prepare('SELECT kind, batch FROM market_book_events WHERE event_id = ?');
     for (const id of c.events) { const r = eventAt.get(id); if (r && r.batch !== null && Number(r.batch) !== k) return refuse(`that ${r.kind} ${id.slice(0, 16)} is in batch ${r.batch} at this seat: a signed cancel or sell is in one batch only`); }
     return null;
+  }
+
+  /**
+   * THE PROPOSALS A RECORD CARRIES (RULED #4361 (b), comment 12661): { ok, justified: Set of order ids fewer than the threshold of them name },
+   * or a refusal. A record without them (a leader before the ruling) justifies nothing: every omission of a reported order is refused as
+   * under #1330. With them: each is a seat of the round, once, its signature over (round, k, its order ids) verifies; at least the threshold
+   * of them; every order of the set named by at least the threshold (the union follows from them); and this seat's own proposal is there
+   * when it reported orders for k (a leader cannot hide a report by leaving a seat's proposal out).
+   */
+  #reportsShown(roundIdBytes, m, k, record) {
+    const justified = new Set();
+    if (record.reports === undefined) return { ok: true, justified };
+    const rs = record.reports;
+    if (!Array.isArray(rs) || rs.length > m.seats.length) return refuse(`a batch carries at most ${m.seats.length} proposals, one per seat`, 400);
+    const seats = new Set(m.seats.map((x) => String(x).toLowerCase())), seen = new Set(), named = new Map();
+    for (const r of rs) {
+      const seat = String(r && r.seat).toLowerCase();
+      if (!seats.has(seat) || seen.has(seat)) return refuse('a proposal the batch carries is not one of the round\'s seats, once', 400);
+      seen.add(seat);
+      if (!Array.isArray(r.orders) || r.orders.some((o) => !isHex(String(o), 32)) || !isHex(String(r.signature), 64)) return refuse('a proposal the batch carries does not read', 400);
+      if (!verifySchnorr(fromHex(String(r.signature)), proposalDigest(roundIdBytes, k, r.orders), fromHex(seat))) return refuse(`seat ${seat.slice(0, 16)}'s proposal in batch ${k} does not verify`, 403);
+      for (const o of new Set(r.orders.map((x) => String(x).toLowerCase()))) named.set(o, (named.get(o) || 0) + 1);
+    }
+    if (seen.size < m.needed) return refuse(`batch ${k} carries ${seen.size} proposals, fewer than the threshold ${m.needed}`);
+    const short = (record.orders || []).find((o) => (named.get(String(o).toLowerCase()) || 0) < m.needed);
+    if (short) return refuse(`batch ${k} holds order ${String(short).slice(0, 16)}, which fewer than ${m.needed} of the proposals it carries name tradable`);
+    const me = toHex(this.round.pubkey).toLowerCase();
+    let mine = null;
+    try { mine = this.db.prepare('SELECT 1 FROM market_reported WHERE round_id = ? AND k = ? LIMIT 1').get(Buffer.from(roundIdBytes), Number(k)); } catch { mine = null; }
+    if (mine && !seen.has(me)) return refuse(`batch ${k} leaves out this seat's proposal, which it answered before the cutoff`);
+    // every order this seat could have reported is justified unless the threshold of the carried proposals names it
+    let reported = [];
+    try { reported = this.db.prepare('SELECT order_id FROM market_reported WHERE round_id = ? AND k <= ?').all(Buffer.from(roundIdBytes), Number(k)).map((r) => r.order_id); } catch { reported = []; }
+    for (const id of reported) if ((named.get(String(id).toLowerCase()) || 0) < m.needed) justified.add(id);
+    return { ok: true, justified };
   }
 
   /** The orders this seat reported up to batch k that `record` leaves out and no earlier batch held here carries (kanban #1330). */
@@ -830,10 +866,14 @@ export class OrderBook {
       const pick = this.#backedPlainPick(roundIdBytes);
       if (pick !== null) return refuse(`pool: plain pick ${pick}`);
     }
+    // THE PROPOSALS THE RECORD CARRIES (RULED #4361 (b)): checked before the move (signatures off the transaction); the orders fewer
+    // than the threshold of them name are the omissions the leader justified
+    const shown = this.#reportsShown(roundIdBytes, m, k, record);
+    if (!shown.ok) return shown;
     const storedAtMs = this.now();
     let signature = null;
     const moved = this.#move(rid, k, BATCH.SIGNED, {
-      guard: () => this.#signGuard(rid, k, c, record),
+      guard: () => this.#signGuard(rid, k, c, record, shown.justified),
       write: () => { signature = toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)); this.#store(rid, roundIdBytes, k, c.id, record, signature, null, storedAtMs); },
     });
     if (!moved.ok) return moved;
@@ -1462,6 +1502,11 @@ export class OrderBook {
       }
     }
     const record = { k: String(k), orders, cancels: [...cancels.values()], sells: [...sells.values()], leader: toHex(this.round.pubkey) };
+    // THE LEADER SHOWS ITS WORK (RULED #4361 (b), comment 12661): the signed proposals the set was built from - every seat that answered,
+    // one each - so a seat that reported an order the threshold could not trade accepts its omission. Not in the batch id (#recordId).
+    { const seen = new Set();
+      record.reports = proposals.filter((p) => p && isHex(String(p.seat), 32) && isHex(String(p.signature), 64) && Array.isArray(p.orders) && !seen.has(String(p.seat).toLowerCase()) && seen.add(String(p.seat).toLowerCase()))
+        .map((p) => ({ seat: String(p.seat), orders: p.orders.map(String), signature: String(p.signature) })); }
     // a sell beyond what its entry holds unsold is left out (the seats would refuse the whole set over it) - by its id, once (kanban #1526:
     // the refused list was searched with a fresh #sellStands per sell, quadratic in the sells)
     // and a cancel whose order neither the book nor this set holds waits for a later batch (kanban #1489: the seats refuse the set over it)
