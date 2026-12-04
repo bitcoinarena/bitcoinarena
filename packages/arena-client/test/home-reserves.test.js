@@ -74,7 +74,8 @@ test('the website names only the current configuration; the proposals forum is i
   assert.ok(HTML.includes('<a class="keep" href="https://testnet.bitcoinarena.io/proposals/">Proposals</a>'))
   //: on a phone the menu keeps Proposals and Docs beside Play - only the section links are hidden
   assert.ok(HTML.includes('<a class="keep" href="https://docs.bitcoinarena.io/">Docs</a>'));
-  assert.match(HTML, /@media \(max-width: 860px\) \{ nav \.links a:not\(\.keep\) \{ display: none; \}/);
+  // the new homepage's top bar (nav.top, #1197 6239e8c9f) hides its section links below 1140 px; the kept ones stay
+  assert.match(HTML, /@media \(max-width: \d+px\) \{ nav(?:\.top)? \.links a:not\(\.keep\) \{ display: none; \}/);
   assert.ok(!/nav \.links \{ display: none; \}/.test(HTML), 'the phone menu hides every link again');
   const FORUM = readFileSync(new URL('../../../src/arena-ui/proposals/index.html', import.meta.url), 'utf8');
   const JS = readFileSync(new URL('../../../src/arena-ui/proposals/forum.js', import.meta.url), 'utf8');

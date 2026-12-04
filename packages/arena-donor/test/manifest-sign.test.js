@@ -47,5 +47,7 @@ test('no file a node runs signs a game: nothing in arena-node/src or core/plugin
     const src = readFileSync(at(dir + f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:])\/\/[^\n]*/g, '$1 ');
     if (/manifest-sign|createPrivateKey|\bsign\s*\(\s*null|pkcs8|game-dev/.test(src)) signing.push(dir.replace('../../', '') + f);
   }
-  assert.deepEqual(signing, [], 'a node-side file signs or holds a key');
+  // THE ONE RULED EXCEPTION (kanban #582, the owner 2026-10-22: a game developer's key installed on the node signs that developer's next app
+  // versions, "nur dann"): app-dev-keys.js keeps such a key (PKCS#8, 0600) - nothing else of the node holds one or signs a game
+  assert.deepEqual(signing.filter((f) => f !== 'arena-node/src/app-dev-keys.js'), [], 'a node-side file signs or holds a key');
 });

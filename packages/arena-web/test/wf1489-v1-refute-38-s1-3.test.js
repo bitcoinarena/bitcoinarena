@@ -28,7 +28,7 @@ test('#1768 season: a cold board is read once and served; the cron writes the 7-
   globalThis.fetch = async (u) => { if (String(u).includes('/season?')) { reads++; await new Promise((r) => setTimeout(r, 20)); return new Response('{"rows":[{"player":"a"}]}'); } throw new Error('no'); };
   try {
     const rs = await Promise.all(Array.from({ length: 30 }, () => worker.fetch(new Request('https://bitcoinarena.io/api/season?game=btc-updown-15m&days=30'), env, { waitUntil: () => {} })));
-    for (const r of rs) { assert.equal(r.status, 200); assert.deepEqual(JSON.parse(await r.text()).season, { rows: [{ player: 'a' }] }); }
+    for (const r of rs) { assert.equal(r.status, 200); assert.deepEqual(JSON.parse(await r.text()).season, { node: null, rows: [{ player: 'a' }] }); }   // node is always null since #3677 (a6ed893e7)
     assert.equal(reads, 3, 'one read (to each of the three seats) for 30 requests'); assert.equal(puts, 0);
     const again = await worker.fetch(new Request('https://bitcoinarena.io/api/season?game=btc-updown-15m&days=30'), env, { waitUntil: () => {} });
     assert.equal(again.status, 200); assert.equal(reads, 3, 'a fresh copy is served from memory');

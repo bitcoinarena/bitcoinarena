@@ -5258,6 +5258,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             donationMsat: donation.donationMsat, joinTick: 0, frontendPk: pageFrontendPk(), ...(askedPick !== null ? { pick: askedPick } : {}),
           }), { roundId: ARENACLIENT.fromHex(named.roundIdHex), sessionPubkey: ARENACLIENT.fromHex(askedStake.session) });
         if (commit) entry.commit = commit;
+        // NAMED BEFORE IT GOES OUT (kanban #2035), as every other entry of this page: the admin's report marks it by its key (kanban #3919)
+        try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the stake still goes */ }
         let sent;
         try {
           sent = await new Promise((res, no) => { ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, onEntries: (x) => res(x) }).then((x) => res(x), no); });

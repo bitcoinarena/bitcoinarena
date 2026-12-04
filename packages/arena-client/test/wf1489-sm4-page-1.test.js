@@ -10,6 +10,7 @@
 // the tab dies (or saveLock is refused for room and the intent is put back, as keptLockStake does) -> reload -> PLAY 3.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing) - as page-lock.test
 import * as PL from '../src/page-lock.js';
 import { stakeFor } from '../src/join.js';
 import { pageCurve } from '../src/page-curve.js';

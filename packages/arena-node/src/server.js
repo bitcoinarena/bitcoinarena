@@ -10397,10 +10397,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // WHAT A LISTING IS MADE OF, AS ONE MARK (kanban #782): the newest round, entry and seating certificate written here; read at most once
   // a second - a listing kept under another mark is built again
   // (and the rounds closed: a close rewrites its row, it adds none)
-  let markKept = null, markSql = null;
+  // AND THE ROWS SIGNED AGAIN FOR NEW FACTS (kanban #3919, posted-ahead-restart on 2.0): the signer nodes written move the mark at once, the
+  // listing built then still lists the row as its window signed it (the new facts are signed in the background, #2790), and nothing moved
+  // the mark after - the round posted ahead stayed "not assigned here" for up to LISTING_MAX_AGE_MS. Counted once such a signing is stored.
+  let markKept = null, markSql = null, rowsResigned = 0;
   const listingMark = () => {
     const now = Date.now();
-    if (markKept && now - markKept.at < 1000) return markKept.mark;
+    if (markKept && now - markKept.at < 1000) return `${markKept.mark}:${rowsResigned}`;
     let mark;
     try {
       // prepared on the first ask: seat_certs is the seating agent's table, made when it starts
@@ -10411,7 +10414,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const m = markSql.get(); mark = `${m.r}:${m.e}:${m.c}:${m.s}:${m.n}`;
     } catch { mark = String(now); }
     markKept = { at: now, mark };
-    return mark;
+    return `${mark}:${rowsResigned}`;
   };
   const listingBuilding = new Map();              // GET /rounds query -> the listing being built (one at a time)
   // THE DOORS' FEDERATION FACTS, KEPT A MINUTE (ORDER-2116, measured on testnet4 2026-10-02 03:5xZ): POST /round asked the
@@ -10640,7 +10643,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const x = set.rows.get(id);
         if (x) rows.push({ id, roundId: x.held.roundId, facts: rowFacts(x.held.roundId, x.c, now) });
       }
-      if (rows.length) { dirtySigning = true; windowSigs(set, rows).catch(() => {}).finally(() => { dirtySigning = false; }); }
+      if (rows.length) { dirtySigning = true; windowSigs(set, rows).then(() => { rowsResigned++; }, () => {}).finally(() => { dirtySigning = false; }); }
     }
   };
   const listingTimer = setInterval(() => { try { listingTick(); } catch (e) { console.log(`[listing] tick: ${e && e.message}`); } }, 1000);
