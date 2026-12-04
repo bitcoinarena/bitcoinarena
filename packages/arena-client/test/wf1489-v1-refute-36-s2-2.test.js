@@ -5,8 +5,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { findLock } from '../src/page-lock.js';
+import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
+import { toHex as hexOf } from '../../arena-protocol/src/hash.js';
+// since #4209 (f5f6f0f57) the page keeps only locks that refund to its own player (a 32-byte key, refundKeyOf): the fixture names it
+const REFUND = hexOf(refundKeyOf(new Uint8Array(32).fill(2)));
 
-const fields = (b) => ({ paymentImage: { kind: 'hash', bytes: '11'.repeat(32) }, amountMsat: '1000', claimPk: '02' + b.repeat(32), refundPk: '02' + '33'.repeat(32), expiration: 100 });
+const fields = (b) => ({ paymentImage: { kind: 'hash', bytes: '11'.repeat(32) }, amountMsat: '1000', claimPk: '02' + b.repeat(32), refundPk: REFUND, expiration: 100 });
 const real = { outpoint: `${'ab'.repeat(32)}:0`, entryId: 'cd'.repeat(32), fields: fields('22') };
 
 test('64 path-prefixed seats of one operator do not push the honest lock off the list', async () => {
@@ -18,7 +22,7 @@ test('64 path-prefixed seats of one operator do not push the honest lock off the
   };
   const evil = Array.from({ length: 64 }, (_, i) => `https://evil.example/s${i}`);
   const honest = Array.from({ length: 14 }, (_, i) => `https://seat${i}.example`);
-  const got = await findLock({ roundId, playerPubkey: new Uint8Array(33).fill(2), nodes: [...evil, ...honest], fetcher });
+  const got = await findLock({ roundId, playerPubkey: new Uint8Array(32).fill(2), nodes: [...evil, ...honest], fetcher });
   const has = got.some((l) => Buffer.from(l.outpoint.txid).toString('hex') === 'ab'.repeat(32));
   assert.ok(has, `14 honest seats name the real lock and it is dropped; ${got.length} locks kept`);
 });
