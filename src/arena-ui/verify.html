@@ -1,0 +1,247 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0 -->
+<!-- Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE. -->
+<!-- THE VERIFY PAGE (kanban #3930, #3998 (A) the checker; spec §24C.3). One self-contained file: it loads no file from anywhere - its code
+     and its style are inline, held to the bundle's strict policy by hash (tools/release/page-bundle.mjs puts that policy first in <head>).
+     It is a line of PAGE-SHA256SUMS and so of the signed release. Anyone hosts it: the main place, IPFS, a local file. It never updates
+     itself. It keeps the player's publisher list (§27A.10) in its own origin's storage.
+     verify.html#check - (A) THE CHECKER: a node's page frames it and sends one message { t: "arena-check/1", node, running, files }; it
+     fetches /release/sums, /release/sums.sigs and /release/page-hashes from that node, checks the publisher's threshold signatures, hashes
+     the bytes it was SENT and answers { t: "arena-check-result/1", result, release, newest, files }. It finds mistakes; it proves nothing
+     against an operator who wants to deceive - the code that sends the files is the code under test, and the page says so. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Bitcoin Arena - verify</title>
+<style>
+:root{--bg:#0f1115;--fg:#e8e6e1;--mute:#9a978f;--line:#2a2d33;--ok:#5fbf7a;--bad:#e0675a;--warn:#d9a441;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+@media (prefers-color-scheme:light){:root{--bg:#fbfaf7;--fg:#1c1d20;--mute:#6b6862;--line:#dedad2;--ok:#2f8a4a;--bad:#b8392c;--warn:#94690f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg)}
+main{max-width:720px;margin:0 auto;padding:16px}
+h1{font-size:18px;margin:0 0 8px}
+p{margin:8px 0}
+.mute{color:var(--mute)}
+.result{font-weight:600;font-size:16px;margin:8px 0}
+.result.match{color:var(--ok)}
+.result.mismatch,.result.foreign-publisher,.result.unknown-release{color:var(--bad)}
+.result.outdated{color:var(--warn)}
+.limit{border-top:1px solid var(--line);padding-top:8px;margin-top:12px;font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:12px;margin-top:8px}
+td,th{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top;word-break:break-all}
+code{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<main id="check" class="hidden" aria-live="polite">
+  <h1>Release check</h1>
+  <p id="check-state" class="result">Waiting for the page to send its files.</p>
+  <p id="check-release" class="mute"></p>
+  <p id="check-newest" class="mute"></p>
+  <table id="check-files" class="hidden"><thead><tr><th>file</th><th>expected</th><th>got</th></tr></thead><tbody></tbody></table>
+  <p id="check-limit" class="limit"></p>
+</main>
+<main id="home">
+  <h1>Bitcoin Arena - verify</h1>
+  <p id="home-trust"></p>
+  <p class="mute">Verify &amp; sign in opens here.</p>
+</main>
+<script type="module">
+// ---- constants: the publisher list format (§27A.10) and the built-in publisher of the first-run question ----
+const PUBLISHERS_FORMAT = 'arena-release-publishers/1';
+const PUBLISHER_DOMAIN = 'arena-release-publisher/1';
+const LIST_KEY = 'arena.verify.publishers';
+const NEWEST_KEY = 'arena.verify.newest';
+const MESSAGE_MOST = 64 * 1048576;
+const CHECKER_SENTENCE = 'This checked the code this page sent. It finds mistakes - an outdated or broken page, another publisher\'s build. It cannot detect an operator who wants to deceive you. To sign in, use Verify & sign in.';
+const TRUST_SENTENCE = 'You trust the place you got this page from, once. A content address (IPFS) or a local copy whose SHA-256 you checked trusts nobody.';
+// Bitcoin Arena's pinned 2-of-3 release key set (kanban #3920; release-publishers.js BITCOIN_ARENA - a test holds the two equal)
+const BUILT_IN = { name: 'Bitcoin Arena', genesis: { threshold: 2, keys: [
+  'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892',
+  '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',
+  '5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95'] } };
+
+// ---- bytes ----
+const enc = new TextEncoder();
+const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+const unhex = (s) => Uint8Array.from(String(s).match(/../g) || [], (x) => parseInt(x, 16));
+const sha256 = async (b) => hex(await crypto.subtle.digest('SHA-256', b));
+const fromB64 = (s) => { const t = atob(String(s)); const out = new Uint8Array(t.length); for (let i = 0; i < t.length; i++) out[i] = t.charCodeAt(i); return out; };
+const HEX64 = /^[0-9a-f]{64}$/;
+async function ed25519Ok(keyHex, sigB64, bytes) {
+  try {
+    const key = await crypto.subtle.importKey('raw', unhex(keyHex), { name: 'Ed25519' }, false, ['verify']);
+    return await crypto.subtle.verify({ name: 'Ed25519' }, key, fromB64(String(sigB64).trim()), bytes);
+  } catch { return false; }
+}
+/** A publisher's id: SHA-256 of its domain and its first key set, keys sorted (release-publishers.js publisherId). */
+async function publisherIdOf(genesis) {
+  const keys = [...genesis.keys].map((k) => String(k).toLowerCase()).sort();
+  return sha256(enc.encode(PUBLISHER_DOMAIN + JSON.stringify({ seq: 0, threshold: genesis.threshold, keys })));
+}
+
+// ---- the player's publisher list, kept at this page's origin ----
+function storedList() {
+  try { const j = JSON.parse(localStorage.getItem(LIST_KEY) || 'null'); return j && j.format === PUBLISHERS_FORMAT && Array.isArray(j.publishers) ? j : null; } catch { return null; }
+}
+/** The publishers checked against: the player's list, or - before the first-run question was answered - the built-in one. */
+async function publishers() {
+  const list = storedList();
+  const raw = list ? list.publishers : [{ name: BUILT_IN.name, genesis: BUILT_IN.genesis, keyset: { seq: 0, ...BUILT_IN.genesis } }];
+  const out = [];
+  for (const p of raw) {
+    const ks = p && (p.keyset || (p.genesis && { seq: 0, ...p.genesis }));
+    if (!ks || !Array.isArray(ks.keys) || !(ks.threshold >= 2) || !ks.keys.every((k) => HEX64.test(String(k).toLowerCase()))) continue;
+    if (!p.genesis || !Array.isArray(p.genesis.keys)) continue;
+    const id = await publisherIdOf(p.genesis);
+    if (p.id && p.id !== id) continue;   // an entry whose id is not its key set's hash is not taken
+    out.push({ id, name: String(p.name || 'Unnamed publisher').slice(0, 64), keys: ks.keys.map((k) => String(k).toLowerCase()), threshold: ks.threshold });
+  }
+  return { list: out, confirmed: !!list };
+}
+/** The publisher whose threshold of distinct keys signed `bytes` (SHA256SUMS.sigs lines "<key hex> <signature base64>"), or null. */
+async function signedBy(bytes, sigsText, list) {
+  const lines = String(sigsText || '').split('\n').map((l) => l.trim().split(/\s+/)).filter((p) => p.length === 2 && HEX64.test(p[0].toLowerCase()));
+  for (const p of list) {
+    const good = new Set();
+    for (const [k, s] of lines) { const key = k.toLowerCase(); if (p.keys.includes(key) && !good.has(key) && await ed25519Ok(key, s, bytes)) good.add(key); }
+    if (good.size >= p.threshold) return p;
+  }
+  return null;
+}
+/** One signature of a key of `p` over latest.json (the offer, §27A.10): its version, or null. */
+async function newestOffer(base, p) {
+  try {
+    const [j, s] = await Promise.all([get(`${base}/release/latest.json`), get(`${base}/release/latest.json.sig`)]);
+    if (!j || !s) return null;
+    const sig = new TextDecoder().decode(s).trim();
+    for (const k of p.keys) if (await ed25519Ok(k, sig, j)) { const v = JSON.parse(new TextDecoder().decode(j)).version; return typeof v === 'string' ? v : null; }
+  } catch { /* none */ }
+  return null;
+}
+/** Release versions compared part by part, numbers as numbers (2026.2.10 > 2026.2.9). */
+function versionCmp(a, b) {
+  const pa = String(a).split(/[.+-]/), pb = String(b).split(/[.+-]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? '', y = pb[i] ?? '';
+    const nx = /^\d+$/.test(x), ny = /^\d+$/.test(y);
+    if (nx && ny && Number(x) !== Number(y)) return Number(x) < Number(y) ? -1 : 1;
+    if (!(nx && ny) && x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+function sumsLine(sums, name) {
+  for (const l of new TextDecoder().decode(sums).split('\n')) { const m = /^([0-9a-f]{64}) [ *](.+)$/.exec(l.replace(/\r$/, '')); if (m && m[2] === name) return m[1]; }
+  return null;
+}
+function parseList(bytes) {
+  const lines = new TextDecoder().decode(bytes).split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  if (lines[0] !== 'arena-page-hashes/1' || !(lines[1] || '').startsWith('csp ')) throw new Error('not a PAGE-SHA256SUMS');
+  const first = (lines[2] || '').startsWith('csp-legacy ') ? 3 : 2;
+  const files = new Map();
+  for (const l of lines.slice(first)) { const m = /^([0-9a-f]{64}) {2}(\d+) {2}(.+)$/.exec(l); if (!m) throw new Error('not a PAGE-SHA256SUMS line'); files.set(m[3], { sha256: m[1], size: Number(m[2]) }); }
+  return files;
+}
+function parsePointer(bytes) {
+  const lines = new TextDecoder().decode(bytes).split('\n');
+  if (lines[0] !== 'arena-page-pointer/1') return null;
+  const get1 = (k) => { const l = lines.find((x) => x.startsWith(`${k} `)); return l ? l.slice(k.length + 1) : null; };
+  return { publisher: get1('publisher'), version: get1('version'), bundle: get1('bundle') };
+}
+async function get(url) {
+  try {
+    const r = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' });
+    return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+  } catch { return null; }
+}
+/** The node's address as an https origin (a wss:// endpoint names the same host); anything else is refused. */
+function nodeBase(node) {
+  const u = new URL(String(node).replace(/^wss:/i, 'https:'));
+  if (u.protocol !== 'https:' || u.username || u.password) throw new Error('a node is checked at its https address');
+  return u.origin + u.pathname.replace(/\/+$/, '');
+}
+
+// ---- (A) the checker ----
+/** The check of one message (§24C.3 (A)). -> the answer, { t: "arena-check-result/1", ... }. */
+async function check(msg) {
+  const answer = (result, extra = {}) => ({ t: 'arena-check-result/1', result, release: null, newest: null, files: [], ...extra });
+  let base; try { base = nodeBase(msg.node); } catch (e) { return answer('unknown-release', { why: e.message }); }
+  const sent = Array.isArray(msg.files) ? msg.files : [];
+  const [sums, sigs, hashes] = await Promise.all([get(`${base}/release/sums`), get(`${base}/release/sums.sigs`), get(`${base}/release/page-hashes`)]);
+  const files = [];
+  for (const f of sent) files.push({ path: String(f.path), got: await sha256(fromB64(f.bytes)), expected: null });
+  if (!sums || !sigs || !hashes) return answer('unknown-release', { files, why: 'the node serves no signed release for its page' });
+  const { list } = await publishers();
+  const p = await signedBy(sums, new TextDecoder().decode(sigs), list);
+  const bundle = await sha256(hashes);
+  let listed; try { listed = parseList(hashes); } catch { return answer('unknown-release', { files, why: 'the node\'s page hashes are not a list' }); }
+  for (const f of files) { const l = listed.get(f.path); f.expected = l ? l.sha256 : null; }
+  if (!p) return answer('foreign-publisher', { files, why: 'no publisher in your list signed this release' });
+  if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return answer('unknown-release', { files, why: 'the page hashes are not a line of the signed sums' });
+  // the release's version: its signed pointer when the node holds one, else the node's own word
+  let version = msg.running && typeof msg.running.version === 'string' ? msg.running.version : null;
+  const ptr = await get(`${base}/release/pointer?publisher=${p.id}`);
+  if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
+  const release = { version, publisher: p.id, name: p.name };
+  if (msg.running && msg.running.bundle && msg.running.bundle !== bundle) return answer('mismatch', { release, files, why: 'the page names another bundle than the node serves' });
+  if (!files.length || files.some((f) => f.expected !== f.got)) return answer('mismatch', { release, files: files.filter((f) => f.expected !== f.got), why: files.length ? 'a file differs from its line in the signed list' : 'no file was sent' });
+  // the newest release of that publisher this page has seen (its signed offer at the node, and what it kept before)
+  let newest = await newestOffer(base, p);
+  let kept = {}; try { kept = JSON.parse(localStorage.getItem(NEWEST_KEY) || '{}') || {}; } catch { kept = {}; }
+  if (kept[p.id] && (!newest || versionCmp(kept[p.id], newest) > 0)) newest = kept[p.id];
+  if (newest) { kept[p.id] = newest; try { localStorage.setItem(NEWEST_KEY, JSON.stringify(kept)); } catch { /* private window */ } }
+  if (version && newest && versionCmp(version, newest) < 0) return answer('outdated', { release, newest, files: [] });
+  return answer('match', { release, newest: newest || version, files: [] });
+}
+const RESULT_LINE = {
+  match: (a) => `Matches release ${a.release.version || '(version not named)'} of ${a.release.name}.`,
+  outdated: (a) => `Outdated: release ${a.release.version} of ${a.release.name}; ${a.newest} is newer.`,
+  'unknown-release': () => 'Unknown release: the node serves no signed release this page\'s files belong to.',
+  'foreign-publisher': () => 'Another publisher\'s build: no publisher in your list signed this release.',
+  mismatch: (a) => `Mismatch: ${a.files.length} file(s) differ from the signed list${a.release ? ` of release ${a.release.version || ''} of ${a.release.name}` : ''}.`,
+};
+function show(a) {
+  const st = document.getElementById('check-state');
+  st.textContent = RESULT_LINE[a.result](a);
+  st.className = `result ${a.result}`;
+  document.getElementById('check-release').textContent = a.release ? `Publisher ${a.release.name} (${a.release.publisher.slice(0, 16)})` : '';
+  document.getElementById('check-newest').textContent = a.newest ? `Newest release seen: ${a.newest}` : '';
+  const t = document.getElementById('check-files'), body = t.tBodies[0];
+  body.replaceChildren(...a.files.map((f) => { const tr = document.createElement('tr'); for (const v of [f.path, f.expected || '(not listed)', f.got]) { const td = document.createElement('td'); const c = document.createElement('code'); c.textContent = v; td.append(c); tr.append(td); } return tr; }));
+  t.className = a.files.length ? '' : 'hidden';
+}
+function startChecker() {
+  document.getElementById('home').className = 'hidden';
+  document.getElementById('check').className = '';
+  // the sentence, always, and no claim beyond it
+  document.getElementById('check-limit').textContent = CHECKER_SENTENCE;
+  let busy = false, answered = false;
+  addEventListener('message', async (ev) => {
+    if (ev.source !== parent || parent === window || busy) return;
+    const m = ev.data;
+    if (!m || typeof m !== 'object' || m.t !== 'arena-check/1' || typeof m.node !== 'string' || !Array.isArray(m.files)) return;
+    const size = m.files.reduce((s, f) => s + (typeof f.bytes === 'string' ? f.bytes.length * 3 / 4 : Infinity) + String(f.path || '').length, 0);
+    busy = true;
+    let a;
+    try { a = size > MESSAGE_MOST ? { t: 'arena-check-result/1', result: 'mismatch', release: null, newest: null, files: [], why: 'over 64 MiB sent' } : await check(m); }
+    catch (e) { a = { t: 'arena-check-result/1', result: 'unknown-release', release: null, newest: null, files: [], why: String(e && e.message || e) }; }
+    busy = false; answered = true;
+    show(a);
+    ev.source.postMessage(a, ev.origin === 'null' ? '*' : ev.origin);
+  });
+  // said at load and again every half second until a message came (a page that listens late still hears it), at most 40 times
+  let told = 0;
+  const tell = () => { if (parent === window || busy || answered || told++ >= 40) return; parent.postMessage({ t: 'arena-check-ready/1' }, '*'); setTimeout(tell, 500); };
+  tell();
+}
+
+// ---- start ----
+document.getElementById('home-trust').textContent = TRUST_SENTENCE;
+if (location.hash === '#check') startChecker();
+</script>
+</body>
+</html>
