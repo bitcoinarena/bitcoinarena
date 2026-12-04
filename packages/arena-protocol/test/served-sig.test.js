@@ -43,7 +43,9 @@ test('#3975 served-sig: it stands for its answer only - another kind, subject, b
   const later = h.replace(` ${TIME} `, ` ${TIME + 1} `);
   assert.equal(servedStands(later, { ...play, verify }).ok, false, 'the time is signed');
   for (const bad of ['', 'v2 ' + h.slice(3), h.toUpperCase(), h + ' ', `v1 ${hex(NODE)} 01 ${'0'.repeat(128)}`]) assert.equal(parseServedHeader(bad), null, bad);
-  assert.throws(() => servedDigest({ ...play, kind: 3 }));
+  assert.throws(() => servedDigest({ ...play, kind: 4 }));
+  // kanban #3997: kind 3 is an /app/<bundle>/<path> answer (spec §24C.2), never read as a /play answer of the same 32 bytes
+  assert.notDeepEqual(servedDigest({ ...play, kind: 3 }), servedDigest(play));
   assert.throws(() => servedDigest({ ...play, time: -1 }));
   assert.throws(() => servedDigest({ ...play, subject: new Uint8Array(31) }));
 });
