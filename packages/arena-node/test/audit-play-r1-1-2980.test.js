@@ -86,9 +86,12 @@ test('a last mark sent to one seat only does not keep the other seat from signin
     await say(w.a.port, P.m2);
     await wait(300);
     for (const d of [w.a, w.b]) assert.equal(await say(d.port, `close ${toHex(w.rid)}`), 'closed');
-    // wait for both seats to sign, then run the windows forward as close-retry.test.js does
-    const signed = () => [w.a, w.b].every((d) => look(w, d, P.eid).signers >= 1);
-    for (let t = Date.now(); Date.now() - t < 20000; await wait(200)) if (signed()) break;
+    // wait for both seats to sign and to hold each other's result and transcript posting (kanban #3919: on a loaded machine the clock was run
+    // past the result window while one seat had not pulled the other's yet - both then read VOID, no quorum in time), then run the windows
+    // forward as close-retry.test.js does
+    const posted = (d) => { try { return d.round.postings(w.rid, P.eid).length; } catch { return 2; } };
+    const signed = () => [w.a, w.b].every((d) => look(w, d, P.eid).signers >= 2 && posted(d) >= 2);
+    for (let t = Date.now(); Date.now() - t < 60000; await wait(200)) if (signed()) break;
     skipTo(Number(roundEndMs(w.c)) + 605000 + 100);
     for (let t = Date.now(); Date.now() - t < 15000; await wait(200))
       if ([w.a, w.b].every((d) => look(w, d, P.eid).finality === 'FINAL')) break;
