@@ -371,7 +371,7 @@ async function placeOrder(c, rid, rung, orderIndex, signers, closeMs, marginMs =
   const io0 = { ...io };
   // SUBMITTED BEFORE THE GUARDIANS AGREE (kanban #601, 2026-10-23 "Sofort eingereicht"): the locks sent, the entry handed to the seats
   // while the federation accepts them, the locks to the seats once it did
-  const locks = await lockEntry({ lc: w, c: oc, split, stakePoint: point, player, claimPk: att.claimPk, gate, rand, expiry: Number(c.stakeExpiryBlocks), submitOnly: true });
+  const locks = await lockEntry({ lc: w, c: oc, rid, split, stakePoint: point, player, claimPk: att.claimPk, gate, rand, expiry: Number(c.stakeExpiryBlocks), submitOnly: true });   // rid: kanban #3898
   const lockMs = Date.now() - tLock;
   steps.lockPuts = io.puts - io0.puts; steps.lockWrites = io.writes - io0.writes; steps.lockWriteMs = io.writeMs - io0.writeMs;
   if (env.DEBUG) say({ step: 'locks', gate: gate.pays, gateWhy: gate.why, fee: !!locks.fee, feeLock: locks.entryFields.feeLockOutpoint && toHex(locks.entryFields.feeLockOutpoint.txid).slice(0, 12), feeMsat: split.feeMsat, netMsat: split.netMsat });
