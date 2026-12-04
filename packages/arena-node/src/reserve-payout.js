@@ -136,7 +136,8 @@ export const recordDigestOf = (rec) => taggedHash('ARENA/v1/ReservePayoutRecord'
 export const TAKEOVER_BLOCKS = 2;
 export const RESERVE_PAYOUT_SQL = `CREATE TABLE IF NOT EXISTS reserve_payouts (proposal TEXT PRIMARY KEY, plan_id TEXT, federation TEXT, state TEXT NOT NULL,
     plan TEXT, txid TEXT, preimage TEXT, refund_txid TEXT, why TEXT, updated_ms INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS reserve_payout_inputs (outpoint TEXT PRIMARY KEY, proposal TEXT NOT NULL)`;
+  CREATE TABLE IF NOT EXISTS reserve_payout_inputs (outpoint TEXT PRIMARY KEY, proposal TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS reserve_payout_signed (plan_id TEXT PRIMARY KEY, proposal TEXT NOT NULL, federation TEXT NOT NULL, attempt INTEGER NOT NULL, refunds TEXT NOT NULL)`;
 
 const refuse = (why, status = 422) => ({ ok: false, status, why });
 const utf8 = (s) => new TextEncoder().encode(s);
@@ -487,6 +488,19 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     const had = rowOf(plan.proposal);
     if (had && had.plan_id !== pid && !late && !laterAttempt(had, plan)) return refuse(`a payout of that proposal is already ${had.state} here (plan ${String(had.plan_id || '-').slice(0, 16)}): no second plan`, 409);
     if (attemptOf(plan) < 0 || plan.nonce !== toHex(nonceOf(plan.proposal, attemptOf(plan)))) return refuse('the plan carries another nonce than the proposal\'s for its attempt');
+    // A LATER ATTEMPT SPENDS THE INPUTS OF EVERY EARLIER ATTEMPT THIS SEAT SIGNED (kanban #4334, audit #4138): an attempt expires here while its
+    // coordinator may still hold its threshold-signed transaction. A next attempt from other outputs let that withheld transaction land beside
+    // it - one proposal funded twice. A seat that gave its share of an earlier attempt's transaction signs a later one only if it spends every
+    // input of that attempt, in the same federation: the two transactions conflict and at most one lands. Any two thresholds share a signer.
+    if (!isMove) {
+      for (const prev of signedAttemptsOf(plan.proposal)) {
+        if (prev.attempt >= attemptOf(plan) || prev.planId === pid) continue;
+        if (prev.federation !== plan.federation) return refuse(`this seat signed attempt ${prev.attempt}'s transaction in another federation: a later attempt pays from that one`, 409);
+        const ins = new Set((plan.refunds || []).map((x) => x.outpoint));
+        const left = prev.refunds.filter((x) => !ins.has(x.outpoint));
+        if (left.length) return refuse(`this seat signed attempt ${prev.attempt}'s transaction, which may still land: a later attempt spends its inputs too (${left[0].outpoint.slice(0, 16)}… is missing)`, 409);
+      }
+    }
     const own = new Map(unspent(plan.federation, null, true).map((r) => [r.outpoint, r]));   // rows whose round this seat cannot read too (kanban #1409)
     const seen = new Set();
     for (const x of plan.refunds || []) {
@@ -767,6 +781,9 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (!a.ok) return a;
     return shareHere({ planId, kind, commitments }, a.from);
   }
+  // kanban #4334: the plans whose transaction ('tx') this seat gave a share of - kept for good, read by planStands for every later attempt
+  const signedAttemptsOf = (pid) => db.prepare('SELECT plan_id, federation, attempt, refunds FROM reserve_payout_signed WHERE proposal = ?').all(String(pid))
+    .map((x) => ({ planId: x.plan_id, federation: x.federation, attempt: Number(x.attempt), refunds: JSON.parse(x.refunds) }));
   async function shareHere({ planId, kind, commitments }, asker) {
     const kept = pairs.get(pairKey(planId, kind, asker)) || [];
     if (!kept.length) return refuse(`this seat committed to no ${kind} of that plan`);
@@ -782,6 +799,11 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (commitments.length < g.needed) return refuse(`${commitments.length} commitments, and the reserve key signs at ${g.needed}`);
     const list = commitments.map((c) => `${c.id}:${toHex(c.hiding)}:${toHex(c.binding)}`).join('|');
     if (pair.list && pair.list !== list) return refuse('this seat signed that message over another list');
+    if (pair.share === null && kind === 'tx') {
+      const p = JSON.parse(r.plan);
+      if (p.kind !== 'move' && p.kind !== 'leaderboard') db.prepare('INSERT OR IGNORE INTO reserve_payout_signed (plan_id, proposal, federation, attempt, refunds) VALUES (?, ?, ?, ?, ?)')
+        .run(String(planId), String(p.proposal), String(r.federation), attemptOf(p), JSON.stringify((p.refunds || []).map((x) => ({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) }))));
+    }
     if (pair.share === null) { pair.share = signShare340({ id: g.signer.id, share: g.signer.share, groupPublicKey: g.key, nonces: { hiding: pair.hiding, binding: pair.binding }, message: pair.message, commitments, curve }); pair.list = list; }
     return { ok: true, share: pair.share };
   }
@@ -1188,7 +1210,12 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
         const invoiceMsat = BigInt(v.amountSats) * 1000n;
         const contractMsat = contractForInvoice(invoiceMsat, gw.sendFeeDefault);
         const inputs = [];
-        for (const x of unspent(payer)) { inputs.push({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) }); if (payoutAmounts({ inputs, contractMsat, fees }).covers) break; }
+        // kanban #4334: the inputs of every earlier attempt this seat signed first, so the signed transactions conflict (planStands)
+        for (const prev of signedAttemptsOf(v.id)) if (prev.federation === payer) for (const x of prev.refunds) if (!inputs.some((y) => y.outpoint === x.outpoint)) inputs.push({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) });
+        if (!payoutAmounts({ inputs, contractMsat, fees }).covers) for (const x of unspent(payer)) {
+          if (inputs.some((y) => y.outpoint === x.outpoint)) continue;
+          inputs.push({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) }); if (payoutAmounts({ inputs, contractMsat, fees }).covers) break;
+        }
         const inv = await invoiceFor(v.lnurl, invoiceMsat);
         if (!inv.ok) { log(`[payout] ${v.id.slice(0, 16)}: no invoice yet - ${inv.why}`); out.push({ id: v.id, ok: false, why: inv.why }); continue; }   // asked again next pass
         plan = { proposal: v.id, federation: payer, reserveKey: toHex(g.key), lnurl: v.lnurl, amountSats: String(v.amountSats), invoiceMsat: String(invoiceMsat),
