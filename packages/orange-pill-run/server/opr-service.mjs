@@ -7,7 +7,7 @@
 //       stepWorld, botInput too the bot likelihood also measures the reactions to hazards on the replayed world, kanban #3274)
 //   fetchCandles(day) -> 48 candles of that UTC day                                  (src/candles.mjs)
 //   checkLevel(candles, roundId, { version }) -> { ok, seed, tries, hash }                  (src/level-check.mjs)
-//   invoices { create, lookup }                                                      (opr-invoices.mjs: one testnet4 lnd)
+//   invoices { create, lookup, cancel? }                                             (opr-invoices.mjs: one testnet4 lnd; cancel #4060)
 //   chain { post(payloadHex) -> txid, status(txid) -> { confirmations, height } }    (opr-chain.mjs; null: no post, a round opens on its level)
 //   xLookup(handle) -> { userId, username, why }: whether an X account of that name exists (arena-node/src/bounty-verify.js xByName; userId null:
 //       none, or not read). The game's own X links (kanban #3331) are kept here, per game key, in x_links - never in the bug bounty's book
@@ -502,7 +502,13 @@ export function createOpr(o = {}) {
           if (next === 'scored' && r.state === 'listed') refreshLists(r.id);
         }
       } else if (t > payBy + 5000 && a.state !== 'rejected') {   // the invoice expired at payBy: not paid (or not in full, or too late) for good
-        q("UPDATE attempts SET state = 'unpaid', why = 'entry not paid - this run does not count' WHERE id = ? AND state = ? AND paid_ms IS NULL").run(a.id, a.state);
+        const marked = q("UPDATE attempts SET state = 'unpaid', why = 'entry not paid - this run does not count' WHERE id = ? AND state = ? AND paid_ms IS NULL").run(a.id, a.state).changes;
+        // kanban #4060: lnd's invoice should have expired with payBy; one still open (made late, or an lnd clock behind ours) is cancelled, so a
+        // payment the run no longer counts is never taken
+        if (marked && l.state === 'OPEN' && invoices.cancel) {
+          try { await invoices.cancel(a.paid_hash); log(`attempt ${a.id.slice(0, 8)} of ${a.round}: entry invoice still open after its time - cancelled`); }
+          catch (e) { log(`invoice ${String(a.paid_hash).slice(0, 12)} not cancelled: ${e.message}`); }
+        }
       }
       return q('SELECT * FROM attempts WHERE id = ?').get(a.id);
     }
