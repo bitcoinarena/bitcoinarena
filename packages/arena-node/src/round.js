@@ -2984,6 +2984,19 @@ export class Round {
     return row ? { k: Number(row.k), text: Buffer.from(row.bytes).toString('utf8'), atMs: Number(row.at_ms) } : null;
   }
 
+  /**
+   * This node's attempt messages (proposal, sign, abandon, seen) of an epoch from attempt `kMin` on: [{ kind, k, text, atMs }], by k
+   * (kanban #4083: GET /dkg-attempts serves the last few attempts, never the epoch's whole history).
+   */
+  dkgAttemptsFrom(epochIdBytes, kMin) {
+    const st = this.db.prepare('SELECT kind, k, bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? AND kind = ? AND k >= ? ORDER BY k');
+    const out = [];
+    for (const kind of ['proposal', 'seen', 'sign', 'abandon'])
+      for (const r of st.all(Buffer.from(epochIdBytes), kind, Math.max(0, Math.floor(kMin))))
+        out.push({ kind: r.kind, k: Number(r.k), text: Buffer.from(r.bytes).toString('utf8'), atMs: Number(r.at_ms) });
+    return out.sort((a, b) => a.k - b.k);
+  }
+
   /** Every attempt message this node keeps for an epoch: [{ kind, k, text, atMs }], by k. */
   dkgAttempts(epochIdBytes) {
     return this.db.prepare('SELECT kind, k, bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? ORDER BY k, kind').all(Buffer.from(epochIdBytes))

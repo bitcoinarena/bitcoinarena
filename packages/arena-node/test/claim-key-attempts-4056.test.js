@@ -237,7 +237,7 @@ test('the live case: four signed all 7, three never could - three ABANDON(0), at
   const s0 = decodeAttemptMessage(c.rows(R[2]).find((x) => x.kind === 'sign' && x.k === 0).text);
   const s1 = decodeAttemptMessage(c.rows(R[2]).find((x) => x.kind === 'sign' && x.k === 1).text);
   const said = attemptEquivocation(s0, s1, { S, t: 5, verify, proposal: p1 });
-  assert.equal(said.ok, false); assert.match(said.why, /proves attempt 0 dead/);
+  assert.equal(said.ok, false); assert.match(said.why, /no equivocation proof/);   // kanban #4083: two attempts signed prove nothing
   console.log(`  FACTS: attempt 0 4 of 5 signed (ranks 0,2,3,6), ABANDON(0) by ranks 1,4,5; attempt 1 Q ${p1.q.length}, holders ${h.length}`);
 });
 
@@ -330,7 +330,7 @@ test('four signed + one dead + two abandoned: attempt 0 can never be left; VOID 
   assert.equal(said.ok, false); assert.match(said.why, /4 of 7 signer nodes attest/);
 });
 
-test('equivocation proofs: SIGN after ABANDON of one attempt, two proposals of one attempt, two attempts without the ABANDONs', () => {
+test('equivocation proofs: SIGN after ABANDON of one attempt, two proposals of one attempt; two attempts signed are none (kanban #4083)', () => {
   const S = Array.from({ length: 7 }, () => rand(32));
   const sks = Array.from({ length: 7 }, () => rand(32));
   const pks = sks.map((sk) => schnorr.getPublicKey(sk));
@@ -354,9 +354,10 @@ test('equivocation proofs: SIGN after ABANDON of one attempt, two proposals of o
   const s1bare = makeSign({ epochId, k: 1, signer: pks[me], proposal: p1bare.digest }, signer(me));
   const a0 = makeAbandon({ epochId, k: 0, signer: pks[me] }, signer(me));
   const ctx = { S: Ssorted, t: 5, verify };
-  // two attempts signed without the ABANDONs that prove the first dead: the proof
+  // two attempts signed: no proof either way (kanban #4083, ruling #4083 comment 12582: a seat moves on holding three ABANDONs of its own
+  // last attempt, which no proposal carries)
   const bad = attemptEquivocation(s0, s1bare, { ...ctx, proposal: p1bare });
-  assert.equal(bad.ok, true, bad.why); assert.match(bad.how, /without the proof/);
+  assert.equal(bad.ok, false); assert.match(bad.why, /no equivocation proof/);
   // with them: none
   assert.equal(attemptEquivocation(s0, s1, { ...ctx, proposal: p1 }).ok, false);
   // without the proposal nothing is proven (and two claim keys alone prove nothing - ruling 6)
