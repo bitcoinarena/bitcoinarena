@@ -589,8 +589,13 @@ export function createOpr(o = {}) {
       }
       q("UPDATE attempts SET state = 'rejected', why = ?, submitted_ms = ?, log = ?, client = ?, flags = ?, log_net = ?, log_bytes = ? WHERE id = ? AND state = ?")
         .run(why, t, text, clientText(body.client), JSON.stringify(extra.flags || {}), text != null ? net : null, text != null ? text.length : null, a.id, from);
-      if (extra.keepLog) {   // its features and near group now, as a scored run's (kanban #3282: none of it is left for the list time)
-        try { q('UPDATE attempts SET bot_feat = ? WHERE id = ? AND bot_feat IS NULL').run(JSON.stringify(runFeatures(sim, levelOf(r), body.log)), a.id); } catch { /* none */ }
+      // its features and near group now, as a scored run's (kanban #3282: none of it is left for the list time).
+      // A REFUSED RUN GETS ITS PRESS FEATURES ONLY (kanban #3954, audit opr a9-2-1): runFeatures with the level replays the whole level with the
+      // bot look-ahead on every step (~40 ms), and every refusal paid it - an instant 20-byte wrong-version log too, so one IPv6 /48's fresh keys
+      // held the service's one thread. A refused run never counts on the board, so it is scored from its presses alone (no level, no replay);
+      // a scored run keeps its full features as before
+      if (extra.keepLog) {
+        try { q('UPDATE attempts SET bot_feat = ? WHERE id = ? AND bot_feat IS NULL').run(JSON.stringify(runFeatures(null, null, body.log)), a.id); } catch { /* none */ }
         placeNear(a.id);
       }
       log(`attempt ${a.id.slice(0, 8)} of ${a.round} refused: ${why}`);
@@ -600,11 +605,20 @@ export function createOpr(o = {}) {
     const bad = logRefusal(body.log, { maxSteps: cfg.maxSteps, most: cfg.logPressesMost });
     if (bad) return reject(`malformed log: ${bad}`);
     if (body.log.v !== r.game_version) return reject(`wrong game version: the round plays ${r.game_version}`, { keepLog: true });
+    // A TOO-FAST RUN IS NOT REPLAYED TO ITS END (kanban #3954, ruling 2026-11-29): a run is too fast when its game time is longer than the
+    // time since its attempt started plus the slack, i.e. when it lasts fastCap steps or more. The replay stops there: a run that reaches
+    // fastCap is too fast whatever follows (the full replay's verdict), and a run that ends before it was replayed whole. A submit sent at once
+    // after POST /attempt cost a full replay (up to 10,800 steps, ~13 ms for a long log) and now costs about 60 steps; a refused run never
+    // costs more than an honest run of the same wall time. The refusal then names a lower bound of the game time, not its exact length
+    const fastCap = Math.floor(((t - a.started_ms + cfg.fastSlackMs) * 60) / 1000) + 1;
     let res;
-    try { res = sim.runLog(levelOf(r), body.log, { maxSteps: cfg.maxSteps }); } catch (e) { return reject(`the log does not replay (${String(e.message).slice(0, 80)})`, { keepLog: true }); }
+    try { res = sim.runLog(levelOf(r), body.log, { maxSteps: Math.min(cfg.maxSteps, Math.max(1, fastCap)) }); } catch (e) { return reject(`the log does not replay (${String(e.message).slice(0, 80)})`, { keepLog: true }); }
     if (!res || !Number.isSafeInteger(res.steps) || !Number.isFinite(res.total)) return reject('the log does not replay', { keepLog: true });
     const gameMs = (res.steps * 1000) / 60;
-    if (t - a.started_ms + cfg.fastSlackMs < gameMs) return reject(`submitted faster than the run's game time (${Math.round(gameMs / 1000)} s)`, { flags: { tooFast: true }, keepLog: true });
+    if (t - a.started_ms + cfg.fastSlackMs < gameMs) {
+      const length = res.steps >= fastCap ? `more than ${Math.floor((t - a.started_ms + cfg.fastSlackMs) / 1000)} s` : `${Math.round(gameMs / 1000)} s`;
+      return reject(`submitted faster than the run's game time (${length})`, { flags: { tooFast: true }, keepLog: true });
+    }
     const score = { total: res.total, parts: res.parts, clean: !!res.clean, finished: !!res.finished, steps: res.steps, deaths: res.deaths, timeS: res.timeS };
     // #3613 (feedback #449): the duplicate check and the bot signals read only what the replay used - presses that start before the run's end
     // (res.steps), each released at the end at most. A copied log with presses appended after the end, or its last release moved past it,
