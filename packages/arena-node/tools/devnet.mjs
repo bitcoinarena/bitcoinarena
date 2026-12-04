@@ -1064,7 +1064,9 @@ async function restartCmd() {
   const invite = readFileSync(path('invite-code'), 'utf8').trim();
   const apps = [join(NODE_PKG, '..', 'nextblock', 'plugin', 'nextblock.js'), ...JSON.parse(readFileSync(path('games.json'), 'utf8'))];
   const stopped = await stopPart(`node-${n}`);
-  startNode(n - 1, { invite, apps, extra: env.ARENA_RELEASE_VERSION ? { ARENA_RELEASE_VERSION: env.ARENA_RELEASE_VERSION } : {} });
+  // DEVNET_PUBLIC_<n> (kanban #3997): the node restarted with another public address - e.g. a proxy in front of it - which it announces
+  const pub = env[`DEVNET_PUBLIC_${n}`] ? { [`ARENA_WSS_${PLAN.nodes[n - 1]}`]: env[`DEVNET_PUBLIC_${n}`] } : {};
+  startNode(n - 1, { invite, apps, extra: { ...(env.ARENA_RELEASE_VERSION ? { ARENA_RELEASE_VERSION: env.ARENA_RELEASE_VERSION } : {}), ...pub } });
   for (let i = 0; ; i++) {
     try { if ((await fetch(`${nodeUrl(n - 1)}/identity`, { signal: AbortSignal.timeout(3000) })).ok) break; } catch { /* not yet */ }
     if (!running(`node-${n}`)) throw new Error(`node ${n} exited: see logs/node-${n}.log`);
