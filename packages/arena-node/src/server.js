@@ -4787,7 +4787,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   function claimKeyTiming(contract, begunAtMs) {
     let sc = null;
     try {
-      let w = null; try { const m = marketWindowFor(contract); w = m && m.window ? m.window : null; } catch { w = null; }
+      // kanban #4411: marketWindowFor answers the window itself (or null) - `.window` of it was always undefined, so a market's seating
+      // close was its start - 120 s, not its window's start - 120 s: live, a fresh committee's key formed 90 s before the market closed
+      let w = null; try { w = marketWindowFor(contract) || null; } catch { w = null; }
       sc = Number(seatingCloseMs(contract, w));
     } catch { /* no seating close: the deadline counts from the first run */ }
     return attemptTimingOf({ seatingCloseMs: sc, entryCloseMs: Number(contract.entryCloseMs), begunAtMs });
