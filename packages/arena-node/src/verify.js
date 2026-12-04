@@ -1628,14 +1628,13 @@ export class Verifier {
           if (!x || !/^[0-9a-f]{64}$/.test(String(x.mark)) || !/^[0-9a-f]{64}$/.test(String(x.block))) continue;
           const have = held.get(x.mark);
           if (have === undefined || have >= EVIDENCE_RECORDS_PER_MARK) continue;
-          held.set(x.mark, have + 1);
-          // A PEER'S WORD NEVER BACKDATES A MARK THIS SEAT RECORDED ITSELF (WINDOW-10-SPEC, kanban #3678, #1559): its seenMs is unsigned;
-          // a mark this seat holds its own record of keeps no time earlier than that record; a mark it never held itself (a pulled
-          // pair, M3.3-34 path 2, ruled) keeps the time the peer made it. Never a time after this seat's clock.
-          let at = Number.isSafeInteger(x.seenMs) && x.seenMs >= 0 ? Math.min(x.seenMs, this.round.now()) : undefined;
-          const ownAt = this.round.ownEvidenceAt(entryId, Uint8Array.from(Buffer.from(x.mark, 'hex')));
-          if (ownAt !== null) at = Math.max(at ?? ownAt, ownAt);
-          this.round.noteEvidenceBlock(roundIdBytes, entryId, Uint8Array.from(Buffer.from(x.mark, 'hex')), Uint8Array.from(Buffer.from(x.block, 'hex')), at);
+          // A PULLED RECORD IS THE PEER'S, KEPT AS ITS OWN ROW AND BOUNDED PER PEER (kanban #1883, #1914, #1489; 1.9's form, kanban #3919):
+          // round.notePulledEvidenceBlock keeps it under pulled_from with that peer's share only, never earlier than this seat's own record
+          // of the mark (#3678 there). 2.0 wrote it through noteEvidenceBlock as this seat's OWN record (pulled_from NULL): a peer's time
+          // then stood as this seat's own, and a seat whose own copy came after the end block (a forward) read the peer's on-time Void as
+          // not counted or counted by the order of a pull and a forward - first-mark-late's late proof, A wrote no record in 1 of 4 runs
+          if (this.round.notePulledEvidenceBlock(entryId, Uint8Array.from(Buffer.from(x.mark, 'hex')), Uint8Array.from(Buffer.from(x.block, 'hex')),
+            Number.isSafeInteger(x.seenMs) ? x.seenMs : undefined, peer)) held.set(x.mark, have + 1);
         }
       } catch { /* a signer node that cannot answer shows nothing */ }
     }
