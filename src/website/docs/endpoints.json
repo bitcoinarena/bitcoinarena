@@ -8415,7 +8415,7 @@
   "params": "query epoch (hex 32)",
   "auth": "none",
   "returns": "200 JSON this signer node's attempt messages; 400; 409",
-  "purpose": "This signer node's messages of the claim key's numbered attempts (kanban #4056, ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names - each signed or named by id, so a peer checks them itself.",
+  "purpose": "This signer node's messages of the claim key's numbered attempts (kanban #4056, ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names - each signed or named by id, so a peer checks them itself. The attempts count from the committee's first seating close, kept on disk, and stop 30 s before the round's entry close, at attempt 1,024 at the most (kanban #4082).",
   "audience": "node-to-node",
   "summary": "Claim-key attempt messages",
   "query": [
@@ -8455,7 +8455,7 @@
   "params": "query epoch (hex 32); body a signed proposal with its signatures",
   "auth": "signature (each message is signed by its signer node)",
   "returns": "200 JSON this node's answer; 400; 409",
-  "purpose": "A pushed claim-key attempt proposal (kanban #4056): the node checks it (exactly its ABANDON proof, its signatures) and answers with its own SIGN or refusal.",
+  "purpose": "A pushed claim-key attempt proposal (kanban #4056): the node checks it (exactly its ABANDON proof, its signatures) and answers with its own SIGN or refusal. A proposal carries the ABANDONs of every earlier attempt, so none is made past attempt 1,024 (kanban #4082).",
   "audience": "node-to-node",
   "summary": "Push a claim-key attempt proposal",
   "query": [
