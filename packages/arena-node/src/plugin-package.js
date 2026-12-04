@@ -23,6 +23,12 @@ import { checkPackage, packageWindow, TREE_ENTRY } from './plugin-check.js';
 import { trialRun, TRIAL_MS } from './plugin-trial.js';
 /** THE FIRST LOAD OF EACH OF AN ADOPTED PACKAGE'S CORES (kanban #2058, #2078): no longer than the trial that passed it. */
 export const REGISTER_MS = TRIAL_MS;
+// ONE TRIAL BUDGET PER PACKAGE, NOT PER CORE (kanban #4129, audit #1489 r80-hosting-1, bypass of #2824): MAX_PACKAGE_CORES (32) assumed tiny cores,
+// but each core had its own TRIAL_MS - 32 cores each spinning ~0.8 s at load passed one by one, and the adoption (trial, registration load, hosted
+// load, all on the seat's thread) held it ~56 s, hourly per hosted family. Every core's trial now shares one deadline, PACKAGE_TRIAL_MS from the
+// first; a package whose cores do not all pass by then is refused for now (`retry`: not kept as the version's verdict - a seat under load may
+// have been slow - so the next sweep tries it again, each try bounded by this budget). A core refused with its own whole TRIAL_MS is the verdict, as before.
+export const PACKAGE_TRIAL_MS = 3 * TRIAL_MS;
 /** The file an installed core is kept in - and the name its module has in the trial too (kanban #2058, #2078). */
 const coreFileOf = (hash) => `core-${hash}.mjs`;
 /** The directory a tree core is kept in (kanban #3085). */
@@ -124,13 +130,18 @@ export function verifyPackage(pkg, { verify, want = null, parentOf, trialedAt = 
     for (const c of pkg.cores) r.checks.push({ check: `core ${c.hash.slice(0, 12)}… runs in the sandbox`, ok: true, detail: 'its trial passed at an earlier start of this seat, under the same trial' });
     return { ...r, trialKept: true };
   }
+  const until = Date.now() + PACKAGE_TRIAL_MS;   // kanban #4129: one deadline for every core of the package
   for (const c of pkg.cores) {
+    const left = until - Date.now();
+    const outOfBudget = { ...r, ok: false, trial: false, retry: true, why: `the trial run refuses it for now: its ${pkg.cores.length} cores did not all pass within ${PACKAGE_TRIAL_MS} ms together (kanban #4129)` };
+    if (left <= 0) return outOfBudget;
     // kanban #3085: a tree core runs from its entry with all its files
     const core = Array.isArray(c.files) ? { files: new Map(c.files.map((f) => [f.path, Buffer.from(f.body, 'base64').toString('utf8')])), entry: c.entry }
       : Buffer.from(c.source, 'base64').toString('utf8');
-    const t = trialRun(core, manifest, { name: coreNameOf(c), configs: Array.isArray(c.configs) ? c.configs : [] });
+    const t = trialRun(core, manifest, { ms: Math.min(TRIAL_MS, left), name: coreNameOf(c), configs: Array.isArray(c.configs) ? c.configs : [] });
     r.checks.push({ check: `core ${c.hash.slice(0, 12)}… runs in the sandbox`, ok: t.ok, detail: t.ok ? `${t.cases} move combinations, each answered the same twice` : t.why });
     // `trial` (kanban #1880, #1913): the verdict on these signed bytes, which a seat may remember; `retry`: none yet (try again)
+    if (!t.ok && left < TRIAL_MS && until - Date.now() <= 0) return { ...outOfBudget, checks: r.checks };   // cut by the package's budget, not its own
     if (!t.ok) return { ...r, ok: false, trial: !t.retry, retry: !!t.retry, why: `the trial run refuses it: ${t.why}` };
   }
   return r;
