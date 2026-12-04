@@ -56,6 +56,7 @@ import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { worldIsShared } from '../../arena-protocol/src/seed.js';
 import { sharedWorldOf } from '../../arena-protocol/src/known-game.js';
+import { copiedRunApplies, copiedRunRuleHashFor } from '../../arena-protocol/src/copied-run.js';   // kanban #3918: as the page's join (§13D)
 import { holdManifest } from '../../arena-protocol/src/game-registry.js';
 import { decodeManifest } from '../../arena-protocol/src/manifest.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -327,7 +328,10 @@ try {
     // THE OPERATOR THIS PLAYER DECLARES (§5A.13): OPERATOR_ID=<64 hex> - a committee node advertising the same operator
     // is conflicted in this round: it neither signs nor earns
     ...(/^[0-9a-f]{64}$/.test(env.OPERATOR_ID || '') ? { operatorId: fromHex(env.OPERATOR_ID) } : {}),
-    ...(/^0[23][0-9a-f]{64}$/.test(REFERRAL_PK || '') ? { frontendPk: fromHex(REFERRAL_PK) } : {}) };
+    ...(/^0[23][0-9a-f]{64}$/.test(REFERRAL_PK || '') ? { frontendPk: fromHex(REFERRAL_PK) } : {}),
+    // THE COPIED-RUN RULE BY ITS HASH (§13D, protocol 39+, kanban #3918 - measured on the mixed devnet: every seat, 1.9 and 2.0 alike, refused
+    // this tool's entry "that round is a shared world at protocol 39: its entry names the copied-run rule (§13D) by its hash"), as join.js names it
+    ...(copiedRunApplies(c, sharedWorldOf(c.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(c) } : {}) };
   // THE PLAYER'S ITEMS, as the page's join names them (ARENA_ITEMS_FOR_ENTRY): owned by the seed's items key, in a round of version 10+
   let unlocks = [];
   if (env.ITEMS_SEED_FILE) {
