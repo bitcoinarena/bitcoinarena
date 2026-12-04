@@ -45,12 +45,12 @@ function committee({ size = 7, opts = {} } = {}) {
     const d = dkgs[i];
     const epoch = fromHex(u.searchParams.get('epoch'));
     if (u.pathname === '/dkg' && method === 'POST') {
-      const r = await d.accept(new Uint8Array(o.body));
+      const r = await d.accept(new Uint8Array(o.body), (o.headers || {})['x-arena-deal-sig'] || null);   // kanban #4090: a deal with its dealer's signature (#4353)
       return r.ok ? new Response('ok') : new Response(r.why, { status: r.asksDealer ? 202 : 409 });
     }
     if (u.pathname === '/dkg') {
       const held = d.round.epoch(epoch);
-      return held && held.mine ? new Response(held.mine) : new Response('none', { status: 404 });
+      return held && held.mine ? new Response(held.mine, { headers: { 'x-arena-deal-sig': d.dealSigHex(epoch, toHex(d.round.pubkey)) } }) : new Response('none', { status: 404 });
     }
     if (u.pathname === '/dkg-attempts' && method === 'POST') {
       const a = await d.answerProposal(epoch, String(o.body));
@@ -83,7 +83,7 @@ function committee({ size = 7, opts = {} } = {}) {
   };
   const epoch = () => dkgs[0].epochFor(nodes).epochId;
   // a seat's attempt messages (and 'seen' / 'formed'); its kept start time is no message
-  const rows = (i) => dkgs[i].round.dkgAttempts(epoch()).filter((r) => r.kind !== 'start' && r.kind !== 'clock');   // kanban #4082: the kept clock is no message
+  const rows = (i) => dkgs[i].round.dkgAttempts(epoch()).filter((r) => ['proposal', 'seen', 'sign', 'abandon', 'formed', 'proof'].includes(r.kind) || r.kind.startsWith('evid-'));   // kanban #4082/#4090: the kept clock and the dealers' signatures are no messages   // kanban #4082: the kept clock is no message
   return Object.assign(c, { dkgs, nodes, byRank, peersOf, clock, dead, runAll, said, epoch, rows, extra, size });
 }
 
@@ -143,21 +143,22 @@ test('nobody signs before the DKG deadline - not even a seat that holds all 7 de
   console.log(`  FACTS: before D 0 messages at 7 seats; after D attempt 0 by rank 0, Q 7, 7 hold one key`);
 });
 
-test('one member\'s dealing reaches only four seats before D: the proposer relays it in its proposal and attempt 0 completes with 7', async () => {
+test('one member\'s dealing reaches only four seats directly before D: its signed deal is relayed to all (ruling #4353 B1) and attempt 0 completes with 7', async () => {
   const c = committee();
   const late = c.byRank[6];
   const knows = new Set([late, c.byRank[0], c.byRank[1], c.byRank[2]]);   // four seats hold it (the dealer among them)
   c.reach = (from, to, door) => !(door === '/dkg' && ((to === late && !knows.has(from)) || (from === late && !knows.has(to))));
   await settle(c, { steps: 2, stepMs: 1000 });
-  for (const i of [c.byRank[3], c.byRank[4], c.byRank[5]]) assert.equal(c.said[i].have, 6, 'three seats lack the dealing at D');
+  // kanban #4090, ruling #4353 1: the four relay the dealer-signed deal - every seat holds it before D
+  for (const i of [c.byRank[3], c.byRank[4], c.byRank[5]]) assert.equal(c.dkgs[i].round.contributionsOf(c.epoch()).length, 7, 'the signed deal reached them by relay before D');
   c.clock.now += DEADLINE;
   await settle(c, { steps: 3, stepMs: 1000 });
   oneKey(c, 7);
-  for (const i of [c.byRank[3], c.byRank[4], c.byRank[5]]) assert.equal(c.dkgs[i].round.contributionsOf(c.epoch()).length, 7, 'taken from the proposal');
+  for (const i of [c.byRank[3], c.byRank[4], c.byRank[5]]) assert.equal(c.dkgs[i].round.contributionsOf(c.epoch()).length, 7, 'held');
   assert.ok(c.rows(c.byRank[0]).every((r) => r.kind !== 'abandon'));
 });
 
-test('a member dead from D: attempt 0 names the other 6 and completes, a 5-of-6 key; the dead one holds nothing', async () => {
+test('a member dead from D: attempt 0 names all 7 - its signed deal was held at D (ruling #4353 3) - and the other six form the key; the dead one holds nothing', async () => {
   const c = committee();
   await settle(c, { steps: 2, stepMs: 1000 });
   const gone = c.byRank[4];
@@ -167,12 +168,12 @@ test('a member dead from D: attempt 0 names the other 6 and completes, a 5-of-6 
   const { h } = oneKey(c, 6);
   assert.ok(!h.some((x) => x.i === gone));
   const p = decodeAttemptMessage(c.rows(c.byRank[0]).find((r) => r.kind === 'proposal').text);
-  assert.equal(p.q.length, 6, 'it does not answer at D: Q leaves it out (ruling test: "attempt 0 names 6")');
-  assert.ok(!p.q.some((h) => toHex(h.dealer) === toHex(c.nodes[gone])));
-  assert.deepEqual(c.dkgs[c.byRank[0]].qualifiedFor(c.nodes).leftOut.map(toHex), [toHex(c.nodes[gone])]);
+  // kanban #4090, ruling #4353 3 / #4352 B4: Q holds every member whose signed deal was held at D - a silent one holds nothing in a full Q
+  assert.equal(p.q.length, 7, 'Q names the dead member too: its signed deal was held at D');
+  assert.equal(c.dkgs[c.byRank[0]].qualifiedFor(c.nodes), null);
 });
 
-test('the proposer of attempt 0 drops after D: six ABANDON(0), attempt 1 by rank 1 carries three and forms a 5-of-6 key', async () => {
+test('the proposer of attempt 0 drops after D: six ABANDON(0), attempt 1 by rank 1 carries three and forms the key among the six (full Q of 7)', async () => {
   const c = committee();
   await settle(c, { steps: 2, stepMs: 1000 });
   c.dead.add(c.byRank[0]);
@@ -185,7 +186,7 @@ test('the proposer of attempt 0 drops after D: six ABANDON(0), attempt 1 by rank
   const p1 = decodeAttemptMessage(c.rows(c.byRank[1]).find((r) => r.kind === 'proposal').text);
   assert.equal(p1.k, 1);
   assert.equal(p1.abandons.filter((a) => a.k === 0).length, 3, 'three ABANDON(0) attached (|S| - 4)');
-  assert.equal(p1.q.length, 6, 'Q_1 leaves the dropped proposer out: 5 of 6');
+  assert.equal(p1.q.length, 7, 'Q_1 names the dropped proposer too - its signed deal was held at D (ruling #4353 3); the six form the key');
   for (const r of [1, 2, 3, 4, 5, 6]) assert.ok(c.rows(c.byRank[r]).some((x) => x.kind === 'abandon' && x.k === 0));
 });
 

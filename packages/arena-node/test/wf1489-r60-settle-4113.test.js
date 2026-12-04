@@ -35,12 +35,12 @@ test('one equivocating seat (SIGN(0) to two seats, ABANDON(0) to the rest) leave
     const d = dkgs[i];
     const epoch = fromHex(u.searchParams.get('epoch'));
     if (u.pathname === '/dkg' && method === 'POST') {
-      const r = await d.accept(new Uint8Array(o.body));
+      const r = await d.accept(new Uint8Array(o.body), (o.headers || {})['x-arena-deal-sig'] || null);   // kanban #4090: a deal with its dealer's signature (#4353)
       return r.ok ? new Response('ok') : new Response(r.why, { status: r.asksDealer ? 202 : 409 });
     }
     if (u.pathname === '/dkg') {
       const held = d.round.epoch(epoch);
-      return held && held.mine ? new Response(held.mine) : new Response('none', { status: 404 });
+      return held && held.mine ? new Response(held.mine, { headers: { 'x-arena-deal-sig': d.dealSigHex(epoch, toHex(d.round.pubkey)) } }) : new Response('none', { status: 404 });
     }
     if (u.pathname === '/dkg-attempts' && method === 'POST') {
       const a = await d.answerProposal(epoch, String(o.body));
