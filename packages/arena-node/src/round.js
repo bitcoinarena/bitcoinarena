@@ -3063,6 +3063,18 @@ export class Round {
     return row && row.k !== null && row.k !== undefined ? Number(row.k) : -1;
   }
 
+  /** One of this node's attempt rows (kind, k) of an epoch: its text, or null (kanban #4082: asked by its key). */
+  dkgAttempt(epochIdBytes, kind, k) {
+    const row = this.db.prepare('SELECT bytes FROM dkg_attempts WHERE epoch_id = ? AND kind = ? AND k = ?').get(Buffer.from(epochIdBytes), kind, k);
+    return row ? Buffer.from(row.bytes).toString('utf8') : null;
+  }
+
+  /** This node's row of one kind with the highest k for an epoch, { k, text, atMs } or null (kanban #4082: one row, by the key's index). */
+  newestDkgAttemptRow(epochIdBytes, kind) {
+    const row = this.db.prepare('SELECT k, bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? AND kind = ? ORDER BY k DESC LIMIT 1').get(Buffer.from(epochIdBytes), kind);
+    return row ? { k: Number(row.k), text: Buffer.from(row.bytes).toString('utf8'), atMs: Number(row.at_ms) } : null;
+  }
+
   /** Every attempt message this node keeps for an epoch: [{ kind, k, text, atMs }], by k. */
   dkgAttempts(epochIdBytes) {
     return this.db.prepare('SELECT kind, k, bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? ORDER BY k, kind').all(Buffer.from(epochIdBytes))
