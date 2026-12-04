@@ -1160,6 +1160,14 @@ export class Round {
     try { ok = ed25519.verify(signature, checkpointId(c), e.sessionPubkey); } catch { ok = false; }
     if (!ok) return { ok: false, why: 'the mark\'s signature does not verify under the entry\'s session key' };
     if (!batchBytes.length) return { ok: true, taken: 0 };
+    // A MARK AND CHAIN HELD ALREADY ARE NOT TAKEN AGAIN (kanban #3956, audit play a9 r3-1, gap in #3302): a re-send of a held first mark
+    // with its 6,001-batch chain decoded every batch, verified every handed signature and ran batch() on each - 9.3 s of the seat's thread
+    // per 2 MB POST, as often as anyone re-sent it. When this seat holds the mark and its chain holds the batch the mark ends on, the batch
+    // ids chain from genesis, so the stored chain up to it is the one the mark endorses: nothing handed can add to it. (A row taken bare
+    // gets its signature from the player's own signed frame on /play, #1567.)
+    if (this.holdsMark(checkpointId(c)) && (same(c.inputChainHash, GENESIS)
+      || this.db.prepare('SELECT 1 FROM batches WHERE round_id = ? AND entry_id = ? AND batch_id = ?').get(c.roundId, c.entryId, c.inputChainHash)))
+      return { ok: true, taken: 0, held: true };
     let prev = GENESIS;
     const bodies = [];
     for (const raw of batchBytes) {
