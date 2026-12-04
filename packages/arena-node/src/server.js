@@ -52,7 +52,7 @@ import { createSyncService } from './sync-service.js';
 import { createSyncBook, gossipSyncAnnouncements } from './sync-book.js';
 // kanban #3997 (#3930 step 5, spec §24C.2, §24C.5): every node checks every other's page and the login page's main place
 import { createPageCheckBook, createCheckPlan, checkNode, checkPlace, signCheck, httpBaseOf, appServedSubject, compareFiles, pathsToCheck, browserGet, LIGHT_WINDOW_MS, FULL_WINDOW_MS, SELF_CHECK_MS, REQUEST_SPACING_MS } from './page-checks.js';
-import { placeSubjectOf, pathHashOf, pageStateLine, RESULT as PAGE_RESULT, RESULT_NAME as PAGE_RESULT_NAME } from '../../arena-client/src/page-check.js';
+import { decodePageCheck, placeSubjectOf, pathHashOf, pageStateLine, RESULT as PAGE_RESULT, RESULT_NAME as PAGE_RESULT_NAME } from '../../arena-client/src/page-check.js';
 import { createReachProbe } from './reach-probe.js';   // kanban #3798
 import { ownBondOf, ownBondsOf, outputOfEntry, ownOutputsOnChain, lockAt, withdrawSpend, withdrawToSign, withdrawWithOwnerSignature } from './bond-withdraw.js';
 import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
@@ -61,6 +61,7 @@ import { stepDecision } from './auto-step-out.js';   // kanban #3932
 import { addressRefusal, guardianEndpointRefusal } from './address-rules.js';   // kanban #3887
 import { latestReleaseReader, latestUrlFrom } from './release-latest.js';
 import { bootstrapHints, BOOTSTRAP_FORMAT } from './bootstrap-hints.js';
+import { parsePageHashes as parsePageHashesHere } from './app-bundle.js';   // kanban #4396
 import { appBundle, isHtml, PAGE_HASHES_FILE, PAGE_POINTER_FILE, parsePagePointer, sumsLine, appConfigFrontendPk, MAIN_CHECKER } from './app-bundle.js';
 import { createGatewayWatch } from './gateway-watch.js';
 import { createHeldReads, withHeldLock } from './held-read.js';
@@ -624,7 +625,8 @@ const CORS = {
   'access-control-expose-headers':
     'x-state, x-ticks, x-transcript-hash, x-checkpoints, x-receipts, '
     + 'x-marks, x-dropped, x-through-tick, x-equivocations, x-ticks-at, x-no-quorum, '
-    + 'x-foreign-receipts, x-nostr-published, x-question, x-outcomes, x-resolve-at-ms, x-entry-close-in-ms, retry-after',
+    + 'x-foreign-receipts, x-nostr-published, x-question, x-outcomes, x-resolve-at-ms, x-entry-close-in-ms, retry-after, '
+    + 'x-arena-served',   // kanban #4396 Q5: the login page keeps a node's signed serving header of a wrong /app/ answer as the proof it posts
 };
 
 const bytes = (res, code, body) => {
@@ -1626,11 +1628,39 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!p || !list) return;
     const have = pagePointers.get(p.publisher) || [];
     if (have.some((x) => x.bundle === p.bundle)) return;
-    pagePointers.set(p.publisher, [...have, { bundle: p.bundle, list, seq: p.seq, version: p.version, places: p.places }].sort((a, b) => b.seq - a.seq).slice(0, 4));
+    // firstHeldMs (ruling 12711 Q5): when this seat first held the pointer - "outdated" is counted from it, by the seats, not by a checker
+    pagePointers.set(p.publisher, [...have, { bundle: p.bundle, list, seq: p.seq, version: p.version, places: p.places, firstHeldMs: Date.now() }].sort((a, b) => b.seq - a.seq).slice(0, 4));
     pageBook.keepList(p.bundle, list);
   };
+  /** A login page's evidence (POST /served-proof, ruling 12713 Q5), checked here; -> { ok, node, kept, pushed } or { ok: false, status, why }. */
+  const servedProofTake = async ({ header, path, bodyHash, sums, sigs, pageHashes }) => {
+    const { parseServedHeader } = await import('../../arena-protocol/src/served-sig.js');
+    if (typeof path !== 'string' || !/^[0-9a-f]{64}$/.test(String(bodyHash || '')) || typeof sums !== 'string' || typeof sigs !== 'string' || typeof pageHashes !== 'string')
+      return { ok: false, status: 400, why: 'JSON { header, path, bodyHash (64 hex), sums, sigs, pageHashes }' };
+    const h = parseServedHeader(header);
+    if (!h) return { ok: false, status: 400, why: 'no signed serving header: the page\'s word alone proves nothing' };
+    const node = toHex(h.node);
+    if (!addressCensus || !addressCensus.has(node)) return { ok: false, status: 409, why: 'the header is not signed by a node of this seat\'s census' };
+    const verify = await pageTrustVerify();
+    const sumsBytes = Buffer.from(sums, 'utf8'), listBytes = Buffer.from(pageHashes, 'utf8');
+    const v = (() => { try { return verify({ sums: sumsBytes, sigs }); } catch (e) { return { ok: false, why: e.message }; } })();
+    if (!v || !v.ok) return { ok: false, status: 409, why: 'that release is not signed by a publisher this seat trusts' };
+    const bundle = createHash('sha256').update(listBytes).digest('hex');
+    if (sumsLine(sumsBytes, PAGE_HASHES_FILE) !== bundle) return { ok: false, status: 409, why: 'those page hashes are not a line of the signed sums' };
+    let list; try { list = parsePageHashesHere(listBytes); } catch (e) { return { ok: false, status: 400, why: `not a PAGE-SHA256SUMS: ${e.message}` }; }
+    pageBook.keepList(bundle, list);
+    const outcome = { result: PAGE_RESULT.MISMATCH, bundle, path, got: String(bodyHash), served: String(header) };
+    const hex = toHex(signCheck({ subject: h.node, checker: round.pubkey, outcome, atMs: Date.now(), secret: round.identity.secret }));
+    // proven first, kept after: a refused proof leaves nothing signed behind
+    if (!pageBook.isProven({ ...decodePageCheck(hex), path, served: String(header) })) return { ok: false, status: 409, why: 'the header does not stand for that body of that path, or the body is the listed one: no proof' };
+    const c = pageBook.take(hex, { path, served: String(header), self: true });
+    if (!c.ok) return { ok: false, status: c.status, why: c.why };
+    const pushed = await pushMismatch(pageBook.wire({ hex, path, served: String(header) }));
+    console.log(`[page] a login page's proof against ${node.slice(0, 16)} (${path}) taken and handed to ${pushed} seat(s)`);
+    return { ok: true, node, kept: c.kept, pushed };
+  };
   const pageStateHere = (subject) => {
-    for (const [, known] of pagePointers) for (const place of known[0].places) if (toHex(placeSubjectOf(place)) === subject) return pageBook.stateOf(subject, { newestBundle: known[0].bundle });
+    for (const [, known] of pagePointers) for (const place of known[0].places) if (toHex(placeSubjectOf(place)) === subject) return pageBook.stateOf(subject, { newestBundle: known[0].bundle, newestSinceMs: known[0].firstHeldMs });
     return pageBook.stateOf(subject);
   };
   const pageStatesNow = () => {
@@ -1644,7 +1674,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const places = [];
     for (const [publisher, known] of pagePointers) for (const place of known[0].places) {
       const subject = toHex(placeSubjectOf(place));
-      const st = pageBook.stateOf(subject, { newestBundle: known[0].bundle });
+      const st = pageBook.stateOf(subject, { newestBundle: known[0].bundle, newestSinceMs: known[0].firstHeldMs });
       places.push({ place, subject, publisher, version: known[0].version, bundle: known[0].bundle, state: st.state, line: pageStateLine(st, { place, release: { version: known[0].version, publisherId: publisher } }),
         checkers: st.checkers || 0, mismatches: st.mismatches.slice(0, 20) });
     }
@@ -17142,6 +17172,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return json(res, 200, { ok: true, queued: true });
       }
       if (url.pathname === '/page-states' && req.method === 'GET') return json(res, 200, pageStatesNow());
+      // A WRONG ANSWER A LOGIN PAGE FOUND, AS EVIDENCE (kanban #4396 ruling 12713 Q5, §25B.7): { header, path, bodyHash, sums, sigs, pageHashes }
+      // (sums, sigs, pageHashes as text) - this seat checks it all itself: the release signed by a publisher it trusts, the page hashes a line of
+      // those sums, the path listed under another hash, and the subject's own x-arena-served signature over (that path, the wrong body); then it
+      // is this seat's own proof - signed as a PAGE_CHECK (result mismatch, the header beside it), kept, served and handed to every census seat.
+      // The page's word alone is nothing: an answer without a valid header is refused.
+      if (url.pathname === '/served-proof' && req.method === 'POST') {
+        let b; try { b = JSON.parse(Buffer.from(await read(req, 2 * 1048576)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'JSON { header, path, bodyHash, sums, sigs, pageHashes }'); }
+        const r = await servedProofTake(b || {});
+        return r.ok ? json(res, 200, r) : text(res, r.status || 400, r.why);
+      }
       // THE SYNC SERVICE (kanban #3994, spec §24C.1, sync-service.js) and THE SYNC SERVERS every seat lists (sync-book.js)
       if (url.pathname === '/sync-announcement' && req.method === 'POST') {
         let b; try { b = JSON.parse(Buffer.from(await read(req, 4096)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a SYNC_ANNOUNCE as JSON { announce: hex }'); }
@@ -18491,7 +18531,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const rs = await releaseSumsHere();
       if (p.bundle !== ab.bundle || !rs.sums || sumsLine(rs.sums, PAGE_POINTER_FILE) !== createHash('sha256').update(bytes).digest('hex')) return;
       if (!verify({ sums: rs.sums, sigs: rs.sigs || '' }).ok) return;
-      keepPointer(p, { csp: ab.csp, cspLegacy: ab.cspLegacy, files: ab.files });
+      keepPointer(p, { csp: ab.csp, cspLegacy: ab.cspLegacy, entry: ab.entry, files: ab.files });
     } catch { /* no pointer here */ }
   };
   const signAndKeep = (subject, o) => {
@@ -18532,6 +18572,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const w = signAndKeep(fromHex(x.node), o);
         if (o.result !== PAGE_RESULT.MATCH || d.full) console.log(`[page] ${d.full ? 'full' : 'light'} check of ${x.node.slice(0, 16)} at ${x.base}: ${PAGE_RESULT_NAME[o.result]}${o.path && o.result !== PAGE_RESULT.MATCH ? ` - ${o.path}${o.why ? ` (${o.why})` : ''}` : ''}`);
         if (o.result === PAGE_RESULT.MISMATCH) { const n = await pushMismatch(w); console.log(`[page] mismatch of ${x.node.slice(0, 16)} handed to ${n} seat(s)`); }
+        // ruling 12711 Q4: a check the subject ASKED for (POST /page-check-request) goes to it and to every census seat at once, whatever it found -
+        // a new node's first "matches" does not wait for the pull
+        else if (d.asked) { const n = await pushMismatch(w); console.log(`[page] asked check of ${x.node.slice(0, 16)} (${PAGE_RESULT_NAME[o.result]}) handed to ${n} seat(s)`); }
       }
       // this node's own served files, through its public address, every hour (a rewriting tunnel or proxy is the usual honest cause)
       if (publicEndpoint && Date.now() - pageSelfAt >= pageWindow('ARENA_PAGE_SELF_CHECK_MS', SELF_CHECK_MS)) {
@@ -18539,7 +18582,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const ab = frontend.held();
         if (ab.ok) {
           const base = httpBaseOf(publicEndpoint);
-          const c = await compareFiles({ list: ab, paths: pathsToCheck(ab.files), get: (p, size) => browserGet(`${base}/app/${ab.bundle}/${p.split('/').map(encodeURIComponent).join('/')}`, { most: size + 1 }) });
+          const c = await compareFiles({ list: ab, paths: pathsToCheck(ab.files, { entry: ab.entry }), get: (p, size) => browserGet(`${base}/app/${ab.bundle}/${p.split('/').map(encodeURIComponent).join('/')}`, { most: size + 1 }) });
           pageSelf = { atMs: pageSelfAt, address: base, result: ['match', 'mismatch', 'no answer'][c.result] || 'no answer', path: c.result === PAGE_RESULT.MATCH ? null : c.path, expected: c.expected || null, got: c.got || null, why: c.why || null };
           if (c.result !== PAGE_RESULT.MATCH) console.log(`[page] WARNING this node's own ${c.path} through ${base}: ${pageSelf.result}${c.why ? ` (${c.why})` : ''} - expected ${String(c.expected).slice(0, 16)}, got ${String(c.got).slice(0, 16)}`);
         }
