@@ -490,6 +490,19 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
     openUnchecked: (net, height) => [...unchecked.values()].filter((r) => r.networkId === net && stateOf(r) === S.COUNTING
       && !(Number(r.activationHeight) > height)).length,
     /**
+     * The lowest activation height of a hidden unchecked record of `net` stored OPEN (COUNTING), or null (kanban #4101): from there on
+     * the history is not known here until recheck reads its census (ballot-tally undecidedFrom: `live` and `spans`).
+     */
+    openUncheckedFrom: (net) => {
+      let m = null;
+      for (const r of unchecked.values()) {
+        if (r.networkId !== net || stateOf(r) !== S.COUNTING) continue;
+        const a = Number(r.activationHeight);
+        if (Number.isFinite(a) && (m === null || a < m)) m = a;
+      }
+      return m;
+    },
+    /**
      * THE PROPOSER CHECK OF THE RECORDS KEPT BEFORE THIS START (kanban #1670): the census at each one's publication height,
      * the one add() asks. Bonded: the record is back as stored. Not bonded: written ORPHANED with `unbonded`. Census not
      * readable yet: it waits for the next call (ballot-tally runs one before each pass). Answers { restored, unbonded, waiting }.
