@@ -30,7 +30,7 @@ import { refundKeyOf, lockFieldsToJson, lockFieldsFromJson } from '../../arena-p
 import { decodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { lockFromClient } from './lock-result.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
-import { roundLocks, playerFor, sharesNeededFor, sourceKey } from './join.js';
+import { roundLocks, playerFor, sharesNeededFor, sourceKey, keptRoundContract, keepRoundContract, round404Until, noteRound404, clearRound404, forgetRounds } from './join.js';
 import { seatsOf, seatVoice, hostOf } from './seat-identity.js';
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
 import { encodeRoundContract, decodeRoundContract, roundId, custodyFieldsAreValid, entryId } from '../../arena-protocol/src/contracts.js';
@@ -3655,8 +3655,9 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
       for (const t of tier) { if (k < t.length && taken.size < OWED_SCAN_IDS_MAX) taken.add(t[k]); }
   }
   // in the order the seats listed them (seat by seat, as before): only which ids are kept is chosen by agreement and age
-  for (const { x, id } of queues.flatMap((q) => q.rows).filter((r) => taken.has(r.id)).sort((a, b) => (a.n - b.n) || (a.i - b.i))) {
-    const l = listed.get(id) || { payouts: new Set(), refunds: new Set() };
+  for (const { x, id, n } of queues.flatMap((q) => q.rows).filter((r) => taken.has(r.id)).sort((a, b) => (a.n - b.n) || (a.i - b.i))) {
+    const l = listed.get(id) || { payouts: new Set(), refunds: new Set(), nodes: new Set() };
+    if (nodes[n]) l.nodes.add(nodes[n]);
     for (const k of (Array.isArray(x.payouts) ? x.payouts : []).slice(0, OWED_KEYS_PER_ROUND)) l.payouts.add(String(k).toLowerCase());
     for (const k of (Array.isArray(x.refunds) ? x.refunds : []).slice(0, OWED_KEYS_PER_ROUND)) l.refunds.add(String(k).toLowerCase());
     listed.set(id, l);
@@ -3693,39 +3694,79 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
   // Now a seat goes to the front only when its valid answer came within OWED_FAST_MS, before this read's OWED_NEXT_MS timer moved
   // on, and won the read; a valid answer slower than OWED_FAST_MS sends the seat to the back like a useless one. Honest seats that
   // all answer slowly only take turns at the front; each read still asks one seat while it answers within OWED_NEXT_MS.
+  const cachedOwed = (id) => {
+    const c = OWED_ROUNDS.get(id);
+    if (c) return c;
+    const held = keptRoundContract(id);
+    if (held && roundLocks(held)) {
+      OWED_ROUNDS.set(id, held);
+      if (OWED_ROUNDS.size > 2000) OWED_ROUNDS.delete(OWED_ROUNDS.keys().next().value);
+      return held;
+    }
+    return null;
+  };
   const order = nodes.slice();
   const slow = (node) => { const k = order.indexOf(node); if (k >= 0 && k < order.length - 1) { order.splice(k, 1); order.push(node); } };
   const good = (node) => { const k = order.indexOf(node); if (k > 0) { order.splice(k, 1); order.unshift(node); } };
-  const readContract = (id) => new Promise((resolve) => {
-    const asked = new Set();
-    let open = 0, done = false, t = null;
-    const ask = () => {
-      clearTimeout(t);
-      if (done) return;
-      const node = order.find((n) => !asked.has(n));
-      if (node === undefined) { if (!open) { done = true; resolve(null); } return; }
-      asked.add(node); open += 1;
-      let answered = false, timedOut = false;
-      const askedAt = Date.now();
-      t = setTimeout(() => { if (!answered) { timedOut = true; slow(node); } ask(); }, OWED_NEXT_MS);
-      owedRead(async (signal) => {
-        const r = await fetcher(`${base(node)}/round?id=${id}`, { signal });
-        if (!r.ok) return null;
-        const c = decodeRoundContract(new Uint8Array(await r.arrayBuffer()));
-        return toHex(roundId(c)) === id && roundLocks(c) ? c : null;
-      }).then((c) => {
-        answered = true; open -= 1;
-        const fast = !timedOut && Date.now() - askedAt <= OWED_FAST_MS;
-        if (c && fast && !done) good(node); else if (!c || !fast) slow(node);
+  const readContract = async (id) => {
+    const kept0 = cachedOwed(id);
+    if (kept0) return kept0;
+    while (OWED_ASKING.has(id)) {
+      await OWED_ASKING.get(id).catch(() => {});
+      const keptAfter = cachedOwed(id);
+      if (keptAfter) return keptAfter;
+    }
+    const listedBy = (listed.get(id) && listed.get(id).nodes) || null;
+    let doneFlag = false;
+    const run = new Promise((resolve) => {
+      const asked = new Set();
+      let open = 0, done = false, t = null;
+      const finish = (val) => { if (done) return; done = true; clearTimeout(t); resolve(val); };
+      const nextSeat = () => (listedBy && order.find((n) => !asked.has(n) && !round404Until(id, n) && listedBy.has(n)))
+        || order.find((n) => !asked.has(n) && !round404Until(id, n));
+      const ask = () => {
+        clearTimeout(t);
         if (done) return;
-        if (c) { done = true; clearTimeout(t); resolve(c); } else ask();
-      });
-    };
-    ask();
-  });
+        const held = cachedOwed(id);
+        if (held) { finish(held); return; }
+        const node = nextSeat();
+        if (node === undefined) { if (!open) finish(null); return; }
+        asked.add(node); open += 1;
+        let answered = false, timedOut = false;
+        const askedAt = Date.now();
+        t = setTimeout(() => { if (!answered) { timedOut = true; slow(node); } ask(); }, OWED_NEXT_MS);
+        owedRead(async (signal) => {
+          const r = await fetcher(`${base(node)}/round?id=${id}`, { signal });
+          if (!r.ok) {
+            if (r.status === 404) noteRound404(id, node);
+            return null;
+          }
+          const c = decodeRoundContract(new Uint8Array(await r.arrayBuffer()));
+          if (toHex(roundId(c)) === id && roundLocks(c)) {
+            clearRound404(id, node);
+            keepRoundContract(id, c, node);
+            return c;
+          }
+          return null;
+        }).then((c) => {
+          answered = true; open -= 1;
+          const fast = !timedOut && Date.now() - askedAt <= OWED_FAST_MS;
+          if (c && fast && !done) good(node); else if (!c || !fast) slow(node);
+          if (done) return;
+          if (c) finish(c); else ask();
+        });
+      };
+      ask();
+    }).finally(() => {
+      doneFlag = true;
+      if (OWED_ASKING.get(id) === run) OWED_ASKING.delete(id);
+    });
+    if (!doneFlag) OWED_ASKING.set(id, run);
+    return run;
+  };
   const contracts = new Map();
   // A CONTRACT READ ONCE IS KEPT: the id is its hash, so it is the round for good - not read again at every scan
-  const wanted = [...new Set(matches.map((m) => m.id))].filter((id) => { const c = OWED_ROUNDS.get(id); if (c) contracts.set(id, c); return !c; });
+  const wanted = [...new Set(matches.map((m) => m.id))].filter((id) => { const c = cachedOwed(id); if (c) contracts.set(id, c); return !c; });
   let at = 0;
   await Promise.all(Array.from({ length: Math.min(OWED_ROUND_READS, wanted.length) }, async () => {
     while (at < wanted.length) {
@@ -3743,7 +3784,8 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
   return found;
 }
 const OWED_ROUNDS = new Map();   // round id -> its contract, read and checked once
-export const forgetOwedRounds = () => OWED_ROUNDS.clear();
+const OWED_ASKING = new Map();   // round id -> in-flight readContract promise (kanban #3797)
+export const forgetOwedRounds = () => { OWED_ROUNDS.clear(); OWED_ASKING.clear(); forgetRounds(); };
 // how many orders of one market round the seed scan reads keys for (orders 0 ... ORDER_SCAN)
 export const ORDER_SCAN = 32;
 // how many rounds of one seat's /settled one owed scan derives keys for (newest first), and keys of one round it takes from one seat (kanban #1489)
