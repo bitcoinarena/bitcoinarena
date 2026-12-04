@@ -159,7 +159,7 @@ test('a market on a game is believed only from its source round\'s result, signe
   const [open] = marketLines({ picks: [pick], outcomes: new Map(), nowMs: Number(S) });
   assert.equal(open.final, undefined);
   assert.match(open.text, new RegExp(`waiting for source round ${toHex(SOURCE_ID).slice(0, 8)}'s signed result$`));
-  const [voided] = marketLines({ picks: [pick], outcomes: new Map([[rid, { state: 'VOID', why: 'the source round ended FLAT, which this market refunds' }]]), nowMs: Number(S) });
+  const [voided] = marketLines({ picks: [pick], outcomes: new Map([[rid, { state: 'VOID', why: 'the source round ended FLAT, which this market refunds', check: { verified: true, refund: true } }]]), nowMs: Number(S) });   // kanban #4146: a refund this page verified
   assert.match(voided.text, /VOID - the source round ended FLAT, which this market refunds · every stake comes back$/);
   const [unverified] = marketLines({ picks: [pick], outcomes: new Map([[rid, { state: 'ATTESTED', label: 'BULLS', check: fromSeries }]]), nowMs: Number(S) });
   assert.match(unverified.text, /'BULLS' - UNVERIFIED \(its source is round 3 of series/);
