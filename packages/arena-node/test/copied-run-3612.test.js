@@ -10,7 +10,8 @@
 // A two-entry round on a real seat store (Round: the door) and the seat's Verifier (copiedRunOf: the one function the close, the
 // re-run and the objection door ask), the canonical transcripts handed over as the store would (§13C). Before the rule: no
 // `copiedRunOf`, the copy closed as its own run.
-import { test } from 'node:test';
+import { test, before, after } from 'node:test';
+import { usePriceFrontTableForTest } from '../../arena-protocol/src/price-front-cutover.js';
 import assert from 'node:assert/strict';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
@@ -78,6 +79,11 @@ function seat(contract, runs) {
 }
 const twoEntry = (bRows, { bJoin = 50, contract = contractOf() } = {}) =>
   seat(contract, [{ n: 1, joinTick: 0, rows: A_ROWS }, { n: 2, joinTick: bJoin, rows: bRows }]);
+
+// kanban #4093 (ruling #4355): these rounds are judged by the join-order rule, the one rounds below the 1.9.31 cut-over height keep - their
+// transcripts carry no receipted marks, which the amended rule reads (wf1489-r50-play-1 covers it). The test's regtest height is set above them.
+before(() => usePriceFrontTableForTest({ regtest: 10_000_000, testnet4: null, mainnet: null }));
+after(() => usePriceFrontTableForTest(null));
 
 test('#3612 (a) an exact copy by a later joiner: B forfeits by §13D, naming A; A is never touched', () => {
   const s = twoEntry(A_ROWS);

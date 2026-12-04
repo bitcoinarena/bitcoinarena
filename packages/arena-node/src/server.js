@@ -147,6 +147,8 @@ import { lobbyListingId } from '../../arena-protocol/src/lobby-listing.js';
 import { listingSigner } from './listing-sign.js';
 import { decodeLobbyName, lobbyNameId } from '../../arena-protocol/src/lobby-name.js';
 import { roundEndMs, startDeadlineOf } from '../../arena-protocol/src/first-mark.js';
+import { copiedRunApplies } from '../../arena-protocol/src/copied-run.js';   // kanban #4093
+import { INPUTS_READ_HEADER, INPUTS_READ_SKEW_MS, inputsReadDigest, parseInputsRead } from '../../arena-protocol/src/inputs-read.js';   // kanban #4093
 import { OBJECTION_WINDOW_MS, FINAL_TOLERANCE_MS, windowsOf } from '../../arena-protocol/src/window.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { entryFeeMsat, feeBpsOf, entryFeeBpsOf } from '../../arena-protocol/src/fee.js';
@@ -605,7 +607,7 @@ const RELAY_CAPPED_MOST = Number(process.env.ARENA_RELAY_CAPPED_MOST) > 0 ? Math
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',   // PUT: PUT /sync/record from the login page (kanban #3994)
-  'access-control-allow-headers': 'content-type, authorization, x-arena-stake-lock',   // the last: STAKE_LOCK_HEADER (kanban #1596)
+  'access-control-allow-headers': 'content-type, authorization, x-arena-stake-lock, x-arena-inputs-read',   // STAKE_LOCK_HEADER (kanban #1596), INPUTS_READ_HEADER (#4093)
   // The headers a client actually reads answers out of. Without this a page
   // sees the body and none of the counts.
   'access-control-expose-headers':
@@ -3670,6 +3672,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // HAS THE START DEADLINE PASSED, as far as THIS signer node can check, for a first
   // mark it has never held? Its own record, its own round closed, or the
   // player's own signed mark past the line - never a peer's word alone.
+  // kanban #4093 (ruling #4355 part 1): the doors that answer an entry's inputs, and who may read them while a shared-world round runs
+  const INPUTS_DOORS = new Set(['/transcript', '/replay/transcript', '/canonical']);
+  function inputsReadRefusal(req, url) {
+    const rid = Buffer.from(url.searchParams.get('round') || '', 'hex'), eid = Buffer.from(url.searchParams.get('entry') || '', 'hex');
+    if (rid.length !== 32 || eid.length !== 32) return null;   // the door answers its own 400
+    const row = round.get(rid);
+    if (!row) return null;
+    let rc; try { rc = decodeRoundContract(new Uint8Array(row.contract)); } catch { return null; }
+    const f = pluginForRound(rc, hosted);
+    if (!f.ok || !f.plugin || !copiedRunApplies(rc, [...(f.plugin.sharedWorld || [])])) return null;
+    if (roundOverHere(rid)) return null;
+    const why = 'while a shared-world round runs, an entry\'s inputs go only to its own player or a seat of its committee (kanban #4093): sign the read';
+    const h = parseInputsRead(req.headers[INPUTS_READ_HEADER]);
+    if (!h || Math.abs(Number(round.now()) - h.atMs) > INPUTS_READ_SKEW_MS) return why;
+    const digest = inputsReadDigest(rid, eid, h.atMs), sig = Buffer.from(h.signature, 'hex'), key = Buffer.from(h.signer, 'hex');
+    try {
+      const raw = round.entry(new Uint8Array(eid)), e = raw ? decodeEntryContract(raw) : null;
+      if (e && toHex(e.sessionPubkey) === h.signer && ed25519.verify(sig, digest, key)) return null;
+    } catch { /* not that */ }
+    try {
+      const seats = [...(rc.nodes || []), ...(typeof round.signerNodes === 'function' ? round.signerNodes(rid) : [])];
+      if (seats.some((n) => toHex(n) === h.signer) && schnorr.verify(sig, digest, key)) return null;
+    } catch { /* not that */ }
+    return why;
+  }
   /** kanban #1549: has the round's end (protocol roundEndMs, else entry close) passed on THIS seat's clock? */
   function roundOverHere(rid) {
     const row = round.get(rid);
@@ -10831,6 +10858,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // times)): every door is counted per caller and the top logged once a minute ([doors]); a GET of DOOR_CACHE's doors with the same query is
       // answered from the answer made at most DOOR_CACHE_MS before (peers poll them; half a second old is what a poll sees anyway)
       doorCount(req, url);
+      // AN ENTRY'S INPUTS OF A RUNNING SHARED-WORLD ROUND ONLY TO ITS OWN PLAYER OR A COMMITTEE SEAT (kanban #4093, ruling #4355 part 1): checked
+      // before the door cache, so a cached answer is never handed to a reader the door itself would refuse
+      if (req.method === 'GET' && INPUTS_DOORS.has(url.pathname)) {
+        const no = inputsReadRefusal(req, url);
+        if (no) return text(res, 403, no);
+      }
       const k = req.method === 'GET' && DOOR_CACHE.has(url.pathname) ? doorCacheKey(url) : null;
       if (k !== null) {
         const hit = doorCache.get(k);
