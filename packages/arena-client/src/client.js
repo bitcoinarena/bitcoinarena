@@ -1324,8 +1324,10 @@ export class Client {
           // reconnect owes a run: a socket, the tick to carry on from, and the
           // subscription the old connection took with it.
           if (this.watchingWhat) {
-            const said = await this.send(
-              `watch ${toHex(this.watchingWhat.round)} ${toHex(this.watchingWhat.entry)}`);
+            // WITHIN A DEADLINE (kanban #4262 variant b): a home seat that took the new socket and never answered the watch held this reconnect -
+            // and with it every later batch - for good
+            const said = await this.#sendWithin(
+              `watch ${toHex(this.watchingWhat.round)} ${toHex(this.watchingWhat.entry)}`, this.batchAnswerMs);
             if (/^watching /.test(said)) this.rewatched++;
             else this.error = `the subscription did not come back: ${said}`;
           }
@@ -1337,6 +1339,8 @@ export class Client {
           this.resumedAt = r.nextTick;
           this.backoff = 0;
           this.state = 'ready';
+          // and the home seat is fed what the peers carried while it was gone (kanban #4262), not only at the next batch
+          try { if (this.homeHolds < this.published.length) await this.#homeCatchUp(); } catch { /* the next batch asks again */ }
           return r;
         } catch (e) {
           this.error = String(e.message || e);
@@ -2823,7 +2827,15 @@ export class Client {
     // head, the node refused it, and the run ended at tick 180 with ticks stored
     // that the client never counted.
     if (this.recovering) return this.recovering;
-    if (this.reconnecting) return this.reconnecting;
+    // ONE HOME SEAT DOES NOT GATE PUBLISHING, A CLOSED SOCKET EITHER (kanban #4262, audit #4138; #2515/#3036/#3167/#3172 covered a refusal
+    // or silence on an OPEN socket): a home seat that closed the /play socket and refused every upgrade - or took the new socket and never
+    // answered the re-sent watch - held every later tick from every seat: drain() sent nothing while there was no socket or a reconnect was
+    // in flight, and the honest peers kept the run as stopped at the tick that seat chose. With peers, the held words go out now as signed
+    // batches: the home seat's answer ('there is no socket', or silence past batchAnswerMs) is a refusal, the peers carry the batch (#2515),
+    // and #homeCatchUp feeds the home seat once it answers again. Without peers this client waits for its one seat, as before.
+    const homeDown = !this.sock || this.sock.readyState !== 1;
+    // while a reconnect has a socket open it is resuming (re-reading nextTick): nothing goes out then; between its tries there is no socket
+    if (this.reconnecting && (!homeDown || !this.peers.length)) return this.reconnecting;
 
     // AND NOTHING GOES OUT WHILE THERE IS NO SOCKET. Without this the words
     // were sliced out of the hold, handed to a `send` that answered `error
@@ -2831,7 +2843,7 @@ export class Client {
     // outage, and `held` read up to `chunk` short the whole time because the
     // rows were in a doomed promise rather than in the hold. A status line
     // that under-reports a hold is the one number a stalled player has.
-    if (!this.sock || this.sock.readyState !== 1) return null;
+    if (homeDown && !this.peers.length) return null;
 
     // AND THE NUMBERS MUST AGREE BEFORE ANYTHING LEAVES.
     //
