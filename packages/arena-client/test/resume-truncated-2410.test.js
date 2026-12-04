@@ -174,10 +174,12 @@ test('#2410 reload path: a reloaded client does not adopt a prefix a committee p
     let threw = null;
     try { await back.resumeAfterReload({ roundId: rid, entryId: eid, blockTicks: BLOCK_TICKS }); }
     catch (e) { threw = e; }
-    assert.ok(threw, `the reload does not resume onto the cut chain (it resumed at tick ${back.nextTick})`);
-    assert.ok(back.nodeFault, 'the home seat is named at fault');
-    assert.match(back.nodeFault.why, /shorter|published/);
-    assert.equal(back.ended, true);
+    // kanban #4202 (q91-2b): a home chain that is a prefix of a longer chain a peer holds, every batch of it signed by the player, is the
+    // #2515/#3215 state (the home seat short of what the peers carried) - the reload takes the peer's chain as the player's own: it resumes at
+    // the peer's tick, never onto the cut chain, and nothing is signed again on an older head
+    assert.equal(threw, null, `the reload ended: ${threw && threw.message}`);
+    assert.equal(back.nextTick, 60, `the reload resumed onto the cut chain (tick ${back.nextTick}), not the player's own`);
+    assert.equal(back.ended, false);
   } finally { if (back) back.close(); client.close(); await a.close(); await b.close(); }
 });
 
