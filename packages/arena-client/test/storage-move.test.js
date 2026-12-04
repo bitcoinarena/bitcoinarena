@@ -52,7 +52,7 @@ function oldBrowser() {
   return { local, session };
 }
 
-test('the move runs before anything reads a key: only the console recorder, which touches no storage, comes before it', () => {
+test('the move runs before anything reads a key: only the frame script (#4406) and the console recorder, which read no key, come before it', () => {
   assert.ok(MOVE, 'index.html has no <script id="arena-storage-move">');
   // THE CONSOLE RECORDER RUNS FIRST ON PURPOSE (kanban #1391, a764e17f3, the owner 2026-11-10: "Add as much debug as possible from the client in
   // the feedback session" - "a console recorder from the page's first line"), so that every line after it, the move's too, reaches a report.
@@ -61,6 +61,11 @@ test('the move runs before anything reads a key: only the console recorder, whic
   const at = PAGE.indexOf('<script id="arena-storage-move">');
   const before = [...PAGE.slice(0, at).matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
   assert.equal(PAGE.slice(0, at).split('<script').length - 1, before.length, 'a script before the move is not closed before it');
+  // THE FRAME'S SCRIPT COMES FIRST OF ALL (kanban #4406): in the login page's frame it puts the page's store in place of the browser's (which an
+  // opaque origin has not) and holds the rest of the page until the boot; it reads no key of the browser's own storage
+  const framing = before.length && /\bid="arena-frame"/.test(before[0][1]) ? before.shift() : null;
+  assert.ok(framing, 'the frame script does not come first');
+  assert.equal(/(localStorage|sessionStorage)\.(getItem|key|length)|indexedDB/.test(framing[2]), false, 'the frame script reads the browser\'s storage');
   assert.ok(before.length <= 1, `${before.length} scripts run before the move`);
   for (const [, attrs, body] of before) {
     assert.equal(/\bsrc\s*=/.test(attrs), false, `a loaded script runs before the move: <script${attrs}>`);

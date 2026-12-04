@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE REAL APP SPEAKS arena-frame/1 AND RUNS ONLY IN THE LOGIN PAGE'S FRAME (kanban #4406, #3930; ruling 12713 Q3 + Q6; spec §24C.3 (B) 6-8):
+// index.html's first script, run in a stand-in window - as a tab of its own, in a frame the page boots, in a frame nobody boots.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+const FRAME = /<script id="arena-frame">([\s\S]*?)<\/script>/.exec(PAGE);
+const P = 'arena-frame/1';
+const SEED = 'ab'.repeat(32);
+const REST = '<script>window.APP_RAN = 1</script></head><body>the app</body></html>';
+
+function browser({ framed = true, top = false } = {}) {
+  const timers = [];
+  const doc = { written: [], opened: 0, closed: 0, lang: 'en', plaintext: REST,
+    write(s) { this.written.push(s); }, open() { this.opened++; this.written.push('<<open>>'); }, close() { this.closed++; },
+    querySelector(q) { return q === 'plaintext' ? { textContent: this.plaintext } : null; },
+    head: { innerHTML: '<meta http-equiv="Content-Security-Policy" content="x"><script id="arena-frame">…</script>' },
+    documentElement: { getAttribute: (n) => (n === 'lang' ? 'en' : null) } };
+  const sent = [], listeners = { message: [], pagehide: [] }, events = [];
+  const parent = { postMessage: (m, to) => sent.push({ m: structuredClone(m), to }) };
+  const w = { document: doc, navigator: { locks: { request() {} } }, console: { log() {}, warn() {}, error() {} },
+    setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimeout: (i) => { if (timers[i - 1]) timers[i - 1].f = null; },
+    addEventListener: (n, f) => (listeners[n] = listeners[n] || []).push(f), dispatchEvent: (e) => events.push(e),
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
+    Object, JSON, Map, Set, Array, String, Number, Math };
+  w.window = w;
+  if (top) { w.top = w; w.parent = w; } else if (framed) { w.top = {}; w.parent = parent; }
+  const ctx = vm.createContext(w);
+  const run = () => vm.runInContext(FRAME[1], ctx);
+  const from = (m, source = parent) => { for (const f of [...listeners.message]) f({ source, data: { proto: P, ...m } }); };
+  const tick = () => { const t = timers.splice(0); for (const x of t) if (x.f) x.f(); };
+  return { w, doc, sent, run, from, tick, listeners, events };
+}
+
+test('index.html\'s first script is the frame\'s, before anything that reads a key', () => {
+  assert.ok(FRAME, 'index.html has no <script id="arena-frame">');
+  assert.match(PAGE, /^<!DOCTYPE html>\n<html lang="en">\n<head>\n<script id="arena-frame">/, 'the frame script is not the first thing in <head>');
+});
+
+test('opened as a tab of its own: nothing but "Open your login page", no app script parsed, nothing sent', () => {
+  const b = browser({ top: true });
+  b.run();
+  assert.equal(b.doc.written.length, 1);
+  assert.match(b.doc.written[0], /<h1>Open your login page<\/h1>/);
+  assert.match(b.doc.written[0], /<plaintext hidden>$/, 'the rest of the page is not held unparsed');
+  assert.doesNotMatch(b.doc.written[0], /<input|name|PIN|words/i, 'the notice has a field or names a secret');
+  assert.equal(b.sent.length, 0);
+});
+
+test('not a browser\'s window (a test\'s): the script does nothing', () => {
+  const b = browser({ framed: false });
+  b.run();
+  assert.deepEqual(b.doc.written, []);
+  assert.equal(b.w.ARENA_FRAME, undefined);
+});
+
+test('in the login page\'s frame: ready -> boot -> the stored keys -> the app parsed with the seed in memory, the page\'s store as localStorage', () => {
+  const b = browser();
+  b.run();
+  assert.deepEqual(b.doc.written, ['<plaintext hidden>'], 'the app is not held until the boot');
+  assert.deepEqual(b.sent.map((x) => x.m), [{ t: 'ready', proto: P }]);
+  assert.equal(typeof b.w.navigator.locks, 'undefined', 'the opaque origin\'s locks are still offered to the app');
+  // a boot from anyone but the parent, or one without a seed, is not taken
+  b.from({ t: 'boot', config: {}, wallet: { seed: SEED } }, {});
+  b.from({ t: 'boot', config: {}, wallet: { seed: 'no seed' } });
+  assert.equal(b.sent.length, 1);
+  b.from({ t: 'boot', config: { frontend_pk: '02' + 'cd'.repeat(32), node: 'ef'.repeat(32) }, wallet: { seed: SEED.toUpperCase() } });
+  assert.deepEqual(b.sent[1].m, { t: 'store-get', key: 'arena-frame.index', id: 'arena-frame:index', proto: P });
+  // the index: two keys of the app, and a seed key an older frame might have named - never asked for
+  b.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: JSON.stringify({ next: 4, slots: { 'arena.wallet.a': 's1', 'arena.history': 's2', 'arena.seeds': 's3' } }) });
+  const asked = b.sent.slice(2).map((x) => x.m);
+  assert.deepEqual(asked.map((m) => m.key).sort(), ['s1', 's2']);
+  assert.equal(b.doc.opened, 0, 'the app ran before its keys were in');
+  b.from({ t: 'store-value', key: 's1', id: 'arena-frame:arena.wallet.a', value: 'notes' });
+  b.from({ t: 'store-value', key: 's1', id: 'arena-frame:arena.wallet.a', value: 'notes' });   // a second answer counts once
+  assert.equal(b.doc.opened, 0);
+  b.from({ t: 'store-value', key: 's2', id: 'arena-frame:arena.history', value: 'round 1 won' });
+  assert.equal(b.doc.opened, 1);
+  const html = b.doc.written.at(-1);
+  assert.ok(html.startsWith('<!DOCTYPE html><html lang="en"><head><meta http-equiv="Content-Security-Policy" content="x"><script id="arena-frame">'), html.slice(0, 120));
+  assert.ok(html.endsWith(REST), 'the held rest of the page is not parsed again as it was');
+  assert.equal(b.doc.closed, 1);
+  // what the app finds
+  assert.equal(b.w.sessionStorage.getItem('arena.player.seed'), SEED);
+  assert.equal(b.w.localStorage.getItem('arena.wallet.a'), 'notes');
+  assert.equal(b.w.localStorage.getItem('arena.history'), 'round 1 won');
+  assert.equal(b.w.ARENA_FRAME.config.frontend_pk, '02' + 'cd'.repeat(32));
+  assert.ok(Object.isFrozen(b.w.ARENA_FRAME));
+  // the second parse runs the frame script again: it does nothing
+  const n = b.doc.written.length; b.run(); assert.equal(b.doc.written.length, n);
+  // the app writes: the seed and the kept phrases never reach the page's store; the rest does, once, after a short wait
+  const before = b.sent.length;
+  b.w.localStorage.setItem('arena.seeds', JSON.stringify([{ hex: SEED }]));
+  b.w.localStorage.setItem('arena.player.seed', SEED);
+  b.w.localStorage.setItem('arena.seed.held.' + SEED.slice(0, 16), '{}');
+  b.w.sessionStorage.setItem('arena.player.seed', SEED);
+  b.w.localStorage.setItem('arena.history', 'round 2 won');
+  b.w.localStorage.setItem('arena.new', 'x');
+  b.w.localStorage.removeItem('arena.wallet.a');
+  assert.equal(b.sent.length, before, 'a write went out before the wait');
+  b.tick();
+  const out = b.sent.slice(before).map((x) => x.m);
+  assert.equal(JSON.stringify(out).includes(SEED), false, 'the seed went to the page\'s store');
+  assert.deepEqual(out.filter((m) => m.t === 'store-put' && m.key !== 'arena-frame.index').map((m) => [m.key, m.value]), [['s2', 'round 2 won'], ['s4', 'x']]);
+  assert.deepEqual(out.filter((m) => m.t === 'store-del').map((m) => m.key), ['s1']);
+  const ix = JSON.parse(out.find((m) => m.key === 'arena-frame.index').value);
+  assert.deepEqual(ix, { next: 5, slots: { 'arena.history': 's2', 'arena.seeds': 's3', 'arena.new': 's4' } });
+  // open-round: what is waiting goes first, then the round; a refusal is told to the app
+  b.w.localStorage.setItem('arena.handoff.rec', 'r');
+  const h = { v: 1, round: '11'.repeat(32) };
+  const k = b.sent.length;
+  b.w.ARENA_FRAME.openRound('https://node.example', h);
+  assert.deepEqual(b.sent.slice(k).map((x) => x.m.t), ['store-put', 'store-put', 'open-round']);
+  assert.deepEqual(b.sent.at(-1).m, { t: 'open-round', hoster: 'https://node.example', handoff: h, proto: P });
+  b.from({ t: 'open-round-refused', why: 'expired' });
+  assert.equal(b.events.at(-1).type, 'arena-open-round-refused');
+  b.w.ARENA_FRAME.signOut();
+  assert.equal(b.sent.at(-1).m.t, 'sign-out');
+});
+
+test('a frame with nothing stored yet starts at once after the boot', () => {
+  const b = browser();
+  b.run();
+  b.from({ t: 'boot', config: {}, wallet: { seed: SEED } });
+  b.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: null });
+  assert.equal(b.doc.opened, 1);
+  assert.equal(b.w.localStorage.length, 0);
+});
+
+test('a frame nobody boots (another site\'s) asks 40 times, then shows what a tab of its own shows', () => {
+  const b = browser();
+  b.run();
+  for (let i = 0; i < 45; i++) b.tick();
+  assert.equal(b.sent.filter((x) => x.m.t === 'ready').length, 40);
+  assert.equal(b.doc.opened, 1);
+  assert.match(b.doc.written.at(-1), /<h1>Open your login page<\/h1>/);
+  assert.equal(b.w.ARENA_FRAME, undefined);
+});
+
+test('in the frame the app cannot move the tab, type the words or keep a deleted account: the page does those', () => {
+  const hand = PAGE.slice(PAGE.indexOf('window.ARENA_HANDOFF = async'), PAGE.indexOf('// BACK WITHOUT ?returned'));
+  assert.equal(/location\.assign\(/.test(hand), false, 'the hosted round is still opened by location.assign');
+  assert.equal((hand.match(/goHosted\(url, pick\.hoster\.origin, h\)/g) || []).length, 2);
+  assert.match(PAGE, /const goHosted = \(url, hoster, h\) => \{ if \(window\.ARENA_FRAME\) window\.ARENA_FRAME\.openRound\(hoster, h\); else location\.assign\(url\); \};/);
+  const restore = PAGE.slice(PAGE.indexOf('window.ARENA_RESTORE_SEED = (text) => {'), PAGE.indexOf('const got = ARENACLIENT.restoreSeed('));
+  assert.match(restore, /if \(window\.ARENA_FRAME\) return \{ ok: false,/);
+  assert.match(PAGE, /onDeleted: \(\) => \(window\.ARENA_FRAME \? window\.ARENA_FRAME\.signOut\(\) : location\.reload\(\)\)/);
+});
