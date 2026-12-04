@@ -83,6 +83,18 @@ function agreed(values) {
 const support = (tx) => (tx && Array.isArray(tx.seats) ? tx.seats.filter((x) => x && x.known).length : 0);
 const supportOf = (json) => { try { return support(JSON.parse(json)); } catch { return 0; } };
 
+// ONE SEAT'S OWN FIELDS ARE BOUNDED (kanban #4097, #4086 r60-faucet-2): merge() copied each seat's steps, book, locks, processed.mine and key
+// as sent, and keep() writes the order as one D1 row - D1 refuses a row over 2,000,000 bytes and the minute's batch of 50 rolled back with it,
+// so one seat's 2.1 MB `steps` stopped every order of the minute being stored. Each seat's own field is kept only up to SEAT_FIELD_MOST bytes
+// (14 seats x 4 fields stay under 1 MB), a seat key only as 64-66 hex digits, a why cut to WHY_MOST characters.
+const SEAT_FIELD_MOST = 16 * 1024, WHY_MOST = 300;
+const bytesOf = (v) => { try { return new TextEncoder().encode(JSON.stringify(v) ?? '').length; } catch { return Infinity; } };
+const ownList = (l) => { if (!Array.isArray(l)) return []; if (bytesOf(l) <= SEAT_FIELD_MOST) return l;
+  const out = []; let n = 2; for (const x of l) { n += bytesOf(x) + 1; if (n > SEAT_FIELD_MOST) break; out.push(x); } return out; };
+const ownValue = (v) => (v == null || bytesOf(v) > SEAT_FIELD_MOST ? null : v);
+const seatKeyOf = (k) => (typeof k === 'string' && /^[0-9a-fA-F]{64,66}$/.test(k) ? k : null);
+const whyOf = (w) => (w == null ? null : String(w).slice(0, WHY_MOST));
+
 /** One transaction from every seat's answer ([{ seat, status, body, why }]), merged. */
 function merge(id, answers, readMs = null) {
   const held = answers.filter((a) => a.body && a.body.known);
@@ -92,11 +104,11 @@ function merge(id, answers, readMs = null) {
   // HAS IT = HOLDS THE AGREED ENTRY (kanban #2120, refute of #1510): a seat's own body.known was shown, so a seat sending a made-up entry
   // under a real id read "Has it: yes" with its own stored time and counted in "Nodes N of 14"; paymentTx already used the agreed row
   const holds = new Set(known);
-  const seats = answers.map((a) => ({ seat: seatName(a.seat), key: a.body && a.body.seat ? a.body.seat : null,
-    status: a.status, known: holds.has(a), storedAt: holds.has(a) && a.body.storedAt ? a.body.storedAt : null,
-    steps: a.body && Array.isArray(a.body.steps) ? a.body.steps : [], book: a.body ? a.body.book || null : null, why: a.why || null,
-    did: a.body && a.body.processed && Array.isArray(a.body.processed.mine) ? a.body.processed.mine : [],
-    locks: a.body && a.body.locks ? a.body.locks : null }));
+  const seats = answers.map((a) => ({ seat: seatName(a.seat), key: a.body ? seatKeyOf(a.body.seat) : null,
+    status: a.status, known: holds.has(a), storedAt: holds.has(a) && a.body.storedAt ? ownValue(a.body.storedAt) : null,
+    steps: a.body ? ownList(a.body.steps) : [], book: a.body ? ownValue(a.body.book || null) : null, why: whyOf(a.why || null),
+    did: a.body && a.body.processed ? ownList(a.body.processed.mine) : [],
+    locks: a.body && a.body.locks ? ownValue(a.body.locks) : null }));
   const settlement = agreed(known.map((a) => a.body.settlement).filter((x) => x && x.txid));
   // the page's timing is what AGREE of those seats send too, never the first seat's (kanban #1885, #1920, #1963)
   const client = agreed(known.map((a) => a.body.client));
@@ -200,8 +212,8 @@ function paymentTx(id, answers) {
   return { id, kind: PAYMENT_KINDS.includes(r.kind) ? r.kind : 'donation', found: true, readAt: new Date().toISOString(), readMs: null,
     entry: { app: r.gameName || null, federation: r.federation, player: r.kind === 'item' ? r.player : r.donor }, amountMsat: r.totalMsat, payment,
     settlement: null, client: null, processed: null, result: null, storedFirst: kept.length ? new Date(kept[Math.min(AGREE, kept.length) - 1]).toISOString() : null,
-    seats: answers.map((a) => ({ seat: seatName(a.seat), key: a.key || null, status: a.status, known: same(a),
-      storedAt: same(a) && Number.isFinite(Number(a.row.keptMs)) ? new Date(Number(a.row.keptMs)).toISOString() : null, why: a.why || null })) };
+    seats: answers.map((a) => ({ seat: seatName(a.seat), key: seatKeyOf(a.key), status: a.status, known: same(a),
+      storedAt: same(a) && Number.isFinite(Number(a.row.keptMs)) && Math.abs(Number(a.row.keptMs)) <= 8.64e15 ? new Date(Number(a.row.keptMs)).toISOString() : null, why: whyOf(a.why || null) })) };
 }
 
 /** Every seat's gifts and items kept after `since` (at most `limit` of each), merged into D1. `since` is one number for every seat (the
