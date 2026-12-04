@@ -151,7 +151,9 @@ export async function lockedEntry(port, entry, playerKey) {
 }
 
 export function lockPort({ height = 1000, gateways = TWO_GATEWAYS } = {}) {
-  const locks = new Map();
+  // EVERY CONTRACT EVER STORED (kanban #4104): the guardians keep a claimed contract's preimage, so sendClaimed answers it as the real port does
+  const made = new Map();
+  const locks = new (class extends Map { set(k, v) { made.set(k, v); return super.set(k, v); } })();
   const port = {
     // THE STAND-IN FEDERATION'S ID (W7): a round on this port names it, never an id of its own.
     federationId: TEST_FEDERATION_ID,
@@ -179,7 +181,12 @@ export function lockPort({ height = 1000, gateways = TWO_GATEWAYS } = {}) {
     },
     // THE GATEWAY'S CLAIM, AS THE GUARDIANS KEEP IT (kanban #1185): the outpoints of outgoing contracts a gateway claimed with their preimage
     claimedSends: new Set(),
-    async sendClaimed(outpoint) { return { claimed: port.claimedSends.has(`${toHex(outpoint.txid)}:${outpoint.outIdx}`) }; },
+    async sendClaimed(outpoint) {
+      const k = `${toHex(outpoint.txid)}:${outpoint.outIdx}`;
+      if (!port.claimedSends.has(k)) return { claimed: false, state: locks.has(k) ? 'stored' : 'gone', preimage: null };
+      const v = made.get(k);
+      return { claimed: true, state: 'claimed', preimage: (v && v.fields && port.preimages.get(String(v.fields.paymentHash))) || null };
+    },
     asked: 0, height, locks,
     async status(outpoint) {
       port.asked++;
