@@ -2560,6 +2560,9 @@ export async function findLock({ roundId, playerPubkey, nodes, fetcher = fetch }
           lock = { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(l.fields), entryId: l.entryId };
           key = `${l.outpoint}|${JSON.stringify(l.fields)}|${(l.entryId || '').toLowerCase()}`;
         } catch { continue; }
+        // ONLY A LOCK THAT REFUNDS TO THIS PLAYER (kanban #4209, audit #4138; #1238's rule): one seat named another player's real held lock beside
+        // the winner's, no seat could give a forfeit of it, and the winner's stake owed by forfeit read 'waiting' and could not be redeemed
+        if (toHex(lock.fields.refundPk) !== refund) continue;
         got.push({ key, lock });
         if (got.length >= LOCKS_PER_SEAT) break;   // kanban #1531: no more of one seat's answer counts
       }
