@@ -231,10 +231,30 @@ try {
   await answerPublisher(p4);
   await p4.click(`#nodes li[data-node="${nodes[0].key}"] button`);
   await p4.waitForSelector('#signin-form:not(.hidden)', { timeout: 30000 });
+  // kanban #4415: a second tab of the same browser, ready at the sign-in form before the first opens the wallet
+  const p4b = await ctx4.newPage(); watch(p4b, 'b4b');
+  await p4b.goto(`${PLACE}/verify.html?node=${encodeURIComponent(nodes[0].base)}`);
+  await p4b.waitForFunction(() => document.querySelectorAll('#nodes li').length >= 3, null, { timeout: 30000 });
+  await p4b.click(`#nodes li[data-node="${nodes[0].key}"] button`);
+  await p4b.waitForSelector('#signin-form:not(.hidden)', { timeout: 30000 });
   await p4.fill('#words-in', words.join(' '));
   await p4.click('#words-go');
   const a4 = await appResult(p4);
   step('the 24 words open the same wallet', a4.seedSha === a1.seedSha, { same: a4.seedSha === a1.seedSha });
+  // the same wallet in the second tab while the first runs its app: told so, no app framed (kanban #4415)
+  await p4b.fill('#words-in', words.join(' '));
+  await p4b.click('#words-go');
+  await p4b.waitForFunction(() => /open in another tab/.test(document.getElementById('notice').textContent), null, { timeout: 15000 }).catch(() => {});
+  const busy = { notice: await p4b.textContent('#notice'), frames: (await p4b.$$('#app iframe')).length, firstStillIn: (await p4.$$('#app iframe')).length === 1 && p4.url().includes('/verify.html') };
+  await p4b.waitForTimeout(500);
+  busy.framesLater = (await p4b.$$('#app iframe')).length;
+  if (OUT) await p4b.screenshot({ path: join(OUT, '4-same-wallet-second-tab.png'), fullPage: true });
+  step('#4415 two tabs, one wallet: the second is told "open in another tab" and frames no app while the first runs it',
+    /open in another tab/.test(busy.notice) && busy.frames === 0 && busy.framesLater === 0 && busy.firstStillIn, busy);
+  // the first tab leaves for its round (its lock goes with it): the waiting tab now opens the wallet
+  await p4.waitForURL(/\/play\//, { timeout: 15000 });
+  const a4b = await appResult(p4b);
+  step('#4415 when the first tab lets go, the waiting tab opens the same wallet', a4b.seedSha === a1.seedSha && !/open in another tab/.test(await p4b.textContent('#notice')), { same: a4b.seedSha === a1.seedSha });
   await ctx4.close();
   // ---- the page's own directory holds another app than the release: nothing runs (ruling 12713 Q1) ----
   placeTampered = true;
