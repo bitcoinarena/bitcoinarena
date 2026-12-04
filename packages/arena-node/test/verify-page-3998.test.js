@@ -14,6 +14,9 @@ import { BITCOIN_ARENA, BITCOIN_ARENA_ID } from '../../arena-installer/src/relea
 
 const ROOT = new URL('../../../', import.meta.url);
 const html = readFileSync(new URL('src/arena-ui/verify.html', ROOT), 'utf8');
+// kanban #3999: the page's code is packages/arena-client/src/verify-page.js, bundled into the one inline script of verify.html
+const code = readFileSync(new URL('packages/arena-client/src/verify-page.js', ROOT), 'utf8');
+const outside = html.replace(/<script>[\s\S]*?<\/script>/g, '<script></script>');
 
 test('#3998 verify.html is in the page, at its own path, and builds under the strict policy', () => {
   assert.ok(Object.keys(sources()).includes('verify.html'));
@@ -36,22 +39,24 @@ test('#3998 verify.html loads nothing from anywhere and says what it is', () => 
   assert.doesNotMatch(html, /<(script|img|iframe|link|object|embed|audio|video|source)\b[^>]*\s(src|href|data)\s*=/i, 'no file loaded');
   const style = (/<style>([\s\S]*?)<\/style>/.exec(html) || [])[1];
   assert.ok(style); assert.doesNotMatch(style, /@import|url\(/i, 'no style loaded');
-  assert.doesNotMatch(html, /\son[a-z]+\s*=/i, 'no handler attribute');
-  assert.doesNotMatch(html, /\sstyle\s*=/i, 'no style attribute');
-  assert.ok(html.includes('This checked the code this page sent. It finds mistakes - an outdated or broken page, another publisher\\\'s build. It cannot detect an operator who wants to deceive you. To sign in, use Verify & sign in.'),
+  assert.doesNotMatch(outside, /\son[a-z]+\s*=/i, 'no handler attribute');
+  assert.doesNotMatch(outside, /\sstyle\s*=/i, 'no style attribute');
+  assert.equal((html.match(/<script\b/g) || []).length, 1, 'one script, inline');
+  assert.ok(code.includes('This checked the code this page sent. It finds mistakes - an outdated or broken page, another publisher\\\'s build. It cannot detect an operator who wants to deceive you. To sign in, use Verify & sign in.'),
     'the checker\'s sentence, word for word (§24C.3 (A))');
+  assert.ok(html.includes('It cannot detect an operator who wants to deceive you. To sign in, use Verify & sign in.'), 'and in the built page');
   assert.ok(html.includes('You trust the place you got this page from, once. A content address (IPFS) or a local copy whose SHA-256 you checked trusts nobody.'));
-  for (const t of ['arena-check/1', 'arena-check-result/1', "'match'", "'outdated'", "'unknown-release'", "'foreign-publisher'", "'mismatch'"]) assert.ok(html.includes(t), t);
+  for (const t of ['arena-check/1', 'arena-check-result/1', 'unknown-release', 'foreign-publisher', 'arena-frame/1']) assert.ok(html.includes(t), t);
 });
 
 test('#3998 the built-in publisher of verify.html is Bitcoin Arena\'s pinned 2-of-3 set, and its id is computed as the installer computes it', () => {
-  const m = /const BUILT_IN = \{ name: '([^']+)', genesis: \{ threshold: (\d+), keys: \[([^\]]+)\] \} \};/.exec(html);
+  const m = /export const BUILT_IN = \{ name: '([^']+)', genesis: \{ threshold: (\d+), keys: \[([^\]]+)\] \}/.exec(code);
   assert.ok(m, 'BUILT_IN found');
   const keys = [...m[3].matchAll(/'([0-9a-f]{64})'/g)].map((x) => x[1]);
   assert.equal(m[1], BITCOIN_ARENA.name); assert.equal(Number(m[2]), BITCOIN_ARENA.genesis.threshold);
   assert.deepEqual(keys, [...BITCOIN_ARENA.genesis.keys]);
   // the page's publisherIdOf: SHA-256(domain || JSON { seq: 0, threshold, keys sorted })
-  assert.ok(html.includes("const PUBLISHER_DOMAIN = 'arena-release-publisher/1';"));
+  assert.ok(code.includes("export const PUBLISHER_DOMAIN = 'arena-release-publisher/1';"));
   const id = createHash('sha256').update('arena-release-publisher/1' + JSON.stringify({ seq: 0, threshold: 2, keys: [...keys].sort() })).digest('hex');
   assert.equal(id, BITCOIN_ARENA_ID);
 });
