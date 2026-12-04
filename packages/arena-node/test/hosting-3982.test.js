@@ -253,6 +253,33 @@ test('#3982 the roster: a round of 41 is drawn from the census less the nodes wi
   } finally { await d.close(); }
 });
 
+test('#4392 the floor (ruling 12701 (3)): a set that would bring a role under the census minimum is not applied - the whole census, said why', async () => {
+  const slot = bondedChainSlot();
+  const holder = { dayMs: 86400000, answer: null, verdict(root) { return this.answer(root); } };
+  const d = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts, stakeLocks: slot.port, chainFor: slot.chainFor, randomnessFor: slot.randomnessFor, hosting: { holder } });
+  try {
+    const sec = [d.round.identity.secret, secretOf(0x52), secretOf(0x53)];
+    const nodes = [d.round.pubkey, schnorr.getPublicKey(sec[1]), schnorr.getPublicKey(sec[2])];
+    // two of the three without standing: regtest's census minimum is 2, so the set would leave one game node
+    const root = toHex(hostingRoot({ day: 0, anchor: 899000, noStanding: [toHex(nodes[1]), toHex(nodes[2])] }));
+    slot.extra = { 899990: [rawTx([hostingMarkerOutput(0, root), dutyMarkerOutput(0, 'rps-day')])] };
+    holder.answer = (r) => (r === root ? { ok: true, standing: new Set([toHex(nodes[0])]) } : { ok: false, refused: true });
+    const versions = Array.from({ length: 41 }, (_, i) => i + 1);
+    const drafted = { ...contractFor(nodes, 1000n, [`http://127.0.0.1:${d.port}`]), protocolVersion: 41 };
+    const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot, { protocolVersions: versions, signers: sec,
+      endpoints: [`ws://127.0.0.1:${d.port}`, 'ws://n2.example', 'ws://n3.example'] }).censusRoot };
+    d.round.open(c);
+    const got = d.roster.censusFor(roundId(c));
+    assert.equal(got.ok, true, got.why);
+    assert.equal(new Set(got.entries.map((e) => toHex(e.pubkey))).size, 3, 'the whole census: the set is not applied');
+    assert.equal(got.hosting.root, root);
+    assert.ok(['game', 'verify', 'settlement', 'relay'].includes(got.hosting.notApplied), got.hosting.notApplied);
+    assert.match(got.hosting.why, /under the census minimum of 2/);
+    const cm = d.roster.committeeFor(roundId(c), 'game');
+    assert.equal(cm.ok, true, cm.why);
+  } finally { await d.close(); }
+});
+
 test('#3982 the duty poster writes 41 once its nodes hold 80 % of the capital, else 40', async () => {
   const drawable = async () => ({ ok: true });
   assert.deepEqual(await gridProtocolOf({ templateVersion: 40, required: 40, floor: null, drawableAt: drawable, capitalAt: async (v) => ({ ok: true, bps: 9000 }) }),
@@ -300,7 +327,7 @@ test('#3982 the day\'s primary carries the hosting root beside its duty marker; 
   const order = dutyDrawOrder({ networkId: NETWORK_ID_TESTNET4, slot: DAY, entries });
   const GID = 'c4'.repeat(32);
   const root = toHex(hostingRoot({ day: DAY - 1, anchor: 812, noStanding: [] }));
-  const run = async (role, rank) => {
+  const run = async (role, rank, refuseTwo = false) => {
     const blocks = []; const header = (t, n) => { const hh = new Uint8Array(80); hh[0] = n & 255; hh[1] = (n >> 8) & 255; new DataView(hh.buffer).setUint32(68, t, true); return hh; };
     const nowMs = T0 + 3 * H;
     for (let t = T0 - 40 * H, i = 0; t <= nowMs; t += 600000, i++) blocks.push({ header: header(Math.floor(t / 1000), i), transactions: [] });
@@ -311,7 +338,7 @@ test('#3982 the day\'s primary carries the hosting root beside its duty marker; 
       chainCall: async (m, p) => { if (m === 'getrawmempool') return []; if (m === 'getblockhash') return `hash-${p[0]}`; if (m === 'getblockcount') return tip; throw new Error(`no ${m}`); },
       walletRpc: async () => { throw new Error('no'); },
       gridBase: async (g, slot, o2 = {}) => ({ ok: true, fields: { gameId: fromHex(GID) }, periodMs: 90000, version: 24, id: GID, censusHeight: tip - (o2.depth || 6), censusHash: `hash-${tip - (o2.depth || 6)}`, donationSetId: new Uint8Array(32) }),
-      openGrid: async (kind, o2) => { got.push(o2.extraOutputs); return { ok: true, txid: 'e'.repeat(64), series: ['ab'.repeat(32)], lines: ['line'], rounds: o2.slots }; },
+      openGrid: async (kind, o2) => { got.push(o2.extraOutputs); if (refuseTwo && o2.extraOutputs.length === 2) return { ok: false, why: 'sendrawtransaction: multi-op-return (code 64)' }; return { ok: true, txid: 'e'.repeat(64), series: ['ab'.repeat(32)], lines: ['line'], rounds: o2.slots }; },
       postSeries: async () => ({ took: 1, of: 1, refused: [] }), fedsNow: async () => ['33'.repeat(32)],
       seatCatalog: async () => new Map([[GID, { id: GID, name: 'nextblock', version: 24, dev: 'ab'.repeat(32) }]]), devOf: { nextblock: 'ab'.repeat(32) },
       fetchFn: async () => ({ ok: true, json: async () => ({ rounds: [] }) }), canPay: async () => ({ ok: true }), now: () => nowMs, say: (o) => said.push(o),
@@ -327,6 +354,11 @@ test('#3982 the day\'s primary carries the hosting root beside its duty marker; 
   const backup = await run('backup', 1);
   assert.equal(backup.got.length, 1, JSON.stringify(backup.said.slice(-3)));
   assert.equal(backup.got[0].length, 1, 'a backup carries its backup marker only');
+  // kanban #4392 ruling 12701 (2): a relay that refuses the second OP_RETURN never stops the day's posting - posted again without the root
+  const old = await run('primary', 0, true);
+  assert.deepEqual(old.got.map((x) => x.length), [2, 1], JSON.stringify(old.said.slice(-3)));
+  assert.ok(old.said.some((o) => o.dutyDay === 'hosting root left out'));
+  assert.ok(old.said.some((o) => o.dutyDay === 'published'));
 });
 
 /** A version-2 transaction with one input and these outputs (no witness). */

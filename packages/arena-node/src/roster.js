@@ -17,7 +17,8 @@
 // exists to prevent, and the guard test in `round.test.js` counts the files
 // that reach the census the same way it counts the files that reach the core.
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
-import { deriveCensus, censusRootOf, censusReadsStep } from '../../arena-protocol/src/census.js';
+import { deriveCensus, censusRootOf, censusReadsStep, meetsCensusMinimum } from '../../arena-protocol/src/census.js';
+import { ROLES } from '../../arena-protocol/src/constants.js';
 import { presignedBond, roundPresigPlan } from '../../arena-protocol/src/slash-presig.js';
 import { standingKeysName } from '../../arena-protocol/src/census-key.js';
 import { dropsAbsent, withoutAbsent, absenceWithinCap, presenceWindow, censusTimeMs, ABSENT_WHY } from '../../arena-protocol/src/presence.js';
@@ -284,10 +285,24 @@ export function hostingCensus(census, view, contract, hosting) {
   if (!v || !v.ok) return census;
   const keptEntries = withHostingStanding(census.entries, v.standing);
   if (keptEntries.length === census.entries.length) return { ...census, hosting: { root: gov.root, day: gov.day, height: gov.height } };
+  // THE FLOOR (ruling 12701 on kanban #4392 (3)): if leaving the set out would bring any role of the census below its census minimum, the set is
+  // not applied that day for that census - no filter, as if no root were in force. A role the whole census already misses is not "brought" below.
+  const floor = hostingFloorRole(census.entries, keptEntries, contract);
+  if (floor) return { ...census, hosting: { root: gov.root, day: gov.day, height: gov.height, notApplied: floor.role, why: floor.why } };
   const kept = censusRootOf(keptEntries, { censusHeight: Number(contract.censusHeight), censusConfirmations: Number(contract.censusConfirmations ?? 1) });
   const out = new Set(census.entries.filter((e) => !v.standing.has(toHex(e.pubkey))).map((e) => toHex(e.pubkey)));
   return { ...census, entries: kept.entries, leaves: kept.leaves, root: kept.root, hosting: { root: gov.root, day: gov.day, height: gov.height, without: [...out].sort() },
     excluded: [...(census.excluded || []), ...census.entries.filter((e) => out.has(toHex(e.pubkey))).map((e) => ({ ...e, step: 'hosting', why: `no hosting standing on day ${gov.day} (§25B.6)` }))] };
+}
+
+/** The first role the hosting set would bring below the census minimum (it met it before), as { role, why }, or null (kanban #4392 ruling 12701 (3)). */
+export function hostingFloorRole(entries, keptEntries, contract) {
+  for (const role of ROLES) {
+    let before, after;
+    try { before = meetsCensusMinimum(entries, contract, role); after = meetsCensusMinimum(keptEntries, contract, role); } catch { continue; }
+    if (before.ok && !after.ok) return { role, why: `leaving the nodes without hosting standing out would leave ${after.have} ${role} node(s), under the census minimum of ${after.need}: the set is not applied to this census (§25B.6, the floor)` };
+  }
+  return null;
 }
 
 export function censusOfView(view, contract, { network = networkOf(contract.networkId), readFrom = view, standingKeys = null, hosting = null } = {}) {
