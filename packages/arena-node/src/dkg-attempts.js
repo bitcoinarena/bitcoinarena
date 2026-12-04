@@ -27,6 +27,26 @@ export const DKG_ATTEMPT_WINDOW_MS = 20000;         // ruling 2: each attempt ha
 export const DKG_DEADLINE_AFTER_SEATING_MS = 30000; // ruling 1 / reference numbers: D = seating close + 30 s
 export const DKG_VOID_BEFORE_ENTRY_CLOSE_MS = 30000;// ruling 5: the last attempt starts no later than entry close - 30 s
 
+/**
+ * A ROUND'S ATTEMPT CLOCK (kanban #4082, ruling #4055 (1) and (5)): D counts from its seating close, and attempts go on only until 30 s
+ * before ITS entry close - for every round, free ones too (the ruling names no stake). #4056 cut off paying rounds only, and dropped the
+ * cut-off for a run begun past it: a committee's key asked for again by a later round, or a free round's, went on attempting for hours
+ * (live 2026-12-04: 1,649 attempts in 9 h, 6,450 in 34 h, the Beelink's load 17-19). A run begun past its round's cut-off (a table's later
+ * ask, a key asked for again after the entries closed - that round is VOID whatever forms, #4056; the committee's key serves its next
+ * rounds) gets LATE_RUN_MS from its start and no more: five windows, enough for a committee whose members are all there, and the run ends.
+ */
+export const LATE_RUN_MS = 5 * DKG_ATTEMPT_WINDOW_MS;
+export function attemptTimingOf({ seatingCloseMs = null, entryCloseMs = null, begunAtMs = null } = {}) {
+  const out = {};
+  const num = (x) => (x === null || x === undefined || !Number.isFinite(Number(x)) ? null : Number(x));
+  if (num(seatingCloseMs) !== null) out.seatingCloseMs = num(seatingCloseMs);
+  if (num(entryCloseMs) !== null) {
+    const voidAtMs = num(entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
+    out.voidAtMs = num(begunAtMs) !== null && num(begunAtMs) >= voidAtMs ? num(begunAtMs) + LATE_RUN_MS : voidAtMs;
+  }
+  return out;
+}
+
 const TAG_PROPOSAL = 'ARENA/v1/DkgAttemptProposal';
 const TAG_SIGN = 'ARENA/v1/DkgAttemptSign';
 const TAG_ABANDON = 'ARENA/v1/DkgAttemptAbandon';
@@ -43,6 +63,14 @@ const okK = (k) => Number.isInteger(k) && k >= 0 && k < 0x7fffffff;
 
 /** The members a proposal's abandons must come from to prove an attempt dead: |S| - t + 1 (ruling: three of 7 at t = 5; |S| - 4). */
 export const abandonsNeeded = (n, t) => n - t + 1;
+
+/**
+ * THE LAST ATTEMPT A PROPOSAL CAN STILL BE CARRIED FOR (kanban #4082): attempt k's proposal carries |S| - t + 1 ABANDONs of every earlier
+ * attempt, and a peer reads at most 4,096 of them in one proposal (decodeAttemptMessage) and 1 MB in one push (answerProposal). Past
+ * 3,072 of them - attempt 1,024 at three a window - no proposal could ever be read, so a seat makes no attempt there: live, epochs ran
+ * to attempt 1,721, every one of them signing an ABANDON each window and serving them all, with no key possible.
+ */
+export const attemptsMost = (n, t) => Math.floor(3072 / Math.max(1, abandonsNeeded(n, t)));
 
 /** The proposer of attempt k: the seated member of rank k mod |S| (S in its sorted, committee order). */
 export const proposerOf = (S, k) => S[k % S.length];
