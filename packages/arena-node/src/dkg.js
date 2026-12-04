@@ -27,7 +27,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { createHash } from 'node:crypto';
 import { scalarFrom32, scalarTo32, FIELD } from '../../arena-protocol/src/shares.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
+import { toHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import {
   DKG_ATTEMPT_WINDOW_MS, DKG_DEADLINE_AFTER_SEATING_MS, abandonsNeeded, proposerOf, makeAbandon, makeSign, makeProposal,
   encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies, abandonDigest, abandonedBy,
@@ -130,11 +130,26 @@ export async function askPeer(fetcher, url, opts = {}, { ms = DKG_ASK_MS, max = 
     }
     const bytes = new Uint8Array(size); let at = 0;
     for (const c of chunks) { bytes.set(c, at); at += c.length; }
-    return { ok: r.ok, status: r.status, bytes, text: () => Buffer.from(bytes).toString('utf8') };
+    return { ok: r.ok, status: r.status, bytes, text: () => Buffer.from(bytes).toString('utf8'),
+      header: (n) => { try { return r.headers && typeof r.headers.get === 'function' ? r.headers.get(n) : null; } catch { return null; } } };
   })();
   try { return await Promise.race([read, expired]); }
   finally { clearTimeout(timer); read.catch(() => {}); }
 }
+
+/**
+ * A DEAL IS SIGNED BY ITS DEALER (kanban #4090, spec ruling #4353 comment 12619): BIP-340 under the dealer's node identity key over
+ * tagged_hash("ARENA/v1/DkgDeal", scope id || the contribution's bytes). The signature travels beside the contribution - the
+ * DEAL_SIG_HEADER on POST and GET /dkg, `dealSigs` in an attempts bundle - so a seat on older code reads the same bytes as before
+ * (transition, ruling 2). A signed deal is kept from anywhere and relayed to anyone; an unsigned one only from its dealer's own endpoint
+ * (#4088) and never relayed.
+ */
+export const DEAL_SIG_HEADER = 'x-arena-deal-sig';
+export const dealDigest = (epochId, bytes) => {
+  const b = new Uint8Array(epochId.length + bytes.length); b.set(epochId, 0); b.set(bytes, epochId.length);
+  return taggedHash('ARENA/v1/DkgDeal', b);
+};
+const sigOf = (x) => { try { const h = String(x || '').trim(); return /^[0-9a-f]{128}$/.test(h) ? Uint8Array.from(Buffer.from(h, 'hex')) : null; } catch { return null; } };
 
 /**
  * A PUSHED CONTRIBUTION IS NOT TAKEN; THE DEALER IS ASKED FOR IT (kanban #3852, wf1489 r20 gossip-3, measured on the MacBook: a stranger
@@ -292,19 +307,46 @@ export class Dkg {
    * THAT signer node refuses it now, at the deal, rather than at a settlement months
    * later when there is nothing to be done.
    */
-  async accept(bytes) {
+  async accept(bytes, sig = null) {
     // THE POST /dkg DOOR (kanban #3852): checked as take() checks it, but not stored - unless held already, byte for byte
-    return this.take(bytes, { pushed: true });
+    return this.take(bytes, { pushed: true, sig });
   }
 
   /** Whether a run of this Dkg named the peers of an epoch (hex), whom a post for it makes this node ask (kanban #3852). */
   asksFor(epochHex) { const d = this.peersDone.get(epochHex); return !!(d && d.peers); }
 
   /** Check, open and (unless `pushed`, kanban #3852) store a contribution: this node's own, or one fetched from its dealer. */
-  async take(bytes, { pushed = false } = {}) {
+  async take(bytes, { pushed = false, sig = null } = {}) {
     let c;
     try { c = decodeContribution(bytes); }
     catch (e) { return { ok: false, why: 'that is not a contribution: ' + e.message }; }
+    // kanban #4090 (ruling #4353 1): a deal signed by the dealer it names - kept from anywhere; one whose signature does not hold is refused
+    const sigBytes = sig instanceof Uint8Array ? sig : sigOf(sig);
+    let signed = false;
+    if (sigBytes) {
+      try { signed = schnorr.verify(sigBytes, dealDigest(c.epochId, encodeContribution(c)), c.from); } catch { signed = false; }
+      if (!signed) return { ok: false, why: 'that deal\'s signature does not hold under the dealer it names' };
+    }
+    const dealerHex = toHex(c.from);
+    if (this.dealerEquivocated(c.epochId, dealerHex)) return { ok: false, why: 'that dealer dealt two signed deals for this committee: none is kept' };
+    // two different SIGNED deals of one dealer for one scope: the pair is the proof (ruling #4353 4) - kept and served, neither is that dealer's
+    const mineOfDealer = signed ? this.round.contributionsOf(c.epochId).find((r) => toHex(r.dealer) === dealerHex) : null;
+    if (signed && mineOfDealer && Buffer.compare(Buffer.from(mineOfDealer.bytes), Buffer.from(encodeContribution(c))) !== 0) {
+      const otherSig = this.dealSigHex(c.epochId, dealerHex);
+      if (otherSig) {
+        this.keepAttempt(c.epochId, `dealeq-${dealerHex}`, 0, JSON.stringify([
+          { bytes: Buffer.from(mineOfDealer.bytes).toString('base64'), sig: otherSig },
+          { bytes: Buffer.from(encodeContribution(c)).toString('base64'), sig: toHex(sigBytes) }]));
+        console.log(`[claim-key] ${toHex(c.epochId).slice(0, 16)}: dealer ${dealerHex.slice(0, 16)} signed two different deals - it is in no Q of this committee (kanban #4090, ruling #4353 4)`);
+        return { ok: false, why: 'that dealer dealt two signed deals for this committee: none is kept' };
+      }
+      return { ok: false, why: 'this node keeps another deal of that dealer, unsigned, fetched from the dealer itself' };
+    }
+    if (signed && mineOfDealer) {
+      if (!this.round.dkgAttempt(c.epochId, `dealsig-${dealerHex}`, 0)) this.keepAttempt(c.epochId, `dealsig-${dealerHex}`, 0, JSON.stringify({ sig: toHex(sigBytes), at: this.now() }));
+      return { ok: true, fresh: false, from: c.from };
+    }
+    if (signed) pushed = false;   // ruling #4353 1: a signed deal is kept from anywhere (B1)
 
     // ONE THIS NODE HOLDS ALREADY, byte for byte, is not proven and opened again: every run of a peer posts
     // its contribution anew, and checking it each time was a third of a seat's processor at grid density
@@ -345,6 +387,7 @@ export class Dkg {
       epochId: c.epochId, dealer: c.from, bytes: encodeContribution(c),
     });
     this.bundleKept.delete(toHex(c.epochId));   // kanban #4082: the dealings a bundle serves may have changed
+    if (signed && !this.round.dkgAttempt(c.epochId, `dealsig-${dealerHex}`, 0)) this.keepAttempt(c.epochId, `dealsig-${dealerHex}`, 0, JSON.stringify({ sig: toHex(sigBytes), at: this.now() }));
     return { ok: true, fresh, signerNode: mine.signerNode, from: c.from };
   }
 
@@ -506,6 +549,34 @@ export class Dkg {
       shares.set(String(j), P);
     }
     return { ok: true, shares };
+  }
+
+  /** Whether this node holds two different signed deals of `dealerHex` for an epoch (ruling #4353 4): that dealer is in no Q. */
+  dealerEquivocated(epochIdBytes, dealerHex) {
+    return typeof this.round.dkgAttempt === 'function' && this.round.dkgAttempt(epochIdBytes, `dealeq-${dealerHex}`, 0) !== null;
+  }
+
+  /** The dealers (hex) proven to have dealt two signed deals for an epoch (ruling #4353 4). */
+  equivocatingDealers(epochIdBytes) { return typeof this.round.dkgAttemptsOfKind === 'function' ? new Set(this.round.dkgAttemptsOfKind(epochIdBytes, 'dealeq-').map((r) => r.kind.slice(7))) : new Set(); }
+
+  /**
+   * The dealer's signature (hex) of the deal this node keeps for `dealerHex`, or null (unsigned). This node's own deal is signed here, with
+   * its identity key (ruling #4353 1).
+   */
+  dealSigHex(epochIdBytes, dealerHex) {
+    if (dealerHex === toHex(this.round.pubkey)) {
+      const held = this.round.epoch(epochIdBytes);
+      if (!held || !held.mine) return null;
+      return toHex(schnorr.sign(dealDigest(epochIdBytes, new Uint8Array(held.mine)), this.round.identity.secret));
+    }
+    const row = this.round.dkgAttempt(epochIdBytes, `dealsig-${dealerHex}`, 0);
+    try { return row === null ? null : JSON.parse(row).sig; } catch { return null; }
+  }
+
+  /** When this node first held `dealerHex`'s SIGNED deal for an epoch (its own clock, ms), or null (ruling #4353 3: "held at D"). */
+  signedDealAt(epochIdBytes, dealerHex) {
+    const row = this.round.dkgAttempt(epochIdBytes, `dealsig-${dealerHex}`, 0);
+    try { return row === null ? null : Number(JSON.parse(row).at); } catch { return null; }
   }
 
   /** Keep one of this node's attempt rows (dkg_attempts, written once) and drop the epoch's kept GET /dkg-attempts answer (kanban #4082). */
@@ -804,26 +875,28 @@ export class Dkg {
         const b = decodeBundle(a.value.text());
         if (b.from && members.has(b.from)) answered.add(b.from);
         await takeEach(b.messages);
-        relayed.push(...b.dealings);
+        b.dealings.forEach((d, i) => relayed.push({ bytes: d, sig: b.dealSigs[i] }));
       } catch { /* a seat that does not answer is waited for, by name */ }
     }
 
-    // A DEALING A PROPOSAL NAMES AND THIS NODE LACKS is taken from the proposer's bundle - only by the id the signed proposal names
-    // (kanban #3852: a contribution is never kept because somebody handed it over; here the proposal binds its bytes)
-    const named = new Map();
-    for (const p of pool.proposals.values()) for (const h of p.q) named.set(`${toHex(h.dealer)}:${toHex(h.id)}`, true);
-    if (relayed.length && named.size) {
-      const holds = new Set(stored.map((r) => toHex(r.dealer)));
-      for (const bytes of relayed) {
-        let c; try { c = decodeContribution(bytes); } catch { continue; }
-        if (holds.has(toHex(c.from)) || !named.has(`${toHex(c.from)}:${toHex(contributionId(c))}`)) continue;
-        const took = await this.take(encodeContribution(c));
-        if (took.ok) holds.add(toHex(c.from));
+    // A RELAYED DEALING is kept only when its dealer signed it (ruling #4353 1-2, kanban #4090): checked under the dealer it names, from
+    // whoever relays it; an unsigned one is never taken from a relay (only from its dealer's own GET /dkg, #4088). Two different signed
+    // deals of one dealer are the dealer's equivocation (take() keeps the pair; that dealer is in no Q)
+    if (relayed.length) {
+      for (const { bytes, sig } of relayed) {
+        if (!sig) continue;
+        await this.take(bytes, { sig });
       }
       stored = storedNow();
     }
+    // ruling #4353 4: a dealer proven to have dealt two signed deals is nobody's dealing here
+    const badDealers = this.equivocatingDealers(epochIdBytes);
+    if (badDealers.size) stored = stored.filter((r) => !badDealers.has(toHex(r.dealer)));
     const decoded = stored.map((r) => decodeContribution(r.bytes));
     const idOf = new Map(decoded.map((c) => [toHex(c.from), toHex(contributionId(c))]));
+    // B2 (ruling #4353 3): the members whose SIGNED, verified deal this node held at D (this node's own included), less proven equivocators
+    const heldAtD = new Set(stored.map((r) => toHex(r.dealer)).filter((d) => !badDealers.has(d)
+      && (d === meHex || (() => { const at = this.signedDealAt(epochIdBytes, d); return at !== null && at <= D; })())));
 
     // AN ABANDON AND A SIGN OF ONE ATTEMPT BY ONE SEAT: the equivocation (ruling #4055 3). Ruling #4352 A2 (kanban #4113): its ABANDON(k) is
     // false by its own other message and counts toward NO proof; its SIGN(k) still counts toward recognising key k (that key exists); the
@@ -864,8 +937,10 @@ export class Dkg {
         const waitLate = late && cur === 0 && decoded.length < n && now < D + this.lateMs;
         // Q: every member whose dealing this node holds and verified - and that takes part (answered its GET /dkg-attempts now): a member
         // dead from D, or on code older than the attempts, is left out (ruling 2 + 4)
-        // a known equivocator never (ruling #4352 A4)
-        const q = decoded.filter((c) => members.has(toHex(c.from)) && answered.has(toHex(c.from)) && !equivocators.has(toHex(c.from)));
+        // and every member whose signed deal this node held at D, answering or not (ruling #4353 3 - a silent one holds nothing in a full
+        // Q, five of the others suffice); a known equivocator never (ruling #4352 A4)
+        const q = decoded.filter((c) => members.has(toHex(c.from)) && (answered.has(toHex(c.from)) || heldAtD.has(toHex(c.from)))
+          && !equivocators.has(toHex(c.from)));
         if (proof && !waitLate && q.length >= t && q.some((c) => toHex(c.from) === meHex) && q.every((c) => c.commitments.length === t)) {
           const key = groupKeyOf(q, this.curve);
           if (key.ok) {
@@ -904,13 +979,14 @@ export class Dkg {
         const qd = p.q.map((h) => toHex(h.dealer));
         const qc = decoded.filter((c) => qd.includes(toHex(c.from)));
         // ruling #4352 B3 (kanban #4090): signable only with its proposer's own SIGN of it - a proposer that proposes and does not sign has
-        // made no proposal; A4: no known equivocator in Q; A2: its proof without an equivocator's ABANDON. (B2 - Q must hold every member
-        // whose dealing this node held at D - waits: it needs B1's relayed dealings, which #4088 refuses unsigned; spec card asked)
+        // made no proposal; A4: no known equivocator in Q; A2: its proof without an equivocator's ABANDON; B2 (ruling #4353 3, kanban #4090):
+        // Q holds every member whose signed deal this node held at D - a proposer cannot choose |Q| = t while more members dealt
         const ps = (pool.signs.get(newest) || new Map()).get(toHex(p.proposer));
         const proposerSigned = toHex(p.proposer) === meHex || (!!ps && toHex(ps.proposal) === toHex(p.digest));
-        const cleanQ = !qd.some((d) => equivocators.has(d));
+        const cleanQ = !qd.some((d) => equivocators.has(d) || badDealers.has(d));
+        const fullQ = [...heldAtD].every((d) => !members.has(d) || qd.includes(d) || equivocators.has(d));
         const cleanProof = newest === 0 || p.abandons.filter((a) => !equivocated(toHex(a.signer), newest - 1)).length >= abandonsNeeded(n, t);
-        const holdsAll = proposerSigned && cleanQ && cleanProof && qd.includes(meHex) && p.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id)) && qc.length === qd.length
+        const holdsAll = proposerSigned && cleanQ && fullQ && cleanProof && qd.includes(meHex) && p.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id)) && qc.length === qd.length
           && qc.every((c) => c.commitments.length === t);
         const key = holdsAll ? groupKeyOf(qc, this.curve) : null;
         if (key && key.ok && toHex(key.groupPublicKey) === toHex(p.claimPk)) {
@@ -926,7 +1002,8 @@ export class Dkg {
       if (proposedNow && extra === null && peers.length) {
         const named = new Set(proposedNow.q.map((h) => toHex(h.dealer)));
         const body = encodeBundle({ from: me, messages: [proposedNow, ...(mine.sign.has(proposedNow.k) ? [mine.sign.get(proposedNow.k)] : [])],
-          dealings: stored.filter((r) => named.has(toHex(r.dealer))).map((r) => new Uint8Array(r.bytes)) });
+          dealings: stored.filter((r) => named.has(toHex(r.dealer))).map((r) => new Uint8Array(r.bytes)),
+          dealSigs: stored.filter((r) => named.has(toHex(r.dealer))).map((r) => this.dealSigHex(epochIdBytes, toHex(r.dealer))) });
         const answers = await Promise.allSettled(peers.map((peer) =>
           askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`, { method: 'POST', body })));
         for (const a of answers) {
@@ -1092,7 +1169,11 @@ export class Dkg {
       const named = new Set(newest.q.map((h) => toHex(h.dealer)));
       dealings = this.round.contributionsOf(epochIdBytes).filter((r) => named.has(toHex(r.dealer))).map((r) => new Uint8Array(r.bytes));
     }
-    const text = encodeBundle({ from: this.round.pubkey, messages, dealings });
+    // ruling #4353 1 + 4: each dealing with its dealer's signature, and both halves of every dealer equivocation this node holds
+    const dealSigs = dealings.map((d) => { try { return this.dealSigHex(epochIdBytes, toHex(decodeContribution(d).from)); } catch { return null; } });
+    for (const r of this.round.dkgAttemptsOfKind(epochIdBytes, 'dealeq-'))
+      try { for (const x of JSON.parse(r.text)) if (dealings.length < 64) { dealings.push(new Uint8Array(Buffer.from(x.bytes, 'base64'))); dealSigs.push(x.sig); } } catch { /* skipped */ }
+    const text = encodeBundle({ from: this.round.pubkey, messages, dealings, dealSigs });
     Dkg.keep(this.bundleKept, id, text, 1024);
     return { ok: true, text };
   }
@@ -1120,9 +1201,10 @@ export class Dkg {
   }
 
   /** One ask of one peer, and a refusal is an answer rather than a throw. */
-  async tell(url, bytes) {
+  async tell(url, bytes, sigHex = null) {
     try {
-      const r = await askPeer(this.fetcher, url, { method: 'POST', body: bytes });   // bounded (kanban #2541)
+      // kanban #4090 (ruling #4353 1): the dealer's signature beside the deal, in a header a seat on older code ignores
+      const r = await askPeer(this.fetcher, url, { method: 'POST', body: bytes, ...(sigHex ? { headers: { [DEAL_SIG_HEADER]: sigHex } } : {}) });   // bounded (kanban #2541)
       // kanban #3852: a peer that will ask this node for its contribution has been told (202; a 409 saying so from a peer that maps every refusal to 409)
       if (!r.ok && r.text().trim().startsWith(DKG_ASKS_DEALER)) return { ok: true };
       if (!r.ok) return { ok: false, why: `${r.status} ${r.text().trim()}` };
@@ -1154,12 +1236,13 @@ export class Dkg {
         if (!r.ok) { refused.push(`${peer}: ${r.status} ${r.text().trim()}`); continue; }
         // kanban #4088: a peer's GET /dkg serves ITS OWN deal - one in another member's name is refused (the #3852 fix closed POST only:
         // one member served forged deals "from" honest members off its own GET, first kept per dealer, and no key formed)
-        const who = this.peerKeys.get(peer.replace(/\/+$/, ''));
+        const sig = typeof r.header === 'function' ? r.header(DEAL_SIG_HEADER) : null;
+        const who = sig ? null : this.peerKeys.get(peer.replace(/\/+$/, ''));   // ruling #4353 1: a signed deal proves its dealer itself
         if (who) {
           let from = null; try { from = toHex(decodeContribution(r.bytes).from); } catch { /* take() says */ }
           if (from && from !== who) { refused.push(`${peer}: it served a deal in another member's name (${from.slice(0, 16)}), not its own`); continue; }
         }
-        const took = await this.take(r.bytes);    // fetched from the peer's own GET /dkg: kept (kanban #3852)
+        const took = await this.take(r.bytes, { sig });    // fetched from the peer's own GET /dkg: kept (kanban #3852); signed: checked (#4353)
         if (took.ok) { got.push(peer); done.got.add(peer); } else refused.push(`${peer}: ${took.why}`);
       } catch (e) { refused.push(`${peer}: ${e.message}`); }
     }
@@ -1197,7 +1280,8 @@ export class Dkg {
     const refused = [];
     // every peer told side by side, so one that never answers holds nobody else up (kanban #2541)
     const toTell = peers.filter((peer) => !done.told.has(peer));
-    const tellings = await Promise.all(toTell.map((peer) => this.tell(`${peer.replace(/\/+$/, '')}/dkg?epoch=${id}`, bytes)));
+    const ownSig = this.dealSigHex(dealt.contribution.epochId, toHex(this.round.pubkey));
+    const tellings = await Promise.all(toTell.map((peer) => this.tell(`${peer.replace(/\/+$/, '')}/dkg?epoch=${id}`, bytes, ownSig)));
     for (const [i, said] of tellings.entries()) {
       const peer = toTell[i];
       if (said.ok) { told.push(peer); done.told.add(peer); } else refused.push(`${peer}: ${said.why}`);
@@ -1208,6 +1292,20 @@ export class Dkg {
     const pulled = await this.pull(id, peers, done);
     const got = pulled.got;
     refused.push(...pulled.refused);
+
+    // B1 (ruling #4353 1, kanban #4090): every SIGNED deal of another member this node holds goes to every peer once - so at D the seats hold
+    // the same signed deals and B2's set is the same everywhere. An unsigned one is never relayed (transition, ruling 2).
+    if (!done.relayed) done.relayed = new Set();
+    const relays = [];
+    for (const r of this.round.contributionsOf(dealt.contribution.epochId)) {
+      const dh = toHex(r.dealer);
+      if (dh === toHex(this.round.pubkey)) continue;
+      const sg = this.dealSigHex(dealt.contribution.epochId, dh);
+      if (!sg) continue;
+      for (const peer of peers) if (!done.relayed.has(`${peer}|${dh}`)) relays.push({ peer, dh, bytes: new Uint8Array(r.bytes), sg });
+    }
+    const relayed = await Promise.all(relays.map((x) => this.tell(`${x.peer.replace(/\/+$/, '')}/dkg?epoch=${id}`, x.bytes, x.sg)));
+    for (const [i, said] of relayed.entries()) if (said.ok) done.relayed.add(`${relays[i].peer}|${relays[i].dh}`);
 
     const finished = await this.finish(signerNodes, peers);
     // `told` / `got`: the peers that hold this node's contribution / whose contribution this node holds, all runs together;
