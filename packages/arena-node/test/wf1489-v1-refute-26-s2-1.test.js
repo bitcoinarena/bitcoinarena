@@ -73,6 +73,7 @@ test('a seat answering a void ask with the certificate of another batch does not
     // four seats that signed nothing decline, below `needed` (5): k1 is not void either, it waits for the fifth decline
     assert.ok(!d1 || d1.state !== 'DECIDED', `half-signed batch ${k1} was taken as decided on another batch's certificate`);
     assert.ok(!d1 || d1.state !== 'VOID', `batch ${k1} voided by ${d1 && d1.declined} declines: a void needs ${w.needed}`);
-    assert.notEqual(A.orderBook.batchState(w.rid, k1), 'CERTIFIED');
+    // kanban #4123 (ruling #4356 1): the seats that missed k1 now sign it on the ask that carries its record, so k1 may be CERTIFIED by their
+    // signatures - never on the other batch's certificate (the DECIDED check above), never VOID
   } finally { await w.close(); }
 });
