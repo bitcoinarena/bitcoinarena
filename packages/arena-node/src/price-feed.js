@@ -1016,7 +1016,15 @@ export class PriceFeed {
         this.endsAsked.set(rh, this.now());
         const served = await this.#fetchReadings(rid, [0, kClose], c, true);
         const m = this.peerResults.get(rh) || new Map();
-        for (const x of served) if (x && typeof x.key === 'string') m.set(x.key.toLowerCase(), x);
+        // A RESULT THAT DOES NOT CHECK NEVER REPLACES ONE THAT DOES (kanban #4268, audit #4138): served results are kept by the key they name,
+        // so one seat that added a junk result under another seat's key to its answer replaced that seat's real signed result here - the
+        // result showed one signer fewer, #fits refused it and the honest seats split 2/4. The first result that checks stays
+        for (const x of served) {
+          if (!x || typeof x.key !== 'string') continue;
+          const k = x.key.toLowerCase(), had = m.get(k);
+          if (had && had !== x && this.#peerResult(had, rid, rh, c, endTick, kClose) && !this.#peerResult(x, rid, rh, c, endTick, kClose)) continue;
+          m.set(k, x);
+        }
         this.peerResults.set(rh, m);
         for (const x of m.values()) this.#peerResult(x, rid, rh, c, endTick, kClose);   // takes their counted readings here too
         if ((this.endsSeq.get(rh) || 0) === before) break;
