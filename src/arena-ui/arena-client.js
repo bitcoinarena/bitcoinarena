@@ -15448,13 +15448,17 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
     // S of the fewer PRESENTs, then T every honest seat moved to - and S stands once the member that signed T first signs S late (wf1489 r6 census-1). The
     // seats hold T; that member served S from its own door, this client took it by the rule above, and every honest seat was named for answering T. The
     // replacement is still taken when more than one seat hands it (#2564: the drawn seats that moved), or when no other one is handed by more seats.
+    // NOR AT A HIGHER INDEX (kanban #4173, audit #1489 q90 seat-census-1): a seated member that withholds its signature at a table's check-in
+    // (the seats keep the table's earlier seating, #1020) completes the check-in's seating alone and hands it at the higher index; the count
+    // rule compared one index only, so that lone certificate beat the seating every other seat hands and every honest seat was named. A lone
+    // certificate yields to the newest seating more than one seat hands, at its own index first (the #2595 rule as it was).
     if (found) {
-      const at = [...handed.values()].filter((e) => e.index === found.index);
-      const mine = at.find((e) => e.seated.map((k) => toHex(k)).join(',') === found.seated.map((k) => toHex(k)).join(','));
-      const most = Math.max(...at.map((e) => e.n));
-      if (mine && mine.n === 1 && most > 1) {
+      const all = [...handed.values()];
+      const mine = all.find((e) => e.index === found.index && e.seated.map((k) => toHex(k)).join(',') === found.seated.map((k) => toHex(k)).join(','));
+      const many = all.filter((e) => e.n > 1);
+      if (mine && mine.n === 1 && many.length) {
         let best = null;
-        for (const e of at) if (e.n === most && (!best || seatingReplaces(e.seated, best.seated, got.drawn[role]))) best = e;
+        for (const e of many) if (!best || e.index > best.index || (e.index === best.index && (e.n > best.n || (e.n === best.n && seatingReplaces(e.seated, best.seated, got.drawn[role]))))) best = e;
         found = { seated: best.seated, from: best.from, index: best.index };
       }
     }
