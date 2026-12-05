@@ -4413,7 +4413,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const parents = parentsHex.map((h) => String(h).toLowerCase());
     const fee = publicationFee(tx, parents.map((h) => fromHex(h)));
     if (!fee.ok) return { ok: false, status: 422, why: fee.why };
-    round.putSeriesPublication(sid, { txid: toHex(pub.tx.txid), feeSats: fee.feeSats, tx: toHex(tx), parents });
+    // A ROW A REORG TOOK BACK IS REPLACED (kanban #4188, audit #4138 q91-reorg-gossip-2): the row was kept once and never dropped (#2638), so a
+    // seat that took publication A before a reorg mined its fee raise B first paid A's fee line while seats that took the proof later paid B's -
+    // two settlement plans, no threshold. The kept row is the one this seat's chain confirms first now
+    const had = round.seriesPublication(sid);
+    round.putSeriesPublication(sid, { txid: toHex(pub.tx.txid), feeSats: fee.feeSats, tx: toHex(tx), parents, replace: !!had && had.txid !== toHex(pub.tx.txid) });
     return { ok: true };
   };
   // EVERY SEAT OF THE PAYING ROUND DECIDES THE PUBLISHER LINE ALIKE (kanban #2638, outside report #054): POST /series-publication keeps the
