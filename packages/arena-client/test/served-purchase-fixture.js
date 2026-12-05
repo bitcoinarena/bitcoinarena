@@ -9,10 +9,11 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 const b32 = (n) => new Uint8Array(32).fill(n);
 const pk33 = (n) => Uint8Array.from([2, ...b32(n)]);
 
-/** { id, itemId, gameName, purchase, signature } of a purchase `secret` (the items key) signed; `n` varies the txid (one purchase per n) */
+/** { id, gameDev, itemId, gameName, purchase, signature } of a purchase `secret` (the items key) signed; `n` varies the txid (one purchase per n) */
 export function servedPurchase(secret, { gameName = 'nextblock', itemId = 'large-truck', n = 1 } = {}) {
   const p = { gameDevPubkey: b32(0xde), gameName, itemId, priceSat: 500n, playerPubkey: schnorr.getPublicKey(secret), federationId: b32(0xfe),
     txid: b32(n), servedFromMs: 0n, servedToMs: 1n, servedRoot: b32(0x5e), outputs: [{ outIdx: 0, pk: pk33(0x11), msat: 500000n }], boughtAtMs: 1n };
   const id = purchaseId(p);
-  return { id: toHex(id), itemId, gameName, purchase: toHex(encodePurchase(p)), signature: toHex(schnorr.sign(id, secret)) };
+  // kanban #4187: a seat serves the developer key too (item-purchase-seat.js itemsOwned), and ownedItems checks it against the bytes
+  return { id: toHex(id), gameDev: toHex(p.gameDevPubkey), itemId, gameName, purchase: toHex(encodePurchase(p)), signature: toHex(schnorr.sign(id, secret)) };
 }

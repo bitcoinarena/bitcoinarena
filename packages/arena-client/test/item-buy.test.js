@@ -31,7 +31,7 @@ function seatsWith({ keep = 200 } = {}) {
     if (url.includes('/served?')) return { ok: true, json: async () => ({ held: [{ roundId: toHex(ROUND), committee: NODE_KEYS.map(toHex), finals: finals.map(toHex) }] }) };
     if (url.endsWith('/item-purchase')) { posted.push(JSON.parse(o.body)); return { ok: keep === 200, status: keep, text: async () => 'not now' }; }
     // kanban #4178: the seat serves the records handed to it, with the purchase bytes and the buyer's signature
-    if (url.includes('/items?')) return { ok: true, json: async () => ({ items: posted.map((x) => ({ id: toHex(purchaseId(decodePurchase(fromHex(x.purchase)))), itemId: 'large-truck', gameName: 'nextblock', purchase: x.purchase, signature: x.signature })) }) };
+    if (url.includes('/items?')) return { ok: true, json: async () => ({ items: posted.map((x) => ({ id: toHex(purchaseId(decodePurchase(fromHex(x.purchase)))), itemId: 'large-truck', gameName: 'nextblock', gameDev: toHex(decodePurchase(fromHex(x.purchase)).gameDevPubkey), purchase: x.purchase, signature: x.signature })) }) };
     throw new Error(`no such door ${url}`);
   };
   return { fetch, posted };
@@ -106,7 +106,7 @@ test('the items key is the same in every round and not a round key; it proves an
   const k = itemsKeyFor(seed, CURVE), again = itemsKeyFor(seed, CURVE);
   assert.equal(toHex(k.pubkey), toHex(again.pubkey));
   assert.notEqual(toHex(k.pubkey), toHex(itemsKeyFor(b32(0x43), CURVE).pubkey));
-  const owned = [{ id: toHex(b32(0xd1)), itemId: 'large-truck' }, { id: toHex(b32(0xd2)), itemId: 'not-sold' }];
+  const owned = [{ id: toHex(b32(0xd1)), itemId: 'large-truck', gameDev: toHex(b32(0xde)) }, { id: toHex(b32(0xd2)), itemId: 'not-sold', gameDev: toHex(b32(0xde)) }];   // kanban #4187: seats answer gameDev
   const round = { protocolVersion: 10 };
   const items = entryItemsFor({ round, roundId: b32(1), playerPubkey: b32(2), owned, manifest: MANIFEST, key: k });
   assert.deepEqual(items.map((i) => i.itemId), ['large-truck'], 'only what the game sells');
