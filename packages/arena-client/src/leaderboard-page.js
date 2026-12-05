@@ -42,14 +42,37 @@ export function splitFromPercents(text, top) {
   return { ok: true, splitBps: parts };
 }
 
-/** The leaderboard payout requests as the nodes hold them (GET /funding): the list of the node that answers with the most. */
+/**
+ * The leaderboard payout requests as the nodes hold them (GET /funding). WHAT MOST NODES SAY, NOT THE LONGEST ANSWER (kanban #4241, audit #4138): the
+ * list and the tip of the node answering with the most were taken, so one seat listing one invented request more set the tip the player's request is
+ * signed at (publishedHeight, the payment height's base: 1000 against the chain's 130000, its 2-week vote over on publication) and the list shown.
+ * The tip is the median of the answers' tips, and a request is listed only when more than half of the answering nodes hold it (its most common form).
+ */
 export async function fetchLeaderboards({ nodes, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000 } = {}) {
   const asked = [...new Set((nodes || []).map((n) => String(n).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')))];
   const answers = (await Promise.all(asked.map(async (b) => {
     try { const r = await fetcher(`${b}/funding`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await r.json() : null; } catch { return null; }
   }))).filter((a) => a && Array.isArray(a.leaderboards));
   if (!answers.length) return { ok: false, why: 'no node answered with leaderboard payouts', asked: asked.length };
-  const best = answers.sort((a, b) => b.leaderboards.length - a.leaderboards.length)[0];
-  return { ok: true, leaderboards: best.leaderboards, tip: best.tip, answered: answers.length, asked: asked.length };
+  const tips = answers.map((a) => Number(a.tip)).filter((t) => Number.isSafeInteger(t) && t >= 0).sort((x, y) => x - y);
+  const tip = tips.length ? tips[Math.floor((tips.length - 1) / 2)] : undefined;
+  const most = Math.floor(answers.length / 2) + 1;
+  const held = new Map();   // id -> { order, forms: Map(json -> [count, entry]) }
+  answers.forEach((a) => {
+    const seen = new Set();
+    for (const e of a.leaderboards) {
+      const id = e && typeof e.id === 'string' ? e.id.toLowerCase() : null;
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      let json; try { json = JSON.stringify(e); } catch { continue; }
+      const h = held.get(id) || held.set(id, { order: held.size, n: 0, forms: new Map() }).get(id);
+      h.n++;
+      const f = h.forms.get(json) || h.forms.set(json, [0, e]).get(json);
+      f[0]++;
+    }
+  });
+  const leaderboards = [...held.values()].filter((h) => h.n >= most).sort((x, y) => x.order - y.order)
+    .map((h) => [...h.forms.values()].sort((x, y) => y[0] - x[0])[0][1]);
+  return { ok: true, leaderboards, tip, answered: answers.length, asked: asked.length };
 }
 export { LB_SCOPE, LB_PERIOD_DAYS, LB_TOP_MAX };
