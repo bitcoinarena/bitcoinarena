@@ -48,8 +48,19 @@ export async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u
   const need = Math.min(needed, seats.length);
   if (best.length < need || !best.length) return { ok: false, why: `only ${best.length} of ${seats.length} nodes agree on the fees${q ? ` at height ${height}` : ''}, and ${need} must`, asked: seats.length };
   const a = best[0];
-  return { ok: true, fees: Object.freeze({ ...(q ? a.atHeight : a.inForce) }), agreeing: best.length, asked: seats.length, tip: a.tip, limits: a.limits, sums: a.sums,
-    schedule: a.schedule, proposals: a.proposals || [] };
+  // NOT THE FIRST AGREEING SEAT'S OWN FIELDS (kanban #4244, audit #4138 q92-page-client-2): only the fee set was agreed, and the tip, schedule,
+  // limits, sums and proposals the form checks and signs with were the first agreeing seat's as it sent them. Now the tip is the middle of the
+  // agreeing seats' tips (two: the lower), each other field what `need` of them send alike (else left out), and a proposal is listed when
+  // `need` of them hold it alike
+  const alike = (pick) => { const n = new Map(); for (const x of best) { let k; try { k = JSON.stringify(pick(x)); } catch { k = undefined; } if (k !== undefined) n.set(k, (n.get(k) || 0) + 1); }
+    const top = [...n].sort((x, y) => y[1] - x[1])[0]; return top && top[1] >= need ? JSON.parse(top[0]) : undefined; };
+  const tips = best.map((x) => x.tip).filter((t) => Number.isInteger(t) && t >= 0).sort((x, y) => x - y);
+  const tip = tips.length >= need ? tips[Math.floor((tips.length - 1) / 2)] : undefined;
+  const held = new Map();
+  for (const x of best) for (const k of new Set((Array.isArray(x.proposals) ? x.proposals : []).map((p) => { try { return JSON.stringify(p); } catch { return null; } }).filter(Boolean))) held.set(k, (held.get(k) || 0) + 1);
+  const proposals = [...held].filter(([, c]) => c >= need).map(([k]) => JSON.parse(k));
+  return { ok: true, fees: Object.freeze({ ...(q ? a.atHeight : a.inForce) }), agreeing: best.length, asked: seats.length, tip, limits: alike((x) => x.limits),
+    sums: alike((x) => x.sums), schedule: alike((x) => x.schedule), proposals };
 }
 
 /** The changes a form typed against the fees in force: every fee whose typed whole number differs, in the fees' order. */
