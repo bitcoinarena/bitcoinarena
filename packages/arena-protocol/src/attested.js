@@ -342,25 +342,29 @@ const saidOf = (a) => (typeof a.value === 'bigint' ? `value ${a.value}` : `outco
 // Value attestations only (scalar markets); an index market, a market on a game and every round below 33 are read byte for byte as before.
 // THE SAME EVIDENCE AS A DISPUTE: only what came before the deadline and inside the objection window the first value attestation opened (its
 // receivedMs + windowMs) - an equivocation handed in later is evidence only, as a contradiction after the window is (transitionOver).
-export function withoutEquivocators(held, { attestThreshold, deadlineMs = null, windowMs = null, cutMs = null }) {
+// VERSION 40 (RULED #4423, kanban #4182): every market with fixed attestors - an index (Up or Down) market as a scalar one - so `index` true
+// counts outcome attestations too: a key that signed two different claims for one round (two outcome indexes, or two values) is an equivocator.
+export function withoutEquivocators(held, { attestThreshold, deadlineMs = null, windowMs = null, cutMs = null, index = false }) {
   const D = deadlineMs === null || deadlineMs === undefined ? Infinity : Number(deadlineMs);
-  const firstAt = Math.min(...held.filter((h) => typeof h.value === 'bigint' && Number(h.receivedMs) < D).map((h) => Number(h.receivedMs)));
+  const counted = (h) => typeof h.value === 'bigint' || (index && !h.game && h.outcome !== undefined && h.outcome !== null && Array.isArray(h.signatures) && h.signatures.length > 0);   // a game's result is no attestation
+  const claimOf = (h) => (typeof h.value === 'bigint' ? `v:${h.value}` : `o:${Number(h.outcome)}`);
+  const firstAt = Math.min(...held.filter((h) => counted(h) && Number(h.receivedMs) < D).map((h) => Number(h.receivedMs)));
   const cut = cutMs !== null && cutMs !== undefined ? Math.min(D, Number(cutMs))   // kanban #4114: the common cut at 40
     : windowMs === null || windowMs === undefined || !Number.isFinite(firstAt) ? D : Math.min(D, firstAt + Number(windowMs));
   const valuesOf = new Map();
   for (const h of held) {
-    if (typeof h.value !== 'bigint' || Number(h.receivedMs) >= cut) continue;
+    if (!counted(h) || Number(h.receivedMs) >= cut) continue;
     for (const sg of h.signatures || []) {
       const k = toHex(sg.key);
       if (!valuesOf.has(k)) valuesOf.set(k, new Set());
-      valuesOf.get(k).add(h.value);
+      valuesOf.get(k).add(claimOf(h));
     }
   }
   const equivocators = [...valuesOf].filter(([, v]) => v.size > 1).map(([k]) => k).sort();
   if (!equivocators.length) return { held, equivocators };
   const bad = new Set(equivocators);
   const kept = held.filter((h) => {
-    if (typeof h.value !== 'bigint') return true;
+    if (!counted(h)) return true;
     const left = new Set((h.signatures || []).map((sg) => toHex(sg.key)).filter((k) => !bad.has(k)));
     return left.size >= Number(attestThreshold);
   });
@@ -373,12 +377,17 @@ export function marketTransition(prev, held, { deadlineMs = null, windowMs, nowM
   const W = Number(windowMs), now = Number(nowMs);
   // FROM 33: no equivocator's signature counts toward a scalar value (withoutEquivocators, kanban #3260)
   let equivocators = [];
-  if (runsDisjointRules(protocolVersion) && Number.isInteger(Number(attestThreshold)) && Number(attestThreshold) > 0 && held.some((h) => typeof h.value === 'bigint')) {
-    const w = withoutEquivocators(held, { attestThreshold, deadlineMs, windowMs, cutMs });
+  // ...and from 40 toward an index outcome too (RULED #4423, kanban #4182): one attestor co-signing both honest readings of a near tie VOIDed the round
+  const index = Number(protocolVersion) >= TWO_ZERO_VERSION;
+  if (runsDisjointRules(protocolVersion) && Number.isInteger(Number(attestThreshold)) && Number(attestThreshold) > 0 && held.some((h) => typeof h.value === 'bigint' || (index && !h.game && Array.isArray(h.signatures) && h.signatures.length > 0))) {
+    const w = withoutEquivocators(held, { attestThreshold, deadlineMs, windowMs, cutMs, index });
     held = w.held; equivocators = w.equivocators;
     // an ATTESTED value read before an equivocator was known stands only while an attestation of it still stands without one (the seat's
     // persisted ATTESTED row then goes back to OPEN: round.js casMarketState; FINAL and VOID stay terminal)
     if (equivocators.length && prev && prev.state === MARKET_STATE.ATTESTED && typeof prev.value === 'bigint' && !held.some((h) => typeof h.value === 'bigint' && h.value === prev.value)) prev = null;
+    // the same for an index outcome read before its equivocator was known (version 40)
+    if (index && equivocators.length && prev && prev.state === MARKET_STATE.ATTESTED && typeof prev.value !== 'bigint' && prev.outcome !== undefined
+      && !held.some((h) => typeof h.value !== 'bigint' && Number(h.outcome) === Number(prev.outcome))) prev = null;
   }
   const flagged = (x) => (equivocators.length ? { ...x, equivocators } : x);
   const C = cutMs === null || cutMs === undefined ? null : Number(cutMs);
