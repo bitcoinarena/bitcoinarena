@@ -75,7 +75,8 @@ for (const [name, AC] of Object.entries(BUNDLES)) {
     const pA = AC.buyItem({ ...base, wallet: tabA });
     await aReached;
     const b1 = await AC.buyItem({ ...base, wallet: tabB });   // A's write-ahead has no answer yet: dropped, "look at the wallet history"
-    const b2 = await AC.buyItem({ ...base, wallet: tabB });   // pressed again: T2 paid and accepted, no seat keeps it yet
+    // kanban #4110 (spec #4441 (c)): tab B's wallet cannot say whether A's payment went on - B pays only on the player's explicit second step
+    const b2 = await AC.buyItem({ ...base, wallet: tabB, payAgain: true });   // pressed again: T2 paid and accepted, no seat keeps it yet
     const before = paidKeys(kept).map((k) => JSON.parse(kept.get(k)).submitted.txid);
     gateOpen();
     const a = await pA;
