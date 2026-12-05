@@ -21,7 +21,7 @@
 //                                   FAUCET_LNCLI, FAUCET_PAYERS=<lnddir>|<rpc host:port>,... : the second pays when an invoice's gateway is on the first
 //
 // Each payment's txid is appended to FAUCET_PENDING, which the the test host's miner-C feeder (ops/pending-to-minerc.sh) lists for mining.
-//   FAUCET_PORT  FAUCET_RPC_URL (with /wallet/<name>)  FAUCET_COOKIE  FAUCET_BOOK  FAUCET_PENDING  [FAUCET_FEE_RATE sat/vB, 2]
+//   FAUCET_PORT  FAUCET_RPC_URL (with /wallet/<name>)  FAUCET_COOKIE  FAUCET_BOOK  [FAUCET_BOOK_DB: the book in SQLite, kanban #4451]  FAUCET_PENDING  [FAUCET_FEE_RATE sat/vB, 2]
 import { createServer } from 'node:http';
 import { timingSafeEqual, createHash, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync, appendFileSync, renameSync } from 'node:fs';
@@ -31,6 +31,7 @@ import { seatPublicFetch } from '../src/public-fetch.js';
 import { openBountySeason, cleanOpenIssues, seasonEndMs, NO_CARRY_FROM_SEASON, LEVEL_SATS, BOT_PCT, BOUNTY_ENDED_WHY, bountyEndMsOf, receivedAfterBountyEnd, lastSeasonOf } from '../src/bounty-season.js';
 import { verifiersFromEnv } from '../src/bounty-verify.js';
 import { readJsonBounded } from '../src/lnurl-read.js';   // kanban #2517
+import { openFaucetBookStore } from '../src/faucet-book-store.js';   // kanban #4451
 import { openFeedbackStore, networkPlayers, imageKind, SHOT_MOST, SHOT_UNCLAIMED_MS, REWARD_LEVELS, NODE_BOUNTY_BASE_SATS, lnAddressWorks, lnAddressUrl, lnAddressInvoice, reportAddress } from '../src/feedback-store.js';
 import { eventId } from '../src/nostr-relay.js';   // a resent report is matched by its id's hash (kanban #2456, #2498)
 const LN_ASKS = new Map();   // ip /64 -> times it asked GET /feedback/lnaddress (kanban #1342, #1537)
@@ -186,14 +187,18 @@ const MINE_URLS = String(env.FAUCET_FEEDBACK_MINE_URLS || 'https://bitcoinarena.
 // ONLY A BOOK THAT IS NOT THERE YET IS EMPTY (kanban #2205): any error reading the book was taken as { paid: [] } - one read that failed for a moment
 // (EMFILE, EIO, a permission slip) paid an account its welcome again and saveBook() wrote that empty book plus one row over the real one. Now only
 // ENOENT is an empty book; any other read or parse error throws, the request is refused ('try again') and nothing is saved
+// THE BOOK IN SQLITE (kanban #4451, ruling #4442 item 5): with FAUCET_BOOK_DB set the book is read from and written to that store (one row per
+// grant, not the whole file); its first open takes the JSON book at FAUCET_BOOK and moves the file aside. Unset: the JSON file, as before
+const BOOK_DB = env.FAUCET_BOOK_DB ? openFaucetBookStore(env.FAUCET_BOOK_DB, { importFrom: env.FAUCET_BOOK || null }) : null;
 const readBook = () => {
+  if (BOOK_DB) { try { return BOOK_DB.read(); } catch (e) { throw new Error(`the book cannot be read just now (${(e && e.code) || 'error'}): try again`); } }
   let raw;
   try { raw = readFileSync(env.FAUCET_BOOK, 'utf8'); } catch (e) { if (e && e.code === 'ENOENT') return { paid: [] }; throw new Error(`the book cannot be read just now (${(e && e.code) || 'error'}): try again`); }
   return JSON.parse(raw);
 };
 const PLAYER_TOTALS_MS = 30000;   // kanban #4163: GET /player's totals are at most this old
 let playerTotalsKept = null;
-const saveBook = (b) => { writeFileSync(`${env.FAUCET_BOOK}.new`, JSON.stringify(b, null, 1)); renameSync(`${env.FAUCET_BOOK}.new`, env.FAUCET_BOOK); };
+const saveBook = (b) => { if (BOOK_DB) { BOOK_DB.save(b); return; } writeFileSync(`${env.FAUCET_BOOK}.new`, JSON.stringify(b, null, 1)); renameSync(`${env.FAUCET_BOOK}.new`, env.FAUCET_BOOK); };
 const balanceSats = async () => Math.round(Number((await rpc('getbalances')).mine.trusted) * 1e8);
 // THE PUBLIC BALANCE, READ OUTSIDE THE PAYMENT QUEUE (kanban #2664, #1489 r2-faucet-3): GET /faucet is the installer's open door, and each one
 // was a getbalances RPC queued in one() beside every welcome and top-up - a few hundred open GETs held a new player's welcome for 9 s and more.
@@ -226,6 +231,8 @@ const PLAYERS_ARCHIVE = env.FAUCET_PLAYERS_ARCHIVE || `${env.FAUCET_BOOK}.player
 const foldBook = () => one(() => {
   const { book, archive } = foldPlayerBook(readBook());
   if (!archive.size) return 0;
+  // kanban #4451: in the store the archive is a table, written in the folded book's own transaction
+  if (BOOK_DB) { BOOK_DB.save(book, { archive }); let n = 0; for (const [, rows] of archive) n += rows.length; console.log(`${new Date().toISOString()} players' book: ${n} row(s) of ${archive.size} past day(s) folded and archived (store)`); return n; }
   mkdirSync(PLAYERS_ARCHIVE, { recursive: true });
   let n = 0;
   for (const [day, rows] of archive) { appendFileSync(`${PLAYERS_ARCHIVE}/players-${day}.jsonl`, rows.map((r) => JSON.stringify(r)).join('\n') + '\n'); n += rows.length; }
