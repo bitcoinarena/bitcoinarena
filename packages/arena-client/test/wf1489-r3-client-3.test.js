@@ -7,9 +7,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ownedItems } from '../src/item-buy.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { servedPurchase } from './served-purchase-fixture.js';
 
-const PLAYER = new Uint8Array(32).fill(0x42);
-const REAL = { id: '11'.repeat(32), gameName: 'btc-logistics', itemId: 'large-truck' };
+// kanban #4178: a served record carries the purchase the player's items key signed
+const SECRET = new Uint8Array(32).fill(0x42);
+const PLAYER = schnorr.getPublicKey(SECRET);
+const REAL = servedPurchase(SECRET, { gameName: 'btc-logistics' });
 
 test('a paid item stays owned when the first seat asked answers an empty list', async () => {
   const fetch = async (u) => {
