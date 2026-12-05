@@ -6,7 +6,8 @@
 // the wallet's (publishGridTx); the announcement goes to the seats (announceGrid). openGrid and the node's duty poster (duty-poster.js)
 // both call these, so a grid is built one way only.
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { seriesId, seriesRound, seriesLeadIsValid, seriesPublicationOutput } from '../../arena-protocol/src/series.js';
+import { seriesId, seriesRound, seriesLeadIsValid, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
+import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { seriesCreatorMessage } from '../../arena-protocol/src/creator.js';
 import { buildRules } from '../../arena-protocol/src/rules.js';
 import { encodeRoundContract, decodeRoundContract } from '../../arena-protocol/src/contracts.js';
@@ -103,9 +104,17 @@ export async function publishGridTx({ outs, rpc, feeRate, dry = false }) {
  * AND ANNOUNCED (kanban #560): every seat in `targets` gets each signed line and the publication (POST /expected), checks both and says
  * when the grid's first window comes. -> how many took it, of how many asked.
  */
-export async function announceGrid({ lines, tx, targets, fetchFn = fetch, timeoutMs = 20000 }) {
-  const said = await Promise.all(lines.flatMap((line) => targets.map(async (u) => {
-    try { const r = await fetchFn(`${u}/expected`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ line, tx }), signal: AbortSignal.timeout(timeoutMs) }); return r.ok; } catch { return false; }
+// `creatorSecret` (kanban #4284, ruling #4447): a version-40 grid's line goes with its creator's signature over (series id, txid) - the only
+// kind of transaction a seat counts as its publication; a seat refuses a version-40 announcement without it
+export const seriesPublicationSigOf = (line, txHex, creatorSecret) => {
+  const t = parseSeriesLine(line);
+  if (!seriesPublicationSigned(t) || !creatorSecret) return null;
+  return toHex(schnorr.sign(seriesPublicationMessage(seriesId(t), parseTransaction(Uint8Array.from(Buffer.from(String(txHex), 'hex'))).txid), creatorSecret));
+};
+export async function announceGrid({ lines, tx, targets, fetchFn = fetch, timeoutMs = 20000, creatorSecret = null }) {
+  const sigs = lines.map((line) => { try { return seriesPublicationSigOf(line, tx, creatorSecret); } catch { return null; } });
+  const said = await Promise.all(lines.flatMap((line, k) => targets.map(async (u) => {
+    try { const r = await fetchFn(`${u}/expected`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ line, tx, ...(sigs[k] ? { sig: sigs[k] } : {}) }), signal: AbortSignal.timeout(timeoutMs) }); return r.ok; } catch { return false; }
   })));
   return { took: said.filter(Boolean).length, of: said.length };
 }
