@@ -25,7 +25,7 @@ import { minePow } from 'nostr-tools/nip13';
  */
 /** The most proof of work the page mines for one event (kanban #3030): the game relay's POW_MAX. */
 export const POW_MINE_MAX = 28;
-export async function publishWithPow(pool, relays, ev, signer, { onMining = () => {} } = {}) {
+export async function publishWithPow(pool, relays, ev, signer, { onMining = () => {}, mineFor = undefined } = {}) {
   const res = await Promise.allSettled(pool.publish([...relays], ev));
   const took = [], asked = [];
   res.forEach((r, i) => {
@@ -36,7 +36,10 @@ export async function publishWithPow(pool, relays, ev, signer, { onMining = () =
   // A CAPPED DIFFICULTY (kanban #3030, audit nostr r2-1): minePow is a synchronous loop on the page's one thread, and the highest difficulty any
   // relay of the list asked was mined - one public relay answering 'pow: difficulty 64 required' froze the first Nostr login for good. The game's
   // relay never asks more than POW_MINE_MAX (its POW_MAX, 28); a relay asking more is taken as refusing and is not mined for
-  const fair = asked.filter(([, n]) => Number.isInteger(n) && n >= 0 && n <= POW_MINE_MAX);
+  // ONLY FOR THE GAME'S OWN RELAY (kanban #4278, audit #4138 q92-outsider-client-2): any public relay of the list asking difficulty 28 froze the
+  // first login ~10 min (2^28 hashes on the page thread), even after the game relay had kept the seed. Only the game's relay (`mineFor`, the
+  // list's first; undefined: any relay, as before) is mined for; another relay asking for work is taken as refusing the event
+  const fair = asked.filter(([u, n]) => Number.isInteger(n) && n >= 0 && n <= POW_MINE_MAX && (mineFor === undefined || u === mineFor));
   asked.length = 0; asked.push(...fair);
   if (!asked.length) return took;
   const need = Math.max(...asked.map(([, n]) => n));
@@ -192,11 +195,11 @@ export async function seedFor(signer, { pool = new SimplePool(), relays = NOSTR_
   // go to the others, so a refused seed is spread nowhere and no relay can later hand it out. An nsec's seed is derived - any relay will do.
   let took;
   if (signer.method !== 'nsec' && relays.length) {
-    took = await publishWithPow(pool, [relays[0]], ev, signer);   // kanban #2847: with proof of work where a relay asks for it
+    took = await publishWithPow(pool, [relays[0]], ev, signer, { mineFor: relays[0] });   // kanban #2847: with proof of work where a relay asks for it
     if (!took.includes(relays[0])) throw new Error(`your game's Nostr relay (${relays[0]}) did not keep your new wallet seed: try again in a moment (no wallet was made)`);
     const rest = up.filter((u) => u !== relays[0]);
-    if (rest.length) took.push(...await publishWithPow(pool, rest, ev, signer));
-  } else took = await publishWithPow(pool, up, ev, signer);   // kanban #2847: with proof of work where a relay asks for it
+    if (rest.length) took.push(...await publishWithPow(pool, rest, ev, signer, { mineFor: relays[0] }));   // kanban #4278: no work for the others
+  } else took = await publishWithPow(pool, up, ev, signer, { mineFor: relays[0] });   // kanban #2847: with proof of work where a relay asks for it
   if (!took.length) throw new Error('no relay took your game seed: nothing was made, try again');
   return { seed, created: true, from: signer.method === 'nsec' ? 'derived' : 'random', relays: took };
 }
@@ -210,7 +213,7 @@ export async function profileOf(pubkey, { pool = new SimplePool(), relays = NOST
 /** A new account's profile, so the lobby has a name to show: kind 0 { name }, published where the seed is. */
 export async function publishProfile(signer, name, { pool = new SimplePool(), relays = NOSTR_RELAYS } = {}) {
   const ev = await signer.signEvent({ kind: 0, created_at: Math.floor(Date.now() / 1000), tags: [], content: JSON.stringify({ name: String(name).slice(0, 40) }) });
-  return (await publishWithPow(pool, [...relays], ev, signer)).length;   // kanban #2847
+  return (await publishWithPow(pool, [...relays], ev, signer, { mineFor: relays[0] })).length;   // kanban #2847, #4278: work for the game's relay only
 }
 export const npubOf = (pubkey) => nip19.npubEncode(pubkey);
 export { SimplePool };
