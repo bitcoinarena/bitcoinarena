@@ -433,6 +433,12 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
   let last = kept;
   const memo = new Map();
   let keptMisses = 0;   // kanban #3556
+  // EACH KEPT THREAD'S RUNS ARE ITS OWN (kanban #4195, audit #4138 q91-longrun-play-1, gap in #2121): a fresh kept thread's core-driver counts
+  // run ids from 1 again, so a run opened before the restart (its RunInProgress keeps its number) stepped, pictured and dropped another entry's
+  // run opened after it. The id handed out carries the kept thread's generation; an ask naming another generation's run never reaches the
+  // thread ("that run went with its thread", a drop of it does nothing)
+  let keptGen = 0;
+  const GEN = 4294967296;
   // kanban #3883: [end time, ms held] of each slow KEPT ask in the last KEPT_WINDOW_MS - a fresh kept thread's load and a heap death included
   const keptHeld = [];
   const heldNow = (now) => {
@@ -468,9 +474,14 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
         if (left < own) { within = left; cut = true; }
       }
       try {
-        if (!oneThread && kept.ended()) kept = startThread({ files, entry }, opts);
+        if (!oneThread && kept.ended()) { kept = startThread({ files, entry }, opts); keptGen++; }
         last = kept;
-        return reviveFor(op, kept.call(op, input, within));
+        if (op !== 'open' && input && typeof input.id === 'number' && Number.isSafeInteger(input.id)) {
+          if (Math.floor(input.id / GEN) !== keptGen) { if (op === 'drop') return false; throw new Error('that run went with its thread: it is opened again'); }
+          input = { ...input, id: input.id % GEN };
+        }
+        const got = reviveFor(op, kept.call(op, input, within));
+        return op === 'open' && typeof got === 'number' ? keptGen * GEN + got : got;
       }
       catch (e) { if (!oneThread && !cut && /did not stop within \d+ ms/.test(String(e && e.message))) keptMisses++; throw e; }
       finally {
