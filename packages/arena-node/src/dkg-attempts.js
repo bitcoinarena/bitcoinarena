@@ -53,7 +53,7 @@ export function marketKeyWindowFromMs(env = process.env) {
  * rounds) gets LATE_RUN_MS from its start and no more: five windows, enough for a committee whose members are all there, and the run ends.
  */
 export const LATE_RUN_MS = 5 * DKG_ATTEMPT_WINDOW_MS;
-export function attemptTimingOf({ seatingCloseMs = null, entryCloseMs = null, begunAtMs = null, protocolVersion = null } = {}) {
+export function attemptTimingOf({ seatingCloseMs = null, entryCloseMs = null, begunAtMs = null, protocolVersion = null, clockFromMs = claimKeyAttemptClockFromMs() } = {}) {
   const out = {};
   // ruling #4433 (comment 13120, kanban #4427): a round of version 40 or later counts only SIGNED deals in an attempt's Q (#4358 A as ruled)
   // - every node that lists 40 signs its deals; the below-t unsigned fallback stays for rounds below 40
@@ -62,9 +62,46 @@ export function attemptTimingOf({ seatingCloseMs = null, entryCloseMs = null, be
   if (num(seatingCloseMs) !== null) out.seatingCloseMs = num(seatingCloseMs);
   if (num(entryCloseMs) !== null) {
     const voidAtMs = num(entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
-    out.voidAtMs = num(begunAtMs) !== null && num(begunAtMs) >= voidAtMs ? num(begunAtMs) + LATE_RUN_MS : voidAtMs;
+    const lateRun = num(begunAtMs) !== null && num(begunAtMs) >= voidAtMs;
+    out.voidAtMs = lateRun ? num(begunAtMs) + LATE_RUN_MS : voidAtMs;
+    // kanban #4095: from the activation on, only attempts whose whole window ends by the cut-off are begun (not for a late run: its round is
+    // VOID whatever forms, and its five windows serve the committee's next rounds)
+    if (!lateRun && attemptClockRules(num(entryCloseMs), clockFromMs)) out.windowsEndByMs = voidAtMs;
   }
   return out;
+}
+
+/**
+ * A CLAIM KEY IS LIVE OR VOID BY ITS ATTEMPT, NOT BY THE SEAT'S CLOCK (kanban #4095, spec ruling #4440 comment 13211). Before, each seat held a
+ * paying round's key VOID when ITS OWN 'formed' row was written from 30 s before the entry close: a member that signed attempt k but missed
+ * the proposer's second push kept its share on its next run, past the cut-off, and held the same key VOID that six seats held live - POST
+ * /lock refused at one seat, taken at the others. The rule: (1) the clock is D (seating close + 30 s) and the attempt windows of #4083;
+ * (2) attempt k is proposed and signed only if D + attemptStartMs(k + 1) <= the cut-off (entry close - 30 s); (3) a key formed in such an
+ * attempt is the round's key at every seat whenever it comes to hold its share; a key from no allowed attempt is VOID.
+ * The attempt gate changes when seats sign, so a committee of old and new seats could split on a late attempt's key: both halves count only
+ * for a round whose entry close is at or after one instant every seat names, after the whole roll (coordinator, lesson #4427); before it
+ * the old rule. ARENA_CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS moves it (ms since 1970); it must be the same at every seat.
+ */
+export const CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS = Date.UTC(2026, 11, 14, 12, 0, 0);   // 2026-12-14 12:00Z
+export function claimKeyAttemptClockFromMs(env = process.env) {
+  const raw = env && env.ARENA_CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS;
+  const v = Number(raw);
+  return raw !== undefined && raw !== '' && Number.isFinite(v) ? v : CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS;
+}
+/** Whether a round with this entry close is judged by its claim key's attempt (kanban #4095) - else by the old local-time rule. */
+export const attemptClockRules = (entryCloseMs, clockFromMs = claimKeyAttemptClockFromMs()) =>
+  Number.isFinite(Number(entryCloseMs)) && Number(entryCloseMs) >= clockFromMs;
+/** Attempt k may still be begun for a round whose cut-off is `cutOffMs`: its whole window ends by it (kanban #4095, ruling #4440 2). */
+export const attemptAllowed = (k, D, cutOffMs, base = DKG_ATTEMPT_WINDOW_MS) => D + attemptStartMs(k + 1, base) <= cutOffMs;
+/**
+ * Whether a paying round's claim key, as this seat holds it, formed too late to be the round's key (server.js claimKeyVoid, ruling #4055 5):
+ * from the activation by the formed attempt's window end (`formedWindowEndMs`, dkg.js), before it by the local time this seat kept its
+ * share (`formedAtMs`). null inputs: a key not made by attempts - never VOID by this rule.
+ */
+export function claimKeyFormedLate({ entryCloseMs, formedAtMs = null, formedWindowEndMs = null, clockFromMs = claimKeyAttemptClockFromMs() }) {
+  const cutOff = Number(entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
+  if (attemptClockRules(entryCloseMs, clockFromMs)) return formedWindowEndMs !== null && formedWindowEndMs > cutOff;
+  return formedAtMs !== null && formedAtMs >= cutOff;
 }
 
 const TAG_PROPOSAL = 'ARENA/v1/DkgAttemptProposal';

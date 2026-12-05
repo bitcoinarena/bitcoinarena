@@ -36,7 +36,7 @@ import { toHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import {
   DKG_ATTEMPT_WINDOW_MS, DKG_DEADLINE_AFTER_SEATING_MS, abandonsNeeded, proposerOf, makeAbandon, makeSign, makeProposal,
   encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies, abandonDigest, abandonedBy,
-  ATTEMPTS_KEPT_BACK, attemptAt, attemptStartMs,
+  ATTEMPTS_KEPT_BACK, attemptAt, attemptStartMs, attemptAllowed,
 } from './dkg-attempts.js';
 
 /**
@@ -186,7 +186,7 @@ export class Dkg {
     this.stepMs = stepMs;
     this.windowMs = windowMs;             // kanban #4056: each attempt's window (ruling #4055: 20 s)
     this.lateMs = lateMs;
-    this.timing = new Map();              // epoch hex -> { seatingCloseMs, voidAtMs } the caller named (run's opts)
+    this.timing = new Map();              // epoch hex -> { seatingCloseMs, voidAtMs, windowsEndByMs } the caller named (run's opts)
     this.attemptEvidence = new Map();     // epoch hex -> the equivocations already logged
     this.now = now;
     this.started = new Map();             // epoch hex -> when this node first ran it (ms)
@@ -655,6 +655,24 @@ export class Dkg {
   }
 
   /**
+   * WHEN THE ATTEMPT THIS NODE'S KEY FORMED IN ENDED (kanban #4095, ruling #4440 3): D + attemptStartMs(k + 1), k from the kept 'formed' row,
+   * D = the seating close kept with the epoch + 30 s - the same at every seat, whenever and after however many restarts it kept its share.
+   * null: no share from an attempt (a key made otherwise), or no clock known.
+   */
+  formedWindowEndMs(signerNodes) {
+    const where = this.epochFor(signerNodes);
+    if (!where.ok) return null;
+    const formed = this.round.newestDkgAttemptRow(where.epochId, 'formed');
+    if (!formed) return null;
+    let k = formed.k;
+    try { const j = JSON.parse(formed.text); if (Number.isInteger(j.k)) k = j.k; } catch { /* the row's own k */ }
+    if (!Number.isInteger(k) || k < 0) return null;
+    const sc = this.seatingCloseOf(where.epochId);
+    const D = sc !== null ? sc + DKG_DEADLINE_AFTER_SEATING_MS : this.deadlineAt(signerNodes);
+    return Number.isFinite(D) ? D + attemptStartMs(k + 1, this.windowMs) : null;
+  }
+
+  /**
    * WHO MADE THE KEY THIS NODE HOLDS (kanban #4051): `qualified` the members of Q, `leftOut` the seated members outside it - they hold no share
    * of the claim key and earn no settlement share of the round's fee. null while this node holds no share, or for a key every member made.
    */
@@ -800,8 +818,12 @@ export class Dkg {
     // kanban #4083: windows of 20 s for 16 attempts, then doubled every 16 up to 10 min (attemptAt); no cap by count
     const cur = attemptAt(now - D, W);
     const voidAt = tm.voidAtMs;
-    // kanban #4082: past the round's cut-off (ruling #4055 5) no attempt is made
-    const voided = Number.isFinite(voidAt) && now >= voidAt;
+    // kanban #4095 (ruling #4440 2): from the activation (windowsEndByMs named), an attempt is begun and signed only if its whole window ends
+    // by the cut-off, on the shared clock D = seating close + 30 s; before it, kanban #4082: past the round's cut-off no attempt is made
+    const endBy = tm.windowsEndByMs;
+    const sharedD = sc !== null ? sc + DKG_DEADLINE_AFTER_SEATING_MS : D;
+    const allowed = (k) => !Number.isFinite(endBy) || attemptAllowed(k, sharedD, endBy, W);
+    const voided = Number.isFinite(endBy) ? !allowed(cur) : Number.isFinite(voidAt) && now >= voidAt;
 
     // THIS NODE'S OWN MESSAGES, from disk (a restart signs nothing that contradicts them) - kanban #4082: decoded once per epoch and kept
     // as they are written (every row decoded again on each run was O(k) a run)
@@ -997,7 +1019,7 @@ export class Dkg {
         const signsOfLast = (pool.signs.get(lastSigned) || new Map()).size;
         movesOn = held() >= need && now >= D + attemptStartMs(lastSigned + 2, W) && signsOfLast < t;
       }
-      if (newest !== undefined && newest >= cur && movesOn && !mine.sign.has(newest) && !mine.abandon.has(newest)
+      if (newest !== undefined && newest >= cur && movesOn && allowed(newest) && !mine.sign.has(newest) && !mine.abandon.has(newest)
         && !this.round.hasDkgAttempt(epochIdBytes, 'abandon', newest) && lastSigned < newest) {
         const p = pool.proposals.get(newest);
         const qd = p.q.map((h) => toHex(h.dealer));
@@ -1077,6 +1099,7 @@ export class Dkg {
     if (!formFrom)
       for (const k of [...pool.proposals.keys()].sort((a, b) => b - a)) {
         const pp = pool.proposals.get(k);
+        if (!allowed(k)) continue;   // kanban #4095: a key of an attempt not allowed is no round's key
         if (!pp.q.some((h) => toHex(h.dealer) === meHex) || !pp.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id))) continue;
         const n2 = signersOf(pp);
         if (n2 >= t) { formFrom = pp; p = pp; agreeing = n2; break; }
@@ -1296,6 +1319,7 @@ export class Dkg {
         voidAtMs: Number.isFinite(opts.voidAtMs) ? opts.voidAtMs : undefined,
         // ruling #4433 (kanban #4427): once a round of version 40 runs this committee, its attempts count signed deals only
         signedDealsOnly: was.signedDealsOnly === true || opts.signedDealsOnly === true,
+        windowsEndByMs: Number.isFinite(opts.windowsEndByMs) ? opts.windowsEndByMs : undefined,   // kanban #4095
       }, 4096);
     }
 
