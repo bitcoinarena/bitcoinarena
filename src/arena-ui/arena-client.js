@@ -40064,6 +40064,7 @@ async function roundVerdict({ roundId, nodes, committee, verify, threshold = nul
 
 
 
+
 // AS MANY AS SETTLE THE ROUND (2026-10-30: "0 of 2 macht gar keinen sinn"): the two was the two-node test network's; a run fewer than five signer nodes hold cannot settle
 const NODES_HOLDING = SETTLEMENT_THRESHOLD;
 // kanban #1508: EACH NODE GETS A BOUNDED WAIT. One seat that takes GET /transcript and never answers (or dribbles the body) held the
@@ -40076,7 +40077,8 @@ const NODE_WAIT_MS = 8000;
  * `nodes` the committee's bases; `finalTick` the run's last tick (the client's own count); `mirror` an optional base. Answers
  * { safe, holders: [base], hash, ticks, mirrored, why }.
  */
-async function secureTranscript({ roundId, entryId, nodes, finalTick, mirror = null, fetcher = fetch, need = NODES_HOLDING, waitMs = NODE_WAIT_MS } = {}) {
+// `keys` and `verify` (kanban #4304): the round's committee keys and BIP-340 - given, URLs of one host count as one holder unless each proves its own key
+async function secureTranscript({ roundId, entryId, nodes, finalTick, mirror = null, fetcher = fetch, need = NODES_HOLDING, waitMs = NODE_WAIT_MS, keys = null, verify = null } = {}) {
   const q = `round=${toHex(roundId)}&entry=${toHex(entryId)}`;
   const said = [];
   // kanban #1508, #1687: every request this function makes - each node's GET /transcript and the mirror's POST - races one timer for
@@ -40120,7 +40122,20 @@ async function secureTranscript({ roundId, entryId, nodes, finalTick, mirror = n
   // a body the count does not need is cancelled, not aborted: an abort after the answer would also reject a body nobody reads
   const drop = (r) => { try { const c = r && r.body && typeof r.body.cancel === 'function' ? r.body.cancel() : null; if (c && c.catch) c.catch(() => {}); } catch { /* nothing to drop */ } };
   const getFrom = (base) => bounded(`${String(base).replace(/\/+$/, '')}/transcript?${q}`, {});
-  const held = await Promise.all([...new Set(nodes || [])].map(async (base) => {
+  // HOLDERS ARE SEATS, NOT SPELLINGS (kanban #4304, audit q93-seat-client-1; the #3350/#3574/#3753 step this door missed): one box listed as
+  // evil.test, evil.test/, EVIL.test, evil.test/a and evil.test/b answered the unsigned x-ticks / x-transcript-hash on each and counted five
+  // holders - "your run is safe", the player closed the tab before the honest seats held the tail. Each source once (origin + first path
+  // segment); with the committee's keys, one host's URLs are one holder unless each proves its own key (seat-identity.js seatsOf)
+  // (inline, not seat-identity.js distinctSources: the shipped bundles' copy of this function is checked on its own, v1-refute-16)
+  const sourceOf = (u) => { try { const x = new URL(String(u)); return `${x.protocol}//${x.host}/${x.pathname.split('/').filter(Boolean)[0] || ''}`; } catch { return String(u).replace(/\/+$/, ''); } };
+  const sources = [], seenSource = new Set();
+  for (const u of nodes || []) { const k = sourceOf(u); if (!seenSource.has(k)) { seenSource.add(k); sources.push(u); } }
+  let seatOf = new Map(sources.map((u) => [u, u]));
+  if (Array.isArray(keys) && keys.length && typeof verify === 'function') {
+    try { seatOf = new Map(); for (const g of await seatsOf(sources, { keys, verify, fetcher, ms: waitMs })) for (const u of g.urls) seatOf.set(u, g.id); }
+    catch { seatOf = new Map(sources.map((u) => [u, u])); }
+  }
+  const held = await Promise.all(sources.filter((u) => seatOf.has(u)).map(async (base) => {
     try {
       const { r } = await getFrom(base);
       drop(r);   // kanban #1868: the count needs the headers only; the body is not downloaded
@@ -40136,6 +40151,8 @@ async function secureTranscript({ roundId, entryId, nodes, finalTick, mirror = n
     if (!groups.has(h.hash)) groups.set(h.hash, []);
     groups.get(h.hash).push(h);
   }
+  // one holder per seat: a seat's first URL that holds the run stands for it
+  for (const [h, list] of groups) { const one = new Set(); groups.set(h, list.filter((x) => { const s = seatOf.get(x.base) || x.base; if (one.has(s)) return false; one.add(s); return true; })); }
   const best = [...groups.values()].sort((a, b) => b.length - a.length)[0] || [];
   if (best.length < need)
     return { safe: false, need, holders: best.map((h) => h.base), hash: best[0] ? best[0].hash : null, ticks: best[0] ? best[0].ticks : null, mirrored: false,
