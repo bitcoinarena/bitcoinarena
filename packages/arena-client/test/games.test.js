@@ -78,7 +78,7 @@ test('a tile\'s players are the most any seat counts, and its description shows 
   };
   const got = await fetchGames({ nodes: ['http://a', 'http://b', 'http://c'], fetcher });
   const g = got.games[0];
-  assert.deepEqual([g.nodes.length, g.live], [3, { rounds: 4, players: 12 }]);
+  assert.deepEqual([g.nodes.length, g.live], [3, { rounds: 3, players: 9 }]);   // kanban #4148: the lower median of the seats' counts, not the most one says
   const verify = (sig, msg, pub) => { try { return ed25519.verify(sig, msg, pub); } catch { return false; } };
   const info = await checkedGameInfo(g, async (...a) => verify(...a));
   assert.equal(info.description, ROCK_PAPER_SCISSORS.info.description);
