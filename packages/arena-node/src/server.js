@@ -287,6 +287,19 @@ import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bond
 import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf } from '../../arena-protocol/src/attested.js';
 import { verifyEd25519 } from './ed25519.js';
 import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync } from 'node:fs';
+// kanban #4332 (audit #4138 n90-fixbypass-hosting-1, bypass of #3830): the static doors (GET /replay/client.js, /replay/core.js, /replay, /owner/*)
+// read their file again for every ask, so each unread response pinned its own copy (60 unread asks of the 2.9 MB client bundle: +155 MB RSS). One
+// Buffer per file and mtime is read and handed to every ask; a changed file is read again.
+const STATIC_FILES = new Map();
+function staticFile(f) {
+  const key = String(f instanceof URL ? f.href : f);
+  let m = null; try { m = statSync(f).mtimeMs; } catch { /* readFileSync throws as before */ }
+  const was = STATIC_FILES.get(key);
+  if (was && m !== null && was.m === m) return was.body;
+  const body = readFileSync(f);
+  if (m !== null) { STATIC_FILES.set(key, { m, body }); if (STATIC_FILES.size > 64) STATIC_FILES.delete(STATIC_FILES.keys().next().value); }
+  return body;
+}
 import { join as joinPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTranscript } from './transcript-read.js';
@@ -9622,7 +9635,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && (url.pathname === '/Dashboard/owner' || url.pathname === '/dashboard/owner')) {
         if (!owner) return text(res, 404, 'this node runs without an owner area');
         // the built copy, without the notes of pages/owner.html (kanban #838; packages/arena-web/tools/build.mjs)
-        let body; try { body = readFileSync(new URL('../../arena-web/dist/owner-page.html', import.meta.url)); } catch { return text(res, 404, 'this release carries no owner page'); }
+        let body; try { body = staticFile(new URL('../../arena-web/dist/owner-page.html', import.meta.url)); } catch { return text(res, 404, 'this release carries no owner page'); }
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(body);
       }
@@ -9633,25 +9646,25 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // when this release carries them
       if (req.method === 'GET' && (url.pathname === '/rounds/react.js' || url.pathname === '/emergency/react.js')) {
         const name = url.pathname.split('/')[1];
-        let body; try { body = readFileSync(new URL(`../../arena-web/dist/${name}.js`, import.meta.url)); } catch { return text(res, 404, `this release carries no React ${name} page`); }
+        let body; try { body = staticFile(new URL(`../../arena-web/dist/${name}.js`, import.meta.url)); } catch { return text(res, 404, `this release carries no React ${name} page`); }
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(body);
       }
       if (req.method === 'GET' && url.pathname === '/dashboard/react.js') {
-        let body; try { body = readFileSync(new URL('../../arena-web/dist/dashboard.js', import.meta.url)); } catch { return text(res, 404, 'this release carries no React dashboard'); }
+        let body; try { body = staticFile(new URL('../../arena-web/dist/dashboard.js', import.meta.url)); } catch { return text(res, 404, 'this release carries no React dashboard'); }
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(body);
       }
       if (req.method === 'GET' && (url.pathname === '/owner/react.js' || url.pathname === '/owner/react.css')) {
         const js = url.pathname.endsWith('.js');
-        let body; try { body = readFileSync(new URL(`../../arena-web/dist/${js ? 'owner.js' : 'arena.css'}`, import.meta.url)); } catch { return text(res, 404, 'this release carries no React screens'); }
+        let body; try { body = staticFile(new URL(`../../arena-web/dist/${js ? 'owner.js' : 'arena.css'}`, import.meta.url)); } catch { return text(res, 404, 'this release carries no React screens'); }
         // with CORS: the owner page on the Arena site loads them from the node (kanban #668)
         res.writeHead(200, { 'content-type': js ? 'text/javascript; charset=utf-8' : 'text/css; charset=utf-8', 'cache-control': 'no-store', ...CORS });
         return res.end(body);
       }
       if (req.method === 'GET' && url.pathname === '/owner/client.js') {
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', ...CORS });
-        return res.end(readFileSync(new URL('../pages/owner-client.js', import.meta.url)));
+        return res.end(staticFile(new URL('../pages/owner-client.js', import.meta.url)));
       }
       // THE OPERATOR UI'S DOORS (§27A.7.7): a scoped bearer token, paired through the node's arena-operator: URI
       if (url.pathname.startsWith('/operator/')) {
@@ -12688,7 +12701,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!game) return text(res, 404, 'this node does not host that round\'s game');
         if (!game.replayPage || !existsSync(game.replayPage)) return text(res, 404, `${game.name} serves no replay page`);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...CORS });
-        return res.end(readFileSync(game.replayPage));
+        return res.end(staticFile(game.replayPage));
       }
       // THE CORE THE ROUND NAMES, and no other: served only when that round's sim hash is a core this node installed for
       // the round's game - the core it replays it with (the registration's replayFile; nextblock's is
@@ -12707,18 +12720,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const kept = replayCoreFile(toHex(contract.simCoreHash));
           if (!kept || !existsSync(kept)) return text(res, 409, runs.why);
           res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', ...CORS });
-          return res.end(readFileSync(kept));
+          return res.end(staticFile(kept));
         }
         // the bundle of the core that round names, as its game installed it (each round's replay page is its
         // own plugin's); a game whose core carries no replay bundle has no replay page
         if (!runs.core.replayFile || !existsSync(runs.core.replayFile)) return text(res, 404, `${runs.plugin.name} serves no replay page for core ${runs.core.hash.slice(0, 16)}`);
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', ...CORS });
-        return res.end(readFileSync(runs.core.replayFile));
+        return res.end(staticFile(runs.core.replayFile));
       }
       // THE PROTOCOL'S DECODERS AND SEED for the page: the client bundle, as the game page carries it.
       if (req.method === 'GET' && url.pathname === '/replay/client.js') {
         res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', ...CORS });
-        return res.end(readFileSync(new URL('../../arena-client/dist/arena-client.js', import.meta.url)));
+        return res.end(staticFile(new URL('../../arena-client/dist/arena-client.js', import.meta.url)));
       }
       // THE RUN AS THIS NODE REPLAYS IT: the same object replay.js steps (ticks and their five words, liquidations,
       // loads, samples, tapes), as JSON. 404 when this node holds no ticks of it - the page then asks the others.
