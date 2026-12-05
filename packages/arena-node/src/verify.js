@@ -12,6 +12,7 @@
 // stops when the queue empties. Nothing here polls, nothing ticks, and nothing
 // here reaches the core: `replay.js` remains the only file in this daemon that
 // does, and this file only decides which runs are handed to it.
+import { coreAnswersRefused } from './runtime-pin.js';   // kanban #4221
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
 import { peerBody as sharedPeerBody } from './peer-body.js';
 import { sandboxFor } from './core-sandbox.js';
@@ -1165,7 +1166,8 @@ export class Verifier {
       if (!this.decideFailed) this.decideFailed = new Map();
       // kanban #3556: the core is waited for without blocking this seat's thread (core-sandbox.js callAsync)
       const results = await decideBoundedAsync(this.decideFailed, `${hex(roundIdBytes)}:${JSON.stringify(list)}`,
-        () => headToHeadResultsAsync(list, (moves, config) => box.callAsync('decide', { moves, config }), found.config, { players: found.plugin.manifest.players }));
+        // kanban #4221: off the release's runtime the decide is no answer - nothing is signed for it, never VOID
+        () => headToHeadResultsAsync(list, (moves, config) => { const why = coreAnswersRefused(); if (why) throw new Error(why); return box.callAsync('decide', { moves, config }); }, found.config, { players: found.plugin.manifest.players }));
       if (!stored) return { held, results };
       // kanban #2625: kept once - a decision a concurrent close kept first is the one signed from
       return fromStored(this.round.keepHeadToHeadDecision(roundIdBytes, { results,
