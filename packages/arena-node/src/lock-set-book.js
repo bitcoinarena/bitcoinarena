@@ -28,6 +28,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const CHECKED_KEPT = 4096;   // kanban #2817: certificates checked once, kept beside the rooms
 const ROOMS_KEPT = 512;      // rooms held; past it the oldest one whose window is not open goes (kanban #3572)
 const HEX128 = /^[0-9a-f]{128}$/;
+const CHECK_AGAIN_MS = 400;  // kanban #4201: an entry's federation check that could not answer is asked again this much later
 /** How often a seat pulls its peers while a round's set is open, and how long it waits for one peer. */
 export const LOCK_SET_PULL_MS = Number(process.env.ARENA_LOCK_SET_PULL_MS || 400);   // kanban #2901: was 150 - 798 pulls in 30 s on one seat; pushes carry the fast path
 export const LOCK_SET_PEER_MS = 2500;
@@ -65,9 +66,12 @@ export class LockSetBook {
    * `round` the store (identity, signerNodes, now, db); `peersOf(rid)` the round's other seats' base URLs; `roundOf(rid)` the round's decoded
    * contract when it plays under the certified lock set (certifiesLockSet), else null; `viewOf(rid, contract)` the entry ids (hex) whose stake
    * this seat saw before the close. `fetchFn` for tests.
+   * `verifyEntry(rid, contract, entryHex)` (version 40, kanban #4201, ruling #4428): whether an entry this seat did not see itself has its stake
+   * and fee locks at the round's federation, as the entry names them and in time - true, false, or null when it could not be checked (the
+   * federation or the entry out of reach); may return a promise. Without it such an entry is left out, as below version 40.
    */
-  constructor({ round, peersOf, roundOf, viewOf, fetchFn = (u, o) => fetch(u, o), log = () => {} }) {
-    this.round = round; this.peersOf = peersOf; this.roundOf = roundOf; this.viewOf = viewOf; this.fetch = fetchFn; this.log = log;
+  constructor({ round, peersOf, roundOf, viewOf, verifyEntry = null, fetchFn = (u, o) => fetch(u, o), log = () => {} }) {
+    this.round = round; this.peersOf = peersOf; this.roundOf = roundOf; this.viewOf = viewOf; this.verifyEntry = verifyEntry; this.fetch = fetchFn; this.log = log;
     /** rid hex -> { views: Map(key -> view), sigs: Map(key -> sig), cert, pulledAt, pulling, pushed: Set } (what this seat heard; memory) */
     this.rooms = new Map();
     /** Test hooks: a seat that answers its peers this much later, or not at all (`silent`). */
@@ -101,7 +105,7 @@ export class LockSetBook {
     let r = this.rooms.get(ridHex);
     if (!r) {
       // otherViews: a key's second view over another set (kanban #3727), held and handed on beside the first; lastViewAt: when the last new view was taken
-      r = { views: new Map(), sigs: new Map(), cert: null, pulledAt: new Map(), pulling: new Map(), pushed: new Set(), answeredAt: new Map(), twoViews: new Set(), otherViews: new Map(), lastViewAt: null, closeMs: null };
+      r = { views: new Map(), sigs: new Map(), cert: null, pulledAt: new Map(), pulling: new Map(), pushed: new Set(), answeredAt: new Map(), twoViews: new Set(), otherViews: new Map(), lastViewAt: null, closeMs: null, checks: new Map() };
       // a key already shown to have sent two views (the evidence is kept, kanban #3727) stays uncounted after a drop or a restart
       try { for (const row of this.db.prepare('SELECT key FROM lock_set_double_views WHERE round_id = ?').all(fromHex(ridHex))) r.twoViews.add(row.key); } catch { /* none */ }
       this.rooms.set(ridHex, r);
@@ -478,6 +482,8 @@ export class LockSetBook {
     const views = [...room.views.values()].filter((v) => committee.includes(v.key) && !room.twoViews.has(v.key));   // kanban #3347
     if (views.length < threshold) return;
     if (views.length < committee.length && now < close + LOCK_SET_VIEW_WAIT_MS) return;
+    const v40 = Number(c.protocolVersion) >= TWO_ZERO_VERSION;
+    if (v40) this.#namedElsewhere(rid, c, views, own, threshold, room);   // kanban #4201: their checks start at once
     // kanban #3347: an entry whose count f views could tip (threshold - f <= count < threshold + f) is not signed early on every view held - the
     // seat waits the view wait, so a second view of a seat that equivocates reaches it first; an entry every honest seat saw signs at once as before
     // KANBAN #3727 (gap in #3347, ruling 2026-11-25): and until LOCK_SET_VIEW_HOLD_MS after the last new view taken here, which this seat handed
@@ -487,9 +493,22 @@ export class LockSetBook {
     if (now < holdTo) {
       const f = Math.floor((committee.length - 1) / 3), count = new Map();
       for (const v of views) for (const e of new Set(v.entries)) count.set(e, (count.get(e) || 0) + 1);
-      if (f > 0 && [...new Set(own.entries)].some((e) => { const n = count.get(e) || 0; return n >= threshold - f && n < threshold + f; })) return;
+      // version 40 (kanban #4201): an entry outside this seat's own view can be signed too (below), so its count is held the same way
+      const mine = v40 ? new Set([...own.entries, ...count.keys()]) : new Set(own.entries);
+      if (f > 0 && [...mine].some((e) => { const n = count.get(e) || 0; return n >= threshold - f && n < threshold + f; })) return;
     }
-    const entries = lockSetToSign({ own: own.entries, views: views.map((v) => v.entries), threshold });
+    // AN ENTRY'S LOCKS ARE A FACT OF THE FEDERATION, NOT OF ONE SEAT'S VIEW (version 40, kanban #4201, ruling #4428): one seat's lone view {A,B,C}
+    // (it then signed no set) lifted C - seen by 4 honest seats of 7 - to the threshold of views; the 4 signed {A,B,C}, the 2 that never got C's
+    // locks signed {A,B}, no set reached 5 and the paid round was VOID. Now an entry a threshold of views names that is not in this seat's own
+    // view is signed when this seat verified its locks itself at the round's federation (verifyEntry: there, as named, in time) - false leaves it
+    // out, at every honest seat alike. While one such check is open, or could not reach the federation, this seat signs nothing (rule 4).
+    let ownEntries = own.entries;
+    if (v40) {
+      const extra = this.#namedElsewhere(rid, c, views, own, threshold, room);
+      if (extra.some((e) => typeof room.checks.get(e)?.state !== 'boolean')) return;
+      ownEntries = [...own.entries, ...extra.filter((e) => room.checks.get(e).state === true)];
+    }
+    const entries = lockSetToSign({ own: ownEntries, views: views.map((v) => v.entries), threshold });
     const set = lockSetOf({ roundId: rid, entries });
     const setId = lockSetId(set);
     const sig = schnorr.sign(lockSetSignatureId({ setId, atMs: now }), this.round.identity.secret);
@@ -499,6 +518,34 @@ export class LockSetBook {
     if (mine.setId === null) mine.setId = toHex(lockSetId(lockSetOf({ roundId: rid, entries: mine.entries })));
     room.sigs.set(me, mine);
     this.log(`[lock-set] ${toHex(rid).slice(0, 16)}: signed ${entries.length} of ${own.entries.length} verified entr${own.entries.length === 1 ? 'y' : 'ies'} at close + ${now - close} ms (${views.length} views)`);
+  }
+
+  /**
+   * The entries a threshold of counted views names that this seat's own view lacks (version 40, kanban #4201), each one's federation check
+   * started once and kept in the room (true / false); a check that could not answer (null) is asked again after CHECK_AGAIN_MS.
+   */
+  #namedElsewhere(rid, c, views, own, threshold, room) {
+    const count = new Map();
+    for (const v of views) for (const e of new Set(v.entries)) count.set(e, (count.get(e) || 0) + 1);
+    const mine = new Set(own.entries);
+    const extra = [...count.keys()].filter((e) => !mine.has(e) && count.get(e) >= threshold).sort();
+    const now = this.#now();
+    for (const e of extra) {
+      const had = room.checks.get(e);
+      if (had && (had.state !== null || now - had.at < CHECK_AGAIN_MS)) continue;
+      if (typeof this.verifyEntry !== 'function') { room.checks.set(e, { state: false, at: now }); continue; }
+      const check = { state: undefined, at: now };
+      room.checks.set(e, check);
+      Promise.resolve().then(() => this.verifyEntry(rid, c, e)).then((v) => (v === true ? true : v === false ? false : null), () => null).then((state) => {
+        check.state = state; check.at = this.#now();
+        this.log(`[lock-set] ${toHex(rid).slice(0, 16)}: entry ${e.slice(0, 16)} (not in this seat's view, named by ${count.get(e)} views): its locks at the federation ${state === true ? 'verified' : state === false ? 'missing, other or late - left out' : 'could not be checked'} (kanban #4201)`);
+        try {
+          const committee = this.#committee(rid), threshold2 = this.#threshold(committee);
+          this.#signOnce(rid, c, committee, threshold2, room); this.#assemble(rid, c, committee, threshold2); this.#push(rid, this.peersOf(rid) || [], room);
+        } catch { /* the next step signs */ }
+      });
+    }
+    return extra;
   }
 
   /** What this seat says to a peer: its own view and signature, and the certificate if held. */
