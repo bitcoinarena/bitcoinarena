@@ -52309,11 +52309,22 @@ function mergeBadgeAwards(answers, { player, game } = {}) {
   // kanban #3849: an award one seat's word cannot carry is kept when enough of the answering badge seats name it
   // MORE THAN HALF OF THEM, AT MOST BADGES_AGREE (kanban #4167, audit #4138 q90-seat-nostr-2): the need was every answering seat up to 3, so
   // with two badge seats one more seat answering on:true with no awards raised it to 3 and its silence hid the week the two agree on
-  const need = Math.max(1, Math.min(BADGES_AGREE, Math.floor(answered.size / 2) + 1));
+  // ONE HOST, ONE VOICE (kanban #4319, audit #4138 q93-collusion-nostr-1, the gap in #3849): the count was by address, so one colluding seat
+  // listed under two paths of its host was two voices and two colluders carried 40 'Season top 3' awards past the agreement. The addresses
+  // of one host settle among themselves (a host names an award when more than half of its answering addresses do - the live seats share one
+  // tunnel host and differ by path), and each host is one voice
+  const hostOf = (u) => { try { const x = new URL(u); return x.host.toLowerCase(); } catch { return u; } };
+  const answeredBy = new Map();                  // host -> its answering addresses
+  for (const u of answered) { const h = hostOf(u); answeredBy.set(h, (answeredBy.get(h) || 0) + 1); }
+  const hostsNaming = (seats) => {
+    const by = new Map(); for (const u of seats) { const h = hostOf(u); by.set(h, (by.get(h) || 0) + 1); }
+    return [...by].filter(([h, n]) => n > (answeredBy.get(h) || 0) / 2).map(([h]) => h);
+  };
+  const need = Math.max(1, Math.min(BADGES_AGREE, Math.floor(answeredBy.size / 2) + 1));
   const awarders = new Map();                    // d -> the seats whose award of it was kept
   const awardedBy = (d, seat) => { if (!awarders.has(d)) awarders.set(d, new Set()); awarders.get(d).add(seat); };
   for (const [k, seat] of keptBy) awardedBy(kept.get(k), seat);
-  for (const [k, { d, seats }] of named) if (seats.size >= need && !kept.has(k)) { kept.set(k, d); for (const seat of seats) awardedBy(d, seat); }
+  for (const [k, { d, seats }] of named) if (hostsNaming(seats).length >= need && !kept.has(k)) { kept.set(k, d); for (const seat of seats) awardedBy(d, seat); }
   // A BADGE'S WORDS AND IMAGE FROM A SEAT THAT AWARDED IT (kanban #4105, audit #1489 r60-nostr-2): the first on-seat in board order that
   // defined a d named it, awards or none - a seat with none renamed the honest seat's 'First win' on every row (a phishing name, its icon).
   // Now only a seat whose award of that d was kept defines it here; with none, the d itself
