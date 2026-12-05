@@ -2510,7 +2510,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       let seats = []; try { seats = networkSeats(); } catch { seats = []; }
       for (const u of seats.slice(0, 32)) {
         let got; try { const r = await seasonFetch(`${u}/proposals`, { signal: AbortSignal.timeout(10000) }); got = r.ok ? await jsonUpTo(r, PEER_LISTING_BYTES) : null; } catch { got = null; }   // kanban #2636, #1469: capped
-        if (got && Array.isArray(got.proposals)) took += await proposals.pull(got.proposals);
+        if (got && Array.isArray(got.proposals)) took += await proposals.pull(got.proposals, { from: u });   // kanban #4263: each seat's window its own
       }
       if (took) console.log(`[ballot] took ${took} proposal(s) from the seats it knows`);
     } finally { proposalsPulling = false; }
