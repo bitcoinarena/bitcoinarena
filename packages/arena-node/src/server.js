@@ -193,6 +193,7 @@ import { hostingMarkerOutput, hosterOrder, HOSTING_MISS_RANKS } from '../../aren
 import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
 import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../../arena-protocol/src/served-sig.js';   // kanban #3975
+import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
 import { checkUpdate, checkHeadUpdate, boundedAncestors, MAX_PACKAGE_ANCESTORS } from './plugin-check.js';
@@ -2127,6 +2128,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #4019: when each version was taken by the sweep (its family waits AUTO_FAMILY_MS for the next take), and the versions refused as no
   // update of the family's head (kept like the trial's verdict: the verdict is on that id's checked chain)
   const AUTO_FAMILY_MS = Number(process.env.ARENA_AUTO_UPDATE_FAMILY_MS || 3600000), AUTO_FAMILY_TRIES = 3;
+  const AUTO_LINGER_WAIT_MS = 15000;   // kanban #4206: plugin-package.js LINGER_WAIT_MS
   const autoTakenAt = new Map(), notUpdates = new Map();
   const notAnUpdate = (id) => { const at = notUpdates.get(id); if (at === undefined) return false; if (Date.now() - at < TRIAL_REFUSED_MS) return true; notUpdates.delete(id); return false; };
   const autoUpdate = async () => {
@@ -2204,6 +2206,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         tries++;
         for (const from of o.froms) {
+          // ANOTHER FAMILY'S LINGERING TRIAL THREAD IS WAITED FOR (kanban #4206; as loadInstalled waits since #2711), bounded: a trial refused
+          // only because an earlier one still ends counted as this family's try, and one developer's lingering versions held every other
+          // hosted game off its updates, sweep after sweep
+          for (const until = Date.now() + AUTO_LINGER_WAIT_MS; trialThreadsLingering() > 0 && Date.now() < until;) await new Promise((ok) => setTimeout(ok, 50));
           // one source's package never ends the sweep for the sources after it (kanban #2307)
           let r; try { r = await takeGame({ game: o.id, from, replaces: h.id, head: true }); } catch (e) { r = { ok: false, status: 422, why: e.message }; }
           // a version that reached the checks (taken, refused by the trial, does not load, no update of the head) is done for this sweep;
@@ -2213,6 +2219,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           else if (!r.ok && r.checked) { if (notUpdates.size >= TRIAL_REFUSED_MAX) notUpdates.delete(notUpdates.keys().next().value); notUpdates.set(o.id, Date.now()); }
           console.log(`[plugins] automatic update of ${h.id.slice(0, 16)} (${h.manifest.gameName} v${h.manifest.version}) to v${o.m.version} from ${from}: ${r.ok ? 'taken' : r.why}`);
           if (r.ok) { autoTakenAt.set(o.id, Date.now()); if (autoTakenAt.size > TRIAL_REFUSED_MAX) autoTakenAt.delete(autoTakenAt.keys().next().value); }
+          // a family whose trial was refused with its thread still running waits AUTO_FAMILY_MS, as after a take (kanban #4206): lingering
+          // is not free to repeat every sweep
+          if (r.trial && trialThreadsLingering() > 0) autoTakenAt.set(h.id, Date.now());
           if (r.ok || r.trial || r.loads === false) done = true;   // one trial per family per sweep
           if (r.ok || r.trial || r.retry || r.checked) break;
         }
