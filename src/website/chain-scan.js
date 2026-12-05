@@ -71,13 +71,18 @@ export async function scanChain(previous = null) {
   // 1. the transactions not read yet: bytes, merkle branch, block header
   for (const { s, marker, only } of listed) {
     let t = only || kept.get(s.txid);
-    if (!t || !t.hex || !t.header) {
+    // A KEPT PROOF INTO ANOTHER BLOCK THAN THE LISTING NAMES IS READ AGAIN (kanban #4186, audit #4138 q91-reorg-faucet-1): after a reorg re-mined
+    // the tx, every later read served the orphaned block's header, branch, position and height; the block hash is kept with the proof now
+    const st = !only && s.status && s.status.confirmed !== false ? s.status : null;
+    const moved = !!(t && st && ((st.block_hash && t.blockHash && st.block_hash !== t.blockHash)
+      || (st.block_height !== undefined && st.block_height !== null && Number(st.block_height) !== Number(t.height))));
+    if (!t || !t.hex || !t.header || moved) {
       try {
         const hex = await text(`${SOURCE}/tx/${s.txid}/hex`);
         const proof = await json(`${SOURCE}/tx/${s.txid}/merkle-proof`);
         let header = headers.get(s.status.block_hash);
         if (!header) { header = await text(`${SOURCE}/block/${s.status.block_hash}/header`); headers.set(s.status.block_hash, header); }
-        t = { txid: s.txid, marker, hex, height: proof.block_height, pos: proof.pos, merkle: proof.merkle, header, bondVout: bondVoutOf(hex) };
+        t = { txid: s.txid, marker, hex, height: proof.block_height, pos: proof.pos, merkle: proof.merkle, header, bondVout: bondVoutOf(hex), blockHash: s.status.block_hash };
       } catch (e) { note(s.txid.slice(0, 12), e); continue; }
     }
     txs.push({ ...t, marker });
