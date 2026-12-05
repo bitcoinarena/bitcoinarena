@@ -297,7 +297,11 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
       }
       splits.push(shared + 1);
     }
-    const need = Math.max(least, 2);
+    // A MAJORITY OF THE ANSWERING SOURCES, NOT TWO (kanban #4312, audit #4138 q93-collusion-client-1): with a fixed two, two colluding seats of
+    // the four asked answered the real chain plus the same free-mined headers; the honest answers counted as lag, 4 - 2 >= 2 kept every block,
+    // and the page's beacon was a header no honest source held. Every block of the agreed chain is now held by more than half of the sources
+    // that answered (at least `least`, never fewer than two)
+    const need = Math.max(least, 2, Math.floor(good.length / 2) + 1);
     const agree = good.length - forked.length;
     if (forked.length && agree < need) return { ok: false, why: firstFork };
     // ONE SOURCE NEVER SHORTENS THE CHAIN THE OTHERS SHARE (kanban #1713, #1777): the chain is cut only as far as it takes for
