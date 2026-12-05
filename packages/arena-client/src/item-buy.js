@@ -213,9 +213,15 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
   if (!item) return no('item', `"${manifest && manifest.gameName}" sells no item "${itemId}"`);
   const terms = itemTermsOf(manifest);
   // THIS ITEM PAID BEFORE AND ITS RECORD NOT KEPT (kanban #2274): the kept purchase goes on - acceptance, record, seats - and nothing is paid again
-  const keptKey = `${PAID_PURCHASE_PREFIX}${manifest.gameName}.${itemId}.${toHex(player.pubkey).slice(0, 16)}`;
+  // ONE GAME'S DEVELOPER, ONE KEY (kanban #4234, audit #4138 q92-game-client-1): the key named the game and item by name only, so a same-name
+  // game another developer signed (fetchGames lists it as a tile of its own) wrote its paid record under the genuine game's key - every later
+  // Buy of the genuine item resumed the hostile record and paid nothing. The key now carries the developer key, and a record names it too.
+  const dev = toHex(manifest.gameDevPubkey);
+  const keptKey = `${PAID_PURCHASE_PREFIX}${dev.slice(0, 16)}.${manifest.gameName}.${itemId}.${toHex(player.pubkey).slice(0, 16)}`;
   // kanban #3117: also a paid record kept beside the key (paidRecordPutIf), when another tab's payment held it
-  const found = paidRecordFind(storage, keptKey);
+  // a record written before #4234 under the key without the developer is still resumed - unless it names another developer
+  const legacy = paidRecordFind(storage, `${PAID_PURCHASE_PREFIX}${manifest.gameName}.${itemId}.${toHex(player.pubkey).slice(0, 16)}`);
+  const found = paidRecordFind(storage, keptKey) || (legacy && legacy.rec && (legacy.rec.gameDevPubkey == null || legacy.rec.gameDevPubkey === dev) ? legacy : null);
   const kept = found && found.rec;
   if (kept && kept.submitted) return finishPurchase({ rec: kept, keptKey: found.key, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, fetch, again: true });
   if (kept) {   // written ahead, the page gone before the federation answered
@@ -260,7 +266,7 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
     servedFromMs: got.served.fromMs, servedToMs: got.served.toMs }));
   // WRITTEN AHEAD (kanban #2274): the purchase is kept before the payment and again with its transaction the moment the federation
   // answers it, so a record the seats do not keep is handed again on the next press, never paid again. One that cannot be written pays nothing.
-  const rec = { seats: [...(seats || [])], federationId, devsPct: Number(devsPct), servedFromMs: String(got.served.fromMs), servedToMs: String(got.served.toMs),
+  const rec = { gameDevPubkey: dev, seats: [...(seats || [])], federationId, devsPct: Number(devsPct), servedFromMs: String(got.served.fromMs), servedToMs: String(got.served.toMs),
     servedRoot: got.served.root, drawn: !!(got.speaks37 && terms.reserves), reserveKey: reserveKey ? toHex(reserveKey) : null, reserveMsat: built.reserve ? String(built.reserve.msat) : null,
     outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark() };
   rec.submitTag = paidRecordTag(keptKey, rec);   // kanban #4110: the lock client keeps it with the transaction (paySubmittedFor)
