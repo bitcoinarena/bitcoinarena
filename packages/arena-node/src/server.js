@@ -4418,6 +4418,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const lockSets = new LockSetBook({ round, peersOf: (rid) => verifier.peersOf(rid), roundOf: lockSetRound, viewOf: lockSetView, log: (l) => console.log(l), doorWaitMs: H2H_DOOR_TIME_KEPT_MS });   // kanban #4342
   verifier.lockSets = lockSets;
   verifier.lockSetRound = lockSetRound;
+  // kanban #4137: match.js reads the certified set (undefined: the round plays under none; null: none certified here yet)
+  round.certifiedLockSetOf = (rid) => (lockSetRound(rid) ? (lockSets.certified(rid) || null) : undefined);
   // DRIVEN FROM THE CLOSE: every open round of protocol 28 between its close and the close + the window, each 100 ms (step is cheap when idle)
   // (headToHeadReady is declared further down this function: read before then it throws, and a timer's throw would end the daemon - kanban #1068)
   const lockSetTimer = setInterval(() => { try { lockSetPass(); } catch { /* not ready yet */ } }, 100);
