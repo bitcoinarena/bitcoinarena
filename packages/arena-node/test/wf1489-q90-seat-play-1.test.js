@@ -85,7 +85,7 @@ async function signerNodes({ endIn = 9000, lagB = 0 } = {}) {
   // `endIn`: THE ROUND IN THE PRESENT, its contract end this many ms from now (§13C's window opens at it).
   const drafted = endIn === null ? base : presentDay(base, testNow() + endIn);
   const c = { ...drafted, censusRoot: bondedChainFor(drafted.nodes, drafted, slot,
-    { endpoints: [a, b].map((d) => `ws://127.0.0.1:${d.port}`), protocolVersions: [39] }).censusRoot };
+    { endpoints: [a, b].map((d) => `ws://127.0.0.1:${d.port}`), protocolVersions: [39], signers: [a.round.identity.secret, b.round.identity.secret] }).censusRoot };   // 2.0: signed bonds (#3897)
   const rid = roundId(c);
   const randomness = slot.randomnessFor({ contract: c }).hash;
   for (const d of [a, b]) {
