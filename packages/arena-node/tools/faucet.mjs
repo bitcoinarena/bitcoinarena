@@ -693,7 +693,11 @@ async function grantPay(ask, inv, d, row) {   // the pending row is booked by gr
       return final ? { ok: true, sats: d.grant.sats } : { ok: true, sats: d.grant.sats, pending: true, hash: inv.payment_hash };
     }
     // FAILED, AND SAID SO IN TIME (kanban #2187): lnd's FAILED is the payment's last state - this payer will never pay it
-    failedFor.push(!paid.timedOut && paidSays === 'FAILED');
+    // AND AN EXIT WITH NO STATUS LINE AT ALL THAT THE PAYER SAYS IT NEVER STARTED (kanban #4210): lnd refused it before any payment (an expired
+    // invoice: "invoice expired") - nothing can still pay it, so it is not parked in `unsure`, where 500 such grants of a stranger closed the faucet
+    let gone = !paid.timedOut && paidSays === 'FAILED';
+    if (!gone && !paid.timedOut && paidSays === null) { const fin = await paymentFinal(payer, inv.payment_hash); gone = fin === 'NONE' || fin === 'FAILED'; }
+    failedFor.push(gone);
     tried.push((paid.err || paid.out).trim().slice(-160));
   }
   const after = readBook();
