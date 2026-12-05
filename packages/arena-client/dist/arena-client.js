@@ -39182,12 +39182,28 @@ async function presentNotes({ events, network, arbitration = arbitrationOf(netwo
  * THE ARBITRATION SET'S CLAIMS DOORS (kanban #1148): one per liquidation of `network` whose signed event stands - where this seed's payouts
  * are listed (GET /liquidation-payouts). A seat's `claims` field is not read: it is that seat operator's word.
  */
-function liquidationDoors({ events, network, arbitration = arbitrationOf(network), verify }) {
+// AT MOST THIS MANY SIGNATURE CHECKS PER PASS (kanban #4185, audit #4138 q90-outsider-client-1): one seat's GET /liquidations listed 1000 made-up
+// federations, each with seven junk signatures under the arbitration keys, and every one was checked (and the whole list filtered once per
+// federation): 7,000 BIP-340 verifies, 6.7 s of the page's thread on load and every 10 min. A real liquidation needs k checks; the arbitration
+// set liquidates a handful of federations. Past the budget an event reads as not standing (it is read again on the next pass).
+const LIQUIDATION_CHECKS_MAX = 256;
+
+function liquidationDoors({ events, network, arbitration = arbitrationOf(network), verify, checksMax = LIQUIDATION_CHECKS_MAX }) {
   if (typeof verify !== 'function') return [];
-  const fids = [...new Set((events || []).filter((r) => r && r.event && r.event.kind === 'liquidation').map((r) => String(r.event.federation || '').toLowerCase()))];
+  // the rows of each federation, grouped once (standingLiquidation filtered the whole list per federation: quadratic in a padded list)
+  const byFid = new Map();
+  for (const r of events || []) {
+    if (!r || !r.event || r.event.kind !== 'liquidation') continue;
+    const fid = String(r.event.federation || '').toLowerCase();
+    if (!byFid.has(fid)) byFid.set(fid, []);
+    byFid.get(fid).push(r);
+  }
+  let left = checksMax;
+  const budgeted = (...a) => (left-- > 0 ? verify(...a) : false);
   const doors = new Set();
-  for (const fid of fids) {
-    const st = standingLiquidation({ events, federation: fid, network, keys: arbitration && arbitration.keys, k: arbitration && arbitration.k, verify });
+  for (const [fid, rows] of byFid) {
+    if (left <= 0) break;
+    const st = standingLiquidation({ events: rows, federation: fid, network, keys: arbitration && arbitration.keys, k: arbitration && arbitration.k, verify: budgeted });
     if (st.ok) doors.add(st.door);
   }
   return [...doors];
