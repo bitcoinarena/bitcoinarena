@@ -29429,6 +29429,15 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
   // honest seat's close bounds (with every seat's close it is the needed-th latest, as #2668 took); with no more than f closes, the earliest
   const seatCount = new Set(seatIds).size, f = Math.max(0, seatCount - needed);
   const seatCloseAtMs = !closes.length ? null : closes.length > f ? closes[f] : closes[0];
+  // AND BY ADDRESS, THE NAMES BEYOND THE COMMITTEE ADDED (kanban #4351, audit #4138 n91-fixbypass-h2h-2, bypass of #3753; #3593's addressesForShare):
+  // one box under two DNS names is two hosts with one URL each, so seatsOf counted it as two seats and a table every committee seat refused passed
+  // the recheck. With the handout's n signer nodes known, at most n of the listed addresses are seats: `needed` seats took it only if at least
+  // (listed - n) + needed addresses did
+  const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
+  const tookAddresses = answers.filter((a) => a && a.ok).length;
+  if (nKeys > 0 && accepted.length >= needed && tookAddresses < Math.max(0, nodes.length - nKeys) + needed)
+    return { ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,
+      why: `${tookAddresses} of the ${nodes.length} listed addresses took the handout - fewer than the ${needed} seats needed beside the ${Math.max(0, nodes.length - nKeys)} name(s) beyond its ${nKeys} signer nodes, so it could never be settled` };
   if (accepted.length < needed)
     return {
       ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,
