@@ -5120,8 +5120,10 @@ export class Round {
    */
   settledSince(sinceMs, limit = 500) {
     const refunds = this.db.prepare('SELECT fields FROM stake_locks WHERE round_id = ?');
-    return this.db.prepare('SELECT round_id, state, made_ms FROM lock_settlements WHERE made_ms >= ? ORDER BY made_ms LIMIT ?')
-      .all(Number(sinceMs), limit)
+    // THE NEWEST `limit` of the window (kanban #4200), still answered oldest first: past 500 a day the oldest were kept and every later
+    // settlement - the rounds a player most likely still has to collect - fell out of the answer
+    return this.db.prepare('SELECT round_id, state, made_ms FROM lock_settlements WHERE made_ms >= ? ORDER BY made_ms DESC, round_id DESC LIMIT ?')
+      .all(Number(sinceMs), limit).reverse()
       .map((x) => ({ roundId: new Uint8Array(x.round_id), state: x.state, madeMs: Number(x.made_ms),
         // THE REFUND KEYS OF THE LOCKS THIS SIGNER NODE VERIFIED - each a player key's, public in its entry.
         refunds: refunds.all(x.round_id).map((l) => String(JSON.parse(l.fields).refundPk).toLowerCase()) }));
