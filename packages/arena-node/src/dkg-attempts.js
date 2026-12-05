@@ -28,6 +28,22 @@ export const DKG_DEADLINE_AFTER_SEATING_MS = 30000; // ruling 1 / reference numb
 export const DKG_VOID_BEFORE_ENTRY_CLOSE_MS = 30000;// ruling 5: the last attempt starts no later than entry close - 30 s
 
 /**
+ * A MARKET'S CLAIM-KEY CLOCK MOVES ON ONE DAY, AT EVERY SEAT AT ONCE (kanban #4427, from #4411). The attempt clock D is kept on disk per
+ * committee epoch at each seat's first run (dkg.js seatingCloseOf) and is never compared between seats: every member must name the same D.
+ * #4411 moved a market round's seating close from its start - 120 s to its WINDOW's start - 120 s (900 s earlier for btc-updown-15m). Rolled
+ * seat by seat (live 2026-12-05 00:32-03:00Z), seats on the new code wrote D 900 s before the seats on the old code for the same committee:
+ * measured on all 14 testnet4 seats, 20 epochs from 00:33Z held two clocks exactly 900 s apart and 19 of them never formed a key (the early
+ * side abandoned attempts 0..44 before the late side began; the late side's attempt 0 drew 4 of the 5 signatures). So the window counts
+ * only for a market window opening at or after this instant - after the whole roll - and before it every seat, old code or new, names
+ * start - 120 s. ARENA_MARKET_KEY_WINDOW_FROM_MS moves it (ms since 1970); it must be the same at every seat.
+ */
+export const MARKET_KEY_WINDOW_FROM_MS = Date.UTC(2026, 11, 7, 12, 0, 0);   // 2026-12-07 12:00Z
+export function marketKeyWindowFromMs(env = process.env) {
+  const v = Number(env && env.ARENA_MARKET_KEY_WINDOW_FROM_MS);
+  return env && env.ARENA_MARKET_KEY_WINDOW_FROM_MS !== undefined && env.ARENA_MARKET_KEY_WINDOW_FROM_MS !== '' && Number.isFinite(v) ? v : MARKET_KEY_WINDOW_FROM_MS;
+}
+
+/**
  * A ROUND'S ATTEMPT CLOCK (kanban #4082, ruling #4055 (1) and (5)): D counts from its seating close, and attempts go on only until 30 s
  * before ITS entry close - for every round, free ones too (the ruling names no stake). #4056 cut off paying rounds only, and dropped the
  * cut-off for a run begun past it: a committee's key asked for again by a later round, or a free round's, went on attempting for hours
