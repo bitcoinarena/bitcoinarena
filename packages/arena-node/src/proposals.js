@@ -272,7 +272,7 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
     return true;
   };
   const api = {
-    async add({ proposal: hex, blockHash } = {}, { own = false } = {}) {
+    async add({ proposal: hex, blockHash } = {}, { own = false, lister = null } = {}) {
       if (!/^[0-9a-f]+$/i.test(String(hex || '')) || String(hex).length < 130) return { ok: false, status: 400, why: 'a proposal is the hex of its body and its 64-byte signature' };
       if (!/^[0-9a-f]{64}$/i.test(String(blockHash || ''))) return { ok: false, status: 400, why: 'name the block its deposit confirmed in (blockHash, 64 hex)' };
       const bytes = fromHex(String(hex).toLowerCase());
@@ -315,8 +315,11 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
             // census (no derivation), names the bonded node keys; only posters it does not name share the DOOR_CENSUS_KEYS window
             let bondedHere = false;
             if (typeof censusNow === 'function') { try { const now = censusNow(); bondedHere = Array.isArray(now) && now.some((e) => e && xOnly(e.pubkey) === xOnly(p.proposer)); } catch { bondedHere = false; } }
-            const which = own === 'peer' ? 'peer' : 'door';
-            if ((!own || own === 'peer') && !(bondedHere ? bondedCensusKey(xOnly(p.proposer), `${net}:${h}`, which) : doorCensusKey(`${net}:${h}`, which))) return { ok: false, status: 503, why: 'this seat reads only a few new censuses a minute for posted proposals: ask again shortly' };
+            // PER LISTING SEAT ON THE PULL (kanban #4263, audit #4138): the block hash is the lister's word, not the proposer's, so one seat listing an
+            // honest bonded proposal under two other real blocks spent that proposer's whole pull window, and the honest seats' copy pulled next in
+            // the same pass was 503 - never learned from the pull. Each listing seat now has its own window per proposer (the seats are few)
+            const which = own === 'peer' ? 'peer' : 'door', whose = which === 'peer' && lister ? `peer|${lister}` : which;
+            if ((!own || own === 'peer') && !(bondedHere ? bondedCensusKey(xOnly(p.proposer), `${net}:${h}`, whose) : doorCensusKey(`${net}:${h}`, which))) return { ok: false, status: 503, why: 'this seat reads only a few new censuses a minute for posted proposals: ask again shortly' };
             let census = null; try { census = await censusAt(net, h); } catch { census = null; }
             if (Array.isArray(census) && !census.some((e) => e && xOnly(e.pubkey) === xOnly(p.proposer)))
               return { ok: false, status: 422, why: `the proposer holds no active bond in the census at height ${h} (27A.7.2)` };
@@ -629,7 +632,7 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
      * THE PEER PULL (server.js: GET /proposals of the census seats): each record a peer keeps is checked by add, as if posted
      * here - nothing a peer says is taken on trust. Answers how many were taken.
      */
-    async pull(records) {
+    async pull(records, { from = null } = {}) {
       let took = 0;
       // OLDEST PUBLICATION FIRST (kanban #1842): a peer lists newest first, and a repeal taken before the proposal it repeals
       // read a history without it (an ordinary schedule here, a repeal at every other seat); oldest first, the earlier one is
@@ -664,7 +667,7 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
         // kept here: only its signed sightings are news (kanban #2432) - who listed it proves nothing
         if (mine && stateOf(mine) !== S.ORPHANED) { if (isLate(mine)) { try { await vouchOnce(mine.id, r); } catch { /* the next pull */ } } continue; }
         try {
-          const got = await api.add({ proposal: r.proposal, blockHash: r.blockHash }, { own: 'peer' });   // kanban #2840
+          const got = await api.add({ proposal: r.proposal, blockHash: r.blockHash }, { own: 'peer', lister: from === null ? null : String(from) });   // kanban #2840, #4263
           if (got.ok && got.status === 201) took++;
           if (got.ok && isLate(held.get(got.id))) await vouchOnce(got.id, r);
         } catch { /* not one */ }
