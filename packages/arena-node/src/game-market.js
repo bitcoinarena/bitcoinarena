@@ -43,6 +43,8 @@ export const VALUE_HELD_OUTCOME = -1;
 /** A VOID held with no source result (a source that can never fit the market): its result id is 32 zero bytes. */
 export const NO_RESULT_ID = new Uint8Array(32);
 const SOURCES_KEPT = 4096;
+/** A source round no seat answered is not fetched again for this long (kanban #4219). */
+const SOURCE_MISS_MS = 20000;
 // A PEER SEAT'S ANSWER, READ UP TO A CAP (kanban #1829): GET /round (one source contract, under 1 kB) and GET /round-result (one
 // seat's signed result, a few kB) were read whole with arrayBuffer()/json(), so one seat of the census or the source committee
 // could make every honest seat that settles markets on games buffer - and JSON-parse - tens of MB on every sweep pass. The body is
@@ -216,6 +218,11 @@ export function gameMarkets({ round, plugins, committeeFor, verify, now = () => 
   ownResult = null, self = null, fetcher = (u, o) => fetch(u, o), timeoutMs = 5000, peersMax = 16, endpointOf = null }) {
   // SOURCE CONTRACTS FETCHED AND CHECKED AGAINST THEIR IDS, by source id - fetched once, not on every ask (bounded)
   const fetched = new Map();
+  // ONE FETCH OF A SOURCE AT A TIME, AND A MISS KEPT A WHILE (kanban #4219, audit #4138 q91-outsider-attest-1): every POST /game-outcome (no
+  // bond, no auth) for a market whose source no peer serves asked all of up to peersMax census seats in turn - 40 concurrent stranger asks were
+  // 640 outbound GET /round. Concurrent asks for one source now share one fetch, and a source no seat answered is not asked again for
+  // SOURCE_MISS_MS (the 30 s sweep still asks again after it); both bounded as `fetched` is.
+  const inFlight = new Map(), missed = new Map();
 
   const marketOf = (marketRoundIdBytes) => {
     const row = round.get(marketRoundIdBytes);
@@ -249,10 +256,22 @@ export function gameMarkets({ round, plugins, committeeFor, verify, now = () => 
    * round the market names (its id; a series round as a series this seat holds derives it). A seat answering another contract,
    * or bytes that do not decode, is passed over by name. The first that checks is kept.
    */
-  async function fetchSource(marketRoundIdBytes, { market, manifest }) {
-    const sid = market.sourceRoundId, hex = toHex(sid);
-    const had = sourceOf(market);
+  async function fetchSource(marketRoundIdBytes, m) {
+    const had = sourceOf(m.market);
     if (had) return had;
+    const hex = toHex(m.market.sourceRoundId);
+    const miss = missed.get(hex);
+    if (miss && now() - miss.atMs < SOURCE_MISS_MS) return miss.answer;
+    if (inFlight.has(hex)) return inFlight.get(hex);
+    const p = fetchSourceOnce(marketRoundIdBytes, m).then((answer) => {
+      if (!answer.ok) { missed.delete(hex); missed.set(hex, { atMs: now(), answer }); if (missed.size > SOURCES_KEPT) missed.delete(missed.keys().next().value); }
+      return answer;
+    }).finally(() => inFlight.delete(hex));
+    inFlight.set(hex, p);
+    return p;
+  }
+  async function fetchSourceOnce(marketRoundIdBytes, { market, manifest }) {
+    const sid = market.sourceRoundId, hex = toHex(sid);
     const passed = [];
     for (const base of (sourcePeers(marketRoundIdBytes) || []).slice(0, peersMax)) {
       let bytes, source;
@@ -327,16 +346,17 @@ export function gameMarkets({ round, plugins, committeeFor, verify, now = () => 
     }
     const m = marketOf(marketRoundIdBytes);
     if (!m.ok) return m;
+    // NOTHING IS TAKEN AFTER THE MARKET'S DEADLINE (kanban #1151): a market with no result by then is VOID and its stakes went back at
+    // once; a source result withheld until then and handed in late would turn it ATTESTED over returned locks. Checked before the source is
+    // fetched (kanban #4219): a stranger's POST on a past market fetches nothing
+    const deadlineMs = marketDeadlineOf(m.manifest, m.market);
+    if (deadlineMs !== null && BigInt(now()) >= deadlineMs)
+      return refuse(`that market's deadline was ${new Date(Number(deadlineMs)).toISOString()}: no source result is taken after it (a market with none by then is VOID, every stake back)`);
     const src = sourceOf(m.market) || await fetchSource(marketRoundIdBytes, m);
     if (!src.ok) return src;
     const fits = gameMarketFitsSource({ market: m.market, manifest: m.manifest, source: src.source, sourceHeld: src.held, sourceSeries: seriesHeld() || [] });
     if (!fits.ok && !fits.void) return refuse(fits.why);
     const sid = m.market.sourceRoundId;
-    // NOTHING IS TAKEN AFTER THE MARKET'S DEADLINE (kanban #1151): a market with no result by then is VOID and its stakes went back at
-    // once; a source result withheld until then and handed in late would turn it ATTESTED over returned locks
-    const deadlineMs = marketDeadlineOf(m.manifest, m.market);
-    if (deadlineMs !== null && BigInt(now()) >= deadlineMs)
-      return refuse(`that market's deadline was ${new Date(Number(deadlineMs)).toISOString()}: no source result is taken after it (a market with none by then is VOID, every stake back)`);
     // EACH HOLD MOVES THE ROUND'S PERSISTED STATE (marketStateOf) before it is answered; one held after a terminal state is evidence only
     const stateNow = () => marketStateOf(round, marketRoundIdBytes, { contract: m.market, manifest: m.manifest, nowMs: now() });
     const decidedBefore = marketTerminal(stateNow().state);
