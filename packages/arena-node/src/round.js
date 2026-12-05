@@ -3772,10 +3772,17 @@ export class Round {
 
   /** How many DIFFERENT joined members signed a receipt of that mark, among these - each checked here. Stores nothing. */
   receiptSigners(receipts, checkpointIdBytes, roundIdBytes) {
-    const signers = new Set();
+    // kanban #4331 (audit #4138 q93-collusion-play-2): every handed receipt was verified, so 12,000 junk records under one committee key held the
+    // seat 9.3 s per POST /first-mark. A node counts once and is TRIED once - its key read from the body before any check - so a call costs at most
+    // one verify per distinct key named (members only pass receiptVerifies' own checks).
+    const signers = new Set(), tried = new Set();
+    let members; try { members = new Set(this.signerNodes(roundIdBytes).map((n) => toHex(n))); } catch { return 0; }   // read once a call
     for (const bytes of receipts) {
-      if (!this.receiptVerifies(bytes, checkpointIdBytes, roundIdBytes)) continue;
-      try { signers.add(toHex(decodeCheckpointReceipt(splitSignedReceipt(bytes).body).nodePubkey)); } catch { /* verified above */ }
+      let key;
+      try { const r = decodeCheckpointReceipt(splitSignedReceipt(bytes).body); if (!same(r.checkpointId, checkpointIdBytes)) continue; key = toHex(r.nodePubkey); } catch { continue; }
+      if (!members.has(key) || tried.has(key)) continue;
+      tried.add(key);
+      if (this.receiptVerifies(bytes, checkpointIdBytes, roundIdBytes)) signers.add(key);
     }
     return signers.size;
   }
