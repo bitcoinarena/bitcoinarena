@@ -150,6 +150,24 @@ export async function askPeer(fetcher, url, opts = {}, { ms = DKG_ASK_MS, max = 
  * (#4088) and never relayed.
  */
 export const DEAL_SIG_HEADER = 'x-arena-deal-sig';
+
+/**
+ * A COMMITTEE'S CLAIM-KEY EPOCHS (kanban #4450, spec ruling #4450 comment 13470). Found live (#4449, 2026-12-05): the paid RPS table's key
+ * was a 5-of-5 key and one holder (an outside node) was gone for good - every paid entry failed "confirmed by only 4 of 5" and the key could
+ * sign nothing. The ruling: a claim key belongs to its scope (the committee) and carries an epoch number, the first key epoch 0; a seated
+ * member that for 30 minutes cannot gather threshold attestations of the current key opens the next epoch - a new DKG by the attempt rules
+ * among the same seated members - and a seat that holds a formed key of epoch e+1 attests only it. Epoch 0 is the committee's plain epoch id
+ * (every key made so far, byte for byte); epoch e >= 1 is tagged_hash("ARENA/v1/ClaimKeyEpoch", base id || u32 e) - so its deals, attempts
+ * and agreements are another epoch's to a seat on older code, which refuses them ("knows no such epoch") and keeps attesting epoch 0.
+ */
+export const KEY_EPOCH_TAG = 'ARENA/v1/ClaimKeyEpoch';
+export const KEY_EPOCH_MOST = 0xffff;
+export function keyEpochId(baseId, keyEpoch) {
+  if (!keyEpoch) return baseId;
+  if (!Number.isInteger(keyEpoch) || keyEpoch < 0 || keyEpoch > KEY_EPOCH_MOST) throw new Error('a key epoch is a small whole number');
+  const b = new Uint8Array(36); b.set(baseId, 0); new DataView(b.buffer).setUint32(32, keyEpoch);
+  return taggedHash(KEY_EPOCH_TAG, b);
+}
 export const dealDigest = (epochId, bytes) => {
   const b = new Uint8Array(epochId.length + bytes.length); b.set(epochId, 0); b.set(bytes, epochId.length);
   return taggedHash('ARENA/v1/DkgDeal', b);
@@ -230,15 +248,86 @@ export class Dkg {
 
   get canDeal() { return !!(this.curve && this.random && this.round.identity); }
 
-  /** Which epoch a committee is, and this node's place in it. */
-  epochFor(signerNodes) {
+  /**
+   * Which epoch a committee is, and this node's place in it. kanban #4450: which of the committee's KEY epochs - by default the newest one
+   * this node opened or joined (the one its runs make); `served` the newest it holds a formed key of (what it attests and signs with; the
+   * open one while none is formed); `keyEpoch` a given one; `claimPk` the one whose key is that key (a lock made to an older key settles by it).
+   */
+  epochFor(signerNodes, { keyEpoch = null, claimPk = null, served = false } = {}) {
     let id;
     try { id = this.epochOf(signerNodes); }
     catch (e) { return { ok: false, why: e.message }; }
     const mine = this.round.pubkey;
     if (!signerNodes.some((k) => same(k, mine)))
       return { ok: false, why: 'this node is not on that committee, so it makes no key with it' };
-    return { ok: true, epochId: id };
+    if (Number.isInteger(keyEpoch)) {
+      try { return { ok: true, epochId: keyEpochId(id, keyEpoch), keyEpoch, baseId: id }; } catch (e) { return { ok: false, why: e.message }; }
+    }
+    const all = this.keyEpochsOf(id);
+    if (claimPk instanceof Uint8Array) {
+      for (let i = all.length - 1; i >= 0; i--) {
+        const h = this.round.epoch(all[i].epochId);
+        if (h && h.share && h.groupPubkey && toHex(h.groupPubkey) === toHex(claimPk)) return { ok: true, ...all[i], baseId: id };
+      }
+      return { ok: false, why: 'this node holds no share of the claim key that names (of any key epoch of that committee)' };
+    }
+    if (served) {
+      for (let i = all.length - 1; i >= 0; i--) {
+        const h = this.round.epoch(all[i].epochId);
+        if (h && h.share) return { ok: true, ...all[i], baseId: id };
+      }
+    }
+    return { ok: true, ...all[all.length - 1], baseId: id };
+  }
+
+  /** kanban #4450: a committee's key epochs this node knows, by number: epoch 0 (its plain id) and each one opened or joined here. */
+  keyEpochsOf(baseId) {
+    const out = [{ keyEpoch: 0, epochId: baseId, seatingCloseMs: null }];
+    if (typeof this.round.keyEpochRows !== 'function') return out;
+    for (const r of this.round.keyEpochRows(baseId)) if (r.keyEpoch > 0) out.push(r);
+    return out;
+  }
+
+  /** kanban #4450: the newest key epoch of a committee this node opened or joined (0: none past the first), and the one it serves. */
+  keyEpochOf(signerNodes) { const w = this.epochFor(signerNodes); return w.ok ? w.keyEpoch : 0; }
+  servedKeyEpochOf(signerNodes) { const w = this.epochFor(signerNodes, { served: true }); return w.ok ? w.keyEpoch : 0; }
+  /** The seating close a key epoch's clock counts from (null: epoch 0, whose clock is its round's), as this node keeps it. */
+  keyEpochClockOf(signerNodes, keyEpoch) {
+    const w = this.epochFor(signerNodes, { keyEpoch });
+    if (!w.ok || !keyEpoch || typeof this.round.keyEpochRow !== 'function') return null;
+    const r = this.round.keyEpochRow(w.epochId);
+    return r ? r.seatingCloseMs : null;
+  }
+
+  /**
+   * OPEN OR JOIN KEY EPOCH `keyEpoch` OF A COMMITTEE (kanban #4450, ruling 2): its clock counts from `seatingCloseMs` (D = it + 30 s). A member
+   * that hears of the same epoch with an earlier clock takes the earlier one while its own D has not come - nothing is signed before D, so
+   * every member ends on the earliest clock any of them named. Answers { ok, epochId, keyEpoch, seatingCloseMs, fresh }.
+   */
+  openKeyEpoch(signerNodes, keyEpoch, seatingCloseMs) {
+    if (!(Number.isInteger(keyEpoch) && keyEpoch >= 1 && keyEpoch <= KEY_EPOCH_MOST)) return { ok: false, why: 'a key epoch past the first is 1 or more' };
+    if (!Number.isFinite(Number(seatingCloseMs))) return { ok: false, why: 'a key epoch needs the clock it counts from' };
+    if (typeof this.round.putKeyEpoch !== 'function') return { ok: false, why: 'this store keeps no key epochs' };
+    const w = this.epochFor(signerNodes, { keyEpoch });
+    if (!w.ok) return w;
+    const had = this.round.keyEpochRow(w.epochId);
+    let row = had || this.round.putKeyEpoch({ epochId: w.epochId, baseId: w.baseId, keyEpoch, seatingCloseMs: Number(seatingCloseMs) });
+    if (had && Number(seatingCloseMs) < had.seatingCloseMs && this.now() < had.seatingCloseMs + DKG_DEADLINE_AFTER_SEATING_MS) {
+      this.round.lowerKeyEpochClock(w.epochId, Number(seatingCloseMs));
+      this.timing.delete(toHex(w.epochId));
+      row = this.round.keyEpochRow(w.epochId);
+    }
+    return { ok: true, epochId: w.epochId, keyEpoch, seatingCloseMs: row.seatingCloseMs, fresh: !had };
+  }
+
+  /** kanban #4450: whether an epoch id is one of this committee's key epochs (its plain id, or a key epoch opened here). */
+  isKeyEpochOf(signerNodes, epochIdBytes) {
+    let base;
+    try { base = this.epochOf(signerNodes); } catch { return false; }
+    if (toHex(base) === toHex(epochIdBytes)) return true;
+    if (typeof this.round.keyEpochRow !== 'function') return false;
+    const r = this.round.keyEpochRow(epochIdBytes);
+    return !!(r && toHex(r.baseId) === toHex(base));
   }
 
   /**
@@ -533,8 +622,8 @@ export class Dkg {
    * every dealer's polynomial, of A_k * j^k; negated with the key when the key
    * came out odd, as the secret shares were.
    */
-  publicSharesFor(signerNodes) {
-    const where = this.epochFor(signerNodes);
+  publicSharesFor(signerNodes, opts = {}) {
+    const where = this.epochFor(signerNodes, { served: true, ...opts });   // kanban #4450: the key it serves, or the one named
     if (!where.ok) return where;
     const held = this.round.epoch(where.epochId);
     if (!held || !held.share) return { ok: false, why: 'this node holds no share of that committee\'s key yet' };
@@ -599,6 +688,8 @@ export class Dkg {
    * names is written once with the epoch, and every later run - after a restart too, or for another round of the committee - counts from it.
    */
   seatingCloseOf(epochIdBytes) {
+    // kanban #4450: a key epoch past the first counts from the clock it was opened with (claim_key_epochs), not from a round's
+    if (typeof this.round.keyEpochRow === 'function') { const r = this.round.keyEpochRow(epochIdBytes); if (r) return r.seatingCloseMs; }
     let text = this.round.dkgAttempt(epochIdBytes, 'clock', 0);
     const tm = this.timing.get(toHex(epochIdBytes)) || {};
     if (text === null && Number.isFinite(tm.seatingCloseMs)) text = this.keepAttempt(epochIdBytes, 'clock', 0, String(tm.seatingCloseMs));
@@ -609,7 +700,7 @@ export class Dkg {
   /** Whether an epoch's key forms among its qualified set (kanban #4051): a round committee's, on a `qualified` Dkg, threshold over half. */
   qualifiedEpoch(epochIdBytes, held) {
     if (!this.qualified || !held || !held.mine) return false;
-    try { if (toHex(this.epochOf(held.signerNodes)) !== toHex(epochIdBytes)) return false; } catch { return false; }
+    if (!this.isKeyEpochOf(held.signerNodes, epochIdBytes)) return false;   // kanban #4450: a later key epoch of the committee too
     let t;
     try { t = decodeContribution(held.mine).commitments.length; } catch { return false; }
     // TWO SETS CAN NEVER BOTH GATHER t SIGNATURES only when t is over half of S: each seat signs one set
@@ -633,22 +724,26 @@ export class Dkg {
   }
 
   /** The DKG deadline D of a committee's key on this node's clock (ms, kanban #4056), or null before its first run or for a key not agreed by attempts. */
-  deadlineAt(signerNodes) {
-    const where = this.epochFor(signerNodes);
+  deadlineAt(signerNodes, opts = {}) {
+    const where = this.epochFor(signerNodes, opts);
     if (!where.ok) return null;
-    const id = toHex(where.epochId);
-    const held = this.round.epoch(where.epochId);
-    if (!this.qualifiedEpoch(where.epochId, held)) return null;
-    const startText = this.round.dkgAttempt(where.epochId, 'start', 0);
+    return this.deadlineOfId(where.epochId);
+  }
+
+  /** D of one epoch by its id (kanban #4450: a key epoch's own, not whichever epoch its committee's signer nodes name now). */
+  deadlineOfId(epochIdBytes, held = this.round.epoch(epochIdBytes)) {
+    const id = toHex(epochIdBytes);
+    if (!this.qualifiedEpoch(epochIdBytes, held)) return null;
+    const startText = this.round.dkgAttempt(epochIdBytes, 'start', 0);
     const start = startText !== null ? Number(startText) : this.started.get(id);
     if (!Number.isFinite(start)) return null;
-    const sc = this.seatingCloseOf(where.epochId);
+    const sc = this.seatingCloseOf(epochIdBytes);
     return Math.max(sc !== null ? sc + DKG_DEADLINE_AFTER_SEATING_MS : start + this.deadlineMs, start);
   }
 
   /** When this node kept its share of a committee's key from an attempt (ms, kanban #4056), or null (no share, or one made otherwise). */
-  formedAtMs(signerNodes) {
-    const where = this.epochFor(signerNodes);
+  formedAtMs(signerNodes, opts = {}) {
+    const where = this.epochFor(signerNodes, { served: true, ...opts });   // kanban #4450: the key it serves, or the one named
     if (!where.ok) return null;
     const formed = this.round.newestDkgAttemptRow(where.epochId, 'formed');
     return formed ? formed.atMs : null;
@@ -659,8 +754,8 @@ export class Dkg {
    * D = the seating close kept with the epoch + 30 s - the same at every seat, whenever and after however many restarts it kept its share.
    * null: no share from an attempt (a key made otherwise), or no clock known.
    */
-  formedWindowEndMs(signerNodes) {
-    const where = this.epochFor(signerNodes);
+  formedWindowEndMs(signerNodes, opts = {}) {
+    const where = this.epochFor(signerNodes, { served: true, ...opts });   // kanban #4450: the key it serves, or the one named
     if (!where.ok) return null;
     const formed = this.round.newestDkgAttemptRow(where.epochId, 'formed');
     if (!formed) return null;
@@ -668,7 +763,7 @@ export class Dkg {
     try { const j = JSON.parse(formed.text); if (Number.isInteger(j.k)) k = j.k; } catch { /* the row's own k */ }
     if (!Number.isInteger(k) || k < 0) return null;
     const sc = this.seatingCloseOf(where.epochId);
-    const D = sc !== null ? sc + DKG_DEADLINE_AFTER_SEATING_MS : this.deadlineAt(signerNodes);
+    const D = sc !== null ? sc + DKG_DEADLINE_AFTER_SEATING_MS : this.deadlineAt(signerNodes, { keyEpoch: where.keyEpoch });
     return Number.isFinite(D) ? D + attemptStartMs(k + 1, this.windowMs) : null;
   }
 
@@ -676,8 +771,8 @@ export class Dkg {
    * WHO MADE THE KEY THIS NODE HOLDS (kanban #4051): `qualified` the members of Q, `leftOut` the seated members outside it - they hold no share
    * of the claim key and earn no settlement share of the round's fee. null while this node holds no share, or for a key every member made.
    */
-  qualifiedFor(signerNodes) {
-    const where = this.epochFor(signerNodes);
+  qualifiedFor(signerNodes, opts = {}) {
+    const where = this.epochFor(signerNodes, { served: true, ...opts });   // kanban #4450: the key it serves, or the one named
     if (!where.ok) return null;
     const held = this.round.epoch(where.epochId);
     if (!held || !held.share) return null;
@@ -1192,7 +1287,7 @@ export class Dkg {
       const j = Number(abandon);
       if (!Number.isInteger(j) || j < 0 || j >= 0x7fffffff) return { ok: false, why: 'that is not an attempt number' };
       let text = this.round.dkgAttempt(epochIdBytes, 'abandon', j);
-      const D = this.deadlineAt(held.signerNodes);
+      const D = this.deadlineOfId(epochIdBytes, held);
       if (text === null && D !== null && this.now() >= D && attemptAt(this.now() - D, this.windowMs) > j && !this.round.hasDkgAttempt(epochIdBytes, 'sign', j)) {
         const m = makeAbandon({ epochId: epochIdBytes, k: j, signer: this.round.pubkey }, (digest) => schnorr.sign(digest, this.round.identity.secret));
         if (!this.round.hasDkgAttempt(epochIdBytes, 'sign', j)) { text = this.keepAttempt(epochIdBytes, 'abandon', j, encodeAttemptMessage(m)); this.mineKept.delete(id); }
@@ -1239,8 +1334,8 @@ export class Dkg {
    * pool output and item 10's arithmetic all carry on, over key material
    * nobody dealt.
    */
-  signerNodeFor(signerNodes) {
-    const where = this.epochFor(signerNodes);
+  signerNodeFor(signerNodes, opts = {}) {
+    const where = this.epochFor(signerNodes, { served: true, ...opts });   // kanban #4450: the key it serves, or the one named
     if (!where.ok) return where;
     const held = this.round.epoch(where.epochId);
     if (!held || !held.share)

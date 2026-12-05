@@ -86,6 +86,28 @@ import { offTableOn, offTablePayouts, swapRefundOn, swappedRefundPayouts, settle
 import { lostForfeitAllowed, LOCK_FATE, lockFateStep, lockFateOf, markLockFate, misnamedSigners, spoiltShares } from './forfeit.js';
 import { namedSlots, NamedNonces, aggregateBatch, signerSetKey, encodeNamedCommitment, decodeNamedCommitment, encodeNamedList, decodeNamedList,
   encodeNamedPartials, decodeNamedPartials, encodeNamedBatch, decodeNamedBatch } from './named-settlement.js';
+
+/**
+ * THE SHARE A ROUND SETTLES WITH IS THE ONE OF THE KEY ITS LOCKS NAME (kanban #4450, ruling #4450 comment 13470 (4)): a committee's key may
+ * be made again under a later key epoch, and a seat then serves the newest - but a lock made before that names the older key, and is
+ * settled by it if it can still sign (its holders there), or goes back by expiry. The key is read off the round's first lock this seat
+ * verified (stake, else fee); a round with no lock here takes the key the seat serves. { ok, signerNode, pool } as dkg.signerNodeFor.
+ */
+export function roundLockKeyOf(round, roundIdBytes) {
+  try {
+    for (const { entryId } of round.entriesOf(roundIdBytes)) {
+      const l = round.stakeLock(entryId) || (typeof round.feeLock === 'function' ? round.feeLock(entryId) : null);
+      if (!l || !l.fields) continue;
+      const f = lockFieldsFromJson(l.fields);
+      if (f && f.claimPk instanceof Uint8Array) return f.claimPk;
+    }
+  } catch { /* none read */ }
+  return null;
+}
+export function roundKeyHeld(dkg, round, roundIdBytes, nodes, claimPk = roundLockKeyOf(round, roundIdBytes)) {
+  if (claimPk instanceof Uint8Array && claimPk.length === 33) return dkg.signerNodeFor(nodes, { claimPk });
+  return dkg.signerNodeFor(nodes);
+}
 // the payouts of an accepted settlement kept as rows (GET /donations, GET /reserves): a walk-away's donation keys and a market's reserve
 // AND THE WEBSITE THAT BROUGHT AN ENTRY (kanban #676: "total referrer fees accumulated" on the explorer's metrics): its 'frontend' payout is a row
 // under the website's payout key, listed as 'website', so the seats can say what each website earned (GET /referral-fees)
@@ -129,7 +151,9 @@ const lockKeyStands = (fields, claimPk, contract) => {
   return !!fields.arena && fields.threshold === threshold && fields.claimKeys.length === seatKeys.length && fields.claimKeys.every((k, i) => toHex(k) === toHex(seatKeys[i]));
 };
 // THE CLAIM KEY A PLAN PAYS TO: a protocol-27 round has none - its sends and held shares refund to KeyAgg(S), written Z in the body (ruling #1135 1)
-const roundKeyOf = (dkg, contract) => (namedClaims(contract) ? { ok: true, signerNode: null, pool: { groupPublicKey: zKey() } } : dkg.signerNodeFor(contract.nodes));
+// kanban #4450: with `round` the share of the key the round's locks name (roundKeyHeld), else the key this seat serves
+const roundKeyOf = (dkg, contract, round = null, roundIdBytes = null, claimPk = undefined) => (namedClaims(contract) ? { ok: true, signerNode: null, pool: { groupPublicKey: zKey() } }
+  : round ? roundKeyHeld(dkg, round, roundIdBytes, contract.nodes, claimPk) : dkg.signerNodeFor(contract.nodes));
 const outpointOf = (s) => { const [txid, idx] = String(s).split(':'); return { txid: fromHex(txid), outIdx: BigInt(idx) }; };
 // THE KEYS A BATCH SIGNS WITH: the round's seats and its threshold t - and t - 1 for the fallback claim (spec §23.2, kanban #1281)
 const batchKeys = (m) => { const k = namedClaimKeys(m.contract); return m.fallback ? { ...k, threshold: k.threshold - 1 } : k; };
@@ -660,7 +684,8 @@ export class LockSettlement {
     } else if (standing.state !== FORFEIT && standing.state !== VOID) {
       return refuse(`that entry is not decided: ${standing.state || 'without a result'}`);
     }
-    const held = roundKeyOf(this.dkg, contract);
+    // kanban #4450: the share of the key this lock names (an older key epoch's, if the lock was made to it)
+    const held = roundKeyOf(this.dkg, contract, this.round, roundIdBytes, lockFieldsFromJson(lockRow.fields).claimPk);
     if (!held.ok) return refuse(`this signer node holds no share of the round's claim key: ${held.why}`);
     const claimPk = held.pool.groupPublicKey;
     const e = found.entry;
@@ -1255,7 +1280,7 @@ export class LockSettlement {
       const row = this.round.get(roundIdBytes);
       if (!row) return false;
       const contract = decodeRoundContract(new Uint8Array(row.contract));
-      const held = this.dkg.signerNodeFor(contract.nodes);
+      const held = roundKeyHeld(this.dkg, this.round, roundIdBytes, contract.nodes);   // kanban #4450
       if (!held.ok) return false;
       const ours = new Set();
       for (const { entryId } of this.round.entriesOf(roundIdBytes)) {
@@ -1509,7 +1534,7 @@ export class LockSettlement {
     const contract = decodeRoundContract(new Uint8Array(row.contract));
     if (!locksStake(contract)) return refuse('that round\'s stake is not a federation lock, so there is no lock to claim');
     if (!this.port || typeof this.port.settle !== 'function') return refuse('this signer node reaches no federation, so it settles nothing');
-    const held = roundKeyOf(this.dkg, contract);
+    const held = roundKeyOf(this.dkg, contract, this.round, roundIdBytes);   // kanban #4450: the key the round's locks name
     if (!held.ok) return refuse(`this signer node holds no share of the round's claim key: ${held.why}`);
     const claimPk = held.pool.groupPublicKey;
     // NO PLAYER-NODE CONFLICT GATE (§5A.13, RULED 2026-10-14 ~20:01Z): a player declares no operator, and no
@@ -1882,7 +1907,7 @@ export class LockSettlement {
     }
     const { signature } = aggregate340({ commitments, message: m.message, groupPublicKey: m.claimPk, shares, curve: this.curve });
     if (schnorr.verify(signature, m.message, m.claimPk.subarray(1))) return { ok: true, signature };
-    const held = this.dkg && this.dkg.publicSharesFor ? this.dkg.publicSharesFor(m.nodes || (m.contract && m.contract.nodes)) : null;   // the committee (kanban #2247, #2260): a late or federation message carries no contract
+    const held = this.dkg && this.dkg.publicSharesFor ? this.dkg.publicSharesFor(m.nodes || (m.contract && m.contract.nodes), { claimPk: m.claimPk }) : null;   // the committee (kanban #2247, #2260): a late or federation message carries no contract
     if (held && held.ok) {
       // a share under an id with no public share, or whose check throws, does not stand (kanban #2247, #2260: spoiltShares)
       const spoilt = new Set(spoiltShares({ signers, shares, held, m, commitments, curve: this.curve }));
@@ -2939,7 +2964,7 @@ export class LockSettlement {
     const row = this.round.get(roundIdBytes);
     if (!row || !this.dkg) return { ok: false, n: 0, why: 'no round or no claim key here' };
     const contract = decodeRoundContract(new Uint8Array(row.contract));
-    const held = this.dkg.signerNodeFor(contract.nodes);
+    const held = roundKeyHeld(this.dkg, this.round, roundIdBytes, contract.nodes);   // kanban #4450
     if (!held.ok) return { ok: false, n: 0, why: held.why };
     const claimPk = held.pool.groupPublicKey;
     const want = Math.max(1, receiptsNeeded(contract.settlementSlots) - 1);
@@ -4039,7 +4064,7 @@ export class LockSettlement {
     const r = this.round.get(roundIdBytes);
     if (!r) return refuse('this node holds no such round', 404);
     const contract = decodeRoundContract(new Uint8Array(r.contract));
-    const held = this.dkg.signerNodeFor(contract.nodes);
+    const held = roundKeyHeld(this.dkg, this.round, roundIdBytes, contract.nodes);   // kanban #4450
     if (!held.ok) return refuse(`this signer node holds no share of the round's claim key: ${held.why}`);
     const payouts = keys.map((k) => ({ kind: k.kind, ...(k.paymentHash ? { sent: { paymentHash: k.paymentHash } } : {}),
       ...(k.donationId ? { donation: { id: fromHex(k.donationId) } } : {}) }));
