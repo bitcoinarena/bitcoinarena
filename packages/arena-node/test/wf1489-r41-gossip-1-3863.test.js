@@ -61,7 +61,7 @@ test('wf1489 r41 gossip-1: one seat\'s GET /served answer of invented rounds cos
 
   // server.js drawnOfServed, as written there (kanban #3147) - the source is held to it below
   const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  assert.match(src, /const drawnOfServed = \(rid, contractBytes\) => \{[\s\S]{0,400}roster\.committeeFor\(rid, role, \{ posted: c \}\)/, 'server.js draws a /served round on its posted contract');
+  assert.match(src, /const drawnOfServed = \(rid, contractBytes\) => \{[\s\S]{0,400}roster\.committeeFor\(rid, role, \{ posted: c, served: true \}\)/, 'server.js draws a /served round on its posted contract');
   assert.match(src, /mergeServedRounds\(held\.filter\(Boolean\), \{ bonded: bondedNodeKeys\(\), drawn: drawnOfServed \}\)/, 'servedRoundsBetween merges with drawnOfServed');
   const drawnOfServed = (rid, contractBytes) => {
     if (!(contractBytes instanceof Uint8Array)) return null;
@@ -69,7 +69,7 @@ test('wf1489 r41 gossip-1: one seat\'s GET /served answer of invented rounds cos
     if (toHex(roundIdOf(c)) !== toHex(rid)) return null;
     const out = new Set();
     for (const role of ['game', 'settlement']) {
-      const p = roster.committeeFor(rid, role, { posted: c });
+      const p = roster.committeeFor(rid, role, { posted: c, served: true });
       if (!p || !p.ok) return null;
       for (const e of p.drawn || p.committee) out.add(toHex(e.pubkey).toLowerCase());
     }
