@@ -18,7 +18,7 @@ import { decodeValueAttestation, isValueAttestationBytes, valueAttestationBodyId
 import { gameMarketResolution } from '../../arena-protocol/src/game-market.js';
 import { seriesId, seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine } from '../../arena-protocol/src/series-line.js';
-import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeAttestation, attestationStands, attestationBodyId, marketWindowOf, pariMutuelTable } from '../../arena-protocol/src/attested.js';
 import { marketOf, feeOfKnownGame, periodOfKnownGame } from '../../arena-protocol/src/known-game.js';
 import { entryFeeMsat, feeBpsOf, donationBpsOf } from '../../arena-protocol/src/fee.js';
@@ -375,6 +375,14 @@ export async function checkMarketOutcome({ outcome: o, market, roundIdHex, sourc
       if (g.void) return { verified: false, why: `the seats hold it VOID: ${g.why || 'its source round refunds it'} (not checked here)` };
       let source;
       try { source = decodeRoundContract(fromHex(String(g.sourceContract))); } catch (e) { return { verified: false, why: `the source contract does not decode: ${e.message}` }; }
+      // THE PICK'S SOURCE ROUND FIRST, BY ITS HASH (kanban #4254, audit #4138 q92-page-attest-1): one seat's made-up source contract made the page
+      // fetch a series template and derive a whole committee (headers, census of every seat) on every 10 s pass before gameMarketFitsSource
+      // compared the ids. A contract that is not the pick's source round (roundId: H(series_id || i) for a series round) is refused at once
+      const want = String(sourceRoundIdHex || g.source || '').toLowerCase();
+      let sid = null;
+      try { sid = toHex(roundId(source)); } catch { /* refused below */ }
+      if (!sid || sid !== want || String(g.source || '').toLowerCase() !== want)
+        return { verified: false, why: `that answer's source round ${String(sid || g.source || '').slice(0, 16)} is not the pick's source round ${want.slice(0, 16)}` };
       let sourceSeries = null;
       if (source.seriesId !== undefined && source.seriesId !== null) {
         const sid = toHex(source.seriesId);
