@@ -6,7 +6,7 @@
 // a re-send never returns to a seat that failed it, by key, whatever URL; none left -> null (HELD).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { payoutGatewayOrder, payoutGateway, lowestLiveGateway } from '../src/winnings-send.js';
+import { payoutGatewayOrder, payoutGateway, lowestLiveGateway, proposedExpiration } from '../src/winnings-send.js';
 
 const hex = (n, len = 33) => (len === 33 ? '02' : '') + n.toString(16).padStart(2, '0').repeat(32);
 const gw = (url, ln, over = {}) => ({ url, lightningPublicKey: ln, modulePublicKey: hex(0x90), live: true,
@@ -54,9 +54,23 @@ test('#4330: four re-sends of one payout go to four different seated gateways, n
   assert.equal(payoutGateway({ payoutId: ID(9), seated: [], listed: extra }), null, 'no seating: HELD, never an unseated gateway');
 });
 
-test('#4330: a seated gateway over the fee cap or a 144-block delta is skipped, the next one taken', () => {
-  const listed = HONEST.map((g, i) => (i === 0 ? { ...g, sendFeeDefault: { baseMsat: '200000', ppm: '1000' } } : i === 1 ? { ...g, expirationDeltaDefault: 145 } : g));
+test('#4330: a seated gateway over the fee cap or a 144-block minimum delta is skipped, the next one taken', () => {
+  // ruling #4417: the 144 judges the delta the payout uses, so a gateway is skipped only when its MINIMUM exceeds 144
+  const listed = HONEST.map((g, i) => (i === 0 ? { ...g, sendFeeDefault: { baseMsat: '200000', ppm: '1000' } } : i === 1 ? { ...g, expirationDeltaDefault: 1440, expirationDeltaMinimum: 145 } : g));
   const order = payoutGatewayOrder({ payoutId: ID(3), seated: SEATED, listed }).map((g) => g.url);
   assert.equal(order.length, 3);
   assert.ok(!order.includes(HONEST[0].url) && !order.includes(HONEST[1].url));
+});
+
+// ruling #4417 (kanban #4330 step 3): a real LNv2 gateway (default 1440, minimum 144) is taken and a plan through it names height + 144; one whose
+// minimum is 1440 is skipped
+test('#4417: a seated gateway with default 1440 / minimum 144 is taken, its payout expires at height + 144; minimum 1440 is skipped', () => {
+  const real = HONEST.map((g) => ({ ...g, expirationDeltaDefault: 1440, expirationDeltaMinimum: 144 }));
+  const g = payoutGateway({ payoutId: ID(9), seated: SEATED, listed: real });
+  assert.ok(g && real.some((h) => h.url === g.url), 'a real seated gateway carries the payout');
+  assert.equal(proposedExpiration(1000, g), 1144n);
+  assert.equal(proposedExpiration(1000, { ...real[0] }), 2440n, 'an unseated (pre-cut-over) gateway keeps its default window');
+  const strict = real.map((h, i) => (i < 4 ? { ...h, expirationDeltaMinimum: 1440 } : h));
+  const order = payoutGatewayOrder({ payoutId: ID(9), seated: SEATED, listed: strict }).map((x) => x.url);
+  assert.deepEqual(order, [real[4].url]);
 });
