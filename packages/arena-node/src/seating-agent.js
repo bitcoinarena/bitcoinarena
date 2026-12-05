@@ -1252,6 +1252,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       const node = String(g.node).toLowerCase();
       let list; try { list = g.seated.map((k) => String(k).toLowerCase()); } catch { continue; }
       if (node === me || !list.includes(node) || !list.includes(me) || list.length > w.slots) continue;
+      // A SEATING THAT CAN STAND (kanban #4283, audit q92-collusion-census-1): one seated member's signature over a seating of itself and this
+      // reserve alone met everyOther (1 >= 2 - 1) - the reserve spent its one signature on a seating that never certifies and precedes the
+      // honest ones (#738), so two colluding members left the round with no certificate. Fewer seats than a certificate needs: not joined
+      if (list.length < receiptsNeeded(w.slots)) continue;
       if (!list.every((k, i) => held.has(k) && r.has(k) && (i === 0 || r.get(list[i - 1]) < r.get(k)))) continue;
       const id = toHex(seatingId({ roundId: w.t.rid, role: w.role, seated: list.map(fromHex) }));
       let good = false; try { good = verify(fromHex(g.signature), fromHex(id), fromHex(node)); } catch { good = false; }
