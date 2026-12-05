@@ -568,7 +568,10 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   // THE SEATS' KEYS HAVE A RESERVE OF THEIR OWN (kanban #3377, audit nostr a6-3-2): the standing reserve was open to every key that ever wrote
   // one free event (seen_authors), so a stranger's seen keys signing new valid events kept it empty and a seat's signed 30762 round result was
   // 'rate-limited'. `keep` keys now draw a reserve no other key reaches (the standing one's size and rate); seen authors keep the standing one
-  const keepBucket = mkBucket('verifyStandingBurst', 'verifyStandingPerS');
+  // ONE RESERVE PER KEEP KEY (kanban #4165, audit #4138 q90-seat-nostr-1): the one reserve all keep keys shared let one seat signing valid
+  // ephemeral frames under its own node key keep it empty, and every other seat's 30762 result was 'rate-limited'. Each seat now spends its own
+  const keepBuckets = new Map();
+  const keepBucketOf = (pubkey) => { let b = keepBuckets.get(pubkey); if (!b) { b = mkBucket('verifyStandingBurst', 'verifyStandingPerS'); keepBuckets.set(pubkey, b); } return b; };
   // MAKING ROOM IS NOT A WAY TO DELETE A NODE'S RESULTS (kanban #2146, #2214; #1489 a44-refute-24): keys are free - strangers who fill the
   // total with one event a key leave the NODE the largest holder, and then every stranger 30078 under a fresh key and `d` took one of the
   // node's kept, signed round results. An author in `keep` (the seats' node keys: ARENA_RELAY_KEEP for tools/nostr-relay.mjs) is never the
@@ -971,7 +974,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
           // again (the shared bucket only, closed after lim.badSigsPerSocket). The checks junk makes on a reserve are at most one per
           // connection the relay accepts; the shared bucket still bounds everything a dirty socket sends.
           const shared = !checked && take(verifyBucket);
-          const reserve = !checked && !shared && c.badSigs === 0 ? (keepSet.has(e.pubkey) ? keepBucket : seenAuthor.get(e.pubkey) ? standingBucket : cleanBucket) : null;
+          const reserve = !checked && !shared && c.badSigs === 0 ? (keepSet.has(e.pubkey) ? keepBucketOf(e.pubkey) : seenAuthor.get(e.pubkey) ? standingBucket : cleanBucket) : null;
           if (!checked && !shared && !(reserve && take(reserve))) return send(['OK', e.id, false, 'rate-limited: the relay is checking too many signatures, try again shortly']);
           const why = checked ? null : sigRefusal(e);
           if (!why && !checked) {
