@@ -96,6 +96,8 @@ const seatKeyOf = (k) => (typeof k === 'string' && /^[0-9a-fA-F]{64,66}$/.test(k
 // A SEAT'S keptMs AS A NUMBER, NEVER COERCED (kanban #4211): Number() of one seat's {"toString":1,"valueOf":1} threw, and the minute's read of
 // every seat's gifts, zaps and items stopped; only a number or a numeric string is read, anything else is NaN
 const keptNum = (v) => (typeof v === 'number' || (typeof v === 'string' && v.length <= 32) ? Number(v) : NaN);
+/** How far past the explorer's read a seat's stored time may be (clock slack) before it is not taken (kanban #4260). */
+const STORED_SLACK_MS = 10 * 60 * 1000;
 const whyOf = (w) => (w == null ? null : String(w).slice(0, WHY_MOST));
 
 /** One transaction from every seat's answer ([{ seat, status, body, why }]), merged. */
@@ -144,7 +146,11 @@ function merge(id, answers, readMs = null) {
   // stored first: the AGREE-th earliest time of the seats that hold the entry - no one seat moves it to another day (kanban #1510)
   // ONLY A TIME COUNTS, IN TIME ORDER (kanban #2559, refute of #1599): a storedAt that is no date (one seat's S+'x') sorted as a string
   // became storedFirst, Date.parse gave NaN, stored_ms NOT NULL failed and the whole batch of 50 rolled back - no order stored that minute
-  const stored = known.map((a) => a.body.storedAt).filter((x) => typeof x === 'string' && Number.isFinite(Date.parse(x)))
+  // NO TIME AFTER THE READ (kanban #4260, audit #4138 q92-seat-faucet-1): with two seats holding an order the AGREE-th earliest was the later
+  // one, so one of them sending storedAt 2099-01-01 moved the order's played day there (and out of recheckPending for good). A time later
+  // than this read (plus STORED_SLACK_MS of clock slack) is no seat's stored time
+  const latest = Date.now() + STORED_SLACK_MS;
+  const stored = known.map((a) => a.body.storedAt).filter((x) => typeof x === 'string' && Number.isFinite(Date.parse(x)) && Date.parse(x) <= latest)
     .sort((x, y) => Date.parse(x) - Date.parse(y));
   return { id, found: known.length > 0, readAt: new Date().toISOString(), readMs,
     entry, locks: agreed(known.map((a) => a.body.locks)), settlement, client, processed, result,
@@ -222,7 +228,7 @@ function paymentTx(id, answers) {
   const held = answers.filter(same);
   if (!r || !held.length) return { id, found: false };
   const payment = r;
-  const kept = held.map((a) => keptNum(a.row.keptMs)).filter((x) => Number.isFinite(x) && Math.abs(x) <= 8.64e15).sort((a, b) => a - b);
+  const kept = held.map((a) => keptNum(a.row.keptMs)).filter((x) => Number.isFinite(x) && Math.abs(x) <= 8.64e15 && x <= Date.now() + STORED_SLACK_MS).sort((a, b) => a - b);   // kanban #4260
   return { id, kind: PAYMENT_KINDS.includes(r.kind) ? r.kind : 'donation', found: true, readAt: new Date().toISOString(), readMs: null,
     entry: { app: r.gameName || null, federation: r.federation, player: r.kind === 'item' ? r.player : r.donor }, amountMsat: r.totalMsat, payment,
     settlement: null, client: null, processed: null, result: null, storedFirst: kept.length ? new Date(kept[Math.min(AGREE, kept.length) - 1]).toISOString() : null,
