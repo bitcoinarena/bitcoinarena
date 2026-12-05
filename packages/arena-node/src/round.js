@@ -3113,6 +3113,31 @@ export class Round {
     return row ? Buffer.from(row.bytes).toString('utf8') : null;
   }
 
+  /** kanban #4450: the claim-key epochs (1, 2, ...) this node opened or joined for a committee base id: [{ epochId, keyEpoch, seatingCloseMs }], by number. */
+  keyEpochRows(baseIdBytes) {
+    return this.db.prepare('SELECT epoch_id, key_epoch, seating_close_ms FROM claim_key_epochs WHERE base_id = ? ORDER BY key_epoch')
+      .all(Buffer.from(baseIdBytes)).map((r) => ({ epochId: new Uint8Array(r.epoch_id), keyEpoch: Number(r.key_epoch), seatingCloseMs: Number(r.seating_close_ms) }));
+  }
+
+  /** kanban #4450: one claim-key epoch row by its DKG epoch id: { baseId, keyEpoch, seatingCloseMs } or null. */
+  keyEpochRow(epochIdBytes) {
+    const r = this.db.prepare('SELECT base_id, key_epoch, seating_close_ms FROM claim_key_epochs WHERE epoch_id = ?').get(Buffer.from(epochIdBytes));
+    return r ? { baseId: new Uint8Array(r.base_id), keyEpoch: Number(r.key_epoch), seatingCloseMs: Number(r.seating_close_ms) } : null;
+  }
+
+  /** kanban #4450: open (or join) a claim-key epoch - written once (INSERT OR IGNORE); answers the row kept. */
+  putKeyEpoch({ epochId, baseId, keyEpoch, seatingCloseMs }) {
+    durably(this.db, () => this.db.prepare('INSERT OR IGNORE INTO claim_key_epochs (epoch_id, base_id, key_epoch, seating_close_ms, opened_ms) VALUES (?, ?, ?, ?, ?)')
+      .run(Buffer.from(epochId), Buffer.from(baseId), keyEpoch, Math.floor(seatingCloseMs), this.now()));
+    return this.keyEpochRow(epochId);
+  }
+
+  /** kanban #4450: move a claim-key epoch's seating close to an earlier one a member names (the caller checks D has not come). */
+  lowerKeyEpochClock(epochIdBytes, seatingCloseMs) {
+    return durably(this.db, () => this.db.prepare('UPDATE claim_key_epochs SET seating_close_ms = ? WHERE epoch_id = ? AND seating_close_ms > ?')
+      .run(Math.floor(seatingCloseMs), Buffer.from(epochIdBytes), Math.floor(seatingCloseMs)).changes > 0);
+  }
+
   /** This node's row of one kind with the highest k for an epoch, { k, text, atMs } or null (kanban #4082: one row, by the key's index). */
   newestDkgAttemptRow(epochIdBytes, kind) {
     const row = this.db.prepare('SELECT k, bytes, at_ms FROM dkg_attempts WHERE epoch_id = ? AND kind = ? ORDER BY k DESC LIMIT 1').get(Buffer.from(epochIdBytes), kind);
