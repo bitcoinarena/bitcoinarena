@@ -18,6 +18,7 @@ const LOCK_SET_ANSWER_MOST = 262144;
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import {
   LOCK_SET_WINDOW_MS, LOCK_SET_FINAL_AFTER_MS, LOCK_SET_VIEW_WAIT_MS, LOCK_SET_VIEW_HOLD_MS, LOCK_SET_VIEW_HOLD_UNTIL_MS, LOCK_SET_MAX_ENTRIES, lockSetOf, lockSetId, lockSetSignatureId, lockSetViewId,
   encodeLockSetCertificate, lockSetCertificateStands, lockSetToSign, decodeLockSetCertificate, encodeSignedLockSet, encodeSignedLockSetView,
@@ -267,8 +268,10 @@ export class LockSetBook {
 
   #checked = new Map();   // round hex -> a certificate this seat checked (kanban #2817)
   #remember(ridHex, cert) { this.#checked.delete(ridHex); this.#checked.set(ridHex, cert); while (this.#checked.size > CHECKED_KEPT) this.#checked.delete(this.#checked.keys().next().value); }
+  #keptAt = new Map();   // round hex -> this seat's clock when it kept its certificate (kanban #4224: held at the final point or not)
   #keep(rid, cert) {
     this.db.prepare('INSERT OR IGNORE INTO lock_set_certs (round_id, cert, at_ms) VALUES (?, ?, ?)').run(rid, cert.bytes, cert.atMs);
+    this.#keptAt.set(toHex(rid), this.#now()); while (this.#keptAt.size > CHECKED_KEPT) this.#keptAt.delete(this.#keptAt.keys().next().value);
     this.#room(toHex(rid)).cert = cert;
     this.#remember(toHex(rid), cert);
     this.log(`[lock-set] ${toHex(rid).slice(0, 16)}: certified ${cert.entries.length} entr${cert.entries.length === 1 ? 'y' : 'ies'} at close + ${cert.atMs - Number(this.roundOf(rid).entryCloseMs)} ms`);
@@ -298,8 +301,16 @@ export class LockSetBook {
    * then claimed by the one side's settlement and was returned at once by the other's forfeit. Kept here once; the round's set is contested.
    */
   #conflict(rid, bytes) {
-    this.db.prepare('INSERT OR IGNORE INTO lock_set_conflicts (round_id, cert, at_ms) VALUES (?, ?, ?)').run(rid, bytes, this.#now());
-    this.log(`[lock-set] ${toHex(rid).slice(0, 16)}: a second certificate over another set - the round's set is contested: VOID (kanban #2585, ruling #2587)`);
+    // A SECOND CERTIFICATE AFTER THE FINAL POINT IS SLASH EVIDENCE ONLY (version 40, kanban #4224, ruling #4429 2): a colluding seat that kept its
+    // signature over another set (dated inside the window, the signer's word) and posted it after the loser had seen the winner's move turned a
+    // decided round into a contest - every lock back. From version 40 no move is public before the set is final (setFinal), so a certificate this
+    // seat first meets past the final point, while it held its own certificate at that point, is no contest: the double signatures are kept below.
+    // A seat that held none at the final point (down, pulling late) still learns a contest from the two certificates, as before.
+    const late = this.#lateSecond(rid);
+    if (!late) {
+      this.db.prepare('INSERT OR IGNORE INTO lock_set_conflicts (round_id, cert, at_ms) VALUES (?, ?, ?)').run(rid, bytes, this.#now());
+      this.log(`[lock-set] ${toHex(rid).slice(0, 16)}: a second certificate over another set - the round's set is contested: VOID (kanban #2585, ruling #2587)`);
+    } else this.log(`[lock-set] ${toHex(rid).slice(0, 16)}: a second certificate over another set after the set was final here - slash evidence only, no contest (kanban #4224, ruling #4429)`);
     // THE SEATS THAT SIGNED BOTH (ruling #2587): each key on both certificates with its two signatures is the slash evidence
     try {
       const held = this.certified(rid);
@@ -359,6 +370,25 @@ export class LockSetBook {
   /** Whether a second standing certificate over another set of this round reached this seat (kanban #2585): the set is CONTESTED - VOID (#2587). */
   conflicted(rid) { return !!this.db.prepare('SELECT 1 FROM lock_set_conflicts WHERE round_id = ?').get(rid); }
   contested(rid) { return this.conflicted(rid); }
+  /** Version 40 (kanban #4224): past the final point, with the certificate held here since before it (or since a restart: kept on disk). */
+  #lateSecond(rid) {
+    const c = this.roundOf(rid);
+    if (!c || !(Number(c.protocolVersion) >= TWO_ZERO_VERSION)) return false;
+    const final = Number(c.entryCloseMs) + LOCK_SET_WINDOW_MS + LOCK_SET_FINAL_AFTER_MS;
+    if (!(this.#now() > final) || !this.certified(rid)) return false;
+    const at = this.#keptAt.get(toHex(rid));
+    return at === undefined || at <= final;
+  }
+  /**
+   * NO MOVE IS PUBLIC BEFORE THE SET IS FINAL (version 40, kanban #4224, ruling #4429 1): the round's certificate is held, its final point (close +
+   * LOCK_SET_WINDOW_MS + LOCK_SET_FINAL_AFTER_MS) has passed on this seat's clock and no second certificate is held. The reveal doors ask it; a
+   * round below version 40 answers true (as before).
+   */
+  setFinal(rid) {
+    const c = this.roundOf(rid);
+    if (!c || !(Number(c.protocolVersion) >= TWO_ZERO_VERSION)) return true;
+    return !!this.certified(rid) && !this.conflicted(rid) && this.#now() > Number(c.entryCloseMs) + LOCK_SET_WINDOW_MS + LOCK_SET_FINAL_AFTER_MS;
+  }
 
   /**
    * WHY A LOCK OF THE ROUND GOES BACK AT ONCE (kanban #2561, the forfeit's lockSetOut), or null: outside the certified set, or every lock once the
