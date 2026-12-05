@@ -1924,9 +1924,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #3830: GET /plugin's built package per hosted game object (weak: a dropped version frees its bytes)
   const pluginPackageCache = new WeakMap();
   const chainHex = (g, extra = []) => {
-    const hex = [...chainOf(g), ...extra].map((m) => toHex(encodeManifest(m)));
+    // kanban #4384: only the entries boundedAncestors keeps (the newest MAX_PACKAGE_ANCESTORS and the one below) are encoded - every hosted
+    // ancestor was encoded and hexed on each GET /plugin (720 padded versions: ~290 ms of the loop an ask) and all but 65 thrown away
+    const all = [...chainOf(g), ...extra];
+    const hex = all.slice(Math.max(0, all.length - MAX_PACKAGE_ANCESTORS - 1)).map((m) => toHex(encodeManifest(m)));
     // the marker only on a full window: on a shorter one a peer would decode it as a checked version
-    return boundedAncestors(typeof g.ancestorCut === 'string' && hex.length >= MAX_PACKAGE_ANCESTORS ? [g.ancestorCut, ...hex] : hex);
+    return boundedAncestors(typeof g.ancestorCut === 'string' && all.length >= MAX_PACKAGE_ANCESTORS ? [g.ancestorCut, ...hex] : hex);
   };
   const hostedParent = (id) => { const g = hosted.get(toHex(id)); return g ? g.manifest : null; };
   const installedInfo = (id) => { const g = hosted.get(id); return g ? { gameId: id, name: g.manifest.gameName, devKey: toHex(g.manifest.gameDevPubkey), version: g.manifest.version, parent: toHex(g.manifest.parentManifestId) } : null; };
