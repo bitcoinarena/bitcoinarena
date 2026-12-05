@@ -1744,6 +1744,13 @@ export function openStore(path = ':memory:') {
   // THE ROUNDS A CONSENTED NAME RECORD PUTS AN IDENTITY IN (kanban #2167, refutes #1748): the record's identity key (bytes 64..96, lobby-name.js),
   // read by match.js before any reveal of that round has reached this seat
   db.exec('CREATE INDEX IF NOT EXISTS lobby_names_consented_identity ON lobby_names (substr(record, 65, 32)) WHERE identity_sig IS NOT NULL');
+  // READY MARKS OVER NAME RECORDS (RULED #4420, kanban #4176; rounds of version 40): one row per (round, record, consented, seat) - this seat's own
+  // mark and every peer seat's mark it verified (lobby-name.js lobbyNameReadyId). A record is booked to its identity only with 2f + 1 seats' marks;
+  // the record's bytes, its round key's signature and the identity's consent travel with the mark, so a seat that never took it at its door books it too.
+  db.exec(`CREATE TABLE IF NOT EXISTS lobby_name_ready (
+    round_id BLOB NOT NULL, record BLOB NOT NULL, consented INTEGER NOT NULL, seat BLOB NOT NULL, ready_sig BLOB NOT NULL,
+    signature BLOB NOT NULL, identity_sig BLOB, seen_ms INTEGER NOT NULL,
+    PRIMARY KEY (round_id, record, consented, seat))`);
   for (const t of ['objections', 'rerun_objections'])
     if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'block_hash'))
       db.exec(`ALTER TABLE ${t} ADD COLUMN block_hash BLOB`);
