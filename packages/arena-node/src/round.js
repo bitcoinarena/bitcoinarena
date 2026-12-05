@@ -5548,7 +5548,17 @@ export class Round {
     }
     // AND WHO SENT IT (2026-10-05): the entry's player key, read from the stored entry; whether that key
     // is also on the Fedimint contract (its payment image) or the contract carries the zero image of an older page.
-    const playerOf = (entryId) => { const e = this.entry(entryId); try { return e ? Buffer.from(decodeEntryContract(e).playerPubkey).toString('hex') : null; } catch { return null; } };
+    // kanban #4362 (audit #4138 settle a10-1-1): an entry's player key never changes, so it is read and decoded once per entry - a stranger's
+    // ?since= read of a key with 5,000 rows decoded every row's stored entry again (90 ms a request on the seat's loop). At most 16,384 kept.
+    this._donationPlayers ||= new Map();
+    const playerOf = (entryId) => {
+      const k = Buffer.from(entryId).toString('hex');
+      if (this._donationPlayers.has(k)) return this._donationPlayers.get(k);
+      const e = this.entry(entryId);
+      let pk = null; try { pk = e ? Buffer.from(decodeEntryContract(e).playerPubkey).toString('hex') : null; } catch { pk = null; }
+      if (e) { this._donationPlayers.set(k, pk); if (this._donationPlayers.size > 16384) this._donationPlayers.delete(this._donationPlayers.keys().next().value); }
+      return pk;
+    };
     const rows = this.db.prepare('SELECT outpoint, entry_id, round_id, federation_id, amount_msat, contract_id, verified_ms, sender_on_contract, image, item, parts, peer FROM donation_outputs WHERE recipient_pk = ? AND verified_ms >= ? ORDER BY verified_ms, outpoint LIMIT 5000')
       .all(String(recipientHex).toLowerCase(), Math.max(0, Math.floor(Number(sinceMs) || 0)))
       .map((r) => ({ outpoint: r.outpoint, entryId: Buffer.from(r.entry_id).toString('hex'), roundId: Buffer.from(r.round_id).toString('hex'),
@@ -5557,7 +5567,8 @@ export class Round {
         ...(r.peer === 1 ? { peer: true } : {}),   // kanban #3844: only a peer vouched for its round id
         // a market's donation: each filled order's part (kanban #580)
         ...(r.parts ? (() => { try { return { parts: JSON.parse(r.parts) }; } catch { return {}; } })() : {}) }));
-    if (all) this._donationKept.set(String(recipientHex).toLowerCase(), rows);
+    // kanban #4362: a key with no rows is not kept (a stranger's made-up keys), and at most 4,096 keys are (the oldest kept goes first)
+    if (all && rows.length) { this._donationKept.set(String(recipientHex).toLowerCase(), rows); if (this._donationKept.size > 4096) this._donationKept.delete(this._donationKept.keys().next().value); }
     return all ? rows.slice() : rows;
   }
 
