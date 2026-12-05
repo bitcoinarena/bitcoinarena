@@ -4163,6 +4163,16 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
   // THE SETTLEMENT THE ROUND'S THRESHOLD OF SEATS AGREES ON (kanban #1163): "none" only on their word, never one seat's
   const s = await settlementOf({ roundId, nodes, fetcher, needed: settlementAgreement(round, nodes), payee: mine, ...seatProofs(round, curve) });
   const contractIdOf = contractIdVia(LockClient || (client && client.constructor));
+  const heldPayout = async (txid, outIdx, p) => {
+    if (!client) return true;
+    const st = JSON.parse(await lockStatusOf(client, null, txid, Number(outIdx)));
+    if (!st || !st.stored) return false;
+    if (typeof contractIdOf !== 'function') return true;
+    let c = null;
+    try { c = String(contractIdOf({ paymentImage: { kind: 'hash', bytes: '00'.repeat(32) }, amountMsat: String(p.msat), claimPk: mine, refundPk: mine, expiration: 0 }) || '').toLowerCase(); } catch { c = null; }
+    const stored = String(st.stored.contract_id || '').toLowerCase();
+    return !(/^[0-9a-f]{64}$/.test(c || '') && /^[0-9a-f]{64}$/.test(stored) && c !== stored);
+  };
   let payout;
   const paidNote = note(noteKeyOf(PAYOUT_NOTE, roundId, mine, order));
   if (paidNote) payout = { state: 'collected', msat: BigInt(paidNote.amountMsat) };
@@ -4174,7 +4184,10 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
     // A SHORT SETTLEMENT IS NO PROOF OF "GONE" (kanban #2748, #1489 r7-client-1): one seat's ACCEPTED answer naming a made-up txid that pays
     // this key (settlementOf's `short`, below the threshold) found nothing at its outpoint, read 'gone', and the record closed as final -
     // the real settlement the honest seats then accepted was never collected. Below the threshold an outpoint that holds nothing waits.
-    else if (await held(s.txid, at)) payout = { state: 'owed', msat: BigInt(s.moved.payouts[at].msat) };
+    // THE CONTRACT AT THE OUTPOINT IS THIS PAYOUT'S (kanban #4287, audit #4138 q93-page-settle-1): any contract the federation held at the
+    // outpoint one seat named (another winner's payout, a stake lock) read as this key's payout of any amount - Withdraw shown, the collect
+    // pause dropped, a refund the guardians refuse asked for ever. The stored contract id must be the payout's, as heldByGuardians checks a lock
+    else if (await heldPayout(s.txid, at, s.moved.payouts[at])) payout = { state: 'owed', msat: BigInt(s.moved.payouts[at].msat) };
     else if (s.short) payout = { state: 'waiting', why: `only ${s.agreeing} of the ${s.needed} seats needed name this settlement yet, and its payout is not at its outpoint` };
     else payout = { state: 'gone', msat: BigInt(s.moved.payouts[at].msat) };
   }
