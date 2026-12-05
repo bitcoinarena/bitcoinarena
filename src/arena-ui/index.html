@@ -9683,7 +9683,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // share one tunnel host and differ by path, so the bar above was 1 and one seat path's 200 against four 503s cancelled the order
             const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
             const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(seats.filter(cancelTaken).map((r) => addrKey(r.node)));
-            const ok = took.size >= Math.min(2, hosts.size) && took.size > 0 && (hosts.size > 1 || tookAddrs.size >= Math.min(2, addrs.size));
+            // A MAJORITY OF THE ROUND'S SEATS, NOT TWO (kanban #4272, audit #4138 q92-collusion-client-3): two colluding seats of seven, each on its
+            // own host, answered 200 and kept nothing while the five book seats were busy - the bar of two marked the order cancelled for good and
+            // it filled in every honest book. The cancel stands when more than half of the round's hosts took it (on a one-host list, more than
+            // half of its addresses); otherwise the order stays open and the next tap posts it again
+            const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2);
             if (ok) { x.order.cancelled = true; rememberPick(x); }
             return { ok, seats };
           },
@@ -9715,7 +9719,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const taken = seats.filter((r) => r.status >= 200 && r.status < 300);
             const hosts = new Set(x.nodes.map(hostKey)), took = new Set(taken.map((r) => hostKey(r.node)));
             const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
-            const ok = took.size > 0 && took.size >= Math.min(2, hosts.size) && (hosts.size > 1 || tookAddrs.size >= Math.min(2, addrs.size));
+            const ok = took.size > 0 && (hosts.size > 1 ? took.size > hosts.size / 2 : tookAddrs.size > addrs.size / 2);   // kanban #4272: a majority, as the cancel
             const sellIdHex = ARENACLIENT.toHex(id);
             if (ok) { x.order.sells = [...(x.order.sells || []), { id: sellIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), atMs: Date.now() }]; rememberPick(x); }
             return { ok, seats, id: sellIdHex };
