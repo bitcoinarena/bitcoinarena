@@ -6118,6 +6118,8 @@ const h2hFromHex = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => p
 // table threw "no committee threshold for 6 slots" in the page, the house bot and tn4-rps-paid.mjs (kanban #2658, measured 2026-11-14 21:47Z)
 /** Clock slack past the seats' final point before a page takes VOID (kanban #2984). */
 const H2H_VOID_SLACK_MS = 1000;
+/** How far past its own deadline a page keeps waiting while the seats still say "certifying" (kanban #4249: the page's clock may run ahead of theirs). */
+const H2H_CLOCK_SKEW_MS = 60000;
 const lockSetThreshold = (n) => { try { return receiptsNeeded(n); } catch { return Math.floor(n / 2) + 1; } };
 
 // HOW MANY LISTED ADDRESSES MUST SAY A THING SO THAT `share` OF THE COMMITTEE'S n SEATS ARE AMONG THEM (kanban #3593): at most n of the listed
@@ -6221,6 +6223,11 @@ async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, 
   // page gave up at close + 9 s and showed "Not revealed - you lose" while the opponent revealed): a seat's VOID after the window still ends the
   // wait at once; with none, a late certificate opens the reveal up to close + LOCK_SET_WINDOW_MS + H2H_REVEAL_WAIT_MS
   const giveUpAt = Number(entryCloseMs) + LOCK_SET_WINDOW_MS + H2H_REVEAL_WAIT_MS;
+  // THE DEVICE'S CLOCK ALONE DOES NOT VOID THE ROUND (kanban #4249, audit #4138 q92-longrun-h2h-1): a page 30 s fast reached giveUpAt ~2 s before the
+  // seats' own close while every seat still said "certifying", returned VOID without revealing, and the seats certified at close + 2.9 s: FORFEIT.
+  // Past giveUpAt the page keeps asking while seats still answer "certifying" (none said VOID), up to H2H_CLOCK_SKEW_MS more; the reveal's own
+  // deadline moves with it
+  let revealUntil = giveUpAt;
   // the reveal to every listed seat (each address once, seatsByHost #2709), posted again every poll to each whose answer is not final, until
   // each gave a final one or the reveal's deadline passed (#3015, #3154, #3204 below)
   const revealUntilFinal = async () => {
@@ -6228,7 +6235,7 @@ async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, 
     let seats = await revealMove({ entryIdHex, move, salt, nodes: listed, identity, fetcher, timeoutMs, roundIdHex, sign });
     const askAgain = (x) => x.status === 0 || x.status === 404 || x.status === 408 || x.status === 425 || x.status === 429 || x.status >= 500
       || (x.status === 409 && /not certified yet|ask again|try again/i.test(String(x.why || '')));
-    while (now() <= giveUpAt) {
+    while (now() <= revealUntil) {
       const again = seats.filter(askAgain);
       if (!again.length) break;
       await sleep(H2H_LOCK_SET_POLL_MS);
@@ -6286,8 +6293,12 @@ async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, 
     const voidsNeeded = Math.max(1, Math.min(hosts.length, n - lockSetThreshold(n) + 1));   // kanban #3307: voids are counted per host
     // kanban #3593: and by address, the addresses beyond the committee's n added - nine DNS names of one box are nine addresses beyond the seats
     const voidAddressesNeeded = addressesForShare(listed.length, committee, n - lockSetThreshold(n) + 1);
-    const windowOver = now() > Number(entryCloseMs) + LOCK_SET_WINDOW_MS + LOCK_SET_FINAL_AFTER_MS + H2H_VOID_SLACK_MS;
-    if ((got.void && got.voids >= voidsNeeded && (got.voidAddresses || 0) >= voidAddressesNeeded && windowOver) || now() > giveUpAt) return { seats: [], void: true, why: 'the round\'s lock set was not certified by its close + 3 s: the round is VOID, every stake comes back' };
+    const at = now();
+    const windowOver = at > Number(entryCloseMs) + LOCK_SET_WINDOW_MS + LOCK_SET_FINAL_AFTER_MS + H2H_VOID_SLACK_MS;
+    const seatsCertifying = got.required === true && !got.void;
+    if (at > giveUpAt && seatsCertifying) revealUntil = giveUpAt + H2H_CLOCK_SKEW_MS;
+    if ((got.void && got.voids >= voidsNeeded && (got.voidAddresses || 0) >= voidAddressesNeeded && windowOver) || (at > giveUpAt && !seatsCertifying)
+      || at > giveUpAt + H2H_CLOCK_SKEW_MS) return { seats: [], void: true, why: 'the round\'s lock set was not certified by its close + 3 s: the round is VOID, every stake comes back' };
     if (onWait) { try { onWait('certifying'); } catch { /* the page's own */ } }
     await sleep(H2H_LOCK_SET_POLL_MS);
   }
