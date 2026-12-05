@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3273 the free round (owner 2026-11-22): entry 0 - a run starts at once with no invoice and lnd never asked, 5 a day, scored at submit,
 // no pot, only the bounty list (2,500 real sats), the chain post carries entry 0. A paid round made earlier keeps its paid path.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -11,7 +12,7 @@ import { decodeRoundPost } from '../server/opr-chain.mjs';
 
 /** A world on the service's own default entry, with an lnd that fails the test if it is called at all. */
 function freeWorld(o = {}) {
-  const w = world({ start: '2026-11-23T01:00:00Z', ...o, cfg: { entrySats: DEFAULTS.entrySats, ...(o.cfg || {}) } });
+  const w = world({ start: '2026-11-23T01:00:00Z', ...o, cfg: { entrySats: DEFAULTS.entrySats, openAttemptsPerKey: 99, ...(o.cfg || {}) } });
   w.lndCalls = 0;
   w.lnd.create = async () => { w.lndCalls++; throw new Error('lnd called for a free round'); };
   w.lnd.lookup = async () => { w.lndCalls++; throw new Error('lnd called for a free round'); };
@@ -81,7 +82,7 @@ test('#3273 the chain post of a free round carries entry 0 (same format)', async
 });
 
 test('#3273 a paid round made before (entry 100) keeps the paid path, and a free round takes no carry', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' });   // the helpers' paid default
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } });   // the helpers' paid default
   const r = await openRound(w);
   assert.equal(r.entry_sats, 100);
   const p = keypair();

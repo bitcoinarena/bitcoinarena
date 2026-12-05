@@ -4,6 +4,7 @@
 // office) opens 10 attempts from two fresh keys in a few seconds and submits nothing: every other player on that address is refused
 // "this address opened all the attempts it may in this round" for the rest of the 24-hour round, before their first run.
 // The safe behaviour: a player who has opened no attempt of the round is not refused its first one because of other keys' attempts.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -13,7 +14,7 @@ import { stubSim, candles48 } from './server-helpers.mjs';
 test('a stranger behind the same public IPv4 does not keep an honest player out of the daily round', async () => {
   let t = Date.parse('2026-11-23T00:01:00Z');
   const opr = createOpr({ now: () => t, sim: stubSim, fetchCandles: async (d) => candles48(d), checkLevel: async () => ({ ok: true, seed: 7, tries: 1, hash: 'h' }),
-    log: () => {}, cfg: { entrySats: 0 } });   // the defaults: free daily rounds, 5 attempts, ipAttemptsShare 2
+    log: () => {}, cfg: { openAttemptsPerKey: 99, entrySats: 0 } });   // the defaults: free daily rounds, 5 attempts, ipAttemptsShare 2
   await opr.tick(); await opr.tick(); await opr.tick();
   const r = opr.currentRound();
   assert.equal(r.id, '2026-11-23');

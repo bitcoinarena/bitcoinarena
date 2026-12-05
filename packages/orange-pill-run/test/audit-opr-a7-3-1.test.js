@@ -41,6 +41,6 @@ test('one address cannot open never-played attempts from fresh keys without boun
   assert.ok(sub.ok, sub.why);
   const rows = opr.db.prepare('SELECT COUNT(*) AS n FROM attempts WHERE round = ? AND ip_key = ?').get(r.id, ip).n;
   console.log(`one IPv4 opened ${opened} of ${N} never-played attempts (${rows} rows) in ${(allMs / 1000).toFixed(1)} s; its last 200 POST /attempt cost ${(lastMs / 200).toFixed(2)} ms each on the one thread; an honest submit elsewhere then cost ${subMs.toFixed(1)} ms`);
-  const most = 2 * r.max_attempts * 10;   // generous: ten players' worth of first attempts from one address
+  const most = 2000;   // ruling #4438 (3) (kanban #4378): never-played rows of one network and round at most unplayedNetRows
   assert.ok(opened <= most, `one address opened ${opened} attempts in one daily round from fresh keys it never played (cap of #3283: ${2 * r.max_attempts}) - the #3374 first-attempt rule counts only played attempts, so the rows grow without bound`);
 });
