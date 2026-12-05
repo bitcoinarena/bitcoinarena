@@ -13,6 +13,12 @@ const standingGames = String(process.env.ARENA_RELAY_STANDING_GAMES || 'rock-pap
 let standing = new Set();
 export async function readStanding(seats = standingSeats, games = standingGames, fetcher = fetch) {
   const got = new Set();
+  // ONE SEAT ALONE ADDS A FEW (kanban #4294, audit q93-longrun-nostr-2): the union of #3866 took every entry one listed seat served, unsigned - one
+  // modified seat named 400 fresh keys of its own in invented rounds and each got PoW-free, unevictable standing: 400 x 500 events filled the
+  // relay's 200,000 for good and every author without standing was refused. An identity two listed seats name in the same round has standing as
+  // before; of those only one seat names (a round the others did not sit on, #3866), each seat adds at most STANDING_ALONE_MOST
+  const STANDING_ALONE_MOST = 64;
+  const named = new Map(), alone = new Map();   // round|player -> Set of seats naming it; seat -> players it alone names, in its order
   for (const game of games) {
     for (const base of seats) {
       try {
@@ -26,7 +32,11 @@ export async function readStanding(seats = standingSeats, games = standingGames,
           for (const r of j.rounds || []) { if (r.void) continue; for (const e of r.entries || []) {
             const p = String(e.player || '').toLowerCase(), k = String(e.roundKey || '').toLowerCase();
             if (/^[0-9a-f]{64}$/.test(p) && /^[0-9a-f]{64}$/.test(k) && k !== p && e.payoutMsat !== null && e.payoutMsat !== undefined && e.bot !== true
-              && staked(String(e.stakeMsat)) && !/VOID|NO_QUORUM/i.test(String(e.outcome || ''))) got.add(p);
+              && staked(String(e.stakeMsat)) && !/VOID|NO_QUORUM/i.test(String(e.outcome || ''))) {
+              const at = `${String(r.roundId || '').toLowerCase()}|${p}`, by = named.get(at) || named.set(at, new Set()).get(at);
+              by.add(base); if (by.size >= 2) got.add(p);
+              const mine = alone.get(base) || alone.set(base, []).get(base); mine.push(p);
+            }
           } }
           if (!j.next) break;
           after = j.next;
@@ -36,6 +46,10 @@ export async function readStanding(seats = standingSeats, games = standingGames,
         // by a fresh-key flood). Standing is the union of the staked, settled identities all listed seats serve - no seat drops one alone
       } catch { /* the next seat */ }
     }
+  }
+  for (const list of alone.values()) {
+    let n = 0;
+    for (const p of new Set(list)) { if (got.has(p)) continue; if (n >= STANDING_ALONE_MOST) break; got.add(p); n++; }
   }
   return got;
 }
