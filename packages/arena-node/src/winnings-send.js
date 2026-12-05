@@ -254,6 +254,10 @@ export class WinningsSend {
   async check(roundIdBytes, base, proposed, { from = null } = {}) {
     // A PLAN IS A LIST OF ROWS (kanban #4243, audit #4138): one seat's [null] threw out of every asker's settle pass for good
     if (!Array.isArray(proposed) || !proposed.every((p) => p && typeof p === 'object' && !Array.isArray(p))) return refuse('a send plan is a list of rows');
+    // A FIRST PLAN IS ATTEMPT 0 (kanban #4326, audit #4138 n90-parsing-settle-1): its rows were stored with the attempt the proposer wrote, so one seat
+    // posted the honest plan with attempt 1 on every row - phantom re-sends past checkResend's expiry check, which also blocked dropPlannedSends
+    // for good. A re-send comes only through the re-send door; a row here naming another attempt is refused before anything is checked or kept.
+    if (!proposed.every((p) => p.attempt === undefined || p.attempt === null || Number(p.attempt) === 0)) return refuse('a first send plan names attempt 0 only: a re-send is asked at the re-send door');
     // A PLAN ALREADY KEPT IS NOT REPLACED - the same plan again is taken, another is refused by name - with one
     // exception that makes two askers converge: while nothing of the round is settled or sent, a plan whose payment
     // hashes sort LOWER replaces the kept one. Measured on a 5-of-7 under M3.3-19's takeover: two askers each fetched
@@ -304,7 +308,7 @@ export class WinningsSend {
       // reason a donation row's invoice does not stand here now names the recipient, so it is planned HELD (hole 1 (a)); winners' rows as before.
       if (!stands.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (its invoice does not stand here: ${stands.why})`);
       if (!stands.ok) return refuse(`the send plan does not stand here: ${stands.why}`);
-      rows.push({ entryId: w.entryId, roundId: roundIdBytes, attempt: Number(p.attempt || 0), address: w.address, invoice: p.invoice,
+      rows.push({ entryId: w.entryId, roundId: roundIdBytes, attempt: 0, address: w.address, invoice: p.invoice,
         paymentHash: p.paymentHash, invoiceMsat: stands.invoiceMsat, payoutMsat: w.payout.msat, owedMsat: w.payout.owedMsat,
         gatewayUrl: p.gatewayUrl, gatewayPk: p.gatewayPk, expiration: BigInt(p.expiration), donation: !!w.donation });
     }
