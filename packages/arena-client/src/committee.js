@@ -480,7 +480,10 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     if (handed.size) {
       const drawnKeys = (got.drawn[role] || []).map((k) => toHex(k));
       const all = [...handed.entries()].map(([hk, e]) => ({ hk, e, hex: e.seated.map((k) => toHex(k)) }));
-      const superseded = all.filter((x) => all.some((y) => y.e.index === x.e.index && seatingBefore(drawnKeys, x.hex, y.hex)));
+      // ONLY BY ONE HANDED BY AT LEAST AS MANY SEATS (kanban #4230, audit #4138): a withholder that signed the first seating S late (after the seats
+      // certified its replacement R, #1509) and served S alone had R - before S in #738 order, every honest seat's - dropped as superseded, and
+      // the page took S, the seats' refused certificate, past the #2595 guard
+      const superseded = all.filter((x) => all.some((y) => y.e.index === x.e.index && seatingBefore(drawnKeys, x.hex, y.hex) && y.e.n >= x.e.n));
       for (const x of superseded) {
         (supersededOf[role] || (supersededOf[role] = new Set())).add([...x.hex].sort().join(','));
         handed.delete(x.hk);
