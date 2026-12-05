@@ -31,6 +31,8 @@ const toHexB = (b) => Buffer.from(b).toString('hex');
 // BOUNDS (kanban #1514): one signed zap request could be replayed at the callback without end, each call a new LND invoice, a new
 // pending entry (one lookup every watchMs for an hour) and a whole rewrite of the state file. Open zaps are capped in total and per
 // payer key, and the refusal log is a ring.
+/** An expired zap whose lookup keeps failing leaves the book this long after its expiry (kanban #4242). */
+const ZAP_LOOKUP_GRACE_S = 3600;
 export const ZAP_PENDING_MAX = 1000;
 export const ZAP_PENDING_PER_PAYER = 10;
 export const ZAP_REFUSED_KEPT = 200;
@@ -386,7 +388,17 @@ export function serveZapAddresses({ host = '127.0.0.1', port = 0, publicHost, pu
     const nowS = nowSec();
     for (const [hash, p] of [...pending, ...letGo]) {
       let got;
-      try { got = await lookup({ name: p.name, paymentHash: hash }); } catch (e) { log(`lookup ${hash.slice(0, 16)} failed: ${e.message}`); continue; }
+      try { got = await lookup({ name: p.name, paymentHash: hash }); } catch (e) {
+        log(`lookup ${hash.slice(0, 16)} failed: ${e.message}`);
+        // AN EXPIRED ZAP LND NO LONGER KNOWS LEAVES THE BOOK TOO (kanban #4242, audit #4138 q92-longrun-faucet-1): a lookup that threw skipped the
+        // expiry, so an invoice lnd forgot (its GC, a restored or replaced node) stayed open for good - counted against ZAP_PENDING_PER_PAYER, the
+        // payer refused for good, one lncli child per entry every pass. Past its expiry it now goes when lnd says it has no such invoice, and after
+        // ZAP_LOOKUP_GRACE_S past it whatever the lookup says (an invoice cannot be paid after its expiry)
+        const unknown = /unable to locate invoice|not found|no such invoice/i.test(String(e && e.message));
+        const book = pending.get(hash) === p ? pending : letGo.get(hash) === p ? letGo : null;
+        if (book && (p.until < nowS && unknown || p.until + ZAP_LOOKUP_GRACE_S < nowS)) { book.delete(hash); save(); log(`zap ${hash.slice(0, 16)} expired unpaid (its invoice not looked up)`); }
+        continue;
+      }
       // where it is now: it may have been let go, or receipted by another look, meanwhile (kanban #1743, #1922)
       const book = pending.get(hash) === p ? pending : letGo.get(hash) === p ? letGo : null;
       if (!book) continue;
