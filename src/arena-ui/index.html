@@ -5290,8 +5290,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // AND WHAT THE COLLECT NEEDS AFTER THE WINDOW, KEPT IN THE TAB (6d): a reload -
           // onto the round link or anywhere - collects from this, not from the join.
           // A RECORD THE BROWSER REFUSED IS SAID (kanban #2106): the 24 h scan brings it back (it now looks per order), and the log says why it must
-          if (ARENACLIENT.saveCollect(vault(), Object.assign({}, window.ARENA_LOCK_JOIN, { round: named.round, stakeLock })) === false)
+          // AND TO THE PLAYER (kanban #4198, ruling #4444 item 5): a write still refused after the storage-full tidy is said plainly, not only logged
+          if (ARENACLIENT.saveCollect(vault(), Object.assign({}, window.ARENA_LOCK_JOIN, { round: named.round, stakeLock })) === false) {
             console.error('[arena] the collect record of this order was not kept (the browser refused it) - the 24 h scan looks for it at the next load');
+            if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Browser storage full', 'Your browser\'s storage is full - your payout for this round will need a manual collect (Rescan in the wallet, after the round).');
+          }
         }
         window.ARENA_STAKE = {
           dealt: true, signerNodes: signerNodes.signerNodes.length, agreed: signerNodes.agreed,
@@ -5908,7 +5911,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       for (let i = 0; i < v.length; i++) {
         const k = v.key(i); if (!k || !k.startsWith('arena.collect.')) continue;
         let r; try { r = JSON.parse(v.getItem(k)); } catch { continue; }
-        if (!r || !String(r.roundIdHex).startsWith(want) || !r.done) continue;
+        if (!r || r.t === 1 || !String(r.roundIdHex).startsWith(want) || !r.done) continue;   // kanban #4198: a tombstone stays done
         v.setItem(k, JSON.stringify(Object.assign({}, r, { done: null }))); did.push(String(r.roundIdHex).slice(0, 8));
       }
       collectSaid.clear();
@@ -5924,7 +5927,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         for (let i = 0; i < v.length; i++) {
           const k = v.key(i); if (!k || !k.startsWith('arena.collect.')) continue;
           let r; try { r = JSON.parse(v.getItem(k)); } catch { continue; }
-          if (!r || !r.done || !(Number(r.savedMs) >= since)) continue;
+          if (!r || r.t === 1 || !r.done || !(Number(r.savedMs) >= since)) continue;   // kanban #4198: a tombstone stays done
           v.setItem(k, JSON.stringify(Object.assign({}, r, { done: null })));
           did.push(String(r.roundIdHex).slice(0, 8) + (r.order ? '.o' + r.order : ''));
         }
@@ -6209,7 +6212,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         for (let i = 0; i < v.length; i++) {
           const k = v.key(i); if (!k || !k.startsWith('arena.collect.')) continue;
           let r; try { r = JSON.parse(v.getItem(k)); } catch { continue; }
-          if (r && r.done) v.setItem(k, JSON.stringify(Object.assign({}, r, { done: null })));
+          if (r && r.done && r.t !== 1) v.setItem(k, JSON.stringify(Object.assign({}, r, { done: null })));   // kanban #4198: a tombstone stays done
         }
         const recs = keptRecords().collectable.filter((r) => ARENACLIENT.roundLocks(r.round));
         let collected = 0n, waiting = 0n; const rows = [];
