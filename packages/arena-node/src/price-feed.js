@@ -236,6 +236,8 @@ export class PriceFeed {
         get: round.db.prepare('SELECT k, tick, cents, sigs FROM price_ends WHERE round = ? AND k = ?'),
         // a legacy end is kept first-wins (kanban #1181); protocol 5's `put` replaces as more readings come
         putFirst: round.db.prepare('INSERT OR IGNORE INTO price_ends (round, k, tick, cents, sigs) VALUES (?, ?, ?, ?, ?)'),
+        drop: round.db.prepare('DELETE FROM price_ends WHERE round = ?'),   // kanban #4290
+        rounds: round.db.prepare('SELECT DISTINCT round FROM price_ends LIMIT 4096'),
       };
       // WHAT THIS SEAT SIGNED, per (round, k) or (round, 'tape') - written before the signature leaves it (kanban #1181)
       round.db.exec('CREATE TABLE IF NOT EXISTS price_signed (round TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (round, slot))');
@@ -723,6 +725,15 @@ export class PriceFeed {
       if (gone.size) for (const m of [this.signed, this.mine, this.built]) for (const key of m.keys()) if (gone.has(key.slice(0, 64))) m.delete(key);
       // a finished round signs nothing more: its signed rows go too (kanban #1181)
       if (gone.size && this.signedDb) for (const rh of gone) { try { this.signedDb.drop.run(rh); } catch { /* kept */ } }
+      // THE ENDS OF A ROUND THE SEAT NO LONGER HOLDS GO TOO (kanban #4290, audit #4138 q93-longrun-attest-1): price_ends kept both ends of every
+      // price round for the seat's whole life, after the unused-round prune had dropped the round itself. A round the store no longer answers
+      // loses its ends; once an hour the rows of every round no longer held are swept (a round let go of from memory while still held, pruned later)
+      const notHeld = (rh) => { try { return !this.round.get(fromHex(rh)); } catch { return false; } };
+      for (const rh of gone) if (notHeld(rh)) { try { this.ends.drop.run(rh); } catch { /* kept */ } }
+      if (this.endsSweptAt === undefined || now - this.endsSweptAt >= 3600000) {
+        this.endsSweptAt = now;
+        try { for (const { round: rh } of this.ends.rounds.all()) if (/^[0-9a-f]{64}$/.test(rh) && notHeld(rh)) this.ends.drop.run(rh); } catch { /* kept */ }
+      }
       this.evicted += gone.size;
     }
     if (this.heldLoggedAt === null || now - this.heldLoggedAt >= HELD_LOG_EVERY_MS) {
