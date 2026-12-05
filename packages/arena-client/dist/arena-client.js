@@ -28902,6 +28902,8 @@ function tidyStorage(storage, { seeds = [], current = null, federations = [], he
     if (m && doneRounds.has(m[2]) && emptyWallet(m[1])) { if (!lockGroups.has(m[1])) lockGroups.set(m[1], []); lockGroups.get(m[1]).push(k); }
   }
   for (const [, ks] of lockGroups) { for (const k of ks) { bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); removed++; } wallets++; }
+  // A DONE ROUND'S RECORDS SHRINK TO A LINE (kanban #4198, ruling #4444): every pass, after the lock wallets above went
+  { const c = compactDoneCollects(storage, { now }); removed += c.removed; bytes += c.bytes; }
   for (const [prefix, ks] of groups) {
     const o = owned.get(prefix);
     let go = !o;
@@ -31920,7 +31922,80 @@ function saveCollect(storage, { roundIdHex, round, invite, nodes, seed, stakeLoc
   } catch { return false; }
 }
 
-/** Every collect this tab keeps, oldest first; an unreadable record is skipped. */
+/**
+ * A DONE COLLECT RECORD SHRINKS TO A TOMBSTONE (kanban #4198, audit q91-longrun-client-1; ruled on #4444, comment 13384). Each round a browser staked in
+ * kept ~2,360 characters (the contract, the invite, the seat list, the lock) for good; after ~2,100 rounds its 5,000,000 were full and the next stake's
+ * record was refused even after the storage-full tidy (its payout then was never collected by itself). A record that is done with its round wallet read
+ * empty (tabMsat '0'), kept more than 72 h ago (the page's re-look window) and that no kept lock, lock intent, orphan lock or lock wallet of its round
+ * names keeps only { t: 1, done, savedMs, s: summary } under its key (the key names the round, the seed's first 16 hex and the order): the summary
+ * is the history's line - game (16 hex), stake msat, outcome, paid msat, the round's entry close. Details of an old round are read from the network
+ * by its id. Every reader takes a tombstone as done; nothing in it can open a collect again (no contract, no seed, no lock).
+ * And the kept locks of such a round go first (ruling item 5): arena.lock.saved.<round>.* (and the intent of the same player) when every record of
+ * the round is done that way, read again after its kept locks (doneKeptRechecked, #2451), each lock committed, as many records as locks, no orphan.
+ */
+const COLLECT_TOMB_AFTER_MS = 72 * 3600000;
+const isCollectTomb = (r) => !!(r && r.t === 1);
+const collectKeyParts = (k) => { const m = /^arena\.collect\.([0-9a-f]{64})(?:\.([0-9a-f]{16}))?(?:\.o(\d+))?$/i.exec(String(k || '')); return m ? { roundIdHex: m[1].toLowerCase(), seed16: m[2] ? m[2].toLowerCase() : null, order: Number(m[3]) || 0 } : null; };
+function collectTombOf(r) {
+  const s = {};
+  try {
+    const c = decodeRoundContract(fromHex(r.round));
+    s.g = (c.gameId instanceof Uint8Array ? toHex(c.gameId) : String(c.gameId)).slice(0, 16);
+    s.st = String(c.stakeMsat);
+    s.e = Number(c.entryCloseMs);
+  } catch { /* a contract that does not read: the summary without it */ }
+  const pay = String((r.done && r.done.payout) || '');
+  s.o = (pay.split(/[:\s]/)[0] || 'done').slice(0, 16);
+  const paid = /(\d+) ?msat/.exec(pay); if (paid) s.p = paid[1];
+  return JSON.stringify({ t: 1, done: { tabMsat: '0' }, savedMs: Number(r.savedMs) || 0, s });
+}
+function compactDoneCollects(storage, { now = () => Date.now() } = {}) {
+  let removed = 0, bytes = 0, compacted = 0;
+  if (!storage) return { removed, bytes, compacted };
+  const keys = storageKeys(storage);
+  const old = (r) => r && !isCollectTomb(r) && r.done && typeof r.done === 'object' && r.done.tabMsat === '0' && now() - Number(r.savedMs || 0) > COLLECT_TOMB_AFTER_MS;
+  const byRound = new Map();
+  for (const k of keys) {
+    const p = collectKeyParts(k); if (!p) continue;
+    let r; try { r = JSON.parse(storage.getItem(k)); } catch { r = null; }
+    if (!byRound.has(p.roundIdHex)) byRound.set(p.roundIdHex, []);
+    byRound.get(p.roundIdHex).push({ k, r });
+  }
+  // what names a round, read once: its orphan locks, kept locks and intents, and every lock wallet
+  const orphan = new Set(), saved = new Map(), intent = new Map(), lockDbs = new Set();
+  const roundOf = (k, pre) => k.slice(pre.length, pre.length + 64).toLowerCase();
+  for (const k of keys) {
+    if (k.startsWith('arena.lock.orphan.')) orphan.add(roundOf(k, 'arena.lock.orphan.'));
+    else if (k.startsWith('arena.lock.saved.')) { const x = roundOf(k, 'arena.lock.saved.'); if (!saved.has(x)) saved.set(x, []); saved.get(x).push(k); }
+    else if (k.startsWith('arena.lock.intent.')) { const x = roundOf(k, 'arena.lock.intent.'); if (!intent.has(x)) intent.set(x, []); intent.get(x).push(k); }
+    else { const m = /^(arena\.lockdb\.[0-9a-f]{16}\.[0-9a-f]{16}\.)/.exec(k); if (m) lockDbs.add(m[1]); }
+  }
+  const drop = (k) => { const v = storage.getItem(k); if (v === null) return; bytes += (k.length + v.length) * 2; storage.removeItem(k); removed++; };
+  for (const [round, recs] of byRound) {
+    if (!recs.some(({ r }) => old(r)) || orphan.has(round)) continue;
+    const locks = saved.get(round) || [];
+    if (locks.length && recs.length >= locks.length && recs.every(({ r }) => isCollectTomb(r) || (old(r) && r.doneKeptRechecked))
+      && locks.every((k) => { const j = readJson(storage, k); return j && lockStateOf(j) === 'committed'; })) {
+      const tags = new Set(locks.map((k) => k.slice('arena.lock.saved.'.length)));
+      for (const k of locks) drop(k);
+      saved.delete(round);
+      const left = (intent.get(round) || []).filter((k) => { if (!tags.has(k.slice('arena.lock.intent.'.length))) return true; drop(k); return false; });
+      if (left.length) intent.set(round, left); else intent.delete(round);
+    }
+    if (saved.has(round) || intent.has(round)) continue;
+    for (const { k, r } of recs) {
+      if (!old(r)) continue;
+      let w = null; try { w = `arena.lockdb.${round.slice(0, 16)}.${toHex(sha256(lockSecretFor(fromHex(String(r.seed)), fromHex(round)))).slice(0, 16)}.`; } catch { w = null; }
+      if (!w || lockDbs.has(w)) continue;
+      const was = storage.getItem(k), tomb = collectTombOf(r);
+      try { storage.setItem(k, tomb); } catch { continue; }
+      bytes += (was.length - tomb.length) * 2; compacted++;
+    }
+  }
+  return { removed, bytes, compacted };
+}
+
+/** Every collect this tab keeps, oldest first; an unreadable record is skipped. A tombstone (#4198) comes as a done record with no round, invite or seed. */
 function savedCollects(storage, { seed = null } = {}) {
   const out = [];
   const mine = seed instanceof Uint8Array ? toHex(seed) : null;
@@ -31930,6 +32005,13 @@ function savedCollects(storage, { seed = null } = {}) {
       if (!k || !k.startsWith(COLLECT_NOTE)) continue;
       try {
         const r = JSON.parse(storage.getItem(k));
+        if (isCollectTomb(r)) {
+          const p = collectKeyParts(k);
+          if (!p || (mine && p.seed16 !== mine.slice(0, 16))) continue;
+          out.push({ roundIdHex: p.roundIdHex, round: null, invite: null, nodes: null, seed: null, seed16: p.seed16, stakeLock: null,
+            done: r.done || { tabMsat: '0' }, savedMs: Number(r.savedMs) || 0, order: p.order, tomb: true, summary: r.s || {} });
+          continue;
+        }
         if (mine && r.seed !== mine) continue;
         const [txid, outIdx] = r.stakeLock ? String(r.stakeLock.outpoint).split(':') : [null, null];
         out.push({ roundIdHex: r.roundIdHex, round: decodeRoundContract(fromHex(r.round)), invite: r.invite, nodes: r.nodes, seed: fromHex(r.seed),
@@ -31967,6 +32049,7 @@ function recordsToCollect(storage, { tabSeed = null } = {}) {
   const mine = tabSeed instanceof Uint8Array ? toHex(tabSeed) : String(tabSeed || '').toLowerCase();
   const collectable = [], uncollectable = [];
   for (const r of savedCollects(storage, {})) {
+    if (r.tomb) continue;   // kanban #4198: done for good, nothing to collect
     const hex = toHex(r.seed);
     if (seeds.includes(hex)) collectable.push(Object.assign(r, { own: hex === mine }));
     else uncollectable.push(Object.assign(r, { own: false, why: 'its seed is not kept in this browser: no key is left to collect it' }));
@@ -32062,7 +32145,7 @@ function reopenUncheckedDone(storage, { now = () => Date.now() } = {}) {
     for (const k of keys) {
       try {
         const r = JSON.parse(storage.getItem(k));
-        if (!r || !r.done) continue;
+        if (!r || !r.done || isCollectTomb(r)) continue;   // kanban #4198: a tombstone is never opened again
         const unchecked = !r.doneRechecked && !(typeof r.done === 'object' && r.done.tabMsat !== undefined);
         // A DONE WRITTEN BEFORE THE KEPT LOCKS WERE READ AFTER THE COLLECT (kanban #2451, #2497; the bug of #2149 ran live as audit44, 90d57151a):
         // that page wrote done from the look BEFORE its collect, with the order's fee lock (or the tab's own stake lock) still in the federation,
