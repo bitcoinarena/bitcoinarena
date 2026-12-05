@@ -2,8 +2,8 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE INSTALLER'S MINIMUM BOND (spec §23A.3a, kanban #543, 2026-10-19: "new installs should increase their minimum so the new
 // node remains useful from the start"): max(bond_min_guardian, B*_net) rounded up to 10,000 sat, as the seats compute it from the
-// census and the federation records (GET /capacity: network.installMinimumBondSats). Asked of two seats; when they differ, the larger
-// (a node bonded above the network's target loses nothing); when no seat answers, the floor - said by name, never silently.
+// census and the federation records (GET /capacity: network.installMinimumBondSats). Asked of two seats; it applies only when both say a
+// band other than CALM, and then the smaller of the two (kanban #4239: one seat's unsigned answer alone set it); when no seat answers, the floor - said by name, never silently.
 import { BOND_MIN_SATS } from './bond.js';
 import { reachSeats } from './reach.js';
 
@@ -24,8 +24,12 @@ export async function installMinimum({ seats, fetcher = fetch, want = 2, floor =
   // ONLY UNDER PRESSURE (measured in the installer walk of fd47329c, 2026-10-25: the testnet4 seats said 36,570,000 sat at band CALM - their
   // reserves grew with the market bots' deposits - and a new node was asked for that, which no faucet gives): the owner's "new installs should
   // increase their minimum" is the answer to capacity stalling (§23A.3a's bands); while every open federation is CALM the floor stands
-  const pressed = said.filter((x) => x.band && x.band !== 'CALM');
+  // EVERY SEAT ASKED SAYS IT, AND THE SMALLEST COUNTS (kanban #4239, audit #4138): GET /capacity is unsigned, and the largest of the pressed answers
+  // let ONE seat - answering band PRESSURE with any safe integer while the other said CALM - set every new node's minimum bond (2e15 sat measured).
+  // The target applies only when at least two seats answered and none of them says CALM; then the smallest of their targets: one seat alone never moves
+  // the minimum
+  const pressed = said.length >= 2 && said.every((x) => x.band && x.band !== 'CALM') ? said : [];
   if (!pressed.length) return { sats: floor, from: said.map((x) => x.seat), said, why: `the floor, ${floor} sat: the network is CALM (its bond target, ${Math.max(...said.map((x) => x.sats))} sat, applies under capacity pressure)` };
-  const sats = Math.max(floor, ...pressed.map((x) => x.sats));
-  return { sats, from: said.map((x) => x.seat), said, why: sats > floor ? `the network's bond target (band ${said[0].band || '?'}): ${sats} sat` : `the floor, ${floor} sat` };
+  const sats = Math.max(floor, Math.min(...pressed.map((x) => x.sats)));
+  return { sats, from: said.map((x) => x.seat), said, why: sats > floor ? `the network's bond target (band ${[...new Set(pressed.map((x) => x.band))].join('/')}): ${sats} sat` : `the floor, ${floor} sat` };
 }
