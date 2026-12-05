@@ -1499,9 +1499,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         ...evidence(named[0]),
         // A CONTRADICTION THAT CAME AFTER THE ROUND WAS DECIDED (or after its deadline): kept as proof, and it changes nothing
         ...(held.length > named.length ? { contradicted: { proof: held.map((h) => (h.game ? gameEvidenceOf(h.game) : toHex(h.bytes))), why: 'held after the round\'s outcome was decided here (past its objection window or its deadline): kept as proof, it changes nothing' } } : {}) });
-      if (table) {
-        // THE ENTRIES THAT COUNT: a free round's every entry; a paying round's only those whose stake this seat has seen
+      // THE TABLE COUNTS WHAT THE SETTLEMENT COUNTS (kanban #4134, #1489 r51-attest-1): a book round (a certified batch holds an order) is
+      // settled by its book, not by a pari-mutuel or scalar table; while a batch is undecided the round's kind is not known; a pool's orders
+      // are no entries of it (settlement.js #attestedPlan). Before, every stake-seen entry was counted, orders too - a stranger's one order
+      // made the page show a verified payout the settlement never made.
+      const book = table && orderBook.isBook(rid), pending = table && !book && orderBook.kindPending(rid).length > 0;
+      if (table && (book || pending)) out.tableWhy = book ? 'a book round: it is settled by its certified orders, not by a table' : 'a batch of its book is not decided here yet, so neither is the round\'s kind';
+      else if (table) {
+        // THE ENTRIES THAT COUNT: a free round's every entry; a paying round's only those whose stake this seat has seen; never an order
         const counted = round.entriesOf(rid).filter(({ entryId }) => c.stakeMsat === 0n || !!round.stakeSeen(entryId))
+          .filter(({ entry }) => entry.limitPrice === undefined || entry.limitPrice === null)
           .map(({ entryId, entry }) => ({ entryId, stakeMsat: entry.stakeMsat, feeMsat: entry.feeMsat, donationMsat: entry.donationMsat, pick: entry.pick }));
         // by the game's rule: pari-mutuel on the outcome, or a scalar market's split by its value (game-market.js attestedTable)
         const t = attestedTable(plugin.manifest, counted, standing, c);
