@@ -68,7 +68,7 @@ async function addressCheckFor(ip, address) {
   try { return await lnAddressWorks(address); } finally { c.busy = false; }
 }
 import { mkdirSync, existsSync, readdirSync, statSync, unlinkSync, statfsSync, utimesSync } from 'node:fs';
-import { PLAYER_GRANTS } from '../src/faucet.js';
+import { PLAYER_GRANTS, foldPlayerBook } from '../src/faucet.js';
 const PLAYER_WELCOME_SATS = PLAYER_GRANTS.welcome.invoiceSats;
 import { join as pathJoin, dirname, basename } from 'node:path';
 import { ipKey, ipNetsOf } from '../src/faucet.js';
@@ -254,6 +254,21 @@ const ipOf = (req) => {
 
 let queue = Promise.resolve();
 const one = (fn) => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
+// THE PLAYERS' BOOK FOLDS ITS PAST DAYS (kanban #4163, ruling #4442): at start and every hour, in the queue. The rows a fold takes out are appended
+// to one archive file per UTC day first (FAUCET_PLAYERS_ARCHIVE, default <book>.players-archive/players-YYYY-MM-DD.jsonl; append-only, read by no
+// door); the book is rewritten only once every archive write succeeded
+const PLAYERS_ARCHIVE = env.FAUCET_PLAYERS_ARCHIVE || `${env.FAUCET_BOOK}.players-archive`;
+const foldBook = () => one(() => {
+  const { book, archive } = foldPlayerBook(readBook());
+  if (!archive.size) return 0;
+  mkdirSync(PLAYERS_ARCHIVE, { recursive: true });
+  let n = 0;
+  for (const [day, rows] of archive) { appendFileSync(`${PLAYERS_ARCHIVE}/players-${day}.jsonl`, rows.map((r) => JSON.stringify(r)).join('\n') + '\n'); n += rows.length; }
+  saveBook(book);
+  console.log(`${new Date().toISOString()} players' book: ${n} row(s) of ${archive.size} past day(s) folded and archived`);
+  return n;
+}).catch((e) => console.log(`${new Date().toISOString()} players' book not folded: ${e.message}`));
+setTimeout(foldBook, 0).unref(); setInterval(foldBook, Number(env.FAUCET_FOLD_MS || 3600000)).unref();
 // THE ADMIN'S OWN QUEUE (audit 6, kanban #1419): an approve reads the seats (played rounds, the node checklist) for half a minute and more; in the
 // players' queue that held every welcome behind it past the page's 45 s
 let adminQueue = Promise.resolve();
