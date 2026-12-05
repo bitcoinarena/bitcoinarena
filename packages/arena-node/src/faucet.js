@@ -14,6 +14,7 @@ export const FAUCET_DAY_CAP_SATS = 30000000;    // all requests of one UTC day
 export const FAUCET_PER_IP_PER_DAY = 30;   // kanban #1397 (the owner 2026-11-09: "Set the limits much higher"): was 3
 export const DAY_MS = 86400000;
 export const FAUCET_ADDRESS_SHARE = 4, FAUCET_NET48_SHARE = 2;   // kanban #2539: one address (ipKey) takes at most a quarter of the day's sats, one IPv6 /48 (or IPv4 /24, #2815) half
+export const FAUCET_NEW_NET_RESERVE_SHARE = 5;   // kanban #4266: the day's last fifth (6M of 30M) only for a network with nothing today
 
 /** A testnet4 address the faucet pays: bech32 / bech32m with the tb1 prefix, nothing else. */
 export const faucetAddressOk = (a) => /^tb1[02-9ac-hj-np-z]{8,87}$/.test(String(a || ''));
@@ -46,6 +47,12 @@ export function faucetDecide(ask, book, { nowMs = Date.now(), maxSats = FAUCET_M
   // kanban #2815 (#1489 r22-faucet-1): an IPv4 /24 too - net48 of an IPv4 key is null, so four addresses of one /24 took the whole day
   const net = net48(key) || net24(key);
   if (net && sum(today.filter((p) => { const k = ipKey(p.ip); return (net48(k) || net24(k)) === net; })) + sats > Math.floor(dayCapSats / FAUCET_NET48_SHARE)) return { ok: false, why: 'this network took its share of today\'s coins: try again tomorrow, or use the guided way' };
+  // A RESERVE FOR NEW NETWORKS (kanban #4266, audit #4138 q92-outsider-faucet-1; the players' #2827 ported): two networks of two addresses each
+  // took all 30M of the day within their shares and every new node elsewhere was refused until UTC midnight. The day's last
+  // 1/FAUCET_NEW_NET_RESERVE_SHARE goes only to a network (or an address with none) that took nothing today
+  const netTaken = key ? sum(today.filter((p) => { const k = ipKey(p.ip); return net ? (net48(k) || net24(k)) === net : k === key; })) : 0;
+  if (netTaken > 0 && spent + sats > dayCapSats - Math.floor(dayCapSats / FAUCET_NEW_NET_RESERVE_SHARE))
+    return { ok: false, why: 'the faucet keeps the rest of today for new nodes on other networks: try again tomorrow, or use the guided way' };
   if (sats > balanceSats) return { ok: false, why: 'the faucet is out of coins right now: use the guided way' };
   return { ok: true, sats };
 }
