@@ -884,6 +884,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // `contractId(fields)`, the stock client's answers (arena-stake-lock). Null:
   // this node verifies no stake lock.
   stakeLocks = null,
+  // THE SEATED GATEWAYS, GIVEN (kanban #4330 step 3): (fid, epoch) => [{ node, url, lightningPublicKey }] - a test's stand-in federation seats its
+  // gateways so; null (always outside tests): this seat reads them from the gateway seatings and each seated node's claim (seated-gateways.js)
+  seatedGatewaysGiven = null,
   // THE EXPLORERS A CENSUS OBJECTION IS CHECKED AGAINST (kanban #1209, audit 2 #1204 INSTALLER-DOORS-3): the operator's, never the
   // client's - an objection naming any other explorer is refused. None named (the default): this seat upholds no census objection.
   // HOW LONG AFTER A ROUND'S ENTRY CLOSE A PLAYER'S NAME RECORD IS STILL TAKEN (kanban #1213): after it, the identity a round is booked to is fixed
@@ -1023,7 +1026,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE SEATED GATEWAYS (kanban #4330 step 2, rulings #4359/#4413): `${fid}:${epoch}` -> { seats, seated: [{ node, url, lightningPublicKey }], unread }
   // - the standing seating's nodes, each with its own checked gateway claim (seated-gateways.js); what a payout may go through
   const seatedGateways = new Map();
-  const seatedGatewaysOf = (fid, epoch) => { const k = seatedGateways.get(`${String(fid).toLowerCase()}:${epoch}`); return k ? k.seated : null; };
+  const seatedGatewaysOf = typeof seatedGatewaysGiven === 'function' ? seatedGatewaysGiven
+    : (fid, epoch) => { const k = seatedGateways.get(`${String(fid).toLowerCase()}:${epoch}`); return k ? k.seated : null; };
   // THE LIQUIDITY SEATINGS (§23A.10): the same, for the providers and their weights
   const liquiditySeatings = new Map(), ownLiquiditySeatings = new Map();
   const anchorGate = departureAnchorGate !== undefined ? departureAnchorGate
@@ -3657,7 +3661,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   };
   const winnings = stakeLocks ? new WinningsSend({ round, port: stakeLocks, curve: poolCurve,
     random: (n) => new Uint8Array(randomBytes(n)), peersFor: winningsPeers, fetcher: (u, o) => fetch(u, o),
-    lnurlFetch, network: winningsNetwork, dkg, localHosts: lnurlLocalHosts }) : null;
+    lnurlFetch, network: winningsNetwork, dkg, localHosts: lnurlLocalHosts, seatedGatewaysOf }) : null;   // kanban #4330 step 3
   // EVERY ORDER'S TRANSACTION, KEPT HERE (kanban #624, tx-record.js): each door's steps per transaction id, and the page's signed timing
   const txRecord = createTxRecord({ db: round.db });
   // THE MARKET ORDER BOOK: orders taken here, each batch's set agreed with the round's other seats
@@ -8264,7 +8268,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       for (const { federation: fid } of fedRecords.list()) {
         const rec = fedRecords.recordOf(fid);
         // kanban #4330 step 2: each standing seating's gateways read once (again while a seated node's claim is unread, or the seats changed)
-        for (const ep of [epoch, epoch - 1]) {
+        // every epoch still kept (step 3): a re-send of a payout whose census epoch is days old, or one after a restart, reads its seats too
+        for (let ep = epoch; ep >= epoch - 6; ep--) {
           const st = gatewaySeatings.get(`${fid}:${ep}`);
           if (!st || !Array.isArray(st.seats)) continue;
           const kept = seatedGateways.get(`${fid}:${ep}`);

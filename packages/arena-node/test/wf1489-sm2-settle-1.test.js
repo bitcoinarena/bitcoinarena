@@ -14,14 +14,16 @@ import { lockRound, lockAndPlay, closeRound, untilSettled, proposerOf } from './
 import { LOSER, b32, wait } from './window-fixture.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
-import { lowestLiveGateway } from '../../arena-protocol/src/winnings-send.js';
 
 const WALKER = { ...LOSER, name: 'walker', key: b32(0x21) };
 
 test('wf1489 sm2-settle-1: two seats that propose attempt 1 of one expired send at once end on the same attempt 1', async () => {
   const port = lockPort();
-  const first = lowestLiveGateway(TWO_GATEWAYS);
-  port.gatewayDown = first.url;
+  // BOTH GATEWAYS DOWN (kanban #4330 step 3): each share's attempt 0 goes through the first seated gateway of its own order
+  // (H(tag || payout id || seat), ruling #4359), so no single gateway down holds every share unpaid
+  const down = new Set(TWO_GATEWAYS.map((g) => g.url));
+  const send = port.send.bind(port);
+  port.send = async (a) => (a && a.auth && down.has(a.gateway) ? { ...(await send({ ...a, auth: null })), sent: false, why: `${a.gateway} did not pay` } : send(a));
   const w = await lockRound({ port, serveOpts: { doorSweepMs: 250, winningsEveryMs: 300, donationSets: [TEST_DONATION_SET_REGTEST] } });
   try {
     await lockAndPlay(w, WALKER, { noMarks: true });
@@ -29,7 +31,7 @@ test('wf1489 sm2-settle-1: two seats that propose attempt 1 of one expired send 
     const st = await untilSettled(w, 90000);
     assert.equal(st.state, 'ACCEPTED', st.why);
     const p = proposerOf(w);
-    // attempt 0 of every donation share went to the gateway that is down: SENDING, unpaid
+    // attempt 0 of every donation share went to a gateway that is down: SENDING, unpaid
     for (const stop = Date.now() + 30000; Date.now() < stop; await wait(250))
       if (p.round.sendPlansOf(w.rid).filter((r) => r.donation && r.state === 'SENDING').length === TEST_DONATION_SET_REGTEST.recipients.length) break;
     // the sweeps stop here: the two proposals below are the ones each seat's sweep makes once both are on turn
