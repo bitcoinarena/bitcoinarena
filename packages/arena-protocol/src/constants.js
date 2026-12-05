@@ -975,6 +975,9 @@ export const TAG = {
   lobbyName: 'ARENA/v1/LobbyName',
   // a seat's READY mark over a name record of a version-40 round (RULED #4420, kanban #4176): lobby-name.js lobbyNameReadyId
   lobbyNameReady: 'ARENA/v1/LobbyNameReady',
+  // a seat's signed cancel list and its READY mark over a provisional market cancel of a version-40 round (RULED #4422/#4425, kanban #4181)
+  cancelList: 'ARENA/v1/CancelList',
+  cancelReady: 'ARENA/v1/CancelReady',
   // The nonce of a DKG dealer's round-1 proof of knowledge, derived from its
   // own secret so no randomness source can repeat it across two proofs.
   dkgProofNonce: 'ARENA/v1/DkgProofNonce',
