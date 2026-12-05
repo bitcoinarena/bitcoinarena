@@ -659,7 +659,7 @@ export class Roster {
       if (rootIsOwn(legacy)) {
         if (memKey) this.censuses.set(memKey, legacy);
         if (this.censuses.size > Roster.CENSUS_KEPT) this.censuses.delete(this.censuses.keys().next().value);
-        keepCensus(this.round, storeKey, legacy);
+        if (!foreign) keepCensus(this.round, storeKey, legacy);   // kanban #4151
         return legacy;
       }
     }
@@ -706,7 +706,10 @@ export class Roster {
     // still derived when it can be.
     if (memKey) this.censuses.set(memKey, census);
     if (this.censuses.size > Roster.CENSUS_KEPT) this.censuses.delete(this.censuses.keys().next().value);
-    if (storeKey) keepCensus(this.round, storeKey, census);
+    // A POSTED FOREIGN CONTRACT'S CENSUS IS HELD IN MEMORY ONLY (kanban #4151, audit #4138 q90-longrun-census-1): every invented contract (one more
+    // sat of bond_min, a fresh series id) naming the real root wrote a new census_kept row, never pruned - 8 a minute for good from one seat's
+    // /served answers. The store keeps the censuses of this seat's own rounds; the bounded memory map answers the posted ones
+    if (storeKey && !foreign) keepCensus(this.round, storeKey, census);
     return census;
   }
 
