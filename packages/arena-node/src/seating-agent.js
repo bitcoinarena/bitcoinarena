@@ -1372,8 +1372,25 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const anchor = seatOf(rid);
     const later = reseats.get(`${toHex(anchor)}:${role}`);
     if (!later) return anchor;
-    let index = null; try { index = decodeRoundContract(new Uint8Array(round.get(rid).contract)).roundIndex; } catch { index = null; }
-    if (index === null) return anchor;
+    let c = null; try { c = decodeRoundContract(new Uint8Array(round.get(rid).contract)); } catch { c = null; }
+    if (!c) return anchor;
+    const index = c.roundIndex;
+    // A ROUND WITH ENTRIES IS SERVED THE SEATING IT KEPT (kanban #4318, audit #4138 q93-seat-census-1): seatedAt keeps the seats a round with
+    // entries had (#1020, #2564), but the door served the newest check-in's certificate for it - the seat's signed certificate and its
+    // /committee named different seats, and clients refused the round. The door now picks by seatedAt's rule: the newest seating at or below
+    // the round's index whose seated list is the round's own nodes, else the table's first
+    if (round.entriesOf && round.entriesOf(rid).length && c.nodes && c.nodes.length) {
+      const names = c.nodes.map(toHex).sort().join();
+      const fits = (s) => s && [...s].sort().join() === names;
+      if (!fits(tableSeatingAt(toHex(anchor), 'settlement', index, { keepStale: true }))) {
+        const kept = [...(reseats.get(`${toHex(anchor)}:settlement`) || [])].reverse().find((x) => x.index <= index && fits(x.seated));
+        if (!kept) return anchor;
+        const mine = [...later].reverse().find((x) => x.index <= kept.index);
+        return mine ? mine.rid : anchor;
+      }
+      for (let i = later.length - 1; i >= 0; i--) if (later[i].index <= index) return later[i].rid;
+      return anchor;
+    }
     for (let i = later.length - 1; i >= 0; i--) if (later[i].index <= index && !staleReseats.has(`${toHex(later[i].rid)}:${role}`)) return later[i].rid;
     return anchor;
   };
