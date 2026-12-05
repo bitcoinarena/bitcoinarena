@@ -185,6 +185,15 @@ const NO_LOCK_HELD = /hold(s)? no (Arena )?lock/i;
 export const GONE_MARGIN_BLOCKS = 3;   // kanban #1183: a stake lock this close to its expiration is not claimed (the claim would land after it)
 // THE LATE SENDERS KEPT IN MEMORY AT MOST (kanban #1518); the oldest goes past it and is rebuilt from the store when asked again
 const LATE_SENDERS_MAX = 4096;
+// THE BUILDS KEPT ARE BOUNDED (kanban #4246, audit #4138 q92-longrun-settle-1): `built` kept every settlement a seat ever built - message bytes,
+// plan, claims with the opened loser preimages - for the life of the process (6000 rounds ~12 MB of message bytes alone, measured), while byPlan
+// beside it keeps 4096. A build set again moves to the newest end; past BUILT_MAX the oldest is dropped (asked again, it is built again - from
+// byPlan while that still holds it).
+const BUILT_MAX = 4096;
+class BoundedMap extends Map {
+  constructor(max) { super(); this.max = max; }
+  set(k, v) { if (this.has(k)) this.delete(k); super.set(k, v); if (this.size > this.max) this.delete(this.keys().next().value); return this; }
+}
 /**
  * A ROUND THAT TAKES ANY FEDERATION, SETTLED (2026.0.3): its plan decided once - lockSettlement with no fee, since
  * every federation prices its own (splitByFederation) - and split into one balanced transaction per federation. `args`:
@@ -365,7 +374,7 @@ export class LockSettlement {
     this.stakeSecrets = stakeSecrets;
     this.peersFor = peersFor;
     this.fetcher = answersUpTo(fetcher);
-    this.built = new Map();          // round id hex -> the settlement this signer node rebuilt
+    this.built = new BoundedMap(BUILT_MAX);   // round id hex -> the settlement this signer node rebuilt (kanban #4246: the newest BUILT_MAX)
     this.summaries = new Map();      // round id hex -> what its settlement moved, rebuilt after a restart
     this.summaryMisses = new Map();  // round id hex -> when its rebuild last did not match its kept moves (kanban #2737)
     this.settledSummaries = new Map(); // round id hex -> the summary of a round whose row is ACCEPTED: final (kanban #3569)
