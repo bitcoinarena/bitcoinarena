@@ -71,6 +71,27 @@ function provenAt(headers, firstHeight, txid, proof) {
   return i === undefined || !provesTransaction(headers[i], txid, proof.branch, proof.position) ? null : firstHeight + i;
 }
 
+/**
+ * A SERVED ROUND'S CONTRACT PUBLISHED BELOW ITS BEACON, PROVEN TO A READER WITH HEADERS ONLY (kanban #4315, ruling #4437 (c)): `publication`
+ * { transaction, branch, position } (hex or bytes, as GET /served hands it) must be in a block of the agreed headers strictly below the
+ * round's beacon block (beaconFromChain over the same headers) and publish the round (OP_RETURN "ARN" ROUND round_id) or, for a series round,
+ * its series. The seats' Roster#publishedBelowBeacon in a view of their own; a round without one (a hand-made free round) is never credited.
+ */
+export function servedPublicationHolds({ contract, roundId: rid, publication, headers, firstHeight }) {
+  if (!publication || !publication.transaction) return { ok: false, why: 'its publication was not handed over' };
+  if (!Array.isArray(headers) || !headers.length) return { ok: false, why: 'no headers to prove its publication in' };
+  const named = beaconFromChain(contract, { headers, firstHeight });
+  if (!named.ok) return named;
+  let tx, height;
+  try { tx = parseTransaction(bytesOfCC(publication.transaction)); height = provenAt(headers, firstHeight, tx.txid, proofOf(publication)); } catch (e) { return { ok: false, why: `its publication does not read: ${e.message}` }; }
+  if (height === null) return { ok: false, why: 'its publication is not in any block of the agreed headers' };
+  const series = contract.seriesId instanceof Uint8Array;
+  const publishes = series ? commitmentsOf(tx).some((x) => sameCC(x, seriesPublicationPayload(contract.seriesId))) : publishesRound(tx, bytesOfCC(rid));
+  if (!publishes) return { ok: false, why: 'the transaction handed over as its publication does not publish it' };
+  if (!(height < named.height)) return { ok: false, why: `its publication is at ${height}, not below its beacon block ${named.height}` };
+  return { ok: true, height, beaconHeight: named.height };
+}
+
 /** The Arena advertisement a bond transaction commits to, with its signature. */
 function committedSigned(tx) {
   const commitments = commitmentsOf(tx).filter((c) => c.length === 32);
