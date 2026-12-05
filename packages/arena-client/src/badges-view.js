@@ -110,7 +110,8 @@ export function mergeBadgeAwards(answers, { player, game } = {}) {
   const who = String(player || '').toLowerCase();
   const kept = new Map();                        // `${d}\n${scope}` -> d
   const named = new Map();                       // `${d}\n${scope}` -> { d, seats: Set } (kanban #3849: awards that need agreement)
-  const defs = new Map();                        // d -> { ...definition, seat }
+  const defsOf = [];                             // [{ seat, r }] every on-seat's definitions, in board order (kanban #4105)
+  const keptBy = new Map();                      // `${d}\n${scope}` -> the seat whose word kept a round badge
   const answered = new Set();                    // the badge seats that answered for this player
   for (const { seat, answer } of Array.isArray(answers) ? answers : []) {
     if (!answer || typeof answer !== 'object' || answer.on !== true) continue;
@@ -119,7 +120,7 @@ export function mergeBadgeAwards(answers, { player, game } = {}) {
     answered.add(from);
     for (const def of Array.isArray(answer.definitions) ? answer.definitions : []) {
       const r = readBadgeDefinition(def);
-      if (r && !defs.has(r.d)) defs.set(r.d, { ...r, seat: String(seat || '').replace(/\/+$/, '') });
+      if (r) defsOf.push({ seat: from, r });
     }
     for (const a of Array.isArray(answer.awards) ? answer.awards : []) {
       if (!a || typeof a !== 'object' || !BADGE_D.test(String(a.d))) continue;
@@ -128,14 +129,22 @@ export function mergeBadgeAwards(answers, { player, game } = {}) {
       // AN AWARD TO SOMEBODY ELSE is not this player's, whatever row it was asked for: a sent event names its player
       if (a.event && Array.isArray(a.event.tags) && !a.event.tags.some((t) => Array.isArray(t) && t[0] === 'p' && t[1] === who)) continue;
       const k = `${a.d}\n${a.scope}`;
-      if (BADGE_ROUND_DS.has(a.d) && a.scope === game) { if (!kept.has(k)) kept.set(k, a.d); continue; }
+      if (BADGE_ROUND_DS.has(a.d) && a.scope === game) { if (!kept.has(k)) { kept.set(k, a.d); keptBy.set(k, from); } continue; }
       if (!named.has(k)) named.set(k, { d: a.d, seats: new Set() });
       named.get(k).seats.add(from);
     }
   }
   // kanban #3849: an award one seat's word cannot carry is kept when enough of the answering badge seats name it
   const need = Math.max(1, Math.min(BADGES_AGREE, answered.size));
-  for (const [k, { d, seats }] of named) if (seats.size >= need && !kept.has(k)) kept.set(k, d);
+  const awarders = new Map();                    // d -> the seats whose award of it was kept
+  const awardedBy = (d, seat) => { if (!awarders.has(d)) awarders.set(d, new Set()); awarders.get(d).add(seat); };
+  for (const [k, seat] of keptBy) awardedBy(kept.get(k), seat);
+  for (const [k, { d, seats }] of named) if (seats.size >= need && !kept.has(k)) { kept.set(k, d); for (const seat of seats) awardedBy(d, seat); }
+  // A BADGE'S WORDS AND IMAGE FROM A SEAT THAT AWARDED IT (kanban #4105, audit #1489 r60-nostr-2): the first on-seat in board order that
+  // defined a d named it, awards or none - a seat with none renamed the honest seat's 'First win' on every row (a phishing name, its icon).
+  // Now only a seat whose award of that d was kept defines it here; with none, the d itself
+  const defs = new Map();
+  for (const { seat, r } of defsOf) if (!defs.has(r.d) && awarders.has(r.d) && awarders.get(r.d).has(seat)) defs.set(r.d, { ...r, seat });
   const byD = new Map();
   for (const d of kept.values()) byD.set(d, (byD.get(d) || 0) + 1);
   const rank = (d) => { const i = BADGE_ORDER.indexOf(d); return i < 0 ? BADGE_ORDER.length : i; };
