@@ -5,10 +5,12 @@
 // game's own (its client and its decide adapter). The commitment is the protocol's (arena-protocol head-to-head.js); the
 // entry itself is built and handed over as a market pick's is (join.js entryFor, market.js submitPick), with `commit` set.
 import { headToHeadCommit } from '../../arena-protocol/src/head-to-head.js';
+import { revealProofDigest } from '../../arena-protocol/src/entry-proof.js';
 import { lockSetCertificateStands, LOCK_SET_WINDOW_MS, LOCK_SET_FINAL_AFTER_MS } from '../../arena-protocol/src/lock-set.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 
 const h2hHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const h2hBytes = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => parseInt(x, 16));   // kanban #4381
 
 // EVERY SEAT ANSWER HERE IS READ UNDER A DEADLINE AND A SIZE CAP (kanban #2053, #1489 v1-refute-18-s3; the page copy of #1507 carryReveals,
 // #1685/#1870 peer-body.js): a bare fetch + r.json() under Promise.all waited for every seat, and a browser fetch has no timeout - one
@@ -61,10 +63,27 @@ export function moveCommitment({ roundId, sessionPubkey, move, salt }) {
   return headToHeadCommit({ roundId, entryKey: sessionPubkey, move, salt });
 }
 
+/** kanban #4381: the session key's signer for a reveal, from its PKCS#8 (hex, as the page keeps it) - WebCrypto Ed25519; null when none is given. */
+export function revealSignerOfPkcs8(pkcs8Hex, subtle = globalThis.crypto && globalThis.crypto.subtle) {
+  if (!/^[0-9a-f]+$/i.test(String(pkcs8Hex || '')) || !subtle) return null;
+  let key = null;
+  return async (digest) => {
+    if (!key) key = await subtle.importKey('pkcs8', h2hBytes(String(pkcs8Hex)), { name: 'Ed25519' }, false, ['sign']);
+    return new Uint8Array(await subtle.sign({ name: 'Ed25519' }, key, digest));
+  };
+}
+
 /** The reveal to every seat: POST /reveal?entry= { move, salt }. Answers each seat's status. */
 // `identity`: { key, sig } (identity.js identityProofFor) - the tab's identity on this entry, for a score across rounds
-export async function revealMove({ entryIdHex, move, salt, nodes, identity = null, fetcher = fetch, timeoutMs = H2H_SEAT_MS }) {
-  const body = JSON.stringify({ move, salt: salt instanceof Uint8Array ? h2hHex(salt) : String(salt), ...(identity ? { identity } : {}) });
+// `sign` (kanban #4381, ruling #4439 (a)): the entry's session key's async signer (digest -> 64 bytes); with `roundIdHex` the reveal carries `proof`, its
+// signature over (round, entry, move, salt) - a seat takes no unsigned reveal of a round of version 40 or later. No signer: sent as before.
+export async function revealMove({ entryIdHex, move, salt, nodes, identity = null, fetcher = fetch, timeoutMs = H2H_SEAT_MS, roundIdHex = null, sign = null }) {
+  const saltHex = salt instanceof Uint8Array ? h2hHex(salt) : String(salt);
+  let proof = null;
+  if (typeof sign === 'function' && roundIdHex) {
+    try { const sg = await sign(revealProofDigest({ roundId: h2hBytes(roundIdHex), entryId: h2hBytes(entryIdHex), move, salt: h2hBytes(saltHex) })); proof = sg && sg.length === 64 ? h2hHex(sg) : null; } catch { proof = null; }
+  }
+  const body = JSON.stringify({ move, salt: saltHex, ...(identity ? { identity } : {}), ...(proof ? { proof } : {}) });
   return Promise.all(nodes.map(async (node) => {
     try {
       return await withDeadline(timeoutMs, async (signal) => {
@@ -258,7 +277,7 @@ export async function lockSetOfSeats({ roundIdHex, nodes, committee = null, veri
  * Asks the seats every H2H_LOCK_SET_POLL_MS; `onWait(state)` is told 'certifying' while it waits. Answers revealMove's seats with
  * { certified }, or { void: true } / { notCertified: true } with why - never a reveal before a certificate this page checked.
  */
-export async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, identity = null, committee = null, verify = null, entryCloseMs,
+export async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, identity = null, committee = null, verify = null, entryCloseMs, sign = null,
   fetcher = fetch, now = () => Date.now(), timeoutMs = H2H_SEAT_ASK_MS, onWait = null, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)) }) {
   // HOW LONG A PAGE WAITS FOR BUSY SEATS (kanban #2861, the owner's playtest 2026-11-15: at load ~43 the certificate came ~15 s after the close; the
   // page gave up at close + 9 s and showed "Not revealed - you lose" while the opponent revealed): a seat's VOID after the window still ends the
@@ -268,14 +287,14 @@ export async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, 
   // each gave a final one or the reveal's deadline passed (#3015, #3154, #3204 below)
   const revealUntilFinal = async () => {
     const { listed } = seatsByHost(nodes);
-    let seats = await revealMove({ entryIdHex, move, salt, nodes: listed, identity, fetcher, timeoutMs });
+    let seats = await revealMove({ entryIdHex, move, salt, nodes: listed, identity, fetcher, timeoutMs, roundIdHex, sign });
     const askAgain = (x) => x.status === 0 || x.status === 404 || x.status === 408 || x.status === 425 || x.status === 429 || x.status >= 500
       || (x.status === 409 && /not certified yet|ask again|try again/i.test(String(x.why || '')));
     while (now() <= giveUpAt) {
       const again = seats.filter(askAgain);
       if (!again.length) break;
       await sleep(H2H_LOCK_SET_POLL_MS);
-      const more = await revealMove({ entryIdHex, move, salt, nodes: again.map((x) => x.node), identity, fetcher, timeoutMs });
+      const more = await revealMove({ entryIdHex, move, salt, nodes: again.map((x) => x.node), identity, fetcher, timeoutMs, roundIdHex, sign });
       seats = seats.map((x) => more.find((m) => m.node === x.node) || x);
     }
     return seats;

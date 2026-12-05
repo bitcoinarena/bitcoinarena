@@ -80,7 +80,9 @@
       return new Promise(function (r) { setTimeout(r, wait); }).then(function () { return salt; }).then(function (s) {
         A.step('revealing');
         say('Revealing your move once the round\'s nodes have certified who is at the table …');
+        // kanban #4381: signed by the session key (a seat takes no unsigned reveal of a version-40 round)
         return C.revealWhenCertified({ roundIdHex: h.round, entryIdHex: entryHex, move: move, salt: s, nodes: A.seats,
+          sign: C.revealSignerOfPkcs8 ? C.revealSignerOfPkcs8(h.session) : null,
           committee: (round.nodes || []).map(function (k) { return C.toHex(k); }), verify: A.verify, entryCloseMs: round.entryCloseMs,
           onWait: function () { say('Waiting for the round\'s nodes to certify the table …'); } });
       }).then(function (rv) {
