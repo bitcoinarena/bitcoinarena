@@ -12233,24 +12233,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           return ownAdvert && ownAdvert.endpoint ? ownAdvert.endpoint : null;
         };
         // THE NETWORK'S OPEN ROUNDS PER GAME (kanban #3935): a node is sent only the rounds it is in the census of, so a game it is left out of
-        // never shows in its own rounds - asked of up to three other nodes (their GET /games live counts), the largest answer, kept 10 min
+        // never shows in its own rounds - asked of up to five other nodes (their GET /games live counts), kept 10 min.
+        // PER GAME THE MIDDLE ANSWER, NOT THE LARGEST (kanban #4111, audit #1489 r60-hosting-1): the counts are unsigned, and the largest answer
+        // won whole - one seat's made-up {invented: 1e9} hid the owner's 'left out of 90 %' warning and showed a game nobody plays. Each game's
+        // count is now the lower median over every node that answered (one that does not list it counts 0): one seat moves no game alone
         async function networkLiveRounds() {
           const nowMs = Date.now();
           if (liveRoundsKept && nowMs - liveRoundsKept.at < 10 * 60_000) return liveRoundsKept.live;
           const own = String(publicEndpoint || '').replace(/\/+$/, '');
           const eps = [...new Set([...addressBook.map().values()].map((x) => String((x && x.endpoint) || '').replace(/\/+$/, ''))
-            .filter((u) => /^https:\/\//.test(u) && u !== own))].sort(() => Math.random() - 0.5).slice(0, 3);
-          let best = null;
+            .filter((u) => /^https:\/\//.test(u) && u !== own))].sort(() => Math.random() - 0.5).slice(0, 5);
+          const answers = [];
           await Promise.all(eps.map(async (u) => {
             try {
               const r = await fetch(`${u}/games`, { signal: AbortSignal.timeout(4000) }); if (!r.ok) return;
               const j = await r.json(); const live = {};
-              for (const g of (j && j.games) || []) if (g && g.name && g.live && Number(g.live.rounds) > 0) live[g.name] = (live[g.name] || 0) + Number(g.live.rounds);
-              const t = Object.values(live).reduce((a, b) => a + b, 0);
-              if (t > 0 && (!best || t > best.t)) best = { t, live };
+              for (const g of (j && j.games) || []) if (g && typeof g.name === 'string' && g.name && g.live && Number.isFinite(Number(g.live.rounds)) && Number(g.live.rounds) > 0) live[g.name] = (live[g.name] || 0) + Number(g.live.rounds);
+              answers.push(live);
             } catch { /* the next node */ }
           }));
-          liveRoundsKept = { at: nowMs, live: best ? best.live : null };
+          const live = {};
+          for (const name of new Set(answers.flatMap((a) => Object.keys(a)))) {
+            const v = answers.map((a) => a[name] || 0).sort((x, y) => x - y)[Math.floor((answers.length - 1) / 2)];
+            if (v > 0) live[name] = v;
+          }
+          liveRoundsKept = { at: nowMs, live: Object.keys(live).length ? live : null };
           return liveRoundsKept.live;
         }
         if (req.method === 'GET' && url.pathname === '/owner/standing') {
