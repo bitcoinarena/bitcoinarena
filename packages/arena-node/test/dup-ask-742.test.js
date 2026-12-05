@@ -40,8 +40,20 @@ test('#3380 a posting this seat refuses does not take the lead: the valid later 
   const k = dayPostingsKept(rows);
   assert.equal(k.lead.txid, 'bb');
   assert.deepEqual([...k.keep], ['bb']);
-  // nothing refused: the earliest emergency leads, as before
+  // nothing refused: the earliest emergency leads, as before - and the primary is kept beside it (kanban #4419)
   const before = dayPostingsKept(rows.map((r) => ({ ...r, refused: false })));
   assert.equal(before.lead.txid, 'aa');
-  assert.deepEqual([...before.keep].sort(), ['aa', 'dd']);
+  assert.deepEqual([...before.keep].sort(), ['aa', 'cc', 'dd']);
+});
+
+// KANBAN #4419 (2026-12-04 ~23:00Z): seat 5's RPS emergency grid (d762a733, first start 01:54Z) made every seat drop the healthy primary 74419c9d
+// (08c42e06 at 164716) as 'dup' before 12-05 began: no RPS round 00:00-01:54Z. A primary is never dropped for an emergency; later emergencies still are.
+test('#4419 the day\'s primary is kept beside an emergency grid; a second emergency and a second primary are still dropped', async () => {
+  const { dayPostingsKept } = await import('../src/dup-ask.js');
+  const rows = [{ txid: '08c42e06', role: 'primary', height: 164716 }, { txid: 'd762a733', role: 'emergency', height: 164837 },
+    { txid: 'e2', role: 'emergency', height: 164840 }, { txid: 'p2', role: 'primary', height: 164720 }];
+  const k = dayPostingsKept(rows);
+  console.log('  MEASURED #4419 dup:', JSON.stringify({ lead: k.lead.txid, keep: [...k.keep].sort() }));
+  assert.ok(k.keep.has('08c42e06'), 'the healthy primary was dropped beside the emergency grid');
+  assert.deepEqual([...k.keep].sort(), ['08c42e06', 'd762a733']);
 });
