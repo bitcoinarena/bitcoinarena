@@ -341,6 +341,7 @@ export class Round {
       if (!(k instanceof Uint8Array) || k.length !== 32)
         throw new Error('a signer node is a 32-byte key');
       put.run(roundIdBytes, k);
+      if (this._committeeKeys) this._committeeKeys.add(toHex(k));   // kanban #4375
     }
     return keys.length;
   }
@@ -473,7 +474,11 @@ export class Round {
       // A COMMITTEE MEMBER'S, NOT ANY KEY'S (kanban #3862, #1489 r30-play-2): #2151 gave carryReceipts this rule, the /play door had none -
       // a stranger signing 4096 receipts with fresh keys flushed every real one out (FOREIGN_RECEIPTS_KEPT). The mark's round is unknown
       // here, so the signer must be on the assigned committee of SOME round this seat holds; anyone else is refused before the verify.
-      if (!this.db.prepare('SELECT 1 FROM signer_nodes WHERE pubkey = ? LIMIT 1').get(r.nodePubkey))
+      // kanban #4375 (audit #4138 play a10-2-1): signer_nodes has no index on pubkey, so that lookup scanned the whole table for every stranger frame
+      // (31.6 ms at 600,000 rows). The keys of every committee this seat recorded are kept in memory: read once, then added as rounds record theirs
+      // (a key whose rounds were dropped stays known - its receipt then only costs the verify, as before #3862 for a member)
+      if (!this._committeeKeys) this._committeeKeys = new Set(this.db.prepare('SELECT DISTINCT pubkey FROM signer_nodes').all().map((x) => toHex(new Uint8Array(x.pubkey))));
+      if (!this._committeeKeys.has(toHex(r.nodePubkey)))
         throw new Error(`the receipt from ${toHex(r.nodePubkey)} is signed by no committee member this node knows`);
       if (!verifyNode(signature, receiptId(r), r.nodePubkey))
         throw new Error(`the receipt from ${toHex(r.nodePubkey)} does not verify`);
