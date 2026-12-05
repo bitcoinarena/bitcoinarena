@@ -49,6 +49,9 @@ const DAY0 = 1796083200000n;
 const DAY = JSON.parse(readFileSync(join(ROOT, 'packages/orange-pill-run/test/fixtures/prototype-day.json'), 'utf8'));
 
 test('#3991 the game script is what the game\'s tree builds; the client names it, its look is the game\'s own, nothing from elsewhere', async () => {
+  // THE OTHER GAMES' CLIENTS AS THEY STAND BEFORE THIS ONE IS BUILT (kanban #3919): pinned as constants they moved with every page bundle and
+  // app pin (a hosted client carries arena-client.js by hash) - the point is that building this game's client does not move them
+  const others = { rps: clientHash('rock-paper-scissors'), updown: clientHash('btc-updown-15m') };
   const held = readFileSync(join(ROOT, OPR_SCRIPT));
   assert.equal(sha(await oprScript()), sha(held), 'tools/hosted-games/opr.js is built from the tree as it stands: run node tools/hosted-games/opr-build.mjs');
   assert.ok(GAMES['orange-pill-run'], 'Orange Pill Run has a hosted client');
@@ -68,8 +71,8 @@ test('#3991 the game script is what the game\'s tree builds; the client names it
   for (const id of ids) assert.match(t, new RegExp(`id="${id}"`), `#${id} is in the client`);
   // the same tree gives the same file; the other games' clients are not moved by this one
   assert.deepEqual(clientHtml('orange-pill-run'), html);
-  assert.equal(clientHash('rock-paper-scissors'), '94b11d598e497843eb2536a3695da539f01b13cfc2c4085a2397328645e11e0c');
-  assert.equal(clientHash('btc-updown-15m'), '7bd865d494fda4da750d1231ad4b3b7b214e43552a659d5129516969c20f2fb8');
+  assert.equal(clientHash('rock-paper-scissors'), others.rps);
+  assert.equal(clientHash('btc-updown-15m'), others.updown);
 });
 
 test('#3991 Orange Pill Run\'s first manifest names its hosted client and only it; a node registers it with the package\'s files', () => {
