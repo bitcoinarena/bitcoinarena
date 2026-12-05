@@ -1410,7 +1410,10 @@ export function depositEnded(storage, federationId, operation, final, d) {
     // named a wallet that holds the sats. The entry is dropped only once the row is held (written now, or by an earlier page); else the next
     // page (resumeDeposits) writes it.
     if (!added && !depositRowHeld(storage, federationId, d)) return false;
-    moveOutRowOfClaim(storage, federationId, d);
+    // AND THE OUT ROW AS THE IN ROW (kanban #4112, state audit sm1-page-13): a full browser refused the paying side's out row too, and the
+    // leg was dropped anyway - the paying federation's balance fell with no row naming it, and no later page could write one. The leg is
+    // dropped only once the out row is held (written now, or by the paying tab / an earlier page); else the next resume writes it
+    if (moveOutRowOfClaim(storage, federationId, d) === false) return added;
   }
   if (final === DEPOSIT_STATE.CLAIMED || final === DEPOSIT_STATE.EXPIRED || final === DEPOSIT_STATE.FAILED) pendingDrop(storage, federationId, operation);
   return added;
@@ -1421,11 +1424,14 @@ export function depositEnded(storage, federationId, operation, final, d) {
 // claimed leg is a payment that left `row.from`: its out row is written there, by the invoice's id `out-<hash>` (moveOutRowOnce), so the
 // paying tab's own row - written first, with its exact fee - is never doubled. The fee is not known here (`feeUnknown`).
 const MOVE_OUT_KIND = Object.freeze({ 'moved-in': 'moved-out', 'swapped-in': 'swapped-out' });
+// Answers null for a leg that is no move's (no out row to write), else whether the out row is held now (kanban #4112)
 function moveOutRowOfClaim(storage, toFederationId, d) {
   const row = d && d.row;
-  if (!row || !Object.prototype.hasOwnProperty.call(MOVE_OUT_KIND, row.kind) || !/^[0-9a-f]{64}$/.test(String(row.from || '').toLowerCase()) || !d.invoice) return false;
-  return moveOutRowOnce(storage, fromHex(String(row.from).toLowerCase()), { invoice: d.invoice },
-    { kind: MOVE_OUT_KIND[row.kind], msat: String(d.amountMsat), feeUnknown: true, to: fedHexOf(toFederationId) });
+  if (!row || !Object.prototype.hasOwnProperty.call(MOVE_OUT_KIND, row.kind) || !/^[0-9a-f]{64}$/.test(String(row.from || '').toLowerCase()) || !d.invoice) return null;
+  const from = fromHex(String(row.from).toLowerCase());
+  if (moveOutRowOnce(storage, from, { invoice: d.invoice }, { kind: MOVE_OUT_KIND[row.kind], msat: String(d.amountMsat), feeUnknown: true, to: fedHexOf(toFederationId) })) return true;
+  let h = null; try { h = toHex(decodeBolt11(d.invoice).paymentHash); } catch { h = null; }
+  try { return !!h && ledgerRows(storage, from).some((r) => r && r.invoiceHash === h && r.kind === MOVE_OUT_KIND[row.kind]); } catch { return false; }
 }
 /** Is this claimed deposit's history row held in this browser (kanban #2534)? By its invoice's hash, else by its operation's row key. */
 function depositRowHeld(storage, federationId, d) {
