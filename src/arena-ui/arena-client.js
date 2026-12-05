@@ -24549,7 +24549,12 @@ async function redeemStake({ round, roundId, invite, seed, curve, LockClient, st
     if (check && check(a.forfeit) === false) { if (!bad.has(k)) bad.set(k, 'the forfeit given for this lock does not verify against the contract the federation holds at its outpoint'); continue; }
     forfeits.push({ lock: l, forfeit: a.forfeit });
   }
-  for (const l of locks) if (!forfeits.some((x) => atOf(x.lock) === atOf(l))) throw new Error(bad.get(atOf(l)));
+  // ONE LOCK WITHOUT A FORFEIT NO LONGER HOLDS BACK THE OTHERS (kanban #4322, audit #4138 n90-fixbypass-entry-1): every field of a winner's
+  // stake lock but its outpoint is public, so a stranger locked 1 sat at a new outpoint under them, handed it to one seat's POST /refused-lock,
+  // and its forfeit - never given - threw the whole redeem, the winner's own lock with it, until the stranger's chosen expiry. Each lock whose
+  // forfeit stands is redeemed; the others are said (`waiting`) and come back by the refund key at their expiry. None standing still throws.
+  const waiting = locks.filter((l) => !forfeits.some((x) => atOf(x.lock) === atOf(l))).map((l) => ({ outpoint: atOf(l), why: bad.get(atOf(l)) }));
+  if (!forfeits.length) throw new Error(waiting.length ? waiting[0].why : 'no lock the federation holds has a forfeit');
   // AND THE ORDER'S FEE LOCK (measured 2026-10-11 by the bots on the regtest Up/Down market: an order the book
   // never filled came back without its 1 % - 54,450 of 55,000 msat, 55,440 of 56,000 - because only stake locks were ever
   // looked up). The tab's own record of it (this order's saved lock, under its own key); the seats give its forfeit only
@@ -24573,7 +24578,7 @@ async function redeemStake({ round, roundId, invite, seed, curve, LockClient, st
       JSON.stringify(lockFieldsToJson(l.fields)), f.signature, toHex(player.secret)));
     redeems.push({ outpoint: l.outpoint, forfeitFrom: f.from, ...(l.fee ? { fee: true } : {}), ...said });
   }
-  return { client, redeems };
+  return { client, redeems, waiting };
 }
 
 /**
