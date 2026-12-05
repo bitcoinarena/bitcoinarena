@@ -335,7 +335,8 @@ test('the page joins a named round and still invents none', () => {
   // AND THE BROWSER'S OWN STORE (PAID-NIGHT-2155): the client log, the console's verbose switch and the one-paid-run
   // heartbeat - named once, in ARENA_BROWSER_STORE, holding no player and no money.
   // (The one-time blwp.* to arena.* movenames it once more before all of these: storage-move.test.js.)
-  const pageAfterMove = page.replace(/<script id="arena-storage-move">[\s\S]*?<\/script>/, '');
+  // (and the frame script of #4406, 7c6659865, puts the login page's store in place of the browser's under the same name: it reads no key)
+  const pageAfterMove = page.replace(/<script id="arena-storage-move">[\s\S]*?<\/script>/, '').replace(/<script id="arena-frame">[\s\S]*?<\/script>/, '');
   assert.equal((pageAfterMove.match(/localStorage/g) || []).length, 3, 'the page names localStorage outside vault(), the seed keeper and ARENA_BROWSER_STORE (every preference, cache and connection goes through that door)');
   // THE ONE DOOR, FROM THE FIRST PAINT ON: defined in the first-paint script, so even the splash's game-name lookup uses it
   assert.match(page, /window\.ARENA_BROWSER_STORE = function \(\) \{ try \{ return window\.localStorage; \}/, 'the browser\'s own store is not the one named helper');
