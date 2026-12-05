@@ -138,6 +138,9 @@ export function standingSeating({ signed = [], federationId, epoch, seated, thre
   const byBody = new Map();
   for (const s of signed) {
     if (!s || String(s.federationId).toLowerCase() !== String(federationId).toLowerCase() || s.epoch !== epoch || !allowed.has(String(s.guardian).toLowerCase())) continue;
+    // kanban #4320: only canonical hex seat keys and decimal peg-ins (fromHex reads '+a' as 0x0a; a re-spelled key is no seat)
+    if (!Array.isArray(s.seats) || !s.seats.every((x) => /^[0-9a-f]{64}$/i.test(String(x)))) continue;
+    if (s.pegIns && (typeof s.pegIns !== 'object' || !Object.entries(s.pegIns).every(([n, v]) => /^[0-9a-f]{64}$/i.test(n) && /^(0|[1-9]\d*)$/.test(String(v))))) continue;
     let good = false;
     try { good = tagsAccepted('gatewaySeating', { epoch: s.epoch }).some((t) => verify(fromHex(s.signature), gatewaySeatingHash(s, t), fromHex(s.guardian))); } catch { good = false; }
     if (!good) continue;
