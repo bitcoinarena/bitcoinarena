@@ -78,6 +78,10 @@ const posted = new Map();              // round hex -> Set of seats that hold it
 // 5 s, 7,834 refusals "404 this node holds no such round" in attestor A's log): asked again only after NO_ROUND_RETRY_MS, logged once
 const NO_ROUND_RETRY_MS = Number(arg('no-round-retry-ms', '300000'));
 const noRound = new Map();             // round hex -> Map seat -> ms it is asked again
+// ONE LINE PER SEAT'S REFUSAL OF A ROUND (kanban #4154, audit #4138 q90-longrun-attest-1): a seat answering every POST /outcome with a
+// 500 put a 'post refused' line in --log every 5 s tick for each of its rounds until the prune (~192 MiB a day from one seat); a refusal
+// is logged again only when the seat's answer (status and text) changes. round hex -> Map seat -> the answer last logged
+const refusedSaid = new Map();
 const sample = async () => {
   const r = await readSources(SOURCES);
   const atMs = BigInt(Date.now());
@@ -315,7 +319,7 @@ const KEEP_ROUND_MS = 2n * HOUR;
 const prune = (now) => {
   for (const [id, m] of roundMeta) {
     if (now < m.closeMs + KEEP_ROUND_MS) continue;
-    roundMeta.delete(id); words.delete(id); posted.delete(id); noRound.delete(id); closes.delete(id); closeTried.delete(id);
+    roundMeta.delete(id); words.delete(id); posted.delete(id); noRound.delete(id); closes.delete(id); closeTried.delete(id); refusedSaid.delete(id);
   }
 };
 const busy = new Set();                // round hex: being handled (one handleRound per round at a time)
@@ -402,7 +406,8 @@ const handleRound = async (r) => {
         if (!absent.has(seat)) log({ step: 'seat holds no such round', round: r.id, seat, again: `in ${NO_ROUND_RETRY_MS / 1000} s` });
         absent.set(seat, Date.now() + NO_ROUND_RETRY_MS); noRound.set(r.id, absent);
       } else {
-        log({ step: 'post refused', round: r.id, seat, status: x.status, why: text.slice(0, 200) });
+        const said = refusedSaid.get(r.id) || new Map(), answer = `${x.status} ${text.slice(0, 200)}`;
+        if (said.get(seat) !== answer) { said.set(seat, answer); refusedSaid.set(r.id, said); log({ step: 'post refused', round: r.id, seat, status: x.status, why: text.slice(0, 200) }); }
         // a seat that says the word is of another window: its contract is asked for again at once (never a reason to stop)
         if (/another window/.test(text) && !closes.has(r.id)) closeTried.delete(r.id);
       }
