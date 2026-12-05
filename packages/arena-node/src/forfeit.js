@@ -455,10 +455,11 @@ export class Forfeit {
 
   async #signableMessage(contract, lock, roundIdBytes) {
     if (namedClaims(contract)) return namedForfeitMessage({ contract, lock, roundId: roundIdBytes, pubkey: this.round.pubkey });
-    const held = this.dkg.signerNodeFor(contract.nodes);
+    const fields = lockFieldsFromJson(lock.fields);
+    // kanban #4450: the share of the key this lock names - an older key epoch's if the lock was made to it
+    const held = this.dkg.signerNodeFor(contract.nodes, fields && fields.claimPk instanceof Uint8Array ? { claimPk: fields.claimPk } : {});
     if (!held.ok) return refuse(`this signer node holds no share of the round's claim key: ${held.why}`);
     const claimPk = held.pool.groupPublicKey;
-    const fields = lockFieldsFromJson(lock.fields);
     if (toHex(fields.claimPk) !== toHex(claimPk)) return refuse('that lock names another claim key than this round\'s');
     if (!this.port) return refuse('this signer node reaches no federation, so it cannot rebuild the lock');
     // THE ROUND'S OWN FEDERATION'S PORT: every node serves every federation in its census
@@ -872,7 +873,7 @@ export class Forfeit {
     const shares = [mine.share, ...asked.map((x) => x.value.share)];
     const { signature } = aggregate340({ commitments, message: m.message, groupPublicKey: m.claimPk, shares, curve: this.curve });
     if (schnorr.verify(signature, m.message, m.claimPk.subarray(1))) return { ok: true, signature };
-    const held = this.dkg && this.dkg.publicSharesFor ? this.dkg.publicSharesFor(m.nodes) : null;
+    const held = this.dkg && this.dkg.publicSharesFor ? this.dkg.publicSharesFor(m.nodes, { claimPk: m.claimPk }) : null;   // kanban #4450: the key signed under
     const spoilt = spoiltShares({ signers: peers, shares: asked.map((x) => x.value.share), held, m, commitments, curve: this.curve });
     return { ...refuse('the combined forfeit does not verify under the round\'s claim key', 500), withheld: spoilt.map((s) => s.base) };
   }

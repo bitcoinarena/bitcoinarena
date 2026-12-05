@@ -659,6 +659,18 @@ export function openStore(path = ':memory:') {
       PRIMARY KEY (epoch_id, kind, k)
     );
 
+    -- A COMMITTEE'S CLAIM-KEY EPOCHS (kanban #4450, ruling #4450 comment 13470): epoch 0 is the committee's first key under its plain
+    -- epoch id and has no row; each later epoch this node opened or joined has one - its DKG epoch id, the committee's base id, its
+    -- number and the seating close its attempt clock counts from (D = it + 30 s; lowered only before D, to the earliest a member names).
+    CREATE TABLE IF NOT EXISTS claim_key_epochs (
+      epoch_id   BLOB PRIMARY KEY,
+      base_id    BLOB NOT NULL,
+      key_epoch  INTEGER NOT NULL,
+      seating_close_ms INTEGER NOT NULL,
+      opened_ms  INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS claim_key_epochs_base ON claim_key_epochs (base_id, key_epoch);
+
     -- Sparse, because a liquidation is rare, and keyed the same way so a
     -- repeat cannot double a strike.
     CREATE TABLE IF NOT EXISTS liquidations (
