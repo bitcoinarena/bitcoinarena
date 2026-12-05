@@ -560,6 +560,7 @@ const notPaid = (states) => states.length > 0 && states.every((x) => x === 'FAIL
 // their indexes
 const payerId = (p) => `${p.dir}|${p.rpcserver}`;
 const askedOf = (r) => Array.isArray(r.payerIds) ? r.payerIds.map((id) => PAYERS.find((p) => payerId(p) === id) || null) : (r.payers || []).map((i) => PAYERS[i]);
+const UNSURE_SAID = new Set();   // kanban #4099: an unsure row a payer leaves unanswered past a day is said once
 async function sweepPayments(nowMs = Date.now()) {
   const seen = readBook();
   const keep = new Set(), drop = new Set(), rebook = new Map(), forget = new Set();
@@ -582,7 +583,14 @@ async function sweepPayments(nowMs = Date.now()) {
   for (const u of seen.unsure || []) {
     const states = await Promise.all(askedOf(u).map((p) => paymentFinal(p, u.hash).catch(() => null)));
     if (states.includes('SUCCEEDED')) rebook.set(u.hash, u);
-    else if (notPaid(states) || (!states.includes('IN_FLIGHT') && nowMs - Number(u.removedMs || 0) > UNSURE_KEEP_MS)) forget.add(u.hash);
+    // NO ANSWER IS NOT AN ANSWER (kanban #4099): a payer down for a day (or one no longer listed) answers null, and after UNSURE_KEEP_MS the row
+    // was forgotten - the only block against a second welcome gone while the first could still settle. It is forgotten only once every payer
+    // asked answered with a status, none in flight; a null keeps it unsure (UNSURE_CAP bounds the list)
+    else if (notPaid(states) || (states.every((x) => x !== null && x !== 'IN_FLIGHT') && nowMs - Number(u.removedMs || 0) > UNSURE_KEEP_MS)) forget.add(u.hash);
+    else if (states.includes(null) && nowMs - Number(u.removedMs || 0) > UNSURE_KEEP_MS && !UNSURE_SAID.has(u.hash)) {
+      UNSURE_SAID.add(u.hash);
+      console.log(`${new Date().toISOString()} player ${u.kind} ${String(u.hash).slice(0, 16)}: unsure for over 24 h and a payer gives no answer - kept unsure (kanban #4099)`);
+    }
   }
   if (!keep.size && !drop.size && !rebook.size && !forget.size && !keepRefill.size && !dropRefill.size) return false;
   const book = readBook();
