@@ -50582,6 +50582,12 @@ async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, 
     // (FORFEIT). The reveal is now posted to every listed seat until each gave a final answer, as a certified one is (#3015, #3204)
     if (got.required === false) return { seats: await revealUntilFinal(), certified: null };
     if (got.certified) {
+      // AN UNSIGNED SET NEVER KEEPS THIS PAGE'S REVEAL BACK (kanban #4152, audit #4138 q90-page-h2h-3): with no committee to check a certificate
+      // (a free round: the page keeps none), one seat's made-up {required, entries: [the opponent]} counted as certified on a one-host list, the
+      // page posted no reveal and the honest player was signed FORFEIT. Without a checked certificate the move is posted to every seat, as for a
+      // round that needs none: each seat takes it or refuses it by its own lock set
+      if (!got.certified.entries.includes(String(entryIdHex)) && !(committee && committee.length && typeof verify === 'function'))
+        return { seats: await revealUntilFinal(), certified: null };
       if (!got.certified.entries.includes(String(entryIdHex))) return { seats: [], notCertified: true, why: 'your entry is not in the round\'s certified lock set: it is not played, its stake comes back' };
       // NOT DONE WHILE THE SEATS ASK AGAIN (kanban #3015, audit h2h r1-1, measured 2026-11-19: a seat one signature ahead served its certificate
       // to the page first; every honest seat answered the one post 409 "not certified yet - ask again shortly", only that seat held the move,
