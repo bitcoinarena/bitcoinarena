@@ -138,9 +138,37 @@ export const relayUpBudget = (total = RELAY_UP_BUDGET) => messageBudget({ total,
 const UP_MESSAGES = relayUpBudget();
 const relayDial = (url) => new WebSocket(url, { maxPayload: RELAY_UP_MESSAGE_MOST, handshakeTimeout: RELAY_OPEN_MS, agent: peerWsAgent(url) });   // kanban #3934
 const addTo = (m, k, n) => { const v = (m.get(k) || 0) + n; if (v > 0) m.set(k, v); else m.delete(k); };
+// RELAYS OPEN AT MOST HALF A HOST'S DIAL RATE (kanban #4225, audit #4138): every relay dials its census endpoint through the seat's one peer dialer,
+// whose ceiling per host:port (#4064: 8 a second, a burst of 32) the seat's own pulls share - a stranger's ~100 /guardian-api upgrades a second
+// spent it, and the seat's lock-set views, PRESENTs and receipt pulls to every seat behind a shared host were refused (EARENA_DIAL_LIMITED). A
+// relay is closed before it dials ("try again later", 1013) past RELAY_ADDRESS_OPENS a second from one address (a burst of 8: a page's
+// client opens one per guardian) or past RELAY_HOST_OPENS a second to one host (a burst of 24 of the dialer's 32): the seat keeps 2 a second
+// and a burst of 8 of every host for its own dials
+export const RELAY_ADDRESS_OPENS = { perSecond: 2, burst: 8 }, RELAY_HOST_OPENS = { perSecond: 6, burst: 24 };
+const bucketsOf = ({ perSecond, burst }, now) => {
+  const m = new Map();
+  const can = (k) => { const t = now(), b = m.get(k) || { tokens: burst, at: t }; b.tokens = Math.min(burst, b.tokens + ((t - b.at) / 1000) * perSecond); b.at = t;
+    m.delete(k); m.set(k, b); while (m.size > 4096) m.delete(m.keys().next().value); return b; };
+  return can;
+};
+export const relayOpenLimiter = ({ address: perAddress = RELAY_ADDRESS_OPENS, host: perHost = RELAY_HOST_OPENS, now = () => Date.now() } = {}) => {
+  const byAddress = bucketsOf(perAddress, now), byHost = bucketsOf(perHost, now);
+  return (root, address = '') => {
+    let host; try { host = new URL(String(root)).host; } catch { host = String(root); }
+    const a = byAddress(String(address || '').replace(/^::ffff:/, '')), h = byHost(host);
+    if (a.tokens < 1 || h.tokens < 1) return false;
+    a.tokens -= 1; h.tokens -= 1;
+    return true;
+  };
+};
+const RELAY_OPENS = relayOpenLimiter();
 export function carryApi(ws, root, { openWs = relayDial, keepAliveMs = P2P_KEEPALIVE_MS, path = '/guardian',
   openMs = RELAY_OPEN_MS, heldBytes = RELAY_HELD_BYTES, heldMessages = RELAY_HELD_MESSAGES, budget = SHARED_HELD, highWater = RELAY_HIGH_WATER,
-  bufferedBytes = RELAY_BUFFERED_BYTES, upMessages = UP_MESSAGES, address = ws && ws._socket ? ws._socket.remoteAddress : '' } = {}) {
+  bufferedBytes = RELAY_BUFFERED_BYTES, upMessages = UP_MESSAGES, address = ws && ws._socket ? ws._socket.remoteAddress : '', opens = RELAY_OPENS } = {}) {
+  if (typeof opens === 'function' && !opens(root, address)) {   // kanban #4225
+    try { ws.close(1013, 'too many relays to that host: try again later'); } catch { /* gone */ }
+    return { close: () => { try { ws.terminate(); } catch { /* gone */ } } };
+  }
   const up = openWs(`${root}${path}`);
   let held = [];
   let heldSize = 0, inMain = 0, inSpare = 0;
