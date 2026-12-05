@@ -29,7 +29,7 @@ import { DRAWN_SERVED_VERSION } from '../../arena-protocol/src/served-nodes.js';
 import { seatsOf, seatVoice } from './seat-identity.js';
 // the checked census's node keys (hex), the seat keys a host's URLs prove themselves against (kanban #3575, #3577)
 const censusKeyList = () => { const c = newestCheckedCensus(); return c ? c.entries.map((e) => toHex(e.pubkey)) : []; };
-import { PAID_PURCHASE_PREFIX, PAID_GIFT_PREFIX, paidRecordGet, paidRecordPut, paidRecordPutIf, paidRecordFind, paidRecordWallet, paidRecordDropIf, paidRecordMark, paidRecordKeys } from './paid-records.js';
+import { PAID_PURCHASE_PREFIX, PAID_GIFT_PREFIX, paidRecordGet, paidRecordPut, paidRecordPutIf, paidRecordFind, paidRecordWallet, paidRecordDropIf, paidRecordMark, paidRecordKeys, paidRecordTag, paidRecordSubmittedFor, paidUnsureWhy } from './paid-records.js';
 
 /**
  * THE TERMS A GAME VERSION SELLS ITS ITEMS ON: a version requiring protocol 11 the reserves' - nodes 40 %, the
@@ -205,7 +205,9 @@ export async function handToSeats({ seats, door, body, fetch, timeoutMs = 60000,
  * 50 - the nodes' half is paid whatever it is). Answers { ok, purchaseId, txid, priceSat, paidSat, devsPct, outputs, keptBy } or { ok: false, step, why }.
  */
 // `bondedKeys`: the node keys (hex) of a census this page checked (kanban #1896); left out, the newest census this page checked.
-export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federationId, player, seats, fetch, verify, nowMs = () => Date.now(), devsPct = null, reserveNeeded = 5, storage = null, bondedKeys = null, walletOf = null, wallets = null, drawnOf = null, curve = null }) {
+// `payAgain` (kanban #4110, spec #4441 (c)): the player's explicit second step after an answer with `unsure` - only that press drops an
+// earlier write-ahead whose payment the wallet cannot tell, and pays anew.
+export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federationId, player, seats, fetch, verify, nowMs = () => Date.now(), devsPct = null, reserveNeeded = 5, storage = null, bondedKeys = null, walletOf = null, wallets = null, drawnOf = null, curve = null, payAgain = false }) {
   const no = (step, why) => ({ ok: false, step, why });
   const item = itemOf(manifest, itemId);
   if (!item) return no('item', `"${manifest && manifest.gameName}" sells no item "${itemId}"`);
@@ -216,9 +218,19 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
   const found = paidRecordFind(storage, keptKey);
   const kept = found && found.rec;
   if (kept && kept.submitted) return finishPurchase({ rec: kept, keptKey: found.key, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, fetch, again: true });
-  if (kept) {   // written ahead, the page gone before the federation answered: whether it paid is the wallet history's to say, so said once
-    paidRecordDropIf(storage, keptKey, kept);   // kanban #3105: only this record, never one another tab wrote since
-    return no('payment', `an earlier payment of this item had no answer (the page closed while paying, ${new Date(Number(kept.boughtAtMs)).toISOString()}): look at the wallet history before buying again`);
+  if (kept) {   // written ahead, the page gone before the federation answered
+    // kanban #4110 (spec #4441): the wallet is asked for the payment tagged with this write-ahead - handed on: finished from it, nothing paid
+    // again; never handed on: dropped and paid anew; the wallet cannot say: no new payment until the player's explicit second step
+    const own = kept.federationId === federationId ? wallet : paidRecordWallet({ walletOf, wallets }, kept.federationId);
+    const look = await paidRecordSubmittedFor(own, kept);
+    if (look.state === 'submitted') {
+      kept.submitted = look.submitted;
+      let k = found.key;
+      try { k = paidRecordPutIf(storage, found.key, kept); } catch { /* finished below all the same */ }
+      return finishPurchase({ rec: kept, keptKey: k, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, fetch, again: true });
+    }
+    if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('item')} (started ${new Date(Number(kept.boughtAtMs)).toISOString()}; ${look.why})`), unsure: true };
+    paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
   }
   if (devsPct === null || devsPct === undefined) devsPct = terms.defaultShare;
   if (!terms.shares.includes(Number(devsPct))) return no('share', `a developers' share is one of ${terms.shares.join(', ')} %`);
@@ -251,13 +263,21 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
   const rec = { seats: [...(seats || [])], federationId, devsPct: Number(devsPct), servedFromMs: String(got.served.fromMs), servedToMs: String(got.served.toMs),
     servedRoot: got.served.root, drawn: !!(got.speaks37 && terms.reserves), reserveKey: reserveKey ? toHex(reserveKey) : null, reserveMsat: built.reserve ? String(built.reserve.msat) : null,
     outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark() };
+  rec.submitTag = paidRecordTag(keptKey, rec);   // kanban #4110: the lock client keeps it with the transaction (paySubmittedFor)
   // kanban #3117: read again right before the write-ahead (the reads above awaited the seats) - another tab that wrote this purchase
   // meanwhile is never written over; nothing is paid, the next press goes on with that one
   if (paidRecordGet(storage, keptKey)) return no('payment', 'nothing paid: another payment of this item was started meanwhile (another tab) - press Buy again to go on with it');
   try { paidRecordPut(storage, keptKey, rec); } catch (e) { return no('payment', `nothing paid: the purchase could not be written ahead (${e && e.message || e})`); }
   try {
-    rec.submitted = JSON.parse(await wallet.paySubmit(JSON.stringify(built.outputs.map((o) => ({ pk: toHex(o.pk), msat: String(o.msat), image })))));
-  } catch (e) { paidRecordDropIf(storage, keptKey, rec); return no('payment', String(e && e.message || e)); }
+    rec.submitted = JSON.parse(await wallet.paySubmit(JSON.stringify(built.outputs.map((o) => ({ pk: toHex(o.pk), msat: String(o.msat), image }))), rec.submitTag));
+  } catch (e) {
+    // kanban #4110 (spec #4441 point 3): a thrown paySubmit may still have handed the payment on - asked before anything is dropped
+    const why = String(e && e.message || e);
+    const look = await paidRecordSubmittedFor(wallet, rec);
+    if (look.state === 'not submitted') { paidRecordDropIf(storage, keptKey, rec); return no('payment', why); }
+    if (look.state !== 'submitted') return { ...no('payment', `${why}: ${paidUnsureWhy('item')}`), unsure: true };
+    rec.submitted = look.submitted;
+  }
   // kanban #3117: never over another tab's payment kept under the key since - beside it then, and finished under that key
   let ownKey = keptKey;
   try { ownKey = paidRecordPutIf(storage, keptKey, rec); } catch { /* the payment stands; the record is built and handed below */ }
