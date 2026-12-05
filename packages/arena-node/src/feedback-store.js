@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, createHash } from 'node:crypto';
 import { walletUrlRefusal, publicFetch, checkedFetch, internalAddress, guardedLookup } from './public-fetch.js';
 import { lnurlFor, urlOfLnurl } from '../../arena-protocol/src/bech32.js';
-import { eventId, eventRefusal } from './nostr-relay.js';
+import { eventId, eventRefusal, sigRefusal } from './nostr-relay.js';
 import { BIP39_ENGLISH } from '../../arena-client/src/bip39-wordlist.js';
 import { readJsonBounded } from './lnurl-read.js';
 import { seedRunSpans } from './seed-phrase.js';
@@ -314,13 +314,21 @@ export function openFeedbackStore(path = ':memory:') {
    */
   const seenAt = db.prepare('INSERT OR IGNORE INTO auth_seen (id, at_ms) VALUES (?, ?)');
   const seenTrim = db.prepare('DELETE FROM auth_seen WHERE at_ms < ?');
+  const sigRefused = new Map();   // kanban #4271: refused (id|sig) -> why, oldest dropped past 4096
   function authOf(e, { url, method = 'GET', body = '', nowMs = Date.now() } = {}) {
     const nowS = Math.floor(nowMs / 1000);
-    const refused = eventRefusal(e, { kinds: [HTTP_AUTH_KIND], nowS });
+    // THE SIGNATURE LAST, A REFUSED ONE REMEMBERED (kanban #4271, audit #4138 q92-outsider-nostr-1): eventRefusal ran its BIP-340 check before the
+    // age, address and method were looked at, so one stranger's frozen junk header (a year old, another URL) cost the faucet's one thread a full
+    // verify on every replay. The cheap fields come first now, and a refused (id, sig) is not verified again (as the relay's #3044/#3145)
+    const refused = eventRefusal(e, { kinds: [HTTP_AUTH_KIND], nowS, checkSig: false });
     if (refused) return { ok: false, why: refused.startsWith('blocked:') ? 'that is not a sign-in (NIP-98)' : refused };
     if (Math.abs(nowS - e.created_at) > AUTH_AGE_MOST_S) return { ok: false, why: 'that sign-in is older than a minute' };
     if (tag(e, 'u') !== url || tag(e, 'method').toUpperCase() !== String(method).toUpperCase()) return { ok: false, why: 'that sign-in names another address or method' };
     if (String(method).toUpperCase() === 'POST' && tag(e, 'payload').toLowerCase() !== createHash('sha256').update(String(body ?? '')).digest('hex')) return { ok: false, why: 'that sign-in is for another body' };
+    const pair = `${e.id}|${e.sig}`;
+    if (sigRefused.has(pair)) return { ok: false, why: sigRefused.get(pair) };
+    const bad = sigRefusal(e);
+    if (bad) { if (sigRefused.size >= 4096) sigRefused.delete(sigRefused.keys().next().value); sigRefused.set(pair, bad); return { ok: false, why: bad }; }
     seenTrim.run(nowMs - 3 * AUTH_AGE_MOST_S * 1000);
     if (seenAt.run(e.id, nowMs).changes === 0) return { ok: false, why: 'that sign-in was used already' };
     return { ok: true, pubkey: e.pubkey };
