@@ -958,10 +958,14 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
       let m; try { m = JSON.parse(String(raw)); } catch { return send(['NOTICE', 'invalid: not JSON']); }
       if (!Array.isArray(m)) return send(['NOTICE', 'invalid: not a message']);
       if (m[0] === 'EVENT') {
-        const e = m[1];
+        let e = m[1];
         if (JSON.stringify(e || null).length > MAX_EVENT_BYTES) return send(['OK', e && e.id, false, 'invalid: event too large']);
         const shape = eventRefusal(e, { kinds, checkSig: false });
         if (shape) return send(['OK', e && e.id, false, shape]);
+        // ONLY THE SIGNED FIELDS ARE KEPT (kanban #4346, audit #4138 n91-crypto-nostr-1): the whole object as sent was stored and served, so a stranger
+        // holding an author's signed event sent it first with unsigned extra fields (a 60 kB note, other relays) and that was the author's event here,
+        // counted against the author's share. The event is now the seven NIP-01 fields, whatever else came with it
+        e = { id: e.id, pubkey: e.pubkey, created_at: e.created_at, kind: e.kind, tags: e.tags, content: e.content, sig: e.sig };
         { // kanban #3044: the signature, inside the relay-wide budget; kanban #3145: a clean socket's reserves past it, a dirty socket closed
           const key = `${e.id}:${e.sig}`;
           const bad = (why) => {
