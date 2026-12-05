@@ -338,6 +338,9 @@ export async function checkAttestation({ attestationHex, market, roundIdHex, ver
   // A MARKET WHOSE ATTESTORS ARE DRAWN PER ROUND (kanban #630): checked against the round's 7 drawn node keys this page derived from the
   // census (client-committee.js attestors), BIP-340 - with none derived, it is shown unverified, never believed on a seat's word
   const draws = !!(market && market.attestDraw);
+  // A MARKET WITH NO ATTESTOR THRESHOLD (kanban #4196): zero signatures never stand
+  if (!draws && !(Number.isInteger(Number(market && market.threshold)) && Number(market.threshold) >= 1))
+    return { verified: false, why: 'this market names no attestor threshold: no attestation of it is believed' };
   if (draws && !(Array.isArray(drawn) && drawn.length === market.attestDraw.count && typeof verifySchnorr === 'function'))
     return { verified: false, unverifiable: true, why: 'this market draws its attestors per round, and this page has not derived this round\'s 7 yet: the outcome is shown unverified' };
   const digest = attestationBodyId(a);
@@ -391,6 +394,9 @@ export async function checkMarketOutcome({ outcome: o, market, roundIdHex, sourc
       return r.refund ? { verified: true, refund: true, value: r.value, why: r.why }
         : { verified: true, outcome: r.outcome, label: r.label, value: r.value, signers: r.signers, threshold: r.threshold, why: r.why };
     }
+    // A MARKET ON A GAME (kanban #4196) is settled only by its source round's result above: an outcome attestation one seat hands
+    // for it instead (no attestors, threshold 0) is never a verified result
+    if (market && market.gameSource) return { verified: false, why: 'a market on a game is settled by its source round\'s signed result, and the seats handed none' };
     if (o && o.attestation && market && market.scalar && isValueAttestationBytes(fromHex(String(o.attestation)))) {
       let a;
       try { a = decodeValueAttestation(fromHex(String(o.attestation))); } catch (e) { return { verified: false, why: `not a value attestation: ${e.message}` }; }
