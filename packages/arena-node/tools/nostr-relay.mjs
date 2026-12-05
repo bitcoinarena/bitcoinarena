@@ -19,12 +19,27 @@ export async function readStanding(seats = standingSeats, games = standingGames,
   // before; of those only one seat names (a round the others did not sit on, #3866), each seat adds at most STANDING_ALONE_MOST
   const STANDING_ALONE_MOST = 64;
   const named = new Map(), alone = new Map();   // round|player -> Set of seats naming it; seat -> players it alone names, in its order
+  // EACH PAGE READ UP TO A BOUND (kanban #4265, audit #4138 q92-seat-nostr-1): (await fetcher(url)).json() buffered a listed seat's whole body
+  // on the relay's thread (64 MB of one page measured; hundreds in 30 s possible). As the node's peer reads (PEER_LISTING_BYTES a page,
+  // SEASON_PEER_ANSWER_BYTES a seat): past 4 MB a page or 48 MB a seat the read stops and the seat is taken as not answered for the rest
+  const PAGE_MOST = 4 * 1048576, SEAT_MOST = 48 * 1048576;
+  const jsonUpTo = async (r, most) => {
+    if ((!r.body || typeof r.body.getReader !== 'function') && typeof r.text !== 'function') return { j: await r.json(), n: 0 };   // a fetcher handing parsed JSON only
+    if (!r.body || typeof r.body.getReader !== 'function') { const t = await r.text(); if (t.length > most) throw new Error('too big'); return { j: JSON.parse(t), n: t.length }; }
+    const reader = r.body.getReader(), parts = []; let n = 0;
+    for (;;) { const { done, value } = await reader.read(); if (done) break; n += value.byteLength;
+      if (n > most) { try { await reader.cancel(); } catch { /* gone */ } throw new Error('too big'); } parts.push(value); }
+    const all = new Uint8Array(n); let o = 0; for (const x of parts) { all.set(x, o); o += x.byteLength; }
+    return { j: JSON.parse(new TextDecoder().decode(all)), n };
+  };
   for (const game of games) {
     for (const base of seats) {
       try {
-        let after = '';
+        let after = '', seatLeft = SEAT_MOST;
         for (let page = 0; page < 200; page++) {
-          const j = await (await fetcher(`${base}/season-rounds?game=${encodeURIComponent(game)}&days=90&page=1${after ? `&after=${after}` : ''}`, { signal: AbortSignal.timeout(30000) })).json();
+          const r = await fetcher(`${base}/season-rounds?game=${encodeURIComponent(game)}&days=90&page=1${after ? `&after=${after}` : ''}`, { signal: AbortSignal.timeout(30000) });
+          const { j, n } = await jsonUpTo(r, Math.min(PAGE_MOST, seatLeft));
+          seatLeft -= n;
           // A PAID, SETTLED ENTRY ONLY (kanban #3034, audit nostr r3-2): a free round's entry reads payoutMsat '0' and an ENTRY_VOID or no-quorum
           // one a result too, so fresh identities joining free rounds got standing (unevictable keys) without staking anything. An entry counts
           // when its round is not void, it staked (stakeMsat > 0), its amount is settled and its outcome is a played one
