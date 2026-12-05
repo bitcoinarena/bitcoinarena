@@ -1272,12 +1272,19 @@ export class Round {
       const c = decodeRoundContract(new Uint8Array(round.contract));
       // kanban #3868: a signature that stood once stands again - a copy with one byte changed re-runs only the checks it changed
       const stood = this.priceSigsStood;
+      // kanban #4329 (audit #4138 n90-fixbypass-attest-1, bypass of #3868): the memo keeps only signatures that stood, so junk signatures packed beside
+      // good ones (kind 0/1, up to n tries per key) were verified again on every one-byte copy - 212 ms a 59 kB frame against 1.3 ms. A batch is the
+      // player's own: after its first signature that does not verify, no further one is checked (a signature that stood before still stands), as
+      // protocol 5's readingsStand stops at the first bad one.
+      let failedOnce = false;
       const verify = (sig, msg, key) => {
         let k;
         try { k = `${toHex(key)}|${toHex(msg)}|${toHex(sig)}`; } catch { return false; }
         if (stood.has(k)) return true;
+        if (failedOnce) return false;
         let ok = false;
         try { ok = schnorr.verify(sig, msg, key); } catch { ok = false; }
+        if (!ok) failedOnce = true;
         if (ok) { stood.add(k); if (stood.size > PRICE_MEMO_SIGS) stood.delete(stood.values().next().value); }
         return ok;
       };
