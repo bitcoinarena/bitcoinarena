@@ -96,7 +96,7 @@ export async function lockRound({ minScore = 1, stakeMsat = STAKE, port = lockPo
   // A CHAIN THAT BONDS THE ROUND'S TWO SIGNER NODES (RULED 2026-09-25: a paying round opens only on a node that reads the
   // chain). Both signer nodes are running daemons, so the round's claim key is their own live DKG, as before.
   const slot = bondedChainSlot(port);
-  const mk = () => serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts, stakeLocks: slot.port, poolCurve: curve, finality: { everyMs: 100 },
+  const mk = () => serve(openStore(':memory:'), { plugins: HOSTED, port: 0, seatedGatewaysGiven: slot.port.seatedGateways ? () => slot.port.seatedGateways() : null, ...opts, stakeLocks: slot.port, poolCurve: curve, finality: { everyMs: 100 },
     chainFor: slot.chainFor, randomnessFor: slot.randomnessFor, lnurlFetch: address.fetchLike, ...serveOpts });
   // THE CHAIN §13A'S WINDOWS ARE READ FROM (RULED 2026-09-24): one block clock both signer nodes read.
   const nodes = [];
