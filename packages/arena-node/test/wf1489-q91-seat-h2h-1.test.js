@@ -155,3 +155,25 @@ test('one seat\'s ONE view {A,B,C} to every seat at the close, then no set signa
   assert.ok(r.certifiedC >= 5 && r.facts.every((f) => f.signed === 3), JSON.stringify(r.facts));
   assert.ok(r.played >= 5, `one seat's single view plus its withheld signature split the honest seats' sets: no certificate, the honest pair's paid round is VOID: ${JSON.stringify(r.facts)}`);
 });
+
+// RULING #4431 (comment 13126, option d): the views are the time evidence; every view is relayed at once (take -> push, #3727) and an entry one
+// view could tip waits LOCK_SET_VIEW_HOLD_MS after the last new view (capped at close + LOCK_SET_VIEW_HOLD_UNTIL_MS), so every honest seat counts
+// the same views
+test('ruling #4431: M\'s lone view sent to seats 0-3 only is relayed to 4-5 - every honest seat includes C, certified', async () => {
+  const r = await play([{ at: CLOSE + 10, withC: true, to: [0, 1, 2, 3] }], { version: 40, verify: () => true });
+  console.log('  v40 M VIEW TO 0-3 AT CLOSE:', JSON.stringify(r.facts));
+  assert.ok(r.certifiedC >= 5 && r.facts.every((f) => f.signed === 3), JSON.stringify(r.facts));
+});
+
+test('ruling #4431 (4): M\'s lone view sent late (close + 1.9 s) to seats 0-3 only - every seat decided on the same views, the same set everywhere', async () => {
+  const r = await play([{ at: CLOSE + 1900, withC: true, to: [0, 1, 2, 3] }], { version: 40, verify: () => true });
+  console.log('  v40 M LATE VIEW TO 0-3:', JSON.stringify(r.facts));
+  assert.ok(r.played >= 5, `the late lone view split the honest seats: ${JSON.stringify(r.facts)}`);
+  assert.ok(r.facts.every((f) => f.signed === r.facts[0].signed), JSON.stringify(r.facts));
+});
+
+test('ruling #4431: C named by only 4 views (M silent) - out everywhere, no federation check asked', async () => {
+  const r = await play([], { version: 40, verify: () => true });
+  assert.ok(r.played >= 5 && r.certifiedC === 0, JSON.stringify(r.facts));
+  assert.equal(r.asked.length, 0, JSON.stringify(r.asked));
+});

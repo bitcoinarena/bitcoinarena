@@ -380,6 +380,7 @@ import { readTranscript } from './transcript-read.js';
 import { SIGNED_RERUN_BYTES, rerunResultId, decodeRerunResult, splitSignedRerun, encodeRerunResult, joinSignedRerun } from '../../arena-protocol/src/rerun.js';
 import { decodeFinalSig, splitSignedFinalSig, finalSigFault, SIGNED_FINAL_SIG_BYTES } from '../../arena-protocol/src/final-sig.js';
 import { verifyStakeLock, verifyFeeLock, lockFieldsFromJson, roundMintsFees, federationTakesNoBaseFee } from './stake-lock-signer-node.js';
+import { lockSetEntryCheck } from './lock-set-entry-check.js';
 import { refundKeyOf, lockFieldsToJson, lockMatchesEntry } from '../../arena-protocol/src/stake-lock.js';
 import { encodeClaimKeyAttestation, claimKeyAttestationId } from '../../arena-protocol/src/claim-key.js';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
@@ -5488,7 +5489,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const lockSetView = (rid, c) => (lockSetViewsAllSeen(c) ? round.entriesOf(rid).filter(({ entryId }) => !noMember(entryId)) : round.seatedEntriesOf(rid, c.stakeMsat, { played: true }))
     .filter(({ entryId }) => { const seen = round.stakeSeen(entryId); return !!seen && BigInt(Math.floor(Number(seen.seenMs))) < c.entryCloseMs; })
     .map(({ entryId }) => toHex(entryId)).slice(0, LOCK_SET_MAX_ENTRIES);
-  const lockSets = new LockSetBook({ round, peersOf: (rid) => verifier.peersOf(rid), roundOf: lockSetRound, viewOf: lockSetView, log: (l) => console.log(l) });
+  // version 40 (kanban #4201, rulings #4428 / #4431 (d)): an entry a threshold of views names, not in this seat's own view - existence and fields at its federation
+  const lockSetVerifyEntry = lockSetEntryCheck({ round, peersOf: (rid) => verifier.peersOf(rid), portOf: (fid) => portOfFederation(fid) });
+  const lockSets = new LockSetBook({ round, peersOf: (rid) => verifier.peersOf(rid), roundOf: lockSetRound, viewOf: lockSetView, verifyEntry: lockSetVerifyEntry, log: (l) => console.log(l) });
   verifier.lockSets = lockSets;
   verifier.lockSetRound = lockSetRound;
   // DRIVEN FROM THE CLOSE: every open round of protocol 28 between its close and the close + the window, each 100 ms (step is cheap when idle)
