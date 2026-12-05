@@ -1117,7 +1117,14 @@ export default {
     if (url.pathname === '/api/mark' && request.method === 'POST') return mark(env, request);
     if (url.pathname === '/api/mark-ip' && request.method === 'OPTIONS') return new Response(null, { headers: { 'access-control-allow-origin': arenaOrigin(request) && request.headers.get('origin') ? request.headers.get('origin') : 'https://testnet.bitcoinarena.io', vary: 'origin', 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type' } });
     if (url.pathname === '/api/mark-ip' && request.method === 'POST') return markByIp(env, request);
-    if (url.pathname === '/api/admin-ip') return json({ ok: true, admin: await adminIp(env, request) });
+    // ONLY TO THE ARENA'S OWN PAGES (kanban #4341, audit #4138 n90-privacy-faucet-1): with ACAO * any page could read whether its visitor is the
+    // Arena's admin (and learn his address is flagged). A foreign Origin is answered admin:false and no CORS header; an Arena origin is named
+    if (url.pathname === '/api/admin-ip') {
+      const origin = request.headers.get('origin');
+      if (!arenaOrigin(request)) return new Response(JSON.stringify({ ok: true, admin: false }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'origin' } });
+      return new Response(JSON.stringify({ ok: true, admin: await adminIp(env, request) }), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'origin',
+        ...(origin ? { 'access-control-allow-origin': origin } : {}) } });
+    }
     if (url.pathname === '/api/health') {
       const kept = await env.EXPLORER.get('health');
       return kept ? new Response(kept, { headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=20' } })
