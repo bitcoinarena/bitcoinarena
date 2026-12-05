@@ -268,7 +268,9 @@ export function openBountySeason(path = ':memory:', { lastSeason = null, startMs
     // account replaced the reporter's own code-proven member link (the community bonus lost at payout). A code already used on one platform
     // may still link another platform the key has no code-proven account on, but never moves an existing one; a fresh code still does
     const had = db.prepare('SELECT user_id, proof FROM links WHERE pubkey = ? AND platform = ?').get(c.pubkey, platform);
-    if (had && had.proof === 'code' && had.user_id !== String(userId) && db.prepare('SELECT 1 AS x FROM link_code_uses WHERE code = ?').get(code)) {
+    // kanban #4344 (audit #4138 n91-fixbypass-faucet-2): and not one proven by name either (#3722 counts a name link like a code) - any link the key
+    // holds on the platform; only a fresh code moves it
+    if (had && had.user_id !== String(userId) && db.prepare('SELECT 1 AS x FROM link_code_uses WHERE code = ?').get(code)) {
       return { ok: false, why: 'that code was used already: make a new one in My feedback' };
     }
     // a code proves the account: a key that only typed its name in the form (kanban #2641) gives it up
