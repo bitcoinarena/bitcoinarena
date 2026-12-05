@@ -210,15 +210,22 @@ function supervisorOf() {
     const { port1, port2 } = new MessageChannel();
     port1.unref();
     worker.postMessage({ type: 'report', port: port2 }, [port2]);
-    supervisor = { worker, deaths: port1, said: new Map(), next: 1 };
+    supervisor = { worker, deaths: port1, said: new Map(), live: new Set(), next: 1 };
   }
   return supervisor;
 }
 /** Why a core's thread exited, as its supervisor reported it (a heap death says ERR_WORKER_OUT_OF_MEMORY). */
 function deathOf(sup, id) {
-  for (let m = receiveMessageOnPort(sup.deaths); m; m = receiveMessageOnPort(sup.deaths)) sup.said.set(m.message.id, m.message);
+  drainDeaths(sup);
   const d = sup.said.get(id); sup.said.delete(id);
   return d || null;
+}
+// ONLY THE REPORTS OF THREADS NOT YET ENDED ARE KEPT (kanban #4155, audit #4138 q90-longrun-hosting-1): the supervisor reports every
+// exit, and every signed call ends its thread, but only deathOf read the port - the reports piled up in its queue and, after the first
+// death, in sup.said for the life of the seat (one per core call ever made). The port is read at each end too, and a report of a
+// thread already ended is dropped.
+function drainDeaths(sup) {
+  for (let m = receiveMessageOnPort(sup.deaths); m; m = receiveMessageOnPort(sup.deaths)) if (sup.live.has(m.message.id)) sup.said.set(m.message.id, m.message);
 }
 
 /** ONE CORE THREAD (core-host.js), started by this thread's supervisor and loaded: { call(op, input, within) answering the
@@ -281,6 +288,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
   const leftOf = (ms) => (Number.isFinite(by()) ? Math.max(1, Math.min(ms, by() - Date.now())) : ms);
   const sup = supervisorOf();
   const id = sup.next++;
+  sup.live.add(id);
   const ctrl = new Int32Array(new SharedArrayBuffer(8 * 4));
   Atomics.store(ctrl, C.FROM_MB, -1);   // kanban #1813: the core thread writes its own figure when its load or a call begins
   const { port1, port2 } = new MessageChannel();
@@ -309,6 +317,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
     if (!gone()) lingering.add({ ctrl, name: lingerAs || name });
     lastEnd = { exitMs: Date.now() - t0, exited: gone(), rssMb: rssMb(), highMb: Atomics.load(ctrl, C.HIGH_MB) };
     Atomics.store(ctrl, C.CALL, 0);
+    sup.live.delete(id); sup.said.delete(id); drainDeaths(sup);
   }
   /** Wait for the core thread's next answer, or its end: the deadline, its supervisor's backstop, its exit. */
   function* waitG(ms, what) {
