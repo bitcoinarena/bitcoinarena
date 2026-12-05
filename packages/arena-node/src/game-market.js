@@ -27,6 +27,7 @@
 // round only as a series this seat holds derives it); a fetched result only by the signatures of the committee drawn here.
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { isGameMarket, isScalar, marketOfRound, GAME_MARKET_REFUND } from '../../arena-protocol/src/manifest.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // kanban #4182
 import { gameMarketResolution, gameMarketVoided, gameMarketFitsSource } from '../../arena-protocol/src/game-market.js';
 import { marketCutOf } from '../../arena-protocol/src/attested.js';   // kanban #4114
 import { decodeAttestation, marketTimes, roundTermsOf, pariMutuelTable, marketTransition, marketTerminal, MARKET_STATE } from '../../arena-protocol/src/attested.js';
@@ -144,7 +145,9 @@ export function marketStateOf(round, roundIdBytes, { contract, manifest, nowMs }
     const voids = (round.gameOutcomes ? round.gameOutcomes(roundIdBytes) : []).filter((g) => g.outcome === GAME_MARKET_REFUND).map((g) => ({ receivedMs: g.receivedMs, why: g.why }));
     // from protocol 33 an attestor that signed two values of a scalar round counts toward neither (kanban #3260, attested.js withoutEquivocators)
     let next = marketTransition(prev, held, { deadlineMs: marketDeadlineOf(manifest, contract), windowMs: contract.objectionWindowMs, nowMs, voids,
-      protocolVersion: contract.protocolVersion, attestThreshold: isScalar(manifest) ? manifest.attestThreshold : null,
+      protocolVersion: contract.protocolVersion,
+      // version 40 (RULED #4423, kanban #4182): an index market's fixed attestors too
+      attestThreshold: isScalar(manifest) || (Number(contract.protocolVersion) >= TWO_ZERO_VERSION && Number.isInteger(Number(manifest.attestThreshold))) ? manifest.attestThreshold : null,
       cutMs: marketCutOf(contract, roundTermsOf(manifest, contract)) });   // kanban #4114: from 40 one window end for every seat
     // THE MIGRATION'S ONE CASE: no persisted state yet, a settlement that went in, and the evidence read now naming no FINAL
     // (a pre-#1151 store whose settlement took a late attestation): FINAL on the first outcome it held, as the old reading paid it
