@@ -289,3 +289,38 @@ test('#1371 a lost bumpfee answer, and a wallet still loading after a crash: the
   assert.deepEqual(crash.whileLoading, { bump: 'ASKED', txidIsRaise: false }, 'a loading wallet says nothing: the raise stays asked');
   assert.deepEqual(crash.after, { postedAgain: 0, bumpedAgain: 0, txidIsRaise: true, bump: 'DONE', verdict: 'pending' });
 });
+
+// KANBAN #4419 (2026-12-04 04:36Z): bitcoin-cli bumpfee on the duty wallet replaced seat 5's 12-05 publications (8970ce89 -> fb590514, the same
+// series outputs). The posting kept the old txid - never in a block: its lines were never posted to the seats, its verdict read "conflicted:
+// dead", and no seat took the day. Now the wallet's replacement is taken when it carries every series of the posting, and the lines are posted.
+test('#4419 a publication replaced outside the duty (wallet bumpfee) is followed: the confirmed replacement is the posting, its lines are posted', async () => {
+  const run = async (carries) => {
+    const dir = mkdtempSync(join(tmpdir(), 'duty4419-'));
+    const pub = txOf([dutyMarkerOutput(DAY, 'nextblock-day'), seriesPublicationOutput(fromHex('ab'.repeat(32)))]);
+    const raised = txOf([dutyMarkerOutput(DAY, 'nextblock-day'), seriesPublicationOutput(carries ? fromHex('ab'.repeat(32)) : sid(0x77))]);
+    const nowMs = T0 + 10 * H;
+    const w = world({ local: [ORDER[0]], nowMs, dir, inBlocks: [{ atMs: T0 + 5 * H, raw: raised.raw }],
+      wallet: { [pub.txid]: { confirmations: -1, replaced_by_txid: raised.txid }, [raised.txid]: 30 }, hexes: { [pub.txid]: pub.hex, [raised.txid]: raised.hex },
+      lines: { ['ab'.repeat(32)]: toHex(ORDER[0]) } });
+    keptPosting(dir, { slot: DAY, txid: pub.txid, posted: null, committeeMs: dayStartMs(DAY + 1) - 12 * H, firstStartMs: dayStartMs(DAY + 1),
+      announcedTxid: pub.txid, announcedTo: ['http://s1'], verdict: { state: 'dead', stage: 'publication', why: 'a transaction in a block spends what the publication spends: it is never mined' } });
+    const postedLines = [], announced = [];
+    w.opts.postSeries = async (line) => { postedLines.push(line); return { took: 1, of: 1, refused: [] }; };
+    w.opts.announce = async (a) => { announced.push(a); return { took: 1, of: 1 }; };
+    await createDayDuty(w.opts).look();
+    const k = JSON.parse(readFileSync(join(dir, `nextblock-day-${DAY}.json`), 'utf8'));
+    return { txidIsReplacement: k.txid === raised.txid, replaced: (k.replaced || []).includes(pub.txid), linesPosted: postedLines.length,
+      reannounced: announced.length, verdict: k.verdict && k.verdict.state, publishedAgain: w.did.published.length };
+  };
+  const carries = await run(true), foreign = await run(false);
+  console.log('  MEASURED #4419:', JSON.stringify({ carries, foreign }));
+  assert.equal(carries.txidIsReplacement, true, 'the posting still names the replaced txid');
+  assert.equal(carries.replaced, true);
+  assert.equal(carries.linesPosted, 1, 'the series lines of the confirmed replacement were not posted to the seats');
+  assert.ok(carries.reannounced >= 1, 'the seats were not told the replacement');
+  assert.notEqual(carries.verdict, 'dead');
+  assert.equal(carries.publishedAgain, 0);
+  // a "replacement" that does not carry the posting's series is not taken
+  assert.equal(foreign.txidIsReplacement, false);
+  assert.equal(foreign.linesPosted, 0);
+});

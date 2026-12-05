@@ -489,6 +489,37 @@ export function createDayDuty(o) {
     else bumpStep(k, BUMP.NONE, { atMs: now() });
     keep(k);
   };
+  /**
+   * A FEE RAISE MADE OUTSIDE THIS DUTY (kanban #4419, 12-04 04:36Z: bitcoin-cli bumpfee on the duty wallet replaced seat 5's publications of the
+   * 12-05 day; the posting kept the old txid, which is never in a block - its lines were never posted, its verdict read "conflicted: dead", and no
+   * seat took the day). A publication in no block that the wallet says was replaced (replaced_by_txid, followed to the last one) is that
+   * replacement's now - only when the replacement carries every series of the posting. Its verdict is judged again.
+   */
+  const followReplacement = async (k, idx) => {
+    if (!k.txid || idx.at.has(k.txid) || bumpOf(k) === BUMP.ASKED || !Array.isArray(k.series) || !k.series.length) return;
+    const was = [];
+    let to = k.txid;
+    for (let i = 0; i < 8; i++) {
+      let t; try { t = await walletRpc('gettransaction', [to]); } catch { return; }
+      const by = t && t.replaced_by_txid ? String(t.replaced_by_txid).toLowerCase() : null;
+      if (!by || !/^[0-9a-f]{64}$/.test(by) || by === k.txid || was.includes(by)) break;
+      was.push(to); to = by;
+    }
+    if (!was.length) return;
+    const raw = await hexOf(to);
+    let carried = [];
+    try { carried = raw ? postedSeriesOf(fromHex(raw.hex)) : []; } catch { carried = []; }
+    if (!k.series.every((s) => carried.includes(String(s).toLowerCase()))) {
+      say({ dutyDay: 'replacement not taken', item, slot: k.slot, txid: k.txid.slice(0, 16), to: to.slice(0, 16), why: raw ? 'it does not carry every series of the posting' : 'its bytes are neither in the wallet nor in the mempool' });
+      return;
+    }
+    k.replaced = [...(k.replaced || []), ...was];
+    k.txid = to;
+    k.bumped = true; k.bump = { state: BUMP.DONE, atMs: now() };
+    delete k.verdict;
+    keep(k);
+    say({ dutyDay: 'replacement taken', item, slot: k.slot, from: was[0].slice(0, 16), to: to.slice(0, 16), why: 'the wallet replaced the publication (a fee raise made outside the duty)' });
+  };
   /** One kept posting judged (postingVerdict), its fee raised once if it is still unconfirmed close to its committee time. */
   const judge = async (k, view, idx, mtpMs) => {
     const day = targetDay(k.slot), nowMs = now();
@@ -711,7 +742,7 @@ export function createDayDuty(o) {
       const view = await chain.view();
       const idx = chainIndex(view);
       // every fee raise a crash left half done is settled first: "posted" and the verdicts read the posting's real txid (kanban #1168)
-      for (const s of [daySlotOf(now()) - 1, daySlotOf(now())]) for (const k of keptOf(s)) { try { await settleBump(k); } catch (e) { fail(`fee raise of ${k.txid}: ${e.message}`); } }
+      for (const s of [daySlotOf(now()) - 1, daySlotOf(now())]) for (const k of keptOf(s)) { try { await settleBump(k); await followReplacement(k, idx); } catch (e) { fail(`fee raise of ${k.txid}: ${e.message}`); } }
       await postKept(idx);
       const mempool = await mempoolMarkers();
       const nowMs = now(), slot = daySlotOf(nowMs);
