@@ -9086,14 +9086,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const matchKey = (m) => { const by = m.players && typeof m.players === 'object' ? m.players : {}; return JSON.stringify([m.identities, m.score, m.played, m.previousRound || null, Object.keys(by).sort().map((x) => [x, by[x]])]); };
           const answerKey = (j) => JSON.stringify([(j.players || []).map((p) => [p.entry, p.outcome ?? null, p.score ?? null, Number(p.signedBy) > 0]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
             j.match && typeof j.match === 'object' ? [matchKey(j.match), Array.isArray(j.match.names) ? j.match.names : []] : null]);
+          // AN ADDRESS THAT ANSWERED BUT NOT A ROUND RESULT DISSENTS (kanban #4347, audit #4138 n91-fixbypass-h2h-1, gap of #3829): on a one-host list (the
+          // live seats share one tunnel) a stranger's lockless entry made every honest answer three players - dropped (#2241) like silence - and one
+          // colluding seat's forged signed verdict was the host's only answer, so the round's result. A 200 that validAnswer refuses is now a vote
+          // of its own (INVALID) inside its host: it outvotes a lone forged answer, and a host whose addresses settle on it gives no vote.
+          const INVALID = Object.freeze({ invalid: true, players: Object.freeze([]) });
+          const answeredAs = (raw) => validAnswer(raw) || INVALID;
           // one vote per host: undefined while one of its addresses is still out, null when its addresses do not settle on one answer
           const hostVote = (answers, hk) => {
             const mine = listed.map((_, i) => i).filter((i) => hostOfSeat[i] === hk);
             if (mine.some((i) => answers[i] === undefined)) return undefined;
             const by = new Map();
-            for (const i of mine) { const j = answers[i]; if (!j) continue; const k = answerKey(j); const v = by.get(k) || { j, n: 0 }; v.n += 1; by.set(k, v); }
+            for (const i of mine) { const j = answers[i]; if (!j) continue; const k = j === INVALID ? 'invalid' : answerKey(j); const v = by.get(k) || { j, n: 0 }; v.n += 1; by.set(k, v); }
             const c = [...by.values()].sort((x, y) => y.n - x.n);
-            return c.length && !(c.length > 1 && c[1].n === c[0].n) ? c[0].j : null;
+            return c.length && !(c.length > 1 && c[1].n === c[0].n) && c[0].j !== INVALID ? c[0].j : null;
           };
           const tally = (answers) => {
             const votes = hosts.map((hk) => hostVote(answers, hk)), out = votes.filter((v) => v === undefined).length;
@@ -9148,7 +9154,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               try {
                 const r = await fetch(String(n).replace(/\/+$/, '') + '/api/round-result?round=' + id, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
                 // kanban #4158 (audit #4138 q90-page-h2h-2): read up to 1 MiB - one seat streaming 32 MiB was buffered whole every second
-                return r.ok ? validAnswer(await (async (res, max) => { const rd = res.body && res.body.getReader ? res.body.getReader() : null; if (!rd) return res.json(); const parts = []; let n = 0; for (;;) { const { done, value } = await rd.read(); if (done) break; n += value.length; if (n > max) { try { await rd.cancel(); } catch { /* gone */ } throw new Error('answer too long'); } parts.push(value); } const all = new Uint8Array(n); let o = 0; for (const x of parts) { all.set(x, o); o += x.length; } return JSON.parse(new TextDecoder().decode(all)); })(r, 1048576)) : null;
+                return r.ok ? answeredAs(await (async (res, max) => { const rd = res.body && res.body.getReader ? res.body.getReader() : null; if (!rd) return res.json(); const parts = []; let n = 0; for (;;) { const { done, value } = await rd.read(); if (done) break; n += value.length; if (n > max) { try { await rd.cancel(); } catch { /* gone */ } throw new Error('answer too long'); } parts.push(value); } const all = new Uint8Array(n); let o = 0; for (const x of parts) { all.set(x, o); o += x.length; } return JSON.parse(new TextDecoder().decode(all)); })(r, 1048576)) : null;
               } catch { return null; }
             })();
             const rec = { pending, j: null, at: 0, until: 0, misses: was ? was.misses : 0 };
