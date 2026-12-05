@@ -1435,8 +1435,8 @@ Storage is localStorage (`roundAsk` index.html 4351-4354, `vault()` 2756). A not
 Persisted: the hidden move and salt in sessionStorage. The rest is memory.
 
 #### SM-P4 Round link at load (address bar)
-The boot (9609-9611): `showTheLobbyIfOneWasNamed()` is false for any address with `round=`. `lobbyQuery` returns null when a round is named (lobby.js 90), and `dailySearch` returns null for any query (index.html dailySearch). Then `joinOrBackToTheLobby` (9206):
-- `play=1` and the start more than 5 s ahead: heldRoundLink joins from the lobby with `{ link: true }` (9192), no press.
+The boot (9609-9611): `showTheLobbyIfOneWasNamed()` is false for any address with `round=`. `lobbyQuery` returns null when a round is named (lobby.js 90), and `dailySearch` returns null for any query (index.html dailySearch). Then `joinOrBackToTheLobby` (9206). First (kanban #4235): a round link this tab did not write itself (no `arena.ownRoundLink` mark in its session) asks the player to confirm the join; Cancel drops `round`/`play` and opens the lobby. Then:
+- `play=1` and the start more than 5 s ahead: heldRoundLink joins from the lobby with `{ link: true }` (9192), no further press.
 - Otherwise: `joinTheRoundIfOneWasNamed` (3278). It reads the round from the link's own `node=` list (join.js 97-140, 838) and goes straight to the stake (3443 `pays`; 3676 `use === 'new'` makes a new lock).
 
 The only prompts on that path:
