@@ -1056,6 +1056,22 @@ const rowOut = (x) => ({ id: x.id, kind: x.kind || 'order', round: x.round, app:
   result: x.rstate ? { state: x.rstate, netMsat: x.rnet === null ? null : String(x.rnet), payoutMsat: x.rpaid === null ? null : String(x.rpaid) } : null });
 
 /** One page of the list, newest first: { txs, older, newer, total, facets } - older/newer the cursors of the pages beside it, or null. */
+// TWO FILTERS, THE NARROWER ONE'S INDEX (kanban #4324, audit #4138 n90-fixbypass-faucet-1, bypass of #2758/#2985): SQLite uses one index per query, so
+// ?kind=order&app=<fresh> (or ?fed=<live>&app=<fresh>) read every order through txs_kind_stored (txs_fed_stored) to find no match, per request, with no
+// budget. With two or more of app / kind / fed the page query reads through the index of the one the kept facets count fewest rows for (a value
+// they do not know: none), the app's when no facets are kept
+async function pageIndexFor(env, q) {
+  const app = String(q.get('app') || ''), kind = String(q.get('kind') || ''), fed = String(q.get('fed') || '').toLowerCase();
+  const eq = [];
+  if (app && app !== '-') eq.push({ index: 'txs_app_stored', list: 'apps', key: 'app', v: app.slice(0, 80) });
+  if (kind) eq.push({ index: 'txs_kind_stored', list: 'kinds', key: 'kind', v: kind.slice(0, 20) });
+  if (hex64.test(fed)) eq.push({ index: 'txs_fed_stored', list: 'feds', key: 'federation', v: fed });
+  if (eq.length < 2) return null;
+  let f = null; try { f = await facets(env); } catch { f = null; }
+  if (!f || typeof f !== 'object') return (eq.find((e) => e.key === 'app') || eq[0]).index;
+  const n = (e) => { const x = Array.isArray(f[e.list]) ? f[e.list].find((r) => r && r[e.key] === e.v) : null; return x ? Number(x.n) || 0 : 0; };
+  return eq.reduce((a, b) => (n(b) < n(a) ? b : a)).index;
+}
 async function recent(env, q = new URLSearchParams()) {
   const limit = Math.min(PAGE_MAX, Math.max(1, Number(q.get('limit')) || PAGE));
   // (kanban #2758) a part of an id is searched anywhere only inside the minute's budget of kept totals
@@ -1065,7 +1081,8 @@ async function recent(env, q = new URLSearchParams()) {
   const before = cursorIn(q.get('before')), after = before ? null : cursorIn(q.get('after'));
   const at = before || after;
   const w = at ? [...where, after ? '(stored_ms > ? OR (stored_ms = ? AND id > ?))' : '(stored_ms < ? OR (stored_ms = ? AND id < ?))'] : where;
-  const sql = `${ROW_SQL}${w.length ? ' WHERE ' + w.join(' AND ') : ''} ORDER BY stored_ms ${after ? 'ASC' : 'DESC'}, id ${after ? 'ASC' : 'DESC'} LIMIT ?`;
+  const useIndex = await pageIndexFor(env, q);   // kanban #4324
+  const sql = `${useIndex ? ROW_SQL.replace(' FROM txs', ` FROM txs INDEXED BY ${useIndex}`) : ROW_SQL}${w.length ? ' WHERE ' + w.join(' AND ') : ''} ORDER BY stored_ms ${after ? 'ASC' : 'DESC'}, id ${after ? 'ASC' : 'DESC'} LIMIT ?`;
   const got = ((await env.DB.prepare(sql).bind(...binds, ...(at ? [at.ms, at.ms, at.id] : []), limit + 1).all()).results) || [];
   const more = got.length > limit;
   let rows = got.slice(0, limit);
