@@ -264,6 +264,7 @@ out += '         redeemSlashPayout: redeemSlashPayout, collectSlashPayout: colle
 out += '         returnStake: returnStake, stakeBackLine: stakeBackLine,\n';
 // AND WHAT THE TAB STILL HAS TO COLLECT, kept per round, so a reload collects too.
 out += '         saveCollect: saveCollect, savedCollects: savedCollects, markCollectDone: markCollectDone,\n';
+out += '         movesInFlight: movesInFlight, MIGRATE_DUST_MSAT: MIGRATE_DUST_MSAT,\n';   // kanban #3561 / the evacuation's dust: the page asks for them (bundle.test)
 out += '         browserSeedHexes: browserSeedHexes, recordsToCollect: recordsToCollect, collectLines: collectLines,\n';
 // AND 6d's DESTINATION: the tab's round wallet withdrawn over Lightning to the player's own.
 out += '         tabLockWallet: tabLockWallet, withdrawCollected: withdrawCollected, withdrawLine: withdrawLine, makeInvoice: makeInvoice,\n';
