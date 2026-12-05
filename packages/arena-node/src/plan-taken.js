@@ -34,7 +34,8 @@ const sorted = (v) => (v && typeof v === 'object' && !Array.isArray(v)
  * parsed give the same bytes.
  */
 export function planTakenId({ roundId, lateEntryId = null, rows }) {
-  const canon = (rows || []).map(sorted).sort((a, b) => (String(a.paymentHash) < String(b.paymentHash) ? -1 : 1));
+  // kanban #4311: a version-40 held row's UNREACHABLE words are its proof, not the plan - left out, so the id the store rebuilds from the kept rows is the same
+  const canon = (rows || []).map((r) => (r && typeof r === 'object' && !Array.isArray(r) && 'unreachable' in r ? (({ unreachable, ...rest }) => rest)(r) : r)).map(sorted).sort((a, b) => (String(a.paymentHash) < String(b.paymentHash) ? -1 : 1));
   const body = new TextEncoder().encode(JSON.stringify(canon));
   const late = lateEntryId || new Uint8Array(32);
   const msg = new Uint8Array(64 + 32 + 32 + body.length);
