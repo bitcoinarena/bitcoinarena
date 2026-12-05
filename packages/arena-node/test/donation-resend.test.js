@@ -4,9 +4,10 @@
 // WINNINGS-AUTO no winner is paid by a Lightning send; the send machinery carries a walk-away round's 25% to the
 // donation set (each recipient by its Lightning-address send). The re-send it keeps for a gateway that never pays was
 // tested on a winner's send, which is gone - so it is tested here on the donation shares:
-//   the lowest-key gateway is down when the shares are sent: nothing is paid; past each contract's expiration the
-//   contract returns to the committee's key and is re-sent through the next live gateway - every recipient PAID once,
-//   the seats' 75% untouched by it.
+//   the gateways are down when the shares are sent: nothing is paid; past each contract's expiration the
+//   contract returns to the committee's key and is re-sent through the next seated gateway of that share's order - never
+//   the one its attempt 0 failed through (kanban #4330 step 3, rulings #4359 (4), #4417) - every recipient PAID once,
+//   the seats' 75% untouched by it. Each share has its own order (H(tag || payout id || seat)), so both gateways start down.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockPort, TWO_GATEWAYS } from './lock-fixture.js';
@@ -14,14 +15,17 @@ import { lockRound, lockAndPlay, closeRound, untilSettled, proposerOf } from './
 import { LOSER, b32, wait } from './window-fixture.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
-import { lowestLiveGateway } from '../../arena-protocol/src/winnings-send.js';
 
 const WALKER = { ...LOSER, name: 'walker', key: b32(0x21) };
 
-test('a walk-away\'s donation shares, their gateway down: unpaid, then past expiry refunded to the committee and re-sent through the next live gateway - each recipient paid once', async () => {
+test('a walk-away\'s donation shares, their gateway down: unpaid, then past expiry refunded to the committee and re-sent through the next seated gateway - each recipient paid once', async () => {
   const port = lockPort();
-  const first = lowestLiveGateway(TWO_GATEWAYS);
-  port.gatewayDown = first.url;
+  // GATEWAYS THAT DO NOT PAY (kanban #4330): each asked with the committee's auth answers unpaid while down; and none claims a contract past
+  // its expiration (LNv2: only the refund key moves it then)
+  const down = new Set(TWO_GATEWAYS.map((g) => g.url));
+  const send = port.send.bind(port);
+  port.send = async (a) => (a && a.auth && (down.has(a.gateway) || BigInt(a.expiration) <= BigInt(port.height))
+    ? { ...(await send({ ...a, auth: null })), sent: false, why: `${a.gateway} did not pay` } : send(a));
   const w = await lockRound({ port, serveOpts: { doorSweepMs: 250, winningsEveryMs: 300, donationSets: [TEST_DONATION_SET_REGTEST] } });
   try {
     await lockAndPlay(w, WALKER, { noMarks: true });
@@ -37,7 +41,10 @@ test('a walk-away\'s donation shares, their gateway down: unpaid, then past expi
     assert.equal(port.gatewayPayments.length, 0);
 
     // PAST THE CONTRACTS' EXPIRATION: the federation's height moves on, and the sweep re-sends.
+    const firstOf = new Map(before.map((r) => [toHex(r.entryId), r.gatewayUrl]));
+    assert.ok(before.every((r) => TWO_GATEWAYS.some((g) => g.url === r.gatewayUrl)), 'a share\'s attempt 0 went through no seated gateway');
     port.height += 1500;
+    down.clear();
     let after = [];
     for (const stop = Date.now() + 60000; Date.now() < stop; await wait(250)) {
       after = donationSends();
@@ -45,7 +52,6 @@ test('a walk-away\'s donation shares, their gateway down: unpaid, then past expi
     }
     const resends = port.settlements.filter((x) => x.refunds && x.refunds.length);
     const resend = resends[0];
-    const next = TWO_GATEWAYS.find((g) => g.url !== first.url);
     console.log('  FACTS (re-sent):', JSON.stringify({ sends: after.map((r) => [r.address.slice(0, 20), r.state, r.attempt]),
       refunds: resends.map((x) => x.refunds.length), payments: port.gatewayPayments.map((x) => x.gateway) }));
     assert.ok(resend, 'no expired donation contract was refunded into a re-send');
@@ -53,11 +59,14 @@ test('a walk-away\'s donation shares, their gateway down: unpaid, then past expi
     assert.equal(resends.reduce((t, x) => t + x.refunds.length, 0), TEST_DONATION_SET_REGTEST.recipients.length, 'not every expired share was refunded once');
     for (const p of resends.flatMap((x) => x.payouts.filter((y) => y.sent))) {
       assert.equal(toHex(p.payoutPk), toHex(w.claimPk), 'a re-sent share refunds to someone other than the committee');
-      assert.equal(p.sent.gatewayPk, next.modulePublicKey.toLowerCase(), 'a re-send is not through the next live gateway');
+      assert.ok(TWO_GATEWAYS.some((g) => g.modulePublicKey.toLowerCase() === p.sent.gatewayPk), 'a re-send is not through a seated gateway');
     }
+    // each share's re-send goes through the other seated gateway, never back to the one its attempt 0 failed through (ruling #4359 (4))
+    for (const r of after) assert.notEqual(r.gatewayUrl, firstOf.get(toHex(r.entryId)), 'a share was re-sent through the gateway its attempt 0 failed through');
     assert.ok(after.every((r) => r.state === 'PAID'), `not every donation recipient was paid: ${JSON.stringify(after.map((r) => r.state))}`);
     assert.equal(port.gatewayPayments.length, TEST_DONATION_SET_REGTEST.recipients.length, 'a recipient was paid more or less than once');
-    assert.ok(port.gatewayPayments.every((x) => x.gateway === next.url), 'a share was paid through the gateway that was down');
+    assert.ok(port.gatewayPayments.every((x) => after.some((r) => r.paymentHash === x.paymentHash && r.gatewayUrl === x.gateway && r.attempt === 1)),
+      'a share was paid by an attempt other than its re-send through the other seated gateway');
     // AND SETTLING AGAIN PAYS NOTHING MORE
     const again = { settlements: port.settlements.length, payments: port.gatewayPayments.length };
     await wait(1500);

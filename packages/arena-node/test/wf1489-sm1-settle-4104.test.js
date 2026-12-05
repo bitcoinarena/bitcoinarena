@@ -15,14 +15,13 @@ import { lockRound, lockAndPlay, closeRound, untilSettled, proposerOf } from './
 import { LOSER, b32, wait } from './window-fixture.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
-import { lowestLiveGateway } from '../../arena-protocol/src/winnings-send.js';
 
 const WALKER = { ...LOSER, name: 'walker', key: b32(0x21) };
 
 test('wf1489 sm1-settle-1: a send whose expired contract the gateway claimed while its re-send was in flight ends PAID', async () => {
   const port = lockPort();
-  const first = lowestLiveGateway(TWO_GATEWAYS);
-  port.gatewayDown = first.url;
+  // BOTH GATEWAYS DOWN (kanban #4330 step 3): each share's attempt 0 goes through the first seated gateway of its own order (ruling #4359)
+  port.gatewayDown = new Set(TWO_GATEWAYS.map((g) => g.url));
   // A REAL GATEWAY PAYS ONLY A CONTRACT THE FEDERATION HOLDS (the fixture's pays any invoice it knows)
   const send = port.send.bind(port);
   port.send = async (a) => {

@@ -78,12 +78,14 @@ export function lowestLiveGateway(listed) {
  * ({ node, url, lightningPublicKey }) - and of the guardians' union list (`listed`) only the live entry at that claim's own URL with that claim's
  * Lightning key stands for the seat (never another URL of the same gateway). The order is ascending H("ARENA/v1/PayoutGateway" || payout id ||
  * seated node key) - the same at every seat, and no gateway chooses its place. A gateway whose declared fees exceed `feeMax` (the federation's
- * gateway fee cap; the protocol limit until #4413 is ruled) or whose expiration delta exceeds 144 blocks is skipped, not refused.
+ * gateway fee cap; the protocol limit until #4413 is ruled) or whose expiration delta MINIMUM exceeds 144 blocks is skipped, not refused (ruling #4417: the
+ * 144 judges the delta the payout uses - a plan through a seated gateway names height + min(its default, 144), payoutExpiration - so a failed attempt
+ * locks a payout for at most 144 blocks; a gateway that would refuse that contract is skipped, every real LNv2 gateway, default 1440 / minimum 144, is used).
  * Answers [{ ...listed entry, seatedNode }] in that order.
  */
 export const PAYOUT_GATEWAY_TAG = 'ARENA/v1/PayoutGateway';
 export const PAYOUT_GATEWAY_DELTA_MAX = 144;
-const urlKey = (u) => { try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '')}`; } catch { return String(u || '').replace(/\/+$/, ''); } };
+export const gatewayUrlKey = (u) => { try { const x = new URL(String(u)); return `${x.protocol}//${x.host.toLowerCase()}${x.pathname.replace(/\/+$/, '')}`; } catch { return String(u || '').replace(/\/+$/, ''); } };
 export function payoutGatewayOrder({ payoutId, seated, listed, feeMax = GATEWAY_SEND_FEE_LIMIT }) {
   const id = payoutId instanceof Uint8Array ? payoutId : fromHex(String(payoutId));
   const live = (Array.isArray(listed) ? listed : []).filter((g) => g && g.live === true && gatewayTermsWithinLimits(g));
@@ -92,12 +94,13 @@ export function payoutGatewayOrder({ payoutId, seated, listed, feeMax = GATEWAY_
   for (const s of Array.isArray(seated) ? seated : []) {
     if (!s || typeof s.node !== 'string' || !/^[0-9a-f]{64,66}$/i.test(s.node) || seen.has(s.node.toLowerCase())) continue;
     seen.add(s.node.toLowerCase());
-    const g = live.find((x) => urlKey(x.url) === urlKey(s.url) && String(x.lightningPublicKey).toLowerCase() === String(s.lightningPublicKey).toLowerCase());
+    const g = live.find((x) => gatewayUrlKey(x.url) === gatewayUrlKey(s.url) && String(x.lightningPublicKey).toLowerCase() === String(s.lightningPublicKey).toLowerCase());
     if (!g) continue;
     let base = 0n, ppm = 0n;
     try { base = BigInt(g.sendFeeDefault.baseMsat); ppm = BigInt(g.sendFeeDefault.ppm); } catch { continue; }
     if (base > BigInt(feeMax.baseMsat) || ppm > BigInt(feeMax.ppm)) continue;
-    if (!(Number(g.expirationDeltaDefault) <= PAYOUT_GATEWAY_DELTA_MAX)) continue;
+    // ruling #4417: the minimum, not the default - and a gateway naming none (null, #2627) cannot be judged: skipped
+    if (g.expirationDeltaMinimum === null || g.expirationDeltaMinimum === undefined || !(Number.isSafeInteger(Number(g.expirationDeltaMinimum)) && Number(g.expirationDeltaMinimum) >= 0 && Number(g.expirationDeltaMinimum) <= PAYOUT_GATEWAY_DELTA_MAX)) continue;
     out.push({ ...g, seatedNode: s.node.toLowerCase(), rank: toHex(taggedHash(PAYOUT_GATEWAY_TAG, Uint8Array.from([...id, ...fromHex(s.node.toLowerCase())]))) });
   }
   return out.sort((a, b) => (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0)).map(({ rank, ...g }) => { void rank; return g; });
@@ -129,14 +132,20 @@ export function payoutGateway({ payoutId, seated, listed, failed = [], feeMax = 
  * @param payeeOf   (invoice) => hex node key its signature recovers to (bolt11.js `invoicePayee` with the caller's curve); throws if none
  * @returns {{ ok: true, invoiceMsat: bigint, gateway: object } | { ok: false, why: string }}
  */
-export function sendPlanStands({ plan, payoutMsat, gateways, height, metadata, network, payee, payeeOf }) {
+// `seated` (kanban #4330 step 3, ruling #4359): the seated gateways of the payout's federation and epoch - given, the payout gateway is
+// payoutGateway({ payoutId, seated, listed: gateways, failed, feeMax }) and none is a HELD payout; left out (a round below the cut-over), the
+// lowest live key as before.
+export function sendPlanStands({ plan, payoutMsat, gateways, height, metadata, network, payee, payeeOf, seated, payoutId, failed = [], feeMax = GATEWAY_SEND_FEE_LIMIT }) {
   if (!plan || typeof plan.invoice !== 'string') return refuse('the send plan carries no invoice');
   if (typeof payee !== 'string' || !payee || typeof payeeOf !== 'function')
     return refuse('this signer node holds no invoice of its own from that address, so who the plan pays is not checked');
-  const gw = lowestLiveGateway(gateways);
-  if (!gw) return refuse('this signer node sees no live gateway on the round\'s federation');
+  const bySeat = seated !== undefined;
+  const gw = bySeat ? payoutGateway({ payoutId, seated, listed: gateways, failed, feeMax }) : lowestLiveGateway(gateways);
+  if (!gw) return refuse(bySeat ? 'HELD: no seated gateway of the round\'s federation and epoch is left for that payout here'
+    : 'this signer node sees no live gateway on the round\'s federation');
   if (String(plan.gatewayUrl) !== String(gw.url))
-    return refuse(`the plan names gateway ${plan.gatewayUrl} and the lowest live key this signer node sees is at ${gw.url}`);
+    return refuse(bySeat ? `the plan names gateway ${plan.gatewayUrl} and the seated payout gateway this signer node orders first is at ${gw.url}`
+      : `the plan names gateway ${plan.gatewayUrl} and the lowest live key this signer node sees is at ${gw.url}`);
   if (!gw.modulePublicKey || String(plan.gatewayPk).toLowerCase() !== String(gw.modulePublicKey).toLowerCase())
     return refuse('the plan\'s gateway key is not that gateway\'s own module key');
   const invoiceMsat = sendableInvoiceMsat(payoutMsat, gw.sendFeeDefault);
@@ -150,15 +159,19 @@ export function sendPlanStands({ plan, payoutMsat, gateways, height, metadata, n
   if (signer !== String(payee).toLowerCase())
     return refuse(`the plan's invoice pays node ${signer.slice(0, 16)}, and the address's own callback answers this signer node with invoices of node ${String(payee).toLowerCase().slice(0, 16)}`);
   const min = BigInt(height) + BigInt(gw.expirationDeltaMinimum);
-  const max = BigInt(height) + BigInt(gw.expirationDeltaDefault) + 36n;
+  // through a seated gateway (ruling #4417) the plan names height + min(default, 144): a later expiration would lock a failed payout past 144 blocks
+  const max = BigInt(height) + (bySeat ? payoutDelta(gw) : BigInt(gw.expirationDeltaDefault)) + 36n;
   const exp = BigInt(plan.expiration);
   if (exp < min || exp > max)
     return refuse(`the plan's expiration ${exp} is outside that gateway's window ${min}..${max} over height ${height}`);
   return { ok: true, invoiceMsat, gateway: gw };
 }
 
-/** The expiration a proposer names: the gateway's default window over the federation's height now. */
-export const proposedExpiration = (height, gw) => BigInt(height) + BigInt(gw.expirationDeltaDefault);
+/** The delta a payout through a seated gateway uses (ruling #4417): the gateway's default, at most PAYOUT_GATEWAY_DELTA_MAX. */
+export const payoutDelta = (gw) => { const d = BigInt(gw.expirationDeltaDefault); const cap = BigInt(PAYOUT_GATEWAY_DELTA_MAX); return d < cap ? d : cap; };
+/** The expiration a proposer names: the gateway's default window over the federation's height now; through a seated gateway (payoutGateway's,
+ * `seatedNode` set; ruling #4417) height + min(default, 144). */
+export const proposedExpiration = (height, gw) => BigInt(height) + (gw && gw.seatedNode ? payoutDelta(gw) : BigInt(gw.expirationDeltaDefault));
 
 /** The invoice's own payment hash, hex. */
 export const paymentHashOf = (invoice) => toHex(decodeBolt11(invoice).paymentHash);

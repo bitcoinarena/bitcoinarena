@@ -16,14 +16,13 @@ import { lockRound, lockAndPlay, closeRound, untilSettled, proposerOf } from './
 import { LOSER, b32, wait } from './window-fixture.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
-import { lowestLiveGateway } from '../../arena-protocol/src/winnings-send.js';
 
 const WALKER = { ...LOSER, name: 'walker', key: b32(0x21) };
 
 async function restartAndPay(feeRule) {
   const port = lockPort();
-  const first = lowestLiveGateway(TWO_GATEWAYS);
-  port.gatewayDown = first.url;
+  // BOTH GATEWAYS DOWN (kanban #4330 step 3): each share's attempt 0 goes through the first seated gateway of its own order (ruling #4359)
+  port.gatewayDown = new Set(TWO_GATEWAYS.map((g) => g.url));
   const w = await lockRound({ port, serveOpts: { doorSweepMs: 250, winningsEveryMs: 300, donationSets: [TEST_DONATION_SET_REGTEST] } });
   try {
     await lockAndPlay(w, WALKER, { noMarks: true });

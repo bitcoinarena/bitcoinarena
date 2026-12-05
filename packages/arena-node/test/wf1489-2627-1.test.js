@@ -31,7 +31,7 @@ test('#2627 a gateway whose minimum is missing or above its default is not withi
 for (const [name, bad] of [['minimum 1441 over default 1440', STUCK], ['no minimum (null)', NO_MINIMUM]]) {
   test(`#2627 a walk-away's donation shares with the lowest-key gateway's ${name}: paid through the next gateway`, async () => {
     const port = lockPort({ gateways: [bad, ...TWO_GATEWAYS] });
-    const next = lowestLiveGateway(TWO_GATEWAYS);
+    const next = lowestLiveGateway(TWO_GATEWAYS); void next;   // before #4330: the next lowest key
     const w = await lockRound({ port, serveOpts: { doorSweepMs: 250, winningsEveryMs: 300, donationSets: [TEST_DONATION_SET_REGTEST] } });
     try {
       await lockAndPlay(w, WALKER, { noMarks: true });
@@ -48,7 +48,9 @@ for (const [name, bad] of [['minimum 1441 over default 1440', STUCK], ['no minim
       assert.equal(st.state, 'ACCEPTED', st.why);
       assert.equal(got.length, TEST_DONATION_SET_REGTEST.recipients.length);
       assert.ok(got.every((r) => r.state === 'PAID'), `not every donation share was paid: ${JSON.stringify(got.map((r) => r.state))}`);
-      assert.ok(port.gatewayPayments.every((x) => x.gateway === next.url), 'a share went through the gateway whose window no seat accepts');
+      // kanban #4330 step 3 (rulings #4359, #4417): a round above the cut-over pays through its seated gateways in the H(payout id || seat) order, so
+      // any of the two fixture gateways may carry a share - never the one whose window no seat accepts (skipped: minimum over 144, or none)
+      assert.ok(port.gatewayPayments.every((x) => x.gateway !== bad.url && TWO_GATEWAYS.some((g) => g.url === x.gateway)), 'a share went through the gateway whose window no seat accepts');
     } finally { await w.close(); }
   });
 }
