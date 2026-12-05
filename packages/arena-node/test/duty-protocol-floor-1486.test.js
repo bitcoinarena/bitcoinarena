@@ -41,3 +41,33 @@ test('a floor whose census draws nobody (adverts not yet speaking it) keeps the 
   assert.equal(threw.version, 13);
   assert.match(threw.why, /no census at 160900/);
 });
+
+// KANBAN #4189 / #4419 (2026-12-05 00:45Z): seats on the written-version floor (8a16aa726) refused the 12-05 days - Next Block 40ae2c45 written
+// at 11, Up/Down a242db8a at 3 - "round written at version 11, the version in force at its census height is 33", and listed none of their rounds.
+// The duty wrote max(template, app requirement); ruling #4393 4: "a duty poster republishes at the version in force". Now it posts at least that.
+test('#4189 a day is posted at the version in force at its census height: the 12-05 days (11, 3) were refused under 33 in force', async () => {
+  const { versionInForce, writtenVersionRefusal } = await import('../../arena-protocol/src/version-in-force.js');
+  const { genesisFor } = await import('../../arena-protocol/src/genesis.js');
+  const { bondMinDefaultSats } = await import('../../arena-protocol/src/census-median.js');
+  const { SUPPORTED_PROTOCOL_VERSIONS } = await import('../../arena-protocol/src/constants.js');
+  // a testnet4 census as on 12-05: every node lists up to 33, a few (under 80 % of the capital) list 37-39 as well
+  const min = genesisFor('testnet4').censusMinNodes, bond = bondMinDefaultSats('testnet4') * 10n;
+  const upTo = (n) => SUPPORTED_PROTOCOL_VERSIONS.filter((v) => v <= n);
+  const entries = Array.from({ length: min + 4 }, (_, i) => ({ pubkey: new Uint8Array(32).fill(i + 1), bondSats: bond, roles: ['game', 'settlement'],
+    advert: { protocolVersions: i < 3 ? upTo(39) : upTo(33) } }));
+  const inForce = versionInForce(entries, { network: 'testnet4', versions: SUPPORTED_PROTOCOL_VERSIONS }).version;
+  const never = async () => { throw new Error('not asked'); };
+  const nb = await gridProtocolOf({ templateVersion: 3, required: 11, floor: null, drawableAt: never, inForce });
+  const ud = await gridProtocolOf({ templateVersion: 3, required: 0, floor: null, drawableAt: never, inForce });
+  const old = { nb: writtenVersionRefusal({ written: 11, inForce, series: true, inForceBefore: inForce }), ud: writtenVersionRefusal({ written: 3, inForce, series: true, inForceBefore: inForce }) };
+  const now = { nb: writtenVersionRefusal({ written: nb.version, inForce, series: true, inForceBefore: inForce }), ud: writtenVersionRefusal({ written: ud.version, inForce, series: true, inForceBefore: inForce }) };
+  console.log('  MEASURED #4189 duty:', JSON.stringify({ inForce, nb: nb.version, ud: ud.version, old, now }));
+  assert.equal(inForce, 33);
+  assert.match(old.nb, /round written at version 11, the version in force at its census height is 33/);
+  assert.equal(nb.version, 33, 'the Next Block day is still written below the version in force');
+  assert.equal(ud.version, 33, 'the Up/Down day is still written below the version in force');
+  assert.deepEqual(now, { nb: null, ud: null });
+  // no version known in force: as before; the operator's floor above it still raises the day when the census draws it
+  assert.equal((await gridProtocolOf({ templateVersion: 3, required: 11, floor: null, drawableAt: never, inForce: null })).version, 11);
+  assert.equal((await gridProtocolOf({ templateVersion: 3, required: 11, floor: 39, drawableAt: async () => ({ ok: true }), inForce: 33 })).version, 39);
+});
