@@ -34,7 +34,8 @@ const pk = (b) => toHex(secp256k1.getPublicKey(new Uint8Array(32).fill(b), true)
 const node = (b) => toHex(secp256k1.getPublicKey(new Uint8Array(32).fill(b), true).slice(1));
 
 const honest = (url, keyByte, modByte, terms = {}) => ({ url, live: true, lightningPublicKey: pk(keyByte), modulePublicKey: pk(modByte),
-  sendFeeDefault: { baseMsat: 2000n, ppm: 3000n }, expirationDeltaDefault: 144, expirationDeltaMinimum: 72, ...terms });
+  // within the 2.0 reference fee cap (ruling #4413: 1,000 ppm + 10,000 msat where the record names none)
+  sendFeeDefault: { baseMsat: 2000n, ppm: 800n }, expirationDeltaDefault: 144, expirationDeltaMinimum: 72, ...terms });
 const evil = (url, key) => ({ url, live: true, lightningPublicKey: key, modulePublicKey: pk(0x66),
   sendFeeDefault: { baseMsat: 100_000n, ppm: 15_000n }, expirationDeltaDefault: 1440, expirationDeltaMinimum: 1440 });
 const seat = (b, g) => ({ node: node(b), url: g.url, lightningPublicKey: g.lightningPublicKey });
@@ -102,6 +103,12 @@ test('#4330: a seated gateway over the delta cap is skipped; the 1.9 fee cap is 
   assert.equal(payoutGateway({ payoutId: fromHex(ENTRY), seated: [slow, SEATED[1]], listed }).url, GW[1].url, 'a 1440-block delta is skipped');
   const dear = [honest('https://gw-a.example', 0x11, 0x21, { sendFeeDefault: { baseMsat: 100_000n, ppm: 15_000n } })];
   assert.equal(payoutGateway({ payoutId: fromHex(ENTRY), seated: [SEATED[0]], listed: dear }).url, GW[0].url, 'on 1.9 the declared maximum is taken when seated');
+  // 2.0 (ruling #4413): the seat judges by the record's gatewayFeeMax, else GATEWAY_FEE_MAX_REFERENCE - the same dear gateway is skipped: HELD
+  { const { w: w2 } = sender({ seated: [SEATED[0]] });
+    assert.deepEqual(w2.feeMaxFor(new Uint8Array(32)), { baseMsat: 10_000n, ppm: 1000n }, 'no record: the reference');
+    assert.equal(w2.nextGateway(new Uint8Array(32), ENTRY, dear, -1), null, 'a seated gateway over the reference cap carries no payout on 2.0');
+    w2.feeMaxOf = () => ({ baseMsat: 100_000n, ppm: 15_000n });
+    assert.equal(w2.nextGateway(new Uint8Array(32), ENTRY, dear, -1).url, GW[0].url, 'a record naming a higher gatewayFeeMax takes it'); }
   const { w } = sender({ seated: null });
   assert.deepEqual(w.seatedFor(new Uint8Array(32)), [], 'no seated gateways held: none');
   assert.equal(w.nextGateway(new Uint8Array(32), ENTRY, LISTED, -1), null, 'HELD');
