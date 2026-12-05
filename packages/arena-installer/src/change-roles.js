@@ -150,6 +150,8 @@ async function advertUpdateOf({ st, s, release, roles, hostedGames = s.hostedGam
  */
 /** Whether an update adds the audit role: the node plays and checks rounds, does not audit, and was never given it (auditGranted). */
 export const auditGrantDue = (s) => !!s && (s.roles || []).includes('verify') && !(s.roles || []).includes('audit') && !s.auditGranted;
+// kanban #4364: the hold between two paid games-only advertisement updates (advert-self.js READ_AGAIN_MS, #3831)
+export const GAMES_UPDATE_HOLD_MS = 6 * 3600000;
 
 export async function refreshHostedGames({ home, release, post = false, chainKit = { coinsOf, broadcast, seen: txSeen }, state = null, nowMs = Date.now() }) {
   const st = state || nodeState(home);
@@ -186,6 +188,12 @@ export async function refreshHostedGames({ home, release, post = false, chainKit
   const grantAudit = auditGrantDue(s);
   const rolesNow = grantAudit ? [...roles, 'audit'] : roles;
   if (JSON.stringify(had) === JSON.stringify(now) && sameProtocols && !grantAudit) { if (post) await noteUnpaid({ st, kind: 'games', nowMs }); return { ok: true, unchanged: true }; }
+  // A GAMES-ONLY CHANGE WAITS 6 H AFTER THE LAST PAID GAMES UPDATE (kanban #4364, audit #4138 census a10-1-1, gap in #3831): auto-update takes every
+  // new version a developer signs, and this paid one update per version at once (1.1-1.8k sat each, one an hour if the developer signs one an hour)
+  // until the wallet was empty. As advert-self.js ownAdvertDue (#3831): the next one is posted once GAMES_UPDATE_HOLD_MS passed, naming every change since.
+  const lastGames = s.gamesUpdate && s.gamesUpdate.txid ? Number(s.gamesUpdate.atMs || 0) : null;
+  if (post && sameProtocols && !grantAudit && lastGames !== null && nowMs - lastGames < GAMES_UPDATE_HOLD_MS)
+    return { ok: true, held: true, why: `a games update was paid ${Math.round((nowMs - lastGames) / 60000)} min ago: the next waits ${Math.round(GAMES_UPDATE_HOLD_MS / 3600000)} h after it` };
   const planOf = (u) => ({ before: had.length, after: now.length, added: now.filter((g) => !had.includes(g)).length, protocols: Math.max(...protocols), protocolsBefore: protocolsHad ? Math.max(...protocolsHad) : null,
     ...(grantAudit ? { auditAdded: true } : {}), feeSats: String(u.fees.funding + u.fees.update), countsAfter: 6 });
   if (!post) {
