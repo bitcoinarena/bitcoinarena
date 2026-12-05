@@ -18932,17 +18932,38 @@ function seriesPublicationPayload(seriesIdBytes) {
  * WHERE A SERIES WAS PUBLISHED, IN A CHAIN VIEW THIS NODE READ ITSELF: the lowest block carrying its series payload - a
  * series round has no publication of its own, the series' is its (§5A.5 for a series). Null when the view holds none.
  */
-function findSeriesPublication(view, seriesIdBytes) {
+// `signed` (kanban #4284, ruling #4447): for a series of version 40 or later, (txidHex) => whether its creator signed that transaction's
+// proof (seriesPublicationSigned below); a transaction carrying the payload without it is skipped, however early it confirmed
+function findSeriesPublication(view, seriesIdBytes, { signed = null } = {}) {
   if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return null;
   const want = seriesPublicationPayload(seriesIdBytes);
   for (let i = 0; i < view.blocks.length; i++) {
     for (const raw of view.blocks[i].transactions || []) {
       let tx;
       try { tx = parseTransaction(raw); } catch { continue; }
-      if (commitmentsOf(tx).some((p) => p.length === want.length && p.every((b, j) => b === want[j]))) return { tx, height: view.firstHeight + i };
+      if (commitmentsOf(tx).some((p) => p.length === want.length && p.every((b, j) => b === want[j]))
+        && (typeof signed !== 'function' || signed(seriesHexOf(tx.txid)))) return { tx, height: view.firstHeight + i };
     }
   }
   return null;
+}
+
+const seriesHexOf = (u) => Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('');
+
+/**
+ * A SERIES' PUBLICATION IS THE ONE ITS CREATOR SIGNED (kanban #4284, spec ruling #4447 comment 13483): for a series whose contracts name
+ * protocol 40 or later, its publication is the EARLIEST CONFIRMED transaction carrying its payload for which the creator signed the proof - a
+ * BIP-340 signature by contract.creatorPubkey over seriesPublicationMessage(series id, txid), the txid in the byte order the transaction
+ * hashes to (parseTransaction's, not an explorer's). One rule for every read of "the series' publication": the fee back (§5A.5), the
+ * publication-below-the-beacon proof (#4437) and the backup/primary role. Decided by the series' own version, so no switch moment. Below 40
+ * the first confirmed carrier stands as before (ruling (c), release notes).
+ */
+const seriesPublicationSigned = (contract) => Number(contract && contract.protocolVersion) >= TWO_ZERO_VERSION;
+function seriesPublicationMessage(seriesIdBytes, txidBytes) {
+  if (!(seriesIdBytes instanceof Uint8Array) || seriesIdBytes.length !== 32 || !(txidBytes instanceof Uint8Array) || txidBytes.length !== 32)
+    throw new TypeError('a series publication proof signs a 32-byte series id and a 32-byte txid');
+  const m = new Uint8Array(64); m.set(seriesIdBytes, 0); m.set(txidBytes, 32);
+  return taggedHash('ARENA/v1/SeriesPublication', m);
 }
 
 /** The output that publishes a series: zero value, one direct push. */
@@ -35429,10 +35450,22 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
   // the recheck. With the handout's n signer nodes known, at most n of the listed addresses are seats: `needed` seats took it only if at least
   // (listed - n) + needed addresses did
   const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
-  const tookAddresses = answers.filter((a) => a && a.ok).length;
-  if (nKeys > 0 && accepted.length >= needed && tookAddresses < Math.max(0, nodes.length - nKeys) + needed)
+  // ONLY THE ADDRESSES THAT MAY BE SEATS OF THE HANDOUT'S COMMITTEE (kanban #4351 regression, preview UI 776 2026-12-05 19:23Z): a listed seat outside
+  // the handout's committee refuses it by design ("this node is not one of the signer nodes that handout was dealt to"), so with 14 listed seats and
+  // a 7-seat committee at most 7 took it and (14 - 7) + 5 = 12 was never met - no paid entry passed. An address that said it is no signer node of
+  // this handout is not one of the names to add: it takes nothing, and naming a box so gains it nothing. A non-signer still unanswered when the rule
+  // would refuse is waited for (`rest`, each post bounded by waitMs) before refusing.
+  const notSigner = (a) => a && !a.ok && a.said && /not one of the signer nodes that handout was dealt to/.test(a.why || '');
+  const byAddress = () => {
+    const tookA = answers.filter((a) => a && a.ok).length;
+    const listed = nodes.length - answers.filter(notSigner).length;
+    return { tookA, listed, beyond: Math.max(0, listed - nKeys) };
+  };
+  let addr = byAddress();
+  if (nKeys > 0 && accepted.length >= needed && addr.tookA < addr.beyond + needed && answers.some((a) => !a.ok && !a.said)) { await rest; addr = byAddress(); }
+  if (nKeys > 0 && accepted.length >= needed && addr.tookA < addr.beyond + needed)
     return { ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,
-      why: `${tookAddresses} of the ${nodes.length} listed addresses took the handout - fewer than the ${needed} seats needed beside the ${Math.max(0, nodes.length - nKeys)} name(s) beyond its ${nKeys} signer nodes, so it could never be settled` };
+      why: `${addr.tookA} of the ${addr.listed} listed addresses that may be its signer nodes took the handout - fewer than the ${needed} seats needed beside the ${addr.beyond} name(s) beyond its ${nKeys} signer nodes, so it could never be settled` };
   if (accepted.length < needed)
     return {
       ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,

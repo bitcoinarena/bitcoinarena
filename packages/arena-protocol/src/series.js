@@ -316,13 +316,13 @@ export function findSeriesPublication(view, seriesIdBytes, { signed = null } = {
       let tx;
       try { tx = parseTransaction(raw); } catch { continue; }
       if (commitmentsOf(tx).some((p) => p.length === want.length && p.every((b, j) => b === want[j]))
-        && (typeof signed !== 'function' || signed(hexOf(tx.txid)))) return { tx, height: view.firstHeight + i };
+        && (typeof signed !== 'function' || signed(seriesHexOf(tx.txid)))) return { tx, height: view.firstHeight + i };
     }
   }
   return null;
 }
 
-const hexOf = (u) => Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('');
+const seriesHexOf = (u) => Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('');
 
 /**
  * A SERIES' PUBLICATION IS THE ONE ITS CREATOR SIGNED (kanban #4284, spec ruling #4447 comment 13483): for a series whose contracts name
