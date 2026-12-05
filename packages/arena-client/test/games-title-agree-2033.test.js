@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchGames } from '../src/games.js';
+import { KNOWN_GAME_ICONS } from '../src/known-icons.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { encodeManifest } from '../../arena-protocol/src/manifest.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -27,14 +28,15 @@ test('the honest majority keeps the game\'s title and icon; the one node naming 
   };
   const g = await tile(lists);
   assert.equal(g.title, 'Tick Tock, Next Block');
-  assert.equal(g.icon, 'http://a/nb.svg', 'the icon from the first address that named the agreed one');
+  // kanban #4156: a pinned game's icon is the page's own, never loaded from a seat (it was 'http://a/nb.svg', the first that named the agreed one)
+  assert.equal(g.icon, KNOWN_GAME_ICONS.nextblock, 'the pinned game\'s icon is the page\'s own');
   assert.equal(g.nodes.length, 3);
 });
 
 test('one node alone among nodes that do not list the game does not title it', async () => {
   const g = await tile({ 'http://evil': { games: [{ ...genuine, title: EVIL, icon: 'evil.svg' }] }, 'http://a': { games: [] }, 'http://b': { games: [] } });
   assert.equal(g.title, NEXTBLOCK.manifest.gameName);
-  assert.equal(g.icon, null);
+  assert.equal(g.icon, KNOWN_GAME_ICONS.nextblock);   // kanban #4156: the page's own, whatever the seats name
 });
 
 test('a node naming another node\'s key does not push that node\'s title out of the count', async () => {
