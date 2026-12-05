@@ -1050,6 +1050,12 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       const s = await st({ txid: fromHex(rec.txid), outIdx: 0n });
       if (s.error) return refuse(`this seat cannot read the federation: ${s.error}`, 503);
       if (s.stored) return refuse('the federation still holds the contract: not REFUNDED', 409);
+      // AND THE REFUND WAS MADE (kanban #4171, audit #4138 q90-seat-gossip-1): a contract the gateway claimed is not held either, so one guardian's
+      // signed REFUNDED over a PAID payout passed, ended the row for good (the real PAID refused) and booked a reserve row at a refund output that
+      // was never made. Believed only while the federation holds the refund's output 0; otherwise the record is kept pending and asked again
+      const r = await st({ txid: fromHex(rec.refundTxid), outIdx: 0n });
+      if (r.error) return refuse(`this seat cannot read the federation: ${r.error}`, 503);
+      if (!r.stored) return refuse('the federation holds no output of that refund: the REFUNDED record is kept pending', 503);
     }
     return { ok: true };
   }
