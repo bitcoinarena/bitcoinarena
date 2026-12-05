@@ -5145,12 +5145,16 @@ export class Round {
    * and the payout step that asked for it is undone (reserve-payout.js transition).
    */
   putDonationOutputsOnce(rows) {
-    const had = this.db.prepare('SELECT federation_id, recipient_pk, amount_msat, contract_id FROM donation_outputs WHERE outpoint = ?');
+    const had = this.db.prepare('SELECT federation_id, recipient_pk, amount_msat, contract_id, peer FROM donation_outputs WHERE outpoint = ?');
     const fresh = [];
     for (const r of rows) {
       const o = `${Buffer.from(r.outpoint.txid).toString('hex')}:${r.outpoint.outIdx}`;
       const h = had.get(o);
       if (!h) { if (!fresh.some((x) => `${Buffer.from(x.outpoint.txid).toString('hex')}:${x.outpoint.outIdx}` === o)) fresh.push(r); continue; }
+      // A PEER'S WORD GIVES WAY TO THIS SEAT'S OWN RECORD (kanban #4296, audit q93-seat-gossip-1): a seat that withheld its payout record listed the
+      // payout's change outpoint on GET /reserves with a round and entry of its choosing; reservePeerPass kept it (peer = 1), and the real record
+      // then threw here on every try - the payout stuck at PLANNED, its inputs held IN_FLIGHT for good. Only a row this seat made itself is never replaced
+      if (!r.peer && Number(h.peer) === 1) { if (!fresh.some((x) => `${Buffer.from(x.outpoint.txid).toString('hex')}:${x.outpoint.outIdx}` === o)) fresh.push(r); continue; }
       const same = Buffer.from(h.federation_id).equals(Buffer.from(r.federationId)) && h.recipient_pk === Buffer.from(r.recipientPk).toString('hex')
         && String(h.amount_msat) === String(r.amountMsat) && h.contract_id === r.contractId;
       if (!same) throw new Error(`${o.slice(0, 16)}… is kept already with other fields: not replaced`);
