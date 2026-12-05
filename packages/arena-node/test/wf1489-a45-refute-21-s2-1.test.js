@@ -59,7 +59,13 @@ test('a genuine game an honest seat took from a malicious one can still be taken
   const b = await ownerSeat(), d = await ownerSeat();
   try {
     const [st1, j1] = await b.install(`http://127.0.0.1:${x.address().port}`);
-    assert.equal(st1, 200, `B takes the genuine game from X: ${j1.why}`);
+    // kanban #4144 (b94db73f3): the entry below the window must be the version the oldest checked one stands on - the forged cut is refused
+    // since, so B keeps nothing of X's package and has nothing wrong to serve (kanban #3919)
+    if (st1 !== 200) {
+      assert.match(String(j1.why), /not the one the oldest checked version stands on/);
+      assert.notEqual((await fetch(`${b.url}/plugin?game=${RPS_ID}`)).status, 200, 'B serves nothing of the refused package');
+      return;
+    }
     const [st2, j2] = await d.install(b.url);
     assert.equal(st2, 200, `honest D cannot take the game from honest B any more: ${j2.why}`);
   } finally { await h.close(); await b.s.close(); await d.s.close(); x.close(); }

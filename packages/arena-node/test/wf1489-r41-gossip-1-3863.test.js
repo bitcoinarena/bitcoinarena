@@ -59,22 +59,15 @@ test('wf1489 r41 gossip-1: one seat\'s GET /served answer of invented rounds cos
   const round = { contractOf: () => null, get: () => null, openCount: 0, db };
   const roster = new Roster(round, { chainFor: () => view });
 
-  // server.js drawnOfServed, as written there (kanban #3147) - the source is held to it below
+  // server.js drawnOfServed: since 4f968c060 (kanban #4315, ruling #4437 (c)) it is roster.servedDraw, which draws a /served round on its
+  // posted contract (kanban #3147) and also asks that the contract is published below its beacon - the source is held to both below, and
+  // the test calls the seat's own servedDraw
   const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  assert.match(src, /const drawnOfServed = \(rid, contractBytes\) => \{[\s\S]{0,400}roster\.committeeFor\(rid, role, \{ posted: c, served: true \}\)/, 'server.js draws a /served round on its posted contract');
+  const rosterSrc = readFileSync(new URL('../src/roster.js', import.meta.url), 'utf8');
+  assert.match(src, /const drawnOfServed = \(rid, contractBytes\) => roster\.servedDraw\(rid, contractBytes\);/, 'server.js draws a /served round with roster.servedDraw');
+  assert.match(rosterSrc, /servedDraw\(rid, contractBytes\) \{[\s\S]{0,400}this\.committeeFor\(rid, role, \{ posted: c, served: true \}\)/, 'roster.servedDraw draws a /served round on its posted contract');
   assert.match(src, /mergeServedRounds\(held\.filter\(Boolean\), \{ bonded: bondedNodeKeys\(\), drawn: drawnOfServed \}\)/, 'servedRoundsBetween merges with drawnOfServed');
-  const drawnOfServed = (rid, contractBytes) => {
-    if (!(contractBytes instanceof Uint8Array)) return null;
-    let c; try { c = decodeRoundContract(contractBytes); } catch { return null; }
-    if (toHex(roundIdOf(c)) !== toHex(rid)) return null;
-    const out = new Set();
-    for (const role of ['game', 'settlement']) {
-      const p = roster.committeeFor(rid, role, { posted: c, served: true });
-      if (!p || !p.ok) return null;
-      for (const e of p.drawn || p.committee) out.add(toHex(e.pubkey).toLowerCase());
-    }
-    return out;
-  };
+  const drawnOfServed = (rid, contractBytes) => roster.servedDraw(rid, contractBytes);
 
   // THE LYING SEAT'S ANSWER (servedHeldOf's shape): N invented rounds, each its own contract one sat of bond_min apart, the bonded keys as
   // the committee, no FINAL at all - nothing in it has to verify

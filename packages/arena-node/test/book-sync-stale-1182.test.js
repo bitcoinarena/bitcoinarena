@@ -43,14 +43,25 @@ test('#1182: a certificate that reaches a seat after its kept read makes the rea
     assert.equal((await reader.orderBook.sync(w.rid, { force: true })).ok, true);
     assert.equal((await reader.orderBook.sync(w.rid)).kept, true, 'the read is kept');
     // 2. BATCH X (lower k) and BATCH Y certified by the six others: the reader never receives either
-    await lockAndPlay(w, player(2), { noMarks: true, pick: NO, order: { price: 45000n } });
-    const kX = await notReaders();
-    const x = await without(w.nodes.find((d) => d.orderBook.leads(w.rid, kX)), kX, [reader]);
+    // kanban #3919 round 10: under load the order's lockAndPlay may span a batch slot (B = 500 ms), so its batch is below the one led here,
+    // or the reader leads its slot and notReaders skips it - batch X is then empty ({ ok, empty }, red as [true, undefined, undefined]).
+    // A batch carries only orders received in its own slot, so a fresh order is placed until a led batch X carries one.
+    let kX, x;
+    for (let i = 0; i < 6; i++) {
+      await lockAndPlay(w, player(i ? 20 + i : 2), { noMarks: true, pick: NO, order: { price: 45000n } });
+      kX = await notReaders();
+      x = await without(w.nodes.find((d) => d.orderBook.leads(w.rid, kX)), kX, [reader]);
+      if (!x.empty) break;
+    }
     assert.deepEqual([x.ok, x.certified, x.heldBy], [true, true, 6], x.why);
-    await lockAndPlay(w, player(3), { noMarks: true, pick: YES, order: { price: 50000n } });
-    const kY = await notReaders();
-    const yLead = w.nodes.find((d) => d.orderBook.leads(w.rid, kY));
-    const y = await without(yLead, kY, [reader]);
+    let kY, yLead, y;
+    for (let i = 0; i < 6; i++) {   // as batch X above (kanban #3919)
+      await lockAndPlay(w, player(i ? 30 + i : 3), { noMarks: true, pick: YES, order: { price: 50000n } });
+      kY = await notReaders();
+      yLead = w.nodes.find((d) => d.orderBook.leads(w.rid, kY));
+      y = await without(yLead, kY, [reader]);
+      if (!y.empty) break;
+    }
     assert.deepEqual([y.ok, y.certified], [true, true], y.why);
     // 3. Y's certificate reaches the reader late, at its door
     const certY = yLead.orderBook.certificates(w.rid).find((c) => String(c.record.k) === String(kY));
