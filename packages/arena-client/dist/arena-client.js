@@ -45247,6 +45247,8 @@ const GAMES_MOST_MS = 500;
 // Paper Scissors and Up or Down "cannot be loaded" on the live page (feedback #064/#065/#068): their client hashes are named only by
 // v6+ / the newest. 256 keeps a flood at a bounded cost (256 signature checks a seat, against 2000) and room for many more versions.
 const GAMES_PER_SEAT = 256;
+/** kanban #4148: the most live rounds (players) one seat's count may say for a game; more is no count */
+const LIVE_MAX = 1000000;
 
 // ITS DEVELOPER SIGNED IT (kanban #1810): the signature over the manifest body's id (manifest.js manifestStands' first rule), by
 // the developer key the manifest names. The client carries no crypto library (the bundle is its own source, nothing from npm): the
@@ -45312,8 +45314,8 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
           manifest, manifestHex: String(g.manifest).toLowerCase(), nodes: [],
           // ITS SIGNED DESCRIPTION, AS HANDED: checked against the developer key by checkedGameInfo, never taken
           info: g.info && typeof g.info === 'object' ? g.info : null,
-          // WHO PLAYS IT NOW: the highest any seat says - the seats of a committee hold the same entries, so a sum would count
-          // each player once per seat
+          // WHO PLAYS IT NOW: the lower median of what the seats say (kanban #4148; before, the highest) - the seats of a committee hold
+          // the same entries, so a sum would count each player once per seat
           live: { rounds: 0, players: 0 } });
       }
       const got = byId.get(id);
@@ -45337,11 +45339,19 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
         if (got.infos.length < 8 && !got.infos.some((x) => JSON.stringify(x) === JSON.stringify(g.info))) got.infos.push(g.info);
         if (!got.info) got.info = g.info;
       }
+      // kanban #4148 (audit #4138 q90-page-hosting-1): each seat's count is its own unsigned word - kept only as a bounded integer, and the
+      // tile shows the LOWER MEDIAN of the seats' counts (below), not the highest: one seat answering 1e999 set Infinity players on the tile
       if (g.live && typeof g.live === 'object') {
-        got.live.rounds = Math.max(got.live.rounds, Number(g.live.rounds) || 0);
-        got.live.players = Math.max(got.live.players, Number(g.live.players) || 0);
+        const n = (x) => { const v = Number(x); return Number.isInteger(v) && v >= 0 && v <= LIVE_MAX ? v : 0; };
+        if (!got.lives) Object.defineProperty(got, 'lives', { value: [], enumerable: false });
+        got.lives.push({ rounds: n(g.live.rounds), players: n(g.live.players) });
       }
     }
+  }
+  for (const got of byId.values()) {
+    if (!got.lives || !got.lives.length) continue;
+    const med = (k) => got.lives.map((x) => x[k]).sort((a, b) => a - b)[Math.floor((got.lives.length - 1) / 2)];
+    got.live = { rounds: med('rounds'), players: med('players') };
   }
   // A GAME'S TITLE AND ICON ARE SIGNED BY NOBODY (kanban #2033, after #1716, #1902, #1541, #1489): the manifest signs only its
   // gameName. One seat in the lobby's node list could list the genuine, pinned Next Block as "Refunds: send sats to evil.example"
