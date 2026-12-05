@@ -366,6 +366,12 @@ export async function headToHeadResultsAsync(entries, decideAsync, config, opts)
   return headToHeadResults(entries, () => verdict, config, opts);
 }
 
+/** How many runs' carry reports a verifier keeps in memory, the newest (kanban #4288). */
+export const CARRIED_MAX = 4096;
+class CarriedMap extends Map {
+  constructor(max) { super(); this.max = max; }
+  set(k, v) { if (this.has(k)) this.delete(k); super.set(k, v); if (this.size > this.max) this.delete(this.keys().next().value); return this; }
+}
 export class Verifier {
   constructor(round, {
     randomnessFor = NO_RANDOMNESS_SOURCE, chainFor = null, pool = new ReplayPool(), peers = [],
@@ -391,7 +397,9 @@ export class Verifier {
      */
     this.peersFor = peersFor;
     /** What each close carried from its peers, by `round:entry`. */
-    this.carried = new Map();
+    // BOUNDED (kanban #4288, audit #4138 q93-longrun-play-1): a report was kept for every run ever closed (6000 runs: 6000 reports) until the
+    // daemon restarted. The newest CARRIED_MAX are kept (a report set again moves to the newest end); one gone reads as no peers' carry
+    this.carried = new CarriedMap(CARRIED_MAX);
     this.round = round;
     this.randomnessFor = randomnessFor;
     /** The chain this node has, so the beacon it closes on can be checked. */
