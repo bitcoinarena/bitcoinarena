@@ -33,7 +33,9 @@ function committee(size = 3) {
     }
     if (u.pathname === '/dkg') {
       const held = d.round.epoch(epoch);
-      return held && held.mine ? new Response(held.mine) : new Response('none', { status: 404 });
+      // the member signs its deal (kanban #4090, ruling #4353 1): since #4251 (e2080779f, ruling #4358 A) only a signed deal names its dealer
+      // into an attempt's Q - unsigned, no attempt formed and the control itself was red (kanban #3919)
+      return held && held.mine ? new Response(held.mine, { headers: { 'x-arena-deal-sig': d.dealSigHex(epoch, toHex(d.round.pubkey)) } }) : new Response('none', { status: 404 });
     }
     if (u.pathname === '/dkg-attempts' && method === 'POST') {
       const a = await d.answerProposal(epoch, String(o.body));
