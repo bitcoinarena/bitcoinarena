@@ -22,6 +22,7 @@ test('a reloaded round link is held to the round contract\'s start, not to one s
   const win = {
     ARENA_LOBBY_ROWS: [{ id: ID, joinable: true, startTimeMs: TRUE_START, entryCloseMs: TRUE_START + 30_000 }],   // lobby.js: from the contract
     ARENA_LOBBY_ACT: { join: (id, o) => { joined.push({ id, ...o }); return true; } },
+    ARENA_LINK_CONSENT: ID,   // kanban #4235: a reload of the link this tab wrote (or one its player confirmed)
   };
   const location = { search: `?node=https://a.example/s1,https://b.example/s2,https://c.example/s3&round=${ID}&play=1`, pathname: '/' };
   const history = { replaceState: () => {} };

@@ -11696,6 +11696,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const back = location.search;
           window.ARENA_LOBBY_BACK = back;         // where the address goes back to once the run is over
           history.replaceState(null, '', location.pathname + withGame(r.join + '&play=1'));
+          // kanban #4235: this tab wrote this round link itself - its reload rejoins it without asking (joinOrBackToTheLobby)
+          window.ARENA_LINK_CONSENT = id; try { sessionStorage.setItem('arena.ownRoundLink', id); } catch { /* the in-memory mark only */ }
           window.ARENA_JOIN_REFUSED = null;
           const join = window.ARENA_JOIN = { state: 'joining', why: '', stage: '', round: id, kindKnown: true, free: !!r.free, endMs: Date.parse(r.endTime) || 0,
             // nextSaid: the words of its line - a reloaded round link (heldRoundLink: next + link) is THIS round, "round starts in", from its
@@ -11958,6 +11960,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const q = new URLSearchParams(location.search.replace(/^\?/, ''));
       const id = (q.get('round') || '').toLowerCase();
       if (!/^[0-9a-f]{64}$/.test(id) || q.get('play') !== '1' || !ARENACLIENT.lobbyQuery) return false;
+      // ONLY A LINK THIS TAB WROTE, OR ONE ITS PLAYER CONFIRMED (kanban #4235, audit #4138): a fresh tab opened from a stranger's page on
+      // round=..&play=1 joined - and staked - that round on load with no press
+      let own = window.ARENA_LINK_CONSENT === id;
+      if (!own) { try { own = sessionStorage.getItem('arena.ownRoundLink') === id; } catch { own = false; } }
+      if (!own) return false;
       const bare = new URLSearchParams(q); bare.delete('round'); bare.delete('play');
       let named = null; try { named = ARENACLIENT.lobbyQuery('?' + bare.toString()); } catch { named = null; }
       if (!named || !named.nodes || !named.nodes.length) return false;
@@ -11998,7 +12005,30 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // held to its start came up driving 29 s before the start with no stake - the held join, made from the lobby, writes play=1 into
     // the address again, and Unity, loaded after it, read that and drove). null: not decided yet; false: held to the start; true: drive.
     window.ARENA_LINK_AUTOPLAY = /(^|[?&])round=/.test(location.search) && /(^|[?&])play=1(&|$)/.test(location.search) ? null : true;
+    const roundLinkConfirmed = async () => {
+      // A ROUND LINK THIS TAB DID NOT WRITE JOINS ONLY ON THE PLAYER'S PRESS (kanban #4235, audit #4138; SM-P4 had "no press"): any web page
+      // could link round=<id>&play=1 and the load joined that paying round and locked its stake. Its own join's reload (the address it wrote,
+      // marked in this tab's session) goes on as before; any other round link asks first, and Cancel opens the lobby.
+      const linked = (new URLSearchParams(location.search.replace(/^\?/, '')).get('round') || '').toLowerCase();
+      if (/^[0-9a-f]{64}$/.test(linked) && window.ARENA_LINK_CONSENT !== linked) {
+        let own = false; try { own = sessionStorage.getItem('arena.ownRoundLink') === linked; } catch { own = false; }
+        let pressed = own;
+        if (!own) { try { pressed = window.confirm(`Join round ${linked.slice(0, 8)} from this link?\n\nA paying round locks its stake from your wallet. Cancel opens the lobby.`); } catch { pressed = false; } }
+        if (pressed) window.ARENA_LINK_CONSENT = linked;
+        else {
+          console.log(`[arena] round link ${linked.slice(0, 16)} not confirmed: the lobby, no join`);
+          window.ARENA_LINK_AUTOPLAY = true;   //: no round in the address any more, as a load without one
+          const q = new URLSearchParams(location.search.replace(/^\?/, ''));
+          q.delete('round'); q.delete('play');
+          history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q.toString() : ''));
+          if (!(await showTheLobbyIfOneWasNamed())) { history.replaceState(null, '', location.pathname + gameOnly()); await showTheLobbyIfOneWasNamed(); }
+          return false;
+        }
+      }
+      return true;
+    };
     const joinOrBackToTheLobby = async () => {
+      if (!(await roundLinkConfirmed())) return;   // kanban #4235: a round link this tab did not write joins only on the player's press
       const held = await heldRoundLink().catch((e) => { console.error('[arena] round link not held: ' + e.message); return false; });
       window.ARENA_LINK_AUTOPLAY = !held;
       if (held) return;
