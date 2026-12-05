@@ -14,7 +14,7 @@
 //   - a round whose beacon block came first - no publication below it, or one at or above it: the fcb15cca shape - is
 //     NOT a published round. It is never posted or forced through; the caller drafts a new round and publishes that.
 import { findPublication } from '../../arena-protocol/src/publication.js';
-import { findSeriesPublication } from '../../arena-protocol/src/series.js';
+import { findSeriesPublication, seriesPublicationSigned } from '../../arena-protocol/src/series.js';
 import { beaconFromChain, medianTimePast } from '../../arena-protocol/src/beacon.js';
 import { roundId } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -43,13 +43,17 @@ export async function awaitPublishedBeacon({ contract, txid, view, rpc, feeRate 
   const tag = toHex(rid).slice(0, 16);
   let rate = feeRate;
   let current = txid;
+  // A VERSION-40 SERIES' PUBLICATION IS ONE ITS CREATOR SIGNED (kanban #4284, ruling #4447): the publisher waits for its own transaction -
+  // this one or a fee raise of it (explorer order, as sendrawtransaction and bumpfee name them) - and signs that one; a stranger's copy is none
+  const ours = new Set([String(txid).toLowerCase()]);
+  const signed = seriesPublicationSigned(contract) ? (h) => ours.has(toHex(Uint8Array.from(Buffer.from(h, 'hex')).reverse())) : null;
   let bumpedAt = null;
   for (let look = 0; look < maxLooks; look++) {
     const v = await view();
     const tip = v.firstHeight + v.blocks.length - 1;
     if (bumpedAt === null) bumpedAt = tip;
     // A SERIES ROUND (a grid's) IS PUBLISHED BY ITS SERIES' "ARN" SERIES series_id, not one of its own
-    const pub = contract.seriesId instanceof Uint8Array ? findSeriesPublication(v, contract.seriesId) : findPublication(v, rid);
+    const pub = contract.seriesId instanceof Uint8Array ? findSeriesPublication(v, contract.seriesId, { signed }) : findPublication(v, rid);
     const beaconAt = beaconBlockIn(contract, v);
     // THE BEACON BLOCK CAME FIRST: not a published round, whatever confirms later.
     if (beaconAt !== null && (!pub || pub.height >= beaconAt))
@@ -73,7 +77,7 @@ export async function awaitPublishedBeacon({ contract, txid, view, rpc, feeRate 
           try {
             const b = await rpc('bumpfee', [current, { fee_rate: next }]);
             log(`[publish] round ${tag}: block ${tip} came without publication ${current.slice(0, 16)}; fee raised ${rate} -> ${next} sat/vB, now ${String(b.txid).slice(0, 16)}`);
-            current = b.txid; rate = next;
+            current = b.txid; rate = next; ours.add(String(b.txid).toLowerCase());
             break;
           } catch (e) {
             log(`[publish] round ${tag}: the fee raise to ${next} sat/vB was refused: ${e.message}`);
