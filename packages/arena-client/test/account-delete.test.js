@@ -87,6 +87,7 @@ test('the Account card asks before it deletes: the balance said, "I have my 24 w
   const card = src.slice(src.indexOf('export class AccountCard'));
   assert.match(card, /Delete this account from this browser/);
   assert.match(card, /<button id="arena-acct-go" type="button" className="primary danger" disabled=\{!saved\}/, 'disabled until the box is ticked');
-  assert.match(HTML, /onDelete: \(\) => window\.ARENA_DELETE_ACCOUNT\(\), onDeleted: \(\) => location\.reload\(\)/);
+  // since #4406 (7c6659865) the app framed by the login page signs out through the frame after a delete; on its own it reloads as before
+  assert.match(HTML, /onDelete: \(\) => window\.ARENA_DELETE_ACCOUNT\(\), onDeleted: \(\) => \(window\.ARENA_FRAME \? window\.ARENA_FRAME\.signOut\(\) : location\.reload\(\)\)/);
   assert.match(card, /I have my 24 words or my Nostr key/);
 });

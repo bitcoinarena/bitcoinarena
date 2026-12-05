@@ -45,7 +45,8 @@ for (const game of Object.keys(GAMES)) {
     const s = scriptsOf(game);
     assert.deepEqual(s.map((x) => x.key), ['curve', 'client', 'hosted', 'game']);
     // FROZEN (ruling 12099 (4)): the client library and the curve are the game's own copies, held to their pinned hashes - not the page's bundle
-    for (const [key, path, pinned] of LIBS.filter((l) => l[2])) {
+    // each game's own frozen libraries (GAMES[game].libs): Up or Down's newer one since #4414 (812f62f50, ruling 12921 point 3), LIBS for the others
+    for (const [key, path, pinned] of (GAMES[game].libs || LIBS).filter((l) => l[2])) {
       assert.match(path, /^tools\/hosted-games\/lib\//, `${key} is a copy of the game's own`);
       assert.equal(s.find((x) => x.key === key).hash, pinned);
     }

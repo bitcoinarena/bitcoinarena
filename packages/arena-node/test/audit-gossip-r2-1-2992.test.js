@@ -23,7 +23,8 @@ const body = src.slice(from, src.indexOf('\n    };\n', from) + 7);
 const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'fedRecords', 'addressBook', 'toHex', 'round', 'liquiditySeatings', 'ownLiquiditySeatings', 'getJson',
   'checkGatewayClaim', 'checkLiquidityClaim', 'schnorrVerify', 'chainTxOut', 'provenFreeSats', 'messageCurve', 'liquiditySeatingFrom', 'liquiditySaid',
   'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating', 'seatingEpochAt',
-  'dialEntryOf'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)   // 2.0 reads the epoch with seatingEpochAt
+  'dialEntryOf',
+  'gatewaySeatings', 'seatedGateways', 'readSeatedGateways'];   // kanban #4330 step 2 (dbb3bc43d): the seated gateways read per standing seating - none here (kanban #3919)   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)   // 2.0 reads the epoch with seatingEpochAt
 const makeGather = new Function(...NAMES, `${body}\nreturn gatherLiquidity;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -57,7 +58,7 @@ test('a seated guardian serving its signature to some seats only does not leave 
   const fedRecords = { list: () => [{ federation: fid }], recordOf: () => ({ record: { threshold: 3 } }), seatedGuardians: () => guardians.map((g) => g.pubkey), censusNow: () => ({ ok: true, entries }) };
   for (const s of seats) s.pass = makeGather(async () => 144 * 1091 + 5, 144, fedRecords, { endpointOf: (e) => e.advert.endpoint }, toHex, { pubkey: s.g.pubkey, identity: { secret: s.g.secret } },
     s.standing, s.own, getJsonFor(s.g.name), () => ({ ok: true }), () => ({ ok: true }), verify, undefined, null, null, liquiditySeatingFrom, () => {},
-    signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf);
+    signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf, new Map(), new Map(), async () => ({ ok: false, why: 'none' }));
   // the guardians gather and sign once each (one list per epoch, #2640)
   for (const n of ['A', 'B', 'C', 'D']) await byName[n].pass();
   const k = `${fid}:1090`;
