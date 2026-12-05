@@ -1783,6 +1783,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the seat went unreachable): idleVersions reads only the open, recent and unsettled rounds, not every round of each older version, and
   // its answer is kept a minute - a version leaves the listing a day after its last round at the soonest, so a minute late is nothing.
   const LISTED_PER_FAMILY = 4, LISTED_KEEP_MS = 60000;
+  // kanban #4383: GET /games?family= pages - at most FAMILY_PAGE_BYTES a page (half of the PEER_LISTING_BYTES a seat reads), each kept as one
+  // Buffer FAMILY_KEEP_MS (the answer's max-age), at most FAMILY_PAGES_KEPT pages (only families held here are kept)
+  const FAMILY_PAGE_BYTES = PEER_LISTING_BYTES / 2, FAMILY_KEEP_MS = 10000, FAMILY_PAGES_KEPT = 64;
+  const familyPagesKept = new Map();
   let listedKept = null;
   const hostedFamilies = () => {
     const ids = [...hosted.keys()], up = new Map(ids.map((id) => [id, id]));
@@ -11456,20 +11460,45 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // kanban #4019: per family the newest 4 versions and the older ones still in use (listedVersions); ?family=<developer>&name=<name>
         // answers every version held of the family that has a version of that developer and name
         const famDev = String(url.searchParams.get('family') || '').toLowerCase(), famName = url.searchParams.get('name');
-        let rows;
-        if (famDev || famName !== null) {
-          if (!/^[0-9a-f]{64}$/.test(famDev) || !famName) return text(res, 400, 'name a family: ?family=<developer key, 64 hex>&name=<game name>');
-          const fam = hostedFamilies().find((f) => f.some((id) => { const m = hosted.get(id).manifest; return toHex(m.gameDevPubkey) === famDev && m.gameName === famName; }));
-          rows = (fam || []).map((id) => hosted.get(id));
-        } else { const listed = listedVersions(); rows = [...hosted.entries()].filter(([id]) => listed.has(id)).map(([, p]) => p); }
-        const games = rows.map((p) => ({ id: toHex(p.gameId), name: p.name, title: p.title || p.name,
+        const gameRow = (p) => ({ id: toHex(p.gameId), name: p.name, title: p.title || p.name,
           icon: p.icon ? `game-icon?game=${toHex(p.gameId)}` : null, attested: p.manifest.resultType === RESULT_TYPE.ATTESTED,
           // ITS KIND, VERSION AND SIGNED INFO: what the network store lists; the info's signature travels with it,
           // so a reader checks it against the manifest's developer key rather than taking it from this seat
           type: gameTypeOf(p.manifest), version: p.manifest.version, info: p.info || null,
           // WHO PLAYS IT HERE NOW: its live rounds and the players in them, from this seat's own store
           live: liveNow()[toHex(p.gameId)] || { rounds: 0, players: 0 },
-          manifest: toHex(encodeManifest(p.manifest)) }));
+          manifest: toHex(encodeManifest(p.manifest)) });
+        if (famDev || famName !== null) {
+          if (!/^[0-9a-f]{64}$/.test(famDev) || !famName) return text(res, 400, 'name a family: ?family=<developer key, 64 hex>&name=<game name>');
+          // ?family= IN PAGES, BUILT ONCE (kanban #4383, #3830's pattern): every held version with its whole manifest was built per ask - 720 padded
+          // versions were 22 MiB an answer, ~300 ms of the loop, and a copy kept per unread socket. Now newest first, rows up to FAMILY_PAGE_BYTES
+          // (`next` names the ?from= of the next page, null on the last), and a page is kept as one Buffer FAMILY_KEEP_MS while the versions held stay.
+          const fromRaw = url.searchParams.get('from'), from = fromRaw === null ? 0 : Number(fromRaw);
+          if (!Number.isSafeInteger(from) || from < 0) return text(res, 400, '?from= is a row number of the family listing (its `next`)');
+          const fam = hostedFamilies().find((f) => f.some((id) => { const m = hosted.get(id).manifest; return toHex(m.gameDevPubkey) === famDev && m.gameName === famName; }));
+          const key = fam ? `${fam[fam.length - 1]}|${fam.length}|${hosted.size}|${from}` : null;
+          const now = Date.now();
+          let kept = key && familyPagesKept.get(key);
+          if (!kept || now - kept.at > FAMILY_KEEP_MS) {
+            const parts = [];
+            let used = 0, i = from;
+            for (; fam && i < fam.length; i++) {
+              const row = JSON.stringify(gameRow(hosted.get(fam[i])));
+              if (parts.length && used + row.length + 1 > FAMILY_PAGE_BYTES) break;
+              parts.push(row); used += row.length + 1;
+            }
+            const next = fam && i < fam.length ? i : null;
+            kept = { at: now, buf: Buffer.from(`{"node":${JSON.stringify(toHex(round.pubkey))},"games":[${parts.join(',')}],"next":${next === null ? 'null' : next}}`) };
+            if (key) {
+              familyPagesKept.delete(key); familyPagesKept.set(key, kept);
+              while (familyPagesKept.size > FAMILY_PAGES_KEPT) familyPagesKept.delete(familyPagesKept.keys().next().value);
+            }
+          }
+          res.writeHead(200, { 'content-type': 'application/json', 'content-length': kept.buf.length, 'cache-control': 'public, max-age=10', ...CORS });
+          return res.end(kept.buf);
+        }
+        const listed = listedVersions();
+        const games = [...hosted.entries()].filter(([id]) => listed.has(id)).map(([, p]) => gameRow(p));
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=10', ...CORS });
         return res.end(JSON.stringify({ node: toHex(round.pubkey), games }));
       }
