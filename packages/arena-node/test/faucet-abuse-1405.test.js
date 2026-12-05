@@ -4,7 +4,7 @@
 // players' day in minutes with fresh addresses and fresh accounts. Now an IPv6 address counts by its /64 and all players take at most 2M sat an hour.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { playerGrantDecide, ipKey, PLAYER_PER_IP_PER_DAY, PLAYER_HOUR_CAP_SATS, PLAYER_DAY_CAP_SATS, PLAYER_GRANTS } from '../src/faucet.js';
+import { playerGrantDecide, ipKey, PLAYER_PER_IP_PER_DAY, PLAYER_HOUR_CAP_SATS, PLAYER_DAY_CAP_SATS, PLAYER_GRANTS, PLAYER_NEW_NET_HOUR_RESERVE_SHARE } from '../src/faucet.js';
 
 const acct = (n) => n.toString(16).padStart(64, '0');
 const T0 = Date.UTC(2026, 10, 10, 1, 0, 0);
@@ -28,7 +28,8 @@ test('#1405 one IPv6 /64 with a fresh address and account per ask takes 200 welc
 test('#1405 many different /64s still take at most 2M sat an hour; the day cap stays 10M', () => {
   const r = drain({ ipFor: (i) => `2001:db8:${(i >> 8).toString(16)}:${(i & 255).toString(16)}::1` });
   console.log(`  MEASURED #1405: 4000 different /64s in 10 min: ${r.paid} sat paid; refused ${JSON.stringify(r.refusedWhy)}`);
-  assert.ok(r.paid <= PLAYER_HOUR_CAP_SATS && r.paid > PLAYER_HOUR_CAP_SATS - PLAYER_GRANTS.welcome.sats);
+  // kanban #4270: the hour's last fifth goes only to networks not seen in it, so 16 /48s asked in turn take at least the other four fifths
+  assert.ok(r.paid <= PLAYER_HOUR_CAP_SATS && r.paid > PLAYER_HOUR_CAP_SATS - Math.floor(PLAYER_HOUR_CAP_SATS / PLAYER_NEW_NET_HOUR_RESERVE_SHARE) - PLAYER_GRANTS.welcome.sats, String(r.paid));
   assert.equal(PLAYER_DAY_CAP_SATS, 10000000);
 });
 
