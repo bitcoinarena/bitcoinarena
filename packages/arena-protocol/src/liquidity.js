@@ -148,9 +148,9 @@ export function addressSigned({ address, message, signature, network = 'testnet4
 /**
  * A provider's proven free balance: the sum, as the guardian's own chain says it, of the claim's coins that are signed by their
  * address key for this provider and unspent paying that address. `txOut(txid, vout)` -> { sats (BigInt), script (hex) } or null when
- * spent or unknown. A coin listed twice counts once.
+ * spent or unknown. A coin listed twice counts once. `coins` (a Map, kanban #4386): filled with each coin counted, 'txid:vout' -> sats.
  */
-export async function provenFreeSats({ claim, network = 'testnet4', curve, txOut }) {
+export async function provenFreeSats({ claim, network = 'testnet4', curve, txOut, coins = null }) {
   let total = 0n; const seen = new Set();
   for (const f of (claim.funds || []).slice(0, MAX_FUNDS)) {
     const k = `${f.txid}:${f.vout}`;
@@ -160,6 +160,7 @@ export async function provenFreeSats({ claim, network = 'testnet4', curve, txOut
     let o = null; try { o = await txOut(f.txid, Number(f.vout)); } catch { o = null; }
     if (!o || o.script !== toHex(addressScript(f.address, HRP_OF[network]))) continue;
     total += BigInt(o.sats);
+    if (coins) coins.set(k, BigInt(o.sats));
   }
   return total;
 }
