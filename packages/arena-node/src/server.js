@@ -13756,7 +13756,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const rid = Buffer.from(url.searchParams.get('round') || '', 'hex');
         if (rid.length !== 32) return text(res, 400, 'names are asked for by a round id');
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
-        return res.end(JSON.stringify({ round: toHex(rid), names: namesHeld(new Uint8Array(rid)) }));
+        // AND THE READY MARKS THIS SEAT HOLDS OVER THEM (RULED #4420, kanban #4176; held only for a version-40 round): its own and every peer's it
+        // verified, each counted by the seat that signed it (verify.js carryNamesReady); `names` stays what this seat took at its own door
+        const marks = typeof round.nameReadyMarks === 'function' ? round.nameReadyMarks(new Uint8Array(rid)) : [];
+        const ready = marks.map((m) => ({ record: toHex(m.record), sig: toHex(m.signature), ...(m.identitySig ? { identitySig: toHex(m.identitySig) } : {}),
+          consented: m.consented, seat: toHex(m.seat), readySig: toHex(m.readySig) }));
+        return res.end(JSON.stringify({ round: toHex(rid), names: namesHeld(new Uint8Array(rid)), ...(ready.length ? { ready } : {}) }));
       }
 
       // WHAT THIS SIGNER NODE HOLDS ABOUT AN ENTRY'S START: FORFEIT for a late start, with the

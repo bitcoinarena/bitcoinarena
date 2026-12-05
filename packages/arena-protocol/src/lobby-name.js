@@ -66,3 +66,27 @@ export function decodeLobbyName(bytes) {
 
 /** What the joined player signs (BIP-340, its round key) for its name in one round. */
 export const lobbyNameId = (record) => taggedHash(TAG.lobbyName, encodeLobbyName(record));
+
+/**
+ * READY MARKS OVER NAME RECORDS (RULED #4420, kanban #4176; rounds of version 40 and their season accounts). One seat answering each asker
+ * differently split any one-step count of the seats holding a record; the rule is two steps (Bracha):
+ *   HELD: a seat took the record at its own door before the round's entry close (with the identity's consent, for a consented record).
+ *   READY: a seat marks it READY - and serves the mark, signed by its node key over lobbyNameReadyId - when 2f + 1 of the round's seats serve
+ *          it held (its own holding counts) or f + 1 seats serve it signed READY. A READY mark stays.
+ *   BOOKED: a seat books the entry to the record's identity (or name) only with 2f + 1 seats' READY marks over it; else the bare round key.
+ * `consented` is part of what is marked: a record READY with its consent books the identity, one READY without it books the name only.
+ */
+export const lobbyNameReadyId = (recordBytes, consented) => {
+  const b = recordBytes instanceof Uint8Array ? recordBytes : new Uint8Array(recordBytes);
+  const m = new Uint8Array(b.length + 1); m.set(b); m[b.length] = consented ? 1 : 0;
+  return taggedHash(TAG.lobbyNameReady, m);
+};
+
+/** f of n seats: floor((n - 1) / 3). */
+export const faultsOf = (n) => Math.max(0, Math.floor((Number(n) - 1) / 3));
+
+/** The rule over counts: n seats, `holders` serving it held, `readySeats` distinct seats whose READY mark over it verifies -> { ready, booked }. */
+export function nameReadyRule({ n, holders, readySeats }) {
+  const f = faultsOf(n);
+  return { ready: holders >= 2 * f + 1 || readySeats >= f + 1, booked: readySeats >= 2 * f + 1 };
+}

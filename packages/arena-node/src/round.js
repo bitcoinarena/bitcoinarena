@@ -4335,6 +4335,24 @@ export class Round {
       .run(held, Buffer.from(roundIdBytes), Buffer.from(playerPubkeyBytes), Buffer.from(recordBytes), held).changes > 0;
   }
 
+  /**
+   * READY MARKS OVER A ROUND'S NAME RECORDS (RULED #4420, kanban #4176; version 40): a seat's mark (this seat's own or a peer's, verified by
+   * verify.js carryNames) with the record, its round key's signature and, for a consented mark, the identity's consent. A mark stays; a second
+   * copy of one seat's mark is not kept.
+   */
+  putNameReady({ roundId, record, signature, identitySig = null, consented, seat, readySig }) {
+    return this.db.prepare('INSERT OR IGNORE INTO lobby_name_ready (round_id, record, consented, seat, ready_sig, signature, identity_sig, seen_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(Buffer.from(roundId), Buffer.from(record), consented ? 1 : 0, Buffer.from(seat), Buffer.from(readySig), Buffer.from(signature),
+        consented && identitySig ? Buffer.from(identitySig) : null, Number(this.now())).changes > 0;
+  }
+
+  /** Every READY mark held for a round: [{ record, consented, seat, readySig, signature, identitySig }], in a fixed order. */
+  nameReadyMarks(roundIdBytes) {
+    return this.db.prepare('SELECT record, consented, seat, ready_sig, signature, identity_sig FROM lobby_name_ready WHERE round_id = ? ORDER BY record, consented, seat')
+      .all(Buffer.from(roundIdBytes)).map((r) => ({ record: new Uint8Array(r.record), consented: r.consented === 1, seat: new Uint8Array(r.seat),
+        readySig: new Uint8Array(r.ready_sig), signature: new Uint8Array(r.signature), identitySig: r.identity_sig ? new Uint8Array(r.identity_sig) : null }));
+  }
+
   /** Every name record this signer node keeps for a round, as the players signed them. */
   lobbyNames(roundIdBytes) {
     return this.db.prepare('SELECT record, signature, identity_sig, held FROM lobby_names WHERE round_id = ? ORDER BY player_pubkey')

@@ -70,7 +70,7 @@ import {
 import { decodeRoundContract, encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { decidesGenesisRun } from '../../arena-protocol/src/constants.js';   // kanban #3762
 import { matchProofId } from '../../arena-protocol/src/match.js';
-import { decodeLobbyName, lobbyNameId } from '../../arena-protocol/src/lobby-name.js';
+import { decodeLobbyName, lobbyNameId, lobbyNameReadyId, nameReadyRule } from '../../arena-protocol/src/lobby-name.js';   // READY: kanban #4176
 import { headToHeadResults, headToHeadCommit } from '../../arena-protocol/src/head-to-head.js';
 import { certifiedSeats } from '../../arena-protocol/src/lock-set.js';   // kanban #3257
 import { splitSigned as splitSignedMark, decodeCheckpoint, checkpointId, SIGNED_CHECKPOINT_BYTES } from '../../arena-protocol/src/checkpoint.js';
@@ -1288,8 +1288,8 @@ export class Verifier {
     if (typeof this.round.putLobbyName !== 'function' || typeof this.round.lobbyNames !== 'function') return;
     const peers = [...new Set(this.peersOf(roundIdBytes))];
     if (!peers.length) return;
-    let closeMs = null;
-    try { closeMs = Number(decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract)).entryCloseMs); } catch { closeMs = null; }
+    let closeMs = null, version = null;
+    try { const c = decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract)); closeMs = Number(c.entryCloseMs); version = Number(c.protocolVersion); } catch { closeMs = null; }
     const list = entries || this.round.entriesOf(roundIdBytes);
     const players = new Set(list.filter((e) => e.entry && e.entry.playerPubkey instanceof Uint8Array).map((e) => hex(e.entry.playerPubkey)));
     // kanban #3915: no player held, no record could be taken (check() refuses one naming no player of the round): no peer is asked
@@ -1303,6 +1303,8 @@ export class Verifier {
       const consented = !!identitySig && schnorr.verify(identitySig, matchProofId({ roundId: roundIdBytes, entryId: rec.playerPubkey, identityKey: rec.identityPubkey }), rec.identityPubkey);
       return { rec, consented };
     };
+    // VERSION 40 (RULED #4420, kanban #4176): two steps, READY marks - below
+    if (version >= TWO_ZERO_VERSION && typeof this.round.putNameReady === 'function') return this.carryNamesReady(roundIdBytes, peers, check, players.size);
     const seen = new Map();   // record hex -> { peers: Set, consentedBy: Set, n }
     await Promise.all(peers.map(async (peer) => {
       let body;
@@ -1355,6 +1357,106 @@ export class Verifier {
       // A RECORD THIS SEAT MISSED (#1851), or the one every seat takes over another record of that player this seat holds (#3345)
       this.round.putLobbyName({ roundId: roundIdBytes, playerPubkey: at.n.rec.playerPubkey, record: at.n.bytes, signature: at.n.sig, atMs: at.n.rec.atMs,
         identitySig: consenting >= need ? at.n.identitySig : null, held: consenting >= need ? 2 : 1, replace: true });
+    }
+  }
+
+  /**
+   * THE READY MARKS SPREAD UNTIL FINAL_AFTER (RULED #4420 point 5, kanban #4176): a version-40 round's names are pulled again after its close -
+   * 15 s, 1 min, 3 min, then every 5 min - and once more at its final_after, the instant from which this seat signs its season account of it
+   * (season-read.js). A mark another seat signed after this seat's last pass still reaches it by then. Nothing below version 40.
+   */
+  nameReadyPasses(roundIdBytes) {
+    let c; try { c = decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract)); } catch { return; }
+    if (!(Number(c.protocolVersion) >= TWO_ZERO_VERSION)) return;
+    if (!this.namePassesOf) this.namePassesOf = new Set();
+    const k = hex(roundIdBytes);
+    if (this.namePassesOf.has(k)) return;
+    this.namePassesOf.add(k);
+    let finalAfter; try { finalAfter = Number(windowsOf(c).finalAfterMs); } catch { return; }
+    const steps = [15000, 60000, 180000];
+    const next = (i) => {
+      const now = Number(this.round.now());
+      if (now >= finalAfter) { this.namePassesOf.delete(k); return; }
+      const wait = Math.min(i < steps.length ? steps[i] - (i ? steps[i - 1] : 0) : 300000, finalAfter - now);
+      const t = setTimeout(() => {
+        this.carryNames(roundIdBytes).catch(() => {}).finally(() => {
+          if (Number(this.round.now()) >= finalAfter) { this.namePassesOf.delete(k); return; }
+          next(i + 1);
+        });
+      }, Math.max(1000, wait));
+      if (t && typeof t.unref === 'function') t.unref();
+    };
+    next(0);
+  }
+
+  /**
+   * THE NAME RECORDS OF A VERSION-40 ROUND, IN TWO STEPS (RULED #4420, kanban #4176). One seat that serves a record on GET /names to some askers
+   * only split the one-step f + 1 count above (audit q90-collusion-nostr-1: seats 0-1 booked the identity, seats 2-5 the bare key, the round left
+   * the season). Here a peer's GET /names says what it HOLDS - `names`, the records it took at its own door, never a carried one - and `ready`,
+   * the READY marks it signed. Each record (with or without its consent) is checked as the door would have; this seat marks it READY, signed
+   * with its node key, when 2f + 1 of the round's seats serve it held (its own holding counts) or f + 1 seats' READY marks over it verify, and
+   * keeps every verified mark (season-read.js books a record only with 2f + 1 of them). Nothing is written into lobby_names: a carried record is
+   * never served as held. `check(bytes, sig, identitySig)` is carryNames'.
+   */
+  async carryNamesReady(roundIdBytes, peers, check, playerCount) {
+    const committee = this.round.signerNodes(roundIdBytes);
+    const seats = new Set(committee.map(hex));
+    const me = hex(this.round.pubkey);
+    const n = committee.length || peers.length + 1;
+    const units = new Map();   // record hex + ':' + consented -> { bytes, sig, identitySig, consented, holders: Set, ready: Map seat hex -> sig }
+    const unitOf = (bytes, sig, identitySig, consented) => {
+      const k = `${hex(bytes)}:${consented ? 1 : 0}`;
+      if (!units.has(k)) units.set(k, { bytes, sig, identitySig: consented ? identitySig : null, consented, holders: new Set(), ready: new Map() });
+      return units.get(k);
+    };
+    const hold = (bytes, sig, identitySig, by) => {
+      const ok = check(bytes, sig, identitySig);
+      if (!ok) return;
+      unitOf(bytes, sig, identitySig, false).holders.add(by);
+      if (ok.consented) unitOf(bytes, sig, identitySig, true).holders.add(by);
+    };
+    // what this seat took at its own door, and the marks it holds (its own and those it verified before)
+    for (const r of this.round.lobbyNames(roundIdBytes)) { try { hold(r.record, r.signature, r.identitySig || null, me); } catch { /* not counted */ } }
+    for (const m of this.round.nameReadyMarks(roundIdBytes)) { try { unitOf(m.record, m.signature, m.identitySig, m.consented).ready.set(hex(m.seat), m.readySig); } catch { /* not counted */ } }
+    await Promise.all(peers.map(async (peer) => {
+      let body;
+      try {
+        const answer = await fetch(`${peer}/names?round=${hex(roundIdBytes)}`, { signal: AbortSignal.timeout(PEER_WAIT_MS) });
+        if (!answer.ok) return;
+        body = JSON.parse((await capped(answer, 65536 + playerCount * 4096)).toString('utf8'));
+      } catch { return; }
+      const read = (x) => {
+        if (!x || !/^[0-9a-f]+$/i.test(String(x.record)) || !/^[0-9a-f]{128}$/i.test(String(x.sig))) return null;
+        const identitySig = /^[0-9a-f]{128}$/i.test(String(x.identitySig)) ? new Uint8Array(Buffer.from(x.identitySig, 'hex')) : null;
+        return { bytes: new Uint8Array(Buffer.from(x.record, 'hex')), sig: new Uint8Array(Buffer.from(x.sig, 'hex')), identitySig };
+      };
+      for (const x of (body && Array.isArray(body.names) ? body.names : []).slice(0, playerCount * 2 + 8)) {
+        try { const r = read(x); if (r) hold(r.bytes, r.sig, r.identitySig, peer); } catch { /* neither carried nor counted */ }
+      }
+      // a READY mark counts by the seat that signed it, whoever serves it; one that is not a seat's of this round, or does not verify, counts nothing
+      for (const x of (body && Array.isArray(body.ready) ? body.ready : []).slice(0, (playerCount * 2 + 8) * 2 * Math.max(1, seats.size))) {
+        try {
+          const r = read(x);
+          const seat = String((x && x.seat) || '').toLowerCase();
+          if (!r || !seats.has(seat) || !/^[0-9a-f]{128}$/i.test(String(x.readySig))) continue;
+          const consented = x.consented === true;
+          const ok = check(r.bytes, r.sig, r.identitySig);
+          if (!ok || (consented && !ok.consented)) continue;
+          const u = unitOf(r.bytes, r.sig, r.identitySig, consented);
+          if (u.ready.has(seat)) continue;
+          const readySig = new Uint8Array(Buffer.from(x.readySig, 'hex'));
+          if (!schnorr.verify(readySig, lobbyNameReadyId(r.bytes, consented), Buffer.from(seat, 'hex'))) continue;
+          u.ready.set(seat, readySig);
+          this.round.putNameReady({ roundId: roundIdBytes, record: u.bytes, signature: u.sig, identitySig: u.identitySig, consented, seat: Buffer.from(seat, 'hex'), readySig });
+        } catch { /* not counted */ }
+      }
+    }));
+    for (const u of units.values()) {
+      if (u.ready.has(me) || !seats.has(me)) continue;
+      if (!nameReadyRule({ n, holders: u.holders.size, readySeats: u.ready.size }).ready) continue;
+      const readySig = schnorr.sign(lobbyNameReadyId(u.bytes, u.consented), this.round.identity.secret);
+      u.ready.set(me, readySig);
+      this.round.putNameReady({ roundId: roundIdBytes, record: u.bytes, signature: u.sig, identitySig: u.identitySig, consented: u.consented, seat: this.round.pubkey, readySig });
     }
   }
 
@@ -1916,6 +2018,7 @@ export class Verifier {
         let h2h = false;
         try { h2h = !!this.#headToHead(decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract))); } catch { h2h = true; }
         if (!h2h) await timed(`close carry names ${hex(roundIdBytes).slice(0, 8)}`, () => this.carryNames(roundIdBytes).catch(() => {}), { over: 20 });
+        this.nameReadyPasses(roundIdBytes);
         return out;
       });
     return this.settling;

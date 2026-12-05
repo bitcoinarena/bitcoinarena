@@ -20,6 +20,8 @@ import { VOID, ENTRY_VOID, DELIVERED } from './payout.js';
 import { decodeRoundContract, encodeRoundContract, roundId as roundIdOfContract, idBodyOf } from './contracts.js';
 import { taggedHash, sha256, toHex, fromHex } from './hash.js';
 import { utf8Encode } from './utf8.js';
+import { decodeLobbyName, lobbyNameReadyId, faultsOf } from './lobby-name.js';   // kanban #4176
+import { TWO_ZERO_VERSION } from './constants.js';
 
 export const DAY_MS = 86400000;
 /** The window a season door shows when none is asked, and the longest it shows: a week, and a quarter. */
@@ -367,7 +369,9 @@ export function seasonRoundsFromJson(list) {
       stakeMsat: big(e.stakeMsat), payoutMsat: big(e.payoutMsat), outcome: e.outcome ?? null, score: e.score ?? null,
       roundKey: e.roundKey ?? null, ...(e.frontendPk ? { frontendPk: e.frontendPk } : {}), ...(e.bot === true ? { bot: true } : {}) })) : r.entries,
     // A SIGNED ACCOUNT'S EVIDENCE (kanban #1153), handed on as it came, for mergeSignedSeasonAccounts to check
-    ...(r.contract !== undefined ? { contract: r.contract } : {}), ...(Array.isArray(r.sigs) ? { sigs: r.sigs } : {}) }));
+    ...(r.contract !== undefined ? { contract: r.contract } : {}), ...(Array.isArray(r.sigs) ? { sigs: r.sigs } : {}),
+    // a version-40 account's READY marks over the name records it books (kanban #4176), checked beside its signatures
+    ...(Array.isArray(r.ready) ? { ready: r.ready } : {}) }));
 }
 
 // SIGNED SEASON ACCOUNTS (kanban #1153, critical). What a leaderboard payout pays from the reserves, and what a weekly board badge
@@ -461,6 +465,7 @@ export function mergeSignedSeasonAccounts(answers, { seatsOf, verify } = {}) {
   // copy (3,000 copies: 12,005 verifies). The verify is a function of (account, node, signature) alone, so a triple tried and refused
   // is refused again without a second verify: the answer is unchanged, only its cost.
   const refused = new Set();                     // accountId|node|sig hex that did not verify
+  const readyChecked = new Map();                // record|consented|seat|sig hex -> whether that READY mark verified (kanban #4176), each tried once
   for (const list of lists) {
     for (const raw of Array.isArray(list) ? list : []) {
       // ONE PEER'S ROUND THAT DOES NOT READ IS EXCLUDED BY NAME, NEVER A THROW (kanban #4227, audit #4138): a round whose gameId (or an entry's
@@ -480,6 +485,14 @@ export function mergeSignedSeasonAccounts(answers, { seatsOf, verify } = {}) {
       const seats = new Set((d.seats || []).map((x) => String(x).toLowerCase()));
       const aid = toHex(a.id);
       const acc = accounts.get(aid) || { roundId: rid, a, contract: toHex(bytesOf(raw.contract)), needed: d.needed, sigs: new Map() };
+      // A VERSION-40 ACCOUNT CARRIES THE READY MARKS ITS NAME BOOKINGS COUNTED (RULED #4420, kanban #4176): each record it carries must name this
+      // round, be marked by 2f + 1 seats of the draw, and the account must book that record's player key as the record says (its identity when the
+      // consent is marked); an answer whose marks do not hold has its signatures not counted. Kept with the evidence, so a frozen record reads alike.
+      if (Number(k.contract.protocolVersion) >= TWO_ZERO_VERSION) {
+        const why = readyFault(raw, rid, a.round, seats, verify, readyChecked);
+        if (why) { excluded.push({ round: rid, why }); continue; }
+        if (!acc.ready && Array.isArray(raw.ready) && raw.ready.length) acc.ready = raw.ready;
+      }
       for (const s of Array.isArray(raw.sigs) ? raw.sigs : []) {
         const node = String((s && s.node) || '').toLowerCase();
         if (!HEX64.test(node) || acc.sigs.has(node)) continue;
@@ -506,7 +519,7 @@ export function mergeSignedSeasonAccounts(answers, { seatsOf, verify } = {}) {
     for (const aid of stood) {
       const acc = accounts.get(aid);
       evidence.push({ roundId: rid, accountId: aid, contract: acc.contract, round: seasonRoundsToJson([acc.a.round])[0],
-        sigs: [...acc.sigs].sort(([x], [y]) => (x < y ? -1 : 1)).map(([node, sig]) => ({ node, sig })) });
+        sigs: [...acc.sigs].sort(([x], [y]) => (x < y ? -1 : 1)).map(([node, sig]) => ({ node, sig })), ...(acc.ready ? { ready: acc.ready } : {}) });
     }
     pending.delete(rid);
     if (stood.length === 1) { rounds.push(accounts.get(stood[0]).a.round); continue; }
@@ -521,4 +534,33 @@ export function mergeSignedSeasonAccounts(answers, { seatsOf, verify } = {}) {
 
 /** A frozen record's evidence as mergeSignedSeasonAccounts reads it again: each item a one-round list, its round with its contract and signatures. */
 export const evidenceAnswers = (evidence) => (Array.isArray(evidence) ? evidence : [])
-  .map((e) => (e && e.round ? seasonRoundsFromJson([{ ...e.round, contract: e.contract, sigs: e.sigs }]) : []));
+  .map((e) => (e && e.round ? seasonRoundsFromJson([{ ...e.round, contract: e.contract, sigs: e.sigs, ...(Array.isArray(e.ready) ? { ready: e.ready } : {}) }]) : []));
+
+/** Why a version-40 answer's READY marks do not hold (kanban #4176, above), or null. `round` the account (normalised), `seats` the draw (hex Set). */
+function readyFault(raw, rid, round, seats, verify, cache) {
+  const list = raw.ready === undefined ? [] : raw.ready;
+  if (!Array.isArray(list) || list.length > 4 * Math.max(1, (round.entries || []).length) + 8) return 'its READY marks do not read';
+  const need = 2 * faultsOf(seats.size) + 1;
+  const keys = new Map((round.entries || []).map((e) => [String(e.roundKey || ''), e]));
+  for (const x of list) {
+    const record = bytesOf(x && x.record);
+    if (!record) return 'a READY mark names no record';
+    let r; try { r = decodeLobbyName(record); } catch { return 'a READY mark\'s record does not read'; }
+    if (toHex(r.roundId) !== rid) return 'a READY mark\'s record is of another round';
+    const consented = x.consented === true;
+    const e = keys.get(toHex(r.playerPubkey));
+    // booked to the record's identity, or to the bare key where a reveal's proof or a second entry of the key keeps it there (season-read.js) - never a third
+    if (e && consented && e.player !== toHex(r.identityPubkey) && e.player !== e.roundKey) return 'the account books a player key otherwise than its READY record says';
+    const id = lobbyNameReadyId(record, consented);
+    const by = new Set();
+    for (const m of (Array.isArray(x.marks) ? x.marks : []).slice(0, seats.size * 2)) {
+      const seat = String((m && m.seat) || '').toLowerCase(), sig = bytesOf(m && m.readySig);
+      if (!seats.has(seat) || by.has(seat) || !sig || sig.length !== 64) continue;
+      const ck = `${toHex(record)}|${consented ? 1 : 0}|${seat}|${toHex(sig)}`;
+      if (!cache.has(ck)) { let good = false; try { good = verify(sig, id, fromHex(seat)) === true; } catch { good = false; } cache.set(ck, good); }
+      if (cache.get(ck)) by.add(seat);
+    }
+    if (by.size < need) return `a name record it books carries READY marks of ${by.size} seats of the draw, fewer than ${need}`;
+  }
+  return null;
+}
