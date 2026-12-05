@@ -5211,6 +5211,25 @@ export class Round {
   }
 
   /** The entry a verified lock at this outpoint already stakes, or null: one lock is one entry. */
+  /**
+   * THE ENTRY A LOCK STAKES HERE, AS THE REFUSED-ROUND RETURN OF ROUND `roundIdBytes` READS IT (kanban #4136, audit #1489 r51-entry-1): stakeLockAt,
+   * except a stake held only by an entry of ANOTHER round that carries no lock claim (#1897: the stake point's own signature, which the page always
+   * sends) and names the lock's image as its stake point, while a handout of this round has that A0 and refunds to the lock's refund key. Entries
+   * are unsigned: a stranger copied a refused round's player's public A0 and key into a forged handout of a live round of the same committee,
+   * posted a lockless entry naming the player's lock and handed its public fields to POST /lock - and the return was refused for good.
+   * `fields`: the lock's decoded fields ({ paymentImage, refundPk }).
+   */
+  stakeLockHolding(outpoint, roundIdBytes, fields) {
+    const at = this.stakeLockAt(outpoint);
+    if (!at) return null;
+    let e; try { e = decodeEntryContract(new Uint8Array(this.entry(at.entryId))); } catch { return at; }
+    const img = (fields && fields.paymentImage) || {};
+    if (!e || toHex(e.roundId) === toHex(roundIdBytes) || this.lockClaim(at.entryId)) return at;
+    if (!(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) return at;
+    let refund; try { refund = toHex(fields.refundPk); } catch { return at; }
+    return this.handoutsWithA0(roundIdBytes, toHex(img.bytes)).some((h) => h.refund === refund) ? null : at;
+  }
+
   stakeLockAt(outpoint) {
     const r = this.db.prepare('SELECT entry_id FROM stake_locks WHERE outpoint = ?')
       .get(`${Buffer.from(outpoint.txid).toString('hex')}:${outpoint.outIdx}`);
