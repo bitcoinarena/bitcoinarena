@@ -27150,6 +27150,7 @@ const servedPurchaseHolds = (it, player, verify) => {
     const id = purchaseId(p);
     if (toHex(id) !== String(it.id).toLowerCase() || toHex(p.playerPubkey) !== toHex(player)) return false;
     if (p.gameName !== it.gameName || p.itemId !== String(it.itemId)) return false;
+    if (toHex(p.gameDevPubkey) !== String(it.gameDev || '').toLowerCase()) return false;   // kanban #4187: the developer it was bought from, as signed
     return typeof verify === 'function' ? !!verify(fromHex(String(it.signature).toLowerCase()), id, player) : true;
   } catch { return false; }
 };
@@ -27243,9 +27244,13 @@ function shopOf(games, game) {
 function entryItemsFor({ round, roundId, playerPubkey, owned, use = null, manifest, key }) {
   if (!(Number(round && round.protocolVersion) >= ITEMS_VERSION)) return [];
   const sells = itemUnlocksOf(manifest);
+  // kanban #4187: a purchase of the round game's own developer only - a same-name game of another key sells the same item id, and every
+  // honest seat refuses an entry naming that purchase (round.js: not one this seat keeps for this game) after the stake is locked
+  const dev = manifest && manifest.gameDevPubkey instanceof Uint8Array ? toHex(manifest.gameDevPubkey) : null;
   const byItem = new Map();
   for (const o of owned || []) {
     if (!sells[o.itemId] || (use && !use.includes(o.itemId)) || byItem.has(o.itemId)) continue;
+    if (dev && String(o.gameDev || '').toLowerCase() !== dev) continue;
     byItem.set(o.itemId, o);
   }
   return [...byItem.values()].sort((a, b) => (a.itemId < b.itemId ? -1 : 1)).map((o) => {
