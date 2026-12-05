@@ -83,10 +83,10 @@ export const lobbyNameReadyId = (recordBytes, consented) => {
 };
 
 /** f of n seats: floor((n - 1) / 3). */
-export const faultsOf = (n) => Math.max(0, Math.floor((Number(n) - 1) / 3));
+export const nameFaultsOf = (n) => Math.max(0, Math.floor((Number(n) - 1) / 3));
 
 /** The rule over counts: n seats, `holders` serving it held, `readySeats` distinct seats whose READY mark over it verifies -> { ready, booked }. */
 export function nameReadyRule({ n, holders, readySeats }) {
-  const f = faultsOf(n);
+  const f = nameFaultsOf(n);
   return { ready: holders >= 2 * f + 1 || readySeats >= f + 1, booked: readySeats >= 2 * f + 1 };
 }
