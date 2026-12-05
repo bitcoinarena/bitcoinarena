@@ -136,8 +136,12 @@ export async function revealsOfRound({ roundIdHex, nodes, fetcher = fetch, timeo
   const out = {};
   for (const [entry, m] of votes) {
     const ranked = [...m].sort((a, b) => b[1] - a[1]);
+    // NOR AGAINST MORE ADDRESSES (kanban #4277, audit #4138 q92-collusion-client-2): the live seats share one host, so two colluding seats on
+    // their own hosts won 2 host votes to 1 against five honest seats naming the real move. A move is taken only when no other move is named
+    // by as many listed addresses too; a split between hosts and addresses reads as no move yet
+    const byAddr = named.get(entry), top = byAddr.get(ranked[0][0]) || 0;
     if (ranked[0][1] >= need && (ranked.length === 1 || ranked[0][1] > ranked[1][1])
-      && (named.get(entry).get(ranked[0][0]) || 0) >= needAddresses) out[entry] = ranked[0][0];
+      && top >= needAddresses && [...byAddr].every(([v, n]) => v === ranked[0][0] || n < top)) out[entry] = ranked[0][0];
   }
   return out;
 }
