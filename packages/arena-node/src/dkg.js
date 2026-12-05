@@ -909,6 +909,14 @@ export class Dkg {
     // UNSIGNED deals of its own, one to each half of the members, was in every proposer's Q with the deal that proposer held, and the other
     // half could never sign - the key never formed. An unsigned deal may still serve the whole-committee path, never an attempt's Q
     const signedHere = (d) => d === meHex || this.dealSigHex(epochIdBytes, d) !== null;
+    // BELOW t SIGNED DEALS, AN UNSIGNED ONE COUNTS TOO (kanban #4427, measured live 2026-12-05 after the #4251 roll): a seat on code before
+    // #4090 serves its deal unsigned, and a table whose live members were four signed dealers and that one (two members gone) held Q = 4
+    // < t for good - no attempt was ever proposed, no paid RPS table got its key. An unsigned deal is kept only from its dealer's own GET
+    // /dkg (#4088); while fewer than t members' deals are signed here no key can form without the unsigned ones, so taking them then costs
+    // nothing, and with t signed the rule of #4358 A holds unchanged (an equivocating unsigned dealer is in no Q). Proposer and signer
+    // decide it alike, each from the deals it holds; a seat on b1663bf2b refuses such a proposal (no key, as before), one before #4251 signs it
+    const unsignedCounts = decoded.filter((c) => members.has(toHex(c.from)) && !badDealers.has(toHex(c.from)) && signedHere(toHex(c.from))).length < t;
+    const inQ = (d) => signedHere(d) || unsignedCounts;
     const heldAtD = new Set(stored.map((r) => toHex(r.dealer)).filter((d) => !badDealers.has(d)
       && (d === meHex || (() => { const at = this.signedDealAt(epochIdBytes, d); return at !== null && at <= D; })())));
 
@@ -955,7 +963,7 @@ export class Dkg {
         // and every member whose signed deal this node held at D, answering or not (ruling #4353 3 - a silent one holds nothing in a full
         // Q, five of the others suffice); a known equivocator never (ruling #4352 A4)
         const q = decoded.filter((c) => members.has(toHex(c.from)) && (answered.has(toHex(c.from)) || heldAtD.has(toHex(c.from)))
-          && !equivocators.has(toHex(c.from)) && signedHere(toHex(c.from)));   // ruling #4358 A: signed deals only
+          && !equivocators.has(toHex(c.from)) && inQ(toHex(c.from)));   // ruling #4358 A: signed deals only (below t signed, kanban #4427)
         if (proof && !waitLate && q.length >= t && q.some((c) => toHex(c.from) === meHex) && q.every((c) => c.commitments.length === t)) {
           const key = groupKeyOf(q, this.curve);
           if (key.ok) {
@@ -999,7 +1007,7 @@ export class Dkg {
         const ps = (pool.signs.get(newest) || new Map()).get(toHex(p.proposer));
         const proposerSigned = toHex(p.proposer) === meHex || (!!ps && toHex(ps.proposal) === toHex(p.digest));
         // ruling #4358 A (kanban #4251): a proposal naming a dealer whose signed deal this node does not hold is not signed
-        const cleanQ = !qd.some((d) => equivocators.has(d) || badDealers.has(d) || !signedHere(d));
+        const cleanQ = !qd.some((d) => equivocators.has(d) || badDealers.has(d) || !inQ(d));   // kanban #4427: below t signed, unsigned too
         const fullQ = [...heldAtD].every((d) => !members.has(d) || qd.includes(d) || equivocators.has(d));
         const cleanProof = newest === 0 || p.abandons.filter((a) => !equivocated(toHex(a.signer), newest - 1)).length >= abandonsNeeded(n, t);
         const holdsAll = proposerSigned && cleanQ && fullQ && cleanProof && qd.includes(meHex) && p.q.every((h) => idOf.get(toHex(h.dealer)) === toHex(h.id)) && qc.length === qd.length
