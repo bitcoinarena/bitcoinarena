@@ -28,6 +28,8 @@ import { lightningAddressEndpoint, payRequestStands, callbackFor, invoiceAnswers
 import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpiration, provesDonationInvoice, verifyUrlRefusal, donationProofStands, payoutGateway, gatewayUrlKey } from '../../arena-protocol/src/winnings-send.js';
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';
 import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js';
+import { GATEWAY_FEE_MAX_REFERENCE } from '../../arena-protocol/src/federation-record.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { signShare340, aggregate340, nonceGenerate340 } from '../../arena-protocol/src/frost-bip340.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { textUpTo, binaryUpTo } from './peer-read.js';
@@ -153,10 +155,20 @@ export class WinningsSend {
    */
   seatedFor(roundIdBytes) {
     const c = this.roundContractOf(roundIdBytes);
-    if (!c || !priceFrontJudged(c)) return undefined;
+    // 2.0 (ruling #4359): every version-40 round too, beside the 1.9.31 cut-over
+    if (!c || !(priceFrontJudged(c) || Number(c.protocolVersion) >= TWO_ZERO_VERSION)) return undefined;
     const s = typeof this.seatedGatewaysOf === 'function'
       ? this.seatedGatewaysOf(toHex(c.federationId), Math.floor(Number(c.censusHeight) / GATEWAY_EPOCH_BLOCKS) - 1) : null;
     return Array.isArray(s) ? s : [];
+  }
+
+  /** THE FEE CAP A SEATED PAYOUT GATEWAY IS JUDGED BY (ruling #4413, 2.0): the round's federation record's gatewayFeeMax, else GATEWAY_FEE_MAX_REFERENCE. */
+  feeMaxFor(roundIdBytes) {
+    const c = this.roundContractOf(roundIdBytes);
+    let f = null;
+    try { f = c && typeof this.feeMaxOf === 'function' ? this.feeMaxOf(toHex(c.federationId)) : null; } catch { f = null; }
+    const m = f || GATEWAY_FEE_MAX_REFERENCE;
+    return { baseMsat: BigInt(m.baseMsat), ppm: BigInt(m.ppm) };
   }
 
   /** The round's decoded contract, or null when this seat holds no such round. */
@@ -279,7 +291,7 @@ export class WinningsSend {
     const proves = this.provesDonations(roundIdBytes);   // kanban #3828: a donation share only on a proven invoice, else HELD
     for (const { entryId, payout, address, donation } of wanting) {
       // EACH PAYOUT ITS OWN SEATED GATEWAY (kanban #4330, ruling #4359 2): the first of H(tag || entry || seated node key); none left is HELD
-      const gw = seated === undefined ? lowest : payoutGateway({ payoutId: entryId, seated, listed: g.gateways });
+      const gw = seated === undefined ? lowest : payoutGateway({ payoutId: entryId, seated, listed: g.gateways, feeMax: this.feeMaxFor(roundIdBytes) });
       if (!gw && !donation) return refuse('HELD: no gateway seated for the round\'s federation and epoch carries that payout here, and none unseated ever does');
       if (!gw) {
         rows.push({ entryId, roundId: roundIdBytes, attempt: 0, address, invoice: '', paymentHash: '', invoiceMsat: 0n, payoutMsat: payout.msat,
@@ -346,7 +358,7 @@ export class WinningsSend {
         continue;
       }
       const seated = this.seatedFor(roundIdBytes);
-      const gw = seated === undefined ? lowestLiveGateway(g.gateways) : payoutGateway({ payoutId: w.entryId, seated, listed: g.gateways });
+      const gw = seated === undefined ? lowestLiveGateway(g.gateways) : payoutGateway({ payoutId: w.entryId, seated, listed: g.gateways, feeMax: this.feeMaxFor(roundIdBytes) });
       if (!gw) return refuse(seated === undefined ? 'this signer node sees no live gateway on the round\'s federation'
         : 'HELD: no gateway seated for the round\'s federation and epoch carries that payout here');
       // THIS SEAT'S OWN INVOICE FROM THE ADDRESS, FOR THE SAME AMOUNT (kanban #1154): its node key is who the address pays, and the
@@ -357,7 +369,7 @@ export class WinningsSend {
       if (!pr.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (${pr.why})`);
       if (!pr.ok) return refuse(`this signer node could not read the address's own invoice: ${pr.why}`);
       const stands = sendPlanStands({ plan: p, payoutMsat: w.payout.msat, gateways: g.gateways, height: g.height, metadata: pr.metadata, network: this.network,
-        payee: pr.payee, payeeOf, seated, payoutId: w.entryId });
+        payee: pr.payee, payeeOf, seated, payoutId: w.entryId, feeMax: this.feeMaxFor(roundIdBytes) });
       // A DONATION INVOICE THIS SEAT CANNOT CHECK IS NAMED THE SAME WAY (kanban #4118, audit #1489 r70-settle-1): an LNURL that answers each
       // seat with an invoice of another node key (a multi-node provider, or an operator on purpose) failed the payee check here, and only an
       // address that did not answer at all was named - the proposer never planned it HELD, and the walk-away's settlement never formed. Any
@@ -596,7 +608,7 @@ export class WinningsSend {
   // went through - never back to a failed seat, by any URL; none left is HELD (null).
   nextGateway(roundIdBytes, entryHex, listed, upTo = Infinity, seated = this.seatedFor ? this.seatedFor(roundIdBytes) : undefined) {
     if (seated !== undefined)
-      return payoutGateway({ payoutId: fromHex(entryHex), seated, listed, failed: this.failedSeats(roundIdBytes, entryHex, seated, upTo) });
+      return payoutGateway({ payoutId: fromHex(entryHex), seated, listed, failed: this.failedSeats(roundIdBytes, entryHex, seated, upTo), feeMax: this.feeMaxFor(roundIdBytes) });
     return lowestLiveGateway(this.resendGateways(roundIdBytes, entryHex, listed, upTo));
   }
 
@@ -698,7 +710,7 @@ export class WinningsSend {
     const seated = this.seatedFor(roundIdBytes);
     const stands = sendPlanStands({ plan: p, payoutMsat: out, height: g.height, metadata: pr.metadata, network: this.network, payee: pr.payee, payeeOf,
       ...(seated === undefined ? { gateways: this.resendGateways(roundIdBytes, String(p.entry), g.gateways, prev.attempt) }
-        : { gateways: g.gateways, seated, payoutId: fromHex(String(p.entry)), failed: this.failedSeats(roundIdBytes, String(p.entry), seated, prev.attempt) }) });
+        : { gateways: g.gateways, seated, payoutId: fromHex(String(p.entry)), failed: this.failedSeats(roundIdBytes, String(p.entry), seated, prev.attempt), feeMax: this.feeMaxFor(roundIdBytes) }) });
     if (!stands.ok) return refuse(`the re-send does not stand here: ${stands.why}`);
     // kanban #3828: a donation re-send of a new-version round only on an invoice the address proves it issued, checked here
     const proven = !!prev.donation && this.provesDonations(roundIdBytes);

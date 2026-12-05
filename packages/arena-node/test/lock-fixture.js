@@ -167,6 +167,8 @@ export function lockPort({ height = 1000, gateways = TWO_GATEWAYS } = {}) {
     // THE STAND-IN FEDERATION'S ID (W7): a round on this port names it, never an id of its own.
     federationId: TEST_FEDERATION_ID,
     seatedGateways: () => seatedOf(gateways),   // kanban #4330 step 3
+    // ITS RECORD'S GATEWAY FEE CAP (ruling #4413, 2.0): the stand-in federation names the protocol limit, so its gateways (6,000 ppm) carry payouts
+    payoutFeeMax: () => ({ baseMsat: 100_000n, ppm: 15_000n }),
     async gateways() { return { federationId: TEST_FEDERATION_ID, height: port.height, gateways }; },
     // A SENT WINNING, as a gateway answers it: the message the committee signs (here the invoice's hash, as the real
     // tool's consensus hash stands in), and - given the refund key's signature over it - the preimage it paid with.
@@ -294,7 +296,7 @@ export async function joinedWithLock(extra = {}, { federationId = TEST_FEDERATIO
   // behind - so the claim key is handed (CLAIM, the key the locks below name), never a DKG toward a key that is not there.
   const slot = bondedChainSlot(lockPort());
   const port = slot.port;
-  const d = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, seatedGatewaysGiven: port && port.seatedGateways ? () => port.seatedGateways() : null, ...opts, stakeLocks: port, chainFor: slot.chainFor,
+  const d = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, seatedGatewaysGiven: port && port.seatedGateways ? () => port.seatedGateways() : null, payoutFeeMaxGiven: port && port.payoutFeeMax ? () => port.payoutFeeMax() : null, ...opts, stakeLocks: port, chainFor: slot.chainFor,
     randomnessFor: slot.randomnessFor, claimKeyFor: () => CLAIM, ...extra });
   let c; let rid;
   // A ROUND THE CODEC OR THE DOOR REFUSES (M3 W7) CLOSES THE SIGNER NODE IT STARTED: measured, a refused
