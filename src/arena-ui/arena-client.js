@@ -26042,10 +26042,13 @@ function reservesPaymentsOut({ answers, needed = 5, asked = answers.length }) {
     for (const x of a.payouts || []) { const t = recordTag(x); if (mine.has(t)) continue; mine.add(t);
       const had = recs.get(t) || { n: 0, x }; had.n++; recs.set(t, had); }
     const fp = [...mine].sort().join('|'); sets.set(fp, (sets.get(fp) || 0) + 1);
+    // kanban #4124: a node counts once per proposal - one answer listing the same proposal five times as passed was five votes
+    const voted = new Set();
     for (const p of a.proposals || []) {
       const id = String(p.id || '').toLowerCase();
       if (!info.has(id)) info.set(id, p);
-      if (!(p.vote && p.vote.state === 'passed')) continue;
+      if (!(p.vote && p.vote.state === 'passed') || voted.has(id)) continue;
+      voted.add(id);
       const c = p.vote.count || {};
       const t = JSON.stringify([id, c.turnoutPct ?? null, c.approvalPct ?? null]);
       const had = passed.get(t) || { n: 0, id, turnoutPct: c.turnoutPct ?? null, yesPct: c.approvalPct ?? null }; had.n++; passed.set(t, had);
