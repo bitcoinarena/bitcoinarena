@@ -458,6 +458,10 @@ async function refreshFails() {
     const port = await child.up;
     await until('POST /round answers 202', 20000, async () => (await postRound(port, f.contract)).status === 202);
     btc.failHeaders = true;
+    // ONE BLOCK MORE (kanban #4147 / #3919): since the written-version floor (#4189) POST /round reads the round's census view - and with it
+    // the beacon's header window - before it answers, so at an unchanged tip the refresh reads no header at all; a new block makes the
+    // refresh (and the short view's re-read) ask for its header, which fails
+    btc.serve(f.build({ length: 35 }));
     const askedAt = Date.now();
     const early = await randomness(port, f.rid);
     assert.equal(early.status, 409);
