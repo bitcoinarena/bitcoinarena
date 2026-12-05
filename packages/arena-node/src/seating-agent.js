@@ -1359,8 +1359,11 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const before = (k) => db.prepare('SELECT seating FROM seat_sigs WHERE round_id = ? AND role = ? AND node = ?').all(w.t.rid, w.role, k)
       .some((r) => { const o = r.seating === id ? null : seatingOf(w, r.seating); return !!o && seatingBefore(w, o, mine); });
     const droppedBy = new Map();     // member -> the other members that signed a seating leaving it out
+    // ONLY A MEMBER THAT SIGNED OURS TOO DROPS ANOTHER (kanban #4179, audit #1489 q90 collusion-census-2): the #2501 movers signed ours first and then the seating
+    // without the withholder. Two colluding members that never signed ours but signed ours less an honest member counted as its droppers; that member's own
+    // honest #1509 move (a seating before ours) made it 'dropped', the later seats saw too few left and stayed, and no certificate formed - the round void.
     for (const r of db.prepare('SELECT node, seating FROM seat_sigs WHERE round_id = ? AND role = ? AND seating != ? AND node != ?').all(w.t.rid, w.role, id, me)) {
-      if (!mine.includes(r.node)) continue;
+      if (!mine.includes(r.node) || !signs(r.node)) continue;
       const other = seatingOf(w, r.seating);
       if (!other || !other.includes(me) || !other.includes(r.node) || !other.every((x) => held.has(x) && !left.has(x)) || !leavesFor(rankOf(w), mine, other)) continue;
       for (const g of mine) if (!other.includes(g)) (droppedBy.get(g) || droppedBy.set(g, new Set()).get(g)).add(r.node);
