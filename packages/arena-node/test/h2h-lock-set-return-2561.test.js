@@ -49,7 +49,7 @@ const down = (d) => { d.lockSets.silent = true; d.lockSets.step = async () => nu
 const up = (d) => { d.lockSets.silent = false; delete d.lockSets.step; };
 
 test('2-of-2: a lock outside the certificate is forfeited back at once (stake and fee lock), a certified one is not; the honest pair still decides', { timeout: 120000 }, async () => {
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 40000 });   // #red3: the claim key stands 30 s before the entry close (#4056)
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
     const sa = salt(), sb = salt();
@@ -96,7 +96,7 @@ test('2-of-2: a lock outside the certificate is forfeited back at once (stake an
 });
 
 test('2-of-2: no certificate by close + the window (VOID) - every lock is forfeited back at once', { timeout: 120000 }, async () => {
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 40000 });   // #red3: the claim key stands 30 s before the entry close (#4056)
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
     const a = await lockAndPlay(w, player(), { hidden: { move: ROCK, salt: salt() }, noMarks: true });
@@ -126,9 +126,9 @@ test('2-of-2: no certificate by close + the window (VOID) - every lock is forfei
 // named - a certified loser of R1 named another protocol-28 round R2 of the same seats (VOID: every lock out) and had R1's stake and fee lock
 // signed back after seeing the reveals. A lock goes back only through the round it stakes.
 test('feedback #018: a certified entry of one round is not forfeited back by naming another protocol-28 round of the same seats (stake and fee lock)', { timeout: 180000 }, async () => {
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 40000 });   // #red3: the claim key stands 30 s before the entry close (#4056)
   try {
-    const w2 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 30000 });
+    const w2 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 40000 });
     skipTo(Number(w.c.committeeTimeMs) + 20);
     const sa = salt(), sb = salt();
     const a = await lockAndPlay(w, player(), { hidden: { move: ROCK, salt: sa }, noMarks: true });
