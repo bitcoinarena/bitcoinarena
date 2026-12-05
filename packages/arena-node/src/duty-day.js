@@ -720,6 +720,8 @@ export function createDayDuty(o) {
       const ks = keptOf(slot);
       const verdicts = [];
       for (const k of ks) { try { verdicts.push(k.verdict = await judge(k, view, idx, mtpMs)); } catch (e) { verdicts.push(k.verdict = { state: 'pending', stage: 'unread', why: e.message }); } }
+      // the late listing check's mark (kanban #4421): a posting drawable by the chain carries its first start
+      for (const k of ks) if (k.verdict && k.verdict.chainDrawable) k.verdict.firstStartMs = Number(k.firstStartMs ?? day.startMs);
       // A POSTING EVERY SEAT REFUSES IS DEAD (kanban #3380: on 2026-11-23 three Next Block emergency grids naming config 00..00 filled the cap of
       // three, and the grid that would have been taken was never posted): its series name a config their core does not run
       for (let i = 0; i < ks.length; i++) {
@@ -739,7 +741,16 @@ export function createDayDuty(o) {
         if (await refusedOf(m.series)) continue;
         foreign.push(m);
       }
-      if (foreign.some((m) => m.tag === tag)) verdicts.push({ state: 'pending', stage: 'foreign', why: `posted by another node; drawn on ${drawnNow.drawn} of ${drawnNow.of} seats` });
+      if (foreign.some((m) => m.tag === tag)) {
+        // ANOTHER NODE'S PRIMARY, DRAWABLE BY THE CHAIN (kanban #4421): its marker in a block below the beacon of the day's committee time, that
+        // beacon DUTY_BEACON_DEPTH deep - the same read at every node, whatever the seats list yet
+        const cut = { firstHeight: Math.max(view.firstHeight, idx.tip - 299), blocks: view.blocks.slice(-300) };
+        const beaconAt = beaconBlockIn({ committeeTimeMs: BigInt(day.startMs - committeeLeadMs) }, cut);
+        const pub = foreign.filter((m) => m.tag === tag && Number.isInteger(m.height)).map((m) => m.height);
+        const chainDrawable = !drawnNow.of && beaconAt !== null && pub.some((h) => h < beaconAt) && idx.tip - beaconAt + 1 >= guard.DUTY_BEACON_DEPTH;
+        verdicts.push({ state: 'pending', stage: 'foreign', why: `posted by another node; drawn on ${drawnNow.drawn} of ${drawnNow.of} seats`,
+          ...(chainDrawable ? { chainDrawable: true, firstStartMs: day.startMs } : {}) });
+      }
       const verdict = guard.dayVerdict(verdicts);
       // A DEAD EMERGENCY GRID IS NOT ONE OF THE DAY'S (2026.1.9.11 release check, Up/Down 2026-10-27: two emergency grids died - one
       // published past its beacon, one whose census block the chain left - and with a third node's marker the day reached the cap,
