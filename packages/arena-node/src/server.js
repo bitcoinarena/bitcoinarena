@@ -172,7 +172,7 @@ import { matchProofId, presenceId, PRESENCE_MS } from '../../arena-protocol/src/
 import { dashboardData, dashboardHtml, keptPools, warmPools } from './dashboard.js';
 import { season, seasonWindow, mergeSeasonAccountsSteps, mergeSignedSeasonAccounts, seasonRoundsToJson, seasonRoundsFromJson, SEASON_NETWORK_AGREE,
   SEASON_NETWORK_UNCHECKED, SEASON_DAYS_MAX, DAY_MS } from '../../arena-protocol/src/season.js';
-import { seasonRoundOf, seasonRoundsSliced, signedSeasonRoundsJsonSliced, runSliced } from './season-read.js';
+import { seasonRoundOf, seasonRoundsSliced, signedSeasonRoundsJsonSliced, runSliced, finalResultOf } from './season-read.js';
 import { createWinnersBook } from './leaderboard-freeze.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { dialEntryOf } from '../../arena-protocol/src/address-announcement.js';   // kanban #3743
@@ -6822,24 +6822,32 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         row.outcome = decided && row.pick !== null ? (row.pick === decided.index ? 'WON' : 'LOST') : null;
         return row;
       }
-      const tally = new Map();
-      // ONLY THE COMMITTEE'S WORD IS COUNTED (kanban #1512): a row under a key that is none of the round's signer nodes (a peer's
-      // fresh keys) never outvotes the committee in the event this node signs and publishes once; a node never assigned the round
-      // holds no signer list, so the contract's own nodes stand for it
+      // THIS NODE'S FINAL WORD, NOT A PLURALITY OF ROWS (kanban #4279, audit #4138; #1512 kept only the committee's rows): two colluding
+      // committee seats below the threshold each signed DELIVERED 999999 for an entry this seat decided VOID by §13C, and the plurality of the
+      // rows held named it the winner in the event this node signs, publishes and keeps for good. Read as the season reads it
+      // (season-read.js resultOf): ENTRY_VOID, then this node's §13C decision, then the committee's agreed run with its threshold of FINAL
+      // signatures - else this node's own signed result, else no outcome
       const signers = round.signerNodes(rid);
-      const committee = new Set((signers.length ? signers : c.nodes || []).map(toHex));
-      for (const r of round.results(rid, entryId)) {
-        try {
-          const x = decodePlayerResult(splitSignedResult(r.bytes).body);
-          if (!committee.has(toHex(x.nodePubkey))) continue;
-          const k = `${x.outcome}:${x.score}`;
-          tally.set(k, { outcome: x.outcome, score: x.score, n: ((tally.get(k) || {}).n || 0) + 1 });
-        } catch { /* not a result */ }
+      const committee = signers.length ? signers : (c.nodes || []);
+      const eid = new Uint8Array(entryId);
+      if (round.entryVoid && round.entryVoid(eid)) row.outcome = 'ENTRY_VOID';
+      else {
+        const nq = round.noQuorum(eid);
+        if (nq) row.outcome = nq.outcome;
+        else {
+          // FINAL on an agreed re-run (kanban #1049): the run that stands, first
+          let fr = finalRerunResult(round, new Uint8Array(rid), new Uint8Array(entryId)) || null;
+          if (!fr) { try { fr = finalResultOf(round, rid, entryId, c, committee); } catch { fr = null; } }
+          // no FINAL held here: this node's own signed result, never another seat's
+          if (!fr) {
+            const me = toHex(round.pubkey);
+            for (const r of round.results(rid, entryId)) {
+              try { const x = decodePlayerResult(splitSignedResult(r.bytes).body); if (toHex(x.nodePubkey) === me) { fr = { outcome: x.outcome, score: x.score }; break; } } catch { /* not a result */ }
+            }
+          }
+          if (fr) { row.outcome = fr.outcome; row.score = Number(fr.score); }
+        }
       }
-      const onRerun = finalRerunResult(round, new Uint8Array(rid), new Uint8Array(entryId));   // FINAL on an agreed re-run (kanban #1049): the run that stands
-      const best = onRerun || [...tally.values()].sort((a, b) => b.n - a.n || (a.outcome < b.outcome ? -1 : a.outcome > b.outcome ? 1 : a.score - b.score))[0];
-      if (best) { row.outcome = best.outcome; row.score = Number(best.score); }
-      else { const nq = round.noQuorum(new Uint8Array(entryId)); if (nq) row.outcome = nq.outcome; }
       return row;
     });
     const ranked = entries.filter((e) => !market && e.outcome && e.outcome !== 'VOID' && e.outcome !== 'ENTRY_VOID' && e.score !== null)
