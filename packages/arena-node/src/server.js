@@ -6340,6 +6340,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // entry 5 of 5 times at both seats. Now each entry has its own read, and only the handout player's entries are asked (locklessHandoutWhy).
   const LOCKLESS_PROBE_MS = 1000;
   const locklessProbed = new Map();
+  // A SEAT-WIDE BUDGET TOO (kanban #4298, audit q92-outsider-entry-2, #2752 again): the read was limited per entry only, so a stranger who held
+  // aside 120 lockless entries (fresh keys, free handouts) and looped POST /lock over them had the seat ask the federation 120 times a second -
+  // the stake-lock read queue every honest stake and fee check waits in. At most LOCKLESS_PROBES_PER_SEC held-aside reads a second per seat
+  const LOCKLESS_PROBES_PER_SEC = 16;
+  let locklessBudget = { secondMs: 0, n: 0 };
   const stakeLockHeldAtEntry = async (contract) => {
     try {
       const op = contract.stakeLockOutpoint;
@@ -6352,6 +6357,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if ((locklessProbed.get(key) || 0) > nowMs) return false;
       if (locklessProbed.size > 4096) for (const [k, t] of locklessProbed) if (t <= nowMs) locklessProbed.delete(k);   // only the spent ones go
       if (locklessProbed.size > 4096) return false;
+      const second = Math.floor(nowMs / 1000);
+      if (locklessBudget.secondMs !== second) locklessBudget = { secondMs: second, n: 0 };
+      if (locklessBudget.n >= LOCKLESS_PROBES_PER_SEC) return false;
+      locklessBudget.n++;
       locklessProbed.set(key, nowMs + LOCKLESS_PROBE_MS);
       const row = round.get(contract.roundId);
       if (!row) return false;
