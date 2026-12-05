@@ -7181,6 +7181,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (goes) {
         if (!round.replaceHandout(goes, { id, roundId: handout.roundId, bytes: bytesOut }))
           return { ok: false, status: 429, why: 'handout refused: this round\'s store changed under it - try again' };
+        // THE REPLACED HANDOUT'S [steps] ROW GOES WITH IT (kanban #4204, audit #4138 q91-longrun-entry-2): every free post kept a tx_steps row
+        // under its fresh id for 14 days while the loose cap held the table at 4 - one row per stranger's request, the seat's disk without bound
+        txRecord.forget(toHex(goes), 'handout');
         await pin();
         return { ok: true, id, signerNode: mine.signerNode, closeInMs };
       }
