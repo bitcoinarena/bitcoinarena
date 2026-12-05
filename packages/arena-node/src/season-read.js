@@ -272,6 +272,9 @@ const readyEvidence = (booked) => [...booked.values()].map((b) => ({ record: hex
  * THE ENTRY'S FINAL RESULT HERE, or null: §13C's decision when this node wrote one, else the committee's agreed run when
  * its threshold of results and of FINAL signatures is held.
  */
+/** The same read for one entry, for a caller outside the season (kanban #4279: the round's Nostr result). `committee`: the round's signer keys. */
+export function finalResultOf(round, rid, entryId, contract, committee) { return resultOf(round, rid, entryId, contract, committee, new Set(committee.map(hex))); }
+
 function resultOf(round, rid, entryId, contract, committee, member) {
   const eid = Buffer.from(entryId);
   const voided = typeof round.entryVoid === 'function' ? round.entryVoid(eid) : null;
