@@ -32,6 +32,17 @@ export function tipHeaderView({ call, back = 432, everyMs = 30000, reorgDepth = 
     if (!headers.length) { firstHeight = Math.max(0, tip - back); }
     const had = headers.length;
     let changed = false;
+    // A REORG TO THE SAME (OR A LOWER) HEIGHT (kanban #4274): only a new block's link was checked, so a held tip a same-height reorg replaced
+    // stayed in the view until the next block. The held tip (or the chain's tip, when lower) is checked against the chain at its height
+    // (a new block above it is checked by its link, below)
+    if (headers.length && tip <= firstHeight + headers.length - 1) {
+      const lastH = firstHeight + headers.length - 1, at = Math.min(lastH, tip);
+      if (at >= firstHeight && (at < lastH || !same(await headerAt(at), headers[at - firstHeight]))) {
+        headers = headers.slice(0, Math.max(0, at - firstHeight + 1 - reorgDepth));
+        changed = true;
+        log(`[tip-view] the block held at ${at} is not the chain's: the last ${reorgDepth} are read again`);
+      }
+    }
     let next = firstHeight + headers.length;
     for (; next <= tip; next++) {
       const hdr = await headerAt(next);
