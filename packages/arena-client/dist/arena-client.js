@@ -41927,6 +41927,11 @@ const CONTRACTS = new Map();                     // round id hex -> its contract
 // for each listed round's contract on every poll, 714 /round requests in 25 s, none of them ever kept). Round id -> when it failed.
 const UNREADABLE = new Map();
 const UNREADABLE_MS = 30000;
+// BOTH MAPS ARE BOUNDED (kanban #4168, audit #4138 q90-longrun-client-1): one seat listing 32 fresh made-up ids on every 5 s read grew them
+// without end (+34 MB for 2,209 rounds, an open tab to OOM in hours). A mark past UNREADABLE_MS has no use and is dropped on each read; the
+// contracts keep at most LOBBY_CONTRACTS_KEPT (join.js keeps ROUNDS_KEPT_MAX), rounds no seat lists now going first, then the oldest
+const LOBBY_CONTRACTS_KEPT = 2000;
+const UNREADABLE_KEPT = 4096;
 
 /** How long after its entry closes a round the seats still list is named among the lobby's `closed`. */
 const CLOSED_KEPT_MS = 2n * 3600n * 1000n;
@@ -42106,6 +42111,7 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   // listed 157 rounds of every game and fetched 64 contracts, soonest first, mostly another game's, before it answered): with `preferGames`
   // (the page's chosen game's version ids), that game's rounds are fetched first and every one of them, the rest of the read at most
   // LOBBY_OTHER_CONTRACTS_PER_READ; the others follow on the next reads, a second apart
+  for (const [id, at] of UNREADABLE) if (!(nowMs - at < UNREADABLE_MS)) UNREADABLE.delete(id);   // kanban #4168
   const open = [...said.keys()].filter((id) => !CONTRACTS.has(id) && !(nowMs - (UNREADABLE.get(id) ?? -Infinity) < UNREADABLE_MS))
     // A ROUND STILL TAKING ENTRIES FIRST (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; measured on live UI 600: the seats list the
     // rounds closed in the last 2 h too, RPS 8 s apart, and the first read fetched its 64 contracts soonest first - every one already closed - so it made
@@ -42141,6 +42147,10 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   for (let i = 0; i < wanted.length; i += 16)
     await Promise.all(wanted.slice(i, i + 16).map((id) => fetchRound(id, answeredFirst, { fetcher: ask })
       .then(({ contract }) => { CONTRACTS.set(id, contract); UNREADABLE.delete(id); }, (e) => { UNREADABLE.set(id, nowMs); refused.push(`${id.slice(0, 16)}: ${e.message}`); })));
+  // kanban #4168: the bounds, after this read's fetches
+  if (CONTRACTS.size > LOBBY_CONTRACTS_KEPT) for (const id of [...CONTRACTS.keys()]) { if (CONTRACTS.size <= LOBBY_CONTRACTS_KEPT) break; if (!said.has(id)) CONTRACTS.delete(id); }
+  if (CONTRACTS.size > LOBBY_CONTRACTS_KEPT) for (const id of [...CONTRACTS.keys()]) { if (CONTRACTS.size <= LOBBY_CONTRACTS_KEPT) break; CONTRACTS.delete(id); }
+  if (UNREADABLE.size > UNREADABLE_KEPT) for (const id of [...UNREADABLE.keys()]) { if (UNREADABLE.size <= UNREADABLE_KEPT) break; UNREADABLE.delete(id); }
   // EVERY SIGNATURE THAT COULD COUNT, CHECKED IN ONE BATCH OFF THE PAGE'S THREAD (kanban #573): `verifyMany([{ sig, msg, key }])` answers
   // a promise of booleans (the page runs it in a worker); without it each listing is checked by `verify` when it is first asked, as before
   if (typeof verifyMany === 'function') {
