@@ -563,7 +563,9 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   const mkBucket = (burst, perS) => ({ left: lim[burst], at: Date.now(), burst, perS });   // names of `lim` fields: a test may set them
   const take = (k) => {   // one token, or false
     const t = Date.now();
-    k.left = Math.min(lim[k.burst], k.left + ((t - k.at) * lim[k.perS]) / 1000); k.at = t;
+    // kanban #4197 (audit #4138 q91-longrun-nostr-2): a wall clock stepped back (NTP, a restored VM) drained every bucket by perS a second of the
+    // step - the relay answered 'rate-limited' to every new event for as long; a step back refills nothing and takes nothing
+    k.left = Math.min(lim[k.burst], k.left + (Math.max(0, t - k.at) * lim[k.perS]) / 1000); k.at = t;
     if (k.left < 1) return false;
     k.left -= 1;
     return true;
