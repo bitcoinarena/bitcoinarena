@@ -9316,7 +9316,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const body = JSON.stringify({ entry: entryIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), nonce: String(nonce), signature: ARENACLIENT.toHex(sig) });
             const seats = await Promise.all(x.nodes.map((n) => fetch(String(n).replace(/\/+$/, '') + '/sell?round=' + x.roundIdHex, { method: 'POST', body, signal: AbortSignal.timeout(15000) })   // kanban #3352
               .then(async (r) => ({ node: n, status: r.status, why: r.ok ? '' : (await r.text()).slice(0, 160) })).catch((e) => ({ node: n, status: 0, why: e.message }))));
-            const ok = seats.some((r) => r.status >= 200 && r.status < 300);
+            // NOT ON ONE SEAT'S WORD (kanban #4161, audit #4138 q90-page-gossip-1, the gap #3880 left): one seat answering 200 and keeping nothing
+            // while the book seats answered 503 recorded the sell as resting - its shares counted as offered, the ask in no honest book. The
+            // cancel's bar (#3880, #4157): two hosts of the round took it, and on a one-host list two of its addresses
+            const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
+            const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
+            const taken = seats.filter((r) => r.status >= 200 && r.status < 300);
+            const hosts = new Set(x.nodes.map(hostKey)), took = new Set(taken.map((r) => hostKey(r.node)));
+            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(taken.map((r) => addrKey(r.node)));
+            const ok = took.size > 0 && took.size >= Math.min(2, hosts.size) && (hosts.size > 1 || tookAddrs.size >= Math.min(2, addrs.size));
             const sellIdHex = ARENACLIENT.toHex(id);
             if (ok) { x.order.sells = [...(x.order.sells || []), { id: sellIdHex, outcome, price: String(price), sharesMsat: String(sharesMsat), atMs: Date.now() }]; rememberPick(x); }
             return { ok, seats, id: sellIdHex };
