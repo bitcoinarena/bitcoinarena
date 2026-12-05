@@ -350,6 +350,13 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       if (index !== null) { const posted = contractOf(rid, index); if (posted) noteReseat(rid, role, decodeSeated(bytes), posted); }
       return { ok: true, kept: false };
     }
+    // THE SAME SEATING AS THE ONE HELD, WHATEVER ITS SIGNATURES (kanban #4169, audit #4138 q90-outsider-census-1, bypass of #3254): a re-post of
+    // the held seating with fresh junk in a seated member's slot missed both shortcuts (a new hash each time) and cost a draw and 7 Schnorr
+    // checks per stranger's POST. The held certificate already certifies this round, role and seated list: nothing a post of it can change
+    if (held) { try { if (Buffer.compare(Buffer.from(seatingIdOfCert(held.cert)), Buffer.from(seatingIdOfCert(bytes))) === 0) {
+      if (index !== null) { const posted = contractOf(rid, index); if (posted) noteReseat(rid, role, decodeSeated(held.cert), posted); }
+      return { ok: true, kept: false };
+    } } catch { /* it does not decode: verifySeating says why */ } }
     const lateKey = `${toHex(rid)}:${role}:${toHex(seatingIdOfCert(bytes))}`;
     if (refusedLate.has(lateKey)) return { ok: false, superseded: true, why: 'the seating held seats rounds that took entries: a replacement does not move them' };
     // CANONICAL BEFORE ANY SIGNATURE IS CHECKED, AND A REFUSAL ANSWERED ONCE (kanban #3254, audit r20 census-1): a held certificate re-posted with one
