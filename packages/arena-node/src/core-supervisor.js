@@ -151,7 +151,9 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       // process is started again under the permission model alone, with what was waiting for it, and that is said once
       // ...and a node whose permission flags do not start one runs it as a plain process of its own, said as loudly
       if (!k.ready && asked === 'auto' && k.started !== 'plain') {
-        if (mode === k.started) {
+        // kanban #4299 (audit q93-longrun-hosting-2): runnerCommand resolves 'auto' locally, so `mode` stayed 'auto', never equal to what was
+        // started - no step down, and the same command was forked again at once without end (8,944 forks in 3 s for one core)
+        if (mode === k.started || mode === 'auto') {
           mode = k.started === 'bwrap' ? 'node' : 'plain';
           console.log(k.started === 'bwrap' ? '[sandbox] bwrap could not start the core process: it runs under node\'s permission model alone (kanban #3557)'
             : '[sandbox] the core process did not start under node\'s permission model: it runs as a plain process of its own (kanban #3557)');
