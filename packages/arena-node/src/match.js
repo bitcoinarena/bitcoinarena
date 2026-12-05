@@ -12,6 +12,7 @@ import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/
 import { matchStep, matchRecordId, matchResultOf, MATCH_CONTINUE_MS } from '../../arena-protocol/src/match.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { pluginForRound } from './plugins.js';
+import { certifiedSeats } from '../../arena-protocol/src/lock-set.js';
 import { OPEN } from './store.js';
 
 // A ROUND NOT YET DECIDED HERE (kanban #1748): held, its two entries named, and a result still missing while the round is open or closed
@@ -52,7 +53,20 @@ function matchAt(round, plugins, roundIdBytes, depth) {
   const found = pluginForRound(c, plugins);
   if (!found.ok || !found.headToHead) return null;
   // the round's seated players: in a paying round only the entries backed by a lock (kanban #1437, audit 8 R3) - its stake seen, the ones played (kanban #1544)
-  const entries = typeof round.seatedEntriesOf === 'function' ? round.seatedEntriesOf(roundIdBytes, c.stakeMsat, { played: true }) : round.entriesOf(roundIdBytes);
+  let entries = typeof round.seatedEntriesOf === 'function' ? round.seatedEntriesOf(roundIdBytes, c.stakeMsat, { played: true }) : round.entriesOf(roundIdBytes);
+  // A ROUND PLAYED UNDER A CERTIFIED LOCK SET (kanban #4137, #1489 r51-h2h-1): its two sides are the seats of the CERTIFIED set (lock-set.js
+  // certifiedSeats, as verify.js #headToHeadClose plays them), not the lowest ids among the stakes this seat saw - a third lock handed to 4 of 7
+  // seats before the close made the pair {C, low} there, and those seats kept no record (or C's) while every seat played and signed A-B.
+  // No certificate here yet: UNDECIDED while the round is open or lately closed, then no match (the round is VOID).
+  const cert = typeof round.certifiedLockSetOf === 'function' ? round.certifiedLockSetOf(roundIdBytes) : undefined;
+  if (cert === null) {
+    const recent = row.state === OPEN || (row.closed_ms != null && Number(round.now()) - Number(row.closed_ms) < UNDECIDED_GRACE_MS);
+    return recent ? UNDECIDED : null;
+  }
+  if (cert) {
+    const seats = new Set(certifiedSeats(cert.entries, c, found.plugin.manifest.players));
+    entries = round.entriesOf(roundIdBytes).filter(({ entryId }) => seats.has(toHex(entryId)));
+  }
   // A PAYING ROUND WHOSE LOCKS HAVE NOT ALL REACHED THIS SEAT YET (kanban #2404, refutes #1748 + #2167, #1489 a44-refute-59-s2): its entries are
   // held here but their locks crossed to another seat (the client handed them there, or the network was slow), and this seat pulls them only at
   // its own close (server.js takeEntryParts). Until then fewer than two entries are seated-and-played here, and answering null ('not a
