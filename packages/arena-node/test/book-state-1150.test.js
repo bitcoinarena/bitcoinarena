@@ -111,7 +111,8 @@ test('kanban #1150: no batch below one a seat holds is signed, a signed sell is 
     // B. ONE SIGNED SELL, TWICE
     const soldBeforeS1 = pos(A).shares[NO];
     const S1 = signSell(A, 5000n, 70000n, 1n);
-    for (const d of w.nodes) assert.equal((await fetch(`${base(d)}/sell?round=${rid}`, { method: 'POST', body: JSON.stringify(S1) })).status, 201);
+    // ruling #4432 (kanban #4261): a seat hands a fresh sell on to the round's other seats at once - a later seat may hold it already (200)
+    for (const d of w.nodes) assert.ok([200, 201].includes((await fetch(`${base(d)}/sell?round=${rid}`, { method: 'POST', body: JSON.stringify(S1) })).status));
     const J = await order(5, YES, 75);
     const b4 = await batch();
     assert.equal(b4.certified, true);
@@ -182,7 +183,8 @@ test('kanban #1150: no batch below one a seat holds is signed, a signed sell is 
     // A: the lower batch is signed by no seat; X stays cancelled, unfilled
     assert.equal(facts.A.xBefore, 'unfilled, cancelled');
     assert.equal(facts.A.lowerBatch.signed, 0, `a seat signed batch ${k2} below the certified ${b3.k}`);
-    assert.match(facts.A.lowerBatch.refused.join(' | '), /it signs no batch below one it holds/);
+    // since 2849ca423 (ruling #4432 (d), kanban #4261) a seat may refuse that batch first for its sell, which never reached it - signed by none either way
+    assert.match(facts.A.lowerBatch.refused.join(' | '), /it signs no batch below one it holds|never reached this seat in time: it is signed only by seats that took it/);
     assert.equal(facts.A.xAfter, 'unfilled, cancelled', 'X filled after every seat said it was cancelled unfilled');
     // B: the repeated sell is signed by no seat, its five-seat certificate is not taken, and A sold 5 sat once
     assert.equal(facts.B.repeat.signed, 0, 'a seat signed a batch carrying a sell another batch carried');

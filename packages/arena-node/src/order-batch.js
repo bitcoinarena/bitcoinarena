@@ -1213,10 +1213,15 @@ export class OrderBook {
   #lateSign(roundIdBytes, m, k, ask) {
     const record = ask.record;
     if (!record || typeof record !== 'object' || !Array.isArray(record.orders) || String(record.k) !== String(k) || String(record.leaderSig) !== String(ask.leaderSig)) return refuse('that void ask carries no record of batch k');
-    const rec = this.#recordId(roundIdBytes, record);
-    if (!rec.ok || rec.id !== ask.batchId) return refuse('that void ask\'s record is not the set it names');
+    // THE CHEAP CHECKS FIRST (kanban #3919, the #2114 fault again): #recordId Ed25519-verifies every sell and cancel of the record, and it ran
+    // here before the leader's signature and the lapse were looked at - one seat's pending records of its own lapsed k's (64 of them, 112
+    // sells each) made every seat verify them on each void ask: the #2114 variant's batch 2.0 s instead of 0.5 s. The record is first held to
+    // what an honest leader takes and to the id it names by the ids it hashes; its items are verified only for a k this seat may still sign
+    if (this.#recordTooBig(m, record)) return refuse('that void ask\'s record is not the set it names');
+    const pre = this.#recordIdUnchecked(roundIdBytes, record);
+    if (!pre.ok || pre.id !== ask.batchId) return refuse('that void ask\'s record is not the set it names');
     const sigs = Array.isArray(ask.sigs) ? ask.sigs.slice(0, 2 * m.seats.length) : [];
-    const counted = this.#counted(m, rec.id, [...sigs, { seat: toHex(this.leaderOf(m.contract, k)), signature: ask.leaderSig }]);
+    const counted = this.#counted(m, pre.id, [...sigs, { seat: toHex(this.leaderOf(m.contract, k)), signature: ask.leaderSig }]);
     // A SEAT THAT HOLDS k'S RECORD WITH A VALID LEADER SIGNATURE SIGNS IT (kanban #4123, ruling #4356 part 1: "it was only absent"): the
     // n - needed + 1 signatures #2103 asked for are no longer needed - a signer that withholds its signature no longer keeps the absent seats
     // from signing (2 + 4 = 6 >= 5). The leader's signature was checked by #askStands; `counted` stays for the record
@@ -1226,6 +1231,8 @@ export class OrderBook {
     // back-dated batch, a free option on fills. A seat signs late only while k can still be decided by its signers' asks, within BATCH_LAPSE_MS of
     // its cutoff (the #4356 window); past it k is lapsed here and only a certificate signed in time decides it
     if (this.lapsed(k)) return refuse(`batch ${k} lapsed here ${this.now() - this.cutoffOf(k)} ms after its cutoff: no late signature of it`);
+    const rec = this.#recordId(roundIdBytes, record);
+    if (!rec.ok || rec.id !== ask.batchId) return refuse('that void ask\'s record is not the set it names');
     const a = this.accept(roundIdBytes, record, { late: true });
     return a.ok ? { ok: true, signature: a.signature } : a;
   }

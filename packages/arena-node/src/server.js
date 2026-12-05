@@ -2029,6 +2029,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return { hash: c.hash, name: String(c.name || '').slice(0, 64), configs: m ? m.configs.map(toHex) : [],
           ...(Array.isArray(c.files) ? { entry: c.entry, files: c.files.map((f) => ({ path: f.path, body: f.body })) } : { source: c.source }) }; }),
       clients: (pkg.clients || []).map((k) => ({ hash: k.hash, body: k.body })),
+      // kanban #3919: a v2 package's assets are checked fields too (checkPackage 'all', kanban #3975) - dropped here, the installing seat kept
+      // none and refused its own install ("its client names asset ..., which it is not handed with")
+      ...(Array.isArray(pkg.assets) ? { assets: pkg.assets.map((a) => ({ hash: a.hash, type: a.type, size: a.size, ...(typeof a.body === 'string' ? { body: a.body } : {}) })) } : {}),
       ...(pkg.info ? { info: pkg.info } : {}) };
     // A PACKAGE THE DISK CANNOT HOLD IS REFUSED, NEVER THROWN OUT OF AN autoUpdate SWEEP (kanban #3127, #1489 r1120-refute-5-s3): its
     // half-written directory moved aside (never deleted) like one that does not load; `checked` + `loads: false`, a verdict the sweep keeps

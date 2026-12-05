@@ -34,7 +34,10 @@ const HONEST = `export const DECIDE = { name: 'h', decide(moves) { const out = {
   const winners = moves.filter((m) => m.move === best).length; for (const m of moves) out[m.key] = winners === moves.length ? 'DRAW' : m.move === best ? 'WIN' : 'LOSS'; return out; } };\n`;
 // the operator's next versions: the first decide runs ONE long default sort (TerminateExecution waits until it returns)
 const LCG = 'let s = 12345; const rnd = () => (s = (Math.imul(s, 1103515245) + 12345) >>> 0);';
-const LINGER = (tag) => `let done = 0;\nexport const DECIDE = { name: "${tag}", decide(moves) { if (!done) { done = 1; ${LCG} const a = new Array(6e6); for (let i = 0; i < a.length; i++) a[i] = rnd(); a.sort(); }\nconst out = {}; for (const m of moves) out[m.key] = "DRAW"; return out; } };\n`;
+// kanban #3919 round 10: the lingering sort is 2e6 numbers (was 6e6). #4206 (a919b2c28) waits a bounded AUTO_LINGER_WAIT_MS (15 s) for another
+// family's thread; 6e6 string-sorted numbers ran past 15 s on the loaded MacBook, so the test measured the machine, not the sweep. 2e6 still
+// lingers well past the trial's decide bound (~1.4 s), which is the case this test is about
+const LINGER = (tag) => `let done = 0;\nexport const DECIDE = { name: "${tag}", decide(moves) { if (!done) { done = 1; ${LCG} const a = new Array(2e6); for (let i = 0; i < a.length; i++) a[i] = rnd(); a.sort(); }\nconst out = {}; for (const m of moves) out[m.key] = "DRAW"; return out; } };\n`;
 const coreFile = (src, tag) => { const f = join(dir0, `${tag}.mjs`); writeFileSync(f, src); return { hash: sha(Buffer.from(src)), url: pathToFileURL(f).href }; };
 
 const bodyOf = (name, dev, set, version, parent, hash) => ({ gameName: name, version, parentManifestId: parent, resultType: RESULT_TYPE.HEAD_TO_HEAD,
