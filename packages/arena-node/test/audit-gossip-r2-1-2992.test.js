@@ -21,7 +21,8 @@ const body = src.slice(from, src.indexOf('\n    };\n', from) + 7);
 const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'fedRecords', 'addressBook', 'toHex', 'round', 'liquiditySeatings', 'ownLiquiditySeatings', 'getJson',
   'checkGatewayClaim', 'checkLiquidityClaim', 'schnorrVerify', 'chainTxOut', 'provenFreeSats', 'messageCurve', 'liquiditySeatingFrom', 'liquiditySaid',
   'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating'];
-const makeGather = new Function(...NAMES, `${body}\nreturn gatherLiquidity;`);
+const makeGather = new Function(...NAMES, `const gatewaySeatings = new Map(), seatedGateways = new Map();   // kanban #4386: the gateway seatings gatherLiquidity reads since #4330 (none held here)
+${body}\nreturn gatherLiquidity;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const fid = 'f0'.repeat(32), lnKey = '03' + '99'.repeat(32);
