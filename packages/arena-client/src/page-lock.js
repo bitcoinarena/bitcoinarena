@@ -2941,7 +2941,7 @@ export async function redeemStake({ round, roundId, invite, seed, curve, LockCli
   const at = (l) => `${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`;
   const byOutpoint = new Map();
   for (const l of locks) { if (!byOutpoint.has(at(l))) byOutpoint.set(at(l), []); byOutpoint.get(at(l)).push(l); }
-  const forfeits = [];
+  const forfeits = [], waiting = [];
   for (const versions of byOutpoint.values()) {
     let why = null;
     let took = null;
@@ -2953,9 +2953,14 @@ export async function redeemStake({ round, roundId, invite, seed, curve, LockCli
       took = { lock: l, forfeit: a.forfeit };
       break;
     }
-    if (!took) throw new Error(why || 'no seat gave a forfeit of this lock');
+    if (!took) { waiting.push({ outpoint: at(versions[0]), why: why || 'no seat gave a forfeit of this lock' }); continue; }
     forfeits.push(took);
   }
+  // ONE LOCK WITHOUT A FORFEIT NO LONGER HOLDS BACK THE OTHERS (kanban #4322, audit #4138 n90-fixbypass-entry-1): every field of a winner's
+  // stake lock but its outpoint is public, so a stranger locked 1 sat at a new outpoint under them, handed it to one seat's POST /refused-lock,
+  // and its forfeit - never given - threw the whole redeem, the winner's own lock with it, until the stranger's chosen expiry. Each outpoint
+  // with a standing forfeit is redeemed; the others are said (`waiting`) and come back by the refund key at their expiry. None standing throws.
+  if (!forfeits.length) throw new Error(waiting.length ? waiting[0].why : 'no lock the federation holds has a forfeit');
   // AND THE ORDER'S FEE LOCK (measured 2026-10-11 by the bots on the regtest Up/Down market: an order the book
   // never filled came back without its 1 % - 54,450 of 55,000 msat, 55,440 of 56,000 - because only stake locks were ever
   // looked up). The tab's own record of it (this order's saved lock, under its own key); the seats give its forfeit only
@@ -2981,7 +2986,7 @@ export async function redeemStake({ round, roundId, invite, seed, curve, LockCli
         JSON.stringify(lockFieldsToJson(l.fields)), f.signature, toHex(player.secret)));
     redeems.push({ outpoint: l.outpoint, forfeitFrom: f.from, ...(l.fee ? { fee: true } : {}), ...said });
   }
-  return { client, redeems };
+  return { client, redeems, waiting };
 }
 
 /**
