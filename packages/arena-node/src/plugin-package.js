@@ -36,6 +36,18 @@ const coreDirOf = (hash) => `core-${hash}`;
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const b64 = (b) => Buffer.from(b).toString('base64');
+// ONE DECODED COPY OF AN ANCESTOR PER SEAT (kanban #4382): every installed version of a game keeps its newest 64 ancestors, and each
+// registration decoded its own copy - a family grown by one padded version an hour kept 6.7 MB of heap per version (64 x ~490 client
+// hashes each) until a start died of heap overrun. The same bytes now give the same decoded manifest (held while any registration holds it).
+const KEPT = new Map();   // sha256 of the hex -> WeakRef of its decoded manifest
+const KEPT_GONE = new FinalizationRegistry((k) => { const r = KEPT.get(k); if (r && r.deref() === undefined) KEPT.delete(k); });
+function decodeKept(h) {
+  const k = sha(String(h)), r = KEPT.get(k), m = r && r.deref();
+  if (m) return m;
+  const d = decodeManifest(fromHex(h));
+  KEPT.set(k, new WeakRef(d)); KEPT_GONE.register(d, k);
+  return d;
+}
 
 /** A hosted game as a package (JSON-able), from its registration's files. Null when it names no source to give. */
 // `ancestors` are manifests this seat checked, oldest first; `cut` is the hex marker kept below them (packageWindow), sent first
@@ -267,7 +279,7 @@ export async function registrationFromPackage(at, pkg, { title = null, within = 
   // an older build kept with every entry it was handed.
   const w = packageWindow(pkg.ancestors);
   return { name: manifest.gameName, title: typeof title === 'string' && title ? title.slice(0, 80) : manifest.gameName, manifest, gameId: gameIdOf(manifest), cores, info: pkg.info || null,
-    ancestors: w.window.map((h) => decodeManifest(fromHex(h))), ancestorCut: typeof w.cut === 'string' ? w.cut : null,
+    ancestors: w.window.map((h) => decodeKept(h)), ancestorCut: typeof w.cut === 'string' ? w.cut : null,
     donationSet: pkg.donationSet.map((r) => ({ recipientPk: fromHex(r.recipientPk), shareBps: r.shareBps, label: String(r.label || '') })),
     clientUrls: (pkg.clients || []).map((k) => pathToFileURL(clientFileAt(at, k.hash)).href),
     // kanban #3975: a v2 package's assets from the seat's asset store, each held to its hash and size here (hostedPlugins hashes them again)
@@ -309,8 +321,17 @@ export async function loadInstalled(dir, { verify, keepUnloaded = null } = {}) {
     const candidates = seen.filter(({ f, k, v }) => v < newest.get(k) && trialMarked(f.at, f.pkg)).map(({ f }) => f.id);
     if (candidates.length) { try { idle = new Set(keepUnloaded(candidates) || []); } catch { idle = new Set(); } }
   }
-  for (const { id, at, pkg } of found) {
-    let v = verifyPackage(pkg, { verify, want: id, trialedAt: at });   // kanban #3679: a kept verdict on the same bytes, same trial
+  // kanban #4382: oldest first, and every manifest already checked at this start (a version's own, and each ancestor its check read) is
+  // handed on as held - the next version's 64 ancestors are not verified again (versions x 65 Ed25519 verifies at every start)
+  const versionOf = (f) => { try { return decodeManifest(fromHex(String(f.pkg.manifest))).version; } catch { return Infinity; } };
+  const order = found.map((f) => ({ f, v: versionOf(f) })).sort((a, b) => a.v - b.v).map((x) => x.f);
+  const checked = new Map();
+  const parentOf = (pid) => checked.get(toHex(pid)) || null;
+  const keepChecked = (pkg) => {
+    try { for (const h of [...packageWindow(pkg.ancestors).window, String(pkg.manifest)]) { const m = decodeKept(h); checked.set(toHex(gameIdOf(m)), m); } } catch { /* nothing kept */ }
+  };
+  for (const { id, at, pkg } of order) {
+    let v = verifyPackage(pkg, { verify, want: id, trialedAt: at, parentOf });   // kanban #3679: a kept verdict on the same bytes, same trial
     // "NO VERDICT YET" IS NOT A REFUSAL (kanban #2711, #1489 r4-hosting-7): one package's trial that overran inside an uninterruptible
     // builtin leaves its thread lingering, and every package checked after it got { retry } - refused for the life of the process, so one
     // slow (or ground-to-sort-first) package dropped every installed game after it at each start. Now the start waits for the lingering
@@ -321,6 +342,7 @@ export async function loadInstalled(dir, { verify, keepUnloaded = null } = {}) {
       v = verifyPackage(pkg, { verify, want: id });
     }
     if (!v.ok) { refused.push({ dir: at, why: v.why }); continue; }
+    keepChecked(pkg);
     if (!v.trialKept) markTrialPassed(at, pkg);   // kanban #3679: this version's trial passed here; the next start does not run it again
     // the title this seat wrote itself (kanban #1541, #1716, #1780): never package.json's, which an older build kept as a seat relayed it
     const load = !(idle.has(id) && v.trialKept);   // kanban #3679: only a version whose trial result was kept is left unloaded
