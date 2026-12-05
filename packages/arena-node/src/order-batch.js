@@ -34,7 +34,7 @@ import { BookLedgerState, positionFilled } from '../../arena-protocol/src/book-l
 import { entryFeeBpsOf, feeBpsOf, donationBpsOf, reserveBpsOf } from '../../arena-protocol/src/fee.js';
 import { marketBps } from '../../arena-protocol/src/fee-proposal.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { poolsFirst, kindByCertificate } from '../../arena-protocol/src/constants.js';   // kanban #3854, #3948
+import { poolsFirst, kindByCertificate, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // kanban #3854, #3948
 import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import { pluginForRound } from './plugins.js';
 import { marketOfRound } from '../../arena-protocol/src/manifest.js';
@@ -71,10 +71,14 @@ export const REPLAY_RETRY_MS = 10 * 60 * 1000;
 const REPLAY_NEVER = /that lock has expired at the federation/;
 /** Which orders may be asked again (kanban #1087): `allow(o)` false while a refusal holds, `refused(o, why)` answers whether it is for good. */
 /** What a seat signs over its GET /batch-proposal answer (kanban #1330): round, batch k and the order ids it reports, sorted. */
-export function proposalDigest(roundIdBytes, k, orderIds) {
+// ...and from version 40 (RULED #4418, kanban #4164) the ids of the cancels and sells it holds received before the cutoff (`eventIds`), sorted
+export function proposalDigest(roundIdBytes, k, orderIds, eventIds = null) {
   const ids = [...orderIds].map(String).sort();
-  return taggedHash('ARENA/v1/BatchProposal', new TextEncoder().encode(`${toHex(roundIdBytes)}|${String(k)}|${ids.join(',')}`));
+  const ev = eventIds === null || eventIds === undefined ? '' : `|${[...eventIds].map(String).sort().join(',')}`;
+  return taggedHash('ARENA/v1/BatchProposal', new TextEncoder().encode(`${toHex(roundIdBytes)}|${String(k)}|${ids.join(',')}${ev}`));
 }
+/** Does a round's batch proposal name its cancels and sells (RULED #4418: version 40 on, 2.0 only)? */
+const proposesEvents = (contract) => !!contract && Number(contract.protocolVersion) >= TWO_ZERO_VERSION;
 
 export class ReplayGate {
   constructor({ now = () => Date.now(), retryMs = REPLAY_RETRY_MS, max = 4096 } = {}) { this.now = now; this.retryMs = retryMs; this.max = max; this.held = new Map(); }
@@ -542,12 +546,21 @@ export class OrderBook {
       const put = this.db.prepare('INSERT OR IGNORE INTO market_reported (round_id, k, order_id) VALUES (?, ?, ?)');
       for (const id of orders) put.run(rid, Number(k), id);
     }
-    const signature = toHex(schnorr.sign(proposalDigest(roundIdBytes, k, orders), this.round.identity.secret));
+    const cancels = events.filter((e) => e.kind === 'cancel').map((e) => JSON.parse(e.body));
+    const sells = events.filter((e) => e.kind === 'sell').map((e) => JSON.parse(e.body));
+    // THE CANCELS AND SELLS IT HOLDS, NAMED AND SIGNED TOO (RULED #4418, kanban #4164; version 40): a leader dropped a cancel every seat held before
+    // the cutoff and the cancelled order filled against a colluder. The proposal names their ids; a batch omitting one the threshold of the carried
+    // proposals name is refused (#reportsShown), as an omitted order is (#4361).
+    let eventIds = null;
+    try { const row = this.round.get(roundIdBytes); if (row && proposesEvents(decodeRoundContract(new Uint8Array(row.contract)))) eventIds = this.#idsOf(roundIdBytes, { orders: [], cancels, sells }); } catch { eventIds = null; }
+    if (eventIds && this.now() >= cutoff && eventIds.length) {
+      this.db.exec('CREATE TABLE IF NOT EXISTS market_reported_events (round_id BLOB NOT NULL, k INTEGER NOT NULL, PRIMARY KEY (round_id, k))');
+      this.db.prepare('INSERT OR IGNORE INTO market_reported_events (round_id, k) VALUES (?, ?)').run(rid, Number(k));
+    }
+    const signature = toHex(schnorr.sign(proposalDigest(roundIdBytes, k, orders, eventIds), this.round.identity.secret));
     const ridHex = toHex(roundIdBytes);
     const leading = [...this.leadingNow].filter((x) => x.startsWith(`${ridHex}:`)).map((x) => x.slice(ridHex.length + 1));   // kanban #4087
-    return { seat: toHex(this.round.pubkey), k: String(k), orders,
-      cancels: events.filter((e) => e.kind === 'cancel').map((e) => JSON.parse(e.body)),
-      sells: events.filter((e) => e.kind === 'sell').map((e) => JSON.parse(e.body)), pending, signature, leading };
+    return { seat: toHex(this.round.pubkey), k: String(k), orders, ...(eventIds ? { events: eventIds } : {}), cancels, sells, pending, signature, leading };
   }
 
   /** The round's entry close (ms), or Infinity when its contract cannot be read here. */
@@ -810,8 +823,10 @@ export class OrderBook {
    */
   #reportsShown(roundIdBytes, m, k, record) {
     const justified = new Set();
-    if (record.reports === undefined) return { ok: true, justified };
+    const withEvents = proposesEvents(m.contract);   // RULED #4418 (kanban #4164): version 40 names cancels and sells too
+    if (record.reports === undefined) return withEvents ? refuse(`batch ${k} carries no proposals: from version ${TWO_ZERO_VERSION} a batch shows the proposals it was built from`, 400) : { ok: true, justified };
     const rs = record.reports;
+    const namedEvents = new Map();
     if (!Array.isArray(rs) || rs.length > m.seats.length) return refuse(`a batch carries at most ${m.seats.length} proposals, one per seat`, 400);
     const seats = new Set(m.seats.map((x) => String(x).toLowerCase())), seen = new Set(), named = new Map();
     for (const r of rs) {
@@ -819,8 +834,10 @@ export class OrderBook {
       if (!seats.has(seat) || seen.has(seat)) return refuse('a proposal the batch carries is not one of the round\'s seats, once', 400);
       seen.add(seat);
       if (!Array.isArray(r.orders) || r.orders.some((o) => !isHex(String(o), 32)) || !isHex(String(r.signature), 64)) return refuse('a proposal the batch carries does not read', 400);
-      if (!verifySchnorr(fromHex(String(r.signature)), proposalDigest(roundIdBytes, k, r.orders), fromHex(seat))) return refuse(`seat ${seat.slice(0, 16)}'s proposal in batch ${k} does not verify`, 403);
+      if (withEvents && (!Array.isArray(r.events) || r.events.length > 2 * MAX_PROPOSAL_SELLS + 1024 || r.events.some((o) => !isHex(String(o), 32)))) return refuse('a proposal the batch carries names no cancels and sells', 400);
+      if (!verifySchnorr(fromHex(String(r.signature)), proposalDigest(roundIdBytes, k, r.orders, withEvents ? r.events : null), fromHex(seat))) return refuse(`seat ${seat.slice(0, 16)}'s proposal in batch ${k} does not verify`, 403);
       for (const o of new Set(r.orders.map((x) => String(x).toLowerCase()))) named.set(o, (named.get(o) || 0) + 1);
+      if (withEvents) for (const e of new Set(r.events.map((x) => String(x).toLowerCase()))) namedEvents.set(e, (namedEvents.get(e) || 0) + 1);
     }
     if (seen.size < m.needed) return refuse(`batch ${k} carries ${seen.size} proposals, fewer than the threshold ${m.needed}`);
     const short = (record.orders || []).find((o) => (named.get(String(o).toLowerCase()) || 0) < m.needed);
@@ -828,7 +845,19 @@ export class OrderBook {
     const me = toHex(this.round.pubkey).toLowerCase();
     let mine = null;
     try { mine = this.db.prepare('SELECT 1 FROM market_reported WHERE round_id = ? AND k = ? LIMIT 1').get(Buffer.from(roundIdBytes), Number(k)); } catch { mine = null; }
+    if (!mine && withEvents) { try { mine = this.db.prepare('SELECT 1 FROM market_reported_events WHERE round_id = ? AND k = ? LIMIT 1').get(Buffer.from(roundIdBytes), Number(k)); } catch { mine = null; } }
     if (mine && !seen.has(me)) return refuse(`batch ${k} leaves out this seat's proposal, which it answered before the cutoff`);
+    // A CANCEL OR SELL THE THRESHOLD OF THE CARRIED PROPOSALS NAME IS CARRIED (RULED #4418, kanban #4164): one batched before is not asked again
+    if (withEvents) {
+      const carried = new Set((this.#idsOf(roundIdBytes, { orders: [], cancels: record.cancels, sells: record.sells }) || []).map((x) => x.toLowerCase()));
+      const batched = this.db.prepare('SELECT batch FROM market_book_events WHERE round_id = ? AND event_id = ?');
+      for (const [e, n] of namedEvents) {
+        if (n < m.needed || carried.has(e)) continue;
+        let b = null; try { b = batched.get(Buffer.from(roundIdBytes), e); } catch { b = null; }
+        if (b && b.batch !== null && Number(b.batch) < Number(k)) continue;
+        return refuse(`batch ${k} leaves out cancel or sell ${e.slice(0, 16)}, which ${n} of the proposals it carries name (the threshold is ${m.needed})`);
+      }
+    }
     // every order this seat could have reported is justified unless the threshold of the carried proposals names it
     let reported = [];
     try { reported = this.db.prepare('SELECT order_id FROM market_reported WHERE round_id = ? AND k <= ?').all(Buffer.from(roundIdBytes), Number(k)).map((r) => r.order_id); } catch { reported = []; }
@@ -1566,7 +1595,7 @@ export class OrderBook {
     // one each - so a seat that reported an order the threshold could not trade accepts its omission. Not in the batch id (#recordId).
     { const seen = new Set();
       record.reports = proposals.filter((p) => p && isHex(String(p.seat), 32) && isHex(String(p.signature), 64) && Array.isArray(p.orders) && !seen.has(String(p.seat).toLowerCase()) && seen.add(String(p.seat).toLowerCase()))
-        .map((p) => ({ seat: String(p.seat), orders: p.orders.map(String), signature: String(p.signature) })); }
+        .map((p) => ({ seat: String(p.seat), orders: p.orders.map(String), ...(Array.isArray(p.events) ? { events: p.events.map(String) } : {}), signature: String(p.signature) })); }
     // a sell beyond what its entry holds unsold is left out (the seats would refuse the whole set over it) - by its id, once (kanban #1526:
     // the refused list was searched with a fresh #sellStands per sell, quadratic in the sells)
     // and a cancel whose order neither the book nor this set holds waits for a later batch (kanban #1489: the seats refuse the set over it)
