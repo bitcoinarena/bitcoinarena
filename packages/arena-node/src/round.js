@@ -235,7 +235,9 @@ export const FINAL_SIG_EVIDENCE_PER_SIGNER = 4;
 // kanban #3868: bounds of the seat-local price-check memos (Round.refusedPriceBatches, Round.priceSigsStood)
 const PRICE_MEMO_REFUSED = 1024;
 const PRICE_MEMO_SIGS = 32768;
-export const PLAYER_CAUSED_REFUSAL = /send the batches first|names inputs this node has not seen|does not follow the chain head|expected a tick after|behind this seat's clock for the run/;   // kanban #2826: a run played behind the clock
+export const PLAYER_CAUSED_REFUSAL = /send the batches first|names inputs this node has not seen|does not follow the chain head|expected a tick after|behind this seat's clock for the run|behind the round's clock/;   // kanban #2826: a run played behind the clock
+// kanban #4160 (audit #4138 q90-longrun-play-1): from 2026.0.39 the lag bound reads the ROUND's clock (#3704) - "... behind the round's clock
+// ...: not receipted here" is the same player-caused refusal (a first mark held back in wall time), not an up seat's refusal of an on-time one
 export const playerCausedRefusal = (why) => PLAYER_CAUSED_REFUSAL.test(String(why || ''));
 
 /** A transcript's batch list is a u16 (kanban #2805). */
