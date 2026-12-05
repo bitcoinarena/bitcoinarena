@@ -65,8 +65,9 @@ test('wf1489-r2-attest-1: a padded copy of the public source result does not cos
   let n = 0;
   for (const s of seats.slice(0, 5)) { for (let j = 0; j < 6; j++) sigs.push(junk(s, n++)); sigs.push(real(s)); }
   while (sigs.length < 64) sigs.push(junk(seats[5 + (sigs.length % 2)], n++));
-  // the first hold takes it (the honest path: an outcome held)
-  const first = await markets.hold(roundId(M), { openCents, closeCents, sigs: sigs.slice(0, 64) });
+  // the first hold takes it (the honest path: an outcome held). kanban #4120: one body counts the first entry of each key only, so the
+  // honest hand-in is the five real signatures; the padded body is the attacker's re-POST below
+  const first = await markets.hold(roundId(M), { openCents, closeCents, sigs: seats.slice(0, 5).map(real) });
   assert.equal(first.held, true, first.why);
   // EVERY LATER POST of the same bytes: measured
   const per = [];
