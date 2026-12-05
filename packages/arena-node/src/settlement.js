@@ -72,7 +72,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { resultFinality, settledResult } from './finality.js';
 import { encodeCommitments, decodeCommitments, decodePeerCommitment, encodeShare, decodeShare, commitmentListRefusal, peerCommitmentRefusal, leftOffLast, committedIds } from './pool-wire.js';
-import { sendPlanToJson, planKey } from './winnings-send.js';
+import { sendPlanToJson, planKey, wordsInRefusals } from './winnings-send.js';
 import { askerOrder, eligibleAsker } from './payout.js';
 import { REFUSAL } from './settle-backoff.js';
 import { RETRY, retryStep, retryBlocks, locksExpired, isFinalRetry } from './settle-retry.js';
@@ -3802,7 +3802,29 @@ export class LockSettlement {
     // one named is planned HELD - its share settled under the committee key and retried - and the plan offered again,
     // until the seats agree or name no new one, rather than the whole settlement stalling into a refund.
     const hold = new Set();
-    while (!agreed.final) {
+    // VERSION 40 (kanban #4311, ruling #4448 (b)): no seat's text names a row held. The seats' refusals carry their signed UNREACHABLE words and the
+    // invoices they got; the plan is made again on them - held on f + 1 words, else on a seat's invoice - while each pass brings a word or an invoice
+    // not had before (bounded: one word per seat and row, one invoice per row), and past that the settlement's own fallback applies.
+    const v40 = this.winnings.heldNeedsWords(roundIdBytes);
+    const words = new Map(), invoices = new Map();
+    while (v40 && !agreed.final) {
+      const heard = wordsInRefusals(agreed.refused);
+      const rowOf = new Map(proposed.rows.filter((r) => r.donation).map((r) => [toHex(r.entryId).toLowerCase(), r]));
+      let fresh = false;
+      for (const w of heard.words) {
+        const r = rowOf.get(w.entry), list = words.get(w.entry) || [];
+        // only a word that stands (a seat of the round, its signature over this row) is news; a seat's junk never keeps the loop going
+        if (!r || list.some((x) => x.node === w.node) || !this.winnings.standingWords(roundIdBytes, r.entryId, r.address, [w]).length) continue;
+        list.push(w); words.set(w.entry, list); fresh = true;
+      }
+      for (const i of heard.invoices) if (rowOf.has(i.entry) && !invoices.has(i.entry) && typeof i.invoice === 'string') { invoices.set(i.entry, i); fresh = true; }
+      if (!fresh || !(this.round.dropPlannedSends(roundIdBytes) > 0)) break;
+      proposed = await this.winnings.propose(roundIdBytes, got.base, { words, invoices });
+      if (!proposed.ok) return proposed;
+      body = JSON.stringify(proposed.rows.map(sendPlanToJson));
+      agreed = await this.planAgreed(roundIdBytes, null, body, got.contract, peers, toHex(roundIdBytes));
+    }
+    while (!v40 && !agreed.final) {
       const named = proposed.rows.filter((r) => r.donation && r.invoice && !hold.has(r.address)
         && agreed.refused.some((x) => x.includes(`the donation recipient does not answer here: ${r.address}`))).map((r) => r.address);
       if (!named.length || !(this.round.dropPlannedSends(roundIdBytes) > 0)) break;

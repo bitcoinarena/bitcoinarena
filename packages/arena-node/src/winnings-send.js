@@ -31,7 +31,9 @@ import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js'
 import { GATEWAY_FEE_MAX_REFERENCE } from '../../arena-protocol/src/federation-record.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { signShare340, aggregate340, nonceGenerate340 } from '../../arena-protocol/src/frost-bip340.js';
-import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, sha256, taggedHash } from '../../arena-protocol/src/hash.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
+import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { textUpTo, binaryUpTo } from './peer-read.js';
 // EVERY PEER ANSWER HERE IS READ UP TO A BOUND (kanban #2728, #1489 r5-gossip-2): a sealed share, a commitment or a share is ~100 bytes and a
 // refusal one line, but they were read whole (arrayBuffer / text), bounded only in time - one seat answered GET /share with 64 MiB and every
@@ -95,7 +97,56 @@ const commitmentKey = (c) => `${toHex(c.hiding)}:${toHex(c.binding)}`;
 const listKey = (commitments) => commitments.map((c) => `${c.id}:${toHex(c.hiding)}:${toHex(c.binding)}`).join('|');
 const plain = (row) => ({ entry: toHex(row.entryId), attempt: row.attempt || 0, address: row.address, invoice: row.invoice,
   paymentHash: row.paymentHash, invoiceMsat: String(row.invoiceMsat), payoutMsat: String(row.payoutMsat), owedMsat: String(row.owedMsat),
-  gatewayUrl: row.gatewayUrl, gatewayPk: row.gatewayPk, expiration: String(row.expiration), ...(row.verify ? { verify: String(row.verify) } : {}) });   // kanban #3828: only when there is one, so older plans keep their ids
+  gatewayUrl: row.gatewayUrl, gatewayPk: row.gatewayPk, expiration: String(row.expiration), ...(row.verify ? { verify: String(row.verify) } : {}),   // kanban #3828: only when there is one, so older plans keep their ids
+  ...(Array.isArray(row.unreachable) && !row.invoice ? { unreachable: row.unreachable } : {}) });   // kanban #4311: a version-40 held row's words (not in the plan's id)
+
+/**
+ * AN UNREACHABLE WORD (kanban #4311, ruling #4448 (b), version 40): a seat that asked a donation recipient for an invoice and got none it can use
+ * signs, with its node key (BIP-340), that it could not reach it - over the round, the row's entry, the address, the attempt and the time.
+ * A version-40 send plan may hold a donation row only with such words from f + 1 distinct seats of the round's committee (at least one honest
+ * seat could not reach the recipient); then every seat takes the held row, even one that reaches the recipient itself, so no walk-away stalls.
+ * One seat alone can no longer turn a reachable recipient's send HELD (audit #4138 q93-seat-faucet-1).
+ */
+export function unreachableWordDigest({ roundId, entryId, address, attempt = 0, at }) {
+  const a = new TextEncoder().encode(String(address));
+  const out = new Uint8Array(76 + a.length);
+  out.set(roundId, 0); out.set(entryId, 32);
+  const dv = new DataView(out.buffer); dv.setUint32(64, Number(attempt)); dv.setBigUint64(68, BigInt(at));
+  out.set(a, 76);
+  return taggedHash('arena/unreachable-donation', out);
+}
+export function signUnreachableWord({ roundId, entryId, address, attempt = 0, at, secret, pubkey }) {
+  return { entry: toHex(entryId).toLowerCase(), node: toHex(pubkey).toLowerCase(), at: String(at),
+    sig: toHex(schnorr.sign(unreachableWordDigest({ roundId, entryId, address, attempt, at }), secret)) };
+}
+/** The words that stand: by a seat of `seats` (hex), one per seat, each a valid signature over this row. Never throws. */
+export function unreachableWordsStanding(words, { roundId, entryId, address, attempt = 0, seats }) {
+  if (!Array.isArray(words)) return [];
+  const seatSet = new Set((seats || []).map((k) => String(k).toLowerCase()));
+  const seen = new Set(); const out = [];
+  for (const w of words.slice(0, 4 * seatSet.size + 4)) {
+    if (!w || typeof w !== 'object') continue;
+    const node = String(w.node || '').toLowerCase(), sig = String(w.sig || ''), at = String(w.at || '');
+    if (!/^[0-9a-f]{64}$/.test(node) || !/^[0-9a-f]{128}$/i.test(sig) || !/^\d{1,16}$/.test(at)) continue;
+    if (!seatSet.has(node) || seen.has(node)) continue;
+    let good = false;
+    try { good = schnorr.verify(fromHex(sig), unreachableWordDigest({ roundId, entryId, address, attempt, at }), fromHex(node)); } catch { good = false; }
+    if (!good) continue;
+    seen.add(node); out.push({ entry: toHex(entryId).toLowerCase(), node, at, sig: sig.toLowerCase() });
+  }
+  return out;
+}
+// how a seat's word, or the invoice it got from a recipient, rides on its refusal text (the asker's hold loop reads them back, kanban #4311)
+const WORD_TAG = 'unreachable-word', ANSWERS_TAG = 'answers-here';
+export function wordsInRefusals(refused) {
+  const words = [], invoices = [];
+  for (const x of refused || []) for (const m of String(x).matchAll(/\[(unreachable-word|answers-here) (\{[^\[\]]{1,4000}\})\]/g)) {
+    let v; try { v = JSON.parse(m[2]); } catch { continue; }
+    if (!v || typeof v !== 'object' || !/^[0-9a-f]{64}$/.test(String(v.entry || ''))) continue;
+    (m[1] === WORD_TAG ? words : invoices).push(v);
+  }
+  return { words, invoices };
+}
 
 export class WinningsSend {
   /**
@@ -106,7 +157,7 @@ export class WinningsSend {
    * @param peersFor   (roundIdBytes) => [base URL] - the round's other settlement signer nodes
    */
   constructor({ round, port, curve, random, peersFor, fetcher, lnurlFetch = null, network = 'regtest', scopeParam = '', dkg = null,
-    peerAskMs = PEER_ASK_MS, peerGraceMs = PEER_GRACE_MS, lnurlMs = LNURL_ASK_MS, localHosts = [], versionOf = null, seatedGatewaysOf = null, feeMaxOf = null }) {
+    peerAskMs = PEER_ASK_MS, peerGraceMs = PEER_GRACE_MS, lnurlMs = LNURL_ASK_MS, localHosts = [], versionOf = null, seatedGatewaysOf = null, feeMaxOf = null, committeeOf = null }) {
     // `versionOf(roundId)`: the round's protocol version, when the caller knows it better than this seat's round row (kanban #3828's gate)
     this.versionOf = versionOf;
     // `seatedGatewaysOf(fid, epoch)`: the seated gateways this seat holds for a federation and epoch (server.js, kanban #4330 step 2), or null
@@ -133,6 +184,8 @@ export class WinningsSend {
     this.lists = new SignerLists();   // a signing's query -> the peers left off its next list, and its poisoned lists (kanban #1074, #2011)
     this.rebuilt = new Map();    // an unsigned re-send transaction, by everything it is built from
     this.resendSaid = new Map(); // `${round}:${entry}` -> the last reason a re-send's invoice did not stand, as said (kanban #1044)
+    this.heldWords = new Map();  // `${round}:${entry}` -> the UNREACHABLE words a kept version-40 held row stood on (kanban #4311)
+    this.committeeOfFn = committeeOf;
   }
 
   /**
@@ -229,6 +282,61 @@ export class WinningsSend {
     } catch { return false; }
   }
 
+  /** Does a held donation row of this round need f + 1 seats' UNREACHABLE words (kanban #4311, ruling #4448 (b))? From version 40. */
+  heldNeedsWords(roundIdBytes) {
+    try {
+      if (typeof this.versionOf === 'function') return Number(this.versionOf(roundIdBytes)) >= TWO_ZERO_VERSION;
+      const row = this.round.get(roundIdBytes);
+      return !!row && Number(decodeRoundContract(new Uint8Array(row.contract)).protocolVersion) >= TWO_ZERO_VERSION;
+    } catch { return false; }
+  }
+
+  /** The round's committee (hex node keys) and f + 1 = seats - needed + 1 (as order-batch.js, kanban #4261); none known: no held row stands. */
+  committeeOf(roundIdBytes) {
+    try {
+      if (typeof this.committeeOfFn === 'function') return this.committeeOfFn(roundIdBytes);
+      const row = this.round.get(roundIdBytes);
+      const c = decodeRoundContract(new Uint8Array(row.contract));
+      const seats = c.nodes.map((k) => toHex(k).toLowerCase());
+      return { seats, fPlusOne: seats.length - receiptsNeeded(c.settlementSlots || seats.length) + 1 };
+    } catch { return { seats: [], fPlusOne: Infinity }; }
+  }
+
+  /** This seat's own UNREACHABLE word for a row, or null when it holds no node key. */
+  ownWord(roundIdBytes, entryId, address) {
+    const r = this.round;
+    if (!r || !r.identity || !r.identity.secret || !r.pubkey) return null;
+    return signUnreachableWord({ roundId: roundIdBytes, entryId, address, at: Date.now(), secret: r.identity.secret, pubkey: r.pubkey });
+  }
+
+  standingWords(roundIdBytes, entryId, address, words) {
+    return unreachableWordsStanding(words, { roundId: roundIdBytes, entryId, address, seats: this.committeeOf(roundIdBytes).seats });
+  }
+
+  /** A version-40 refusal of a donation row carries what this seat saw: its own UNREACHABLE word, or the invoice it got (kanban #4311). */
+  wordTail(roundIdBytes, entryId, address) {
+    if (!this.heldNeedsWords(roundIdBytes)) return '';
+    const w = this.ownWord(roundIdBytes, entryId, address);
+    return w ? ` [${WORD_TAG} ${JSON.stringify(w)}]` : '';
+  }
+
+  /** A peer's invoice for a recipient this seat cannot reach, planned as its row (ruling #4448 4: liveness); its peers check it as any. */
+  peerInvoice(handed, invoiceMsat) {
+    try {
+      const d = decodeBolt11(String(handed.invoice));
+      if (d.amountMsat !== invoiceMsat) return refuse(`a peer's invoice is for ${d.amountMsat} msat, not ${invoiceMsat}`);
+      return { ok: true, invoice: String(handed.invoice), paymentHash: toHex(d.paymentHash).toLowerCase(), ...(handed.verify ? { verify: String(handed.verify) } : {}) };
+    } catch (e) { return refuse(`a peer's invoice does not decode: ${e.message}`); }
+  }
+
+  /** The kept rows, each held one with the words it stood on. */
+  withWords(roundIdBytes, rows) {
+    return rows.map((r) => {
+      const w = !r.invoice && this.heldWords.get(`${toHex(roundIdBytes)}:${toHex(r.entryId)}`);
+      return w ? { ...r, unreachable: w } : r;
+    });
+  }
+
   /**
    * THE ADDRESS'S OWN PROOF OF AN INVOICE (kanban #3828, LUD-21): `verify` https on `endpoint`'s host, fetched by this seat itself (no redirect),
    * answering status OK and the same `pr`, of the plan's payment hash. { ok } or a refusal; never a guess.
@@ -277,10 +385,14 @@ export class WinningsSend {
    * a round already planned is not planned again. A bad invoice is a refusal: no payout output is built on it.
    */
   // `hold`: donation addresses planned HELD without asking them - the seats' refusal named them unreachable there.
-  async propose(roundIdBytes, base, { hold = new Set() } = {}) {
+  // VERSION 40 (kanban #4311, ruling #4448 (b)): `hold` is not used; `words` (entry hex -> UNREACHABLE words the seats handed back) and `invoices`
+  // (entry hex -> { invoice, verify } a seat got from a recipient this one cannot reach) decide instead: a donation row is held only on f + 1 words.
+  async propose(roundIdBytes, base, { hold = new Set(), words = new Map(), invoices = new Map() } = {}) {
     this.dropIfStale(roundIdBytes, base);
     const kept = this.round.sendPlansOf(roundIdBytes);
-    if (kept.length) return { ok: true, rows: kept };
+    if (kept.length) return { ok: true, rows: this.withWords(roundIdBytes, kept) };
+    const v40 = this.heldNeedsWords(roundIdBytes);
+    const f1 = v40 ? this.committeeOf(roundIdBytes).fPlusOne : 0;
     const wanting = this.wanting(base);
     if (!wanting.length) return { ok: true, rows: [] };
     const g = await (await this.portFor(roundIdBytes)).gateways();
@@ -300,11 +412,26 @@ export class WinningsSend {
       }
       const invoiceMsat = sendableInvoiceMsat(payout.msat, gw.sendFeeDefault);
       if (invoiceMsat <= 0n) return refuse(`a payout of ${payout.msat} msat does not cover the gateway's own fee`);
-      const inv = donation && hold.has(address) ? refuse('a seat could not reach it') : await this.invoiceFor(address, invoiceMsat, { proof: !!donation && proves });
+      const eh = toHex(entryId);
+      const given = v40 && donation ? this.standingWords(roundIdBytes, entryId, address, words.get(eh) || []) : [];
+      let inv = v40 && donation && given.length >= f1 ? refuse(`${given.length} seats of the round could not reach it`)
+        : !v40 && donation && hold.has(address) ? refuse('a seat could not reach it') : await this.invoiceFor(address, invoiceMsat, { proof: !!donation && proves });
+      // VERSION 40: HELD ONLY ON f + 1 SEATS' WORDS (kanban #4311) - this seat's own among them when it cannot reach the recipient either; short of
+      // them, a seat's invoice for the recipient is planned (its peers check it as any), else the row goes held with the words it has, and the seats
+      // that cannot reach it answer with theirs
+      let unreachable = null;
+      if (!inv.ok && donation && v40) {
+        const mine = given.length >= f1 ? null : this.ownWord(roundIdBytes, entryId, address);
+        unreachable = this.standingWords(roundIdBytes, entryId, address, [...given, ...(mine ? [mine] : [])]);
+        if (unreachable.length < f1 && invoices.has(eh)) {
+          const peer = this.peerInvoice(invoices.get(eh), invoiceMsat);
+          if (peer.ok) inv = peer;
+        }
+      }
       // A DONATION RECIPIENT THAT DOES NOT ANSWER IS HELD, not refused: the walk-away's settlement goes ahead.
       if (!inv.ok && donation) {
         rows.push({ entryId, roundId: roundIdBytes, attempt: 0, address, invoice: '', paymentHash: '', invoiceMsat: 0n, payoutMsat: payout.msat,
-          owedMsat: payout.owedMsat, gatewayUrl: '', gatewayPk: '', expiration: 0n, donation: true, heldWhy: inv.why });
+          owedMsat: payout.owedMsat, gatewayUrl: '', gatewayPk: '', expiration: 0n, donation: true, heldWhy: inv.why, ...(unreachable ? { unreachable } : {}) });
         continue;
       }
       if (!inv.ok) return refuse(`the ${donation ? 'donation recipient' : 'winner'}'s invoice does not stand, so no payout is built on it: ${inv.why}`);
@@ -313,9 +440,10 @@ export class WinningsSend {
         expiration: proposedExpiration(g.height, gw), donation: !!donation, ...(inv.verify ? { verify: inv.verify } : {}) });
     }
     for (const r of rows) this.round.putSendPlan({ ...r, why: r.heldWhy ? `held: the recipient did not answer (${String(r.heldWhy).slice(0, 400)})` : 'proposed by this signer node' });
+    for (const r of rows) { const k = `${toHex(roundIdBytes)}:${toHex(r.entryId)}`; if (r.unreachable) this.heldWords.set(k, r.unreachable); else this.heldWords.delete(k); }
     // EVERY HELD SHARE'S REASON, SAID WHOLE (kanban #1044: the row's why is overwritten by HELD, and the sweep's line is cut at 200)
     for (const r of rows) if (r.heldWhy) console.log(`[winnings] ${toHex(roundIdBytes).slice(0, 16)} donation share ${toHex(r.entryId).slice(0, 8)} held, ${r.address.slice(0, 24)}: ${r.heldWhy}`);
-    return { ok: true, rows: this.round.sendPlansOf(roundIdBytes) };
+    return { ok: true, rows: this.withWords(roundIdBytes, this.round.sendPlansOf(roundIdBytes)) };
   }
 
   /**
@@ -357,8 +485,17 @@ export class WinningsSend {
       // A HELD DONATION SHARE: no invoice to check - only that it is this signer node's own share of that recipient.
       if (w.donation && !p.invoice) {
         if (String(p.payoutMsat) !== String(w.payout.msat)) return refuse(`a held donation share of ${p.payoutMsat} msat, and this signer node's is ${w.payout.msat}`);
+        // VERSION 40: A HELD ROW STANDS ON f + 1 SEATS' UNREACHABLE WORDS, NOT ON THIS SEAT'S OWN VIEW (kanban #4311, ruling #4448 (b)) - taken then
+        // even if this seat reaches the recipient; without them it is refused like a changed amount, and the refusal carries this seat's own
+        // word, or the invoice the recipient gave it, so the asker can plan either. Below 40 as before (release notes, ruling #4448 (c)).
+        let unreachable = null;
+        if (this.heldNeedsWords(roundIdBytes)) {
+          const f1 = this.committeeOf(roundIdBytes).fPlusOne;
+          unreachable = this.standingWords(roundIdBytes, w.entryId, w.address, p.unreachable);
+          if (unreachable.length < f1) return refuse(`a held donation share for ${w.address} carries UNREACHABLE words of ${unreachable.length} seat(s) of the round, and ${f1} are needed (kanban #4311)${await this.reachTail(roundIdBytes, w, g)}`);
+        }
         rows.push({ entryId: w.entryId, roundId: roundIdBytes, attempt: 0, address: w.address, invoice: '', paymentHash: '', invoiceMsat: 0n,
-          payoutMsat: w.payout.msat, owedMsat: w.payout.owedMsat, gatewayUrl: '', gatewayPk: '', expiration: 0n, donation: true });
+          payoutMsat: w.payout.msat, owedMsat: w.payout.owedMsat, gatewayUrl: '', gatewayPk: '', expiration: 0n, donation: true, ...(unreachable ? { unreachable } : {}) });
         continue;
       }
       const seated = this.seatedFor(roundIdBytes);
@@ -370,7 +507,7 @@ export class WinningsSend {
       const pr = await this.invoiceFor(w.address, sendableInvoiceMsat(w.payout.msat, gw.sendFeeDefault));
       // A DONATION RECIPIENT THIS SEAT CANNOT REACH is named, so the proposer can plan it HELD (hole 1 (a)): an invoice this
       // seat cannot check is not taken, and the walk-away's settlement is not left to stall into a refund.
-      if (!pr.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (${pr.why})`);
+      if (!pr.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (${pr.why})${this.wordTail(roundIdBytes, w.entryId, w.address)}`);
       if (!pr.ok) return refuse(`this signer node could not read the address's own invoice: ${pr.why}`);
       const stands = sendPlanStands({ plan: p, payoutMsat: w.payout.msat, gateways: g.gateways, height: g.height, metadata: pr.metadata, network: this.network,
         payee: pr.payee, payeeOf, seated, payoutId: w.entryId, feeMax: this.feeMaxFor(roundIdBytes) });
@@ -378,14 +515,14 @@ export class WinningsSend {
       // seat with an invoice of another node key (a multi-node provider, or an operator on purpose) failed the payee check here, and only an
       // address that did not answer at all was named - the proposer never planned it HELD, and the walk-away's settlement never formed. Any
       // reason a donation row's invoice does not stand here now names the recipient, so it is planned HELD (hole 1 (a)); winners' rows as before.
-      if (!stands.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (its invoice does not stand here: ${stands.why})`);
+      if (!stands.ok && w.donation) return refuse(`the donation recipient does not answer here: ${w.address} (its invoice does not stand here: ${stands.why})${this.wordTail(roundIdBytes, w.entryId, w.address)}`);
       if (!stands.ok) return refuse(`the send plan does not stand here: ${stands.why}`);
       // AND THE ADDRESS'S OWN PROOF OF THE PLAN'S INVOICE (kanban #3828, from DONATION_PROOF_VERSION): fetched here, before this seat keeps or signs it - a
       // plan that fails it is never kept, so it replaces nothing; named as a recipient this seat cannot use, so the proposer plans the share HELD
       const proven = w.donation && this.provesDonations(roundIdBytes);
       if (proven) {
         const held = await this.proofHolds({ endpoint: pr.endpoint, verify: p.verify, invoice: p.invoice, paymentHash: p.paymentHash });
-        if (!held.ok) return refuse(`the donation recipient does not answer here: ${w.address} (no LUD-21 proof that it issued the plan's invoice: ${held.why})`);
+        if (!held.ok) return refuse(`the donation recipient does not answer here: ${w.address} (no LUD-21 proof that it issued the plan's invoice: ${held.why})${this.wordTail(roundIdBytes, w.entryId, w.address)}`);
       }
       rows.push({ entryId: w.entryId, roundId: roundIdBytes, attempt: 0, address: w.address, invoice: p.invoice,
         paymentHash: p.paymentHash, invoiceMsat: stands.invoiceMsat, payoutMsat: w.payout.msat, owedMsat: w.payout.owedMsat,
@@ -396,11 +533,24 @@ export class WinningsSend {
     if (kept.length && !(this.replaceable(roundIdBytes) && this.round.dropPlannedSends(roundIdBytes) > 0))
       return refuse('this signer node\'s kept send plan moved on while that one was checked, and it is not replaced');
     for (const r of rows) this.round.putSendPlan({ ...r, why: from ? `checked by this signer node, signed by seat ${String(from).slice(0, 16)}` : 'checked by this signer node' });
+    for (const r of rows) { const k = `${toHex(roundIdBytes)}:${toHex(r.entryId)}`; if (r.unreachable) this.heldWords.set(k, r.unreachable); else this.heldWords.delete(k); }
     // THE ROWS THAT STAND ARE THE ANSWER (a compare-and-set): another plan kept here while this one was checked is not this one, and
     // this seat signs no acceptance of a plan it does not keep
     const now = this.round.sendAttemptsOf(roundIdBytes).filter((x) => x.attempt === 0);
     if (planKey(now) !== planKey(rows)) return refuse('this signer node keeps another send plan for that round, kept while that one was checked');
-    return { ok: true, rows: this.round.sendPlansOf(roundIdBytes) };
+    return { ok: true, rows: this.withWords(roundIdBytes, this.round.sendPlansOf(roundIdBytes)) };
+  }
+
+  /**
+   * What a version-40 seat says to a held row short of words (kanban #4311): the recipient's invoice it got, for the asker to plan (ruling #4448 4),
+   * or its own UNREACHABLE word.
+   */
+  async reachTail(roundIdBytes, w, g) {
+    const seated = this.seatedFor(roundIdBytes);
+    const gw = seated === undefined ? lowestLiveGateway(g.gateways) : payoutGateway({ payoutId: w.entryId, seated, listed: g.gateways, feeMax: this.feeMaxFor(roundIdBytes) });
+    const pr = gw ? await this.invoiceFor(w.address, sendableInvoiceMsat(w.payout.msat, gw.sendFeeDefault), { proof: this.provesDonations(roundIdBytes) }) : refuse('no gateway');
+    if (pr.ok) return ` [${ANSWERS_TAG} ${JSON.stringify({ entry: toHex(w.entryId).toLowerCase(), invoice: pr.invoice, ...(pr.verify ? { verify: pr.verify } : {}) })}]`;
+    return this.wordTail(roundIdBytes, w.entryId, w.address);
   }
 
   /**
@@ -435,7 +585,7 @@ export class WinningsSend {
 
   /** The first plan this signer node keeps, as the peers' door hands it out (GET /settle-sends). */
   keptPlan(roundIdBytes) {
-    return this.round.sendAttemptsOf(roundIdBytes).filter((x) => x.attempt === 0).map(plain);
+    return this.withWords(roundIdBytes, this.round.sendAttemptsOf(roundIdBytes).filter((x) => x.attempt === 0)).map(plain);
   }
 
   /** Every send the base plan wants: its qualifiers' to their named addresses, and its donation shares. */
