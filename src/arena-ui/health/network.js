@@ -71,7 +71,8 @@ export async function live(base, path, fetchImpl = fetch) {
 const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const objs = (x) => (Array.isArray(x) ? x.filter(isObj) : []);
 const objOr = (x) => (isObj(x) ? x : null);
-const numOr = (x) => (x != null && x !== '' && Number.isFinite(Number(x)) ? Number(x) : null);
+// kanban #4218: only a number or a text is read as one - Number() of { toString: 1, valueOf: 1 } throws
+const numOr = (x) => ((typeof x === 'number' || (typeof x === 'string' && x !== '')) && Number.isFinite(Number(x)) ? Number(x) : null);
 const textOr = (x) => (typeof x === 'string' ? x : typeof x === 'number' && Number.isFinite(x) ? String(x) : null);
 const keyOrObj = (x) => (typeof x === 'string' || isObj(x));
 const NODE_DOORS = {
@@ -96,7 +97,21 @@ const NODE_DOORS = {
     return { ...b, members: m ? { ...m, nodes: objs(m.nodes), needed: numOr(m.needed), height: numOr(m.height) } : null }; },
   '/uptime': (b) => ({ ...b, sinceMs: numOr(b.sinceMs), windows: Array.isArray(b.windows) ? objs(b.windows).map((w) => ({ ...w, key: textOr(w.key), share: numOr(w.share) })) : null }),
   '/liquidity-seating': (b) => ({ ...b, providers: objs(b.providers).filter((p) => typeof p.node === 'string') }),
+  // A SEAT'S ROUNDS (kanban #4218, gap in #3323/#3752): the lobby window and the committees are read with String() / Number() on each row's fields,
+  // and String({ toString: 1, valueOf: 1 }) throws - one seat's row stopped the read and the explorer's /api/health copy. A row whose id, game id
+  // or federation is not a text is dropped; its times a number or a text as sent, else null; its committee's key lists texts only.
+  '/rounds': (b) => ({ ...b, nowMs: numOr(b.nowMs), rounds: objs(b.rounds).filter((r) => typeof r.id === 'string' && (r.game == null || (isObj(r.game) && (r.game.id == null || typeof r.game.id === 'string')))
+    && (r.federation == null || typeof r.federation === 'string')).map((r) => ({ ...r, game: isObj(r.game) ? { ...r.game, name: textOr(r.game.name), title: textOr(r.game.title) } : r.game,
+    startTimeMs: primOr(r.startTimeMs), entryCloseMs: primOr(r.entryCloseMs), committeeTimeMs: primOr(r.committeeTimeMs), committee: roundCommittee(r.committee) })) }),
 };
+const primOr = (x) => (typeof x === 'number' || typeof x === 'string' ? x : null);   // kept as sent (the copy is read as before), never an object
+const texts = (x) => (Array.isArray(x) ? x.filter((k) => typeof k === 'string') : x == null ? x : []);
+function roundCommittee(c) {
+  if (!isObj(c)) return null;
+  const d = objOr(c.drawn), n = objOr(c.drawnCount);
+  return { ...c, why: textOr(c.why), game: texts(c.game), drawnAt: Array.isArray(c.drawnAt) ? c.drawnAt.filter(Number.isInteger) : undefined,
+    drawn: d ? { ...d, game: texts(d.game) } : !!c.drawn, drawnCount: n ? { ...n, game: numOr(n.game) } : numOr(c.drawnCount) };
+}
 /** One census node's answer at `path`, its fields in the shape the cards read (kanban #3752); a body that is not an object is a bad answer. */
 export function nodeAnswer(path, a) {
   if (!a || !a.ok) return a;
@@ -127,7 +142,7 @@ export const censusKeyFact = (f) => ['Census key', f.epochs ? `${f.epochs} faile
 
 export function keepable(answers, spare = new Set()) {
   const out = {};
-  for (const [k, a] of Object.entries(answers)) {
+  for (let [k, a] of Object.entries(answers)) {
     if (spare.has(k)) { out[k] = { ok: false, status: 0, why: 'another seat answered more', ms: a.ms, atMs: a.atMs }; continue; }
     // what a node answered is read by its shape here as in the read (kanban #3752): keepable runs outside read()'s catch, and one node's
     // list that is not a list would stop the copy being stored
@@ -135,7 +150,7 @@ export function keepable(answers, spare = new Set()) {
     else if (a.ok && isObj(a.body) && /\/dashboard\.json$/.test(k)) {
       const d = a.body, last = Math.max(0, ...objs(d.settlements).map((x) => Number(x.madeMs) || 0));
       out[k] = { ...a, body: { node: d.node, totals: d.totals, byGame: d.byGame, hosts: d.hosts, settlements: last ? [{ madeMs: last }] : [] } };
-    } else if (a.ok && isObj(a.body) && k.endsWith(NOW_ROUNDS)) {
+    } else if (a.ok && isObj(a.body) && /\/rounds\?/.test(k) && (a = { ...a, body: NODE_DOORS['/rounds'](a.body) }) && k.endsWith(NOW_ROUNDS)) {
       // a seat's rounds for the lobby's window (kanban #758): only the rounds that are open or start within the hour, each with whether it is
       // seated and its drawn game committee by the keys' first 16 characters (what roundSeating compares the answering nodes with)
       // (the keys once, in `keys`, each round naming them by place: 100 kB a seat measured with every key in every round, 10:59Z)
@@ -758,10 +773,10 @@ export function makeHealth({ H, $, window = {} }) {
       pendingRead = null; postings = null; duties = null; every = null;
       const pendingP = paintPending(seats);
       // the rounds posted for each app (kanban #692): the grids' versions from the seat that expects the most, the committees from one seat's rounds
-      const expectedP = best(seats, '/expected', (b) => [(b.expected || []).length]), roundsP = first(seats, '/rounds?next=1');
+      const expectedP = best(seats, '/expected', (b) => [(b.expected || []).length]), roundsP = first(seats, '/rounds?next=1').then((a) => (a ? { ...nodeAnswer('/rounds', a), seat: a.seat } : a));
       // and whether the rounds of the next hour are seated (kanban #758): every seat's listing, the lobby's own ask
       nowRounds = null;
-      const nowP = Promise.all(seats.map((s) => ask(s, NOW_ROUNDS)));
+      const nowP = Promise.all(seats.map(async (s) => nodeAnswer(NOW_ROUNDS, await ask(s, NOW_ROUNDS))));
       // and who is on duty for each day, who posted it (kanban #702): the seat that has seen the most postings
       const dutyP = best(seats, '/duty', (b) => [(b.days || []).reduce((s, d) => s + (d.apps || []).reduce((x, y) => x + (y.postings || []).length, 0), 0), (b.days || []).length]);
       await paintLiquidity(fedList, nodes, tip);
