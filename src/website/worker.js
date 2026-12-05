@@ -137,9 +137,13 @@ async function nightCount() {
   const headers = { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=30' };
   try {
     // kanban #2698: every seat's count, and the middle one (two answers: the lower) - never the fastest seat's alone
-    const said = await Promise.allSettled(SEASON_SEATS.map(async (s) => { const r = await fetch(`${s}/rounds?next=1`, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(String(r.status)); const j = JSON.parse(await textUpTo(r, SEASON_ANSWER_MAX)); if (!j || !Array.isArray(j.rounds)) throw new Error('no rounds'); return j.rounds; }));
-    const counts = said.filter((x) => x.status === 'fulfilled').map(({ value: rows }) => { const live = rows.filter((r) => r.phase === 'open' || Number(r.playing) > 0);
-      return { joined: live.reduce((n, r) => n + (Number(r.joined) || 0), 0), playing: rows.reduce((n, r) => n + (Number(r.playing) || 0), 0), rounds: live.length }; });
+    const said = await Promise.allSettled(SEASON_SEATS.map(async (s) => { const r = await fetch(`${s}/rounds?next=1`, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(String(r.status)); const j = JSON.parse(await textUpTo(r, SEASON_ANSWER_MAX)); if (!j || !Array.isArray(j.rounds)) throw new Error('no rounds');
+      // kanban #4220 (audit #4138 q91-seat-faucet-1): each seat's count made inside its own settle - a row that is null, or a count that is an
+      // object Number() throws on, was one throw for the whole answer (503 while two seats answered); only object rows, only number counts
+      const n = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
+      const rows = j.rounds.filter((r) => r !== null && typeof r === 'object'), live = rows.filter((r) => r.phase === 'open' || n(r.playing) > 0);
+      return { joined: live.reduce((k, r) => k + n(r.joined), 0), playing: rows.reduce((k, r) => k + n(r.playing), 0), rounds: live.length }; }));
+    const counts = said.filter((x) => x.status === 'fulfilled').map(({ value }) => value);
     if (counts.length < 2) throw new Error('one seat\'s word');
     const mid = (k) => { const v = counts.map((c) => c[k]).sort((a, b) => a - b); return v.length === 2 ? v[0] : v[Math.floor(v.length / 2)]; };
     return new Response(JSON.stringify({ ok: true, at: Date.now(), joined: mid('joined'), playing: mid('playing'), rounds: mid('rounds') }), { headers });
