@@ -22,6 +22,7 @@
 // it again (sentEcash(key)): an intent left by a closed tab is resolved from the wallet that sent. An older lock client has no sentEcash;
 // its intent stays, named, and is never counted as money.
 import { putRoomy } from './page-lock.js';
+import { sha256, toHex } from '../../arena-protocol/src/hash.js';   // kanban #4191
 
 export const ECASH_PENDING_PREFIX = 'arena.ecash.pending.';
 export const ECASH_EXCHANGE_PREFIX = 'arena.ecash.exchange.';
@@ -191,7 +192,7 @@ export async function recoverEcashIntent({ storage, key, rec, wallet, put = putR
  * another tab is receiving answers `busy` and receives nothing. Answers { ok, state, credited, short, refused, retry, busy, why }.
  */
 export async function receiveKeptEcash({ storage, key, rec, receive, field = 'ecash', agreedMsat = null, federation = null, onRejected = 'refused',
-  settle = null, put = putRoomy, nowMs = () => Date.now() }) {
+  settle = null, put = putRoomy, nowMs = () => Date.now(), alreadyReceivedOk = true }) {
   const ecash = rec && rec[field];
   if (!ecash) return { ok: false, why: 'the record keeps no e-cash to receive' };
   const agreed = BigInt(agreedMsat === null ? rec.msat || 0 : agreedMsat);
@@ -217,6 +218,12 @@ export async function receiveKeptEcash({ storage, key, rec, receive, field = 'ec
   try { got = JSON.parse(await receive(ecash)); }
   catch (e) { unclaim(); return { ok: false, retry: true, why: e && e.message ? e.message : String(e) }; }
   const state = got && got.state;
+  // kanban #4191: an AlreadyReceived this record cannot claim as its own receive (a seat's answer this wallet took for no exchange of this
+  // record) credits nothing - kept as evidence, never booked as paid
+  if (state === 'AlreadyReceived' && !alreadyReceivedOk) {
+    write('refused', { why: 'the wallet had already received that e-cash before this record asked it: nothing was credited for it' });
+    return { ok: false, state, refused: true, why: 'the e-cash was already received before: nothing credited' };
+  }
   if (state === 'Success' || state === 'AlreadyReceived') {
     const credited = creditedOf(got, ecash);
     if (credited !== null && credited >= agreed) {
@@ -279,6 +286,20 @@ async function askSeat({ seat, rec, fetcher, timeoutMs }) {
   return SEAT_NOT_TAKEN.has(r.status) ? { refused: `${r.status} ${body}` } : { silent: `${r.status} ${body}` };
 }
 
+// kanban #4191: the answers received, each under the exchange record it was received for (a print of the string, the newest 500 kept)
+export const ECASH_ANSWERS_KEY = 'arena.ecash.answersReceived';
+const answerPrint = (ecash) => toHex(sha256(new TextEncoder().encode(String(ecash)))).slice(0, 32);
+function answersReceived(storage) {
+  try { const m = JSON.parse(storage.getItem(ECASH_ANSWERS_KEY) || '{}'); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; } catch { return {}; }
+}
+function noteAnswerReceived(storage, fp, key, put) {
+  const m = answersReceived(storage);
+  delete m[fp]; m[fp] = key;
+  const keys = Object.keys(m);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 500))) delete m[k];
+  put(storage, ECASH_ANSWERS_KEY, JSON.stringify(m));
+}
+
 /**
  * ONE EXCHANGE RECORD MOVED AS FAR AS IT GOES NOW. `walletFrom` holds the notes handed over (taken back into it), `walletTo()` opens
  * the wallet the seat's answer goes into. Answers { ok, msat, state, short, reclaimed, pending, lost, why }.
@@ -324,8 +345,21 @@ export async function advanceEcashExchange({ storage, key, rec, walletFrom, wall
           mv('refused', { why: `the seat answered e-cash of federation ${face.federation.slice(0, 8)}` });
           return { ok: false, lost: true, why: `the seat ${rec.seat} answered e-cash of another federation: kept as evidence` };
         }
+        // ONE ANSWER, ONE EXCHANGE (kanban #4191, audit q91 page-client-1): a seat answered a later exchange with the string it answered an
+        // earlier one with; the wallet said AlreadyReceived (no msat), the face value passed as credited, the record went and the seat kept
+        // the player's notes. Each answer is noted under the record it is received for BEFORE the receive: an answer noted for another record
+        // is refused at once, and an AlreadyReceived counts only for an answer this record noted itself (its own receive, cut short)
+        const fp = answerPrint(rec.answer);
+        const seen = answersReceived(storage);
+        if (seen[fp] && seen[fp] !== key) {
+          mv('refused', { why: `the seat ${rec.seat} answered e-cash already received for an earlier exchange` });
+          return { ok: false, lost: true, why: `the seat ${rec.seat} answered e-cash already received for an earlier exchange: kept as evidence` };
+        }
+        const mine = seen[fp] === key;
+        if (!mine) noteAnswerReceived(storage, fp, key, put);
         const w = await walletTo();
-        const r = await receiveKeptEcash({ storage, key, rec, receive: (e) => w.receiveEcash(e), field: 'answer', agreedMsat: rec.msat, federation: rec.to, put });
+        const r = await receiveKeptEcash({ storage, key, rec, receive: (e) => w.receiveEcash(e), field: 'answer', agreedMsat: rec.msat, federation: rec.to, put,
+          alreadyReceivedOk: mine });
         return r.ok ? { ok: true, msat: r.credited, state: r.state, short: !!r.short, why: r.why } : { ok: false, pending: !!r.retry, lost: !!r.refused, state: r.state, why: r.why };
       }
       return { ok: false, done: true, why: `kept as ${rec.state}` };
