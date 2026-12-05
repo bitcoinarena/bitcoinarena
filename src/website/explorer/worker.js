@@ -617,7 +617,14 @@ export async function applyPendingMarks(env, now = Date.now()) {
     env.DB.prepare('DELETE FROM mark_pending WHERE key IN (SELECT id FROM txs) OR at_ms < ?').bind(now - PENDING_MARK_MS),
   ]);
 }
+// THE ARENA'S OWN PAGES ONLY (kanban #4339, audit #4138 n90-privacy-faucet-2): /api/mark-ip decides by the caller's address alone, and took any body
+// from any origin - a stranger's page sent a no-preflight text/plain POST from the admin's browser and real players' entries were marked as the
+// owner's. A browser's mark by address is now taken only when the Origin it names is one of the Arena's own pages (no Origin: not a browser's
+// cross-site request), and the preflight names that origin, not *
+const ARENA_ORIGIN = /^https:\/\/(?:[a-z0-9-]+\.)*(?:bitcoinarena\.io|bitcoin-arena\.io|bitcoin-arena-site\.pages\.dev)$|^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/;
+const arenaOrigin = (request) => { const o = request.headers.get('origin'); return o === null || ARENA_ORIGIN.test(String(o).toLowerCase()); };
 async function markByIp(env, request) {
+  if (!arenaOrigin(request)) return json({ ok: false, why: 'a mark by address is taken only from the Arena\'s own pages' }, { status: 403 });
   let b; try { b = await request.json(); } catch { return json({ ok: false, why: 'a mark is JSON: { keys }' }, { status: 400 }); }
   if (!(await adminIp(env, request))) return json({ ok: false, why: 'this address is not the admin\'s' }, { status: 403 });
   const kind = b && b.kind === 'bot' ? 'bot' : 'owner';
@@ -1108,7 +1115,7 @@ export default {
     if (url.pathname === '/api/totals') return json(await totals(env), { maxAge: 300 });
     if (url.pathname === '/api/mark' && request.method === 'OPTIONS') return new Response(null, { headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type' } });
     if (url.pathname === '/api/mark' && request.method === 'POST') return mark(env, request);
-    if (url.pathname === '/api/mark-ip' && request.method === 'OPTIONS') return new Response(null, { headers: { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type' } });
+    if (url.pathname === '/api/mark-ip' && request.method === 'OPTIONS') return new Response(null, { headers: { 'access-control-allow-origin': arenaOrigin(request) && request.headers.get('origin') ? request.headers.get('origin') : 'https://testnet.bitcoinarena.io', vary: 'origin', 'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'content-type' } });
     if (url.pathname === '/api/mark-ip' && request.method === 'POST') return markByIp(env, request);
     if (url.pathname === '/api/admin-ip') return json({ ok: true, admin: await adminIp(env, request) });
     if (url.pathname === '/api/health') {
