@@ -414,9 +414,11 @@ function answer(m) {
 // thread applies. It is cut here to WHY_MAX characters in this realm, before it is ever posted; core-sandbox.js refuses a
 // longer one again. Reading it may throw (a getter, a toString): then a fixed text.
 const WHY_MAX = 1024;
-const cut = (s) => (s.length > WHY_MAX ? s.slice(0, WHY_MAX) + ' [cut]' : s);
+// THE MESSAGE IS READ ONCE (kanban #4303, audit #4138 q93-game-hosting-1): a getter answering a string to the typeof check and an object of
+// length 0 to the second read passed cut() untouched and a 48 MB text was posted out of this thread. One read, and only a string is cut and kept
+const cut = (s) => (typeof s !== 'string' ? 'the core failed with something that could not be read' : s.length > WHY_MAX ? s.slice(0, WHY_MAX) + ' [cut]' : s);
 const said = (e) => {
-  try { return cut(e && typeof e.message === 'string' ? e.message : String(e)); } catch { return 'the core failed with something that could not be read'; }
+  try { const m = e ? e.message : undefined; return cut(typeof m === 'string' ? m : String(e)); } catch { return 'the core failed with something that could not be read'; }
 };
 
 // kanban #1813: THIS THREAD'S OWN MEMORY in MB (its isolate: heap, external - the arrays - and malloced), written to the
