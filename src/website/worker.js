@@ -71,7 +71,11 @@ const agreedBoard = (texts, days = null) => {
   const count = new Map(); for (const b of boards) for (const r of new Set(b.rows.map((x) => JSON.stringify(x)))) count.set(r, (count.get(r) || 0) + 1);
   const rows = [], seen = new Set();
   for (const b of boards) for (const x of b.rows) { const k = JSON.stringify(x); if (count.get(k) >= 2 && !seen.has(k)) { seen.add(k); rows.push(x); } }
-  return JSON.stringify({ ...out, rows, merged: true });
+  // ONE ROW PER PLAYER (kanban #4166, audit #4138 q90-seat-faucet-1): agreement was counted per row, so one seat listing both honest versions
+  // of an active player's row (rounds 12 and 13) had each "listed by two seats" and the board named that player twice; a player with two
+  // agreed versions is left out, as a row no two seats agree on is
+  const versions = new Map(); for (const x of rows) { const p = JSON.stringify(x && x.player); versions.set(p, (versions.get(p) || 0) + 1); }
+  return JSON.stringify({ ...out, rows: rows.filter((x) => versions.get(JSON.stringify(x && x.player)) === 1), merged: true });
 };
 // one read of a board from the seats per isolate at a time; the answer goes to memory and the edge cache, never to KV
 const fetchSeason = (game, days) => {
