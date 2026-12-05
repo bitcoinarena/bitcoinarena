@@ -347,7 +347,7 @@ import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protoco
 import { stallsOut } from '../../arena-protocol/src/stall.js';
 import { censusRootOf } from '../../arena-protocol/src/census.js';
 import { decodeSeatingCertificate, encodeSeatingCertificate, signPresent, SEATING_ROLES, seatingCloseMs } from '../../arena-protocol/src/seating.js';
-import { attemptTimingOf, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, marketKeyWindowFromMs } from './dkg-attempts.js';
+import { attemptTimingOf, claimKeyFormedLate, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, marketKeyWindowFromMs } from './dkg-attempts.js';
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
 import { donationSetId, donationOutputsExpected, encodeDonationSet, vestedShares, vestedSetsNear } from '../../arena-protocol/src/donation.js';
@@ -5801,8 +5801,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   function claimKeyVoid(row) {
     const c = decodeRoundContract(new Uint8Array(row.contract));
     if (!(c.stakeMsat > 0n) || Number(round.now()) >= Number(c.entryCloseMs)) return false;
-    const formedAt = dkg.formedAtMs(c.nodes);
-    return formedAt !== null && formedAt >= Number(c.entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
+    // kanban #4095 (ruling #4440 3): from the activation, by the attempt the key formed in - live when its window ended by the cut-off, at
+    // every seat alike, never by when this seat kept its share
+    return claimKeyFormedLate({ entryCloseMs: Number(c.entryCloseMs), formedAtMs: dkg.formedAtMs(c.nodes), formedWindowEndMs: dkg.formedWindowEndMs(c.nodes) });
   }
   function claimKeyOf(rid) {
     try {
