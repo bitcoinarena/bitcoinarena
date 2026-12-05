@@ -13434,7 +13434,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             lockFed = new Uint8Array(Buffer.from(body.federation, 'hex'));
           }
         } catch (e) { return text(res, 400, `that is not a lock: ${e.message}`); }
-        if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
+        // A STRANGER'S UNCLAIMED COPY IN ANOTHER ROUND DOES NOT HOLD IT BACK (kanban #4136, round.js stakeLockHolding)
+        const stakedBy = round.stakeLockHolding(outpoint, rid, fields);
+        if (stakedBy || (round.feeLockAt && round.feeLockAt(outpoint)))
           return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused');
         // A LOCK A PEER TOOK IN TIME FOR AN ENTRY HELD HERE IS PULLED, NEVER KEPT AS REFUSED (kanban #4079, state audit 2026-11-12, sm1-entry-1): a
         // head-to-head lock that reached seat 0 before the entry close and missed this seat is pulled at this seat's close (membersKnown ->
@@ -13506,9 +13508,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const ridHex = toHex(rid);
           const img = fields.paymentImage || {};
           for (const kind of ['stake', 'fee']) {
-            const fits = (bytes) => {
+            // AN UNCLAIMED STAKE COPY IN THE OTHER ROUND HOLDS NOTHING BACK (kanban #4136, round.js stakeLockHolding): a stranger's lockless copy of
+            // this round's player's A0 and key in a live round fits too; only an entry carrying its lock claim (#1897, the page always sends it) is the player's
+            const fits = (bytes, eid) => {
               let e; try { e = decodeEntryContract(bytes); } catch { return false; }
               if (toHex(e.roundId) === ridHex) return false;
+              if (kind === 'stake' && eid && !round.lockClaim(new Uint8Array(eid))) return false;
               if (toHex(refundKeyOf(e.playerPubkey)) !== toHex(fields.refundPk)) return false;
               if (kind === 'stake' && !(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) return false;
               return true;
@@ -13595,7 +13600,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (String(id) !== String(st.stored.contractId)) return text(res, 409, 'the lock at that outpoint is not the contract handed over: its id is another');
         if (fields.expiration !== st.blockCount + st.stored.blocksLeft) return text(res, 409, 'that contract\'s expiration is not the one the federation holds');
         // read again after the federation's awaits (kanban #4079): a lock door or the close's repair may have staked it meanwhile
-        if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
+        if (round.stakeLockHolding(outpoint, rid, fields) || (round.feeLockAt && round.feeLockAt(outpoint)))   // kanban #4136: an unclaimed copy holds nothing
           return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused (kanban #4079)');
         // EVERY LOCK OF A HANDOUT KEPT ON ITS OWN, NEVER IN ANOTHER'S PLACE (kanban #1489, #1669, #1735, #1881). The image (A0), the
         // player's refund key and the round's claim key are public - and a fee lock is matched by its refund key alone, any hash -
