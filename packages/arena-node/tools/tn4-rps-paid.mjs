@@ -245,7 +245,7 @@ async function paidEntry(c, rid, roundHex, move, who, hosted = null) {
       fee: locks.fee ? `${toHex(locks.fee.outpoint.txid)}:${locks.fee.outpoint.outIdx}` : null })}\n`);
     if (signerNodes.filter((x) => x.lock >= 200 && x.lock < 300).length < needed) throw new Error('fewer seats than needed took the lock');
 
-  return { eid, hidden, signerNodes, lc, playerSecret: me.secret, playerPubkey: s.player, stake: locks.stake, fee: locks.fee };
+  return { eid, hidden, session, signerNodes, lc, playerSecret: me.secret, playerPubkey: s.player, stake: locks.stake, fee: locks.fee };   // kanban #4381: `session` signs the reveal
   }
 }
 
@@ -366,7 +366,7 @@ try {
   // and P2's reached the seats after the reveal window - a FORFEIT the harness made); each seat's refusal is logged with its reason
   await Promise.all([[env.HOSTED_STAKE_FILE ? null : p1, 'P1'], [p2, 'P2']].filter(([p]) => p && !MARKET).map(async ([p, who]) => {
     const t0 = Date.now();
-    const said = (await revealAsPage({ c, roundIdHex: roundHex, entryIdHex: toHex(p.eid), move: p.hidden.move, salt: p.hidden.salt, nodes })).seats || [];
+    const said = (await revealAsPage({ c, roundIdHex: roundHex, entryIdHex: toHex(p.eid), move: p.hidden.move, salt: p.hidden.salt, nodes, sign: p.session ? (d) => ed25519.sign(d, p.session) : null })).seats || [];   // kanban #4381
     log({ step: 'revealed', player: who, ms: Date.now() - t0, said: said.map((x) => x.status ?? x),
       refused: said.filter((x) => x.status === 409).map((x) => `${x.node}: ${x.why}`) });
   }));

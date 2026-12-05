@@ -42,6 +42,7 @@ import {
   decodeCheckpoint as decodeMark, checkpointId as markIdOf,
 } from '../../arena-protocol/src/checkpoint.js';
 import { ed25519 as sessionCurve } from '@noble/curves/ed25519.js';
+import { requiresRevealProof, revealProofHolds } from '../../arena-protocol/src/entry-proof.js';
 import { resultFinality as finalityOf, chainIndex, resultWindow } from './finality.js';
 import { holdsRun } from './finality.js';
 
@@ -1245,8 +1246,13 @@ export class Verifier {
     try { found = row ? this.#headToHead(decodeRoundContract(new Uint8Array(row.contract))) : null; } catch { found = null; }
     if (!found) return null;
     const out = new Set([hex(transcriptBytesHash(this.#revealRecord(entryIdBytes, null)))]);
-    const opens = (move, salt) => {
+    // kanban #4381: a round of version 40 or later - and signed by the entry's session key (its own reveals were taken so at the door)
+    let signedOnly = false;
+    try { signedOnly = requiresRevealProof(decodeRoundContract(new Uint8Array(row.contract))); } catch { signedOnly = false; }
+    const opens = (move, salt, proof = undefined) => {
       if (!(entry.commit instanceof Uint8Array) || !Number.isInteger(move) || move < 0 || move > 254) return false;
+      if (signedOnly && proof !== undefined && !revealProofHolds({ roundId: entry.roundId, entryId: entryIdBytes, move, salt, sessionPubkey: entry.sessionPubkey, proof,
+        verify: (sg, m, k) => sessionCurve.verify(sg, m, k) })) return false;
       try { return hex(headToHeadCommit({ roundId: entry.roundId, entryKey: entry.sessionPubkey, move, salt })) === hex(entry.commit); } catch { return false; }
     };
     const own = (typeof this.round.revealsOf === 'function' ? this.round.revealsOf(roundIdBytes) : []).find((r) => hex(r.entryId) === hex(entryIdBytes));
@@ -1262,7 +1268,8 @@ export class Verifier {
         if (!r || typeof r !== 'object' || typeof r.entry !== 'string' || (r.salt !== undefined && typeof r.salt !== 'string')) continue;   // kanban #4327: a row that is no object is no reveal - never a throw out of the pull
         if (String(r.entry) !== hex(entryIdBytes) || !/^[0-9a-f]{64}$/i.test(String(r.salt))) continue;
         const salt = new Uint8Array(Buffer.from(String(r.salt), 'hex'));
-        if (opens(r.move, salt)) out.add(hex(transcriptBytesHash(this.#revealRecord(entryIdBytes, { move: r.move, salt }))));
+        const proof = /^[0-9a-f]{128}$/i.test(String(r.proof)) ? new Uint8Array(Buffer.from(String(r.proof), 'hex')) : null;
+        if (opens(r.move, salt, proof)) out.add(hex(transcriptBytesHash(this.#revealRecord(entryIdBytes, { move: r.move, salt }))));
       }
     }
     return out;
@@ -1463,6 +1470,9 @@ export class Verifier {
 
   async carryReveals(roundIdBytes, entries, moveCount) {
     const down = [];
+    // kanban #4381: a round of version 40 or later carries only reveals its entry's session key signed
+    let signedOnly = false;
+    try { const row = this.round.get(roundIdBytes); signedOnly = !!row && requiresRevealProof(decodeRoundContract(new Uint8Array(row.contract))); } catch { signedOnly = false; }
     const byId = new Map(entries.map((e) => [hex(e.entryId), e.entry]));
     // NO MORE PEERS ONCE EVERY ENTRY'S REVEAL IS HELD (kanban #576, measured 2026-10-23 02:39Z: /reveals was the largest fetch left on
     // test host seat 1, 216 a minute): a reveal is bound to its entry's commitment, so another peer can add nothing
@@ -1504,7 +1514,14 @@ export class Verifier {
         let c;
         try { c = headToHeadCommit({ roundId: entry.roundId, entryKey: entry.sessionPubkey, move: r.move, salt }); } catch { continue; }
         if (hex(c) !== hex(entry.commit)) continue;
-        this.round.putReveal({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt });
+        // VERSION 40 (kanban #4381, ruling #4439 (a)): and signed by the entry's session key, as the reveal door takes it - an unsigned peer reveal is not carried
+        let proof = null;
+        if (signedOnly) {
+          proof = /^[0-9a-f]{128}$/i.test(String(r.proof)) ? new Uint8Array(Buffer.from(String(r.proof), 'hex')) : null;
+          if (!revealProofHolds({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt, sessionPubkey: entry.sessionPubkey, proof,
+            verify: (sg, m, k) => sessionCurve.verify(sg, m, k) })) continue;
+        }
+        this.round.putReveal({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt, proof });
         // ITS IDENTITY TOO, kept only if its key signed it over this round and entry
         if (r.identity && /^[0-9a-f]{64}$/.test(String(r.identity.key)) && /^[0-9a-f]{128}$/.test(String(r.identity.sig)) && this.round.putIdentity) {
           const entryId = new Uint8Array(Buffer.from(r.entry, 'hex')), key = new Uint8Array(Buffer.from(r.identity.key, 'hex')), sig = new Uint8Array(Buffer.from(r.identity.sig, 'hex'));

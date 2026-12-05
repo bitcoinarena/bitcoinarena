@@ -234,7 +234,7 @@ async function enter(c, rid, ready) {
   // was refused 409 by every seat, the bot FORFEITED and the player at its table won every paid round)
   const proof = { key: toHex(identityKey), sig: toHex(schnorr.sign(matchProofId({ roundId: rid, entryId: eid, identityKey }), identity)) };
   setTimeout(async () => {
-    const said = await revealAsPage({ c, roundIdHex: roundHex, entryIdHex: toHex(eid), move: hidden.move, salt: hidden.salt, nodes, identity: proof }).catch((x) => ({ seats: [{ status: 0, why: x.message }] }));
+    const said = await revealAsPage({ c, roundIdHex: roundHex, entryIdHex: toHex(eid), move: hidden.move, salt: hidden.salt, nodes, identity: proof, sign: (d) => ed25519.sign(d, session) }).catch((x) => ({ seats: [{ status: 0, why: x.message }] }));   // kanban #4381: signed by the session key
     const r = said.seats || [];
     log({ step: 'revealed', round: roundHex.slice(0, 8), move: hidden.move, ok: r.filter((x) => x.status === 200 || x.status === 201).length, of: r.length, ...(said.why ? { why: said.why } : {}) });
   }, Math.max(0, Number(c.entryCloseMs) - Date.now() + 150));
