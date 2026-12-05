@@ -42,7 +42,8 @@ test('#3729: an unsigned or forged tap adds no key, and a row keeps at most OPPO
   opponentWant(wants, round, 1100, { key: tapOf(round).key, sig: p.sig }, '198.51.100.9');
   opponentWant(wants, round, 1200, true, '198.51.100.9');
   assert.equal(rowOf(wants, 1300).tapKey, p.key);
-  for (let i = 0; i < OPPONENT_TAP_KEYS + 5; i++) opponentWant(wants, round, 1400 + i, tapOf(round), '198.51.100.9');
+  // kanban #4092: keys of OPPONENT_TAP_KEYS + 5 networks (one network keeps at most OPPONENT_TAP_KEYS_PER_NET)
+  for (let i = 0; i < OPPONENT_TAP_KEYS + 5; i++) opponentWant(wants, round, 1400 + i, tapOf(round), `198.51.${110 + i}.9`);
   assert.equal(rowOf(wants, 2000).tapKeys.length, OPPONENT_TAP_KEYS);
 });
 

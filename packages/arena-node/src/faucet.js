@@ -213,6 +213,7 @@ export function feedbackDecide({ text, ip = null, build = '', game = '', round =
 export const OPPONENT_WANT_MS = 12000, OPPONENT_WANTS_MOST = 64, OPPONENT_WANTS_PER_CALLER = 2;
 export const OPPONENT_CALLERS = 64, OPPONENT_CALLERS_PER_NET = 4;   // kanban #4103: callers kept per row, and of one network
 export const OPPONENT_TAP_KEYS = 8;   // kanban #3729: distinct verified tap keys kept per round (a row's memory stays bounded)
+export const OPPONENT_TAP_KEYS_PER_NET = 2;   // kanban #4092: tap keys kept per round of one caller network
 // A TAP IS SIGNED (kanban #2087, the owner 2026-11-14: "a signed tap only"): the bare `tapped: true` the door took was anyone's, so one caller
 // posting a real open round with it sent the bot to an empty table and past the real player's. A tap now counts only as { key, sig }: the
 // tapping tab's identity key and its Schnorr signature over presenceId(round, key) - the presence proof it says at the round's seats
@@ -245,10 +246,24 @@ export function opponentWant(wants, round, nowMs = Date.now(), tap = null, who =
   // won (#3309), and keeping the first only moved the race to a stranger who taps first (#3729) - and the test opponent then learnt his
   // never-staked key as KNOWN once the player's lock verified. A tap key does not say which entry it played, so two keys on one round name
   // no single key; the row lists them all (at most OPPONENT_TAP_KEYS) for the known-player fast path, which needs no single one
+  // TAP KEYS PER NETWORK, NOT FIRST COME (kanban #4092, audit r50-faucet-1): a stranger who read the public round id signed OPPONENT_TAP_KEYS taps
+  // with fresh keys before the real player, filled the row, and the player's own verified tap was dropped - the known-player fast path never
+  // fired. A row now keeps at most OPPONENT_TAP_KEYS_PER_NET keys of one caller network (opponentNet), and a full row takes a key of a network
+  // holding fewer by pushing out the oldest key of the network holding the most.
   const signed = tapSigned(round, tap), was = wants.get(round);
-  const tapKeys = new Set(was?.tapKeys || []);
-  if (signed && tapKeys.size < OPPONENT_TAP_KEYS) tapKeys.add(String(tap.key));
-  wants.set(round, { at: nowMs, tapped: signed || was?.tapped === true, tapKeys, by });
+  const tapKeys = new Set(was?.tapKeys || []), tapNets = new Map(was?.tapNets || []);
+  if (signed && !tapKeys.has(String(tap.key))) {
+    const net = who ? opponentNet(who) : 'unnamed', held = (n) => [...tapKeys].filter((k) => tapNets.get(k) === n);
+    if (held(net).length >= OPPONENT_TAP_KEYS_PER_NET) { const out = held(net)[0]; tapKeys.delete(out); tapNets.delete(out); }
+    if (tapKeys.size >= OPPONENT_TAP_KEYS) {
+      const count = new Map();
+      for (const k of tapKeys) count.set(tapNets.get(k), (count.get(tapNets.get(k)) || 0) + 1);
+      const [top, most] = [...count.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (most > held(net).length + 1) { const out = held(top)[0]; tapKeys.delete(out); tapNets.delete(out); }
+    }
+    if (tapKeys.size < OPPONENT_TAP_KEYS) { tapKeys.add(String(tap.key)); tapNets.set(String(tap.key), net); }
+  }
+  wants.set(round, { at: nowMs, tapped: signed || was?.tapped === true, tapKeys, tapNets, by });
   return { ok: true };
 }
 // ONE NETWORK, NOT ONE ADDRESS (kanban #1718, #1781): an IPv6 caller is keyed by its /64, and any home line holds a /56 (256 /64s), so the cap of 2
