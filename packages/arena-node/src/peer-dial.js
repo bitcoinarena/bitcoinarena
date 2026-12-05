@@ -381,9 +381,13 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
   }
 
   // THROUGH A RELAY NODE (egress-relay.js): the websocket to the relay dialed without relays (no relay of a relay), TLS to the target inside
+  let relayProof = null;   // kanban #4172: (host, port) -> the x-arena-relay-proof header, set by the node (setRelayProof)
   const relayOpen = openRelay || ((relayUrl, host, port) => new Promise((ok, no) => {
     const u = `${String(relayUrl).replace(/\/+$/, '').replace(/^http/i, 'ws')}${RELAY_PATH}?host=${encodeURIComponent(host)}&port=${port}`;
-    const ws = new WebSocket(u, { agent: dialerAgent(api, /^wss:/i.test(u), { noRelay: true }), handshakeTimeout: relayMs, maxPayload: 1048576, perMessageDeflate: false });
+    // kanban #4172 (ruling #4443): this node's proof of its census key, so the relay carries it ahead of unproven askers
+    let proof = null; try { proof = relayProof ? relayProof(host, port) : null; } catch { proof = null; }
+    const ws = new WebSocket(u, { agent: dialerAgent(api, /^wss:/i.test(u), { noRelay: true }), handshakeTimeout: relayMs, maxPayload: 1048576, perMessageDeflate: false,
+      ...(typeof proof === 'string' ? { headers: { 'x-arena-relay-proof': proof } } : {}) });
     ws.once('open', () => ok(createWebSocketStream(ws)));
     ws.once('error', (e) => no(Object.assign(e, { code: e.code || 'ECONNREFUSED' })));
     ws.once('unexpected-response', (q, r) => { ws.terminate(); no(Object.assign(new Error(`relay ${relayUrl} answered ${r.statusCode}`), { code: 'EARENA_RELAY_REFUSED' })); });
@@ -532,7 +536,8 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
       throttled: [...gates].filter(([, g]) => g.waiting.length || now < g.coolUntilMs).map(([k, g]) => ({ peer: k, waiting: g.waiting.length, coolUntilMs: now < g.coolUntilMs ? g.coolUntilMs : null, fails: g.fails, lastError: g.lastError })) };
   }
 
-  const api = { dial, connect, pathOf, status, proxyList, errors: conf.errors, setRelays: (fn) => { relays = typeof fn === 'function' ? fn : () => []; } };
+  const api = { dial, connect, pathOf, status, proxyList, errors: conf.errors, setRelays: (fn) => { relays = typeof fn === 'function' ? fn : () => []; },
+    setRelayProof: (fn) => { relayProof = typeof fn === 'function' ? fn : null; } };   // kanban #4172
   return api;
 }
 export const RELAY_PATH = '/egress-relay';
