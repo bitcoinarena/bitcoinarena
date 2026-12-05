@@ -8566,7 +8566,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (u && window.ARENA_NOSTR_LOAD) {
           const N = await window.ARENA_NOSTR_LOAD();
           try { const r = await N.nwcPay(u, invoice, { timeoutMs: 60000 }); return { ok: true, preimage: r.preimage, by: 'your connected wallet' }; }
-          catch (e) { return { ok: false, why: e.message }; }
+          catch (e) { return { ok: false, unknown: !!(e && (e.unknown || e.sent)), why: e.message }; }   // kanban #4289: may have paid
         }
         const ctx = typeof moneyContext === 'function' ? moneyContext('withdraw') : { ok: false, why: 'the wallet is still loading' };
         if (!ctx.ok) return { ok: false, why: ctx.why };
@@ -8644,6 +8644,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         window.ARENA_ZAP_LAST = { at: Date.now(), address: mine.address, msat: String(choice), ok: !!out.ok, zapped: !!out.zapped, why: out.why || null,
           paymentHash: out.paymentHash || null, request: out.request ? out.request.id : null };
         if (out.ok) say((out.zapped ? 'Zapped ' : 'Tipped ') + ARENACLIENT.zapSatLine(choice) + ' \u2713' + (out.zapped ? ' \u00b7 the receipt goes to the relay' : ''), 'ok');
+        // kanban #4289: a payment that may have gone out keeps the button off - a second press would pay again
+        else if (out.unknown) say('Maybe sent: ' + out.why + ' - check your wallet before you send again', 'bad');
         else { say('Not sent: ' + out.why, 'bad'); set({ goDisabled: false }); }
       }
       paint();

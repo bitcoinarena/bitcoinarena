@@ -52718,7 +52718,8 @@ async function sendZap({ address, recipient = null, amountMsat, comment = '', re
   }
   if (!check.ok) return { ok: false, why: check.why };
   const paid = await pay(invoice);
-  if (!paid.ok) return { ok: false, why: `the wallet did not pay: ${paid.why}` };
+  // kanban #4289: an answer that may have been paid is not "did not pay" - the caller must not offer the same send again
+  if (!paid.ok) return paid.unknown ? { ok: false, unknown: true, why: `the wallet may have paid it: ${paid.why}` } : { ok: false, why: `the wallet did not pay: ${paid.why}` };
   if (toHex(sha256(fromHex(paid.preimage.toLowerCase()))) !== toHex(check.paymentHash))
     return { ok: false, why: 'the wallet\'s preimage is not the invoice\'s', paid: true };
   return { ok: true, zapped: !!request, paymentHash: toHex(check.paymentHash), preimage: paid.preimage.toLowerCase(), invoice, request,
