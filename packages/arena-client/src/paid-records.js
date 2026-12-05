@@ -101,6 +101,29 @@ export function paidRecordWallet({ walletOf = null, wallets = null } = {}, fid) 
   } catch { /* none */ }
   return null;
 }
+/**
+ * WAS AN UNANSWERED WRITE-AHEAD'S PAYMENT HANDED ON (kanban #4110, spec #4441 (d)+(c)): a tab closed after the guardians took the payment
+ * and before paySubmit answered left the write-ahead with `submitted: null`; the next press dropped it and paid again. Each write-ahead now
+ * carries `submitTag` (its key and its own mark, paidRecordTag) and pays with paySubmit(payouts, tag); the lock client keeps the tag with
+ * the transaction in one write, and paySubmittedFor(tag) reads it back. Answers { state: 'submitted', submitted } (paySubmit's answer: the
+ * payment is finished from it, nothing is paid again), { state: 'not submitted' } (nothing under the tag was ever handed on: dropped,
+ * paid anew) or { state: 'cannot say', why } (no tag - written before tags -, a lock client without the lookup, or a failed read): no
+ * new payment by itself, only after the player's explicit second step (payAgain).
+ */
+export const paidRecordTag = (key, rec) => `${key}#${rec.mark}`;
+export async function paidRecordSubmittedFor(wallet, rec) {
+  if (!rec || typeof rec.submitTag !== 'string' || !rec.submitTag) return { state: 'cannot say', why: 'that payment was started before payments were tagged' };
+  if (!wallet || typeof wallet.paySubmittedFor !== 'function') return { state: 'cannot say', why: 'this wallet\'s lock client cannot look a payment up' };
+  try {
+    const j = JSON.parse(await wallet.paySubmittedFor(rec.submitTag));
+    if (j && j.state === 'submitted' && j.submitted && typeof j.submitted.txid === 'string') return { state: 'submitted', submitted: j.submitted, outcome: j.outcome || null };
+    if (j && j.state === 'not submitted') return { state: 'not submitted' };
+    return { state: 'cannot say', why: 'the wallet\'s answer names no state' };
+  } catch (e) { return { state: 'cannot say', why: String((e && e.message) || e) }; }
+}
+/** What the page says when the wallet cannot say (spec #4441 (c)); the second step is the press with `payAgain`. */
+export const paidUnsureWhy = (what) => `An earlier payment for this ${what} may have gone through - your wallet cannot tell yet. Check your wallet history. Pay again only if it is not there.`;
+export const PAY_AGAIN_LABEL = 'It is not in my history - pay again';
 /** Every kept paid record's key in `storage`. */
 export function paidRecordKeys(storage) {
   const st = paidRecordStore(storage); const keys = [];

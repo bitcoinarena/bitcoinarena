@@ -8114,8 +8114,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const w = wallets.find((x) => x.msat >= choice);
         if (!w) return { ok: false, why: 'no federation of your wallet holds ' + sat.toLocaleString('en-US') + ' sat' };
         say('Paying ' + ARENACLIENT.zapSatLine(choice) + ' \u2026');
-        const got = await ARENACLIENT.zapPlayer({ player: ARENACLIENT.fromHex(mine.recipient), sat, wallet: w.c, federationId: w.fid, storage: vault(),
-          donor: { pubkey: key.pubkey, sign: key.sign }, seats: zapSeats(), fetch: (u, o) => fetch(u, o), wallets: window.ARENA_WALLETS || null }).catch((e) => ({ ok: false, step: 'page', why: e.message }));
+        const zapOnce = (payAgain) => ARENACLIENT.zapPlayer({ player: ARENACLIENT.fromHex(mine.recipient), sat, wallet: w.c, federationId: w.fid, storage: vault(),
+          donor: { pubkey: key.pubkey, sign: key.sign }, seats: zapSeats(), fetch: (u, o) => fetch(u, o), wallets: window.ARENA_WALLETS || null, payAgain }).catch((e) => ({ ok: false, step: 'page', why: e.message }));
+        let got = await zapOnce(false);
+        // kanban #4110 (spec #4441 (c)): paid again only on the player's word
+        if (got.unsure && window.ARENA_PAY_AGAIN_ASK && await window.ARENA_PAY_AGAIN_ASK(got.why)) got = await zapOnce(true);
         if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE();
         return got.ok ? { ok: true, zapped: true, txid: got.txid } : { ok: false, why: (got.step ? got.step + ': ' : '') + got.why };
       }
@@ -11893,7 +11896,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           setItemsUse(shop.game.name, [...now]); paint(); },
         onBuy: async (it) => {
           say('Paying ' + String(window.ARENA_ITEM_PRICE(it.priceSat)) + ' sat …');
-          const got = await buyShopItem(shop, it).catch((e) => ({ ok: false, step: 'page', why: e.message }));
+          let got = await buyShopItem(shop, it).catch((e) => ({ ok: false, step: 'page', why: e.message }));
+          // kanban #4110 (spec #4441 (c)): the wallet cannot tell whether an earlier payment of this item went through - paid again only on the player's word
+          if (got.unsure && await window.ARENA_PAY_AGAIN_ASK(got.why)) { say('Paying ' + String(window.ARENA_ITEM_PRICE(it.priceSat)) + ' sat …'); got = await buyShopItem(shop, it, true).catch((e) => ({ ok: false, step: 'page', why: e.message })); }
           if (got.ok) { owned = await itemsOwnedNow(shop.game.name, seats, { fresh: true }).catch(() => owned); say('Bought: ' + it.name + ' is yours (transaction ' + String(got.txid).slice(0, 12) + '…).'); paint(); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); }
           // PAID, THE RECORD NOT KEPT YET (kanban #2274): the purchase is kept in this browser and handed again on the next Buy or load, never paid again
           else if (got.paid) say('Paid, the record is handed again (' + got.step + '): ' + got.why, true);
@@ -11917,7 +11922,22 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     }
     // A PURCHASE: a federation this wallet holds the price in, the round's two donation sets read from a listed round of the game
     // (its seats sign them), the served list from every seat - then buyItem pays, signs and hands the record to the seats
-    async function buyShopItem(shop, it) {
+    // AN EARLIER PAYMENT THE WALLET CANNOT TELL (kanban #4110, spec #4441 (c)): the player is told by name and asked; only the explicit
+    // "It is not in my history - pay again" answers true, and only that press drops the earlier write-ahead (buyItem / giftDonation payAgain)
+    window.ARENA_PAY_AGAIN_ASK = (why) => new Promise((done) => {
+      const box = document.createElement('div');
+      box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.className = 'arena-pay-again';
+      box.style.cssText = 'position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.6)';
+      const card = document.createElement('div');
+      card.style.cssText = 'max-width:420px;margin:16px;padding:18px;border-radius:10px;background:#15171c;color:#eee;font:14px/1.45 system-ui,sans-serif';
+      const p = document.createElement('p'); p.textContent = String(why || ''); p.style.margin = '0 0 14px';
+      const again = document.createElement('button'); again.type = 'button'; again.textContent = 'It is not in my history - pay again';
+      const keep = document.createElement('button'); keep.type = 'button'; keep.textContent = 'Cancel'; keep.style.marginLeft = '8px';
+      const end = (v) => { box.remove(); done(v); };
+      again.addEventListener('click', () => end(true)); keep.addEventListener('click', () => end(false));
+      card.append(p, again, keep); box.append(card); document.body.append(box); keep.focus();
+    });
+    async function buyShopItem(shop, it, payAgain = false) {
       const key = itemsKey(); if (!key) return { ok: false, step: 'wallet', why: 'open your wallet first' };
       if (window.ARENA_SUM_BALANCES) await window.ARENA_SUM_BALANCES();
       const devsPct = window.ARENA_ITEMS_SHARE();
@@ -11960,7 +11980,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       return ARENACLIENT.buyItem({ manifest: shop.game.manifest, itemId: it.id, networkSet: ds.target.network, gameSet: ds.target.game, wallet, federationId, devsPct,
         player: { pubkey: key.pubkey, sign: key.sign }, seats: shop.game.nodes || [], fetch: (u, o) => fetch(u, o), storage: vault(),
         verify: (sg, m, k) => window.ARENA_CURVE.verify(sg, m, k), bondedKeys,
-        wallets: window.ARENA_WALLETS || null });   // kanban #3116: a kept payment is finished by its own federation's wallet, whatever this press pays from
+        wallets: window.ARENA_WALLETS || null, payAgain });   // kanban #3116: a kept payment is finished by its own federation's wallet, whatever this press pays from
     }
     // DONATE TO THE DEVELOPERS (2026-10-17: "donate to developer, a popup opens with an amount to choose from
     // 100, 500, 1000, 5000 satoshis or custom"; "B e cash"; Tick Tock's countdown box, the other games, the main testnet UI's footer):
@@ -12209,8 +12229,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const key = itemsKey(); if (!key) return { ok: false, tell: 'Open your wallet first.' };
           const w = wallets.find((x) => x.msat >= BigInt(sat) * 1000n);
           if (!w) return { ok: false, tell: 'No federation of your wallet holds ' + sat.toLocaleString('en-US') + ' sat.' };
-          const got = await ARENACLIENT.giftDonation({ game: sets.game, recipients: sets.set, networkSet: sets.game ? sets.networkSet : null, origin, sat, wallet: w.c, federationId: w.fid, storage: vault(),
-            donor: { pubkey: key.pubkey, sign: key.sign }, seats: sets.seats, fetch: (u, o) => fetch(u, o), wallets: window.ARENA_WALLETS || null }).catch((e) => ({ ok: false, step: 'page', why: e.message }));
+          const giveOnce = (payAgain) => ARENACLIENT.giftDonation({ game: sets.game, recipients: sets.set, networkSet: sets.game ? sets.networkSet : null, origin, sat, wallet: w.c, federationId: w.fid, storage: vault(),
+            donor: { pubkey: key.pubkey, sign: key.sign }, seats: sets.seats, fetch: (u, o) => fetch(u, o), wallets: window.ARENA_WALLETS || null, payAgain }).catch((e) => ({ ok: false, step: 'page', why: e.message }));
+          let got = await giveOnce(false);
+          // kanban #4110 (spec #4441 (c)): paid again only on the player's word
+          if (got.unsure && window.ARENA_PAY_AGAIN_ASK && await window.ARENA_PAY_AGAIN_ASK(got.why)) got = await giveOnce(true);
           window.ARENA_DONATE_LAST = got;
           console.log('[arena] donation ' + (got.ok ? sat + ' sat, transaction ' + got.txid + ', ' + got.outputs + ' outputs, kept by ' + got.keptBy : 'refused (' + got.step + '): ' + got.why));
           if (got.ok && window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE();
