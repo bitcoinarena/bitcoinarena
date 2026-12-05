@@ -30,6 +30,8 @@ export const MAX_REFUSED_ROWS = 8;
 // ones (the player's own and a few honest retries); later ones stay only in the [steps] log line. One id's record is so at most
 // MAX_REFUSED_ROWS + doors x MAX_ANSWERED_ROWS_PER_DOOR rows, whoever posts.
 export const MAX_ANSWERED_ROWS_PER_DOOR = 4;
+/** The most settlement steps kept for one round (kanban #4247): an honest round has a handful (committed, share, take, settle, per federation). */
+export const ROUND_EVENTS_MOST = 64;
 
 /** The bytes a page signs over its timing: the tag, the transaction id and the timing's JSON, hashed. */
 export function timingMessage(idHex, timingJson) {
@@ -67,6 +69,8 @@ export function createTxRecord({ db, now = () => Date.now() }) {
   const putRound = db.prepare('INSERT OR IGNORE INTO tx_round_events (round, at_ms, what, detail) VALUES (?, ?, ?, ?)');
   const roundOf = db.prepare('SELECT at_ms, what, detail FROM tx_round_events WHERE round = ? ORDER BY at_ms');
   const lastOf = db.prepare('SELECT what FROM tx_round_events WHERE round = ? ORDER BY at_ms DESC LIMIT 1');
+  const sameOf = db.prepare('SELECT 1 FROM tx_round_events WHERE round = ? AND what = ? LIMIT 1');
+  const countOf = db.prepare('SELECT count(*) AS n FROM tx_round_events WHERE round = ?');
   let pruned = 0;
   const prune = () => {
     if (now() - pruned < 3600000) return;
@@ -98,6 +102,11 @@ export function createTxRecord({ db, now = () => Date.now() }) {
       try {
         const last = lastOf.get(String(round));
         if (last && last.what === String(what)) return;
+        // EACH THING ONCE PER ROUND, AND AT MOST ROUND_EVENTS_MOST OF THEM (kanban #4247, audit #4138): only the same thing twice IN A ROW was
+        // kept once, so a stranger alternating POST /settle-commit and /settle-share (both answer anybody) wrote a row per request, kept 14 days
+        // (300 rows from 300 requests measured) - a seat's disk filled from one client. A step said again later is the step already kept
+        if (sameOf.get(String(round), String(what))) return;
+        if (countOf.get(String(round)).n >= ROUND_EVENTS_MOST) return;
         putRound.run(String(round), now(), String(what), detail === null ? null : String(detail).slice(0, 300)); prune();
       } catch { /* the log stands */ }
     },
