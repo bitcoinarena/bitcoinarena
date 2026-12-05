@@ -1975,7 +1975,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // raw array a peer sent - entries below the cut were not decoded, and kept they would be re-served (chainOf) and re-read at every start
     // kanban #4019: a head taken over versions in between keeps the chain it was checked on (it passes through the replaced version or its cut)
     if (replaces !== null && v.parent === replaces) { const old = hosted.get(replaces); pkg = { ...pkg, ancestors: chainHex(old, [old.manifest]) }; }
-    else pkg = { ...pkg, ancestors: boundedAncestors(pkg.ancestors) };
+    else if (replaces !== null && head) {
+      // A HEAD'S CHAIN STANDS ON ITS OWN ON DISK (kanban #4257, audit #4138): a relaying seat cut the genuine head's chain to the versions above
+      // the one held here - it passed (parentOf: the hosted versions) and ran, but loadInstalled reads the kept package with no hosted version
+      // beside it, so the head was refused at the next start, never advertised, and the cut chain handed on. Kept now: the replaced version's
+      // own chain and the replaced version, then the package's versions above it - when the lowest of those stands on the replaced one (a
+      // full window that starts further up stands on its cut marker, as taken before)
+      const old = hosted.get(replaces), oldV = old.manifest.version;
+      const above = [];
+      for (const h of (Array.isArray(pkg.ancestors) ? pkg.ancestors : [])) { try { const m = decodeManifest(fromHex(String(h))); if (m.version > oldV) above.push({ h, m }); } catch { /* the cut marker or junk */ } }
+      const joins = above.length ? toHex(above[0].m.parentManifestId) === replaces : v.parent === replaces;
+      pkg = { ...pkg, ancestors: joins ? boundedAncestors([...chainHex(old, [old.manifest]), ...above.map((x) => x.h)]) : boundedAncestors(pkg.ancestors) };
+    } else pkg = { ...pkg, ancestors: boundedAncestors(pkg.ancestors) };
     if (replaces !== null) {
       const u = updateOf(installedInfo(replaces), v);
       if (!u.ok) { console.log(`[plugins] refused update ${game.slice(0, 16)} of ${replaces.slice(0, 16)}: ${u.why}`); return { ...v, ok: false, status: 422, checked: true, why: u.why }; }
