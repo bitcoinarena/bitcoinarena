@@ -55,7 +55,13 @@ export function chainBeacon({ call, window = BEACON_WINDOW, recheckMs = BEACON_R
     if (winRead) return winRead;
     winRead = (async () => {
       const tip = Number(await call('getblockcount'));
-      if (win && tip === win.tipHeight) return win;
+      // A REORG TO THE SAME HEIGHT IS SEEN TOO (kanban #4274, audit #4138 q93-reorg-gossip-1, the gap in #727): an unchanged tip height kept the
+      // window, so a held beacon a same-height reorg replaced was answered until the next block. The held tip is checked against the chain's
+      // header at its height; a different one reads the window whole
+      if (win && tip === win.tipHeight) {
+        const now = fromHex(await call('getblockheader', [await call('getblockhash', [tip]), false]));
+        if (hex(now) === hex(win.headers[win.headers.length - 1])) return win;
+      }
       if (win && tip > win.tipHeight && tip - win.tipHeight < window) {
         const added = [];
         for (let h = win.tipHeight + 1; h <= tip; h++)
