@@ -79,6 +79,7 @@ import { RETRY, retryStep, retryBlocks, locksExpired, isFinalRetry } from './set
 import { planTakenId, signPlanTaken, countPlanTaken, joinCertificate, splitCertificate, splitPlanTaken, PLAN_TAKEN_BYTES } from './plan-taken.js';
 import { PLAN_ASK, SEND_PLAN_ASK_HEADER, sendPlanAskHeaders, checkSendPlanAsk } from './send-plan-ask.js';
 import { askPeers, PEER_ASK_MS, PEER_READ_MS, PEER_GRACE_MS } from './peer-ask.js';
+import { runsCancelReady, decideCancels } from './cancel-ready.js';   // kanban #4181, rulings #4422/#4425
 import { NoncePool, SignerLists, boundElsewhere, BOUND_ELSEWHERE, PAIRS_PER_KEY } from './nonce-pool.js';
 import { namedClaims, namedClaimKeys, namedSignerSet, zKey } from '../../arena-protocol/src/arena-lock.js';
 import { offTableOn, offTablePayouts, swapRefundOn, swappedRefundPayouts, settleHoldOn } from './test-named-offence.js';
@@ -238,6 +239,8 @@ function planSummary(txid, p) {
 // entry this seat holds - and at most once per CANCEL_CARRY_MS for each round. Pulled from every peer on every plan, the attested rounds
 // cost each test host seat ~100 GET /cancels a second (measured 2026-10-22 10:5xZ on seat 1: 2,985 in 30 s).
 export const CANCEL_CARRY_MS = 30000;
+// the player door's margin before the close (server.js CANCEL_PLAYER_DOOR_MARGIN_MS), here without importing the server
+const CANCEL_CARRY_MARGIN_MS = 800;
 export function cancelCarryDue(carried, key, nowMs, entries, everyMs = CANCEL_CARRY_MS) {
   if (!entries) return false;
   const last = carried.get(key);
@@ -797,7 +800,15 @@ export class LockSettlement {
         if (toHex(entry.roundId) !== toHex(roundIdBytes)) continue;
         let good = false;
         try { good = ed25519.verify(fromHex(c.signature), cancelId({ roundId: roundIdBytes, entryId }), entry.sessionPubkey); } catch { good = false; }
-        if (good) this.round.putCancel({ roundId: roundIdBytes, entryId, signature: fromHex(c.signature), receivedMs: this.now() });
+        if (!good) continue;
+        // VERSION 40 (kanban #4181): a carried cancel is one seat's word - inside the last margin before the close it is provisional here, and
+        // stands only with 2f + 1 seats' READY marks at the decision instant (cancel-ready.js)
+        if (runsCancelReady(contract) && typeof this.round.putProvisionalCancel === 'function'
+          && BigInt(Math.floor(Number(this.round.now ? this.round.now() : this.now()))) >= BigInt(contract.entryCloseMs) - BigInt(CANCEL_CARRY_MARGIN_MS)) {
+          this.round.putProvisionalCancel({ roundId: roundIdBytes, entryId, signature: fromHex(c.signature), receivedMs: this.now() });
+          continue;
+        }
+        this.round.putCancel({ roundId: roundIdBytes, entryId, signature: fromHex(c.signature), receivedMs: this.now() });
       }
     }
   }
@@ -999,6 +1010,12 @@ export class LockSettlement {
     { const undecided = this.orderBook && this.orderBook.kindPending ? this.orderBook.kindPending(roundIdBytes) : [];
       if (undecided.length) return refuse(`not yet: batch ${undecided[0]} of the book is not decided at this seat, so neither is the round's kind`, 409); }
     if (this.round.cancelsOf) await this.#carryCancels(roundIdBytes, contract);
+    // THE PROVISIONAL CANCELS ARE DECIDED FIRST, ONCE, AND NO TABLE IS BUILT BEFORE THEIR DECISION INSTANT (RULED #4425, kanban #4181; version 40)
+    if (runsCancelReady(contract) && typeof this.round.cancelsDecided === 'function') {
+      const d = await decideCancels({ round: this.round, roundIdBytes, contract, manifest: a.plugin.manifest, peers: this.peersFor(roundIdBytes),
+        fetcher: this.fetcher, nowMs: this.round.now ? this.round.now() : this.now() });
+      if (!d.ok) return refuse(`not yet: ${d.why}`, 409);
+    }
     const entries = this.round.entriesOf(roundIdBytes).filter(({ entryId }) => !this.round.stakeSeen || !!this.round.stakeSeen(entryId))
       .filter(({ entry }) => entry.limitPrice === undefined || entry.limitPrice === null)
       .map(({ entryId, entry }) => ({ entryId: toHex(entryId), pubkey: entry.playerPubkey, stakeMsat: entry.stakeMsat, feeMsat: entry.feeMsat,
