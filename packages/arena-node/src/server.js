@@ -2916,7 +2916,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (toHex(roundIdOf(c)) !== toHex(rid)) return null;
     const out = new Set();
     for (const role of ['game', 'settlement']) {
-      const p = roster.committeeFor(rid, role, { posted: c });
+      const p = roster.committeeFor(rid, role, { posted: c, served: true });   // kanban #4208: GET /served's own budget
       if (!p || !p.ok) return null;
       for (const e of p.drawn || p.committee) out.add(toHex(e.pubkey).toLowerCase());
     }
