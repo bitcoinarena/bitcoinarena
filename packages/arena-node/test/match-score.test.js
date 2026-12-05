@@ -20,6 +20,9 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const START_DEADLINE = 300, BLOCK_TICKS = 600;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
+// THE ENTRY CLOSE PAST THE DKG DEADLINE (#4056 4c184b3de: nothing is signed before the seating close + 30 s, and lock-round-fixture skips its clock
+// there): with +4 s the clock was already past the close when the players locked - 'handout refused ... 409'. 40 s keeps the window open.
+const H2H_DKG_LEAD_MS = 40000;
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE };
 const ROCK = 0, PAPER = 1, SCISSORS = 2;
 // two players: each its identity key (the tab's), a fresh player key per round as the page derives one
@@ -35,7 +38,7 @@ const reveal = (r, played, move, salt, identity) => Promise.all(r.nodes.map(asyn
 const resultOf = (r, d) => fetch(`http://127.0.0.1:${d.port}/api/round-result?round=${toHex(r.rid)}`).then((x) => x.json());
 
 test('the same two players round after round: 1:0, 1:1, a draw keeps 1:1; both seats count and sign it alike; a pause starts 0:0; the dashboard names the kind and the score', async () => {
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + H2H_DKG_LEAD_MS });
   const rounds = [];
   // ONE ROUND: Alice and Bob enter, reveal after entry close naming their identities, the seats decide at the close
   const play = async (r, moveA, moveB, { forged = false } = {}) => {
@@ -63,12 +66,12 @@ test('the same two players round after round: 1:0, 1:1, a draw keeps 1:1; both s
   const scoreOf = (res) => { const m = res.match; const alice = m.identities.indexOf(toHex(ALICE.key)); return `${m.score[alice]}:${m.score[1 - alice]}`; };
   try {
     const r1 = await play(w, ROCK, SCISSORS, { forged: true });              // Alice wins
-    const w2 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+    const w2 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + H2H_DKG_LEAD_MS });
     const r2 = await play(w2, ROCK, PAPER);                                    // Bob wins
-    const w3 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+    const w3 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + H2H_DKG_LEAD_MS });
     const r3 = await play(w3, SCISSORS, SCISSORS);                            // a draw
     skipBy(Number(MATCH_CONTINUE_MS) + 30000);                                  // both sit out longer than the match lasts
-    const w4 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+    const w4 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + H2H_DKG_LEAD_MS });
     const r4 = await play(w4, PAPER, ROCK);                                    // Alice wins - a new match
     const scores = [r1, r2, r3, r4].map((x) => x.res.map(scoreOf));
     const gapsS = rounds.slice(1).map((x, i) => Math.round((x.close - rounds[i].close) / 1000));
@@ -95,7 +98,7 @@ test('the same two players round after round: 1:0, 1:1, a draw keeps 1:1; both s
 // leaderboard. Where the player's name record (signed by the entry's own round key) is held, the reveal's identity must be the one it names.
 test('#1224 a stranger\'s identity on a seen reveal is refused where the player\'s name record is held; the player\'s own is kept', async () => {
   const { encodeLobbyName } = await import('../../arena-protocol/src/lobby-name.js');
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + H2H_DKG_LEAD_MS });
   const MALLORY = ident();
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
