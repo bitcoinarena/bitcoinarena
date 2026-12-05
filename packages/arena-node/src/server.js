@@ -10349,7 +10349,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           for (const e of entries) { const ep = endpointOf(toHex(e.pubkey)); const c = ep && await getJson(`${ep}/liquidity-claim`); if (c && c.node === toHex(e.pubkey) && holds(() => checkLiquidityClaim(c, schnorrVerify))) claims.push(c); }
           // each provider's free balance as this node's chain proves it (its coins signed and unspent); no chain, the claimed one
           const proven = typeof chainTxOut === 'function' ? new Map() : null;
-          if (proven) for (const c of claims) { let v = null; try { v = await provenFreeSats({ claim: c, curve: messageCurve, txOut: chainTxOut }); } catch { v = null; } proven.set(c.node, v); }
+          // ONE COIN BACKS ONE PROVIDER (kanban #4386, audit #4138 census a10-3-1): two nodes of one owner that both signed the same coin each got its
+          // full balance proven (double weight for one coin, each further bond another share). A coin proven for more than one provider of this
+          // list counts for none of them - every guardian drops it the same way, in any read order; only a coin its address key signed for a
+          // node counts toward that node, so nobody can knock out another provider's coin.
+          const coinsOf = new Map();
+          if (proven) for (const c of claims) { const coins = new Map(); let v = null; try { v = await provenFreeSats({ claim: c, curve: messageCurve, txOut: chainTxOut, coins }); } catch { v = null; } proven.set(c.node, v); if (v !== null) coinsOf.set(c.node, coins); }
+          const users = new Map();
+          for (const coins of coinsOf.values()) for (const k of coins.keys()) users.set(k, (users.get(k) || 0) + 1);
+          for (const [node, coins] of coinsOf) { let t = 0n; for (const [k, sats] of coins) if (users.get(k) === 1) t += sats; proven.set(node, t); }
           const providers = liquiditySeatingFrom({ claims, federationLnKeys: lnKeys, proven });
           if (!providers.length) { liquiditySaid(fid, epoch, `not signed: no provider read, ${claims.length} claim(s), ${lnKeys.length} gateway key(s)`); }
           else { ownLiquiditySeatings.set(`${fid}:${epoch}`, signLiquiditySeating({ federationId: fid, epoch, providers }, me, (h) => schnorr.sign(h, round.identity.secret)));
