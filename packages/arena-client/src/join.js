@@ -548,7 +548,7 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
   if (nKeys > 0 && accepted.length >= needed && addr.tookA < addr.beyond + needed && answers.some((a) => !a.ok && !a.said)) { await rest; addr = byAddress(); }
   if (nKeys > 0 && accepted.length >= needed && addr.tookA < addr.beyond + needed)
     return { ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,
-      why: `${addr.tookA} of the ${addr.listed} listed addresses that may be its signer nodes took the handout - fewer than the ${needed} seats needed beside the ${addr.beyond} name(s) beyond its ${nKeys} signer nodes, so it could never be settled` };
+      why: `${addr.tookA} of the ${addr.listed} listed addresses that may be its seats took the handout - fewer than the ${needed} seats needed beside the ${addr.beyond} name(s) beyond its ${nKeys} seats, so it could never be settled` };
   if (accepted.length < needed)
     return {
       ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,
