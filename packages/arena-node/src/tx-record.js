@@ -88,6 +88,8 @@ export function createTxRecord({ db, now = () => Date.now() }) {
         else if (Number(answeredOf.get(String(id), String(kind)).n) >= MAX_ANSWERED_ROWS_PER_DOOR) return;   // (kanban #2155)
         put.run(String(id), String(kind), Number(t0), JSON.stringify(steps), Number(status) || null, Number(ms) || null); prune(); } catch { /* the log line stands */ }
     },
+    /** kanban #4204: one door's rows of a transaction let go (a loose handout replaced under the cap): its line goes with it */
+    forget(id, kind) { try { db.prepare('DELETE FROM tx_steps WHERE id = ? AND kind = ?').run(String(id), String(kind)); } catch { /* kept until KEEP_MS */ } },
     /** Every door a transaction passed here, oldest first: [{ door, atMs, at, steps, status, ms }]. */
     steps(ids) {
       const out = [];
