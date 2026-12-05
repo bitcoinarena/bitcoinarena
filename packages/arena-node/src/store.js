@@ -1003,6 +1003,12 @@ export function openStore(path = ':memory:') {
     );
     -- A SEAT'S DECLINE OF A BATCH IT SIGNED A SET OF (kanban #3384): equivocation, slashable - its signed set (batch_id, set_sig) and its
     -- signed decline of k (decline_sig, over batchDeclineId), kept as they came. The decline never counts toward a void.
+    -- k'S LEADER SIGNED TWO SETS OF k (RULED #4426, kanban #4184; version 40): the pair of leader-signed records, the proof that voids k at this
+    -- seat; no certificate of k is taken after it. The leader is listed here as an equivocator on k.
+    CREATE TABLE IF NOT EXISTS market_batch_leader_equivocations (
+      round_id BLOB NOT NULL, k INTEGER NOT NULL, leader TEXT NOT NULL, record_a TEXT NOT NULL, record_b TEXT NOT NULL, seen_ms INTEGER NOT NULL,
+      PRIMARY KEY (round_id, k)
+    );
     CREATE TABLE IF NOT EXISTS market_batch_equivocations (
       round_id    BLOB NOT NULL,
       k           INTEGER NOT NULL,
