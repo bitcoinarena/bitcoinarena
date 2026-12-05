@@ -14,6 +14,7 @@ import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { committeeFromChain } from '../../arena-protocol/src/client-committee.js';
 import { blockHashOf, TESTNET4_ANCHOR_HEIGHT } from '../../arena-protocol/src/chain.js';
 import { networkOf, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
+import { bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
 import { versionInForce, writtenVersionRefusal } from '../../arena-protocol/src/version-in-force.js';   // kanban #4189
 import { NETWORK_ID_TESTNET4, ARBITRATION_KEYS_TESTNET4, ARBITRATION_KEYS_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { genesisFor, committeesStand } from '../../arena-protocol/src/genesis.js';
@@ -108,6 +109,8 @@ export function majorityThenGrace(promises, graceMs) {
 const keptChains = new Map();     // network:explorer -> [{ at, chain, firstHeight }], newest last
 const keptCensus = new Map();     // round's census root -> evidence
 const keptTooOld = new Map();     // round's census root -> the nodes a seat left out for their protocol version
+const seatedRoots = new Set();   // kanban #4252: census roots a checked seating certificate seated a round on (newestCheckedCensus prefers these)
+const SEATING_ROLES_KEPT = ['game', 'settlement'];
 const keptChecked = new Map();    // round's census root -> the census this client checked (entries), for the series' other rounds
 
 const baseOf = (u) => String(u).replace(/\/+$/, '');
@@ -400,7 +403,8 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   { const why = joinVersionRefusal(contract, got.checkedCensus && got.checkedCensus.entries);
     if (why) return { ok: false, why, censusRefused }; }
   keptCensus.set(toHex(contract.censusRoot), evidence.entries);
-  keptChecked.set(toHex(contract.censusRoot), got.checkedCensus ? { ...got.checkedCensus, height: Number(contract.censusHeight), bondMin: typeof contract.bondMinSats === 'bigint' ? contract.bondMinSats : null } : got.checkedCensus);
+  keptChecked.set(toHex(contract.censusRoot), got.checkedCensus ? { ...got.checkedCensus, height: Number(contract.censusHeight), bondMin: typeof contract.bondMinSats === 'bigint' ? contract.bondMinSats : null,
+    floor: (() => { try { return bondMinDefaultSats(networkOf(contract.networkId) || 'mainnet'); } catch { return null; } })() } : got.checkedCensus);   // kanban #4252
   // (kanban #3730) the checked census's adverts name each key's own address: a seat's proof is believed there, not at a path relaying it
   try { noteAdverts(got.checkedCensus && got.checkedCensus.entries); } catch { /* nothing noted */ }
   // THE SEATING (§5A.7 reserve seats): each role's certificate, asked of the seats and checked against the draw
@@ -536,6 +540,10 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     // with the game role's read failing, 6 of 12 live rounds refused, 0 of 12 with it working): the client's draw stood in for the certificate, an offline node at the top of a
     // draw is what seating leaves out, so a read that came back empty looked like every seat lying. `unread` says so.
     got.seating[role] = s.found ? { ...s.found, refused: s.refused } : s.spoke ? { missing: true, refused: s.refused } : s.answered ? null : { unread: true, refused: s.refused };
+    // A CENSUS THE SEATS SEATED A ROUND ON (kanban #4252, audit #4138; a gap in #3304): a link round no seat holds - bond_min 1 sat, its root over a
+    // hand-picked subset of real bonds - was checked and kept, and newestCheckedCensus (lowest bond_min first) made the attacker's pick the page's
+    // "network's bonded nodes". A census of a round a checked seating certificate seats (every seated node signed it) is preferred there
+    if (s.found && SEATING_ROLES_KEPT.includes(role)) seatedRoots.add(toHex(contract.censusRoot));
     if (s.found) got.committees[role] = s.found.seated;
   };
   for (const role of roles) {
@@ -693,8 +701,12 @@ export const checkedCensusFor = (contract) => { if (!contract || !(contract.cens
 export function newestCheckedCensus() {
   let best = null;
   const lower = (a, b) => (a.bondMin !== null && a.bondMin !== undefined && b.bondMin !== null && b.bondMin !== undefined && a.bondMin !== b.bondMin ? a.bondMin < b.bondMin : null);
-  for (const c of keptChecked.values()) {
-    if (!c || !Array.isArray(c.entries)) continue;
+  // kanban #4252: a census of a round naming a bond_min under the network's floor (no seat takes such a round, bondMinStands) is never the network's;
+  // and of the rest, those a checked seating seated a round on, when there are any
+  const fit = [...keptChecked].filter(([, c]) => c && Array.isArray(c.entries)
+    && !(typeof c.bondMin === 'bigint' && typeof c.floor === 'bigint' && c.bondMin < c.floor));
+  const seated = fit.filter(([root]) => seatedRoots.has(root));
+  for (const [, c] of seated.length ? seated : fit) {
     const lo = best ? lower(c, best) : true;
     if (!best || lo === true || (lo === null && (c.height || 0) > (best.height || 0))) best = c;
   }
