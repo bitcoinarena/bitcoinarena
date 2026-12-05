@@ -149,7 +149,7 @@ function setup() {
   return { ...d, view, ev, contract: decodeRoundContract(new Uint8Array(d.round.get(d.rid).contract)) };
 }
 
-import { clientCommittee, settlementSignerNodesFrom, forgetSeatings } from '../../arena-client/src/committee.js';
+import { clientCommittee, settlementSignerNodesFrom } from '../../arena-client/src/committee.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 
@@ -158,7 +158,7 @@ const certOf = (rid, role, seated) => encodeSeatingCertificate({ roundId: rid, r
   signatures: seated.map((k) => ({ nodePubkey: k, signature: signSeating({ roundId: rid, role, seated }, (m) => schnorr.sign(m, secretOf(k))) })) });
 
 test('q91 collusion-census 1: the withholder alone hands its late S; the client still takes R, the replacement every honest seat hands', async () => {
-  forgetSeatings();
+  // 2.0 keeps no seating answers between asks (no forgetSeatings)
   const { roster, rid, view, ev, contract } = setup();
   const headerBytes = Buffer.concat(headersOf(view).map((h) => Buffer.from(h)));
   const R = {}, S = {};
