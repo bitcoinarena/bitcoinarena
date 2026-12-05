@@ -13,6 +13,7 @@
 // RELAY_LIFE_MS. arena.conf egress_relay=0 (ARENA_EGRESS_RELAY=0) switches the door off (404).
 import { createWebSocketStream } from 'ws';
 import { fallbackEligible } from './peer-dial.js';
+import { createHash, randomBytes } from 'node:crypto';
 
 export const RELAY_PER_ASKER = 4;
 export const RELAY_OPENS_PER_MINUTE = 30;
@@ -21,6 +22,22 @@ export const RELAY_BYTES_MOST = 32 * 1048576;
 export const RELAY_IDLE_MS = 60000;
 export const RELAY_LIFE_MS = 15 * 60000;
 export const RELAY_DIAL_MS = 10000;
+// A PROVEN ASKER FIRST (kanban #4172, ruling #4443): the door carried for any asker, limits per source address and one shared pool, so a stranger
+// with 8 addresses held all 32 carries and an honest seat whose direct dial failed got 503 everywhere. An asker sends with the upgrade
+// RELAY_PROOF_HEADER = '<node key hex>.<time ms>.<nonce hex>.<BIP-340 signature hex>' over relayProofDigest(host, port, time, nonce); the door takes it
+// when the time is within RELAY_PROOF_SKEW_MS, the nonce was not seen, the signature stands and the key is a bonded census key in its view. Limits
+// then count per proven key; unproven askers (old code, strangers) share at most RELAY_UNPROVEN carries, and a proven ask with the pool full closes
+// the oldest unproven carry. (The nonce is the asker's, remembered for the skew window, in place of a relay nonce: no extra round trip.)
+export const RELAY_UNPROVEN = 4;
+export const RELAY_PROOF_SKEW_MS = 60000;
+export const RELAY_PROOF_HEADER = 'x-arena-relay-proof';
+export const relayProofDigest = (host, port, timeMs, nonceHex) => new Uint8Array(createHash('sha256')
+  .update(`arena/egress-relay-proof/v1|${String(host).toLowerCase()}|${Number(port)}|${Number(timeMs)}|${String(nonceHex).toLowerCase()}`).digest());
+/** The asking side's header: `sign(digest)` -> 64-byte signature by the node key `keyHex`. */
+export function relayProofFor({ host, port, keyHex, sign, nowMs = Date.now(), nonce = randomBytes(16).toString('hex') }) {
+  const sig = sign(relayProofDigest(host, port, nowMs, nonce));
+  return `${String(keyHex).toLowerCase()}.${nowMs}.${nonce}.${Buffer.from(sig).toString('hex')}`;
+}
 
 const refuse = (socket, code, why) => { try { socket.end(`HTTP/1.1 ${code} ${why}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); } catch { /* gone */ } };
 
@@ -28,9 +45,29 @@ const refuse = (socket, code, why) => { try { socket.end(`HTTP/1.1 ${code} ${why
  * The door. heldTarget(host, port) -> bool (a census node's endpoint); dial({ host, port }) -> a raw TCP socket (the guarded dialer, no relay);
  * askerOf(req) -> the asking address. handle(req, socket, head, wss) answers an upgrade at RELAY_PATH.
  */
-export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Date.now(), env = process.env, limits = {}, log = () => {} }) {
-  const L = { perAsker: RELAY_PER_ASKER, opensPerMinute: RELAY_OPENS_PER_MINUTE, all: RELAY_ALL, bytesMost: RELAY_BYTES_MOST, idleMs: RELAY_IDLE_MS, lifeMs: RELAY_LIFE_MS, dialMs: RELAY_DIAL_MS, ...limits };
-  const open = new Map(); const opens = new Map(); let all = 0;
+export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Date.now(), env = process.env, limits = {}, log = () => {}, provenKey = null, verify = null }) {
+  const L = { perAsker: RELAY_PER_ASKER, opensPerMinute: RELAY_OPENS_PER_MINUTE, all: RELAY_ALL, bytesMost: RELAY_BYTES_MOST, idleMs: RELAY_IDLE_MS, lifeMs: RELAY_LIFE_MS, dialMs: RELAY_DIAL_MS,
+    unproven: RELAY_UNPROVEN, ...limits };
+  const open = new Map(); const opens = new Map(); let all = 0, unprovenOpen = 0;
+  const carries = new Set();   // { proven, end } of every carry running (kanban #4172)
+  const nonces = new Map();    // key.nonce -> time seen (kanban #4172: a proof is used once)
+  async function proofOf(req, host, port) {
+    const h = req.headers && req.headers[RELAY_PROOF_HEADER];
+    if (typeof h !== 'string' || typeof verify !== 'function' || typeof provenKey !== 'function') return null;
+    const m = /^([0-9a-f]{64})\.(\d{1,16})\.([0-9a-f]{16,64})\.([0-9a-f]{128})$/.exec(h.toLowerCase());
+    if (!m) return null;
+    const t = Number(m[2]), now = nowMs();
+    if (!(Math.abs(now - t) <= RELAY_PROOF_SKEW_MS)) return null;
+    const used = `${m[1]}.${m[3]}`;
+    if (nonces.has(used)) return null;
+    let ok = false; try { ok = !!verify(Buffer.from(m[4], 'hex'), relayProofDigest(host, port, t, m[3]), Buffer.from(m[1], 'hex')); } catch { ok = false; }
+    if (!ok) return null;
+    let bonded = false; try { bonded = !!(await provenKey(m[1])); } catch { bonded = false; }
+    if (!bonded) return null;
+    nonces.set(used, now);
+    if (nonces.size > 4096) for (const [k, v] of nonces) if (now - v > 2 * RELAY_PROOF_SKEW_MS) nonces.delete(k);
+    return m[1];
+  }
   const counts = { carried: 0, refused: 0, bytes: 0 };
   async function handle(req, socket, head, wss) {
     if (env.ARENA_EGRESS_RELAY === '0') { refuse(socket, 404, 'Not Found'); return; }
@@ -40,15 +77,24 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !fallbackEligible(host)) { counts.refused++; refuse(socket, 400, 'Bad Request'); return; }
     let held = false; try { held = !!(await heldTarget(host, port)); } catch { held = false; }
     if (!held) { counts.refused++; refuse(socket, 404, 'Not Found'); return; }
-    const who = String(askerOf(req) || '?'); const now = nowMs();
+    const key = await proofOf(req, host, port);
+    const proven = key !== null;
+    const who = proven ? `key:${key}` : String(askerOf(req) || '?'); const now = nowMs();
     const recent = (opens.get(who) || []).filter((t) => now - t < 60000);
     if ((open.get(who) || 0) >= L.perAsker || recent.length >= L.opensPerMinute) { counts.refused++; refuse(socket, 429, 'Too Many Requests'); return; }
+    if (!proven && unprovenOpen >= L.unproven) { counts.refused++; refuse(socket, 503, 'Service Unavailable'); return; }
+    if (all >= L.all && proven) {
+      // kanban #4172: a proven ask closes the oldest unproven carry to make room
+      const oldest = [...carries].find((c) => !c.proven && c.end);
+      if (oldest) oldest.end();
+    }
     if (all >= L.all) { counts.refused++; refuse(socket, 503, 'Service Unavailable'); return; }
     recent.push(now); opens.set(who, recent);
     if (opens.size > 10000) for (const [k, v] of opens) if (!v.some((t) => now - t < 60000)) opens.delete(k);
-    all++; open.set(who, (open.get(who) || 0) + 1);
+    all++; open.set(who, (open.get(who) || 0) + 1); if (!proven) unprovenOpen++;
+    const carry = { proven, end: null }; carries.add(carry);
     let released = false;
-    const release = () => { if (released) return; released = true; all--; const n = (open.get(who) || 1) - 1; if (n > 0) open.set(who, n); else open.delete(who); };
+    const release = () => { if (released) return; released = true; all--; if (!proven) unprovenOpen--; carries.delete(carry); const n = (open.get(who) || 1) - 1; if (n > 0) open.set(who, n); else open.delete(who); };
     let up;
     try {
       up = await Promise.race([dial({ host, port }), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), L.dialMs).unref())]);
@@ -61,11 +107,12 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
       const end = () => { clearTimeout(idle); clearTimeout(life); try { up.destroy(); } catch { /* gone */ } try { down.destroy(); } catch { /* gone */ } try { ws.terminate(); } catch { /* gone */ } release(); };
       const poke = () => { clearTimeout(idle); idle = setTimeout(end, L.idleMs); idle.unref(); };
       const life = setTimeout(end, L.lifeMs); life.unref();
+      carry.end = end;
       poke();
       down.on('data', (d) => { inB += d.length; counts.bytes += d.length; if (inB > L.bytesMost) { end(); return; } poke(); if (!up.write(d)) { down.pause(); up.once('drain', () => down.resume()); } });
       up.on('data', (d) => { outB += d.length; counts.bytes += d.length; if (outB > L.bytesMost) { end(); return; } poke(); if (!down.write(d)) { up.pause(); down.once('drain', () => up.resume()); } });
       for (const s of [up, down]) { s.on('error', end); s.on('close', end); s.on('end', end); }
-      log(`[egress-relay] carrying ${host}:${port} for ${who} (kanban #3934)`);
+      log(`[egress-relay] carrying ${host}:${port} for ${who}${proven ? ' (proven)' : ''} (kanban #3934, #4172)`);
     });
   }
   return { handle, status: () => ({ open: all, ...counts }) };
