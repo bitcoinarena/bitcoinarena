@@ -738,6 +738,10 @@ function keptRead(env, k, keepMs, read) {
   if (slot.flight) return slot.flight;
   const gen = slot.gen;
   const p = (async () => {
+    // THE DROP GENERATION IN D1, NOT IN THIS ISOLATE (kanban #4335, audit #4138 n90-race-faucet-1): a mark in another isolate bumped only that
+    // isolate's slot.gen, so a reading already running here wrote its pre-mark rows back with a fresh `at` and served them for a minute. The
+    // generation is a state row; a reading stores its answer only if that row is still what it was before the reading began
+    const dbGen = await stateGet(env, k + '-gen').then((v) => String(v || '0')).catch(() => null);
     const kept = await stateGet(env, k).then((v) => (v ? JSON.parse(v) : null)).catch(() => null);
     const age = kept && Number.isFinite(kept.at) ? Date.now() - kept.at : NaN;
     const usable = age >= 0;
@@ -761,7 +765,10 @@ function keptRead(env, k, keepMs, read) {
     let failed = false;
     try {
       const v = await read(env);
-      if (slot.gen === gen) await statePut(env, k, JSON.stringify({ at: Date.now(), v })).catch(() => {});
+      if (slot.gen === gen && dbGen !== null) {
+        await env.DB.prepare("INSERT INTO state (k, v) SELECT ?, ? WHERE COALESCE((SELECT v FROM state WHERE k = ?), '0') = ? ON CONFLICT(k) DO UPDATE SET v = excluded.v")
+          .bind(k, JSON.stringify({ at: Date.now(), v }), k + '-gen', dbGen).run().catch(() => {});
+      }
       return v;
     } catch (e) {
       if (usable) { failed = true; return kept.v; }
@@ -777,6 +784,8 @@ function keptRead(env, k, keepMs, read) {
 }
 async function dropKept(env, k) {
   const slot = keptSlot(env, k); slot.gen += 1; slot.flight = null;
+  // kanban #4335: and in D1, so a reading running in any isolate does not store its answer
+  await env.DB.prepare("INSERT INTO state (k, v) VALUES (?, '1') ON CONFLICT(k) DO UPDATE SET v = CAST(CAST(state.v AS INTEGER) + 1 AS TEXT)").bind(k + '-gen').run().catch(() => {});
   // THE COPY IS MARKED OLD, NOT EMPTIED (kanban #2544): an empty copy after every mark sent every isolate that lost the claim to its own
   // whole-table scan; an old one (at 0) is read fresh by the claim's holder and served meanwhile by the others
   const old = await stateGet(env, k).then((v) => (v ? JSON.parse(v) : null)).catch(() => null);
