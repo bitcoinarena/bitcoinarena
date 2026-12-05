@@ -150,6 +150,10 @@ export async function lockedEntry(port, entry, playerKey) {
   return entry;
 }
 
+// THE STAND-IN FEDERATION'S SEATED GATEWAYS (kanban #4330 step 3): each listed gateway seated by a node of its own (key from its URL), with its claim's URL
+// and Lightning key - what serve's seatedGatewaysGiven answers for every epoch, so a round at or above the cut-over pays through them, not HELD
+export const seatedOf = (gateways) => gateways.map((g) => ({ node: Buffer.from(sha256(new TextEncoder().encode(`seat:${g.url}`))).toString('hex'), url: g.url, lightningPublicKey: g.lightningPublicKey }));
+
 export function lockPort({ height = 1000, gateways = TWO_GATEWAYS } = {}) {
   // EVERY CONTRACT EVER STORED (kanban #4104): the guardians keep a claimed contract's preimage, so sendClaimed answers it as the real port does
   const made = new Map();
@@ -157,6 +161,7 @@ export function lockPort({ height = 1000, gateways = TWO_GATEWAYS } = {}) {
   const port = {
     // THE STAND-IN FEDERATION'S ID (W7): a round on this port names it, never an id of its own.
     federationId: TEST_FEDERATION_ID,
+    seatedGateways: () => seatedOf(gateways),   // kanban #4330 step 3
     async gateways() { return { federationId: TEST_FEDERATION_ID, height: port.height, gateways }; },
     // A SENT WINNING, as a gateway answers it: the message the committee signs (here the invoice's hash, as the real
     // tool's consensus hash stands in), and - given the refund key's signature over it - the preimage it paid with.
@@ -283,7 +288,7 @@ export async function joinedWithLock(extra = {}, { federationId = TEST_FEDERATIO
   // behind - so the claim key is handed (CLAIM, the key the locks below name), never a DKG toward a key that is not there.
   const slot = bondedChainSlot(lockPort());
   const port = slot.port;
-  const d = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, ...opts, stakeLocks: port, chainFor: slot.chainFor,
+  const d = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, seatedGatewaysGiven: port && port.seatedGateways ? () => port.seatedGateways() : null, ...opts, stakeLocks: port, chainFor: slot.chainFor,
     randomnessFor: slot.randomnessFor, claimKeyFor: () => CLAIM, ...extra });
   let c; let rid;
   // A ROUND THE CODEC OR THE DOOR REFUSES (M3 W7) CLOSES THE SIGNER NODE IT STARTED: measured, a refused

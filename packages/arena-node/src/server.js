@@ -884,6 +884,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // `contractId(fields)`, the stock client's answers (arena-stake-lock). Null:
   // this node verifies no stake lock.
   stakeLocks = null,
+  // THE SEATED GATEWAYS, GIVEN (kanban #4330 step 3): (fid, epoch) => [{ node, url, lightningPublicKey }] - a test's stand-in federation seats its
+  // gateways so; null (always outside tests): this seat reads them from the gateway seatings and each seated node's claim (seated-gateways.js)
+  seatedGatewaysGiven = null,
   // THE EXPLORERS A CENSUS OBJECTION IS CHECKED AGAINST (kanban #1209, audit 2 #1204 INSTALLER-DOORS-3): the operator's, never the
   // client's - an objection naming any other explorer is refused. None named (the default): this seat upholds no census objection.
   // HOW LONG AFTER A ROUND'S ENTRY CLOSE A PLAYER'S NAME RECORD IS STILL TAKEN (kanban #1213): after it, the identity a round is booked to is fixed
@@ -1023,7 +1026,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE SEATED GATEWAYS (kanban #4330 step 2, rulings #4359/#4413): `${fid}:${epoch}` -> { seats, seated: [{ node, url, lightningPublicKey }], unread }
   // - the standing seating's nodes, each with its own checked gateway claim (seated-gateways.js); what a payout may go through
   const seatedGateways = new Map();
-  const seatedGatewaysOf = (fid, epoch) => { const k = seatedGateways.get(`${String(fid).toLowerCase()}:${epoch}`); return k ? k.seated : null; };
+  const seatedGatewaysOf = typeof seatedGatewaysGiven === 'function' ? seatedGatewaysGiven
+    : (fid, epoch) => { const k = seatedGateways.get(`${String(fid).toLowerCase()}:${epoch}`); return k ? k.seated : null; };
   // THE LIQUIDITY SEATINGS (§23A.10): the same, for the providers and their weights
   const liquiditySeatings = new Map(), ownLiquiditySeatings = new Map();
   const anchorGate = departureAnchorGate !== undefined ? departureAnchorGate
