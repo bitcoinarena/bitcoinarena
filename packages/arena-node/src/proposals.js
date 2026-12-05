@@ -262,6 +262,22 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
     w.keys.add(key);
     return true;
   };
+  // A BUDGET OF WHOLE-BLOCK READS PER PROPOSER (kanban #4314, audit #4138 q93-seat-census-2): #2670 and #3676 bound census reads, not block reads -
+  // one bonded operator posting (or listing) proposals that name a large real block and a deposit not in it cost a whole-block read each (64
+  // posts + one pull of 256: 320 reads). A (deposit, block) read that found nothing is not read again for BLOCK_MISS_MS, and each proposer has
+  // BLOCK_READS_PER_PROPOSER reads a minute that find nothing, the door and each listing seat's pull counted apart (a read that finds its deposit
+  // costs nothing); past them the door answers 503 (ask again), and the pull takes the record on a later pass. The tally's own re-post is not held to it.
+  const BLOCK_MISS_MS = 120000, BLOCK_READS_PER_PROPOSER = 4, BLOCK_READ_WINDOW_MS = 60000;
+  const blockMissed = new Map(), blockReadWindows = new Map();
+  const blockReadAllowed = (proposerHex, which) => {
+    const now = Date.now(), at = `${which}:${proposerHex}`;
+    let w = blockReadWindows.get(at);
+    if (!w || now - w.from >= BLOCK_READ_WINDOW_MS) {
+      if (blockReadWindows.size >= 4096) for (const [k, v] of blockReadWindows) if (now - v.from >= BLOCK_READ_WINDOW_MS) blockReadWindows.delete(k);
+      w = { from: now, n: 0 }; blockReadWindows.set(at, w);
+    }
+    return w;
+  };
   const api = {
     async add({ proposal: hex, blockHash } = {}, { own = false, lister = null } = {}) {
       if (!/^[0-9a-f]+$/i.test(String(hex || '')) || String(hex).length < 130) return { ok: false, status: 400, why: 'a proposal is the hex of its body and its 64-byte signature' };
@@ -322,8 +338,20 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
               return { ok: false, status: 503, why: `this seat cannot read the census at height ${h} yet, so it cannot check the proposer's bond: ask again shortly` };
           }
         } }
+      const readKey = `${toHex(p.depositTxid)}:${String(blockHash).toLowerCase()}`;
+      { const m = blockMissed.get(readKey); if (m !== undefined && Date.now() - m < BLOCK_MISS_MS) return { ok: false, status: 422, why: 'that block of this seat\'s chain does not hold the deposit the proposal names' }; }
+      let missWindow = null;
+      if (!own || own === 'peer') {
+        const which = own === 'peer' ? `peer|${lister || ''}` : 'door';
+        missWindow = blockReadAllowed(xOnly(p.proposer), which);
+        if (missWindow.n >= BLOCK_READS_PER_PROPOSER) return { ok: false, status: 503, why: 'this seat reads only a few blocks a minute for one proposer\'s proposals that name no deposit there: ask again shortly' };
+      }
       const tx = await confirmedTx(toHex(Uint8Array.from(p.depositTxid).reverse()), String(blockHash).toLowerCase());
-      if (!tx) return { ok: false, status: 422, why: 'that block of this seat\'s chain does not hold the deposit the proposal names' };
+      if (!tx) {
+        if (missWindow) missWindow.n++;
+        blockMissed.delete(readKey); blockMissed.set(readKey, Date.now()); if (blockMissed.size > 4096) blockMissed.delete(blockMissed.keys().next().value);
+        return { ok: false, status: 422, why: 'that block of this seat\'s chain does not hold the deposit the proposal names' };
+      }
       // the network's donation set IN FORCE AT THE DEPOSIT'S HEIGHT (27A.4): the set the deposit had to pay
       const recipients = recipientsFor(net, tx.height);
       if (!recipients) return { ok: false, status: 422, why: `this seat knows no donation set in force for that network at height ${tx.height}` };
