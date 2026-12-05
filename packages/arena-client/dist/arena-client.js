@@ -29517,10 +29517,22 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
   // the recheck. With the handout's n signer nodes known, at most n of the listed addresses are seats: `needed` seats took it only if at least
   // (listed - n) + needed addresses did
   const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
-  const tookAddresses = answers.filter((a) => a && a.ok).length;
-  if (nKeys > 0 && accepted.length >= needed && tookAddresses < Math.max(0, nodes.length - nKeys) + needed)
+  // ONLY THE ADDRESSES THAT MAY BE SEATS OF THE HANDOUT'S COMMITTEE (kanban #4351 regression, preview UI 776 2026-12-05 19:23Z): a listed seat outside
+  // the handout's committee refuses it by design ("this node is not one of the signer nodes that handout was dealt to"), so with 14 listed seats and
+  // a 7-seat committee at most 7 took it and (14 - 7) + 5 = 12 was never met - no paid entry passed. An address that said it is no signer node of
+  // this handout is not one of the names to add: it takes nothing, and naming a box so gains it nothing. A non-signer still unanswered when the rule
+  // would refuse is waited for (`rest`, each post bounded by waitMs) before refusing.
+  const notSigner = (a) => a && !a.ok && a.said && /not one of the signer nodes that handout was dealt to/.test(a.why || '');
+  const byAddress = () => {
+    const tookA = answers.filter((a) => a && a.ok).length;
+    const listed = nodes.length - answers.filter(notSigner).length;
+    return { tookA, listed, beyond: Math.max(0, listed - nKeys) };
+  };
+  let addr = byAddress();
+  if (nKeys > 0 && accepted.length >= needed && addr.tookA < addr.beyond + needed && answers.some((a) => !a.ok && !a.said)) { await rest; addr = byAddress(); }
+  if (nKeys > 0 && accepted.length >= needed && addr.tookA < addr.beyond + needed)
     return { ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,
-      why: `${tookAddresses} of the ${nodes.length} listed addresses took the handout - fewer than the ${needed} seats needed beside the ${Math.max(0, nodes.length - nKeys)} name(s) beyond its ${nKeys} signer nodes, so it could never be settled` };
+      why: `${addr.tookA} of the ${addr.listed} listed addresses that may be its signer nodes took the handout - fewer than the ${needed} seats needed beside the ${addr.beyond} name(s) beyond its ${nKeys} signer nodes, so it could never be settled` };
   if (accepted.length < needed)
     return {
       ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,
