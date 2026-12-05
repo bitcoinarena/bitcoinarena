@@ -28,7 +28,6 @@ import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { decodeLobbyName, nameReadyRule } from '../../arena-protocol/src/lobby-name.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // kanban #4176
-import { windowsOf } from '../../arena-protocol/src/window.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { finalRerunResult } from './finality.js';
 import { verifiedFinal, runId } from './verdict.js';
@@ -55,14 +54,10 @@ function* signedSeasonRoundsSteps(round, rounds, sign) {
     const j = json[i];
     let row = null; try { row = round.get(Buffer.from(j.roundId, 'hex')); } catch { row = null; }
     const contract = row && row.contract ? hex(row.contract) : null;
-    // A VERSION-40 ROUND'S ACCOUNT IS SIGNED ONLY FROM ITS FINAL_AFTER (RULED #4420 point 5, kanban #4176): the READY marks over its name records
-    // have the whole objection window to spread (verify.js nameReadyPasses), and the signed account carries the marks its booking counted
-    let v40 = null;
-    try { const c = decodeRoundContract(new Uint8Array(row.contract)); if (Number(c.protocolVersion) >= TWO_ZERO_VERSION) v40 = c; } catch { v40 = null; }
-    const early = v40 && BigInt(round.now()) < windowsOf(v40).finalAfterMs;
-    const sig = contract && !early ? signSeasonAccount({ ...rounds[i], contract }, round.pubkey, sign) : null;
-    const ready = v40 ? readyEvidence(bookedNames(round, Buffer.from(j.roundId, 'hex'))) : null;
-    out.push({ ...j, contract, sigs: sig ? [sig] : [], ...(ready && ready.length ? { ready } : {}) });
+    // A VERSION-40 ROUND (kanban #4281, RULED #4434 comment 13145): #4420's READY marks and its signing from final_after are withdrawn - the entry
+    // names its identity, no name record is booked, so the account is signed as below 40 and carries no READY evidence
+    const sig = contract ? signSeasonAccount({ ...rounds[i], contract }, round.pubkey, sign) : null;
+    out.push({ ...j, contract, sigs: sig ? [sig] : [] });
     yield;
   }
   return out;
@@ -172,10 +167,10 @@ function entriesOf(round, rid, contract, { paid, market }) {
     shares.set(hex(s.pubkey), (shares.get(hex(s.pubkey)) || 0n) + BigInt(s.msat));
   // THE ROUND KEYS' SIGNED NAME RECORDS: the identity each names, and the name the player chose
   const named = new Map();
-  // VERSION 40 (RULED #4420, kanban #4176): a record books only with 2f + 1 seats' READY marks over it, the identity only with its consent marked
-  if (Number(contract.protocolVersion) >= TWO_ZERO_VERSION) {
-    for (const [p, b] of bookedNames(round, rid)) named.set(p, { identity: b.identity, consented: b.consented, name: b.name });
-  } else for (const n of round.lobbyNames(rid)) {
+  // VERSION 40 (kanban #4281, RULED #4434 comment 13145; supersedes #4420's READY rule there): no name record is read - the entry names the identity
+  // it plays for in its own bytes, its consent checked at the door (round.js enter), so nothing is carried and nothing chosen after the result
+  const v40 = Number(contract.protocolVersion) >= TWO_ZERO_VERSION;
+  if (!v40) for (const n of round.lobbyNames(rid)) {
     // its identity counts only with that identity's own consent, checked at the door (kanban #1278, RULED #1276); the name is shown either way
     // ...AND ONLY A RECORD F + 1 OF THE ROUND'S SEATS HOLD (kanban #3054): a record posted to some seats only made those seats book the entry to the
     // identity and the rest to the bare round key - two signed accounts of one round, neither at the threshold, and the round left the season for
@@ -200,12 +195,15 @@ function entriesOf(round, rid, contract, { paid, market }) {
   const shareBooked = new Set();
   return all.map(({ entryId, entry }) => {
     const key = hex(entry.playerPubkey);
-    const proven = typeof round.identityOf === 'function' ? round.identityOf(entryId) : null;
+    // VERSION 40: the identity the entry's contract names, else the bare round key - no reveal's proof either (a head-to-head reveal comes after
+    // the other side's, so it could pick the identity once the result is known)
+    const proven = v40 ? null : typeof round.identityOf === 'function' ? round.identityOf(entryId) : null;
     const record = named.get(key) || null;
     // A ROUND BOOKS TO AN IDENTITY ONLY WITH ITS CONSENT (kanban #1278, RULED #1276): the record's identity with its proof, or a head-to-head reveal's
     // proof (the identity key over round and entry); two different identities proven over one round key book it to neither; else the bare round key
     const consented = record && record.consented && perKey.get(key) === 1 ? record.identity : null;
-    const player = proven && consented && hex(proven.identity) !== consented ? key : proven ? hex(proven.identity) : consented || key;
+    const player = v40 ? (entry.identityPubkey instanceof Uint8Array ? hex(entry.identityPubkey) : key)
+      : proven && consented && hex(proven.identity) !== consented ? key : proven ? hex(proven.identity) : consented || key;
     // `roundKey` beside the player: the key the entry joined under, so a reader can tell an identity from a bare round key
     // (the badges award only an identity, protocol badges.js). season() reads no such field; /season-rounds sends it, for the
     // weekly board badge, which merges the seats' accounts on it (mergeSeasonAccounts `keys`).
@@ -263,10 +261,6 @@ export function bookedNames(round, rid) {
   }
   return out;
 }
-
-/** bookedNames as a signed account carries them beside its signature (protocol season.js checks them): [{ record, sig, identitySig?, consented, marks }]. */
-const readyEvidence = (booked) => [...booked.values()].map((b) => ({ record: hex(b.record), sig: hex(b.signature), ...(b.identitySig ? { identitySig: hex(b.identitySig) } : {}),
-  consented: b.consented, marks: b.marks }));
 
 /**
  * THE ENTRY'S FINAL RESULT HERE, or null: §13C's decision when this node wrote one, else the committee's agreed run when

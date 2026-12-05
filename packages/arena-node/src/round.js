@@ -43,6 +43,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { requiresEntryProof, entryProofHolds } from '../../arena-protocol/src/entry-proof.js';
+import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
 import { namesNoDraw, mediansPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { entryFeeBpsForRound, entryPaysReserves, roundSplit, RESERVES_NODE_FEE_BPS, entryGiftsInFee, giftsEntryExpected, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
@@ -153,6 +154,20 @@ const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 const verifyNode = (signature, message, pubkey) => {
   try { return schnorr.verify(signature, message, pubkey); } catch { return false; }
 };
+
+/**
+ * WHY A SEAT REFUSES THE IDENTITY AN ENTRY NAMES (kanban #4281, RULED #4434 comment 13145), or null: an identity only on a round of version 40 or
+ * later, and only with that identity's consent - its signature over matchProofId(round id, the entry's round key, identity key). The season books
+ * the entry to it, so no seat takes an identity whose key did not sign for this round and this round key. `asks` the round's decoded contract.
+ */
+function entryIdentityRefusal(contract, asks) {
+  if (!contract.identityPubkey) return null;
+  if (!(Number(asks.protocolVersion) >= TWO_ZERO_VERSION))
+    return `that entry names the identity it plays for, and a round takes one from protocol version ${TWO_ZERO_VERSION} on; this round runs ${asks.protocolVersion}`;
+  const id = matchProofId({ roundId: new Uint8Array(contract.roundId), entryId: new Uint8Array(contract.playerPubkey), identityKey: new Uint8Array(contract.identityPubkey) });
+  if (!verifyNode(contract.identitySig, id, contract.identityPubkey)) return 'that entry names an identity whose consent does not verify over this round and its round key';
+  return null;
+}
 
 const sendRow = (r) => ({ entryId: new Uint8Array(r.entry_id), attempt: r.attempt, roundId: new Uint8Array(r.round_id),
   address: r.address, invoice: r.invoice, paymentHash: r.payment_hash, invoiceMsat: BigInt(r.invoice_msat), payoutMsat: BigInt(r.payout_msat),
@@ -774,6 +789,9 @@ export class Round {
     // nodes that pay the website its 20% of the nodes' fee; on an older round the key would be a promise nobody keeps
     if (contract.frontendPk && !(asks.protocolVersion >= FRONTEND_FEE_VERSION))
       throw new Error(`that entry names the website that brought it, and a round pays a website from protocol version ${FRONTEND_FEE_VERSION} on; this round runs ${asks.protocolVersion}`);
+    // THE IDENTITY AN ENTRY PLAYS FOR (kanban #4281, RULED #4434 comment 13145): only on a round of version 40 or later, and only with that identity's
+    // consent over this round and this entry's round key - the season books the entry to it, so a seat takes no identity its key did not sign for
+    { const why = entryIdentityRefusal(contract, asks); if (why) throw new Error(why); }
     // THE ITEMS AN ENTRY PLAYS WITH (protocol 10): only on a round of version 10 or later, each an item the round's game
     // sells, bought by this entry's player - a purchase this seat keeps (POST /item-purchase) of this game's developer and name, whose
     // buyer signed for this entry (the owner's key is the same in every round, the entry's is fresh per round, so the
@@ -1116,6 +1134,7 @@ export class Round {
     const roundRow = this.get(contract.roundId);
     if (!roundRow) throw new Error('no such round');
     const proven = this.#entryProven(contract, roundRow, proof);   // kanban #3824: a peer's copy of an entry of a new-version round carries its proof too
+    { const why = entryIdentityRefusal(contract, decodeRoundContract(new Uint8Array(roundRow.contract))); if (why) throw new Error(why); }   // kanban #4281
     const joined = this.now();
     const put = this.db.prepare('INSERT OR IGNORE INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)')
       .run(id, contract.roundId, encodeEntryContract(contract), joined);

@@ -141,12 +141,14 @@ test('q90 collusion-nostr 1b: the honest winner\'s settled round must still coun
   assert.equal(m.rounds.length, 1, `the settled round counts; excluded: ${JSON.stringify(m.excluded.map((x) => x.why))}`);
 });
 
-test('RULED #4420 (version 40): a record held by 5 seats turns READY everywhere and is booked to its identity everywhere', async () => {
+// RULED #4434 (comment 13145, kanban #4281): #4420's READY rule is withdrawn for version 40 - its entries name their identity, and no name record is
+// read for a round of 40. A record held by 5 seats is neither marked READY nor booked: the entry (naming no identity) is booked to its round key.
+test('RULED #4434 (version 40): a record held by 5 seats is not read - no READY mark, the entry naming no identity is booked to its round key', async () => {
   const { m, booked, readyAt } = await play({ doors: [0, 1, 2, 3, 4], colluderShows: () => ({ names: [] }) });
-  assert.deepEqual(readyAt, [true, true, true, true, true, true]);
-  assert.deepEqual(booked, Array(6).fill(toHex(ID_A)));
+  assert.deepEqual(readyAt, Array(6).fill(false));
+  assert.deepEqual(booked, Array(6).fill(toHex(GRIEFER)));
   assert.equal(m.rounds.length, 1, JSON.stringify(m.excluded));
-  assert.equal(m.rounds[0].entries.find((e) => e.roundKey === toHex(GRIEFER)).player, toHex(ID_A));
+  assert.equal(m.rounds[0].entries.find((e) => e.roundKey === toHex(GRIEFER)).player, toHex(GRIEFER));
 });
 
 test('RULED #4420 (version 40): a READY mark the colluder shows to two seats only is 1 < f + 1 - not taken', async () => {
@@ -158,26 +160,23 @@ test('RULED #4420 (version 40): a READY mark the colluder shows to two seats onl
   assert.equal(m.rounds.length, 1, JSON.stringify(m.excluded));
 });
 
-test('RULED #4420 (version 40): 3 honest READY marks (f + 1) turn every honest seat READY', async () => {
-  // seats 0, 1, 2 already marked it READY (say they saw 2f + 1 holders earlier); the record was posted to them only
+test('RULED #4434 (version 40): 3 honest READY marks held beforehand book nothing either', async () => {
+  // seats 0, 1, 2 hold READY marks over the record from before; a round of 40 reads no name record, so they change no booking
   const before = (seats, rid, A) => { for (const i of [0, 1, 2]) seats[i].round.putNameReady({ roundId: rid, record: A.bytes, signature: A.sig, identitySig: A.identitySig,
     consented: true, seat: SEATS[i], readySig: schnorr.sign(lobbyNameReadyId(A.bytes, true), SECRETS[i]) }); };
-  const { m, booked, readyAt } = await play({ doors: [0, 1, 2], colluderShows: () => ({ names: [] }), before });
-  assert.deepEqual(readyAt, Array(6).fill(true));
-  assert.deepEqual(booked, Array(6).fill(toHex(ID_A)));
+  const { m, booked } = await play({ doors: [0, 1, 2], colluderShows: () => ({ names: [] }), before });
+  assert.deepEqual(booked, Array(6).fill(toHex(GRIEFER)));
   assert.equal(m.rounds.length, 1, JSON.stringify(m.excluded));
 });
 
-test('RULED #4420 (version 40): an account is not signed before final_after', async () => {
+test('RULED #4434 (version 40): #4420\'s signing from final_after is withdrawn - an account is signed as below 40', async () => {
   const clock = { now: NOW };
   const { round, rid } = seatStore(0, clock);
   const finalAfter = Number(windowsOf(decodeRoundContract(new Uint8Array(round.get(rid).contract))).finalAfterMs);
   clock.now = finalAfter - 1;
   const a = answerOf(round, rid, 0, clock.now);
   assert.equal(a.length, 1);
-  assert.deepEqual(a[0].sigs, []);
-  clock.now = finalAfter;
-  assert.equal(answerOf(round, rid, 0, clock.now)[0].sigs.length, 1);
+  assert.equal(a[0].sigs.length, 1);
 });
 
 test('RULED #4420 (B): below version 40 the one-step count reads as before (1.9 accepted) - the split stands', async () => {

@@ -1290,6 +1290,9 @@ export class Verifier {
     if (!peers.length) return;
     let closeMs = null, version = null;
     try { const c = decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract)); closeMs = Number(c.entryCloseMs); version = Number(c.protocolVersion); } catch { closeMs = null; }
+    // VERSION 40 (kanban #4281, RULED #4434 comment 13145): the entry names the identity it plays for, no name record is booked - nothing to carry,
+    // no peer asked (#4420's READY step is withdrawn there; carryNamesReady below stays only as history)
+    if (version >= TWO_ZERO_VERSION) return;
     const list = entries || this.round.entriesOf(roundIdBytes);
     const players = new Set(list.filter((e) => e.entry && e.entry.playerPubkey instanceof Uint8Array).map((e) => hex(e.entry.playerPubkey)));
     // kanban #3915: no player held, no record could be taken (check() refuses one naming no player of the round): no peer is asked
@@ -1303,8 +1306,6 @@ export class Verifier {
       const consented = !!identitySig && schnorr.verify(identitySig, matchProofId({ roundId: roundIdBytes, entryId: rec.playerPubkey, identityKey: rec.identityPubkey }), rec.identityPubkey);
       return { rec, consented };
     };
-    // VERSION 40 (RULED #4420, kanban #4176): two steps, READY marks - below
-    if (version >= TWO_ZERO_VERSION && typeof this.round.putNameReady === 'function') return this.carryNamesReady(roundIdBytes, peers, check, players.size);
     const seen = new Map();   // record hex -> { peers: Set, consentedBy: Set, n }
     await Promise.all(peers.map(async (peer) => {
       let body;
@@ -2023,7 +2024,7 @@ export class Verifier {
         let h2h = false;
         try { h2h = !!this.#headToHead(decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract))); } catch { h2h = true; }
         if (!h2h) await timed(`close carry names ${hex(roundIdBytes).slice(0, 8)}`, () => this.carryNames(roundIdBytes).catch(() => {}), { over: 20 });
-        this.nameReadyPasses(roundIdBytes);
+        // (kanban #4281, RULED #4434: no READY passes for version 40 - its entries name their identity, nameReadyPasses stays only as history)
         return out;
       });
     return this.settling;
