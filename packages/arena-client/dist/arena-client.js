@@ -16741,10 +16741,12 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
       // the nodes this seat left out for their protocol version: shown, never counted
       // EACH ITEM'S SHAPE TOO (kanban #4145, audit #4138 q90-page-census-1): one seat's speaks 'x' (or {}) threw in approvalWords for every
       // paying lobby row of that census root and froze the lobby; speaks is a short list of small integers, else the item is dropped
-      if (Array.isArray(j.tooOld)) keptTooOld.set(key, j.tooOld.slice(0, 64).filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))
+      // ONLY WHAT EVERY TAKEN PROVIDER SAYS (kanban #4153, audit #4138 q90-page-census-2): the list of the last provider taken was kept,
+      // so one seat alone put honest nodes on the paying line as left out; a seat that leaves the field out says nobody was left out
+      const tooOld = (Array.isArray(j.tooOld) ? j.tooOld : []).slice(0, 64).filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))
         && (x.speaks === undefined || (Array.isArray(x.speaks) && x.speaks.length <= 64 && x.speaks.every((v) => Number.isSafeInteger(v) && v >= 0 && v < 65536))))
-        .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] })));
-      roots.add(root); got.push({ from: u, entries: j.entries });
+        .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] }));
+      roots.add(root); got.push({ from: u, entries: j.entries, tooOld });
     } catch (e) { refused.push(`${u}: ${e.message}`); }
   };
   const seen = new Set();
@@ -16759,6 +16761,10 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
     for (const a of asked) a.then(() => { left--; if (got.length >= providers || left === 0) resolve(); });
   });
   if (!got.length) return { ok: false, why: `no node handed over the census: ${refused.join('; ')}` };
+  if (got.length >= providers) {
+    const byAll = got[0].tooOld.filter((x) => got.every((g) => g.tooOld.some((y) => y.node === x.node)));
+    keptTooOld.set(key, byAll);
+  }
   if (got.length < providers) return { ok: false, lookOnly: true, from: got[0].from, entries: got[0].entries, refused,
     why: `only ${got.length} provider handed over the census - a bond list one provider serves alone is enough to look, not to lock (${refused.join('; ') || 'no other answered'})` };
   return { ok: true, entries: unionOfEntries(got.map((g) => g.entries)), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), refused };
