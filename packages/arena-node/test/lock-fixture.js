@@ -176,7 +176,8 @@ export function lockPort({ height = 1000, gateways = TWO_GATEWAYS } = {}) {
       let good = false;
       try { good = schnorr.verify(auth, message, refundPk.subarray(1)); } catch { good = false; }
       if (!good) return { ...said, sent: false, why: 'Invalid auth signature for the invoice data' };
-      if (port.gatewayDown === gateway) return { ...said, sent: false, why: `${gateway} did not answer` };
+      // one URL, or a Set of URLs (kanban #4330 step 3: each payout has its own seated order, so a test downs both gateways)
+      if (port.gatewayDown === gateway || (port.gatewayDown instanceof Set && port.gatewayDown.has(gateway))) return { ...said, sent: false, why: `${gateway} did not answer` };
       const preimage = port.preimages.get(String(paymentHash));
       if (!preimage) return { ...said, sent: false, why: 'the recipient knows no such invoice' };
       if (!port.gatewayPayments.some((x) => x.contractId === contractId)) port.gatewayPayments.push({ contractId, gateway, paymentHash, amountMsat });
