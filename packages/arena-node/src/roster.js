@@ -1180,6 +1180,17 @@ export class Roster {
     } catch (e) { return { ok: false, why: e.message, root: census.root }; }
     const slots = slotsForRole(contract, role);
     const committee = seated ? drawn.filter((e) => seated.includes(toHex(e.pubkey))) : drawn.slice(0, slots);
+    // A HELD SEATING IS THE WHOLE COMMITTEE, NOT ITS OVERLAP WITH TODAY'S DRAW (ruling #4430, comment 13105, kanban #4237): a reorg past the
+    // beacon draws the round again; a round that took entries keeps the seating certified then (seating-agent keepCertOnce, #2083), and its
+    // locks and stake shares belong to that committee. Filtering it by the new draw left 3 of 7 (below threshold) - the round could never
+    // settle. Every member the held certificate seats counts, in the draw's order and then the certificate's, each by its census entry; a
+    // member whose bond is gone from the census is not there (below threshold the round is VOID, as any committee that cannot sign)
+    if (seated && committee.length < seated.length) {
+      const have = new Set(committee.map((e) => toHex(e.pubkey)));
+      const byKey = new Map();
+      for (const e of census.entries) { const k = toHex(e.pubkey); if (!byKey.has(k)) byKey.set(k, e); }
+      for (const k of seated) if (!have.has(k) && byKey.has(k)) { have.add(k); committee.push(byKey.get(k)); }
+    }
 
     return {
       ok: true,
