@@ -87,7 +87,11 @@ export async function startNode({ db, path }, options = {}, chain = {}) {
   // update, a crash, "restart node") no longer starts a guardian the owner stopped; only the owner's Start clears it.
   const wanted = { guardian: !!plan.own && settings.atBoot('guardian') && !settings.stoppedByOwner('guardian'), next: !!plan.next && settings.atBoot('guardian-next') };
   if (wanted.guardian) guardian = await start('guardian');
-  if (plan.next && guardian.running && settings.atBoot('guardian-next')) {
+  // THE GUARDIAN-NEXT BY ITS OWN WANT (kanban #4100): it was started only beside a running own guardian, so the owner's kept Stop of the OLD
+  // federation's guardian (#3814) took the successor's guardian-next down for good at the next restart. It still waits for a wanted own
+  // guardian (started first); when the own one is not wanted (stopped by its owner, or none), the next starts on its own
+  const nextMayRun = () => guardian.running || !wanted.guardian;
+  if (plan.next && nextMayRun() && settings.atBoot('guardian-next')) {
     try { next = await start('next'); } catch (e) { await guardian.stop(); throw e; }
   }
   // ONE MOVE AT A TIME PER SLOT (kanban #1580, state audit 2026-11-12): a slot's handle was read before `await start(...)` (startGuardian
@@ -211,7 +215,7 @@ export async function startNode({ db, path }, options = {}, chain = {}) {
         if (typeof g.alive !== 'function') return;
         let up = true; try { up = await g.alive(); } catch { up = true; }
         if (up) return;
-      } else if (!wanted[slot] || !(slot === 'guardian' ? plan.own : plan.next && guardian.running)) return;
+      } else if (!wanted[slot] || !(slot === 'guardian' ? plan.own : plan.next && nextMayRun())) return;   // kanban #4100
       startedAgainAt[slot] = Date.now();
       starting[slot] = true;
       try {
