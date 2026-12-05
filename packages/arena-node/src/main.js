@@ -571,6 +571,8 @@ if (url) {
       tipHeight: async () => Number(await call('getblockcount')),
       // the block at a height by its hash - the tally holds a count to the hashes it read (a reorg is followed); null above the tip
       blockHashAt: async (height) => { try { return String(await call('getblockhash', [height])); } catch { return null; } },
+      // kanban #4455: a block's time (ms) - an early reseat takes effect only at a block at or past its activation (read off the chain, not a clock)
+      blockTimeAt: async (height) => { try { const head = await call('getblockheader', [String(await call('getblockhash', [height]))]); return Number(head.time) * 1000; } catch { return null; } },
       // AND THE SAME READ FOR THE TALLY, WITH ITS THREE ANSWERS (kanban #1152): the hash; null only when the height is above
       // the tip (bitcoind's -8 "Block height out of range", or a tip below it); and an RPC that did not answer THROWS - a work
       // queue that is full, a timeout, a reindex is no reorg, and the tally skips that pass instead of forgetting anything

@@ -168,6 +168,15 @@ export function keyEpochId(baseId, keyEpoch) {
   const b = new Uint8Array(36); b.set(baseId, 0); new DataView(b.buffer).setUint32(32, keyEpoch);
   return taggedHash(KEY_EPOCH_TAG, b);
 }
+/**
+ * AN EPOCH THAT CANNOT FORM IS FAILED, AND ITS ATTEMPTS STOP (kanban #4455, spec ruling #4455 comment 13599 (1)). Live 2026-12-05: the paid
+ * RPS table's members on the new code could not form key epoch 1 (the outside members ran 2026.1.9.31 or answered 500), and the attempts of
+ * committees with outside members climbed past 1,000, costing seat CPU. Now a claim-key epoch makes at most STALL_ATTEMPTS_MOST attempts (the
+ * #4083 schedule) and is FAILED at this seat after the 64th, or STALL_AFTER_MS after D without a formed key: no further attempt is proposed,
+ * signed or abandoned for it, and the seat signs STALLED (early-reseat.js) - the trigger of an early reseat of its table.
+ */
+export const STALL_ATTEMPTS_MOST = 64;
+export const STALL_AFTER_MS = Number(process.env.ARENA_CLAIM_KEY_STALL_MS || 30 * 60000);
 export const dealDigest = (epochId, bytes) => {
   const b = new Uint8Array(epochId.length + bytes.length); b.set(epochId, 0); b.set(bytes, epochId.length);
   return taggedHash('ARENA/v1/DkgDeal', b);
@@ -196,8 +205,11 @@ export class Dkg {
    */
   constructor(round, { curve, random, peers = [], fetcher = null, epochOf = epochId, thresholdOf = receiptsNeeded,
     qualified = false, deadlineMs = DKG_DEADLINE_MS, stepMs = DKG_PROPOSER_STEP_MS, windowMs = DKG_ATTEMPT_WINDOW_MS,
-    lateMs = DKG_LATE_DEAL_MS, now = () => Date.now() } = {}) {
+    lateMs = DKG_LATE_DEAL_MS, now = () => Date.now(), stallMs = STALL_AFTER_MS, stallAttempts = STALL_ATTEMPTS_MOST } = {}) {
     this.round = round;
+    this.stallMs = stallMs;                // kanban #4455 (1): an epoch with no key this long after D is FAILED here
+    this.stallAttempts = stallAttempts;    // ... or after this many attempts
+    this.partSeen = new Map();            // kanban #4455 (2): epoch hex -> the members (hex) whose SIGN this node held, as kept on disk
     // A ROUND COMMITTEE'S KEY FORMS AMONG ITS QUALIFIED SET (kanban #4051): on for the round's claim key, off for a federation's reserve key
     this.qualified = qualified;
     this.deadlineMs = deadlineMs;
@@ -673,6 +685,33 @@ export class Dkg {
     try { return row === null ? null : Number(JSON.parse(row).at); } catch { return null; }
   }
 
+  /** kanban #4455 (1): whether this claim-key epoch FAILED here (no key after its attempts or STALL_AFTER_MS) - written once, never undone. */
+  epochFailed(epochIdBytes) { return this.round.dkgAttempt(epochIdBytes, 'failed', 0) !== null; }
+  /** kanban #4455 (2): the members (hex) whose SIGN of an attempt of this epoch this node held (kept rows part-<key>). */
+  partOf(epochIdBytes) {
+    if (typeof this.round.dkgAttemptsOfKind !== 'function') return [];
+    return this.round.dkgAttemptsOfKind(epochIdBytes, 'part-').map((r) => r.kind.slice(5));
+  }
+  /**
+   * kanban #4455 (2): A FAILED EPOCH OF A COMMITTEE AND WHO DID NOT TAKE PART IN IT, at this seat: { ok, keyEpoch, epochId, baseId, absent
+   * [hex], failedAtMs } - "did not take part" = no signed deal and no SIGN from that member in any attempt of the epoch this seat held. The
+   * newest key epoch this node opened or joined (or `keyEpoch`); ok false while it has not failed (or a share of it is held).
+   */
+  stalledOf(signerNodes, { keyEpoch = null } = {}) {
+    const w = this.epochFor(signerNodes, Number.isInteger(keyEpoch) ? { keyEpoch } : {});
+    if (!w.ok) return w;
+    const text = this.round.dkgAttempt(w.epochId, 'failed', 0);
+    if (text === null) return { ok: false, why: 'that claim-key epoch has not failed here' };
+    const held = this.round.epoch(w.epochId);
+    if (held && held.share) return { ok: false, why: 'this node holds a share of that epoch\'s key' };
+    const me = toHex(this.round.pubkey);
+    const took = new Set([me, ...this.partOf(w.epochId)]);
+    for (const r of this.round.contributionsOf(w.epochId)) { const d = toHex(r.dealer); if (this.dealSigHex(w.epochId, d) !== null) took.add(d); }
+    let failedAtMs = null; try { failedAtMs = Number(JSON.parse(text).atMs); } catch { failedAtMs = null; }
+    const absent = signerNodes.map(toHex).filter((k) => !took.has(k)).sort();
+    return { ok: true, keyEpoch: w.keyEpoch, epochId: w.epochId, baseId: w.baseId, absent, failedAtMs };
+  }
+
   /** Keep one of this node's attempt rows (dkg_attempts, written once) and drop the epoch's kept GET /dkg-attempts answer (kanban #4082). */
   keepAttempt(epochIdBytes, kind, k, text) {
     const kept = this.round.keepDkgAttempt(epochIdBytes, kind, k, text);
@@ -923,6 +962,14 @@ export class Dkg {
     const sharedD = sc !== null ? sc + DKG_DEADLINE_AFTER_SEATING_MS : D;
     const allowed = (k) => !Number.isFinite(endBy) || attemptAllowed(k, sharedD, endBy, W);
     const voided = Number.isFinite(endBy) ? !allowed(cur) : Number.isFinite(voidAt) && now >= voidAt;
+    // kanban #4455 (1): past STALL_ATTEMPTS_MOST attempts or STALL_AFTER_MS after D with no key, the epoch is FAILED here - written once, and
+    // nothing more is proposed, signed or abandoned for it (the members that took part are the ones kept by earlier runs, partOf)
+    if (this.epochFailed(epochIdBytes)) return { ok: false, failed: true, have: stored.length, of: n, why: 'that claim-key epoch FAILED here: no attempt is made for it (kanban #4455)' };
+    if (cur >= this.stallAttempts || now - D >= this.stallMs) {
+      this.keepAttempt(epochIdBytes, 'failed', 0, JSON.stringify({ atMs: now, attempts: cur, sinceD: now - D }));
+      console.log(`[claim-key] ${id.slice(0, 16)}: no key ${Math.round((now - D) / 1000)} s after D, at attempt ${cur} - the epoch is FAILED here, no further attempt (kanban #4455)`);
+      return { ok: false, failed: true, have: stored.length, of: n, why: `no claim key ${Math.round((now - D) / 60000)} min after D (attempt ${cur}): the epoch FAILED here (kanban #4455)` };
+    }
 
     // THIS NODE'S OWN MESSAGES, from disk (a restart signs nothing that contradicts them) - kanban #4082: decoded once per epoch and kept
     // as they are written (every row decoded again on each run was O(k) a run)
@@ -1010,6 +1057,11 @@ export class Dkg {
       } catch { /* a seat that does not answer is waited for, by name */ }
     }
 
+    // kanban #4455 (2): every member whose SIGN of any attempt of this epoch this node held took part - kept on disk once per member
+    { const seen = this.partSeen.get(id) || Dkg.keep(this.partSeen, id, new Set(this.partOf(epochIdBytes)), 1024);
+      for (const by of pool.signs.values()) for (const who of by.keys()) if (!seen.has(who) && members.has(who)) {
+        seen.add(who); this.round.keepDkgAttempt(epochIdBytes, `part-${who}`, 0, String(cur));
+      } }
     // A RELAYED DEALING is kept only when its dealer signed it (ruling #4353 1-2, kanban #4090): checked under the dealer it names, from
     // whoever relays it; an unsigned one is never taken from a relay (only from its dealer's own GET /dkg, #4088). Two different signed
     // deals of one dealer are the dealer's equivocation (take() keeps the pair; that dealer is in no Q)
@@ -1405,6 +1457,9 @@ export class Dkg {
    * contributions are keyed by dealer.
    */
   async run(signerNodes, peers = this.peers, opts = {}) {
+    // kanban #4455 (1): a FAILED epoch makes nothing any more - no deal told, no peer asked, no attempt
+    { const w = this.epochFor(signerNodes); if (w.ok && this.qualified && this.epochFailed(w.epochId)) return { ok: false, failed: true, keyEpoch: w.keyEpoch,
+      why: `claim-key epoch ${w.keyEpoch} of that committee FAILED here (no key after ${this.stallAttempts} attempts or ${Math.round(this.stallMs / 60000)} min): no attempt is made for it (kanban #4455)` }; }
     const dealt = await this.deal(signerNodes, opts);
     if (!dealt.ok) return dealt;
     const bytes = encodeContribution(dealt.contribution);
