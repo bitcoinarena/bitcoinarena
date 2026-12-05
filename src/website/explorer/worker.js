@@ -112,12 +112,18 @@ function merge(id, answers, readMs = null) {
     steps: a.body ? ownList(a.body.steps) : [], book: a.body ? ownValue(a.body.book || null) : null, why: whyOf(a.why || null),
     did: a.body && a.body.processed ? ownList(a.body.processed.mine) : [],
     locks: a.body && a.body.locks ? ownValue(a.body.locks) : null }));
-  const settlement = agreed(known.map((a) => a.body.settlement).filter((x) => x && x.txid));
+  // NO SETTLEMENT IS A VALUE TOO (kanban #4226, audit #4138 q91-collusion-faucet-1): the seats holding none were dropped before the count, so two
+  // colluding seats' made-up { txid, ACCEPTED } beat twelve that hold none; a settlement now needs more of the holding seats than 'none' has
+  const NONE = '\u0000none';
+  const settled = agreed(known.map((a) => (a.body.settlement && a.body.settlement.txid ? a.body.settlement : NONE)));
+  const settlement = settled === NONE ? null : settled;
   // the page's timing is what AGREE of those seats send too, never the first seat's (kanban #1885, #1920, #1963)
   const client = agreed(known.map((a) => a.body.client));
   // its result (won, lost, refunded, pending): what the seats that hold the settlement agree on; else what they agree it is (pending)
   const results = known.map((a) => a.body.result).filter(Boolean);
-  const result = agreed(results.filter((r) => r.state !== 'pending')) || agreed(results);
+  // kanban #4226: one count over every holding seat's result, pending included - 'not pending first' let two colluding seats' { won } beat
+  // twelve seats' pending; a seat still catching up counts as pending until it has the settlement (recheckPending reads the row again)
+  const result = agreed(results);
   // WHO PROCESSED ITS ROUND (2026-10-24: "Also show who processed the round, e.g for settlement and verify"): the committees, the
   // asker and the outcome's attestors, each seat key named by the seat that has it
   // EACH FIELD IS WHAT AGREE SEATS NAME, NEVER THE FIRST SEAT'S (kanban #1885, #1920, #1963): guardian-1 (SEATS[0]) copied the honest entry
