@@ -93,6 +93,9 @@ const ownList = (l) => { if (!Array.isArray(l)) return []; if (bytesOf(l) <= SEA
   const out = []; let n = 2; for (const x of l) { n += bytesOf(x) + 1; if (n > SEAT_FIELD_MOST) break; out.push(x); } return out; };
 const ownValue = (v) => (v == null || bytesOf(v) > SEAT_FIELD_MOST ? null : v);
 const seatKeyOf = (k) => (typeof k === 'string' && /^[0-9a-fA-F]{64,66}$/.test(k) ? k : null);
+// A SEAT'S keptMs AS A NUMBER, NEVER COERCED (kanban #4211): Number() of one seat's {"toString":1,"valueOf":1} threw, and the minute's read of
+// every seat's gifts, zaps and items stopped; only a number or a numeric string is read, anything else is NaN
+const keptNum = (v) => (typeof v === 'number' || (typeof v === 'string' && v.length <= 32) ? Number(v) : NaN);
 const whyOf = (w) => (w == null ? null : String(w).slice(0, WHY_MOST));
 
 /** One transaction from every seat's answer ([{ seat, status, body, why }]), merged. */
@@ -208,12 +211,12 @@ function paymentTx(id, answers) {
   const held = answers.filter(same);
   if (!r || !held.length) return { id, found: false };
   const payment = r;
-  const kept = held.map((a) => Number(a.row.keptMs)).filter((x) => Number.isFinite(x) && Math.abs(x) <= 8.64e15).sort((a, b) => a - b);
+  const kept = held.map((a) => keptNum(a.row.keptMs)).filter((x) => Number.isFinite(x) && Math.abs(x) <= 8.64e15).sort((a, b) => a - b);
   return { id, kind: PAYMENT_KINDS.includes(r.kind) ? r.kind : 'donation', found: true, readAt: new Date().toISOString(), readMs: null,
     entry: { app: r.gameName || null, federation: r.federation, player: r.kind === 'item' ? r.player : r.donor }, amountMsat: r.totalMsat, payment,
     settlement: null, client: null, processed: null, result: null, storedFirst: kept.length ? new Date(kept[Math.min(AGREE, kept.length) - 1]).toISOString() : null,
     seats: answers.map((a) => ({ seat: seatName(a.seat), key: seatKeyOf(a.key), status: a.status, known: same(a),
-      storedAt: same(a) && Number.isFinite(Number(a.row.keptMs)) && Math.abs(Number(a.row.keptMs)) <= 8.64e15 ? new Date(Number(a.row.keptMs)).toISOString() : null, why: whyOf(a.why || null) })) };
+      storedAt: same(a) && Number.isFinite(keptNum(a.row.keptMs)) && Math.abs(keptNum(a.row.keptMs)) <= 8.64e15 ? new Date(keptNum(a.row.keptMs)).toISOString() : null, why: whyOf(a.why || null) })) };
 }
 
 /** Every seat's gifts and items kept after `since` (at most `limit` of each), merged into D1. `since` is one number for every seat (the
@@ -244,7 +247,7 @@ async function readPayments(env, since, limit, walk = null) {
       // read of every seat's gifts, zaps and items stopped
       const lastRow = list[list.length - 1];
       if (list.length >= limit) {
-        const last = rowOk(lastRow) ? Math.floor(Number(lastRow.keptMs)) : NaN;
+        const last = rowOk(lastRow) ? Math.floor(keptNum(lastRow.keptMs)) : NaN;
         if (r !== null) r = Number.isFinite(last) && last > sinceOf(g.seat) ? Math.min(r, last) : null;
       }
       for (const row of list) {
@@ -401,7 +404,7 @@ async function paymentsWalk(env) {
     for (const seat of SEATS) {
       const before = JSON.stringify([...pending.get(seat).values()]);
       const mine = [...n.open].filter(([, per]) => per.has(seat)).map(([, per]) => per.get(seat).row)
-        .filter((r) => JSON.stringify(r).length <= WALK_ROW_BYTES).sort((a, b) => (Number(b.keptMs) || 0) - (Number(a.keptMs) || 0)).slice(0, WALK_OPEN).reverse();
+        .filter((r) => JSON.stringify(r).length <= WALK_ROW_BYTES).sort((a, b) => (keptNum(b.keptMs) || 0) - (keptNum(a.keptMs) || 0)).slice(0, WALK_OPEN).reverse();
       const now = JSON.stringify(mine);
       if (now !== before) writes.push(statePut(env, `payments-walk-open:${seatName(seat)}`, now));
     }
