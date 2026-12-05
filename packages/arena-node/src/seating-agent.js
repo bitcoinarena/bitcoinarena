@@ -427,6 +427,25 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       // that is only the withholder signing at last, and the round stands. Refusing it by name left the members that re-signed (and, timed by the
       // withholder, the reserve that kept it instead of joining) with no certificate at all, the #1509 effect again, and cut an honest seat out of a
       // round a merely slow member completed.
+      // A HELD SEATING THE CHAIN'S DRAW NO LONGER DRAWS (kanban #4237, audit #4138): a reorg past the beacon's depth (testnet4 reorganises 11-14 deep,
+      // #727/#4147) draws the round again on another block. The certificate kept on the old draw seated nodes the new draw did not pick, and every
+      // certificate of the new draw was refused against it ("the first seating does not stand") for good, a restart too. A held seating with a member
+      // outside the current draw is no seating of this round any more: the current draw's certificate takes its place (the old row is overwritten
+      // in seat_certs, as a #2245 replacement), while no round it seats took entries - money on the table keeps its committee (#2083).
+      if (certs.get(key) !== null) {
+        const drawnHex = new Set(check.drawn.map(toHex)), heldSeated = decodeSeated(old);
+        if (heldSeated.some((k) => !drawnHex.has(k)) && !seatsEntries(rid, role, check.contract)) {
+          const ys = v.seating.seated.map(seatedHexOf);
+          db.prepare('UPDATE seat_certs SET cert = ?, confirmed = 0 WHERE round_id = ? AND role = ?').run(bytes, rid, role);
+          certs.set(key, ys);
+          for (const list of reseats.values()) for (const x of list) if (toHex(x.rid) === toHex(rid)) x.seated = ys;
+          noteReseat(rid, role, ys, check.contract);
+          confirmed.delete(key); listPending(rid, role, index);   // read against the drawn seats again, as a first keep
+          log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: the seating held seats ${heldSeated.filter((k) => !drawnHex.has(k)).map((k) => k.slice(0, 8)).join(', ')}, which the current draw did not draw (a reorg past its beacon): the current draw's certificate replaces it (kanban #4237)`);
+          try { onSeated(rid, role, v.seating.seated, check.contract, { replaced: true }); } catch (err) { log(`[seating] ${toHex(rid).slice(0, 16)} ${role}: ${err.message}`); }
+          return { ok: true, kept: true, replaced: true };
+        }
+      }
       const named = v.seating.seated.map(toHex).find((k) => db.prepare('SELECT 1 FROM seat_withheld WHERE round_id = ? AND role = ? AND node = ?').get(rid, role, k));
       if (named) return { ok: false, superseded: true, why: `that seating seats ${named.slice(0, 8)}, which withheld its seating signature here (kanban #1509): this node left it, and the certificate held stands` };
       const e = seatingEquivocation(old, bytes, check, presentedOf(rid, role));
