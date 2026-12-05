@@ -191,6 +191,8 @@ const readBook = () => {
   try { raw = readFileSync(env.FAUCET_BOOK, 'utf8'); } catch (e) { if (e && e.code === 'ENOENT') return { paid: [] }; throw new Error(`the book cannot be read just now (${(e && e.code) || 'error'}): try again`); }
   return JSON.parse(raw);
 };
+const PLAYER_TOTALS_MS = 30000;   // kanban #4163: GET /player's totals are at most this old
+let playerTotalsKept = null;
 const saveBook = (b) => { writeFileSync(`${env.FAUCET_BOOK}.new`, JSON.stringify(b, null, 1)); renameSync(`${env.FAUCET_BOOK}.new`, env.FAUCET_BOOK); };
 const balanceSats = async () => Math.round(Number((await rpc('getbalances')).mine.trusted) * 1e8);
 // THE PUBLIC BALANCE, READ OUTSIDE THE PAYMENT QUEUE (kanban #2664, #1489 r2-faucet-3): GET /faucet is the installer's open door, and each one
@@ -1429,7 +1431,12 @@ createServer((req, res) => {
   if (path === '/player' || path === '/faucet/player') {
     if (req.method === 'OPTIONS') { res.writeHead(204, { ...cors, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' }); return res.end(); }
     // THE TOTALS ARE PUBLIC (no account, no address): any node's dashboard reads them, from its own address
-    if (req.method === 'GET') { let totals; try { totals = playerGrantTotals(readBook()); } catch { return send(503, { ok: false, why: 'try again' }); }   // kanban #2205
+    // ONE READ OF THE BOOK PER PLAYER_TOTALS_MS, NOT ONE PER ASK (kanban #4163, audit #4138 q90-longrun-faucet-1): each public GET parsed the whole
+    // book in the one event loop - 20 at once held every other door 2.3 s at a 10-day book; the totals are served from the last read meanwhile
+    if (req.method === 'GET') { let totals;
+      if (playerTotalsKept && Date.now() - playerTotalsKept.atMs < PLAYER_TOTALS_MS) totals = playerTotalsKept.totals;
+      else { try { totals = playerGrantTotals(readBook()); } catch { return send(503, { ok: false, why: 'try again' }); }   // kanban #2205
+        playerTotalsKept = { atMs: Date.now(), totals }; }
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' }); return res.end(JSON.stringify({ ok: true, ...totals })); }
     if (req.method !== 'POST') return send(405, { ok: false, why: 'POST' });
     if (!PAYERS.length) return send(503, { ok: false, why: 'the players\' faucet is off' });
