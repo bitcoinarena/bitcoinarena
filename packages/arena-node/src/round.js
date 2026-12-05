@@ -4797,11 +4797,14 @@ export class Round {
   }
 
   /** A series' proven publication fee (§5A.5): kept once; { txid, feeSats } or null. */
-  putSeriesPublication(seriesIdBytes, { txid, feeSats, tx = null, parents = null }) {
-    this.db.prepare('INSERT OR IGNORE INTO series_publications (series_id, txid, fee_sats) VALUES (?, ?, ?)').run(Buffer.from(seriesIdBytes), String(txid), String(feeSats));
+  // `replace` (kanban #4188): the publication this seat's chain now confirms first takes the place of one a reorg took back
+  putSeriesPublication(seriesIdBytes, { txid, feeSats, tx = null, parents = null, replace = false }) {
+    const how = replace ? 'INSERT OR REPLACE' : 'INSERT OR IGNORE';
+    if (replace) this.db.prepare('DELETE FROM series_publication_proofs WHERE series_id = ?').run(Buffer.from(seriesIdBytes));
+    this.db.prepare(`${how} INTO series_publications (series_id, txid, fee_sats) VALUES (?, ?, ?)`).run(Buffer.from(seriesIdBytes), String(txid), String(feeSats));
     // THE PROOF KEPT TOO (kanban #2638): what another seat of the round pulls and checks itself - hex, the parents a JSON list
     if (typeof tx === 'string' && Array.isArray(parents))
-      this.db.prepare('INSERT OR IGNORE INTO series_publication_proofs (series_id, tx, parents) VALUES (?, ?, ?)').run(Buffer.from(seriesIdBytes), tx, JSON.stringify(parents));
+      this.db.prepare(`${how} INTO series_publication_proofs (series_id, tx, parents) VALUES (?, ?, ?)`).run(Buffer.from(seriesIdBytes), tx, JSON.stringify(parents));
   }
 
   /** A series' kept publication proof (kanban #2638): { tx, parents } hex, or null - a row kept before the proof was kept has none. */
