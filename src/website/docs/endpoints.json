@@ -6780,6 +6780,41 @@
  },
  {
   "method": "GET",
+  "path": "/series-publication-sigs",
+  "params": "?series= 64 hex",
+  "auth": "none",
+  "returns": "200 JSON {series, sigs: [{txid, sig}]}; 400",
+  "purpose": "The signed publication proofs this seat keeps for a version-40 series (its creator's signature per publication txid), which a seat that missed the announcement pulls and checks against the creator's key.",
+  "audience": "node-to-node",
+  "line": 17153,
+  "summary": "A series' signed publication proofs",
+  "query": [
+   {
+    "name": "series",
+    "required": true,
+    "description": "Series id, 64 hex."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{series, sigs: [{txid, sig hex}]}; sigs empty when none are kept."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "No series id or not 64 hex."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
   "path": "/round-creator",
   "params": "query id (hex 32 round id)",
   "auth": "none",
