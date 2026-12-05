@@ -31,7 +31,7 @@ import { lockMatchesEntry, lockFieldsMatchEntry, lockFieldsFromJson, lockFieldsT
 import { STAKE_EXPIRY_BLOCKS } from '../../arena-protocol/src/constants.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { donationOutputsExpected } from '../../arena-protocol/src/donation.js';
-import { reservesEntryExpected, paysReserves, giftsInFeeLock, entryGiftsInFee, giftsFeeBps, ROUND_SPLIT_BPS } from '../../arena-protocol/src/reserves.js';
+import { reservesEntryExpected, paysReserves, giftsInFeeLock, entryGiftsInFee, giftsFeeBps, ROUND_SPLIT_BPS, entryFeeBpsForRound } from '../../arena-protocol/src/reserves.js';
 import { namedClaims, namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { toHex as hexOf } from '../../arena-protocol/src/hash.js';
@@ -673,10 +673,14 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
   // the writes.
   // A PROTOCOL-27 GAME ROUND'S FEE LOCK HOLDS THE WHOLE 10 % (kanban #1486): the gate is sized on it, as the door's and the page's are
   t = Date.now();
-  const gifted = giftsInFeeLock(contract) && entryGiftsInFee(contract, (() => { const g = round.plugins ? pluginForRound(contract, round.plugins) : null; return g && g.ok ? g.plugin.manifest : null; })());
+  const gateManifest = (() => { const g = round.plugins ? pluginForRound(contract, round.plugins) : null; return g && g.ok ? g.plugin.manifest : null; })();
+  const gifted = giftsInFeeLock(contract) && entryGiftsInFee(contract, gateManifest);
   // at the split in force at its census height (round.feesFor, the fee set GET /fees?height= serves), as the door and the settlement read it
   const giftSplit = gifted ? (typeof round.feesFor === 'function' && round.feesFor(contract) ? roundSplitBps(round.feesFor(contract)) : ROUND_SPLIT_BPS) : undefined;
-  const gate = await roundMintsFees({ contract, port, ...(gifted ? { feeBps: giftsFeeBps(giftSplit), split: giftSplit } : {}) });
+  // THE DOOR'S RATE (kanban #4255, audit #4138): POST /entry sizes this gate with the game's own rate (entryFeeBpsForRound), this one used the
+  // default node rate - a market whose terms name a 0 % fee took every entry with no fee lock at the door, and here every stake lock then
+  // waited for a fee lock of 0 msat that can never be handed: no stake of that market was ever counted. Both now read one rate.
+  const gate = await roundMintsFees({ contract, port, ...(gifted ? { feeBps: giftsFeeBps(giftSplit), split: giftSplit } : gateManifest ? { feeBps: entryFeeBpsForRound(contract, gateManifest) } : {}) });
   timing.gateMs = Date.now() - t;
 
   // ONE LOCK IS ONE ENTRY, AGAIN AT THE WRITE (kanban #1214, audit 3 #1210 CONC-1): the check above was read before the federation was
