@@ -2,12 +2,13 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3265 (the owner 2026-11-21: play at once from the game URL with an empty new wallet): a run opens before its entry is paid; it is scored and
 // placed only when the 100-sat invoice settles before the run's deadline.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { world, openRound, keypair, logOf, MIN } from './server-helpers.mjs';
 
 test('#3265 POST /attempt opens the run at once: level, provisional token, invoice; check says pending-entry', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' }); const r = await openRound(w); const p = keypair();
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } }); const r = await openRound(w); const p = keypair();
   const s = await w.opr.startAttempt(p.pk, { round: r.id });
   assert.equal(s.state, 'pending-entry'); assert.match(s.token, /^[0-9a-f]{64}$/); assert.match(s.invoice, /^lntb/);
   assert.equal(s.level.candles.length, 48); assert.equal(s.deadlineMs - s.startedMs, 10 * MIN);
@@ -19,7 +20,7 @@ test('#3265 POST /attempt opens the run at once: level, provisional token, invoi
 });
 
 test('#3265 an unpaid run is never on the board and not in the pot; at its deadline it is "entry not paid"', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' }); const r = await openRound(w); const p = keypair();
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } }); const r = await openRound(w); const p = keypair();
   const s = await w.opr.startAttempt(p.pk, { round: r.id });
   w.clock.add(20000);   // #3603: sent inside the entry's 30 s, still unpaid
   const sub = await w.opr.submitChecked(p.pk, { attempt: s.attempt, token: s.token, log: logOf(9) });
@@ -40,7 +41,7 @@ test('#3265 an unpaid run is never on the board and not in the pot; at its deadl
 // #3603: a payment AFTER the submit no longer scores a run (server-pay-first-3603.test.js); one settled before the submit that lnd showed only
 // after it still does
 test('#3265 a run whose entry settled before its submit, seen only after it, is scored and placed - on the tick, or on the next check', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' }); const r = await openRound(w);
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } }); const r = await openRound(w);
   const p = keypair(), q = keypair();
   const a = await w.opr.startAttempt(p.pk, { round: r.id });
   const b = await w.opr.startAttempt(q.pk, { round: r.id });
@@ -58,7 +59,7 @@ test('#3265 a run whose entry settled before its submit, seen only after it, is 
 });
 
 test('#3265 a run paid before the submit is scored at once; the submit reads lnd first', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' }); const r = await openRound(w); const p = keypair();
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } }); const r = await openRound(w); const p = keypair();
   const a = await w.opr.startAttempt(p.pk, { round: r.id });
   w.lnd.pay(a.invoice);   // paid in the background, no check or tick since
   w.clock.add(60000);
@@ -68,7 +69,7 @@ test('#3265 a run paid before the submit is scored at once; the submit reads lnd
 });
 
 test('#3265 an entry settled after the deadline does not count (lnd settle time)', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' }); const r = await openRound(w); const p = keypair();
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } }); const r = await openRound(w); const p = keypair();
   const a = await w.opr.startAttempt(p.pk, { round: r.id });
   w.clock.add(60000);
   await w.opr.submitChecked(p.pk, { attempt: a.attempt, token: a.token, log: logOf(6) });
@@ -79,7 +80,7 @@ test('#3265 an entry settled after the deadline does not count (lnd settle time)
 });
 
 test('#3265 every opened run counts toward the 5 for the whole round, paid or not; pot = 100 x paid', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' }); const r = await openRound(w); const p = keypair();
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } }); const r = await openRound(w); const p = keypair();
   const runs = [];
   for (let i = 0; i < 5; i++) { const s = await w.opr.startAttempt(p.pk, { round: r.id }); assert.equal(s.ok, true); runs.push(s); }
   assert.equal((await w.opr.startAttempt(p.pk, { round: r.id })).why, 'all 5 attempts of this round are used');
@@ -95,7 +96,7 @@ test('#3265 every opened run counts toward the 5 for the whole round, paid or no
 });
 
 test('#3265 five runs never paid: no 6th run, nothing in the pot, nothing on the board', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' }); const r = await openRound(w); const p = keypair();
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } }); const r = await openRound(w); const p = keypair();
   for (let i = 0; i < 5; i++) { const s = await w.opr.startAttempt(p.pk, { round: r.id }); w.clock.add(60000); await w.opr.submitChecked(p.pk, { attempt: s.attempt, token: s.token, log: logOf(5 + i) }); }
   w.clock.add(60 * MIN); await w.opr.tick();
   assert.equal((await w.opr.startAttempt(p.pk, { round: r.id })).why, 'all 5 attempts of this round are used');
@@ -103,7 +104,7 @@ test('#3265 five runs never paid: no 6th run, nothing in the pot, nothing on the
 });
 
 test('#3265 every rejection rule holds for a pending-entry run', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' }); const r = await openRound(w); const p = keypair();
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } }); const r = await openRound(w); const p = keypair();
   const a = await w.opr.startAttempt(p.pk, { round: r.id });
   w.clock.add(1000);
   assert.match(w.opr.submit(p.pk, { attempt: a.attempt, token: a.token, log: logOf(12) }).why, /faster than/);
