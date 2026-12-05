@@ -29,6 +29,9 @@ export function compiledSwitches(root = ROOT) {
 // THE HISTORY at the 2.0 line when the rule was made (worktree-health-199, 2026-11-28). Nothing is added here: a new rule is a protocol
 // version or a ballot. The one exception, ruled: price-front-cutover.js PRICE_FRONT_CHECK_HEIGHT, release 2026.1.9.31's cut-over for the
 // rounds of 27..39, carried on 2.0 byte for byte as on 1.9 (spec ruling #4066 comment 12493: "the last compiled height of its kind").
+// RULED #4454 (comment 13606), the same kind: dkg-attempts.js MARKET_KEY_WINDOW_FROM_MS (#4427) and CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS (#4095,
+// ruling #4440) are the 1.9 line's cut-overs, read only for rounds below 40 - a round of 40+ runs the new rules with no date read (held below).
+// Should 1.9 move either date, 2.0 moves with it in the same turn.
 const HISTORY = Object.freeze(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compiled-switches-3929.json'), 'utf8')));
 
 test('#3929 no new or changed compiled activation height or date: new rules are protocol versions or ballots', () => {
@@ -46,4 +49,28 @@ test('#3929 the guard sees a new height (a planted constant is caught)', async (
   mkdirSync(join(dir, 'arena-protocol/src'), { recursive: true });
   writeFileSync(join(dir, 'arena-protocol/src/x.js'), 'export const NEW_RULE_HEIGHT = Object.freeze({ testnet4: 170000 }); // a switch\n');
   assert.deepEqual(compiledSwitches(dir), { 'arena-protocol/src/x.js:NEW_RULE_HEIGHT': 'Object.freeze({ testnet4: 170000 })' });
+});
+
+test('#4454 the two carried 1.9 dates are read only below protocol 40: a 40 round runs the new rules before them', async () => {
+  const d = await import('../../arena-node/src/dkg-attempts.js');
+  assert.equal(d.MARKET_KEY_WINDOW_FROM_MS, Date.UTC(2026, 11, 7, 12, 0, 0));
+  assert.equal(d.CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS, Date.UTC(2026, 11, 14, 12, 0, 0));
+  const before = d.CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS - 86_400_000, after = d.CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS + 86_400_000;
+  const clockFromMs = d.CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS;
+  // the attempt clock (#4095): a 40 (and 41) round before the date runs it; a 39 round before it does not, after it does
+  for (const v of [40, 41]) {
+    assert.equal(d.attemptClockRules(before, clockFromMs, v), true, `version ${v} before the date`);
+    assert.ok('windowsEndByMs' in d.attemptTimingOf({ seatingCloseMs: before - 600_000, entryCloseMs: before, begunAtMs: before - 590_000, protocolVersion: v, clockFromMs }));
+  }
+  assert.equal(d.attemptClockRules(before, clockFromMs, 39), false, 'version 39 before the date: the old rule, as a 1.9 seat');
+  assert.equal(d.attemptClockRules(after, clockFromMs, 39), true, 'version 39 after the date: the new rule, as a 1.9 seat');
+  assert.ok(!('windowsEndByMs' in d.attemptTimingOf({ seatingCloseMs: before - 600_000, entryCloseMs: before, begunAtMs: before - 590_000, protocolVersion: 39, clockFromMs })));
+  // a key formed in an allowed attempt but kept locally past the cut-off: VOID by the old rule (39 before the date), live at 40
+  const cut = before - 30_000;
+  assert.equal(d.claimKeyFormedLate({ entryCloseMs: before, formedAtMs: cut + 5_000, formedWindowEndMs: cut - 1_000, clockFromMs, protocolVersion: 39 }), true);
+  assert.equal(d.claimKeyFormedLate({ entryCloseMs: before, formedAtMs: cut + 5_000, formedWindowEndMs: cut - 1_000, clockFromMs, protocolVersion: 40 }), false);
+  // the market key window (#4427): the date is not read at 40
+  assert.equal(d.runsTwoZeroClock(40), true); assert.equal(d.runsTwoZeroClock(39), false); assert.equal(d.runsTwoZeroClock(null), false);
+  const server = readFileSync(join(ROOT, 'arena-node/src/server.js'), 'utf8');
+  assert.match(server, /if \(w && !runsTwoZeroClock\(contract\.protocolVersion\) && !\(Number\(w\.startMs\) >= marketKeyWindowFromMs\(\)\)\) w = null;/, 'server.js reads the market key date only below 40');
 });

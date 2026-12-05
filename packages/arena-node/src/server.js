@@ -348,7 +348,7 @@ import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protoco
 import { stallsOut } from '../../arena-protocol/src/stall.js';
 import { censusRootOf } from '../../arena-protocol/src/census.js';
 import { decodeSeatingCertificate, encodeSeatingCertificate, signPresent, SEATING_ROLES, seatingCloseMs } from '../../arena-protocol/src/seating.js';
-import { attemptTimingOf, claimKeyFormedLate, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, marketKeyWindowFromMs } from './dkg-attempts.js';
+import { attemptTimingOf, claimKeyFormedLate, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, marketKeyWindowFromMs, runsTwoZeroClock } from './dkg-attempts.js';
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
 import { donationSetId, donationOutputsExpected, encodeDonationSet, vestedShares, vestedSetsNear } from '../../arena-protocol/src/donation.js';
@@ -5936,7 +5936,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!(c.stakeMsat > 0n) || Number(round.now()) >= Number(c.entryCloseMs)) return false;
     // kanban #4095 (ruling #4440 3): from the activation, by the attempt the key formed in - live when its window ended by the cut-off, at
     // every seat alike, never by when this seat kept its share
-    return claimKeyFormedLate({ entryCloseMs: Number(c.entryCloseMs), formedAtMs: dkg.formedAtMs(c.nodes), formedWindowEndMs: dkg.formedWindowEndMs(c.nodes) });
+    return claimKeyFormedLate({ entryCloseMs: Number(c.entryCloseMs), formedAtMs: dkg.formedAtMs(c.nodes), formedWindowEndMs: dkg.formedWindowEndMs(c.nodes), protocolVersion: c.protocolVersion });
   }
   function claimKeyOf(rid) {
     try {
@@ -6143,7 +6143,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       let w = null; try { w = marketWindowFor(contract) || null; } catch { w = null; }
       // kanban #4427: the window counts only from a day every seat names (MARKET_KEY_WINDOW_FROM_MS) - a committee whose seats name two
       // seating closes 900 s apart never forms its key (live 2026-12-05, the #4411 roll)
-      if (w && !(Number(w.startMs) >= marketKeyWindowFromMs())) w = null;
+      // RULED #4454: a round of protocol 40+ always counts the window - the date is read only below 40 (1.9-round history)
+      if (w && !runsTwoZeroClock(contract.protocolVersion) && !(Number(w.startMs) >= marketKeyWindowFromMs())) w = null;
       sc = Number(seatingCloseMs(contract, w));
     } catch { /* no seating close: the deadline counts from the first run */ }
     return attemptTimingOf({ seatingCloseMs: sc, entryCloseMs: Number(contract.entryCloseMs), begunAtMs, protocolVersion: contract.protocolVersion });
