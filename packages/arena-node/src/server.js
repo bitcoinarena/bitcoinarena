@@ -307,7 +307,7 @@ import { SIGNED_RERUN_BYTES, rerunResultId, decodeRerunResult, splitSignedRerun,
 import { decodeFinalSig, splitSignedFinalSig, finalSigFault, SIGNED_FINAL_SIG_BYTES } from '../../arena-protocol/src/final-sig.js';
 import { verifyStakeLock, verifyFeeLock, lockFieldsFromJson, roundMintsFees, federationTakesNoBaseFee } from './stake-lock-signer-node.js';
 import { refundKeyOf, lockFieldsToJson, lockMatchesEntry } from '../../arena-protocol/src/stake-lock.js';
-import { encodeClaimKeyAttestation, claimKeyAttestationId } from '../../arena-protocol/src/claim-key.js';
+import { encodeClaimKeyAttestation, claimKeyAttestationId, decodeClaimKeyAttestation, claimKeyIsAttested } from '../../arena-protocol/src/claim-key.js';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { createDonationBallots } from './donation-ballots.js';
 import { decodeDonationProposal, donationProposalId, donationApprovalDigest, encodeDonationProposal, encodeDonationApproval } from '../../arena-protocol/src/donation-vote.js';
@@ -317,7 +317,8 @@ import { slashOwing, entriesForSlash } from './slash-owing.js';
 import os from 'node:os';
 import { createNodeFactsBook, measureFacts, measureBandwidth, measureOrigin, signFacts, FACTS_EVERY_MS, PROBE_BYTES } from './node-facts.js';
 import { StakeSecrets, encodeShareAnswer, SEALED_ANSWER_BYTES } from './stake-secret.js';
-import { Dkg, runAgainIn, DEAL_SIG_HEADER } from './dkg.js';
+import { Dkg, runAgainIn, DEAL_SIG_HEADER, KEY_EPOCH_MOST } from './dkg.js';
+import { KEY_EPOCH_SHORT_MS as KEY_EPOCH_SHORT_DEFAULT_MS, KEY_EPOCH_HEADER, KEY_EPOCH_OPEN_HEADER, parseOpenEpoch, keyEpochToJoin, keyEpochTrigger } from './key-epochs.js';
 import { reserveEpochId, decodeContribution } from '../../arena-protocol/src/dkg.js';
 import { reservesEntryExpected, entryFeeBpsForRound, entryPaysReserves } from '../../arena-protocol/src/reserves.js';
 import { reserveFigures, verifyPeerReserveRow, RESERVES_LAST } from './reserve-book.js';
@@ -334,7 +335,7 @@ import { moveTargets } from './reserve-move.js';
 import { FUNDING_SCHEDULES, activeNodesBefore, activeInWeeks, capStands, encodeFundingProposal, fundingProposalId, encodeFundingSignal, fundingSignalId, encodeFundingComment, fundingCommentId } from '../../arena-protocol/src/funding.js';
 import { RESERVES_VERSION as ITEM_RESERVES_FROM } from '../../arena-protocol/src/constants.js';
 import { Forfeit, lockFateOf, LOCK_FATE } from './forfeit.js';
-import { LockSettlement, locksStake, SUBMITTING, decodeCarried, CARRIED_MOST } from './settlement.js';
+import { LockSettlement, locksStake, SUBMITTING, decodeCarried, CARRIED_MOST, roundLockKeyOf, roundKeyHeld } from './settlement.js';
 const CARRIED_BODY_MOST = 64 + CARRIED_MOST * 140 * 2;   // a commit ask's carried P (kanban #4323, ruling #4408): entry, P and player key hex per loser, bounded
 import { decodeCommitments, encodeCommitments, encodeShare, COMMITMENT_BYTES, MOST_COMMITMENTS } from './pool-wire.js';
 import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
@@ -556,7 +557,7 @@ const CORS = {
   // The headers a client actually reads answers out of. Without this a page
   // sees the body and none of the counts.
   'access-control-expose-headers':
-    'x-state, x-ticks, x-transcript-hash, x-checkpoints, x-receipts, '
+    'x-state, x-ticks, x-transcript-hash, x-checkpoints, x-receipts, x-claim-key-epoch, x-claim-key-epoch-open, '   // kanban #4450
     + 'x-marks, x-dropped, x-through-tick, x-equivocations, x-ticks-at, x-no-quorum, '
     + 'x-foreign-receipts, x-nostr-published, x-question, x-outcomes, x-resolve-at-ms, x-entry-close-in-ms',
 };
@@ -4052,7 +4053,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // A MEMBER LEFT OUT OF THE CLAIM KEY EARNS NO SETTLEMENT SHARE OF THE ROUND'S FEE (kanban #4051, ruling #4050 comment 12366): every seat
       // that holds the key holds the same Q, and only they sign the settlement; a key every member made leaves the list as it was
       let settlementNodes = settle.ok ? settle.committee.map((e) => e.pubkey) : contract.nodes;
-      const q = dkg.qualifiedFor(contract.nodes);
+      const lockPk = roundLockKeyOf(round, rid);   // kanban #4450: the Q of the key the round's locks name
+      const q = dkg.qualifiedFor(contract.nodes, lockPk ? { claimPk: lockPk } : {});
       if (q) { const out = new Set(q.leftOut.map(toHex)); settlementNodes = settlementNodes.filter((k) => !out.has(toHex(k))); }
       return { gameVerify: game.ok ? game.committee.map((e) => e.pubkey) : contract.nodes,
         settlement: settlementNodes, guardian, gateway, liquidity, ...(liquidityWeights ? { liquidityWeights } : {}), ...(guardianWeights ? { guardianWeights } : {}), ...(gatewayWeights ? { gatewayWeights } : {}),
@@ -4529,7 +4531,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   verifier.combinedElsewhere = async (rid) => {
     const row = round.get(rid);
     if (!row) return false;
-    const held = dkg.signerNodeFor(decodeRoundContract(new Uint8Array(row.contract)).nodes);
+    const held = roundKeyHeld(dkg, round, rid, decodeRoundContract(new Uint8Array(row.contract)).nodes);   // kanban #4450
     if (!held.ok) return false;
     const claimPk = held.pool.groupPublicKey;
     for (const peer of verifier.peersOf(rid)) {
@@ -4865,6 +4867,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const c = decodeRoundContract(new Uint8Array(row.contract));
         const e = dkg.epochFor(c.nodes);
         if (e.ok && toHex(e.epochId) === hex) { found = { rid: fromHex(next), anchor: tableAnchorOf(c) }; break; }
+        // kanban #4450: a later key epoch a fellow member opened - this node joins it by the clock the members name (keyEpochWatch)
+        if (e.ok) {
+          let later = null;
+          for (let k = e.keyEpoch + 1; k <= Math.min(KEY_EPOCH_MOST, e.keyEpoch + 4) && !later; k++) {
+            const x = dkg.epochFor(c.nodes, { keyEpoch: k });
+            if (x.ok && toHex(x.epochId) === hex) later = k;
+          }
+          if (later !== null) { keyEpochWatchSoon(); break; }
+        }
       }
     } catch { return; }                    // `writers` is set further down
     if (!found || !found.anchor) {
@@ -4929,7 +4940,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (claimKeyRuns.has(key)) return;
     // A ROUND POSTED AGAIN - a player's session opens it too - to a signer node that
     // already holds its key makes nothing: measured, the key was made twice.
-    if (dkg.signerNodeFor(signerNodes).ok) return;
+    // kanban #4450: the key of the committee's newest key epoch this node opened or joined
+    const ofEpoch = { keyEpoch: where.keyEpoch };
+    if (dkg.signerNodeFor(signerNodes, ofEpoch).ok) return;
     const peersOf = () => {
       const found = new Set();
       for (const role of ['settlement', 'game']) {
@@ -4950,9 +4963,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // the threshold of the round's settlement slots, not of how many nodes it names (kanban #675)
       try { said = await dkg.run(signerNodes, peersOf(), { needed: roundThreshold(contract.settlementSlots), ...claimKeyTiming(contract, begunAtMs) }); } catch (e) { said = { ok: false, why: e.message }; }
       tries++;
-      if (dkg.signerNodeFor(signerNodes).ok) {
+      if (dkg.signerNodeFor(signerNodes, ofEpoch).ok) {
         claimKeyRuns.delete(key);
-        console.log(`[claim-key] ${key.slice(0, 16)}: this signer node holds the round's key (${tries} run(s))`);
+        console.log(`[claim-key] ${key.slice(0, 16)}: this signer node holds the round's key (${tries} run(s)${ofEpoch.keyEpoch ? `, key epoch ${ofEpoch.keyEpoch}` : ''})`);
         return;
       }
       // kanban #4082: a run that is VOID (past its round's entry close - 30 s, nothing signed) stops now - it makes no attempt any more
@@ -4969,6 +4982,129 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     };
     attempt();
   }
+  /**
+   * A TABLE KEY NO LONGER ATTESTED BY THRESHOLD IS MADE AGAIN UNDER THE NEXT KEY EPOCH (kanban #4450, spec ruling #4450 comment 13470).
+   * Live (#4449, 2026-12-05 from 15:38Z): the paid RPS table's key was 5-of-5 and one holder (an outside node) answered 500 for good -
+   * every paid entry failed "claim key confirmed by only 4 of 5", and without that share the key could sign nothing.
+   * Every KEY_EPOCH_WATCH_MS this seat asks the members of each paid table it holds (a table a player waited at, wantedTables) for their
+   * GET /claim-key of the table's next round and counts the attestations of its current key as a page does (claimKeyIsAttested, its own
+   * included). Short of the threshold for KEY_EPOCH_SHORT_MS (30 min) on end, it opens the next key epoch - a new DKG by the attempt rules
+   * among the same seated members, its clock the next whole minute (D = it + 30 s) - and makes its key. Every seat names its newest open
+   * epoch beside its attestation (x-claim-key-epoch-open: epoch:clock) and the epoch of the key it attests (x-claim-key-epoch); a member
+   * that hears of a newer open epoch joins it at once, and takes an earlier clock for the same epoch while its own D has not come. A seat
+   * that holds a formed key of a newer epoch attests only it (claimKeyOf serves the newest formed); a lock made to an older key settles by
+   * that key (settlement and forfeit pick the share of the key the lock names) or goes back by expiry. Fewer than threshold live members:
+   * no new key forms, no key has threshold attestations, the page locks nothing and the table's paid rounds take no stake until its
+   * seating changes. A seat on older code knows no key epoch: it refuses the new epoch's deals and attempts and keeps attesting epoch 0.
+   */
+  const KEY_EPOCH_SHORT_MS = Number(process.env.ARENA_KEY_EPOCH_SHORT_MS || KEY_EPOCH_SHORT_DEFAULT_MS);
+  const KEY_EPOCH_WATCH_MS = Number(process.env.ARENA_KEY_EPOCH_WATCH_MS || 60000);
+  const keyEpochShort = new Map();          // committee base id hex -> { keyEpoch, since } while its current key is short of threshold
+  let keyEpochPass = null;
+  let keyEpochSoonTimer = null;
+  /** The epoch headers of this seat's GET /claim-key for a committee: the epoch of the key it attests, and its newest open epoch with its clock. */
+  function keyEpochHeaders(nodes) {
+    try {
+      const served = dkg.servedKeyEpochOf(nodes);
+      const open = dkg.keyEpochOf(nodes);
+      const clock = open > 0 ? dkg.keyEpochClockOf(nodes, open) : null;
+      return { [KEY_EPOCH_HEADER]: String(served), ...(open > 0 && clock !== null ? { [KEY_EPOCH_OPEN_HEADER]: `${open}:${clock}` } : {}) };
+    } catch { return {}; }
+  }
+  async function keyEpochWatchTable(rid, contract, { nowMs = Number(round.now()) } = {}) {
+    const nodes = contract.nodes;
+    const where = dkg.epochFor(nodes, { served: true });
+    if (!where.ok) return { ok: false, why: where.why };
+    const baseHex = toHex(where.baseId);
+    const picked = roster.committeeFor(rid, 'settlement');
+    if (!picked.ok) return { ok: false, why: picked.why };
+    const pairs = endpointKeysOf(picked.committee, round.pubkey, addressBook.endpointOf);
+    const ridHex = toHex(rid);
+    const answers = await Promise.allSettled(pairs.map(async ({ url, key }) => {
+      const r = await fetch(`${url}/claim-key?round=${ridHex}`, { signal: AbortSignal.timeout(5000) });
+      const open = parseOpenEpoch(r.headers.get(KEY_EPOCH_OPEN_HEADER));
+      if (!r.ok) { try { await r.body?.cancel(); } catch { /* dropped */ } return { key, open }; }
+      const bytes = new Uint8Array(await bytesUpTo(r, 1024));
+      const e = Number(r.headers.get(KEY_EPOCH_HEADER));
+      return { key, open, bytes, keyEpoch: Number.isInteger(e) && e >= 0 ? e : 0 };
+    }));
+    // JOIN: the newest epoch a member opened past this node's own, by the earliest clock named for it
+    const join = keyEpochToJoin(answers.map((a) => (a.status === 'fulfilled' ? a.value.open : null)),
+      { openNow: dkg.keyEpochOf(nodes), clockOf: (e) => dkg.keyEpochClockOf(nodes, e) });
+    if (join) {
+      const o = dkg.openKeyEpoch(nodes, join.keyEpoch, join.clockMs);
+      if (o.ok && o.fresh) console.log(`[claim-key] ${baseHex.slice(0, 16)}: a member opened key epoch ${join.keyEpoch} - joined (clock ${new Date(o.seatingCloseMs).toISOString()})`);
+    }
+    // COUNT: the attestations of this node's current key, as a page counts them
+    const held = dkg.signerNodeFor(nodes, { served: true });
+    if (!held.ok) { if (dkg.keyEpochOf(nodes) > 0) makeClaimKey(rid); return { ok: true, held: false }; }
+    const claimPk = held.pool.groupPublicKey;
+    const servedEpoch = dkg.servedKeyEpochOf(nodes);
+    const own = { roundId: new Uint8Array(rid), claimPk, signerNodePubkey: round.pubkey };
+    const signatures = [{ signerNodePubkey: round.pubkey, signature: schnorr.sign(claimKeyAttestationId(own), round.identity.secret) }];
+    for (const a of answers) {
+      if (a.status !== 'fulfilled' || !a.value.bytes || a.value.bytes.length !== 164) continue;
+      if (a.value.keyEpoch !== servedEpoch) continue;
+      try {
+        const at = decodeClaimKeyAttestation(a.value.bytes.subarray(0, 100));
+        if (toHex(at.roundId) !== ridHex || toHex(at.claimPk) !== toHex(claimPk)) continue;
+        signatures.push({ signerNodePubkey: at.signerNodePubkey, signature: a.value.bytes.subarray(100) });
+      } catch { /* not counted */ }
+    }
+    const said = claimKeyIsAttested({ roundId: new Uint8Array(rid), claimPk, signatures, signerNodes: round.signerNodes(rid),
+      settlementSlots: contract.settlementSlots, verify: (sg, m, k) => schnorr.verify(sg, m, k) });
+    const was = keyEpochShort.get(baseHex) || null;
+    const step = keyEpochTrigger({ short: was, servedEpoch, openEpoch: dkg.keyEpochOf(nodes), attested: said.ok, nowMs, shortMs: KEY_EPOCH_SHORT_MS });
+    if (step.short) keyEpochShort.set(baseHex, step.short); else keyEpochShort.delete(baseHex);
+    if (keyEpochShort.size > 4096) keyEpochShort.delete(keyEpochShort.keys().next().value);
+    // OPEN THE NEXT EPOCH: 30 minutes short, and no newer epoch already open here (one still forming is given its own time)
+    if (step.open) {
+      const o = dkg.openKeyEpoch(nodes, step.open.keyEpoch, step.open.clockMs);
+      if (o.ok) console.log(`[claim-key] ${baseHex.slice(0, 16)}: key epoch ${servedEpoch} attested by ${said.attested} of ${said.needed} needed since `
+        + `${new Date(was ? was.since : nowMs).toISOString()} - opened key epoch ${step.open.keyEpoch} (clock ${new Date(o.seatingCloseMs).toISOString()}, kanban #4450)`);
+    }
+    if (dkg.keyEpochOf(nodes) > servedEpoch) makeClaimKey(rid);
+    return { ok: true, attested: said.attested, needed: said.needed, short: step.short ? step.short.since : null };
+  }
+  async function keyEpochWatch() {
+    if (keyEpochPass || shuttingDown || claimKeyFor || !dkg.canDeal || !wantedTables.size) return;
+    keyEpochPass = (async () => {
+      let list = [];
+      try { list = writers; } catch { return; }    // `writers` is set further down
+      for (const w of list) {
+        if (shuttingDown) return;
+        try {
+          if (!tableWriters.has(w)) tableWriters.set(w, !!tableAnchorOf(seriesRound(w.template, 0)));
+          if (!tableWriters.get(w)) continue;
+          const next = w.soonest(round.now());
+          const row = next ? round.get(fromHex(next)) : null;
+          if (!row) continue;
+          const c = decodeRoundContract(new Uint8Array(row.contract));
+          const table = tableAnchorOf(c);
+          if (!table || !wantedTables.has(toHex(table.anchorId)) || !(c.stakeMsat > 0n)) continue;
+          if (!c.nodes.some((k) => toHex(k) === toHex(round.pubkey))) continue;
+          await keyEpochWatchTable(fromHex(next), c);
+        } catch (e) { console.error(`[claim-key] key epoch watch: ${e.message}`); }
+      }
+    })().finally(() => { keyEpochPass = null; });
+    return keyEpochPass;
+  }
+  function keyEpochWatchSoon() {
+    if (keyEpochSoonTimer) return;
+    keyEpochSoonTimer = setTimeout(() => { keyEpochSoonTimer = null; keyEpochWatch().catch(() => {}); }, 2000);
+    if (keyEpochSoonTimer.unref) keyEpochSoonTimer.unref();
+  }
+  /** A 409 of GET /claim-key with this seat's newest open key epoch beside it (kanban #4450): a member hears of it while it makes the key. */
+  function keyEpochOpenAnswer(res, rid, why) {
+    let h = {};
+    try { const hh = keyEpochHeaders(decodeRoundContract(new Uint8Array(round.get(rid).contract)).nodes); if (hh[KEY_EPOCH_OPEN_HEADER]) h = { [KEY_EPOCH_OPEN_HEADER]: hh[KEY_EPOCH_OPEN_HEADER] }; } catch { h = {}; }
+    res.arenaWhy = why;
+    res.writeHead(409, { 'content-type': 'text/plain', ...h, ...CORS });
+    return res.end(why + '\n');
+  }
+  const keyEpochTimer = setInterval(() => { keyEpochWatch().catch(() => {}); }, KEY_EPOCH_WATCH_MS);
+  if (keyEpochTimer.unref) keyEpochTimer.unref();
+
   /**
    * THE SEATS' FINAL SIGNATURES ON ONE RUN (§13A, WINDOW-10-SPEC): once this seat may sign - its window's close + 5 s
    * passed on its clock, the transcript posted, no valid objection received in time - it signs, and asks every peer for
@@ -14609,14 +14745,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             wantedTables.add(toHex(table.anchorId));
             if (fresh) console.log(`[claim-key] table ${toHex(table.anchorId).slice(0, 16)}: a player waits - its key is made now`);
             makeClaimKey(new Uint8Array(rid));
-            return text(res, 409, 'this signer node is making that table\'s claim key now: ask again in a few seconds');
+            return keyEpochOpenAnswer(res, rid, 'this signer node is making that table\'s claim key now: ask again in a few seconds');
           }
           // AND A ROUND WHOSE KEY RUN THIS NODE LOST (measured 2026-10-14 02:21Z): a seat restarted after the round
           // was seated never ran it again - seating, assignment and POST /round start it, none of them comes twice - and three
           // macOS signer nodes answered "no claim key yet" until the round was gone, 4 of the 5 attestations a page needs.
           // Asked for it, the node makes it (makeClaimKey runs once per committee and makes nothing it holds).
           makeClaimKey(new Uint8Array(rid));
-          return text(res, 409, 'this signer node holds no claim key for that round yet: it is making it now, ask again in a few seconds');
+          return keyEpochOpenAnswer(res, rid, 'this signer node holds no claim key for that round yet: it is making it now, ask again in a few seconds');
         }
         const a = { roundId: new Uint8Array(rid), claimPk, signerNodePubkey: round.pubkey };
         const body = encodeClaimKeyAttestation(a);
@@ -14624,7 +14760,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const out = new Uint8Array(body.length + sig.length);
         out.set(body, 0);
         out.set(sig, body.length);
-        res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
+        // kanban #4450: the key epoch of the key attested, and this seat's newest open epoch (a page and the members read them; a seat or page
+        // on older code reads the same 164 bytes as before)
+        res.writeHead(200, { 'content-type': 'application/octet-stream', ...(claimKeyFor ? {} : keyEpochHeaders(decodeRoundContract(new Uint8Array(round.get(rid).contract)).nodes)), ...CORS });
         return res.end(Buffer.from(out));
       }
 
@@ -16353,6 +16491,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         clearInterval(settleRecoverTimer); clearInterval(listingTimer); clearInterval(cancelHandOnTimer); clearInterval(transcriptPruneClock); clearInterval(unusedClock); clearInterval(donationBackfillClock); clearTimeout(donationBackfillTimer); clearInterval(donationBackfillClock); clearTimeout(donationBackfillTimer);
         if (attestedSweep) { clearInterval(attestedSweep); attestedSweep = null; }
         if (marketsTimer) clearInterval(marketsTimer);
+        clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer);
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
         clearInterval(priceTidy);
