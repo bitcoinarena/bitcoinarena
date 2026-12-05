@@ -252,6 +252,10 @@ const ownIdOfRow = (r) => (bareRefusedRow(r) ? refusedLockOwnId(new Uint8Array(r
 
 /** A transcript's batch list is a u16 (kanban #2805). */
 const MAX_TRANSCRIPT_BATCHES = 65535;
+// TICKLESS BATCHES BEFORE A RUN'S FIRST TICK (kanban #4177, audit #1489 q90 outsider-play-1): a transcript must begin with a ticked batch
+// (transcriptBelongsToEntry), so an honest run sends none; the seat took up to 65,535, and one POST /first-mark handing thousands held its thread
+// for seconds (each batch() reads the run's count and byte total: O(n^2)). A few are taken still; past these the chain is refused.
+export const MAX_LEADING_TICKLESS_BATCHES = 64;
 
 /** A run's stored batch bytes (kanban #3291): an honest 10,800-tick run is about 200 KB; peers and a resuming page read a
  *  transcript of at most 16 MiB (verify.js PEER_BODY_MAX_BYTES, client.js TRANSCRIPT_MAX_BYTES). */
@@ -1247,9 +1251,14 @@ export class Round {
     if (!batchBytes.length) return { ok: true, taken: 0 };
     let prev = GENESIS;
     const bodies = [];
+    let leading = 0, ticked = false;
     for (const raw of batchBytes) {
       let b;
       try { b = decodeInputBatch(raw); } catch (x) { return { ok: false, why: `a batch will not decode: ${x.message}` }; }
+      // kanban #4177: refused before any per-batch store work, not one batch() at a time
+      if (!ticked && !b.ticks.length && ++leading > MAX_LEADING_TICKLESS_BATCHES)
+        return { ok: false, why: `the batches handed on with the mark carry more than ${MAX_LEADING_TICKLESS_BATCHES} batches of no ticks before the run's first tick` };
+      if (b.ticks.length) ticked = true;
       if (!same(b.entryId, c.entryId) || !same(b.roundId, c.roundId)) return { ok: false, why: 'a batch handed on with the mark is not the mark\'s entry\'s' };
       if (!same(b.previousHash, prev)) return { ok: false, why: 'the batches handed on with the mark are not one chain from its start' };
       prev = batchId(b);
@@ -1423,6 +1432,9 @@ export class Round {
       if (!at.length && this.db.prepare('SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(b.roundId, b.entryId))
         throw new Error(`a batch of no ticks after the run's first ticks cannot be carried in its transcript: send it with the batch that reaches tick ${this.nextTick(b.roundId, b.entryId)}`);
       const held = this.db.prepare('SELECT COUNT(*) n FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId);
+      // a batch of no ticks comes only before the run's first ticks (above): every batch held is one then
+      if (!at.length && held && Number(held.n) >= MAX_LEADING_TICKLESS_BATCHES)
+        throw new Error(`a run takes at most ${MAX_LEADING_TICKLESS_BATCHES} batches of no ticks before its first tick`);
       if (held && Number(held.n) >= MAX_TRANSCRIPT_BATCHES)
         throw new Error(`a run's transcript carries at most ${MAX_TRANSCRIPT_BATCHES} batches`);
       // AND NO MORE BYTES THAN A PEER OR A RESUMING PAGE CAN READ (kanban #3291, audit play-a5-1-1, high): one signed batch could repeat one
