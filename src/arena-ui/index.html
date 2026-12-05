@@ -9288,7 +9288,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             // already holds it answers the #3276 409, which counts)
             const hostKey = (n) => { try { const u = new URL(String(n).trim()); if (u.hostname) return u.hostname.toLowerCase().replace(/\.+$/, ''); } catch { /* not a URL */ } return String(n).replace(/\/+$/, ''); };
             const hosts = new Set(x.nodes.map(hostKey)), took = new Set(seats.filter(cancelTaken).map((r) => hostKey(r.node)));
-            const ok = took.size >= Math.min(2, hosts.size) && took.size > 0;
+            // TWO ADDRESSES ON A ONE-HOST LIST (kanban #4157, audit #4138 q90-page-gossip-2; the rule #3829 uses for reveals): the live seats
+            // share one tunnel host and differ by path, so the bar above was 1 and one seat path's 200 against four 503s cancelled the order
+            const addrKey = (n) => String(n).trim().replace(/\/+$/, '').toLowerCase();
+            const addrs = new Set(x.nodes.map(addrKey)), tookAddrs = new Set(seats.filter(cancelTaken).map((r) => addrKey(r.node)));
+            const ok = took.size >= Math.min(2, hosts.size) && took.size > 0 && (hosts.size > 1 || tookAddrs.size >= Math.min(2, addrs.size));
             if (ok) { x.order.cancelled = true; rememberPick(x); }
             return { ok, seats };
           },
