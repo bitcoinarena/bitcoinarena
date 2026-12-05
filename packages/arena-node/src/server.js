@@ -5986,7 +5986,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (w && !(Number(w.startMs) >= marketKeyWindowFromMs())) w = null;
       sc = Number(seatingCloseMs(contract, w));
     } catch { /* no seating close: the deadline counts from the first run */ }
-    return attemptTimingOf({ seatingCloseMs: sc, entryCloseMs: Number(contract.entryCloseMs), begunAtMs });
+    return attemptTimingOf({ seatingCloseMs: sc, entryCloseMs: Number(contract.entryCloseMs), begunAtMs, protocolVersion: contract.protocolVersion });
   }
   function makeClaimKey(rid) {
     if (claimKeyFor || !dkg.canDeal) return;

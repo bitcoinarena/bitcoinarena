@@ -915,7 +915,8 @@ export class Dkg {
     // /dkg (#4088); while fewer than t members' deals are signed here no key can form without the unsigned ones, so taking them then costs
     // nothing, and with t signed the rule of #4358 A holds unchanged (an equivocating unsigned dealer is in no Q). Proposer and signer
     // decide it alike, each from the deals it holds; a seat on b1663bf2b refuses such a proposal (no key, as before), one before #4251 signs it
-    const unsignedCounts = decoded.filter((c) => members.has(toHex(c.from)) && !badDealers.has(toHex(c.from)) && signedHere(toHex(c.from))).length < t;
+    // ruling #4433 (comment 13120): only for rounds below version 40 - a version-40 round (run's opts.signedDealsOnly) never counts an unsigned deal
+    const unsignedCounts = tm.signedDealsOnly !== true && decoded.filter((c) => members.has(toHex(c.from)) && !badDealers.has(toHex(c.from)) && signedHere(toHex(c.from))).length < t;
     const inQ = (d) => signedHere(d) || unsignedCounts;
     const heldAtD = new Set(stored.map((r) => toHex(r.dealer)).filter((d) => !badDealers.has(d)
       && (d === meHex || (() => { const at = this.signedDealAt(epochIdBytes, d); return at !== null && at <= D; })())));
@@ -1288,11 +1289,13 @@ export class Dkg {
     const id = toHex(dealt.contribution.epochId);
     if (!this.started.has(id)) Dkg.keep(this.started, id, this.now(), 4096);   // the DKG deadline counts from here (kanban #4051)
     // kanban #4056: the round's seating close (D = it + 30 s) and void time (entry close - 30 s), when the caller names them
-    if (Number.isFinite(opts.seatingCloseMs) || Number.isFinite(opts.voidAtMs)) {
+    if (Number.isFinite(opts.seatingCloseMs) || Number.isFinite(opts.voidAtMs) || opts.signedDealsOnly === true) {
       const was = this.timing.get(id) || {};
       Dkg.keep(this.timing, id, {
         seatingCloseMs: Number.isFinite(was.seatingCloseMs) ? was.seatingCloseMs : opts.seatingCloseMs,
         voidAtMs: Number.isFinite(opts.voidAtMs) ? opts.voidAtMs : undefined,
+        // ruling #4433 (kanban #4427): once a round of version 40 runs this committee, its attempts count signed deals only
+        signedDealsOnly: was.signedDealsOnly === true || opts.signedDealsOnly === true,
       }, 4096);
     }
 
