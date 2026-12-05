@@ -4394,7 +4394,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const lockSetView = (rid, c) => (lockSetViewsAllSeen(c) ? round.entriesOf(rid).filter(({ entryId }) => !noMember(entryId)) : round.seatedEntriesOf(rid, c.stakeMsat, { played: true }))
     .filter(({ entryId }) => { const seen = round.stakeSeen(entryId); return !!seen && BigInt(Math.floor(Number(seen.seenMs))) < c.entryCloseMs; })
     .map(({ entryId }) => toHex(entryId)).slice(0, LOCK_SET_MAX_ENTRIES);
-  const lockSets = new LockSetBook({ round, peersOf: (rid) => verifier.peersOf(rid), roundOf: lockSetRound, viewOf: lockSetView, log: (l) => console.log(l) });
+  const lockSets = new LockSetBook({ round, peersOf: (rid) => verifier.peersOf(rid), roundOf: lockSetRound, viewOf: lockSetView, log: (l) => console.log(l), doorWaitMs: H2H_DOOR_TIME_KEPT_MS });   // kanban #4342
   verifier.lockSets = lockSets;
   verifier.lockSetRound = lockSetRound;
   // DRIVEN FROM THE CLOSE: every open round of protocol 28 between its close and the close + the window, each 100 ms (step is cheap when idle)
@@ -6269,6 +6269,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     for (const p of said) if (p && p.staked) { const k = toHex(p.entryId); stakedBy.set(k, (stakedBy.get(k) || 0) + 1); }
     return said.filter(Boolean).map((p) => ({ ...p, staked: p.staked && (stakedBy.get(toHex(p.entryId)) || 0) >= need }));
   };
+  // kanban #4342: a head-to-head door whose time lies before the round's close (its door time is kept until close + H2H_DOOR_TIME_KEPT_MS)
+  const doorBeforeClose = (rid, atMs, atUntilMs) => Number.isFinite(atUntilMs) && Number.isFinite(Number(atMs)) && Number(atMs) < atUntilMs - H2H_DOOR_TIME_KEPT_MS;
   // `atMs` (kanban #1805): the time the door (POST /lock, POST /fee-lock) checked the round's lock close, before any await; kept as the lock's
   // verified_ms. A repair from peers and a replayed order pass none: their rows carry the time they are written (or the vouched time, keepLockTimes).
   const takeStakeLock = async (eid, fields, timing = {}, atMs = undefined, { certified = false } = {}) => {
@@ -6276,6 +6278,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!stored) return { ok: false, status: 404, why: 'this node holds no such entry' };
     const atUntilMs = atMs === undefined ? undefined : doorTimeUntilOf(stored);   // kanban #1822
     const se = decodeEntryContract(stored);
+    // kanban #4342: a door time before the close holds this seat's lock-set view until the federation answers (bounded: close + H2H_DOOR_TIME_KEPT_MS
+    // in LockSetBook#ownView, so an answer that never comes holds it no longer)
+    const doorEnd = doorBeforeClose(se.roundId, atMs, atUntilMs) ? lockSets.doorBegin(se.roundId) : () => {};
     const claimPk = claimKeyOf(se.roundId);
     // THE ROUND'S DONATION SET, so the donation outputs in the same transaction are checked with the stake (2026-10-03)
     let donationRecipients = null;
@@ -6287,7 +6292,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try {
       const t = Date.now(); const port = (await portOfEntryBytes(stored)) || stakeLocks; timing.portMs = Date.now() - t;
       return await verifyStakeLock({ round, port, entryIdBytes: new Uint8Array(eid), fields, claimPk, donationRecipients, reserveKey, split, timing, namersAtPeers, atMs, atUntilMs, certified });
-    } catch (e) { return { ok: false, why: `the federation could not be asked: ${e.message}`, ...(e && e.ofFields ? { ofFields: true } : {}) }; }
+    } catch (e) { return { ok: false, why: `the federation could not be asked: ${e.message}`, ...(e && e.ofFields ? { ofFields: true } : {}) }; } finally { doorEnd(); }
   };
   // PAST THE LOCKLESS CAP, AN ENTRY WAITS FOR ITS STAKE LOCK INSTEAD OF BEING REFUSED (kanban #2174, a44 refute of #1745): the cap counted every
   // lockless entry of a paying head-to-head round, whoever posted it, so a stranger's 6 free entries refused every honest player for a minute, and
@@ -6395,8 +6400,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (!stored) return { ok: false, status: 404, why: 'this node holds no such entry' };
     const claimPk = claimKeyOf(decodeEntryContract(stored).roundId);
     const atUntilMs = atMs === undefined ? undefined : doorTimeUntilOf(stored);   // kanban #1822
+    const doorEnd = doorBeforeClose(decodeEntryContract(stored).roundId, atMs, atUntilMs) ? lockSets.doorBegin(decodeEntryContract(stored).roundId) : () => {};   // kanban #4342
     try { return await verifyFeeLock({ round, port: (await portOfEntryBytes(stored)) || stakeLocks, entryIdBytes: new Uint8Array(eid), fields, claimPk, namersAtPeers, atMs, atUntilMs, certified }); }
-    catch (e) { return { ok: false, why: `the federation could not be asked: ${e.message}`, ...(e && e.ofFields ? { ofFields: true } : {}) }; }
+    catch (e) { return { ok: false, why: `the federation could not be asked: ${e.message}`, ...(e && e.ofFields ? { ofFields: true } : {}) }; } finally { doorEnd(); }
   };
   // WHEN THIS SEAT TOOK A LOCK, SIGNED (kanban #2483, refutes #2225 on the honest path): a seat that verified a head-to-head lock before the
   // entry close says so under its own key at GET /order-locks - the entry, the lock kind, the lock's fields and the round-clock time it was
