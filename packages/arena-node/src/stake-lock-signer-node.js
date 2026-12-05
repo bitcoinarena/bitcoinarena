@@ -112,9 +112,26 @@ export function outputClaimedByAnother(round, taken, entryIdBytes, outpoint) {
   if (!taken || Buffer.from(taken.entryId).equals(Buffer.from(entryIdBytes))) return false;
   let other = null;
   try { const bytes = round.entry ? round.entry(taken.entryId) : null; other = bytes ? decodeEntryContract(bytes) : null; } catch { other = null; }
-  if (!other) return false;
+  if (!other) return keptGiftOrPurchase(round, taken.entryId);
+
   const same = (o) => o && Buffer.from(o.txid).equals(Buffer.from(outpoint.txid)) && BigInt(o.outIdx) === BigInt(outpoint.outIdx);
   return (other.donationOutpoints || []).some(same) || same(other.stakeLockOutpoint) || same(other.feeLockOutpoint);
+}
+
+/**
+ * A ROW A KEPT GIFT OR A KEPT ITEM PURCHASE OWNS (kanban #4232, audit #4138; the reverse order of #2809): their rows are indexed under the
+ * gift's or the purchase's id, which is no entry, so the outputs read as free and an entry's donation was taken over one payment already
+ * credited as a gift (or an item's developer share). Such a row is a claim when this seat keeps that gift or purchase itself; a row a peer
+ * listed (#2662/#3844) still names nothing kept here and blocks nothing.
+ */
+function keptGiftOrPurchase(round, ownerId) {
+  const db = round && round.db;
+  if (!db || !ownerId) return false;
+  const id = Buffer.from(ownerId).toString('hex');
+  for (const table of ['donation_gifts', 'item_purchases']) {
+    try { if (db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`).get(id)) return true; } catch { /* the table is not made yet: nothing kept */ }
+  }
+  return false;
 }
 
 /**
