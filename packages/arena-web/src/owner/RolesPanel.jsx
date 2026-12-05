@@ -92,7 +92,9 @@ export class RolesPanel extends React.Component {
     // WHAT THE GATEWAY WAITS FOR (2026-10-26, the owner on "Waiting - The routing fees of its federation": "What is it waiting for??" -
     // "Clarify what it is waiting for"): the founding with its count, then the peg-in with its confirmations (GET /setup-status)
     const setup = gatewayRuns ? await get('/setup-status') : null;
-    this.setState({ loaded: true, unread: false, mine, pending, guardian, gateway, gatewayRuns, liquidity, setup, was, now: { ...(pendingSwitchesOf(pending) || was) } });
+    // THE SEAT'S RUNTIME (kanban #4221, ruling #4446 (a)): off the release's Node/V8 it signs no core answer - said here, not only at GET /roles
+    const runtime = pub.runtime && typeof pub.runtime === 'object' ? pub.runtime : null;
+    this.setState({ loaded: true, unread: false, runtime, mine, pending, guardian, gateway, gatewayRuns, liquidity, setup, was, now: { ...(pendingSwitchesOf(pending) || was) } });
   }
   /** What the switches start from: an update sent and not carried yet, else the census. */
   target() { return pendingSwitchesOf(this.state.pending) || this.state.was; }
@@ -138,7 +140,7 @@ export class RolesPanel extends React.Component {
     ].map(([k, icon, name, highlight, does, label, onOther, section]) => ({ k, icon, name, highlight, does, label, onOther, section, mine }));
   }
   render() {
-    const { loaded, unread, mine, was, now, step, plan, message, pending } = this.state;
+    const { loaded, unread, mine, was, now, step, plan, message, pending, runtime } = this.state;
     if (!loaded) return <p className="sub">reading this node's roles…</p>;
     if (unread) return <div><p className="warn">Couldn't load the roles. The node may be restarting.</p><Button primary onClick={this.retry}>Try again</Button></div>;
     const target = this.target();
@@ -173,6 +175,8 @@ export class RolesPanel extends React.Component {
         </SaveBar>
         {pendingKeys.length ? <p className="sub" id="roles-pending">Update sent ({String(pending.txid).slice(0, 12)}…): {pendingKeys.map((k) => `${this.tiles().find((t) => t.k === k).name} ${target[k] ? 'on' : 'off'}`).join(', ')}. The census shows it about 6 blocks after it is mined; until then your node keeps the roles marked here, and the switches wait.</p> : null}
         {mine ? null : <p className="sub">Your node isn't in the census yet. You can change roles once its bond counts.</p>}
+        {runtime && runtime.coreAnswers === 'not signed'
+          ? <p className="warn" id="roles-runtime">This node runs Node {String(runtime.node)}, not the release's {String(runtime.pinned && runtime.pinned.node || '')}. It signs no game results or replays until it runs the bundled Node. Reinstall or update the node.</p> : null}
       </div>
     );
   }
