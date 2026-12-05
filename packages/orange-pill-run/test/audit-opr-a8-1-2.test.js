@@ -3,6 +3,7 @@
 // and keys are free: a stranger who sends one signed GET /me from a fresh key before each unsigned GET /board moves the store state every time,
 // so every GET /board rebuilds the whole board (every scored run parsed, an X/first-run/move/bot-list read per row) on the one thread, as before #3354.
 // The safe behaviour: a stranger's own sign-ins (which change nothing on the board) do not make the public reads rebuild the board.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -13,7 +14,7 @@ import { stubSim, candles48, logOf, keypair, signIn } from './server-helpers.mjs
 test('a stranger\'s free sign-ins between unsigned public reads do not make every GET /board rebuild the board', async () => {
   let t = Date.parse('2026-11-23T00:01:00Z');
   const opr = createOpr({ now: () => t, sim: stubSim, fetchCandles: async (d) => candles48(d), checkLevel: async () => ({ ok: true, seed: 7, tries: 1, hash: 'h' }),
-    log: () => {}, cfg: { entrySats: 0, ipAttemptsShare: 1e9 } });
+    log: () => {}, cfg: { openAttemptsPerKey: 99, entrySats: 0, ipAttemptsShare: 1e9 } });
   await opr.tick(); await opr.tick(); await opr.tick();
   const r = opr.currentRound();
   const linkX = opr.db.prepare('INSERT INTO x_links (pubkey, user_id, username, linked_ms, checked_ms, follows) VALUES (?, ?, ?, ?, ?, 1)');
@@ -57,7 +58,7 @@ test('#3737 keeps #3354: a write the board reads (a board player\'s new name, se
   const t = Date.parse('2026-11-23T00:01:00Z');
   let clock = t;
   const opr = createOpr({ now: () => clock, sim: stubSim, fetchCandles: async (d) => candles48(d), checkLevel: async () => ({ ok: true, seed: 7, tries: 1, hash: 'h' }),
-    log: () => {}, cfg: { entrySats: 0 } });
+    log: () => {}, cfg: { openAttemptsPerKey: 99, entrySats: 0 } });
   await opr.tick(); await opr.tick(); await opr.tick();
   const r = opr.currentRound(), kp = keypair();
   const s = await opr.startAttempt(kp.pk, { round: r.id, ip: '192.0.2.9' }); assert.ok(s.ok, s.why);
