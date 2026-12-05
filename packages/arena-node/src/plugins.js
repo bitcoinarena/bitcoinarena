@@ -11,6 +11,7 @@
 // played only on a game this node hosts, on a core it installed for that game, under a config it installed, and only if
 // the round fits the manifest (run length, rank curve, min_score). Nothing here imports a game: `replay.js` drives the
 // adapter it is handed (start, eventsOf, step, stateHash, result, picture, runTicksFits).
+import { coreAnswersRefused } from './runtime-pin.js';   // kanban #4221
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { sharedWorldOf } from '../../arena-protocol/src/known-game.js';
 import { manifestStands, roundFitsManifest, isAttested, isHeadToHead, gameIdOf, payoutRuleForRound, encodeManifest } from '../../arena-protocol/src/manifest.js';
@@ -153,6 +154,7 @@ export function runTicksOf(core, config) {
   const memo = RUN_TICKS_FAILED.get(core) || RUN_TICKS_FAILED.set(core, new Map()).get(core);
   const k = configKey(config);
   if (k !== null && held(memo, k)) throw new Error(recall(memo, k));
+  { const why = coreAnswersRefused(); if (why) throw new Error(why); }   // kanban #4221: off the release's runtime no core answer
   try { return s.call('runTicks', { config }); }
   catch (e) { if (k !== null) remember(memo, k, String(e && e.message || e).slice(0, 400)); throw e; }
 }
@@ -207,6 +209,7 @@ export function runLengthFits(core, config, blockTicks) {
   }
   // kanban #2807: an ask that did not answer is remembered for that core and length - never asked again on the seat's thread
   const memo = FITS_FAILED.get(core) || FITS_FAILED.set(core, new Map()).get(core);
+  { const why = coreAnswersRefused(); if (why) return { ok: false, why }; }   // kanban #4221
   if (held(memo, blockTicks)) return recall(memo, blockTicks);
   let fits;
   try { fits = s.call('runTicksFits', { ticks: blockTicks }); }
@@ -222,6 +225,7 @@ export function runLengthFits(core, config, blockTicks) {
  * runLengthFits reads them, so its answer, asked right after (and by round.open), is the same one and costs no wait.
  */
 export async function runLengthFitsAsync(core, config, blockTicks) {
+  if (coreAnswersRefused()) return runLengthFits(core, config, blockTicks);   // kanban #4221: no core asked off the release's runtime
   let s = null;
   try { s = core ? sandboxFor(core) : null; } catch { s = null; }
   if (s && typeof s.callAsync === 'function' && Number.isInteger(blockTicks) && !Number.isInteger(core.fixedRunTicks)) {
