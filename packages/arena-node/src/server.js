@@ -27,7 +27,7 @@ import { tableAnchorOf, feeOfKnownGame } from '../../arena-protocol/src/known-ga
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 import { seriesWriter, writeGuarded } from './series-writer.js';
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_BOND_HEIGHT } from '../../arena-protocol/src/old-series.js';
-import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput } from '../../arena-protocol/src/series.js';
+import { SERIES_WRITE_AHEAD_MS, seriesRoundCheck, seriesId, seriesRound, ROUNDS_PER_SERIES, roundsPerSeries, isGridSeries, seriesLeadIsValid, findSeriesPublication, seriesPublicationOutput, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { parseSeriesLine, readSeriesLines, seriesLineOf } from './series-line.js';
 import { blockRandom, blockRandomReady } from '../../arena-protocol/src/block-random.js';
 import { servedNodes, mergeServedRounds, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX, undrawnRootTaken } from '../../arena-protocol/src/served-nodes.js';
@@ -4423,15 +4423,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A SERIES' PUBLICATION PROOF TAKEN (§5A.5): `first` the series' round 0 as this seat holds it, `txHex` the publication, `parentsHex` the
   // transactions its inputs spend. The tx must be the series' first confirmed publication on THIS seat's chain, its parents must prove its fee;
   // then the row and the proof are kept once. Every byte proves itself, so the door and a peer's pull take it alike. -> { ok, status, why }
-  const takeSeriesPublication = async (sid, first, txHex, parentsHex) => {
+  // `sigHex` (kanban #4284, ruling #4447): a series of version 40 or later counts only a publication its creator signed - the signature
+  // over (series id, txid) is checked and kept first, and the series' publication is the earliest confirmed one signed (seriesPublicationTake)
+  const takeSeriesPublication = async (sid, first, txHex, parentsHex, sigHex = null) => {
     if (!/^[0-9a-f]+$/i.test(String(txHex || '')) || !Array.isArray(parentsHex) || !parentsHex.every((h) => /^[0-9a-f]*$/i.test(String(h))))
       return { ok: false, status: 400, why: 'a series publication names its series id, the publication and its parents in hex' };
     if (typeof chainFor !== 'function') return { ok: false, status: 503, why: 'this seat reads no chain' };
-    let view; try { view = await chainFor({ contract: first, roundIdBytes: roundIdOf(first) }); } catch (e) { return { ok: false, status: 503, why: `this seat cannot read its chain: ${e.message}` }; }
-    const pub = findSeriesPublication(view, sid);
-    if (!pub) return { ok: false, status: 409, why: 'this seat\'s chain holds no confirmed publication of that series yet' };
     const tx = fromHex(String(txHex).toLowerCase());
     let txid; try { txid = parseTransaction(tx).txid; } catch (e) { return { ok: false, status: 422, why: `the publication does not parse: ${e.message}` }; }
+    if (seriesPublicationSigned(first)) {
+      const took = seriesPublicationSigTake(sid, first, tx, sigHex);
+      if (!took.ok) return { ok: false, status: took.status, why: took.why };
+    }
+    let view; try { view = await chainFor({ contract: first, roundIdBytes: roundIdOf(first) }); } catch (e) { return { ok: false, status: 503, why: `this seat cannot read its chain: ${e.message}` }; }
+    const pub = findSeriesPublication(view, sid, { signed: round.seriesPublicationRule(first) });
+    if (!pub) return { ok: false, status: 409, why: 'this seat\'s chain holds no confirmed publication of that series yet' };
     if (toHex(txid) !== toHex(pub.tx.txid)) return { ok: false, status: 409, why: 'that is not the series\' first confirmed publication' };
     // ONE PUBLICATION TRANSACTION, ONE SERIES (kanban #2853, #1489 r26-settle-1): a creator put several series publication outputs into ONE
     // transaction and posted it for each series - one fee paid to the miners, a fee-back for each series out of the nodes' fee. A transaction
@@ -4457,6 +4463,42 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // builds the settlement, and again when another seat asks it to sign other bytes (LockSettlement bookResync), checking each against its
   // own chain as the door does. A proof once taken is never dropped, so the seats converge on one line: paid wherever any seat holds one.
   // Each peer read capped at what the door takes; a pull not forced runs at most once in 30 s a round. -> whether a proof was taken here
+  // A VERSION-40 SERIES' PUBLICATION PROOF, ITS CREATOR'S SIGNATURE CHECKED AND KEPT (kanban #4284, ruling #4447): `first` the series'
+  // round 0, `tx` the publication's bytes (it must carry the series' payload), `sigHex` the creator's BIP-340 signature over
+  // seriesPublicationMessage(series id, txid). -> { ok } or { ok: false, status, why }
+  function seriesPublicationSigTake(sid, first, tx, sigHex) {
+    if (!(first.creatorPubkey instanceof Uint8Array)) return { ok: false, status: 422, why: 'a version-40 series names its creator: its publication is the one its creator signed' };
+    if (!/^[0-9a-f]{128}$/i.test(String(sigHex || ''))) return { ok: false, status: 422, why: 'a version-40 series\' publication carries its creator\'s signature over (series id, txid), 64 bytes hex' };
+    let parsed; try { parsed = parseTransaction(tx instanceof Uint8Array ? tx : fromHex(String(tx).toLowerCase())); } catch (e) { return { ok: false, status: 422, why: `the publication does not parse: ${e.message}` }; }
+    const want = toHex(seriesPublicationOutput(sid).script);
+    if (!parsed.outputs.some((o) => toHex(o.script) === want)) return { ok: false, status: 422, why: 'that transaction does not carry the series\' publication' };
+    const sig = fromHex(String(sigHex).toLowerCase());
+    let good = false; try { good = schnorr.verify(sig, seriesPublicationMessage(sid, parsed.txid), first.creatorPubkey); } catch { good = false; }
+    if (!good) return { ok: false, status: 403, why: 'that is not the series creator\'s signature over (series id, txid)' };
+    round.putSeriesPublicationSig(sid, toHex(parsed.txid), sig);
+    return { ok: true };
+  }
+  // ...AND PULLED FROM PEERS (GET /series-publication-sigs) by a node that missed them, at most once a minute a series, each checked as above
+  const sigsPulledAt = new Map();
+  async function pullSeriesPublicationSigs(sid, first) {
+    const key = toHex(sid), now = Date.now();
+    if (now - (sigsPulledAt.get(key) || 0) < 60000) return false;
+    sigsPulledAt.set(key, now);
+    if (sigsPulledAt.size > 4096) sigsPulledAt.delete(sigsPulledAt.keys().next().value);
+    let peers = []; try { peers = [...new Set(everySeat().map((p) => String(Array.isArray(p) ? p[1] : p).replace(/\/+$/, '')))].slice(0, 16); } catch { peers = []; }
+    let took = false;
+    for (const peer of peers) {
+      if (shuttingDown) break;
+      let body = null;
+      try { const r = await fetch(`${peer}/series-publication-sigs?series=${key}`, { signal: AbortSignal.timeout(5000) }); body = r.ok ? await jsonUpTo(r, 8192) : null; } catch { body = null; }
+      for (const x of (body && Array.isArray(body.sigs) ? body.sigs.slice(0, 16) : [])) {
+        if (!/^[0-9a-f]{64}$/i.test(String(x && x.txid)) || !/^[0-9a-f]{128}$/i.test(String(x && x.sig))) continue;
+        let good = false; try { good = schnorr.verify(fromHex(x.sig.toLowerCase()), seriesPublicationMessage(sid, fromHex(x.txid.toLowerCase())), first.creatorPubkey); } catch { good = false; }
+        if (good) { round.putSeriesPublicationSig(sid, x.txid.toLowerCase(), fromHex(x.sig.toLowerCase())); took = true; }
+      }
+    }
+    return took;
+  }
   const publicationPulledAt = new Map();
   const pullSeriesPublication = async (rid, { force = false } = {}) => {
     const row = round.get(rid);
@@ -4477,7 +4519,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         body = r.ok ? await jsonUpTo(r, BODY_MOST + 4096) : null;
       } catch { body = null; }
       if (!body || typeof body !== 'object') continue;
-      const took = await takeSeriesPublication(c.seriesId, c, body.tx, body.parents);
+      const took = await takeSeriesPublication(c.seriesId, c, body.tx, body.parents, body.sig || null);
       if (took.ok) { console.log(`[series] #2638 ${toHex(c.seriesId).slice(0, 16)}: its publication proof pulled from ${peer}`); return true; }
     }
     return false;
@@ -9404,7 +9446,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const first = seriesRound(t, 0);
     let view; try { view = await chainFor({ contract: first, roundIdBytes: roundIdOf(first) }); } catch (e) { return { ok: false, why: `this node cannot read its chain: ${e.message}` }; }
     if (!view) return { ok: false, why: 'this node is still reading its chain view for that series' };
-    return findSeriesPublicationIndexed(view, seriesId(t)) ? { ok: true } : { ok: false, why: `this node's chain holds no confirmed publication of that series yet (its view: blocks ${view.firstHeight}..${view.firstHeight + (view.blocks || []).length - 1})` };
+    // A VERSION-40 SERIES WHOSE SIGNED PROOF THIS NODE MISSED (kanban #4284): its peers' kept proofs pulled, each checked here, before it is judged
+    if (seriesPublicationSigned(first) && !findSeriesPublicationIndexed(view, seriesId(t), { signed: round.seriesPublicationRule(first) })) await pullSeriesPublicationSigs(seriesId(t), first);
+    return findSeriesPublicationIndexed(view, seriesId(t), { signed: round.seriesPublicationRule(first) }) ? { ok: true } : { ok: false, why: `this node's chain holds no confirmed publication of that series yet (its view: blocks ${view.firstHeight}..${view.firstHeight + (view.blocks || []).length - 1})` };
   };
   // DROP ONE (kanban #786): no longer written, held, listed or checked, and kept so across a restart (the grid file still names it)
   const offChainFile = gridSeriesFile ? `${gridSeriesFile}.off-chain` : null;
@@ -9488,8 +9532,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // 2 s, ~22 % of the main thread while its chain views were still being read): roster.js finds the same lowest block, each block's
       // commitments read once and kept beside it, as isBackupRound does - the same publication, the first in that block
       const sidBytes = seriesId(t);
-      const at = view && !view.pending ? findSeriesPublicationIndexed(view, sidBytes) : null;
-      const pub = at ? findSeriesPublication({ firstHeight: at.height, blocks: [view.blocks[at.height - view.firstHeight]] }, sidBytes) : null;
+      // kanban #4284 (ruling #4447): a version-40 grid's role is read from the publication its creator signed, not a stranger's earlier copy
+      const signed = round.seriesPublicationRule(first);
+      const at = view && !view.pending ? findSeriesPublicationIndexed(view, sidBytes, { signed }) : null;
+      const pub = at ? findSeriesPublication({ firstHeight: at.height, blocks: [view.blocks[at.height - view.firstHeight]] }, sidBytes, { signed }) : null;
       if (pub) {
         const marks = dayMarkersOf(pub.tx);
         const role = marks.some((m) => m.kind === 'B') ? 'backup' : marks.some((m) => EMERGENCY_TAGS.has(m.tag)) ? 'emergency' : 'primary';
@@ -10214,7 +10260,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const announced = new Map();
   try { for (const r of round.db.prepare('SELECT series, body, last_close_ms FROM expected_grids WHERE last_close_ms > ?').all(Date.now())) announced.set(r.series, JSON.parse(r.body)); } catch { /* none kept */ }
   const EXPECTED_AHEAD_MS = 96 * 3600000;   // kanban #1378: measured 2026-11-09 on live seats, honest grids close at most 42 h ahead
-  async function announceGrid(line, txHex) {
+  async function announceGrid(line, txHex, sigHex = null) {
     let t; try { t = parseSeriesLine(String(line)); } catch (e) { return { ok: false, code: 400, why: `that is not a series line: ${e.message}` }; }
     if (!isGridSeries(t)) return { ok: false, code: 400, why: 'only a grid series is announced here' };
     const lead = seriesLeadIsValid(t); if (!lead.ok) return { ok: false, code: 409, why: lead.why };
@@ -10224,6 +10270,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let tx; try { tx = parseTransaction(fromHex(String(txHex || '').toLowerCase())); } catch (e) { return { ok: false, code: 400, why: `that is not a transaction: ${e.message}` }; }
     const want = toHex(seriesPublicationOutput(sid).script);
     if (!tx.outputs.some((o) => toHex(o.script) === want)) return { ok: false, code: 422, why: `that transaction does not publish series ${id.slice(0, 16)}` };
+    // A VERSION-40 GRID IS ANNOUNCED WITH ITS CREATOR'S SIGNATURE OVER (series id, txid) (kanban #4284, ruling #4447): checked and kept - the
+    // only kind of transaction that can be its publication - and served with the publication at GET /expected
+    if (seriesPublicationSigned(t)) {
+      const took = seriesPublicationSigTake(sid, t, fromHex(String(txHex).toLowerCase()), sigHex);
+      if (!took.ok) return { ok: false, code: took.status, why: `series ${id.slice(0, 16)}: ${took.why}` };
+    }
     const period = BigInt(t.seriesPeriodMs), count = Number(t.seriesCount);
     const lastClose = Number(t.entryCloseMs + BigInt(count - 1) * period);
     if (lastClose < Date.now()) return { ok: false, code: 410, why: 'that grid\'s last round has closed' };
@@ -10238,7 +10290,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       committeeTimeMs: Number(t.committeeTimeMs), federation: t.federationId ? toHex(t.federationId) : '',
       // ITS CREATOR, whose signature over the series id was checked above: who a day marker of its publication is from (kanban #1168)
       creator: t.creatorPubkey instanceof Uint8Array ? toHex(t.creatorPubkey) : null,
-      publication: { txid: toHex(Uint8Array.from(tx.txid).reverse()), height: null }, announcedAtMs: Date.now(),
+      publication: { txid: toHex(Uint8Array.from(tx.txid).reverse()), height: null, ...(seriesPublicationSigned(t) ? { sig: String(sigHex).toLowerCase() } : {}) }, announcedAtMs: Date.now(),
       // THE COINS IT SPENDS: a later announcement of this grid that spends one of them is a fee raise of it (kanban #3740)
       inputs: tx.inputs.map((i) => `${toHex(Uint8Array.from(i.previousTxid).reverse())}:${i.previousVout}`),
       // ITS SIGNED LINE (kanban #4035): served at GET /series-template, so a node that was down when the grid was announced reads who posted
@@ -11013,9 +11065,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // view): asked again after SERIES_MISS_MS
   const seriesMiss = new Map();                   // series id hex -> when it was last looked for in vain
   const SERIES_MISS_MS = 60000;
-  const seriesPublicationIn = (view, sidBytes) => {
-    const at = findSeriesPublicationIndexed(view, sidBytes);
-    return at ? findSeriesPublication({ firstHeight: at.height, blocks: [view.blocks[at.height - view.firstHeight]] }, sidBytes) : null;
+  // `c` the round's contract: a version-40 series' publication is the one its creator signed (kanban #4284, ruling #4447)
+  const seriesPublicationIn = (view, sidBytes, c = null) => {
+    const signed = c ? round.seriesPublicationRule(c) : null;
+    const at = findSeriesPublicationIndexed(view, sidBytes, { signed });
+    return at ? findSeriesPublication({ firstHeight: at.height, blocks: [view.blocks[at.height - view.firstHeight]] }, sidBytes, { signed }) : null;
   };
   const isBackupRound = (rid, c) => {
     if (!(c.seriesId instanceof Uint8Array) || c.stakeMsat === 0n) return false;
@@ -11028,7 +11082,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // main thread - a series whose publication is not on the view yet, the next day's grids, parsed and hashed every transaction of the
     // whole view again each minute): roster.js finds the same lowest block from each block's commitments kept beside it; only that
     // block's transactions are read for the publication itself - the first that carries it, as series.js findSeriesPublication answers
-    const pub = seriesPublicationIn(view, c.seriesId);
+    const pub = seriesPublicationIn(view, c.seriesId, c);
     if (!pub) { if (seriesMiss.size > 20000) seriesMiss.clear(); seriesMiss.set(sid, Date.now()); return null; }
     const b = isBackupPublication(pub.tx);
     seriesRole.set(sid, b);
@@ -12054,8 +12108,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // A GRID ANNOUNCED (kanban #560): { line, tx } - its signed series line and its publication transaction, hex. Anyone may post it: the
       // line must be a grid its creator signed, and the transaction must carry that series' publication output; kept until its last close
       if (req.method === 'POST' && url.pathname === '/expected') {
-        let j; try { j = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'an announcement is JSON { line, tx }'); }
-        const got = await announceGrid(j.line, j.tx);
+        let j; try { j = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'an announcement is JSON { line, tx, sig? }'); }
+        const got = await announceGrid(j.line, j.tx, j.sig || null);
         return claimJson(got.ok ? 200 : got.code, got);
       }
       if (req.method === 'GET' && url.pathname === '/expected') {
@@ -12063,7 +12117,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         for (const e of expectedEntries()) {
           if (!e || !e.game || !Number.isFinite(Number(e.lastCloseMs)) || Number(e.lastCloseMs) < now) continue;
           out.push({ game: String(e.game), gameId: String(e.gameId || ''), firstWindowMs: String(e.firstWindowMs), firstCloseMs: String(e.firstCloseMs), lastCloseMs: String(e.lastCloseMs),
-            slots: Number(e.slots) || 0, committeeTimeMs: String(e.committeeTimeMs), publication: e.publication ? { txid: String(e.publication.txid || ''), height: e.publication.height ?? null } : null,
+            slots: Number(e.slots) || 0, committeeTimeMs: String(e.committeeTimeMs), publication: e.publication ? { txid: String(e.publication.txid || ''), height: e.publication.height ?? null, ...(e.publication.sig ? { sig: String(e.publication.sig) } : {}) } : null,
             federation: String(e.federation || ''), series: e.series ? String(e.series) : null, creator: e.creator ? String(e.creator) : null });
         }
         let tip = null; try { tip = typeof chainTip === 'function' ? Number(await chainTip()) : null; } catch { tip = null; }
@@ -17067,13 +17121,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // publication on this seat's chain (findSeriesPublication), and its parents must prove its fee (publisher-payout.js). Anyone
       // may post it - every byte proves itself; kept once.
       if (req.method === 'POST' && url.pathname === '/series-publication') {
-        let j; try { j = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a series publication is JSON { series, tx, parents }'); }
+        let j; try { j = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a series publication is JSON { series, tx, parents, sig? }'); }
         if (!/^[0-9a-f]{64}$/i.test(String(j.series || '')) || !/^[0-9a-f]+$/i.test(String(j.tx || '')) || !Array.isArray(j.parents))
           return text(res, 400, 'a series publication names its series id, the publication and its parents in hex');
         const sid = fromHex(String(j.series).toLowerCase());
         const t = series.find((x) => toHex(seriesId(x)) === toHex(sid));
         if (!t) return text(res, 404, 'this seat holds no such series');
-        const took = await takeSeriesPublication(sid, seriesRound(t, 0), j.tx, j.parents);
+        const took = await takeSeriesPublication(sid, seriesRound(t, 0), j.tx, j.parents, j.sig || null);
         if (!took.ok) return text(res, took.status, took.why);
         const kept = round.seriesPublication(sid);
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
@@ -17089,7 +17143,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const proof = round.seriesPublicationProof(fromHex(q.toLowerCase()));
         if (!proof) return text(res, 404, 'this seat keeps no proven publication of that series');
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
-        return res.end(JSON.stringify({ series: q.toLowerCase(), tx: proof.tx, parents: proof.parents }));
+        // a version-40 series' proof carries its creator's signature too (kanban #4284): what the pulling seat checks before it takes the txid
+        let sig = null; try { const sidB = fromHex(q.toLowerCase()); sig = round.seriesPublicationSigOf(sidB, toHex(parseTransaction(fromHex(proof.tx)).txid)); } catch { sig = null; }
+        return res.end(JSON.stringify({ series: q.toLowerCase(), tx: proof.tx, parents: proof.parents, ...(sig ? { sig: toHex(sig) } : {}) }));
+      }
+
+      // A VERSION-40 SERIES' SIGNED PUBLICATION PROOFS THIS SEAT KEEPS (kanban #4284, ruling #4447): [{ txid, sig }] hex, the txid in the
+      // order the transaction hashes to - what a seat that missed the announcement pulls (publishedHere) and checks against the creator's key
+      if (req.method === 'GET' && url.pathname === '/series-publication-sigs') {
+        const q = String(url.searchParams.get('series') || '');
+        if (!/^[0-9a-f]{64}$/i.test(q)) return text(res, 400, 'signed publication proofs are asked for by series id');
+        res.writeHead(200, { 'content-type': 'application/json', ...CORS });
+        return res.end(JSON.stringify({ series: q.toLowerCase(), sigs: round.seriesPublicationSigs(fromHex(q.toLowerCase())).map((x) => ({ txid: x.txid, sig: toHex(x.sig) })) }));
       }
 
       // A ROUND'S CREATOR SIGNATURE (§6): what rides beside a contract that names its creator, hex - 404 with none

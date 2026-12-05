@@ -87,3 +87,24 @@ test('wf1489 q92-1: below version 40 the first confirmed carrier stands (ruling 
   assert.equal(r.mine.status, 409, r.mine.text);
   assert.equal(r.paidBack, 0n);
 });
+
+// RULING #4447 point 3: ONE RULE FOR EVERY READ - the role read (isBackupRound, the grid's day markers) and the beacon proof (roster.js) find
+// the publication with the same `signed` rule the fee back uses: the stranger's earlier block is passed over, the creator's signed one found
+test('wf1489 q92-1: version 40 - the role and beacon reads find the creator\'s signed publication, not the stranger\'s earlier copy', async () => {
+  const { Round } = await import('../src/round.js');
+  const { findSeriesPublication: indexed } = await import('../src/roster.js');
+  const sid = b32(0x44), other = b32(0x45);
+  const out = (id) => [0, [...seriesPublicationOutput(id).script]];
+  const stranger = rawTx([[b32(9), 0]], [out(sid), out(other), [4800, P2WPKH]]);
+  const creator = rawTx([[b32(1), 0]], [out(sid), [12000, P2WPKH]]);
+  const view = { firstHeight: 100, blocks: [{ header: new Uint8Array(80), transactions: [stranger] }, { header: new Uint8Array(80), transactions: [creator] }] };
+  const round = new Round(openStore(':memory:'));
+  const c40 = { seriesId: sid, protocolVersion: 40, creatorPubkey: schnorr.getPublicKey(CREATOR) };
+  assert.equal(indexed(view, sid, { signed: round.seriesPublicationRule(c40) }), null, 'no signed proof kept: no publication');
+  const txid = parseTransaction(creator).txid;
+  round.putSeriesPublicationSig(sid, hex(txid), schnorr.sign(seriesPublicationMessage(sid, txid), CREATOR));
+  const got = indexed(view, sid, { signed: round.seriesPublicationRule(c40) });
+  assert.equal(got.height, 101);
+  assert.equal(hex(got.tx.txid), hex(txid));
+  assert.equal(indexed(view, sid, { signed: round.seriesPublicationRule({ seriesId: sid }) }).height, 100, 'below 40 the first carrier stands');
+});
