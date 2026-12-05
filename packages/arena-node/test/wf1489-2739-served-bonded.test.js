@@ -56,7 +56,7 @@ test('one seat\'s invented round of a made-up key does not make the seats\' serv
   // kanban #3147: the funding signal's merge also passes the drawn committees (drawn: drawnOfServed); bonded stays at both merges
   // kanban #2912: the purchase merge runs through mergedBy (its own census first, then its recent rounds' censuses for the record's root)
   assert.equal((src.match(/mergeServedRounds\(held\.filter\(Boolean\), \{ bonded: bondedNodeKeys\(\)(, drawn: drawnOfServed)? \}\)|mergedBy\(bondedNodeKeys\(\)\)/g) || []).length, 2, 'both seat merges pass the census node keys as bonded');
-  assert.match(src, /const mergedBy = \(bonded(, drawn = drawnOfServed)?\) => servedNodes\(\{ rounds: mergeServedRounds\(heldIn, \{ bonded(, drawn)? \}\)/, 'the purchase merge filters by a census (#2912)');
+  assert.match(src, /const mergedBy = \(bonded(, drawn = drawnOfServed)?\) => servedNodes\(\{ rounds: mergeServedRounds\((?:drawn \? heldDrawn : )?heldIn, \{ bonded(, drawn)? \}\)/, 'the purchase merge filters by a census (#2912)');
   const seat = servedNodes({ rounds: mergeServedRounds(held.filter(Boolean), { bonded: new Set(bondedKeys), drawn: () => DRAW }).rounds, fromMs, toMs, verify });
   console.log(`  page root ${page.served.root.slice(0, 16)} (${page.served.nodes.length} nodes), seat root ${seat.root.slice(0, 16)} (${seat.nodes.length} nodes: ${seat.nodes.map((n) => n.key.slice(0, 8)).join(' ')})`);
   assert.ok(!seat.nodes.some((n) => n.key === toHex(madeUpKey)), 'the seat counts a key no census bonds, named by one seat alone, as a served node');
