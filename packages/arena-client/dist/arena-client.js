@@ -40632,6 +40632,12 @@ const ZAPS_COLLECTED_KEY = 'arena.zaps.collected';
 const ZAPS_COLLECTING_KEY = 'arena.zaps.collecting';
 const ZAPS_CURSOR_KEY = 'arena.zaps.cursor';
 const ZAPS_ROWS_PER_SEAT = 200;
+// kanban #4316 (audit #4138 q93-outsider-client-1): a seat lists a key's rows oldest first and at most ZAPS_SEAT_LIST_MAX of them (round.js
+// donationsFor), and the page sends no read receipt, so 5,000 one-sat zaps from a stranger hid every later zap and payout from every seat's
+// answer for good. Per seat, a full answer moves a floor (arena.zaps.floor) up to its first row this tab has not settled - the newest row
+// when all are settled - and the next pass asks since=<floor>. The floor only moves up, only on a full answer, and only for that seat.
+const ZAPS_FLOOR_KEY = 'arena.zaps.floor';
+const ZAPS_SEAT_LIST_MAX = 5000;
 const ZAPS_REFUNDS_PER_PASS = 50;
 // kanban #2428: settled outpoints remembered (was 500) - one dropped is asked again, found spent, and noted again.
 const ZAPS_SEEN_KEPT = 4000;
@@ -40688,9 +40694,13 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
     byVersion.get(k).seats.add(si);
   };
   const seatList = (seats || []).map((s) => String(s).replace(/\/$/, ''));
+  let floors = {};   // kanban #4316
+  try { floors = JSON.parse((keep && keep.getItem(ZAPS_FLOOR_KEY)) || '{}') || {}; } catch { floors = {}; }
+  if (typeof floors !== 'object' || Array.isArray(floors)) floors = {};
+  const floorOf = (s) => { const f = Number(floors[s]); return Number.isSafeInteger(f) && f > 0 ? f : 0; };
   const rowsOf = await Promise.all(seatList.map(async (s) => {
     try {
-      const r = await fetcher(`${s}/donations?key=${pk}&since=0`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      const r = await fetcher(`${s}/donations?key=${pk}&since=${floorOf(s)}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (!r.ok) return [];
       const list = (await readJsonUpTo(r, DONATIONS_BYTES_MAX)).donations;
       return (Array.isArray(list) ? list : []).filter((d) => d && /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint))
@@ -40717,6 +40727,19 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
     const n = Math.min(ZAPS_ROWS_PER_SEAT, unsettled.length);
     for (let i = 0; i < n; i++) note(open, unsettled[(start + i) % unsettled.length], si);
   });
+  // kanban #4316: a full answer moves that seat's floor up to its first unsettled row (its newest row when all are settled)
+  const nextFloors = {};
+  rowsOf.forEach((rows, si) => {
+    const s = seatList[si], was = floorOf(s);
+    let f = was;
+    if (rows.length >= ZAPS_SEAT_LIST_MAX) {
+      const at = rows.findIndex((d) => !seen.has(d.outpoint)), pickRow = at < 0 ? rows[rows.length - 1] : rows[at];
+      const ms = Number(pickRow && pickRow.verifiedMs);
+      if (Number.isSafeInteger(ms) && ms > f) f = ms;
+    }
+    if (f > 0) nextFloors[s] = f;
+  });
+  try { if (keep) keep.setItem(ZAPS_FLOOR_KEY, JSON.stringify(nextFloors)); } catch { /* not kept: asked from the oldest row again */ }
   try { if (keep) keep.setItem(ZAPS_CURSOR_KEY, JSON.stringify(nextCursors)); } catch { /* not kept: the window starts at the oldest row again */ }
   const collected = [], spent = [], failed = [], waiting = [];
   const accepted = new Map(); // outpoint -> the version a refund accepted
