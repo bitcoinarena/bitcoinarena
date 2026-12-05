@@ -39,8 +39,10 @@ function seatsWith({ keep = 200 } = {}) {
   };
   return { fetch, posted };
 }
-const walletPaying = (fail = null) => ({
-  paySubmit: async (json) => { if (fail) throw new Error(fail); const outs = JSON.parse(json); return JSON.stringify({ txid: '9a'.repeat(32), outputs: outs.map((o, i) => ({ out_idx: i, amount_msat: o.msat, recipient_pk: o.pk })), payouts: outs }); },
+// kanban #4110: the lock client's tagged lookup - a paySubmit that threw before handing the payment on is "not submitted"
+const walletPaying = (fail = null, log = new Map()) => ({
+  paySubmit: async (json, tag) => { if (fail) throw new Error(fail); const outs = JSON.parse(json); const a = { txid: '9a'.repeat(32), outputs: outs.map((o, i) => ({ out_idx: i, amount_msat: o.msat, recipient_pk: o.pk })), payouts: outs }; if (tag) log.set(tag, a); return JSON.stringify(a); },
+  paySubmittedFor: async (tag) => JSON.stringify(log.has(tag) ? { state: 'submitted', submitted: log.get(tag), outcome: 'accepted' } : { state: 'not submitted' }),
   lockAccepted: async (s) => { const j = JSON.parse(s); return JSON.stringify({ donations: j.outputs.map((o) => ({ ...o, ids_match: true })) }); },
 });
 
