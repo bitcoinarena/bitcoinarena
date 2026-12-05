@@ -38,6 +38,7 @@ export const autoUpdateOn = (values) => !['0', 'off', 'no', 'false'].includes(St
 
 /** The room a release takes before it is moved to (kanban #1440): its archive (about 210 MB) and its unpacked tree (about 550 MB), rounded up. */
 export const RELEASE_ROOM_BYTES = 2 ** 30;
+export const SMALL_PIECE_BYTES = 2 ** 20;   // kanban #4194: SHA256SUMS, its signatures, a key set
 /** A RELEASE THIS NODE ROLLED BACK IS TRIED AGAIN ONCE A DAY, not every check (kanban #1369, audit 2 #1204 INSTALLER-DOORS-9). */
 export const ROLLED_BACK_RETRY_MS = 24 * 3600_000;
 const recorded = (home) => { try { return JSON.parse(readFileSync(join(home, 'auto-update.json'), 'utf8')); } catch { return null; } };
@@ -101,16 +102,25 @@ async function updateOnce({ home, latest, fetcher = fetch, platform = process.pl
   mkdirSync(dir, { recursive: true });
   const file = join(dir, name);
   // each piece read as it arrives, its bytes counted (`onBytes`) for the progress
-  const get = async (piece, onBytes = () => {}) => {
+  // NO PIECE PAST ITS BOUND (kanban #4194, audit #4138 q91-update-hosting-1): each piece was read whole before anything was checked, so the
+  // host answering for d.base made every updater buffer an endless body (1 GiB+) every 30 min; a piece stops at RELEASE_ROOM_BYTES, the
+  // signature files and key sets at SMALL_PIECE_BYTES, the reader cancelled
+  const get = async (piece, onBytes = () => {}, most = RELEASE_ROOM_BYTES) => {
     const at = performance.now();
     const r = await fetcher(new URL(piece, d.base).href, { signal: AbortSignal.timeout(300000), cache: 'no-store' });
     if (r.status !== 200) throw new Error(`${piece} answered ${r.status}`);
     let b;
     if (r.body && typeof r.body.getReader === 'function') {
       const reader = r.body.getReader(), chunks = [];
-      for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(Buffer.from(value)); onBytes(value.length); }
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read(); if (done) break;
+        got += value.length;
+        if (got > most) { try { await reader.cancel(); } catch { /* gone */ } throw new Error(`${piece} is longer than ${most} bytes`); }
+        chunks.push(Buffer.from(value)); onBytes(value.length);
+      }
       b = Buffer.concat(chunks);
-    } else { b = Buffer.from(await r.arrayBuffer()); onBytes(b.length); }
+    } else { b = Buffer.from(await r.arrayBuffer()); if (b.length > most) throw new Error(`${piece} is longer than ${most} bytes`); onBytes(b.length); }
     trace.verbose(`got ${new URL(piece, d.base).href}: ${b.length} bytes in ${trace.since(at)}`);
     return b;
   };
@@ -153,12 +163,12 @@ async function updateOnce({ home, latest, fetcher = fetch, platform = process.pl
   } else say(50, `Downloading ${v}`, 'downloaded before');
   say(50, 'Checking the signature');
   let sums, sig, sigs = '';
-  try { sums = await get(d.sums || 'SHA256SUMS'); sig = (await get(d.sig || 'SHA256SUMS.sig')).toString('utf8'); } catch (e) { return { ok: false, why: `SHA256SUMS could not be read: ${e.message}` }; }
+  try { sums = await get(d.sums || 'SHA256SUMS', undefined, SMALL_PIECE_BYTES); sig = (await get(d.sig || 'SHA256SUMS.sig', undefined, SMALL_PIECE_BYTES)).toString('utf8'); } catch (e) { return { ok: false, why: `SHA256SUMS could not be read: ${e.message}` }; }
   // 2-OF-3 (kanban #3920): every key's signature in SHA256SUMS.sigs, and any key-set change files the release names (download.keysets)
-  try { sigs = (await get(d.sigs || 'SHA256SUMS.sigs')).toString('utf8'); } catch (e) { trace.verbose(`SHA256SUMS.sigs could not be read (${e.message}): only SHA256SUMS.sig counts`); }
+  try { sigs = (await get(d.sigs || 'SHA256SUMS.sigs', undefined, SMALL_PIECE_BYTES)).toString('utf8'); } catch (e) { trace.verbose(`SHA256SUMS.sigs could not be read (${e.message}): only SHA256SUMS.sig counts`); }
   const keysets = [];
   for (const k of Array.isArray(d.keysets) ? d.keysets.slice(0, 64) : []) {
-    try { keysets.push(JSON.parse((await get(String(k))).toString('utf8'))); } catch (e) { trace.verbose(`key-set change ${k} could not be read: ${e.message}`); }
+    try { keysets.push(JSON.parse((await get(String(k), undefined, SMALL_PIECE_BYTES)).toString('utf8'))); } catch (e) { trace.verbose(`key-set change ${k} could not be read: ${e.message}`); }
   }
   writeFileSync(join(dir, 'SHA256SUMS'), sums); writeFileSync(join(dir, 'SHA256SUMS.sig'), sig); writeFileSync(join(dir, 'SHA256SUMS.sigs'), sigs);
   const c = verifyAsset({ file, sums, sig, sigs, keysets, trusted: keptKeyset(home) });
