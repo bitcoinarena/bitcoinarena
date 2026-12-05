@@ -904,7 +904,11 @@ export class OrderBook {
     const state = this.#state(rid, k);
     if (state === BATCH.DECLINED || state === BATCH.VOID) return refuse(`this seat declined batch ${c.k}: it never signs it`);
     const held = this.db.prepare('SELECT batch_id, own_sig, certificate, stored_ms FROM market_batches WHERE round_id = ? AND k = ?').get(rid, k);
-    if (held && held.batch_id !== c.id) return refuse(`this seat already signed another set for batch ${c.k}: ${held.batch_id.slice(0, 16)}`);
+    if (held && held.batch_id !== c.id) {
+      const p = proposesEvents(m.contract) ? this.#proofAgainstHeld(roundIdBytes, k, record) : null;   // RULED #4426 (kanban #4184)
+      if (p && p.ok) return refuse(`batch ${c.k}'s leader signed two sets of it: void by that proof (kanban #4184)`);
+      return refuse(`this seat already signed another set for batch ${c.k}: ${held.batch_id.slice(0, 16)}`);
+    }
     if (held && held.own_sig) return { ok: true, seat, signature: held.own_sig, storedAtMs: Number(held.stored_ms), fresh: false };
     // the same set certified here already (taken on its certificate): signing it again changes nothing
     if (held && held.certificate) return { ok: true, seat, signature: toHex(schnorr.sign(fromHex(c.id), this.round.identity.secret)), storedAtMs: Number(held.stored_ms), fresh: false };
@@ -1013,6 +1017,13 @@ export class OrderBook {
     // AT MOST ONE SIGNATURE PER SEAT (kanban #1686): a certificate carrying more signatures than the round has seats is refused before
     // any verify - a stranger's padded list held the seat's event loop for seconds, one BIP-340 verify per junk element.
     if (cert && Array.isArray(cert.sigs) && cert.sigs.length > m.seats.length) return refuse(`that certificate carries ${cert.sigs.length} signatures and the round has ${m.seats.length} seats`, 400);
+    // NO CERTIFICATE OVER THE LEADER'S PROOF (RULED #4426 point 3, kanban #4184; version 40): k's leader signed two sets of k - k is void here,
+    // whenever the certificate comes and whoever signed it; a certificate of a set other than the one held here is itself the second half
+    if (proposesEvents(m.contract) && cert && cert.record && /^[0-9]{1,15}$/.test(String(cert.record.k))) {
+      if (this.leaderEquivocated(roundIdBytes, cert.record.k)) return refuse(`batch ${cert.record.k}'s leader signed two sets of it: it is void by that proof, and no certificate of it is taken (kanban #4184)`);
+      const p = this.#proofAgainstHeld(roundIdBytes, cert.record.k, cert.record);
+      if (p && p.ok) return refuse(`batch ${cert.record.k}'s leader signed two sets of it: it is void by that proof, and no certificate of it is taken (kanban #4184)`);
+    }
     const c = this.#check(roundIdBytes, m, cert && cert.record, { importing: true });
     if (!c.ok) return c;
     const sigs = this.#counted(m, c.id, (cert && cert.sigs) || []);
@@ -1110,6 +1121,11 @@ export class OrderBook {
     k = Number(k);
     const stands = this.#askStands(roundIdBytes, m, k, ask);
     if (!stands.ok) return stands;
+    // THE PAIR TRAVELS (RULED #4426 point 2, kanban #4184; version 40): the asker's record and the one held here, two leader-signed sets of k, void
+    // k here by proof; every answer carries this seat's record of k (and the pair once held), so the asker assembles it too
+    const v40 = proposesEvents(m.contract);
+    if (v40 && ask && ask.record) this.#proofAgainstHeld(roundIdBytes, k, ask.record);
+    if (v40 && this.leaderEquivocated(roundIdBytes, k)) return { ok: true, seat, declined: toHex(schnorr.sign(batchDeclineId({ roundId: roundIdBytes, k: BigInt(k) }), this.round.identity.secret)), proof: this.leaderEquivocationOf(roundIdBytes, k) };
     // NO BARE VOID ASK (kanban #4123, ruling #4356 part 1): a colluding seat's ask without the record moved the seats that missed a three-signed
     // set ABSENT -> DECLINED before the next leader's ask with the record arrived - 3 signed / 4 declined, neither certified nor void
     if (!ask.record || typeof ask.record !== 'object') return refuse('a void ask carries batch k\'s record and the signatures over it the asker holds: no bare void ask (kanban #4123)', 400);
@@ -1136,7 +1152,8 @@ export class OrderBook {
     // A SIGNER THAT HOLDS k CERTIFIED ANSWERS THE CERTIFICATE TOO (kanban #3225): the asker may hold another set of k signed, and only a
     // certificate of k decides k there (#decide's DECIDED branch) - a bare signature over this set left it pending for good
     if (held.own_sig && held.certificate) return { ok: true, seat, signed: held.own_sig, batchId: held.batch_id, certificate: JSON.parse(held.certificate), record: JSON.parse(held.record) };
-    if (held.own_sig) return { ok: true, seat, signed: held.own_sig, batchId: held.batch_id };
+    if (held.own_sig) { let record = null; if (v40) { try { record = JSON.parse(held.record); } catch { record = null; } }
+      return { ok: true, seat, signed: held.own_sig, batchId: held.batch_id, ...(record ? { record } : {}) }; }
     // the certified record goes with the certificate (kanban #1886): the asker checks it is a set OF BATCH k before it takes k as decided
     return { ok: true, seat, batchId: held.batch_id, certificate: JSON.parse(held.certificate), record: JSON.parse(held.record) };
   }
@@ -1168,6 +1185,70 @@ export class OrderBook {
     return a.ok ? { ok: true, signature: a.signature } : a;
   }
 
+  /** RULED #4426 (version 40): the id of a record of batch k led and signed by k's leader, or null. */
+  #leaderSignedId(roundIdBytes, m, k, r) {
+    try {
+      if (!r || typeof r !== 'object' || !Array.isArray(r.orders) || String(r.k) !== String(k) || !isHex(String(r.leaderSig), 64)) return null;
+      const leader = toHex(this.leaderOf(m.contract, k));
+      if (String(r.leader).toLowerCase() !== leader) return null;
+      const ids = this.#idsOf(roundIdBytes, r);
+      if (!ids || !ids.every((x) => isHex(x, 32))) return null;
+      const id = toHex(bookBatchId({ roundId: roundIdBytes, k: BigInt(k), orderIds: ids }));
+      return verifySchnorr(fromHex(String(r.leaderSig)), fromHex(id), fromHex(leader)) ? id : null;
+    } catch { return null; }
+  }
+
+  /** Whether this seat holds the proof that k's leader signed two sets of k (RULED #4426). */
+  leaderEquivocated(roundIdBytes, k) {
+    return !!this.db.prepare('SELECT 1 FROM market_batch_leader_equivocations WHERE round_id = ? AND k = ?').get(Buffer.from(roundIdBytes), Number(k));
+  }
+
+  /** The pair of leader-signed records of k this seat holds, or null. */
+  leaderEquivocationOf(roundIdBytes, k) {
+    const r = this.db.prepare('SELECT record_a, record_b FROM market_batch_leader_equivocations WHERE round_id = ? AND k = ?').get(Buffer.from(roundIdBytes), Number(k));
+    try { return r ? [JSON.parse(r.record_a), JSON.parse(r.record_b)] : null; } catch { return null; }
+  }
+
+  /**
+   * k IS VOID BY PROOF (RULED #4426 points 1 and 3, kanban #4184; version 40): two records of batch k with different contents, each signed by k's
+   * leader, prove the leader equivocated on k. A seat holding the pair keeps it (the leader listed as an equivocator on k) and treats k as VOID -
+   * its orders wait again as a void batch's do and the book goes on - and takes no certificate of k from then on (the one exception to #4356's
+   * "a certificate wins over a lapse"). The leader and one more seat had held k open as a free option and completed A's certificate after the
+   * market's close (audit q90-collusion-entry-2). A k already CERTIFIED here keeps its certificate and the conflict is logged (ruling point 4:
+   * the settlement waits for the seats to agree). Below version 40 nothing: answers null. Else { ok, voided } or why not.
+   */
+  voidByLeaderProof(roundIdBytes, k, recA, recB) {
+    const m = this.market(roundIdBytes);
+    if (!m.ok || !proposesEvents(m.contract)) return null;
+    k = Number(k);
+    const a = this.#leaderSignedId(roundIdBytes, m, k, recA), b = this.#leaderSignedId(roundIdBytes, m, k, recB);
+    if (!a || !b || a === b) return null;
+    const rid = Buffer.from(roundIdBytes);
+    this.db.prepare('INSERT OR IGNORE INTO market_batch_leader_equivocations (round_id, k, leader, record_a, record_b, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(rid, k, toHex(this.leaderOf(m.contract, k)), JSON.stringify(a < b ? recA : recB), JSON.stringify(a < b ? recB : recA), this.now());
+    const moved = this.#move(rid, k, BATCH.VOID, {
+      write: () => {
+        this.db.prepare('DELETE FROM market_batches WHERE round_id = ? AND k = ?').run(rid, k);
+        this.db.prepare('UPDATE market_orders SET batch = NULL WHERE round_id = ? AND batch = ?').run(rid, k);
+        this.db.prepare('UPDATE market_book_events SET batch = NULL WHERE round_id = ? AND batch = ?').run(rid, k);
+        this.db.prepare('INSERT OR IGNORE INTO market_batch_declines (round_id, k) VALUES (?, ?)').run(rid, k);
+        this.db.prepare('INSERT OR IGNORE INTO market_batch_voids (round_id, k) VALUES (?, ?)').run(rid, k);
+      },
+    });
+    if (moved.ok) { console.log(`[orders] ${toHex(roundIdBytes).slice(0, 16)} batch ${k}: its leader signed two sets (${a.slice(0, 16)}, ${b.slice(0, 16)}) - void by proof (kanban #4184)`); return { ok: true, voided: true, fresh: true }; }
+    if (moved.from === BATCH.VOID) return { ok: true, voided: true, fresh: false };
+    if (moved.from === BATCH.CERTIFIED) console.log(`[orders] ${toHex(roundIdBytes).slice(0, 16)} batch ${k}: certified here, and its leader signed two sets - a conflict kept as evidence (kanban #4184)`);
+    return moved;
+  }
+
+  /** The pair, if `rec` and the set this seat holds for k are two leader-signed sets of k: voids k by proof (version 40). */
+  #proofAgainstHeld(roundIdBytes, k, rec) {
+    const row = this.db.prepare('SELECT batch_id, record FROM market_batches WHERE round_id = ? AND k = ?').get(Buffer.from(roundIdBytes), Number(k));
+    if (!row || !rec) return null;
+    let held = null; try { held = JSON.parse(row.record); } catch { return null; }
+    return this.voidByLeaderProof(roundIdBytes, k, held, rec);
+  }
+
   /**
    * POST /batch-void: enough seats can never sign batch k that the threshold can no longer be reached - its orders wait again.
    * A SEAT THAT SIGNED ANOTHER SET OF k CAN NEVER SIGN THIS ONE (kanban #2026, #1489; refute of #1519/#1697/#1886): k's leader signed two
@@ -1183,6 +1264,12 @@ export class OrderBook {
     const m = this.market(roundIdBytes);
     if (!m.ok) return m;
     if (!body || !/^[0-9]{1,15}$/.test(String(body.k))) return refuse('a void is { k, declines, sets }', 400);
+    // A VOID BY THE LEADER'S PROOF (RULED #4426, kanban #4184; version 40): { k, proof: [record, record] }, two leader-signed sets of k
+    if (Array.isArray(body.proof) && body.proof.length === 2) {
+      const v = this.voidByLeaderProof(roundIdBytes, body.k, body.proof[0], body.proof[1]);
+      if (v && v.ok) return v;
+      return refuse(v ? v.why || `batch ${body.k} is not void here` : 'that is no proof: two different sets of batch k, each signed by its leader', v ? 409 : 400);
+    }
     const k = BigInt(body.k);
     // ONE VERIFY BUDGET PER VOID (kanban #2678, #1489 r2-attest-2, bypass of #1686): declines were bounded to the seats, but each of up to
     // seats + 1 made-up `sets` ran #counted with its own SIG_TRIES_PER_SEAT x seats - ~119 BIP-340 verifies per stranger's POST before the 403.
@@ -1325,6 +1412,20 @@ export class OrderBook {
       const ask = bare && { ...bare, record, sigs: counted };
       if (!ask) return { state: 'PENDING', why: `the set of batch ${k} does not read: no void ask for it` };
       const answers = await Promise.all(peers.map((b) => this.#post(b, `/batch-void-ask?round=${rid}&k=${k}`, ask)));
+      // RULED #4426 (kanban #4184; version 40): an answer's record of k that is another leader-signed set than this one, or the pair an answer
+      // carries, voids k here by proof; the proof goes to every peer, and the book goes on
+      if (proposesEvents(m.contract)) {
+        let pair = null;
+        for (const a of answers) {
+          if (!a || !a.ok) continue;
+          if (Array.isArray(a.proof) && a.proof.length === 2) { const v = this.voidByLeaderProof(roundIdBytes, k, a.proof[0], a.proof[1]); if (v && v.ok) { pair = a.proof; break; } }
+          if (a.record && a.batchId !== id) { const v = this.voidByLeaderProof(roundIdBytes, k, record, a.record); if (v && v.ok) { pair = [record, a.record]; break; } }
+        }
+        if (pair) {
+          await Promise.all(peers.map((b) => this.#post(b, `/batch-void?round=${rid}`, { k: String(k), proof: pair })));
+          return { state: 'VOID', why: `batch ${k}'s leader signed two sets of it (kanban #4184)` };
+        }
+      }
       const own = this.voidAsk(roundIdBytes, k, ask);
       // AN ANSWER'S CERTIFICATE NO LONGER THAN THE ROUND'S SEATS (kanban #2175): a longer one is ignored, never verified
       const all = [own, ...answers.filter((a) => a.ok && (a.certificate == null || (Array.isArray(a.certificate) && a.certificate.length <= m.seats.length)))];
