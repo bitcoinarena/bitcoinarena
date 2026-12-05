@@ -6,6 +6,8 @@
 // window - so the window was always null and a market's seating close was its start time (= its entry close) - 120 s. Live, a fresh
 // committee's key formed at 22:43:30 for a window 22:30-22:45: every order before then was refused "no claim key yet".
 // SAFE: a market round's claim-key deadline is its window's start - 120 s + 30 s.
+// kanban #4427: the window counts from MARKET_KEY_WINDOW_FROM_MS (one day for every seat); this test reads the clock after that day
+process.env.ARENA_MARKET_KEY_WINDOW_FROM_MS = '0';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound } from './lock-round-fixture.js';
