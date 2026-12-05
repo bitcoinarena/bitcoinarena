@@ -498,7 +498,8 @@ export function serveZapAddresses({ host = '127.0.0.1', port = 0, publicHost, pu
         if (stranger) strangersMinting++;
         let made;
         try { made = await invoice({ name, amountMsat, descriptionHash: hex(sha256hex(description)), expiryS }); }
-        catch (e) { return refuse(`no invoice was made: ${String(e.message).slice(0, 160)}`); }
+        // kanban #4337 (audit #4138 n90-privacy-nostr-1): lncli's own error text (paths, macaroon, LND's RPC address and state) is logged, not answered
+        catch (e) { try { log(`no invoice was made: ${String(e && e.message).slice(0, 300)}`); } catch { /* the log's */ } return refuse('no invoice could be made here right now: try again later'); }
         finally { minting.delete(request.id); if (stranger) strangersMinting--; }
         while (pending.size >= ZAP_PENDING_MAX && letGoOldest()) { /* kanban #1743 */ }
         pending.set(made.paymentHash, { paymentHash: made.paymentHash, name, description, relays: zap.relays, invoice: made.request,
@@ -547,7 +548,7 @@ export function serveZapAddresses({ host = '127.0.0.1', port = 0, publicHost, pu
         tipMinting.set(key, mint);
       }
       let made;
-      try { made = await mint; } catch (e) { return refuse(`no invoice was made: ${String(e.message).slice(0, 160)}`); }
+      try { made = await mint; } catch (e) { try { log(`no invoice was made: ${String(e && e.message).slice(0, 300)}`); } catch { /* the log's */ } return refuse('no invoice could be made here right now: try again later'); }   // kanban #4337
       return json(200, { pr: made.request, routes: [] });
     });
     server.on('error', reject);
