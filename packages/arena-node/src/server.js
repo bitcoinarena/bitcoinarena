@@ -19459,7 +19459,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       announcedOf: (idHex) => announced.get(String(idHex)) || null,
       // every grid announced here, for the on-demand tables of POST /h2h-want (kanban #3970: a table published for a want is not published twice)
       announcedList: () => [...announced.values()],
-      ballotFor: ballotForDuty /* kanban #3218 */ });
+      ballotFor: ballotForDuty /* kanban #3218 */,
+      // the version in force at a census height, as this seat's written-version floor reads it (kanban #4189 / #4393 4: the duty posts at it)
+      versionInForceAt: (contract, height) => inForceAt(contract, height) });
   };
   // A SLOW BODY IS DROPPED (kanban #1724, #1794): a request not received whole within REQUEST_MS (120 s, ARENA_REQUEST_TIMEOUT_MS;
   // Node's default is 300 s) ends, and the budget share its body held is freed
