@@ -281,3 +281,29 @@ test('a node past the cap posts the day no later than 12:00 UTC (kanban #742: a 
   assert.equal(guard.dayDueCapped({ nowMs: at(12), slot, rank: 11, posted: false }), false, 'not from 12:00Z');
   assert.equal(guard.dayDueCapped({ nowMs: at(20, 51), slot, rank: 11, posted: false }), false, 'not at 20:51Z');
 });
+
+// KANBAN #4421 (ruled 2026-12-05, from #4419): "drawable 4 h before it starts" is a fact of the chain - published below its beacon, census held,
+// beacon deep - not of the seats' lists (a grid is listed only 3 h ahead). On 12-04 the RPS day posted with committee 12:00Z read "no seat lists
+// its rounds yet" at 20:00Z and got an emergency grid. Late check: drawable by the chain but no seat lists its first rounds 1 h before -> emergency.
+test('#4421 a day drawable by the chain needs no emergency at start - 4 h; unconfirmed still does; unlisted at start - 1 h does', () => {
+  const day = { startMs: 100 * H, endMs: 124 * H };
+  // committee 12:00Z the day before (88 H), published at 900, beacon 990 deep, no seat lists anything yet (20:00Z = 96 H)
+  const v = postingVerdict({ tip: 1000, pubHeight: 900, beaconAt: 990, draw: { drawn: 0, undrawn: 0, of: 0 }, nowMs: 96 * H });
+  const dv = dayVerdict([{ ...v, firstStartMs: day.startMs }]);
+  const at20 = emergencyDue({ nowMs: 96 * H, day, verdict: dv, pendingCommitteeMs: 88 * H });
+  const at2230 = emergencyDue({ nowMs: 98.5 * H, day, verdict: dv, pendingCommitteeMs: 88 * H });
+  const at23 = emergencyDue({ nowMs: 99 * H, day, verdict: dv, pendingCommitteeMs: 88 * H });
+  // never confirmed: the 4 h mark as before
+  const un = dayVerdict([postingVerdict({ tip: 1000, pubHeight: null, beaconAt: null, nowMs: 96 * H })]);
+  const unAt20 = emergencyDue({ nowMs: 96 * H, day, verdict: un, pendingCommitteeMs: 88 * H });
+  console.log('  MEASURED #4421:', JSON.stringify({ verdict: v, at20, at2230, at23, unAt20 }));
+  assert.equal(v.chainDrawable, true);
+  assert.equal(at20.due, false, `a day drawable by the chain got an emergency grid at 20:00Z: ${at20.why}`);
+  assert.equal(at2230.due, false);
+  assert.equal(at23.due, true, 'a day no seat lists 1 h before its start got no emergency grid');
+  assert.match(at23.why, /no seat lists its first rounds/);
+  assert.equal(unAt20.due, true, 'an unconfirmed day lost its emergency grid at the 4 h mark');
+  // listed and drawn: drawable; listed undrawn past the grace: dead, as before
+  assert.equal(postingVerdict({ tip: 1000, pubHeight: 900, beaconAt: 990, draw: { drawn: 5, undrawn: 0, of: 5 }, nowMs: 96 * H }).state, 'drawable');
+  assert.equal(postingVerdict({ tip: 1000, pubHeight: 900, beaconAt: 990, draw: { drawn: 0, undrawn: 5, of: 5 }, nowMs: 96 * H, postedAtMs: 0 }).state, 'dead');
+});
