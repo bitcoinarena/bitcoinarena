@@ -515,6 +515,7 @@ async function paymentFinal(payer, hash) {
 // IN_FLIGHT line read as sent, the welcome was answered paid and the next payer never asked. The last "Payment status:" line printed decides
 const lastPayStatus = (out) => { const said = [...String(out || '').matchAll(/Payment status:\s*([A-Z_]+)/g)].map((m) => m[1]); return said[said.length - 1] || null; };
 const UNSURE_KEEP_MS = 24 * 3600 * 1000;
+const PENDING_TO_ONE_NODE = 3, PENDING_ELSEWHERE = 20;   // kanban #4336: in-flight payments to nodes not the payers' own
 const UNSURE_CAP = 500;   // kanban #2132: grant() refuses while `unsure` holds this many; grantPay never cuts the list
 // OUT OF THE PLAYERS' QUEUE, AND ONLY ITS OWN CHANGES (audit 6 re-check N3/N4, kanban #1426): in the queue its lncli reads held welcomes past the page's
 // 45 s again, and saving the book it had read before its awaits dropped refill rows written meanwhile. The reads run first; the book is read again
@@ -609,6 +610,17 @@ async function grant(ask) {
   // holds UNSURE_CAP rows no new invoice grant is paid (the sweep empties it as payers give their final word); a pool note adds no unsure row
   if ((book.unsure || []).length >= UNSURE_CAP) return { ok: false, why: 'the faucet is checking earlier payments: try again in a few minutes' };
   if (wholeSatsOf(inv) === null) return { ok: false, why: 'the invoice must be for whole sats' };   // kanban #2857
+  // FAIL CLOSED ON PAYMENTS LEFT IN FLIGHT TO A STRANGER'S NODE (kanban #4336, audit #4138 n90-federation-faucet-1; as #2132 for `unsure`): a node
+  // that takes each HTLC of its own hold invoices and never settles them was paid every welcome it asked (40 of 40 left in flight), holding the
+  // gateways' lnd slots and outgoing liquidity. An invoice to a node that is not one of the faucet's payers' own (the federation's gateways) is
+  // not paid while PENDING_TO_ONE_NODE payments to that node, or PENDING_ELSEWHERE to such nodes in all, are still in flight
+  { const dest = String(inv.destination || '');
+    await payersFor(dest).catch(() => null);
+    if (![...PAYER_KEYS.values()].includes(dest)) {
+      const away = (book.players || []).filter((x) => x && x.pending && !x.ecash && x.dest !== undefined);
+      if (away.filter((x) => x.dest === dest).length >= PENDING_TO_ONE_NODE || away.length >= PENDING_ELSEWHERE)
+        return { ok: false, why: 'the faucet waits for earlier payments to that wallet\'s node to finish: try again in a few minutes' };
+    } }
   const d = playerGrantDecide({ kind: ask.kind, account: ask.account, ip: ask.ip, invoiceSats: wholeSatsOf(inv) }, withUnsure(book));
   if (!d.ok) return d;
   // (after the account's own answers, so an honest repeat still hears "already has its welcome")
@@ -620,7 +632,8 @@ async function grant(ask) {
   if (!/^[0-9a-f]{64}$/.test(hash) || GRANTING.has(hash) || [...book.players, ...(book.unsure || []), ...(book.refills || [])].some((x) => x && x.hash === hash)) {
     return { ok: false, why: 'that invoice was already used: make a new one' };
   }
-  const row = { account: ask.account, kind: ask.kind, ip: ask.ip, sats: d.grant.invoiceSats, atMs: Date.now(), hash };
+  const row = { account: ask.account, kind: ask.kind, ip: ask.ip, sats: d.grant.invoiceSats, atMs: Date.now(), hash,
+    ...([...PAYER_KEYS.values()].includes(String(inv.destination || '')) ? {} : { dest: String(inv.destination || '') }) };   // kanban #4336
   // BOOKED PENDING BEFORE ANY PAYINVOICE (kanban #1627, state audit 2026-11-12 SM-19): a plain row booked here was a welcome (or a refill) paid for
   // good when the faucet died inside payinvoice - the sweep reads only pending rows and `unsure`, so a payment never made, or one that FAILED after,
   // refused the account its welcome forever. The row is pending with every payer that may be asked; only SUCCEEDED clears it (here or in the sweep),

@@ -62,7 +62,9 @@ console.log('{}');
     console.log('  MEASURED a5-1-1 stranger top-ups:', JSON.stringify(strangers.map((x) => (x.ok ? (x.pending ? 'pending' : 'paid') : x.why))));
     console.log('  MEASURED a5-1-1 honest welcome:', JSON.stringify(honest));
     // the stranger's held top-ups were all taken as 'sent' (booked pending): nothing stopped them
-    assert.ok(strangers.every((x) => x.ok && x.pending), 'the stranger\'s held top-ups were each booked pending');
+    // kanban #4336: at most 3 payments left in flight to one stranger's node; the rest are refused (not paid) until those finish
+    assert.ok(strangers.every((x) => (x.ok && x.pending) || (!x.ok && /earlier payments to that wallet/.test(String(x.why)))), JSON.stringify(strangers));
+    assert.ok(strangers.filter((x) => x.ok && x.pending).length <= 3, 'at most three of the stranger\'s held top-ups were booked pending');
     // SAFE: the honest welcome is answered paid within the page's wait
     assert.equal(honest.ok, true, `the honest welcome must be answered within the page's wait, got: ${honest.why}`);
   } finally { child.kill(); }
