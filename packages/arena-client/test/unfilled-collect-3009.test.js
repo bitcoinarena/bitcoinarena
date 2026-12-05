@@ -22,7 +22,8 @@ test('#3009: a VOID market line is in transit until this browser credited the st
   const { marketLines } = await import('../src/market.js');
   const market = { name: 'm', outcomes: ['Up', 'Down'], terms: null, gameSource: true };
   const p = { roundIdHex: 'aa'.repeat(32), entryIdHex: 'bb'.repeat(32), pick: 0, stakeMsat: '99000', entryCloseMs: '1', market };
-  const outcomes = new Map([[p.roundIdHex, { state: 'VOID', why: 'no outcome was attested by the market deadline' }]]);
+  // since #4146 (76e0b432d) a market on a game is VOID only as a refund this page verified over the source round's result (check.refund)
+  const outcomes = new Map([[p.roundIdHex, { state: 'VOID', why: 'no outcome was attested by the market deadline', check: { verified: true, refund: true } }]]);
   const [transit] = marketLines({ picks: [{ ...p, stakeBack: false }], outcomes, nowMs: 10 });
   assert.deepEqual([transit.state, transit.final], ['refund in transit', false]);
   const [credited] = marketLines({ picks: [{ ...p, stakeBack: true }], outcomes, nowMs: 10 });
