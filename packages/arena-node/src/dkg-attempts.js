@@ -22,6 +22,7 @@
 // Here: the three messages, their digests and checks, and the equivocation proof. The seat's side (when to propose, sign, abandon,
 // and when a share is kept) is dkg.js finishAttempts.
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 
 export const DKG_ATTEMPT_WINDOW_MS = 20000;         // ruling 2: each attempt has a window of 20 s
 export const DKG_DEADLINE_AFTER_SEATING_MS = 30000; // ruling 1 / reference numbers: D = seating close + 30 s
@@ -52,8 +53,11 @@ export function marketKeyWindowFromMs(env = process.env) {
  * rounds) gets LATE_RUN_MS from its start and no more: five windows, enough for a committee whose members are all there, and the run ends.
  */
 export const LATE_RUN_MS = 5 * DKG_ATTEMPT_WINDOW_MS;
-export function attemptTimingOf({ seatingCloseMs = null, entryCloseMs = null, begunAtMs = null } = {}) {
+export function attemptTimingOf({ seatingCloseMs = null, entryCloseMs = null, begunAtMs = null, protocolVersion = null } = {}) {
   const out = {};
+  // ruling #4433 (comment 13120, kanban #4427): a round of version 40 or later counts only SIGNED deals in an attempt's Q (#4358 A as ruled)
+  // - every node that lists 40 signs its deals; the below-t unsigned fallback stays for rounds below 40
+  if (Number.isFinite(Number(protocolVersion)) && protocolVersion !== null && Number(protocolVersion) >= TWO_ZERO_VERSION) out.signedDealsOnly = true;
   const num = (x) => (x === null || x === undefined || !Number.isFinite(Number(x)) ? null : Number(x));
   if (num(seatingCloseMs) !== null) out.seatingCloseMs = num(seatingCloseMs);
   if (num(entryCloseMs) !== null) {

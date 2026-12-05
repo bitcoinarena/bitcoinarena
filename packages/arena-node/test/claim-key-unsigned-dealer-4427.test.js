@@ -20,6 +20,7 @@ import { randomBytes } from 'node:crypto';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Dkg } from '../src/dkg.js';
+import { attemptTimingOf } from '../src/dkg-attempts.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 
@@ -28,7 +29,7 @@ const rand = (n) => new Uint8Array(randomBytes(n));
 const DEADLINE = 30000, WINDOW = 20000, LATE = 10000;
 
 // the live shape: seated 7, threshold 5; `dead` members answer nothing and never run; `unsigned` members serve their deal unsigned
-function table({ dead = [], unsigned = [] }) {
+function table({ dead = [], unsigned = [], version = null }) {
   const size = 7;
   const clock = { now: 1_000_000 };
   const dkgs = [];
@@ -66,7 +67,7 @@ function table({ dead = [], unsigned = [] }) {
   const peersOf = (i) => dkgs.map((_, j) => `http://n${j}`).filter((_, j) => j !== i);
   const live = [...Array(size).keys()].filter((i) => !dead.includes(i));
   const said = [];
-  const runAll = async () => { for (const i of live) said[i] = await dkgs[i].run(nodes, peersOf(i), { needed: 5 }); };
+  const runAll = async () => { for (const i of live) said[i] = await dkgs[i].run(nodes, peersOf(i), { needed: 5, ...attemptTimingOf({ protocolVersion: version }) }); };
   return { dkgs, nodes, clock, runAll, said, live };
 }
 
@@ -100,4 +101,31 @@ test('kanban #4427: with t signed deals an unsigned dealer stays out of Q (rulin
   assert.equal(new Set(held.map((h) => toHex(h.pool.groupPublicKey))).size, 1, 'one key');
   // the unsigned dealer is in no Q: it holds no share of the key the six signed members formed
   assert.equal(c.dkgs[6].signerNodeFor(c.nodes).ok, false, 'the unsigned dealer was taken into Q although six deals were signed');
+});
+
+// ruling #4433 (comment 13120): the fallback holds for rounds below version 40 and is OFF for version 40 and later - every node that lists
+// 40 signs its deals, so an unsigned deal never counts there (#4358 A as ruled)
+test('kanban #4427 / ruling #4433: the same table on a round of version 39 - the unsigned deal counts, the key forms', async () => {
+  const r = await play({ dead: [5, 6], unsigned: [4], version: 39 });
+  assert.equal(r.held, 5, `no claim key on a version-39 round: ${r.held} of 5 hold a share (${r.why.slice(0, 300)})`);
+  assert.equal(r.keys, 1);
+});
+
+test('kanban #4427 / ruling #4433: the same table on a round of version 40 - the unsigned deal never counts, no key (VOID)', async () => {
+  const r = await play({ dead: [5, 6], unsigned: [4], version: 40 });
+  console.log(`  FACTS v40: ${r.held} of 5 live members hold a share; last word: ${r.why.slice(0, 300)}`);
+  assert.equal(r.held, 0, `a version-40 round formed a key with an unsigned deal in Q (${r.held} hold a share)`);
+});
+
+test('ruling #4433: attemptTimingOf marks version 40 and later signed-deals-only, below 40 not', () => {
+  assert.equal(attemptTimingOf({ protocolVersion: 40 }).signedDealsOnly, true);
+  assert.equal(attemptTimingOf({ protocolVersion: 41n }).signedDealsOnly, true);
+  assert.equal(attemptTimingOf({ protocolVersion: 39 }).signedDealsOnly, undefined);
+  assert.equal(attemptTimingOf({}).signedDealsOnly, undefined);
+});
+
+test('ruling #4433: a version-40 table whose five live members all sign still forms its key', async () => {
+  const r = await play({ dead: [5, 6], version: 40 });
+  assert.equal(r.held, 5, `only ${r.held} of 5 hold a share (${r.why.slice(0, 300)})`);
+  assert.equal(r.keys, 1);
 });
