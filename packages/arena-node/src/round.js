@@ -878,10 +878,14 @@ export class Round {
       // for good. An earlier entry holds the key only when it is backed by a lock (paying) AND names the same player key - a stake lock's refund key is
       // the entry's player key (stake-lock-signer-node.js), so a copier who also copies the player key pays the honest player. One player entering again
       // under one session key (#1479) is still refused; entries of other player keys are other players, as under fresh session keys (bypass-session-key-1).
+      // READ BY THE PLAYER KEY, NOT THE WHOLE ROUND (kanban #4310, audit q92-outsider-entry-1): every entry of the round was decoded with its lock rows
+      // for each door call, so a stranger's 5,000 free lockless entries in a paid round took the honest POST /entry from 0.95 ms to 32.5 ms. Only the
+      // entries of this player key (entriesOfKey) are read; the seats (seatedEntriesOf) only when one of them names the same session key.
       if (!accepted) { const mine = entryId(contract);
-        const holders = (asks.stakeMsat === 0n ? this.entriesOf(contract.roundId) : this.seatedEntriesOf(contract.roundId, asks.stakeMsat))
-          .filter((x) => same(x.entry.playerPubkey, contract.playerPubkey));
-        if (holders.some((x) => same(x.entry.sessionPubkey, contract.sessionPubkey) && !same(x.entryId, mine)))
+        const twins = this.entriesOfKey(contract.roundId, contract.playerPubkey)
+          .filter((x) => same(x.entry.sessionPubkey, contract.sessionPubkey) && !same(x.entryId, mine));
+        const seatedIds = twins.length && asks.stakeMsat !== 0n ? new Set(this.seatedEntriesOf(contract.roundId, asks.stakeMsat).map((x) => toHex(x.entryId))) : null;
+        if (twins.some((x) => !seatedIds || seatedIds.has(toHex(x.entryId))))
           throw new Error('that session key already has an entry in this round: one entry per session key'); }
       // THE HIDDEN MOVE: an entry into a head-to-head round names its commitment, before entry close, and the
       // round seats no more than its game's players; an entry into any other round names none
@@ -2641,6 +2645,18 @@ export class Round {
     return decodedEntryRows(this.db.prepare(
       'SELECT entry_id, contract FROM entries WHERE round_id = ? AND entry_id NOT IN (SELECT entry_id FROM market_cancels) ORDER BY entry_id')
       .all(roundIdBytes));
+  }
+
+  /**
+   * THE ROUND'S ENTRIES OF ONE PLAYER KEY (kanban #4310), as entriesOf answers them (entry id order, cancelled orders left out) - read by the key's
+   * bytes in the stored contract (contracts.js encodeEntryContract: type u8, version u16, round id, then the player key - bytes 36..67, 1-based),
+   * not by decoding every entry of the round: a stranger's thousands of free lockless entries no longer cost each door call.
+   */
+  entriesOfKey(roundIdBytes, playerPubkey) {
+    return decodedEntryRows(this.db.prepare(
+      'SELECT entry_id, contract FROM entries WHERE round_id = ? AND substr(contract, 36, 32) = ? AND entry_id NOT IN (SELECT entry_id FROM market_cancels) ORDER BY entry_id')
+      .all(roundIdBytes, Buffer.from(playerPubkey)))
+      .filter((x) => same(x.entry.playerPubkey, playerPubkey));
   }
 
   /**
