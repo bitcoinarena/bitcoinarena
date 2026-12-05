@@ -127,7 +127,12 @@ function merge(id, answers, readMs = null) {
   const pick = (k) => agreed(proc.map((p) => p[k]).filter((v) => v && (!Array.isArray(v) || v.length)));
   // A KEY'S NAME ONLY FROM A SEAT THAT HOLDS THE AGREED ENTRY (kanban #2090, refute of #1510): every answering seat's body.seat was taken and
   // the last one won, so a seat that does not hold the order (fed2-7, known:false) renamed the asker and attestors
-  const names = Object.fromEntries(seats.filter((x) => x.key && x.known).map((x) => [x.key, x.seat]));
+  // A KEY TWO SEATS CLAIM IS NOBODY'S (kanban #4096, gap in #2090): every committee seat holds the agreed entry, so one of them answering
+  // body.seat = the honest asker's key took that key's name (the last claimant won) - the page named it asker and attestor of a round the
+  // honest seat processed. A key is named only when the seats holding the entry that claim it are one seat
+  const claims = new Map();
+  for (const x of seats) if (x.key && x.known) claims.set(x.key, (claims.get(x.key) || new Set()).add(x.seat));
+  const names = Object.fromEntries([...claims].filter(([, by]) => by.size === 1).map(([k, by]) => [k, [...by][0]]));
   const processed = proc.length ? { game: pick('game'), settlement: pick('settlement'), asker: pick('asker'), outcomes: pick('outcomes') || [],
     settledAt: pick('settledAt'), settlementWhy: pick('settlementWhy'), names } : null;
   // stored first: the AGREE-th earliest time of the seats that hold the entry - no one seat moves it to another day (kanban #1510)
