@@ -1195,6 +1195,10 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     const t = nowMs();
     // A SEATING OF A TABLE THIS SEAT MISSED (kanban #1020): it was down at the check-in, or the hand-out left it out. The newest is asked of the table's drawn seats.
     for (const [a, table] of tables) {
+      // AN ENDED TABLE IS LET GO OF (kanban #4292, audit #4138 q93-longrun-census-1): the map kept every table since the start and each was asked
+      // every pass for good (40 tables ended 30 days ago: 240 GET /seating a pass). A table whose latest round held started more than
+      // TABLE_LATE_MS ago is dropped; index() takes it back if a newer round of it comes
+      if (table.start + TABLE_LATE_MS < BigInt(t)) { tables.delete(a); continue; }
       // a table whose first certificate is still lacking is asked below; one this seat holds it for may still have no row of round 0, and is asked here
       if (table.from > BigInt(t) || SEATING_ROLES.some((role) => !certs.get(`${a}:${role}`)) || t - table.askedMs < TABLE_RESEAT_ASK_MS) continue;
       table.askedMs = t;
