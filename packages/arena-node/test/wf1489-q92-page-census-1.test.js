@@ -140,7 +140,7 @@ const headersOf = (view) => view.blocks.map((b) => b.header);
 const keys = (list) => list.map((k) => toHex(k)).sort();
 
 
-import { clientCommittee, forgetSeatings, newestCheckedCensus } from '../../arena-client/src/committee.js';
+import { clientCommittee, newestCheckedCensus } from '../../arena-client/src/committee.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { mergeServedRounds } from '../../arena-protocol/src/served-nodes.js';
@@ -179,7 +179,7 @@ async function check(d, view) {
 
 
 test('wf1489 q92-page-census-1: a link round with bond_min 1 sat and a hand-picked census becomes the page\'s bonded node set', async () => {
-  forgetSeatings();
+  // 2.0 keeps no seating answers (no forgetSeatings)
   const a = daemon(BONDS, OVER);
   const viewA = chainWith(BONDS, a.contract);
   await check(a, viewA);
