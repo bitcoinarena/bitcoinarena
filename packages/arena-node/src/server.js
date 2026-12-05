@@ -3039,14 +3039,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       { method: 'POST', signal: AbortSignal.timeout(3000) }).catch(() => null)));
   }
   const gathering = new Set();
+  // ONE SPREAD PER ENTRY A WHILE (kanban #4309, audit #4138 q93-outsider-play-2): a stranger's unsigned first-mark frames for an entry with a
+  // proven pair ran gatherOnProof on each frame, and each finished gather spread the proof again - n-1 POST /proof-pull per junk frame (20 frames:
+  // 21). A proof spread is not spread again for SPREAD_AGAIN_MS; the map is bounded
+  const SPREAD_AGAIN_MS = 60000;   // a peer down at the first spread is asked again a minute later
+  const spreadAt = new Map();
   function gatherOnProof(rid, eid, { pull = false } = {}) {
     const key = toHex(eid);
     if (gathering.has(key)) return;
+    { const at = spreadAt.get(key); if (at !== undefined && Date.now() - at < SPREAD_AGAIN_MS) return; }
     gathering.add(key);
     (async () => {
       // two first marks, or a fork at any later tick (§13B)
       if (pull && !round.provenEquivocation(rid, eid)) await verifier.pullFirstMarkProof(rid, eid);
       if (!round.provenEquivocation(rid, eid)) return;
+      spreadAt.delete(key); spreadAt.set(key, Date.now()); if (spreadAt.size > 4096) spreadAt.delete(spreadAt.keys().next().value);
       await spreadProof(rid, eid);
     })().catch((e) => console.error(`[shares] ${e.message}`)).finally(() => gathering.delete(key));
   }
@@ -5143,6 +5150,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return pull;
   };
   const pullProofOnce = (ridBytes, eidBytes) => {
+    // kanban #4309 (q93-outsider-play-3): a pair this seat already proves is answered from its own records - 20 asks of a proven entry sent
+    // 63 requests to the peers
+    try { if (round.provenEquivocation(new Uint8Array(ridBytes), new Uint8Array(eidBytes))) return Promise.resolve(true); } catch { /* pulled below */ }
     const key = `${toHex(ridBytes)}:${toHex(eidBytes)}`;
     const missed = proofMissedAt.get(key);
     if (missed !== undefined && Date.now() - missed < PROOF_MISS_MS) return Promise.resolve(false);
