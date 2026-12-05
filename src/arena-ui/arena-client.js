@@ -35526,6 +35526,14 @@ function inFederation(round, federationId) {
 
 /** 1 type + 2 version + 32 round + 33 claim key + 32 signer node, then a 64-byte signature. */
 const ATTESTATION_BYTES = 100;
+/** The key epoch a seat names beside its attestation (kanban #4450): x-claim-key-epoch, a small whole number; none (an older seat) is 0. */
+function keyEpochOfAnswer(r) {
+  let v = null;
+  try { v = r && r.headers && typeof r.headers.get === 'function' ? r.headers.get('x-claim-key-epoch') : null; } catch { v = null; }
+  if (v === null || v === undefined || v === '') return 0;
+  const n = Number(String(v).trim());
+  return Number.isInteger(n) && n >= 0 && n <= 0xffff ? n : 0;
+}
 
 /**
  * THE CLAIM KEY A LOCK MAY NAME (v4.6.2 §23.1 step 0, F3): "The key is valid
@@ -35553,21 +35561,27 @@ async function attestedClaimKey({ round, signerNodes, nodes, curve, fetcher = fe
   // here - every seat was waited for, one of them slow, though the signer nodes' attestations had stood seconds in): each answer is
   // taken as it comes, and the key is answered the moment its attestation stands; the slower seats are not waited for.
   // `timeoutMs`: a seat that has not answered by then is counted as refusing.
-  const take = ({ refused: why, bytes, node }) => {
+  // THE KEY EPOCH (kanban #4450, ruling #4450 comment 13470 (3)): a committee's claim key may be made again under a later key epoch when a
+  // holder is gone for good; a seat names the epoch of the key it attests (x-claim-key-epoch; a seat on older code names none - epoch 0).
+  // Attestations are counted per (key, epoch), and the page locks only to the highest-epoch key the round's threshold attests - a seat
+  // that holds a newer key attests only it, so an older key can never gather the threshold beside it.
+  const take = ({ refused: why, bytes, node, keyEpoch = 0 }) => {
     if (why) { refused.push(why); return null; }
     try {
       if (bytes.length !== ATTESTATION_BYTES + 64) { refused.push(`${node}: answered ${bytes.length} bytes, not one signed claim key`); return null; }
       const a = decodeClaimKeyAttestation(bytes.subarray(0, ATTESTATION_BYTES));
       if (toHex(a.roundId) !== id) { refused.push(`${node}: attested a claim key for another round`); return null; }
-      const k = toHex(a.claimPk);
-      if (!byKey.has(k)) byKey.set(k, { claimPk: a.claimPk, signatures: [] });
+      const k = `${toHex(a.claimPk)}@${keyEpoch}`;
+      if (!byKey.has(k)) byKey.set(k, { claimPk: a.claimPk, keyEpoch, signatures: [] });
       byKey.get(k).signatures.push({ signerNodePubkey: a.signerNodePubkey, signature: bytes.subarray(ATTESTATION_BYTES) });
+      if (keyEpoch > topEpoch) topEpoch = keyEpoch;
       return k;
     } catch (e) { refused.push(`${node}: ${e.message}`); return null; }
   };
+  let topEpoch = 0;
   const judge = (k) => {
-    const { claimPk, signatures } = byKey.get(k);
-    return { claimPk, said: claimKeyIsAttested({ roundId: round.id, claimPk, signatures, signerNodes,
+    const { claimPk, signatures, keyEpoch } = byKey.get(k);
+    return { claimPk, keyEpoch, said: claimKeyIsAttested({ roundId: round.id, claimPk, signatures, signerNodes,
       settlementSlots: round.settlementSlots, verify: (s, m, kk) => curve.verify(s, m, kk) }) };
   };
   const early = await new Promise((resolve) => {
@@ -35578,21 +35592,30 @@ async function attestedClaimKey({ round, signerNodes, nodes, curve, fetcher = fe
         try {
           const r = await readWithOneRetry(fetcher, node.replace(/\/+$/, '') + '/claim-key?round=' + id, timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : undefined);
           if (!r.ok) return { refused: `${node}: answered ${r.status} ${(await r.text()).trim()}` };
-          return { bytes: new Uint8Array(await r.arrayBuffer()), node };
+          return { bytes: new Uint8Array(await r.arrayBuffer()), node, keyEpoch: keyEpochOfAnswer(r) };
         } catch (e) { return { refused: `${node}: ${e.message}` }; }
       })().then((answer) => {
         const k = take(answer);
-        if (k) { const j = judge(k); if (j.said.ok) resolve({ ok: true, claimPk: j.claimPk, ref: j.said.ref, attested: j.said.attested, needed: j.said.needed, refused }); }
+        // early only for a key of the highest epoch any seat has named so far; otherwise every answer is waited for (kanban #4450)
+        if (k) { const j = judge(k); if (j.said.ok && j.keyEpoch >= topEpoch) resolve({ ok: true, claimPk: j.claimPk, keyEpoch: j.keyEpoch, ref: j.said.ref, attested: j.said.attested, needed: j.said.needed, refused }); }
         if (--left === 0) resolve(null);
       });
     }
   });
   if (early) return early;
   let best = null;
+  const standing = [];
   for (const k of byKey.keys()) {
-    const { said } = judge(k);
-    if (said.ok) { const { claimPk } = byKey.get(k); return { ok: true, claimPk, ref: said.ref, attested: said.attested, needed: said.needed, refused }; }
-    if (!best || (said.attested || 0) > (best.attested || 0)) best = said;
+    const j = judge(k);
+    if (j.said.ok) { standing.push(j); continue; }
+    if (!best || (j.said.attested || 0) > (best.attested || 0)) best = j.said;
+  }
+  // THE HIGHEST ATTESTED EPOCH, AND ONLY ONE KEY OF IT (kanban #4450): two keys of one epoch both attested is refused, never chosen between
+  if (standing.length) {
+    const top = Math.max(...standing.map((j) => j.keyEpoch));
+    const atTop = standing.filter((j) => j.keyEpoch === top);
+    if (atTop.length === 1) { const j = atTop[0]; return { ok: true, claimPk: j.claimPk, keyEpoch: j.keyEpoch, ref: j.said.ref, attested: j.said.attested, needed: j.said.needed, refused }; }
+    return { ok: false, refused, attested: 0, why: `two claim keys of key epoch ${top} are attested for this round: a client locks to neither` };
   }
   return {
     ok: false, refused, attested: best ? best.attested || 0 : 0,
