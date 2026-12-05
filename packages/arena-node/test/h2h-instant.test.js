@@ -17,6 +17,9 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 
 const START_DEADLINE = 300, BLOCK_TICKS = 600;
 const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
+// THE ENTRY CLOSE PAST THE DKG DEADLINE (#4056 4c184b3de: nothing is signed before the seating close + 30 s, and lock-round-fixture skips its clock
+// there): with +4 s the clock was already past the close when the players locked - 'handout refused ... 409'. 40 s keeps the window open.
+const H2H_DKG_LEAD_MS = 40000;
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE };
 let k = 0x70;
 const player = () => ({ name: `p${k}`, key: b32(k++), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0] });
@@ -26,7 +29,7 @@ const decided = (r) => Promise.all(r.nodes.map((d) => fetch(`http://127.0.0.1:${
   .then((j) => (j.players || []).filter((p) => p.outcome && p.signedBy > 0).length)));
 
 test('both moves revealed: both seats decide at once, long before the reveal deadline; one move missing: nothing until it', async () => {
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + H2H_DKG_LEAD_MS });
   try {
     const play = async (r, both) => {
       skipTo(Number(r.c.committeeTimeMs) + 20);
@@ -42,7 +45,7 @@ test('both moves revealed: both seats decide at once, long before the reveal dea
       return { decidedPerSeat: n, ms: Date.now() - t0, deadlineInMs: Number(roundEndMs(r.c)) - testNow() };
     };
     const one = await play(w, false);
-    const w2 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
+    const w2 = await openLockRound(w, { round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + H2H_DKG_LEAD_MS });
     const two = await play(w2, true);
     console.log('  INSTANT:', JSON.stringify({ oneRevealed: one, bothRevealed: two }));
     assert.deepEqual(one.decidedPerSeat, [0, 0], 'a move is missing: the seats wait for the reveal deadline');

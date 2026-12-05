@@ -698,7 +698,10 @@ test('no file in the client reads an address off the page', () => {
     const text = readFileSync(dir + file, 'utf8')
       .replace(/\/\/[^\n]*/g, '')                    // comments name it on purpose
       .replace(/\/\*[\s\S]*?\*\//g, '');
-    for (const bad of [/BLWP_NODE/, /window\s*\./, /globalThis\s*\./, /location\s*\./]) {
+    // WHAT IS AN ADDRESS READ OFF THE PAGE (kanban #4221 worker 29, 1.9 reds): the page's node global, or the page's own host/origin taken as a node's.
+    // Not any `window.`/`globalThis.`/`location.` at all - the client reads the page's curve (ARENA_CURVE), its alt routes (ARENA_VIA_ALT, #3800
+    // 759af4295), crypto/localStorage/Worker/navigator, and location.href only as the base a seat's relative URL resolves against (#2013 d7b52efac)
+    for (const bad of [/BLWP_NODE/, /ARENA_NODE_URL/, /location\s*\.\s*(host|hostname|origin|port)\b/, /(window|globalThis)\s*\.\s*location\s*\.\s*(host|hostname|origin|port)\b/]) {
       if (bad.test(text)) guilty.push(`${file}: ${bad}`);
     }
   }
