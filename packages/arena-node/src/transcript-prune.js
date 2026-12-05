@@ -103,7 +103,9 @@ export function pruneRelayed({ db, nowMs = Date.now(), keptUntil = (row) => rela
 // `round_peers`: the seated nodes' addresses kept with the round (kanban #735) - a seating record, gone with the round
 export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_beacons', 'seat_presents', 'seat_sigs', 'seat_certs', 'seat_signed', 'seat_presigs', 'round_peers',
   // a seating's seated list and the members left for withholding (kanban #1509, #2140): seating rows, never a mark of use
-  'seat_seatings', 'seat_withheld']);
+  'seat_seatings', 'seat_withheld',
+  // the seating agent's own bookkeeping (kanban #4192): when this seat signed (#2501) and a re-seat's anchor (#1020) - never a mark of use
+  'seat_signed_at', 'seat_reseats']);
 const TRANSCRIPT_TABLES = ['ticks', 'batches', 'checkpoints'];
 /** At most this many rounds looked at in one pass: the backlog goes in steps, never one long stall of the seat. */
 export const UNUSED_BATCH = 5000;

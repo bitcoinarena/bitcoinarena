@@ -56,7 +56,9 @@ test('unused rounds past their time go with every committee and seating row; use
     CREATE TABLE IF NOT EXISTS seat_presigs (round_id BLOB, node TEXT, txid TEXT, vout INTEGER, signature BLOB, kept_ms INTEGER);
     CREATE TABLE IF NOT EXISTS seat_equivocations (round_id BLOB, role TEXT, a BLOB, b BLOB);
     CREATE TABLE IF NOT EXISTS seat_seatings (round_id BLOB, role TEXT, seating TEXT, seated TEXT);
-    CREATE TABLE IF NOT EXISTS seat_withheld (round_id BLOB, role TEXT, node TEXT);`);
+    CREATE TABLE IF NOT EXISTS seat_withheld (round_id BLOB, role TEXT, node TEXT);
+    CREATE TABLE IF NOT EXISTS seat_signed_at (round_id BLOB, role TEXT, at INTEGER);
+    CREATE TABLE IF NOT EXISTS seat_reseats (round_id BLOB, role TEXT, anchor TEXT, idx INTEGER);`);   // kanban #4192
   assert.ok(!usedMarkerTables(db).some((t) => COMMITTEE_TABLES.includes(t)), 'the committee set never marks a round used');
   assert.ok(usedMarkerTables(db).includes('entries') && usedMarkerTables(db).includes('seat_equivocations'));
   const id = (n) => Buffer.alloc(32, n);
