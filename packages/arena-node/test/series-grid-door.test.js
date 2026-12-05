@@ -159,3 +159,37 @@ test('a grid past its day is not held after a restart, and its rounds still reac
     assert.match(await posted.text(), /no such series/);
   } finally { await again.close(); }
 });
+
+// KANBAN #4189 / #4419 (2026-12-05): the 12-05 days were published at 11 (Next Block) and 3 (Up/Down) with 33 in force, and every seat already
+// held them when the written-version floor was rolled. Ruling #4393 3: a round already held keeps its version - no cut-over height of its own.
+// A seat that held the grid before the floor (no version known in force: no floor) holds it again after a restart onto the floor and lists
+// its rounds; a seat that never held it refuses it as a new round (#4393 2, 4).
+test('#4189 a grid written below the version in force and held before the floor is held again after a restart; a new seat refuses it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'grid-door-4189-'));
+  const db = join(dir, 'node.db'), gridFile = join(dir, 'node.db.grid-series');
+  const probe = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true });
+  const nodes = [probe.round.pubkey, b32(8)]; await probe.close();
+  const t = gridOf(nodes, { protocolVersion: 11 }), line = seriesLineOf(t, encodeRoundContract);
+  const IN_FORCE = 33;
+  // BEFORE THE ROLL: no floor (8d40b8f36 had none) - taken and kept
+  const before = await serve(openStore(db), { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => NOW, gridSeriesFile: gridFile, inForceAt: () => null });
+  let took;
+  try { const r = await fetch(`http://127.0.0.1:${before.port}/series`, { method: 'POST', body: line }); took = { status: r.status, body: await r.text() }; } finally { await before.close(); }
+  // AFTER THE ROLL: the floor reads 33 at its census height
+  const after = await serve(openStore(db), { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => NOW, gridSeriesFile: gridFile, inForceAt: () => IN_FORCE });
+  let held, round0;
+  try {
+    held = (await (await fetch(`http://127.0.0.1:${after.port}/series`)).json()).series.map((x) => x.series);
+    for (let i = 0; i < 40 && !round0; i++) { await new Promise((r) => setTimeout(r, 250)); round0 = after.round.get(Buffer.from(roundId(seriesRound(t, 0)))); }
+  } finally { await after.close(); }
+  // A SEAT THAT NEVER HELD IT
+  const fresh = await serve(openStore(':memory:'), { plugins: HOSTED, port: 0, funded: () => true, roundClock: () => NOW, gridSeriesFile: join(dir, 'fresh.grid-series'), inForceAt: () => IN_FORCE });
+  let refused;
+  try { const r = await fetch(`http://127.0.0.1:${fresh.port}/series`, { method: 'POST', body: line }); refused = { status: r.status, body: await r.text() }; } finally { await fresh.close(); }
+  console.log('  MEASURED #4189 held:', JSON.stringify({ took: took.status, heldAfterRestart: held.includes(toHex(seriesId(t))), round0: !!round0, fresh: refused }));
+  assert.equal(took.status, 200, took.body);
+  assert.ok(held.includes(toHex(seriesId(t))), 'a grid held before the floor was dropped at the restart onto it');
+  assert.ok(round0, 'its rounds are not written after the restart');
+  assert.equal(refused.status, 409);
+  assert.match(refused.body, /round written at version 11, the version in force at its census height is 33/);
+});
