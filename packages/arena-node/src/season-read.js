@@ -26,7 +26,9 @@
 // player - each tab joins under a fresh one - and the season would be a list of strangers.
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
-import { decodeLobbyName } from '../../arena-protocol/src/lobby-name.js';
+import { decodeLobbyName, nameReadyRule } from '../../arena-protocol/src/lobby-name.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // kanban #4176
+import { windowsOf } from '../../arena-protocol/src/window.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { finalRerunResult } from './finality.js';
 import { verifiedFinal, runId } from './verdict.js';
@@ -53,8 +55,14 @@ function* signedSeasonRoundsSteps(round, rounds, sign) {
     const j = json[i];
     let row = null; try { row = round.get(Buffer.from(j.roundId, 'hex')); } catch { row = null; }
     const contract = row && row.contract ? hex(row.contract) : null;
-    const sig = contract ? signSeasonAccount({ ...rounds[i], contract }, round.pubkey, sign) : null;
-    out.push({ ...j, contract, sigs: sig ? [sig] : [] });
+    // A VERSION-40 ROUND'S ACCOUNT IS SIGNED ONLY FROM ITS FINAL_AFTER (RULED #4420 point 5, kanban #4176): the READY marks over its name records
+    // have the whole objection window to spread (verify.js nameReadyPasses), and the signed account carries the marks its booking counted
+    let v40 = null;
+    try { const c = decodeRoundContract(new Uint8Array(row.contract)); if (Number(c.protocolVersion) >= TWO_ZERO_VERSION) v40 = c; } catch { v40 = null; }
+    const early = v40 && BigInt(round.now()) < windowsOf(v40).finalAfterMs;
+    const sig = contract && !early ? signSeasonAccount({ ...rounds[i], contract }, round.pubkey, sign) : null;
+    const ready = v40 ? readyEvidence(bookedNames(round, Buffer.from(j.roundId, 'hex'))) : null;
+    out.push({ ...j, contract, sigs: sig ? [sig] : [], ...(ready && ready.length ? { ready } : {}) });
     yield;
   }
   return out;
@@ -164,7 +172,10 @@ function entriesOf(round, rid, contract, { paid, market }) {
     shares.set(hex(s.pubkey), (shares.get(hex(s.pubkey)) || 0n) + BigInt(s.msat));
   // THE ROUND KEYS' SIGNED NAME RECORDS: the identity each names, and the name the player chose
   const named = new Map();
-  for (const n of round.lobbyNames(rid)) {
+  // VERSION 40 (RULED #4420, kanban #4176): a record books only with 2f + 1 seats' READY marks over it, the identity only with its consent marked
+  if (Number(contract.protocolVersion) >= TWO_ZERO_VERSION) {
+    for (const [p, b] of bookedNames(round, rid)) named.set(p, { identity: b.identity, consented: b.consented, name: b.name });
+  } else for (const n of round.lobbyNames(rid)) {
     // its identity counts only with that identity's own consent, checked at the door (kanban #1278, RULED #1276); the name is shown either way
     // ...AND ONLY A RECORD F + 1 OF THE ROUND'S SEATS HOLD (kanban #3054): a record posted to some seats only made those seats book the entry to the
     // identity and the rest to the bare round key - two signed accounts of one round, neither at the threshold, and the round left the season for
@@ -223,6 +234,39 @@ function entriesOf(round, rid, contract, { paid, market }) {
     return { ...base, payoutMsat: (taken ? 0n : BigInt(String(lock.fields.amountMsat))) + share };
   });
 }
+
+/**
+ * THE NAME RECORDS A VERSION-40 ROUND BOOKS HERE (RULED #4420, kanban #4176): of the READY marks this seat holds (each verified when it came,
+ * verify.js carryNamesReady), those of the round's own seats are counted per record and consent; a record with 2f + 1 of them is booked. One
+ * player key, one record: the newest atMs, the lowest bytes on a tie (as #3345), its consented mark over its bare one.
+ * Map player hex -> { identity, consented, name, record, signature, identitySig, marks: [{ seat, readySig }] }.
+ */
+export function bookedNames(round, rid) {
+  if (typeof round.nameReadyMarks !== 'function') return new Map();
+  const committee = new Set(round.signerNodes(rid).map(hex));
+  const units = new Map();
+  for (const m of round.nameReadyMarks(rid)) {
+    if (!committee.has(hex(m.seat))) continue;
+    const k = `${hex(m.record)}:${m.consented ? 1 : 0}`;
+    const u = units.get(k) || { ...m, marks: [] };
+    u.marks.push({ seat: hex(m.seat), readySig: hex(m.readySig) });
+    units.set(k, u);
+  }
+  const out = new Map();
+  for (const u of units.values()) {
+    if (!nameReadyRule({ n: committee.size, holders: 0, readySeats: u.marks.length }).booked) continue;
+    let r; try { r = decodeLobbyName(u.record); } catch { continue; }
+    const p = hex(r.playerPubkey), cur = out.get(p), k = hex(u.record);
+    const better = !cur || Number(r.atMs) > Number(cur.atMs) || (Number(r.atMs) === Number(cur.atMs) && (k < hex(cur.record) || (k === hex(cur.record) && u.consented && !cur.consented)));
+    if (better) out.set(p, { identity: hex(r.identityPubkey), consented: u.consented, name: r.name || null, atMs: r.atMs, record: u.record, signature: u.signature,
+      identitySig: u.identitySig, marks: u.marks });
+  }
+  return out;
+}
+
+/** bookedNames as a signed account carries them beside its signature (protocol season.js checks them): [{ record, sig, identitySig?, consented, marks }]. */
+const readyEvidence = (booked) => [...booked.values()].map((b) => ({ record: hex(b.record), sig: hex(b.signature), ...(b.identitySig ? { identitySig: hex(b.identitySig) } : {}),
+  consented: b.consented, marks: b.marks }));
 
 /**
  * THE ENTRY'S FINAL RESULT HERE, or null: §13C's decision when this node wrote one, else the committee's agreed run when
