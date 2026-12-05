@@ -3035,9 +3035,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             var sk = JSON.stringify(rs), v = cands.get(sk) || { n: 0, rs: rs, sk: sk }; v.n++; cands.set(sk, v);
           });
           var best = null;
+          // A READING ONE SEAT ALONE SERVES LOSES (kanban #4293, audit q93-page-attest-1): the tie-break on n was the sum of the seen-counts, so one
+          // seat that copied the honest readings and padded them with readings of keys outside the committee always beat the set it copied - the
+          // player signed a sample the feed seats refuse. Now, on a tie of n, a set every reading of which at least two agreeing seats serve comes
+          // first; then the sum as before (the longer honest set, #3159), then the lowest bytes
           cands.forEach(function (v) {
-            v.w = v.rs.reduce(function (a, c) { return a + (seen.get(JSON.stringify(c)) || 0); }, 0);
-            if (!best || v.n > best.n || (v.n === best.n && (v.w > best.w || (v.w === best.w && v.sk < best.sk)))) best = v;
+            var cs = v.rs.map(function (c) { return seen.get(JSON.stringify(c)) || 0; });
+            v.w = cs.reduce(function (a, x) { return a + x; }, 0); v.lo = Math.min(2, Math.min.apply(null, cs));
+            if (!best || v.n > best.n || (v.n === best.n && (v.lo > best.lo || (v.lo === best.lo && (v.w > best.w || (v.w === best.w && v.sk < best.sk)))))) best = v;
           });
           return best ? best.rs : null;
         }
