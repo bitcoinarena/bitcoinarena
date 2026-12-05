@@ -46433,7 +46433,11 @@ async function zapProfileEvent({ name, lud16 = '', secret, curve, sign = null, n
  * the server of the address the player names - `nostrPubkey` - for its request's amount), each invoice once.
  */
 async function zapsReceived(recipient, { relays = [], nostrPubkey = null, lnurl = null, curve, timeoutMs, WebSocketImpl } = {}) {
-  const reads = await Promise.all(relays.map((r) => relayRead(r, { kinds: [ZAP_RECEIPT_KIND], '#p': [recipient], limit: 500 }, { curve, timeoutMs, WebSocketImpl })));
+  // ONLY THE LNURL SERVER'S RECEIPTS ARE ASKED FOR (kanban #4305, audit #4138 q93-outsider-nostr-1): with no authors filter a stranger's 500 junk
+  // 9735 events tagging the player filled the relay's answer and every real receipt (signed by the server, NIP-57) was out of it: 0 zaps
+  const filter = { kinds: [ZAP_RECEIPT_KIND], '#p': [recipient], limit: 500 };
+  if (typeof nostrPubkey === 'string' && /^[0-9a-f]{64}$/i.test(nostrPubkey)) filter.authors = [nostrPubkey.toLowerCase()];
+  const reads = await Promise.all(relays.map((r) => relayRead(r, filter, { curve, timeoutMs, WebSocketImpl })));
   const byId = new Map();
   for (const e of reads.flat()) byId.set(e.id, e);
   // kanban #2692: only receipts for THIS recipient count - a relay may answer the #p query with anyone's receipts
