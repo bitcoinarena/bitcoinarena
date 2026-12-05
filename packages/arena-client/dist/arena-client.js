@@ -52132,7 +52132,7 @@ const BADGE_HEX64 = /^[0-9a-f]{64}$/;
 // is honest, and one d counts once per game however many a seat sends. EVERY OTHER award (a week's "Season top 3", ranked
 // from the network's agreed season, and any badge not in the catalogue, whose scopes a seat could name without end) is shown
 // only when BADGES_AGREE of the badge seats that answered for this player hand in the same (d, scope) - fewer when fewer
-// answered (one badge seat alone is the only word there is). Before this, the first seat to name a (d, scope) put it on the
+// answered: more than half of them (kanban #4167; one badge seat alone is the only word there is). Before this, the first seat to name a (d, scope) put it on the
 // row: one seat of seven showed "Season top 3 ×40" and "Your badges: 40" for a player no other seat awarded anything.
 // The page's own reading of the seats' answers, not a rule the seats share; 3 is season.js SEASON_NETWORK_AGREE.
 const BADGES_AGREE = 3;
@@ -52196,7 +52196,7 @@ function readBadgeDefinition(def) {
  * names this player; an award of the shown game (`award.game === game` - its round badges, and its weekly board's
  * top 3, whose scope is the game and the week) with a well-formed d and scope, whose event (when sent) names this player in
  * its `p` tag. Each (d, scope) once, the first seat's - a catalogue round badge scoped to the game on one seat's word, any
- * other award only when BADGES_AGREE of the answering badge seats (or all, when fewer answered) name it (kanban #3849). Answers `{ player, count, badges }`: `count` the awards kept, and
+ * other award only when BADGES_AGREE of the answering badge seats (or more than half, when fewer answered) name it (kanban #3849, #4167). Answers `{ player, count, badges }`: `count` the awards kept, and
  * `badges` one entry per d - `{ d, name, description, count, image, glyph, title }`, `image` the defining seat's
  * /badge-image URL (unrouted) or null - in the catalogue's order, at most BADGES_SHOWN.
  */
@@ -52229,7 +52229,9 @@ function mergeBadgeAwards(answers, { player, game } = {}) {
     }
   }
   // kanban #3849: an award one seat's word cannot carry is kept when enough of the answering badge seats name it
-  const need = Math.max(1, Math.min(BADGES_AGREE, answered.size));
+  // MORE THAN HALF OF THEM, AT MOST BADGES_AGREE (kanban #4167, audit #4138 q90-seat-nostr-2): the need was every answering seat up to 3, so
+  // with two badge seats one more seat answering on:true with no awards raised it to 3 and its silence hid the week the two agree on
+  const need = Math.max(1, Math.min(BADGES_AGREE, Math.floor(answered.size / 2) + 1));
   const awarders = new Map();                    // d -> the seats whose award of it was kept
   const awardedBy = (d, seat) => { if (!awarders.has(d)) awarders.set(d, new Set()); awarders.get(d).add(seat); };
   for (const [k, seat] of keptBy) awardedBy(kept.get(k), seat);
