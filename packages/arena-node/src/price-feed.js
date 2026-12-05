@@ -703,7 +703,7 @@ export class PriceFeed {
    * sizes at most every HELD_LOG_EVERY_MS. Answers the rounds let go of.
    */
   // the per-round maps of the results (kanban #1375, #1693 / #1759 / #1804), made only once a result is asked of
-  #resultMaps() { return [this.firstResultAsk, this.peerResults, this.resultSigs, this.endsSeq].filter(Boolean); }
+  #resultMaps() { return [this.firstResultAsk, this.peerResults, this.resultSigs, this.endsSeq, this.mine5].filter(Boolean); }
   tidy() {
     const now = this.now();
     const gone = new Set();
@@ -936,6 +936,18 @@ export class PriceFeed {
    * readings that each verify (taken here as they come, so a second reading in it is known here too), and its id the result those
    * readings make at this round's own ends. Answers { signer, id, got, open, close } or null.
    */
+  /** #peerResult once per answer object (kanban #4223): an answer kept in peerResults is checked when it comes, not again on every GET
+   *  /round-result - its signature, readings and id do not change, and its readings were taken here the first time. */
+  #peerChecked(x, rid, rh, c, endTick, kClose) {
+    if (!x || typeof x !== 'object') return null;
+    if (!this.peerChecks) this.peerChecks = new WeakMap();
+    const had = this.peerChecks.get(x);
+    if (had && had.rh === rh) return had.p;
+    const p = this.#peerResult(x, rid, rh, c, endTick, kClose);
+    this.peerChecks.set(x, { rh, p });
+    return p;
+  }
+
   #peerResult(x, rid, rh, c, endTick, kClose) {
     try {
       const signer = typeof x.key === 'string' ? x.key.toLowerCase() : '';
@@ -988,7 +1000,13 @@ export class PriceFeed {
     // answer from then on - a result signed again over readings that arrived later could name another close, and two threshold-signed results
     // of one round void or split a market on it
     const kept = this.#signedOf(rh, 'result5');
-    if (kept) { try { const { counted, ...r } = JSON.parse(kept, (k, v) => (v && typeof v === 'object' && typeof v.$big === 'string' ? BigInt(v.$big) : v)); return { ...r, ...this.#sign(fromHex(r.resultId)) }; } catch { /* not readable: signed anew below */ } }
+    // kanban #4223 (audit #4138 q91-outsider-attest-2): the kept result's signature is made once (resultSigs, as #keptResultServed) - a stranger's
+    // repeated GET /round-result was a fresh BIP-340 signature each
+    if (kept) { try { const { counted, ...r } = JSON.parse(kept, (k, v) => (v && typeof v === 'object' && typeof v.$big === 'string' ? BigInt(v.$big) : v));
+      if (!this.resultSigs) this.resultSigs = new Map();
+      let sig = this.resultSigs.get(rh);
+      if (!sig || sig.resultId !== r.resultId) { sig = { resultId: r.resultId, ...this.#sign(fromHex(r.resultId)) }; this.resultSigs.set(rh, sig); }
+      return { ...r, key: sig.key, signature: sig.signature }; } catch { /* not readable: signed anew below */ } }
     if (!this.firstResultAsk) this.firstResultAsk = new Map();
     if (!this.firstResultAsk.has(rh)) this.firstResultAsk.set(rh, this.now());
     // THE ENDS ARE EXCHANGED BEFORE THE FIRST SIGNATURE (kanban #1516): a seat holding a reading of every key still asks every seat of the
@@ -1046,16 +1064,21 @@ export class PriceFeed {
     const me = toHex(this.round.identity.pubkey || this.round.pubkey);
     // each checked first: its readings are taken here as they verify, so what fits is judged against everything held
     const peers = [...((this.peerResults && this.peerResults.get(rh)) || new Map()).values()]
-      .map((x) => this.#peerResult(x, rid, rh, c, endTick, kClose)).filter((p) => p && p.signer !== me);
+      .map((x) => this.#peerChecked(x, rid, rh, c, endTick, kClose)).filter((p) => p && p.signer !== me);
     const open = this.#sample5(rh, rid, 0, c), close = this.#sample5(rh, rid, kClose, c);
     let mine = null, why = null;
-    if (!open || !close) why = `no ${!open ? 'opening sample (k 0)' : `closing sample (k ${kClose})`} of the round stands: fewer than ${c.needed} of the committee's readings are held here or by its committee`;
+    // kanban #4223: this seat's own result is made again only when an end's sample changed (#sample5 keeps one until a reading comes in)
+    if (!this.mine5) this.mine5 = new Map();
+    const memo = this.mine5.get(rh);
+    if (memo && memo.open === open && memo.close === close) ({ mine, why } = memo);
+    else if (!open || !close) why = `no ${!open ? 'opening sample (k 0)' : `closing sample (k ${kClose})`} of the round stands: fewer than ${c.needed} of the committee's readings are held here or by its committee`;
     else {
       const got = roundResultFromReadings({ roundId: rid, open: { tick: open.tick, readings: open.readings }, close: { tick: close.tick, readings: close.readings },
         endTick, committee: c.committee, threshold: c.needed, verify });
       if (!got.ok) why = got.why;
       else mine = { signer: me, id: toHex(roundResultId(got.result)), got, open: open.readings, close: close.readings };
     }
+    if (!memo || memo.open !== open || memo.close !== close) this.mine5.set(rh, { open, close, mine, why });
     // the seats that signed each result id (this one not counted), so #fits can let a result many seats signed leave out a late key
     const signersOf = new Map();
     for (const p of peers) { const s = signersOf.get(p.id) || new Set(); s.add(p.signer); signersOf.set(p.id, s); }
