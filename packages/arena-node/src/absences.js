@@ -181,6 +181,18 @@ export function createAbsences({ verify, max = 4096, store = null, nodeOf = null
     if (!chain || !Number.isInteger(anchorGate)) return out;
     const tip = Number(await chain.tipHeight());
     if (!Number.isInteger(tip) || !anchorRequired(anchorGate, tip)) return out;
+    // A HELD ANCHOR IS CHAIN STATE (kanban #4233, audit #4138 q92-reorg-gossip-1): a notice read in a block a reorg took back kept that block's
+    // height for good - counted from it here while seats that saw only the new chain counted it from where it confirmed again, or not at all
+    // (a reorg deeper than the rescan, a seat down through it, a restart). Each pass reads the block at every held anchor's height first; one
+    // whose block is no longer there loses its anchor: it counts as unanchored until the same notice is anchored again (this pass, a later
+    // one, a peer's pull), which offerDeparture takes as it takes one that had none. An RPC that does not answer stops the pass.
+    const hashAt = new Map();
+    for (const [k, d] of [...notices]) {
+      const h = anchorHeightOf(d);
+      if (h === null || h > tip) { if (h !== null) { const { anchor, ...bare } = d; void anchor; notices.set(k, bare); } continue; }
+      if (!hashAt.has(h)) { const x = await chain.blockHashAt(h); if (!x) return out; hashAt.set(h, String(x).toLowerCase()); }
+      if (String(d.anchor.blockHash).toLowerCase() !== hashAt.get(h)) { const { anchor, ...bare } = d; void anchor; notices.set(k, bare); }
+    }
     const start = Math.max(anchorGate, Number.isInteger(scannedTo) ? Math.min(scannedTo + 1, tip - SCAN_RESCAN + 1) : tip - SCAN_LOOKBACK);
     out.from = start;
     for (let h = start; h <= tip && h < start + most; h++) {
