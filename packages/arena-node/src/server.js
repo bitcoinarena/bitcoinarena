@@ -3598,6 +3598,27 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   async function receiptsKnownOf(c) {
     const id = toHex(checkpointId(c)), out = [];
     try { for (const r of round.foreignReceipts()) if (toHex(r.checkpointId) === id) out.push(r.bytes); } catch { /* none held */ }
+    return [...out, ...(await peerReceiptsOnce(c, id))];
+  }
+  // THE PEERS' RECEIPTS ARE ASKED ONCE PER MARK AND INPUT STATE (kanban #4259, audit #4138 q92-outsider-play-1, the gap in #3045): a run whose
+  // first mark this seat missed but the committee carried never records a Void here, so a stranger replaying its public first mark with a later
+  // mark as evidence made this seat pull GET /receipts from every peer on every POST (20 replays: 120 pulls). As lateByPeersOnce (#2353): the
+  // answer is kept per (entry, mark, inputs held here) for LATE_BY_PEERS_MS, a request in flight shares it, the map bounded
+  const peerReceiptsAsked = new Map();
+  function peerReceiptsOnce(c, id) {
+    let owed = '';
+    try { owed = String(round.nextTick(c.roundId, c.entryId)); } catch { owed = '?'; }
+    const key = `${toHex(c.entryId)}|${id}|${owed}`;
+    const now = Date.now();
+    const kept = peerReceiptsAsked.get(key);
+    if (kept && now - kept.at < 30000) return kept.answer;
+    if (peerReceiptsAsked.size > 4096) peerReceiptsAsked.clear();
+    const answer = peerReceiptsOf(c);
+    peerReceiptsAsked.set(key, { at: now, answer });
+    return answer;
+  }
+  async function peerReceiptsOf(c) {
+    const out = [];
     let peers = [];
     try { peers = verifier && typeof verifier.peersOf === 'function' ? verifier.peersOf(c.roundId) : []; } catch { peers = []; }
     await Promise.all(peers.slice(0, 16).map(async (peer) => {
