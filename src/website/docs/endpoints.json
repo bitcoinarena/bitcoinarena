@@ -2444,14 +2444,33 @@
  {
   "method": "GET",
   "path": "/games",
-  "params": "none",
+  "params": "none; or query family (developer key, 64 hex), name, from?",
   "auth": "none",
   "returns": "200 JSON {node, games:[{id, name, title, icon, attested, type, version, info, live:{rounds, players}, manifest hex}]} (cache 10 s)",
-  "purpose": "Lists the games this node hosts, each with its signed manifest.",
+  "purpose": "Lists the games this node hosts, each with its signed manifest. With ?family=&name= it lists every version of one game the node holds, in pages (`next` names the following ?from=, null on the last).",
   "audience": "game/market developer",
   "line": 10729,
   "summary": "Games this node hosts",
-  "query": [],
+  "query": [
+   {
+    "name": "family",
+    "required": false,
+    "type": "string",
+    "description": "A game family's developer key (64 hex), with name: every held version of that game, newest first."
+   },
+   {
+    "name": "name",
+    "required": false,
+    "type": "string",
+    "description": "The game name of the family asked for."
+   },
+   {
+    "name": "from",
+    "required": false,
+    "type": "string",
+    "description": "Row number of the family listing to start at: the previous page's `next` (kanban #4383)."
+   }
+  ],
   "body": null,
   "responses": [
    {
@@ -5534,7 +5553,7 @@
  {
   "method": "POST",
   "path": "/settle-commit",
-  "params": "query round (hex 32), txid, entry (late settlement, optional), federation (64 hex, optional)",
+  "params": "query round (hex 32), txid, entry (late settlement, optional), federation (64 hex, optional), ask?, at?; body the losers' P (JSON)",
   "auth": "none; node answers only for the txid it rebuilt",
   "returns": "200 octet-stream nonce commitment; 400/409",
   "purpose": "Round one of signing the round's settlement of losers' locks.",
@@ -5565,9 +5584,25 @@
     "required": false,
     "type": "string",
     "description": "Federation id (64 hex) for one federation's settlement of an any-federation round."
+   },
+   {
+    "name": "ask",
+    "required": false,
+    "type": "string",
+    "description": "The signed send-plan ask this commit answers."
+   },
+   {
+    "name": "at",
+    "required": false,
+    "type": "string",
+    "description": "The time the ask names."
    }
   ],
-  "body": null,
+  "body": {
+   "contentType": "application/json",
+   "required": false,
+   "description": "The losers' nonce points P carried with the ask, each checked against its stake point (kanban #4323, ruling #4408 3); bounded in size (413 above it)."
+  },
   "responses": [
    {
     "status": "200",
