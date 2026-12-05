@@ -8709,6 +8709,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const forRound = round.get(handout.roundId);
     if (!forRound) return { ok: false, status: 404, why: 'this node holds no such round, so it cannot say what its stakes open at' };
     const roundContract = decodeRoundContract(new Uint8Array(forRound.contract));
+    // NO MORE ENVELOPES THAN THE ROUND HAS SETTLEMENT SIGNER NODES (kanban #4149, audit #4138 q90-longrun-entry-1): the share list was checked
+    // for its minimum only, so a stranger padded one real handout with ~60,000 envelopes for made-up keys - ~5 MB each, 201, kept for good,
+    // past the count caps of #1605/#2136/#2415 by bytes. A handout is dealt to the round's settlement committee: one envelope per slot at most.
+    { const slots = Number(roundContract.settlementSlots) || 0;
+      const n = Array.isArray(handout.shares) ? handout.shares.length : 0;
+      if (n > slots) return { ok: false, status: 400, why: `that is not a handout of this round: it carries ${n} envelopes, and the round has ${slots} settlement signer node(s), one envelope each` }; }
     // THE STAKE LOCK THE CLIENT SHOWED WITH IT (kanban #1596), checked with the federation once, when something turns on it
     let lockShownWhy;
     const lockShown = async () => (lockShownWhy !== undefined ? lockShownWhy : (lockShownWhy = lockMade ? await stakeLockMadeFor(handout, lockMade) : 'none shown'));
