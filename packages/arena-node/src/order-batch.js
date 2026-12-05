@@ -333,8 +333,13 @@ export class OrderBook {
     const put = this.db.prepare('INSERT OR IGNORE INTO market_orders (order_id, round_id, body, received_ms, batch) VALUES (?, ?, ?, ?, NULL)');
     // ONLY THE ENTRIES NOT IN THE BOOK YET (kanban #576, profiled 2026-10-23 00:5xZ on test host seat 1: every batch proposal decoded
     // every entry of the round and read both its locks, 2.7 s of processor in 90 s, for rows the insert then ignored)
-    const fresh = this.db.prepare('SELECT entry_id, contract FROM entries WHERE round_id = ? AND entry_id NOT IN (SELECT entry_id FROM market_cancels) '
-      + 'AND lower(hex(entry_id)) NOT IN (SELECT order_id FROM market_orders WHERE round_id = ?) ORDER BY entry_id').all(roundIdBytes, Buffer.from(roundIdBytes));
+    // AND ONLY THOSE WITH A STAKE LOCK HERE (kanban #4183, audit #4138 q90-outsider-entry-1): a lockless order never reaches market_orders, so every
+    // proposal, #check, sell and lock decoded each one again and read its locks - a stranger's free orders grew every seat's batch work without bound.
+    // The rows are read from the round's stake locks (stake_locks_by_round), which cost sats; an order without one is not tradable anyway.
+    const fresh = this.db.prepare('SELECT e.entry_id AS entry_id, e.contract AS contract FROM stake_locks s JOIN entries e ON e.entry_id = s.entry_id '
+      + 'WHERE s.round_id = ? AND e.round_id = ? AND e.entry_id NOT IN (SELECT entry_id FROM market_cancels) '
+      + 'AND lower(hex(e.entry_id)) NOT IN (SELECT order_id FROM market_orders WHERE round_id = ?) ORDER BY e.entry_id')
+      .all(Buffer.from(roundIdBytes), Buffer.from(roundIdBytes), Buffer.from(roundIdBytes));
     // A MARKET ROUND'S GROSS UNDER §5A.10's CEILING (§0A.7b RULED 2026-11-07, kanban #1293/#1329): an order whose stake would take the round's
     // tradable volume past max_round_pool of its census is not tradable here - in entry id order, as every seat holding the same entries reads them
     let cap = null, filledMsat = 0n;
