@@ -761,8 +761,12 @@ export class Dkg {
    * holds (proposalValid checks nothing more of any other), and only the ABANDONs proposalValid would check; their answers kept, so its own
    * check then finds them.
    */
-  async warmProof(p, { epochIdBytes, S, members, verify, slice }) {
+  async warmProof(p, { epochIdBytes, S, members, verify, slice, t }) {
     if (!p || p.kind !== 'proposal' || !Array.isArray(p.abandons) || !p.abandons.length) return;
+    // ONLY A PROOF proposalValid COULD TAKE IS WARMED (kanban #4253, audit #4138 q92-seat-gossip-2): one member's push of its own signed proposal
+    // padded with 4,000 junk ABANDONs cost an honest seat 4,000 signature checks here before proposalValid refused it on its count. Its cheap
+    // checks come first now: no more ABANDONs than the proof needs, each of attempt k - 1
+    if (p.abandons.length > (p.k === 0 ? 0 : abandonsNeeded(S.length, t)) || p.abandons.some((a) => !a || a.k !== p.k - 1)) return;
     if (toHex(p.epochId) !== toHex(epochIdBytes) || toHex(p.proposer) !== toHex(proposerOf(S, p.k)) || !messageVerifies(p, verify)) return;
     for (const a of p.abandons) {
       if (!(a.k < p.k) || !members.has(toHex(a.signer))) continue;
@@ -879,7 +883,7 @@ export class Dkg {
       at.set(who, m); messages++;
     };
     // each message taken in turn, the loop handed back between them (kanban #4067); a proposal's ABANDON proof checked a slice at a time first
-    const warm = { epochIdBytes, S, members, verify, slice };
+    const warm = { epochIdBytes, S, members, verify, slice, t };
     const takeEach = async (list) => {
       for (const m of list) {
         if (m && m.kind === 'proposal' && toHex(m.epochId) === id && !pool.proposals.has(m.k)) await this.warmProof(m, warm);
