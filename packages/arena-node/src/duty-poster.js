@@ -140,8 +140,10 @@ export function dutyProtocolFloor(env, game) {
  * on nodes whose advertisement speaks its version, so a floor named before the adverts are deep posts the day at the old version, said loudly,
  * instead of a day nobody can be drawn for. -> { version, raised: boolean, why: string | null }
  */
-export async function gridProtocolOf({ templateVersion, required, floor, drawableAt }) {
-  const base = Math.max(Number(templateVersion || 3), Number(required || 0));
+export async function gridProtocolOf({ templateVersion, required, floor, drawableAt, inForce = null }) {
+  // AT LEAST THE VERSION IN FORCE AT THE DAY'S CENSUS HEIGHT (kanban #4189, ruling #4393 2 and 4: "a duty poster republishes at the version in
+  // force"): 2026-12-05 the 12-05 days were posted at 11 (Next Block) and 3 (Up/Down) with 33 in force, and every seat on the floor refused them
+  const base = Math.max(Number(templateVersion || 3), Number(required || 0), Number.isInteger(inForce) ? inForce : 0);
   if (!(Number.isInteger(floor) && floor > base)) return { version: base, raised: false, why: null };
   let d; try { d = await drawableAt(floor); } catch (e) { d = { ok: false, why: e.message }; }
   if (d && d.ok) return { version: floor, raised: true, why: null };
@@ -338,7 +340,13 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     // operator's floor for the app (ARENA_DUTY_PROTOCOL_<APP>, kanban #1486) once the census at that version can draw the committee
     const floor = dutyProtocolFloor(env, game);
     if (floor.why) say({ dutyDay: 'PROTOCOL FLOOR REFUSED', game, why: floor.why });
-    const picked = await gridProtocolOf({ templateVersion: t.contract.protocolVersion, required: base.requiredProtocol, floor: floor.version,
+    // THE VERSION IN FORCE AT THE DAY'S CENSUS HEIGHT (kanban #4189): not known yet -> nothing posted this pass (a day below it is refused)
+    let inForce = null;
+    if (seat && typeof seat.versionInForceAt === 'function') {
+      try { inForce = await seat.versionInForceAt({ ...t.contract, ...kind.fields }, Number(kind.fields.censusHeight)); } catch { inForce = null; }
+      if (inForce && inForce.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
+    }
+    const picked = await gridProtocolOf({ templateVersion: t.contract.protocolVersion, required: base.requiredProtocol, floor: floor.version, inForce: Number.isInteger(inForce) ? inForce : null,
       drawableAt: async (v) => {
         const c = { ...t.contract, ...kind.fields, protocolVersion: v, censusHeight: kind.fields.censusHeight };
         return guard.hostsOf((await censusFor(c)).entries, c, kind.fields.gameId);
