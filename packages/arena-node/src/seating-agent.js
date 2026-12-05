@@ -1386,6 +1386,6 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     /** The table round a door's certificate is on, and its index (kanban #1020): 0 for the table's first. */
     certRoundOf: (at, role) => { const r = toHex(seatRoundOf(at, role)); const e = (reseats.get(`${toHex(seatOf(at))}:${role}`) || []).find((x) => toHex(x.rid) === r); return e ? e.index : 0; },
     /** A round deleted from the store (transcript-prune.js, unused and past its windows): its certificates leave memory too. */
-    forget: (ridHex) => { for (const role of SEATING_ROLES) { certs.delete(`${ridHex}:${role}`); pending.delete(`${ridHex}:${role}`); } },
+    forget: (ridHex) => { for (const role of SEATING_ROLES) { certs.delete(`${ridHex}:${role}`); pending.delete(`${ridHex}:${role}`); signedAt.delete(`${ridHex}:${role}`); } },   // kanban #4192: signedAt too
   };
 }
