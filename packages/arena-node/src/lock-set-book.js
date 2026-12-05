@@ -86,7 +86,16 @@ export class LockSetBook {
   /** Whether anything of a round's set was asked, taken or made here yet (kanban #2901): a seat with no entry of the round steps it only from then. */
   touched(rid) { return this.rooms.has(toHex(rid)); }
   /** Whether a view held here names an entry (kanban #2901 b): an empty round's set is worth no signature, whoever asks. */
-  heardEntries(rid) { const r = this.rooms.get(toHex(rid)); if (!r) return false; for (const v of r.views.values()) if (v && v.entries && v.entries.length) return true; return false; }
+  // NOT ONE KEY'S WORD (kanban #4300, audit q93-seat-h2h-1): one committee seat's signed view naming a made-up entry made every honest seat step an
+  // empty round for its whole window (sign, certify, ~40 pulls) - the load #2901 b removed, back for one signature a round. Views naming an entry
+  // from more keys than the committee can hold faulty (n - threshold + 1, at least one) are needed; a seat holding an entry steps the round anyway
+  heardEntries(rid) {
+    const r = this.rooms.get(toHex(rid)); if (!r) return false;
+    let committee = []; try { committee = this.#committee(rid); } catch { committee = []; }
+    const need = Math.max(1, committee.length - this.#threshold(committee) + 1);
+    let n = 0; for (const v of r.views.values()) if (v && v.entries && v.entries.length && !r.twoViews.has(v.key) && ++n >= need) return true;
+    return false;
+  }
 
   #room(ridHex, c = null) {
     let r = this.rooms.get(ridHex);
