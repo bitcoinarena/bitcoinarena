@@ -671,6 +671,16 @@ export class OrderBook {
     return L;
   }
 
+  /**
+   * THE LAST MOMENT A SELL OR CANCEL RECEIVED HERE MAY BE IN BATCH k (ruling #4432 (a), kanban #4261): its cutoff + maxLagMs (the relay's travel for
+   * an event a peer took just before the cutoff), never at or after the market's close - the batch whose cutoff is at or past the close takes only
+   * events received before the close.
+   */
+  #eventLimit(m, k) {
+    const close = Number(m.contract.entryCloseMs), cutoff = Number(this.cutoffOf(k));
+    return cutoff >= close ? close : Math.min(cutoff + this.maxLagMs, close);
+  }
+
   /** A record's checks at this seat: answers { ok, id, k, events } or why it does not stand. `importing`: a certified record. */
   #check(roundIdBytes, m, record, { importing = false, late = false } = {}) {
     if (!record || !/^[0-9]{1,15}$/.test(String(record.k)) || !Array.isArray(record.orders)) return refuse('a batch is { k, orders, cancels, sells, leader, leaderSig }', 400);
@@ -713,6 +723,19 @@ export class OrderBook {
     const rec = this.#recordId(roundIdBytes, record);
     if (!rec.ok) return rec;
     if (!isHex(String(record.leaderSig), 64) || !verifySchnorr(fromHex(String(record.leaderSig)), fromHex(rec.id), fromHex(leader))) return refuse('that batch is not signed by its leader', 403);
+    // A SELL OR CANCEL IS SIGNED ONLY ON EVIDENCE IT ARRIVED IN TIME (ruling #4432, comment 13129, kanban #4261): a leader carried its own player's
+    // sell signed after the market closed (or after the cutoff, a last look) and every follower signed - #check held only ORDERS to the cutoff and
+    // the close. Now a follower (and the leader itself) signs a sell or cancel only when it holds that event itself, received before the cutoff +
+    // maxLagMs (the grace covers the relay between seats, server.js) - and for the batch whose cutoff is at or past the close, before the close.
+    // A late event makes the batch lapse (#4356); it is never certified one way here and another there
+    if (!importing) {
+      const limit = this.#eventLimit(m, k), at = this.db.prepare('SELECT received_ms FROM market_book_events WHERE event_id = ? AND round_id = ?');
+      for (const id of rec.events) {
+        const row = at.get(id, rid);
+        if (!row) return refuse(`a sell or cancel of batch ${k} (${String(id).slice(0, 16)}) never reached this seat in time: it is signed only by seats that took it (kanban #4261)`);
+        if (Number(row.received_ms) >= limit) return refuse(`a sell or cancel of batch ${k} (${String(id).slice(0, 16)}) reached this seat ${Number(row.received_ms) - limit} ms after the last moment batch ${k} takes one: it is in no batch of it (kanban #4261)`);
+      }
+    }
     // A SELL NO MORE THAN ITS ENTRY HOLDS UNSOLD, by the certified book and this batch on top
     if (!importing) {
       const L = this.ledger(roundIdBytes, record);
@@ -1428,7 +1451,9 @@ export class OrderBook {
     orders.sort();
     const cancels = new Map();
     const sells = new Map();
-    const eventBatched = (id) => { const r = this.db.prepare('SELECT batch FROM market_book_events WHERE event_id = ?').get(id); return !!r && r.batch !== null; };
+    // kanban #4261 (ruling #4432): and only an event this seat holds itself, received in time for batch k (#check signs no other)
+    const eventLimit = this.#eventLimit(m, k);
+    const eventBatched = (id) => { const r = this.db.prepare('SELECT batch, received_ms FROM market_book_events WHERE event_id = ?').get(id); return !r || r.batch !== null || Number(r.received_ms) >= eventLimit; };
     // kanban #1722, #1791: only of an order tradable here, a few of one order and MAX_PROPOSAL_SELLS of one proposal - read before #sellStands,
     // so junk costs no signature check (the leader's own proposal() synced what is tradable here)
     const tradableQ = this.db.prepare('SELECT 1 FROM market_orders WHERE order_id = ? AND round_id = ?'), ridB = Buffer.from(roundIdBytes), tradable = new Map();
