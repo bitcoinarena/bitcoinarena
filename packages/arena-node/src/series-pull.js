@@ -82,13 +82,17 @@ export function createSeriesPull({ peers, held, take, parse, idOf, fetchFn = fet
         if (!got || !Array.isArray(got.series)) return;
         out.answered++;
         for (const s of got.series) {
-          const id = String((s && s.series) || '').toLowerCase();
+          // A ROW THAT IS NO OBJECT IS SKIPPED (kanban #4328, audit #4138 n90-parsing-gossip-1): one peer's {"series":[null]} threw at s.startTimeMs and
+          // ended the whole pass - no series taken from any peer that pass. Rows are read as plain fields only, a field read that throws skips the row
+          if (!s || typeof s !== 'object' || typeof s.series !== 'string') continue;
+          let notBegun = false, ahead = 0;
+          try { notBegun = typeof s.startTimeMs === 'number' || typeof s.startTimeMs === 'string' ? Number(s.startTimeMs) > now() : false; ahead = typeof s.ahead === 'number' ? s.ahead : Number(String(s.ahead ?? 0)); } catch { continue; }
+          const id = s.series.toLowerCase();
           // a series whose rounds have all started is of no use here any more - but one not begun yet is: its rounds are written only
           // a horizon ahead (3 h), so a whole day posted at 02:00Z shows `ahead: 0` until 21:00Z (kanban #788, measured 2026-10-30
           // 03:0xZ: the 7 test host seats, which the day's poster does not reach, held none of 10-31's 12 series an hour after their
           // posting confirmed, every second-host seat listing them with ahead 0 - pulled only after their committee time)
-          const notBegun = Number(s.startTimeMs) > now();
-          if (!/^[0-9a-f]{64}$/.test(id) || have.has(id) || !(Number(s.ahead) > 0 || notBegun)) continue;
+          if (!/^[0-9a-f]{64}$/.test(id) || have.has(id) || !(ahead > 0 || notBegun)) continue;
           if (!from.has(id)) { from.set(id, []); seatsOf.set(id, new Set()); }
           seatsOf.get(id).add(seatKeyOf(u));
           // ONE PEER COUNTS ONCE FOR AN ID (kanban #2811, #1489 r22-gossip-1): a peer listing 40 made-up ids 4 times each counted as 4 peers per
