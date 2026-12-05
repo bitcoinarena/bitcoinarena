@@ -299,11 +299,17 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     let s = null; try { s = sessionsOf(plan.federation); } catch { s = null; }
     const n = s && Number.isInteger(s.session) ? s.session : null;
     if (n === null) return { ok: false, why: 'the federation\'s session count is not read: an attempt is expired only after the federation ran sessions' };
+    // THE COUNT STARTS AT A READING MADE AFTER THE ATTEMPT FELL DUE (kanban #4307, audit #4138 q93-longrun-settle-1): the first reading seen
+    // once due may be old (the halts book is read every 10 min, and from its file after a restart): a stalled federation at session 45 read
+    // as 40 expired attempt 1 at the next read (45 >= 40 + 2) though it ran no session after the hand-in, and once it took attempt 1 the
+    // seats waited on attempt 2 for good. The reading at due time is only a marker; the count starts at the first reading that differs from it
     const key = `${pid}:${attemptOf(plan)}`;
-    if (!dueAtSession.has(key)) dueAtSession.set(key, n);
-    const from = dueAtSession.get(key);
-    if (n >= from + EXPIRE_AFTER_SESSIONS) return { ok: true, from, at: n };
-    return { ok: false, why: `due to expire at session ${from}: waits until the federation ran ${EXPIRE_AFTER_SESSIONS} sessions (now ${n}) - a transaction it holds is decided first` };
+    if (!dueAtSession.has(key)) dueAtSession.set(key, { first: n, from: null });
+    const due = dueAtSession.get(key);
+    if (due.from === null && n !== due.first) due.from = n;
+    const from = due.from;
+    if (from !== null && n >= from + EXPIRE_AFTER_SESSIONS) return { ok: true, from, at: n };
+    return { ok: false, why: `due to expire at session ${from === null ? `after ${due.first} (no newer reading yet)` : from}: waits until the federation ran ${EXPIRE_AFTER_SESSIONS} sessions (now ${n}) - a transaction it holds is decided first` };
   }
   const ownPayee = payeeFor || (async (lnurl, msat) => {
     const inv = await invoiceFor(lnurl, msat);
