@@ -8562,6 +8562,22 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // `reached` (kanban #4116): an object the GET /order-locks read counts its peers into - { asked, answered }, answered being a peer that sent its
   // locks (200) or said it verified none (404); a peer not reached, a timeout or any other status is no answer. POST /refused-lock keeps a lock
   // only when every peer answered.
+  // ONE ASK OF THE PEERS PER LOCK AT A TIME (kanban #4102, audit #1489 r70-gossip-1): POST /refused-lock's #4079 repair asked every peer's
+  // GET /order-locks and /payout-address on each post, and every field it needs is public - a stranger's loop made each post a fan-out to the
+  // whole round. A post joins the ask in flight for that entry and lock, and one answered within REFUSED_LOCK_ASK_KEEP_MS is taken as it was
+  // (the lock's own state is still read fresh after it); at most 4096 kept
+  const refusedLockAsks = new Map();
+  const REFUSED_LOCK_ASK_KEEP_MS = 10000;
+  const refusedLockAskOnce = (key, fn) => {
+    const had = refusedLockAsks.get(key);
+    if (had && (had.pending || Date.now() - had.at < REFUSED_LOCK_ASK_KEEP_MS)) return had.p;
+    const rec = { at: Date.now(), pending: true, p: null };
+    rec.p = Promise.resolve().then(fn).finally(() => { rec.pending = false; rec.at = Date.now(); });
+    refusedLockAsks.delete(key);
+    refusedLockAsks.set(key, rec);
+    while (refusedLockAsks.size > 4096) refusedLockAsks.delete(refusedLockAsks.keys().next().value);
+    return rec.p;
+  };
   const takeEntryParts = async (rid, entryHex, from, { pick = null, reached = null } = {}) => {
     const eid = fromHex(entryHex), entry = decodeEntryContract(round.entry(eid));
     if (entry.stakeMsat === 0n) return null;
@@ -16253,9 +16269,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             let e; try { e = decodeEntryContract(stored); } catch { continue; }
             if (toHex(refundKeyOf(e.playerPubkey)) !== toHex(fields.refundPk)) continue;
             if (kind === 'stake' && !(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) continue;
-            const reached = { asked: 0, answered: 0 };
-            let threw = false;
-            try { await takeEntryParts(rid, toHex(eid), peers, { ...partsOpts, reached }); } catch (err) { threw = true; console.log(`[entry] ${toHex(eid).slice(0, 16)}: the peers' locks could not be read at /refused-lock: ${err.message} (kanban #4079)`); }
+            const { reached, threw } = await refusedLockAskOnce(`${rid}:${toHex(eid)}:${kind}`, async () => {   // kanban #4102: one ask at a time
+              const reached = { asked: 0, answered: 0 };
+              let threw = false;
+              try { await takeEntryParts(rid, toHex(eid), peers, { ...partsOpts, reached }); } catch (err) { threw = true; console.log(`[entry] ${toHex(eid).slice(0, 16)}: the peers' locks could not be read at /refused-lock: ${err.message} (kanban #4079)`); }
+              return { reached, threw };
+            });
             if (round.stakeLockAt(outpoint) || (round.feeLockAt && round.feeLockAt(outpoint)))
               return text(res, 409, `that lock is the ${kind} lock of an entry this signer node holds, and a seat of the round took it in time: it is settled with the round, never returned as refused (kanban #4079)`);
             // KEPT ONLY ON EVERY PEER'S ANSWER (kanban #4116, state audit 2026-12-04, sm1-entry-1204-2): the ask above reaching no peer (seat 0 out of
