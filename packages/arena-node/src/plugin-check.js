@@ -216,8 +216,10 @@ function moduleLoadLines(text) {
   for (const at of importFromAt(t, true)) out.add(lineOf(at));
   return [...out].sort((a, b) => a - b);
 }
-export function scanTree(files) {
-  const paths = new Set(files.map((f) => f.path)), left = [], budget = { left: LEX_TREE_EXTRA_MOST };   // kanban #3135: one lexer budget per tree
+// `budget` { left }: the lexer budget the tree's files share (kanban #3135) - checkPackage passes ONE for the whole package (kanban #4308: a signed
+// package may carry MAX_PACKAGE_CORES tree cores, and a budget per tree let 32 small trees each spend a whole one - 6-7 s on the seat's thread)
+export function scanTree(files, budget = { left: LEX_TREE_EXTRA_MOST }) {
+  const paths = new Set(files.map((f) => f.path)), left = [];
   for (const f of files) {
     const src = blankComments(utf8(f.bytes), budget), lines = src.split('\n');
     // a line's statement is a static import/export ... from '<path>' landing on another tree file
@@ -552,6 +554,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
       return out(`core ${String(c && c.hash).slice(0, 16)} is in the package twice, so a core its manifest names is missing`, who);
     coresSeen.add(String(c && c.hash));
   }
+  const lexBudget = { left: LEX_TREE_EXTRA_MOST };   // kanban #4308: one lexer budget for every tree core of the package, not one per tree
   for (const c of pkg.cores || []) {
     if (Array.isArray(c.files)) {
       // A TREE CORE (kanban #3085): its files within the limits, its hash by core-hash.js's rule, every file scanned
@@ -561,7 +564,7 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
       if (!add(`core ${String(c.hash).slice(0, 12)}… is the tree its manifest names`, th === c.hash && named.has(c.hash), `tree hash ${th.slice(0, 16)}…`))
         return out(`core ${String(c.hash).slice(0, 16)}: its files are not the tree its manifest names (tree hash ${th.slice(0, 16)})`, who);
       let found = 0;
-      for (const x of scanTree(t.files)) { findings.push({ core: String(c.hash).slice(0, 16), ...x }); found++; }
+      for (const x of scanTree(t.files, lexBudget)) { findings.push({ core: String(c.hash).slice(0, 16), ...x }); found++; }
       add(`core ${String(c.hash).slice(0, 12)}… passes the scan`, !found, findings.filter((x) => x.core === String(c.hash).slice(0, 16)).map((x) => `${x.file}: ${x.rule} (line ${x.line})`).join('; '));
       continue;
     }
