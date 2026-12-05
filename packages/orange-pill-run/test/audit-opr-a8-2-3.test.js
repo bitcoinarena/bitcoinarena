@@ -3,6 +3,7 @@
 // and is answered at once, with no game time waited. A stranger behind a shared public IPv4 (CGNAT, cafe/campus Wi-Fi) opens 10 attempts from
 // two free keys and sends a tiny log { v: 'x', presses: [] } for each - a few seconds, 20 bytes kept per run - and every other player on that
 // address is refused "this address opened all the attempts it may in this round" before its first run, for the whole 24-hour round.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -12,7 +13,7 @@ import { stubSim, candles48 } from './server-helpers.mjs';
 test('a stranger on a shared IPv4 who sends 10 instant wrong-version logs does not keep an honest player out of the daily round', async () => {
   let t = Date.parse('2026-11-23T00:01:00Z');
   const opr = createOpr({ now: () => t, sim: stubSim, fetchCandles: async (d) => candles48(d), checkLevel: async () => ({ ok: true, seed: 7, tries: 1, hash: 'h' }),
-    log: () => {}, cfg: { entrySats: 0 } });   // the defaults: free daily rounds, 5 attempts, ipAttemptsShare 2
+    log: () => {}, cfg: { openAttemptsPerKey: 99, entrySats: 0 } });   // the defaults: free daily rounds, 5 attempts, ipAttemptsShare 2
   await opr.tick(); await opr.tick(); await opr.tick();
   const r = opr.currentRound();
   assert.equal(r.id, '2026-11-23');
