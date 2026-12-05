@@ -61,7 +61,10 @@ function committee() {
   };
   for (let i = 0; i < 7; i++)
     dkgs.push(new Dkg(new Round(openStore(':memory:')), { curve, random: rand, fetcher: fetcherOf(i), qualified: true,
-      deadlineMs: DEADLINE, windowMs: WINDOW, lateMs: LATE, now: () => clock.now }));
+      deadlineMs: DEADLINE, windowMs: WINDOW, lateMs: LATE, now: () => clock.now,
+      // kanban #4455 FAILS an epoch at attempt 64 / 30 min (the live climb past 1,000 this test was measured on stops there); the loop-hold
+      // measure here is of 1,100 attempts' messages, so the cap is off (early-reseat-4455.test.js measures it)
+      stallMs: Infinity, stallAttempts: Infinity }));
   const nodes = dkgs.map((d) => d.round.pubkey);
   const byRank = nodes.map((k, i) => ({ h: toHex(k), i })).sort((a, b) => (a.h < b.h ? -1 : 1)).map((x) => x.i);
   const peersOf = (i) => dkgs.map((_, j) => `http://n${j}`).filter((_, j) => j !== i);
