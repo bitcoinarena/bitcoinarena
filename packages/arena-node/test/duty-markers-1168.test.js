@@ -324,3 +324,30 @@ test('#4419 a publication replaced outside the duty (wallet bumpfee) is followed
   assert.equal(foreign.txidIsReplacement, false);
   assert.equal(foreign.linesPosted, 0);
 });
+
+// KANBAN #4421 (ruled 2026-12-05): the day's own posting replaced by a wallet fee raise (#4419), the replacement confirmed below the beacon of its
+// committee (12:00Z), the beacon deep, and no seat listing its rounds (a grid is listed 3 h ahead): no emergency grid at 20:30Z - drawable via the
+// replacing transaction; at 23:00Z, still listed by no seat, the emergency grid is posted.
+test('#4421 drawable by the chain via the replacing transaction: no emergency at start - 4 h, one at start - 1 h when no seat lists it', async () => {
+  const run = async (nowMs) => {
+    const dir = mkdtempSync(join(tmpdir(), 'duty4421-'));
+    const pub = txOf([dutyMarkerOutput(DAY, 'nextblock-day'), seriesPublicationOutput(fromHex('ab'.repeat(32)))]);
+    const raised = txOf([dutyMarkerOutput(DAY, 'nextblock-day'), seriesPublicationOutput(fromHex('ab'.repeat(32)))]);
+    const w = world({ local: [ORDER[0]], nowMs, dir, inBlocks: [{ atMs: T0 + 5 * H, raw: raised.raw }], seatRounds: () => ({ rounds: [] }),
+      wallet: { [pub.txid]: { confirmations: -1, replaced_by_txid: raised.txid }, [raised.txid]: 30 }, hexes: { [pub.txid]: pub.hex, [raised.txid]: raised.hex },
+      lines: { ['ab'.repeat(32)]: toHex(ORDER[0]) } });
+    keptPosting(dir, { slot: DAY, txid: pub.txid, posted: null, committeeMs: dayStartMs(DAY + 1) - 12 * H, firstStartMs: dayStartMs(DAY + 1), postedAtMs: T0 + 6 * H,
+      announcedTxid: pub.txid, announcedTo: ['http://s1'] });
+    w.opts.announce = async () => ({ took: 1, of: 1 });
+    const st = await createDayDuty(w.opts).look();
+    const k = JSON.parse(readFileSync(join(dir, `nextblock-day-${DAY}.json`), 'utf8'));
+    return { emergencies: w.did.published.filter((p) => p.marker.tag === tagOf('nextblock-day-emergency')).length, verdict: k.verdict && k.verdict.stage, chainDrawable: !!(k.verdict && k.verdict.chainDrawable),
+      txidIsReplacement: k.txid === raised.txid };
+  };
+  const at2030 = await run(T0 + 20.5 * H), at23 = await run(T0 + 23 * H);
+  console.log('  MEASURED #4421 duty:', JSON.stringify({ at2030, at23 }));
+  assert.equal(at2030.txidIsReplacement, true);
+  assert.equal(at2030.chainDrawable, true);
+  assert.equal(at2030.emergencies, 0, 'a day drawable by the chain (via its replacing transaction) got an emergency grid at 20:30Z');
+  assert.equal(at23.emergencies, 1, 'a day no seat lists 1 h before its start got no emergency grid');
+});

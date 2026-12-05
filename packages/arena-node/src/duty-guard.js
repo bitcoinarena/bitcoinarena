@@ -35,6 +35,8 @@ export const DUTY_APP_NAMES = Object.freeze({ updown: 'btc-updown-15m', rps: 'ro
 export const DUTY_DAY_COMMITTEE_LEAD_MS = 12 * HOUR;
 export const DUTY_DAY_RANK_CAP = 2;
 export const DUTY_DRAWABLE_BY_MS = 4 * HOUR;
+// THE LATE LISTING CHECK (kanban #4421): a day drawable by the chain whose first rounds no seat lists 1 h before its first start gets its emergency grid
+export const DUTY_LISTED_BY_MS = 1 * HOUR;
 // NO CONFIRMED ROUNDS OF A DAY 8 H BEFORE IT STARTS (16:00 UTC the day before) AND ITS EMERGENCY GRID IS POSTED (kanban #775, a tester
 // 2026-10-28 ~14:55Z: "By 12:00 of the previous day the rounds must be posted. If there are no confirmed rounds by 16:00 the emergency round
 // post takes place"; the 10-29 Up/Down and RPS days were posted on a branch the chain left, and the seats waited for them until 22:00Z)
@@ -262,7 +264,9 @@ export function postingVerdict({ conflicted = false, censusOnChain = true, seats
   if (beaconAt === null) return { state: 'pending', stage: 'published', why: `published at ${pubHeight}; no beacon yet` };
   const deep = tip - beaconAt + 1;
   if (deep < depth) return { state: 'pending', stage: 'beacon', why: `beacon ${beaconAt} is ${deep} of ${depth} deep` };
-  if (!draw || !draw.of) return { state: 'pending', stage: 'seats', why: 'no seat lists its rounds yet' };
+  // DRAWABLE BY THE CHAIN (kanban #4421, ruled 2026-12-05): published below its beacon, census held, beacon deep - its committees can be
+  // computed. The seats list a grid only GRID_HORIZON_MS (3 h) ahead, so their lists say nothing at the 4 h mark; listing is checked later
+  if (!draw || !draw.of) return { state: 'pending', stage: 'seats', chainDrawable: true, why: `drawable by the chain (published at ${pubHeight}, beacon ${beaconAt} ${deep} deep); no seat lists its rounds yet` };
   if (draw.drawn * 2 > draw.of) return { state: 'drawable', stage: 'drawn', why: `drawn on ${draw.drawn} of ${draw.of} seats` };
   if (draw.undrawn * 2 > draw.of && (postedAtMs === null || nowMs - postedAtMs > graceMs))
     return { state: 'dead', stage: 'draw', why: `not drawn on ${draw.undrawn} of ${draw.of} seats: ${draw.why || 'no committee'}` };
@@ -275,6 +279,12 @@ export function dayVerdict(verdicts) {
   if (v.some((x) => x.state === 'drawable')) return { state: 'drawable' };
   if (!v.length) return { state: 'none', why: 'nothing posted for it' };
   if (v.every((x) => x.state === 'dead')) return { state: 'dead', why: v.map((x) => x.why).join('; ') };
+  // DRAWABLE BY THE CHAIN, NOT YET LISTED (kanban #4421): the earliest first start of those postings is the late listing check's mark
+  const chain = v.filter((x) => x.state === 'pending' && x.chainDrawable);
+  if (chain.length) {
+    const starts = chain.map((x) => Number(x.firstStartMs)).filter(Number.isFinite);
+    return { state: 'pending', chainDrawable: true, ...(starts.length ? { firstStartMs: Math.min(...starts) } : {}), why: chain[0].why };
+  }
   return { state: 'pending', why: (v.find((x) => x.state === 'pending') || {}).why };
 }
 
@@ -296,6 +306,13 @@ export function emergencyDue({ nowMs, day, verdict, emergencies = 0, inFlight = 
   if (verdict.state === 'drawable') return { due: false };
   if (verdict.state === 'dead') return { due: true, why: `every posting is dead: ${verdict.why}` };
   if (!postedAny && dutyOverMs !== null && nowMs >= dutyOverMs) return { due: true, why: 'nothing was posted for it in the duty\'s hours' };
+  // DRAWABLE BY THE CHAIN (kanban #4421, ruled 2026-12-05): no emergency at the 4 h mark, whatever the seats list yet - but a day whose first
+  // rounds no seat lists DUTY_LISTED_BY_MS (1 h) before its first start (inside the 3 h listing horizon) is dead then: a series no seat took
+  if (verdict.chainDrawable) {
+    const firstStartMs = Number.isFinite(Number(verdict.firstStartMs)) ? Number(verdict.firstStartMs) : day.startMs;
+    if (nowMs >= firstStartMs - DUTY_LISTED_BY_MS) return { due: true, why: `drawable by the chain, but no seat lists its first rounds by ${new Date(firstStartMs - DUTY_LISTED_BY_MS).toISOString()}` };
+    return { due: false, why: verdict.why };
+  }
   // AND NO CONFIRMED ROUNDS 8 H BEFORE IT (16:00 UTC the day before, kanban #775): a posting still unconfirmed, or another node's marker whose
   // rounds no seat lists, does not hold the emergency grid back any longer
   if (!confirmedAny && nowMs >= day.startMs - confirmedByMs) return { due: true, why: `no confirmed rounds of it by ${new Date(day.startMs - confirmedByMs).toISOString()}` };
