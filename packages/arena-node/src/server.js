@@ -13424,6 +13424,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // the handout lead is 2 s) was written after it, and seatedEntriesOf (#1783) seated nobody: the honest winner signed VOID 0.
         const doorMs = Math.floor(Number(round.now()));
         { const why = lockAfterCloseRefusal(stored, eid, 'stake', doorMs); if (why) return text(res, 409, `lock refused: ${why}`); }
+        // A LOCK THIS SEAT ALREADY VERIFIED FOR THIS ENTRY, HANDED AGAIN WITH THE SAME FIELDS (kanban #4313, audit q93-outsider-gossip-1): answered from
+        // the stored row - the fields are public (GET /order-locks), and each replay asked the federation again and fanned out to every peer
+        // (GET /lock-namer, a lockTaken pass of GET /order-locks), with no limit. Nothing is new, so nothing is asked or relayed
+        { const held = round.stakeLock(eid);
+          if (held && JSON.stringify(held.fields) === JSON.stringify(lockFieldsToJson(fields)))
+            return text(res, 201, `stake lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`); }
         // WHERE A SLOW LOCK'S TIME WENT (kanban #605: POST /lock took up to 107 s on the test host seats, 0 ms on the loop)
         // AND EVERY LOCK'S STEPS, NOT ONLY A SLOW ONE'S (kanban #618, step-log.js): the federation's own steps (verifyStakeLock's timing) with them
         const steps = stepLog('lock', toHex(eid), { keep: txRecord.keep }).on(res); steps.at('entry');
@@ -13458,6 +13464,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         { const why = offerRefusalOfRound(decodeEntryContract(stored).roundId, { held: true }); if (why) return text(res, 409, `lock refused: ${why}`); }   // kanban #1848
         const doorMs = Math.floor(Number(round.now()));   // the door's time, as POST /lock's (kanban #1805)
         { const why = lockAfterCloseRefusal(stored, eid, 'fee', doorMs); if (why) return text(res, 409, `lock refused: ${why}`); }
+        { const held = round.feeLock(eid);   // kanban #4313: the same fee lock handed again is answered from the stored row, as POST /lock's
+          if (held && JSON.stringify(held.fields) === JSON.stringify(lockFieldsToJson(fields)))
+            return text(res, 201, `fee lock verified: contract ${held.contractId} holds ${fields.amountMsat} msat - already verified here`); }
         const got = await takeFeeLock(eid, fields, doorMs);
         steps.at(got.ok ? 'verified' : 'refused');
         if (!got.ok) return text(res, 409, got.why);
