@@ -1016,8 +1016,13 @@ export async function seatedGatewaysOf(client) {
   for (const said of bySeat.values()) { const v = seatVoice(said, (urls) => JSON.stringify([...new Set(urls.filter(Boolean).map((x) => gwKey(x)))].sort())); if (v) answers.push(v); }
   const seen = new Map();
   for (const a of answers) for (const u of new Set(a.filter(Boolean).map((x) => gwKey(x)))) seen.set(u, (seen.get(u) || 0) + 1);
+  // MOST SEATS, NOT TWO (kanban #4222, audit #4138 q91-collusion-client-1): SEATED_AGREE alone let 2 colluding seats of 7 seat their own gateway
+  // against the other five and, answering first, rank it first. A gateway is seated only when more than half of the seats that answered name
+  // it (and at least SEATED_AGREE), and the seated are ranked by how many seats name each - the first answer's order only between equals.
+  const need = Math.max(SEATED_AGREE, Math.floor(answers.length / 2) + 1);
   const l = [];
-  for (const a of answers) for (const u of a.filter(Boolean).map(String)) if ((seen.get(gwKey(u)) || 0) >= SEATED_AGREE && !l.some((x) => gwKey(x) === gwKey(u))) l.push(u);
+  for (const a of answers) for (const u of a.filter(Boolean).map(String)) if ((seen.get(gwKey(u)) || 0) >= need && !l.some((x) => gwKey(x) === gwKey(u))) l.push(u);
+  l.sort((x, y) => (seen.get(gwKey(y)) || 0) - (seen.get(gwKey(x)) || 0));
   // ONLY A GATEWAY THE FEDERATION ITSELF LISTS (kanban #3029, audit client r2-1, measured 2026-11-19: the page took the first seat's unsigned
   // GET /gateway-seats answer, so one non-guardian seat listed first put a gateway of its own first in every deposit and on both legs of a
   // swap - the pay leg's LNv2 contract funded to it, held up to its expiry). A seated gateway is registered at its federation, so the lock
