@@ -9,15 +9,15 @@ import { depositParts, bondMinimumOf } from '../src/wizard.js';
 
 const answer = (sats, band = 'PRESSURE') => ({ status: 200, json: async () => ({ network: { installMinimumBondSats: String(sats), band } }) });
 
-test('two seats answer: the larger of their minimums; a seat that says nothing is skipped', async () => {
+test('two seats answer: the smaller of their minimums (kanban #4239); a seat that says nothing is skipped', async () => {
   const asked = [];
   const fetcher = async (url) => { asked.push(url); if (url.startsWith('https://a')) throw new Error('down');
     return url.startsWith('https://b') ? answer(120000) : answer(110000); };
   const m = await installMinimum({ seats: ['https://a/guardian-1', 'https://b/guardian-2/', 'https://c/fed2-1', 'https://d/guardian-3'], fetcher });
-  assert.equal(m.sats, 120000);
+  assert.equal(m.sats, 110000);
   assert.deepEqual(m.from, ['https://b/guardian-2/', 'https://c/fed2-1']);
   assert.deepEqual(asked, ['https://a/guardian-1/capacity', 'https://b/guardian-2/capacity', 'https://c/fed2-1/capacity'], 'two answers, then no more asking');
-  assert.match(m.why, /the network's bond target \(band PRESSURE\): 120000 sat/);
+  assert.match(m.why, /the network's bond target \(band PRESSURE\): 110000 sat/);
 });
 
 test('no seat answers /capacity (a seat before #543): the floor, said by name; never below the floor', async () => {
@@ -37,10 +37,12 @@ test('the wizard\'s deposit asks for the minimum the seats said', () => {
 });
 
 // ONLY UNDER PRESSURE (the installer walk of fd47329c: 36,570,000 sat asked at band CALM)
-test('a CALM network asks the floor, whatever its target; a pressed one its target', async () => {
+test('a CALM network asks the floor, whatever its target; a pressed one its target - only when no seat asked says CALM (kanban #4239)', async () => {
   const calm = await installMinimum({ seats: ['https://a', 'https://b'], fetcher: async () => answer(36570000, 'CALM') });
   assert.equal(calm.sats, 50000);
   assert.match(calm.why, /the network is CALM \(its bond target, 36570000 sat, applies under capacity pressure\)/);
   const pressed = await installMinimum({ seats: ['https://a', 'https://b'], fetcher: async (u) => answer(u.startsWith('https://a') ? 260000 : 250000, u.startsWith('https://a') ? 'PRESSURE' : 'CALM') });
-  assert.equal(pressed.sats, 260000, 'the pressed seat\'s target');
+  assert.equal(pressed.sats, 50000, 'one pressed seat beside a CALM one: the floor (kanban #4239)');
+  const both = await installMinimum({ seats: ['https://a', 'https://b'], fetcher: async (u) => answer(u.startsWith('https://a') ? 260000 : 250000) });
+  assert.equal(both.sats, 250000, 'both pressed: the smaller target');
 });
