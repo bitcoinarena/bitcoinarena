@@ -28,7 +28,10 @@
 // The transport is injected: `peers` are objects with commit / share (the seat's HTTP doors; direct calls in a test).
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { signShare340, aggregate340, nonceGenerate340, verifyShare340 } from '../../arena-protocol/src/frost-bip340.js';
-import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpiration } from '../../arena-protocol/src/winnings-send.js';
+import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpiration, payoutGateway, payoutDelta, gatewayUrlKey } from '../../arena-protocol/src/winnings-send.js';
+import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js';
+import { priceFrontCheckHeight } from '../../arena-protocol/src/price-front-cutover.js';
+import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { lnv2FeeMsat, largestPayoutMsat } from '../../arena-protocol/src/lock-settlement.js';
 import { taggedHash, toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { lightningAddressEndpoint, payRequestStands, callbackFor, invoiceAnswersPayRequest } from '../../arena-protocol/src/lnurl-pay.js';
@@ -136,7 +139,8 @@ export const TAKEOVER_BLOCKS = 2;
 export const RESERVE_PAYOUT_SQL = `CREATE TABLE IF NOT EXISTS reserve_payouts (proposal TEXT PRIMARY KEY, plan_id TEXT, federation TEXT, state TEXT NOT NULL,
     plan TEXT, txid TEXT, preimage TEXT, refund_txid TEXT, why TEXT, updated_ms INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS reserve_payout_inputs (outpoint TEXT PRIMARY KEY, proposal TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS reserve_payout_signed (plan_id TEXT PRIMARY KEY, proposal TEXT NOT NULL, federation TEXT NOT NULL, attempt INTEGER NOT NULL, refunds TEXT NOT NULL)`;
+  CREATE TABLE IF NOT EXISTS reserve_payout_signed (plan_id TEXT PRIMARY KEY, proposal TEXT NOT NULL, federation TEXT NOT NULL, attempt INTEGER NOT NULL, refunds TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS reserve_payout_gateways (proposal TEXT NOT NULL, attempt INTEGER NOT NULL, gateway_url TEXT NOT NULL, PRIMARY KEY (proposal, attempt, gateway_url))`;   // kanban #4330 step 4
 
 const refuse = (why, status = 422) => ({ ok: false, status, why });
 const utf8 = (s) => new TextEncoder().encode(s);
@@ -260,8 +264,29 @@ export function reserveRowsOfNetwork(rows, networkHex, networkOfRound) {
 
 export function createReservePayouts({ db, me, curve, random, passed, guardians, reserveRows, portOf, payRequest, invoiceFor, network = 'testnet',
   keepRow = () => {}, broadcast = () => {}, log = () => {}, now = () => Date.now(), moves = () => [], leaderboards = () => [], winners: winnersBook = NO_WINNERS,
-  sign: signNode = null, heightNow = () => null, payeeFor = null, sessionsOf = undefined }) {
+  sign: signNode = null, heightNow = () => null, payeeFor = null, sessionsOf = undefined, seatedGatewaysOf = null }) {
   db.exec(RESERVE_PAYOUT_SQL);
+  // THE SEATED GATEWAYS A RESERVE PAYOUT OR MOVE GOES THROUGH (kanban #4330 step 4, ruling #4359; as winnings-send.js seatedFor): a payout whose
+  // start height (startOf: the vote's decision, a move's drain) is at or above the 1.9.31 cut-over (#4066) goes only through a gateway seated for
+  // the federation in that height's epoch (`seatedGatewaysOf(fedHex, epoch)`, server.js), in the order H(tag || payout id || seated node), never
+  // back to the seat of a gateway an earlier attempt named; none left: no plan this pass (HELD, asked again). undefined below the cut-over: the
+  // lowest live key, as before.
+  const netId = network === 'regtest' ? NETWORK_ID_REGTEST : network === 'testnet4' ? NETWORK_ID_TESTNET4 : null;
+  const seatedAt = (fed, h) => {
+    const gate = priceFrontCheckHeight(netId);
+    if (gate === null || !Number.isInteger(h) || h < gate) return undefined;
+    const s = typeof seatedGatewaysOf === 'function' ? seatedGatewaysOf(String(fed).toLowerCase(), Math.floor(h / GATEWAY_EPOCH_BLOCKS) - 1) : null;
+    return Array.isArray(s) ? s : [];
+  };
+  const payoutIdOf = (pid) => (/^(?:[0-9a-f]{2})+$/i.test(String(pid)) ? fromHex(String(pid)) : sha256(new TextEncoder().encode(String(pid))));
+  const failedSeats = (pid, attempt, seated) => {
+    const urls = new Set(db.prepare('SELECT gateway_url FROM reserve_payout_gateways WHERE proposal = ? AND attempt < ?').all(String(pid), Number(attempt)).map((r) => gatewayUrlKey(r.gateway_url)));
+    return (seated || []).filter((x) => x && urls.has(gatewayUrlKey(x.url))).map((x) => String(x.node).toLowerCase());
+  };
+  const gatewayOf = (pid, fed, h, listed, attempt) => {
+    const seated = seatedAt(fed, h);
+    return seated === undefined ? lowestLiveGateway(listed || []) : payoutGateway({ payoutId: payoutIdOf(pid), seated, listed: listed || [], failed: failedSeats(pid, attempt, seated) });
+  };
   // `sessionsOf(fedHex)`: { session } - the federation's session count as this seat last read it (server.js: the halts book); null when unread.
   // Not given (the tests before #1354): no session wait. The session first read when an attempt was due, per proposal and attempt, in memory -
   // a restart reads it again, which only waits longer.
@@ -465,6 +490,8 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
   // `late`: a record past PLANNED (the federation accepted it, five signers agreed) - its structure is checked, not the invoice's
   // window, which has moved on since
   // A LATER ATTEMPT over a plan that expired here (kanban #1159): the one way a second plan of a proposal is taken
+  // the gateway each attempt of a payout named, as this seat checked it (kanban #4330 step 4): a later attempt never goes back to its seat
+  const noteGateway = (plan) => { try { db.prepare('INSERT OR IGNORE INTO reserve_payout_gateways (proposal, attempt, gateway_url) VALUES (?, ?, ?)').run(String(plan.proposal), attemptOf(plan), String(plan.gatewayUrl)); } catch { /* kept best-effort */ } };
   const laterAttempt = (had, plan) => had.state === PAYOUT.EXPIRED && attemptOf(plan) > attemptOf(planOfRow(had));
   async function planStands(plan, { late = false, evidence = [] } = {}) {
     if (!plan || typeof plan !== 'object') return refuse('no plan');
@@ -515,8 +542,10 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     // THE GATEWAY AND ITS FEE ARE READ ONCE, at the first commit (kanban #1159): a plan held or past PLANNED (`late`) is not refused
     // because the gateway or its fee moved since - its contract amount is the plan's
     const [fees, gws] = await Promise.all([port.fees(), late ? null : port.gateways()]);
-    const gw = late ? null : lowestLiveGateway(gws.gateways || []);
-    if (!late && !gw) return refuse('this seat sees no live gateway on that federation', 503);
+    const h0 = startOf(plan);
+    const gw = late ? null : gatewayOf(plan.proposal, plan.federation, h0, gws.gateways, attemptOf(plan));   // kanban #4330 step 4
+    if (!late && !gw) return refuse(seatedAt(plan.federation, h0) !== undefined ? 'HELD: no seated gateway that has not failed this payout is left on that federation; it waits'
+      : 'this seat sees no live gateway on that federation', 503);
     const invoiceMsat = BigInt(plan.amountSats) * 1000n;
     if (String(plan.invoiceMsat) !== String(invoiceMsat)) return refuse('the invoice is not for exactly the proposal\'s amount');
     // a move takes all the reserves this seat holds unspent in the drained federation, less the fees: the amount is rebuilt here
@@ -547,9 +576,10 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       catch (e) { return refuse(`the destination's contract does not stand: ${e.message}`); }
       if (!c || !c.commitment || String(c.commitment.claim_pk).toLowerCase() !== String(plan.toKey).toLowerCase()) return refuse('the destination\'s contract is claimed by another key than its reserve key');
       if (String(c.commitment.payment_hash).toLowerCase() !== String(plan.paymentHash).toLowerCase()) return refuse('the destination\'s contract is for another payment hash than the invoice');
-      if (String(plan.gatewayUrl) !== String(gw.url) || String(plan.gatewayPk).toLowerCase() !== String(gw.modulePublicKey).toLowerCase()) return refuse('the plan names another gateway than the lowest live one');
-      const exp = BigInt(plan.expiration), lo = BigInt(gws.height) + BigInt(gw.expirationDeltaMinimum), hi = BigInt(gws.height) + BigInt(gw.expirationDeltaDefault) + 36n;
+      if (String(plan.gatewayUrl) !== String(gw.url) || String(plan.gatewayPk).toLowerCase() !== String(gw.modulePublicKey).toLowerCase()) return refuse(gw.seatedNode ? 'the plan names another gateway than the seated payout gateway this seat orders first' : 'the plan names another gateway than the lowest live one');
+      const exp = BigInt(plan.expiration), lo = BigInt(gws.height) + BigInt(gw.expirationDeltaMinimum), hi = BigInt(gws.height) + (gw.seatedNode ? payoutDelta(gw) : BigInt(gw.expirationDeltaDefault)) + 36n;
       if (exp < lo || exp > hi) return refuse(`the plan's expiration ${exp} is outside the gateway's window ${lo}..${hi}`);
+      noteGateway(plan);
       return { ok: true, planId: pid, signer: g };
     }
     const pr = await payRequest(plan.lnurl, invoiceMsat);
@@ -559,8 +589,10 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     const said = await ownPayee(plan.lnurl, invoiceMsat);
     if (!said || !said.ok) return refuse(`this seat could not read the address's own invoice: ${said ? said.why : 'no answer'}`, 503);
     const st = sendPlanStands({ plan: { invoice: plan.invoice, paymentHash: plan.paymentHash, gatewayUrl: plan.gatewayUrl, gatewayPk: plan.gatewayPk, expiration: plan.expiration },
-      payoutMsat: contractMsat, gateways: gws.gateways || [], height: gws.height, metadata: pr.metadata, network, payee: said.payee, payeeOf });
+      payoutMsat: contractMsat, gateways: gws.gateways || [], height: gws.height, metadata: pr.metadata, network, payee: said.payee, payeeOf,
+      ...(gw.seatedNode ? { seated: seatedAt(plan.federation, h0), payoutId: payoutIdOf(plan.proposal), failed: failedSeats(plan.proposal, attemptOf(plan), seatedAt(plan.federation, h0)) } : {}) });
     if (!st.ok) return refuse(st.why);
+    noteGateway(plan);
     return { ok: true, planId: pid, signer: g };
   }
 
@@ -931,7 +963,9 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       const port = await portOf(fed); if (!port) { unread.push(`${fed.slice(0, 8)}: no port into it`); continue; }
       let fees, gws;
       try { [fees, gws] = await Promise.all([port.fees(), port.gateways()]); } catch (e) { unread.push(`${fed.slice(0, 8)} did not answer: ${String(e && e.message || e).slice(0, 80)}`); continue; }
-      const gw = lowestLiveGateway((gws && gws.gateways) || []); if (!gw) { unread.push(`${fed.slice(0, 8)} has no live gateway now`); continue; }
+      const had = rowOf(v.id), next = had && had.plan ? attemptOf(planOfRow(had)) + 1 : 0;
+      const gw = gatewayOf(v.id, fed, Number(v.decidableAt), (gws && gws.gateways) || [], next);   // kanban #4330 step 4
+      if (!gw) { unread.push(`${fed.slice(0, 8)} has ${seatedAt(fed, Number(v.decidableAt)) !== undefined ? 'no seated gateway left for it (HELD)' : 'no live gateway now'}`); continue; }
       const contractMsat = contractForInvoice(BigInt(v.amountSats) * 1000n, gw.sendFeeDefault);
       const have = unspent(fed);
       const held = have.reduce((t, x) => t + BigInt(x.amountMsat), 0n);
@@ -1211,7 +1245,8 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
         const attempt = r ? attemptOf(planOfRow(r)) + 1 : 0;
         const port = await portOf(payer);
         const [fees, gws] = await Promise.all([port.fees(), port.gateways()]);
-        const gw = lowestLiveGateway(gws.gateways || []);
+        const gw = gatewayOf(v.id, payer, Number(v.decidableAt), gws.gateways, attempt);   // kanban #4330 step 4
+        if (!gw) { out.push({ id: v.id, ok: false, why: 'HELD: no seated gateway that has not failed this payout is left; asked again' }); continue; }
         const invoiceMsat = BigInt(v.amountSats) * 1000n;
         const contractMsat = contractForInvoice(invoiceMsat, gw.sendFeeDefault);
         const inputs = [];
@@ -1345,7 +1380,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
         // SAID, NOT SKIPPED (kanban #326, 2026-10-22: B's move to A stayed unplanned with every input right and nothing said)
         if (!port || !to) { out.push({ id: m.id, ok: false, why: `no federation port for ${!port ? 'the drained federation' : 'the destination'}` }); continue; }
         const [fees, gws] = await Promise.all([port.fees(), port.gateways()]);
-        const gw = lowestLiveGateway(gws.gateways || []);
+        const gw = gatewayOf(m.id, m.from, Number(m.decidableAt), gws.gateways, attempt);   // kanban #4330 step 4
         if (!gw) { out.push({ id: m.id, ok: false, why: 'the drained federation has no live gateway to pay through' }); continue; }
         const have = unspent(m.from);
         const amountSats = moveAmountSats(have, gw.sendFeeDefault, fees);
@@ -1355,7 +1390,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
         const inputs = [];
         for (const x of have) { inputs.push({ outpoint: x.outpoint, amountMsat: String(x.amountMsat) }); if (payoutAmounts({ inputs, contractMsat, fees }).covers) break; }
         // the destination's invoice, through the lowest live gateway of the destination
-        const tg = lowestLiveGateway(((await to.gateways()) || {}).gateways || []);
+        const tg = gatewayOf(m.id, m.to, Number(m.decidableAt), ((await to.gateways()) || {}).gateways || [], 0);   // kanban #4330 step 4: the destination's, seated too
         if (!tg) { out.push({ id: m.id, ok: false, why: 'the destination has no live gateway' }); continue; }
         const seedTag = toHex(random(8));   // this attempt's own payment hash (moveSeedFor)
         let inv; try { inv = await to.receiveToKey({ claimPk: fromHex(m.toKey), amountMsat: invoiceMsat, seed: moveSeedFor({ proposal: m.id, seedTag }), gateway: tg.url }); }
