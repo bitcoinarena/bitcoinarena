@@ -1433,6 +1433,13 @@ async function playDay() {
   const c = decodeRoundContract(fromHex(copies[0]));
   const reg = (await registrations()).find((g) => toHex(g.gameId) === toHex(c.gameId));
   const dr = reg && dayRoundOf(c, reg.manifest);
+  // THE COPIED-RUN RULE (§13D, kanban #3615/#3612): an entry into a shared-world round of protocol 39 or later names the rule's hash, as the
+  // page's join and tn4-live-run.mjs do - the seats refuse one that names none (kanban #3918: every play-day entry was refused so)
+  const { copiedRunApplies, copiedRunRuleHashFor } = await import('../../arena-protocol/src/copied-run.js');
+  const { sharedWorldOf } = await import('../../arena-protocol/src/known-game.js');
+  const shared = [...new Set([...(reg ? [...reg.cores.values()].flatMap((x) => [...x.configs].filter(([, cfg]) => cfg && cfg.worldShared).map(([h]) => h)) : []),
+    ...sharedWorldOf(c.gameId)])];
+  const ruleOf = copiedRunApplies(c, shared) ? { copiedRunRule: copiedRunRuleHashFor(c) } : {};
   if (!dr || !dr.ok) throw new Error(`round ${rid.slice(0, 16)} is not a day round of a game this devnet hosts: ${dr ? dr.why : 'no such game'}`);
   const d = dr.day, iso = (ms) => new Date(Number(ms)).toISOString();
   say({ step: 'day round', id: rid, start: iso(d.startMs), entryOpen: iso(d.entryOpenMs), entryClose: iso(d.entryCloseMs), end: iso(d.endMs), runTicks: d.runTicks, attempts: d.attempts, players: P, attemptsEach: A });
@@ -1462,7 +1469,7 @@ async function playDay() {
     const join = ticksGone(d.startMs, BigInt(Date.now())) + 60;
     const entry = { roundId: fromHex(rid), playerPubkey: who.pub, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(rand(32)),
       stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: join, worldSecret: z32, vssSharesRef: z32, stakePoint: new Uint8Array(33), feePreimage: z32,
-      stakeLockOutpoint: { txid: z32, outIdx: 0n }, feeLockOutpoint: { txid: z32, outIdx: 0n }, claimKeyAttestationRef: z32, attempt: a, ...(who.bot ? { bot: true } : {}) };
+      stakeLockOutpoint: { txid: z32, outIdx: 0n }, feeLockOutpoint: { txid: z32, outIdx: 0n }, claimKeyAttestationRef: z32, attempt: a, ...(who.bot ? { bot: true } : {}), ...ruleOf };
     const eid = toHex(entryId(entry)), proof = toHex(ed25519.sign(entryProofDigest(entryId(entry)), session));
     const took = await Promise.all(NODES.map(async (n) => { const r = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), headers: { [ENTRY_PROOF_HEADER]: proof } }); return { status: r.status, said: (await r.text()).slice(0, 140) }; }));
     const ok = took.filter((x) => x.status < 300).length;
@@ -1505,7 +1512,7 @@ async function playDay() {
     return { pub: schnorr.getPublicKey(sk), style: p === 0 ? 'bot' : 'pattern', bot: p === P - 1 && P > 2 }; });
   // a refused attempt: index out of range at every seat
   { const r = await Promise.all(NODES.map(async (n) => { const e = { roundId: fromHex(rid), playerPubkey: players[0].pub, sessionPubkey: ed25519.getPublicKey(ed25519.utils.randomSecretKey()), stakeCommitment: z32, stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
-      joinTick: ticksGone(d.startMs, BigInt(Date.now())) + 60, worldSecret: z32, vssSharesRef: z32, stakePoint: new Uint8Array(33), feePreimage: z32, stakeLockOutpoint: { txid: z32, outIdx: 0n }, feeLockOutpoint: { txid: z32, outIdx: 0n }, claimKeyAttestationRef: z32, attempt: d.attempts };
+      joinTick: ticksGone(d.startMs, BigInt(Date.now())) + 60, worldSecret: z32, vssSharesRef: z32, stakePoint: new Uint8Array(33), feePreimage: z32, stakeLockOutpoint: { txid: z32, outIdx: 0n }, feeLockOutpoint: { txid: z32, outIdx: 0n }, claimKeyAttestationRef: z32, attempt: d.attempts, ...ruleOf };
     const resp = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(e) }); return resp.status; }));
     say({ step: 'attempt index out of range', attempt: d.attempts, statuses: r }); }
   const played = await Promise.all(players.map(async (who, p) => { const out = []; for (let a = 0; a < A; a++) { if (BigInt(Date.now()) >= d.entryCloseMs - 5000n) break; out.push(await attempt(p, a, who)); } return out; }));
