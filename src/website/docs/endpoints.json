@@ -7192,6 +7192,78 @@
  },
  {
   "method": "GET",
+  "path": "/claim-key-stalled",
+  "params": "query table (hex 32, the table's first round)",
+  "auth": "none",
+  "returns": "200 JSON {words}; 400/404",
+  "purpose": "The STALLED words this seat holds for a table: a seated member at whose view the table's claim-key epoch failed signs one (kanban #4455); f+1 of them trigger an early reseat.",
+  "audience": "node-to-node",
+  "line": 13610,
+  "summary": "STALLED words of a table",
+  "query": [
+   {
+    "name": "table",
+    "required": true,
+    "type": "string",
+    "description": "The table's first round id, 64 hex (32 bytes)."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The words / the reseats held for that table."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "No table named."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
+  "path": "/reseat",
+  "params": "query table (hex 32, the table's first round)",
+  "auth": "none",
+  "returns": "200 JSON {node, reseats: [{anchor, scope, base, keyEpoch, H, blockHash, words, excluded, seated, sig}]}; 400/404",
+  "purpose": "The early reseats of a table this seat holds, each signed by it - the page takes one that threshold members of its new seating signed (kanban #4455).",
+  "audience": "player/page",
+  "line": 13610,
+  "summary": "Early reseats of a table",
+  "query": [
+   {
+    "name": "table",
+    "required": true,
+    "type": "string",
+    "description": "The table's first round id, 64 hex (32 bytes)."
+   }
+  ],
+  "body": null,
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "The words / the reseats held for that table."
+   },
+   {
+    "status": "400",
+    "contentType": "text/plain",
+    "description": "No table named."
+   }
+  ],
+  "headers": [],
+  "changesState": false,
+  "needsAuth": "none",
+  "pathParams": []
+ },
+ {
+  "method": "GET",
   "path": "/reruns",
   "params": "query round, entry (hex 32)",
   "auth": "none",
