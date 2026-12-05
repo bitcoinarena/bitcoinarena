@@ -90,7 +90,14 @@ test('#2035 index.html names every entry before it goes out: each submitPick cal
   const at = (re) => [...PAGE.matchAll(re)].map((m) => m.index);
   const picks = at(/ARENACLIENT\.submitPick\(/g);
   assert.equal(picks.length, 2, 'a pick and a hidden move');
-  for (const i of picks) assert.match(PAGE.slice(i - 400, i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
+  // the salt kept first (0ee579504, #2025) put the hidden move's mark ~1,600 chars ahead of its submitPick: looked for in 2,000, with the entry
+  // not built again between the mark and the call
+  const MARK = 'window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry)))';
+  for (const i of picks) {
+    const m = PAGE.lastIndexOf(MARK, i);
+    assert.ok(m >= 0 && i - m < 2000, `the entry is named within 2,000 chars before submitPick at ${i}`);
+    assert.doesNotMatch(PAGE.slice(m, i), /\bentry = |const entry\b|let entry\b/, 'and the entry is not made again between');
+  }
   const join = PAGE.indexOf('client.join = async function (entry) {');
   const sent = PAGE.indexOf('const out = await join(entry);', join);
   assert.match(PAGE.slice(join, sent), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);
