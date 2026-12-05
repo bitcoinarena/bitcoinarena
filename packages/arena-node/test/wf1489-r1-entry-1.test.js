@@ -33,7 +33,9 @@ test('one seat listing a forged pending batch in its proposal does not stop the 
     await lockAndPlay(w, player(1), { noMarks: true, pick: YES, order: { price: 52000n } });
     await lockAndPlay(w, player(2), { noMarks: true, pick: NO, order: { price: 50000n } });
     const k = Math.floor(testNow() / B);
-    while (testNow() < (k + 1) * B) await wait(5);
+    // past the cutoff and its grace, as every other lead() test waits (kanban #3919: led right at the cutoff, an order landing in that instant
+    // was reported by the seats and not yet ready at the leader - since #4361 the leader then refuses its own set; red in 1 of 4 runs)
+    while (testNow() < (k + 1) * B + 20) await wait(5);
     const leader = w.nodes.find((d) => d.orderBook.leads(w.rid, k));
     const bad = w.nodes.find((d) => d !== leader);           // the one dishonest seat
     const fakeK = String(k - 1);

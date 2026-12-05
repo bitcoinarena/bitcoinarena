@@ -26,7 +26,7 @@ const body = src.slice(from, src.indexOf('\n    };\n', from) + 7);
 const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'fedRecords', 'addressBook', 'toHex', 'round', 'liquiditySeatings', 'ownLiquiditySeatings', 'getJson',
   'checkGatewayClaim', 'checkLiquidityClaim', 'schnorrVerify', 'chainTxOut', 'provenFreeSats', 'messageCurve', 'liquiditySeatingFrom', 'liquiditySaid',
   'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating', 'seatingEpochAt',
-  'dialEntryOf'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)   // 2.0 reads the epoch with seatingEpochAt
+  'dialEntryOf', 'gatewaySeatings', 'seatedGateways', 'readSeatedGateways'];   // kanban #3743: the node's own signed entry is the one dialed (server.js imports it; kanban #3919)   // 2.0 reads the epoch with seatingEpochAt
 const makeGather = new Function(...NAMES, `${body}\nreturn gatherLiquidity;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -63,7 +63,7 @@ test('a census peer\'s malformed ?standing=1 answer does not keep a seat from th
   const errors = [];
   for (const s of seats) { const g = makeGather(async () => 144 * 1091 + 5, 144, fedRecords, { endpointOf: (e) => e.advert.endpoint }, toHex, { pubkey: s.g.pubkey, identity: { secret: s.g.secret } },
     s.standing, s.own, getJsonFor(s.g.name), () => ({ ok: true }), () => ({ ok: true }), verify, undefined, null, null, liquiditySeatingFrom, () => {},
-    signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf);
+    signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf, new Map(), new Map(), async () => ({ ok: false, why: 'none' }));   // kanban #4330 step 2: no standing gateway seating here
     s.pass = () => g().catch((e) => errors.push(`${s.g.name}: ${e.message}`)); }   // as gatherLiquidityOnce: a thrown pass is logged
   for (const n of ['A', 'B', 'C', 'D']) await byName[n].pass();
   const k = `${fid}:1090`;

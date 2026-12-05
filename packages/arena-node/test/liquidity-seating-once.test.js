@@ -21,7 +21,8 @@ const body = src.slice(from, src.indexOf('\n    };\n', from) + 7);
 const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'fedRecords', 'addressBook', 'toHex', 'round', 'liquiditySeatings', 'ownLiquiditySeatings', 'getJson',
   'checkGatewayClaim', 'checkLiquidityClaim', 'schnorrVerify', 'chainTxOut', 'provenFreeSats', 'messageCurve', 'liquiditySeatingFrom', 'liquiditySaid',
   'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating', 'seatingEpochAt',
-  'dialEntryOf'];   // 2.0: the epoch comes from gateway-seating.js; kanban #3743: the node's own signed entry is dialed (kanban #3919)
+  'dialEntryOf',
+  'gatewaySeatings', 'seatedGateways', 'readSeatedGateways'];   // kanban #4330 step 2 (dbb3bc43d): the seated gateways read per standing seating - none here (kanban #3919)   // 2.0: the epoch comes from gateway-seating.js; kanban #3743: the node's own signed entry is dialed (kanban #3919)
 const makeGather = new Function(...NAMES, `${body}\nreturn gatherLiquidity;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -45,7 +46,7 @@ test('a provider that answers on one pass and not the next cannot make two seats
   const fedRecords = { list: () => [{ federation: fid }], recordOf: () => ({ record: { threshold: 3 } }), seatedGuardians: () => guardians.map((g) => g.pubkey), censusNow: () => ({ ok: true, entries }) };
   for (const s of seats) s.pass = makeGather(async () => 144 * 1091 + 5, 144, fedRecords, { endpointOf: (e) => e.advert.endpoint } /* the address book takes each endpoint: since #3082 a refused one is not dialed */, toHex, { pubkey: s.g.pubkey, identity: { secret: s.g.secret } },
     s.standing, s.own, getJson, () => ({ ok: true }), () => ({ ok: true }), verify, undefined, null, null, liquiditySeatingFrom, () => {},
-    signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf);
+    signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf, new Map(), new Map(), async () => ({ ok: false, why: 'none' }));
   const [A, B, C, D] = seats;
   // pass 1, both providers answer: A and B sign {P1, P2}; D signs it too and sees it stand (A, B, D) - D freezes it
   await A.pass(); await B.pass(); await D.pass();
