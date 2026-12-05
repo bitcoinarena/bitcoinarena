@@ -75,6 +75,7 @@ export const PLAYER_NEW_NET_RESERVE_SATS = 2000000;   // kanban #2827: the day's
 // ONE PERSON CANNOT TAKE THE DAY IN MINUTES (audit 5, kanban #1405): an IPv6 caller holds a whole /64 - every address of it is one household
 // (ipKey), and all players together take at most PLAYER_HOUR_CAP_SATS an hour, so the day's 10M last at least 5 hours whoever asks
 export const PLAYER_HOUR_CAP_SATS = 2000000;
+export const PLAYER_NEW_NET_HOUR_RESERVE_SHARE = 5;   // kanban #4270: the hour's last fifth (400,000 sat) only for a network with nothing in the last hour
 export const PLAYER_NET_HOUR_SHARE = 3;          // kanban #3860: one IPv6 /48 or IPv4 /24 takes at most a third of the players' hour (666,666 sat: above one address's 200 welcomes, #1405)
 const HOUR_MS = 3600000;
 
@@ -131,6 +132,12 @@ export function playerGrantDecide({ kind, account, ip = null, invoiceSats, nowMs
   // elsewhere was refused for the rest of the hour. One network takes at most 1/PLAYER_NET_HOUR_SHARE of the last hour's sats
   if (net && paid.filter((p) => { if (!(p.atMs > nowMs - HOUR_MS)) return false; const k = ipKey(p.ip); return (net48(k) || net24(k)) === net; }).reduce((n, p) => n + p.sats, 0) + granted.invoiceSats > Math.floor(PLAYER_HOUR_CAP_SATS / PLAYER_NET_HOUR_SHARE))
     return { ok: false, why: 'this network took its share of this hour\'s welcome sats: try again in a little while' };
+  // A RESERVE OF THE HOUR FOR NETWORKS NOT SEEN IN IT (kanban #4270, audit #4138 q92-outsider-faucet-2; #3860 did not hold with three networks):
+  // three /24s at a third of the hour each took 1,998,000 of its 2,000,000 sat in 15 minutes and new players elsewhere were refused for the rest
+  // of it. The hour's last 1/PLAYER_NEW_NET_HOUR_RESERVE_SHARE goes only to a network that took nothing in the last hour
+  if (net && paid.some((p) => { if (!(p.atMs > nowMs - HOUR_MS)) return false; const k = ipKey(p.ip); return (net48(k) || net24(k)) === net; })
+    && paid.filter((p) => p.atMs > nowMs - HOUR_MS).reduce((n, p) => n + p.sats, 0) + granted.invoiceSats > PLAYER_HOUR_CAP_SATS - Math.floor(PLAYER_HOUR_CAP_SATS / PLAYER_NEW_NET_HOUR_RESERVE_SHARE))
+    return { ok: false, why: 'the faucet keeps the rest of this hour for players on other networks: try again in a little while' };
   if (netTaken > 0 && today.reduce((n, p) => n + p.sats, 0) + granted.invoiceSats > PLAYER_DAY_CAP_SATS - PLAYER_NEW_NET_RESERVE_SATS)
     return { ok: false, why: 'the faucet keeps the rest of today for players on other networks: try again tomorrow' };
   if (kind === 'welcome' && paid.some((p) => p.account === account && p.kind === 'welcome')) return { ok: false, why: 'this account already has its welcome sats' };
