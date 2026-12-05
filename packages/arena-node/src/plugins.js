@@ -198,7 +198,7 @@ const MEMO_CAP = 1024;
 // kept for the seat's life: every later round of that game at that length was refused until a restart, though the core answered again. The
 // failures sandboxFor does not keep (kanban #1586, #2710, #3843) are kept long enough for round.open's ask right after POST /round's (#3556),
 // then asked again; a spin on the asked length itself is remembered as before (#2807)
-const PASSING = /did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own/;
+const PASSING = /did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own|compile was stopped by the machine \(\w+\) in a process of its own/;
 export const PASSING_KEPT_MS = 30000;
 function remember(memo, k, v) {
   memo.delete(k);
