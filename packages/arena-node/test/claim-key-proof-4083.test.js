@@ -52,7 +52,10 @@ function committee({ size = 7 } = {}) {
     return new Response('no such door', { status: 404 });
   };
   const make = (round, i) => new Dkg(round, { curve, random: rand, fetcher: fetcherOf(i), qualified: true,
-    deadlineMs: DEADLINE, windowMs: WINDOW, lateMs: LATE, now: () => clock.now });
+    deadlineMs: DEADLINE, windowMs: WINDOW, lateMs: LATE, now: () => clock.now,
+    // kanban #4455 (ruling 13599 (1)) FAILS an epoch at its 64th attempt or 30 min after D; these tests measure the attempt rules themselves at
+    // attempt 2,000, so the cap is off here (early-reseat-4455.test.js measures it)
+    stallMs: Infinity, stallAttempts: Infinity });
   for (let i = 0; i < size; i++) dkgs.push(make(new Round(openStore(':memory:')), i));
   const nodes = dkgs.map((d) => d.round.pubkey);
   const byRank = nodes.map((k, i) => ({ h: toHex(k), i })).sort((a, b) => (a.h < b.h ? -1 : 1)).map((x) => x.i);
