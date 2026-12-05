@@ -798,7 +798,23 @@ export class OrderBook {
    * #1150: the event was moved to the later batch and its sell executed twice) and the move is rolled back - except that a certificate
    * takes it from a batch only signed here: that one can no longer be certified (its other signers hold this one, or its void).
    */
+  /**
+   * A BATCH RECORD AS ITS SIGNED-OVER FIELDS ONLY (kanban #4245, audit #4138; the gap #3938 left at POST /batch-certificate): the batch id hashes
+   * the items' ids alone, so a stranger's copy of a certified record with an extra field kept its id and signatures, and a seat that missed the
+   * batch kept it whole - 8 MiB of junk in market_batches.record, its GET /book-certificates page past the BODY_MOST every peer reads, that
+   * seat unheard for the rest of the market. Stored and served: { k, orders, cancels: { entry, signature }, sells: their six fields, leader,
+   * leaderSig }, nothing else.
+   */
+  static canonicalRecord(r) {
+    const out = { k: r.k, orders: r.orders,
+      cancels: (r.cancels || []).map((c) => ({ entry: c && c.entry, signature: c && c.signature })),
+      sells: (r.sells || []).map((x) => ({ entry: x && x.entry, outcome: x && x.outcome, price: x && x.price, sharesMsat: x && x.sharesMsat, nonce: x && x.nonce, signature: x && x.signature })),
+      leader: r.leader };
+    if (r.leaderSig !== undefined) out.leaderSig = r.leaderSig;
+    return out;
+  }
   #store(rid, roundIdBytes, k, id, record, ownSig, certificate, at) {
+    record = OrderBook.canonicalRecord(record);
     this.db.prepare('INSERT INTO market_batches (round_id, k, batch_id, record, own_sig, certificate, stored_ms) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (round_id, k) DO UPDATE SET certificate = COALESCE(excluded.certificate, certificate)')
       .run(rid, k, id, JSON.stringify(record), ownSig, certificate, at);
     const claim = (what, row, x) => {
@@ -901,7 +917,7 @@ export class OrderBook {
           superseded = h.batch_id;
           this.db.prepare('UPDATE market_orders SET batch = NULL WHERE round_id = ? AND batch = ?').run(rid, k);
           this.db.prepare('UPDATE market_book_events SET batch = NULL WHERE round_id = ? AND batch = ?').run(rid, k);
-          this.db.prepare('UPDATE market_batches SET batch_id = ?, record = ?, own_sig = NULL, certificate = NULL WHERE round_id = ? AND k = ?').run(c.id, JSON.stringify(cert.record), rid, k);
+          this.db.prepare('UPDATE market_batches SET batch_id = ?, record = ?, own_sig = NULL, certificate = NULL WHERE round_id = ? AND k = ?').run(c.id, JSON.stringify(OrderBook.canonicalRecord(cert.record)), rid, k);   // kanban #4245
         }
         this.#store(rid, roundIdBytes, k, c.id, cert.record, h && h.batch_id === c.id ? h.own_sig : null, JSON.stringify(sigs), this.now());
       },
