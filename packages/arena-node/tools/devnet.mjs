@@ -1108,6 +1108,45 @@ async function moveCmd() {
   await restartCmd();
 }
 
+// advert <n|all> (kanban #3918): node n's bond advertisement UPDATED on chain (spec §5A.2: an update, not a new bond), as an operator's node
+// does after a release or a game change (arena-installer advert-refresh.js; a devnet node has no installer): the protocol versions its own
+// line lists (the tree mix.json runs it from: arena-protocol constants advertisedVersions, ARENA_ADVERTISE_UP_TO as a node reads it) and the
+// games it serves now (its GET /games, exactly those: #4019 servedOnly); guardians, roles and endpoint as in force. A bond is posted once at
+// `up`, so without this a node moved to another line (`move`) or given a new game keeps the advertisement of its first line: a game only the
+// new line hosts (Orange Pill Run, protocol 40) has no census node and no round of it is drawn. Mined at once; the census counts it from
+// the next census height. Each node's secret is read from its store read-only.
+async function advertCmd() {
+  const arg = process.argv[3];
+  const ks = arg === 'all' ? [...PLAN.nodes.keys()] : [Number(arg) - 1];
+  if (!ks.every((k) => Number.isInteger(k) && k >= 0 && k < PLAN.nodes.length)) throw new Error(`advert <1..${PLAN.nodes.length}|all>`);
+  const { DatabaseSync } = await import('node:sqlite');
+  const { regtest } = await import('./regtest-bond.mjs');
+  const { inForceOf, sendUpdateFromWallet } = await import('../src/add-bond-wallet.js');
+  const { toHex, fromHex } = await import('../../arena-protocol/src/hash.js');
+  const rt = regtest(cli, { network: 'regtest', wallet: WALLET });
+  const posted = [];
+  for (const k of ks) {
+    const db = new DatabaseSync(storeOf(k), { readOnly: true });
+    let secret; try { secret = new Uint8Array(db.prepare('SELECT secret FROM identity WHERE one = 0').get().secret); } finally { db.close(); }
+    const bond = inForceOf(rt.bondsOf(secret));
+    if (!bond) throw new Error(`node ${k + 1} has no confirmed bond on chain: run up first`);
+    const now = (rt.newestUpdateOf(bond) || {}).advert || bond.advert;
+    const tree = (mixOf(k) || {}).tree || NODE_PKG;
+    const { advertisedVersions } = await import(pathToFileURL(join(tree, '..', 'arena-protocol', 'src', 'constants.js')).href);
+    const versions = advertisedVersions(env.ARENA_ADVERTISE_UP_TO);
+    const games = (await (await fetch(`${nodeUrl(k)}/games`, { signal: AbortSignal.timeout(20000) })).json()).games.map((g) => String(g.id).toLowerCase()).sort();
+    if (!games.length) throw new Error(`node ${k + 1} serves no game (GET /games): nothing to advertise`);
+    const advert = { ...now, protocolVersions: versions, hostedGames: games.map((g) => fromHex(g)), timestamp: BigInt(Date.now()) };
+    const sent = sendUpdateFromWallet({ cli, rt, secret, bond, advert, post: true });
+    if (!sent.ok) throw new Error(`node ${k + 1}: the update was not sent: ${sent.why}`);
+    const had = (now.hostedGames || []).map((g) => toHex(g));
+    posted.push({ node: k + 1, txid: sent.txid, versions: `${Math.min(...versions)}..${Math.max(...versions)}`,
+      addedGames: games.filter((g) => !had.includes(g)).map((g) => g.slice(0, 8)), droppedGames: had.filter((g) => !games.includes(g)).map((g) => g.slice(0, 8)) });
+  }
+  cli('generatetoaddress', '1', cli('getnewaddress'));
+  say({ step: 'advert', height: Number(cli('getblockcount')), posted });
+}
+
 // stop <n>: one node stopped and left down - not stepped out, its bond untouched (kanban #784: the §5A.3 absence rule, a stopped bonded node
 // leaves a protocol-22 census after a day); `restart <n>` brings it back
 async function stopCmd() {
@@ -1504,6 +1543,6 @@ async function playDay() {
 }
 
 const cmd = process.argv[2];
-const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, move: moveCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
+const run = { up, runner, page, status, play, 'play-day': playDay, replay: replayCmd, down, stop: stopCmd, restart: restartCmd, move: moveCmd, advert: advertCmd, 'new-game': newGame, liquidity, lnurl: lnurlDoor, auditors: auditorsCmd, fed2: fed2Cmd, arbiter: arbiterCmd, liq: liqCmd }[cmd];
 if (!run) { console.error('devnet.mjs up | liquidity | status | play [round] [--game name] | replay [round entry] | down | new-game <dir> [name]     (DEVNET_DIR, DEVNET_BASE_PORT, BITCOIN_BIN, FEDIMINT_BIN)'); process.exit(2); }
 run().catch((e) => { console.error(`devnet ${cmd}: ${e.message}`); process.exit(1); });

@@ -264,7 +264,7 @@ export async function changeRolesFromWallet({ cli, wallet, network = 'testnet4',
 }
 
 /** AN ADVERTISEMENT UPDATE OF `bond`, ITS CARRIER FUNDED FROM THE BOND WALLET: built, checked with testmempoolaccept, and with `post` sent. */
-function sendUpdateFromWallet({ cli, rt, secret, bond, advert, post, keep = () => {} }) {
+export function sendUpdateFromWallet({ cli, rt, secret, bond, advert, post, keep = () => {} }) {
   // the earliest update with a slash_presig counts, and a later one need not repeat it (5A.3B)
   const prepared = rt.prepareAdvertUpdate(secret, { ...advert, slashPresig: undefined });
   const address = JSON.parse(cli('decodescript', toHex(prepared.spk))).address;
