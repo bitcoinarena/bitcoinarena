@@ -243,7 +243,9 @@ export class PriceFeed {
         get: round.db.prepare('SELECT value FROM price_signed WHERE round = ? AND slot = ?'),
         // what this seat signed is on the disk before the signature leaves it (kanban #1243)
         put: (() => { const st = round.db.prepare('INSERT OR IGNORE INTO price_signed (round, slot, value) VALUES (?, ?, ?)'); return { run: (...a) => durably(round.db, () => st.run(...a)) }; })(),
-        drop: round.db.prepare('DELETE FROM price_signed WHERE round = ?'),
+        // kanban #4363 (audit #4138 attest a10-1-1, gap in #1375): the round's one RoundResult (slot 'result5') stays - dropped with the rest, a
+        // committee seat's second end reading after the tidy made every honest seat sign a second, different result of the finished round
+        drop: round.db.prepare("DELETE FROM price_signed WHERE round = ? AND slot <> 'result5'"),
       };
     } catch { this.ends = null; this.signedDb = null; }   // a stand-in store without SQL: the ends live in memory only
   }
