@@ -229,7 +229,8 @@ test('#3934 nothing installed: another census node relays, TLS end to end; relay
     // a relay that cannot carry it (an older seat: 404) -> the next way, here the local proxy
     const d2 = createPeerDialer({ proxies: `tor://127.0.0.1:${socksPort}`, lookup: lookupTo(() => '127.0.0.1'), relays: () => [`http://127.0.0.1:${rPort}`], log: () => {} });
     const s2 = await d2.dial({ host: 'other.example', port: dead, tls: true, tlsOptions: { rejectUnauthorized: false } });
-    s2.destroy(); assert.equal(seen.length, 1); assert.equal(d2.pathOf('other.example', dead), `tor://127.0.0.1:${socksPort}`);
+    // kanban #4371: the way is remembered only once an answer came back over it - this one was closed unread, so nothing is remembered
+    s2.destroy(); assert.equal(seen.length, 1); assert.equal(d2.pathOf('other.example', dead), 'direct');
     // the door itself: not a census endpoint -> 404; a private host -> 400; over the per-asker cap -> 429
     const ask = (q) => new Promise((ok) => { const r = http.get({ host: '127.0.0.1', port: rPort, path: `/egress-relay?${q}`, headers: { connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } });
       r.on('response', (x) => { x.resume(); ok(x.statusCode); }); r.on('upgrade', (x, sock) => { held.push(sock); ok(101); }); r.on('error', () => ok(0)); });

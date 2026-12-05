@@ -428,9 +428,24 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
         const s = p.kind === 'relay' ? await relaySocket(p, t) : await proxySocket(p, t);
         const had = via.get(key);
         if ((directSeen.get(key) ?? -Infinity) >= t0) { counts.fallback++; return s; }   // direct answered meanwhile: this one used, not remembered
-        via.set(key, { proxy: p, sinceMs: had && had.proxy.id === p.id ? had.sinceMs : nowMs(), untilMs: nowMs() + L.rememberMs, nextDirectMs: had ? had.nextDirectMs : nowMs() + L.directRetryMs,
-          directError: String((directError && (directError.code || directError.message)) || ''), dials: ((had && had.dials) || 0) + 1 });
-        if (via.size > HOSTS_KEPT_MOST) via.delete(via.keys().next().value);
+        // REMEMBERED ONLY ONCE THE PEER ANSWERED THROUGH IT (kanban #4371, audit #4138 gossip a10-2): a relay that passed the TLS handshake and
+        // dropped the request was remembered at secureConnect, tried first on every later dial and renewed each time - the peer stayed out of reach
+        // although an honest relay was there. The path is kept (and renewed) when the first bytes of an answer come back over it; a path that
+        // never answers is never remembered, and a remembered one that stops answering is not renewed (it lapses at its untilMs).
+        const remember = () => {
+          const was = via.get(key);
+          via.set(key, { proxy: p, sinceMs: was && was.proxy.id === p.id ? was.sinceMs : nowMs(), untilMs: nowMs() + L.rememberMs, nextDirectMs: was ? was.nextDirectMs : nowMs() + L.directRetryMs,
+            directError: String((directError && (directError.code || directError.message)) || ''), dials: ((was && was.dials) || 0) + 1 });
+          if (via.size > HOSTS_KEPT_MOST) via.delete(via.keys().next().value);
+        };
+        // seen at the stream's own push, not by a 'data' listener (one would switch the socket to flowing and lose the caller's first bytes)
+        if (typeof s.push === 'function' && typeof s.once === 'function') {
+          const push = s.push;
+          s.push = function (chunk, ...rest) {
+            if (chunk && chunk.length) { s.push = push; remember(); }
+            return push.call(this, chunk, ...rest);
+          };
+        } else remember();
         if (!had || had.proxy.id !== p.id) log(`[peer-dial] ${key} not reached directly (${directError && (directError.code || directError.message)}): reached through ${p.id} (kanban #3934)`);
         counts.fallback++; held.delete(key);
         return s;
