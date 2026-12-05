@@ -342,6 +342,10 @@ export class Roster {
     this.committees = new Map();
     // kanban #3863: when the censuses of rounds this seat does not hold were last derived (ms), at most FOREIGN_DERIVE_MAX a window
     this.foreignDerived = [];
+    // kanban #4208: GET /served's rounds (drawnOfServed: what any seat lists, pulled on a stranger's POST /item-purchase too) spend a
+    // budget of their own - one seat's invented rounds used up the shared one, and this seat's own draws of genuine rounds it does not
+    // hold (a market's source round, a season account's, a seating certificate's) stayed pending
+    this.servedDerived = [];
   }
 
   // A ROUND THIS SEAT DOES NOT HOLD COSTS A BOUNDED NUMBER OF CENSUS DERIVATIONS (kanban #3863, audit #1489 r41-gossip-1, high): a draw of a
@@ -355,11 +359,12 @@ export class Roster {
   // Local work bound only: what the census of a key is, and who it draws, is unchanged.
   static FOREIGN_DERIVE_MAX = 8;
   static FOREIGN_DERIVE_WINDOW_MS = 60_000;
-  #foreignDeriveAllowed() {
+  #foreignDeriveAllowed(served = false) {
     const now = Date.now();
-    while (this.foreignDerived.length && now - this.foreignDerived[0] >= Roster.FOREIGN_DERIVE_WINDOW_MS) this.foreignDerived.shift();
-    if (this.foreignDerived.length >= Roster.FOREIGN_DERIVE_MAX) return false;
-    this.foreignDerived.push(now);
+    const spent = served ? this.servedDerived : this.foreignDerived;   // kanban #4208
+    while (spent.length && now - spent[0] >= Roster.FOREIGN_DERIVE_WINDOW_MS) spent.shift();
+    if (spent.length >= Roster.FOREIGN_DERIVE_MAX) return false;
+    spent.push(now);
     return true;
   }
 
@@ -567,7 +572,7 @@ export class Roster {
   // `posted`: the contract of a round being posted, not yet stored (RULED 2026-09-25: POST /round asks whether the round's
   // federation is bonded BEFORE round.open, so nothing of a refused round exists). The census derived is the same.
   // `foreign` (kanban #3863): `posted` is a contract handed in from outside (committeeFor), its derivations bounded per window
-  censusFor(roundIdBytes, atHeight = null, { asRoundsOwn = true, posted = null, foreign = false } = {}) {
+  censusFor(roundIdBytes, atHeight = null, { asRoundsOwn = true, posted = null, foreign = false, served = false } = {}) {
     let asStored = posted;
     if (!asStored) {
       asStored = this.#held(roundIdBytes);
@@ -635,7 +640,7 @@ export class Roster {
     const refused = refusedHere && asRoundsOwn && contract.censusRoot instanceof Uint8Array && refusedHere.get(`${kept}:${toHex(contract.censusRoot)}`);
     if (refused) return refused;
     // kanban #3863: a census of a round not held, not in memory, is derived (or read back) at most FOREIGN_DERIVE_MAX times a window
-    if (foreign && posted && !this.#foreignDeriveAllowed())
+    if (foreign && posted && !this.#foreignDeriveAllowed(served))
       return { ok: false, pending: true, why: `this node is still reading censuses of rounds it does not hold (at most ${Roster.FOREIGN_DERIVE_MAX} a minute)` };
     // KEPT UNDER THE BLOCK AT THE CENSUS HEIGHT (kanban #786, measured 10-28: the test host seats kept the census of the 10-29 postings
     // derived on the private branch of 10-22; read back after the chain left that branch, it stood for a root the chain no longer gives,
@@ -917,11 +922,12 @@ export class Roster {
   // `posted`: THE CONTRACT OF A ROUND THIS SEAT DOES NOT HOLD, already checked against its id by the caller - a market on a
   // game's source round fetched from its seats (game-market.js, feature 6). The draw is the same: the census at the
   // contract's height (its root checked against the chain), the beacon's seed. A round the seat holds is drawn on its own copy.
-  committeeFor(roundIdBytes, role, { posted = null } = {}) {
+  // `served` (kanban #4208): the contract is one of GET /served's rounds (drawnOfServed), drawn on the served budget
+  committeeFor(roundIdBytes, role, { posted = null, served = false } = {}) {
     const held = this.#held(roundIdBytes);
     const contract = held || posted;
     const given = held ? null : posted;
-    const census = contract ? this.censusFor(roundIdBytes, null, given ? { posted: given, foreign: true } : {}) : null;   // kanban #3863
+    const census = contract ? this.censusFor(roundIdBytes, null, given ? { posted: given, foreign: true, served } : {}) : null;   // kanban #3863, #4208
     const seeded = contract ? this.seedFor(roundIdBytes, contract) : null;
     // AND TAKE THE TABLE'S SEATING (pick (c)): the certificate of the table's first round seats every round of it
     const anchor = contract ? tableAnchorOf(contract) : null;
@@ -930,7 +936,7 @@ export class Roster {
       ? `${toHex(roundIdBytes)}:${role}:${toHex(census.root)}:${toHex(seeded.seed)}:${seated ? seated.join(',') : '-'}` : null;
     if (kept && this.committees.has(kept)) return this.committees.get(kept);
     const answer = timed(`committee assigned ${toHex(roundIdBytes).slice(0, 8)}`,
-      () => this.#committeeFor(roundIdBytes, role, seated, given), { over: 20 });
+      () => this.#committeeFor(roundIdBytes, role, seated, given, served), { over: 20 });
     if (kept && answer.ok) {
       this.committees.set(kept, answer);
       if (this.committees.size > this.#perRoundKept()) this.committees.delete(this.committees.keys().next().value);
@@ -959,8 +965,8 @@ export class Roster {
     return answer;
   }
 
-  #committeeFor(roundIdBytes, role, seated = null, posted = null) {
-    const census = this.censusFor(roundIdBytes, null, posted ? { posted, foreign: true } : {});   // kanban #3863
+  #committeeFor(roundIdBytes, role, seated = null, posted = null, served = false) {
+    const census = this.censusFor(roundIdBytes, null, posted ? { posted, foreign: true, served } : {});   // kanban #3863, #4208
     if (!census.ok) return census;
 
     const contract = posted || this.#held(roundIdBytes);
