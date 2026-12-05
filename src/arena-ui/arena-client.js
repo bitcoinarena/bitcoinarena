@@ -18967,6 +18967,27 @@ function provenAt(headers, firstHeight, txid, proof) {
   return i === undefined || !provesTransaction(headers[i], txid, proof.branch, proof.position) ? null : firstHeight + i;
 }
 
+/**
+ * A SERVED ROUND'S CONTRACT PUBLISHED BELOW ITS BEACON, PROVEN TO A READER WITH HEADERS ONLY (kanban #4315, ruling #4437 (c)): `publication`
+ * { transaction, branch, position } (hex or bytes, as GET /served hands it) must be in a block of the agreed headers strictly below the
+ * round's beacon block (beaconFromChain over the same headers) and publish the round (OP_RETURN "ARN" ROUND round_id) or, for a series round,
+ * its series. The seats' Roster#publishedBelowBeacon in a view of their own; a round without one (a hand-made free round) is never credited.
+ */
+function servedPublicationHolds({ contract, roundId: rid, publication, headers, firstHeight }) {
+  if (!publication || !publication.transaction) return { ok: false, why: 'its publication was not handed over' };
+  if (!Array.isArray(headers) || !headers.length) return { ok: false, why: 'no headers to prove its publication in' };
+  const named = beaconFromChain(contract, { headers, firstHeight });
+  if (!named.ok) return named;
+  let tx, height;
+  try { tx = parseTransaction(bytesOfCC(publication.transaction)); height = provenAt(headers, firstHeight, tx.txid, proofOf(publication)); } catch (e) { return { ok: false, why: `its publication does not read: ${e.message}` }; }
+  if (height === null) return { ok: false, why: 'its publication is not in any block of the agreed headers' };
+  const series = contract.seriesId instanceof Uint8Array;
+  const publishes = series ? commitmentsOf(tx).some((x) => sameCC(x, seriesPublicationPayload(contract.seriesId))) : publishesRound(tx, bytesOfCC(rid));
+  if (!publishes) return { ok: false, why: 'the transaction handed over as its publication does not publish it' };
+  if (!(height < named.height)) return { ok: false, why: `its publication is at ${height}, not below its beacon block ${named.height}` };
+  return { ok: true, height, beaconHeight: named.height };
+}
+
 /** The Arena advertisement a bond transaction commits to, with its signature. */
 function committedSigned(tx) {
   const commitments = commitmentsOf(tx).filter((c) => c.length === 32);
@@ -21196,6 +21217,7 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
     }
   }
   return { ...got, censusRefused, explorer: chain.explorer || null, headers: { from: chain.chain.from, agreed: chain.chain.agreed, firstHeight: chain.firstHeight, count: chain.chain.headers.length },
+    agreedHeaders: chain.chain.headers,   // kanban #4315: a served round's publication is proven in them (item-buy.js pageDrawOf)
     seats, ms: { chainAndCensus: t1 - t0, total: Date.now() - t0 } };
 }
 
@@ -33686,6 +33708,7 @@ function paidRecordKeys(storage) {
 
 
 
+
 // the checked census's node keys (hex), the seat keys a host's URLs prove themselves against (kanban #3575, #3577)
 const censusKeyList = () => { const c = newestCheckedCensus(); return c ? c.entries.map((e) => toHex(e.pubkey)) : []; };
 
@@ -33761,7 +33784,8 @@ async function servedFromSeats({ seats, toMs, fetch, verify, timeoutMs = 15000, 
       if (!r.ok) return;
       const a = await readJsonUpTo(r, SERVED_ANSWER_BYTES_MAX);   // kanban #2365: one seat's answer is read up to a bound, as on the seat
       held[i] = (a.held || []).slice(0, SERVED_HELD_MAX).map((x) => ({ roundId: fromHex(x.roundId), committee: x.committee.map(fromHex), finals: x.finals.map(fromHex),
-        contract: typeof x.contract === 'string' ? fromHex(x.contract) : null }));   // kanban #3867: with its contract, to draw it
+        contract: typeof x.contract === 'string' ? fromHex(x.contract) : null,   // kanban #3867: with its contract, to draw it
+        publication: x.publication && typeof x.publication.transaction === 'string' ? x.publication : null }));   // kanban #4315: proven below its beacon
     } catch { /* a seat that does not answer adds nothing */ }
   }));
   const answered = held.filter(Boolean).length;
@@ -33772,13 +33796,14 @@ async function servedFromSeats({ seats, toMs, fetch, verify, timeoutMs = 15000, 
   const todo = [];
   for (const a of held.filter(Boolean)) for (const r of a) {
     const k = `${toHex(r.roundId)}:${r.contract instanceof Uint8Array ? toHex(r.contract) : ''}`;   // a round named without its contract: drawOf answers null for it
-    if (draws.has(k)) continue;
+    // kanban #4315: every publication proof the seats hand for it (a few), the first that holds is taken
+    if (draws.has(k)) { const t = todo.find((x) => x[0] === k); if (t && r.publication && t[2].length < 4) t[2].push(r.publication); continue; }
     draws.set(k, null);
-    todo.push([k, r]);
+    todo.push([k, r, r.publication ? [r.publication] : []]);
   }
   for (let i = 0; i < todo.length; i += 8) {
-    await Promise.all(todo.slice(i, i + 8).map(async ([k, r]) => {
-      try { const d = await drawnOf(toHex(r.roundId), r.contract); draws.set(k, d && d.keys instanceof Set ? d : null); } catch { draws.set(k, null); }
+    await Promise.all(todo.slice(i, i + 8).map(async ([k, r, pubs]) => {
+      try { const d = await drawnOf(toHex(r.roundId), r.contract, pubs); draws.set(k, d && d.keys instanceof Set ? d : null); } catch { draws.set(k, null); }
       try { if (r.contract && Number(decodeRoundContract(r.contract).protocolVersion) >= DRAWN_SERVED_VERSION) speaks37 = true; } catch { /* not a contract */ }
     }));
   }
@@ -33794,16 +33819,22 @@ async function servedFromSeats({ seats, toMs, fetch, verify, timeoutMs = 15000, 
  * and beacon over this page's own headers - never a seat's word - as { keys, threshold }, or null when it cannot be drawn here. The census and its
  * check are kept by census root (committee.js), so the rounds of one series or table cost one census load; each round is drawn in memory from it.
  */
+// KANBAN #4315 (ruling #4437 (c)): and only a round whose contract is proven published below its beacon in this page's agreed headers - its own
+// publication or its series' (`publications`, what the seats' GET /served hand beside it; servedPublicationHolds), as the seats keep it
+// (Roster#publishedBelowBeacon). A hand-made free round, or one ground after its beacon, has none and is credited to nobody.
 function pageDrawOf({ seats, curve, fetch, draw = clientCommittee }) {
   const kept = new Map();
-  return async (ridHex, contractBytes) => {
+  return async (ridHex, contractBytes, publications = []) => {
     let c; try { c = decodeRoundContract(contractBytes); } catch { return null; }
     if (toHex(roundId(c)) !== String(ridHex)) return null;
     const k = `${ridHex}:${toHex(contractBytes)}`;
-    if (kept.has(k)) return kept.get(k);
+    if (kept.has(k) && kept.get(k)) return kept.get(k);
     let got; try { got = await draw(ridHex, c, seats, { curve, fetcher: fetch, compare: false }); } catch { got = null; }
     let out = null;
-    if (got && got.ok && got.drawn) {
+    const proven = got && got.ok && Array.isArray(got.agreedHeaders) && (publications || []).some((p) => {
+      try { return servedPublicationHolds({ contract: c, roundId: fromHex(ridHex), publication: p, headers: got.agreedHeaders, firstHeight: got.headers.firstHeight }).ok; } catch { return false; }
+    });
+    if (proven && got.drawn) {
       const keys = new Set();
       for (const role of ['game', 'settlement']) for (const x of got.drawn[role] || []) keys.add(toHex(x instanceof Uint8Array ? x : x.pubkey).toLowerCase());
       if (keys.size) out = { keys, threshold: Math.min(receiptsNeeded(c.gameVerifySlots), receiptsNeeded(c.settlementSlots)) };

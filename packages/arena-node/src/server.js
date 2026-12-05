@@ -3295,19 +3295,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #3147 (decided 2026-11-23): the node keys the census draws for a round (game and settlement draws, the reserve seats too), read
   // from its contract as GET /served hands it - checked against the round's id, drawn by this seat's roster on the census at the contract's
   // height and the beacon (Roster#committeeFor `posted`); null when the contract is missing, not the round's, or not drawable here
-  const drawnOfServed = (rid, contractBytes) => {
-    if (!(contractBytes instanceof Uint8Array)) return null;
-    let c; try { c = decodeRoundContract(contractBytes); } catch { return null; }
-    if (toHex(roundIdOf(c)) !== toHex(rid)) return null;
-    const out = new Set();
-    for (const role of ['game', 'settlement']) {
-      const p = roster.committeeFor(rid, role, { posted: c, served: true });   // kanban #4208: GET /served's own budget
-      if (!p || !p.ok) return null;
-      for (const e of p.drawn || p.committee) out.add(toHex(e.pubkey).toLowerCase());
-    }
-    // kanban #3867: and the threshold its committee signs by - a drawn round is credited only with that many signers, on the page as here
-    return { keys: out, threshold: Math.min(roundThreshold(c.gameVerifySlots), roundThreshold(c.settlementSlots)) };
-  };
+  // kanban #4315 (ruling #4437): and only when its contract is published below its beacon - Roster#servedDraw, the same rule the page keeps
+  const drawnOfServed = (rid, contractBytes) => roster.servedDraw(rid, contractBytes);
+  // and this seat's own record under the same rule (kanban #4315): a round it sat on counts in a drawn merge only when its contract is published
+  // below its beacon - the page reads that round from this seat's GET /served and drops a hand-made free one, so the roots stay the same
+  const ownPublished = (rows) => rows.filter((r) => {
+    try { const row = round.get(r.roundId); if (!row) return false; const a = roster.publishedBelowBeacon(new Uint8Array(r.roundId), decodeRoundContract(new Uint8Array(row.contract))); return !!(a && a.ok); } catch { return false; }
+  });
   const servedHeldOf = (x) => ({ roundId: fromHex(x.roundId), committee: x.committee.map(fromHex), finals: x.finals.map(fromHex), contract: typeof x.contract === 'string' ? fromHex(x.contract) : null });
   // kanban #2912: the distinct censuses (as node key sets) of this seat's newest rounds, newest first - at most `most` of them
   const recentCensusKeySets = (most = 6) => {
@@ -3324,7 +3318,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return out;
   };
   const servedRoundsBetween = async (from, to) => {
-    const held = [round.finalSigsBetween(from, to).map((r) => ({ ...r, committee: round.signerNodes(r.roundId) }))];
+    const held = [ownPublished(round.finalSigsBetween(from, to)).map((r) => ({ ...r, committee: round.signerNodes(r.roundId) }))];   // kanban #4315
     let seats = []; try { seats = networkSeats(); } catch { seats = []; }
     // kanban #1522: held in this seat's own order (its own record first, then the seats as listed), not the order they answer -
     // between two committees named by equally many seats the one held first stands (protocol mergeServedRounds)
@@ -14432,7 +14426,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // record's root is taken. Each FINAL's signature is checked once across the tries.
         const heldIn = held.filter(Boolean), sigSeen = new Map();
         const verifyOnce = (sg, m, k) => { const key = `${toHex(sg)}:${toHex(m)}:${toHex(k)}`; if (!sigSeen.has(key)) sigSeen.set(key, schnorr.verify(sg, m, k)); return sigSeen.get(key); };
-        const mergedBy = (bonded, drawn = drawnOfServed) => servedNodes({ rounds: mergeServedRounds(heldIn, { bonded, drawn }).rounds, fromMs: from, toMs: to, verify: verifyOnce });
+        // kanban #4315: the drawn merge takes this seat's own rounds only when published below their beacon (ownPublished); the undrawn fallback as before
+        const heldDrawn = heldIn.length && held[0] === heldIn[0] ? [ownPublished(heldIn[0]), ...heldIn.slice(1)] : heldIn;
+        const mergedBy = (bonded, drawn = drawnOfServed) => servedNodes({ rounds: mergeServedRounds(drawn ? heldDrawn : heldIn, { bonded, drawn }).rounds, fromMs: from, toMs: to, verify: verifyOnce });
         let merged = mergedBy(bondedNodeKeys());   // kanban #2739, #3147: only drawn committees
         if (merged.root !== toHex(p.servedRoot)) for (const keys of recentCensusKeySets()) { const m = mergedBy(keys); if (m.root === toHex(p.servedRoot)) { merged = m; break; } }
         // kanban #3147 / #3867 (RULED 2026-11-28): a purchase marked drawn (layout 37) is kept only under this seat's drawn merge - no fallback. One of an
@@ -14556,7 +14552,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let held;
         if (url.searchParams.get('finals') === '1') {
           // kanban #3147: each round with its contract and census height, so a reader draws its committee before it credits it
-          const contractOf = (rid) => { try { const row = round.get(rid); if (!row) return {}; const c = decodeRoundContract(new Uint8Array(row.contract)); return { contract: toHex(new Uint8Array(row.contract)), censusHeight: Number(c.censusHeight) }; } catch { return {}; } };
+          // kanban #4315: and its publication (its series' for a series round) with a merkle branch, so a reader with headers only proves it below the beacon
+          // (read once per series in an answer: every round of a series hands the same posting)
+          const pubSeen = new Map();
+          const publicationOf = (rid, c) => {
+            const k = c.seriesId instanceof Uint8Array ? `s:${toHex(c.seriesId)}` : toHex(rid);
+            if (!pubSeen.has(k)) { let pub = null; try { pub = typeof presence.publicationProofOf === 'function' ? presence.publicationProofOf(toHex(rid)) : null; } catch { pub = null; } pubSeen.set(k, pub); }
+            return pubSeen.get(k) ? { publication: pubSeen.get(k) } : {};
+          };
+          const contractOf = (rid) => { try { const row = round.get(rid); if (!row) return {}; const c = decodeRoundContract(new Uint8Array(row.contract)); return { contract: toHex(new Uint8Array(row.contract)), censusHeight: Number(c.censusHeight), ...publicationOf(rid, c) }; } catch { return {}; } };
           const byId = new Map(rounds.map((r) => [toHex(r.roundId), { roundId: toHex(r.roundId), committee: r.committee.map(toHex), finals: r.finals.map(toHex), ...contractOf(r.roundId) }]));
           try {
             for (const a of round.attestationsBetween(from, to)) {

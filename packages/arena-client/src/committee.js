@@ -669,6 +669,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     }
   }
   return { ...got, censusRefused, explorer: chain.explorer || null, headers: { from: chain.chain.from, agreed: chain.chain.agreed, firstHeight: chain.firstHeight, count: chain.chain.headers.length },
+    agreedHeaders: chain.chain.headers,   // kanban #4315: a served round's publication is proven in them (item-buy.js pageDrawOf)
     seats, ms: { chainAndCensus: t1 - t0, total: Date.now() - t0 } };
 }
 
