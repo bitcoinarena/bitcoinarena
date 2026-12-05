@@ -413,7 +413,8 @@ import { createNodeFactsBook, measureFacts, measureBandwidth, measureOrigin, sig
 import { StakeSecrets, encodeShareAnswer, SEALED_ANSWER_BYTES } from './stake-secret.js';
 import { Dkg, runAgainIn, DEAL_SIG_HEADER, KEY_EPOCH_MOST } from './dkg.js';
 import { KEY_EPOCH_SHORT_MS as KEY_EPOCH_SHORT_DEFAULT_MS, KEY_EPOCH_HEADER, KEY_EPOCH_OPEN_HEADER, parseOpenEpoch, keyEpochToJoin, keyEpochTrigger } from './key-epochs.js';
-import { reserveEpochId, decodeContribution } from '../../arena-protocol/src/dkg.js';
+import { reserveEpochId, decodeContribution, epochId as plainEpochId } from '../../arena-protocol/src/dkg.js';
+import { createEarlyReseat } from './early-reseat-seat.js';   // kanban #4455
 import { reservesEntryExpected, entryFeeBpsForRound, entryPaysReserves } from '../../arena-protocol/src/reserves.js';
 import { reserveFigures, verifyPeerReserveRow, slashReserveRows, RESERVES_LAST } from './reserve-book.js';
 import { createFundingBook } from './funding-book.js';
@@ -3077,15 +3078,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
 
   // THIS NODE'S HALF OF MAKING THE COMMITTEE'S KEY: one contribution each, one share kept, and a group key every
   // signer node computes from public data - the round's claim key.
+  // kanban #4455: an early reseat's seating makes epoch 0 of its own key scope (table + H); every other committee its plain epoch id
+  let earlyReseat = null;
   const dkg = new Dkg(round, {
     curve: poolCurve, random: (n) => new Uint8Array(randomBytes(n)),
     peers, fetcher: (u, o) => fetch(u, o),
+    epochOf: (nodes) => (earlyReseat ? earlyReseat.epochOf(nodes) : plainEpochId(nodes)),
     // THE ROUND'S CLAIM KEY FORMS AMONG THE MEMBERS WHO DID THEIR PART (kanban #4051, ruling #4050 comment 12366): 5-of-|Q|, no signed byte changed
     qualified: dkgQualified,
     // kanban #4056: the attempts' clock is the seat's own (its round store's), the one the contract's seating and entry close are read on
     now: () => Number(round.now()),
     ...(dkgTiming || {}),
   });
+  earlyReseat = createEarlyReseat({ db: round.db, me: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret), verify: (sg, m, k) => schnorr.verify(sg, m, k),
+    fetcher: (u, o) => fetch(u, o), seats: () => { try { return everySeat(); } catch { return []; } },
+    tipHeight: typeof chainTip === 'function' ? async () => Number(await chainTip()) : (ballot && typeof ballot.tipHeight === 'function' ? ballot.tipHeight : null),
+    blockHashAt: ballot && typeof ballot.blockHashAt === 'function' ? ballot.blockHashAt : null,
+    blockTimeAt: ballot && typeof ballot.blockTimeAt === 'function' ? ballot.blockTimeAt : null,
+    censusEntriesAt: ballot && typeof ballot.censusEntriesAt === 'function' ? ballot.censusEntriesAt : null });
   // THE PROTOCOL RESERVES' KEY OF EACH FEDERATION THIS NODE GUARDS (§27A.9.22026-10-16: custody
   // "A" - the federation's guardian seats hold a k-of-n key): the same DKG as a round's claim key, under the federation's own
   // reserve epoch, over the census entries whose advertisements name a guardian of that federation. Contributions travel
@@ -5117,30 +5127,54 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     for (const id of w.startingWithin(round.now(), Number.MAX_SAFE_INTEGER - Number(round.now()))) {
       const rid = fromHex(id);
       // the seating at that round: a later one of the table, kept across a restart, counts (kanban #1020)
-      const at = seating ? seating.seatedFor(rid, 'settlement') : null;
+      const at = seatedOfRound(seatAnchorOf(rid), 'settlement', rid);   // kanban #4455: an early reseat first
       if (round.signerNodes(rid).length && round.seatDrawFree(rid, at ? at.map(fromHex) : keys)) { n++; first = first || rid; }
     }
     if (n) { console.log(`[seating] table ${hex.slice(0, 16)}: ${n} round(s) of it seated again, as its certificate says`); makeClaimKey(first); }
   }
   /** A check-in seated the table anew (kanban #1020): every round of it not started and without entries is written in again, and the new seats' key is made at once. */
+  /** The table anchor a round is seated by (its own id when it is no table's), as the roster asks seatedFor. */
+  function seatAnchorOf(rid) {
+    try { const row = round.get(rid); const a = row ? tableAnchorOf(decodeRoundContract(new Uint8Array(row.contract))) : null; return a ? a.anchorId : rid; } catch { return rid; }
+  }
   function reseatTable(anchorRid, from) {
     const hex = toHex(anchorRid);
     let w; try { w = writers.find((x) => toHex(seriesRoundIdOf(x.id, 0)) === hex); } catch { return; }
     if (!w) return;
     wantedTables.add(hex);
+    if (!seating && !(earlyReseat && earlyReseat.latest(hex))) return;
     // the draws kept for the lobby and GET /committee name the seats before this one: a seat answering from them is one a client refuses the round for
     try { committeeDrawn.clear(); } catch { /* a certificate before the listing was set up: nothing kept yet */ }
     let n = 0, first = null;
     for (const id of w.startingWithin(round.now(), Number.MAX_SAFE_INTEGER - Number(round.now()))) {
       const r = fromHex(id), row = round.get(r);
       if (!row || decodeRoundContract(new Uint8Array(row.contract)).roundIndex < from || round.entriesOf(r).length) continue;
-      const at = seating.seatedFor(r, 'settlement');
+      const at = seatedOfRound(seatAnchorOf(r), 'settlement', r);   // kanban #4455: an early reseat first
       if (at && round.signerNodes(r).length && round.seatDrawFree(r, at.map(fromHex))) { n++; first = first || r; }
     }
     console.log(`[seating] table ${hex.slice(0, 16)}: seated anew from round ${from}, ${n} round(s) written in`);
     if (first) makeClaimKey(first);
   }
-  if (seating) roster.seatedFor = seating.seatedFor;
+  /**
+   * WHO SEATS A ROUND, AN EARLY RESEAT FIRST (kanban #4455, ruling #4455 (5)): a table this seat holds an early reseat of seats its rounds without
+   * entries by the newest reseat (both roles); a round with entries keeps the seating its entries came under - a reseat's whose settlement
+   * members its contract names, else the seating agent's (#1020). Every other round: the seating agent's answer, as before.
+   */
+  function seatedOfRound(anchorOrRid, role, at = anchorOrRid) {
+    try {
+      const a = toHex(anchorOrRid);
+      const r = earlyReseat ? earlyReseat.latest(a) : null;
+      if (r && at) {
+        const withEntries = !!(round.entriesOf && round.entriesOf(at).length);
+        if (!withEntries) return r.seated[role === 'game' ? 'game' : 'settlement'];
+        const row = round.get(at);
+        const held = row ? earlyReseat.recordOfNodes(a, decodeRoundContract(new Uint8Array(row.contract)).nodes) : null;
+        if (held) return held.seated[role === 'game' ? 'game' : 'settlement'];
+      }
+    } catch { /* the seating agent's answer */ }
+    return seating ? seating.seatedFor(anchorOrRid, role, at) : null;
+  }
+  roster.seatedFor = seatedOfRound;
   if (seating) seatRoundStall = (rid) => seating.seatRoundOf(rid);
   const seatingTimer = seating ? setInterval(() => { seating.tick(); }, Number(process.env.ARENA_SEATING_TICK_MS || 2000)) : null;
   if (seatingTimer) seatingTimer.unref();
@@ -6134,6 +6168,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // kanban #4450: the key of the committee's newest key epoch this node opened or joined
     const ofEpoch = { keyEpoch: where.keyEpoch };
     if (dkg.signerNodeFor(signerNodes, ofEpoch).ok) return;
+    // kanban #4455 (1): an epoch FAILED here makes no attempt any more - a table's seat signs its STALLED word instead
+    if (dkg.qualified && dkg.epochFailed(where.epochId)) { stallTable(rid, contract).catch(() => {}); return; }
     const peersOf = () => {
       const found = new Set();
       for (const role of ['settlement', 'game']) {
@@ -6154,6 +6190,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // the threshold of the round's settlement slots, not of how many nodes it names (kanban #675)
       try { said = await dkg.run(signerNodes, peersOf(), { needed: roundThreshold(contract.settlementSlots), ...claimKeyTiming(contract, begunAtMs) }); } catch (e) { said = { ok: false, why: e.message }; }
       tries++;
+      // kanban #4455 (1): the epoch FAILED (64 attempts, or 30 min after D with no key): no further attempt; a table's seat signs STALLED
+      if (said && said.failed && !dkg.signerNodeFor(signerNodes, ofEpoch).ok) {
+        claimKeyRuns.delete(key);
+        console.error(`[claim-key] ${key.slice(0, 16)}: ${said.why}`);
+        stallTable(rid, contract).catch(() => {});
+        return;
+      }
       if (dkg.signerNodeFor(signerNodes, ofEpoch).ok) {
         claimKeyRuns.delete(key);
         console.log(`[claim-key] ${key.slice(0, 16)}: this signer node holds the round's key (${tries} run(s)${ofEpoch.keyEpoch ? `, key epoch ${ofEpoch.keyEpoch}` : ''})`);
@@ -6285,6 +6328,65 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     keyEpochSoonTimer = setTimeout(() => { keyEpochSoonTimer = null; keyEpochWatch().catch(() => {}); }, 2000);
     if (keyEpochSoonTimer.unref) keyEpochSoonTimer.unref();
   }
+  /**
+   * AN EARLY RESEAT OF A TABLE WHOSE KEY CANNOT FORM (kanban #4455, spec ruling #4455 comment 13599; early-reseat-seat.js). stallTable: a
+   * seated member at whose view the table's key epoch FAILED signs its STALLED word once (the members that did not take part, its tip), with
+   * the settlement certificate it holds beside it. earlyReseatWatch, every KEY_EPOCH_WATCH_MS: for each paid table this seat writes, its word
+   * if its epoch failed, the words of every seat pulled and checked, and the trigger evaluated - f+1 words, the block at H, the draw on the
+   * census at H less the excluded; a new reseat seats the table's rounds without entries anew (seatedOfRound) and their key is made at once.
+   */
+  async function stallTable(rid, contract) {
+    const table = tableAnchorOf(contract);
+    if (!table || !(contract.stakeMsat > 0n) || !earlyReseat) return null;
+    if (!contract.nodes.some((k) => toHex(k) === toHex(round.pubkey))) return null;
+    const stall = dkg.stalledOf(contract.nodes);
+    if (!stall.ok) return null;
+    const anchorHex = toHex(table.anchorId);
+    let cert = null, certIndex = 0;
+    try { if (seating) { cert = seating.certOf(table.anchorId, 'settlement', rid); certIndex = seating.certRoundOf(rid, 'settlement') || 0; } } catch { cert = null; }
+    return earlyReseat.signWord({ anchorHex, nodes: contract.nodes, stall, cert, certIndex });
+  }
+  let earlyReseatPass = null;
+  async function earlyReseatWatchTable(rid, contract) {
+    const table = tableAnchorOf(contract);
+    const anchorHex = toHex(table.anchorId);
+    await stallTable(rid, contract);
+    let drawn = [];
+    try { const picked = roster.committeeFor(rid, 'settlement'); if (picked.ok) drawn = (picked.drawn || picked.committee).map((e) => e.pubkey); } catch { drawn = []; }
+    const ctx = { anchorHex, seriesId: contract.seriesId, roundIndex: contract.roundIndex, ownNodes: contract.nodes.map(toHex), drawn, slots: contract.settlementSlots };
+    earlyReseat.takeWords(await earlyReseat.pull(anchorHex), ctx);
+    const said = await earlyReseat.evaluate(ctx, contract);
+    if (said.reseated) {
+      // the table's rounds without entries are seated by the reseat and their key is made now (reseatTable writes them in, wantedTables too)
+      reseatTable(table.anchorId, 0);
+      const next = round.get(rid) ? rid : null;
+      if (next) makeClaimKey(next);
+    }
+    return said;
+  }
+  async function earlyReseatWatch() {
+    if (earlyReseatPass || shuttingDown || !earlyReseat) return earlyReseatPass;
+    earlyReseatPass = (async () => {
+      let list = [];
+      try { list = writers; } catch { return; }    // `writers` is set further down
+      for (const w of list) {
+        if (shuttingDown) return;
+        try {
+          if (!tableWriters.has(w)) tableWriters.set(w, !!tableAnchorOf(seriesRound(w.template, 0)));
+          if (!tableWriters.get(w)) continue;
+          const next = w.soonest(round.now());
+          const row = next ? round.get(fromHex(next)) : null;
+          if (!row) continue;
+          const c = decodeRoundContract(new Uint8Array(row.contract));
+          if (!tableAnchorOf(c) || !(c.stakeMsat > 0n)) continue;
+          await earlyReseatWatchTable(fromHex(next), c);
+        } catch (e) { console.error(`[reseat] early reseat watch: ${e.message}`); }
+      }
+    })().finally(() => { earlyReseatPass = null; });
+    return earlyReseatPass;
+  }
+  const earlyReseatTimer = setInterval(() => { earlyReseatWatch().catch(() => {}); }, KEY_EPOCH_WATCH_MS);
+  if (earlyReseatTimer.unref) earlyReseatTimer.unref();
   /** A 409 of GET /claim-key with this seat's newest open key epoch beside it (kanban #4450): a member hears of it while it makes the key. */
   function keyEpochOpenAnswer(res, rid, why) {
     let h = {};
@@ -17840,6 +17942,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // RESERVE SEATS (§5A.7): PRESENT in and out, this node's seating signature, the certificate, a proof of
       // equivocation
       const json = (res, code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(JSON.stringify(body)); };
+      // kanban #4455: the STALLED words this seat holds for a table, and its early reseats of it (each signed by this seat)
+      if (req.method === 'GET' && (url.pathname === '/claim-key-stalled' || url.pathname === '/reseat')) {
+        const t = String(url.searchParams.get('table') || '').toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(t)) return text(res, 400, 'name a table: ?table=<64 hex, its first round>');
+        if (!earlyReseat) return text(res, 404, 'this seat keeps no early reseats');
+        return json(res, 200, url.pathname === '/reseat' ? earlyReseat.reseatAnswer(t) : earlyReseat.wordsAnswer(t));
+      }
       // A FOUNDING (§23A.2): a seated node's signed setup code, and this seat's view of the founding
       // WHERE NODES ARE NOW, OFF CHAIN (address-book.js, kanban #562): a node's signed address announcement in, every one this seat holds out
       if (req.method === 'POST' && url.pathname === '/address-announcement') {
@@ -20032,7 +20141,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         clearInterval(settleRecoverTimer); clearInterval(listingTimer); clearInterval(cancelHandOnTimer); clearInterval(transcriptPruneClock); clearInterval(unusedClock); clearInterval(donationBackfillClock); clearTimeout(donationBackfillTimer); clearInterval(donationBackfillClock); clearTimeout(donationBackfillTimer);
         if (attestedSweep) { clearInterval(attestedSweep); attestedSweep = null; }
         if (marketsTimer) clearInterval(marketsTimer);
-        clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer);
+        clearInterval(keyEpochTimer); if (keyEpochSoonTimer) clearTimeout(keyEpochSoonTimer); clearInterval(earlyReseatTimer);
         if (orderBatchTimeout) { clearTimeout(orderBatchTimeout); orderBatchTimeout = null; }
         if (priceTimeout) { clearTimeout(priceTimeout); priceTimeout = null; }
         if (dayLevelTimer) { clearInterval(dayLevelTimer); dayLevelTimer = null; }
