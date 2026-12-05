@@ -113,6 +113,15 @@ export async function keepItemPurchase({ p, manifest, networkSet, gameSet, serve
       imageAt.set(o.outIdx, got === String(want) ? toHex(bound) : toHex(p.playerPubkey));
     }
   } catch (e) { drop(); return no(503, `the federation's outputs could not be read: ${e.message}`); }
+  // AN OUTPUT ALREADY KEPT FOR ANOTHER ENTRY OR PURCHASE IS NOT THIS PURCHASE'S (kanban #4228, audit #4138; #2809's rule, which stopped at the gift
+  // door): an entry's donation contract carries the player's key as its image, so the player signed an item purchase over the same outputs and the
+  // entry's rows were rewritten under the purchase (INSERT OR REPLACE) - the outputs were then free for a second entry. Refused before KEPT.
+  let keptAt = null;
+  try { keptAt = db.prepare('SELECT entry_id FROM donation_outputs WHERE outpoint = ?'); } catch { keptAt = null; }   // no table yet: nothing kept
+  if (keptAt) for (const o of p.outputs) {
+    const h = keptAt.get(`${txid}:${o.outIdx}`);
+    if (h && toHex(new Uint8Array(h.entry_id)) !== id) { drop(); return no(409, `the output at ${txid.slice(0, 16)}…:${o.outIdx} is kept here for ${toHex(new Uint8Array(h.entry_id)).slice(0, 16)}: one payment is one donation`); }
+  }
   // 3. KEPT: compare-and-set from this purchase's own PENDING claim - only the request that holds it goes on to write rows and hand it on
   const kept = immediately(db, () => {
     const row = db.prepare('SELECT id, txid, state, kept_ms FROM item_purchases WHERE id = ?').get(id) || null;
