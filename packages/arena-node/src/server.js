@@ -11693,10 +11693,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             try {
               const x = decodePlayerResult(splitSignedResult(r.bytes).body);
               const k = `${x.outcome}:${x.score}`;
-              tally.set(k, { outcome: x.outcome, score: x.score, signers: ((tally.get(k) || {}).signers || 0) + 1 });
+              // kanban #4258: on a tie this seat's own result wins, not the one of the seat whose key sorts first
+              const was = tally.get(k) || {};
+              tally.set(k, { outcome: x.outcome, score: x.score, signers: (was.signers || 0) + 1, mine: !!was.mine || (r.nodePubkey && toHex(r.nodePubkey) === toHex(round.pubkey)) });
             } catch { /* not a result */ }
           }
-          let best = [...tally.values()].sort((a, b) => b.signers - a.signers)[0] || null;
+          let best = [...tally.values()].sort((a, b) => b.signers - a.signers || Number(b.mine) - Number(a.mine))[0] || null;
+          if (best) best = { outcome: best.outcome, score: best.score, signers: best.signers };
           // AN ENTRY BELOW THE ROUND'S THRESHOLD (§17, kanban #1071): not taken, nobody signs for it
           { const v = round.entryVoid(entryId); if (v && v.evidenceKind === 'below-threshold') best = { outcome: ENTRY_VOID, score: 0, signers: 0 }; }
           const won = round.winnings(entryId);
