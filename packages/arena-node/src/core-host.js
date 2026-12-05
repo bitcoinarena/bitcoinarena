@@ -251,6 +251,17 @@ const LOCKDOWN = `'use strict';
     if (isFloatTA(this)) throw new TypeErr('the buffer of a float typed array is not handed out here: its bytes would show the NaN bits of the CPU');
     return taBuffer(this);
   } }, 'buffer').get, set: undefined, enumerable: false, configurable: false });
+  // AND NO VIEW OF A FLOAT ARRAY'S MEMORY THROUGH subarray (kanban #4180, audit #1489 q91 game-play-1, a bypass of #3316): subarray hands the float
+  // array's own buffer to its species constructor, and a core that set the array's \`constructor\` to { [Symbol.species]: Uint8Array } got a live byte
+  // view of the float's memory - the NaN bits again. A float subarray made through the wrapped kind was refused already (no float array on a buffer),
+  // so a float typed array's subarray is refused outright: no species lookup, no constructor of the core's runs with that buffer.
+  {
+    const f = TAP.subarray;
+    Object.defineProperty(TAP, 'subarray', { value: { subarray(...a) {
+      if (isFloatTA(this)) throw new TypeErr('the subarray of a float typed array is not made here: it shares the float bytes, which show the NaN bits of the CPU');
+      return apply(f, this, a);
+    } }.subarray, writable: false, configurable: false });
+  }
   {
     // ToIndex(requestIndex), ToNumber(value), ToBoolean(littleEndian) in the spec's order; a NaN goes in as two (or one) integer
     // writes of the canonical pattern, after the float write of 0 has made the receiver and bounds checks
