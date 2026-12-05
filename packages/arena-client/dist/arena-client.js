@@ -3058,6 +3058,18 @@ function encodeEntryContract(e) {
     w.u8(COPIED_RUN_ENTRY_MARKER);
     w.bytes32(e.copiedRunRule);
   }
+  // THE IDENTITY THIS ENTRY PLAYS FOR (version 40, kanban #4281, RULED #4434 comment 13145): the identity key and that key's consent - its BIP340
+  // signature over match.js matchProofId(round id, this entry's round key, identity key), the consent a name record carries - in the entry's own
+  // bytes, so it is fixed when the entry is made, the same at every seat, before anything is played or revealed; the season books the entry to it
+  // (season-read.js) and reads no name record for a round of 40. WRITTEN ONLY WHEN NAMED, after the copied-run rule and before the bot mark, after
+  // its own marker: every other entry keeps exactly its bytes and its id. A seat takes it only on a round of 40 or later, its consent verified (round.js).
+  if (e.identityPubkey !== undefined && e.identityPubkey !== null) {
+    if (!(e.identityPubkey instanceof Uint8Array) || e.identityPubkey.length !== 32) throw new Error('an entry names the identity it plays for by its 32-byte key');
+    if (!(e.identitySig instanceof Uint8Array) || e.identitySig.length !== 64) throw new Error('an entry that names an identity carries that identity\'s 64-byte consent');
+    w.u8(IDENTITY_ENTRY_MARKER);
+    w.bytes32(e.identityPubkey);
+    w.bytes(e.identitySig, 64);
+  } else if (e.identitySig !== undefined && e.identitySig !== null) throw new Error('an identity\'s consent without the identity it consents for');
   if (e.bot !== undefined && e.bot !== null && e.bot !== false) {
     if (e.bot !== true) throw new Error('an entry is a bot\'s (true) or not');
     w.u8(BOT_MARKER);
@@ -3086,6 +3098,8 @@ const ATTEMPT_ENTRY_MARKER = 0xb0;
 const BOT_MARKER = 0xaf;
 /** The byte before the copied-run rule's hash an entry names (§13D, protocol 39): never a donation list's first byte. */
 const COPIED_RUN_ENTRY_MARKER = 0xb1;
+/** The byte before the identity an entry plays for and its consent (version 40, kanban #4281), before the bot mark. */
+const IDENTITY_ENTRY_MARKER = 0xb2;
 const ENTRY_ITEMS_MAX = 8;
 
 /** The byte before an entry's pick: never the first byte of a donation list (its count < 256 starts with 0). */
@@ -3136,7 +3150,7 @@ function decodeEntryContract(bytes) {
   };
   // the tail markers after the pick/move section: the federation, then the operator - either may stand alone
   // the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
-  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === BOT_MARKER;
+  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === IDENTITY_ENTRY_MARKER || b === BOT_MARKER;
   if (r.at < bytes.length && bytes[r.at] !== PICK_MARKER && bytes[r.at] !== COMMIT_MARKER && !tail(bytes[r.at])) {
     e.donationOutpoints = r.vec(readOutpoint);
     if (!e.donationOutpoints.length) throw new Error('an empty list of donation outpoints is not written: these bytes are not an entry\'s one encoding');
@@ -3184,8 +3198,13 @@ function decodeEntryContract(bytes) {
     r.u8();
     e.copiedRunRule = r.bytes32();
   }
+  if (r.at < bytes.length && bytes[r.at] === IDENTITY_ENTRY_MARKER) {
+    r.u8();
+    e.identityPubkey = r.bytes32();
+    e.identitySig = r.bytes(64);
+  }
   if (r.at < bytes.length) {
-    if (r.u8() !== BOT_MARKER) throw new Error('these bytes carry something after the entry that is neither its federation, its operator, its website, its items, its reserve lock nor the bot mark (nor the copied-run rule before it)');
+    if (r.u8() !== BOT_MARKER) throw new Error('these bytes carry something after the entry that is neither its federation, its operator, its website, its items, its reserve lock nor the bot mark (nor the copied-run rule or the identity before it)');
     e.bot = true;
   }
   r.end();
@@ -33562,6 +33581,89 @@ function worldSecretFits(contract, worldSecret, sharedWorld) {
   return { ok: true };
 }
 
+// ---- arena-protocol/src/match.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A SCORE ACROSS ROUNDS (2026-10-09: "The protocol must support a score across rounds, when the same two
+// players stay in the game. I win: 1:0. Opponent wins: 1:1. It keeps counting until one player or both leave. The protocol
+// counts it up, attests it, and shows it in the results").
+//
+// A round's player key is derived per round (player-key.js) - rounds cannot be linked by it, on purpose. A player who wants
+// its rounds counted together names its IDENTITY key (the tab's, identitySecretFor - the key its name is generated from) on
+// each head-to-head entry, signed by that identity key over (round, entry): a seat holds it with the reveal. Two identities
+// that play a head-to-head round together continue a MATCH when the last round either of them played in that game was one
+// they played together, ended at most MATCH_CONTINUE_MS earlier - so a player who sits a round out, or plays someone else,
+// ends it, and the next meeting starts at 0:0. A win adds 1 to the winner; a draw adds nothing; a round not played (one of
+// them alone, VOID) ends the match. Each seat computes the score from its own signed results and signs the match record.
+
+
+
+
+// 60 s: rounds of 10 s run back to back and a result lands ~20 s after its entry close (the reveal window), so a player
+// waiting for a verdict sits one or two rounds out between moves - that is staying, not leaving
+const MATCH_CONTINUE_MS = 60000n;
+
+const mIs32 = (b) => b instanceof Uint8Array && b.length === 32;
+
+/** The bytes an identity key signs to name its head-to-head entry: round, entry, identity key. */
+function matchProofId({ roundId, entryId, identityKey }) {
+  if (!mIs32(roundId) || !mIs32(entryId) || !mIs32(identityKey)) throw new Error('a match proof names a 32-byte round, entry and identity key');
+  const w = new Writer();
+  w.bytes32(roundId); w.bytes32(entryId); w.bytes32(identityKey);
+  return taggedHash(TAG.matchProof, w.finish());
+}
+
+// WHO IS AT THE TABLE (2026-10-09 playtest: two tabs at one table, both read "You are alone in this
+// round" until one picked): a tab at a head-to-head round's table says so to the round's seats with its identity key, signed
+// over (round, key), every PRESENCE_EVERY_MS; a seat counts it as there for PRESENCE_MS after the last one. Presence decides
+// nothing - it is what the table shows before a move is in.
+const PRESENCE_EVERY_MS = 2000;
+const PRESENCE_MS = 6000;
+
+/** The bytes an identity key signs to say it is at a round's table: round, identity key. */
+function presenceId({ roundId, identityKey }) {
+  if (!mIs32(roundId) || !mIs32(identityKey)) throw new Error('a presence names a 32-byte round and identity key');
+  const w = new Writer();
+  w.bytes32(roundId); w.bytes32(identityKey);
+  return taggedHash(TAG.presence, w.finish());
+}
+
+/** A head-to-head result as the match counts it: 'win', 'draw', 'loss', or null (not played - VOID, or no result). */
+function matchResultOf(outcome, score) {
+  if (outcome === 'DELIVERED') return score >= 2 ? 'win' : 'draw';
+  if (outcome === 'FAILED' || outcome === 'FORFEIT') return 'loss';
+  return null;
+}
+
+/**
+ * THE NEXT SCORE: `prev` { identities: [hexA, hexB] (sorted), score: [a, b] } or null (a new match), and this round's two
+ * results by identity ({ [hex]: 'win' | 'draw' | 'loss' | null }). Answers { identities, score, played } - played false (a
+ * round not played) ends the match: its score is the previous one, and nothing continues from it.
+ */
+function matchStep(prev, results) {
+  const identities = Object.keys(results).sort();
+  if (identities.length !== 2) throw new Error('a match is two identities');
+  const base = prev && prev.identities.join() === identities.join() ? [...prev.score] : [0, 0];
+  const r = identities.map((k) => results[k]);
+  if (r.some((x) => x === null)) return { identities, score: base, played: false };
+  if (r[0] === 'win' && r[1] !== 'win') base[0] += 1;
+  else if (r[1] === 'win' && r[0] !== 'win') base[1] += 1;
+  return { identities, score: base, played: true };
+}
+
+/** The bytes a seat signs for a round's match record: game, round, the two identities, their score, the round before. */
+function matchRecordId({ gameId, roundId, identities, score, previousRoundId = null }) {
+  if (!mIs32(gameId) || !mIs32(roundId)) throw new Error('a match record names its 32-byte game and round');
+  const w = new Writer();
+  w.bytes32(gameId); w.bytes32(roundId);
+  for (const k of identities) w.bytes32(typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((x) => parseInt(x, 16))) : k);
+  w.u32(score[0]); w.u32(score[1]);
+  w.bytes32(previousRoundId || new Uint8Array(32));
+  return taggedHash(TAG.matchRecord, w.finish());
+}
+
+const matchHex = toHex;
+
 // ---- arena-protocol/src/copied-run.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -33929,6 +34031,7 @@ function claimKeyEquivocation(a, b, { verify } = {}) {
 // whole - a gzip body that inflates to ~100 MB held the paid join and froze the tab. Over the bound = that seat said nothing.
 
 const PAID_JOIN_ANSWER_BYTES_MAX = 8 * 1024 * 1024;   // kanban #3753 (seat-identity.js reads sourceKey from here, inside its functions only)
+
 
 
 
@@ -35197,6 +35300,18 @@ function feeLockOf(stakeLock, round) {
   return f;
 }
 
+/**
+ * THE IDENTITY AN ENTRY OF A VERSION-40 ROUND NAMES (kanban #4281, RULED #4434): { identityPubkey, identitySig } - the seed's identity key (as
+ * identity.js tabIdentity) and its signature over matchProofId(round id, the entry's round key, identity key); {} below 40 or with no signer.
+ */
+function entryIdentityFor(round, { seed, curve, player }) {
+  if (!(Number(round && round.protocolVersion) >= TWO_ZERO_VERSION) || !curve || typeof curve.signSchnorr !== 'function' || typeof curve.pointX !== 'function') return {};
+  const secret = identitySecretFor(seed);
+  const identityPubkey = curve.pointX(secret);
+  const identitySig = curve.signSchnorr(matchProofId({ roundId: player.roundId, entryId: player.pubkey, identityKey: identityPubkey }), secret);
+  return { identityPubkey, identitySig };
+}
+
 // `pick`: the outcome an entry into a market round backs (§0A.7a) - written only when given.
 // `confirmedGames`: game ids (hex) of markets the player confirmed a second time on this page (§0A.6).
 // `limitPrice` / `orderExpiryMs`: an ORDER on a market's book - the pick it backs at most this price of
@@ -35321,6 +35436,9 @@ function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 0, stak
     ...(order ? { limitPrice, orderExpiryMs } : {}),
     // THE COPIED-RUN RULE (§13D, kanban #3612): on a shared-world round of protocol 39 or later the player accepts it before staking, by its hash
     ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(round) } : {}),
+    // THE IDENTITY IT PLAYS FOR (version 40, kanban #4281, RULED #4434 comment 13145): this tab's identity key and its consent over (round, round key),
+    // in the entry's own bytes - the season books a round of 40 to it and reads no name record (POST /name only shows the name there)
+    ...(bot !== true ? entryIdentityFor(round, { seed, curve, player }) : {}),
     // A BOT'S ENTRY (kanban #581: a market maker script, never a player): marked, so the leaderboard and its payouts leave it out
     ...(bot === true ? { bot: true } : {}),
     stakeMsat: stakeOf(round),
@@ -45944,89 +46062,6 @@ async function secureTranscript({ roundId, entryId, nodes, finalTick, mirror = n
   return { safe: true, need, holders: best.map((h) => h.base), hash: best[0].hash, ticks: best[0].ticks, mirrored,
     why: `${best.length} committee nodes hold the whole transcript${mirror ? (mirrored ? ', and the mirror took it' : ` (mirror: ${mirrorWhy})`) : ''}` };
 }
-
-// ---- arena-protocol/src/match.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// A SCORE ACROSS ROUNDS (2026-10-09: "The protocol must support a score across rounds, when the same two
-// players stay in the game. I win: 1:0. Opponent wins: 1:1. It keeps counting until one player or both leave. The protocol
-// counts it up, attests it, and shows it in the results").
-//
-// A round's player key is derived per round (player-key.js) - rounds cannot be linked by it, on purpose. A player who wants
-// its rounds counted together names its IDENTITY key (the tab's, identitySecretFor - the key its name is generated from) on
-// each head-to-head entry, signed by that identity key over (round, entry): a seat holds it with the reveal. Two identities
-// that play a head-to-head round together continue a MATCH when the last round either of them played in that game was one
-// they played together, ended at most MATCH_CONTINUE_MS earlier - so a player who sits a round out, or plays someone else,
-// ends it, and the next meeting starts at 0:0. A win adds 1 to the winner; a draw adds nothing; a round not played (one of
-// them alone, VOID) ends the match. Each seat computes the score from its own signed results and signs the match record.
-
-
-
-
-// 60 s: rounds of 10 s run back to back and a result lands ~20 s after its entry close (the reveal window), so a player
-// waiting for a verdict sits one or two rounds out between moves - that is staying, not leaving
-const MATCH_CONTINUE_MS = 60000n;
-
-const mIs32 = (b) => b instanceof Uint8Array && b.length === 32;
-
-/** The bytes an identity key signs to name its head-to-head entry: round, entry, identity key. */
-function matchProofId({ roundId, entryId, identityKey }) {
-  if (!mIs32(roundId) || !mIs32(entryId) || !mIs32(identityKey)) throw new Error('a match proof names a 32-byte round, entry and identity key');
-  const w = new Writer();
-  w.bytes32(roundId); w.bytes32(entryId); w.bytes32(identityKey);
-  return taggedHash(TAG.matchProof, w.finish());
-}
-
-// WHO IS AT THE TABLE (2026-10-09 playtest: two tabs at one table, both read "You are alone in this
-// round" until one picked): a tab at a head-to-head round's table says so to the round's seats with its identity key, signed
-// over (round, key), every PRESENCE_EVERY_MS; a seat counts it as there for PRESENCE_MS after the last one. Presence decides
-// nothing - it is what the table shows before a move is in.
-const PRESENCE_EVERY_MS = 2000;
-const PRESENCE_MS = 6000;
-
-/** The bytes an identity key signs to say it is at a round's table: round, identity key. */
-function presenceId({ roundId, identityKey }) {
-  if (!mIs32(roundId) || !mIs32(identityKey)) throw new Error('a presence names a 32-byte round and identity key');
-  const w = new Writer();
-  w.bytes32(roundId); w.bytes32(identityKey);
-  return taggedHash(TAG.presence, w.finish());
-}
-
-/** A head-to-head result as the match counts it: 'win', 'draw', 'loss', or null (not played - VOID, or no result). */
-function matchResultOf(outcome, score) {
-  if (outcome === 'DELIVERED') return score >= 2 ? 'win' : 'draw';
-  if (outcome === 'FAILED' || outcome === 'FORFEIT') return 'loss';
-  return null;
-}
-
-/**
- * THE NEXT SCORE: `prev` { identities: [hexA, hexB] (sorted), score: [a, b] } or null (a new match), and this round's two
- * results by identity ({ [hex]: 'win' | 'draw' | 'loss' | null }). Answers { identities, score, played } - played false (a
- * round not played) ends the match: its score is the previous one, and nothing continues from it.
- */
-function matchStep(prev, results) {
-  const identities = Object.keys(results).sort();
-  if (identities.length !== 2) throw new Error('a match is two identities');
-  const base = prev && prev.identities.join() === identities.join() ? [...prev.score] : [0, 0];
-  const r = identities.map((k) => results[k]);
-  if (r.some((x) => x === null)) return { identities, score: base, played: false };
-  if (r[0] === 'win' && r[1] !== 'win') base[0] += 1;
-  else if (r[1] === 'win' && r[0] !== 'win') base[1] += 1;
-  return { identities, score: base, played: true };
-}
-
-/** The bytes a seat signs for a round's match record: game, round, the two identities, their score, the round before. */
-function matchRecordId({ gameId, roundId, identities, score, previousRoundId = null }) {
-  if (!mIs32(gameId) || !mIs32(roundId)) throw new Error('a match record names its 32-byte game and round');
-  const w = new Writer();
-  w.bytes32(gameId); w.bytes32(roundId);
-  for (const k of identities) w.bytes32(typeof k === 'string' ? Uint8Array.from(k.match(/../g).map((x) => parseInt(x, 16))) : k);
-  w.u32(score[0]); w.u32(score[1]);
-  w.bytes32(previousRoundId || new Uint8Array(32));
-  return taggedHash(TAG.matchRecord, w.finish());
-}
-
-const matchHex = toHex;
 
 // ---- arena-protocol/src/referral-name.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0

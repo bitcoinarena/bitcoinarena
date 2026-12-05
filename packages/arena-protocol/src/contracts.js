@@ -798,6 +798,18 @@ export function encodeEntryContract(e) {
     w.u8(COPIED_RUN_ENTRY_MARKER);
     w.bytes32(e.copiedRunRule);
   }
+  // THE IDENTITY THIS ENTRY PLAYS FOR (version 40, kanban #4281, RULED #4434 comment 13145): the identity key and that key's consent - its BIP340
+  // signature over match.js matchProofId(round id, this entry's round key, identity key), the consent a name record carries - in the entry's own
+  // bytes, so it is fixed when the entry is made, the same at every seat, before anything is played or revealed; the season books the entry to it
+  // (season-read.js) and reads no name record for a round of 40. WRITTEN ONLY WHEN NAMED, after the copied-run rule and before the bot mark, after
+  // its own marker: every other entry keeps exactly its bytes and its id. A seat takes it only on a round of 40 or later, its consent verified (round.js).
+  if (e.identityPubkey !== undefined && e.identityPubkey !== null) {
+    if (!(e.identityPubkey instanceof Uint8Array) || e.identityPubkey.length !== 32) throw new Error('an entry names the identity it plays for by its 32-byte key');
+    if (!(e.identitySig instanceof Uint8Array) || e.identitySig.length !== 64) throw new Error('an entry that names an identity carries that identity\'s 64-byte consent');
+    w.u8(IDENTITY_ENTRY_MARKER);
+    w.bytes32(e.identityPubkey);
+    w.bytes(e.identitySig, 64);
+  } else if (e.identitySig !== undefined && e.identitySig !== null) throw new Error('an identity\'s consent without the identity it consents for');
   if (e.bot !== undefined && e.bot !== null && e.bot !== false) {
     if (e.bot !== true) throw new Error('an entry is a bot\'s (true) or not');
     w.u8(BOT_MARKER);
@@ -826,6 +838,8 @@ export const ATTEMPT_ENTRY_MARKER = 0xb0;
 export const BOT_MARKER = 0xaf;
 /** The byte before the copied-run rule's hash an entry names (§13D, protocol 39): never a donation list's first byte. */
 export const COPIED_RUN_ENTRY_MARKER = 0xb1;
+/** The byte before the identity an entry plays for and its consent (version 40, kanban #4281), before the bot mark. */
+export const IDENTITY_ENTRY_MARKER = 0xb2;
 export const ENTRY_ITEMS_MAX = 8;
 
 /** The byte before an entry's pick: never the first byte of a donation list (its count < 256 starts with 0). */
@@ -876,7 +890,7 @@ export function decodeEntryContract(bytes) {
   };
   // the tail markers after the pick/move section: the federation, then the operator - either may stand alone
   // the bot mark ends an entry too (kanban #581: a bot's entry with no donation outputs, or a pick and no order, read the mark as a list)
-  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === BOT_MARKER;
+  const tail = (b) => b === FEDERATION_MARKER || b === OPERATOR_MARKER || b === FRONTEND_MARKER || b === ITEMS_ENTRY_MARKER || b === RESERVE_ENTRY_MARKER || b === ATTEMPT_ENTRY_MARKER || b === COPIED_RUN_ENTRY_MARKER || b === IDENTITY_ENTRY_MARKER || b === BOT_MARKER;
   if (r.at < bytes.length && bytes[r.at] !== PICK_MARKER && bytes[r.at] !== COMMIT_MARKER && !tail(bytes[r.at])) {
     e.donationOutpoints = r.vec(readOutpoint);
     if (!e.donationOutpoints.length) throw new Error('an empty list of donation outpoints is not written: these bytes are not an entry\'s one encoding');
@@ -924,8 +938,13 @@ export function decodeEntryContract(bytes) {
     r.u8();
     e.copiedRunRule = r.bytes32();
   }
+  if (r.at < bytes.length && bytes[r.at] === IDENTITY_ENTRY_MARKER) {
+    r.u8();
+    e.identityPubkey = r.bytes32();
+    e.identitySig = r.bytes(64);
+  }
   if (r.at < bytes.length) {
-    if (r.u8() !== BOT_MARKER) throw new Error('these bytes carry something after the entry that is neither its federation, its operator, its website, its items, its reserve lock nor the bot mark (nor the copied-run rule before it)');
+    if (r.u8() !== BOT_MARKER) throw new Error('these bytes carry something after the entry that is neither its federation, its operator, its website, its items, its reserve lock nor the bot mark (nor the copied-run rule or the identity before it)');
     e.bot = true;
   }
   r.end();

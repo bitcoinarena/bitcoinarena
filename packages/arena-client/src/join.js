@@ -22,7 +22,7 @@
 // a different core hash - which is precisely the substitution the round id
 // exists to prevent. Same rule as the entry a resuming client re-hashes.
 import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
-import { takesAnyFederation, FRONTEND_FEE_VERSION, ITEMS_VERSION } from '../../arena-protocol/src/constants.js';
+import { takesAnyFederation, FRONTEND_FEE_VERSION, ITEMS_VERSION, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { OBJECTION_WINDOW_MS } from '../../arena-protocol/src/window.js';
 import { objectionWindowAllowed } from '../../arena-protocol/src/constants.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
@@ -42,7 +42,8 @@ import { readJsonUpTo } from './item-buy.js';
 export const PAID_JOIN_ANSWER_BYTES_MAX = 8 * 1024 * 1024;   // kanban #3753 (seat-identity.js reads sourceKey from here, inside its functions only)
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
 import { worldSeedWord, worldIsShared, worldSlot, slotOfEntryId, WORLD_SLOTS } from '../../arena-protocol/src/seed.js';
-import { playerSecretFor, refundFingerprint } from '../../arena-protocol/src/player-key.js';
+import { playerSecretFor, refundFingerprint, identitySecretFor } from '../../arena-protocol/src/player-key.js';
+import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: the identity an entry of 40 names
 import { gameIsKnownGood, sharedWorldOf } from '../../arena-protocol/src/known-game.js';
 import { copiedRunApplies, copiedRunRuleHashFor } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612
 import { entryFeeMsat, feeMatchesEntry, NODE_FEE_BPS } from '../../arena-protocol/src/fee.js';
@@ -1308,6 +1309,18 @@ function feeLockOf(stakeLock, round) {
   return f;
 }
 
+/**
+ * THE IDENTITY AN ENTRY OF A VERSION-40 ROUND NAMES (kanban #4281, RULED #4434): { identityPubkey, identitySig } - the seed's identity key (as
+ * identity.js tabIdentity) and its signature over matchProofId(round id, the entry's round key, identity key); {} below 40 or with no signer.
+ */
+export function entryIdentityFor(round, { seed, curve, player }) {
+  if (!(Number(round && round.protocolVersion) >= TWO_ZERO_VERSION) || !curve || typeof curve.signSchnorr !== 'function' || typeof curve.pointX !== 'function') return {};
+  const secret = identitySecretFor(seed);
+  const identityPubkey = curve.pointX(secret);
+  const identitySig = curve.signSchnorr(matchProofId({ roundId: player.roundId, entryId: player.pubkey, identityKey: identityPubkey }), secret);
+  return { identityPubkey, identitySig };
+}
+
 // `pick`: the outcome an entry into a market round backs (§0A.7a) - written only when given.
 // `confirmedGames`: game ids (hex) of markets the player confirmed a second time on this page (§0A.6).
 // `limitPrice` / `orderExpiryMs`: an ORDER on a market's book - the pick it backs at most this price of
@@ -1432,6 +1445,9 @@ export function entryFor(round, { seed, curve, playerPubkey, random, joinTick = 
     ...(order ? { limitPrice, orderExpiryMs } : {}),
     // THE COPIED-RUN RULE (§13D, kanban #3612): on a shared-world round of protocol 39 or later the player accepts it before staking, by its hash
     ...(copiedRunApplies(round, sharedWorldOf(round.gameId)) ? { copiedRunRule: copiedRunRuleHashFor(round) } : {}),
+    // THE IDENTITY IT PLAYS FOR (version 40, kanban #4281, RULED #4434 comment 13145): this tab's identity key and its consent over (round, round key),
+    // in the entry's own bytes - the season books a round of 40 to it and reads no name record (POST /name only shows the name there)
+    ...(bot !== true ? entryIdentityFor(round, { seed, curve, player }) : {}),
     // A BOT'S ENTRY (kanban #581: a market maker script, never a player): marked, so the leaderboard and its payouts leave it out
     ...(bot === true ? { bot: true } : {}),
     stakeMsat: stakeOf(round),
