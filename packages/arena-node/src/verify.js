@@ -1721,6 +1721,7 @@ export class Verifier {
     const pairs = this.round.equivocation(roundIdBytes, entryId).map((f) => [f.stored, f.offered, null]);
     // The on-time first mark this signer node voided and the late one it kept: one parent, two chains.
     const voided = this.round.entryVoid(entryId);
+    const lateStake = !!(voided && voided.evidenceKind === 'late-stake' && voided.learned === 'own');   // kanban #4207
     const late = this.round.startForfeit(entryId);
     if (voided && late) pairs.push([voided.firstMark, late.mark, null]);
     // THE PLAYER'S OTHER FIRST MARK, PULLED (M3.3-34, path 2): a peer's late first
@@ -1779,6 +1780,10 @@ export class Verifier {
         // any signature check
         const ma = decodeCheckpoint(splitSignedMark(a).body), mb = decodeCheckpoint(splitSignedMark(b).body);
         if ([ma, mb].some((c) => hex(c.entryId) !== hex(entryId) || hex(c.roundId) !== hex(roundIdBytes))) continue;
+        // TWO FIRST MARKS OF AN ENTRY THIS SEAT HOLDS LATE-STAKE ENTRY_VOID PROVE NOTHING HERE (kanban #4207, audit #4138): it refused every mark
+        // of it (2026.0.39), so an honest client that got no receipt signed a second first mark, and one peer's /equivocation pair of the two
+        // turned the no-fault VOID into a §13B FORFEIT
+        if (lateStake && [ma, mb].every((c) => c.previousHash.every((v) => v === 0))) continue;
         const kept = this.round.pairKept(entryId, a, b);
         if (kept || (await provesEquivocation(a, b, found.entry.sessionPubkey, verify)).ok) {
           // A PULLED PAIR OF FIRST MARKS IS KEPT HERE TOO, so this signer node's own
