@@ -40,7 +40,9 @@ export function reserveFigures(rows, { federationId, last = RESERVES_LAST, gameO
 export async function verifyPeerReserveRow({ row, port, reserveKey, federationId }) {
   if (!row || typeof row.outpoint !== 'string') return { ok: false, why: 'a row names its outpoint' };
   const [txHex, idx] = row.outpoint.split(':');
-  if (!isHex(txHex, 32) || !/^\d+$/.test(idx || '')) return { ok: false, why: `${row.outpoint} is no outpoint` };
+  // kanban #4349 (audit #4138 n91-parsing-gossip-1): one spelling per outpoint - lower-case txid, index with no leading zero. '<txid>:00' missed this
+  // seat's own row at '<txid>:0' (donationOutputAt), was confirmed as output 0 and replaced that row with the peer's round, entry and item
+  if (!/^[0-9a-f]{64}$/.test(txHex || '') || !/^(0|[1-9]\d{0,9})$/.test(idx || '') || row.outpoint.split(':').length !== 2) return { ok: false, why: `${row.outpoint} is no outpoint` };
   if (!isHex(row.roundId, 32) || !isHex(row.entryId, 32)) return { ok: false, why: 'a row names its round and entry' };
   let amountMsat;
   try { amountMsat = BigInt(row.amountMsat); } catch { return { ok: false, why: 'a row names its amount in msat' }; }
