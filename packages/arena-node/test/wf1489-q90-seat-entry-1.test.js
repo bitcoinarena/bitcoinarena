@@ -24,9 +24,13 @@ import { bookBatchId, cancelId, YES, NO } from '../../arena-protocol/src/order-b
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
+// A VERSION-40 ROUND ON THE FIXTURE'S STOCK LOCKS: the regtest named-claim point moved above the fixture's census height (the harness switch
+// ARENA_TEST_NAMED_CLAIM_HEIGHT, arena-lock.js), so the round keeps stock LNv2 locks while its batches follow version 40's rules
+process.env.ARENA_DONATION_NETWORK = 'regtest';
+process.env.ARENA_TEST_NAMED_CLAIM_HEIGHT = '999999999';
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-q90-1', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
-const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(NETWORK), entryCloseMs: 900000n, protocolVersion: 40 };
+const ROUND = { gameId: UPDOWN.registration.gameId, simCoreHash: b32(0), configHash: b32(0), donationSetId: donationSetId(NETWORK), entryCloseMs: 900000n, protocolVersion: 40, marketKind: 'book' };
 const B = 500;
 const player = (n) => ({ ...LOSER, name: `q90-${n}`, key: b32(0xb0 + n), worldSecret: b32(0) });
 const cents = (c) => ({ price: BigInt(c) * 1000n });
