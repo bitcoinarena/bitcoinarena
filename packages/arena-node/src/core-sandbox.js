@@ -493,7 +493,9 @@ export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS,
     if (key !== null && memo.has(key)) return reviveFor(op, memo.get(key));
     // A CALL'S OWN THREAD THAT DIES FAILS THAT CALL ALONE (kanban #2008, #1539): its heap limit, its deadline, the backstop
     // or its load. The thread is ended - what it held goes with it - but this core's `ended` and the kept thread are not
-    // touched. A heap death is set by the input (every seat that runs it dies), so ending the core here made every later
+    // touched. (kanban #4215: near the heap limit a death is NOT always set by the input - V8's GC timing decides - so a call that died is
+    // "no answer" at every caller: the decide's close, a replay and runTicks each sign nothing for it, never VOID; ruling #4445 item 1.)
+    // A heap death is set by the input (every seat that runs it dies), so ending the core here made every later
     // round fail on the seats that had replayed it ("it is not run again") while seats on other committees answered the
     // same round: the seat's history decided its answer again, as the array budget did before #1721.
     const one = startThread({ files, entry }, opts);
@@ -557,7 +559,10 @@ export function sandboxFor(core, options) {
       // kanban #3843 (#1489 r30-hosting-1): nor one whose COMPILE APART (#3389, core-compile-apart.js) ran out of time - that child is
       // bounded by the same loadMs (TRIAL_MS 1.5 s at registration), compileApart keeps no verdict for a timeout, and a refusal kept
       // here left that game version unhostable on the seat until a restart after one slow child spawn at a busy start
-      if (/did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own|compile was stopped by the machine \(\w+\) in a process of its own/.test(e.message)) throw e;
+      // kanban #4215 (#1489 q91-game-hosting-2, ruling #4445 item 1): nor A HEAP DEATH AT LOAD - near the thread's heap limit V8's GC timing, not the
+      // core, decides whether it dies, so one refusal kept here left that game version unhostable on this seat by a coin flip until a restart.
+      // The next ask loads it again; a core that dies at every load costs its loading each ask, as a load that ran out of time does
+      if (/did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own|compile was stopped by the machine \(\w+\) in a process of its own|the core's thread died in (loading|meta) \(out of its heap\)|the core grew this node by \d+ MB in (loading|meta)/.test(e.message)) throw e;
       // kanban #2549 (refute of #1695): a refusal kept for the thread's life is bounded - whatever path built its text
       s = { refused: String(e && e.message).slice(0, WHY_MAX) };
     }
