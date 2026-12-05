@@ -11,8 +11,9 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { LOCK_SET_VERSION } from '../../arena-protocol/src/constants.js';
 
 /** Reveal `move`/`salt` of entry `entryIdHex` in round contract `c` (id `roundIdHex`) to `nodes`. Answers revealWhenCertified's shape: { seats, ... }. */
-export async function revealAsPage({ c, roundIdHex, entryIdHex, move, salt, nodes, identity = null, now = () => Date.now(), fetcher = fetch, onWait = null }) {
-  if (Number(c.protocolVersion || 1) < LOCK_SET_VERSION) return { seats: await revealMove({ entryIdHex, move, salt, nodes, identity, fetcher }), certified: null };
-  return revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, identity, committee: (c.nodes || []).map((k) => toHex(k)),
+// `sign` (kanban #4381): the entry's session key's signer (digest -> 64 bytes) - a version-40 round's reveal is taken only signed
+export async function revealAsPage({ c, roundIdHex, entryIdHex, move, salt, nodes, identity = null, now = () => Date.now(), fetcher = fetch, onWait = null, sign = null }) {
+  if (Number(c.protocolVersion || 1) < LOCK_SET_VERSION) return { seats: await revealMove({ entryIdHex, move, salt, nodes, identity, fetcher, roundIdHex, sign }), certified: null };
+  return revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, identity, sign, committee: (c.nodes || []).map((k) => toHex(k)),
     verify: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } }, entryCloseMs: c.entryCloseMs, now, fetcher, onWait });
 }
