@@ -1157,6 +1157,15 @@ export function openStore(path = ':memory:') {
       parents   TEXT NOT NULL
     );
 
+    -- A VERSION-40 SERIES' PUBLICATION PROOFS ITS CREATOR SIGNED (kanban #4284, ruling #4447): the creator's BIP-340 signature over
+    -- (series id, txid), txid hex in the order the row above keeps; only a transaction named here can be the series' publication
+    CREATE TABLE IF NOT EXISTS series_publication_sigs (
+      series_id BLOB NOT NULL,
+      txid      TEXT NOT NULL,
+      sig       BLOB NOT NULL,
+      PRIMARY KEY (series_id, txid)
+    );
+
     -- A ROUND'S CREATOR SIGNATURE (§6): the BIP-340 signature by the key the contract names over its id, kept
     -- beside the round as the id is (a signature is never inside the bytes it signs), and served at GET /round-creator.
     CREATE TABLE IF NOT EXISTS round_creators (
