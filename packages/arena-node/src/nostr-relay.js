@@ -127,6 +127,12 @@ export const eventId = (e) => createHash('sha256').update(JSON.stringify([0, e.p
 /** Whether an event is well formed, its id its own, its signature its author's: null, or why not. */
 /** kanban #3044: the relay-wide signature budget (about 1.2 ms a check: a burst holds the loop ~0.25 s at most), and refused pairs kept */
 export const VERIFY_BURST = 200, VERIFY_PER_S = 200, REFUSED_SIGS_KEPT = 4096;
+/** kanban #4135: an ephemeral event (NWC 23194/23195, NIP-46 24133) is passed on only within this many seconds of its created_at, so the
+ *  ids passed on are remembered for that window alone - a restart forgets nothing a copy could still use, and no flood evicts one */
+export const EPHEMERAL_WINDOW_S = 300;
+/** ...and at most this many: more than the relay's whole verify budget (VERIFY_PER_S + both reserves, 300 a second) can pass in the window,
+ *  so the cap is never what stops an honest request (~100 bytes an id, ~13 MB at most) */
+export const EPHEMERAL_KEPT = 131072;
 /** kanban #3592: the (id, sig) pairs of `keep` keys' events verified good, kept on disk across restarts (the newest this many) */
 export const KEEP_SIGS_KEPT = 65536;
 /** kanban #3145 (#1489 r1120b-refute-10): the two reserves only a socket with no bad signature reaches once the shared budget is empty -
@@ -529,7 +535,8 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   // event loop - an honest REQ took 11.6 s. A refused (id, sig) is remembered (bounded), and past VERIFY_BURST checks (VERIFY_PER_S refilled)
   // an EVENT is answered 'rate-limited' before its signature is read, so the loop is never held longer than one burst.
   const refusedSigs = new Set(), checkedSigs = new Set();   // kanban #3359: checkedSigs the (id, sig) pairs lately verified good
-  const passedEphemeral = new Set();   // kanban #3837: ids of ephemeral events lately passed on (bounded FIFO, REFUSED_SIGS_KEPT)
+  const passedEphemeral = new Map();   // kanban #3837, #4135: id -> created_at of the ephemeral events passed on within EPHEMERAL_WINDOW_S (at most EPHEMERAL_KEPT)
+  let ephemeralSweptAt = 0;
   const lim = { authorEvents: AUTHOR_EVENTS, authorBytes: AUTHOR_BYTES, totalEvents: TOTAL_EVENTS, totalBytes: TOTAL_BYTES, logShare: LOG_SHARE, totalSlowBytes: TOTAL_SLOW_BYTES,
     seedEvents: SEED_EVENTS, seedBytes: SEED_BYTES, verifyBurst: VERIFY_BURST, verifyPerS: VERIFY_PER_S,
     verifyStandingBurst: VERIFY_STANDING_BURST, verifyStandingPerS: VERIFY_STANDING_PER_S, verifyCleanBurst: VERIFY_CLEAN_BURST, verifyCleanPerS: VERIFY_CLEAN_PER_S,
@@ -1009,9 +1016,19 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
         // kept kinds, and since #3359 a copy of a lately verified (id, sig) costs no verify token - so a stranger who saw a player's NWC request
         // (23194) or NIP-46 sign request (24133) on a public filter could re-send it 60 times per 10 s and every copy reached the wallet service or
         // signer as a new request. The ids of the ephemeral events lately passed on are remembered (bounded FIFO); a copy is 'duplicate:', not sent on
+        // kanban #4135 (#1489 r51-nostr-1, bypass of #3837): the FIFO forgot an id after 4096 junk ephemeral events, and a restart forgot them
+        // all while an hour-old copy was still taken - the copied request reached the wallet again. An ephemeral event older than
+        // EPHEMERAL_WINDOW_S is refused; an id is kept until its created_at leaves the window; a full set refuses new ones, it evicts none.
         if (isEphemeral(e.kind)) {
           if (passedEphemeral.has(e.id)) return send(['OK', e.id, true, 'duplicate: already passed on']);
-          passedEphemeral.add(e.id); if (passedEphemeral.size > REFUSED_SIGS_KEPT) passedEphemeral.delete(passedEphemeral.values().next().value);
+          const nowS = Math.floor(now() / 1000);
+          if (e.created_at < nowS - EPHEMERAL_WINDOW_S) return send(['OK', e.id, false, `invalid: an ephemeral event is passed on only within ${EPHEMERAL_WINDOW_S} s of its created_at`]);
+          if (passedEphemeral.size >= EPHEMERAL_KEPT && nowS !== ephemeralSweptAt) {
+            ephemeralSweptAt = nowS;
+            for (const [id, at] of passedEphemeral) if (at < nowS - EPHEMERAL_WINDOW_S) passedEphemeral.delete(id);
+          }
+          if (passedEphemeral.size >= EPHEMERAL_KEPT) return send(['OK', e.id, false, 'rate-limited: too many ephemeral events lately, try again shortly']);
+          passedEphemeral.set(e.id, e.created_at);
         }
         if (!isEphemeral(e.kind)) {
           const d = isParam(e.kind) ? dTag(e) : '';
