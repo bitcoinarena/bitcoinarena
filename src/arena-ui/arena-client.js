@@ -4950,7 +4950,10 @@ const addressesForShare = (listed, committee, share) => {
 };
 /** How long one ask of the lock set waits for the seats still out once a majority answered (kanban #3025). */
 const H2H_STRAGGLER_MS = 500;
-async function lockSetOfSeats({ roundIdHex, nodes, committee = null, verify = null, entryCloseMs, fetcher = fetch, timeoutMs = H2H_SEAT_MS, stragglerMs = H2H_STRAGGLER_MS }) {
+// `prefer` (kanban #4372, audit #4138 h2h a10-2-2): this page's entry. A seat that signed both sides of a split served the page alone a second standing
+// certificate without the player, first; every other seat held the one with it, so the page never revealed and was signed FORFEIT. With `prefer`,
+// a standing certificate naming that entry ends the ask early; one that does not is kept as the answer only if no seat serves one that does.
+async function lockSetOfSeats({ roundIdHex, nodes, committee = null, verify = null, entryCloseMs, fetcher = fetch, timeoutMs = H2H_SEAT_MS, stragglerMs = H2H_STRAGGLER_MS, prefer = null }) {
   const { listed, hostOf, hosts } = seatsByHost(nodes);   // kanban #2709: each address once; an unsigned set counts one vote per host
   // THE FIRST CERTIFICATE THAT STANDS ENDS THE ASK (kanban #3025, audit h2h r2-1): every seat was awaited before any answer was looked at, so one
   // seat answering just inside the 5 s deadline held each poll - and the reveal - up to ~9 s past a certificate the page already had. With a
@@ -4964,7 +4967,7 @@ async function lockSetOfSeats({ roundIdHex, nodes, committee = null, verify = nu
     } catch { return null; }
   };
   const said = new Array(listed.length).fill(null);
-  let early = null, straggle = null;
+  let early = null, straggle = null, earlyOther = null;   // kanban #4372: a standing certificate without `prefer`, kept while the rest answer
   // BY HOST, NOT BY ADDRESS (kanban #3307, audit h2h-a5-2-1): a join link naming the seats plus nine paths of one box made the box's instant answers a
   // majority of the listed addresses, so every poll ended H2H_STRAGGLER_MS after them and an honest seat slower than that was never heard. The
   // straggler rule starts once a majority of HOSTS answered (each host one vote, as #2709 counts them)
@@ -4985,7 +4988,8 @@ async function lockSetOfSeats({ roundIdHex, nodes, committee = null, verify = nu
           return JSON.parse(await cappedText(r, H2H_REVEALS_CAP));
         });
       } catch { said[i] = null; }
-      if (!early) { const st = stands(said[i]); if (st) { early = { entries: st.entries, atMs: st.atMs }; done(); } }
+      if (!early) { const st = stands(said[i]); if (st) { const c = { entries: st.entries, atMs: st.atMs };
+        if (!prefer || st.entries.includes(String(prefer))) { early = c; done(); } else if (!earlyOther) earlyOther = c; } }
       answeredHosts.add(hostOf[i]); answeredAddresses++;
       if (--left === 0) done();
       // a majority of the seats' hosts answered: the rest get H2H_STRAGGLER_MS more, then this ask ends with what came (the next poll asks all again)
@@ -4994,6 +4998,7 @@ async function lockSetOfSeats({ roundIdHex, nodes, committee = null, verify = nu
   });
   if (straggle) clearTimeout(straggle);
   if (early) return { required: true, certified: early, void: false, voids: 0 };
+  if (earlyOther) return { required: true, certified: earlyOther, void: false, voids: 0, ...(prefer ? { without: true } : {}) };
   const answered = said.filter((x) => x && typeof x === 'object');
   if (!answered.length) return { required: null, certified: null, void: false };
   if (!answered.some((x) => x.required === true)) return { required: false, certified: null, void: false };
@@ -5053,7 +5058,7 @@ async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, 
     return seats;
   };
   for (;;) {
-    const got = await lockSetOfSeats({ roundIdHex, nodes, committee, verify, entryCloseMs, fetcher, timeoutMs });
+    const got = await lockSetOfSeats({ roundIdHex, nodes, committee, verify, entryCloseMs, fetcher, timeoutMs, prefer: entryIdHex });   // kanban #4372
     // "NOT REQUIRED" IS ASKED AGAIN TOO (kanban #3593, audit h2h-a7-3-1 (b)): it is any address's unsigned word, and one box under nine DNS names
     // saying it made the page post its reveal once and return - the honest seats' "not certified yet - ask again shortly" was never followed up
     // (FORFEIT). The reveal is now posted to every listed seat until each gave a final answer, as a certified one is (#3015, #3204)
