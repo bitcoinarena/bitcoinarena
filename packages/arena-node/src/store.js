@@ -1747,6 +1747,18 @@ export function openStore(path = ':memory:') {
   // READY MARKS OVER NAME RECORDS (RULED #4420, kanban #4176; rounds of version 40): one row per (round, record, consented, seat) - this seat's own
   // mark and every peer seat's mark it verified (lobby-name.js lobbyNameReadyId). A record is booked to its identity only with 2f + 1 seats' marks;
   // the record's bytes, its round key's signature and the identity's consent travel with the mark, so a seat that never took it at its door books it too.
+  // PROVISIONAL MARKET CANCELS AND THEIR READY MARKS (RULED #4422/#4425, kanban #4181; rounds of version 40): a cancel taken in the last margin
+  // before the entry close on fewer than f + 1 held listings is kept here, out of market_cancels, so it is out of nothing; it moves into
+  // market_cancels only with 2f + 1 seats' READY marks at the decision instant (cancel-ready.js). A READY mark is this seat's own or a peer
+  // seat's it verified, one row per (entry, seat), with the player's cancel signature it is over.
+  db.exec(`CREATE TABLE IF NOT EXISTS market_cancel_provisional (
+    entry_id BLOB PRIMARY KEY, round_id BLOB NOT NULL, signature BLOB NOT NULL, received_ms INTEGER NOT NULL)`);
+  db.exec('CREATE INDEX IF NOT EXISTS market_cancel_provisional_round ON market_cancel_provisional (round_id)');
+  db.exec(`CREATE TABLE IF NOT EXISTS market_cancel_ready (
+    round_id BLOB NOT NULL, entry_id BLOB NOT NULL, seat BLOB NOT NULL, signature BLOB NOT NULL, ready_sig BLOB NOT NULL, seen_ms INTEGER NOT NULL,
+    PRIMARY KEY (round_id, entry_id, seat))`);
+  // the instant this seat decided a version-40 market's provisional cancels - once; a mark that comes later changes nothing here
+  db.exec('CREATE TABLE IF NOT EXISTS market_cancel_decided (round_id BLOB PRIMARY KEY, decided_ms INTEGER NOT NULL)');
   db.exec(`CREATE TABLE IF NOT EXISTS lobby_name_ready (
     round_id BLOB NOT NULL, record BLOB NOT NULL, consented INTEGER NOT NULL, seat BLOB NOT NULL, ready_sig BLOB NOT NULL,
     signature BLOB NOT NULL, identity_sig BLOB, seen_ms INTEGER NOT NULL,

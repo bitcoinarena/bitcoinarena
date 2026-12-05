@@ -159,6 +159,7 @@ import { OBJECTION_WINDOW_MS, FINAL_TOLERANCE_MS, windowsOf } from '../../arena-
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { entryFeeMsat, feeBpsOf, entryFeeBpsOf } from '../../arena-protocol/src/fee.js';
 import { cancelId, BATCH_MS } from '../../arena-protocol/src/order-book.js';
+import { runsCancelReady, cancelListAnswer, carryCancelReady, cancelDecisionMs } from './cancel-ready.js';   // kanban #4181, rulings #4422/#4425
 import { OrderBook, sourcePoolLeft } from './order-batch.js';
 import { createPolymarketRouter } from './polymarket.js';
 import { PriceFeed } from './price-feed.js';
@@ -8337,7 +8338,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the close, where it was refused - seat A held the cancel and the others did not, the #1520 split. Now every peer is asked at once, the
   // answer is yes as soon as one lists it (the others are aborted), and the whole ask is bounded by the time left to the close less
   // CANCEL_HELD_ASK_MARGIN_MS, so a silent third seat can only make the answer no, never late.
-  const aSeatHoldsCancel = (roundId, eid, closeMs) => new Promise((resolve) => {
+  // TWO STEPS AT VERSION 40 (RULED #4422/#4425, kanban #4181; audit q90-collusion-gossip-1): one colluding seat listing the cancel inside the
+  // #3295 grace made two honest seats take it while the rest, past the grace, could not - two tables for good. With `twoStep` the answer is
+  // 'held' only on f + 1 seats' HELD listings (a provisional listing is no proof that any seat took it at its door in time); on fewer - the
+  // grace's one listing, or f + 1 listings not all held - it is 'provisional': handed on, listed as such, and out of nothing until 2f + 1
+  // seats' READY marks make it stand at the decision instant (cancel-ready.js). Below 40: true / false as before.
+  const aSeatHoldsCancel = (roundId, eid, closeMs, twoStep = false) => new Promise((resolve) => {
     const want = toHex(eid), peers = settlementPeers(roundId);
     const budget = Number(closeMs) - Number(round.now()) - CANCEL_HELD_ASK_MARGIN_MS;
     if (!(budget > 0) || !peers.length) return resolve(false);
@@ -8348,21 +8354,52 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // than two peers on a committee of three or more), so at least one honest seat took it in time.
     const inGrace = Number(round.now()) < Number(closeMs) - CANCEL_PLAYER_DOOR_MARGIN_MS + CANCEL_HANDON_GRACE_MS;   // kanban #3295
     const need = peers.length >= 2 && !inGrace ? Math.max(2, Math.floor(peers.length / 3) + 1) : 1;
-    let open = peers.length, settled = false, listed = 0;
+    let open = peers.length, settled = false, listed = 0, heldListed = 0;
     const finish = (v) => { if (settled) return; settled = true; clearTimeout(timer); stop.abort(); resolve(v); };
-    const timer = setTimeout(() => finish(false), Math.min(2000, budget));
+    const atEnd = () => finish(!twoStep ? false : (listed >= (peers.length >= 2 ? Math.max(2, Math.floor(peers.length / 3) + 1) : 1) || (inGrace && listed >= 1)) ? 'provisional' : false);
+    const timer = setTimeout(atEnd, Math.min(2000, budget));
     for (const peer of peers) {
       (async () => {
         try {
           const r = await fetch(`${String(peer).replace(/\/+$/, '')}/cancels?round=${toHex(roundId)}`, { signal: stop.signal });
           const body = r.ok ? await seatJson(r, SEAT_LISTING_BYTES) : (await dropSeatBody(r), null);   // kanban #1900
-          if (body && Array.isArray(body.cancels) && body.cancels.some((x) => x && x.entry === want) && ++listed >= need) finish(true);
+          const it = body && Array.isArray(body.cancels) ? body.cancels.find((x) => x && x.entry === want) : null;
+          if (it && !twoStep && ++listed >= need) finish(true);
+          if (it && twoStep) { listed += 1; if (it.provisional !== true && ++heldListed >= Math.max(2, Math.floor(peers.length / 3) + 1)) finish('held'); }
         } catch { /* no answer is a no */ }
         open -= 1;
-        if (open === 0) finish(false);
+        if (open === 0) atEnd();
       })();
     }
   });
+  // THE READY PASSES OF A VERSION-40 MARKET'S CANCELS (RULED #4425 point 4, kanban #4181): from its entry close - 1 s, 3 s, 10 s, 30 s, 1 min,
+  // 3 min, then every 5 min - until its decision instant, so the READY marks spread before any seat builds its table; started by a take here
+  // or by a peer's GET /cancels after the close. Once per round at a time.
+  const cancelPassesOf = new Set();
+  const cancelReadyPasses = (rid, c) => {
+    const k = toHex(rid);
+    if (cancelPassesOf.has(k) || shuttingDown) return;
+    let manifest = null;
+    try { const g = pluginForRound(c, hosted); manifest = g.ok ? g.plugin.manifest : null; } catch { manifest = null; }
+    const until = cancelDecisionMs(c, manifest), close = Number(c.entryCloseMs);
+    if (!(Number(round.now()) < until)) return;
+    cancelPassesOf.add(k);
+    const steps = [1000, 3000, 10000, 30000, 60000, 180000];
+    let i = 0;
+    const next = () => {
+      const now = Number(round.now());
+      if (shuttingDown || now >= until) { cancelPassesOf.delete(k); return; }
+      while (i < steps.length && close + steps[i] <= now) i++;
+      const at = i < steps.length ? close + steps[i] : now + 300000;
+      i++;
+      const t = setTimeout(() => {
+        carryCancelReady({ round, roundIdBytes: new Uint8Array(rid), peers: settlementPeers(new Uint8Array(rid)) })
+          .catch((e) => console.error(`[cancel] ready pass: ${e.message}`)).finally(next);
+      }, Math.max(250, Math.min(at - now, until - now)));
+      if (t && typeof t.unref === 'function') t.unref();
+    };
+    next();
+  };
   const entryRelay = createEntryRelay({
     peersOf: (rid) => verifier.peersOf(rid),
     entryOf: (hex) => { const e = round.entry(fromHex(hex)); return e ? new Uint8Array(e) : null; },
@@ -15782,6 +15819,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         try { good = ed25519.verify(signature, cancelId({ roundId: entry.roundId, entryId: new Uint8Array(eid) }), entry.sessionPubkey); } catch { good = false; }
         if (!good) return text(res, 403, 'that cancel is not signed by the entry\'s session key');
         if (round.cancelled(eid)) { res.writeHead(200, { 'content-type': 'application/json', ...CORS }); return res.end(JSON.stringify({ cancelled: true, fresh: false })); }
+        const twoStep = runsCancelReady(c) && typeof round.putProvisionalCancel === 'function';   // kanban #4181: version 40
         // NO CANCEL IS TAKEN AT OR AFTER THE ENTRY CLOSE (kanban #1875, #1909, #1950, after #1520, #1702, #1435): see cancelDoorAt. The player's
         // own door shuts CANCEL_PLAYER_DOOR_MARGIN_MS before the close; in that margin a cancel marked as handed on is taken only if a round seat
         // already holds it (a player who forges the mark there cannot leave it at one seat alone, #1520); from the close on nothing is taken, on
@@ -15789,7 +15827,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // at once, and the player's answer waits for that first try, so the other seats hold it well before the close.
         const relayed = req.headers[RELAY_HEADER] === '1';
         const door = cancelDoorAt(round.now(), c.entryCloseMs, relayed);
-        if (door === 'closed' || (door === 'held' && !(await aSeatHoldsCancel(entry.roundId, new Uint8Array(eid), c.entryCloseMs)) ))
+        const heldAs = door === 'held' ? await aSeatHoldsCancel(entry.roundId, new Uint8Array(eid), c.entryCloseMs, twoStep) : null;
+        if (door === 'closed' || (door === 'held' && !heldAs))
           return text(res, 409, BigInt(Math.floor(Number(round.now()))) >= c.entryCloseMs
             ? `entries closed at ${new Date(Number(c.entryCloseMs)).toISOString()}: that order is in the round now, and its fee is due`
             : `cancels close ${CANCEL_PLAYER_DOOR_MARGIN_MS} ms before the entry close (${new Date(Number(c.entryCloseMs)).toISOString()}), so every seat holds the same ones: that order stays in the round`);
@@ -15801,6 +15840,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // seats well before the close left it there alone: two market tables, neither at 5 of 7, every payout stalled to the lock expiry. Now a
         // cancel this seat had not held is handed on whoever brought it (one already held is not: putCancel answers false, so the seats' own
         // hand-ons stop after one hop each). The player's answer waits for the first try; a seat's relay does not wait on this seat's own.
+        // A PROVISIONAL TAKE (version 40, kanban #4181): kept apart, handed on as any take, listed as provisional; it stands only with 2f + 1
+        // seats' READY marks at the decision instant (cancel-ready.js) - so the round's table is the same at every honest seat
+        if (heldAs === 'provisional') {
+          const fresh = round.putProvisionalCancel({ roundId: entry.roundId, entryId: new Uint8Array(eid), signature, receivedMs: round.now() });
+          if (fresh && typeof round.putCancelHandOn === 'function') {
+            round.putCancelHandOn({ roundId: entry.roundId, entryId: new Uint8Array(eid), closeMs: c.entryCloseMs });
+            handCancelsOn(toHex(eid)).catch((e) => console.error(`[cancel] hand-on: ${e.message}`));
+          }
+          cancelReadyPasses(entry.roundId, c);
+          console.log(`[cancel] ${toHex(entry.roundId).slice(0, 16)} ${toHex(eid).slice(0, 16)}: provisional (fewer than f + 1 seats hold it at their door)`);
+          res.writeHead(fresh ? 201 : 200, { 'content-type': 'application/json', ...CORS });
+          return res.end(JSON.stringify({ cancelled: false, provisional: true, fresh }));
+        }
+        if (twoStep) cancelReadyPasses(entry.roundId, c);
         if (round.putCancel({ roundId: entry.roundId, entryId: new Uint8Array(eid), signature, receivedMs: round.now() })
             && typeof round.putCancelHandOn === 'function') {
           round.putCancelHandOn({ roundId: entry.roundId, entryId: new Uint8Array(eid), closeMs: c.entryCloseMs });
@@ -15816,6 +15869,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const id = Buffer.from(url.searchParams.get('round') || '', 'hex');
         if (id.length !== 32) return text(res, 400, 'that is not a round id');
         if (!round.get(id)) return text(res, 404, 'this node holds no such round');
+        // VERSION 40 (RULED #4422/#4425, kanban #4181): held and provisional, the list signed by this seat's node key, and the READY marks it
+        // holds (cancel-ready.js); a peer asking after the close starts this seat's own passes too
+        { let c = null; try { c = decodeRoundContract(new Uint8Array(round.get(id).contract)); } catch { c = null; }
+          if (c && runsCancelReady(c) && typeof round.provisionalCancelsOf === 'function') {
+            if (Number(round.now()) >= Number(c.entryCloseMs)) cancelReadyPasses(new Uint8Array(id), c);
+            res.writeHead(200, { 'content-type': 'application/json', ...CORS });
+            return res.end(JSON.stringify(cancelListAnswer(round, new Uint8Array(id))));
+          } }
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify({ round: toHex(id), cancels: round.cancelsOf(new Uint8Array(id))
           .map((r) => ({ entry: toHex(r.entryId), signature: toHex(r.signature) })) }));

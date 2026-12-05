@@ -5279,7 +5279,7 @@ export class Round {
 
   /** Every hand-on not yet done, with its cancel's signature: [{ roundId, entryId, closeMs, signature }]. */
   cancelHandOnsDue() {
-    return this.db.prepare('SELECT h.entry_id, h.round_id, h.close_ms, c.signature FROM market_cancel_handons h JOIN market_cancels c ON c.entry_id = h.entry_id WHERE h.done = 0 ORDER BY h.close_ms, h.entry_id')
+    return this.db.prepare('SELECT h.entry_id, h.round_id, h.close_ms, c.signature FROM market_cancel_handons h JOIN (SELECT entry_id, signature FROM market_cancels UNION SELECT entry_id, signature FROM market_cancel_provisional WHERE entry_id NOT IN (SELECT entry_id FROM market_cancels)) c ON c.entry_id = h.entry_id WHERE h.done = 0 ORDER BY h.close_ms, h.entry_id')
       .all().map((r) => ({ entryId: new Uint8Array(r.entry_id), roundId: new Uint8Array(r.round_id), closeMs: Number(r.close_ms), signature: new Uint8Array(r.signature) }));
   }
 
@@ -5290,6 +5290,46 @@ export class Round {
 
   cancelled(entryIdBytes) {
     return !!this.db.prepare('SELECT 1 FROM market_cancels WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+  }
+
+  /**
+   * A PROVISIONAL MARKET CANCEL (RULED #4422/#4425, kanban #4181; version 40): taken in the last margin before the entry close on fewer than
+   * f + 1 held listings. Kept once, apart from market_cancels: the entry stays in its round until 2f + 1 seats' READY marks make it stand.
+   */
+  putProvisionalCancel({ roundId, entryId, signature, receivedMs = Date.now() }) {
+    return this.db.prepare('INSERT OR IGNORE INTO market_cancel_provisional (entry_id, round_id, signature, received_ms) VALUES (?, ?, ?, ?)')
+      .run(Buffer.from(entryId), Buffer.from(roundId), Buffer.from(signature), Number(receivedMs)).changes === 1;
+  }
+
+  provisionalCancel(entryIdBytes) {
+    return !!this.db.prepare('SELECT 1 FROM market_cancel_provisional WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+  }
+
+  /** Every provisional cancel of a round not (yet) standing here: [{ entryId, signature, receivedMs }]. */
+  provisionalCancelsOf(roundIdBytes) {
+    return this.db.prepare('SELECT entry_id, signature, received_ms FROM market_cancel_provisional WHERE round_id = ? AND entry_id NOT IN (SELECT entry_id FROM market_cancels) ORDER BY entry_id')
+      .all(Buffer.from(roundIdBytes)).map((r) => ({ entryId: new Uint8Array(r.entry_id), signature: new Uint8Array(r.signature), receivedMs: Number(r.received_ms) }));
+  }
+
+  /** A seat's READY mark over a cancel (its own, or a peer's verified by cancel-ready.js). Kept once per (entry, seat). */
+  putCancelReady({ roundId, entryId, seat, signature, readySig }) {
+    return this.db.prepare('INSERT OR IGNORE INTO market_cancel_ready (round_id, entry_id, seat, signature, ready_sig, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(Buffer.from(roundId), Buffer.from(entryId), Buffer.from(seat), Buffer.from(signature), Buffer.from(readySig), Number(this.now())).changes === 1;
+  }
+
+  /** Whether this seat decided the round's provisional cancels (cancel-ready.js decideCancels): once only. */
+  cancelsDecided(roundIdBytes) {
+    return !!this.db.prepare('SELECT 1 FROM market_cancel_decided WHERE round_id = ?').get(Buffer.from(roundIdBytes));
+  }
+
+  markCancelsDecided(roundIdBytes, atMs) {
+    this.db.prepare('INSERT OR IGNORE INTO market_cancel_decided (round_id, decided_ms) VALUES (?, ?)').run(Buffer.from(roundIdBytes), Number(atMs));
+  }
+
+  /** Every READY mark held for a round: [{ entryId, seat, signature, readySig }], in a fixed order. */
+  cancelReadyMarks(roundIdBytes) {
+    return this.db.prepare('SELECT entry_id, seat, signature, ready_sig FROM market_cancel_ready WHERE round_id = ? ORDER BY entry_id, seat')
+      .all(Buffer.from(roundIdBytes)).map((r) => ({ entryId: new Uint8Array(r.entry_id), seat: new Uint8Array(r.seat), signature: new Uint8Array(r.signature), readySig: new Uint8Array(r.ready_sig) }));
   }
 
   /** Every cancel this seat holds for a round: [{ entryId, signature, receivedMs }]. */
