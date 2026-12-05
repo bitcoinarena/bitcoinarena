@@ -3,6 +3,7 @@
 // and for /board a second board plus an X read, a first-run read and a bot-list read per player (xOf); /rounds does the board of each of the
 // last 30 rounds. A stranger repeating a cheap unsigned GET stalls every start and submit. The safe behaviour: a public read costs a bounded
 // few milliseconds, whatever the round holds.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -13,7 +14,7 @@ import { stubSim, candles48, logOf } from './server-helpers.mjs';
 test('one unsigned GET /board or GET /rounds holds the service for a time that grows with the round\'s runs', async () => {
   let t = Date.parse('2026-11-23T00:01:00Z');
   const opr = createOpr({ now: () => t, sim: stubSim, fetchCandles: async (d) => candles48(d), checkLevel: async () => ({ ok: true, seed: 7, tries: 1, hash: 'h' }),
-    log: () => {}, cfg: { entrySats: 0, ipAttemptsShare: 1e9, showTest: true } });
+    log: () => {}, cfg: { openAttemptsPerKey: 99, entrySats: 0, ipAttemptsShare: 1e9, showTest: true } });
   await opr.tick(); await opr.tick(); await opr.tick();
   const r = opr.currentRound();
   // 1,000 players with their own X link (as POST /x leaves it; written directly to skip the X check's minute limits), 5 runs each

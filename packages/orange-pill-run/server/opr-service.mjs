@@ -58,7 +58,10 @@ export const DEFAULTS = Object.freeze({
   confirmations: 1, publicBases: ['https://testnet-stage.bitcoinarena.io/api/opr'], promoEnd: null, adminSha: '', workerKey: '', showTest: false, ipCrowd: 3,
   testMinutesMost: 24 * 60, logPressesMost: 6000, bodyMost: 256 * 1024, ipAttemptsShare: 2,
   ipUnplayedShare: 10,   // kanban #3598: an address's attempts that keep nothing, per round, at most this many times its kept-run share (100 in a daily round)
-  ipUnplayedWindowMs: MIN_MS,   // kanban #3755: ... counted over the attempts it opened in this last span only (a burst never locks the round)
+  ipUnplayedWindowMs: MIN_MS,
+  unplayedNetRows: 2000,
+  openAttemptsPerKey: 1,   // ruling #4438 (2): started, unsubmitted, not timed-out attempts one key holds at once   // kanban #4368/#4378/#4379, ruling #4438 (3): never-played attempt rows kept per round of one network (/24, /48)
+    // kanban #3755: ... counted over the attempts it opened in this last span only (a burst never locks the round)
   refusedLogNetBytes: 2e6, refusedLogRoundBytes: 200e6,   // kanban #3355: refused logs kept per round from one network (IPv6 /48, IPv4 /24) and from all
   // (kanban #3582: the network budget counts the logs of scored runs too - every log a round keeps from that network)
 });
@@ -232,6 +235,9 @@ export function createOpr(o = {}) {
   // A REFUSED LOG'S NETWORK AND SIZE (kanban #3355): log_net the caller's IPv6 /48 or IPv4 /24, log_bytes the kept log's length - for the budgets
   for (const col of ['log_net TEXT', 'log_bytes INTEGER']) { try { db.exec(`ALTER TABLE attempts ADD COLUMN ${col}`); } catch { /* there already */ } }
   db.exec('CREATE INDEX IF NOT EXISTS attempts_refused_logs ON attempts (round, log_net, log_bytes)');
+  // THE CALLER'S NETWORK OF AN ATTEMPT (kanban #4378, ruling #4438 (3)): its /24 or /48 (netOf), for the never-played row bound per network
+  try { db.exec('ALTER TABLE attempts ADD COLUMN net TEXT'); } catch { /* there already */ }
+  db.exec('CREATE INDEX IF NOT EXISTS attempts_by_net ON attempts (round, net, submitted_ms)');
   // NEAR-IDENTICAL RUNS, FOUND ONCE (kanban #3282): near_rep the first earlier run of the round this run's log is near (nearLogs) - its own id when
   // none - and presses_n its press count; set at submit, so the bot pass reads groups instead of comparing every pair of logs at list time
   for (const col of ['near_rep TEXT', 'presses_n INTEGER']) { try { db.exec(`ALTER TABLE attempts ADD COLUMN ${col}`); } catch { /* there already */ } }
@@ -377,12 +383,35 @@ export function createOpr(o = {}) {
     // round's never-played attempts, so 100 POST /attempt from fresh keys on a shared IPv4 (22 ms) refused every other player there for the whole
     // daily round. They are now counted over the attempts the address opened in the last ipUnplayedWindowMs only: still at most 100 at once
     // (#3598), and at most that many a minute after; a minute later the address's honest players get their first attempt again
-    const kept = q(`SELECT COUNT(*) AS n FROM attempts WHERE round = ? AND ip_key = ? AND ${KEPT}`).get(r.id, key).n;
-    if (kept >= share) return true;
-    return q(`SELECT COUNT(*) AS n FROM attempts WHERE round = ? AND ip_key = ? AND created_ms > ? AND state != 'expired' AND NOT ${KEPT}`)
-      .get(r.id, key, now() - cfg.ipUnplayedWindowMs).n >= cfg.ipUnplayedShare * share;
+    // NO ADDRESS LOCKS A KEY'S FIRST ATTEMPT (kanban #4368, #4378, #4379, ruling #4438 (a)): every per-address count that refused a first
+    // attempt was the lock - a stranger's ten bot runs (#4368) or a stream of throw-away starts (#4379) refused everyone on a shared address.
+    // In a free game an address is no identity: what is bounded now is one open attempt per key and the never-played rows per network
+    // (startAttempt), never another key's first attempt
+    return false;
   };
   const IP_FULL = 'this address opened all the attempts it may in this round';
+  // ruling #4438 (2): a started run before its deadline, or a run waiting for its entry while its invoice lives
+  const OPEN_ATTEMPT = 'finish your open attempt, or let it time out, first';
+  const openAttemptOf = (round, player, t) => q(`SELECT COUNT(*) AS n FROM attempts WHERE round = ? AND player = ? AND submitted_ms IS NULL
+    AND ((state = 'started' AND deadline_ms > ?) OR (state = 'pending' AND invoice_expires_ms > ?))`).get(round, player, t, t).n >= cfg.openAttemptsPerKey;
+  // ruling #4438 (3): at most cfg.unplayedNetRows never-played (never submitted) rows per round of one network. Past it, that network's oldest
+  // timed-out ones are dropped (their data is worth nothing once timed out; a paid round's paid row is never dropped - it is in the pot); none
+  // timed out yet, the network's new attempts wait (429) - never a lock for the day
+  const UNPLAYED = "submitted_ms IS NULL AND state NOT IN ('scored', 'awaiting', 'rejected')";
+  const netRoom = (r, net, t) => {
+    const held = () => q(`SELECT COUNT(*) AS n FROM attempts WHERE round = ? AND net = ? AND ${UNPLAYED}`).get(r.id, net).n;
+    let n = held();
+    if (n < cfg.unplayedNetRows) return null;
+    const gone = q(`SELECT id FROM attempts WHERE round = ? AND net = ? AND ${UNPLAYED} AND (paid_ms IS NULL OR ? = 1)
+      AND (state IN ('expired', 'timeout', 'unpaid') OR (state = 'started' AND deadline_ms <= ?) OR (state = 'pending' AND invoice_expires_ms <= ?))
+      ORDER BY created_ms, rowid LIMIT ?`).all(r.id, net, isFree(r) ? 1 : 0, t, t, n - cfg.unplayedNetRows + 1);
+    for (const x of gone) q('DELETE FROM attempts WHERE id = ?').run(x.id);
+    n -= gone.length;
+    if (n < cfg.unplayedNetRows) return null;
+    const next = q(`SELECT MIN(deadline_ms) AS m FROM attempts WHERE round = ? AND net = ? AND state = 'started' AND ${UNPLAYED}`).get(r.id, net).m;
+    return { ok: false, code: 429, retryAfterS: Math.max(1, Math.ceil(((Number(next) || t + MIN_MS) - t) / 1000)),
+      why: 'too many attempts from your network are open right now - try again in a few minutes' };
+  };
   // ONE NETWORK'S KEPT LOGS, SCORED RUNS COUNTED (kanban #3582, audit opr a7-1-4): the #3355 budget counted refused logs only. Every log a round
   // keeps is now counted against its network's refusedLogNetBytes, but a scored run is never refused for it and always keeps its log (ruling
   // 2026-11-24: an IPv4 /24 is shared by honest players, so a full budget must not lock the network out of the round). A scored run that does
@@ -439,6 +468,11 @@ export function createOpr(o = {}) {
     const ik = ipKey(ip);
     const first = !q("SELECT 1 FROM attempts WHERE round = ? AND player = ? LIMIT 1").get(r.id, player);   // kanban #3374
     if (ipFull(r, ik, { first })) return { ok: false, why: IP_FULL };
+    // ONE OPEN ATTEMPT PER KEY (ruling #4438 (2)): a key holding a started, unsubmitted attempt that has not timed out gets no second one
+    if (openAttemptOf(r.id, player, t)) return { ok: false, why: OPEN_ATTEMPT };
+    const net = netOf(ik, player);
+    const room = netRoom(r, net, t);
+    if (room) return room;
     // THE RUN OPENS AT ONCE (kanban #3265, the owner 2026-11-21: play at once with an empty new wallet): the level, a token and the entry invoice
     // together; the invoice lives exactly as long as the run's 10 minutes, so an entry paid after the deadline is impossible
     const deadline = Math.min(t + cfg.submitMs, r.end_ms);
@@ -447,8 +481,8 @@ export function createOpr(o = {}) {
     if (isFree(r)) {   // FREE (kanban #3273): started and paid at once - no invoice, lnd is never asked
       const id = randomBytes(16).toString('hex');
       const token = randomBytes(32).toString('hex');
-      q(`INSERT INTO attempts (id, round, player, ip, ip_key, created_ms, started_ms, paid_ms, token, deadline_ms, state)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started')`).run(id, r.id, player, ip, ik, t, t, t, token, deadline);
+      q(`INSERT INTO attempts (id, round, player, ip, ip_key, net, created_ms, started_ms, paid_ms, token, deadline_ms, state)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'started')`).run(id, r.id, player, ip, ik, net, t, t, t, token, deadline);
       q('INSERT INTO players (pubkey, seen_ms) VALUES (?, ?) ON CONFLICT (pubkey) DO UPDATE SET seen_ms = excluded.seen_ms').run(player, t);
       return { ok: true, attempt: id, state: 'started', paid: true, free: true, sats: 0, token, startedMs: t, deadlineMs: deadline, level: levelFor(r) };
     }
@@ -462,10 +496,11 @@ export function createOpr(o = {}) {
     // the count again after the wait: two starts at once never make a sixth
     if (usedBy(r.id, player, now()) >= r.max_attempts) return { ok: false, why: `all ${r.max_attempts} attempts of this round are used` };
     if (ipFull(r, ik, { first })) return { ok: false, why: IP_FULL };
+    if (openAttemptOf(r.id, player, now())) return { ok: false, why: OPEN_ATTEMPT };
     const id = randomBytes(16).toString('hex');
     const token = randomBytes(32).toString('hex');
-    q(`INSERT INTO attempts (id, round, player, ip, ip_key, invoice, paid_hash, invoice_expires_ms, created_ms, started_ms, token, deadline_ms, state)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`).run(id, r.id, player, ip, ik, inv.invoice, inv.hash, t + invoiceSeconds * 1000, t, t, token, deadline);
+    q(`INSERT INTO attempts (id, round, player, ip, ip_key, net, invoice, paid_hash, invoice_expires_ms, created_ms, started_ms, token, deadline_ms, state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`).run(id, r.id, player, ip, ik, net, inv.invoice, inv.hash, t + invoiceSeconds * 1000, t, t, token, deadline);
     q('INSERT INTO players (pubkey, seen_ms) VALUES (?, ?) ON CONFLICT (pubkey) DO UPDATE SET seen_ms = excluded.seen_ms').run(player, t);
     return { ok: true, attempt: id, state: 'pending-entry', invoice: inv.invoice, sats: r.entry_sats, expiresMs: t + invoiceSeconds * 1000,
       token, startedMs: t, deadlineMs: deadline, level: levelFor(r) };
@@ -1187,7 +1222,7 @@ export function createOpr(o = {}) {
         return send(200, { ok: true, name: n });
       }
       if (req.method === 'POST' && (path === '/x' || path === '/lnaddress' || path === '/claim')) { const { code, ...out } = NO_PRIZE; return send(code, out); }   // kanban #3927
-      if (req.method === 'POST' && path === '/attempt') { const r = await startAttempt(me, { round: body.round, ip }); return send(r.ok ? 200 : 409, r); }
+      if (req.method === 'POST' && path === '/attempt') { const r = await startAttempt(me, { round: body.round, ip }); return send(r.ok ? 200 : r.code === 429 ? 429 : 409, r); }   // kanban #4378: 429 waits
       if (req.method === 'POST' && path === '/attempt/check') { const r = await checkAttempt(me, body.attempt); return send(r.ok ? 200 : 404, r); }
       if (req.method === 'POST' && path === '/submit') { const r = await submitChecked(me, body, { ip }); return send(r.ok ? 200 : 409, r); }
       return send(404, { ok: false, why: 'no such route' });
