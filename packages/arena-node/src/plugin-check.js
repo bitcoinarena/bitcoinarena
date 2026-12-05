@@ -353,8 +353,13 @@ export const MAX_PACKAGE_ANCESTORS = 64;
  * the package carried more, kept only as the marker that the chain goes on below (never decoded, never sorted, never trusted).
  * Everything below the cut is dropped: a node never keeps, decodes or re-serves an earlier version it did not check.
  */
+// EACH EARLIER VERSION ONCE (kanban #4144, audit #4138 q90-update-hosting-1): a relay's window of one version repeated 64 times below a junk
+// entry made that junk "the cut", and the cut's stub (the oldest repeat's parent, one version lower) let a head of ANOTHER branch of the same
+// developer pass checkHeadUpdate as an update of the installed version - its descent decided by numbers the relay chose. A chain names each
+// version once: repeats are dropped before the window is taken, so a cut exists only below MAX_PACKAGE_ANCESTORS distinct versions.
 export function packageWindow(ancestors) {
-  const all = Array.isArray(ancestors) ? ancestors : [];
+  const seen = new Set();
+  const all = (Array.isArray(ancestors) ? ancestors : []).filter((h) => { const k = typeof h === 'string' ? h.toLowerCase() : h; if (seen.has(k)) return false; seen.add(k); return true; });
   if (all.length <= MAX_PACKAGE_ANCESTORS) return { cut: null, window: all, carried: all.length };
   return { cut: all[all.length - MAX_PACKAGE_ANCESTORS - 1], window: all.slice(all.length - MAX_PACKAGE_ANCESTORS), carried: all.length };
 }
@@ -416,6 +421,13 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null }
   const { window: ancestors, cut: cutEntry, carried } = packageWindow(pkg.ancestors);
   const cutBelow = cutEntry !== null;
   add('its earlier versions are read up to a bound', true, cutBelow ? `the newest ${ancestors.length} of ${carried}` : `${carried}`);
+  // THE CUT IS THE VERSION THE CHECKED ONES STAND ON (kanban #4144, #4126): a bounded manifest whose id is the oldest checked version's parent -
+  // never junk the stub below is then made up for
+  if (cutBelow) {
+    let cutOk = typeof cutEntry === 'string' && cutEntry.length <= 2 * MAX_MANIFEST_BYTES && /^(?:[0-9a-f]{2})+$/i.test(cutEntry);
+    if (cutOk) try { cutOk = toHex(gameIdOf(decodeManifest(fromHex(cutEntry)))) === toHex(decodeManifest(fromHex(String(ancestors[0]))).parentManifestId); } catch { cutOk = false; }
+    if (!add('the version below its checked ones is the one they stand on', cutOk)) return out('the earlier version kept below its checked ones is not the one the oldest checked version stands on');
+  }
   let cut = null;
   const heldBelow = [];   // kanban #4019: held versions the checked chain stands on (a window's oldest entry's parent this node holds)
   const parentFrom = (id) => known.get(toHex(id)) || parentOf(id) || (cut && toHex(id) === cut.id ? cut.stub : null);

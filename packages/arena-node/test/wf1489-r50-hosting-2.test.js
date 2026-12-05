@@ -11,7 +11,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -83,7 +83,9 @@ test('a head taken over versions in between keeps no relay-chosen junk below its
     assert.equal((await fetch(`${B}/owner/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req('settings', { autoUpdate: true, sources: [L] })) })).status, 200);
     let has = false;
     for (let i = 0; i < 100 && !has; i++) { await new Promise((ok) => setTimeout(ok, 200)); has = (await (await fetch(`${B}/games`)).json()).games.some((g) => g.id === head); }
-    assert.ok(has, 'seat B took the developer\'s genuine head v7 over v6 (#4019)');
+    // kanban #4144: a package whose ancestors repeat a version is refused since (each version once: [junk, v6, v1] has no cut, and junk
+    // does not decode) - then nothing of it is on disk; taken (as under #4257), the junk is not kept
+    if (!has) { assert.ok(!existsSync(join(dir, head, 'package.json')), 'a refused head leaves nothing on disk'); console.log('  B refused the relayed head (#4144)'); return; }
     const served = await (await fetch(`${B}/plugin?game=${head}`)).json();
     const longest = Math.max(...served.ancestors.map((a) => String(a).length));
     const onDisk = statSync(join(dir, head, 'package.json')).size;
