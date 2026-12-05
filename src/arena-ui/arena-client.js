@@ -47124,7 +47124,10 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
       if (!c.fresh) why.stale++; else if (signerNodes.has(c.key) && c.phase === 'open' && c.assignedHere && !c.signed) why.sigFalse++;
     }
     // THE SEATED (§5A.7): where the seats seat, the row lists who a certificate seats - and is not joined before one stands
-    const seatingSaid = counts.map((c) => c.committee).filter((x) => x && x.seated);
+    // ONLY THE LISTINGS THAT COUNT, ONE PER SIGNER NODE (kanban #4213, audit #4138): every listing's unsigned committee.seated was read, so one
+    // seat outside the committee, listed first, named itself seated (a joinable row the seats refuse) or an empty seating (a drawn round held back)
+    const seatedKeys = new Set();
+    const seatingSaid = counts.filter((c) => c.counts && !seatedKeys.has(c.key) && seatedKeys.add(c.key)).map((c) => c.committee).filter((x) => x && x.seated);
     const seatedBy = seatingSaid.find((x) => x.seated.game && x.seated.settlement) || null;
     const seating = !seatingSaid.length ? null : seatedBy
       ? { state: 'named', game: seatedBy.game, settlement: seatedBy.settlement, drawn: seatedBy.drawnCount || null }
