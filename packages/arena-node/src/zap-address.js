@@ -34,10 +34,14 @@ const toHexB = (b) => Buffer.from(b).toString('hex');
 export const ZAP_PENDING_MAX = 1000;
 export const ZAP_PENDING_PER_PAYER = 10;
 export const ZAP_REFUSED_KEPT = 200;
+// THE PAST RECEIPTS IN MEMORY ARE A RING TOO (kanban #4162, audit #4138 q90-longrun-nostr-1): every paid zap's receipt (its whole request as
+// the description) was pushed onto `receipts` and never let go - ~9 KB a zap, ~400 MB a day at the mint caps, the server's heap to OOM.
+// What still has to be published lives in `owed` and the state file; `receipts` keeps the newest ZAP_RECEIPTS_KEPT to look at.
+export const ZAP_RECEIPTS_KEPT = 500;
 // RECEIPTS DO NOT WAIT ON ANOTHER ZAP'S RELAYS (kanban #1828): the relays are the payer's own choice, and watch() used to await each
 // publish before it looked at the next zap - one 1-sat zap naming 8 silent relays held every later receipt (and the expiry sweep)
 // for 8 x 10 s. A paid zap's receipt is signed and kept at once; its publish runs beside the watcher, a few at a time, from a
-// bounded queue (the oldest waiting one is dropped when it is full; the receipt itself stays in `receipts`).
+// bounded queue (the oldest waiting one is dropped when it is full; the receipt itself stays in `receipts`, the newest ZAP_RECEIPTS_KEPT).
 // ONE LANE PER RELAY HOST, AND NO RECEIPT DROPPED UNSENT (kanban #2249, #2261, #1489 a45-refute-17): that queue was one FIFO with 4
 // shared slots, each held as long as the payer's relays took, so 4 one-sat zaps naming a silent relay held every later receipt for
 // 10 s (K zaps: ceil(K/4) x 10 s), and 1000 more pushed a waiting honest receipt out of the queue, never to be sent. Now each
@@ -157,6 +161,7 @@ export function serveZapAddresses({ host = '127.0.0.1', port = 0, publicHost, pu
   const verify = (sig, msg, key) => { try { return curve.verify(sig, msg, key) === true; } catch { return false; } };
   const pending = new Map();          // paymentHash -> { name, request, description, invoice, until }
   const receipts = [];
+  const keepReceipt = (r) => { receipts.push(r); if (receipts.length > ZAP_RECEIPTS_KEPT) receipts.splice(0, receipts.length - ZAP_RECEIPTS_KEPT); };
   const refused = [];
   const minting = new Map();          // zap request id -> payer pubkey, whose invoice is being made right now (kanban #1514, #1683)
   const tips = new Map();             // `${asker}|${name}|${amountMsat}` -> { request, paymentHash, until }: open plain-tip invoices (kanban #1801, #1999)
@@ -372,7 +377,7 @@ export function serveZapAddresses({ host = '127.0.0.1', port = 0, publicHost, pu
   };
   for (const o of loadedOwed) {       // a restart sends what it still owed
     if (o && o.receipt && typeof o.receipt.id === 'string' && Array.isArray(o.relays) && o.relays.length) {
-      receipts.push(o.receipt);
+      keepReceipt(o.receipt);
       enqueuePublish(o.receipt, o.relays);
     }
   }
@@ -393,7 +398,7 @@ export function serveZapAddresses({ host = '127.0.0.1', port = 0, publicHost, pu
   async function paid(hash, p, got, nowS) {
     const receipt = signNostr(zapReceiptTemplate({ request: JSON.parse(p.description), description: p.description, invoice: p.invoice,
       preimage: got.preimage || null, paidAtS: got.settledAtS || nowS }), { secret, curve });
-    receipts.push(receipt);
+    keepReceipt(receipt);
     enqueuePublish(receipt, p.relays);   // not awaited: no receipt waits on another zap's relays (kanban #1828, #2249)
     pending.delete(hash); save();        // one write: the zap leaves pending as its receipt enters owed (kanban #2249)
     log(`zap paid ${p.name} ${hash.slice(0, 16)} -> receipt ${receipt.id.slice(0, 16)}`);
