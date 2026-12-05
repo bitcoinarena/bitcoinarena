@@ -45,8 +45,13 @@ export function compileApart(files, heap, ms) {
   }
   if (/^COMPILED$/m.test(out)) verdict = { ok: true };
   else if (r.error && r.error.code === 'ETIMEDOUT') verdict = { ok: false, why: `the core did not compile within ${ms} ms in a process of its own` };
-  else if (r.signal || r.status !== 0 || /heap out of memory|Reached heap limit/i.test(String(r.stderr || ''))) {
+  // A CHILD THE MACHINE KILLED IS NOT THE CORE'S FAULT (kanban #4301, audit #4138 q93-longrun-hosting-3): any signal was kept as "runs out of heap"
+  // and every later ask of that game version refused until a restart - one OOM-killer SIGKILL took the seat out of the game's committee. A death
+  // by a signal without V8's heap-limit text is the machine's: refused this time, not kept, asked again (as the #3843 timeout)
+  else if (/heap out of memory|Reached heap limit/i.test(String(r.stderr || '')) || (!r.signal && r.status !== 0)) {
     verdict = { ok: false, why: `the core runs out of heap while it compiles (${mb} MB, in a process of its own: ${r.signal || `exit ${r.status}`})` };
+  } else if (r.signal) {
+    return { ok: false, why: `the core's compile was stopped by the machine (${r.signal}) in a process of its own` };
   } else verdict = { ok: true };   // a compile error of the core's own: the core thread names it as before
   if (verdicts.size >= VERDICTS_MAX) verdicts.clear();
   if (!(r.error && r.error.code === 'ETIMEDOUT')) verdicts.set(key, verdict);   // a timeout may be the machine's load: asked again
