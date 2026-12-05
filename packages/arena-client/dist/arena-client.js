@@ -45933,7 +45933,9 @@ function mergeBadgeAwards(answers, { player, game } = {}) {
   const answered = new Set();                    // the badge seats that answered for this player
   for (const { seat, answer } of Array.isArray(answers) ? answers : []) {
     if (!answer || typeof answer !== 'object' || answer.on !== true) continue;
-    if (String(answer.player || '').toLowerCase() !== who) continue;
+    // STRINGS ONLY (kanban #4306, audit #4138 q93-seat-nostr-1): one seat's player {"toString":1,"valueOf":1} threw in String() and the whole
+    // player's merge failed - no seat's badges drawn on any row. A field that is no string is no match
+    if (typeof answer.player !== 'string' || answer.player.toLowerCase() !== who) continue;
     const from = String(seat || '').replace(/\/+$/, '');
     answered.add(from);
     for (const def of Array.isArray(answer.definitions) ? answer.definitions : []) {
@@ -45941,7 +45943,7 @@ function mergeBadgeAwards(answers, { player, game } = {}) {
       if (r) defsOf.push({ seat: from, r });
     }
     for (const a of Array.isArray(answer.awards) ? answer.awards : []) {
-      if (!a || typeof a !== 'object' || !BADGE_D.test(String(a.d))) continue;
+      if (!a || typeof a !== 'object' || typeof a.d !== 'string' || !BADGE_D.test(a.d)) continue;   // kanban #4306
       if (typeof a.game !== 'string' || a.game !== game) continue;
       if (typeof a.scope !== 'string' || !a.scope) continue;
       // AN AWARD TO SOMEBODY ELSE is not this player's, whatever row it was asked for: a sent event names its player
