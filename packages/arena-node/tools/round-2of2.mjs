@@ -59,7 +59,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
 import { BITCOIN_MAINNET_GENESIS_HEADER, blockHashOf, blockTimeOf } from '../../arena-protocol/src/chain.js';
 import { publicationPayload } from '../../arena-protocol/src/publication.js';
-import { seriesId, seriesRound } from '../../arena-protocol/src/series.js';
+import { seriesId, seriesRound, seriesPublicationSigned, seriesPublicationMessage } from '../../arena-protocol/src/series.js';
 import { hash256, parseTransaction } from '../../arena-protocol/src/tx.js';
 import { advertId } from '../../arena-protocol/src/advert.js';
 import { bondTransaction, blockOf } from '../../arena-protocol/tools/bond.js';
@@ -1333,7 +1333,7 @@ export async function standUpRound({ host = '127.0.0.1', portA = 8080, portB = 8
     // AND ANNOUNCED AT ONCE (kanban #560, 2026-10-20: "it will work on future testnet and mainnet with nodes not operated by us"): every
     // seat this tool runs and every other node of the census gets the signed line and the publication (POST /expected), checks both and
     // says when the grid's first window comes - its rounds are posted only once its beacon block is 6 deep. Not waited for.
-    announceGrid({ lines, tx: signed, targets: [...[a, b, ...rest].map((n) => `http://${host}:${n.port}`), ...[...otherCensusSeats()].map(([, url]) => url)] })
+    announceGrid({ lines, tx: signed, creatorSecret: kind.creatorSecret || null, targets: [...[a, b, ...rest].map((n) => `http://${host}:${n.port}`), ...[...otherCensusSeats()].map(([, url]) => url)] })
       .then((said) => console.log(`[grid] ${txid.slice(0, 16)} announced at ${said.took} of ${said.of} seat(s)`)).catch(() => {});
     // THE DUTY KEEPER waits for nothing here: it posts the series to the seats itself once the publication confirms
     if (!waitBeacon) for (const sid of ids) if (funded.nameRound) funded.nameRound(sid);   // named funded before any seat is asked
@@ -1387,11 +1387,13 @@ export async function standUpRound({ host = '127.0.0.1', portA = 8080, portB = 8
       posted.push({ series: toHex(ids[k]), seats: answers.filter((x) => x.ok).length, of: answers.length });
     }
     // THE PUBLISHER'S FEE, ASKED AGAIN: the seats that did not take a proof yet, every 10 min until each has, 30 h at most
+    // a version-40 grid's proof carries its creator's signature over (series id, txid) (kanban #4284, ruling #4447): the confirmed one, a fee raise's too
+    const pubSig = (id, txHex) => (seriesPublicationSigned(grid[0]) && kind.creatorSecret ? { sig: toHex(schnorr.sign(seriesPublicationMessage(id, parseTransaction(fromHex(txHex)).txid), kind.creatorSecret)) } : {});
     function proveLater(id, txHex, parents, seats, untilMs = Date.now() + 30 * 3600 * 1000) {
       setTimeout(async () => {
         const still = [];
         for (const u of seats) {
-          try { const r = await fetch(`${u}/series-publication`, { method: 'POST', body: JSON.stringify({ series: toHex(id), tx: txHex, parents }), signal: AbortSignal.timeout(30000) });
+          try { const r = await fetch(`${u}/series-publication`, { method: 'POST', body: JSON.stringify({ series: toHex(id), tx: txHex, parents, ...pubSig(id, txHex) }), signal: AbortSignal.timeout(30000) });
             if (r.ok) console.log(`[grid] series ${toHex(id).slice(0, 16)}: publication fee proven at ${u}`); else still.push(u); } catch { still.push(u); }
         }
         if (still.length && Date.now() < untilMs) proveLater(id, txHex, parents, still, untilMs);
@@ -1412,7 +1414,7 @@ export async function standUpRound({ host = '127.0.0.1', portA = 8080, portB = 8
         proven = [];
         for (const id of ids) {
           const said = await Promise.all(seats.map(async (u) => {
-            try { const r = await fetch(`${u}/series-publication`, { method: 'POST', body: JSON.stringify({ series: toHex(id), tx: txHex, parents }), signal: AbortSignal.timeout(30000) });
+            try { const r = await fetch(`${u}/series-publication`, { method: 'POST', body: JSON.stringify({ series: toHex(id), tx: txHex, parents, ...pubSig(id, txHex) }), signal: AbortSignal.timeout(30000) });
               return r.ok ? { ok: true, ...(await r.json()) } : { ok: false, why: (await r.text()).slice(0, 120) }; } catch (e) { return { ok: false, why: e.message }; }
           }));
           proven.push({ series: toHex(id), seats: said.filter((x) => x.ok).length, of: seats.length, feeSats: (said.find((x) => x.ok) || {}).feeSats || null,
