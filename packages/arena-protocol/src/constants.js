@@ -973,6 +973,8 @@ export const TAG = {
   // A JOINED PLAYER'S NAME FOR ONE ROUND (lobby-name.js), signed with the
   // round key it is joined under, so a signer node can serve it but not write it.
   lobbyName: 'ARENA/v1/LobbyName',
+  // a seat's READY mark over a name record of a version-40 round (RULED #4420, kanban #4176): lobby-name.js lobbyNameReadyId
+  lobbyNameReady: 'ARENA/v1/LobbyNameReady',
   // The nonce of a DKG dealer's round-1 proof of knowledge, derived from its
   // own secret so no randomness source can repeat it across two proofs.
   dkgProofNonce: 'ARENA/v1/DkgProofNonce',
