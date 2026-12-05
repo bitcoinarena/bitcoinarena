@@ -31,6 +31,7 @@
 // bundle loaded through `require`. Importing either here would give this file
 // an opinion about which core the player is running, which is the one thing it
 // must not have.
+import { h2hSeatKey, h2hHostKey } from './head-to-head.js';   // kanban #4343
 import {
   encodeCheckpoint, decodeCheckpoint, checkpointId, joinSigned, splitSigned,
   NO_PREVIOUS, SIGNED_CHECKPOINT_BYTES,
@@ -1064,8 +1065,11 @@ export class Client {
   // NOT ON ONE SEAT'S WORD (kanban #3360, audit play-a6-2-1, high): the home seat answering an unsigned {"state":"ACCEPTED"} as the run
   // finished ended the catch-up before its first re-offer - a peer one feed behind never got the final mark, and the honest DELIVERED run
   // closed on the previous carried mark. Now more than half of the committee's seats this client reads (its node and its peers) must say so.
+  // ONE VOTE PER HOST (kanban #4343, audit #4138 n91-fixbypass-client-1, bypass of #3360): one seat listed under extra paths or another letter case
+  // of its host was as many voters. Each address is asked once (h2hSeatKey); a host's addresses settle among themselves (most of them, as #3753's
+  // seatsByHost), and more than half of the hosts must say combined - on a round whose seats all sit on one host, as before, most addresses.
   async #combined() {
-    const bases = [this.base, ...(this.peers || [])];
+    const bases = [...new Map([this.base, ...(this.peers || [])].map((b) => [h2hSeatKey(b), b])).values()];
     const said = await Promise.all(bases.map(async (base) => {
       try {
         const r = await fetch(`${base}/lock-settlement?round=${toHex(this.where.roundId)}`, { signal: AbortSignal.timeout(4000) });
@@ -1074,7 +1078,11 @@ export class Client {
         return !!s && (s.state === 'SUBMITTING' || s.state === 'ACCEPTED');
       } catch { return false; }
     }));
-    return said.filter(Boolean).length * 2 > bases.length;
+    const hosts = new Map();
+    bases.forEach((b, i) => { const k = h2hHostKey(b), h = hosts.get(k) || { yes: 0, n: 0 }; h.n++; if (said[i]) h.yes++; hosts.set(k, h); });
+    const yes = [...hosts.values()].filter((h) => h.yes * 2 > h.n).length;
+    if (hosts.size === 1) return said.filter(Boolean).length * 2 > bases.length;
+    return yes * 2 > hosts.size;
   }
 
   /** Every peer's feed settled - for tests and for measuring the lag. */
