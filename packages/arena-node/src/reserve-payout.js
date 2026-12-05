@@ -32,6 +32,7 @@ import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpirat
 import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js';
 import { priceFrontCheckHeight } from '../../arena-protocol/src/price-front-cutover.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
+import { GATEWAY_FEE_MAX_REFERENCE } from '../../arena-protocol/src/federation-record.js';
 import { lnv2FeeMsat, largestPayoutMsat } from '../../arena-protocol/src/lock-settlement.js';
 import { taggedHash, toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { lightningAddressEndpoint, payRequestStands, callbackFor, invoiceAnswersPayRequest } from '../../arena-protocol/src/lnurl-pay.js';
@@ -264,7 +265,7 @@ export function reserveRowsOfNetwork(rows, networkHex, networkOfRound) {
 
 export function createReservePayouts({ db, me, curve, random, passed, guardians, reserveRows, portOf, payRequest, invoiceFor, network = 'testnet',
   keepRow = () => {}, broadcast = () => {}, log = () => {}, now = () => Date.now(), moves = () => [], leaderboards = () => [], winners: winnersBook = NO_WINNERS,
-  sign: signNode = null, heightNow = () => null, payeeFor = null, sessionsOf = undefined, seatedGatewaysOf = null }) {
+  sign: signNode = null, heightNow = () => null, payeeFor = null, sessionsOf = undefined, seatedGatewaysOf = null, feeMaxOf = null }) {
   db.exec(RESERVE_PAYOUT_SQL);
   // THE SEATED GATEWAYS A RESERVE PAYOUT OR MOVE GOES THROUGH (kanban #4330 step 4, ruling #4359; as winnings-send.js seatedFor): a payout whose
   // start height (startOf: the vote's decision, a move's drain) is at or above the 1.9.31 cut-over (#4066) goes only through a gateway seated for
@@ -283,9 +284,11 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     const urls = new Set(db.prepare('SELECT gateway_url FROM reserve_payout_gateways WHERE proposal = ? AND attempt < ?').all(String(pid), Number(attempt)).map((r) => gatewayUrlKey(r.gateway_url)));
     return (seated || []).filter((x) => x && urls.has(gatewayUrlKey(x.url))).map((x) => String(x.node).toLowerCase());
   };
+  // 2.0 (ruling #4413): a seated gateway's fees are judged by the federation record's gatewayFeeMax (`feeMaxOf(fedHex)`), else GATEWAY_FEE_MAX_REFERENCE
+  const feeMaxAt = (fed) => { let f = null; try { f = typeof feeMaxOf === 'function' ? feeMaxOf(String(fed).toLowerCase()) : null; } catch { f = null; } const m = f || GATEWAY_FEE_MAX_REFERENCE; return { baseMsat: BigInt(m.baseMsat), ppm: BigInt(m.ppm) }; };
   const gatewayOf = (pid, fed, h, listed, attempt) => {
     const seated = seatedAt(fed, h);
-    return seated === undefined ? lowestLiveGateway(listed || []) : payoutGateway({ payoutId: payoutIdOf(pid), seated, listed: listed || [], failed: failedSeats(pid, attempt, seated) });
+    return seated === undefined ? lowestLiveGateway(listed || []) : payoutGateway({ payoutId: payoutIdOf(pid), seated, listed: listed || [], failed: failedSeats(pid, attempt, seated), feeMax: feeMaxAt(fed) });
   };
   // `sessionsOf(fedHex)`: { session } - the federation's session count as this seat last read it (server.js: the halts book); null when unread.
   // Not given (the tests before #1354): no session wait. The session first read when an attempt was due, per proposal and attempt, in memory -
@@ -590,7 +593,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
     if (!said || !said.ok) return refuse(`this seat could not read the address's own invoice: ${said ? said.why : 'no answer'}`, 503);
     const st = sendPlanStands({ plan: { invoice: plan.invoice, paymentHash: plan.paymentHash, gatewayUrl: plan.gatewayUrl, gatewayPk: plan.gatewayPk, expiration: plan.expiration },
       payoutMsat: contractMsat, gateways: gws.gateways || [], height: gws.height, metadata: pr.metadata, network, payee: said.payee, payeeOf,
-      ...(gw.seatedNode ? { seated: seatedAt(plan.federation, h0), payoutId: payoutIdOf(plan.proposal), failed: failedSeats(plan.proposal, attemptOf(plan), seatedAt(plan.federation, h0)) } : {}) });
+      ...(gw.seatedNode ? { seated: seatedAt(plan.federation, h0), payoutId: payoutIdOf(plan.proposal), failed: failedSeats(plan.proposal, attemptOf(plan), seatedAt(plan.federation, h0)), feeMax: feeMaxAt(plan.federation) } : {}) });
     if (!st.ok) return refuse(st.why);
     noteGateway(plan);
     return { ok: true, planId: pid, signer: g };
