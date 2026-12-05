@@ -12,7 +12,7 @@
 //      signed with the player's key, handed to a seat (POST /item-purchase), which hands it on to every other.
 // No float touches an amount; every step that fails says which, and nothing is paid before the list and the split stand.
 import { servedNodes, mergeServedRounds, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX } from '../../arena-protocol/src/served-nodes.js';
-import { purchaseOutputs, purchaseOutputsReserves, purchaseId, encodePurchase, purchaseImage } from '../../arena-protocol/src/purchase.js';
+import { purchaseOutputs, purchaseOutputsReserves, purchaseId, encodePurchase, decodePurchase, purchaseImage } from '../../arena-protocol/src/purchase.js';
 import { itemOf, itemPriceFor, ITEM_DEV_SHARES, ITEM_DEV_SHARE_DEFAULT } from '../../arena-protocol/src/items.js';
 import { itemSplitReserves, ITEM_DEV_SHARES_RESERVES, ITEM_DEV_SHARE_RESERVES_DEFAULT } from '../../arena-protocol/src/reserves.js';
 import { gameIdOf } from '../../arena-protocol/src/manifest.js';
@@ -271,6 +271,20 @@ export const OWNED_ITEMS_BYTES_MAX = 4 * 1024 * 1024;
 // list is now grouped into seats (seat-identity.js seatsOf: each source once, one host one seat unless each of its URLs proves a distinct key of
 // the checked census - `keys`, default newestCheckedCensus; `verify` BIP-340), and a seat's answers are one answer, none when they disagree
 const ownedRecordKey = (it) => JSON.stringify([it.id, String(it.itemId), String(it.gameName)]);
+// A SERVED PURCHASE IS THE PLAYER'S OWN (kanban #4178, audit #1489 q90 collusion-client-1; the second half of #1558's fix idea): two colluding seats,
+// each its own host, served one made-up record and `need` kept it - the entry then named a purchase every honest seat refuses, after the stake was
+// locked. A record counts only when the purchase bytes it carries decode, hash to its id, name this player, its game and item, and (with the page's
+// `verify`, BIP-340) carry the player's items-key signature over that id - only the player can make one, so no number of seats can invent it.
+const servedPurchaseHolds = (it, player, verify) => {
+  try {
+    if (!/^[0-9a-f]+$/i.test(String(it.purchase)) || !/^[0-9a-f]{128}$/i.test(String(it.signature))) return false;
+    const p = decodePurchase(fromHex(String(it.purchase).toLowerCase()));
+    const id = purchaseId(p);
+    if (toHex(id) !== String(it.id).toLowerCase() || toHex(p.playerPubkey) !== toHex(player)) return false;
+    if (p.gameName !== it.gameName || p.itemId !== String(it.itemId)) return false;
+    return typeof verify === 'function' ? !!verify(fromHex(String(it.signature).toLowerCase()), id, player) : true;
+  } catch { return false; }
+};
 export async function ownedItems({ seats, player, gameName = null, fetch, keys = null, verify = null }) {
   const groups = await seatsOf(seats || [], { keys: keys || censusKeyList(), verify, fetcher: fetch, ms: 15000 });
   const urls = groups.flatMap((g) => g.urls.map((u) => ({ g, u })));
@@ -295,6 +309,7 @@ export async function ownedItems({ seats, player, gameName = null, fetch, keys =
     for (const it of items) {
       if (!it || typeof it.id !== 'string' || seen.has(it.id)) continue;
       if (gameName && it.gameName !== gameName) continue;     // kanban #2421: only the game asked
+      if (!servedPurchaseHolds(it, player, verify)) continue;   // kanban #4178
       seen.add(it.id);
       const k = ownedRecordKey(it);
       const e = byRecord.get(k);
