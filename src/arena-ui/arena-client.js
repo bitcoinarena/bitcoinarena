@@ -22816,6 +22816,12 @@ async function invoiceThroughGateways(client, amountMsat, order = [], { timeoutM
     const t0 = nowMs();
     try {
       const got = JSON.parse(await withinMs(client.receive(String(amountMsat), gateway), timeoutMs, `gateway ${gateway || '(the federation\'s pick)'}`));
+      // AN INVOICE OF THE FEDERATION'S NETWORK (kanban #4286, audit q92-outsider-client-1): a listed gateway answered the receive with a MAINNET
+      // (lnbc) invoice over the contract's hash and amount, and it was shown and handed to the player's NWC / WebLN wallet as the testnet
+      // deposit - a mainnet wallet paid real sats the gateway settled with test e-cash. The networks the arena runs on are test networks
+      // (constants.js networkOf: regtest, testnet4), so an invoice that reads as mainnet is refused and the next gateway asked
+      let net = null; try { net = decodeBolt11(String(got && got.invoice)).network; } catch { net = null; }
+      if (net === 'bitcoin') throw new Error('it made a mainnet invoice for a test-network deposit');
       return { ...got, gateway, tried };
     } catch (e) { tried.push({ gateway, why: String((e && e.message) || e), ms: nowMs() - t0 }); }
   }
