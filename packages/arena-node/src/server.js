@@ -15643,6 +15643,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (certifiedSet === null) return text(res, 409, lockSets.voidNow(entry.roundId)
           ? 'that round has no certified lock set and its window has closed: it is VOID, every stake comes back (kanban #2561)'
           : 'that round\'s lock set is not certified yet: no reveal is taken before it (kanban #2561) - ask again shortly');
+        // VERSION 40 (kanban #4224, ruling #4429 1): no reveal taken before the set is final here - a contest is raised only before anybody can know a move
+        if (certifiedSet && !lockSets.setFinal(entry.roundId)) return text(res, 409, lockSets.conflicted(entry.roundId)
+          ? 'that round\'s lock set is contested: it is VOID, no move is taken (kanban #2587)'
+          : 'not yet: the table\'s set is not final (kanban #4224) - ask again shortly');
         if (certifiedSet && !certifiedSet.entries.includes(toHex(eid))) return text(res, 409, 'that entry is not in the round\'s certified lock set: it is not played, its stake comes back (kanban #2561)');
         // FROM 33 THE SEATS ARE THE GAME'S `players` LOWEST IDS OF THE CERTIFIED SET (kanban #3257): a certified entry outside them is not played
         const certifiedSeated = certifiedSet ? certifiedSeats(certifiedSet.entries, c, found.plugin.manifest.players) : null;
@@ -15928,7 +15932,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const lid = new Uint8Array(id);
           let work = false; try { work = round.handoutCount(lid) > 0 || round.entriesOf(lid).length > 0; } catch { work = true; }
           const cert = lockSets.certified(lid) || ((work || lockSets.heardEntries(lid)) ? await lockSets.step(lid) : null);
-          if (!cert) {
+          // VERSION 40: NOT BEFORE THE SET IS FINAL (kanban #4224, ruling #4429): no move served while a second certificate could still contest the set
+          if (!cert || !lockSets.setFinal(lid)) {
             res.writeHead(200, { 'content-type': 'application/json', ...CORS });
             return res.end(JSON.stringify({ round: toHex(id), reveals: [], lockSet: lockSets.voidNow(new Uint8Array(id)) ? 'void' : 'pending' }));
           }
