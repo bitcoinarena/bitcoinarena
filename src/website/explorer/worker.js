@@ -273,8 +273,8 @@ async function readPayments(env, since, limit, walk = null) {
   const orderAt = new Map();
   for (let i = 0; i < ids.length; i += 90) {
     const part = ids.slice(i, i + 90);
-    const r = await env.DB.prepare(`SELECT id, hash, kind, CASE WHEN kind IS NULL OR kind = 'order' THEN json ELSE NULL END AS oj FROM txs WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all();
-    for (const x of r.results || []) { hashes.set(x.id, x); if ((x.kind || 'order') === 'order') orderAt.set(x.id, supportOf(x.oj)); }
+    const r = await env.DB.prepare(`SELECT id, hash, kind, json FROM txs WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all();
+    for (const x of r.results || []) { hashes.set(x.id, { id: x.id, hash: x.hash, kind: x.kind, support: supportOf(x.json) }); if ((x.kind || 'order') === 'order') orderAt.set(x.id, supportOf(x.json)); }
   }
   // the federation txids the rows name that are an order's id in D1 (kanban #2201): no honest gift's txid is an order's entry id, so one
   // of the two is made up - the one fewer seats back (kanban #2440: two seats' made-up order at a real gift's txid hid the gift for good)
@@ -298,6 +298,9 @@ async function readPayments(env, since, limit, walk = null) {
     // an order D1 holds at its id is never turned into a payment (#1696, #1761, #1599) unless more seats back this payment - then the
     // payment takes its id back (kanban #2440)
     if (orderAt.has(id) && support(tx) <= orderAt.get(id)) continue;
+    // kanban #4282 (audit q92-collusion-faucet-2): a kept payment never changes, and a stored one fewer seats back now than when it was
+    // stored is not replaced - the honest seats list only what they kept in the window, two seats' copy rewrote an old gift's donor and amount
+    if (had && !orderAt.has(id) && support(tx) < had.support) continue;
     const w = await keep(env, tx, had ? had.hash : undefined, orderAt.has(id));
     if (w) writes.push(w);
   }
@@ -857,8 +860,8 @@ async function readWindow(env, since, limit, before) {
   const hashes = new Map();
   for (let i = 0; i < ids.length; i += 90) {
     const part = ids.slice(i, i + 90);
-    const r = await env.DB.prepare(`SELECT id, hash, kind FROM txs WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all();
-    for (const x of r.results || []) hashes.set(x.id, x);
+    const r = await env.DB.prepare(`SELECT id, hash, kind, json FROM txs WHERE id IN (${part.map(() => '?').join(',')})`).bind(...part).all();
+    for (const x of r.results || []) hashes.set(x.id, { id: x.id, hash: x.hash, kind: x.kind, support: supportOf(x.json) });
   }
   // the payment rows D1 holds at these ids, or whose federation txid is one of them: how many seats back each (kanban #2440)
   const payBack = new Map();
@@ -878,6 +881,11 @@ async function readWindow(env, since, limit, before) {
     // a payment at its id or with it as federation txid that as many seats back or more: this order is made up, not stored (kanban #2440)
     if (payBack.has(id) && support(tx) <= payBack.get(id)) continue;
     const had = hashes.get(id);   // a row { id, hash, kind } since kanban #1696: keep() compares the hash alone
+    // A STORED ROW FEWER SEATS BACK NOW IS KEPT (kanban #4282, audit q92-collusion-faucet-1): a seat lists only what it stored since `since`, so
+    // past the read-back window every honest seat answered without an order and counted as "does not hold it" - two colluding seats' copy of
+    // an old order (another player key, won, a made-up settlement, another day) was the only one merged and replaced the row D1 held for good.
+    // A copy fewer seats know than the stored row's replaces it no more (recheckPending's own read of every seat still updates a pending one)
+    if (had && support(tx) < had.support) continue;
     const w = await keep(env, tx, had ? had.hash : undefined);
     if (w) writes.push(w);
   }
