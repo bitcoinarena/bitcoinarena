@@ -72,6 +72,13 @@ fn donation_image(d: &serde_json::Value) -> Result<PaymentImage, JsError> {
 
 fn js(e: impl std::fmt::Display) -> JsError { JsError::new(&e.to_string()) }
 
+/// A TAGGED PAYMENT'S OPERATION ID (kanban #4110): SHA-256 of "blwp-pay-submit:" and the tag - the same tag names the same operation in
+/// every session of this wallet, so `paySubmittedFor` finds what `paySubmit` kept without a scan of the log.
+fn pay_operation_of(tag: &str) -> OperationId {
+    let h = <sha256::Hash as fedimint_core::bitcoin::hashes::Hash>::hash(format!("blwp-pay-submit:{tag}").as_bytes());
+    OperationId(<sha256::Hash as fedimint_core::bitcoin::hashes::Hash>::to_byte_array(h))
+}
+
 /// A deposit invoice's life in seconds: short, so a stalled payment returns to its payer within minutes.
 const DEPOSIT_INVOICE_SECS: u32 = 600;
 
@@ -1322,8 +1329,12 @@ impl LockClient {
     /// hex}]`, in the order given) one contract its payee alone can Refund, built exactly as `lockSubmit` builds a donation's. No
     /// stake, no fee lock, no block count (a payout's expiration is 0). Answered on submission in `lockSubmit`'s shape (every output
     /// of role "payout", block_count_at_lock and expiry_delta 0), so `lockAccepted` awaits and checks it unchanged.
+    /// TAGGED (kanban #4110, spec #4441 (d)): with a `tag` (the page's write-ahead key of the purchase or gift) the operation's id is
+    /// taken from the tag (`pay_operation_of`) and the answer is kept as the operation's meta in the same database write that keeps the
+    /// transaction for submission - so `paySubmittedFor(tag)` can say later whether this payment was handed on, even when the page closed
+    /// before this call answered. A tag already used is refused (its operation exists): nothing is paid twice under one tag.
     #[wasm_bindgen(js_name = paySubmit)]
-    pub async fn pay_submit(&self, payouts: String) -> Result<String, JsError> {
+    pub async fn pay_submit(&self, payouts: String, tag: Option<String>) -> Result<String, JsError> {
         let given: Vec<serde_json::Value> = serde_json::from_str(&payouts).map_err(js)?;
         if given.is_empty() {
             return Err(js("a payment names at least one payout"));
@@ -1352,13 +1363,10 @@ impl LockClient {
             })
             .collect::<Vec<_>>();
         let bundle = ClientOutputBundle::new_no_sm(outputs).into_dyn(self.lnv2);
-        let operation = OperationId::new_random();
-        let change = self
-            .client
-            .finalize_and_submit_transaction(operation, "blwp-lock-client", |_| (), TransactionBuilder::new().with_outputs(bundle))
-            .await
-            .map_err(js)?;
-        let txid = change.txid();
+        let operation = match tag.as_deref() {
+            Some(t) if !t.is_empty() => pay_operation_of(t),
+            _ => OperationId::new_random(),
+        };
         let built: Vec<serde_json::Value> = contracts
             .iter()
             .enumerate()
@@ -1369,11 +1377,54 @@ impl LockClient {
                 })
             })
             .collect();
-        Ok(serde_json::json!({
-            "operation": operation.fmt_full().to_string(), "txid": txid.to_string(), "block_count_at_lock": 0,
-            "expiry_delta": 0, "with_fee": false, "outputs": built,
-        })
-        .to_string())
+        let answer = move |txid: TransactionId| {
+            serde_json::json!({
+                "operation": operation.fmt_full().to_string(), "txid": txid.to_string(), "block_count_at_lock": 0,
+                "expiry_delta": 0, "with_fee": false, "outputs": built.clone(),
+            })
+        };
+        let tagged = tag.filter(|t| !t.is_empty());
+        let meta_of = {
+            let answer = answer.clone();
+            move |range: fedimint_core::OutPointRange| serde_json::json!({ "blwp_pay_tag": tagged.clone(), "submitted": answer(range.txid()) })
+        };
+        let change = self
+            .client
+            .finalize_and_submit_transaction(operation, "blwp-lock-client", meta_of, TransactionBuilder::new().with_outputs(bundle))
+            .await
+            .map_err(js)?;
+        Ok(answer(change.txid()).to_string())
+    }
+
+    /// WAS A TAGGED PAYMENT HANDED ON (kanban #4110, spec #4441 (d)): the operation `paySubmit(payouts, tag)` made under `tag`, read from
+    /// this wallet's operation log. Answers {"state": "submitted", "submitted": <paySubmit's answer>, "outcome": "accepted" |
+    /// "rejected: why" | "undecided"} when it is there (kept in the same write as the transaction, which the client hands to the guardians
+    /// and hands again after a restart), {"state": "not submitted"} when it is not (nothing under that tag was ever written, so nothing was
+    /// handed on). Any failure is an error: the page reads that as "the wallet cannot say". Spends nothing.
+    #[wasm_bindgen(js_name = paySubmittedFor)]
+    pub async fn pay_submitted_for(&self, tag: String) -> Result<String, JsError> {
+        if tag.is_empty() {
+            return Err(js("no tag to look up"));
+        }
+        let op = pay_operation_of(&tag);
+        let Some(entry) = self.client.operation_log().get_operation(op).await else {
+            return Ok(serde_json::json!({ "state": "not submitted" }).to_string());
+        };
+        let meta: serde_json::Value = entry.try_meta().map_err(js)?;
+        if meta.get("blwp_pay_tag").and_then(|v| v.as_str()) != Some(tag.as_str()) {
+            return Err(js("the operation under that tag names another tag"));
+        }
+        let submitted = meta.get("submitted").cloned().ok_or_else(|| js("the operation keeps no submission"))?;
+        let txid = TransactionId::from_str(submitted.get("txid").and_then(|v| v.as_str()).ok_or_else(|| js("no txid"))?).map_err(js)?;
+        let client = &self.client;
+        let wait = Box::pin(async { client.transaction_updates(op).await.await_tx_accepted(txid).await });
+        let tick = Box::pin(fedimint_core::runtime::sleep(fedimint_core::runtime::Duration::from_secs(5)));
+        let outcome = match futures::future::select(wait, tick).await {
+            futures::future::Either::Left((Ok(()), _)) => "accepted".to_owned(),
+            futures::future::Either::Left((Err(e), _)) => format!("rejected: {e}"),
+            futures::future::Either::Right(_) => "undecided".to_owned(),
+        };
+        Ok(serde_json::json!({ "state": "submitted", "submitted": submitted, "outcome": outcome }).to_string())
     }
 
     /// AND ITS ACCEPTANCE: the submitted lock (`submitted`, `lockSubmit`'s answer) awaited until the guardians accept it, then

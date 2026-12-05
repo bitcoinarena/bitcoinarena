@@ -61,7 +61,7 @@ test('every buy screen prices at the share: the shop sheet, its paying line, the
   // the shop sheet's rows are React's (kanban #564, ShopItems: its price line and Buy button show price(priceSat), arena-web shop.test.mjs);
   // the page hands it the share's price - and keeps its paying line, the wallet check and Unity's two
   assert.match(shipped, /price: \(priceSat\) => window\.ARENA_ITEM_PRICE\(priceSat\),/);
-  assert.equal((shipped.match(/String\(window\.ARENA_ITEM_PRICE\(it\.priceSat\)\)/g) || []).length, 3);
+  assert.equal((shipped.match(/String\(window\.ARENA_ITEM_PRICE\(it\.priceSat\)\)/g) || []).length, 4);   // kanban #4110: the pay-again press says its price too
   assert.match(shipped, /const need = window\.ARENA_ITEM_PRICE\(it\.priceSat\) \* 1000n;/);
   assert.match(shipped, /priceSat: Number\(window\.ARENA_ITEM_PRICE\(it\.priceSat\)\), listSat: Number\(it\.priceSat\)/);
   assert.match(shipped, /ARENACLIENT\.buyItem\(\{ manifest: shop\.game\.manifest, itemId: it\.id, networkSet: ds\.target\.network, gameSet: ds\.target\.game, wallet, federationId, devsPct,/);
