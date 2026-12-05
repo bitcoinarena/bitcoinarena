@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3248: paid attempts, 5 a round, the 10-minute window, the last 5 minutes, the pot.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { world, openRound, paidAttempt, keypair, logOf, at, MIN } from './server-helpers.mjs';
 
 test('#3248 a 6th attempt is refused; an unpaid run of the 5 holds its place until its deadline', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' });
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } });
   const r = await openRound(w);
   const p = keypair();
   for (let i = 0; i < 4; i++) { const a = await paidAttempt(w, p.pk, r.id); assert.equal(a.state, 'started'); }
@@ -22,7 +23,7 @@ test('#3248 a 6th attempt is refused; an unpaid run of the 5 holds its place unt
 });
 
 test('#3248 an underpaid entry never pays the run; an unknown token is refused', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' });
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } });
   const r = await openRound(w);
   const p = keypair();
   const s = await w.opr.startAttempt(p.pk, { round: r.id });
@@ -41,7 +42,7 @@ test('#3248 an underpaid entry never pays the run; an unknown token is refused',
 });
 
 test('#3248 the pot is 100 x the started attempts (a started one counts even unsubmitted)', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' });
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } });
   const r = await openRound(w);
   const ps = [keypair(), keypair(), keypair()];
   let started = 0;
@@ -55,7 +56,7 @@ test('#3248 the pot is 100 x the started attempts (a started one counts even uns
 });
 
 test('#3248 submit within 10 minutes; later the attempt is closed with 0', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z' });
+  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } });
   const r = await openRound(w);
   const p = keypair();
   const a = await paidAttempt(w, p.pk, r.id);
@@ -67,7 +68,7 @@ test('#3248 submit within 10 minutes; later the attempt is closed with 0', async
 });
 
 test('#3248 no new attempt in the last 5 minutes; an invoice never outlives the round', async () => {
-  const w = world({ start: '2026-11-23T00:00:10Z' });
+  const w = world({ start: '2026-11-23T00:00:10Z', cfg: { openAttemptsPerKey: 99 } });
   const r = await openRound(w);
   w.clock.set(at('2026-11-23T23:50:00Z'));
   const p = keypair();
@@ -83,7 +84,7 @@ test('#3248 no new attempt in the last 5 minutes; an invoice never outlives the 
 });
 
 test('#3248 the round closes on time: the board freezes, unsubmitted runs time out', async () => {
-  const w = world({ start: '2026-11-23T10:00:00Z' });
+  const w = world({ start: '2026-11-23T10:00:00Z', cfg: { openAttemptsPerKey: 99 } });
   const r = await openRound(w);
   const p = keypair(), q = keypair();
   const a = await paidAttempt(w, p.pk, r.id); w.clock.add(30000);

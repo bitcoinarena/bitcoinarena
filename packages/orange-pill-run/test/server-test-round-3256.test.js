@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3256: a test round may allow more attempts (maxAttempts 1..99, default 5); the daily rounds stay at 5.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -8,7 +9,7 @@ import { world, openRound, paidAttempt, keypair, at } from './server-helpers.mjs
 import { introModel } from '../client/src/screens.js';
 
 test('#3256 a test round with maxAttempts 10 allows the 6th..10th attempt and refuses the 11th', async () => {
-  const w = world({ start: '2026-11-22T10:00:00Z' });
+  const w = world({ start: '2026-11-22T10:00:00Z', cfg: { openAttemptsPerKey: 99 } });
   const made = w.opr.testRound({ startMs: at('2026-11-22T10:00:00Z'), minutes: 60, chartDay: '2026-11-21', by: 'owner', maxAttempts: 10 });
   assert.equal(made.ok, true, made.why);
   assert.equal(made.round.maxAttempts, 10);
@@ -26,7 +27,7 @@ test('#3256 a test round with maxAttempts 10 allows the 6th..10th attempt and re
 });
 
 test('#3256 maxAttempts: default 5, only whole numbers 1..99; the daily round stays at 5', async () => {
-  const w = world({ start: '2026-11-22T10:00:00Z' });
+  const w = world({ start: '2026-11-22T10:00:00Z', cfg: { openAttemptsPerKey: 99 } });
   for (const bad of [0, 100, 2.5, '7x', -1]) {
     const x = w.opr.testRound({ startMs: at('2026-11-22T10:00:00Z'), minutes: 30, chartDay: '2026-11-21', maxAttempts: bad });
     assert.equal(x.ok, false); assert.equal(x.why, 'maxAttempts is a whole number from 1 to 99');
@@ -44,7 +45,7 @@ test('#3256 maxAttempts: default 5, only whole numbers 1..99; the daily round st
 });
 
 test('#3256 a test round with maxAttempts 99 is made and plays 99 attempts, 100 is refused at creation; the intro says "n of 99"', async () => {
-  const w = world({ start: '2026-11-22T10:00:00Z' });
+  const w = world({ start: '2026-11-22T10:00:00Z', cfg: { openAttemptsPerKey: 99 } });
   const no = w.opr.testRound({ startMs: at('2026-11-22T10:00:00Z'), minutes: 60, chartDay: '2026-11-21', maxAttempts: 100 });
   assert.equal(no.ok, false); assert.equal(no.why, 'maxAttempts is a whole number from 1 to 99');
   // over the admin door too
