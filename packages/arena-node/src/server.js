@@ -1743,8 +1743,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const named = decodeManifest(fromHex(String(pkg.manifest))).gameName;
     // and each core's configs the manifest's (kanban #1814), so the package.json kept on disk loads the same at the next start
     const signedCores = decodeManifest(fromHex(String(pkg.manifest))).cores;
-    pkg = { ...pkg, name: named, title: replaces !== null ? (hosted.get(replaces).title || named) : named,
-      cores: pkg.cores.map((c) => { const m = signedCores.find((s) => toHex(s.hash) === c.hash); return { ...c, configs: m ? m.configs.map(toHex) : [] }; }) };
+    // ONLY THE CHECKED FIELDS ARE KEPT (kanban #4127, #1489 r50-hosting-3): a relaying seat's extra fields (a 6 MiB `note` nobody signs or
+    // reads) were spread into package.json for good and parsed again at every start. The package is rebuilt from what checkPackage read.
+    pkg = { format: pkg.format, manifest: pkg.manifest, ancestors: pkg.ancestors, name: named, title: replaces !== null ? (hosted.get(replaces).title || named) : named,
+      donationSet: (pkg.donationSet || []).map((r) => ({ recipientPk: r.recipientPk, shareBps: r.shareBps, label: String(r.label || '') })),
+      cores: pkg.cores.map((c) => { const m = signedCores.find((s) => toHex(s.hash) === c.hash);
+        return { hash: c.hash, name: String(c.name || '').slice(0, 64), configs: m ? m.configs.map(toHex) : [],
+          ...(Array.isArray(c.files) ? { entry: c.entry, files: c.files.map((f) => ({ path: f.path, body: f.body })) } : { source: c.source }) }; }),
+      clients: (pkg.clients || []).map((k) => ({ hash: k.hash, body: k.body })),
+      ...(pkg.info ? { info: pkg.info } : {}) };
     // A PACKAGE THE DISK CANNOT HOLD IS REFUSED, NEVER THROWN OUT OF AN autoUpdate SWEEP (kanban #3127, #1489 r1120-refute-5-s3): its
     // half-written directory moved aside (never deleted) like one that does not load; `checked` + `loads: false`, a verdict the sweep keeps
     let at;
