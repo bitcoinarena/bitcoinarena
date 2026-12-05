@@ -16,6 +16,7 @@
 import { gameInfoDigest } from '../../arena-protocol/src/game-info.js';
 import { decodeManifest, gameIdOf, isAttested, developerSignedAsync, continuesFamilyAsync } from '../../arena-protocol/src/manifest.js';
 import { holdManifest, listingOf } from '../../arena-protocol/src/game-registry.js';
+import { KNOWN_GAME_ICONS } from './known-icons.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { answerJsonUpTo } from './reread.js';
 // ONE SEAT'S GAME LIST IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip answer of ~100 KB on the wire inflated to ~100 MB
@@ -158,7 +159,10 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
     const title = agreed(named, (n) => n.title);
     if (title !== null) got.title = title;
     const icon = agreed(named, (n) => n.icon);
-    if (icon !== null) { const from = named.find((n) => n.icon === icon).node; got.icon = `${from}/${icon.replace(/^\/+/, '')}`; }
+    // A LISTED GAME THE PAGE HAS AN ICON FOR SHOWS THE PAGE'S OWN (kanban #4156): its bytes came from the first seat in the lobby's order that
+    // named the agreed path, so that one seat chose the image; a listed game the page has no copy of keeps the #2033 rule
+    if (got.known && Object.prototype.hasOwnProperty.call(KNOWN_GAME_ICONS, got.name)) got.icon = KNOWN_GAME_ICONS[got.name];
+    else if (icon !== null) { const from = named.find((n) => n.icon === icon).node; got.icon = `${from}/${icon.replace(/^\/+/, '')}`; }
   }
   // A GAME'S FAMILY (kanban #3989, ruling 12109): the developer of its lineage's first version, followed through verified handovers - a
   // version signed by a new developer (the release key set) stays on its parent's tile only when the parent's developer handed it over
