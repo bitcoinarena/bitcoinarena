@@ -519,6 +519,11 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   const authorOldest = db.prepare(`SELECT id FROM events WHERE pubkey = ? ORDER BY
     (kind = 0 OR kind = 3 OR (kind >= 10000 AND kind < 20000) OR (kind >= 30000 AND kind < 40000 AND kind != 30762)) ASC,
     created_at ASC, id DESC LIMIT 1`);
+  // kanban #4248: the same order, with what the cheap refusal before a keep key's verify compares (keepRefusedUnchecked)
+  const authorOldestRow = db.prepare(`SELECT id, kind, created_at FROM events WHERE pubkey = ? ORDER BY
+    (kind = 0 OR kind = 3 OR (kind >= 10000 AND kind < 20000) OR (kind >= 30000 AND kind < 40000 AND kind != 30762)) ASC,
+    created_at ASC, id DESC LIMIT 1`);
+  const lastGroup = (kind) => (kind === 0 || kind === 3 || (kind >= 10000 && kind < 20000) || (kind >= 30000 && kind < 40000 && kind !== 30762) ? 1 : 0);
   const dropId = db.prepare('DELETE FROM events WHERE id = ?');
   const has = db.prepare('SELECT 1 AS x FROM events WHERE id = ?');
   const hasSigned = db.prepare('SELECT 1 AS x FROM events WHERE id = ? AND instr(json, ?) > 0');   // kanban #3359: kept with this very signature
@@ -973,6 +978,24 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
           // copying a seat's key or reconnecting draws nothing from what honest writers keep; that socket is dirty and reaches no reserve
           // again (the shared bucket only, closed after lim.badSigsPerSocket). The checks junk makes on a reserve are at most one per
           // connection the relay accepts; the shared bucket still bounds everything a dirty socket sends.
+          // A SEAT'S EVENT THE STORE WOULD REFUSE ANYWAY IS ANSWERED BEFORE ITS SIGNATURE (kanban #4248, audit #4138; #3592 did not hold): keep_sigs keeps
+          // only the newest KEEP_SIGS_KEPT pairs of all seats together, so on a relay that ran long enough a stranger re-sending a seat's archived
+          // results (rolled out by the author quota, their pairs trimmed) spent a keep-reserve token per copy - good signatures, never given back -
+          // and the seat's next round result was 'rate-limited'. A keep key's event that is older than a kept newer version of itself, or older than
+          // all its author holds at the quota, is answered as the store would answer it, with no verify and no token
+          if (!checked && keepSet.has(e.pubkey) && !isEphemeral(e.kind)) {
+            try {
+              const d = isParam(e.kind) ? dTag(e) : '';
+              const cur = isReplaceable(e.kind) || isParam(e.kind) ? newest.get(e.pubkey, e.kind, d) : null;
+              if (cur && (cur.created_at > e.created_at || (cur.created_at === e.created_at && cur.id < e.id)))
+                return send(['OK', e.id, true, 'duplicate: a newer one is kept']);
+              if (!cur && !has.get(e.id) && authorUse.get(e.pubkey).n >= lim.authorEvents) {
+                const o = authorOldestRow.get(e.pubkey), ge = lastGroup(e.kind), go = o ? lastGroup(o.kind) : 0;
+                if (o && (ge < go || (ge === go && (e.created_at < o.created_at || (e.created_at === o.created_at && e.id > o.id)))))
+                  return send(['OK', e.id, false, 'blocked: older than all this author already has, over the quota']);
+              }
+            } catch { /* checked as before */ }
+          }
           const shared = !checked && take(verifyBucket);
           const reserve = !checked && !shared && c.badSigs === 0 ? (keepSet.has(e.pubkey) ? keepBucketOf(e.pubkey) : seenAuthor.get(e.pubkey) ? standingBucket : cleanBucket) : null;
           if (!checked && !shared && !(reserve && take(reserve))) return send(['OK', e.id, false, 'rate-limited: the relay is checking too many signatures, try again shortly']);
