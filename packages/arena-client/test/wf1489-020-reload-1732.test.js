@@ -355,7 +355,8 @@ test('#030: five genuine receipts of another mark, served by one seat, do not VO
     try { await fresh.resumeAfterReload({ roundId: rid, entryId: eid, blockTicks: BLOCK_TICKS }); } catch (e) { refused = e.message; }
     globalThis.fetch = realFetch;
     console.log(`  #030 reload: live(foreign) ${fresh.live(foreign)}, head ${toHex(fresh.head).slice(0, 16)} (second ${toHex(second.id).slice(0, 16)})${refused ? `; refused: ${refused}` : ''}`);
-    assert.equal(fresh.live(foreign), true, 'the replayed receipts are genuine: the foreign id reads live');
+    // kanban #4264: a receipt over a mark this entry's home seat does not list is not even verified on the resume - the foreign id stays unwitnessed
+    assert.equal(fresh.live(foreign), false, 'a receipt of another entry\'s mark is skipped on the resume (kanban #4264)');
     assert.equal(refused, null, 'a foreign live id ended the run');
     assert.equal(fresh.nodeFault, null);
     assert.equal(toHex(fresh.head), toHex(second.id));
