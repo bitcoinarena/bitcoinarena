@@ -23,7 +23,7 @@ import { LATE_JOIN_LAST_ENTRY_MS, entryItemDigest } from '../../arena-protocol/s
 const STRICT = Object.freeze({ zip215: false });
 /** How long after a round's entry close an entry new to a seat is still taken (kanban #1216). */
 export const ENTRY_CLOSE_GRACE_MS = 15000n;
-import { LATE_JOIN_MS } from '../../arena-protocol/src/series.js';
+import { LATE_JOIN_MS, seriesPublicationSigned } from '../../arena-protocol/src/series.js';
 import { ticksForMs, msForTicks } from '../../arena-protocol/src/tick.js';
 // kanban #2826: how far (2 price sample periods of 5 s) a live mark may lag this seat's clock for its run and still be receipted
 export const MARK_LAG_TICKS = 600;
@@ -4836,6 +4836,30 @@ export class Round {
   seriesPublicationProof(seriesIdBytes) {
     const r = this.db.prepare('SELECT tx, parents FROM series_publication_proofs WHERE series_id = ?').get(Buffer.from(seriesIdBytes));
     return r ? { tx: r.tx, parents: JSON.parse(r.parents) } : null;
+  }
+
+  /**
+   * A VERSION-40 SERIES' SIGNED PUBLICATION PROOF (kanban #4284, ruling #4447): kept once a caller checked the creator's signature over
+   * (series id, txid); at most 16 per series (only its creator can sign one, each for a transaction carrying its payload).
+   */
+  putSeriesPublicationSig(seriesIdBytes, txidHex, sig) {
+    const sid = Buffer.from(seriesIdBytes);
+    if (this.db.prepare('SELECT COUNT(*) AS n FROM series_publication_sigs WHERE series_id = ?').get(sid).n >= 16) return false;
+    this.db.prepare('INSERT OR IGNORE INTO series_publication_sigs (series_id, txid, sig) VALUES (?, ?, ?)').run(sid, String(txidHex).toLowerCase(), Buffer.from(sig));
+    return true;
+  }
+  seriesPublicationSigOf(seriesIdBytes, txidHex) {
+    const r = this.db.prepare('SELECT sig FROM series_publication_sigs WHERE series_id = ? AND txid = ?').get(Buffer.from(seriesIdBytes), String(txidHex).toLowerCase());
+    return r ? new Uint8Array(r.sig) : null;
+  }
+  seriesPublicationSigs(seriesIdBytes) {
+    return this.db.prepare('SELECT txid, sig FROM series_publication_sigs WHERE series_id = ? ORDER BY txid').all(Buffer.from(seriesIdBytes)).map((r) => ({ txid: r.txid, sig: new Uint8Array(r.sig) }));
+  }
+  /** What findSeriesPublication's `signed` is for `contract` (series.js seriesPublicationSigned): null below 40 - the first carrier stands. */
+  seriesPublicationRule(contract) {
+    if (!seriesPublicationSigned(contract) || !(contract.seriesId instanceof Uint8Array)) return null;
+    const sid = contract.seriesId;
+    return (txidHex) => !!this.seriesPublicationSigOf(sid, txidHex);
   }
 
   seriesPublication(seriesIdBytes) {

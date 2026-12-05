@@ -37,7 +37,7 @@ import { guardianPayoutKeyOf } from '../../arena-protocol/src/guardian-payout.js
 import { timed } from './slow.js';
 import { committeeSeedFromBeacon, beaconFromChain, beaconIsTheChains } from '../../arena-protocol/src/beacon.js';
 import { findPublication, publicationIsBeforeBeacon, publicationLeadHolds, headerTimeMs } from '../../arena-protocol/src/publication.js';
-import { seriesPublicationPayload } from '../../arena-protocol/src/series.js';
+import { seriesPublicationPayload, seriesPublicationSigned, findSeriesPublication as findSeriesPublicationIn } from '../../arena-protocol/src/series.js';
 import { commitmentsOf } from '../../arena-protocol/src/tx.js';
 
 // A BLOCK'S COMMITMENTS, READ ONCE PER BLOCK (2026-10-15: "Do everything you can to lower the load"; profiled on a testnet4
@@ -59,10 +59,17 @@ function blockCommitments(block) {
   }
   return got;
 }
-export function findSeriesPublication(view, seriesIdBytes) {
+// `signed` (kanban #4284, ruling #4447): a version-40 series' rule (Round#seriesPublicationRule) - a block carrying the payload counts only
+// when one of its carriers is a transaction the creator signed; that block's transactions are then read, and { tx, height } answered
+export function findSeriesPublication(view, seriesIdBytes, { signed = null } = {}) {
   if (!view || !Array.isArray(view.blocks) || !Number.isInteger(view.firstHeight)) return null;
   const want = toHex(seriesPublicationPayload(seriesIdBytes));
-  for (let i = 0; i < view.blocks.length; i++) if (blockCommitments(view.blocks[i]).has(want)) return { height: view.firstHeight + i };
+  for (let i = 0; i < view.blocks.length; i++) {
+    if (!blockCommitments(view.blocks[i]).has(want)) continue;
+    if (typeof signed !== 'function') return { height: view.firstHeight + i };
+    const pub = findSeriesPublicationIn({ firstHeight: view.firstHeight + i, blocks: [view.blocks[i]] }, seriesIdBytes, { signed });
+    if (pub) return pub;
+  }
   return null;
 }
 import { isOldTestnet4Id, isOldTestnet4Series, OLD_TESTNET4_SERIES_CENSUS_FROM } from '../../arena-protocol/src/old-series.js';
@@ -455,6 +462,11 @@ export class Roster {
   static PER_ROUND_KEPT = 4096;
   // ...AND NEVER FEWER THAN THE STORE HOLDS OPEN (kanban #742: ~11,400 open rounds on a test host seat, two roles each, cycled through a
   // 4,096-entry cache - every pass drew every committee again): three answers a round (two roles and the attestors) for each open one
+  // a version-40 series' publication rule (kanban #4284): a store without signed proofs (a test's) is held to the signed rule all the same
+  #seriesRule(contract) {
+    if (typeof this.round.seriesPublicationRule === 'function') return this.round.seriesPublicationRule(contract);
+    return seriesPublicationSigned(contract) ? () => false : null;
+  }
   #perRoundKept() { return Math.max(Roster.PER_ROUND_KEPT, 3 * (Number(this.round.openCount) || 0) + 512); }
 
   /** A held round's contract, decoded once while it is open (Round.contractOf, kanban #742); null for none. Shared: never changed. */
@@ -600,7 +612,7 @@ export class Roster {
       if (BigInt(contract.stakeMsat) === 0n) {
         // nothing to find: the free round is checked against the chain as every round is above, its census and beacon
       } else if (contract.seriesId instanceof Uint8Array) {
-        const series = findSeriesPublication(view, contract.seriesId);
+        const series = findSeriesPublication(view, contract.seriesId, { signed: this.#seriesRule(contract) });
         if (!series) return { ok: false, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` };
         if (!(series.height < named.height))
           return { ok: false, why: `series ${toHex(contract.seriesId).slice(0, 16)} was published at ${series.height}, not below its beacon block ${named.height}` };
@@ -1064,7 +1076,7 @@ export class Roster {
     const named = beaconFromChain(contract, { headers: view.blocks.map((b) => b.header), firstHeight: view.firstHeight });
     if (!named.ok) answer = named;
     else if (series) {
-      const found = findSeriesPublication(view, contract.seriesId);
+      const found = findSeriesPublication(view, contract.seriesId, { signed: this.#seriesRule(contract) });
       answer = !found ? { ok: false, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` }
         : found.height < named.height ? { ok: true }
           : { ok: false, why: `series ${toHex(contract.seriesId).slice(0, 16)} was published at ${found.height}, not below its beacon block ${named.height}` };
