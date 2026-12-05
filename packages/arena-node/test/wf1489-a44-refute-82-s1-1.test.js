@@ -45,7 +45,8 @@ test("#1489 a44-refute-82-s1-1 an unlocked order sorted before a pool pick stops
     // entry_id and pullPickLocks returns (not continues) on the first unseen entry that is no plain pick - one such entry below the pick suffices
     const lateHex = toHex(late.eid);
     let below = false;
-    for (let n = 3; n < 12 && !below && process.env.NO_ORDER !== '1'; n++) {
+    // up to 45 tries (kanban #3919: 9 left a pick with a low entry id without an order below it - red in a full run)
+    for (let n = 3; n < 48 && !below && process.env.NO_ORDER !== '1'; n++) {
       const o = await lockAndPlay(w, player(n), { noMarks: true, pick: 1, order: { price: 55_000n }, only: [] });
       if (toHex(o.eid) < lateHex) below = true;
     }

@@ -79,8 +79,11 @@ test('wf1489-a44-refute-34-s2-1: an orphan in a pass cut short by an RPC error l
   assert.equal(xOf(p1).state, 'COUNTING', 'restored');
   // a seat restarted right now, on the same store and chain
   const t2 = mk(open()); await t2.pass();
-  const running = t.live(NET).configHash.slice(0, 8), restarted = t2.live(NET).configHash.slice(0, 8);
+  const liveOf = (x) => { const l = x.live(NET); return l ? l.configHash.slice(0, 8) : null; };
+  const running = liveOf(t), restarted = liveOf(t2);
   console.log('  AFTER THE RESTORE: running seat live', running, '| restarted seat live', restarted, '| record undecided', JSON.stringify(xOf(p1).undecided && Object.keys(xOf(p1).undecided)));
   assert.equal(running, restarted, 'one chain, one store: the running seat and a restarted seat name the same live config');
-  assert.equal(running, toHex(BALLOT_GENESIS.configHash).slice(0, 8), 'SM-B15: an orphan holds nothing, so a restored proposal holds nothing until it is decided again');
+  // SM-B15: an orphan holds nothing, so a restored proposal holds nothing until it is decided again - and since #4076/#4101 (7a87cea7b,
+  // d8c2f386d) a proposal undecided past its activation (X: 820, tip 822) leaves the config UNKNOWN there, not genesis: null at both seats
+  assert.equal(running, null, 'restored, undecided past its activation: the live config is unknown (#4076), never X held in force');
 });
