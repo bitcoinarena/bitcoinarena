@@ -205,7 +205,9 @@ function otherStakedUnderKey(round, entry, entryIdBytes, kind, { yieldNow = fals
   if (!lockOfs.length) return false;
   const me = Buffer.from(entryIdBytes), key = Buffer.from(entry.playerPubkey);
   // `except`: the holder claimTakesBack lets go at the write (kanban #3808) - not yet gone while the lock is verified, and not a second holder
-  const holders = round.entriesOf(entry.roundId).filter((x) => !Buffer.from(x.entryId).equals(me) && Buffer.from(x.entry.playerPubkey).equals(key)
+  // kanban #4310: only the entries of this player key are read (round.entriesOfKey), not every entry of the round per junk POST /lock
+  const ofKey = typeof round.entriesOfKey === 'function' ? round.entriesOfKey(entry.roundId, entry.playerPubkey) : round.entriesOf(entry.roundId);
+  const holders = ofKey.filter((x) => !Buffer.from(x.entryId).equals(me) && Buffer.from(x.entry.playerPubkey).equals(key)
     && !(except && Buffer.from(x.entryId).equals(Buffer.from(except)))
     && lockOfs.some((lockOf) => !!lockOf.call(round, x.entryId)));
   if (!holders.length) return false;
