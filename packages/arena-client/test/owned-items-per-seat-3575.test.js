@@ -8,13 +8,17 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { ownedItems } from '../src/item-buy.js';
 import { identityProofDigest, forgetProofs } from '../src/seat-identity.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { servedPurchase } from './served-purchase-fixture.js';
 
 const secrets = [0x41, 0x42].map((n) => new Uint8Array(32).fill(n));
 const census = secrets.map((s) => toHex(schnorr.getPublicKey(s)));
 const verify = (sig, msg, k) => schnorr.verify(sig, msg, k);
 const seats = ['https://seats.example/guardian-1', 'https://seats.example/guardian-2'];
-const REAL = { id: 'cd'.repeat(32), itemId: 'large-truck', gameName: 'nextblock' };
-const FAKE = { id: 'ab'.repeat(32), itemId: 'large-truck', gameName: 'nextblock' };
+// kanban #4178: served records carry the purchase the player's items key signed (FAKE: one the player signed too, kept by the liar's box only)
+const BUYER = new Uint8Array(32).fill(1);
+const PLAYER = schnorr.getPublicKey(BUYER);
+const REAL = servedPurchase(BUYER, { n: 0xcd });
+const FAKE = servedPurchase(BUYER, { n: 0xab });
 const fetch = async (url) => {
   if (url.includes('/identity?nonce=')) {
     const i = seats.findIndex((s) => url.startsWith(s + '/'));
@@ -29,11 +33,11 @@ const fetch = async (url) => {
 beforeEach(() => forgetProofs());
 
 test('two paths of one box do not make up a purchase the honest seats do not keep', async () => {
-  const owned = await ownedItems({ seats: ['https://liar.example/a', 'https://liar.example/b', 'https://a.example', 'https://b.example'], player: new Uint8Array(32).fill(1), gameName: 'nextblock', fetch, keys: census, verify });
+  const owned = await ownedItems({ seats: ['https://liar.example/a', 'https://liar.example/b', 'https://a.example', 'https://b.example'], player: PLAYER, gameName: 'nextblock', fetch, keys: census, verify });
   assert.deepEqual(owned, []);
 });
 
 test('two seats behind one host that prove census keys keep the real purchase', async () => {
-  const owned = await ownedItems({ seats: [...seats, 'https://a.example'], player: new Uint8Array(32).fill(1), gameName: 'nextblock', fetch, keys: census, verify });
+  const owned = await ownedItems({ seats: [...seats, 'https://a.example'], player: PLAYER, gameName: 'nextblock', fetch, keys: census, verify });
   assert.deepEqual(owned.map((x) => x.id), [REAL.id]);
 });
