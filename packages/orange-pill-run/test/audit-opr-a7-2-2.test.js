@@ -3,6 +3,7 @@
 // stranger who adds a junk parameter that changes with every request (/board?z=1, ?z=2, ... or /rounds?z=N, which rebuilds the boards of the
 // last 30 rounds) misses the kept answer every time: each unsigned GET rebuilds the whole board again on the one thread, as before #3354.
 // The safe behaviour: within one second and one store state, public reads of the same round are built once, whatever junk the query carries.
+// kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -13,7 +14,7 @@ import { stubSim, candles48, logOf } from './server-helpers.mjs';
 test('a junk query parameter per request does not make every unsigned public read rebuild the board', async () => {
   let t = Date.parse('2026-11-23T00:01:00Z');
   const opr = createOpr({ now: () => t, sim: stubSim, fetchCandles: async (d) => candles48(d), checkLevel: async () => ({ ok: true, seed: 7, tries: 1, hash: 'h' }),
-    log: () => {}, cfg: { entrySats: 0, ipAttemptsShare: 1e9 } });
+    log: () => {}, cfg: { openAttemptsPerKey: 99, entrySats: 0, ipAttemptsShare: 1e9 } });
   await opr.tick(); await opr.tick(); await opr.tick();
   const r = opr.currentRound();
   const linkX = opr.db.prepare('INSERT INTO x_links (pubkey, user_id, username, linked_ms, checked_ms, follows) VALUES (?, ?, ?, ?, ?, 1)');
