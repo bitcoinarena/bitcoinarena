@@ -22,6 +22,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { seriesRoundIdOf } from '../../arena-protocol/src/contracts.js';
+import { reseatDigest, reseatChecks, wordsSeatingProved, RESEATS_KEPT } from '../../arena-protocol/src/early-reseat.js';   // kanban #4455
 import { agreedChain, httpProvider, headerSources } from './headers.js';
 import { fetchRound } from './join.js';
 import { explorerAgrees } from './explorer-check.js';
@@ -114,6 +115,62 @@ const SEATING_ROLES_KEPT = ['game', 'settlement'];
 const keptChecked = new Map();    // round's census root -> the census this client checked (entries), for the series' other rounds
 
 const baseOf = (u) => String(u).replace(/\/+$/, '');
+
+/**
+ * AN EARLY RESEAT OF A TABLE (kanban #4455, spec ruling #4455 comment 13599 (7)): a table whose claim key could not form is seated anew by the
+ * seats - f+1 of its seated members signed STALLED, H and the excluded nodes follow from their words, the draw is on the census and the
+ * block at H. Every seat answers GET /reseat?table= with the reseats it holds, each signed by it. The page takes a reseat when its words are
+ * f+1 valid STALLED words of the seating it replaces (the certified seating this page checked, or one a certificate beside the words proves
+ * against this page's own draw), its H and exclusions are those words', and threshold members of its new settlement seating signed it; a
+ * later reseat of that seating likewise, link by link. The draw itself (a census at H) is the seats': a page holds none at H, and each
+ * signing member drew it from its own chain. null: no reseat stands - the page's own seating stays.
+ * `base` the certified settlement seating (keys), `drawn` this page's settlement draw (keys).
+ */
+const RESEAT_ANSWERS = new Map();   // table hex -> { at, answers }: the seats' GET /reseat answers, read again after RESEAT_KEEP_MS
+const RESEAT_KEEP_MS = 15000;
+export const forgetReseats = () => RESEAT_ANSWERS.clear();
+export async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetch, verify, base, drawn, now = Date.now() }) {
+  if (!Array.isArray(base) || !base.length || !Array.isArray(nodes) || !nodes.length) return null;
+  const kept = RESEAT_ANSWERS.get(anchorHex);
+  const answers = kept && now - kept.at < RESEAT_KEEP_MS && kept.nodes === nodes.join() ? kept.answers : await Promise.all(nodes.map(async (u) => {
+    try {
+      const r = await fetcher(`${baseOf(u)}/reseat?table=${anchorHex}`, { signal: AbortSignal.timeout(SEATING_ASK_MS) });
+      if (!r.ok) return null;
+      const j = JSON.parse(new TextDecoder().decode(await bytesUpTo(r, SEATING_ANSWER_MAX)));
+      return j && Array.isArray(j.reseats) && typeof j.node === 'string' ? j : null;
+    } catch { return null; }
+  }));
+  if (!kept || kept.answers !== answers) { RESEAT_ANSWERS.set(anchorHex, { at: now, nodes: nodes.join(), answers }); if (RESEAT_ANSWERS.size > 64) RESEAT_ANSWERS.delete(RESEAT_ANSWERS.keys().next().value); }
+  // each distinct reseat (by what its members sign) with every signature handed for it
+  const byDigest = new Map();
+  for (const a of answers) {
+    if (!a) continue;
+    for (const r of a.reseats.slice(0, RESEATS_KEPT)) {
+      let d; try { d = toHex(reseatDigest(r)); } catch { continue; }
+      if (!byDigest.has(d)) byDigest.set(d, { r, sigs: [] });
+      if (typeof r.sig === 'string') byDigest.get(d).sigs.push({ node: String(a.node).toLowerCase(), sig: r.sig });
+    }
+  }
+  if (!byDigest.size) return null;
+  const slots = slotsForRole(contract, 'settlement');
+  let cur = base.map((k) => toHex(k)).sort(), scope = 0, taken = null;
+  for (let link = 0; link < RESEATS_KEPT; link++) {
+    let next = null;
+    for (const { r, sigs } of byDigest.values()) {
+      if (r.scope !== scope) continue;
+      let seatingOf = cur;
+      // the first link: the seating the words name may be one a certificate beside them proves (a check-in this page did not take)
+      const wordsNodes = Array.isArray(r.words) && r.words[0] && Array.isArray(r.words[0].nodes) ? r.words[0].nodes : null;
+      if (scope === 0 && wordsNodes && wordsNodes.join() !== cur.join()
+        && wordsSeatingProved(r.words, { anchor: anchorHex, seriesId: contract.seriesId, roundIndex: contract.roundIndex, nodesHex: wordsNodes, drawn, slots, verify })) seatingOf = wordsNodes;
+      const v = reseatChecks(r, { anchor: anchorHex, scope, nodes: seatingOf, sigs, verify, slots });
+      if (v.ok && (!next || r.H < next.H)) next = r;
+    }
+    if (!next) break;
+    taken = next; cur = [...next.seated.settlement].sort(); scope = next.H;
+  }
+  return taken;
+}
 // ONE SOURCE PER SEAT, as join.js counts its chain sources (sourceKey): the origin and the first path segment - testnet4's
 // seats share one public host and are told apart by their path
 const originOf = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return String(u); } };
@@ -560,6 +617,19 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     let s = await askSeating(role);
     if (!s.found && !s.answered) s = await askSeating(role);
     keepSeating(role, s);
+  }
+  // AN EARLY RESEAT OF THE TABLE (kanban #4455): its seated members are the committee - a seat still on the replaced seating (an outside
+  // node on older code) is outvoted as any unsigned answer against a checked seating (#2643)
+  if (anchor && roles.includes('settlement') && got.seating.settlement && Array.isArray(got.seating.settlement.seated)) {
+    let re = null;
+    try { re = await earlyReseatOf({ anchorHex: seatHex, contract, nodes, fetcher, verify: curve.verify, base: got.seating.settlement.seated, drawn: got.drawn.settlement || [] }); } catch { re = null; }
+    if (re) {
+      for (const role of roles) {
+        got.committees[role] = re.seated[role === 'game' ? 'game' : 'settlement'].map((k) => fromHex(k));
+        got.seating[role] = { seated: got.committees[role], from: 'early reseat', index: Number.MAX_SAFE_INTEGER, refused: [], reseatH: re.H };
+      }
+      got.earlyReseat = { H: re.H, excluded: re.excluded, keyEpoch: re.keyEpoch };
+    }
   }
   // EVERY SEAT'S ANSWER FOR EVERY ROLE, against this client's own (the settlement role alone was compared). A seat agrees
   // when every role it answered is the client's; null when it answered none (a seat that does not hold the round: not a lie)
