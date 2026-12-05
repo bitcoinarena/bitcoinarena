@@ -26,7 +26,9 @@ import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
+import { ENTRY_PROOF_HEADER, entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
 import { lockEntry } from './entry-locks.mjs';
+import { holdMarkets, orderSplit } from './market-order.mjs';
 import { saveLock, lookOwed, collectOwed } from '../../arena-client/src/page-lock.js';
 
 const rand = (n) => new Uint8Array(randomBytes(n));
@@ -102,9 +104,12 @@ export async function placeOrder({ nodes, wallet, roundHex, outcome, price, stak
   if (!att) { att = await attestedClaimKey({ round: { ...c, id: rid }, signerNodes: signers, nodes, curve: pageCurve }); if (att.ok) kept.set(`${roundHex}:claim`, att); }
   if (!att.ok) throw new Error(`claim key: ${att.why}`);
   const r = { ...c, orderStakeMsat: stakeMsat };
-  const feeBps = feeBpsForRound(r);
-  const feeMsat = entryFeeMsat(stakeMsat, feeBps);
-  const split = { feeMsat, donationMsat: 0n, netMsat: netStakeMsat({ stakeMsat, feeMsat, donationMsat: 0n }), shares: [], reserveKey: null };
+  // THE MARKET'S OWN FEE, FROM ITS SIGNED MANIFEST (kanban #3898, #4414): on 2.0 no table of the games is compiled in - without the manifest the
+  // seats serve held here, feeBpsForRound took a market round for a game round and charged 10 %, and every seat refused the order
+  // ("that entry was charged 10000 where 1% of 100000 is 1000", measured on dn4414). market-order.mjs orderSplit, as market-bot.mjs pays.
+  if (!kept.get('markets held')) { await holdMarkets({ nodes }); kept.set('markets held', true); }
+  const split = orderSplit(c, stakeMsat);
+  const feeBps = split.feeBps;
   const rule = JSON.parse(await wallet.lc.feeRule());
   const gate = feeLockPays({ contract: c, fees: { ppm: BigInt(rule.fee_ppm), baseMsat: BigInt(rule.fee_base_msat) }, feeBps });
   const have = await wallet.balanceMsat();
@@ -124,6 +129,9 @@ export async function placeOrder({ nodes, wallet, roundHex, outcome, price, stak
     stakePoint: dealt.handout.commitments[0], ...locks.entryFields, claimKeyAttestationRef: att.ref,
     pick: Number(outcome), limitPrice: Number(price), orderExpiryMs: BigInt(expiryMs || 0), bot: !!bot };
   const eid = entryId(entry);
+  // ITS ENTRY PROOF (kanban #3824, #4414): the session key's signature over the entry id, beside the entry at every seat - a 2.0 seat refuses an
+  // entry of a round of protocol 40 or later without it (as market-order.mjs sends it)
+  const proofHeader = { [ENTRY_PROOF_HEADER]: toHex(ed25519.sign(entryProofDigest(eid), session)) };
   // EVERY SEAT AT ONCE, the order standing once `needed` hold its lock (market-bot.mjs, kanban #605)
   const accepted = (locks.accepted || Promise.resolve());
   const limit = () => AbortSignal.timeout(seatLimitMs);
@@ -133,7 +141,7 @@ export async function placeOrder({ nodes, wallet, roundHex, outcome, price, stak
   const all = Promise.all(nodes.map(async (n) => {
     try {
       await fetch(`${n}/handout`, { method: 'POST', body: encodeHandout(dealt.handout), signal: limit() });
-      const en = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), signal: limit() });
+      const en = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), headers: proofHeader, signal: limit() });
       if (en.status < 200 || en.status >= 300) { said.push({ seat: n, entry: en.status, why: (await en.text()).trim().slice(0, 200) }); return; }
       await accepted;
       if (locks.fee) await fetch(`${n}/fee-lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(locks.fee.fields)), signal: limit() });
