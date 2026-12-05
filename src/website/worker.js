@@ -145,6 +145,20 @@ async function nightCount() {
     return new Response(JSON.stringify({ ok: true, at: Date.now(), joined: mid('joined'), playing: mid('playing'), rounds: mid('rounds') }), { headers });
   } catch { return new Response('{"ok":false,"why":"no seat answered"}', { status: 503, headers }); }
 }
+// ONE READ OF THE SEATS PER NIGHT_KEPT_MS PER ISOLATE (kanban #4175, audit #4138 q90-outsider-faucet-2): every GET /api/night asked all three
+// season seats (a Worker's own cache-control header caches nothing), so a stranger's loop was tripled onto them without bound. The answer is
+// kept NIGHT_KEPT_MS (a failure NIGHT_FAILED_MS) and one read under way is shared by every caller meanwhile
+const NIGHT_KEPT_MS = 30000, NIGHT_FAILED_MS = 10000;
+let nightKept = null, nightRead = null;
+async function nightCountKept() {
+  const now = Date.now();
+  if (!(nightKept && now - nightKept.at < (nightKept.status === 200 ? NIGHT_KEPT_MS : NIGHT_FAILED_MS))) {
+    if (!nightRead) nightRead = nightCount().then(async (r) => ({ at: Date.now(), status: r.status, headers: [...r.headers], body: await r.text() }))
+      .then((k) => { nightKept = k; return k; }).finally(() => { nightRead = null; });
+    await nightRead;
+  }
+  return new Response(nightKept.body, { status: nightKept.status, headers: nightKept.headers });
+}
 // THE PUBLIC TESTNET REPORT'S NUMBERS (kanban #926 item 11): the kept 7-day boards, each player once, as tools/weekly-testers.mjs counts them; team keys and the test opponent left out
 async function testers(env) {
   const team = new Set(JSON.parse(await env.CHAIN.get('team-keys') || '[]'));
@@ -210,7 +224,7 @@ async fetch(request, env, ctx) {
   if (url.pathname === '/api/season') return seasonSnapshot(url, env, ctx);
   if (url.pathname === '/api/testers') return testers(env);
   // TESTNET NIGHT'S LIVE COUNT (kanban #926 item 7, ruling #1081): how many have joined the rounds open or playing now, from the first seat that answers
-  if (url.pathname === '/api/night') return (await nightOn(env)) ? nightCount() : new Response('{"ok":true,"on":false}', { headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' } });
+  if (url.pathname === '/api/night') return (await nightOn(env)) ? nightCountKept() : new Response('{"ok":true,"on":false}', { headers: { 'content-type': 'application/json', 'access-control-allow-origin': '*' } });
   // A SHORT LINK PER CHANNEL (kanban #943): a profile shows bitcoinarena.io/x, the visit still arrives with its campaign, and the referrer stays
   // SN.BITCOINARENA.IO (kanban #1458, the owner 2026-11-11: "If we can't track the referrer refer to sn.bitcoinarena.io so we can track it" - "to the website"): Stacker
   // News links strip the referrer (rel="noreferrer"), so a post links here and the visit lands on the website with the /sn campaign; a path is kept
