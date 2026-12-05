@@ -431,18 +431,28 @@ export function musigSessionStep(s, from, to) {
   return true;
 }
 
-export function musigParty({ set, allow = () => ({ ok: false, why: 'no spend is agreed to' }) }) {
+// WHAT THE NONCE DOOR HOLDS IS BOUNDED (kanban #4325, audit #4138 n90-fixbypass-settle-1): POST /musig/nonce kept a session - 7 secret nonce pairs
+// and the key aggregation, ~22 KB - for any caller and any made-up node key, until a partial took it: 1,500 opens of 368 KB cost +32.6 MB and were
+// all still held. A session now lives at most MUSIG_SESSION_TTL_MS (a coordinator asks its partial within seconds), and past MUSIG_SESSIONS_MAX open
+// ones the oldest is closed - its secret nonces dropped - before a new one opens.
+export const MUSIG_SESSIONS_MAX = 256;
+export const MUSIG_SESSION_TTL_MS = 10 * 60 * 1000;
+
+export function musigParty({ set, allow = () => ({ ok: false, why: 'no spend is agreed to' }), now = () => Date.now() }) {
   const sessions = new Map();
   const ask = (s) => { try { const may = allow({ nodeKey: s.nodeKey, msg: s.msg, spend: s.spend }); return may && typeof may.ok === 'boolean' ? may : { ok: false, why: 'the policy gave no answer' }; } catch (e) { return { ok: false, why: `the policy could not be read: ${String(e.message || e).slice(0, 160)}` }; } };
   const close = (sessionId, s) => { musigSessionStep(s, s.state, MUSIG_SESSION.CLOSED); for (const d of s.drawn) d.secnonce = null; sessions.delete(sessionId); };
   return {
     nonce({ sessionId, nodeKey, tweak, msg, spend }) {
+      const t = now();   // kanban #4325: expired sessions go first (Map order is opening order)
+      for (const [id, s] of sessions) { if (t - s.atMs < MUSIG_SESSION_TTL_MS) break; close(id, s); }
       if (sessions.has(sessionId)) return { ok: false, why: 'that session is open already' };
       const may = ask({ nodeKey, msg, spend });
       if (!may.ok) return may;
       const bctx = bondSigningContext({ nodeKey, arbitrationKeys: set.keys, tweak });
       const drawn = set.members.map((m) => ({ m, ...nonceGen({ pk: Uint8Array.from([2, ...m.key]), sk: m.secret, msg }) }));
-      sessions.set(sessionId, { state: MUSIG_SESSION.OPEN, nodeKey, spend: spend ?? null, bctx, msg, drawn });
+      while (sessions.size >= MUSIG_SESSIONS_MAX) { const [id, old] = sessions.entries().next().value; close(id, old); }   // kanban #4325
+      sessions.set(sessionId, { state: MUSIG_SESSION.OPEN, nodeKey, spend: spend ?? null, bctx, msg, drawn, atMs: t });
       return { ok: true, outputKey: toHex(bctx.outputKey), pubnonces: drawn.map((d) => ({ member: toHex(d.m.key), pubnonce: toHex(d.pubnonce) })) };
     },
     partial({ sessionId, aggnonce }) {
