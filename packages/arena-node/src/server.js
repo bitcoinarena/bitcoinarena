@@ -19627,7 +19627,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const bytes = new Uint8Array(data);
       try {
         if (bytes[0] === TYPE_CHECKPOINT) return decodeCheckpoint(splitSigned(bytes).body).entryId;
-        if (bytes[0] === TYPE_INPUT_BATCH) return decodeInputBatch(bytes).entryId;
+        // kanban #4333 (audit #4138 n90-fixbypass-play-2, bypass of #2707): the bare batch, refused by its type since #1503, was decoded here first -
+        // a 3.7 MB frame ~67 ms of the seat's loop each. It names no entry here; the handler refuses it by its first byte
+        if (bytes[0] === TYPE_INPUT_BATCH) return null;
         if (bytes[0] === TYPE_SIGNED_INPUT_BATCH) return bytes.length > SIGNED_BATCH_FRAME_MAX_BYTES ? null : splitSignedBatch(bytes).batch.entryId;   // kanban #2707
       } catch { /* the handler names what is wrong with it */ }
       return null;
