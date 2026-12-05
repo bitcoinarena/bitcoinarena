@@ -24,15 +24,20 @@ const UNDECIDED_GRACE_MS = 60 * 60 * 1000;
 const UNDECIDED = Symbol('undecided');
 
 /** The result most of a round's seats signed for one entry: { outcome, score } or null. */
+// ON A TIE THIS SEAT'S OWN RESULT WINS (kanban #4258, audit #4138 q92-seat-h2h-1): rows come ORDER BY node_pubkey, so one committee seat whose key
+// sorts low signed the outcomes flipped, tied this seat's own 1:1 after its close gather, and the record kept here (for good) took its word
 function agreedResult(round, rid, eid) {
   const rerun = finalRerunResult(round, rid, eid);   // FINAL on an agreed re-run (kanban #1049): the run that stands
   if (rerun) return { outcome: rerun.outcome, score: rerun.score };
   const tally = new Map();
+  const me = round.pubkey ? toHex(round.pubkey) : null;
   for (const r of round.results(rid, eid)) {
-    try { const x = decodePlayerResult(splitSignedResult(r.bytes).body); const k = `${x.outcome}:${x.score}`; tally.set(k, { outcome: x.outcome, score: x.score, n: ((tally.get(k) || {}).n || 0) + 1 }); }
-    catch { /* not a result */ }
+    try {
+      const x = decodePlayerResult(splitSignedResult(r.bytes).body); const k = `${x.outcome}:${x.score}`; const was = tally.get(k) || {};
+      tally.set(k, { outcome: x.outcome, score: x.score, n: (was.n || 0) + 1, mine: !!was.mine || (me !== null && r.nodePubkey && toHex(r.nodePubkey) === me) });
+    } catch { /* not a result */ }
   }
-  return [...tally.values()].sort((a, b) => b.n - a.n)[0] || null;
+  return [...tally.values()].sort((a, b) => b.n - a.n || Number(b.mine) - Number(a.mine))[0] || null;
 }
 
 /**
