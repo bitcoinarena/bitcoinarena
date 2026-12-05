@@ -25,7 +25,7 @@ const from = src.indexOf('const gatherLiquidity = async () => {');
 const body = src.slice(from, src.indexOf('\n    };\n', from) + 7);
 const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'fedRecords', 'addressBook', 'toHex', 'round', 'liquiditySeatings', 'ownLiquiditySeatings', 'getJson',
   'checkGatewayClaim', 'checkLiquidityClaim', 'schnorrVerify', 'chainTxOut', 'provenFreeSats', 'messageCurve', 'liquiditySeatingFrom', 'liquiditySaid',
-  'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating', 'seatingEpochAt', 'dialEntryOf'];   // 2.0: the epoch read and the dialed entry (#3743, #3919)
+  'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating', 'seatingEpochAt', 'dialEntryOf', 'gatewaySeatings', 'seatedGateways', 'readSeatedGateways'];   // 2.0: the epoch read and the dialed entry (#3743, #3919)
 const makeGather = new Function(...NAMES, `${body}\nreturn gatherLiquidity;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -55,7 +55,7 @@ test('n91-2: one census node\'s /liquidity-claim with channels [null] aborts eve
   const fedRecords = { list: () => [{ federation: fid }], recordOf: () => ({ record: { threshold: 3 } }), seatedGuardians: () => guardians.map((g) => g.pubkey), censusNow: () => ({ ok: true, entries }) };
   for (const s of seats) s.pass = makeGather(async () => 144 * 1091 + 5, 144, fedRecords, { endpointOf: (e) => e.advert.endpoint }, toHex, { pubkey: s.g.pubkey, identity: { secret: s.g.secret } },
     s.standing, s.own, getJson, () => ({ ok: true }), checkLiquidityClaim, verify, undefined, null, null, liquiditySeatingFrom, () => {},
-    signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf);
+    signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf, new Map(), new Map(), async () => ({ ok: false, why: 'none' }));   // kanban #4330 step 2: no standing gateway seating here
   const errors = [];
   // two passes, as the gather runs every pass: the first guardians to sign read the others' lists on the next one (kanban #4348)
   for (let pass = 0; pass < 2; pass++) for (const s of seats) { try { await s.pass(); } catch (e) { errors.push(`${s.g.name}: ${String(e.message).slice(0, 80)}`); } }
@@ -84,7 +84,7 @@ test('n91-2b: one seated guardian\'s /gateway-claim with an own "toString" key a
   for (const s of seats.slice(0, 3)) {
     const pass = makeGather(async () => 144 * 1091 + 5, 144, fedRecords, { endpointOf: (e) => e.advert.endpoint }, toHex, { pubkey: s.g.pubkey, identity: { secret: s.g.secret } },
       s.standing, s.own, getJson, checkGatewayClaim, checkLiquidityClaim, verify, undefined, null, null, liquiditySeatingFrom, () => {},
-      signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf);
+      signLiquiditySeating, standingLiquiditySeating, schnorr, () => {}, seatingEpochAt, dialEntryOf, new Map(), new Map(), async () => ({ ok: false, why: 'none' }));   // kanban #4330 step 2: no standing gateway seating here
     try { await pass(); } catch (e) { errors.push(`${s.g.name}: ${String(e.message).slice(0, 80)}`); }
   }
   console.log('  FACTS (n91-2b):', JSON.stringify({ errors }));
