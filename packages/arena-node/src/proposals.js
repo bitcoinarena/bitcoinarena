@@ -677,7 +677,7 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
     /**
      * SIGHTINGS OF A PROPOSAL KEPT LATE HERE (kanban #2432): `record` (a peer's listed record, or null) offers `sightings` [{ by, at, sig }]
      * - each a census bond key's signature over seenMessage(id, at). One is taken when its key holds a bond in the census at the
-     * publication height and is NOT the proposer's, `at` is in [publishedAt, votingUntil) - held before its voting ended - and the
+     * publication height and is NOT the proposer's, `at` is below votingUntil (kanban #4291: any publication) - held before its voting ended - and the
      * signature checks; who listed it does not matter (a late seat relays the ones it holds). The record counts here once the keys that
      * signed hold MORE THAN HALF of the census weight left after the proposer's - or at once when no bond but the proposer's is in the
      * census (nobody else could vote). Never a seat URL, never a seat's own unsigned word. Written first. Answers whether it counts now.
@@ -707,7 +707,11 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
         const by = x.by.toLowerCase(), at = Number(x.at);
         if (signed.has(by) || tried.has(by) || !weight.has(by) || !/^[0-9a-f]{128}$/.test(x.sig.toLowerCase())) continue;
         tried.add(by);
-        if (!Number.isInteger(at) || at < had.publishedAt || at >= had.votingUntil) continue;
+        // BEFORE ITS VOTING ENDED, WHATEVER BLOCK PUBLISHED IT (kanban #4291, audit q93-reorg-census-1): a reorg that re-mined the deposit two blocks
+        // later moved publishedAt past every in-time sighting (signed "held at 200", now published at 202) - they were dropped, the seats that held
+        // the text could not sign again (seenBefore), and a seat whose record had already counted kept it while another never could. The lower
+        // bound proved nothing (a key can sign any height); only the end of the voting matters
+        if (!Number.isInteger(at) || at < 0 || at >= had.votingUntil) continue;
         let good = false;
         try { good = !!verify(fromHex(x.sig.toLowerCase()), seenMessage(had.id, at), fromHex(by)); } catch { good = false; }
         if (good) signed.set(by, { by, at, sig: x.sig.toLowerCase() });
