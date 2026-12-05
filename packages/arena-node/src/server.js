@@ -3898,8 +3898,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // with this signer node silent, the signer nodes short of the threshold are the ones that
     // were down - §16's outage, recorded here as the Void signer nodes recorded it.
     const receipts = round.receiptSigners(givenReceipts, id, c.roundId);
+    // THE RUN'S OWN FINALITY, NOT null (kanban #4238, audit #4138; bypass of #2838): once the claim window's prune took the round's checkpoints and
+    // every peer's GET /receipts answered nothing, a stranger replaying the player's public first mark with needed-1 of its receipts had a FINAL,
+    // settled run recorded ENTRY_VOID for good. A run this seat holds results of is read at its finality (a kept FINAL first, nothing written);
+    // ENTRY_VOID is reachable only from PROVISIONAL (§14)
+    let state = null;
+    try {
+      const kept = typeof round.entryFinal === 'function' ? round.entryFinal(c.roundId, c.entryId) : null;
+      if (kept) state = FINAL;
+      else if (round.results(c.roundId, c.entryId).length) state = resultFinality(round, c.roundId, c.entryId, { ignorePending: true }).state || null;
+    } catch { state = null; }
     const d = outageOutcome({ firstMark: true, lateStart: false, deadlinePassed: true, receipts, needed: line.needed,
-      offers: ['late'], state: null });
+      offers: ['late'], state });
     if (d.outcome !== ENTRY_VOID) return null;
     round.putEntryVoid({ entryId: c.entryId, roundId: c.roundId, firstMark: bytes, evidenceKind: late.kind === 'recorded' ? 'mark' : late.kind,
       evidence: late.evidence, why: `this signer node was offered the on-time first mark only after the start deadline had passed; ${d.why}`, learned });
