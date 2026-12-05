@@ -43,14 +43,18 @@ export async function nwcRequest(uri, method, params = {}, { pool = new SimplePo
   const req = finalizeEvent({ kind: 23194, created_at: Math.floor(Date.now() / 1000), content,
     tags: [['p', c.walletPubkey], ...(use44 ? [['encryption', 'nip44_v2']] : [])] }, c.secret);
   const answer = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { sub.close(); reject(new Error(`your wallet did not answer in ${Math.round(timeoutMs / 1000)} s`)); }, timeoutMs);
+    // A FAILURE AFTER THE REQUEST WENT OUT IS NOT A REFUSAL (kanban #4289, audit #4138 q92-outsider-client-3; #3692 for src/nwc.js): a relay
+    // that forwarded a pay_invoice and withheld the wallet's answer read as "not sent", and the next press paid again. Every failure but the
+    // wallet's own signed error carries `unknown: true` (and `sent: true` once a relay took the request): it may have been paid
+    const unsure = (msg, sent = true) => Object.assign(new Error(msg), { unknown: true, sent });
+    const timer = setTimeout(() => { sub.close(); reject(unsure(`your wallet did not answer in ${Math.round(timeoutMs / 1000)} s - it may have paid; check your wallet`)); }, timeoutMs);
     const sub = pool.subscribeMany(c.relays, { kinds: [23195], authors: [c.walletPubkey], '#e': [req.id] }, {
       onevent: async (ev) => {
         let body;
         try {
           const text = use44 ? nip44.decrypt(ev.content, nip44.getConversationKey(c.secret, c.walletPubkey)) : await nip04.decrypt(c.secret, c.walletPubkey, ev.content);
           body = JSON.parse(text);
-        } catch (e) { clearTimeout(timer); sub.close(); reject(new Error(`your wallet's answer did not read: ${e.message}`)); return; }
+        } catch (e) { clearTimeout(timer); sub.close(); reject(unsure(`your wallet's answer did not read: ${e.message} - it may have paid; check your wallet`)); return; }
         clearTimeout(timer); sub.close();
         if (body.error) { const e = new Error(`your wallet said: ${body.error.message || body.error.code}`); e.code = body.error.code; reject(e); }
         else resolve(body.result || {});
@@ -58,7 +62,8 @@ export async function nwcRequest(uri, method, params = {}, { pool = new SimplePo
     });
   });
   const took = (await Promise.allSettled(pool.publish(c.relays, req))).filter((r) => r.status === 'fulfilled').length;
-  if (!took) throw new Error('your wallet\'s relay did not take the request');
+  // kanban #4289: a relay answering OK false may still have forwarded it - unknown, not refused
+  if (!took) { answer.catch(() => {}); throw Object.assign(new Error('your wallet\'s relay did not take the request - it may still have reached your wallet; check it before you pay again'), { unknown: true, sent: false }); }
   return answer;
 }
 
