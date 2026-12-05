@@ -314,6 +314,12 @@ export function createProposals({ confirmedTx, recipientsFor, lowestBondMinSatsF
             let census = null; try { census = await censusAt(net, h); } catch { census = null; }
             if (Array.isArray(census) && !census.some((e) => e && xOnly(e.pubkey) === xOnly(p.proposer)))
               return { ok: false, status: 422, why: `the proposer holds no active bond in the census at height ${h} (27A.7.2)` };
+            // kanban #4217 (gap in #2670/#2792): A CENSUS THAT CANNOT BE READ CHECKS NO BOND, so it lets no stranger on to the block read - censusAt answers
+            // null for a minute after any failed block read (main.js chainCensusKept), in a reorg, or before a census can be derived, and every unbonded
+            // post then cost one whole-block read with no budget (one (network, height) key passes the door again and again). A proposer the seat's
+            // current census names goes on; the tally's own re-post is not held to it.
+            if (!Array.isArray(census) && !bondedHere && (!own || own === 'peer'))
+              return { ok: false, status: 503, why: `this seat cannot read the census at height ${h} yet, so it cannot check the proposer's bond: ask again shortly` };
           }
         } }
       const tx = await confirmedTx(toHex(Uint8Array.from(p.depositTxid).reverse()), String(blockHash).toLowerCase());
