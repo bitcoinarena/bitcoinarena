@@ -65,8 +65,13 @@ export class LockSetBook {
    * contract when it plays under the certified lock set (certifiesLockSet), else null; `viewOf(rid, contract)` the entry ids (hex) whose stake
    * this seat saw before the close. `fetchFn` for tests.
    */
-  constructor({ round, peersOf, roundOf, viewOf, fetchFn = (u, o) => fetch(u, o), log = () => {} }) {
+  constructor({ round, peersOf, roundOf, viewOf, fetchFn = (u, o) => fetch(u, o), log = () => {}, doorWaitMs = 0 }) {
     this.round = round; this.peersOf = peersOf; this.roundOf = roundOf; this.viewOf = viewOf; this.fetch = fetchFn; this.log = log;
+    // kanban #4342 (audit #4138 n90-race-gossip-1): a lock door that took its time before the close and still waits for the federation keeps that
+    // door time when the answer comes by close + doorWaitMs (#1805/#1822) - so the own view waits for such doors up to then, else it was signed
+    // without the entry the door then answered 201 for, and the round went VOID. rid hex -> doors in flight.
+    this.doorWaitMs = Number(doorWaitMs) || 0;
+    this.doorsOpen = new Map();
     /** rid hex -> { views: Map(key -> view), sigs: Map(key -> sig), cert, pulledAt, pulling, pushed: Set } (what this seat heard; memory) */
     this.rooms = new Map();
     /** Test hooks: a seat that answers its peers this much later, or not at all (`silent`). */
@@ -418,6 +423,7 @@ export class LockSetBook {
     if (kept) { room.views.set(me, kept); return kept; }
     const now = this.#now(), close = Number(c.entryCloseMs);
     if (now < close || now > close + LOCK_SET_WINDOW_MS) return null;
+    if ((this.doorsOpen.get(toHex(rid)) || 0) > 0 && now < close + this.doorWaitMs) return null;   // kanban #4342: an in-time door is still asking
     const set = lockSetOf({ roundId: rid, entries: this.viewOf(rid, c) });
     const setId = lockSetId(set);
     const sig = schnorr.sign(lockSetViewId({ setId, atMs: now }), this.round.identity.secret);
@@ -425,6 +431,13 @@ export class LockSetBook {
     const v = w.changes ? { key: me, atMs: now, entries: set.entries.map(toHex), sig: toHex(sig), setId: toHex(setId) } : this.#keptView(rid);
     room.views.set(me, v);
     return v;
+  }
+
+  /** kanban #4342: a lock door with a door time before the round's close asks the federation from now; the answer calls the returned function. */
+  doorBegin(rid) {
+    const k = toHex(rid); this.doorsOpen.set(k, (this.doorsOpen.get(k) || 0) + 1);
+    let done = false;
+    return () => { if (done) return; done = true; const n = (this.doorsOpen.get(k) || 1) - 1; if (n > 0) this.doorsOpen.set(k, n); else this.doorsOpen.delete(k); };
   }
 
   /** The own view kept in the store for the round (kanban #3572), or null. */
