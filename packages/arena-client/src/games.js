@@ -14,6 +14,7 @@
 import { gameInfoDigest } from '../../arena-protocol/src/game-info.js';
 import { decodeManifest, gameIdOf, isAttested, manifestBodyId } from '../../arena-protocol/src/manifest.js';
 import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
+import { KNOWN_GAME_ICONS } from './known-icons.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { answerJsonUpTo } from './reread.js';
 // ONE SEAT'S GAME LIST IS READ UP TO A BOUND (kanban #4125, audit #1489 r70-client-2): a gzip answer of ~100 KB on the wire inflated to ~100 MB
@@ -152,7 +153,10 @@ export async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSW
     const title = agreed(named, (n) => n.title);
     if (title !== null) got.title = title;
     const icon = agreed(named, (n) => n.icon);
-    if (icon !== null) { const from = named.find((n) => n.icon === icon).node; got.icon = `${from}/${icon.replace(/^\/+/, '')}`; }
+    // A PINNED GAME'S ICON IS THE PAGE'S OWN (kanban #4156): its bytes came from the first seat in the lobby's order that named the agreed
+    // path, so that one seat chose the image; a pinned game without a copy in the page shows none
+    if (got.known) got.icon = Object.prototype.hasOwnProperty.call(KNOWN_GAME_ICONS, got.name) ? KNOWN_GAME_ICONS[got.name] : null;
+    else if (icon !== null) { const from = named.find((n) => n.icon === icon).node; got.icon = `${from}/${icon.replace(/^\/+/, '')}`; }
   }
   const games = [...byId.values()].sort((a, b) => (Number(b.known) - Number(a.known)) || ((b.nodeCount || b.nodes.length) - (a.nodeCount || a.nodes.length)) || (a.name < b.name ? -1 : 1));
   return { games, refused };
