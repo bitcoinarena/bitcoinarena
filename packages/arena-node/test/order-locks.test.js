@@ -187,7 +187,7 @@ test('positions backed by locks: placement, an agreed match, a failed one (void)
     const sell = (sharesMsat, nonce) => { const s = { roundId: w.rid, entryId: A.eid, outcome: YES, price: 70000n, sharesMsat, nonce };
       return { entry: toHex(A.eid), outcome: YES, price: '70000', sharesMsat: String(sharesMsat), nonce: String(nonce), signature: toHex(ed25519.sign(sellId(s), A.session)) }; };
     for (const d of w.nodes) for (const s of [sell(5000n, 1n), sell(aPos.shares[YES] + 1n, 2n)])
-      assert.equal((await fetch(`${base(d)}/sell?round=${rid}`, { method: 'POST', body: JSON.stringify(s) })).status, 201);
+      assert.ok([200, 201].includes((await fetch(`${base(d)}/sell?round=${rid}`, { method: 'POST', body: JSON.stringify(s) })).status));   // 200: a seat's relay brought it first (kanban #4261)
     const J = await order(12, YES, 75);
     const b9 = await batch();
     const L9 = w.nodes[0].orderBook.ledger(w.rid);

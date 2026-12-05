@@ -8462,7 +8462,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   });
   // AN ENTRY THE ROUND ACCEPTED, FROM A PEER AND PAST THIS SEAT'S DOOR (kanban #1071, entry-relay.js, §17): the threshold's signed results named it, so none of the door's
   // refusals apply. Everything about the entry itself is still checked. Answers { ok } or { ok: false, why }: not yet.
-  const peerGet = (url) => fetch(url, { signal: AbortSignal.timeout(4000) });   // the deadline bounds the body read too
+  const peerGet = (url) => fetch(url, { signal: AbortSignal.timeout(4000) });
+  // A BOOK'S SELL OR CANCEL HANDED TO THE ROUND'S OTHER SEATS (ruling #4432 (d), kanban #4261): fire and forget, 3 s each, marked as a hand-on. Each seat
+  // takes it at its own door (the player's signature, its own clock: nothing after the close) and hands on only what was fresh there, so it stops after a hop
+  const handBookEventOn = (rid, path, body) => {
+    let peers = [];
+    try { peers = verifier.peersOf(rid) || []; } catch { peers = []; }
+    for (const p of peers) fetch(`${String(p).replace(/\/+$/, '')}${path}`, { method: 'POST', body, headers: { [RELAY_HEADER]: '1' }, signal: AbortSignal.timeout(3000) })
+      .then((r) => r.body && r.body.cancel && r.body.cancel()).catch(() => {});
+  };   // the deadline bounds the body read too
   // EVERY BODY UP TO A CAP (kanban #1870, #1901; #1550's rule): an entry or a handout no larger than this seat's own door takes (BODY_MOST), a lock or an
   // address answer a few KiB. A bare arrayBuffer() / json() buffered whatever one peer sent inside the deadline.
   const PEER_PART_BYTES = 64 * 1024;
@@ -15834,8 +15842,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (url.pathname === '/batch') got = await orderBook.acceptSynced(rid, body);
         else if (url.pathname === '/batch-certificate') got = orderBook.certify(rid, body);
         else if (url.pathname === '/batch-void') got = orderBook.applyVoid(rid, body);
-        else if (url.pathname === '/sell') got = orderBook.ask(rid, 'sell', body);
-        else {
+        else if (url.pathname === '/sell') {
+          got = orderBook.ask(rid, 'sell', body);
+          // HANDED ON AT ONCE (ruling #4432, kanban #4261): a follower signs a sell only when it holds it itself in time, so a sell this seat took
+          // fresh goes to the round's other seats now, as entries do (#1068); each takes it at its own door with its own received time
+          if (got.ok && got.fresh) handBookEventOn(rid, `/sell?round=${toHex(rid)}`, JSON.stringify(body));
+        } else {
           const k = url.searchParams.get('k') || '';
           if (!/^[0-9]{1,15}$/.test(k)) return text(res, 400, 'POST /batch-void-ask?round=<id>&k=<batch>');
           got = orderBook.voidAsk(rid, Number(k), body);
@@ -15866,6 +15878,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (entry.limitPrice !== undefined && entry.limitPrice !== null) {
           const got = orderBook.ask(entry.roundId, 'cancel', { entry: toHex(eid), signature: toHex(signature) });
           if (!got.ok) return text(res, got.status || 409, got.why);
+          if (got.fresh) handBookEventOn(entry.roundId, `/cancel?entry=${toHex(eid)}`, signature);   // ruling #4432 (kanban #4261), as a sell
           res.writeHead(got.fresh ? 202 : 200, { 'content-type': 'application/json', ...CORS });
           return res.end(JSON.stringify({ cancelled: false, inNextBatch: true, id: got.id }));
         }
