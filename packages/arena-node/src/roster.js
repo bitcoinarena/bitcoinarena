@@ -26,7 +26,8 @@ import { stallsOut, STALLED_WHY } from '../../arena-protocol/src/stall.js';
 import { runsHostingRule, governingHostingRoot, withHostingStanding, hostingDayOf, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
 import { selectCommittee, drawCommittee, drawPanels, slotsForRole, drawAttestors } from '../../arena-protocol/src/sortition.js';
 import { drawHeartbeat, hasHeartbeats, heartbeatCloseMs } from '../../arena-protocol/src/heartbeat.js';
-import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
+import { decodeRoundContract, roundId as roundIdOfContract } from '../../arena-protocol/src/contracts.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { blockHashOf, merkleBranchOf, hash256 } from '../../arena-protocol/src/chain.js';
 import { positionIn, branchIn, isPartialBlock } from '../../arena-protocol/src/partial-view.js';
@@ -415,6 +416,7 @@ export class Roster {
     // in it - so it is kept per round and per view start, and only when it matched the root the round names.
     this.censuses = new Map();
     this.chainChecks = new Map();                // series or round : beacon : view extent -> the chain check's answer
+    this.publishedChecks = new Map();            // kanban #4315: series or round : beacon : view extent -> published below its beacon
     // AND THE SEED AND THE COMMITTEE THE SAME WAY, per round and per view.
     this.seeds = new Map();
     this.committees = new Map();
@@ -1044,6 +1046,58 @@ export class Roster {
    * minimum - a caller that pre-checked it here would be the second place that
    * rule lived, and the two would drift.
    */
+  /**
+   * A SERVED ROUND IS CREDITED ONLY WHEN THE CHAIN PROVES ITS CONTRACT OLDER THAN ITS BEACON (kanban #4315, ruling #4437 (c)): the round's
+   * own publication or its series' (the duty posting's OP_RETURN commits the series id) confirmed in a block strictly below the beacon block,
+   * found in this seat's own view - for every stake. #chainCheck lets a free round join without one (it moves no money), and two colluding
+   * seats ground a hand-made free round's contract after its beacon until the draw named both of them: listed as served, a share of every
+   * item purchase and ACTIVE for funding without sitting on a round. A free round of the network is duty-posted and passes; a hand-made one
+   * (POST /round, stake 0, no posting) is still played and earns its nodes nothing. { ok } or { ok: false, why }.
+   */
+  publishedBelowBeacon(roundIdBytes, contract) {
+    const view = this.chainFor({ contract, roundIdBytes });
+    if (!view || view.pending || !Array.isArray(view.blocks) || !view.blocks.length) return { ok: false, why: 'this node holds no chain view for that round' };
+    const series = contract.seriesId instanceof Uint8Array;
+    const key = `${series ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${contract.committeeTimeMs}:${contract.censusConfirmations}:${view.firstHeight}:${view.blocks.length}`;
+    if (this.publishedChecks.has(key)) return this.publishedChecks.get(key);
+    let answer;
+    const named = beaconFromChain(contract, { headers: view.blocks.map((b) => b.header), firstHeight: view.firstHeight });
+    if (!named.ok) answer = named;
+    else if (series) {
+      const found = findSeriesPublication(view, contract.seriesId);
+      answer = !found ? { ok: false, why: `this node's chain view holds no publication of series ${toHex(contract.seriesId).slice(0, 16)}` }
+        : found.height < named.height ? { ok: true }
+          : { ok: false, why: `series ${toHex(contract.seriesId).slice(0, 16)} was published at ${found.height}, not below its beacon block ${named.height}` };
+    } else {
+      const published = findPublication(view, roundIdBytes);
+      answer = publicationIsBeforeBeacon({ roundId: roundIdBytes, tx: published && published.tx, txHeight: published ? published.height : undefined, beaconHeight: named.height });
+    }
+    this.publishedChecks.set(key, answer);
+    if (this.publishedChecks.size > Roster.CENSUS_KEPT) this.publishedChecks.delete(this.publishedChecks.keys().next().value);
+    return answer;
+  }
+
+  /**
+   * THE DRAW A SERVED ROUND IS CREDITED BY (kanban #3147, #3867, #4315 - server.js drawnOfServed): the node keys the census draws for a round
+   * (game and settlement draws, the reserve seats too), read from its contract as GET /served hands it - checked against the round's id, drawn
+   * on the census at the contract's height and the beacon (committeeFor `posted`, GET /served's own budget #4208), its contract published below
+   * its beacon (publishedBelowBeacon) - and the threshold its committee signs by. { keys: Set of hex, threshold } or null.
+   */
+  servedDraw(rid, contractBytes) {
+    if (!(contractBytes instanceof Uint8Array)) return null;
+    let c; try { c = decodeRoundContract(contractBytes); } catch { return null; }
+    if (toHex(roundIdOfContract(c)) !== toHex(rid)) return null;
+    const out = new Set();
+    for (const role of ['game', 'settlement']) {
+      const p = this.committeeFor(rid, role, { posted: c, served: true });
+      if (!p || !p.ok) return null;
+      for (const e of p.drawn || p.committee) out.add(toHex(e.pubkey).toLowerCase());
+    }
+    let published; try { published = this.publishedBelowBeacon(rid, c); } catch { published = null; }
+    if (!published || !published.ok) return null;
+    return { keys: out, threshold: Math.min(receiptsNeeded(c.gameVerifySlots), receiptsNeeded(c.settlementSlots)) };
+  }
+
   /**
    * ASSIGNED ONCE PER ROUND, FROM THE CENSUS ROOT AND THE SEED (2026-09-18 01:30, the ghost lag).
    *
