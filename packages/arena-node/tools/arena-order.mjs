@@ -26,6 +26,7 @@ import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
+import { ENTRY_PROOF_HEADER, entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
 import { lockEntry } from './entry-locks.mjs';
 import { saveLock, lookOwed, collectOwed } from '../../arena-client/src/page-lock.js';
 
@@ -124,6 +125,9 @@ export async function placeOrder({ nodes, wallet, roundHex, outcome, price, stak
     stakePoint: dealt.handout.commitments[0], ...locks.entryFields, claimKeyAttestationRef: att.ref,
     pick: Number(outcome), limitPrice: Number(price), orderExpiryMs: BigInt(expiryMs || 0), bot: !!bot };
   const eid = entryId(entry);
+  // ITS ENTRY PROOF (kanban #3824, #4414): the session key's signature over the entry id, beside the entry at every seat - a 2.0 seat refuses an
+  // entry of a round of protocol 40 or later without it (as market-order.mjs sends it)
+  const proofHeader = { [ENTRY_PROOF_HEADER]: toHex(ed25519.sign(entryProofDigest(eid), session)) };
   // EVERY SEAT AT ONCE, the order standing once `needed` hold its lock (market-bot.mjs, kanban #605)
   const accepted = (locks.accepted || Promise.resolve());
   const limit = () => AbortSignal.timeout(seatLimitMs);
@@ -133,7 +137,7 @@ export async function placeOrder({ nodes, wallet, roundHex, outcome, price, stak
   const all = Promise.all(nodes.map(async (n) => {
     try {
       await fetch(`${n}/handout`, { method: 'POST', body: encodeHandout(dealt.handout), signal: limit() });
-      const en = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), signal: limit() });
+      const en = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), headers: proofHeader, signal: limit() });
       if (en.status < 200 || en.status >= 300) { said.push({ seat: n, entry: en.status, why: (await en.text()).trim().slice(0, 200) }); return; }
       await accepted;
       if (locks.fee) await fetch(`${n}/fee-lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(locks.fee.fields)), signal: limit() });
