@@ -291,7 +291,20 @@ export function gameMarkets({ round, plugins, committeeFor, verify, now = () => 
    * never fit (VOID; `result` may be null for that). A source result is taken only once the source round has ENDED on this
    * seat's clock - its committee cannot have signed its close before. Answers the resolution with { held, fresh } or a refusal.
    */
-  async function hold(marketRoundIdBytes, result = null) {
+  async function hold(marketRoundIdBytes, result = null, { keysRepeat = false } = {}) {
+    // ONE SIGNATURE A KEY FROM ONE HANDER-IN (kanban #4120, #1489 r70-attest-1): a stranger's made-up result (a new close each POST,
+    // never held, so #2679's short-cut misses it) padded with junk under the committee's public keys cost up to n tries a key - 49
+    // BIP-340 verifies a POST for 7 - and held nothing. A body is one sender's list, so only the first entry naming each key is kept:
+    // at most n verifies. Only the sweep's own merge of the seats' answers (one entry a seat, at most n in all) keeps repeats
+    // (`keysRepeat`), where a liar's junk under an honest key may come before that key's real signature (#1730).
+    if (result && Array.isArray(result.sigs) && !keysRepeat) {
+      const seen = new Set();
+      result = { ...result, sigs: result.sigs.filter((s) => {
+        const k = !s || typeof s !== 'object' ? null : typeof s.key === 'string' ? s.key.toLowerCase() : s.key instanceof Uint8Array ? toHex(s.key) : null;
+        if (k === null || seen.has(k)) return false;
+        seen.add(k); return true;
+      }) };
+    }
     const m = marketOf(marketRoundIdBytes);
     if (!m.ok) return m;
     const src = sourceOf(m.market) || await fetchSource(marketRoundIdBytes, m);
@@ -398,7 +411,7 @@ export function gameMarkets({ round, plugins, committeeFor, verify, now = () => 
     for (const g of c.groups) {
       // kanban #1489: one group that throws does not stop the others from being checked
       let got;
-      try { got = await hold(marketRoundIdBytes, g); } catch (e) { last = e.message; continue; }
+      try { got = await hold(marketRoundIdBytes, g, { keysRepeat: true }); } catch (e) { last = e.message; continue; }
       if (got.held) return { done: true, why: got.why, held: got };
       last = got.why;
     }
