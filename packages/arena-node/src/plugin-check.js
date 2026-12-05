@@ -455,6 +455,12 @@ export function checkPackage(pkg, { verify, want = null, parentOf = () => null, 
   if (!add('a package of this store', !!pkg && (pkg.format === PACKAGE_FORMAT_V1 || pkg.format === PACKAGE_FORMAT_V2)))
     return out(`that is not an ${PACKAGE_FORMAT_V1} or ${PACKAGE_FORMAT_V2} package`);
   let manifest;
+  // TEXT, AS IT IS LOADED (kanban #4302, audit q93-seat-hosting-1): a relaying seat sent the genuine manifest (or each ancestor) wrapped in a
+  // one-element array - String(['ab..']) is the hex, so every check passed, while the load (registrationFromPackage: fromHex of the raw value)
+  // failed "odd-length hex" and the sweep held that as the trial's verdict: the update refused for 24 h, the honest source never asked
+  if (!add('its manifest and earlier versions are hex text', typeof pkg.manifest === 'string'
+    && (pkg.ancestors === undefined || pkg.ancestors === null || (Array.isArray(pkg.ancestors) && pkg.ancestors.every((x) => typeof x === 'string')))))
+    return out('its manifest or an earlier version is not hex text');
   // kanban #3847: the size first, before it is decoded
   const manifestBytes = String(pkg.manifest).length / 2;
   if (!add('its manifest is of a bounded size', manifestBytes <= MAX_MANIFEST_BYTES, `${manifestBytes} of at most ${MAX_MANIFEST_BYTES} bytes`))
