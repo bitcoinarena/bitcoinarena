@@ -35036,7 +35036,12 @@ class Client {
    * fetch. Verified rather than trusted for the same reason as before: a
    * receipt taken on a node's word is not evidence of anything.
    */
-  async recoverReceipts({ roundId, entryId }, base = this.base) {
+  // `marks` (kanban #4264, audit #4138, bypass of #2554): the checkpoint ids (hex) of this entry the caller knows - a receipt over any other
+  // id is skipped unverified. One committee seat signed, with its own key, receipts over ~120,000 made-up ids in one 16 MiB answer: every
+  // (mark, signer) was new and every signature valid, so the page verified each (~3 min a resume, nothing published meanwhile). Without
+  // `marks` every receipt is read, as before (a direct recovery; carriedHead, the resume's path, always names them).
+  async recoverReceipts({ roundId, entryId }, base = this.base, { marks = null } = {}) {
+    const known = marks instanceof Set ? marks : null;
     const r = await readWithOneRetry(fetch,
       `${base}/receipts?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
     if (!r.ok) throw new Error(`the node refused the receipts: ${(await r.text()).trim()}`);
@@ -35059,6 +35064,7 @@ class Client {
       const one = bytes.subarray(at, at + SIGNED_RECEIPT_BYTES);
       const { body, signature } = splitSignedReceipt(one);
       const rec = decodeCheckpointReceipt(body);
+      if (known && !known.has(toHex(rec.checkpointId))) continue;   // kanban #4264: not a mark of this entry here
       const key = `${toHex(rec.checkpointId)}:${toHex(rec.nodePubkey)}`;
       if (taken.has(key)) continue;
       taken.add(key);
@@ -35803,21 +35809,30 @@ class Client {
    *. Moves nothing itself; answers `{ adopted, receipts }`.
    */
   async carriedHead({ roundId, entryId }) {
-    const marks = await this.recoverReceipts({ roundId, entryId });
-    // AND EACH COMMITTEE PEER'S OWN RECEIPTS (2026-10-03, the reload in a running round): every node receipts a
-    // mark to the client that sent it, so after a RELOAD the newest mark's receipts were in the closed tab - measured on
-    // 0.0.2493, all 7 seats held mark 120 with one receipt each (their own), this node's /receipts showed 1, the resume
-    // adopted mark 60 and every later mark was refused "does not follow the chain head". Each peer's receipts are
-    // verified one by one exactly as this node's, so the 5-of-7 rule is the same; a peer that does not answer adds none.
-    const fromPeers = await Promise.all((this.peers || []).map((base) =>
-      this.recoverReceipts({ roundId, entryId }, base).catch(() => [])));
-    for (const more of fromPeers) marks.push(...more);
+    // THE MARKS FIRST (kanban #4264): the receipts below are verified only for marks of this entry - the ones this node lists for it, this
+    // client's own head and the marks it already holds witnesses for
     const c = await readWithOneRetry(fetch,
       `${this.base}/checkpoints?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
     const cb = new Uint8Array(await c.arrayBuffer());
     if (cb.length % SIGNED_CHECKPOINT_BYTES !== 0)
       throw new Error(
         `${cb.length} bytes is not a whole number of ${SIGNED_CHECKPOINT_BYTES}-byte marks`);
+    const wanted = new Set([...this.witnesses.keys(), ...(this.head ? [toHex(this.head)] : [])]);
+    for (let at = 0; at < cb.length; at += SIGNED_CHECKPOINT_BYTES) {
+      try {
+        const m = decodeCheckpoint(splitSigned(cb.subarray(at, at + SIGNED_CHECKPOINT_BYTES)).body);
+        if (toHex(m.roundId) === toHex(roundId) && toHex(m.entryId) === toHex(entryId)) wanted.add(toHex(checkpointId(m)));
+      } catch { /* read again below, where it throws as before */ }
+    }
+    const marks = await this.recoverReceipts({ roundId, entryId }, this.base, { marks: wanted });
+    // AND EACH COMMITTEE PEER'S OWN RECEIPTS (2026-10-03, the reload in a running round): every node receipts a
+    // mark to the client that sent it, so after a RELOAD the newest mark's receipts were in the closed tab - measured on
+    // 0.0.2493, all 7 seats held mark 120 with one receipt each (their own), this node's /receipts showed 1, the resume
+    // adopted mark 60 and every later mark was refused "does not follow the chain head". Each peer's receipts are
+    // verified one by one exactly as this node's, so the 5-of-7 rule is the same; a peer that does not answer adds none.
+    const fromPeers = await Promise.all((this.peers || []).map((base) =>
+      this.recoverReceipts({ roundId, entryId }, base, { marks: wanted }).catch(() => [])));
+    for (const more of fromPeers) marks.push(...more);
 
     // AND IF NONE OF THEM IS LIVE, THE HEAD STAYS WHERE THIS CLIENT CAN PROVE
     // IT BELONGS. Not the node's last mark, and not a refusal either: a
