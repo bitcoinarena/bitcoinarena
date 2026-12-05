@@ -286,8 +286,12 @@ const txidKeyOf = (t) => {
 // provider wrote beside it whenever it wrote them, so one seat repeating a bond with made-up txid / vout fields slipped past the own-list
 // repeat check, the union threw 'duplicate outpoint' and the honest co-provider was skipped with it. An entry with a transaction is keyed
 // by that transaction (what the client derives the bond from); provider-written txid / vout key only an entry that carries none.
+// A RE-AFFIRMATION THAT READS AS NONE KEYS AS NONE (kanban #4193, audit #4138 q91-page-census-1): reaffirm { transaction: 0 } (or false, [])
+// keyed 'raw:0' while the entry is read as a plain bond, so one seat's copy of an honest list differed in key only, the union held the bond
+// twice, the root threw 'duplicate outpoint' and the honest co-provider was skipped with it. A re-affirmation that does not decode keys as ''
+const reaffirmKeyOf = (r) => { if (!r || typeof r !== 'object') return ''; const k = txidKeyOf(r.transaction); return k.startsWith('raw:') ? '' : k; };
 const bondKeyOf = (e) => (e && e.transaction !== undefined
-  ? `t:${txidKeyOf(e.transaction)}:${e.reaffirm && typeof e.reaffirm === 'object' ? txidKeyOf(e.reaffirm.transaction) : ''}`
+  ? `t:${txidKeyOf(e.transaction)}:${reaffirmKeyOf(e.reaffirm)}`
   : e && e.txid !== undefined && e.vout !== undefined
     ? `o:${Array.isArray(e.txid) || e.txid instanceof Uint8Array ? toHex(Uint8Array.from(e.txid)) : String(e.txid)}:${e.vout}`
     : `j:${JSON.stringify(e)}`);
