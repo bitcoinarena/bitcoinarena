@@ -265,6 +265,26 @@ function boot(pct, step) {
 const bootTick = setInterval(() => { if (!document.getElementById('boot')) clearInterval(bootTick); else boot(null); }, 1000);
 const HASH = new URLSearchParams(location.hash.slice(1));
 const NODE_KEY = ON_SITE ? String(HASH.get('node') || '').trim().toLowerCase() : null;
+// ONLY THE NODE'S OWN SIGNED ADDRESS (kanban #4190, audit q91 update-faucet-1): one seat of the list answered an UNSIGNED announcement naming its
+// own endpoint with a later date, and the page went there - a made-up "Update available" and every owner request. An announcement counts only
+// when it is the node's BIP-340 signature (arena-protocol address-announcement.js checkAddressAnnouncement: the same bytes, the same
+// 10-minute future bound) - checked here with the site's own curve script (/arena-curve.js, pinned), before the node's client is loaded
+async function announcementHolds(a) {
+  try {
+    if (!a || a.node !== NODE_KEY || !/^https?:\/\//.test(String(a.endpoint || '')) || !/^[0-9a-f]{128}$/.test(String(a.sig || ''))) return false;
+    if (!Number.isSafeInteger(a.atMs) || a.atMs <= 0 || a.atMs > Date.now() + 10 * 60 * 1000) return false;
+    if (!globalThis.ARENA_CURVE) await new Promise((ok, no) => { const t = document.createElement('script'); t.src = '/arena-curve.js'; t.onload = ok; t.onerror = no; document.head.appendChild(t); });
+    const hex = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
+    const sha = async (b) => new Uint8Array(await crypto.subtle.digest('SHA-256', b));
+    const t = await sha(new TextEncoder().encode('BLWP/v1/ADDRESS_ANNOUNCEMENT'));
+    const e = new TextEncoder().encode(a.endpoint);
+    if (e.length > 65535) return false;
+    const m = new Uint8Array(64 + 32 + 2 + e.length + 8);
+    m.set(t, 0); m.set(t, 32); m.set(hex(a.node), 64); m[96] = e.length >> 8; m[97] = e.length & 255; m.set(e, 98);
+    for (let i = 0, v = BigInt(a.atMs); i < 8; i++) m[98 + e.length + 7 - i] = Number((v >> BigInt(8 * i)) & 255n);
+    return !!globalThis.ARENA_CURVE.verify(hex(a.sig), await sha(m), hex(a.node));
+  } catch { return false; }
+}
 async function siteBase() {
   // NO ADDRESS FROM THE LINK (audit 8, kanban #1432: #url= named any server, and the page on the Arena site ran its code): the node is found only
   // by its key, through the seats' signed announcements, or on this machine (local=)
@@ -283,8 +303,10 @@ async function siteBase() {
     for (const seat of seats) {
       // BY ITS KEY (kanban #2066): a node not bonded yet is in no census, and a seat answers its announcement only to a lookup by key
       // (?node=); a seat on an older build ignores the query and answers its whole list, searched the same way
-      fetch(seat.replace(/\/+$/, '') + '/address-announcements?node=' + NODE_KEY, { cache: 'no-store', signal: AbortSignal.timeout(15000) }).then((r) => r.json()).then((j) => {
-        const e = ((j && j.announcements) || []).find((x) => x && x.node === NODE_KEY && /^https?:\/\//.test(x.endpoint || ''));
+      fetch(seat.replace(/\/+$/, '') + '/address-announcements?node=' + NODE_KEY, { cache: 'no-store', signal: AbortSignal.timeout(15000) }).then((r) => r.json()).then(async (j) => {
+        // kanban #4190: the first of this seat's entries for the node that is the node's own signature (at most 16 looked at)
+        let e = null;
+        for (const x of ((j && j.announcements) || []).filter((y) => y && y.node === NODE_KEY).slice(0, 16)) if (await announcementHolds(x)) { e = x; break; }
         if (e) { named.push(e); if (!grace) grace = setTimeout(done, 3000); }
       }).catch(() => {}).finally(settle);
     }
