@@ -181,7 +181,7 @@ export function runTicksOf(core, config) {
   // kanban #3556: an ask that failed is remembered for that core and config, as runTicksFits' (#2807) - never asked again on the seat's thread
   const memo = RUN_TICKS_FAILED.get(core) || RUN_TICKS_FAILED.set(core, new Map()).get(core);
   const k = configKey(config);
-  if (k !== null && memo.has(k)) throw new Error(recall(memo, k));
+  if (k !== null && held(memo, k)) throw new Error(recall(memo, k));
   try { return s.call('runTicks', { config }); }
   catch (e) { if (k !== null) remember(memo, k, String(e && e.message || e).slice(0, 400)); throw e; }
 }
@@ -193,12 +193,25 @@ const RUN_TICKS_FAILED = new WeakMap();   // core -> config -> the refusal of a 
  * failure now always goes in and the one least recently asked goes out, so the answer runLengthFitsAsync just left is still there.
  */
 const MEMO_CAP = 1024;
+// A FAILURE THAT SAYS NOTHING OF THE ASK IS KEPT ONLY PASSING_KEPT_MS (kanban #4203, audit #4138 q91-longrun-hosting-1): each ask runs on a fresh
+// core thread, and one whose LOAD (or meta ask, or compile apart) ran out of time - a core process paused by its machine, a swap storm - was
+// kept for the seat's life: every later round of that game at that length was refused until a restart, though the core answered again. The
+// failures sandboxFor does not keep (kanban #1586, #2710, #3843) are kept long enough for round.open's ask right after POST /round's (#3556),
+// then asked again; a spin on the asked length itself is remembered as before (#2807)
+const PASSING = /did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own/;
+export const PASSING_KEPT_MS = 30000;
 function remember(memo, k, v) {
   memo.delete(k);
-  memo.set(k, v);
+  memo.set(k, PASSING.test(typeof v === 'string' ? v : String(v && v.why)) ? { passing: v, at: Date.now() } : v);
   while (memo.size > MEMO_CAP) memo.delete(memo.keys().next().value);
 }
-function recall(memo, k) { const v = memo.get(k); memo.delete(k); memo.set(k, v); return v; }
+function held(memo, k) {
+  if (!memo.has(k)) return false;
+  const x = memo.get(k);
+  if (x && typeof x === 'object' && 'passing' in x && !(Date.now() - x.at < PASSING_KEPT_MS)) { memo.delete(k); return false; }
+  return true;
+}
+function recall(memo, k) { const v = memo.get(k); memo.delete(k); memo.set(k, v); return v && typeof v === 'object' && 'passing' in v ? v.passing : v; }
 const configKey = (config) => { try { return JSON.stringify(config === undefined ? null : config, (k, x) => (typeof x === 'bigint' ? `${x}n` : ArrayBuffer.isView(x) ? Array.from(x) : x)); } catch { return null; } };
 
 /**
@@ -223,7 +236,7 @@ export function runLengthFits(core, config, blockTicks) {
   }
   // kanban #2807: an ask that did not answer is remembered for that core and length - never asked again on the seat's thread
   const memo = FITS_FAILED.get(core) || FITS_FAILED.set(core, new Map()).get(core);
-  if (memo.has(blockTicks)) return recall(memo, blockTicks);
+  if (held(memo, blockTicks)) return recall(memo, blockTicks);
   let fits;
   try { fits = s.call('runTicksFits', { ticks: blockTicks }); }
   catch (e) { const r = { ok: false, why: `${core.name}'s runTicksFits did not answer: ${String(e && e.message || e).slice(0, 200)}` }; remember(memo, blockTicks, r); return r; }
@@ -245,13 +258,13 @@ export async function runLengthFitsAsync(core, config, blockTicks) {
       if (!s.meta.runTicks) return;
       const memo = RUN_TICKS_FAILED.get(core) || RUN_TICKS_FAILED.set(core, new Map()).get(core);
       const k = configKey(config);
-      if (k === null || memo.has(k)) return;
+      if (k === null || held(memo, k)) return;
       try { await s.callAsync('runTicks', { config }); }
       catch (e) { remember(memo, k, String(e && e.message || e).slice(0, 400)); }
     };
     if (s.meta.runTicksFits) {
       const memo = FITS_FAILED.get(core) || FITS_FAILED.set(core, new Map()).get(core);
-      if (!memo.has(blockTicks)) {
+      if (!held(memo, blockTicks)) {
         let fits = true;
         try { fits = await s.callAsync('runTicksFits', { ticks: blockTicks }); }
         catch (e) { fits = true; remember(memo, blockTicks, { ok: false, why: `${core.name}'s runTicksFits did not answer: ${String(e && e.message || e).slice(0, 200)}` }); }
