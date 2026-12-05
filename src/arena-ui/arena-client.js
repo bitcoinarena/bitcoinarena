@@ -34392,7 +34392,12 @@ async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, grace
   // latest); with fewer such answers than needed, the earliest, as before
   // (kanban #3753) one close per seat that took it: its earliest
   const closes = took.filter((t) => t.closes.length).map((t) => Math.min(...t.closes)).sort((x, y) => x - y);
-  const seatCloseAtMs = !closes.length ? null : closes.length >= needed ? closes[closes.length - needed] : closes[0];
+  // NOT ONE SEAT'S EITHER WHEN ONLY `needed` ANSWERED IN THE GRACE (kanban #4250, audit #4138; bypass of #2668): with exactly `needed` closes the
+  // needed-th latest is the earliest - one seat among the first to answer set it alone (-86400000 refused every paid head-to-head lock, and the
+  // seats' clock a day ahead for the tab). Up to f = seats - needed of them may lie: the close that counts is the (f+1)-th earliest, which an
+  // honest seat's close bounds (with every seat's close it is the needed-th latest, as #2668 took); with no more than f closes, the earliest
+  const seatCount = new Set(seatIds).size, f = Math.max(0, seatCount - needed);
+  const seatCloseAtMs = !closes.length ? null : closes.length > f ? closes[f] : closes[0];
   if (accepted.length < needed)
     return {
       ok: false, accepted: accepted.length, needed, refused, rest, posted, seatCloseAtMs,
