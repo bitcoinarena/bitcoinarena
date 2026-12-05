@@ -25,6 +25,7 @@
 // IT IS NOT A SECOND DOOR. Nothing here touches the simulator; it decides only
 // WHEN `replay.js` is asked, and `replay.js` is still the only file in this
 // daemon that reaches the core.
+import { coreAnswersRefused } from './runtime-pin.js';   // kanban #4221
 import { medianSpeed } from '../../arena-protocol/src/replay-budget.js';
 import { MS_PER_TICK_NUM, MS_PER_TICK_DEN } from '../../arena-protocol/src/tick.js';
 import { replayInWorker } from './replay.js';
@@ -108,6 +109,8 @@ export class ReplayPool {
    */
   submit(job) {
     if (!job || !job.key) throw new Error('a replay job needs a key to be named by');
+    // kanban #4221: off the release's runtime no replay is signed - the answer is "not ok", as any replay that does not run
+    { const why = coreAnswersRefused(); if (why) return Promise.resolve({ ok: false, why }); }
     return new Promise((resolve, reject) => {
       const q = this.queues[classOf(job)];
       const lane = laneOf(job);

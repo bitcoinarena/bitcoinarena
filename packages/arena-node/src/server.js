@@ -16,6 +16,7 @@
 // One process, one player, no verification. There is no bond here, no quota
 // and no committee; those are M2.1 steps 4 and later, and each is refused
 // rather than half-built.
+import { runtimeSaid } from './runtime-pin.js';   // kanban #4221
 import { peerWsAgent, peerDialer } from './dial-guard.js';   // kanban #3934: a peer not reached directly, through a fallback egress
 import { createEgressRelay, relayProofFor } from './egress-relay.js';   // kanban #3934, #4172
 import { RELAY_PATH } from './peer-dial.js';   // kanban #3934
@@ -13601,7 +13602,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           guardianOf: ((e.advert.guardianOf) || []).map((g) => toHex(g.federationId)) }));
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=60', ...CORS });
         let tipNow = null; try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : null; } catch { tipNow = null; }
-        return res.end(JSON.stringify({ node: toHex(round.pubkey), censusHeight: now.height, tip: tipNow, nodes }));
+        return res.end(JSON.stringify({ node: toHex(round.pubkey), censusHeight: now.height, tip: tipNow, nodes, runtime: runtimeSaid() }));   // kanban #4221: this seat's runtime
       }
       if (req.method === 'GET' && url.pathname === '/census') {
         const rid = doorId(url.searchParams.get('round'));   // kanban #3584
