@@ -477,7 +477,10 @@ function byQuorum(perSeat, keyOf, pick, of = SEATS.length) {
 // string site, a string name and a finite atMs, else it is skipped (one seat's programs: [null] threw for the whole read); its name is the
 // (site, name) a majority of all seats list, one per site per seat - never "the newest any seat holds" by that seat's own atMs - and a site
 // gets a zero-fee row only from such a name.
-const programOf = (p) => (p && typeof p === 'object' && typeof p.site === 'string' && typeof p.name === 'string' && Number.isFinite(Number(p.atMs)) ? p : null);
+// kanban #4214 (audit #4138 q91-seat-faucet-3): Number() of a seat's object atMs ({ toString: 1, valueOf: 1 }) threw and the metrics were never
+// written again; a seat's value is read as a number only when it is one (or a digit string)
+const numberish = (v) => typeof v === 'number' || (typeof v === 'string' && /^\d{1,16}$/.test(v));
+const programOf = (p) => (p && typeof p === 'object' && typeof p.site === 'string' && typeof p.name === 'string' && numberish(p.atMs) && Number.isFinite(Number(p.atMs)) ? p : null);
 async function readMetrics(env) {
   const [res, ref] = await Promise.all([
     Promise.all(SEATS.map((seat) => ask(`${seat}/reserves`, READ_MS))),
@@ -576,7 +579,7 @@ async function readReserveHistory(env) {
       if (!f || typeof f.federationId !== 'string' || seen.has(f.federationId)) continue; seen.add(f.federationId);
       const day = new Map();
       for (const x of (Array.isArray(f.paidIn) ? f.paidIn : [])) {
-        const t = x ? Date.parse(x.at) : NaN, m = x ? heldMsatOf(x.amountMsat) : null;
+        const t = x && typeof x.at === 'string' ? Date.parse(x.at) : NaN, m = x ? heldMsatOf(x.amountMsat) : null;   // kanban #4214: an object at threw
         if (!Number.isFinite(t) || t < HISTORY_FROM_MS || t > Date.now() || m === null) continue;
         const d = new Date(Math.floor(t / DAY_MS) * DAY_MS).toISOString().slice(0, 10);
         day.set(d, (day.get(d) || 0n) + m);
