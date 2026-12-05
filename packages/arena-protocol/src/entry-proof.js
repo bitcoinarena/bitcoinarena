@@ -40,3 +40,27 @@ export function entryProofFromHeader(value) {
   for (let i = 0; i < 64; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
   return out;
 }
+
+// A HEAD-TO-HEAD REVEAL IS SIGNED BY THE ENTRY'S SESSION KEY TOO (kanban #4381, ruling #4439 (a), version 40): POST /reveal, and every reveal a seat
+// carries from a peer (GET /reveals), carries `proof` - the session key's signature over tagged_hash("ARENA/v1/RevealProof", round_id || entry_id ||
+// move (1 byte) || salt). A seat takes no unsigned reveal of a round of ENTRY_PROOF_VERSION or later. It binds a reveal to its entry, not only to the
+// commitment: a copy of another player's session key and commitment (#3825) can no longer reveal that player's move as its own. Earlier rounds as before.
+export const REVEAL_PROOF_TAG = 'ARENA/v1/RevealProof';
+/** Does this round's reveal need the session key's signature? The entry proof's version, by the round's own version. */
+export const requiresRevealProof = requiresEntryProof;
+/** What the session key signs for a reveal: tagged_hash("ARENA/v1/RevealProof", round_id || entry_id || move || salt). */
+export function revealProofDigest({ roundId, entryId, move, salt }) {
+  if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('a round id is 32 bytes');
+  if (!(entryId instanceof Uint8Array) || entryId.length !== 32) throw new Error('an entry id is 32 bytes');
+  if (!Number.isInteger(move) || move < 0 || move > 255) throw new Error('a move is a byte');
+  if (!(salt instanceof Uint8Array) || salt.length !== 32) throw new Error('a salt is 32 bytes');
+  const m = new Uint8Array(97);
+  m.set(roundId, 0); m.set(entryId, 32); m[64] = move; m.set(salt, 65);
+  return taggedHash(REVEAL_PROOF_TAG, m);
+}
+/** Is `proof` (64 bytes) the session key's signature over this reveal? `verify` is the session scheme's (Ed25519). Never throws. */
+export function revealProofHolds({ roundId, entryId, move, salt, sessionPubkey, proof, verify }) {
+  if (!(proof instanceof Uint8Array) || proof.length !== 64) return false;
+  if (!(sessionPubkey instanceof Uint8Array) || sessionPubkey.length !== 32) return false;
+  try { return !!verify(proof, revealProofDigest({ roundId, entryId, move, salt }), sessionPubkey); } catch { return false; }
+}

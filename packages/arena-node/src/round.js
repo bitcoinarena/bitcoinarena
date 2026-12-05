@@ -5479,9 +5479,10 @@ export class Round {
   }
 
   /** A head-to-head entry's stood reveal, kept once: a second for the same entry changes nothing. */
-  putReveal({ roundId, entryId, move, salt, receivedMs = Date.now() }) {
-    return this.db.prepare('INSERT OR IGNORE INTO head_to_head_reveals (round_id, entry_id, move, salt, received_ms) VALUES (?, ?, ?, ?, ?)')
-      .run(Buffer.from(roundId), Buffer.from(entryId), move, Buffer.from(salt), receivedMs).changes === 1;
+  // `proof` (kanban #4381): the session key's signature over the reveal (entry-proof.js revealProofDigest), kept and served on with it
+  putReveal({ roundId, entryId, move, salt, receivedMs = Date.now(), proof = null }) {
+    return this.db.prepare('INSERT OR IGNORE INTO head_to_head_reveals (round_id, entry_id, move, salt, received_ms, proof) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(Buffer.from(roundId), Buffer.from(entryId), move, Buffer.from(salt), receivedMs, proof instanceof Uint8Array ? Buffer.from(proof) : null).changes === 1;
   }
 
   /**
@@ -5498,10 +5499,11 @@ export class Round {
     return r ? JSON.parse(r.decision) : null;
   }
 
-  /** Every reveal this seat holds for a round: [{ entryId, move, salt, receivedMs }]. */
+  /** Every reveal this seat holds for a round: [{ entryId, move, salt, receivedMs, proof (64 bytes or null, kanban #4381) }]. */
   revealsOf(roundIdBytes) {
-    return this.db.prepare('SELECT entry_id, move, salt, received_ms FROM head_to_head_reveals WHERE round_id = ? ORDER BY entry_id')
-      .all(Buffer.from(roundIdBytes)).map((r) => ({ entryId: new Uint8Array(r.entry_id), move: Number(r.move), salt: new Uint8Array(r.salt), receivedMs: Number(r.received_ms) }));
+    return this.db.prepare('SELECT entry_id, move, salt, received_ms, proof FROM head_to_head_reveals WHERE round_id = ? ORDER BY entry_id')
+      .all(Buffer.from(roundIdBytes)).map((r) => ({ entryId: new Uint8Array(r.entry_id), move: Number(r.move), salt: new Uint8Array(r.salt), receivedMs: Number(r.received_ms),
+        proof: r.proof ? new Uint8Array(r.proof) : null }));
   }
 
   /** Every standing attestation this seat holds for a round, oldest first. */

@@ -5625,6 +5625,74 @@ function headToHeadResults(entries, decide, config, { players = 2 } = {}) {
 
 const commitHex = (c) => toHex(c);
 
+// ---- arena-protocol/src/entry-proof.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// AN ENTRY PROVES ITS SESSION KEY AT THE DOOR (kanban #3824, RULED 2026-11-28, spec answer (a)). An entry travels with an entry proof: a signature
+// by the entry's session key over tagged_hash("ARENA/v1/EntryProof", entry_id). POST /entry carries it, the seat-to-seat relay carries it
+// unchanged, and a seat stores it with the entry. A seat refuses an entry without a valid proof (400) before any other check; it is never taken,
+// never relayed, and never holds a session key. So only the owner of a session key can make an entry that names it, and the one-entry-per-session-key
+// rule of #1479/#1597 only ever meets entries that key signed.
+// The proof is an envelope beside the Entry Contract: the entry id, the commitment and every signed result are unchanged.
+// The session key is the key the run's marks are signed with (Ed25519, round.js), so the proof is a signature of that key's scheme.
+// Every round, free and paid, of every game; gated by the round's protocol version (ENTRY_PROOF_VERSION): a round of an earlier version is taken and
+// relayed as before, so a mixed committee agrees per round. Old seats ignore the extra header.
+
+
+const ENTRY_PROOF_VERSION = 40;   // kanban #3921: 37 is the 1.9 line's (late settlement, no publisher) and 1.9 has no entry proof - 2.0-only, so 40
+const ENTRY_PROOF_TAG = 'ARENA/v1/EntryProof';
+/** The header POST /entry, the relay and GET /entry carry the proof in: 64 bytes as hex. */
+const ENTRY_PROOF_HEADER = 'x-arena-entry-proof';
+
+/** Does this round require the proof? By the round's own version, never the seat's. */
+const requiresEntryProof = (contract) => !!contract && Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= ENTRY_PROOF_VERSION;
+
+/** What the session key signs: tagged_hash("ARENA/v1/EntryProof", entry_id). */
+const entryProofDigest = (entryId) => {
+  if (!(entryId instanceof Uint8Array) || entryId.length !== 32) throw new Error('an entry id is 32 bytes');
+  return taggedHash(ENTRY_PROOF_TAG, entryId);
+};
+
+/** Is `proof` (64 bytes) the session key's signature over this entry id? `verify(sig, msg, pubkey)` is the session scheme's (Ed25519; the curve is
+ *  injected, as everywhere in this package). Never throws. */
+function entryProofHolds({ entryId, sessionPubkey, proof, verify }) {
+  if (!(proof instanceof Uint8Array) || proof.length !== 64) return false;
+  if (!(sessionPubkey instanceof Uint8Array) || sessionPubkey.length !== 32) return false;
+  try { return !!verify(proof, entryProofDigest(entryId), sessionPubkey); } catch { return false; }
+}
+
+/** A header value (hex) as 64 bytes, or null. */
+function entryProofFromHeader(value) {
+  const s = String(Array.isArray(value) ? value[0] : (value || '')).trim().toLowerCase();
+  if (!/^[0-9a-f]{128}$/.test(s)) return null;
+  const out = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
+
+// A HEAD-TO-HEAD REVEAL IS SIGNED BY THE ENTRY'S SESSION KEY TOO (kanban #4381, ruling #4439 (a), version 40): POST /reveal, and every reveal a seat
+// carries from a peer (GET /reveals), carries `proof` - the session key's signature over tagged_hash("ARENA/v1/RevealProof", round_id || entry_id ||
+// move (1 byte) || salt). A seat takes no unsigned reveal of a round of ENTRY_PROOF_VERSION or later. It binds a reveal to its entry, not only to the
+// commitment: a copy of another player's session key and commitment (#3825) can no longer reveal that player's move as its own. Earlier rounds as before.
+const REVEAL_PROOF_TAG = 'ARENA/v1/RevealProof';
+/** Does this round's reveal need the session key's signature? The entry proof's version, by the round's own version. */
+const requiresRevealProof = requiresEntryProof;
+/** What the session key signs for a reveal: tagged_hash("ARENA/v1/RevealProof", round_id || entry_id || move || salt). */
+function revealProofDigest({ roundId, entryId, move, salt }) {
+  if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('a round id is 32 bytes');
+  if (!(entryId instanceof Uint8Array) || entryId.length !== 32) throw new Error('an entry id is 32 bytes');
+  if (!Number.isInteger(move) || move < 0 || move > 255) throw new Error('a move is a byte');
+  if (!(salt instanceof Uint8Array) || salt.length !== 32) throw new Error('a salt is 32 bytes');
+  const m = new Uint8Array(97);
+  m.set(roundId, 0); m.set(entryId, 32); m[64] = move; m.set(salt, 65);
+  return taggedHash(REVEAL_PROOF_TAG, m);
+}
+/** Is `proof` (64 bytes) the session key's signature over this reveal? `verify` is the session scheme's (Ed25519). Never throws. */
+function revealProofHolds({ roundId, entryId, move, salt, sessionPubkey, proof, verify }) {
+  if (!(proof instanceof Uint8Array) || proof.length !== 64) return false;
+  if (!(sessionPubkey instanceof Uint8Array) || sessionPubkey.length !== 32) return false;
+  try { return !!verify(proof, revealProofDigest({ roundId, entryId, move, salt }), sessionPubkey); } catch { return false; }
+}
+
 // ---- arena-protocol/src/lock-set.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -5878,7 +5946,9 @@ function guardianThreshold(n) {
 
 
 
+
 const h2hHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const h2hBytes = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => parseInt(x, 16));   // kanban #4381
 
 // EVERY SEAT ANSWER HERE IS READ UNDER A DEADLINE AND A SIZE CAP (kanban #2053, #1489 v1-refute-18-s3; the page copy of #1507 carryReveals,
 // #1685/#1870 peer-body.js): a bare fetch + r.json() under Promise.all waited for every seat, and a browser fetch has no timeout - one
@@ -5931,10 +6001,27 @@ function moveCommitment({ roundId, sessionPubkey, move, salt }) {
   return headToHeadCommit({ roundId, entryKey: sessionPubkey, move, salt });
 }
 
+/** kanban #4381: the session key's signer for a reveal, from its PKCS#8 (hex, as the page keeps it) - WebCrypto Ed25519; null when none is given. */
+function revealSignerOfPkcs8(pkcs8Hex, subtle = globalThis.crypto && globalThis.crypto.subtle) {
+  if (!/^[0-9a-f]+$/i.test(String(pkcs8Hex || '')) || !subtle) return null;
+  let key = null;
+  return async (digest) => {
+    if (!key) key = await subtle.importKey('pkcs8', h2hBytes(String(pkcs8Hex)), { name: 'Ed25519' }, false, ['sign']);
+    return new Uint8Array(await subtle.sign({ name: 'Ed25519' }, key, digest));
+  };
+}
+
 /** The reveal to every seat: POST /reveal?entry= { move, salt }. Answers each seat's status. */
 // `identity`: { key, sig } (identity.js identityProofFor) - the tab's identity on this entry, for a score across rounds
-async function revealMove({ entryIdHex, move, salt, nodes, identity = null, fetcher = fetch, timeoutMs = H2H_SEAT_MS }) {
-  const body = JSON.stringify({ move, salt: salt instanceof Uint8Array ? h2hHex(salt) : String(salt), ...(identity ? { identity } : {}) });
+// `sign` (kanban #4381, ruling #4439 (a)): the entry's session key's async signer (digest -> 64 bytes); with `roundIdHex` the reveal carries `proof`, its
+// signature over (round, entry, move, salt) - a seat takes no unsigned reveal of a round of version 40 or later. No signer: sent as before.
+async function revealMove({ entryIdHex, move, salt, nodes, identity = null, fetcher = fetch, timeoutMs = H2H_SEAT_MS, roundIdHex = null, sign = null }) {
+  const saltHex = salt instanceof Uint8Array ? h2hHex(salt) : String(salt);
+  let proof = null;
+  if (typeof sign === 'function' && roundIdHex) {
+    try { const sg = await sign(revealProofDigest({ roundId: h2hBytes(roundIdHex), entryId: h2hBytes(entryIdHex), move, salt: h2hBytes(saltHex) })); proof = sg && sg.length === 64 ? h2hHex(sg) : null; } catch { proof = null; }
+  }
+  const body = JSON.stringify({ move, salt: saltHex, ...(identity ? { identity } : {}), ...(proof ? { proof } : {}) });
   return Promise.all(nodes.map(async (node) => {
     try {
       return await withDeadline(timeoutMs, async (signal) => {
@@ -6128,7 +6215,7 @@ async function lockSetOfSeats({ roundIdHex, nodes, committee = null, verify = nu
  * Asks the seats every H2H_LOCK_SET_POLL_MS; `onWait(state)` is told 'certifying' while it waits. Answers revealMove's seats with
  * { certified }, or { void: true } / { notCertified: true } with why - never a reveal before a certificate this page checked.
  */
-async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, identity = null, committee = null, verify = null, entryCloseMs,
+async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, identity = null, committee = null, verify = null, entryCloseMs, sign = null,
   fetcher = fetch, now = () => Date.now(), timeoutMs = H2H_SEAT_ASK_MS, onWait = null, sleep = (ms) => new Promise((ok) => setTimeout(ok, ms)) }) {
   // HOW LONG A PAGE WAITS FOR BUSY SEATS (kanban #2861, the owner's playtest 2026-11-15: at load ~43 the certificate came ~15 s after the close; the
   // page gave up at close + 9 s and showed "Not revealed - you lose" while the opponent revealed): a seat's VOID after the window still ends the
@@ -6138,14 +6225,14 @@ async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, nodes, 
   // each gave a final one or the reveal's deadline passed (#3015, #3154, #3204 below)
   const revealUntilFinal = async () => {
     const { listed } = seatsByHost(nodes);
-    let seats = await revealMove({ entryIdHex, move, salt, nodes: listed, identity, fetcher, timeoutMs });
+    let seats = await revealMove({ entryIdHex, move, salt, nodes: listed, identity, fetcher, timeoutMs, roundIdHex, sign });
     const askAgain = (x) => x.status === 0 || x.status === 404 || x.status === 408 || x.status === 425 || x.status === 429 || x.status >= 500
       || (x.status === 409 && /not certified yet|ask again|try again/i.test(String(x.why || '')));
     while (now() <= giveUpAt) {
       const again = seats.filter(askAgain);
       if (!again.length) break;
       await sleep(H2H_LOCK_SET_POLL_MS);
-      const more = await revealMove({ entryIdHex, move, salt, nodes: again.map((x) => x.node), identity, fetcher, timeoutMs });
+      const more = await revealMove({ entryIdHex, move, salt, nodes: again.map((x) => x.node), identity, fetcher, timeoutMs, roundIdHex, sign });
       seats = seats.map((x) => more.find((m) => m.node === x.node) || x);
     }
     return seats;
@@ -7472,50 +7559,6 @@ function checkBatchPrices({ batch, roundId, committee, threshold, verify, requir
     if (bare) return { ok: false, why: `a ${bare} without the committee's attestation: the player never chooses the price (§11)` };
   }
   return { ok: true, attested: attests.length };
-}
-
-// ---- arena-protocol/src/entry-proof.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// AN ENTRY PROVES ITS SESSION KEY AT THE DOOR (kanban #3824, RULED 2026-11-28, spec answer (a)). An entry travels with an entry proof: a signature
-// by the entry's session key over tagged_hash("ARENA/v1/EntryProof", entry_id). POST /entry carries it, the seat-to-seat relay carries it
-// unchanged, and a seat stores it with the entry. A seat refuses an entry without a valid proof (400) before any other check; it is never taken,
-// never relayed, and never holds a session key. So only the owner of a session key can make an entry that names it, and the one-entry-per-session-key
-// rule of #1479/#1597 only ever meets entries that key signed.
-// The proof is an envelope beside the Entry Contract: the entry id, the commitment and every signed result are unchanged.
-// The session key is the key the run's marks are signed with (Ed25519, round.js), so the proof is a signature of that key's scheme.
-// Every round, free and paid, of every game; gated by the round's protocol version (ENTRY_PROOF_VERSION): a round of an earlier version is taken and
-// relayed as before, so a mixed committee agrees per round. Old seats ignore the extra header.
-
-
-const ENTRY_PROOF_VERSION = 40;   // kanban #3921: 37 is the 1.9 line's (late settlement, no publisher) and 1.9 has no entry proof - 2.0-only, so 40
-const ENTRY_PROOF_TAG = 'ARENA/v1/EntryProof';
-/** The header POST /entry, the relay and GET /entry carry the proof in: 64 bytes as hex. */
-const ENTRY_PROOF_HEADER = 'x-arena-entry-proof';
-
-/** Does this round require the proof? By the round's own version, never the seat's. */
-const requiresEntryProof = (contract) => !!contract && Number.isInteger(contract.protocolVersion) && contract.protocolVersion >= ENTRY_PROOF_VERSION;
-
-/** What the session key signs: tagged_hash("ARENA/v1/EntryProof", entry_id). */
-const entryProofDigest = (entryId) => {
-  if (!(entryId instanceof Uint8Array) || entryId.length !== 32) throw new Error('an entry id is 32 bytes');
-  return taggedHash(ENTRY_PROOF_TAG, entryId);
-};
-
-/** Is `proof` (64 bytes) the session key's signature over this entry id? `verify(sig, msg, pubkey)` is the session scheme's (Ed25519; the curve is
- *  injected, as everywhere in this package). Never throws. */
-function entryProofHolds({ entryId, sessionPubkey, proof, verify }) {
-  if (!(proof instanceof Uint8Array) || proof.length !== 64) return false;
-  if (!(sessionPubkey instanceof Uint8Array) || sessionPubkey.length !== 32) return false;
-  try { return !!verify(proof, entryProofDigest(entryId), sessionPubkey); } catch { return false; }
-}
-
-/** A header value (hex) as 64 bytes, or null. */
-function entryProofFromHeader(value) {
-  const s = String(Array.isArray(value) ? value[0] : (value || '')).trim().toLowerCase();
-  if (!/^[0-9a-f]{128}$/.test(s)) return null;
-  const out = new Uint8Array(64);
-  for (let i = 0; i < 64; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
-  return out;
 }
 
 // ---- arena-protocol/src/receipt.js
@@ -53840,7 +53883,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, checkAttestation: checkAttestation,
          marketLines: marketLines, bookClaimOf: bookClaimOf, quietOrders: quietOrders, webCryptoEd25519: webCryptoEd25519, pickRecord: pickRecord,
          checkMarketOutcome: checkMarketOutcome, scalarValueLine: scalarValueLine, fetchSeriesTemplate: fetchSeriesTemplate, seriesRoundCheck: seriesRoundCheck, roundOfPick: roundOfPick,
-         hiddenMove: hiddenMove, moveCommitment: moveCommitment, revealMove: revealMove, revealsOfRound: revealsOfRound, lockSetOfSeats: lockSetOfSeats, revealWhenCertified: revealWhenCertified,
+         hiddenMove: hiddenMove, moveCommitment: moveCommitment, revealMove: revealMove, revealsOfRound: revealsOfRound, lockSetOfSeats: lockSetOfSeats, revealWhenCertified: revealWhenCertified, revealSignerOfPkcs8: revealSignerOfPkcs8,
          seasonView: seasonView, fetchSeason: fetchSeason, fetchSeasonSnapshot, seasonAskingHeader, seasonPath: seasonPath, seasonSats: seasonSats, seasonScore: seasonScore,
          SEASON_DAYS_CHOICES: SEASON_DAYS_CHOICES, SEASON_POLL_MS: SEASON_POLL_MS,
          badgeBook: badgeBook, mergeBadgeAwards: mergeBadgeAwards, readBadgeDefinition: readBadgeDefinition, badgeTitle: badgeTitle,

@@ -1834,6 +1834,9 @@ export function openStore(path = ':memory:') {
   // AND THE SIGNERS A PROTOCOL-27 FORFEIT NAMES (kanban #1044 B1, ruling #1131 3): a row from before is a FROST forfeit and names none
   if (!db.prepare('PRAGMA table_info(forfeits)').all().some((c) => c.name === 'signers'))
     db.exec('ALTER TABLE forfeits ADD COLUMN signers TEXT');
+  // AND A REVEAL'S SESSION-KEY SIGNATURE (kanban #4381, ruling #4439 (a), version 40): a row from before (or of an earlier round) holds none
+  if (!db.prepare('PRAGMA table_info(head_to_head_reveals)').all().some((c) => c.name === 'proof'))
+    db.exec('ALTER TABLE head_to_head_reveals ADD COLUMN proof BLOB');
   return db;
 }
 

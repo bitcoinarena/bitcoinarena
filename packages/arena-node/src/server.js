@@ -334,7 +334,7 @@ import { setDialLocalOk } from './dial-guard.js';
 import { thresholdOf as thresholdOfFederation, recordStatusName } from '../../arena-protocol/src/federation-record.js';
 import { Roster, endpointsOf, endpointKeysOf, NO_CHAIN_VIEW_WHY, findSeriesPublication as findSeriesPublicationIndexed } from './roster.js';
 import { createSeriesPull, PULL_EVERY_MS } from './series-pull.js';
-import { requiresEntryProof, entryProofHolds, entryProofFromHeader, ENTRY_PROOF_HEADER } from '../../arena-protocol/src/entry-proof.js';
+import { requiresEntryProof, entryProofHolds, entryProofFromHeader, ENTRY_PROOF_HEADER, requiresRevealProof, revealProofHolds } from '../../arena-protocol/src/entry-proof.js';
 import { createEntryRelay, RELAY_HEADER, lookAtMembers, seatView, LOCKS_MAX_BYTES } from './entry-relay.js';
 import { peerBody, peerJsonUpTo } from './peer-body.js';
 import { bytesUpTo } from './peer-read.js';
@@ -15761,6 +15761,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           moveCount: found.plugin.manifest.moveCount, atMs: BigInt(round.now()), entryCloseMs: c.entryCloseMs,
           revealWindowMs: BigInt(roundEndMs(c)) - c.entryCloseMs });
         if (!stands.ok) return text(res, 409, stands.why);
+        // VERSION 40: SIGNED BY THE ENTRY'S SESSION KEY (kanban #4381, ruling #4439 (a)): `proof`, 64 bytes hex, over (round, entry, move, salt) - a copy of
+        // another player's session key and commitment cannot reveal that player's move as its own; an unsigned reveal of a 40 round is refused
+        let revealProof = null;
+        if (requiresRevealProof(c)) {
+          revealProof = /^[0-9a-f]{128}$/i.test(String(body.proof)) ? fromHex(String(body.proof).toLowerCase()) : null;
+          if (!revealProofHolds({ roundId: entry.roundId, entryId: new Uint8Array(eid), move: body.move, salt, sessionPubkey: entry.sessionPubkey, proof: revealProof, verify: (sg, m, k) => ed25519.verify(sg, m, k) }))
+            return text(res, 403, 'a reveal of this round is signed by the entry\'s session key over (round, entry, move, salt) - "proof": 64 bytes hex (kanban #4381)');
+        }
         // AND ITS IDENTITY, if the player names one: its identity key's signature over (round, entry, key) -
         // what a score across rounds links its rounds by; a proof that does not verify is refused, none is fine
         if (body.identity) {
@@ -15784,7 +15792,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             const consented = typeof round.consentedIdentityOf === 'function' ? round.consentedIdentityOf(entry.roundId, entry.playerPubkey) : null;
             if (named && consented === toHex(key)) round.putIdentity({ roundId: entry.roundId, entryId: new Uint8Array(eid), identity: key, sig }); }
         }
-        const fresh = round.putReveal({ roundId: entry.roundId, entryId: eid, move: body.move, salt, receivedMs: round.now() });
+        const fresh = round.putReveal({ roundId: entry.roundId, entryId: eid, move: body.move, salt, receivedMs: round.now(), proof: revealProof });
         console.log(`[reveal] ${toHex(entry.roundId).slice(0, 16)} ${toHex(eid).slice(0, 16)}: move ${body.move}${fresh ? '' : ' (held already)'}`);
         res.writeHead(fresh ? 201 : 200, { 'content-type': 'application/json', ...CORS });
         res.end(JSON.stringify({ held: true, fresh }));
@@ -16051,6 +16059,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           .filter((r) => !certifiedOnly || certifiedOnly.has(toHex(r.entryId)))
           // when this seat took each (kanban #1412: a head-to-head auditor checks it against the reveal window)
           .map((r) => { const who = round.identityOf(r.entryId); return { entry: toHex(r.entryId), move: r.move, salt: toHex(r.salt), receivedMs: r.receivedMs,
+            ...(r.proof ? { proof: toHex(r.proof) } : {}),   // kanban #4381: the session key's signature, which a peer checks before it carries the reveal
             ...(who ? { identity: { key: toHex(who.identity), sig: toHex(who.sig) } } : {}) }; }) }));
       }
 

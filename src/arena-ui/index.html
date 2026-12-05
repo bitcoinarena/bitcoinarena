@@ -5405,7 +5405,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           nodes: named.nodes, entryCloseMs: String(named.round.entryCloseMs), gameId: ARENACLIENT.toHex(named.round.gameId),
           endMs: String(ARENACLIENT.roundEndMs(named.round)),   // its reveal deadline: the result stands by then at the latest
           committee: (window.ARENA_ROUND_COMMITTEE || {})[named.roundIdHex] || null,   // kanban #2561: the seats whose lock set certificate it waits for
-          protocolVersion: Number(named.round.protocolVersion || 1) });   // kanban #2561: only a round of 28 or later waits for a certificate
+          protocolVersion: Number(named.round.protocolVersion || 1),   // kanban #2561: only a round of 28 or later waits for a certificate
+          ...(hiddenKeyPkcs8 ? { keyPkcs8: hiddenKeyPkcs8 } : {}) });   // kanban #4381: this entry's session key signs its reveal (version 40), kept in this tab beside the move
         { let ownId = null; try { ownId = ARENACLIENT.toHex(ARENACLIENT.entryId(entry)); } catch { /* the seats' id, written once they answered */ }
           rememberHidden(hiddenRecord(ownId)); }
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the move still goes */ }   // kanban #2035
@@ -9379,7 +9380,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const seats = await ARENACLIENT.revealMove({ entryIdHex: h.entryIdHex, move: h.move, salt: h.saltHex, nodes: h.nodes, identity });
             return { ok: seats.some((x) => x.status === 201 || x.status === 200), seats };
           }
-          const said = await ARENACLIENT.revealWhenCertified({ roundIdHex: id, entryIdHex: h.entryIdHex, move: h.move, salt: h.saltHex, nodes: h.nodes, identity,
+          // kanban #4381 (ruling #4439 (a)): the reveal signed by the entry's session key - a seat takes no unsigned reveal of a round of version 40
+          const sign = h.keyPkcs8 && ARENACLIENT.revealSignerOfPkcs8 ? ARENACLIENT.revealSignerOfPkcs8(h.keyPkcs8) : null;
+          const said = await ARENACLIENT.revealWhenCertified({ roundIdHex: id, entryIdHex: h.entryIdHex, move: h.move, salt: h.saltHex, nodes: h.nodes, identity, sign,
             committee: h.committee || null, verify: window.ARENA_CURVE && window.ARENA_CURVE.verify ? (sg, m, k) => window.ARENA_CURVE.verify(sg, m, k) : null,
             entryCloseMs: h.entryCloseMs, onWait: () => { const j = window.ARENA_JOIN; if (j && j.round === id) j.stage = 'the seats are certifying the locked entries'; } });
           if (said.void || said.notCertified) { console.log('[arena] #2561 round ' + id.slice(0, 8) + ': ' + said.why); return { ok: false, seats: [], void: !!said.void, why: said.why }; }
