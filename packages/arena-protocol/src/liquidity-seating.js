@@ -51,7 +51,12 @@ export function standingLiquiditySeating({ signed = [], federationId, epoch, sea
     let good = false;
     try { good = tagsAccepted('liquiditySeating', { epoch: s.epoch }).some((t) => verify(fromHex(s.signature), liquiditySeatingHash(s, t), fromHex(s.guardian))); } catch { good = false; }
     if (!good) continue;
-    const providers = norm(s.providers);
+    // kanban #4320 (audit #4138 n90-crypto-census-1): fromHex reads '+a' as 0x0a, so a copy with a re-spelled node key kept the honest
+    // signatures and stood under a key no fee table finds (its tie-break string sorted first). A list is grouped and named by the bytes its
+    // signatures cover: each node key as the 64 hex of its 32 bytes, each weight as the decimal of its u64.
+    let providers;
+    try { providers = norm(s.providers).map((p) => ({ node: toHex(fromHex(p.node)), weight: String(BigInt(p.weight)) })).sort((a, b) => (a.node < b.node ? -1 : 1)); } catch { continue; }
+    if (!providers.every((p) => /^[0-9a-f]{64}$/.test(p.node))) continue;
     const key = providers.map((p) => `${p.node}:${p.weight}`).join(',');
     const row = byBody.get(key) || { providers, signers: new Set() };
     row.signers.add(String(s.guardian).toLowerCase());
