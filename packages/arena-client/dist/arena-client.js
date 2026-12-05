@@ -41426,6 +41426,9 @@ const ZAPS_SEAT_LIST_MAX = 5000;
 const ZAPS_REFUNDS_PER_PASS = 50;
 // kanban #2428: settled outpoints remembered (was 500) - one dropped is asked again, found spent, and noted again.
 const ZAPS_SEEN_KEPT = 4000;
+// kanban #4340: the marks a pass is refunding now, per wallet client (one page holds one client per federation; a reloaded page or another tab
+// has its own, and a pass of theirs is told apart by the kept mark below)
+const ZAP_MARKS_LIVE = new WeakMap();
 async function collectZaps({ storage, keep = storage, random, curve, clients, seats, fetcher = fetch } = {}) {
   if (!curve || typeof curve.pointX !== 'function') throw new Error('a zap is collected with the identity key, and no curve was injected');
   const secret = identitySecretFor(tabSeed({ storage, random }));
@@ -41583,12 +41586,22 @@ async function collectZaps({ storage, keep = storage, random, curve, clients, se
       collecting.add(mark); markedHere.add(mark);
       try { keepCollecting(); } catch (e) { collecting.delete(mark); markedHere.delete(mark); return { ...d, why: `not collected: this browser cannot note it (${String(e && e.message || e)})` }; }
     }
+    // ONE PASS AT A TIME PER MARK (kanban #4340, audit #4138 n90-race-client-1): a second pass in this page took a mark another pass had just written
+    // (and was refunding on) as an earlier pass's accepted refund, and booked a made-up row as collected. A mark another pass of this page is
+    // refunding now (on the same wallet client) is left to it (asked again next pass)
+    let live = ZAP_MARKS_LIVE.get(client); if (!live) ZAP_MARKS_LIVE.set(client, live = new Set());
+    if (live.has(mark)) return 'waiting';
+    live.add(mark);
     let said;
     try { said = JSON.parse(await client.refund(m[1], Number(m[2]), fields, toHex(secret))); } catch (e) { return { ...d, why: String(e && e.message || e) }; }
+    finally { live.delete(mark); }
     const mine = { outpoint: d.outpoint, federationId: d.federationId, amountMsat: String(d.amountMsat), item: d.item || null, roundId: d.roundId || null };
     if (said.accepted === true) { collected.push(mine); return 'collected'; }
     if (said.stored_before === null || said.stored_before === undefined) {
-      if (begun.has(mark) || begun.has(d.outpoint)) { collected.push(mine); return 'collected'; }   // a refund this browser began, accepted in a pass that did not end
+      // a refund this browser began, accepted in a pass that did not end - and whose mark is still kept (kanban #4340: a pass that ended has settled
+      // and dropped its marks; one it found spent is no earlier accepted refund)
+      const keptNow = storedList(ZAPS_COLLECTING_KEY);
+      if ((begun.has(mark) && keptNow.includes(mark)) || (begun.has(d.outpoint) && keptNow.includes(d.outpoint))) { collected.push(mine); return 'collected'; }
       spent.push(d); return 'spent';
     }
     return { ...d, why: said.error || 'the federation did not accept the collect' };
