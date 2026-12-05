@@ -105,7 +105,10 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   // a seating's seated list and the members left for withholding (kanban #1509, #2140): seating rows, never a mark of use
   'seat_seatings', 'seat_withheld',
   // the seating agent's own bookkeeping (kanban #4192): when this seat signed (#2501) and a re-seat's anchor (#1020) - never a mark of use
-  'seat_signed_at', 'seat_reseats']);
+  'seat_signed_at', 'seat_reseats',
+  // a loose handout (kanban #4199, audit #4138 q91-longrun-entry-1): POST /handout is free and open, so one stranger's handout kept any round
+  // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
+  'handouts']);
 const TRANSCRIPT_TABLES = ['ticks', 'batches', 'checkpoints'];
 /** At most this many rounds looked at in one pass: the backlog goes in steps, never one long stall of the seat. */
 export const UNUSED_BATCH = 5000;
