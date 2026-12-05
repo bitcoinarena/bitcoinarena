@@ -3183,7 +3183,10 @@ export class Round {
    */
   putFinalSig(roundIdBytes, entryIdBytes, x, bytes, fault, seenMs = this.now()) {
     if (!fault) {
-      this.db.prepare('INSERT OR REPLACE INTO final_sigs (round_id, entry_id, run_id, signer_pubkey, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
+      // THE FIRST FINAL OF A SIGNER IS KEPT, NEVER REPLACED (kanban #4159, audit #4138 q90-longrun-gossip-1): GET /final-sig signs FINAL at the
+      // clock of the ask, and a stranger posting that fresh one back replaced the stored row with seen_ms = now - a round FINAL days ago counted
+      // as served today in GET /served (item splits, the bounty's daily check, the funding signal). The first one seen dates the service.
+      this.db.prepare('INSERT OR IGNORE INTO final_sigs (round_id, entry_id, run_id, signer_pubkey, bytes, seen_ms) VALUES (?, ?, ?, ?, ?, ?)')
         .run(roundIdBytes, entryIdBytes, x.runId, x.signerPubkey, bytes, seenMs);
       return 'kept';
     }
