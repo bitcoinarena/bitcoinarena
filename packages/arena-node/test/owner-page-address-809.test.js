@@ -7,17 +7,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { signAddressAnnouncement } from '../../arena-protocol/src/address-announcement.js';
 
 const HTML = readFileSync(new URL('../pages/owner.html', import.meta.url), 'utf8');
 const block = (start) => { const a = HTML.indexOf(start); assert.ok(a >= 0, start); let i = HTML.indexOf('{', a), d = 0; for (; i < HTML.length; i++) { if (HTML[i] === '{') d++; else if (HTML[i] === '}' && !--d) break; } return HTML.slice(a, i + 1); };
-const KEY = 'b3'.repeat(32);
+// kanban #4190: the page keeps only the node's own signed announcements, so the node here has a key
+const SK = new Uint8Array(32).fill(0xb3);
+const KEY = Buffer.from(schnorr.getPublicKey(SK)).toString('hex');
+const ann = (endpoint, atMs) => signAddressAnnouncement({ node: KEY, endpoint, atMs }, (d) => schnorr.sign(d, SK));
+globalThis.ARENA_CURVE = { verify: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } } };   // kanban #4190: the site's /arena-curve.js
+const holds = HTML.includes('async function announcementHolds(') ? block('async function announcementHolds(') + '\n' : '';   // kanban #4190: siteBase keeps only signed announcements
 const OLD = 'https://choose-ellis-nextel-reliance.trycloudflare.com', NEW = 'https://burton-charms-twenty-endorsed.trycloudflare.com';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const json = (v) => ({ ok: true, json: async () => v });
 
 // siteBase from the page, with its fetch, the hash, the key and the bar given here
 function siteBaseWith(fetcher, { boots = [] } = {}) {
-  const f = new Function('fetch', 'HASH', 'NODE_KEY', 'boot', `${block('async function siteBase()')}; return siteBase;`);
+  const f = new Function('fetch', 'HASH', 'NODE_KEY', 'boot', `${holds}${block('async function siteBase()')}; return siteBase;`);
   return f(fetcher, new URLSearchParams(''), KEY, (pct, step) => boots.push(step));
 }
 
@@ -27,9 +34,9 @@ test('the newest address that answers wins, not the first seat to answer with an
     url = url.replace(/\/address-announcements\?node=[0-9a-f]{64}$/, '/address-announcements');   // the page names the node it looks for since af7b26c10 (#2915)
     asked.push(url);
     if (url === '/daily.json') return json({ testnet: { node: ['https://seat-1', 'https://seat-2', 'https://seat-5'] } });
-    if (url === 'https://seat-1/address-announcements') return json({ announcements: [{ node: KEY, endpoint: OLD, atMs: 1000 }] });
-    if (url === 'https://seat-2/address-announcements') return json({ announcements: [{ node: KEY, endpoint: OLD, atMs: 1000 }] });
-    if (url === 'https://seat-5/address-announcements') { await wait(300); return json({ announcements: [{ node: KEY, endpoint: NEW, atMs: 2000 }] }); }
+    if (url === 'https://seat-1/address-announcements') return json({ announcements: [ann(OLD, 1000)] });
+    if (url === 'https://seat-2/address-announcements') return json({ announcements: [ann(OLD, 1000)] });
+    if (url === 'https://seat-5/address-announcements') { await wait(300); return json({ announcements: [ann(NEW, 2000)] }); }
     if (url === NEW + '/owner/version') return { ok: true };
     if (url === OLD + '/owner/version') { await new Promise((r, no) => opt.signal && opt.signal.addEventListener('abort', () => no(new Error('aborted')))); }
     throw new Error('not asked here: ' + url);
@@ -46,8 +53,8 @@ test('a newest address that does not answer falls back to an older one that does
   const fetcher = (versionOk) => async (url, opt = {}) => {
     url = url.replace(/\/address-announcements\?node=[0-9a-f]{64}$/, '/address-announcements');   // af7b26c10 (#2915)
     if (url === '/daily.json') return json({ testnet: { node: ['https://seat-1', 'https://seat-5'] } });
-    if (url === 'https://seat-1/address-announcements') return json({ announcements: [{ node: KEY, endpoint: OLD, atMs: 1000 }] });
-    if (url === 'https://seat-5/address-announcements') return json({ announcements: [{ node: KEY, endpoint: NEW, atMs: 2000 }] });
+    if (url === 'https://seat-1/address-announcements') return json({ announcements: [ann(OLD, 1000)] });
+    if (url === 'https://seat-5/address-announcements') return json({ announcements: [ann(NEW, 2000)] });
     if (url.endsWith('/owner/version')) { if (versionOk(url)) return { ok: true }; throw new Error('530'); }
     throw new Error('not asked here: ' + url);
   };
