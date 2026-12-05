@@ -289,7 +289,8 @@ test('a head-to-head client is given the last moment a tap goes in as the close,
 // once on its own contract's version; only 28 and later wait for a certificate.
 test('a head-to-head round below protocol 28 is revealed at once; only 28 and later wait for the certified lock set', () => {
   const src = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.ok(src.includes('protocolVersion: Number(named.round.protocolVersion || 1) });'), 'the hidden move keeps its round\'s protocol');
+  // 12ae9a7af (kanban #4381) puts the entry's session key after it in the record: the version is still kept, no longer the record's last field
+  assert.ok(src.includes('protocolVersion: Number(named.round.protocolVersion || 1),'), 'the hidden move keeps its round\'s protocol');
   const at = src.indexOf('if (h.protocolVersion !== undefined && h.protocolVersion !== null && Number(h.protocolVersion) < 28) {');
   const wait = src.indexOf('const said = await ARENACLIENT.revealWhenCertified({');
   assert.ok(at > 0 && wait > at, 'the version check comes before the certificate wait');
