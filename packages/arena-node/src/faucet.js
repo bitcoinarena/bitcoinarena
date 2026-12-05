@@ -140,7 +140,7 @@ export function playerGrantDecide({ kind, account, ip = null, invoiceSats, nowMs
     return { ok: false, why: 'the faucet keeps the rest of this hour for players on other networks: try again in a little while' };
   if (netTaken > 0 && today.reduce((n, p) => n + p.sats, 0) + granted.invoiceSats > PLAYER_DAY_CAP_SATS - PLAYER_NEW_NET_RESERVE_SATS)
     return { ok: false, why: 'the faucet keeps the rest of today for players on other networks: try again tomorrow' };
-  if (kind === 'welcome' && paid.some((p) => p.account === account && p.kind === 'welcome')) return { ok: false, why: 'this account already has its welcome sats' };
+  if (kind === 'welcome' && (paid.some((p) => p.account === account && p.kind === 'welcome') || welcomedSet(book).has(account))) return { ok: false, why: 'this account already has its welcome sats' };   // kanban #4163: folded welcomes too
   // AN UNSURE PAYMENT IS NOT A FREE ONE (state audit 2026-11-12, kanban #1628): a grant whose payer timed out is taken off `players` and parked in
   // `unsure` until the sweep reads its final word - and lnd may still pay it. Asked again meanwhile (a new invoice), the account was paid at once and
   // the first payment, landing after all, was booked again: two welcomes. An unsure grant counts as taken until the sweep rebooks or forgets it
@@ -155,8 +155,52 @@ export function playerGrantTotals(book, nowMs = Date.now()) {
   const day = Math.floor(nowMs / DAY_MS);
   const sum = (rows) => ({ grants: rows.length, sats: rows.reduce((n, p) => n + p.sats, 0), accounts: new Set(rows.map((p) => p.account)).size });
   const paid = (book && book.players) || [];
-  const part = (kind) => { const rows = paid.filter((p) => p.kind === kind); return { ...sum(rows), today: sum(rows.filter((p) => Math.floor(p.atMs / DAY_MS) === day)) }; };
-  return { newAccounts: part('welcome'), returning: part('topup'), totalSats: paid.reduce((n, p) => n + p.sats, 0), dayCapSats: PLAYER_DAY_CAP_SATS };
+  // kanban #4163 (ruling #4442 4): the folded days' aggregates count in the totals; top-up accounts count the kept days only (said so), new accounts
+  // count the welcome-once set as well
+  const days = Array.isArray(book && book.playerDays) ? book.playerDays : [];
+  const folded = (kind) => days.filter((d) => d && d.kind === kind).reduce((t, d) => ({ grants: t.grants + (Number(d.grants) || 0), sats: t.sats + (Number(d.sats) || 0) }), { grants: 0, sats: 0 });
+  const part = (kind) => {
+    const rows = paid.filter((p) => p.kind === kind), f = folded(kind), s = sum(rows);
+    const accounts = kind === 'welcome' ? new Set([...rows.map((p) => p.account), ...welcomedSet(book)]).size : s.accounts;
+    return { ...s, grants: s.grants + f.grants, sats: s.sats + f.sats, accounts, ...(kind === 'topup' && days.length ? { accountsOf: 'top-ups in the last 2 days' } : {}),
+      today: sum(rows.filter((p) => Math.floor(p.atMs / DAY_MS) === day)) };
+  };
+  return { newAccounts: part('welcome'), returning: part('topup'), totalSats: paid.reduce((n, p) => n + p.sats, 0) + folded('welcome').sats + folded('topup').sats, dayCapSats: PLAYER_DAY_CAP_SATS };
+}
+
+// THE BOOK FOLDS ITS PAST DAYS (kanban #4163, ruling #4442): book.players was never trimmed - at the caps ~8.7 MB a day, every grant parsing and
+// rewriting it whole, and after ~2 months it passed V8's longest string and both faucets stopped. Player rows of a UTC day at least two days back
+// that are settled (not pending, not an e-cash row) become one aggregate per day and kind in book.playerDays ({ day, kind, grants, sats }); the
+// accounts that ever got a welcome are kept in book.welcomed (welcome-once). Today's and yesterday's rows stay (the caps read them). Answers the
+// rows taken out, by UTC day ('YYYY-MM-DD'), for the caller to archive BEFORE it saves the folded book.
+const welcomedCache = new WeakMap();
+export function welcomedSet(book) {
+  const list = book && Array.isArray(book.welcomed) ? book.welcomed : null;
+  if (!list) return new Set();
+  let s = welcomedCache.get(list);
+  if (!s || s.size !== list.length) { s = new Set(list); welcomedCache.set(list, s); }
+  return s;
+}
+export function foldPlayerBook(book, nowMs = Date.now()) {
+  const today = Math.floor(nowMs / DAY_MS);
+  const players = (book && Array.isArray(book.players)) ? book.players : [];
+  const keep = [], out = new Map();
+  for (const p of players) {
+    const d = p && Number.isFinite(Number(p.atMs)) ? Math.floor(Number(p.atMs) / DAY_MS) : today;
+    if (!p || p.pending || p.ecash || d > today - 2) { keep.push(p); continue; }
+    const key = new Date(d * DAY_MS).toISOString().slice(0, 10);
+    if (!out.has(key)) out.set(key, []);
+    out.get(key).push(p);
+  }
+  if (!out.size) return { book, archive: out };
+  const days = new Map((Array.isArray(book.playerDays) ? book.playerDays : []).map((x) => [`${x.day}|${x.kind}`, { ...x }]));
+  const welcomed = new Set(Array.isArray(book.welcomed) ? book.welcomed : []);
+  for (const [day, rows] of out) for (const p of rows) {
+    const k = `${day}|${p.kind}`, a = days.get(k) || { day, kind: p.kind, grants: 0, sats: 0 };
+    a.grants += 1; a.sats += Number(p.sats) || 0; days.set(k, a);
+    if (p.kind === 'welcome' && typeof p.account === 'string') welcomed.add(p.account);
+  }
+  return { book: { ...book, players: keep, playerDays: [...days.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)), welcomed: [...welcomed] }, archive: out };
 }
 
 // THE TEST OPPONENT'S TOP-UP (kanban #947, the owner 2026-11-01: "der bot muss aufgefüllt werden wenn die balance leer ist"): a stake waits in a lock until its round settles, so its wallets run dry
