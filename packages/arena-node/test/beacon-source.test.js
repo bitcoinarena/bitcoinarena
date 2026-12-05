@@ -171,7 +171,8 @@ test('the header window is read once and extended by new blocks; two rounds shar
   console.log('  FACTS (shared window):', JSON.stringify({ fullRead, extended, unchanged, reorged, first: first.ok, second: second.ok, third: third.ok }));
   assert.equal(fullRead, 2 + 2 * 20, 'the first read is not one window (its tip asked, then the window)');
   assert.equal(extended, 1 + 2 * 2, 'two new blocks were not read as two headers');
-  assert.equal(unchanged, 1, 'an unchanged tip read headers again');
+  // kanban #4274: an unchanged tip height is checked by its block (getblockhash + getblockheader at the tip), not read whole
+  assert.equal(unchanged, 3, 'an unchanged tip read headers again');
   assert.equal(reorged, 1 + 2 + 1 + 2 * 20, 'a tip that does not link to the held one did not read the window whole (the new header read, then the window)');
   // and the answer is the rule's on the extended window, the same as a fresh reader's on the same chain
   mine(10);
@@ -236,9 +237,11 @@ test('a held beacon whose block the chain replaced is dropped and the chain\'s b
     previous = blockHashOf(header);
   }
   await new Promise((r) => setTimeout(r, 5));
-  beacon.for({ contract: c });                     // reads the window again
+  const soon = beacon.for({ contract: c });        // reads the window again
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(beacon.for({ contract: c }), undefined, 'the branch\'s block is not answered once the chain left it');
+  // kanban #4274: the read the first for() started already sees the replaced tip (same height then), so the drop may come one ask earlier
+  const later = beacon.for({ contract: c });
+  assert.ok(soon === undefined || later === undefined, 'the branch\'s block is not answered once the chain left it');
   await new Promise((r) => setTimeout(r, 20));
   const again = beacon.for({ contract: c });
   assert.ok(again, 'the chain\'s own block is read again');

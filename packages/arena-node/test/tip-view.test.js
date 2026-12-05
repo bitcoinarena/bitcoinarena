@@ -79,3 +79,16 @@ test('one read in flight, at most one per everyMs', async () => {
   for (let i = 0; i < 50; i++) await settle();
   assert.equal(c.calls(), once + 1 + 2);
 });
+
+test('kanban #4274: a reorg to the same height replaces the held tip without waiting for the next block', async () => {
+  const c = chain();
+  for (let i = 0; i < 30; i++) c.add();
+  const clock = { t: 0 };
+  const get = tipHeaderView({ call: c.call, back: 20, everyMs: 1000, reorgDepth: 3, now: () => clock.t });
+  let v = await readNow(get, clock);
+  assert.equal(v.firstHeight + v.blocks.length - 1, 29);
+  c.fork(28); c.add(1); c.add(1);   // blocks 28 and 29 replaced, the tip height unchanged
+  v = await readNow(get, clock);
+  assert.equal(v.firstHeight + v.blocks.length - 1, 29);
+  assert.equal(toHex(v.blocks[v.blocks.length - 1].header), toHex(c.hs[29]), 'the view holds the chain\'s block 29 now');
+});
