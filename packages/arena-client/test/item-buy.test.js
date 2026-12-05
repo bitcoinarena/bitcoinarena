@@ -8,7 +8,7 @@ import { schnorr } from '../../arena-node/node_modules/@noble/curves/secp256k1.j
 import { buyItem, ownedItems, itemsKeyFor, entryItemsFor, entryUnlocks, shopOf, itemUnlocksOf } from '../src/item-buy.js';
 import { entryItemDigest, encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { decodePurchase, purchaseStands } from '../../arena-protocol/src/purchase.js';
+import { decodePurchase, purchaseStands, purchaseId } from '../../arena-protocol/src/purchase.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { pointKey } from '../../arena-protocol/test/point-key-fixture.js';  // kanban #1675: fixture keys are curve points
 
@@ -30,7 +30,8 @@ function seatsWith({ keep = 200 } = {}) {
   const fetch = async (url, o = {}) => {
     if (url.includes('/served?')) return { ok: true, json: async () => ({ held: [{ roundId: toHex(ROUND), committee: NODE_KEYS.map(toHex), finals: finals.map(toHex) }] }) };
     if (url.endsWith('/item-purchase')) { posted.push(JSON.parse(o.body)); return { ok: keep === 200, status: keep, text: async () => 'not now' }; }
-    if (url.includes('/items?')) return { ok: true, json: async () => ({ items: [{ id: 'ab'.repeat(32), itemId: 'large-truck', gameName: 'nextblock' }] }) };
+    // kanban #4178: the seat serves the records handed to it, with the purchase bytes and the buyer's signature
+    if (url.includes('/items?')) return { ok: true, json: async () => ({ items: posted.map((x) => ({ id: toHex(purchaseId(decodePurchase(fromHex(x.purchase)))), itemId: 'large-truck', gameName: 'nextblock', purchase: x.purchase, signature: x.signature })) }) };
     throw new Error(`no such door ${url}`);
   };
   return { fetch, posted };
