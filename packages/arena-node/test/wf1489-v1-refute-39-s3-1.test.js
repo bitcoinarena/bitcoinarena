@@ -18,6 +18,8 @@ const HTML = readFileSync(new URL('../pages/owner.html', import.meta.url), 'utf8
 const block = (start) => { const a = HTML.indexOf(start); assert.ok(a >= 0, start); let i = HTML.indexOf('{', a), d = 0; for (; i < HTML.length; i++) { if (HTML[i] === '{') d++; else if (HTML[i] === '}' && !--d) break; } return HTML.slice(a, i + 1); };
 const verify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
 const json = (v) => ({ ok: true, json: async () => v });
+globalThis.ARENA_CURVE = { verify: (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } } };   // kanban #4190: the site's /arena-curve.js
+const holds = HTML.includes('async function announcementHolds(') ? block('async function announcementHolds(') + '\n' : '';   // kanban #4190: siteBase keeps only signed announcements
 const T0 = Date.now();
 
 test('a new remote node, not bonded yet, is found by the owner page on the site through the seats', async () => {
@@ -40,7 +42,7 @@ test('a new remote node, not bonded yet, is found by the owner page on the site 
     if (url === AT + '/owner/version') return { ok: true };
     throw new Error('not asked here: ' + url);
   };
-  const siteBase = new Function('fetch', 'HASH', 'NODE_KEY', 'boot', `${block('async function siteBase()')}; return siteBase;`)(fetcher, new URLSearchParams(''), KEY, () => {});
+  const siteBase = new Function('fetch', 'HASH', 'NODE_KEY', 'boot', `${holds}${block('async function siteBase()')}; return siteBase;`)(fetcher, new URLSearchParams(''), KEY, () => {});
   const found = await siteBase();
   console.log(`the owner page on the site finds the node at: ${found}`);
   assert.equal(found, AT, 'the owner page on the site cannot find a new node before its bond: the first bond cannot be set up from the link the installer gives');
