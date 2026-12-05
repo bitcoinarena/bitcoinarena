@@ -49,7 +49,7 @@ const down = (d) => { d.lockSets.silent = true; d.lockSets.step = async () => nu
 const up = (d) => { d.lockSets.silent = false; delete d.lockSets.step; };
 
 test('2-of-2: the #1598 attack and its second doors - lockless entries, a late lock, a lock written after the close, an early reveal, a forged certificate - none plays; the honest pair does', async () => {
-  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
+  const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], closeAtEnd: { everyMs: 250 } }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 40000 });   // 40 s as the 5-of-7 tests: the claim key stands 30 s before the entry close (#4056, ruling #4055 (5)), else 'holds no claim key'
   try {
     const [s0, s1] = w.nodes;
     skipTo(Number(w.c.committeeTimeMs) + 20);
