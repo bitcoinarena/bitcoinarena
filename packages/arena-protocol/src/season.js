@@ -20,7 +20,7 @@ import { VOID, ENTRY_VOID, DELIVERED } from './payout.js';
 import { decodeRoundContract, encodeRoundContract, roundId as roundIdOfContract, idBodyOf } from './contracts.js';
 import { taggedHash, sha256, toHex, fromHex } from './hash.js';
 import { utf8Encode } from './utf8.js';
-import { decodeLobbyName, lobbyNameReadyId, faultsOf } from './lobby-name.js';   // kanban #4176
+import { decodeLobbyName, lobbyNameReadyId, nameFaultsOf } from './lobby-name.js';   // kanban #4176
 import { TWO_ZERO_VERSION } from './constants.js';
 
 export const DAY_MS = 86400000;
@@ -540,7 +540,7 @@ export const evidenceAnswers = (evidence) => (Array.isArray(evidence) ? evidence
 function readyFault(raw, rid, round, seats, verify, cache) {
   const list = raw.ready === undefined ? [] : raw.ready;
   if (!Array.isArray(list) || list.length > 4 * Math.max(1, (round.entries || []).length) + 8) return 'its READY marks do not read';
-  const need = 2 * faultsOf(seats.size) + 1;
+  const need = 2 * nameFaultsOf(seats.size) + 1;
   const keys = new Map((round.entries || []).map((e) => [String(e.roundKey || ''), e]));
   for (const x of list) {
     const record = bytesOf(x && x.record);
