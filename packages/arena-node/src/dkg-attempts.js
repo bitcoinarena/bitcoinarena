@@ -66,7 +66,7 @@ export function attemptTimingOf({ seatingCloseMs = null, entryCloseMs = null, be
     out.voidAtMs = lateRun ? num(begunAtMs) + LATE_RUN_MS : voidAtMs;
     // kanban #4095: from the activation on, only attempts whose whole window ends by the cut-off are begun (not for a late run: its round is
     // VOID whatever forms, and its five windows serve the committee's next rounds)
-    if (!lateRun && attemptClockRules(num(entryCloseMs), clockFromMs)) out.windowsEndByMs = voidAtMs;
+    if (!lateRun && attemptClockRules(num(entryCloseMs), clockFromMs, protocolVersion)) out.windowsEndByMs = voidAtMs;
   }
   return out;
 }
@@ -88,9 +88,16 @@ export function claimKeyAttemptClockFromMs(env = process.env) {
   const v = Number(raw);
   return raw !== undefined && raw !== '' && Number.isFinite(v) ? v : CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS;
 }
-/** Whether a round with this entry close is judged by its claim key's attempt (kanban #4095) - else by the old local-time rule. */
-export const attemptClockRules = (entryCloseMs, clockFromMs = claimKeyAttemptClockFromMs()) =>
-  Number.isFinite(Number(entryCloseMs)) && Number(entryCloseMs) >= clockFromMs;
+/**
+ * Whether a round is judged by its claim key's attempt (kanban #4095) - else by the old local-time rule. RULED #4454 (comment 13606): a round
+ * of protocol 40 or later always is, no date read (the version is the switch, §27A.10 point 4); below 40 the 1.9 line's date decides, byte for
+ * byte as a 1.9 seat compiles it (1.9-round history, the #4066 kind).
+ */
+export const attemptClockRules = (entryCloseMs, clockFromMs = claimKeyAttemptClockFromMs(), protocolVersion = null) =>
+  runsTwoZeroClock(protocolVersion) || (Number.isFinite(Number(entryCloseMs)) && Number(entryCloseMs) >= clockFromMs);
+/** RULED #4454: a round of protocol 40+ runs the #4095/#4440 attempt clock and the #4427 market key window with no date read. */
+export const runsTwoZeroClock = (protocolVersion) => protocolVersion !== null && protocolVersion !== undefined && Number.isFinite(Number(protocolVersion))
+  && Number(protocolVersion) >= TWO_ZERO_VERSION;
 /** Attempt k may still be begun for a round whose cut-off is `cutOffMs`: its whole window ends by it (kanban #4095, ruling #4440 2). */
 export const attemptAllowed = (k, D, cutOffMs, base = DKG_ATTEMPT_WINDOW_MS) => D + attemptStartMs(k + 1, base) <= cutOffMs;
 /**
@@ -98,9 +105,9 @@ export const attemptAllowed = (k, D, cutOffMs, base = DKG_ATTEMPT_WINDOW_MS) => 
  * from the activation by the formed attempt's window end (`formedWindowEndMs`, dkg.js), before it by the local time this seat kept its
  * share (`formedAtMs`). null inputs: a key not made by attempts - never VOID by this rule.
  */
-export function claimKeyFormedLate({ entryCloseMs, formedAtMs = null, formedWindowEndMs = null, clockFromMs = claimKeyAttemptClockFromMs() }) {
+export function claimKeyFormedLate({ entryCloseMs, formedAtMs = null, formedWindowEndMs = null, clockFromMs = claimKeyAttemptClockFromMs(), protocolVersion = null }) {
   const cutOff = Number(entryCloseMs) - DKG_VOID_BEFORE_ENTRY_CLOSE_MS;
-  if (attemptClockRules(entryCloseMs, clockFromMs)) return formedWindowEndMs !== null && formedWindowEndMs > cutOff;
+  if (attemptClockRules(entryCloseMs, clockFromMs, protocolVersion)) return formedWindowEndMs !== null && formedWindowEndMs > cutOff;
   return formedAtMs !== null && formedAtMs >= cutOff;
 }
 
