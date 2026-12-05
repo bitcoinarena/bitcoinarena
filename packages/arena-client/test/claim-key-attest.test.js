@@ -110,7 +110,8 @@ test('two signer nodes both attest the claim key: the page accepts it and its en
     };
     console.log('  FACTS (2 signer nodes, one key):', JSON.stringify(facts));
     assert.deepEqual(facts, { attested: 2, needed: 2, entryRef: true, refIsZero: false, locks: true, pageChecks: true,
-      callers: { node: 0, client: 1 } });
+      // kanban #4450: a seat counts its table key's attestations as a page does (server.js keyEpochWatch) to know when to re-key
+      callers: { node: 1, client: 1 } });
   } finally { await f.close(); }
 });
 
