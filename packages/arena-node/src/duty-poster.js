@@ -30,7 +30,7 @@ import { decodeManifest, gameIdOf, roundFitsManifest } from '../../arena-protoco
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { peerEndpointRefusal } from './address-book.js';   // kanban #3090/#3093
 import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP } from '../../arena-protocol/src/duty.js';
-import { seriesId, isGridSeries } from '../../arena-protocol/src/series.js';
+import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';   // kanban #3218
 import { createGridBase, createDayDuty, DUTY_APPS, dutyFeeRates } from './duty-day.js';
@@ -352,11 +352,26 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
         return guard.hostsOf((await censusFor(c)).entries, c, kind.fields.gameId);
       } });
     if (picked.why) say({ dutyDay: 'PROTOCOL FLOOR NOT DRAWABLE', game, posts: picked.version, why: picked.why });
-    const protocolVersion = picked.version;
-    const contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
-    const census = await censusFor({ ...contract, ...kind.fields });
-    const built = buildGrid({ contract, kind, ...opts, censusRootFor: () => census.root, censusEntries: () => census.entries,
+    let protocolVersion = picked.version;
+    let contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
+    let census = await censusFor({ ...contract, ...kind.fields });
+    let built = buildGrid({ contract, kind, ...opts, censusRootFor: () => census.root, censusEntries: () => census.entries,
       blockTicksAt: null });
+    // AND ASKED AGAIN ON THE GRID'S OWN FIRST TEMPLATE (kanban #4189, live 2026-12-06): the day's fields alone name no federation, times or
+    // series, so the seat's inForceAt could not take their round id and answered null - the 12-07 Next Block day went out at 11 with 33 in
+    // force and every seat refused it. Its first round (seriesRound 0) is the very contract the seats' floor reads (POST /series); below its version in force -> built again at it
+    if (seat && typeof seat.versionInForceAt === 'function' && built.templates && built.templates[0]) {
+      let w = null;
+      try { w = await seat.versionInForceAt(seriesRound(built.templates[0], 0), Number(kind.fields.censusHeight)); } catch { w = null; }
+      if (w && w.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
+      if (Number.isInteger(w) && w > protocolVersion) {
+        say({ dutyDay: 'RAISED TO THE VERSION IN FORCE', game, from: protocolVersion, to: w, censusHeight: Number(kind.fields.censusHeight) });
+        protocolVersion = w;
+        contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
+        census = await censusFor({ ...contract, ...kind.fields });
+        built = buildGrid({ contract, kind, ...opts, censusRootFor: () => census.root, censusEntries: () => census.entries, blockTicksAt: null });
+      }
+    }
     const sent = await publishGridTx({ outs: built.outs, rpc: walletCall(wallet.wallet), feeRate: opts.feeRate, dry: env.ARENA_GRID_DRY === '1' || opts.dry === true });   // kanban #2864: the operator's one grid, tried dry first
     if (sent.dry) return { ok: false, dry: true, accepted: sent.accepted, reject: sent.reject, bytes: sent.vsize, feeSat: String(sent.fee), series: built.ids.map(toHex), rounds: built.rounds };
     // NAMED FUNDED HERE, AND IN THE FUNDED FILE THIS MACHINE'S SEATS SHARE (as the runner named them), before any seat is asked
