@@ -4,6 +4,7 @@ import { T, ROWS, VH, PW, PH, TILE, isSolid, PW_INFO, PW_ORDER } from "../../src
 import { tileAt } from "../../src/sim/world.js";
 import { scoreOf } from "../../src/sim/score.js";
 import { layoutPops, layoutHint, hintAge, layoutTimers, aheadZone, popSize, HINT_LIFE } from "./labels.js";
+import { chartPrice } from "./screens.js";
 
 const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const COL = { text: css("--text") || "#f6ece4", soft: css("--soft") || "#c8bab2", dim: css("--dim") || "#8c8086", btc: css("--btc") || "#f7931a", gold: css("--gold") || "#ffd166", blue: css("--blue") || "#58a6ff", green: css("--green") || "#3fb950", red: css("--red") || "#f85149" };
@@ -479,7 +480,7 @@ function drawHud(W, ghosts) {
   // right end of the price row on a phone, after the speaker on a wide screen; the stats row leaves them their room
   x = placeHud(x, pad, h, small);
   // price of the candle you stand on
-  const ptxt = onChart ? hhmm(m.t) + " UTC  " + usd(m.c) + "  " + (m.move >= 0 ? "▲ " : "▼ ") + Math.abs(m.move * 100).toFixed(2) + "%" : "BTC " + usd(L.meta[L.meta.length - 1].c) + "  24 h " + ((L.meta[L.meta.length - 1].c - L.meta[0].o) / L.meta[0].o * 100).toFixed(1) + "%";
+  const ptxt = onChart ? hhmm(m.t) + " UTC  " + usd(m.c) + "  " + (m.move >= 0 ? "▲ " : "▼ ") + Math.abs(m.move * 100).toFixed(2) + "%" : (chartPrice(L.meta) || { text: "BTC" }).text;   // kanban #3793: the intro's words for the same chart
   const pc = onChart ? (m.green ? COL.green : COL.red) : COL.text;
   ctx.font = "700 " + fs + "px " + FONT; let pw = ctx.measureText(ptxt).width + 24, px = small ? pad : x, py = small ? pad + h + 6 : pad;
   pill(px, py, pw, h); label(ptxt, px + pw / 2, py + h / 2 + 1, fs, pc);
