@@ -15744,7 +15744,10 @@ function reseatTrigger(words, { anchor, scope = 0, nodes, verify }) {
     if (m.size < need) continue;
     const canonical = [...m.keys()].sort().slice(0, need).map((k) => m.get(k));
     const top = Math.max(...canonical.map((w) => w.tip));
-    const H = Math.ceil(top / RESEAT_GRID) * RESEAT_GRID;
+    // A RESEAT OF A RESEATED SEATING LIES PAST THE ONE IT REPLACES (kanban #4462): words signed at the tip of the scope's own block gave H = scope,
+    // the H of the seating they replace - the seat's record (table, H) was taken, so the second reseat was never kept and the table stayed on a
+    // seating whose key cannot form. Only that case moves (H = scope + RESEAT_GRID, drawn once its block is there); every other H is as before.
+    const H = Math.max(Math.ceil(top / RESEAT_GRID) * RESEAT_GRID, scope > 0 ? scope + RESEAT_GRID : 0);
     const named = new Map();
     for (const w of canonical) for (const k of w.absent) named.set(k, (named.get(k) || 0) + 1);
     const excluded = [...named.entries()].filter(([, c]) => c >= need).map(([k]) => k).sort();
