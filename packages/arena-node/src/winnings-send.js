@@ -351,10 +351,19 @@ export class WinningsSend {
     } catch (e) { return refuse(`a peer's invoice does not decode: ${e.message}`); }
   }
 
+  /** The words a kept held row stood on, in memory and in the store (kanban #4469: a restart served the row without them). */
+  keepHeldWords(roundIdBytes, r) {
+    const k = `${toHex(roundIdBytes)}:${toHex(r.entryId)}`;
+    if (r.unreachable) this.heldWords.set(k, r.unreachable); else this.heldWords.delete(k);
+    if (typeof this.round.putHeldWords === 'function') { try { this.round.putHeldWords(roundIdBytes, r.entryId, r.unreachable || null); } catch { /* kept in memory */ } }
+  }
+
   /** The kept rows, each held one with the words it stood on. */
   withWords(roundIdBytes, rows) {
     return rows.map((r) => {
-      const w = !r.invoice && this.heldWords.get(`${toHex(roundIdBytes)}:${toHex(r.entryId)}`);
+      // kanban #4469: read back from the store after a restart (the Map is this process's only)
+      const w = !r.invoice && (this.heldWords.get(`${toHex(roundIdBytes)}:${toHex(r.entryId)}`)
+        || (typeof this.round.heldWordsOf === 'function' ? this.round.heldWordsOf(roundIdBytes, r.entryId) : null));
       return w ? { ...r, unreachable: w } : r;
     });
   }
@@ -463,7 +472,7 @@ export class WinningsSend {
         expiration: proposedExpiration(g.height, gw), donation: !!donation, ...(inv.verify ? { verify: inv.verify } : {}) });
     }
     for (const r of rows) this.round.putSendPlan({ ...r, why: r.heldWhy ? `held: the recipient did not answer (${String(r.heldWhy).slice(0, 400)})` : 'proposed by this signer node' });
-    for (const r of rows) { const k = `${toHex(roundIdBytes)}:${toHex(r.entryId)}`; if (r.unreachable) this.heldWords.set(k, r.unreachable); else this.heldWords.delete(k); }
+    for (const r of rows) this.keepHeldWords(roundIdBytes, r);   // kanban #4469
     // EVERY HELD SHARE'S REASON, SAID WHOLE (kanban #1044: the row's why is overwritten by HELD, and the sweep's line is cut at 200)
     for (const r of rows) if (r.heldWhy) console.log(`[winnings] ${toHex(roundIdBytes).slice(0, 16)} donation share ${toHex(r.entryId).slice(0, 8)} held, ${r.address.slice(0, 24)}: ${r.heldWhy}`);
     return { ok: true, rows: this.withWords(roundIdBytes, this.round.sendPlansOf(roundIdBytes)) };
@@ -556,7 +565,7 @@ export class WinningsSend {
     if (kept.length && !(this.replaceable(roundIdBytes) && this.round.dropPlannedSends(roundIdBytes) > 0))
       return refuse('this signer node\'s kept send plan moved on while that one was checked, and it is not replaced');
     for (const r of rows) this.round.putSendPlan({ ...r, why: from ? `checked by this signer node, signed by seat ${String(from).slice(0, 16)}` : 'checked by this signer node' });
-    for (const r of rows) { const k = `${toHex(roundIdBytes)}:${toHex(r.entryId)}`; if (r.unreachable) this.heldWords.set(k, r.unreachable); else this.heldWords.delete(k); }
+    for (const r of rows) this.keepHeldWords(roundIdBytes, r);   // kanban #4469
     // THE ROWS THAT STAND ARE THE ANSWER (a compare-and-set): another plan kept here while this one was checked is not this one, and
     // this seat signs no acceptance of a plan it does not keep
     const now = this.round.sendAttemptsOf(roundIdBytes).filter((x) => x.attempt === 0);

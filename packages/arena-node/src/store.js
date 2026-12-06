@@ -491,6 +491,15 @@ export function openStore(path = ':memory:') {
       PRIMARY KEY (entry_id, attempt)
     );
 
+    -- THE UNREACHABLE WORDS A KEPT HELD DONATION ROW STOOD ON (kanban #4469, #4311): kept beside the row, so a restarted proposer hands the same
+    -- plan out with them (in memory only, a restart served it with none and no seat that had not kept it took it again)
+    CREATE TABLE IF NOT EXISTS held_send_words (
+      round_id  BLOB NOT NULL,
+      entry_id  BLOB NOT NULL,
+      words     TEXT NOT NULL,
+      PRIMARY KEY (round_id, entry_id)
+    );
+
     CREATE TABLE IF NOT EXISTS held_final_ask (
       entry_id  BLOB PRIMARY KEY,
       round_id  BLOB NOT NULL,
