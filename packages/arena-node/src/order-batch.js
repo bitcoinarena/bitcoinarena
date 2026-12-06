@@ -1911,7 +1911,13 @@ export class OrderBook {
     // ANY BATCH OF THE ROUND UNDECIDED HERE, not only the order's own (kanban #1150: a batch this seat signed below a certified cancel can
     // still be certified and fill the order; "cancelled, unfilled" was said before it was decided). Every seat that signed a batch holds it
     // signed or certified, and any threshold of seats holds one of them: no threshold of seats returns a lock a certified batch filled.
-    const inPending = this.pending(roundIdBytes).length > 0;
+    // A LAPSED BATCH HOLDS ONLY ITS OWN ORDERS (kanban #4467, ruling #4356 part 2): it is never certified nor voided, so counting it kept every
+    // order of the round "in a batch not decided yet" at each seat that signed it - no return, no stake secret, though the settlement
+    // (pending({ lapsedOut })) passed it over. An order a lapsed set names still waits (its locks by expiry); every other is read off the ledger.
+    const eh = toHex(entryIdBytes).toLowerCase();
+    const inLapsed = () => this.db.prepare('SELECT k, record FROM market_batches WHERE round_id = ? AND certificate IS NULL').all(Buffer.from(roundIdBytes))
+      .some((r) => { if (!this.lapsed(Number(r.k))) return false; try { return (JSON.parse(r.record).orders || []).some((o) => String(o).toLowerCase() === eh); } catch { return true; } });
+    const inPending = this.pending(roundIdBytes, { lapsedOut: true }).length > 0 || inLapsed();
     return { book: true, filled: positionFilled(p), cancelled: !!(p && p.cancelled), inPending };
   }
 
