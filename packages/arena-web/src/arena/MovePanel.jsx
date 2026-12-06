@@ -4,7 +4,8 @@
 // standardmässig alles von der Federation"): From - the federations that hold this wallet's funds, the fullest first -, To - every other
 // federation that takes deposits -, and the amount, filled with all that From can send after the fees as soon as it is read. The page keeps
 // its rules and hands them over: `feds` ([{ id, label, sats, from, to }]), `canOf(id)` (the exact msat From can send), `move({ from, to,
-// amountMsat (null: all), onStep })` (ARENACLIENT.movePlayerWallet), `onMoved` (history and balance read again).
+// amountMsat (null: all), onStep })` (ARENACLIENT.movePlayerWallet), `onMoved` (history and balance read again; it may answer the federations as
+// the balance reads them after the move, and the window shows those - kanban #3786).
 import React from 'react';
 
 const satOf = (msat) => `${(BigInt(msat) / 1000n).toLocaleString('en-US')} sat`;
@@ -28,13 +29,14 @@ export class MovePanel extends React.Component {
     super(props);
     const from = (props.feds || []).filter((f) => f.from).sort((a, b) => b.sats - a.sats)[0];
     this.gone = false;
-    this.state = { from: from ? from.id : '', to: '', can: null, amount: '', edited: false, status: null, busy: false };
+    this.state = { feds: null, from: from ? from.id : '', to: '', can: null, amount: '', edited: false, status: null, busy: false };
     this.state.to = this.targets(this.state.from)[0] ? this.targets(this.state.from)[0].id : '';
   }
   set(u) { if (!this.gone) this.setState(u); }
   componentDidMount() { if (this.state.from) this.read(this.state.from); }
   componentWillUnmount() { this.gone = true; }
-  targets(from) { return (this.props.feds || []).filter((f) => f.to && f.id !== from); }
+  feds() { return this.state.feds || this.props.feds || []; }
+  targets(from) { return this.feds().filter((f) => f.to && f.id !== from); }
   async read(from) {
     this.set({ can: null, amount: '', edited: false });
     try {
@@ -64,13 +66,24 @@ export class MovePanel extends React.Component {
     } catch (e) { r = { ok: false, why: e && e.message ? e.message : String(e) }; }
     if (r && r.ok) {
       this.set({ busy: false, status: { words: `Moved ${satOf(r.movedMsat)} from federation ${short(from)} to federation ${short(to)}${r.feeMsat ? ` (fee ${satOf(r.feeMsat)})` : ''}.`, kind: 'ok' } });
-      if (this.props.onMoved) this.props.onMoved(r);
-      this.read(from);
+      // THE SAME BALANCE AS THE FEDERATIONS TAB (kanban #3786, feedback #521: From still said '3,000 sats' after the move beside the fee line's 2,900):
+      // the federations the page reads after the move replace the ones it opened with; a From that holds nothing now gives way to the fullest
+      let fresh = null;
+      if (this.props.onMoved) { try { fresh = await this.props.onMoved(r); } catch { fresh = null; } }
+      let next = from;
+      if (Array.isArray(fresh)) {
+        const froms = fresh.filter((f) => f.from).sort((a, b) => b.sats - a.sats);
+        if (!froms.some((f) => f.id === from) && froms[0]) next = froms[0].id;
+        const to2 = this.state.to && this.state.to !== next && fresh.some((f) => f.to && f.id === this.state.to) ? this.state.to
+          : ((fresh.filter((f) => f.to && f.id !== next)[0] || {}).id || '');
+        this.set({ feds: fresh, from: next, to: to2 });
+      }
+      this.read(next);
     // kanban #3777: a failed payment still holding sats is not "nothing moved" - the why names them; the balance is read again
     } else { this.set({ busy: false, status: { words: `${r && r.heldMsat > 0n ? 'The move failed' : 'Nothing was moved'}: ${(r && r.why) || 'the move stopped'}`, kind: 'bad' } }); if (r && r.heldMsat > 0n) this.read(from); }
   }
   render() {
-    const { feds } = this.props;
+    const feds = this.feds();
     const { from, to, can, amount, status, busy } = this.state;
     const froms = (feds || []).filter((f) => f.from).sort((a, b) => b.sats - a.sats), tos = this.targets(from);
     const check = moveAmountCheck(amount, can);
