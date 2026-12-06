@@ -31,7 +31,8 @@ export function compiledSwitches(root = ROOT) {
 // rounds of 27..39, carried on 2.0 byte for byte as on 1.9 (spec ruling #4066 comment 12493: "the last compiled height of its kind").
 // RULED #4454 (comment 13606), the same kind: dkg-attempts.js MARKET_KEY_WINDOW_FROM_MS (#4427) and CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS (#4095,
 // ruling #4440) are the 1.9 line's cut-overs, read only for rounds below 40 - a round of 40+ runs the new rules with no date read (held below).
-// Should 1.9 move either date, 2.0 moves with it in the same turn.
+// RULED #4456 (comment 13617), the same: early-reseat-seat.js EARLY_RESEAT_FROM_MS (#4455) guards only tables of protocol below 40.
+// Should 1.9 move any of these dates, 2.0 moves with it in the same turn.
 const HISTORY = Object.freeze(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'compiled-switches-3929.json'), 'utf8')));
 
 test('#3929 no new or changed compiled activation height or date: new rules are protocol versions or ballots', () => {
@@ -73,4 +74,13 @@ test('#4454 the two carried 1.9 dates are read only below protocol 40: a 40 roun
   assert.equal(d.runsTwoZeroClock(40), true); assert.equal(d.runsTwoZeroClock(39), false); assert.equal(d.runsTwoZeroClock(null), false);
   const server = readFileSync(join(ROOT, 'arena-node/src/server.js'), 'utf8');
   assert.match(server, /if \(w && !runsTwoZeroClock\(contract\.protocolVersion\) && !\(Number\(w\.startMs\) >= marketKeyWindowFromMs\(\)\)\) w = null;/, 'server.js reads the market key date only below 40');
+});
+
+test('#4456 the early reseat date is read only for tables below protocol 40', async () => {
+  const r = await import('../../arena-node/src/early-reseat-seat.js');
+  assert.equal(r.EARLY_RESEAT_FROM_MS, Date.UTC(2026, 11, 6, 9, 0, 0));
+  assert.equal(r.tableRunsTwoZero({ protocolVersion: 40 }), true); assert.equal(r.tableRunsTwoZero({ protocolVersion: 41 }), true);
+  assert.equal(r.tableRunsTwoZero({ protocolVersion: 39 }), false); assert.equal(r.tableRunsTwoZero(null), false);
+  const src = readFileSync(join(ROOT, 'arena-node/src/early-reseat-seat.js'), 'utf8');
+  assert.match(src, /if \(typeof blockTimeAt === 'function' && !tableRunsTwoZero\(contract\)\) \{/, 'the date is read only for a table below 40');
 });
