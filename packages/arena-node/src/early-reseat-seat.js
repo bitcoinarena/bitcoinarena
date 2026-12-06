@@ -43,6 +43,8 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       signer TEXT NOT NULL, word TEXT NOT NULL, PRIMARY KEY (anchor, scope, base, key_epoch, signer));
     CREATE TABLE IF NOT EXISTS early_reseats (anchor TEXT NOT NULL, h INTEGER NOT NULL, scope INTEGER NOT NULL, body TEXT NOT NULL,
       PRIMARY KEY (anchor, h));
+    CREATE TABLE IF NOT EXISTS early_reseats_set_aside (anchor TEXT NOT NULL, h INTEGER NOT NULL, block_hash TEXT NOT NULL, chain_hash TEXT NOT NULL,
+      body TEXT NOT NULL, PRIMARY KEY (anchor, h, block_hash));
   `);
   const meHex = toHex(me);
   // node set (sorted hex joined) -> { anchor, H }: the seatings of the early reseats held, for their key scope
@@ -61,6 +63,31 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     scopes.set(sortedHex(body.seated.settlement).join(), { anchor: body.anchor, H: body.H });
   }
   const noop = new Map();       // `${anchor}:${scope}:${keyEpoch}` -> why no reseat came of a trigger (kept in memory: asked again after a restart)
+
+  /**
+   * A KEPT RESEAT WHOSE DRAW BLOCK WAS REORGED AWAY (kanban #4464): drawn at 0 confirmations, a one-block reorg of D left two seats on two
+   * reseats of one table (seed and digest differ), and the seat on the orphaned block never drew again - the table stayed VOID. Each pass
+   * reads block D again; a record whose hash this seat's chain no longer holds there is set aside (kept in early_reseats_set_aside, never
+   * served) and the trigger is drawn again on the chain's block, so every seat holding the words keeps the reseat drawn on the block its chain holds.
+   */
+  async function dropReorged(anchorHex) {
+    if (typeof blockHashAt !== 'function') return;
+    for (const r of [...reseatsOf(anchorHex)]) {
+      let h = null; try { h = await blockHashAt(Number(r.drawAt ?? r.H)); } catch { h = null; }
+      if (!h || !/^[0-9a-f]{64}$/.test(String(h)) || String(h) === r.blockHash) continue;
+      try {
+        db.prepare('INSERT OR IGNORE INTO early_reseats_set_aside (anchor, h, block_hash, chain_hash, body) VALUES (?, ?, ?, ?, ?)')
+          .run(anchorHex, r.H, r.blockHash, String(h), JSON.stringify(r));
+        db.prepare('DELETE FROM early_reseats WHERE anchor = ? AND h = ?').run(anchorHex, r.H);
+      } catch { continue; }
+      records.set(anchorHex, reseatsOf(anchorHex).filter((x) => x !== r));
+      const key = sortedHex(r.seated.settlement).join();
+      const s = scopes.get(key);
+      if (s && s.anchor === anchorHex && s.H === r.H) { scopes.delete(key); bases.delete(key); }
+      for (const k of [...noop.keys()]) if (k.startsWith(`${anchorHex}:`)) noop.delete(k);
+      log(`[reseat] table ${anchorHex.slice(0, 16)}: the early reseat at ${r.H} was drawn on block ${r.blockHash.slice(0, 16)}, and this chain holds ${String(h).slice(0, 16)} at ${r.drawAt ?? r.H} now - set aside, drawn again (kanban #4464)`);
+    }
+  }
 
   /** THE DKG BASE ID OF A COMMITTEE (Dkg epochOf): an early reseat's seating is epoch 0 of its own scope, every other its plain epoch id. */
   function epochOf(nodes) {
@@ -147,6 +174,7 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
    * (its slots, floors, eligibility and network). Answers { reseated: record } when a new reseat is kept now, else { waiting / why }.
    */
   async function evaluate(ctx, contract) {
+    await dropReorged(ctx.anchorHex);   // kanban #4464
     const words = wordsOf(ctx.anchorHex);
     if (!words.length) return { why: 'no STALLED word held' };
     const groups = new Map();
