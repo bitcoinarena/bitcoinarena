@@ -3925,6 +3925,18 @@ export class Round {
     return this.sendRowsOf(roundIdBytes).map(sendRow);
   }
 
+  /** kanban #4469: the UNREACHABLE words a kept held row of (round, entry) stood on - kept (an array), or dropped (null). */
+  putHeldWords(roundIdBytes, entryIdBytes, words) {
+    if (Array.isArray(words) && words.length) {
+      this.db.prepare('INSERT INTO held_send_words (round_id, entry_id, words) VALUES (?, ?, ?) ON CONFLICT (round_id, entry_id) DO UPDATE SET words = excluded.words')
+        .run(Buffer.from(roundIdBytes), Buffer.from(entryIdBytes), JSON.stringify(words));
+    } else this.db.prepare('DELETE FROM held_send_words WHERE round_id = ? AND entry_id = ?').run(Buffer.from(roundIdBytes), Buffer.from(entryIdBytes));
+  }
+  heldWordsOf(roundIdBytes, entryIdBytes) {
+    const r = this.db.prepare('SELECT words FROM held_send_words WHERE round_id = ? AND entry_id = ?').get(Buffer.from(roundIdBytes), Buffer.from(entryIdBytes));
+    try { const w = r ? JSON.parse(r.words) : null; return Array.isArray(w) && w.length ? w : null; } catch { return null; }
+  }
+
   /** Every send of a round, the latest attempt of each entry, in entry order. */
   sendPlansOf(roundIdBytes) {
     const latest = new Map();
