@@ -561,7 +561,19 @@ function startLogin() {
   $('signin').onclick = async () => {
     if (refusal) return;
     say('signin-state', 'Signing in…');
-    try { const r = await W.signInPortableWallet({ name: $('name').value.trim().toLowerCase(), pin: $('pin').value, servers: await servers(), onStep: (s) => say('signin-state', s) }); signed(r.seed, 'Signed in.'); }
+    try {
+      const name = $('name').value.trim().toLowerCase(), pin = $('pin').value, set = await servers();
+      const r = await W.signInPortableWallet({ name, pin, servers: set, onStep: (s) => say('signin-state', s) });
+      // A SET FOUND SHORT IS RE-SHARED NOW (kanban #4465, spec §24C.1: "a wallet that finds fewer than all its servers re-shares with a new key
+      // to a full set at the next sign-in"): before, the page ran the app and never re-shared, so a second server leaving made name + PIN open
+      // nothing. A re-share that fails is said and tried again at the next sign-in; the app runs either way.
+      let how = 'Signed in.';
+      if (r.needsReshare) {
+        try { await W.resharePortableWallet({ name, pin, signedIn: r, servers: set, onStep: (s) => say('signin-state', s) }); how = 'Signed in; your wallet was re-shared to a full set of sync servers.'; }
+        catch (e) { how = `Signed in; re-sharing to a full set of sync servers failed (${String(e.message || e)}) - it is tried again at the next sign-in.`; }
+      }
+      signed(r.seed, how);
+    }
     catch (e) { say('signin-state', String(e.message || e)); }
   };
   $('create').onclick = async () => {
