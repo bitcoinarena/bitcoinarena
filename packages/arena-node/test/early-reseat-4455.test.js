@@ -313,3 +313,80 @@ test('a running seat serves its words and reseats (GET /claim-key-stalled, GET /
   assert.equal(toHex(reseatPlainEpochId(nodes.map(toHex))), toHex(epochId(nodes)));
   assert.equal(er.latest(ANCHOR).H, 120);
 });
+
+test('#4455 live 2026-12-06: every STALLED word was signed before the activation (H 165024, 01:11Z) - the draw moves to the first grid block at or past it (165090), every seat alike, the new seating forms its key and signs, and the page as live takes the reseat', async () => {
+  const FROM = Date.UTC(2026, 11, 6, 9, 0, 0), ACT = 165087;   // testnet4: 165087 the first block at or past 09:00Z
+  let entries = null;
+  const asked = [];
+  const chain = chainOf({ fromMs: FROM, census: (h) => { asked.push(h); return entries; } });
+  chain.timeAt = (h) => FROM + (h - ACT) * 600000 + (h === 165085 ? 2 * 3600000 : 0);   // 165085 off the grid, its time past FROM: not D
+  const net = network({ chain });
+  entries = census(net.keys);
+  const S = [0, 1, 2, 3, 4, 5, 6].map((i) => net.keys[i]);
+  const members = [0, 1, 2, 3];
+  const outside = [4, 5, 6].map(net.hexOf).sort();
+  // THE WORDS AS LIVE: key epoch 0 FAILED at the four, each signed once at its tip before the activation (an old seat never signs again)
+  // as live: three words at 165024, one at 165025 - the last from the member of the highest key (not in the canonical three)
+  const top = members.reduce((m, i) => (net.hexOf(i) > net.hexOf(m) ? i : m), members[0]);
+  const tips = members.map((i) => (i === top ? 165025 : 165024));
+  for (const i of members) {
+    net.seats[i].tip.h = tips[i];
+    const w = await net.seats[i].er.signWord({ anchorHex: ANCHOR, nodes: S, stall: { keyEpoch: 0, absent: outside } });
+    assert.ok(w && w.tip === tips[i]);
+  }
+  const ours = [0, 1, 2, 3, 7, 8, 9, 10, 11, 12, 13];
+  const ctx = { anchorHex: ANCHOR, seriesId: b32(3), roundIndex: 12, ownNodes: S.map(toHex), drawn: S, slots: 7 };
+  for (const i of ours) net.seats[i].er.takeWords(await net.seats[i].er.pull(ANCHOR), ctx);
+  const H = Math.ceil(Math.max(...members.map((i) => net.hexOf(i)).sort().slice(0, 3).map((k) => tips[members.find((i) => net.hexOf(i) === k)])) / 6) * 6;
+  assert.equal(H, 165024);
+  assert.ok(chain.timeAt(H) < FROM, 'block H is before the activation (the live freeze)');
+  // BEFORE: tips up to 165089 - waiting (the old code waited here forever), H the words' at every seat
+  for (const tip of [165030, 165084, 165089]) {
+    for (const i of ours) {
+      net.seats[i].tip.h = tip;
+      const e = await net.seats[i].er.evaluate(ctx, CONTRACT);
+      assert.equal(e.waiting, true, `seat ${i} at ${tip}: ${e.why}`);
+      assert.equal(e.H, H);
+    }
+  }
+  assert.equal(asked.length, 0, 'no census read before the activation');
+  // THE ACTIVATION PASSES: seats see different tips (165090, 165096, 165200) and all draw at D = 165090
+  const recs = [];
+  ours.forEach((i, n) => { net.seats[i].tip.h = [165090, 165096, 165200][n % 3]; });
+  for (const i of ours) {
+    const e = await net.seats[i].er.evaluate(ctx, CONTRACT);
+    assert.ok(e.reseated, `seat ${i} (tip ${net.seats[i].tip.h}): ${e.why}`);
+    recs.push(JSON.stringify(e.reseated));
+  }
+  assert.equal(new Set(recs).size, 1, 'every seat keeps the same reseat');
+  const rec = JSON.parse(recs[0]);
+  assert.equal(rec.H, H, 'H (identity, key scope, what the page checks) stays the words\'');
+  assert.equal(rec.drawAt, 165090);
+  assert.equal(rec.blockHash, chain.hashAt(165090));
+  assert.ok(asked.every((h) => h === 165090), `census read at D only (${[...new Set(asked)]})`);
+  assert.deepEqual(rec.excluded, outside);
+  for (const k of outside) assert.ok(!rec.seated.settlement.includes(k) && !rec.seated.game.includes(k));
+  // THE NEW SEATING'S KEY (epoch 0 of scope table + H): formed, one key, attested, its shares sign
+  const newIdx = rec.seated.settlement.map((k) => net.keys.findIndex((x) => toHex(x) === k));
+  const N = newIdx.map((i) => net.keys[i]);
+  assert.equal(toHex(net.seats[newIdx[0]].dkg.epochFor(N).epochId), toHex(reseatScopeBase(N, ANCHOR, H)));
+  for (let s = 0; s < 3; s++) { await net.runAll(newIdx, N); net.clock.now += 1000; }
+  net.clock.now += DEADLINE;
+  for (let s = 0; s < 12 && !newIdx.every((i) => net.seats[i].dkg.signerNodeFor(N).ok); s++) { await net.runAll(newIdx, N); await net.runAll(newIdx, N); net.clock.now += WINDOW / 2; }
+  const helds = newIdx.map((i) => net.seats[i].dkg.signerNodeFor(N));
+  for (const h of helds) assert.equal(h.ok, true, h.why);
+  const claimPk = helds[0].pool.groupPublicKey;
+  for (const h of helds) assert.equal(toHex(h.pool.groupPublicKey), toHex(claimPk), 'one key');
+  const signatures = newIdx.map((i) => ({ signerNodePubkey: net.keys[i],
+    signature: schnorr.sign(claimKeyAttestationId({ roundId: RID, claimPk, signerNodePubkey: net.keys[i] }), net.seats[i].round.identity.secret) }));
+  const att = claimKeyIsAttested({ roundId: RID, claimPk, signatures, signerNodes: N, settlementSlots: 7, verify });
+  assert.equal(att.ok, true, att.why);
+  assert.equal(signs(helds.slice(0, 5)), true, 'five shares of the new key sign (the settlement)');
+  // THE PAGE AS LIVE (reseatChecks / earlyReseatOf unchanged): takes it with threshold signatures
+  const pageFetch = async (url) => { const u = new URL(url); const i = Number(u.hostname.slice(1)); if (net.silent.has(i)) return new Response('no', { status: 404 }); return Response.json(net.seats[i].er.reseatAnswer(u.searchParams.get('table'))); };
+  const taken = await earlyReseatOf({ anchorHex: ANCHOR, contract: CONTRACT, nodes: Array.from({ length: 14 }, (_, j) => `http://n${j}`), fetcher: pageFetch, verify, base: S, drawn: S, now: Date.now() + 60000 });
+  assert.ok(taken, 'the page takes the reseat');
+  assert.deepEqual(taken.seated.settlement, rec.seated.settlement);
+  console.log(`  FACTS: words tips ${tips.join(',')} (before ${new Date(FROM).toISOString()}) -> H ${H}, drawn at ${rec.drawAt} at all ${ours.length} seats; `
+    + `excluded ${outside.map((k) => k.slice(0, 8)).join(',')}; key ${toHex(claimPk).slice(0, 16)} attested ${att.attested}/${att.needed}, signs; page took H ${taken.H}`);
+});
