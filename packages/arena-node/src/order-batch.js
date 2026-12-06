@@ -1663,6 +1663,8 @@ export class OrderBook {
       if (![...q.ids.keys()].some((bid) => this.#counted(m, bid, others.filter((s) => s.batchId === bid)).length)) pending.delete(pk);
     }
     const decided = [], heldOut = new Set();
+    // kanban #4466: the cancels and sells a lapsed batch's sets name (id -> its entry), held out as its orders are - see below
+    const lapsedEvents = new Map();
     for (const [pk, q] of [...pending].sort((a, b) => Number(a[0]) - Number(b[0]))) {
       // the set most seats signed (an honest seat signs one set per batch)
       const tally = (bid) => q.sigs.filter((s) => s.batchId === bid).length;
@@ -1673,6 +1675,10 @@ export class OrderBook {
       // and every order its sets name is held out of this batch - never matched twice, should its certificate appear later
       if (d.state === 'PENDING' && this.lapsed(pk)) {
         for (const rec of q.ids.values()) for (const o of (rec && Array.isArray(rec.orders) ? rec.orders : [])) heldOut.add(String(o));
+        for (const rec of q.ids.values()) {
+          for (const c of (rec && Array.isArray(rec.cancels) ? rec.cancels : [])) { try { lapsedEvents.set(toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(String(c.entry)) })), String(c.entry)); } catch { /* unread */ } }
+          for (const x of (rec && Array.isArray(rec.sells) ? rec.sells : [])) { try { lapsedEvents.set(toHex(sellId({ roundId: roundIdBytes, entryId: fromHex(String(x.entry)), outcome: x.outcome, price: BigInt(x.price), sharesMsat: BigInt(x.sharesMsat), nonce: BigInt(x.nonce) })), String(x.entry)); } catch { /* unread */ } }
+        }
         decided.push({ k: pk, state: 'LAPSED', why: d.why });
         continue;
       }
@@ -1724,6 +1730,21 @@ export class OrderBook {
     const tradableQ = this.db.prepare('SELECT 1 FROM market_orders WHERE order_id = ? AND round_id = ?'), ridB = Buffer.from(roundIdBytes), tradable = new Map();
     const tradableHere = (e) => { if (!isHex(e, 32)) return false; if (!tradable.has(e)) tradable.set(e, !!tradableQ.get(e, ridB)); return tradable.get(e); };
     const held = this.ledger(roundIdBytes);   // kanban #1728: a sell of an entry holding no unsold share is dropped before any signature check
+    // A LAPSED BATCH'S CANCEL OR SELL IS HELD OUT TOO (kanban #4466): it is in that batch at the seats that signed it and unbatched at the others,
+    // so a set carrying it again was refused by every signer of the lapsed batch ("in one batch only") and lapsed in turn - every batch a
+    // non-signer led, until the close. It is held out as the lapsed batch's orders are, unless the threshold of the proposals still name it
+    // unbatched (then the seats that would sign without it are the ones that refuse a set leaving it out).
+    const heldOutEvent = (id) => {
+      if (!lapsedEvents.has(id)) return false;
+      const entry = lapsedEvents.get(id);
+      let n = 0;
+      for (const p of proposals) {
+        const named = [...(Array.isArray(p.cancels) ? p.cancels : []).filter((c) => c && c.entry === entry).map(() => { try { return toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(entry) })); } catch { return null; } }),
+          ...(Array.isArray(p.sells) ? p.sells : []).filter((x) => x && x.entry === entry).map((x) => { try { return toHex(sellId({ roundId: roundIdBytes, entryId: fromHex(entry), outcome: x.outcome, price: BigInt(x.price), sharesMsat: BigInt(x.sharesMsat), nonce: BigInt(x.nonce) })); } catch { return null; } })];
+        if (named.includes(id)) n++;
+      }
+      return n < m.needed;
+    };
     for (const p of proposals) {
       const cancelTried = new Set(), sellTried = new Map();
       for (const c of Array.isArray(p.cancels) ? p.cancels : []) {
@@ -1735,7 +1756,7 @@ export class OrderBook {
         // cancels after one its order's session key did not sign
         let cid;
         try { cid = toHex(cancelId({ roundId: roundIdBytes, entryId: fromHex(e) })); } catch { continue; }
-        if (cancels.has(cid) || eventBatched(cid)) continue;
+        if (cancels.has(cid) || eventBatched(cid) || heldOutEvent(cid)) continue;   // kanban #4466
         const x = this.#cancelStands(roundIdBytes, c);
         if (!x.ok && x.status === 403) break;
         if (x.ok) cancels.set(x.id, c);
@@ -1749,7 +1770,7 @@ export class OrderBook {
         const x = this.#sellStands(roundIdBytes, s);
         // a seat that hands over a sell its entry's session key did not sign is not read further in this batch (kanban #1728, #1797)
         if (!x.ok && x.status === 403) break;
-        if (x.ok && !sells.has(x.id) && !eventBatched(x.id)) sells.set(x.id, s);
+        if (x.ok && !sells.has(x.id) && !eventBatched(x.id) && !heldOutEvent(x.id)) sells.set(x.id, s);   // kanban #4466
       }
     }
     const record = { k: String(k), orders, cancels: [...cancels.values()], sells: [...sells.values()], leader: toHex(this.round.pubkey) };
