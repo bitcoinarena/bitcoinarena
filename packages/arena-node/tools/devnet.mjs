@@ -1436,9 +1436,11 @@ async function playDay() {
   // THE COPIED-RUN RULE (§13D, kanban #3615/#3612): an entry into a shared-world round of protocol 39 or later names the rule's hash, as the
   // page's join and tn4-live-run.mjs do - the seats refuse one that names none (kanban #3918: every play-day entry was refused so)
   const { copiedRunApplies, copiedRunRuleHashFor } = await import('../../arena-protocol/src/copied-run.js');
+  // the configs that share one world are the manifest's round facts, held as the page holds them (game-registry.js, kanban #3970)
   const { sharedWorldOf } = await import('../../arena-protocol/src/known-game.js');
-  const shared = [...new Set([...(reg ? [...reg.cores.values()].flatMap((x) => [...x.configs].filter(([, cfg]) => cfg && cfg.worldShared).map(([h]) => h)) : []),
-    ...sharedWorldOf(c.gameId)])];
+  const { holdManifest } = await import('../../arena-protocol/src/game-registry.js');
+  if (reg) holdManifest(reg.manifest);
+  const shared = sharedWorldOf(c.gameId);
   const ruleOf = copiedRunApplies(c, shared) ? { copiedRunRule: copiedRunRuleHashFor(c) } : {};
   if (!dr || !dr.ok) throw new Error(`round ${rid.slice(0, 16)} is not a day round of a game this devnet hosts: ${dr ? dr.why : 'no such game'}`);
   const d = dr.day, iso = (ms) => new Date(Number(ms)).toISOString();
