@@ -52,7 +52,7 @@ function sender({ seated = SEATED, attempts = [] } = {}) {
   const w = Object.create(WinningsSend.prototype);
   Object.assign(w, { round: { sendAttemptsOf: () => attempts },
     roundContractOf: () => ({ networkId: NETWORK_ID_REGTEST, federationId: TEST_FEDERATION_ID, censusHeight: 900000 }),
-    seatedGatewaysOf: (fid, ep) => { asked.push([fid, ep]); return seated; } });
+    seatedGatewaysOf: (fid, ep) => { asked.push([fid, ep]); return ep === Math.floor(900000 / 144) - 1 ? seated : null; } });   // kanban #4459: the census epoch's seating only
   return { w, asked, attempts };
 }
 

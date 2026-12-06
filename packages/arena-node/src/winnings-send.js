@@ -29,6 +29,8 @@ import { lnurlPublicFetch } from './public-fetch.js';
 import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpiration, payoutGateway, gatewayUrlKey } from '../../arena-protocol/src/winnings-send.js';
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';
 import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js';
+// kanban #4459: how many epochs past a round's census epoch a HELD payout looks for a newer seating (about ten years of days)
+const SEATING_SCAN_EPOCHS = 3700;
 import { signShare340, aggregate340, nonceGenerate340 } from '../../arena-protocol/src/frost-bip340.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { textUpTo, binaryUpTo } from './peer-read.js';
@@ -141,6 +143,26 @@ export class WinningsSend {
     return row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
   }
 
+  /**
+   * THE SEATING ONE PAYOUT GOES BY, AND ITS FAILED SEATS (kanban #4459, ruling #4359 5 "HELD until a new epoch seats one"): the census epoch's
+   * seating while one of its seats has not failed the payout; once every one has (each gateway out of liquidity once, #3226/#4015), or once this
+   * seat no longer holds that epoch (kept 6 epochs back), the newest later epoch's seating this seat holds - never back to a seat that failed the
+   * payout in any epoch (ruling #4359 4; whether a re-seated one may be asked again is spec card #4471). Before, the payout was HELD for good and the
+   * refunded contract sat under the committee key (#2094 regressed by #4330). Only a payout the census seating left HELD changes: wherever that
+   * seating names a gateway, the answer is the one a seat without this fix gives. { seated: undefined } below the cut-over.
+   */
+  payoutSeating(roundIdBytes, entryHex, listed, upTo = Infinity) {
+    const seated = this.seatedFor(roundIdBytes);
+    if (seated === undefined) return { seated, failed: [] };
+    const failed = this.failedSeats(roundIdBytes, entryHex, seated, upTo);
+    if (payoutGateway({ payoutId: fromHex(entryHex), seated, listed, failed }) || typeof this.seatedGatewaysOf !== 'function') return { seated, failed };
+    const c = this.roundContractOf(roundIdBytes);
+    const fid = toHex(c.federationId), e0 = Math.floor(Number(c.censusHeight) / GATEWAY_EPOCH_BLOCKS) - 1;
+    let now = null;
+    for (let e = e0 + 1; e <= e0 + SEATING_SCAN_EPOCHS; e++) { const s = this.seatedGatewaysOf(fid, e); if (Array.isArray(s)) now = s; }
+    return now ? { seated: now, failed: [...new Set([...failed, ...this.failedSeats(roundIdBytes, entryHex, now, upTo)])] } : { seated, failed };
+  }
+
   /** The seated nodes whose gateway an entry's attempts 0..upTo went through (ruling #4359 4: a failed gateway is judged by its seat, never its URL). */
   failedSeats(roundIdBytes, entryHex, seated, upTo = Infinity) {
     const urls = new Set(this.round.sendAttemptsOf(roundIdBytes).filter((r) => toHex(r.entryId) === entryHex && r.attempt <= upTo && r.gatewayUrl)
@@ -221,7 +243,8 @@ export class WinningsSend {
     const rows = [];
     for (const { entryId, payout, address, donation } of wanting) {
       // EACH PAYOUT ITS OWN SEATED GATEWAY (kanban #4330, ruling #4359 2): the first of H(tag || entry || seated node key); none left is HELD
-      const gw = seated === undefined ? lowest : payoutGateway({ payoutId: entryId, seated, listed: g.gateways });
+      const by = seated === undefined ? null : this.payoutSeating(roundIdBytes, toHex(entryId), g.gateways, -1);   // kanban #4459
+      const gw = seated === undefined ? lowest : payoutGateway({ payoutId: entryId, seated: by.seated, listed: g.gateways, failed: by.failed });
       if (!gw && !donation) return refuse('HELD: no gateway seated for the round\'s federation and epoch carries that payout here, and none unseated ever does');
       if (!gw) {
         rows.push({ entryId, roundId: roundIdBytes, attempt: 0, address, invoice: '', paymentHash: '', invoiceMsat: 0n, payoutMsat: payout.msat,
@@ -289,8 +312,8 @@ export class WinningsSend {
           payoutMsat: w.payout.msat, owedMsat: w.payout.owedMsat, gatewayUrl: '', gatewayPk: '', expiration: 0n, donation: true });
         continue;
       }
-      const seated = this.seatedFor(roundIdBytes);
-      const gw = seated === undefined ? lowestLiveGateway(g.gateways) : payoutGateway({ payoutId: w.entryId, seated, listed: g.gateways });
+      const { seated, failed } = this.payoutSeating(roundIdBytes, toHex(w.entryId), g.gateways, -1);   // kanban #4459: the proposer's seating
+      const gw = seated === undefined ? lowestLiveGateway(g.gateways) : payoutGateway({ payoutId: w.entryId, seated, listed: g.gateways, failed });
       if (!gw) return refuse(seated === undefined ? 'this signer node sees no live gateway on the round\'s federation'
         : 'HELD: no gateway seated for the round\'s federation and epoch carries that payout here');
       // THIS SEAT'S OWN INVOICE FROM THE ADDRESS, FOR THE SAME AMOUNT (kanban #1154): its node key is who the address pays, and the
@@ -532,8 +555,10 @@ export class WinningsSend {
   // A round at or above the cut-over (kanban #4330, ruling #4359 4): the first seated gateway of the payout's order whose seat no attempt 0..upTo
   // went through - never back to a failed seat, by any URL; none left is HELD (null).
   nextGateway(roundIdBytes, entryHex, listed, upTo = Infinity, seated = this.seatedFor ? this.seatedFor(roundIdBytes) : undefined) {
-    if (seated !== undefined)
-      return payoutGateway({ payoutId: fromHex(entryHex), seated, listed, failed: this.failedSeats(roundIdBytes, entryHex, seated, upTo) });
+    if (seated !== undefined) {
+      const by = this.payoutSeating(roundIdBytes, entryHex, listed, upTo);   // kanban #4459
+      return payoutGateway({ payoutId: fromHex(entryHex), seated: by.seated, listed, failed: by.failed });
+    }
     return lowestLiveGateway(this.resendGateways(roundIdBytes, entryHex, listed, upTo));
   }
 
@@ -627,10 +652,10 @@ export class WinningsSend {
     const pr = await this.invoiceFor(prev.address, sendableInvoiceMsat(out, gw.sendFeeDefault));
     if (!pr.ok) return refuse(`this signer node could not read the address's own invoice: ${pr.why}`);
     // THE SAME GATEWAY RULE AS THE PROPOSER'S (kanban #2094): an unused live gateway, or once all were used the one used longest ago
-    const seated = this.seatedFor(roundIdBytes);
+    const { seated, failed } = this.payoutSeating(roundIdBytes, String(p.entry), g.gateways, prev.attempt);   // kanban #4459: the proposer's seating
     const stands = sendPlanStands({ plan: p, payoutMsat: out, height: g.height, metadata: pr.metadata, network: this.network, payee: pr.payee, payeeOf,
       ...(seated === undefined ? { gateways: this.resendGateways(roundIdBytes, String(p.entry), g.gateways, prev.attempt) }
-        : { gateways: g.gateways, seated, payoutId: fromHex(String(p.entry)), failed: this.failedSeats(roundIdBytes, String(p.entry), seated, prev.attempt) }) });
+        : { gateways: g.gateways, seated, payoutId: fromHex(String(p.entry)), failed }) });
     if (!stands.ok) return refuse(`the re-send does not stand here: ${stands.why}`);
     this.round.putSendPlan({ entryId: prev.entryId, roundId: roundIdBytes, attempt: prev.attempt + 1, address: prev.address, invoice: p.invoice,
       paymentHash: p.paymentHash, invoiceMsat: stands.invoiceMsat, payoutMsat: out, owedMsat: prev.owedMsat, gatewayUrl: p.gatewayUrl,
