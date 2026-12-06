@@ -786,7 +786,8 @@ function takeEcash(federation, msat) {
 // FAUCET_ECASH_POOL names the same pool another way). A note stays in taken/ when its hash is booked, or its federation/taken/file matches a noteFile
 const RESHELVE_MS = 15 * 60000;   // kanban #2768: a stranded take is put back only this soon after it was taken
 let reshelfOld = 0;
-if (ECASH_POOL) { try { const b = JSON.parse(readFileSync(env.FAUCET_BOOK, 'utf8'));
+// kanban #4458: with FAUCET_BOOK_DB the book is the store's (its first open moved the JSON file aside): the scan reads it there
+if (ECASH_POOL) { try { const b = BOOK_DB ? BOOK_DB.read() : JSON.parse(readFileSync(env.FAUCET_BOOK, 'utf8'));
   const rows = [...(b.players || []), ...(b.unsure || [])].filter((x) => x && x.ecash);
   const hashes = new Set(rows.map((x) => String(x.hash || '')).filter(Boolean));
   const tail = (p) => String(p).split(/[\\/]+/).slice(-3).join('/');   // <federation>/taken/<file>, whatever the pool's own path
