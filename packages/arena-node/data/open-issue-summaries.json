@@ -4710,5 +4710,9 @@
  "4469": {
   "text": "Other: a held donation can lose its unreachable note after a restart",
   "kind": "bug"
+ },
+ "4473": {
+  "text": "Other: a missing claim key logs a false remake and retries a failed round when creation stops early",
+  "kind": "bug"
  }
 }
