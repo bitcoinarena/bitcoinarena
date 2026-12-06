@@ -321,7 +321,7 @@ import { StakeSecrets, encodeShareAnswer, SEALED_ANSWER_BYTES } from './stake-se
 import { Dkg, runAgainIn, DEAL_SIG_HEADER, KEY_EPOCH_MOST } from './dkg.js';
 import { KEY_EPOCH_SHORT_MS as KEY_EPOCH_SHORT_DEFAULT_MS, KEY_EPOCH_HEADER, KEY_EPOCH_OPEN_HEADER, parseOpenEpoch, keyEpochToJoin, keyEpochTrigger } from './key-epochs.js';
 import { reserveEpochId, decodeContribution, epochId as plainEpochId } from '../../arena-protocol/src/dkg.js';
-import { createEarlyReseat } from './early-reseat-seat.js';   // kanban #4455
+import { createEarlyReseat } from './early-reseat-seat.js';   // kanban #4455, #4470
 import { reservesEntryExpected, entryFeeBpsForRound, entryPaysReserves } from '../../arena-protocol/src/reserves.js';
 import { reserveFigures, verifyPeerReserveRow, RESERVES_LAST } from './reserve-book.js';
 import { createFundingBook } from './funding-book.js';
@@ -5156,11 +5156,40 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { if (seating) { cert = seating.certOf(table.anchorId, 'settlement', rid); certIndex = seating.certRoundOf(rid, 'settlement') || 0; } } catch { cert = null; }
     return earlyReseat.signWord({ anchorHex, nodes: contract.nodes, stall, cert, certIndex });
   }
+  /**
+   * kanban #4470 (spec ruling #4470 comment 13636 (ii)): A FORMED KEY BELOW THRESHOLD ATTESTATIONS FOR 30 MIN IS STALLED. A seated member
+   * of a paid table that holds its share of the served key asks the key's holders for their GET /claim-key of the round, counts as a page
+   * does (claimKeyIsAttested), and after UNATTESTED_MS short on end signs STALLED (unattested) naming the holders that never attested
+   * (earlyReseat.attestStep) - the settlement certificate beside it as for #4455's word. Words of either kind trigger alike.
+   */
+  async function unattestedTable(rid, contract) {
+    const table = tableAnchorOf(contract);
+    if (!table || !(contract.stakeMsat > 0n) || !earlyReseat || claimKeyFor || !dkg.canDeal) return null;
+    const nodes = contract.nodes;
+    if (!nodes.some((k) => toHex(k) === toHex(round.pubkey))) return null;
+    const held = dkg.signerNodeFor(nodes, { served: true });
+    if (!held.ok) return null;
+    const hs = dkg.holdersOf(nodes);
+    if (!hs.ok) return null;
+    const picked = roster.committeeFor(rid, 'settlement');
+    if (!picked.ok) return null;
+    const claimPk = held.pool.groupPublicKey;
+    let tip = null; try { tip = typeof chainTip === 'function' ? Number(await chainTip()) : null; } catch { tip = null; }
+    const anchorHex = toHex(table.anchorId);
+    const step = await earlyReseat.attestPass({ anchorHex, rid, nodes, keyEpoch: hs.keyEpoch, claimPk, holders: hs.holders,
+      pairs: endpointKeysOf(picked.committee, round.pubkey, addressBook.endpointOf), signerNodes: round.signerNodes(rid),
+      settlementSlots: contract.settlementSlots, nowMs: Number(round.now()), tip: Number.isInteger(tip) ? tip : null });
+    if (!step.stall) return step;
+    let cert = null, certIndex = 0;
+    try { if (seating) { cert = seating.certOf(table.anchorId, 'settlement', rid); certIndex = seating.certRoundOf(rid, 'settlement') || 0; } } catch { cert = null; }
+    return earlyReseat.signWord({ anchorHex, nodes, stall: step.stall, cert, certIndex });
+  }
   let earlyReseatPass = null;
   async function earlyReseatWatchTable(rid, contract) {
     const table = tableAnchorOf(contract);
     const anchorHex = toHex(table.anchorId);
     await stallTable(rid, contract);
+    try { await unattestedTable(rid, contract); } catch (e) { console.error(`[reseat] unattested watch: ${e.message}`); }   // kanban #4470
     let drawn = [];
     try { const picked = roster.committeeFor(rid, 'settlement'); if (picked.ok) drawn = (picked.drawn || picked.committee).map((e) => e.pubkey); } catch { drawn = []; }
     const ctx = { anchorHex, seriesId: contract.seriesId, roundIndex: contract.roundIndex, ownNodes: contract.nodes.map(toHex), drawn, slots: contract.settlementSlots };
