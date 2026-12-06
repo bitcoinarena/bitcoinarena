@@ -15,6 +15,7 @@ import { pluginForRound } from './plugins.js';
 import { finalRerunResult } from './finality.js';
 import { certifiedSeats } from '../../arena-protocol/src/lock-set.js';
 import { OPEN } from './store.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 
 // A ROUND NOT YET DECIDED HERE (kanban #1748): held, its two entries named, and a result still missing while the round is open or closed
 // less than this long ago (its close waiting on its members, a slow peer's /reveals, a restart resuming closes one at a time). A later
@@ -95,7 +96,11 @@ function matchAt(round, plugins, roundIdBytes, depth) {
   // forfeited, broke the chain and the next round's score started at 0-0; the consent is fixed at the join, before anything is known
   // kanban #2690: the record names an identity for a round key, not for an entry - two entries of one key (a stranger's copy of a public key) book by it neither
   const keyCount = (k) => round.entriesOf(roundIdBytes).filter((x) => Buffer.compare(Buffer.from(x.entry.playerPubkey), Buffer.from(k)) === 0).length;
-  const idOf = ({ entryId, entry }) => round.identityOf(entryId)
+  // VERSION 40 (kanban #4468, as season-read.js since #4281): each side is the identity its Entry Contract signs - the same bytes at every seat. A
+  // seat that missed the consented POST /name held no name record and no reveal identity, so it kept no match record where the others kept 1:0
+  const v40 = Number(c.protocolVersion) >= TWO_ZERO_VERSION;
+  const idOf = ({ entryId, entry }) => (v40 && entry && entry.identityPubkey instanceof Uint8Array && entry.identityPubkey.length === 32 ? { identity: entry.identityPubkey } : null)
+    || round.identityOf(entryId)
     || (typeof round.consentedIdentityOf === 'function' && entry && keyCount(entry.playerPubkey) === 1 ? ((h) => (h ? { identity: Uint8Array.from(Buffer.from(h, 'hex')) } : null))(round.consentedIdentityOf(roundIdBytes, entry.playerPubkey)) : null);
   const named = entries.map((e) => ({ entryId: e.entryId, id: idOf(e), result: agreedResult(round, roundIdBytes, e.entryId) }));
   if (named.some((x) => !x.id)) return null;
