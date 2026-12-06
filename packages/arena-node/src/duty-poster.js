@@ -32,7 +32,7 @@ import { blockHashOf } from '../../arena-protocol/src/chain.js';
 import { peerEndpointRefusal } from './address-book.js';
 import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
-import { seriesId, isGridSeries } from '../../arena-protocol/src/series.js';
+import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
@@ -550,21 +550,41 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     if (picked.why) say({ dutyDay: 'PROTOCOL FLOOR NOT DRAWABLE', game, posts: picked.version, why: picked.why });
     // A TEMPLATE DAY IS 2.0's (kanban #3921, #3970): never written at 40 where the census does not take 40 - nothing posted, said
     if (base.template && picked.why) return { ok: false, why: `nothing posted: ${picked.why}` };
-    const protocolVersion = picked.version;
-    const contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
+    let protocolVersion = picked.version;
+    let contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
     let census = await censusFor({ ...contract, ...kind.fields });
     // FROM PROTOCOL 22 LESS THE ABSENT (§5A.3, kanban #727): nodes that seating certificates prove drawn and not present at 3 seatings of
     // the census's 24 h, and present at none, leave it; the claim is the seat's (server.js postingLessAbsent), carries those certificates
     // (the owner 2026-10-27: absence only with proof) and goes to every seat before the grid does, so each checks the root and the proofs
     let absent = null;
-    if (dropsAbsent(contract) && seat && typeof seat.lessAbsent === 'function') {
-      try {
-        const less = await seat.lessAbsent({ ...contract, ...kind.fields }, census, await chainView());
-        if (less) { census = less; absent = { root: toHex(less.root), claims: less.claims, certs: less.certs || {}, ...(less.stalled ? { stalled: less.stalled } : {}) }; say({ dutyDay: 'absent', game, nodes: less.claims.length, ...(less.stalled ? { stalled: less.stalled.length } : {}), root: absent.root.slice(0, 16) }); }
-      } catch (e) { say({ dutyDay: 'absent not read', game, why: e.message }); }
-    }
-    const built = buildGrid({ contract, kind, ...opts, censusRootFor: () => census.root, censusEntries: () => census.entries,
+    const lessAbsent = async () => {
+      absent = null;
+      if (dropsAbsent(contract) && seat && typeof seat.lessAbsent === 'function') {
+        try {
+          const less = await seat.lessAbsent({ ...contract, ...kind.fields }, census, await chainView());
+          if (less) { census = less; absent = { root: toHex(less.root), claims: less.claims, certs: less.certs || {}, ...(less.stalled ? { stalled: less.stalled } : {}) }; say({ dutyDay: 'absent', game, nodes: less.claims.length, ...(less.stalled ? { stalled: less.stalled.length } : {}), root: absent.root.slice(0, 16) }); }
+        } catch (e) { say({ dutyDay: 'absent not read', game, why: e.message }); }
+      }
+    };
+    await lessAbsent();
+    let built = buildGrid({ contract, kind, ...opts, censusRootFor: () => census.root, censusEntries: () => census.entries,
       blockTicksAt: null });
+    // AND ASKED AGAIN ON THE GRID'S OWN FIRST TEMPLATE (kanban #4189, live 2026-12-06): the day's fields alone name no federation, times or
+    // series, so the seat's inForceAt could not take their round id and answered null - the 12-07 Next Block day went out at 11 with 33 in
+    // force and every seat refused it. Its first round (seriesRound 0) is the very contract the seats' floor reads (POST /series); below its version in force -> built again at it
+    if (seat && typeof seat.versionInForceAt === 'function' && built.templates && built.templates[0]) {
+      let w = null;
+      try { w = await seat.versionInForceAt(seriesRound(built.templates[0], 0), Number(kind.fields.censusHeight)); } catch { w = null; }
+      if (w && w.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
+      if (Number.isInteger(w) && w > protocolVersion) {
+        say({ dutyDay: 'RAISED TO THE VERSION IN FORCE', game, from: protocolVersion, to: w, censusHeight: Number(kind.fields.censusHeight) });
+        protocolVersion = w;
+        contract = { ...t.contract, protocolVersion, censusHeight: kind.fields.censusHeight };
+        census = await censusFor({ ...contract, ...kind.fields });
+        await lessAbsent();
+        built = buildGrid({ contract, kind, ...opts, censusRootFor: () => census.root, censusEntries: () => census.entries, blockTicksAt: null });
+      }
+    }
     const sent = await publishGridTx({ outs: built.outs, rpc: walletCall(wallet.wallet), feeRate: opts.feeRate, dry: env.ARENA_GRID_DRY === '1' });
     if (sent.dry) return { ok: false, dry: true, accepted: sent.accepted, reject: sent.reject, bytes: sent.vsize, feeSat: String(sent.fee), series: built.ids.map(toHex), rounds: built.rounds };
     // NAMED FUNDED HERE, AND IN THE FUNDED FILE THIS MACHINE'S SEATS SHARE (as the runner named them), before any seat is asked
