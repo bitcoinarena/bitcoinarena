@@ -4658,5 +4658,57 @@
  "4391": {
   "text": "Other: relay near-miss fan-out is not cooled down when spread across one network",
   "kind": "bug"
+ },
+ "4457": {
+  "text": "Faucet and feedback: a grant can drop a refill recorded while it waited",
+  "kind": "bug"
+ },
+ "4458": {
+  "text": "Faucet and feedback: e-cash startup can miss notes left in the old book",
+  "kind": "bug"
+ },
+ "4459": {
+  "text": "Lightning payouts: a payout can stay held after its gateways fail",
+  "kind": "bug"
+ },
+ "4460": {
+  "text": "Other: a removed game can stay advertised through the update hold",
+  "kind": "bug"
+ },
+ "4461": {
+  "text": "Settlement: a round locked across a claim-key change can fail to settle",
+  "kind": "bug"
+ },
+ "4462": {
+  "text": "Node software: a second early reseat at the same height is dropped",
+  "kind": "bug"
+ },
+ "4463": {
+  "text": "Node software: an early reseat can take a claim meant for another table",
+  "kind": "bug"
+ },
+ "4464": {
+  "text": "Node software: an unconfirmed early reseat can split seats after a reorg",
+  "kind": "bug"
+ },
+ "4465": {
+  "text": "Other: a portable wallet short of a sync server is not offered again on sign-in",
+  "kind": "bug"
+ },
+ "4466": {
+  "text": "Other: a lapsed batch can pull later unsigned batches into the same lapse",
+  "kind": "bug"
+ },
+ "4467": {
+  "text": "Other: a lapsed batch can leave a round's orders stuck and block returns",
+  "kind": "bug"
+ },
+ "4468": {
+  "text": "Node software: a seat that missed naming itself keeps no match record",
+  "kind": "bug"
+ },
+ "4469": {
+  "text": "Other: a held donation can lose its unreachable note after a restart",
+  "kind": "bug"
  }
 }
