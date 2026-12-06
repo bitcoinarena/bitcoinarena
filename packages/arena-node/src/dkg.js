@@ -712,6 +712,21 @@ export class Dkg {
     return { ok: true, keyEpoch: w.keyEpoch, epochId: w.epochId, baseId: w.baseId, absent, failedAtMs };
   }
 
+  /**
+   * kanban #4470 (ruling 13636 (ii)): THE HOLDERS OF THE KEY THIS NODE SERVES for a committee - the qualified set Q its share was kept from
+   * (hex, sorted) - with its key epoch and when this node kept its share. { ok, keyEpoch, holders, formedAtMs } or { ok: false, why }.
+   */
+  holdersOf(signerNodes) {
+    const w = this.epochFor(signerNodes, { served: true });
+    if (!w.ok) return w;
+    const held = this.round.epoch(w.epochId);
+    if (!held || !held.share) return { ok: false, why: 'this node holds no share of that committee\'s key' };
+    const q = this.qualifiedDealers(w.epochId, held);
+    const members = new Set(signerNodes.map(toHex));
+    const holders = (q ? [...q] : [...members]).filter((k) => members.has(k)).sort();
+    return { ok: true, keyEpoch: w.keyEpoch, holders, formedAtMs: this.formedAtMs(signerNodes) };
+  }
+
   /** Keep one of this node's attempt rows (dkg_attempts, written once) and drop the epoch's kept GET /dkg-attempts answer (kanban #4082). */
   keepAttempt(epochIdBytes, kind, k, text) {
     const kept = this.round.keepDkgAttempt(epochIdBytes, kind, k, text);
