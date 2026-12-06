@@ -182,7 +182,10 @@ export async function refreshHostedGames({ home, release, post = false, chainKit
   // new version a developer signs, and this paid one update per version at once (1.1-1.8k sat each, one an hour if the developer signs one an hour)
   // until the wallet was empty. As advert-self.js ownAdvertDue (#3831): the next one is posted once GAMES_UPDATE_HOLD_MS passed, naming every change since.
   const lastGames = s.gamesUpdate && s.gamesUpdate.txid ? Number(s.gamesUpdate.atMs || 0) : null;
-  if (post && sameProtocols && lastGames !== null && nowMs - lastGames < GAMES_UPDATE_HOLD_MS)
+  // ONLY A CHANGE THAT DROPS NO GAME WAITS (kanban #4460): the hold pools paid updates for ADDED versions; a game the seat no longer hosts (an app
+  // switched off, a version a release dropped) left in the advert keeps the census drawing this node for rounds its seat refuses - it goes at once
+  const dropsNone = had.every((g) => now.includes(g));
+  if (post && sameProtocols && dropsNone && lastGames !== null && nowMs - lastGames < GAMES_UPDATE_HOLD_MS)
     return { ok: true, held: true, why: `a games update was paid ${Math.round((nowMs - lastGames) / 60000)} min ago: the next waits ${Math.round(GAMES_UPDATE_HOLD_MS / 3600000)} h after it` };
   const planOf = (u) => ({ before: had.length, after: now.length, added: now.filter((g) => !had.includes(g)).length, protocols: Math.max(...protocols), protocolsBefore: protocolsHad ? Math.max(...protocolsHad) : null,
     feeSats: String(u.fees.funding + u.fees.update), countsAfter: 6 });
