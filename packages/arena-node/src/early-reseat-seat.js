@@ -15,6 +15,7 @@
 // server.js wires it: makeClaimKey signs the word when an epoch fails, a minute's pass pulls words and evaluates, the roster's seatedFor
 // seats a reseated table's rounds without entries by the newest reseat, and those rounds are written in again (their key made at once).
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { epochId } from '../../arena-protocol/src/dkg.js';
 import { makeStalled, stalledValid, reseatTrigger, reseatSeed, drawReseat, reseatDigest, reseatScopeBase, wordsSeatingProved, RESEATS_KEPT }
   from '../../arena-protocol/src/early-reseat.js';
@@ -24,6 +25,8 @@ import { makeStalled, stalledValid, reseatTrigger, reseatSeed, drawReseat, resea
  * this (2026-12-06 09:00Z; ARENA_EARLY_RESEAT_FROM_MS) - every seat reads the same block, so seats rolled before it agree, and a seat
  * still on older code seats nobody anew (it never holds words). The f+1 signed words are the other half: no seat reseats on its own view.
  */
+/** RULED #4456: a table whose rounds are protocol 40+ runs the early reseat with no date read. */
+export const tableRunsTwoZero = (contract) => !!contract && Number.isFinite(Number(contract.protocolVersion)) && Number(contract.protocolVersion) >= TWO_ZERO_VERSION;
 export const EARLY_RESEAT_FROM_MS = Date.UTC(2026, 11, 6, 9, 0, 0);
 export function earlyReseatFromMs(env = process.env) {
   const v = env.ARENA_EARLY_RESEAT_FROM_MS;
@@ -161,7 +164,9 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       if (typeof tipHeight !== 'function' || typeof blockHashAt !== 'function' || typeof censusEntriesAt !== 'function') return { why: 'this seat reads no chain to draw on' };
       let tip; try { tip = Number(await tipHeight()); } catch { return { why: 'the tip did not answer' }; }
       if (!(tip >= t.H)) return { waiting: true, H: t.H, why: `the trigger stands (key epoch ${t.keyEpoch}); waiting for block ${t.H} (tip ${tip})` };
-      if (typeof blockTimeAt === 'function') {
+      // RULED #4456 (comment 13617): the date guards only tables of protocol below 40 (1.9 history, read as 1.9 compiles it); a table of 40+ -
+      // the version its rounds' contracts name - reseats early from the first day, no date read (§27A.10 point 4: the version is the switch)
+      if (typeof blockTimeAt === 'function' && !tableRunsTwoZero(contract)) {
         let at = null; try { at = await blockTimeAt(t.H); } catch { at = null; }
         if (!Number.isFinite(at)) return { why: `no time read for block ${t.H}` };
         if (at < fromMs) return { waiting: true, H: t.H, why: `block ${t.H} is before the early reseat's activation (${new Date(fromMs).toISOString()})` };

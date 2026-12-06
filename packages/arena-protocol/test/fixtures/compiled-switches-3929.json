@@ -21,5 +21,6 @@
  "arena-protocol/src/stall.js:STALL_HEIGHT": "Object.freeze({ mainnet: 0, testnet4: null, regtest: 0, })",
  "arena-node/src/bounty-season.js:NODE_BOT_EXCLUDED_FROM_MS": "1794812798412",
  "arena-node/src/dkg-attempts.js:MARKET_KEY_WINDOW_FROM_MS": "Date.UTC(2026, 11, 7, 12, 0, 0)",
- "arena-node/src/dkg-attempts.js:CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS": "Date.UTC(2026, 11, 14, 12, 0, 0)"
+ "arena-node/src/dkg-attempts.js:CLAIM_KEY_ATTEMPT_CLOCK_FROM_MS": "Date.UTC(2026, 11, 14, 12, 0, 0)",
+ "arena-node/src/early-reseat-seat.js:EARLY_RESEAT_FROM_MS": "Date.UTC(2026, 11, 6, 9, 0, 0)"
 }

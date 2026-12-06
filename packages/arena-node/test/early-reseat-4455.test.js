@@ -205,11 +205,15 @@ test('#4449 live case: epoch 1 of the 7-seat table FAILS at the four members aft
   chain.early = true;
   for (const s of net.seats) s.tip.h = H;
   assert.equal((await net.seats[7].er.evaluate(ctx, CONTRACT)).waiting, true, 'block H before EARLY_RESEAT_FROM_MS');
+  // RULED #4456 (comment 13617): the date guards only tables below 40 - a table of protocol 40 reseats before it (no date read). Seat 7's
+  // reseat made so is the one the others then draw after the date (same words, same H): it stands in for seat 7's below-40 evaluation
+  const e40 = await net.seats[7].er.evaluate(ctx, { ...CONTRACT, protocolVersion: 40 });
+  assert.ok(e40.reseated, `a 40 table waited for the date: ${e40.why}`);
   chain.early = false;
   // THE CHAIN HOLDS H: every seat draws the same new seating, the three outside members left out
   const recs = [];
   for (const i of ours) {
-    const e = await net.seats[i].er.evaluate(ctx, CONTRACT);
+    const e = i === 7 ? e40 : await net.seats[i].er.evaluate(ctx, CONTRACT);
     assert.ok(e.reseated, `seat ${i}: ${e.why}`);
     recs.push(JSON.stringify(e.reseated));
   }
