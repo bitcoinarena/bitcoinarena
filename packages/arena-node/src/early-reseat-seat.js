@@ -8,15 +8,16 @@
 //    that seating the table's (this seat's own committee, a reseat it holds, or a settlement certificate the word carries that verifies
 //    against this seat's own draw of the table);
 //  - the TRIGGER (f+1 words for one key epoch), and once the chain holds the block at H (and, during the roll, that block's time is at or
-//    past EARLY_RESEAT_FROM_MS - decided by the chain, never by this seat's clock): the draw on the census at H and the seed of the block
-//    at H, less the excluded - kept once per (table, H) in early_reseats, never recomputed after;
+//    past EARLY_RESEAT_FROM_MS - decided by the chain, never by this seat's clock): the draw on the census and the seed of the block at D
+//    (H itself, or during the roll the first multiple of 6 at or above H whose block is at or past the activation - words signed before it
+//    stay valid), less the excluded - kept once per (table, H) in early_reseats, never recomputed after;
 //  - the key scope of each reseat seating (epochOf: its DKG base is tagged by table and H - epoch 0 of its own scope);
 //  - GET /reseat?table=: every reseat of the table it holds, each signed by this seat (a page counts the new seating's signatures, rule 7).
 // server.js wires it: makeClaimKey signs the word when an epoch fails, a minute's pass pulls words and evaluates, the roster's seatedFor
 // seats a reseated table's rounds without entries by the newest reseat, and those rounds are written in again (their key made at once).
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { epochId } from '../../arena-protocol/src/dkg.js';
-import { makeStalled, stalledValid, reseatTrigger, reseatSeed, drawReseat, reseatDigest, reseatScopeBase, wordsSeatingProved, RESEATS_KEPT }
+import { makeStalled, stalledValid, reseatTrigger, reseatSeed, drawReseat, reseatDigest, reseatScopeBase, wordsSeatingProved, RESEATS_KEPT, RESEAT_GRID }
   from '../../arena-protocol/src/early-reseat.js';
 
 /**
@@ -161,26 +162,35 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       if (typeof tipHeight !== 'function' || typeof blockHashAt !== 'function' || typeof censusEntriesAt !== 'function') return { why: 'this seat reads no chain to draw on' };
       let tip; try { tip = Number(await tipHeight()); } catch { return { why: 'the tip did not answer' }; }
       if (!(tip >= t.H)) return { waiting: true, H: t.H, why: `the trigger stands (key epoch ${t.keyEpoch}); waiting for block ${t.H} (tip ${tip})` };
+      // THE DRAW HEIGHT D (kanban #4455, live 2026-12-06: every word of the stuck tables was signed before the activation, so H's block was
+      // before it and the reseat waited forever - an epoch FAILS once and signs no later word). H stays the words' (the reseat's identity,
+      // its key scope and what the page checks); the census and seed are read at D = the first multiple of RESEAT_GRID at or above H whose
+      // block's time is at or past the activation - read off the chain alone, so every seat holding the words finds the same D. Words of an
+      // old seat (never re-signed) are taken as they are: they only fix H, and D moves the draw past the activation.
+      let D = t.H;
       if (typeof blockTimeAt === 'function') {
-        let at = null; try { at = await blockTimeAt(t.H); } catch { at = null; }
-        if (!Number.isFinite(at)) return { why: `no time read for block ${t.H}` };
-        if (at < fromMs) return { waiting: true, H: t.H, why: `block ${t.H} is before the early reseat's activation (${new Date(fromMs).toISOString()})` };
+        for (D = t.H; ; D += RESEAT_GRID) {
+          if (D > tip) return { waiting: true, H: t.H, why: `block ${t.H} is before the early reseat's activation (${new Date(fromMs).toISOString()}); waiting for the first block of the grid at or past it (tip ${tip})` };
+          let at = null; try { at = Number(await blockTimeAt(D)); } catch { at = null; }   // read each pass, never kept (a reorg may change it)
+          if (!Number.isFinite(at)) return { why: `no time read for block ${D}` };
+          if (at >= fromMs) break;
+        }
       }
-      let hash = null; try { hash = await blockHashAt(t.H); } catch { hash = null; }
-      if (!hash || !/^[0-9a-f]{64}$/.test(String(hash))) return { why: `no hash read for block ${t.H}` };
-      let entries = null; try { entries = await censusEntriesAt(toHex(contract.networkId), t.H); } catch { entries = null; }
-      if (!Array.isArray(entries) || !entries.length) return { why: `no census read at ${t.H}` };
-      const drawn = drawReseat({ entries, contract, excluded: t.excluded, seed: reseatSeed(ctx.anchorHex, t.H, hash) });
+      let hash = null; try { hash = await blockHashAt(D); } catch { hash = null; }
+      if (!hash || !/^[0-9a-f]{64}$/.test(String(hash))) return { why: `no hash read for block ${D}` };
+      let entries = null; try { entries = await censusEntriesAt(toHex(contract.networkId), D); } catch { entries = null; }
+      if (!Array.isArray(entries) || !entries.length) return { why: `no census read at ${D}` };
+      const drawn = drawReseat({ entries, contract, excluded: t.excluded, seed: reseatSeed(ctx.anchorHex, D, hash) });
       if (!drawn.ok) { noop.set(nk, drawn.why); log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: no early reseat at ${t.H} - ${drawn.why} (kanban #4455)`); continue; }
       if (sortedHex(drawn.seated.settlement).join() === g.nodes.join() || recordOfNodes(ctx.anchorHex, drawn.seated.settlement)) {
         noop.set(nk, 'the draw seats the same members'); log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: the draw at ${t.H} seats the members it would replace - no early reseat (kanban #4455)`); continue;
       }
-      const record = { anchor: ctx.anchorHex, scope: g.scope, base: t.base, keyEpoch: t.keyEpoch, H: t.H, blockHash: String(hash),
+      const record = { anchor: ctx.anchorHex, scope: g.scope, base: t.base, keyEpoch: t.keyEpoch, H: t.H, drawAt: D, blockHash: String(hash),
         words: t.canonical, excluded: t.excluded, seated: drawn.seated, replaced: g.nodes };
       const kept = db.prepare('INSERT OR IGNORE INTO early_reseats (anchor, h, scope, body) VALUES (?, ?, ?, ?)').run(ctx.anchorHex, t.H, g.scope, JSON.stringify(record)).changes > 0;
       if (!kept) continue;
       remember(record);
-      log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: EARLY RESEAT at ${t.H} - ${t.canonical.length} STALLED words of key epoch ${t.keyEpoch} (${t.canonical.map((w) => w.signer.slice(0, 8)).join(', ')}), `
+      log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: EARLY RESEAT at ${t.H}${D !== t.H ? ` (drawn at ${D})` : ''} - ${t.canonical.length} STALLED words of key epoch ${t.keyEpoch} (${t.canonical.map((w) => w.signer.slice(0, 8)).join(', ')}), `
         + `${t.excluded.length} left out (${t.excluded.map((k) => k.slice(0, 8)).join(', ') || 'none'}), seated ${drawn.seated.settlement.map((k) => k.slice(0, 8)).join(', ')} (kanban #4455)`);
       return { reseated: record };
     }
