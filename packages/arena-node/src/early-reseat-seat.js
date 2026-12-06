@@ -17,6 +17,7 @@
 // seats a reseated table's rounds without entries by the newest reseat, and those rounds are written in again (their key made at once).
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { epochId } from '../../arena-protocol/src/dkg.js';
+import { claimKeyAttestationId, decodeClaimKeyAttestation, claimKeyIsAttested, SIGNED_ATTESTATION_BYTES } from '../../arena-protocol/src/claim-key.js';
 import { makeStalled, stalledValid, reseatTrigger, reseatSeed, drawReseat, reseatDigest, reseatScopeBase, wordsSeatingProved, RESEATS_KEPT, RESEAT_GRID }
   from '../../arena-protocol/src/early-reseat.js';
 
@@ -30,6 +31,45 @@ export function earlyReseatFromMs(env = process.env) {
   const v = env.ARENA_EARLY_RESEAT_FROM_MS;
   return v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : EARLY_RESEAT_FROM_MS;
 }
+/**
+ * kanban #4470 (spec ruling #4470 comment 13636 (ii)): A FORMED KEY THAT THRESHOLD SEATS WILL NOT STAND BEHIND IS STALLED TOO. Live
+ * 2026-12-06: table 86baea2b's key formed among five with an outside 2026.1.9.31 holder that never attests - four of the five attestations a
+ * page needs, for hours, and the epoch never FAILED, so no STALLED word and no early reseat. A seated member that holds its share and for
+ * UNATTESTED_MS (30 min) on end cannot gather threshold attestations of the key (GET /claim-key at each holder, the page's check) signs
+ * STALLED for that key epoch, its absent set the holders from which it got no valid attestation in those minutes. The word's signed bytes
+ * are #4455's: `kind` ('unattested') rides beside it unsigned and decides nothing - the trigger, H, exclusion and draw are #4455 rules 3-7
+ * for either kind, so a seat still on 2005131ad takes these words and draws the same reseat.
+ */
+export const UNATTESTED_MS = 30 * 60000;
+export function unattestedMs(env = process.env) {
+  const v = env.ARENA_CLAIM_KEY_UNATTESTED_MS;
+  return v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : UNATTESTED_MS;
+}
+/**
+ * kanban #4470: ASK EACH HOLDER FOR ITS ATTESTATION of a round's claim key (GET /claim-key?round=, the page's check): the members (hex)
+ * whose answer is a valid signed attestation of exactly this round and key, of the served key epoch (x-claim-key-epoch; a seat on older
+ * code names none and is read as epoch 0) -> Map hex -> its 64-byte signature. No answer, an error, a 409 or another key: not attested.
+ * `pairs` [{ url, key }].
+ */
+export async function gatherAttests({ fetcher = fetch, pairs, ridHex, claimPkHex, keyEpoch = 0, verify, timeoutMs = 5000 }) {
+  const by = new Map();
+  const got = await Promise.allSettled((pairs || []).map(async ({ url, key }) => {
+    const r = await fetcher(`${String(url).replace(/\/+$/, '')}/claim-key?round=${ridHex}`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!r.ok) { try { await r.body?.cancel(); } catch { /* dropped */ } return null; }
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    if (bytes.length !== SIGNED_ATTESTATION_BYTES) return null;
+    const e = Number(r.headers.get('x-claim-key-epoch'));
+    if ((Number.isInteger(e) && e >= 0 ? e : 0) !== keyEpoch) return null;
+    const at = decodeClaimKeyAttestation(bytes.subarray(0, 100));
+    const signer = toHex(at.signerNodePubkey);
+    if (toHex(at.roundId) !== ridHex || toHex(at.claimPk) !== claimPkHex) return null;
+    if (key && (typeof key === 'string' ? key : toHex(key)) !== signer) return null;
+    if (!verify(bytes.subarray(100), claimKeyAttestationId(at), at.signerNodePubkey)) return null;
+    return { signer, signature: bytes.subarray(100) };
+  }));
+  for (const g of got) if (g.status === 'fulfilled' && g.value && !by.has(g.value.signer)) by.set(g.value.signer, g.value.signature);
+  return by;
+}
 /** The most words one table keeps (a seating is 7 members, a few key epochs, a few seatings) and one answer carries. */
 export const WORDS_PER_TABLE = 256;
 const WORDS_ANSWER_MAX = 256 * 1024;
@@ -37,7 +77,7 @@ const WORDS_ANSWER_MAX = 256 * 1024;
 const sortedHex = (list) => [...(list || [])].map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))).sort();
 
 export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats = () => [], tipHeight = null, blockHashAt = null, blockTimeAt = null,
-  censusEntriesAt = null, fromMs = earlyReseatFromMs(), log = (s) => console.log(s) }) {
+  censusEntriesAt = null, fromMs = earlyReseatFromMs(), shortMs = unattestedMs(), log = (s) => console.log(s) }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS claim_key_stalled (anchor TEXT NOT NULL, scope INTEGER NOT NULL, base TEXT NOT NULL, key_epoch INTEGER NOT NULL,
       signer TEXT NOT NULL, word TEXT NOT NULL, PRIMARY KEY (anchor, scope, base, key_epoch, signer));
@@ -133,9 +173,62 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     if (!Number.isInteger(tip) || tip < 0) return null;
     const w = makeStalled({ anchor: anchorHex, scope, keyEpoch: stall.keyEpoch, tip, nodes: nodesHex, absent: stall.absent, signer: meHex }, sign);
     if (cert) { w.cert = cert; w.certIndex = certIndex || 0; }
-    if (keepWord(w)) log(`[reseat] table ${anchorHex.slice(0, 16)}: key epoch ${stall.keyEpoch} of its seating${scope ? ` (scope ${scope})` : ''} FAILED here - signed STALLED at tip ${tip}, `
+    if (stall.kind === 'unattested') w.kind = 'unattested';   // kanban #4470: beside the word, not signed (the trigger reads either kind alike)
+    if (keepWord(w)) log(stall.kind === 'unattested'
+      ? `[reseat] table ${anchorHex.slice(0, 16)}: key epoch ${stall.keyEpoch} of its seating${scope ? ` (scope ${scope})` : ''} formed but stayed below threshold attestations `
+        + `${Math.round(shortMs / 60000)} min here - signed STALLED (unattested) at tip ${tip}, ${stall.absent.length} holder(s) never attested (${stall.absent.map((k) => k.slice(0, 8)).join(', ') || 'none'}) (kanban #4470)`
+      : `[reseat] table ${anchorHex.slice(0, 16)}: key epoch ${stall.keyEpoch} of its seating${scope ? ` (scope ${scope})` : ''} FAILED here - signed STALLED at tip ${tip}, `
       + `${stall.absent.length} member(s) did not take part (${stall.absent.map((k) => k.slice(0, 8)).join(', ') || 'none'}) (kanban #4455)`);
     return ownWordOf(anchorHex, scope, base, stall.keyEpoch);
+  }
+
+  /**
+   * kanban #4470 (ruling 13636 (ii)): ONE PASS OF A SEATED MEMBER'S WATCH OVER THE KEY IT HOLDS. `attestedBy` the holders whose valid
+   * attestation came this pass (gatherAttests, this seat included), `attested` whether the page's count (claimKeyIsAttested) stands now.
+   * Attested: the watch of that key ends, and the tip is noted (a reseat whose H is later than it does not run here - "a key that reaches
+   * threshold attests before the reseat's H is mined stops the reseat at that seat"). Short: counted from the first short pass, the
+   * attesters of every pass gathered; UNATTESTED_MS short on end -> { stall: { keyEpoch, absent, kind: 'unattested' } } (absent = the
+   * holders, not this seat, that never attested in those minutes), which the caller signs with signWord. Else { short: since } / { attested }.
+   */
+  const unattested = new Map();   // `${anchor}|${claimPk}` -> { since, by: Set }
+  const attestedAt = new Map();   // `${anchor}|${base}|${keyEpoch}` -> the tip at which this seat last saw threshold attestations of the key
+  function attestStep({ anchorHex, nodes, keyEpoch, claimPkHex, holders, attestedBy, attested, nowMs, tip = null }) {
+    const k = `${anchorHex}|${claimPkHex}`;
+    const nodesHex = sortedHex(nodes);
+    if (attested) {
+      unattested.delete(k);
+      if (Number.isInteger(tip)) {
+        const base = toHex(reseatScopeBase(nodesHex, anchorHex, scopeOf(anchorHex, nodesHex)));
+        attestedAt.set(`${anchorHex}|${base}|${keyEpoch}`, tip);
+        if (attestedAt.size > 4096) attestedAt.delete(attestedAt.keys().next().value);
+      }
+      return { attested: true };
+    }
+    let s = unattested.get(k);
+    if (!s) { s = { since: nowMs, by: new Set() }; unattested.set(k, s); if (unattested.size > 4096) unattested.delete(unattested.keys().next().value); }
+    for (const h of (attestedBy instanceof Map ? attestedBy.keys() : attestedBy) || []) s.by.add(typeof h === 'string' ? h : toHex(h));
+    if (nowMs - s.since < shortMs) return { short: s.since };
+    const absent = sortedHex(holders).filter((h) => h !== meHex && !s.by.has(h) && nodesHex.includes(h));
+    return { stall: { keyEpoch, absent, kind: 'unattested' }, since: s.since };
+  }
+
+  /**
+   * kanban #4470: ONE PASS OVER THE KEY A SEATED MEMBER HOLDS (server.js unattestedTable supplies what it reads): asks the key's `holders`
+   * (`pairs` [{ url, key }], this seat left out) for their attestation of round `rid` (gatherAttests), adds its own, counts as a page does
+   * (claimKeyIsAttested over `signerNodes` / `settlementSlots`) and takes one attestStep. Answers attestStep's answer plus { attested, needed }.
+   */
+  async function attestPass({ anchorHex, rid, nodes, keyEpoch, claimPk, holders, pairs, signerNodes, settlementSlots, nowMs, tip = null }) {
+    const ridHex = typeof rid === 'string' ? rid : toHex(rid);
+    const claimPkHex = toHex(claimPk);
+    const want = new Set(sortedHex(holders));
+    const by = await gatherAttests({ fetcher, pairs: (pairs || []).filter((p) => want.has(typeof p.key === 'string' ? p.key.toLowerCase() : toHex(p.key))),
+      ridHex, claimPkHex, keyEpoch, verify });
+    const roundId = fromHex(ridHex);
+    by.set(meHex, sign(claimKeyAttestationId({ roundId, claimPk, signerNodePubkey: fromHex(meHex) })));
+    const count = claimKeyIsAttested({ roundId, claimPk, signerNodes, settlementSlots, verify,
+      signatures: [...by].map(([k, signature]) => ({ signerNodePubkey: fromHex(k), signature })) });
+    const step = attestStep({ anchorHex, nodes, keyEpoch, claimPkHex, holders, attestedBy: by, attested: count.ok, nowMs, tip });
+    return { ...step, attestedBy: [...by.keys()].sort(), count: count.attested ?? (count.ok ? by.size : 0), needed: count.needed };
   }
 
   /**
@@ -187,6 +280,14 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       if (reseatsOf(ctx.anchorHex).some((r) => r.scope === g.scope && r.base === t.base && r.keyEpoch === t.keyEpoch)) continue;
       const nk = `${ctx.anchorHex}:${g.scope}:${t.base}:${t.keyEpoch}`;
       if (noop.has(nk)) continue;
+      // kanban #4470 (ruling 13636 (1)): the key reached threshold attestations here after the words were signed and before block H - no
+      // reseat at this seat
+      { const at = attestedAt.get(`${ctx.anchorHex}|${t.base}|${t.keyEpoch}`);
+        if (Number.isInteger(at) && at < t.H && at >= Math.min(...t.canonical.map((w) => w.tip))) {
+          noop.set(nk, 'its key reached threshold attestations before H');
+          log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: key epoch ${t.keyEpoch} reached threshold attestations here at tip ${at}, before H ${t.H} - no early reseat (kanban #4470)`);
+          continue;
+        } }
       if (typeof tipHeight !== 'function' || typeof blockHashAt !== 'function' || typeof censusEntriesAt !== 'function') return { why: 'this seat reads no chain to draw on' };
       let tip; try { tip = Number(await tipHeight()); } catch { return { why: 'the tip did not answer' }; }
       if (!(tip >= t.H)) return { waiting: true, H: t.H, why: `the trigger stands (key epoch ${t.keyEpoch}); waiting for block ${t.H} (tip ${tip})` };
@@ -230,6 +331,6 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     return { node: meHex, reseats: reseatsOf(anchorHex).slice(-RESEATS_KEPT).map((r) => ({ ...r, sig: toHex(sign(reseatDigest(r))) })) };
   }
 
-  return { epochOf, reseatsOf, latest, recordOfNodes, scopeOf, wordsOf, takeWords, signWord, pull, evaluate, reseatAnswer,
+  return { epochOf, reseatsOf, latest, recordOfNodes, scopeOf, wordsOf, takeWords, signWord, pull, evaluate, reseatAnswer, attestStep, attestPass,
     wordsAnswer: (anchorHex) => ({ words: wordsOf(anchorHex) }) };
 }
