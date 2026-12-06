@@ -624,6 +624,9 @@ async function grant(ask) {
   const read = await decodeAny(ask.invoice);
   if (!read.ok) return { ok: false, why: 'that invoice cannot be read' };
   const inv = JSON.parse(read.out);
+  // THE PAYERS' KEYS ARE READ BEFORE THE BOOK (kanban #4457): payersFor may wait for lncli (up to its timeout per payer), and a book read before it
+  // was saved whole after - a refill paid meanwhile at POST /refill lost its row (the refill day cap no longer counted it). No await below this read.
+  await payersFor(String(inv.destination || '')).catch(() => null);
   const book = readBook();
   book.players = book.players || [];
   const onWay = unsureWelcome(book, ask);   // kanban #1834
@@ -636,8 +639,7 @@ async function grant(ask) {
   // that takes each HTLC of its own hold invoices and never settles them was paid every welcome it asked (40 of 40 left in flight), holding the
   // gateways' lnd slots and outgoing liquidity. An invoice to a node that is not one of the faucet's payers' own (the federation's gateways) is
   // not paid while PENDING_TO_ONE_NODE payments to that node, or PENDING_ELSEWHERE to such nodes in all, are still in flight
-  { const dest = String(inv.destination || '');
-    await payersFor(dest).catch(() => null);
+  { const dest = String(inv.destination || '');   // payersFor was asked before the book was read (kanban #4457)
     if (![...PAYER_KEYS.values()].includes(dest)) {
       const away = (book.players || []).filter((x) => x && x.pending && !x.ecash && x.dest !== undefined);
       if (away.filter((x) => x.dest === dest).length >= PENDING_TO_ONE_NODE || away.length >= PENDING_ELSEWHERE)
