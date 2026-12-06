@@ -2746,6 +2746,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     curve: poolCurve, random: (n) => new Uint8Array(randomBytes(n)),
     peers, fetcher: (u, o) => fetch(u, o),
     epochOf: (nodes) => (earlyReseat ? earlyReseat.epochOf(nodes) : plainEpochId(nodes)),
+    plainEpochOf: plainEpochId,   // kanban #4463: another table's formed key of the same members stays found
     // THE ROUND'S CLAIM KEY FORMS AMONG THE MEMBERS WHO DID THEIR PART (kanban #4051, ruling #4050 comment 12366): 5-of-|Q|, no signed byte changed
     qualified: dkgQualified,
     // kanban #4056: the attempts' clock is the seat's own (its round store's), the one the contract's seating and entry close are read on

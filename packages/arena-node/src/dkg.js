@@ -200,8 +200,10 @@ export class Dkg {
    */
   constructor(round, { curve, random, peers = [], fetcher = null, epochOf = epochId, thresholdOf = receiptsNeeded,
     qualified = false, deadlineMs = DKG_DEADLINE_MS, stepMs = DKG_PROPOSER_STEP_MS, windowMs = DKG_ATTEMPT_WINDOW_MS,
-    lateMs = DKG_LATE_DEAL_MS, now = () => Date.now(), stallMs = STALL_AFTER_MS, stallAttempts = STALL_ATTEMPTS_MOST } = {}) {
+    lateMs = DKG_LATE_DEAL_MS, now = () => Date.now(), stallMs = STALL_AFTER_MS, stallAttempts = STALL_ATTEMPTS_MOST, plainEpochOf = null } = {}) {
     this.round = round;
+    // kanban #4463: a table committee's plain epoch id beside an early reseat's scoped one (epochOf) - see epochFor
+    this.plainEpochOf = plainEpochOf;
     this.stallMs = stallMs;                // kanban #4455 (1): an epoch with no key this long after D is FAILED here
     this.stallAttempts = stallAttempts;    // ... or after this many attempts
     this.partSeen = new Map();            // kanban #4455 (2): epoch hex -> the members (hex) whose SIGN this node held, as kept on disk
@@ -264,6 +266,19 @@ export class Dkg {
     let id;
     try { id = this.epochOf(signerNodes); }
     catch (e) { return { ok: false, why: e.message }; }
+    // ANOTHER TABLE'S FORMED KEY OF THE SAME MEMBERS STAYS THEIRS (kanban #4463): an early reseat's scope is kept per member set, so a reseat of
+    // table A that drew exactly table B's members turned B's committee into A's scope here - B's formed key (its plain epoch id) was no longer
+    // found, by signerNodeFor nor by the claim key its locks name. A claim key is looked up under both ids; and while this node holds a formed
+    // share under the plain id and none under the scoped one, the plain id is the committee's (the members share one key per committee, as
+    // the seats without A's reseat do).
+    if (typeof this.plainEpochOf === 'function' && keyEpoch === null) {
+      let plain = null; try { plain = this.plainEpochOf(signerNodes); } catch { plain = null; }
+      if (plain && toHex(plain) !== toHex(id)) {
+        const formed = (b) => this.keyEpochsOf(b).filter((e) => { const h = this.round.epoch(e.epochId); return !!(h && h.share && h.groupPubkey); });
+        const pkUnder = (b) => claimPk instanceof Uint8Array && formed(b).some((e) => toHex(this.round.epoch(e.epochId).groupPubkey) === toHex(claimPk));
+        if (claimPk instanceof Uint8Array ? (!pkUnder(id) && pkUnder(plain)) : (!formed(id).length && formed(plain).length)) id = plain;
+      }
+    }
     const mine = this.round.pubkey;
     if (!signerNodes.some((k) => same(k, mine)))
       return { ok: false, why: 'this node is not on that committee, so it makes no key with it' };
@@ -331,10 +346,13 @@ export class Dkg {
   isKeyEpochOf(signerNodes, epochIdBytes) {
     let base;
     try { base = this.epochOf(signerNodes); } catch { return false; }
-    if (toHex(base) === toHex(epochIdBytes)) return true;
+    // kanban #4463: the committee's plain id too, beside an early reseat's scope of the same members
+    let plain = null; try { plain = typeof this.plainEpochOf === 'function' ? this.plainEpochOf(signerNodes) : null; } catch { plain = null; }
+    const bases = [base, ...(plain ? [plain] : [])].map((b) => toHex(b));
+    if (bases.includes(toHex(epochIdBytes))) return true;
     if (typeof this.round.keyEpochRow !== 'function') return false;
     const r = this.round.keyEpochRow(epochIdBytes);
-    return !!(r && toHex(r.baseId) === toHex(base));
+    return !!(r && bases.includes(toHex(r.baseId)));
   }
 
   /**
