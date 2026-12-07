@@ -49,10 +49,10 @@ test('a referral name handed on by another seat is not handed on again: one stra
   const first = await seat('s', PEERS);
   const second = await seat('t', PEERS);
   try {
-    const t0 = Date.now() - 1000;
+    const GAP = 15 * 60000, t0 = Date.now() - 11 * GAP;   // #4385: renames one rename gap apart, each handed on
     // the stranger: one site key, RENAMES renames of it posted to the first seat, each 1 ms later than the last
     for (let i = 0; i < RENAMES; i++) {
-      const r = await fetch(`http://127.0.0.1:${first.d.port}/referral-name`, { method: 'POST', body: rename(i, t0 + i) });
+      const r = await fetch(`http://127.0.0.1:${first.d.port}/referral-name`, { method: 'POST', body: rename(i, t0 + i * GAP) });
       const j = await r.json();
       assert.equal(r.status, 200);
       assert.equal(j.kept, 'new', `rename ${i} of one kept site is new each time (no bound after #1927)`);
