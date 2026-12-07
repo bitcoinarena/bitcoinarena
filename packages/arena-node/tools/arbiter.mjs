@@ -44,6 +44,8 @@ import { fedimintNoteValidator } from '../src/note-validate.js';
 import { decodeSpentSet, spentNonceSet } from '../../arena-protocol/src/spent-set.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { decodeTheftProof, theftVerifyInput, sessionsShowMark, spendStands, THEFT_VERIFY_MODE } from '../../arena-protocol/src/theft-slash.js';
+import { theftCapMsat } from '../src/theft-cap.js';
+import { CARRIER_PAYOUT_FEE_MSAT, CARRIER_PEGIN_FEE_MSAT } from '../../arena-protocol/src/genesis.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 
 import { bondSetFor } from '../src/curve.js';
@@ -413,11 +415,45 @@ async function learnTheftMarks() {
     if (!v.ok) say({ theft: fid.slice(0, 16), waits: v.why });
   }
 }
+// THE CAP OF A ROBBED FEDERATION (kanban #4482 part 2): its outstanding e-cash at the end of the first signed session at or after the mark, read from the
+// sessions this set's own client of it exports (0 .. the proof's last session) with its own theft-verify; null until it can be read
+async function capOf(fid, markHeight, lastSession) {
+  const dir = liqClients.get(fid);
+  if (!dir || !env.ARENA_STAKE_LOCK_BIN || !Number.isInteger(lastSession)) return null;
+  const { spawnSync } = await import('node:child_process');
+  const out = `${dir}/theft-cap-sessions.json`;
+  const r = spawnSync(env.ARENA_STAKE_LOCK_BIN, ['--mode', 'session-export', '--data-dir', dir, '--from', '0', '--to', String(lastSession), '--out', out], { encoding: 'utf8', timeout: 600000 });
+  let ex = null; try { ex = JSON.parse(readFileSync(out, 'utf8')); } catch { ex = null; }
+  if (!ex || !Array.isArray(ex.sessions) || ex.sessions.length !== lastSession + 1) { say({ theft: fid.slice(0, 16), cap: `the sessions were not exported: ${String(r.stderr || '').trim().slice(-200)}` }); return null; }
+  const c = await theftCapMsat({ federationId: fid, config: ex.config, sessions: ex.sessions, markHeight, verify: runTheftVerify });
+  if (!c.ok) { say({ theft: fid.slice(0, 16), cap: c.why }); return null; }
+  say({ theft: fid.slice(0, 16), capMsat: String(c.capMsat), session: c.session, coversHeight: c.coversHeight, issued: c.issuedMsat, redeemed: c.redeemedMsat });
+  return String(c.capMsat);
+}
+// THE GUARDIAN-BOND ESCROWS AVAILABLE (kanban #4482 part 2): each census-key escrow chain the seats list, at its first spend's value, less the carrier's margin
+// (payout and peg-in parts) and a fee allowance - what the escrows can pay claims at most. Null while none is listed
+const ESCROW_FEE_ALLOWANCE_MSAT = 10_000_000n;
+function escrowsAvailableOf(listings) {
+  const first = new Map();
+  for (const l of listings || []) for (const e of (l && l.escrows) || []) {
+    const k = String(e.start || e.escrow || ''); if (!k) continue;
+    const had = first.get(k); if (!had || Number(e.seq) < Number(had.seq)) first.set(k, e);
+  }
+  if (!first.size) return null;
+  const net = CARRIER_PEGIN_FEE_MSAT[network] !== undefined ? network : 'regtest';
+  const margin = CARRIER_PAYOUT_FEE_MSAT[net] + CARRIER_PEGIN_FEE_MSAT[net] + ESCROW_FEE_ALLOWANCE_MSAT;
+  let sum = 0n;
+  for (const e of first.values()) { let v; try { v = BigInt(String(e.sats)) * 1000n - margin; } catch { v = 0n; } if (v > 0n) sum += v; }
+  return String(sum);
+}
 async function verifyTheft(fid, mark) {
   const key = mark.kind === 'unbacked-spend' ? `spend:${mark.txid}` : `session:${mark.session}`;
   state.theftChecked = state.theftChecked || {};
   const held = state.theftChecked[fid];
-  if (held && held.key === key) return { ok: true, markHeight: held.markHeight, proof: held.proof };
+  if (held && held.key === key) {
+    if (held.capMsat === undefined || held.capMsat === null) { const c = await capOf(fid, held.markHeight, held.lastSession); if (c !== null) { held.capMsat = c; keep(); } }
+    return { ok: true, markHeight: held.markHeight, proof: held.proof, capMsat: held.capMsat ?? null };
+  }
   const ids = new Map();
   for (const seat of seats) { try { const j = await get(`${seat}/slashes`); for (const r of [...(j.theftSlashes || []), ...(j.theftProofs || [])]) if (String(r.federation).toLowerCase() === fid && !ids.has(r.proof)) ids.set(r.proof, seat); } catch { /* next seat */ } }
   if (!ids.size) return { ok: false, why: 'no seat lists a TheftProof of that federation yet' };
@@ -440,9 +476,10 @@ async function verifyTheft(fid, mark) {
     const shown = sessionsShowMark(p, v, { spendHeight });
     if (!shown.ok) { why = `the sessions: ${shown.why}`; continue; }
     const markHeight = mark.kind === 'unbacked-spend' ? spendHeight : Number(p.mark.height);
-    state.theftChecked[fid] = { key, markHeight, proof: id, why: shown.why, atMs: Date.now() }; keep();
-    say({ theft: fid.slice(0, 16), verified: shown.why, markHeight, proof: id.slice(0, 16) });
-    return { ok: true, markHeight, proof: id };
+    const capMsat = await capOf(fid, markHeight, p.mark.session);
+    state.theftChecked[fid] = { key, markHeight, proof: id, why: shown.why, lastSession: p.mark.session, capMsat, atMs: Date.now() }; keep();
+    say({ theft: fid.slice(0, 16), verified: shown.why, markHeight, proof: id.slice(0, 16), capMsat });
+    return { ok: true, markHeight, proof: id, capMsat };
   }
   return { ok: false, why };
 }
@@ -690,6 +727,7 @@ if (liqClients.size) {
       const got = await liquidationFromSeats(fid, listings, { seatCount: seats.length, clocks: liqClocks, verifyHalt: (bytes) => verifyHalt(fid, bytes), verifyHaltProof: (rows) => verifyHaltProof(fid, rows), verifyTheft, reissueStoppedAt: (state.reissueStopped || {})[fid] ?? null,
         frozen: state.liquidationHalts[fid] || null });
       if (!got.ok) { say({ liquidation: fid.slice(0, 16), refused: got.why }); return got; }
+      if (got.haltBy === 'theft') got.escrowsAvailableMsat = escrowsAvailableOf(listings);   // kanban #4482 part 2
       if (!state.liquidationHalts[fid]) { state.liquidationHalts[fid] = { height: got.haltHeight, record: got.haltRecord, atMs: Date.now() }; keep(); }
       if (got.spentNonces === null) say({ liquidation: fid.slice(0, 16), spentSet: got.spentSetWhy });
       return got;

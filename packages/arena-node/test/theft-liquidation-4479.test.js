@@ -66,7 +66,7 @@ test('#4482 the plan splits no remainder to the reserves while the window is ope
   const p1 = await c.plan(FID);
   assert.equal(p1.ok, true, p1.why);
   assert.equal(p1.split, null, 'far past the mark\'s own window, but the federation still reissues: nothing to the reserves');
-  liq = await theftLiq({ reissueStoppedAt: 900 });
+  liq = { ...(await theftLiq({ reissueStoppedAt: 900 })), theftCapMsat: '1000000', escrowsAvailableMsat: '5000000' };   // #4482 part 2: the cap read
   const p2 = await c.plan(FID);
   assert.ok(p2.split, `after the window from the stop: ${JSON.stringify(p2).slice(0, 200)}`);
 });
