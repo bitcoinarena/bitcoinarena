@@ -9,45 +9,37 @@ import { RULES } from "../client/src/rules.js";
 
 const T0 = Date.parse("2026-11-23T10:00:00Z");
 const round = (o = {}) => ({ id: "2026-11-23", number: 1, test: false, phase: "open", startMs: Date.parse("2026-11-23T00:00:00Z"), endMs: Date.parse("2026-11-24T00:00:00Z"),
-  entrySats: 100, maxAttempts: 5, split: [50, 30, 20], potSats: 1200, bountySats: 2500, best: { score: 1234, timeS: 41.25, name: "alice" }, ...o });
+  entrySats: 0 /* kanban #4061: every round is free */, maxAttempts: 5, bountySats: 2500, best: { score: 1234, timeS: 41.25, name: "alice" }, ...o });
 const me = (o = {}) => ({ ok: true, name: "bob", rowKey: "kb", used: 2, maxAttempts: 5, x: null, placed: false, attempts: [
   { attempt: "a1", state: "scored", score: { total: 700, timeS: 50 } }, { attempt: "a2", state: "scored", score: { total: 980, timeS: 44 } }], ...o });
 const board = [{ rank: 1, name: "alice", key: "ka", score: 1234, timeS: 41.25 }, { rank: 4, name: "bob", key: "kb", score: 980, timeS: 44 }];
 const W = (o = {}) => ({ pubkey: "ab".repeat(32), balance: { sats: 3000 }, welcomeComing: false, ...o });
 
-test("#3251 the intro: one line, best, pot and split, attempts, own best and rank, time left, the Play label", () => {
+test("#3251 #4061 the intro: one line, best, no pot, attempts, own best and rank, time left, the Play label", () => {
   const m = introModel({ round: round(), me: me(), board, wallet: W(), nowMs: T0 });
   assert.equal(m.line, "Run yesterday's Bitcoin chart. Tap to jump. Don't fall.");
   assert.equal(m.bounty, undefined); assert.equal(m.prize, undefined); assert.equal(m.x, undefined);   // kanban #3927: no prize, no X, no Lightning address
   assert.equal(m.best, "1,234 in 41.3 s by alice");
-  assert.equal(m.pot, "1,200 testnet sats · split 50 / 30 / 20");
+  assert.equal(m.pot, undefined);   // kanban #4061: no pot
   assert.equal(m.attempts, "Your attempts: 2 of 5");
   assert.equal(m.mine, "Your best: 980 · rank 4");
   assert.equal(m.left, "Time left: 14 h 0 min");
-  assert.deepEqual(m.button, { label: "Play · 100 testnet sats", disabled: false, why: "" });
+  assert.deepEqual(m.button, { label: "Play · free", disabled: false, why: "" });
   assert.equal(m.facts.length, 3);   // owner 2026-11-22: no "Pot so far" and no "Current best" on the intro - the top 10 instead
   assert.equal(m.facts.some((f) => /Pot|Current best/.test(f[0])), false);
   assert.deepEqual(m.board.rows.map((r) => [r.rank, r.name, r.score, r.time, r.me]), [["1", "alice", "1,234", "41.3 s", false], ["4", "bob", "980", "44.0 s", true]]);
   assert.equal(m.board.own, null);
 });
 
-test("#3251 the Play button is off with a reason: 5 attempts used, last 5 minutes, balance too low, not open", () => {
+test("#3251 #4061 the Play button is off with a reason: 5 attempts used, last 5 minutes, not open, a round naming a fee", () => {
   const off = (o) => introModel({ nowMs: T0, round: round(), me: me(), board, wallet: W(), ...o }).button;
-  assert.deepEqual(off({ me: me({ used: 5 }) }), { label: "Play · 100 testnet sats", disabled: true, why: "All 5 attempts of this round are used." });
+  assert.deepEqual(off({ me: me({ used: 5 }) }), { label: "Play · free", disabled: true, why: "All 5 attempts of this round are used." });
   assert.equal(off({ round: round({ phase: "last-call" }) }).why, "No new attempts in the last 5 minutes of a round.");
-  assert.equal(off({ wallet: W({ balance: { sats: 40 } }) }).why, "Your balance is too low: you need about 103 testnet sats (the entry and the payment's fee).");
+  assert.deepEqual(off({ round: round({ entrySats: 100 }) }), { label: "Play · free", disabled: true, why: "This round is not served: the game is free." });   // kanban #4061
   assert.equal(off({ round: round({ phase: "posting" }) }).disabled, true);
   assert.equal(off({ round: round({ phase: "ended" }) }).why, "This round has ended.");
   assert.equal(off({ round: null }).disabled, true);
-  assert.equal(off({ wallet: W({ pubkey: null }) }).why, "Your Arena wallet is opening …");
-});
-
-test("#3265 a new, empty wallet whose welcome is on its way may play at once", () => {
-  const b = introModel({ nowMs: T0, round: round(), me: me({ used: 0, attempts: [] }), board, wallet: W({ balance: { sats: 0 }, welcomeComing: true }) }).button;
-  assert.equal(b.disabled, false);
-  assert.match(b.why, /welcome sats are on their way/);
-  const b2 = introModel({ nowMs: T0, round: round(), me: null, board, wallet: W({ balance: null, welcomeComing: true }) }).button;
-  assert.equal(b2.disabled, false);
+  assert.equal(off({ wallet: W({ pubkey: null }) }).why, "Signing you in …");
 });
 
 test("#3251 no Arena around the game: practice only", () => {
@@ -224,33 +216,6 @@ test("#3251 sound: the world's counters name the events; the loop is 16 bars of 
   assert.equal(BPM, 140); assert.equal(LOOP.eighths, 128); assert.equal(LOOP.bass.length, 128); assert.equal(LOOP.hats.length, 128);
 });
 
-test("#3251 the wallet pays from one federation, the fee on top: 100 sat is not enough, sats on their way are; the top-up offer", async () => {
-  const { payableOf } = await import("../client/src/screens.js");
-  const w = (balance, o = {}) => W({ balance, ...o });
-  // the owner's case: "100 sat ⇄" in the bar, all of it still merging in - even once landed it cannot pay 100 + the fee: said, with the top-up
-  let m = introModel({ round: round(), me: me(), board, wallet: w({ sats: 0, total: 100, coming: 100, best: 0, payable: null }, { canTopUp: true }), nowMs: T0 });
-  assert.equal(m.button.disabled, true); assert.equal(m.button.why, "You need about 103 sats - get 300 free sats"); assert.deepEqual(m.topUp, { label: "Get 300 free sats" });
-  // 300 merging in: Play stays on, the entry is paid in the background once they land
-  m = introModel({ round: round(), me: me(), board, wallet: w({ sats: 0, total: 300, coming: 300, best: 0, payable: null }, { canTopUp: true }), nowMs: T0 });
-  assert.equal(m.button.disabled, false); assert.equal(m.button.why, "Your sats are on their way - they pay the entry while you play.");
-  // exactly 100 spendable in a non-lobby federation, the gateway's fee read: 97 payable - short, with the faucet's top-up
-  m = introModel({ round: round(), me: me(), board, wallet: w({ sats: 100, total: 100, coming: 0, best: 100, payable: 97 }, { canTopUp: true }), nowMs: T0 });
-  assert.equal(m.button.disabled, true); assert.equal(m.button.why, "You need about 103 sats - get 300 free sats"); assert.deepEqual(m.topUp, { label: "Get 300 free sats" });
-  // the top-up asked: Play on
-  m = introModel({ round: round(), me: me(), board, wallet: w({ sats: 100, total: 100, coming: 0, best: 100, payable: 97 }, { canTopUp: true, topUpComing: true }), nowMs: T0 });
-  assert.equal(m.button.disabled, false); assert.equal(m.topUp, undefined);
-  // 300 in another federation, 0 in the lobby's: paid from there
-  assert.equal(payableOf(w({ sats: 300, total: 300, coming: 0, best: 300, payable: 296 }), 100).state, "ok");
-  // two federations of 60 each: 120 in all, but one payment cannot leave from both
-  assert.equal(payableOf(w({ sats: 120, total: 120, coming: 0, best: 60, payable: 57 }), 100).state, "short");
-  // payable not read yet: 100 is short of 100 + the guessed fee, 103 is enough
-  assert.deepEqual(payableOf(w({ sats: 100, best: 100 }), 100), { state: "short", need: 103 });
-  assert.equal(payableOf(w({ sats: 103, best: 103 }), 100).state, "ok");
-  // no faucet around: the plain reason, no button
-  m = introModel({ round: round(), me: me(), board, wallet: w({ sats: 100, best: 100, payable: 97 }), nowMs: T0 });
-  assert.match(m.button.why, /^Your balance is too low: you need about 103 testnet sats/); assert.equal(m.topUp, undefined);
-});
-
 test("#3251 the entry is paid only when one federation can send it after the fees (payable), not on the summed balance", async () => {
   const calls = []; let bal = { sats: 120, best: 60, payable: 57 };
   const bridge = { balance: () => bal, welcomeComing: () => false, pay: async (inv) => { calls.push(inv); return { ok: true }; } };
@@ -279,11 +244,11 @@ test("#3251 the result on a phone: one facts row (#3927: no prize or eligibility
 });
 
 test("#3273 a free round: Play · free, no wallet, balance, faucet or pot; no prize line (#3927); the result has no entry line", () => {
-  const free = round({ entrySats: 0, potSats: 0 });
+  const free = round({ entrySats: 0 });
   // an empty, new tab: no balance, no welcome - Play is on at once
   const m = introModel({ round: free, me: me(), board, wallet: { pubkey: "ab".repeat(32), balance: null, welcomeComing: false, canTopUp: true }, nowMs: T0 });
   assert.deepEqual(m.button, { label: "Play · free", disabled: false, why: "" });
-  assert.equal(m.free, true); assert.equal(m.pot, null); assert.equal(m.topUp, undefined);
+  assert.equal(m.free, true); assert.equal(m.pot, undefined); assert.equal(m.topUp, undefined);
   assert.equal(m.prize, undefined); assert.equal(m.x, undefined);   // kanban #3927
   const low = introModel({ round: free, me: me(), board, wallet: W({ balance: { sats: 0, best: 0 } }), nowMs: T0 });
   assert.equal(low.button.disabled, false); assert.equal(low.topUp, undefined);

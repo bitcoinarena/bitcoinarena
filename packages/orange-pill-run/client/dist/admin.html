@@ -214,7 +214,7 @@ a { color: var(--btc); }
     if (r) {
       $("roundInfo").textContent = r.test ? "test round" : "daily round";
       f.append(el("span", { class: "pill" + (r.test ? " test" : ""), text: r.test ? "TEST" : "daily" }), " ",
-        el("span", { text: r.state + " · " + r.phase + " · " + when(r.startMs) + " to " + when(r.endMs) + " · chart " + r.chartDay + " · " + (r.free ? "free" : "entry " + r.entrySats + " sat, pot " + r.potSats + " sat") + " · max " + r.maxAttempts + " attempts" + (r.ceiling ? " · level ceiling " + r.ceiling + " (search, " + fmtTime(r.ceilingS) + ")" : " · level ceiling not computed yet") + (r.postWhy ? " · post: " + r.postWhy : "") }));
+        el("span", { text: r.state + " · " + r.phase + " · " + when(r.startMs) + " to " + when(r.endMs) + " · chart " + r.chartDay + " · " + (r.free ? "free" : "not served (names a fee)") + " · max " + r.maxAttempts + " attempts" + (r.ceiling ? " · level ceiling " + r.ceiling + " (search, " + fmtTime(r.ceilingS) + ")" : " · level ceiling not computed yet") + (r.postWhy ? " · post: " + r.postWhy : "") }));
     }
     const [runs, lists] = await Promise.all([call("GET", "/admin/runs?round=" + encodeURIComponent(id)), call("GET", "/admin/lists?round=" + encodeURIComponent(id))]);
     if (current !== id) return;
@@ -311,7 +311,7 @@ a { color: var(--btc); }
     for (const l of lists) {
       const d = el("div", { class: "list" });
       const pill = el("span", { class: "pill " + (l.state === "approved" ? "green" : l.state === "rejected" ? "red" : ""), text: l.state });
-      const h = el("h3", {}, el("span", { text: (l.kind === "pot" ? "Pot" : "Bounty") + " list · " + l.sats + " sat" + (l.carrySats ? " · carry " + l.carrySats + " sat" : "") }), pill);
+      const h = el("h3", {}, el("span", { text: "Stored list (not paid) · " + l.sats + " sat" + (l.carrySats ? " · carry " + l.carrySats + " sat" : "") }), pill);
       if (l.state !== "waiting") h.append(el("span", { class: "why", text: "by " + (l.by || "?") + " " + when(l.atMs) + (l.why ? " - " + l.why : "") }));
       else h.append(el("span", { class: "why", text: "made " + when(l.madeMs) }));
       d.append(h);

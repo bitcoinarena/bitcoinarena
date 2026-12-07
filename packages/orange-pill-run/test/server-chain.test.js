@@ -102,7 +102,7 @@ test('#3256 a test round: any start, 30 minutes, a past chart day; full path; no
     w.clock.add(20000);
     assert.equal(w.opr.submit(p.pk, { attempt: s.attempt, token: s.token, log: logOf(n) }).ok, true);
   }
-  assert.equal(w.opr.potOf(id), 200);
+  assert.equal(w.opr.potOf(id), 0);   // kanban #4061: free only, no pot
   w.clock.set(at('2026-11-22T10:35:00Z')); await w.opr.tick();
   assert.equal(w.opr.roundRow(id).state, 'closed');
   w.clock.add(60 * MIN); await w.opr.tick();

@@ -373,7 +373,7 @@ function paintResult({ res, mode: m, entry: en, sending = false }) {
 }
 // THE BOARD AT ONCE FROM WHAT THE INTRO READ (kanban #3289, owner 2026-11-22: "Das Laden des Leaderboards dauert auch zu lang"; GET /board took
 // 0.8-5 s on the stage): the sheet draws the rows the intro holds (read with the round, refreshed every 15 s) and then the fresh answer over them
-const roundLine = (r) => r ? (r.test ? "Test round " : "Round ") + (r.number || "") + " · " + r.players + " players · " + (isFree(r) ? "free to play" : "pot " + fmtSats(r.potSats) + " testnet sats") : "";
+const roundLine = (r) => r ? (r.test ? "Test round " : "Round ") + (r.number || "") + " · " + r.players + " players · " + (isFree(r) ? "free to play" : "not served (the game is free)") : "";
 function paintBoard() {
   const t = $("bTable"); t.textContent = "";
   const rows = boardRows(S.board, S.me);

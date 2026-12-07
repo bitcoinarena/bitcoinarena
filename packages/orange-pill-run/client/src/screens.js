@@ -74,8 +74,6 @@ export function introModel({ round, me, board, wallet, nowMs = Date.now(), loadi
   // kanban #3927 (owner 2026-11-28): the game pays nothing any more - the intro names no reward
   m.tag = (round.test ? "TEST " : "DAY ") + (round.number || "");
   m.best = round.best ? fmtSats(round.best.score) + " in " + fmtTime(round.best.timeS) + " by " + round.best.name : "No run yet - be the first";
-  const split = Array.isArray(round.split) ? round.split.join(" / ") : "50 / 30 / 20";
-  m.pot = free ? null : fmtSats(round.potSats) + " testnet sats · split " + split;
   const used = usedOf(me, opened);
   m.attempts = "Your attempts: " + used + " of " + max;
   const mine = me ? myBest(me, board) : null;
@@ -85,10 +83,11 @@ export function introModel({ round, me, board, wallet, nowMs = Date.now(), loadi
   m.facts = [[round.phase === "soon" ? "Opens in" : "Time left", m.left.replace(/^(Opens in|Time left:) /, ""), "f3"],
     ["Your attempts", used + " of " + max, "f3"], ["Your best", mine ? fmtSats(mine.total) + (mine.rank ? " · #" + mine.rank : "") : "no run yet", "f3"]];
   m.board = introBoard(board, me, top);
-  const label = free ? FREE_LABEL : "Play · " + fmtSats(entry) + " testnet sats";
+  const label = FREE_LABEL;   // kanban #4061: free only - no fee is named
   const off = (why) => (m.button = { label, disabled: true, why });
   const pay = free ? { state: "ok", need: 0 } : payableOf(wallet, entry);
-  if (round.phase === "ended") off("This round has ended.");
+  if (!free) off("This round is not served: the game is free.");   // kanban #4061: a round naming a fee is not played
+  else if (round.phase === "ended") off("This round has ended.");
   else if (round.phase === "last-call") off("No new attempts in the last 5 minutes of a round.");
   else if (round.phase === "soon") off("The round opens in " + fmtLeft(round.startMs - nowMs) + ".");
   else if (round.phase !== "open") off("The round is being prepared - it opens once its level is posted on chain.");
