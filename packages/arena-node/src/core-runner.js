@@ -37,7 +37,7 @@ const spawnCore = (m) => {
     // kanban #2220, #2476: room for core-depth.js's DEPTH_MAX frames, so V8's own overflow is not reached through the core's functions
     resourceLimits: { stackSizeMb: CORE_STACK_MB, ...m.heap },
     workerData: { files: m.files, entry: m.entry, name: m.name, port: port2, ctrl: ctrl.buffer, arrayBudget: m.arrayBudget, liveCap: m.liveCap,
-      answerMax: m.answerMax },
+      answerMax: m.answerMax, v40: m.v40 === true },
     transferList: [port2],
   });
   const c = { worker, ctrl, port: port1, triggerMb: m.triggerMb, error: null, asking: false };

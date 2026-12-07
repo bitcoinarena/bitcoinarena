@@ -281,7 +281,7 @@ export function replayInWorker(transcript, entry, options = {}) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL(import.meta.url), {
       workerData: { blwpReplay: true, transcript, entry, source: source || null, options: rest,
-        core: { hash: core.hash, url: core.url, root: core.root ? String(core.root) : undefined, sourceHash: core.sourceHash,
+        core: { hash: core.hash, url: core.url, root: core.root ? String(core.root) : undefined, sourceHash: core.sourceHash, ...(core.v40 === true ? { v40: true } : {}),   // kanban #4453
           name: core.name, config: core.config, runTicks: core.runTicks, world: core.world || null, ...(core.level != null ? { level: core.level } : {}), ...(core.ownClock === true ? { ownClock: true } : {}),
           // AND THE GAME'S ITEM CATALOGUE (measured live 2026-10-16 05:50Z: every committee seat held the truck entry
           // 3de8e94c "plays with item "large-truck", which the round's game does not sell" - the worker's core lost `items` here)
