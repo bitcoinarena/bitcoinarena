@@ -9987,7 +9987,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   fedRecords = federationRecords({ round, roster, fetcher: fetch /* the capped door, kanban #2650 */, endpointOf: (e) => addressBook.endpointOf(e) /* kanban #3090/#3093 */, inviteFor: inviteOfFed, store: recordStore, networkId: chainNetworkId() ? fromHex(chainNetworkId()) : null, reserveOf,
     alarmOf: (fid) => reserveAlarms.of(fid),
     // A THEFT'S PROOF, BUILT AND JUDGED ON ITS OWN BYTES (kanban #1093 part 2, ruling #1109 X): the stake-lock tool exports the signed sessions and verifies them (theft-evidence.js)
-    ...theftTools({ bin: process.env.ARENA_STAKE_LOCK_BIN || null, dirOf: (fid) => reserveAuditDirOf(fid), log: (l) => console.log(l) }),
+    ...theftTools({ bin: process.env.ARENA_STAKE_LOCK_BIN || null, dirOf: (fid) => reserveAuditDirOf(fid), log: (l) => console.log(l),
+      // kanban #1093: an unbacked spend's evidence - the spend watch's row, the audit's last session, the spending transaction from the chain
+      spendOf: (fid, alarm) => { try { const r = round.db.prepare('SELECT row FROM reserve_spend_watch WHERE federation = ?').get(String(fid).toLowerCase()); if (!r) return null;
+        const hit = Object.entries(JSON.parse(r.row).spends || {}).find(([, x]) => String(x.txid).toLowerCase() === String(alarm.txid).toLowerCase()); return hit ? { outpoint: hit[0], height: hit[1].height } : null; } catch { return null; } },
+      lastSessionOf: (fid) => { try { const r = round.db.prepare('SELECT row FROM reserve_audit WHERE federation = ?').get(String(fid).toLowerCase()); return r ? JSON.parse(r.row).lastSession : null; } catch { return null; } },
+      rawTxOf: async (txid, height) => { const t = await slashRawTx(txid, height + 12).catch(() => null); return t ? (t instanceof Uint8Array ? t : fromHex(String(t))) : null; } }),
     txConfirmations: async (txid) => (typeof chainTxConfirmations === 'function' ? chainTxConfirmations(txid) : null),
     bandFrom: capacityBandPoint(chainNetworkId() ? networkOf(fromHex(chainNetworkId())) : null), endpointsOf: fedEndpointsOf, guardianKeysOf: fedGuardianKeysOf,
     // a guardian's bond counts in the cap only while it is locked past the drain (kanban #1093 part 7): from BOND_LOCK_HEIGHT, or on regtest ARENA_BOND_LOCK_HEIGHT
