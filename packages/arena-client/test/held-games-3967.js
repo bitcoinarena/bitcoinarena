@@ -11,7 +11,7 @@ import { fromHex } from '../../arena-protocol/src/hash.js';
 
 // every manifest held here, for a test that also holds them in the BUILT bundle's own registry (bundle-shim-1447.mjs, kanban #3919)
 export const HELD_MANIFESTS = [];
-const dirs = ['nextblock/plugin', 'rock-paper-scissors/plugin', 'btc-updown/plugin', 'hello-world/plugin',
+const dirs = ['nextblock/plugin', 'rock-paper-scissors/plugin', 'btc-updown/plugin', 'arena-node/test/fixtures/hello-world' /* kanban #4026: the in-repo fixture */,
   'arena-node/test/plugins/market', 'arena-node/test/plugins/updown', 'arena-node/test/plugins/rps', 'arena-node/test/plugins/tally']
   .map((d) => new URL(`../../${d}/`, import.meta.url)).filter((u) => existsSync(u));
 for (const u of dirs) for (const f of readdirSync(u).filter((x) => x.endsWith('.js'))) {
