@@ -753,6 +753,9 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
    * carries that record and the whole evidence (`theftEvidenceOf`: the signed sessions, the config, the spend), and is kept under its hash for anyone to fetch, as an abandonment's is; one
    * output is listed under the first proof built for it. No alarm, no read; no evidence, nothing listed. Answers [{ federation, node, proof, kind, markHeight, recordHeight, txid, vout, sats, template }].
    */
+  // ONE THEFT PROOF PER FEDERATION, LISTED AFTER ITS BONDS ARE STARTED (kanban #4479): the theft rows go once each bond's slash starts, and the
+  // arbitration set re-checks a TheftProof before it settles any claim - it fetched none, the rows were gone ("no seat lists a TheftProof")
+  const theftProofIds = new Map();
   const theftSaidKeys = new Set();
   const theftSaid = (key, line) => { if (theftSaidKeys.has(key)) return; theftSaidKeys.add(key); console.log(line); };
   const evidenceHeld = new Map();           // fid -> the evidence read once for its alarm
@@ -777,6 +780,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
         if (!proofListed.has(name)) {
           const proof = encodeTheftProof({ federationId: fromHex(federation), nodePubkey: node, txid: fromHex(o.txid), vout: o.vout, record: k.bytes, ...ev }), made = toHex(theftProofId(proof));
           proofListed.set(name, made); keptProof(made, proof);
+          if (!theftProofIds.has(federation)) theftProofIds.set(federation, made);
         }
         out.push({ federation, node: toHex(node), proof: proofListed.get(name), kind: ev.mark.kind, markHeight: ev.mark.height, recordHeight: k.height, txid: o.txid, vout: o.vout, sats: String(o.sats), template: o.template });
       }
@@ -1579,7 +1583,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     censusKeys: () => { const b = basis(); return b.ok ? (b.census.entries || []).map((e) => e.pubkey).filter(Boolean) : []; },
     /** THE CENSUS THIS SEAT READS, its entries and height (GET /roles), or why none. */
     censusNow: () => { const b = basis(); return b.ok ? { ok: true, height: b.height, entries: b.census.entries || [] } : { ok: false, why: b.why }; },
-    abandonedSlashes, abandonedProof, takeAbandonedProof, abandonedVerdict, theftSlashes, theftProof, takeTheftProof, theftVerdict, takeBoundProof, boundVerdict, boundSlashes, haltAbandonedSlashes, takeHaltAbandonedProof, haltAbandonedVerdict,
+    abandonedSlashes, abandonedProof, takeAbandonedProof, abandonedVerdict, theftSlashes, theftProofsListed: () => [...theftProofIds.entries()].map(([federation, proof]) => ({ federation, proof })), theftProof, takeTheftProof, theftVerdict, takeBoundProof, boundVerdict, boundSlashes, haltAbandonedSlashes, takeHaltAbandonedProof, haltAbandonedVerdict,
     recordOf: (fidHex) => { const k = kept.get(String(fidHex).toLowerCase()); return k ? { record: k.record, status: k.status, height: k.height, bytes: k.bytes } : null; },
     /**
      * HOW MANY OF A FEDERATION'S GUARDIAN SEATS HOLD ITS RECORD CLOSED (kanban #577, measured 2026-10-22 on 89ce310e: the first guardian to
