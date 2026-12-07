@@ -31,7 +31,8 @@ test('#3249 the admin routes answer what the panel reads', async () => {
     assert.equal((await get('/admin/rounds', 'wrong')).status, 403);
     const rounds = (await get('/admin/rounds')).json.rounds;
     assert.equal(rounds[0].id, id);
-    for (const k of ['id', 'number', 'test', 'state', 'phase', 'startMs', 'endMs', 'chartDay', 'players', 'maxAttempts', 'entrySats', 'free', 'potSats']) assert.ok(k in rounds[0], k);
+    for (const k of ['id', 'number', 'test', 'state', 'phase', 'startMs', 'endMs', 'chartDay', 'players', 'maxAttempts', 'free']) assert.ok(k in rounds[0], k);
+    for (const k of ['entrySats', 'potSats', 'split']) assert.equal(k in rounds[0], false, k);   // kanban #4061: no fee, no pot
     const runs = (await get(`/admin/runs?round=${id}`)).json;
     assert.equal(runs.runs.length, 8); assert.equal(runs.holdAbove, 70);
     for (const a of runs.runs) {

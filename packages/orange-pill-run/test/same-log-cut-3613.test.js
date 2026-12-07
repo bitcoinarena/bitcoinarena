@@ -22,7 +22,7 @@ test('#3613 a copied log with presses after the run\'s end is flagged sameLog (t
   let t = Date.parse('2026-11-22T10:00:00Z');
   const lnd = fakeLnd(), chain = fakeChain();
   const opr = createOpr({ now: () => t, sim: { GAME_VERSION: V, buildLevel: sim.buildLevel, runLog: sim.runLog }, fetchCandles: async () => day.candles,
-    checkLevel, invoices: lnd, chain, log: () => {}, cfg: { showTest: true, entrySats: 100, adminSha: createHash('sha256').update('x').digest('hex') } });
+    checkLevel, invoices: lnd, chain, log: () => {}, cfg: { showTest: true, adminSha: createHash('sha256').update('x').digest('hex') } });
   const made = opr.testRound({ minutes: 60, chartDay: day.day });
   assert.equal(made.ok, true, made.why);
   await opr.tick(); await opr.tick(); chain.confirm(); await opr.tick();

@@ -112,8 +112,14 @@ export function runSignals(log, client = {}) {
   return f;
 }
 
+// FREE ONLY ON 2.0 (kanban #4061, ruling 13778 (a)): a paid entry without a prize is money taken for nothing. An entry fee is refused wherever
+// a round is made (the config, POST /admin/test-round), a round stored with one is not served, no invoice is made for an entry, and no answer
+// names a pot, a prize or a fee. A paid run comes back only through #3926's network-game payout (spec §25A.8), as its own decision.
+export const FREE_ONLY = 'the 2.0 Orange Pill Run is free: no entry fee (kanban #4061)';
+const namesFee = (x) => x && ['entrySats', 'entry_sats', 'fee', 'feeSats', 'sats'].some((k) => x[k] != null && x[k] !== '' && Number(x[k]) !== 0);
 export function createOpr(o = {}) {
   const cfg = { ...DEFAULTS, ...(o.cfg || {}) };
+  if (namesFee({ entrySats: cfg.entrySats })) throw new Error(`OPR_ENTRY_SATS (cfg.entrySats) is ${cfg.entrySats}: ${FREE_ONLY}`);
   // THE PROMOTION'S END (kanban #3328, owner 2026-11-22: one week from the first daily round - the last one is 2026-11-29, the end 2026-11-30 00:00Z):
   // cfg.promoEnd an ISO time or date (OPR_PROMO_END; null: open-ended). No daily round is made that would end after it; the public round names it
   const promoEndMs = cfg.promoEnd == null || cfg.promoEnd === '' ? null : Date.parse(String(cfg.promoEnd));
@@ -266,7 +272,10 @@ export function createOpr(o = {}) {
   }
   /** Only one round open at a time (kanban #3256): a test round may not overlap any round, nor a daily round's day. */
   // a test round may allow more attempts (kanban #3256, maxAttempts 1..99, default 5; owner 2026-11-22: up to 99); the daily rounds keep cfg.maxAttempts (the owner's rule: 5)
-  function testRound({ startMs, minutes, chartDay, by = 'admin', maxAttempts = null } = {}) {
+  function testRound(body = {}) {
+    const { startMs: start0, minutes: minutes0, chartDay, by = 'admin', maxAttempts = null } = body;
+    let startMs = start0, minutes = minutes0;
+    if (namesFee(body)) return { ok: false, code: 400, why: `a test round names no entry fee - ${FREE_ONLY}` };
     const t = now();
     const most = maxAttempts == null ? cfg.maxAttempts : Number(maxAttempts);
     if (!Number.isInteger(most) || most < 1 || most > TEST_ATTEMPTS_MOST) return { ok: false, why: `maxAttempts is a whole number from 1 to ${TEST_ATTEMPTS_MOST}` };
@@ -347,7 +356,7 @@ export function createOpr(o = {}) {
     q("UPDATE attempts SET state = 'timeout', why = 'not submitted in time' WHERE round = ? AND state = 'started'").run(r.id);
     q("UPDATE attempts SET state = 'expired' WHERE round = ? AND state = 'invoiced'").run(r.id);
     q("UPDATE rounds SET state = 'closed', closed_ms = ? WHERE id = ? AND state IN ('waiting', 'posting', 'ready')").run(t, r.id);
-    log(`round ${r.id} closed: pot ${potOf(roundRow(r.id))} sat`);
+    log(`round ${r.id} closed`);
   }
 
   // ---------- attempts ----------
@@ -454,6 +463,7 @@ export function createOpr(o = {}) {
     for (const l of freeCarries()) if (carryTarget(l.round) === r.id) q("UPDATE payout_lists SET carry_to = ? WHERE round = ? AND kind = 'pot' AND carry_to IS NULL").run(r.id, l.round);
   }
   const isFree = (r) => !(r.entry_sats > 0);
+  const served = (r) => !!r && isFree(r);   // #4061: a round stored with a fee is not served
   const potOf = (r) => (isFree(r) ? 0 : r.entry_sats * startedCount(r.id) + carryIn(r));   // a free round has no pot and takes no carry (#3273)
 
   async function startAttempt(player, { round, ip = null } = {}) {
@@ -461,6 +471,7 @@ export function createOpr(o = {}) {
     const r = round ? roundRow(round) : currentRound(t);
     if (!r) return { ok: false, why: 'no round is open' };
     if (r.test && !cfg.showTest) return { ok: false, why: 'no round is open' };
+    if (!served(r)) return { ok: false, why: `that round names an entry fee and is not served - ${FREE_ONLY}` };   // no invoice, lnd never asked
     const ph = phaseOf(r, t);
     if (ph === 'last-call') return { ok: false, why: 'no new attempts in the last 5 minutes of a round' };
     if (ph !== 'open') return { ok: false, why: `the round is not open (${ph})` };
@@ -486,6 +497,8 @@ export function createOpr(o = {}) {
       q('INSERT INTO players (pubkey, seen_ms) VALUES (?, ?) ON CONFLICT (pubkey) DO UPDATE SET seen_ms = excluded.seen_ms').run(player, t);
       return { ok: true, attempt: id, state: 'started', paid: true, free: true, sats: 0, token, startedMs: t, deadlineMs: deadline, level: levelFor(r) };
     }
+    return { ok: false, why: FREE_ONLY };   // #4061: not reached (refused above); the paid path below is kept as the reference only
+    // eslint-disable-next-line no-unreachable
     if (!invoices) return { ok: false, why: 'the entry invoice could not be made - try again in a minute' };
     // PAID FIRST (kanban #3603, feedback #437): the entry invoice lives entryPayMs (30 s), not the run's 10 minutes - a run paid after its score
     // was known (the submit's answer, or the deterministic sim run locally) let a player pay only for the runs that beat the board
@@ -1018,7 +1031,7 @@ export function createOpr(o = {}) {
 
   // ---------- the clock ----------
   function currentRound(t = now()) {
-    const vis = cfg.showTest ? '' : 'AND test = 0';
+    const vis = (cfg.showTest ? '' : 'AND test = 0') + ' AND NOT entry_sats > 0';   // #4061
     return q(`SELECT * FROM rounds WHERE start_ms <= ? AND end_ms > ? ${vis} ORDER BY start_ms DESC LIMIT 1`).get(t, t)
       || q(`SELECT * FROM rounds WHERE start_ms > ? ${vis} ORDER BY start_ms LIMIT 1`).get(t)
       || q(`SELECT * FROM rounds WHERE 1 ${vis} ORDER BY end_ms DESC LIMIT 1`).get() || null;
@@ -1061,7 +1074,7 @@ export function createOpr(o = {}) {
       const r = url.searchParams.get('id') ? roundRow(url.searchParams.get('id')) : currentRound();
       return visible(r) ? sendKept(200, { ok: true, round: publicRound(r) }) : sendKept(404, { ok: false, why: 'no round' });
     }
-    if (path === '/rounds') return sendKept(200, { ok: true, rounds: q(`SELECT * FROM rounds ${cfg.showTest ? '' : 'WHERE test = 0'} ORDER BY start_ms DESC LIMIT 30`).all().map((r) => publicRound(r)) });
+    if (path === '/rounds') return sendKept(200, { ok: true, rounds: q(`SELECT * FROM rounds ${cfg.showTest ? '' : 'WHERE test = 0'} ORDER BY start_ms DESC LIMIT 30`).all().filter(served).map((r) => publicRound(r)) });
     if (path === '/board') {
       const r = url.searchParams.get('round') ? roundRow(url.searchParams.get('round')) : currentRound();
       if (!visible(r)) return sendKept(404, { ok: false, why: 'no round' });
@@ -1074,7 +1087,7 @@ export function createOpr(o = {}) {
     if (!r) return null;
     const board = keptBoard(r.id).board, best = board[0];
     return { id: r.id, number: r.num, test: !!r.test, chartDay: r.chart_day, startMs: r.start_ms, endMs: r.end_ms, phase: phaseOf(r, t), lastCallMs: r.end_ms - cfg.lastCallMs,
-      entrySats: r.entry_sats, free: isFree(r), maxAttempts: r.max_attempts, split: [...SPLIT], potSats: potOf(r),
+      free: isFree(r), maxAttempts: r.max_attempts,   // #4061: no pot, split or fee
       gameVersion: r.game_version, levelHash: r.level_hash, players: board.length,
       post: { txid: r.post_txid, height: r.post_height, confirmed: r.state !== 'waiting' && r.state !== 'posting' && (!!r.post_height || !chain) },
       best: best ? { score: best.total, timeS: best.timeS, name: best.name } : null };
@@ -1127,7 +1140,7 @@ export function createOpr(o = {}) {
   }
   const fromWorker = (req) => { const k = String(req.headers['x-arena-worker'] || ''); return !!cfg.workerKey && k.length === cfg.workerKey.length && timingSafeEqual(Buffer.from(k), Buffer.from(cfg.workerKey)); };
   const ipOf = (req) => (fromWorker(req) ? String(req.headers['x-arena-ip'] || '').trim() || null : (req.socket && req.socket.remoteAddress) || null);
-  const visible = (r) => r && (cfg.showTest || !r.test);
+  const visible = (r) => served(r) && (cfg.showTest || !r.test);
 
   async function handle(req, res) {
     const send = (code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // #3273 the free round (owner 2026-11-22): entry 0 - a run starts at once with no invoice and lnd never asked, 5 a day, scored at submit,
-// no pot, only the bounty list (2,500 real sats), the chain post carries entry 0. A paid round made earlier keeps its paid path.
+// no pot, only the bounty list (2,500 real sats), the chain post carries entry 0. A round stored with a fee is not served (kanban #4061; its paid-path test is in retired-4061).
 // kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,7 +34,8 @@ test('#3273 the default entry is 0: a free attempt starts at once, no invoice, l
   await w.opr.tick();
   assert.equal(w.lndCalls, 0);
   const pr = w.opr.publicRound(r);
-  assert.equal(pr.entrySats, 0); assert.equal(pr.free, true); assert.equal(pr.potSats, 0); assert.equal('bountySats' in pr, false);   // kanban #3927: no prize
+  assert.equal('entrySats' in pr, false); assert.equal(pr.free, true); assert.equal('potSats' in pr, false);   // kanban #4061: no fee, no pot
+  assert.equal('bountySats' in pr, false);   // kanban #3927: no prize
 });
 
 test('#3273 five free attempts a day, the 6th refused; a test round keeps its own limit', async () => {
@@ -45,7 +46,7 @@ test('#3273 five free attempts a day, the 6th refused; a test round keeps its ow
   assert.equal(sixth.ok, false); assert.match(sixth.why, /all 5 attempts/);
   const t = freeWorld({ start: '2026-11-22T10:00:00Z' });
   const made = t.opr.testRound({ minutes: 30, chartDay: '2026-11-20', maxAttempts: 2 });
-  assert.equal(made.ok, true, made.why); assert.equal(made.round.entrySats, 0);
+  assert.equal(made.ok, true, made.why); assert.equal(t.opr.roundRow(made.round.id).entry_sats, 0);
   const tr = await openRound(t, made.round.id);
   for (let i = 0; i < 2; i++) assert.equal((await t.opr.startAttempt(p.pk, { round: tr.id })).ok, true);
   assert.equal((await t.opr.startAttempt(p.pk, { round: tr.id })).ok, false);
@@ -81,18 +82,6 @@ test('#3273 the chain post of a free round carries entry 0 (same format)', async
   assert.equal(d.entrySats, 0); assert.equal(d.attempts, 5); assert.deepEqual(d.split, [50, 30, 20]);
 });
 
-test('#3273 a paid round made before (entry 100) keeps the paid path, and a free round takes no carry', async () => {
-  const w = world({ start: '2026-11-23T01:00:00Z', cfg: { openAttemptsPerKey: 99 } });   // the helpers' paid default
-  const r = await openRound(w);
-  assert.equal(r.entry_sats, 100);
-  const p = keypair();
-  const s = await w.opr.startAttempt(p.pk, { round: r.id });
-  assert.equal(s.state, 'pending-entry'); assert.match(s.invoice, /^lntb100n1/);
-  const a = await paidAttempt(w, keypair().pk, r.id);
-  assert.equal(a.state, 'started');
-  assert.equal(w.opr.potOf(r.id), 100);
-});
-
 test('#3273 over HTTP: POST /attempt on a free round answers started with a token, /submit scores it', async () => {
   const w = freeWorld();
   await openRound(w);
@@ -108,7 +97,7 @@ test('#3273 over HTTP: POST /attempt on a free round answers started with a toke
   const kp = keypair();
   try {
     const round = await (await fetch(`${base}/round`)).json();
-    assert.equal(round.round.entrySats, 0); assert.equal(round.round.potSats, 0);
+    assert.equal('entrySats' in round.round, false); assert.equal('potSats' in round.round, false);   // kanban #4061
     const s = await call('POST', '/attempt', {});
     assert.equal(s.status, 200); assert.equal(s.json.state, 'started'); assert.equal(s.json.invoice, undefined);
     w.clock.add(60000);
