@@ -352,3 +352,25 @@ test('#1129: after the claim window, a holder that has not read a standing safe 
   // the carriers' peg-ins are each in its safest federation, B: B's part is its share of the spread, and A's, with no carrier of A yet, goes back to the escrow
   assert.deepEqual(d.outputs.map((o) => o.pays), ['reserves', 'escrow'], 'B\'s part of a spread over A and B, the rest back to the escrow - not all of it to B');
 });
+
+// ---- KANBAN #1093: WHERE EACH CLAIM WAS PAID, FOR THE PAGE TO COLLECT ----
+test('#1093: one player\'s claims share a key: each is listed with its own output of the carrier\'s payout, in the safe federation it was paid in', async () => {
+  const pk = claim(1, 0).payoutPk;
+  const ledger = { accepted: [claim(1, 150_000_000), { ...claim(5, 150_000_000), payoutPk: pk }, { ...claim(6, 60_000_000), payoutPk: pk }], coveredMsat: new Map(), afterWindow: false };
+  const w = world({ ledger: () => ledger });
+  w.c.tip = START_HEIGHT + clocks.fallbackBlocks - 1;
+  await w.passAll(); w.c.mine(); w.live.entries = w.live.entries.filter((e) => !e.hold);
+  await w.passAll();
+  w.c.tip += clocks.fallbackBlocks;
+  await w.passAll();
+  assert.equal(w.c.mempool.length, 1, 'the escrow spend went out');
+  w.c.mine();
+  claimAll(w, w.c.mined[w.c.mined.length - 1].tx);
+  await w.carryAll();
+  assert.equal(w.paid.length, 1, 'one carrier payout');
+  const rows = holders.flatMap(([p]) => w.run(p).liquidation.listed(fedL)).flatMap((r) => r.carried).filter((c) => c.paidTxid);
+  assert.equal(rows.length, 1, 'the carrier lists its carry');
+  assert.equal(rows[0].into, fedB, 'paid in the safe federation');
+  assert.deepEqual(rows[0].payouts.map((x) => [x.nonce, x.payoutPk, x.msat, x.outIdx]),
+    [[claim(1, 0).nonce, pk, '150000000', 0], [claim(5, 0).nonce, pk, '150000000', 1], [claim(6, 0).nonce, pk, '60000000', 2]], 'each claim its own output');
+});

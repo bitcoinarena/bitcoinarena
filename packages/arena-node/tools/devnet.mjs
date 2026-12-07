@@ -1374,6 +1374,34 @@ async function liqCmd() {
     say({ step: 'claim presented', status: r.status, answer: (await r.text()).slice(0, 600), payoutPk: k.payoutPk });
     return;
   }
+  // collect (kanban #1093): THE PLAYER COLLECTS IN ITS OWN CLIENT OF THE SAFE FEDERATION what the arbitration set lists for its key at GET /liquidation-payouts
+  // - the list a page reads (liquidation-claim.js collectLiquidationPayouts) - each lock refunded to the player's key, as the page does, and its balance read
+  if (sub === 'collect') {
+    const k = JSON.parse(readFileSync(path('keys', 'player-fed2.json'), 'utf8'));
+    const safe = path('clients', 'player-safe');
+    mkdirSync(safe, { recursive: true });
+    const invite = readFileSync(path('invite-code'), 'utf8').trim();
+    if (fcli(safe, ['info'], 60000).status !== 0) { const j = fcli(safe, ['join-federation', invite], 120000); if (j.status !== 0) throw new Error(`the player did not join the safe federation: ${String(j.stderr).slice(-300)}`); }
+    const balance = () => { const r = fcli(safe, ['info'], 60000); return r.status === 0 ? BigInt(JSON.parse(r.stdout).total_amount_msat) : null; };
+    const listed = await getJson(`http://127.0.0.1:${PLAN.arbiter}/liquidation-payouts?federation=${fid2}`);
+    const mine = (listed.payouts || []).filter((p) => String(p.payoutPk).toLowerCase() === String(k.payoutPk).toLowerCase());
+    const face = mine.reduce((a, p) => a + BigInt(p.msat), 0n);
+    const before = balance();
+    const miner = setInterval(() => { try { cli('generatetoaddress', '1', cli('getnewaddress')); } catch { /* next */ } }, 5000);
+    let collected = 0n; const failed = [];
+    try {
+      for (const p of mine) {
+        let r; try { r = lockJson(['--mode', 'redeem', '--witness', 'refund', '--data-dir', safe, '--outpoint', `${p.txid}:${p.outIdx}`, '--expiration', '0', '--signer-secret', k.secret,
+          '--hash', '00'.repeat(32), '--claim-pk', k.payoutPk, '--refund-pk', k.payoutPk, '--amount-msat', String(p.msat)]); } catch (e) { r = { error: e.message }; }
+        if (r.accepted) collected += BigInt(p.msat); else failed.push(`${String(p.txid).slice(0, 12)}:${p.outIdx} ${r.error || JSON.stringify(r).slice(0, 160)}`);
+      }
+    } finally { clearInterval(miner); }
+    let after = balance();
+    for (let i = 0; i < 30 && after !== null && before !== null && after - before < face; i++) { await wait(2000); after = balance(); }
+    say({ step: 'player collected in the safe federation', listed: (listed.payouts || []).length, forPlayer: mine.length, faceMsat: String(face), into: [...new Set(mine.map((p) => p.into))],
+      txids: [...new Set(mine.map((p) => String(p.txid).slice(0, 16)))], collectedMsat: String(collected), balanceBefore: String(before), balanceAfter: String(after), failed: failed.slice(0, 5), failedCount: failed.length });
+    return;
+  }
   if (sub === 'status') {
     const tip = Number(cli('getblockcount'));
     const rows = await Promise.all([...PLAN.nodes, ...PLAN.fed2].map(async (p) => { try { const j = await getJson(`http://127.0.0.1:${p}/liquidations`); const row = (j.liquidations || []).find((x) => x.federation === fid2) || null;
@@ -1384,7 +1412,7 @@ async function liqCmd() {
     say({ step: 'liquidation status', tip, federation: fid2.slice(0, 16), seats: rows, haltAbandonedSlashes: slashes, claims });
     return;
   }
-  throw new Error('liq pegin | halt | claim | status');
+  throw new Error('liq pegin | halt | claim | collect | status');
 }
 
 // =====================================================================================================================
