@@ -73,15 +73,19 @@ export function theftTools({ bin, dirOf = () => null, spawn = spawnDefault, log 
       if (!sp || !sp.outpoint || !Number.isInteger(last) || last < 0) { once(`unbacked:${fid}`, `[theft] ${String(fid).slice(0, 16)}: no spend watch row or audited session for that unbacked spend yet`); return null; }
       const raw = typeof rawTxOf === 'function' ? await rawTxOf(String(alarm.txid), Number(sp.height)) : null;
       if (!raw) { once(`raw:${fid}`, `[theft] ${String(fid).slice(0, 16)}: the spending transaction ${String(alarm.txid).slice(0, 16)} was not read`); return null; }
+      const at = String(sp.outpoint).lastIndexOf(':');
+      // kanban #4480: the reserve's own transaction, so a walletv2 first deposit's taking session is found by its output's script
+      const reserveRaw = await rawTxOf(String(sp.outpoint).slice(0, at).toLowerCase(), Number(sp.height)).catch(() => null);
+      const reserveTx = reserveRaw ? (reserveRaw instanceof Uint8Array ? reserveRaw : fromHex(String(reserveRaw))) : null;
       const ex = await exportTo(last);
       if (!ex) return null;
-      const v = await verifySessions({ federationId: String(fid).toLowerCase(), config: ex.config, firstSession: 0, sessions: ex.sessions, spendTxid: String(alarm.txid).toLowerCase(), reserve: sp.outpoint });
+      const v = await verifySessions({ federationId: String(fid).toLowerCase(), config: ex.config, firstSession: 0, sessions: ex.sessions, spendTxid: String(alarm.txid).toLowerCase(), reserve: sp.outpoint,
+        ...(reserveTx ? { reserveTx: Buffer.from(reserveTx).toString('hex') } : {}) });
       if (!v || !Number.isInteger(v.outpointCreatedAt)) { log(`[theft] ${String(fid).slice(0, 16)}: sessions 0-${last} do not name the reserve outpoint ${sp.outpoint} as pegged in`); return null; }
       if (!(Number.isInteger(v.coversHeight) && v.coversHeight >= Number(sp.height))) { log(`[theft] ${String(fid).slice(0, 16)}: sessions 0-${last} reach height ${v.coversHeight}, the spend is at ${sp.height}: waits`); return null; }
-      const at = String(sp.outpoint).lastIndexOf(':');
       return { mark: { kind: 'unbacked-spend', height: Number(alarm.height), session: last, spendTxid: fromHex(String(alarm.txid).toLowerCase()) }, config: fromHex(ex.config),
         firstSession: v.outpointCreatedAt, sessions: ex.sessions.slice(v.outpointCreatedAt).map((s) => fromHex(s)),
-        reserve: { txid: fromHex(String(sp.outpoint).slice(0, at).toLowerCase()), vout: Number(String(sp.outpoint).slice(at + 1)) }, spendTx: raw instanceof Uint8Array ? raw : fromHex(String(raw)) };
+        reserve: { txid: fromHex(String(sp.outpoint).slice(0, at).toLowerCase()), vout: Number(String(sp.outpoint).slice(at + 1)) }, spendTx: raw instanceof Uint8Array ? raw : fromHex(String(raw)), ...(reserveTx ? { reserveTx } : {}) };
     }
     if (alarm.kind !== 'inflation') return null;
     const ex = await exportTo(alarm.session);
