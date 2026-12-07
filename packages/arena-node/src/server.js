@@ -4617,7 +4617,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // A MEMBER LEFT OUT OF THE CLAIM KEY EARNS NO SETTLEMENT SHARE OF THE ROUND'S FEE (kanban #4051, ruling #4050 comment 12366): every seat
       // that holds the key holds the same Q, and only they sign the settlement; a key every member made leaves the list as it was
       let settlementNodes = settle.ok ? settle.committee.map((e) => e.pubkey) : contract.nodes;
-      const lockPk = roundLockKeyOf(round, rid);   // kanban #4450: the Q of the key the round's locks name
+      const lockPk = roundLockKeyOf(round, rid, dkg, contract.nodes);   // kanban #4450, #4461: the Q of the round's one key
       const q = dkg.qualifiedFor(contract.nodes, lockPk ? { claimPk: lockPk } : {});
       if (q) { const out = new Set(q.leftOut.map(toHex)); settlementNodes = settlementNodes.filter((k) => !out.has(toHex(k))); }
       return { gameVerify: game.ok ? game.committee.map((e) => e.pubkey) : contract.nodes,
@@ -5940,11 +5940,28 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // every seat alike, never by when this seat kept its share
     return claimKeyFormedLate({ entryCloseMs: Number(c.entryCloseMs), formedAtMs: dkg.formedAtMs(c.nodes), formedWindowEndMs: dkg.formedWindowEndMs(c.nodes), protocolVersion: c.protocolVersion });
   }
+  // kanban #4461 (ruling #4472 2): the refusal of a lock to another key than a round's pinned one, by name - null when the round holds no lock yet
+  function roundKeyChangedWhy(rid, lockPk) {
+    try {
+      const r = round.get(rid); if (!r) return null;
+      const nodes = decodeRoundContract(new Uint8Array(r.contract)).nodes;
+      const pinned = roundLockKeyOf(round, rid, dkg, nodes);
+      if (!pinned || (lockPk instanceof Uint8Array && toHex(pinned) === toHex(lockPk))) return null;
+      const e = typeof dkg.claimKeyEpoch === 'function' ? dkg.claimKeyEpoch(nodes, pinned) : null;
+      return `this round's key is key epoch ${Number.isInteger(e) ? e : '?'} (${toHex(pinned).slice(0, 16)}); the committee's key changed since - join the next round`;
+    } catch { return null; }
+  }
   function claimKeyOf(rid) {
     try {
       if (claimKeyFor) return claimKeyFor(rid);
       const r = round.get(rid);
-      const held = r ? dkg.signerNodeFor(decodeRoundContract(new Uint8Array(r.contract)).nodes) : null;
+      // THE DOOR KEEPS A ROUND TO ONE KEY (kanban #4461, ruling #4472 2): once the round holds a verified lock, its key is the round's (the lowest key
+      // epoch among its locks, roundLockKeyOf) - a lock to the key a later epoch serves is refused ("this round's key ... join the next round"),
+      // and the claim key a page asks for is that one, so no player locks to a key the round does not settle by
+      const nodesOf = r ? decodeRoundContract(new Uint8Array(r.contract)).nodes : null;
+      const pinned = r ? roundLockKeyOf(round, rid, dkg, nodesOf) : null;
+      const held = r ? dkg.signerNodeFor(nodesOf, pinned ? { claimPk: pinned } : {}) : null;
+      if (pinned && !(held && held.ok)) return null;   // the round's key no longer signs here: no lock is taken for it (ruling #4472 4)
       // A PAYING ROUND WHOSE KEY FORMED ONLY AFTER ITS VOID TIME (kanban #4056, ruling #4055 (5)): VOID - no key is attested or locked to for it
       if (held && held.ok && claimKeyVoid(r)) return null;
       if (held && held.ok) return held.pool.groupPublicKey;
@@ -9206,7 +9223,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       return 'that lock\'s image is not this handout\'s A0';
     if (toHex(refundKeyOf(handout.playerPubkey)) !== toHex(fields.refundPk)) return 'that lock\'s refund key is not the handout player\'s';
     const claimPk = claimKeyOf(handout.roundId);
-    if (!(claimPk instanceof Uint8Array) || toHex(claimPk) !== toHex(fields.claimPk)) return 'that lock names another claim key than this round\'s';
+    if (!(claimPk instanceof Uint8Array) || toHex(claimPk) !== toHex(fields.claimPk)) return roundKeyChangedWhy(handout.roundId, fields.claimPk) || 'that lock names another claim key than this round\'s';
     try {
       const port = (fed ? await portOfFederation(fed) : await portOfRid(handout.roundId)) || stakeLocks;
       const [st, id] = await Promise.all([port.status(outpoint), port.contractId(fields)]);
@@ -16746,7 +16763,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         }
         const claimPk = claimKeyOf(rid);
         if (!(claimPk instanceof Uint8Array) || toHex(claimPk) !== toHex(fields.claimPk))
-          return text(res, 409, 'that lock names another claim key than this round\'s');
+          return text(res, 409, roundKeyChangedWhy(rid, fields.claimPk) || 'that lock names another claim key than this round\'s');
         const image = fields.paymentImage || {};
         const hex = image.bytes instanceof Uint8Array ? toHex(image.bytes) : '';
         // THE STAKE: its image is A0 of the handout. ITS NODE-FEE LOCK (image H(F), the same transaction, the same refund key -

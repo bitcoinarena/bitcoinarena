@@ -90,21 +90,36 @@ import { namedSlots, NamedNonces, aggregateBatch, signerSetKey, encodeNamedCommi
 /**
  * THE SHARE A ROUND SETTLES WITH IS THE ONE OF THE KEY ITS LOCKS NAME (kanban #4450, ruling #4450 comment 13470 (4)): a committee's key may
  * be made again under a later key epoch, and a seat then serves the newest - but a lock made before that names the older key, and is
- * settled by it if it can still sign (its holders there), or goes back by expiry. The key is read off the round's first lock this seat
- * verified (stake, else fee); a round with no lock here takes the key the seat serves. { ok, signerNode, pool } as dkg.signerNodeFor.
+ * settled by it if it can still sign (its holders there), or goes back by expiry.
+ * ONE KEY PER ROUND (kanban #4461, ruling #4472 1): of the claim keys the round's verified locks (stake and fee) name, the one of the LOWEST key
+ * epoch (dkg.claimKeyEpoch) - the same at every seat that holds the same lock set, never the first row in a seat's own order. A key this seat
+ * knows no epoch of counts as the lowest (an older epoch it took no part in, so it cannot sign by it: the round is not settled here); ties by the
+ * key's bytes. A round with no lock here: null (the key the seat serves).
  */
-export function roundLockKeyOf(round, roundIdBytes) {
+export function roundLockKeyOf(round, roundIdBytes, dkg = null, nodes = null) {
+  const keys = new Map();
   try {
     for (const { entryId } of round.entriesOf(roundIdBytes)) {
-      const l = round.stakeLock(entryId) || (typeof round.feeLock === 'function' ? round.feeLock(entryId) : null);
-      if (!l || !l.fields) continue;
-      const f = lockFieldsFromJson(l.fields);
-      if (f && f.claimPk instanceof Uint8Array) return f.claimPk;
+      for (const l of [round.stakeLock(entryId), typeof round.feeLock === 'function' ? round.feeLock(entryId) : null]) {
+        if (!l || !l.fields) continue;
+        let f; try { f = lockFieldsFromJson(l.fields); } catch { continue; }
+        if (f && f.claimPk instanceof Uint8Array) keys.set(toHex(f.claimPk), f.claimPk);
+      }
     }
   } catch { /* none read */ }
-  return null;
+  if (keys.size <= 1) return keys.size ? [...keys.values()][0] : null;
+  let nodesOf = nodes;
+  if (!nodesOf) { try { const row = round.get(roundIdBytes); nodesOf = row ? decodeRoundContract(new Uint8Array(row.contract)).nodes : null; } catch { nodesOf = null; } }
+  const epochOf = (pk) => { try { const e = dkg && nodesOf && typeof dkg.claimKeyEpoch === 'function' ? dkg.claimKeyEpoch(nodesOf, pk) : null; return Number.isInteger(e) ? e : -1; } catch { return -1; } };
+  return [...keys.entries()].map(([hex, pk]) => ({ hex, pk, e: epochOf(pk) }))
+    .sort((x, y) => (x.e !== y.e ? (x.e < y.e ? -1 : 1) : x.hex < y.hex ? -1 : x.hex > y.hex ? 1 : 0))[0].pk;
 }
-export function roundKeyHeld(dkg, round, roundIdBytes, nodes, claimPk = roundLockKeyOf(round, roundIdBytes)) {
+/** kanban #4461 (ruling #4472 3): does this lock row name another claim key than the round's? Such a lock is no entry of the round (a gone stake). */
+export function offRoundKey(lockRow, claimPk) {
+  if (!lockRow || !lockRow.fields || !(claimPk instanceof Uint8Array)) return false;
+  try { return toHex(lockFieldsFromJson(lockRow.fields).claimPk) !== toHex(claimPk); } catch { return false; }
+}
+export function roundKeyHeld(dkg, round, roundIdBytes, nodes, claimPk = roundLockKeyOf(round, roundIdBytes, dkg, nodes)) {
   if (claimPk instanceof Uint8Array && claimPk.length === 33) return dkg.signerNodeFor(nodes, { claimPk });
   return dkg.signerNodeFor(nodes);
 }
@@ -685,7 +700,7 @@ export class LockSettlement {
       return refuse(`that entry is not decided: ${standing.state || 'without a result'}`);
     }
     // kanban #4450: the share of the key this lock names (an older key epoch's, if the lock was made to it)
-    const held = roundKeyOf(this.dkg, contract, this.round, roundIdBytes, lockFieldsFromJson(lockRow.fields).claimPk);
+    const held = roundKeyOf(this.dkg, contract, this.round, roundIdBytes);   // kanban #4461: the round's one key (ruling #4472)
     if (!held.ok) return refuse(`this signer node holds no share of the round's claim key: ${held.why}`);
     const claimPk = held.pool.groupPublicKey;
     const e = found.entry;
@@ -1052,6 +1067,8 @@ export class LockSettlement {
     }
     const entries = this.round.entriesOf(roundIdBytes).filter(({ entryId }) => !this.round.stakeSeen || !!this.round.stakeSeen(entryId))
       .filter(({ entry }) => entry.limitPrice === undefined || entry.limitPrice === null)
+      // kanban #4461 (ruling #4472 3): a lock to another key than the round's is no entry of it
+      .filter(({ entryId }) => namedClaims(contract) || (!offRoundKey(this.round.stakeLock(entryId), claimPk) && !offRoundKey(this.round.feeLock ? this.round.feeLock(entryId) : null, claimPk)))
       .map(({ entryId, entry }) => ({ entryId: toHex(entryId), pubkey: entry.playerPubkey, stakeMsat: entry.stakeMsat, feeMsat: entry.feeMsat,
         donationMsat: entry.donationMsat, pick: entry.pick, feePreimage: entry.feePreimage, entryIdBytes: entryId,
         ...(entry.frontendPk ? { frontendPk: entry.frontendPk } : {}) }));
@@ -1549,8 +1566,13 @@ export class LockSettlement {
         return this.#attestedPlan(roundIdBytes, a, claimPk, held);
       } }
 
-    const onRecord = this.entriesOnRecord(roundIdBytes, contract, { fallback: !!fallback });
-    if (!onRecord.ok) return onRecord;
+    const on0 = this.entriesOnRecord(roundIdBytes, contract, { fallback: !!fallback });
+    if (!on0.ok) return on0;
+    // A LOCK TO ANOTHER KEY IS NO ENTRY OF THE ROUND (kanban #4461, ruling #4472 3): one that still reached the lock set (an old seat's door, or
+    // one before it heard of the first lock) is a gone stake - not in the game, not claimed, back to its owner at expiry (a FROST-key round;
+    // a round of named claim keys has no key epochs)
+    const offKey = (e) => !namedClaims(contract) && (offRoundKey(this.round.stakeLock(e.entryId), claimPk) || offRoundKey(this.round.feeLock ? this.round.feeLock(e.entryId) : null, claimPk));
+    const onRecord = on0.entries.some(offKey) ? { ...on0, entries: on0.entries.filter((e) => !offKey(e)), leftOut: [...(on0.leftOut || []), ...on0.entries.filter(offKey).map((e) => ({ entryId: e.entryId, why: 'left out: its lock names another claim key than the round\'s (ruling #4472 3)' }))] } : on0;
     // the losers' locks left out (kanban #4323): those whose shares do not open them (ruling #4360 C), and from G those no seat sent a P for (#4408)
     const unopened = new Map([...this.#unopenedOf(roundIdBytes), ...[...(this.#unheld.get(key) || new Map())].map(([pk, v]) => [pk, v.why])]);
     // THE GAME'S PAYOUT RULE: §18A's curve or its manifest's top split - the table every seat settles by
