@@ -11,6 +11,10 @@
 // and the whole trial - load, loadCore's own meta ask (kanban #1719) and every call - has ONE deadline, TRIAL_MS, inside a core ask's ASK_MS. The thread is ended after.
 import { loadCore, lingeringCores, ASK_MS, ARRAY_BUDGET, SINGLE_ENTRY } from './core-sandbox.js';
 import { RESULT_TYPE } from '../../arena-protocol/src/manifest.js';
+import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+// THE TRIAL RUNS THE VERSION-40 BOUNDS (kanban #4453, ruling #4445 item 3, #4446 (b)): a core of a manifest that requires protocol 40 or later is
+// tried as the seat runs it - the per-call allocation count and the engine's errors replaced - so a version-40 game that does not fit is never hosted
+export const coreRulesOf = (manifest) => (Number(manifest && manifest.requiredProtocolVersion) >= TWO_ZERO_VERSION ? { v40: true } : {});
 import { randomBytes } from 'node:crypto';
 
 const VERDICTS = new Set(['WIN', 'DRAW', 'LOSS']);
@@ -46,7 +50,7 @@ export function trialRun(source, manifest, { ms = TRIAL_MS, name = 'plugin trial
   if (trialNames.size < 256) trialNames.add(name);
   // kanban #1694: the same entry name and core name the seat loads it under (core-sandbox.js coreFiles), so the core cannot
   // tell the trial from the seat by its module's identifier
-  try { box = loadCore(coreFiles, { name, loadMs: ms, askMs: ms, until, liveCap: ARRAY_BUDGET, oneThread: true }); }   // kanban #1538: kept arrays refused at the budget; #1719: `until` - load and meta share the trial's one deadline
+  try { box = loadCore(coreFiles, { name, loadMs: ms, askMs: ms, until, liveCap: ARRAY_BUDGET, oneThread: true, ...coreRulesOf(manifest) }); }   // kanban #1538: kept arrays refused at the budget; #1719: `until` - load and meta share the trial's one deadline
   catch (e) { return { ok: false, cases: 0, why: `it does not load in the sandbox: ${String(e.message).slice(0, 300)}` }; }   // kanban #2165: bounded
   let kept;
   try { kept = trialCases(box, manifest, left); } finally { box.end(); }
@@ -67,7 +71,7 @@ export function trialRun(source, manifest, { ms = TRIAL_MS, name = 'plugin trial
     let fresh;
     try {
       if (left() <= 0) return { ok: false, cases: kept.cases, why: `the trial did not finish within ${TRIAL_MS} ms` };
-      fresh = loadCore(coreFiles, { name, loadMs: left(), askMs: left(), until, liveCap: ARRAY_BUDGET, oneThread: true });
+      fresh = loadCore(coreFiles, { name, loadMs: left(), askMs: left(), until, liveCap: ARRAY_BUDGET, oneThread: true, ...coreRulesOf(manifest) });
     } catch (e) { return { ok: false, cases: kept.cases, why: `it does not load again in the sandbox: ${String(e.message).slice(0, 300)}` }; }
     try {
       let v; try { v = JSON.parse(JSON.stringify(fresh.call('decide', { moves: list, config: {} }, left()))); } catch (e) { return { ok: false, cases: kept.cases, why: `on a fresh thread it fails on ${JSON.stringify(set)}: ${String(e.message).slice(0, 300)}` }; }
@@ -142,7 +146,7 @@ function trialRunLength(source, manifest, { ms, name, configs }) {
   const left = () => until - Date.now();
   let box;
   if (trialNames.size < 256) trialNames.add(name);
-  try { box = loadCore(coreFiles, { name, loadMs: ms, askMs: ms, until, liveCap: ARRAY_BUDGET, oneThread: true }); }
+  try { box = loadCore(coreFiles, { name, loadMs: ms, askMs: ms, until, liveCap: ARRAY_BUDGET, oneThread: true, ...coreRulesOf(manifest) }); }
   catch (e) { return { ok: false, cases: 0, why: `it does not load in the sandbox: ${String(e.message).slice(0, 300)}` }; }
   let cases = 0;
   try {

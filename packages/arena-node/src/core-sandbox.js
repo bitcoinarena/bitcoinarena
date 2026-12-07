@@ -274,7 +274,7 @@ function groupOf(files, entry) {
   return g;
 }
 
-function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, arrayBudget, liveCap, heap, rssBackstop, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null }) {
+function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, arrayBudget, liveCap, heap, rssBackstop, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null, v40 = false }) {
   // `lingerAs`: the label an ended, not yet gone thread is kept under for lingeringCores (the plugin trial's, kanban #1880) - never
   // the core's own name, which stays the seat's (kanban #1694)
   // `until` (kanban #1719, #1538): ONE ABSOLUTE DEADLINE (a Date.now() time) for the load AND the meta ask loadCore makes
@@ -297,7 +297,7 @@ function spawnThread({ files, entry }, { callMs, stepMs, askMs, loadMs, name, ar
   // stops, so the line it must never cross is the backstop itself, not the trigger
   const triggerMb = Math.max(1, Math.round(rssBackstop / 1048576) - BACKSTOP_MARGIN_MB);
   sup.worker.postMessage({ type: 'spawn', id, group: groupOf(files, entry), files: [...files], entry, name, port: port2, ctrl: ctrl.buffer, arrayBudget, liveCap,
-    answerMax, heap: { ...heap }, triggerMb }, [port2]);
+    answerMax, heap: { ...heap }, triggerMb, v40: v40 === true }, [port2]);
   let ended = null;
   let lastEnd = null;
   const rssMb = () => Math.round(process.memoryUsage.rss() / 1048576);
@@ -412,14 +412,17 @@ const PURE_MAX = 4096;
  */
 export function loadCore({ files, entry }, { callMs = CALL_MS, stepMs = STEP_MS, askMs = ASK_MS, loadMs = LOAD_MS, name = entry,
   arrayBudget = ARRAY_BUDGET, liveCap = 0, oneThread = false, heap = HEAP_LIMITS, rssBackstop = RSS_BACKSTOP, answerMax = ANSWER_MAX, until = null, lingerAs = null, loadUntil = null,
-  budget = coreBudget() } = {}) {
+  budget = coreBudget(), v40 = false } = {}) {
   // answerMax (kanban #1691), until (kanban #1719), lingerAs (kanban #1880) and loadUntil (kanban #2058) reach every thread this core starts
-  const opts = { callMs, stepMs, askMs, loadMs, name, arrayBudget, liveCap, heap, rssBackstop, answerMax, until, lingerAs, loadUntil };
+  // v40 (kanban #4453, ruling #4445 items 2-3, #4446 (b)): a core named by a manifest that requires protocol 40 or later - instrumented with the
+  // per-call allocation count and the engine's errors replaced (core-depth.js), in every thread it starts
+  v40 = v40 === true;
+  const opts = { callMs, stepMs, askMs, loadMs, name, arrayBudget, liveCap, heap, rssBackstop, answerMax, until, lingerAs, loadUntil, v40 };
   // THE DEPTH LIMIT, INJECTED AT LOAD (kanban #2220, #2476; core-depth.js): every file the core's threads compile counts its call
   // depth, so no thread - the kept one, a call's own, a seat's or a reload's - answers by where V8's stack overflowed
   // kanban #3052, #3067: one budget for all of the core's files - bytes and functions - before any of them is instrumented or compiled
   // (`budget`: the bounds; a test raises them to reach a compile the bounds would have refused, kanban #3389)
-  files = new Map([...files].map(([rel, text]) => [rel, instrumentCore(text, rel, budget)]));
+  files = new Map([...files].map(([rel, text]) => [rel, instrumentCore(text, rel, budget, { v40 })]));
   const leftOf = (ms) => (Number.isFinite(until) ? Math.max(1, Math.min(ms, until - Date.now())) : ms);
   // kanban #3389: COMPILED IN A PROCESS OF ITS OWN FIRST (core-compile-apart.js) - a heap overrun while V8 compiles aborts the
   // process it happens in, so it happens in the child, and the core is refused here, before a thread of the seat compiles it
@@ -546,11 +549,12 @@ const cache = new Map();
  */
 export function sandboxFor(core, options) {
   if (!core || typeof core.url !== 'string') throw new Error('that core names no file to load');
-  const key = `${core.url}|${core.root || ''}|${core.sourceHash || core.hash}`;
+  // kanban #4453: one core named by a version below 40 and by one of 40 runs under two rules - two sandboxes
+  const key = `${core.url}|${core.root || ''}|${core.sourceHash || core.hash}${core.v40 === true ? '|v40' : ''}`;
   let s = cache.get(key);
   if (!s) {
     // A REFUSED CORE STAYS REFUSED in this thread: it is not read, started and waited for again on every ask
-    try { s = loadCore(coreFiles(core), { name: core.name || String(core.hash).slice(0, 16), ...options }); }
+    try { s = loadCore(coreFiles(core), { name: core.name || String(core.hash).slice(0, 16), ...options, v40: core.v40 === true }); }
     catch (e) {
       // ...BUT A LOAD THAT ONLY RAN OUT OF TIME is not cached (kanban #1586): a busy node can miss LOAD_MS once, and a refusal kept
       // for the thread's life left every later close of that game - a head-to-head decide's retry too - failing until a restart
@@ -582,7 +586,7 @@ export function sandboxFor(core, options) {
  * The next real ask loads it again (as after the idle sweep).
  */
 export function sandboxChecked(core, options) {
-  const key = `${core && core.url}|${(core && core.root) || ''}|${core && (core.sourceHash || core.hash)}`;
+  const key = `${core && core.url}|${(core && core.root) || ''}|${core && (core.sourceHash || core.hash)}${core && core.v40 === true ? '|v40' : ''}`;
   const had = cache.has(key);
   const s = sandboxFor(core, options);
   const meta = s.meta;

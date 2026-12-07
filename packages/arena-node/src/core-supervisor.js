@@ -192,7 +192,7 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       port.on('message', (q) => { if (cores.has(m.id)) toChild(group, { t: 'call', id: m.id, op: String(q && q.op), json: String(q && q.json) }); });
       port.unref();
       toChild(group, { t: 'spawn', id: m.id, files: m.files, entry: m.entry, name: m.name, arrayBudget: m.arrayBudget, liveCap: m.liveCap,
-        answerMax: m.answerMax, heap: m.heap, triggerMb: m.triggerMb });
+        answerMax: m.answerMax, heap: m.heap, triggerMb: m.triggerMb, v40: m.v40 === true });
       return;
     }
     if (m.type === 'end' && cores.has(m.id)) toChild(cores.get(m.id).group, { t: 'end', id: m.id });

@@ -13,7 +13,7 @@
 // adapter it is handed (start, eventsOf, step, stateHash, result, picture, runTicksFits).
 import { coreAnswersRefused } from './runtime-pin.js';   // kanban #4221
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { networkOf } from '../../arena-protocol/src/constants.js';
+import { networkOf, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { manifestStands, roundFitsManifest, isAttested, isHeadToHead, gameIdOf, payoutRuleForRound, attestorsBondedFor, encodeManifest } from '../../arena-protocol/src/manifest.js';
 import { sharedWorldOf } from '../../arena-protocol/src/known-game.js';
 import { holdManifest } from '../../arena-protocol/src/game-registry.js';
@@ -103,6 +103,12 @@ export function hostedPlugins(registrations = [], { verify = verifyEd25519, log 
       for (const config of core.configs.keys())
         if (!listedConfigs.has(config))
           throw new Error(`game "${p.manifest.gameName}": config ${config.slice(0, 16)} is installed on core ${hash.slice(0, 16)}, and its manifest lists no such config for it`);
+      // A VERSION-40 MANIFEST'S CORE RUNS UNDER ITS RULES (kanban #4453, ruling #4445 items 2-3, #4446 (b)): the per-call allocation count and the
+      // engine's errors replaced, at every load of it (sandboxFor reads `v40`); a core object handed without the mark gets it here
+      if (Number(p.manifest.requiredProtocolVersion) >= TWO_ZERO_VERSION && core.v40 !== true) {
+        if (!Object.isExtensible(core)) throw new Error(`game "${p.manifest.gameName}": core ${hash.slice(0, 16)} is handed frozen without the version-40 rules its manifest requires`);
+        core.v40 = true;
+      }
       // AND IT LOADS IN ITS SANDBOX (§0A.6): read and hashed by this node, linked to its own files only, run
       // with no network, file system or clock - the only way this node ever runs it. One that does not is not hosted.
       // kanban #3679: a version a start left unloaded is loaded when first needed (loadKept), not here
