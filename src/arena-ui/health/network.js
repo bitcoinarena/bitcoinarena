@@ -36,6 +36,9 @@ export function unavailableLine(no, fid, u, nowMs = Date.now()) {
 // dashboard and rounds answers whole - one census node's /owner/bond padded to 26 MiB stopped the health copy from being stored. An answer past
 // LIVE_BYTES is not read further and counts as no answer (the honest ones are a few kB; a dashboard 40-75 kB)
 export const LIVE_BYTES = 2 * 1048576;
+// kanban #4376: the largest / smallest of a list without spreading it into Math.max/min - a node's answer can hold 200,000 items, past
+// V8's argument stack (RangeError), which stopped the health read and the explorer's /api/health copy. Same results as the spread.
+const maxOf = (xs) => xs.reduce((m, x) => Math.max(m, x), -Infinity), minOf = (xs) => xs.reduce((m, x) => Math.min(m, x), Infinity);
 async function boundedText(r, most) {
   if (!r.body || typeof r.body.getReader !== 'function') { const t = await r.text(); if (t.length > most) throw new Error(`the answer is over ${most} bytes`); return t; }
   const reader = r.body.getReader(), parts = []; let n = 0;
@@ -144,7 +147,7 @@ export function keepable(answers, spare = new Set()) {
     // what a node answered is read by its shape here as in the read (kanban #3752): keepable runs outside read()'s catch, and one node's
     // list that is not a list would stop the copy being stored
     if (a.ok && isObj(a.body) && /\/dashboard\.json$/.test(k)) {
-      const d = a.body, last = Math.max(0, ...objs(d.settlements).map((x) => Number(x.madeMs) || 0));
+      const d = a.body, last = Math.max(0, maxOf(objs(d.settlements).map((x) => Number(x.madeMs) || 0)));
       out[k] = { ...a, body: { node: d.node, totals: d.totals, byGame: d.byGame, hosts: d.hosts, settlements: last ? [{ madeMs: last }] : [] } };
     } else if (a.ok && isObj(a.body) && /\/rounds\?/.test(k) && (a = { ...a, body: NODE_DOORS['/rounds'](a.body) }) && k.endsWith(NOW_ROUNDS)) {
       // a seat's rounds for the lobby's window (kanban #758): only the rounds that are open or start within the hour, each with whether it is
@@ -211,9 +214,9 @@ export function roundSeating({ games = [], lists = [], nowMs = Date.now(), answe
     }
     const seated = rs.filter((r) => r.seated), joinable = seated.filter((r) => r.open), unseated = rs.filter((r) => !r.seated);
     const here = (r) => (live && r.drawn.length ? r.drawn.filter((k) => live.has(String(k).toLowerCase().slice(0, 16))).length : null);
-    const ups = unseated.map(here).filter((x) => x != null), of = Math.max(0, ...unseated.map((r) => r.drawnCount));
-    const answer = ups.length ? `${Math.min(...ups) === Math.max(...ups) ? Math.min(...ups) : `${Math.min(...ups)}-${Math.max(...ups)}`} of ${of} drawn answer` : of ? `${of} drawn` : '';
-    const soon = (xs) => xs.length ? hm(Math.min(...xs.map((r) => r.startTimeMs))) : '-';
+    const ups = unseated.map(here).filter((x) => x != null), of = Math.max(0, maxOf(unseated.map((r) => r.drawnCount)));
+    const answer = ups.length ? `${minOf(ups) === maxOf(ups) ? minOf(ups) : `${minOf(ups)}-${maxOf(ups)}`} of ${of} drawn answer` : of ? `${of} drawn` : '';
+    const soon = (xs) => xs.length ? hm(minOf(xs.map((r) => r.startTimeMs))) : '-';
     const lines = [`${rs.length} round(s) open or starting by ${until} UTC, from ${seats} seat(s) that answered`, `seated: ${seated.length} (both roles' committees seated)`,
       `listed but not seated: ${unseated.length}${answer ? ` (${answer})` : ''}`, `joinable now (seated, entry open): ${joinable.length}${joinable.length ? `, the soonest at ${soon(joinable)} UTC` : ''}`];
     if (!joinable.length && unseated.length) return { t: `no joinable rounds - posted but not seated${answer ? ` (${answer})` : ''}`, c: 'bad', tip: lines.join('\n'),
@@ -343,21 +346,21 @@ export function roundPosting({ games = [], pending = [], expected = [], rounds =
       // outweigh the live ones - Rock Paper Scissors drew 7/7 and read "failed". A stretch no live grid covers marks the cell "· gap";
       // failed only when no stretch is live
       const cuts = [...new Set([a, b, ...per.flatMap(([g]) => [Number(g.firstWindowMs), Number(g.lastCloseMs)]).filter((x) => x > a && x < b)])].sort((x, y) => x - y);
-      const segs = cuts.slice(1).map((e, i) => { const f = cuts[i]; return Math.max(0, ...per.filter(([g]) => Number(g.firstWindowMs) < e && Number(g.lastCloseMs) > f).map(([, r]) => r)); });
+      const segs = cuts.slice(1).map((e, i) => { const f = cuts[i]; return Math.max(0, maxOf(per.filter(([g]) => Number(g.firstWindowMs) < e && Number(g.lastCloseMs) > f).map(([, r]) => r))); });
       const liveRanks = segs.filter((r) => r > 0);
       // A GAP IS LONGER THAN 15 MIN, as a failed stretch is (2026-10-26 ~15:30Z, the owner on tomorrow's "delayed (60) · gap": Up or Down's
       // day grid runs 23:45 to 23:45 and Tick Tock's 23:59 to 23:59 - the last minutes of a day are the next day's grid's, not a gap)
       const gap = segs.some((r, i) => r === 0 && cuts[i + 1] - cuts[i] > GAP_MS);
-      const st = !liveRanks.length ? 'failed' : ['failed', 'unconfirmed', 'delayed', 'scheduled', 'posted'][Math.min(...liveRanks)];
+      const st = !liveRanks.length ? 'failed' : ['failed', 'unconfirmed', 'delayed', 'scheduled', 'posted'][minOf(liveRanks)];
       // A DELAYED GRID SAYS HOW FAR IT IS MINED (2026-10-26, the owner: "if it is confirmed and says delayed it should say delayed(1) for example
       // for 1 confirmation"): the round table's confirmations in () - the least of the grids that give the status, never another grid's
       // (2026-10-26 ~15:35Z: today's Tick Tock read "delayed (60)" from tomorrow's scheduled grid while its own had 1)
       // NOT LIVE YET: HOW LONG TILL IT IS (kanban #777, a tester 2026-10-28: "If the rounds are posted and confirmed but not yet live
       // for the day we need the (number) as confirmations in (). We also need the ETA in hours,minutes"): posted or scheduled, and no
       // grid giving that status has started - the time to the first one's first round, in h and min
-      const firstLive = Math.min(...per.filter(([, r]) => r >= 3).map(([g]) => Number(g.firstWindowMs)));
+      const firstLive = minOf(per.filter(([, r]) => r >= 3).map(([g]) => Number(g.firstWindowMs)));
       const eta = (st === 'posted' || st === 'scheduled') && Number.isFinite(firstLive) && firstLive > nowMs ? ` · live in ${etaHm(firstLive - nowMs)}` : '';
-      return { t: (st === 'posted' ? `posted (${Math.max(...depths)})` : (st === 'delayed' || st === 'scheduled') && Math.min(...waits[st]) > 0 ? `${st} (${Math.min(...waits[st])})` : st) + eta + (gap && st !== 'failed' ? ' · gap' : ''), c: (st === 'posted' || st === 'scheduled') && !gap ? 'ok' : st === 'failed' ? 'bad' : 'warn',
+      return { t: (st === 'posted' ? `posted (${maxOf(depths)})` : (st === 'delayed' || st === 'scheduled') && minOf(waits[st]) > 0 ? `${st} (${minOf(waits[st])})` : st) + eta + (gap && st !== 'failed' ? ' · gap' : ''), c: (st === 'posted' || st === 'scheduled') && !gap ? 'ok' : st === 'failed' ? 'bad' : 'warn',
         // one line per reading (several series share a round table and a committee block): the same words once, with how many
         tip: (st === 'posted' ? `version ${app.version}; in () the confirmations of the committee block - the block whose hash draws each round's committee\n` : st === 'delayed' || st === 'scheduled' ? `version ${app.version}; in () the confirmations of the round table\n` : `version ${app.version}\n`)
           + [...lines.reduce((m, l) => m.set(l, (m.get(l) || 0) + 1), new Map())].map(([l, k]) => (k > 1 ? `${l} (${k} grids)` : l)).join('\n'),
@@ -646,7 +649,7 @@ export function withDuty(cell, note) {
 /** How old a kept copy is: its oldest answer's time (a copy is as old as the oldest thing it shows). */
 export const ageOf = (snap) => {
   const t = Object.values((snap && snap.answers) || {}).map((a) => Number(a.atMs) || 0).filter(Boolean);
-  return t.length ? Math.min(...t) : Number((snap && snap.atMs) || 0);
+  return t.length ? minOf(t) : Number((snap && snap.atMs) || 0);
 };
 
 // makeHealth({ H, $, window }): H the React views (window.ArenaHealth; a stand-in that draws nothing in the worker), $ the page's elements by
@@ -723,7 +726,7 @@ export function makeHealth({ H, $, window = {} }) {
       // only the tip is waited for before the nodes' rows
       // the network's answers from the seat that holds the most: the newest tip, every federation record, every reserve entry (seats hold
       // different parts of the reserve ledger - measured 112,000 / 102,000 / 10,000 msat at once), the most proposals
-      const [feesP, fedsP, gamesP, reservesP, fundingP, capP] = [['/fees', (b) => [Number(b.tip) || 0]], ['/federations', (b) => [(b.federations || []).length, Math.max(0, ...(b.federations || []).map((f) => Number(f.height) || 0))]],
+      const [feesP, fedsP, gamesP, reservesP, fundingP, capP] = [['/fees', (b) => [Number(b.tip) || 0]], ['/federations', (b) => [(b.federations || []).length, Math.max(0, maxOf((b.federations || []).map((f) => Number(f.height) || 0)))]],
         ['/network-games', (b) => [(b.games || []).length, (b.seats || []).length]], ['/reserves', (b) => [Number(b.entries) || 0, Number(b.totalMsat) || 0]], ['/funding', (b) => [(b.proposals || []).length]], ['/capacity', (b) => [(b.federations || []).length]]]
         .map(([p, score]) => (score ? best(seats, p, score) : first(seats, p)));
       // ACTIVE IN THE LAST 24 HOURS (2026-10-20: "mark it as active in the last 24 hours and inactive"): the census nodes that signed a
@@ -804,7 +807,7 @@ export function makeHealth({ H, $, window = {} }) {
 
   function paintNetwork({ tip, nodes, seats, roles, feds, reserves, funding }) {
     const up = nodes.filter((n) => n.version && n.version.ok).length;
-    const protos = new Map(); for (const n of nodes) if (n.version && n.version.ok) { const ps = n.version.body.protocols, p = Math.max(0, ...(Array.isArray(ps) ? ps.map(Number).filter(Number.isFinite) : [])); protos.set(p, (protos.get(p) || 0) + 1); }
+    const protos = new Map(); for (const n of nodes) if (n.version && n.version.ok) { const ps = n.version.body.protocols, p = Math.max(0, maxOf((Array.isArray(ps) ? ps.map(Number).filter(Number.isFinite) : []))); protos.set(p, (protos.get(p) || 0) + 1); }
     // every census node's bond: its own answer, else the census's (a node that does not answer still has a bond)
     const bonds = nodes.reduce((s, n) => s + (n.bond && n.bond.ok && n.bond.body.bond ? Number(n.bond.body.bond.sats) : Number(n.bondSats || 0)), 0);
     const facts = [
@@ -817,7 +820,7 @@ export function makeHealth({ H, $, window = {} }) {
       ['Protocol reserves', reserves ? satMsat(reserves.body.totalMsat) + ' sat' : '-', ''],
       ['Seats in daily.json', seats.length, ''],
       // THE NEWEST SETTLEMENT any node's dashboard shows, and how long ago: rounds that stopped settling show here first
-      ...(() => { const last = Math.max(0, ...nodes.flatMap((n) => (n.dash && n.dash.ok && Array.isArray(n.dash.body.settlements) ? n.dash.body.settlements : []).map((x) => Number(x.madeMs) || 0)));
+      ...(() => { const last = Math.max(0, maxOf(nodes.flatMap((n) => (n.dash && n.dash.ok && Array.isArray(n.dash.body.settlements) ? n.dash.body.settlements : []).map((x) => Number(x.madeMs) || 0))));
         if (!last) return [['Last settlement', '-', 'muted']];
         const h = (Date.now() - last) / 3600000;
         return [['Last settlement (any node)', h < 1 ? Math.round(h * 60) + ' min ago' : Math.round(h) + ' h ago', h > 26 ? 'warn' : 'ok']]; })(),
@@ -936,7 +939,7 @@ export function makeHealth({ H, $, window = {} }) {
       for (const a of answers) if (a.chain) { tips.set(a.chain.hash, a.chain.height); for (const r of a.chain.rivals || []) if (r.work !== 'less') rivals.set(r.hash, r); }
       for (const h of tips.keys()) rivals.delete(h);
       if (tips.size > 1 || rivals.size) {
-        const fork = Math.min(...[...rivals.values()].map((r) => r.forkHeight + 1), Infinity);
+        const fork = Math.min(Infinity, minOf([...rivals.values()].map((r) => r.forkHeight + 1)));
         const on = [...tips].map(([h, n]) => `${cut(h, 10)} (${sat(n)})`).join(', ');
         const other = [...rivals.values()].map((r) => `${cut(r.hash, 10)} (${sat(r.height)}, ${r.work === 'same' ? 'the same work' : 'more work, not taken'})`).join(', ');
         rows.push({ key: 'split', dot: 'warn', cls: W, cells: [{ t: `the chain is split${Number.isFinite(fork) ? ` from block ${sat(fork)}` : ''}`, c: 'strong' }, '-', '-', '',
@@ -1080,7 +1083,7 @@ export function makeHealth({ H, $, window = {} }) {
     // GAMES AND MARKETS FOLDED IN HERE (2026-10-26 ~15:25Z, the owner: "Games and Markets is also deprecated if we have apps"): the one
     // number it had that Apps did not, the seats hosting the newest version
     const AH = ['App', 'Type', 'Newest version', 'Seats hosting', 'Next hour: seated / joinable', 'Postings today', 'Rounds today', 'Tomorrow', 'Earned by nodes (sat)', 'This month (sat)'];
-    const hosting = (name, v) => Math.max(0, ...(g ? g.body.games : []).filter((x) => (x.name || x.title) === name && String(x.version) === String(v)).map((x) => (x.seats || []).length || 0));
+    const hosting = (name, v) => Math.max(0, maxOf((g ? g.body.games : []).filter((x) => (x.name || x.title) === name && String(x.version) === String(v)).map((x) => (x.seats || []).length || 0)));
     const wait = { t: 'reading …', c: 'muted' };
     const rows = H.appsView(g ? g.body.games : [], nodes).map((a) => { const p = postings && postings.get(a.name), d = duties && duties.get(a.name);
       const at = (k) => (p ? withDuty(p[k], d && d[k]) : postings ? withDuty('-', d && d[k]) : wait);
