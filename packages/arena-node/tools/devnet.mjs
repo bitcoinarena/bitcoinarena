@@ -221,7 +221,11 @@ function startNode(k, { invite, apps, extra = {} }) {
   const port = PLAN.nodes[k], client = path('clients', `node-${k + 1}`);
   mkdirSync(client, { recursive: true });
   const m = mixOf(k);
-  extra = { ...slashEnv(k), ...extra, ...(m ? { PATH: [m.fed, dirname(process.execPath), env.PATH || ''].join(delimiter) } : {}) };
+  // THE SECOND FEDERATION'S RESERVE WATCHED (DEVNET_RESERVE_AUDIT=1, kanban #1093 part 2): each seat audits fed2's signed history through its own client
+  // of it (`liq audit-join` made them) and watches its reserve output on the chain, so a theft (`liq steal`) raises the seats' alarm
+  const audit2 = env.DEVNET_RESERVE_AUDIT === '1' && existsSync(path('fed2-id')) ? { ARENA_RESERVE_AUDIT: `${readFileSync(path('fed2-id'), 'utf8').trim()}:${path('clients', `audit-fed2-node-${k + 1}`)}`,
+    ARENA_RESERVE_SPEND_WATCH: '1' } : {};
+  extra = { ...slashEnv(k), ...audit2, ...extra, ...(m ? { PATH: [m.fed, dirname(process.execPath), env.PATH || ''].join(delimiter) } : {}) };
   apps = apps.map((a) => mixApp(a, m));
   return startPart(`node-${k + 1}`, process.execPath, ['src/main.js', String(port), storeOf(k)], { cwd: m ? m.tree : NODE_PKG, env: fedEnv({
     ARENA_STAKE_LOCK_BIN: m ? join(m.fed, 'arena-stake-lock') : LOCK, ARENA_FEDERATION_CLIENT_DIR: client, ARENA_FEDERATION_CLIENTS_DIR: path('clients', `node-${k + 1}-others`),
@@ -1374,6 +1378,61 @@ async function liqCmd() {
     say({ step: 'claim presented', status: r.status, answer: (await r.text()).slice(0, 600), payoutPk: k.payoutPk });
     return;
   }
+  // audit-join (kanban #1093 part 2): a client of the second federation for each of the seven seats' reserve audits, and its id for startNode
+  if (sub === 'audit-join') {
+    for (const [k] of PLAN.nodes.entries()) {
+      const dir = path('clients', `audit-fed2-node-${k + 1}`);
+      mkdirSync(dir, { recursive: true });
+      if (fcli(dir, ['info'], 60000).status !== 0) { const j = fcli(dir, ['join-federation', invite2], 120000); if (j.status !== 0) throw new Error(`${dir} did not join: ${String(j.stderr).slice(-300)}`); }
+    }
+    writeFileSync(path('fed2-id'), fid2 + '\n');
+    say({ step: 'audit clients of fed2', seats: PLAN.nodes.length, federation: fid2.slice(0, 16) });
+    return;
+  }
+  // steal (kanban #1093 part 2): A THEFT BY A THRESHOLD OF THE SECOND FEDERATION'S GUARDIANS - three of its four bitcoin keys (each guardian's
+  // private.json, walletv2's bitcoin_sk), tweaked by the reserve's own tweak as the federation signs it, spend the whole reserve output the guardians
+  // name (federation_wallet) to an address outside the federation, by no consensus transaction: the unbacked spend the seats' reserve watch must mark
+  if (sub === 'steal') {
+    const { secp256k1 } = await import('@noble/curves/secp256k1.js');
+    const { createHash } = await import('node:crypto');
+    const N = secp256k1.CURVE ? secp256k1.CURVE.n : secp256k1.Point.CURVE().n;
+    const fw = await new Promise((done, fail) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${PLAN.fed2Guardians[0].api}`); const t = setTimeout(() => { try { ws.close(); } catch { /* gone */ } fail(new Error('no federation_wallet answer')); }, 20000);
+      ws.addEventListener('open', () => { for (let id = 0; id < 8; id++) ws.send(JSON.stringify({ jsonrpc: '2.0', id: 100 + id, method: `module_${id}_federation_wallet`, params: [{ auth: null, params: null }] })); });
+      ws.addEventListener('message', (e) => { let j; try { j = JSON.parse(String(e.data)); } catch { return; } if (j && !j.error && j.result && j.result.outpoint) { clearTimeout(t); try { ws.close(); } catch { /* gone */ } done({ ...j.result, moduleId: j.id - 100 }); } });
+    });
+    const [ftxid, fvout] = String(fw.outpoint).split(':');
+    const tweak = BigInt(`0x${fw.tweak}`);
+    const keys = PLAN.fed2.map((_, k) => {
+      const priv = JSON.parse(readFileSync(`${fed2Store(k)}.guardian/private.json`, 'utf8')).modules[String(fw.moduleId)];
+      const sk = (BigInt(`0x${priv.bitcoin_sk}`) + tweak) % N;
+      const bytes = Uint8Array.from(Buffer.from(sk.toString(16).padStart(64, '0'), 'hex'));
+      return { bytes, pub: Buffer.from(secp256k1.getPublicKey(bytes, true)).toString('hex') };
+    });
+    const sha = (b) => createHash('sha256').update(b).digest();
+    const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+    const wif = (bytes) => { const raw = Buffer.concat([Buffer.from([0xef]), Buffer.from(bytes), Buffer.from([1])]); const full = Buffer.concat([raw, sha(sha(raw)).subarray(0, 4)]);
+      let x = BigInt(`0x${full.toString('hex')}`), out = ''; while (x > 0n) { out = B58[Number(x % 58n)] + out; x /= 58n; } for (const b of full) { if (b !== 0) break; out = '1' + out; } return out; };
+    const btc = (w, ...a) => execFileSync(join(BTC, 'bitcoin-cli'), [...btcArgs(), ...(w ? [`-rpcwallet=${w}`] : []), ...a], { encoding: 'utf8' }).trim();
+    const desc0 = `wsh(sortedmulti(3,${keys.slice(0, 3).map((k) => wif(k.bytes)).join(',')},${keys[3].pub}))`;
+    const desc = `${desc0}#${JSON.parse(btc(null, 'getdescriptorinfo', desc0)).checksum}`;
+    const pubDesc = JSON.parse(btc(null, 'getdescriptorinfo', desc0)).descriptor;
+    const out = JSON.parse(btc(null, 'gettxout', ftxid, String(fvout), 'true') || 'null');
+    if (!out) throw new Error(`the reserve output ${fw.outpoint} is not unspent`);
+    const [derived] = JSON.parse(btc(null, 'deriveaddresses', pubDesc));
+    if (derived !== out.scriptPubKey.address) throw new Error(`the keys do not open the reserve: ${derived} vs ${out.scriptPubKey.address}`);
+    try { btc(null, 'createwallet', 'thief', 'false', 'true'); } catch { try { btc(null, 'loadwallet', 'thief'); } catch { /* loaded */ } }
+    btc('thief', 'importdescriptors', JSON.stringify([{ desc, timestamp: 'now' }]));
+    const sats = BigInt(Math.round(Number(out.value) * 1e8)), fee = 2000n;
+    const to = cli('getnewaddress');
+    const raw = btc(null, 'createrawtransaction', JSON.stringify([{ txid: ftxid, vout: Number(fvout) }]), JSON.stringify({ [to]: Number(sats - fee) / 1e8 }));
+    const signed = JSON.parse(btc('thief', 'signrawtransactionwithwallet', raw, JSON.stringify([{ txid: ftxid, vout: Number(fvout), scriptPubKey: out.scriptPubKey.hex, amount: out.value }])));
+    if (!signed.complete) throw new Error(`the theft is not signed: ${JSON.stringify(signed.errors || []).slice(0, 300)}`);
+    const txid = btc(null, 'sendrawtransaction', signed.hex);
+    cli('generatetoaddress', '1', cli('getnewaddress'));
+    say({ step: 'fed2 reserve stolen: 3 of 4 guardian keys, no consensus transaction', reserve: fw.outpoint, sats: String(sats), spender: txid, to, height: Number(cli('getblockcount')) });
+    return;
+  }
   // collect (kanban #1093): THE PLAYER COLLECTS IN ITS OWN CLIENT OF THE SAFE FEDERATION what the arbitration set lists for its key at GET /liquidation-payouts
   // - the list a page reads (liquidation-claim.js collectLiquidationPayouts) - each lock refunded to the player's key, as the page does, and its balance read
   if (sub === 'collect') {
@@ -1412,7 +1471,7 @@ async function liqCmd() {
     say({ step: 'liquidation status', tip, federation: fid2.slice(0, 16), seats: rows, haltAbandonedSlashes: slashes, claims });
     return;
   }
-  throw new Error('liq pegin | halt | claim | collect | status');
+  throw new Error('liq pegin | halt | audit-join | steal | claim | collect | status');
 }
 
 // =====================================================================================================================

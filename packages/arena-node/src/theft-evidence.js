@@ -21,7 +21,12 @@ const lastJson = (out) => { for (const l of String(out).trim().split('\n').rever
  * `bin` the stake-lock tool (ARENA_STAKE_LOCK_BIN) or null; `dirOf(fid hex)` the client directory of a federation this seat audits, or null; `spawn` child_process.spawn's shape.
  * Answers { theftEvidenceOf(fid, alarm), verifySessions(input) } for federation-records.js.
  */
-export function theftTools({ bin, dirOf = () => null, spawn = spawnDefault, log = () => {}, timeoutMs = 900000 }) {
+// AN UNBACKED SPEND'S EVIDENCE (kanban #1093, the devnet theft 2026-12-07: the seats raised and confirmed the alarm, and no guardian's bond was ever
+// started - this side said "not wired" and built nothing): `spendOf(fid, alarm)` -> { outpoint 'txid:vout' (display), height } the spend watch's
+// (reserve-spend-watch.js) spend of the reserve output, `rawTxOf(txid, height)` -> the spending transaction's bytes, `lastSessionOf(fid)` -> the last
+// session this seat's audit read. The sessions are exported from 0 to it, the tool names the session that created the reserve outpoint, and the proof
+// carries the sessions from that one on (theft-slash.js sessionsShowMark), once they reach the spend's height.
+export function theftTools({ bin, dirOf = () => null, spawn = spawnDefault, log = () => {}, timeoutMs = 900000, spendOf = null, rawTxOf = null, lastSessionOf = null }) {
   const said = new Set();
   const once = (k, line) => { if (!said.has(k)) { said.add(k); log(line); } };
   const runTool = (args, stdin = null) => new Promise((done) => {
@@ -49,17 +54,38 @@ export function theftTools({ bin, dirOf = () => null, spawn = spawnDefault, log 
    */
   async function theftEvidenceOf(fid, alarm) {
     if (!alarm) return null;
-    if (alarm.kind !== 'inflation') { once(`unbacked:${fid}`, `[theft] ${String(fid).slice(0, 16)}: an unbacked spend's proof needs the spend watch's outpoint and spend, not wired on a seat yet`); return null; }
     const dir = dirOf(fid);
     if (!bin || !dir) { once(`dir:${fid}`, `[theft] ${String(fid).slice(0, 16)}: no client of that federation to export its sessions from`); return null; }
-    const file = join(dir, `theft-sessions-${alarm.session}.json`);
-    const got = await runTool(['--mode', 'session-export', '--data-dir', dir, '--from', '0', '--to', String(alarm.session), '--out', file]);
-    let ex = null;
-    try { ex = JSON.parse(readFileSync(file, 'utf8')); } catch { ex = null; } finally { try { unlinkSync(file); } catch { /* none written */ } }
-    if (!ex || !Array.isArray(ex.sessions) || typeof ex.config !== 'string' || ex.firstSession !== 0 || ex.sessions.length !== alarm.session + 1) {
-      once(`export:${fid}`, `[theft] ${String(fid).slice(0, 16)}: the sessions were not exported: ${(got && got.error) || 'no session-export file'}`);
-      return null;
+    const exportTo = async (last) => {
+      const file = join(dir, `theft-sessions-${last}.json`);
+      const got = await runTool(['--mode', 'session-export', '--data-dir', dir, '--from', '0', '--to', String(last), '--out', file]);
+      let ex = null;
+      try { ex = JSON.parse(readFileSync(file, 'utf8')); } catch { ex = null; } finally { try { unlinkSync(file); } catch { /* none written */ } }
+      if (!ex || !Array.isArray(ex.sessions) || typeof ex.config !== 'string' || ex.firstSession !== 0 || ex.sessions.length !== last + 1) {
+        once(`export:${fid}:${last}`, `[theft] ${String(fid).slice(0, 16)}: the sessions were not exported: ${(got && got.error) || 'no session-export file'}`);
+        return null;
+      }
+      return ex;
+    };
+    if (alarm.kind === 'unbacked-spend') {
+      const sp = typeof spendOf === 'function' ? await spendOf(fid, alarm) : null;
+      const last = typeof lastSessionOf === 'function' ? await lastSessionOf(fid) : null;
+      if (!sp || !sp.outpoint || !Number.isInteger(last) || last < 0) { once(`unbacked:${fid}`, `[theft] ${String(fid).slice(0, 16)}: no spend watch row or audited session for that unbacked spend yet`); return null; }
+      const raw = typeof rawTxOf === 'function' ? await rawTxOf(String(alarm.txid), Number(sp.height)) : null;
+      if (!raw) { once(`raw:${fid}`, `[theft] ${String(fid).slice(0, 16)}: the spending transaction ${String(alarm.txid).slice(0, 16)} was not read`); return null; }
+      const ex = await exportTo(last);
+      if (!ex) return null;
+      const v = await verifySessions({ federationId: String(fid).toLowerCase(), config: ex.config, firstSession: 0, sessions: ex.sessions, spendTxid: String(alarm.txid).toLowerCase(), reserve: sp.outpoint });
+      if (!v || !Number.isInteger(v.outpointCreatedAt)) { log(`[theft] ${String(fid).slice(0, 16)}: sessions 0-${last} do not name the reserve outpoint ${sp.outpoint} as pegged in`); return null; }
+      if (!(Number.isInteger(v.coversHeight) && v.coversHeight >= Number(sp.height))) { log(`[theft] ${String(fid).slice(0, 16)}: sessions 0-${last} reach height ${v.coversHeight}, the spend is at ${sp.height}: waits`); return null; }
+      const at = String(sp.outpoint).lastIndexOf(':');
+      return { mark: { kind: 'unbacked-spend', height: Number(alarm.height), session: last, spendTxid: fromHex(String(alarm.txid).toLowerCase()) }, config: fromHex(ex.config),
+        firstSession: v.outpointCreatedAt, sessions: ex.sessions.slice(v.outpointCreatedAt).map((s) => fromHex(s)),
+        reserve: { txid: fromHex(String(sp.outpoint).slice(0, at).toLowerCase()), vout: Number(String(sp.outpoint).slice(at + 1)) }, spendTx: raw instanceof Uint8Array ? raw : fromHex(String(raw)) };
     }
+    if (alarm.kind !== 'inflation') return null;
+    const ex = await exportTo(alarm.session);
+    if (!ex) return null;
     return { mark: { kind: 'inflation', height: alarm.height, session: alarm.session }, config: fromHex(ex.config), firstSession: 0, sessions: ex.sessions.map((s) => fromHex(s)) };
   }
   return { theftEvidenceOf, verifySessions };
