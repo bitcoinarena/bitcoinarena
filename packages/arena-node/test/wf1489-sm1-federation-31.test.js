@@ -114,3 +114,42 @@ test('#4471: attempt k+1 reads the epoch of attempt k\'s expiration - attempt 0 
   const g2 = w.nextGateway(new Uint8Array(32), ENTRY, listed, 1);
   assert.ok(g2 && g2.url !== g0.url, 'it failed in E+1 too: not again in E+1, the other one');
 });
+
+// RULING #4471 5: a payout HELD - no seated gateway left in the epoch read, or what is left below one more attempt's fees - is named for the
+// owner page (GET /owner/held-payouts, WinningsSend.heldList) until a re-send of it is proposed
+test('#4471 5: a held payout is named (round, entry, attempts, last gateway, why) and no longer once a re-send through a re-seated gateway is proposed', async () => {
+  const E = CENSUS_EPOCH;
+  const listed = [A, B];
+  let held = new Set([E]);
+  const { w, attempts } = sender((ep) => (held.has(ep) ? [SA, SB] : null));
+  const planned = [];
+  Object.assign(w, { heldPayouts: new Map(), portFor: async () => ({ gateways: async () => ({ gateways: listed, height: inEpoch(E + 1, 5) }),
+    fees: async () => ({ ppm: 0n, baseMsat: 0n }) }), invoiceFor: async () => ({ ok: true, invoice: 'lnbcrt1', paymentHash: 'ee'.repeat(32) }) });
+  w.round.putSendPlan = (r) => planned.push(r);
+  w.rowOf = (_rid, _e, at) => planned.find((r) => at === undefined || r.attempt === at) || null;
+  w.offerResend = async () => [];
+  const g0 = w.nextGateway(new Uint8Array(32), ENTRY, listed, -1);
+  attempts.push({ entryId: fromHex(ENTRY), attempt: 0, gatewayUrl: g0.url, expiration: inEpoch(E, 50) });
+  const g1 = w.nextGateway(new Uint8Array(32), ENTRY, listed, 0);
+  const prev = { entryId: fromHex(ENTRY), attempt: 1, gatewayUrl: g1.url, expiration: inEpoch(E, 120), address: 'w@example.com', invoice: 'lnbcrt0',
+    payoutMsat: 90000000n, owedMsat: 90000000n };
+  attempts.push(prev);
+  const r1 = await w.proposeResend(new Uint8Array(32), prev, null);
+  assert.equal(r1.ok, false);
+  assert.match(r1.why, /^HELD/);
+  const named = w.heldList();
+  assert.equal(named.length, 1, 'the held payout is named');
+  assert.equal(named[0].entry, ENTRY); assert.equal(named[0].attempts, 2); assert.equal(named[0].lastGateway, g1.url); assert.match(named[0].why, /HELD/);
+  // below one more attempt's fees: HELD and named with that reason
+  w.portFor = async () => ({ gateways: async () => ({ gateways: listed, height: inEpoch(E + 1, 5) }), fees: async () => ({ ppm: 0n, baseMsat: 100000000n }) });
+  held = new Set([E, E + 1]);
+  const r2 = await w.proposeResend(new Uint8Array(32), prev, null);
+  assert.equal(r2.ok, false);
+  assert.match(w.heldList()[0].why, /does not cover the next gateway's fee/);
+  // E+1 seats A and B again, the fees fit: the re-send is proposed and the payout no longer named
+  w.portFor = async () => ({ gateways: async () => ({ gateways: listed, height: inEpoch(E + 1, 5) }), fees: async () => ({ ppm: 0n, baseMsat: 0n }) });
+  const r3 = await w.proposeResend(new Uint8Array(32), prev, null);
+  assert.equal(r3.ok, true, r3.why);
+  assert.equal(planned.at(-1).gatewayUrl, g0.url, 'through the H-ordered first, re-seated in E+1');
+  assert.deepEqual(w.heldList(), [], 'no longer named');
+});

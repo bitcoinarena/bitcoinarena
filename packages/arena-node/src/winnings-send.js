@@ -31,6 +31,8 @@ import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.j
 import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js';
 // kanban #4459: how many epochs past a round's census epoch a HELD payout looks for a newer seating (about ten years of days)
 const SEATING_SCAN_EPOCHS = 3700;
+// kanban #4471: at most this many held payouts named at once (the oldest named first gives way)
+const HELD_NAMED_MOST = 1000;
 import { signShare340, aggregate340, nonceGenerate340 } from '../../arena-protocol/src/frost-bip340.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { textUpTo, binaryUpTo } from './peer-read.js';
@@ -91,6 +93,7 @@ export class WinningsSend {
     peerAskMs = PEER_ASK_MS, peerGraceMs = PEER_GRACE_MS, lnurlMs = LNURL_ASK_MS, localHosts = [], seatedGatewaysOf = null }) {
     // `seatedGatewaysOf(fid, epoch)`: the seated gateways this seat holds for a federation and epoch (server.js, kanban #4330 step 2), or null
     this.seatedGatewaysOf = seatedGatewaysOf;
+    this.heldPayouts = new Map();   // kanban #4471: the held payouts named on the owner page
     // `scopeParam`: A LATE SETTLEMENT'S SENDS (slice C3b-2a) - `&late=<entry>` on every signing and paid call to a peer,
     // so the peer answers from that late settlement's rows; empty for the round's own sends.
     // `dkg`: the public shares that name a seat whose share does not stand (kanban #1074); the bounds: how long a seat, and an LNURL endpoint, is waited for
@@ -605,22 +608,40 @@ export class WinningsSend {
     return live.filter((g) => last.get(g.url) === oldest);
   }
 
+  /**
+   * A HELD PAYOUT, NAMED (kanban #4471, ruling #4471 5): a re-send this seat could not propose - no seated gateway left that has not failed it in
+   * the epoch read, or a remaining amount below one more attempt's fees - is kept by round and entry for the owner page (GET /owner/held-payouts)
+   * until a re-send of it is proposed. Answers the refusal.
+   */
+  heldNamed(roundIdBytes, prev, why) {
+    if (!this.heldPayouts) this.heldPayouts = new Map();
+    const k = `${toHex(roundIdBytes)}:${toHex(prev.entryId)}`;
+    if (!this.heldPayouts.has(k) && this.heldPayouts.size >= HELD_NAMED_MOST) this.heldPayouts.delete(this.heldPayouts.keys().next().value);
+    this.heldPayouts.set(k, { round: toHex(roundIdBytes), entry: toHex(prev.entryId), donation: !!prev.donation, attempts: Number(prev.attempt) + 1,
+      lastGateway: prev.gatewayUrl || null, payoutMsat: String(prev.payoutMsat), why, sinceMs: (this.heldPayouts.get(k) || {}).sinceMs || Date.now() });
+    return refuse(why);
+  }
+
+  /** The held payouts this seat names (kanban #4471), oldest first. */
+  heldList() { return [...(this.heldPayouts || new Map()).values()]; }
+
   /** The proposer's re-send plan for an expired attempt. */
   async proposeResend(roundIdBytes, prev, built) {
     const entryHex = toHex(prev.entryId);
     const g = await (await this.portFor(roundIdBytes)).gateways();
     const gw = this.nextGateway(roundIdBytes, entryHex, g.gateways, prev.attempt);
-    if (!gw) return refuse(this.seatedFor(roundIdBytes) !== undefined ? 'HELD: no seated gateway that has not failed this payout is left; it waits'
+    if (!gw) return this.heldNamed(roundIdBytes, prev, this.seatedFor(roundIdBytes) !== undefined ? 'HELD: no seated gateway that has not failed this payout is left; it waits'
       : 'no other live gateway to re-send through; the winning waits for one');
     const fees = await (await this.portFor(roundIdBytes)).fees();
     const out = largestPayoutMsat(fees, prev.payoutMsat - lnv2FeeMsat(fees, prev.payoutMsat));
     const invoiceMsat = sendableInvoiceMsat(out, gw.sendFeeDefault);
-    if (invoiceMsat <= 0n) return refuse('the refunded winning does not cover the next gateway\'s fee');
+    if (invoiceMsat <= 0n) return this.heldNamed(roundIdBytes, prev, 'HELD: the refunded winning does not cover the next gateway\'s fee (ruling #4471 5)');
     const inv = await this.invoiceFor(prev.address, invoiceMsat);
     if (!inv.ok) return refuse(`the winner's invoice does not stand, so nothing is re-sent on it: ${inv.why}`);
     const row = { entryId: prev.entryId, roundId: roundIdBytes, attempt: prev.attempt + 1, address: prev.address, invoice: inv.invoice,
       paymentHash: inv.paymentHash, invoiceMsat, payoutMsat: out, owedMsat: prev.owedMsat, gatewayUrl: gw.url, gatewayPk: gw.modulePublicKey,
       expiration: proposedExpiration(g.height, gw), donation: !!prev.donation };
+    if (this.heldPayouts) this.heldPayouts.delete(`${toHex(roundIdBytes)}:${entryHex}`);   // kanban #4471: no longer held
     this.round.putSendPlan({ ...row, why: prev.invoice ? `re-send proposed: attempt ${prev.attempt} expired unpaid through ${prev.gatewayUrl}`
       : 'a held donation share re-sent: the recipient answers' });
     // THE ROW THIS SEAT KEEPS IS THE ONE OFFERED (kanban #1241): another seat's attempt kept here first stands (or a lower one replaced it), and
