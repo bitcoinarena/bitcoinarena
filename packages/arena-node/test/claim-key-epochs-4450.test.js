@@ -16,7 +16,7 @@ import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Dkg, keyEpochId } from '../src/dkg.js';
 import { keyEpochTrigger, keyEpochToJoin, parseOpenEpoch, KEY_EPOCH_SHORT_MS } from '../src/key-epochs.js';
-import { roundKeyHeld } from '../src/settlement.js';
+import { roundKeyHeld, roundLockKeyOf } from '../src/settlement.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { epochId } from '../../arena-protocol/src/dkg.js';
@@ -205,6 +205,14 @@ test('#4449 live case: a 5-of-5 table key loses a holder for good - after the tr
   assert.equal(toHex(roundKeyHeld(c.dkgs[0], fakeRound(key1), RID, c.nodes).pool.groupPublicKey), toHex(key1));
   assert.equal(toHex(roundKeyHeld(c.dkgs[0], fakeRound(null), RID, c.nodes).pool.groupPublicKey), toHex(key1));
   assert.equal(roundKeyHeld(c.dkgs[5], fakeRound(key0), RID, c.nodes).ok, false, 'no share of the key the lock names: refused, the lock goes back by expiry');
+  // kanban #4461 (ruling #4472 1): a round with locks to both keys is the lowest epoch's - key0 - in any row order, at every seat
+  const twoLocks = (first, second) => { const at = [first, second]; return { entriesOf: () => [{ entryId: new Uint8Array(32) }, { entryId: new Uint8Array(32).fill(1) }],
+    stakeLock: (eid) => ({ fields: { paymentImage: { kind: 'hash', bytes: '00'.repeat(32) }, amountMsat: '1000', claimPk: toHex(at[eid[0]]), refundPk: '02'.padEnd(66, '1'), expiration: 100 } }), feeLock: () => null }; };
+  assert.equal(c.dkgs[0].claimKeyEpoch(c.nodes, key0), 0);
+  assert.equal(c.dkgs[0].claimKeyEpoch(c.nodes, key1), 1);
+  for (const i of [0, 3, 5]) for (const r of [twoLocks(key1, key0), twoLocks(key0, key1)])
+    assert.equal(toHex(roundLockKeyOf(r, RID, c.dkgs[i], c.nodes)), toHex(key0), `member ${i}: the round's key is epoch 0's`);
+  assert.equal(roundKeyHeld(c.dkgs[5], twoLocks(key1, key0), RID, c.nodes).ok, false, 'member 5 holds no share of the round\'s key: it settles nothing');
   // THE GONE HOLDER RETURNS: it holds epoch 0 only; with epoch 1 formed nobody else attests epoch 0, so it never stands again
   c.dead.delete(4);
   assert.equal(c.dkgs[4].servedKeyEpochOf(c.nodes), 0);

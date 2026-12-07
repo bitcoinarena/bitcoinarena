@@ -315,6 +315,22 @@ export class Dkg {
     return out;
   }
 
+  /**
+   * THE KEY EPOCH A CLAIM KEY IS (kanban #4461, ruling #4472 1): the number of the committee's key epoch whose formed group key is `claimPk`,
+   * whether or not this node holds a share of it - under the committee's id and its plain one (#4463); null when this node knows no such key.
+   */
+  claimKeyEpoch(signerNodes, claimPk) {
+    if (!(claimPk instanceof Uint8Array)) return null;
+    const ids = [];
+    try { ids.push(this.epochOf(signerNodes)); } catch { /* none */ }
+    if (typeof this.plainEpochOf === 'function') { try { ids.push(this.plainEpochOf(signerNodes)); } catch { /* none */ } }
+    for (const id of ids) for (const e of this.keyEpochsOf(id)) {
+      const h = this.round.epoch(e.epochId);
+      if (h && h.groupPubkey && toHex(h.groupPubkey) === toHex(claimPk)) return e.keyEpoch;
+    }
+    return null;
+  }
+
   /** kanban #4450: the newest key epoch of a committee this node opened or joined (0: none past the first), and the one it serves. */
   keyEpochOf(signerNodes) { const w = this.epochFor(signerNodes); return w.ok ? w.keyEpoch : 0; }
   servedKeyEpochOf(signerNodes) { const w = this.epochFor(signerNodes, { served: true }); return w.ok ? w.keyEpoch : 0; }
