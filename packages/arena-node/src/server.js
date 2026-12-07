@@ -17566,7 +17566,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!got.ok) return text(res, got.status, got.why);
         // kanban #4385: a hand-on is marked x-arena-forwarded and a marked POST is kept but not handed on again - one rename costs N-1 seat POSTs,
         // not (N-1)^2. The header is anyone's to send (#2431), but a record is signed by its site key, so a marked one hurts only its own signer
-        if (got.kept === 'new' && !req.headers['x-arena-forwarded']) { const body = JSON.stringify({ record: j.record, signature: j.signature }); for (const s2 of networkSeats()) seasonFetch(`${s2}/referral-name`, { method: 'POST', headers: { 'x-arena-forwarded': '1' }, body, signal: AbortSignal.timeout(30000) }).catch(() => {}); }
+        // A rename closer than REFERRAL_RENAME_GAP_MS to the name held is kept but answered quiet and not handed on either (#4385)
+        if (got.kept === 'new' && !got.quiet && !req.headers['x-arena-forwarded']) { const body = JSON.stringify({ record: j.record, signature: j.signature }); for (const s2 of networkSeats()) seasonFetch(`${s2}/referral-name`, { method: 'POST', headers: { 'x-arena-forwarded': '1' }, body, signal: AbortSignal.timeout(30000) }).catch(() => {}); }
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got));
       }
