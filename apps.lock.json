@@ -17,8 +17,9 @@
       "copy": "packages/nextblock"
     },
     "arena-app-hello-world": {
-      "repo": "george-prime/arena-app-hello-world",
+      "repo": "bitcoinarena/arena-app-hello-world",
       "optional": true,
+      "docsOnly": "kanban #4026 (ruling 13781): the docs' sample only, never a test dependency - the tests read packages/arena-node/test/fixtures/hello-world; publishing it in the org is its own card",
       "commit": "2453b935baefac694b2274e6bc17bce26aae43eb",
       "copy": "packages/hello-world",
       "paths": [
