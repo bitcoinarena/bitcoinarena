@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { workerData } from 'node:worker_threads';
 import { getHeapStatistics } from 'node:v8';
-import { depthLockdown, DEPTH_MODULE, DEPTH_EXPORTS } from './core-depth.js';
+import { depthLockdown, DEPTH_MODULE, DEPTH_EXPORTS, DRIVER_EXPORTS } from './core-depth.js';
 import { CORE_INTRINSICS } from './core-intrinsics.js';   // kanban #3358
 import { NEST_LOCKDOWN } from './core-nest.js';   // kanban #3540
 
@@ -473,8 +473,8 @@ function build() {
   };
   // kanban #2220, #2476: the count's functions, the core's realm's own (made by the lockdown), as the module every core file
   // imports first (core-depth.js instrumentCore wrote that import; a core that writes one itself is refused there)
-  const depthModule = new vm.SyntheticModule(DEPTH_EXPORTS, function () {
-    for (const k of DEPTH_EXPORTS) this.setExport(k, budget.depth[k]);   // kanban #4453: and the version-40 count's
+  const depthModule = new vm.SyntheticModule([...DEPTH_EXPORTS, ...DRIVER_EXPORTS], function () {
+    for (const k of [...DEPTH_EXPORTS, ...DRIVER_EXPORTS]) this.setExport(k, budget.depth[k]);   // kanban #4453: and the version-40 count's
   }, { context, identifier: DEPTH_MODULE });
   const moduleOf = (rel) => {
     if (rel === DEPTH_MODULE) return depthModule;
@@ -500,8 +500,9 @@ function build() {
   };
   link(entry);
   const driver = compile('\0arena:driver', DRIVER, 'arena:driver');
-  for (const r of driver.moduleRequests) if (r.specifier !== 'arena:core') throw new Error('the driver imports only the core');
-  driver.linkRequests([moduleOf(entry)]);
+  // RULED #4481 (kanban #4453): and the sandbox's own module, for the per-tick reset
+  for (const r of driver.moduleRequests) if (r.specifier !== 'arena:core' && r.specifier !== DEPTH_MODULE) throw new Error('the driver imports only the core');
+  driver.linkRequests(driver.moduleRequests.map((r) => (r.specifier === DEPTH_MODULE ? depthModule : moduleOf(entry))));
   driver.instantiate();
   const evaluated = driver.evaluate();
   if (evaluated && typeof evaluated.catch === 'function') evaluated.catch(() => { /* said below, by status */ });
