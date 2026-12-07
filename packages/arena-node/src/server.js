@@ -4952,8 +4952,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (!where.ok) return;
       const key = toHex(where.epochId);
       if (claimKeyRuns.has(key) || Date.now() - (claimKeyGaveUp.get(key) || 0) < CLAIM_KEY_AGAIN_MS) return;
-      console.log(`[claim-key] ${key.slice(0, 16)}: asked for and not held - made again`);
-      makeClaimKey(rid);
+      // kanban #4473: logged only for a run started; an ask that starts none (a table not wanted here, an epoch FAILED here, the key
+      // held) waits CLAIM_KEY_AGAIN_MS like a give-up - it was ~1 line a second with no run, and stallTable on every ask of a FAILED epoch
+      if (makeClaimKey(rid)) { console.log(`[claim-key] ${key.slice(0, 16)}: asked for and not held - made again`); return; }
+      claimKeyGaveUp.set(key, Date.now());
+      if (claimKeyGaveUp.size > 4096) claimKeyGaveUp.delete(claimKeyGaveUp.keys().next().value);
     } catch { /* the next ask */ }
   }
   /**
@@ -4978,27 +4981,27 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return attemptTimingOf({ seatingCloseMs: sc, entryCloseMs: Number(contract.entryCloseMs), begunAtMs });
   }
   function makeClaimKey(rid) {
-    if (claimKeyFor || !dkg.canDeal) return;
+    if (claimKeyFor || !dkg.canDeal) return false;
     const row = round.get(rid);
-    if (!row) return;
+    if (!row) return false;
     const contract = decodeRoundContract(new Uint8Array(row.contract));
     const table = tableAnchorOf(contract);
-    if (table && !wantedTables.has(toHex(table.anchorId))) return;
+    if (table && !wantedTables.has(toHex(table.anchorId))) return false;
     const signerNodes = contract.nodes;
     // ONE RUN PER COMMITTEE, not per round: the claim key is the committee's (dkg.js epochFor), and an RPS grid's
     // rounds all name one committee - one run per round was 30 (a 450-round grid: 450) loops redoing the same key every
     // second; profiled at grid density, 80 % of a seat's main thread, its seating ticks 35-86 s long
     const where = dkg.epochFor(signerNodes);
-    if (!where.ok) return;
+    if (!where.ok) return false;
     const key = toHex(where.epochId);
-    if (claimKeyRuns.has(key)) return;
+    if (claimKeyRuns.has(key)) return false;
     // A ROUND POSTED AGAIN - a player's session opens it too - to a signer node that
     // already holds its key makes nothing: measured, the key was made twice.
     // kanban #4450: the key of the committee's newest key epoch this node opened or joined
     const ofEpoch = { keyEpoch: where.keyEpoch };
-    if (dkg.signerNodeFor(signerNodes, ofEpoch).ok) return;
+    if (dkg.signerNodeFor(signerNodes, ofEpoch).ok) return false;
     // kanban #4455 (1): an epoch FAILED here makes no attempt any more - a table's seat signs its STALLED word instead
-    if (dkg.qualified && dkg.epochFailed(where.epochId)) { stallTable(rid, contract).catch(() => {}); return; }
+    if (dkg.qualified && dkg.epochFailed(where.epochId)) { stallTable(rid, contract).catch(() => {}); return false; }
     const peersOf = () => {
       const found = new Set();
       for (const role of ['settlement', 'game']) {
@@ -5044,6 +5047,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (t.unref) t.unref();
     };
     attempt();
+    return true;   // kanban #4473: a run started (claimKeyAgain logs only then)
   }
   /**
    * A TABLE KEY NO LONGER ATTESTED BY THRESHOLD IS MADE AGAIN UNDER THE NEXT KEY EPOCH (kanban #4450, spec ruling #4450 comment 13470).
