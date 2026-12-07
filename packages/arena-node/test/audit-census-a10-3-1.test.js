@@ -28,7 +28,8 @@ const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'fedRecords', 'addressBook', 
   'checkGatewayClaim', 'checkLiquidityClaim', 'schnorrVerify', 'chainTxOut', 'provenFreeSats', 'messageCurve', 'liquiditySeatingFrom', 'liquiditySaid',
   'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating', 'seatingEpochAt', 'dialEntryOf',
   'gatewaySeatings', 'seatedGateways', 'readSeatedGateways'];   // 2.0's gatherLiquidity (as liquidity-seating-once)
-const makeGather = new Function(...NAMES, `${body}\nreturn gatherLiquidity;`);
+const makeGather = new Function(...NAMES, `const seatingKeepFrom = (epoch) => epoch - 6;   // kanban #4386: #4459 keeps older epochs only for an open send (none here)
+${body}\nreturn gatherLiquidity;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const b64 = (b) => Buffer.from(b).toString('base64');
