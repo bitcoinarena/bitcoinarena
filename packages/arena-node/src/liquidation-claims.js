@@ -22,6 +22,7 @@
 // `escrowMsatOf(federationHex)` what the escrow holds. Nothing here pays: `plan` is the table payOutLiquidation pays, pass by pass.
 import { settleClaims } from '../../arena-protocol/src/federation-slash.js';
 import { keyedPay, payoutOf, PAYOUT, runPayouts } from './keyed-payout.js';
+import { proRataClaims } from './theft-cap.js';
 
 // A HALT THE ARBITER CANNOT STAND ON (kanban #2617): liquidationOf answers { ok: false, why } - no verified HALTED record a strict majority of
 // its seats list - and nothing is taken or settled, with the reason
@@ -155,7 +156,26 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
     const liq = await liquidationOf(fid);
     if (!liq) return { ok: false, status: 404, why: 'that federation is not being liquidated' };
     if (liq.ok === false) return refusedLiq(liq);
-    const mine = [...(claims.get(fid) || new Map()).values()].filter(ofHalt(liq));
+    let mine = [...(claims.get(fid) || new Map()).values()].filter(ofHalt(liq));
+    // A THEFT'S CAPPED, PRO-RATA PAYOUT (RULED 2026-12-07, kanban #4482 part 2): claims are collected for the whole window and nothing is paid before it
+    // closes (the ledger names none); then payable = min(the cap - the robbed federation's outstanding e-cash at the mark session - and the guardian-bond
+    // escrows available), every claim in full at or below it, pro rata above it. No cap read yet: nothing paid
+    const tip0 = await height();
+    let theftPay = null;
+    if (liq.haltBy === 'theft') {
+      const closed = !liq.windowOpen && Number.isInteger(liq.claimWindowCloses) && tip0 > liq.claimWindowCloses;
+      const capOk = liq.theftCapMsat !== null && liq.theftCapMsat !== undefined && /^[0-9]+$/.test(String(liq.theftCapMsat));
+      const availOk = liq.escrowsAvailableMsat !== null && liq.escrowsAvailableMsat !== undefined && /^[0-9]+$/.test(String(liq.escrowsAvailableMsat));
+      if (!closed || !capOk || !availOk) {
+        theftPay = { held: true, why: !closed ? 'claims are collected until the window closes: nothing is paid before' : !capOk ? 'the cap is not read yet' : 'the escrows available are not read yet', taken: mine.length };
+        mine = [];
+      } else {
+        const cap = BigInt(liq.theftCapMsat), avail = BigInt(liq.escrowsAvailableMsat), payable = cap < avail ? cap : avail;
+        const r = proRataClaims(mine, payable);
+        theftPay = { held: false, capMsat: String(cap), escrowsAvailableMsat: String(avail), payableMsat: String(payable), claimsMsat: String(r.sumMsat), paidMsat: String(r.paidMsat), proRata: r.proRata };
+        mine = r.claims.map((c) => ({ ...c, amountMsat: BigInt(c.amountMsat) }));
+      }
+    }
     // what the escrow holds: on chain until it is pegged in, then what the safe federation credited for it (payOutLiquidation)
     const escrowMsat = given !== null ? BigInt(given) : BigInt(await escrowMsatOf(fid));
     // A THEFT'S WINDOW (kanban #4482): while it is open the table is settled at its opening (no remainder split); once the robbed federation stopped,
@@ -165,16 +185,17 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
       atHeight: liq.windowOpen ? Math.min(tip, liq.liquidatesAt) : tip, clocks, noteSigned: () => true });
     if (!got.ok) return { ok: false, status: 409, why: got.why };
     const payTo = new Map(mine.map((c) => [c.nonce, c.payoutPk]));
+    const ledger = theftPay ? mine.map((c) => ({ nonce: c.nonce, amountMsat: String(c.amountMsat), height: c.height, payoutPk: c.payoutPk })) : claimed(fid);
     const byKey = new Map();
     for (const p of got.paid) byKey.set(payTo.get(p.nonce), (byKey.get(payTo.get(p.nonce)) || 0n) + p.msat);
     return { ok: true, federation: fid, escrowMsat: String(escrowMsat), notes: mine.length, proRata: got.proRata, rate: got.rate, short: got.short,
       // THE ONE LEDGER (kanban #1093 part 2, ruling #1111): every claim accepted, at face, so a census-key liquidation escrow pays what this escrow's paidNotes leave
-      accepted: claimed(fid),
+      accepted: ledger, ...(theftPay ? { theftPay } : {}),
       claimWindowOpens: liq.liquidatesAt,
       paidNotes: got.paid.map((p) => ({ nonce: p.nonce, msat: String(p.msat), late: p.late, payoutPk: payTo.get(p.nonce) })),
       claimWindowCloses: liq.claimWindowCloses, lateClaimsUntil: liq.lateClaimsUntil,
       spentSetPublished: got.spentSetPublished, payouts: [...byKey.entries()].map(([payoutPk, msat]) => ({ payoutPk, msat: String(msat) })),
-      refused: got.refused, remainderMsat: String(got.remainderMsat), split: got.split ? { reserves: String(got.split.reserves) } : null,
+      refused: got.refused, remainderMsat: String(got.remainderMsat), split: got.split && !(theftPay && theftPay.held) ? { reserves: String(got.split.reserves) } : null,   // kanban #4482: no remainder while a theft's claims are held
       remainderSplitsAt: got.remainderSplitsAt };
   }
   // THE CLAIMS TAKEN for one federation, as kept (kanban #723: the liquidation's event names every note accepted)

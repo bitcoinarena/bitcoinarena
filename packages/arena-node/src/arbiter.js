@@ -708,7 +708,7 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
     const m = marks.get(key);
     let v; try { v = await verifyTheft(fid, { kind: m.kind, txid: m.txid ? String(m.txid).toLowerCase() : null, session: Number.isInteger(m.session) ? m.session : null }); } catch (e) { v = { ok: false, why: e.message }; }
     if (!v || !v.ok || !Number.isInteger(v.markHeight)) return { ok: false, why: `the theft mark ${count} of ${n} seats list does not stand on this arbiter's own check: ${(v && v.why) || 'not verified'}` };
-    return { ok: true, haltHeight: v.markHeight, record: v.record || null, theft: { kind: m.kind, txid: m.txid || null, session: m.session ?? null, proof: v.proof || null }, count };
+    return { ok: true, haltHeight: v.markHeight, record: v.record || null, theft: { kind: m.kind, txid: m.txid || null, session: m.session ?? null, proof: v.proof || null }, capMsat: v.capMsat ?? null, count };
   };
   const byRecord = await fromRecord(), byProof = await fromProof(), byTheft = await fromTheft();
   if (!byRecord.ok && !byProof.ok && !byTheft.ok) return { ok: false, why: `${byRecord.why}; ${byProof.why}; ${byTheft.why}` };
@@ -750,7 +750,7 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
     liquidatesAt: when.claimWindowOpens, claimWindowCloses: when.claimWindowCloses, lateClaimsUntil: when.lateClaimsUntil, remainderSplitsAt: when.remainderSplitsAt,
     spentNonces: ss.spentNonces, spentSetSession: ss.session ?? null, ...(ss.spentNonces === null ? { spentSetWhy: ss.why } : {}),
     issuedHashes: issuedKey && issuedCount >= need ? JSON.parse(issuedKey) : null, haltProof: proofKey && proofCount >= need ? JSON.parse(proofKey) : null,
-    haltBy: pick === byTheft ? 'theft' : pick === byProof ? 'proof' : 'record', ...(pick === byTheft ? { theft: byTheft.theft, windowOpen, closeFrom } : {}) };
+    haltBy: pick === byTheft ? 'theft' : pick === byProof ? 'proof' : 'record', ...(pick === byTheft ? { theft: byTheft.theft, windowOpen, closeFrom, theftCapMsat: byTheft.capMsat ?? null /* kanban #4482 part 2 */ } : {}) };
 }
 
 /**
