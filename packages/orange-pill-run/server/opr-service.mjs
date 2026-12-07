@@ -1098,7 +1098,7 @@ export function createOpr(o = {}) {
     return { ok: true, pubkey: e.pubkey };
   }
   const adminSha = String(cfg.adminSha || '').trim().toLowerCase();
-  const fails = new Map();
+  const fails = new Map(), good = new Set(), ADMIN_FAILS_MOST = 5000;   // kanban #4380: the counts' bound; the /64s that showed the right code
   const isAdminCode = (code) => /^[0-9a-f]{64}$/.test(adminSha) && !!code && timingSafeEqual(Buffer.from(sha(code)), Buffer.from(adminSha));
   // THE ADMIN DOOR (kanban #3284, the faucet's #3263 ported): a caller is the Worker-named address (x-arena-ip under the Worker's key) or, on this
   // host, the socket's - each by ipKey (an IPv6 /64 is one caller); the all-callers count locks only callers that sent a wrong code themselves, so
@@ -1110,11 +1110,19 @@ export function createOpr(o = {}) {
     const who = `admin:${ipKey(ip) || 'unnamed'}`, t = now();
     for (const [k, v] of fails) if (t - v.since > ADMIN_TRY_WINDOW_MS) fails.delete(k);
     const mine = fails.get(who), all = fails.get('admin:*');
-    if ((mine && mine.n >= ADMIN_TRIES_PER_CALLER) || (all && all.n >= ADMIN_TRIES_ALL && mine && mine.n > 0)) return [429, 'too many wrong admin codes - try again later'];
+    // THE NETWORK COUNTS TOO (kanban #4380, the faucet's #3823 ported; audit opr-a10-2-1): every fresh /64 of one /48 was a caller with no
+    // wrong code, so past the all-callers limit a stranger kept one checked guess per /64 without end. The caller's networks (IPv6 /48 and /32,
+    // IPv4 /24, ipNetsOf) count wrong codes; a caller whose network guessed wrong is locked too unless that /64 showed the right code before
+    // (good); the counts are bounded (ADMIN_FAILS_MOST, oldest first, never the all-callers count)
+    const nets = ipNetsOf(who.slice(6)).map((n) => `admin:net:${n}`);
+    const netGuessed = nets.some((k) => (fails.get(k) || { n: 0 }).n > 0) && !good.has(who);
+    if ((mine && mine.n >= ADMIN_TRIES_PER_CALLER) || (all && all.n >= ADMIN_TRIES_ALL && ((mine && mine.n > 0) || netGuessed))) return [429, 'too many wrong admin codes - try again later'];
     if (!isAdminCode(String(req.headers['x-arena-admin'] || '').trim())) {
-      for (const k of [who, 'admin:*']) { const v = fails.get(k) || { n: 0, since: t }; v.n++; fails.set(k, v); }
+      for (const k of [who, 'admin:*', ...nets]) { const v = fails.get(k) || { n: 0, since: t }; v.n++; fails.set(k, v); }
+      for (const k of fails.keys()) { if (fails.size <= ADMIN_FAILS_MOST) break; if (k !== 'admin:*') fails.delete(k); }
       return [403, 'not the admin code'];
     }
+    good.delete(who); good.add(who); if (good.size > 1000) good.delete(good.values().next().value);
     return null;
   }
   const fromWorker = (req) => { const k = String(req.headers['x-arena-worker'] || ''); return !!cfg.workerKey && k.length === cfg.workerKey.length && timingSafeEqual(Buffer.from(k), Buffer.from(cfg.workerKey)); };
