@@ -158,8 +158,11 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
     const mine = [...(claims.get(fid) || new Map()).values()].filter(ofHalt(liq));
     // what the escrow holds: on chain until it is pegged in, then what the safe federation credited for it (payOutLiquidation)
     const escrowMsat = given !== null ? BigInt(given) : BigInt(await escrowMsatOf(fid));
-    const got = settleClaims({ escrowMsat, claims: mine, spentNonces: liq.spentNonces || null, haltHeight: liq.haltHeight, atHeight: await height(),
-      clocks, noteSigned: () => true });
+    // A THEFT'S WINDOW (kanban #4482): while it is open the table is settled at its opening (no remainder split); once the robbed federation stopped,
+    // on the schedule from the later of the mark and the stop (liquidationFromSeats closeFrom)
+    const tip = await height();
+    const got = settleClaims({ escrowMsat, claims: mine, spentNonces: liq.spentNonces || null, haltHeight: Number.isInteger(liq.closeFrom) ? liq.closeFrom : liq.haltHeight,
+      atHeight: liq.windowOpen ? Math.min(tip, liq.liquidatesAt) : tip, clocks, noteSigned: () => true });
     if (!got.ok) return { ok: false, status: 409, why: got.why };
     const payTo = new Map(mine.map((c) => [c.nonce, c.payoutPk]));
     const byKey = new Map();

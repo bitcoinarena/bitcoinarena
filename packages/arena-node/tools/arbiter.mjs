@@ -668,7 +668,14 @@ if (liqClients.size) {
       }));
   } : null;
   claims = createLiquidationClaims({
-    take: reissueInto,
+    // A ROBBED FEDERATION STOPS REISSUING (kanban #4482): the first height the door's reissue went unanswered, kept; a later reissue that lands clears it
+    take: async (fid, ecash) => {
+      let t; try { t = await reissueInto(fid, ecash); } catch (e) { t = { ok: false, offline: true, why: e.message }; }
+      state.reissueStopped = state.reissueStopped || {};
+      if (t && t.ok) { if (state.reissueStopped[fid] !== undefined) { delete state.reissueStopped[fid]; keep(); } }
+      else if (t && t.offline && state.reissueStopped[fid] === undefined) { try { state.reissueStopped[fid] = Number(await rpc('getblockcount')); keep(); } catch { /* next claim */ } }
+      return t;
+    },
     validate: fedimintNoteValidator({ cli: env.ARENA_FEDIMINT_CLI || 'fedimint-cli', dataDirFor: (fid) => liqClients.get(fid) || null, home: env.ARENA_FEDIMINT_HOME || env.HOME }),
     // EVERY SEAT, EVERY COPY CHECKED (kanban #1236, audit 2 RES-4): the first copy any seat listed was taken unchecked
     // NOTHING OF IT FROM THE FIRST SEAT (kanban #2617, feedback #046): the listing was listings[0] whole - its halt height, clocks and halt record
@@ -680,7 +687,7 @@ if (liqClients.size) {
       }))).filter(Boolean);
       if (!listings.length) return null;
       state.liquidationHalts = state.liquidationHalts || {};
-      const got = await liquidationFromSeats(fid, listings, { seatCount: seats.length, clocks: liqClocks, verifyHalt: (bytes) => verifyHalt(fid, bytes), verifyHaltProof: (rows) => verifyHaltProof(fid, rows), verifyTheft,
+      const got = await liquidationFromSeats(fid, listings, { seatCount: seats.length, clocks: liqClocks, verifyHalt: (bytes) => verifyHalt(fid, bytes), verifyHaltProof: (rows) => verifyHaltProof(fid, rows), verifyTheft, reissueStoppedAt: (state.reissueStopped || {})[fid] ?? null,
         frozen: state.liquidationHalts[fid] || null });
       if (!got.ok) { say({ liquidation: fid.slice(0, 16), refused: got.why }); return got; }
       if (!state.liquidationHalts[fid]) { state.liquidationHalts[fid] = { height: got.haltHeight, record: got.haltRecord, atMs: Date.now() }; keep(); }
