@@ -38,10 +38,11 @@ const outside = (game, sub = '') => {
     .map((s) => `${f.slice(base.length + 1)}: ${s}`));
 };
 
-test('hello-world imports only itself and arena-sdk, and its game id is what the network knows', async () => {
-  assert.deepEqual(outside('hello-world'), []);
-  const { GAME } = await import('../../hello-world/plugin/hello-world.js');
-  assert.equal(Buffer.from(GAME.gameId).toString('hex'), '32ee1aa45e485eb2bc6b35d118a79f9724ab8019a0ceeb71eda45a84200c130f');
+// kanban #4026 (ruling 13781): the sample is the in-repo fixture, read in every checkout - never a placed app
+test('hello-world (the in-repo fixture) imports only itself and arena-sdk, and its game id is the fixture\'s', async () => {
+  assert.deepEqual(outside('arena-node/test/fixtures/hello-world'), []);
+  const { GAME } = await import('../../arena-node/test/fixtures/hello-world/hello-world.js');
+  assert.equal(Buffer.from(GAME.gameId).toString('hex'), '2b0a12bfaa8d6e08805f34bcad661a951fef59d7f5ca86384b6b0f962cb89cc6');
 });
 
 test('rock-paper-scissors imports only itself and arena-sdk (plugin, tools, tests, its view); its four ids are the network\'s and its cores the hashed bytes', async () => {
