@@ -145,6 +145,8 @@ export async function startNode({ db, path }, options = {}, chain = {}) {
           plan = guardiansToStart(path, chain.env || process.env);
           if (plan.own !== 'setup') return { ok: true, kept, setup: false, why: 'the guardian was set aside; this node waits in no setup (ARENA_FOUNDING is not 1)' };
           if (closed) return { ok: false, kept, why: 'the node is closed' };
+          // kanban #4098: the owner's kept Stop (#3814) holds here too - the old guardian is set aside, no setup guardian is started over it
+          if (settings.stoppedByOwner('guardian')) return { ok: true, kept, setup: false, why: 'the guardian was set aside; its owner stopped it, so no setup guardian is started (the owner\'s Start does)' };
           guardian = await start('guardian');
           return guardian.running ? { ok: true, kept, setup: true } : { ok: false, kept, why: guardian.why || 'the guardian in setup did not start' };
         }),
@@ -164,6 +166,9 @@ export async function startNode({ db, path }, options = {}, chain = {}) {
           const now = guardiansToStart(path, chain.env || process.env);
           if (now.own === 'keyed' || holdsCeremonyFiles(dir)) return { ok: false, why: 'this guardian holds a federation\'s key files: its setup is never started again' };
           if (plan.own !== 'setup' || now.own !== 'setup') return { ok: false, why: 'only a guardian waiting in setup starts its setup again' };
+          // kanban #4098 (state audit): the owner's kept Stop (#3814) holds against a founding too - a guardian its owner stopped is not
+          // started in a fresh setup (the node then takes no part in the founding), nothing is moved; only the owner's Start clears it
+          if (settings.stoppedByOwner('guardian')) return { ok: false, stoppedByOwner: true, why: 'its owner stopped this guardian: no fresh setup is started until the owner starts it again' };
           // also a guardian that already exited (kanban #495, 2026-10-22: after a key generation's checksum failure the guardians stopped)
           if (guardian.running) await (guardian.halt || guardian.stop)();
           guardian = none;   // a kept guardian really stops here (its stop leaves it running)
