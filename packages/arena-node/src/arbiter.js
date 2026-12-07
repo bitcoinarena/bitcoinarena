@@ -654,7 +654,10 @@ export function haltProofFromSeats({ said, record, censusSeats, abandonBlocks, v
  *   THE REST       the spent set checked against the verified record (spentSetFromSeats); the issued set only as a strict majority lists it.
  * Answers { ok: true, haltHeight, record (the verified record), haltRecord (hex), ... } or { ok: false, why } - the arbiter then settles nothing.
  */
-export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks, verifyHalt, verifyHaltProof = null, verifyTheft = null, verify = verifySchnorr, frozen = null }) {
+/** A claims window with no end yet (kanban #4482): far past any chain height, a safe integer. */
+export const OPEN_WINDOW = Number.MAX_SAFE_INTEGER;
+
+export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks, verifyHalt, verifyHaltProof = null, verifyTheft = null, reissueStoppedAt = null, verify = verifySchnorr, frozen = null }) {
   const fid = String(fidHex).toLowerCase();
   const rows = (listings || []).filter((l) => l && String(l.federation || '').toLowerCase() === fid);
   if (!rows.length) return { ok: false, why: 'no seat lists that federation as liquidating' };
@@ -716,8 +719,24 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
   const haltHeight = pick.haltHeight;
   if (frozen && Number.isInteger(frozen.height) && frozen.height !== haltHeight)
     return { ok: false, why: `the seats now list a halt at ${haltHeight}; this arbiter counts from ${frozen.height} since its first pass` };
-  const when = liquidationSchedule({ haltHeight, clocks });
-  if (!when.ok) return { ok: false, why: when.why };
+  const when0 = liquidationSchedule({ haltHeight, clocks });
+  if (!when0.ok) return { ok: false, why: when0.why };
+  // A ROBBED FEDERATION THAT STILL RUNS (RULED #4479 Q3, kanban #4482): its claims window is open from the mark while it reissues, and for the
+  // normal window after it stops reissuing (`reissueStoppedAt`, the claims door's first refused reissue) or halts (a record or halt proof standing
+  // beside the mark) - whichever ends later. Open, nothing closes and no remainder goes to the reserves: late claims stay open while it runs
+  let when = when0, closeFrom = haltHeight, windowOpen = false;
+  if (pick === byTheft) {
+    const stops = [byRecord, byProof].filter((x) => x.ok).map((x) => x.haltHeight).concat(Number.isInteger(reissueStoppedAt) ? [reissueStoppedAt] : []);
+    if (!stops.length) {
+      windowOpen = true;
+      when = { ...when0, claimWindowCloses: OPEN_WINDOW, lateClaimsUntil: OPEN_WINDOW, remainderSplitsAt: OPEN_WINDOW };
+    } else {
+      closeFrom = Math.max(haltHeight, Math.min(...stops));
+      const after = liquidationSchedule({ haltHeight: closeFrom, clocks });
+      if (after.ok) when = { ...when0, claimWindowCloses: Math.max(when0.claimWindowCloses, after.claimWindowCloses), lateClaimsUntil: Math.max(when0.lateClaimsUntil, after.lateClaimsUntil),
+        remainderSplitsAt: Math.max(when0.remainderSplitsAt, after.remainderSplitsAt) };
+    }
+  }
   const ss = spentSetFromSeats(rows, { verify, record: v.record });
   // the issued set (pending outputs): only as a strict majority of the seats list it, element for element
   const issuedVotes = new Map();
@@ -731,7 +750,7 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
     liquidatesAt: when.claimWindowOpens, claimWindowCloses: when.claimWindowCloses, lateClaimsUntil: when.lateClaimsUntil, remainderSplitsAt: when.remainderSplitsAt,
     spentNonces: ss.spentNonces, spentSetSession: ss.session ?? null, ...(ss.spentNonces === null ? { spentSetWhy: ss.why } : {}),
     issuedHashes: issuedKey && issuedCount >= need ? JSON.parse(issuedKey) : null, haltProof: proofKey && proofCount >= need ? JSON.parse(proofKey) : null,
-    haltBy: pick === byTheft ? 'theft' : pick === byProof ? 'proof' : 'record', ...(pick === byTheft ? { theft: byTheft.theft } : {}) };
+    haltBy: pick === byTheft ? 'theft' : pick === byProof ? 'proof' : 'record', ...(pick === byTheft ? { theft: byTheft.theft, windowOpen, closeFrom } : {}) };
 }
 
 /**

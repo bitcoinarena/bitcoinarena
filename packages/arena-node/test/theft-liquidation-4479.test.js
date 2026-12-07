@@ -40,3 +40,33 @@ test('#4479 not settled: a mark the arbiter cannot re-check, a minority of the s
   const raised = await settle(rows.map(() => listing({ alarm: { ...mark, state: 'RAISED' } })), async () => ({ ok: true, markHeight: 352 }));
   assert.equal(raised.ok, false, 'a mark no seat has confirmed is not a trigger');
 });
+
+// KANBAN #4482 part 1 (RULED #4479 Q3): the claims window of a federation robbed while it still runs is open from the mark while it reissues, and for the
+// normal window after it stops reissuing (or halts) - whichever ends later; the remainder never goes to the reserves while a player may still claim.
+import { liquidationSchedule } from '../../arena-protocol/src/federation-slash.js';
+import { createLiquidationClaims } from '../src/liquidation-claims.js';
+const theftLiq = (opts = {}) => liquidationFromSeats(FID, Array.from({ length: 7 }, () => listing()), { seatCount: 7, clocks: REGTEST_CLOCKS, verifyHalt: async () => ({ ok: false, why: 'none' }),
+  verifyTheft: async () => ({ ok: true, markHeight: 352 }), ...opts });
+test('#4482 a robbed federation that still reissues: the window stays open from the mark; once it stops, the normal window from then, whichever ends later', async () => {
+  const mark = liquidationSchedule({ haltHeight: 352, clocks: REGTEST_CLOCKS });
+  const open = await theftLiq();
+  assert.equal(open.ok, true, open.why);
+  assert.equal(open.liquidatesAt, mark.claimWindowOpens, 'claims open from the mark');
+  assert.equal(open.windowOpen, true);
+  assert.ok(open.claimWindowCloses > 1e12 && open.lateClaimsUntil > 1e12 && open.remainderSplitsAt > 1e12, `open while it reissues: ${open.claimWindowCloses}`);
+  const stopped = await theftLiq({ reissueStoppedAt: 900 });
+  assert.equal(stopped.windowOpen, false);
+  assert.deepEqual([stopped.liquidatesAt, stopped.claimWindowCloses, stopped.remainderSplitsAt], [mark.claimWindowOpens, liquidationSchedule({ haltHeight: 900, clocks: REGTEST_CLOCKS }).claimWindowCloses, liquidationSchedule({ haltHeight: 900, clocks: REGTEST_CLOCKS }).remainderSplitsAt], 'the normal window after it stopped');
+  const early = await theftLiq({ reissueStoppedAt: 300 });
+  assert.equal(early.claimWindowCloses, mark.claimWindowCloses, 'it stopped reissuing before the mark: the window from the mark ends later');
+});
+test('#4482 the plan splits no remainder to the reserves while the window is open, and does once the normal window after the stop has passed', async () => {
+  let liq = await theftLiq(), tip = 5000;
+  const c = createLiquidationClaims({ validate: async () => ({ ok: false }), liquidationOf: async () => liq, height: async () => tip, escrowMsatOf: async () => 5_000_000n, clocks: REGTEST_CLOCKS });
+  const p1 = await c.plan(FID);
+  assert.equal(p1.ok, true, p1.why);
+  assert.equal(p1.split, null, 'far past the mark\'s own window, but the federation still reissues: nothing to the reserves');
+  liq = await theftLiq({ reissueStoppedAt: 900 });
+  const p2 = await c.plan(FID);
+  assert.ok(p2.split, `after the window from the stop: ${JSON.stringify(p2).slice(0, 200)}`);
+});
