@@ -77,7 +77,11 @@ const objOr = (x) => (isObj(x) ? x : null);
 // kanban #4218: only a number or a text is read as one - Number() of { toString: 1, valueOf: 1 } throws
 const numOr = (x) => ((typeof x === 'number' || (typeof x === 'string' && x !== '')) && Number.isFinite(Number(x)) ? Number(x) : null);
 const textOr = (x) => (typeof x === 'string' ? x : typeof x === 'number' && Number.isFinite(x) ? String(x) : null);
-const keyOrObj = (x) => (typeof x === 'string' || isObj(x));
+// kanban #4366 (gap in #3752): a founding list entry is a key text or { node: <text>, position }, rebuilt from those two fields only - an entry
+// that kept its own fields (a toString that is not a function, an object for node or position) threw in paintFounding's String() and stopped
+// the whole read and the explorer's /api/health copy
+const seatEntry = (x) => (typeof x === 'string' ? x : isObj(x) && typeof x.node === 'string' ? { node: x.node, position: numOr(x.position) } : null);
+const seatList = (x) => (Array.isArray(x) ? x.map(seatEntry).filter((e) => e !== null) : []);
 const NODE_DOORS = {
   // protocols: the numbers it lists, none (undefined: the views read it as protocol 0) when it lists none
   '/owner/version': (b) => { const m = objOr(b.machine), ps = Array.isArray(b.protocols) ? b.protocols.map(Number).filter(Number.isFinite) : [];
@@ -93,11 +97,11 @@ const NODE_DOORS = {
   '/liquidity-claim': (b) => ({ ...b, lightningPubkey: textOr(b.lightningPubkey), freeSats: numOr(b.freeSats), atMs: numOr(b.atMs), channels: objs(b.channels), funds: Array.isArray(b.funds) ? b.funds : [] }),
   '/gateway-claim': (b) => ({ ...b, lightningPubkey: textOr(b.lightningPubkey) }),
   '/founding': (b) => { const ready = objOr(b.ready), cohort = ready && objOr(ready.cohort), trigger = objOr(b.trigger);
-    return { ...b, id: textOr(b.id), codes: objs(b.codes), seated: Array.isArray(b.seated) ? b.seated.filter(keyOrObj) : [], alternates: Array.isArray(b.alternates) ? b.alternates.filter(keyOrObj) : [],
+    return { ...b, id: textOr(b.id), codes: objs(b.codes).filter((c) => typeof c.node === 'string'), seated: seatList(b.seated), alternates: seatList(b.alternates),
       windowEnd: numOr(b.windowEnd), trigger: trigger ? { ...trigger, height: numOr(trigger.height) } : null,
       ready: ready ? { ...ready, cohort: cohort ? { ...cohort, height: numOr(cohort.height) || 0 } : null } : null }; },
   '/founding?members=1': (b) => { const m = objOr(b.members);
-    return { ...b, members: m ? { ...m, nodes: objs(m.nodes), needed: numOr(m.needed), height: numOr(m.height) } : null }; },
+    return { ...b, members: m ? { ...m, nodes: objs(m.nodes).filter((x) => typeof x.node === 'string').map((x) => ({ ...x, endpoint: textOr(x.endpoint), state: textOr(x.state) })), needed: numOr(m.needed), height: numOr(m.height) } : null }; },
   '/uptime': (b) => ({ ...b, sinceMs: numOr(b.sinceMs), windows: Array.isArray(b.windows) ? objs(b.windows).map((w) => ({ ...w, key: textOr(w.key), share: numOr(w.share) })) : null }),
   '/liquidity-seating': (b) => ({ ...b, providers: objs(b.providers).filter((p) => typeof p.node === 'string') }),
   // A SEAT'S ROUNDS (kanban #4218, gap in #3323/#3752): the lobby window and the committees are read with String() / Number() on each row's fields,
