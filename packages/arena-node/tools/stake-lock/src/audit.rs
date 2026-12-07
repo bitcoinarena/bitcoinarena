@@ -700,6 +700,14 @@ fn agreed_block_count(votes: &BTreeMap<PeerId, u32>, peers: usize) -> u32 {
 /// NOTE what federationMatches binds: Fedimint's federation id is the hash of the config's API endpoints
 /// (GlobalClientConfig::calculate_federation_id), not of its broadcast keys - so a config that names the same endpoints with
 /// other keys has the same id. The line also gives broadcastKeysHash and configHash for a caller that holds either.
+/// The script of a walletv2 deposit a WalletInputV0 with `tweak` takes (kanban #4480): the federation's descriptor over its bitcoin keys,
+/// tweaked by the tweak's consensus hash, as fedimint-walletv2-server keeps it (FederationWallet.tweak = input.tweak.consensus_hash()).
+pub(crate) fn walletv2_deposit_script(pks: &BTreeMap<PeerId, PublicKey>, tweak: &PublicKey) -> bitcoin::ScriptBuf {
+    use fedimint_core::encoding::Encodable as _;
+    let h: bitcoin::hashes::sha256::Hash = tweak.consensus_hash();
+    fedimint_walletv2_client::common::descriptor(pks, &h).script_pubkey()
+}
+
 pub fn theft_verify() -> anyhow::Result<()> {
     use fedimint_core::config::ClientConfig;
     use fedimint_core::encoding::Encodable as _;
@@ -726,6 +734,23 @@ pub fn theft_verify() -> anyhow::Result<()> {
     let reserve = s("reserve").map(|r| bitcoin::OutPoint::from_str(&r)).transpose()?;
     let wallet = kinds.iter().find(|(_, k)| k.as_str() == "wallet").map(|(id, _)| *id);
     let walletv2 = kinds.iter().find(|(_, k)| k.as_str() == "walletv2").map(|(id, _)| *id);
+    // A WALLETV2 FIRST DEPOSIT (kanban #4480): the federation's first deposit IS its reserve, taken by a WalletInputV0 that names an output index and
+    // a tweak, never the outpoint - so no session was found to create it and no proof was built. With the reserve's own transaction (`reserveTx`,
+    // its txid must be the reserve's, which commits to the output's script), the taking session is the one whose WalletInputV0's tweak gives that script
+    let reserve_script: Option<bitcoin::ScriptBuf> = match (s("reserveTx"), reserve) {
+        (Some(h), Some(r)) => {
+            let tx: bitcoin::Transaction = match hex_bytes(&h).ok().and_then(|b| bitcoin::consensus::deserialize(&b).ok()) {
+                Some(t) => t,
+                None => return fail("the reserve's transaction does not decode".into()),
+            };
+            if tx.compute_txid() != r.txid { return fail("the reserve's transaction is not the reserve outpoint's".into()); }
+            match tx.output.get(r.vout as usize) { Some(o) => Some(o.script_pubkey.clone()), None => return fail("the reserve's transaction has no such output".into()) }
+        }
+        _ => None,
+    };
+    let v2_pks = walletv2.and_then(|id| config.modules.get(&id).cloned())
+        .and_then(|m| m.redecode_raw(&decoders).ok())
+        .and_then(|m| m.cast::<fedimint_walletv2_client::common::config::WalletClientConfig>().ok().map(|c| c.bitcoin_pks.clone()));
     let mut state = State { federation: federation.clone(), next: first, ..State::default() };
     let (mut verified, mut unverified, mut bytes) = (0u64, Vec::<u64>::new(), 0u64);
     let mut votes: BTreeMap<PeerId, u32> = BTreeMap::new();
@@ -771,6 +796,10 @@ pub fn theft_verify() -> anyhow::Result<()> {
                             }
                             if let Some(fedimint_wallet_client::WalletInput::V1(v)) = i.as_any().downcast_ref::<fedimint_wallet_client::WalletInput>() {
                                 if v.outpoint == r { created_at = Some(idx); }
+                            }
+                            if let (Some(fedimint_walletv2_client::common::WalletInput::V0(v)), Some(pks), Some(want)) =
+                                (i.as_any().downcast_ref::<fedimint_walletv2_client::common::WalletInput>(), v2_pks.as_ref(), reserve_script.as_ref()) {
+                                if walletv2_deposit_script(pks, &v.tweak) == *want { created_at = Some(idx); }
                             }
                         }
                     }
@@ -830,3 +859,23 @@ pub async fn session_export(a: &Args, client: &ClientHandle) -> anyhow::Result<(
 }
 
 fn need_out(a: &Args) -> anyhow::Result<String> { Ok(crate::need(a, "out")?.to_owned()) }
+
+#[cfg(test)]
+mod tests_4480 {
+    use super::*;
+    use fedimint_core::secp256k1::{SECP256K1, SecretKey};
+    // kanban #4480: a walletv2 first deposit's taking session is found by the deposit script its WalletInputV0's tweak gives
+    #[test]
+    fn a_walletv2_deposit_script_is_the_tweaked_descriptor() {
+        let key = |b: u8| PublicKey::from_secret_key(SECP256K1, &SecretKey::from_slice(&[b; 32]).unwrap());
+        let pks: BTreeMap<PeerId, PublicKey> = (0..4u16).map(|i| (PeerId::from(i), key(i as u8 + 1))).collect();
+        let (t1, t2) = (key(9), key(10));
+        let s1 = walletv2_deposit_script(&pks, &t1);
+        assert!(s1.is_p2wsh(), "a walletv2 deposit is P2WSH");
+        assert_eq!(s1, walletv2_deposit_script(&pks, &t1), "the same tweak, the same script");
+        assert_ne!(s1, walletv2_deposit_script(&pks, &t2), "another deposit's tweak gives another script");
+        use fedimint_core::encoding::Encodable as _;
+        let h: bitcoin::hashes::sha256::Hash = t1.consensus_hash();
+        assert_eq!(s1, fedimint_walletv2_client::common::descriptor(&pks, &h).script_pubkey(), "as the server builds it");
+    }
+}
