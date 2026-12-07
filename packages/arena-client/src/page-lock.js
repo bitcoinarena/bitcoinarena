@@ -3025,12 +3025,12 @@ export async function redeemStake({ round, roundId, invite, seed, curve, LockCli
   // EVERY NAMED LOCK'S FORFEIT FIRST, nothing asked of the lock client when none is given (a loser's page); then only the locks the federation
   // holds are redeemed, each with its forfeit checked again against the id stored at its outpoint (kanban #1238: one seat's invented lock,
   // listed first and forfeited by that seat, stood in for the real one and the real one's refused forfeit threw for ever)
-  const asked = [];
-  for (const l of named) {
-    onStep('asking the seats for the forfeit of the lock');
-    asked.push({ lock: l, forfeit: await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
-      check: forfeitCheck({ curve, fields: l.fields, contractIdOf: contractIdVia(LockClient) }) }) });
-  }
+  // ALL NAMED LOCKS' FORFEITS ASKED AT ONCE (kanban #4369, audit #4138 client a10-1-1, gap in #1531/#3745): one after another, one seat's 8
+  // made-up locks whose GET /forfeit it never answers held the redeem 8 x SEAT_READ_MS (120 s) - past COLLECT_RECORD_MS on every pass. At once,
+  // the asks take one SEAT_READ_MS however many locks a seat names (at most LOCKS_PER_SEAT each, findLock)
+  onStep('asking the seats for the forfeit of the lock');
+  const asked = await Promise.all(named.map(async (l) => ({ lock: l, forfeit: await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
+    check: forfeitCheck({ curve, fields: l.fields, contractIdOf: contractIdVia(LockClient) }) }) })));
   if (!asked.some((a) => a.forfeit.ok)) throw new Error(asked[0].forfeit.why);
   const secret = lockSecretFor(seed, roundId);
   const store = storage ? lockStoreFor(storage, roundId, secret) : unkeptLockStore();
