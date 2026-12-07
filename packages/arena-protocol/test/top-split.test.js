@@ -25,7 +25,7 @@ import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { MANIFEST_V2_HEX } from '../../nextblock/plugin/nextblock-v2.js';
 import { RPS_MANIFEST_HEX } from '../../rock-paper-scissors/plugin/rps-manifest.js';
 import { UPDOWN_TN4_MANIFEST_HEX } from '../../btc-updown/plugin/updown-tn4-manifest.js';
-import { HELLO_WORLD_MANIFEST_HEX } from '../../hello-world/plugin/hello-world-manifest.js';
+import { HELLO_WORLD_MANIFEST_HEX } from '../../arena-node/test/fixtures/hello-world/hello-world-manifest.js';   // kanban #4026: the in-repo fixture
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 
@@ -38,7 +38,7 @@ const LIVE = [
   ['nextblock v2 (requires 2026.0.2)', MANIFEST_V2_HEX, 'c693585b01cef147f311e39c304f7b40f99774afc032f58db35ef8094cfa78dc'],
   ['rock-paper-scissors', RPS_MANIFEST_HEX, '1e9ab4b7d402d51f46def727e6db58da0ad70c4afafc295c82357d612543cd50'],
   ['btc-updown-15m testnet4', UPDOWN_TN4_MANIFEST_HEX, '672415c814e61b47ce038cd7f9a9431be8b41123c59502c371d5cd6a79c7684f'],
-  ['hello-world', HELLO_WORLD_MANIFEST_HEX, '32ee1aa45e485eb2bc6b35d118a79f9724ab8019a0ceeb71eda45a84200c130f'],
+  ['hello-world', HELLO_WORLD_MANIFEST_HEX, '2b0a12bfaa8d6e08805f34bcad661a951fef59d7f5ca86384b6b0f962cb89cc6'],
 ];
 
 test('every live manifest decodes, re-encodes to its exact bytes and keeps its game id; none pays by a top split', () => {
