@@ -43,7 +43,7 @@ const readVarBytes = (r) => r.bytes(r.u32());
  * seats the guardian; `config` the federation's client config, consensus bytes; `firstSession` and `sessions` [consensus bytes of each SignedSessionOutcome, in order]; an unbacked spend also
  * `reserve` { txid (display, 32 bytes), vout } the outpoint a threshold named and `spendTx` the raw spending transaction. Its id is the hash of these bytes, as for every slash proof.
  */
-export function encodeTheftProof({ federationId, nodePubkey, txid, vout, mark, record, config, firstSession, sessions, reserve = null, spendTx = null }) {
+export function encodeTheftProof({ federationId, nodePubkey, txid, vout, mark, record, config, firstSession, sessions, reserve = null, spendTx = null, reserveTx = null }) {
   const kind = THEFT_KINDS[mark && mark.kind];
   if (!kind) throw new Error(`a mark of theft is one of ${Object.keys(THEFT_KINDS).join(', ')}`);
   if (!(record instanceof Uint8Array) || !record.length) throw new Error('a proof of a theft carries the signed record that seats the guardian');
@@ -58,6 +58,7 @@ export function encodeTheftProof({ federationId, nodePubkey, txid, vout, mark, r
     if (!(mark.spendTxid instanceof Uint8Array && mark.spendTxid.length === 32)) throw new Error('an unbacked spend names its transaction (32 bytes)');
     if (!(reserve && reserve.txid instanceof Uint8Array && reserve.txid.length === 32 && Number.isInteger(reserve.vout))) throw new Error('an unbacked spend names the reserve outpoint');
     if (!(spendTx instanceof Uint8Array && spendTx.length)) throw new Error('an unbacked spend carries the spending transaction');
+    if (reserveTx !== null && !(reserveTx instanceof Uint8Array && reserveTx.length)) throw new Error('the reserve\'s transaction, when carried, is bytes');
   }
   const w = new Writer();
   w.u8(TYPE_THEFT_PROOF);
@@ -75,7 +76,10 @@ export function encodeTheftProof({ federationId, nodePubkey, txid, vout, mark, r
   w.u64(BigInt(firstSession));
   w.u32(sessions.length);
   for (const s of sessions) varBytes(w, s);
-  if (mark.kind === 'unbacked-spend') { w.bytes32(reserve.txid); w.u32(reserve.vout); varBytes(w, spendTx); }
+  // THE RESERVE'S OWN TRANSACTION (kanban #4480), optional and last: a walletv2 federation's first deposit IS its reserve, created by no transaction the
+  // federation signed - its WalletInputV0 names an output index and a tweak, not the outpoint. The verifier finds the session that took it by the
+  // output's script (committed by this transaction's txid, which must be the reserve's); a proof without it reads as before
+  if (mark.kind === 'unbacked-spend') { w.bytes32(reserve.txid); w.u32(reserve.vout); varBytes(w, spendTx); if (reserveTx) varBytes(w, reserveTx); }
   return w.finish();
 }
 
@@ -91,7 +95,7 @@ export function decodeTheftProof(bytes) {
   const sessions = [];
   for (let i = 0; i < n; i++) sessions.push(readVarBytes(r));
   const out = { ...p, mark: kind === 'inflation' ? { kind, height, session } : { kind, height, session, spendTxid }, record, config, firstSession, sessions };
-  if (kind === 'unbacked-spend') { out.reserve = { txid: r.bytes32(), vout: r.u32() }; out.spendTx = readVarBytes(r); }
+  if (kind === 'unbacked-spend') { out.reserve = { txid: r.bytes32(), vout: r.u32() }; out.spendTx = readVarBytes(r); if (r.at < r.b.length) out.reserveTx = readVarBytes(r); }
   r.end();
   if (!record.length || !config.length || !n) throw new Error('a proof of a theft carries its record, the config and its sessions');
   if (firstSession + n - 1 !== session) throw new Error('the sessions do not run up to the mark\'s session');
@@ -190,4 +194,4 @@ export function slashedGuardianPays({ federation, halt }) {
 export const THEFT_VERIFY_MODE = 'theft-verify';
 /** The verifier's input for a decoded proof. */
 export const theftVerifyInput = (p) => ({ federationId: toHex(p.federationId), config: toHex(p.config), firstSession: p.firstSession, sessions: p.sessions.map(toHex),
-  ...(p.mark.kind === 'unbacked-spend' ? { spendTxid: toHex(p.mark.spendTxid), reserve: `${toHex(p.reserve.txid)}:${p.reserve.vout}` } : {}) });
+  ...(p.mark.kind === 'unbacked-spend' ? { spendTxid: toHex(p.mark.spendTxid), reserve: `${toHex(p.reserve.txid)}:${p.reserve.vout}`, ...(p.reserveTx ? { reserveTx: toHex(p.reserveTx) } : {}) } : {}) });

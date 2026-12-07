@@ -753,6 +753,8 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
    * carries that record and the whole evidence (`theftEvidenceOf`: the signed sessions, the config, the spend), and is kept under its hash for anyone to fetch, as an abandonment's is; one
    * output is listed under the first proof built for it. No alarm, no read; no evidence, nothing listed. Answers [{ federation, node, proof, kind, markHeight, recordHeight, txid, vout, sats, template }].
    */
+  const theftSaidKeys = new Set();
+  const theftSaid = (key, line) => { if (theftSaidKeys.has(key)) return; theftSaidKeys.add(key); console.log(line); };
   const evidenceHeld = new Map();           // fid -> the evidence read once for its alarm
   const evidenceMark = new Map();           // fid -> the mark that evidence was read for (kanban #1176)
   async function theftSlashes() {
@@ -762,11 +764,12 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     for (const f of [...evidenceHeld.keys()]) { const a = alarmOf(f); if (!a || evidenceMark.get(f) !== `${a.kind}:${a.txid || a.session}`) { evidenceHeld.delete(f); evidenceMark.delete(f); } }
     if (!marked.length) return [];
     const h = await bondsAtBasis();
-    if (h === null) return [];
+    // A CONFIRMED THEFT THAT FILES NOTHING SAYS WHY, once per reason (kanban #4480: the devnet theft's seats were silent)
+    if (h === null) { theftSaid('basis', '[theft] no census bonds read at the basis height yet: no theft slash listed'); return []; }
     const out = [];
     for (const { federation, k, alarm } of marked) {
       const owed = theftTakes(k.record).flatMap((node) => theftOutputs(bondsRead.get(h), node, h).map((o) => ({ node, o })));
-      if (!owed.length) continue;
+      if (!owed.length) { theftSaid(`owed:${federation}:${h}`, `[theft] ${federation.slice(0, 16)}: no template-3 bond output of its ${theftTakes(k.record).length} seated guardian(s) at basis ${h} (${(bondsRead.get(h) || []).length} bonds read)`); continue; }
       if (!evidenceHeld.has(federation)) { let ev = null; try { ev = await theftEvidenceOf(federation, alarm); } catch { ev = null; } if (!ev) continue; evidenceHeld.set(federation, ev); evidenceMark.set(federation, `${alarm.kind}:${alarm.txid || alarm.session}`); }
       const ev = evidenceHeld.get(federation);
       for (const { node, o } of owed) {
