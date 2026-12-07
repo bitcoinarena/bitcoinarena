@@ -542,6 +542,8 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
   <details class="more"><summary>Details</summary>
 
   <p>Every round has a <b>committee</b> of 7 nodes; 5 must sign the same result and payout. Nodes are drawn by bond size, seeded by a Bitcoin block, and the page checks the draw and every signature itself. A round opens only if 5 confirm they are present. See any draw at <code>GET /committee</code>.</p>
+  <p><b>A table's claim key.</b> The seated members of a paying table make one claim key together; a stake is locked to it, and the page locks only when 5 of them attest that key. If a holder of the key is gone for good and the key stays short of 5 attestations for 30 minutes, the seats make it again under the next <b>key epoch</b>. The page locks only to the highest attested epoch; a stake locked to an older epoch settles with that epoch's key, or comes back when its lock expires.</p>
+  <p><b>Early reseat.</b> When no key can form (an epoch fails after 64 attempts or 30 minutes), or a formed key is not attested by 5 seats for 30 minutes, each seated member signs a <b>STALLED</b> word that names the nodes that did not take part. Words from 3 of the 7 reseat the table early: a new draw on the census at a block the words fix, without the nodes they name. No clock of a single node decides it. The words are at <code>GET /claim-key-stalled?table=</code>.</p>
   </details>
 
   <h3 id="bond">Bond and advertisement</h3>
@@ -837,7 +839,7 @@ node packages/arena-node/tools/devnet.mjs play      # one player through a free 
 node packages/arena-node/tools/devnet.mjs replay    # that run replayed here, checked against every node's result
 node packages/arena-node/tools/devnet.mjs liquidity # channels and e-cash at the gateways, a payee: what a paid entry and a payout need
 node packages/arena-node/tools/devnet.mjs down      # stop everything it started</pre>
-  <p><code>down</code> keeps the directory, so the next <code>up</code> is faster. <code>replay [round entry]</code> replays any run; with no arguments, the last <code>play</code>.</p>
+  <p><code>down</code> keeps the directory, so the next <code>up</code> is faster. <code>advert &lt;n|all&gt;</code> posts an update of a node's bond advertisement with the versions and games it runs now, as an operator's node does after an update. <code>replay [round entry]</code> replays any run; with no arguments, the last <code>play</code>.</p>
   <div class="tbl"><table><thead><tr><th>Setting</th><th>What it does</th></tr></thead><tbody>
     <tr><td><code>DEVNET_DIR</code></td><td>Where everything lives (default <code>./devnet-data</code>).</td></tr>
     <tr><td><code>DEVNET_BASE_PORT</code></td><td>All ports derive from it (default 24000); they must stay below 32768.</td></tr>

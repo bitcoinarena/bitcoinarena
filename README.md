@@ -61,7 +61,7 @@ The full guide, the node API and how to build your own game are at **[docs.bitco
 
 ## How it works, in one paragraph
 
-A round is a signed contract. Players enter with a stake locked in a Fedimint federation (its guardians are nodes; testnet4's have 7 each, 5 of 7 to move money) and play against a deterministic game core. A committee of 7 nodes, drawn by a fair lottery from the bonded nodes in the on-chain census, replays every input (or checks the attestors' signed outcome for a market). The result holds when 5 of the 7 sign the same one. The federation then pays the winners from the locked stakes. Every rule is a protocol version: rounds carry the version they run on, and old and new versions run side by side (the newest is 33).
+A round is a signed contract. Players enter with a stake locked in a Fedimint federation (its guardians are nodes; testnet4's have 7 each, 5 of 7 to move money) and play against a deterministic game core. A committee of 7 nodes, drawn by a fair lottery from the bonded nodes in the on-chain census, replays every input (or checks the attestors' signed outcome for a market). The result holds when 5 of the 7 sign the same one. The federation then pays the winners from the locked stakes. Every rule is a protocol version: rounds carry the version they run on, and old and new versions run side by side (the newest is 41; the 2.0 rules start at 40, and a version is written into new rounds only once the nodes listing it hold 80 % of the bonded capital).
 
 ## Repository layout
 
