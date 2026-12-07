@@ -39,6 +39,15 @@ export function relayProofFor({ host, port, keyHex, sign, nowMs = Date.now(), no
   return `${String(keyHex).toLowerCase()}.${nowMs}.${nonce}.${Buffer.from(sig).toString('hex')}`;
 }
 
+// kanban #4370: the checks ws.handleUpgrade makes before it calls back (websocket-server.js), made before a slot is taken
+const handshakeOk = (req) => {
+  const h = req.headers || {};
+  if (req.method !== 'GET') return false;
+  if (String(h.upgrade || '').toLowerCase() !== 'websocket') return false;
+  if (!/^[+/0-9A-Za-z]{22}==$/.test(String(h['sec-websocket-key'] || ''))) return false;
+  const v = Number(h['sec-websocket-version']);
+  return v === 8 || v === 13;
+};
 const refuse = (socket, code, why) => { try { socket.end(`HTTP/1.1 ${code} ${why}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); } catch { /* gone */ } };
 
 /**
@@ -77,6 +86,8 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !fallbackEligible(host)) { counts.refused++; refuse(socket, 400, 'Bad Request'); return; }
     let held = false; try { held = !!(await heldTarget(host, port)); } catch { held = false; }
     if (!held) { counts.refused++; refuse(socket, 404, 'Not Found'); return; }
+    // kanban #4370: a handshake ws would refuse (it answers 400 itself and never calls back) takes no slot and dials nothing
+    if (!handshakeOk(req)) { counts.refused++; refuse(socket, 400, 'Bad Request'); return; }
     const key = await proofOf(req, host, port);
     const proven = key !== null;
     const who = proven ? `key:${key}` : String(askerOf(req) || '?'); const now = nowMs();
@@ -96,11 +107,22 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
     let released = false;
     const release = () => { if (released) return; released = true; all--; if (!proven) unprovenOpen--; carries.delete(carry); const n = (open.get(who) || 1) - 1; if (n > 0) open.set(who, n); else open.delete(who); };
     let up;
+    const dialing = Promise.resolve().then(() => dial({ host, port }));
     try {
-      up = await Promise.race([dial({ host, port }), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), L.dialMs).unref())]);
-    } catch (e) { release(); counts.refused++; refuse(socket, 502, 'Bad Gateway'); return; }
-    if (socket.destroyed) { up.destroy(); release(); return; }
+      up = await Promise.race([dialing, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), L.dialMs).unref())]);
+    } catch (e) {
+      dialing.then((late) => { try { late.on('error', () => {}); late.destroy(); } catch { /* gone */ } }, () => {});   // kanban #4370: a dial landing after the timeout is closed
+      release(); counts.refused++; refuse(socket, 502, 'Bad Gateway'); return;
+    }
+    // kanban #4370: the upstream socket is watched from the dial on, and a client socket that closes before the upgrade completes (ws refused it)
+    // closes the upstream and gives the slot back
+    let upgraded = false;
+    const drop = () => { if (upgraded) return; try { up.destroy(); } catch { /* gone */ } release(); };
+    up.on('error', drop);
+    if (socket.destroyed) { drop(); return; }
+    socket.once('close', drop);
     wss.handleUpgrade(req, socket, head, (ws) => {
+      upgraded = true; socket.off('close', drop); up.off('error', drop);
       counts.carried++;
       const down = createWebSocketStream(ws);
       let inB = 0, outB = 0, idle = null;
