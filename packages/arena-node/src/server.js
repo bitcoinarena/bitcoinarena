@@ -83,6 +83,7 @@ import { signerSetKey } from './named-settlement.js';
 import { capacityView, capacityPlea, bondIncentive, pressureOf, guardianWeights as capacityGuardianWeights, gatewayWeights as capacityGatewayWeights } from '../../arena-protocol/src/capacity.js';
 import { GATEWAY_MINIMUMS, GATEWAY_EPOCH_BLOCKS, pegInPastCap } from '../../arena-protocol/src/gateway-seats.js';
 import { readSeatedGateways } from './seated-gateways.js';   // kanban #4330 step 2
+import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';
 import { addressScript, HRP_OF } from '../../arena-protocol/src/address.js';
 import { nostrBadges, badgesOn, imageBaseOf, badgeImage } from './nostr-badges.js';
 import { BADGES } from '../../arena-protocol/src/badges.js';
@@ -10611,6 +10612,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (fedRecords && typeof chainTip === 'function') {
     // the network whose SEATING_RULES_EPOCH entry this seat applies (regtest, testnet4); a seat on no known chain: none - the rules off
     const seatingNetwork = () => { const nid = chainNetworkId(); return nid ? networkOf(fromHex(nid)) : null; };
+    // SEATINGS ARE KEPT WHILE A SEND NEEDS THEM (kanban #4459, ruling #4471 4): an epoch's seating is pruned at tipEpoch - 6 only when no open send
+    // (an entry or donation share with no PAID attempt) of a round at or above the cut-over (or version 40) reads it - its census epoch onward is kept; at most
+    // about ten years back (the payout's own scan)
+    const seatingKeepFrom = (epoch) => {
+      let from = epoch - 6;
+      try {
+        const open = round.db.prepare("SELECT DISTINCT round_id FROM winnings_sends w WHERE NOT EXISTS (SELECT 1 FROM winnings_sends p WHERE p.entry_id = w.entry_id AND p.state = 'PAID') "
+          + "UNION SELECT DISTINCT round_id FROM donation_sends d WHERE NOT EXISTS (SELECT 1 FROM donation_sends p WHERE p.entry_id = d.entry_id AND p.state = 'PAID')").all();
+        for (const { round_id: rid } of open) {
+          try {
+            const row = round.get(new Uint8Array(rid)); if (!row) continue;
+            const c = decodeRoundContract(new Uint8Array(row.contract)); if (!(priceFrontJudged(c) || Number(c.protocolVersion) >= TWO_ZERO_VERSION)) continue;
+            from = Math.min(from, Math.floor(Number(c.censusHeight) / GATEWAY_EPOCH_BLOCKS) - 1);
+          } catch { /* not a round this seat reads */ }
+        }
+      } catch { /* the tables are new: the 6 epochs */ }
+      return Math.max(from, epoch - 3700);
+    };
     const gatherSeatings = async () => {
       const epoch = seatingEpochAt(await chainTip());
       for (const { watch } of gatewayWatches) {
@@ -10692,8 +10711,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           if (JSON.stringify(st.seating) === JSON.stringify(held)) { const proof = proofOf(signed, held, fid, ep, judgedHex); Object.defineProperty(held, 'proof', { value: proof, enumerable: false, configurable: true }); keepSeating('standing', fid, ep, { ...held, proof }); }
         } else if (st.ok) { const proof = proofOf(signed, st.seating, fid, ep, judgedHex); Object.defineProperty(st.seating, 'proof', { value: proof, enumerable: false, configurable: true }); gatewaySeatings.set(`${fid}:${ep}`, st.seating); keepSeating('standing', fid, ep, { ...st.seating, proof }); console.log(`[gateways] ${fid.slice(0, 12)} epoch ${ep}: seating stands, ${st.seating.seats.length} seat(s), ${st.signers} signer(s)`); }
       }
-      for (const m of [gatewaySeatings, ownSeatings]) for (const k of [...m.keys()]) if (Number(k.split(':')[1]) < epoch - 6) m.delete(k);
-      try { round.db.prepare('DELETE FROM gateway_seatings WHERE epoch < ?').run(epoch - 6); } catch { /* the next pass */ }
+      const keepFrom = seatingKeepFrom(epoch);   // kanban #4459: not below a seating an open send reads
+      for (const m of [gatewaySeatings, ownSeatings]) for (const k of [...m.keys()]) if (Number(k.split(':')[1]) < keepFrom) m.delete(k);
+      try { round.db.prepare('DELETE FROM gateway_seatings WHERE epoch < ?').run(keepFrom); } catch { /* the next pass */ }
     };
     const sf = setTimeout(() => { gatherSeatings().catch(() => {}); }, 90000); if (sf.unref) sf.unref();
     // THE LIQUIDITY SEATINGS (§23A.10): a guardian lists its federation's providers - every census node's liquidity claim, the
@@ -10709,7 +10729,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const rec = fedRecords.recordOf(fid);
         // kanban #4330 step 2: each standing seating's gateways read once (again while a seated node's claim is unread, or the seats changed)
         // every epoch still kept (step 3): a re-send of a payout whose census epoch is days old, or one after a restart, reads its seats too
-        for (let ep = epoch; ep >= epoch - 6; ep--) {
+        const keepFrom = seatingKeepFrom(epoch);   // kanban #4459: and every older epoch an open send still reads
+        for (let ep = epoch; ep >= keepFrom; ep--) {
           const st = gatewaySeatings.get(`${fid}:${ep}`);
           if (!st || !Array.isArray(st.seats)) continue;
           const kept = seatedGateways.get(`${fid}:${ep}`);
@@ -10719,7 +10740,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             seatedGateways.set(`${fid}:${ep}`, { seats: st.seats.join(','), ...got });
           } catch { /* read again next pass */ }
         }
-        for (const k of [...seatedGateways.keys()]) if (Number(k.split(':')[1]) < epoch - 6) seatedGateways.delete(k);
+        for (const k of [...seatedGateways.keys()]) if (Number(k.split(':')[1]) < keepFrom) seatedGateways.delete(k);
         const seatedHex = (fedRecords.seatedGuardians(fid) || []).map((k) => toHex(k));
         if (!rec || !rec.record || !seatedHex.length) { liquiditySaid(fid, epoch, `not gathered: ${!rec || !rec.record ? 'no held record' : 'no seated guardians'}`); continue; }
         if (!seatedHex.includes(me)) liquiditySaid(fid, epoch, `not signed here: this node is not one of the ${seatedHex.length} seated guardians`);

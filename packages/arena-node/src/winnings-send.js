@@ -233,23 +233,48 @@ export class WinningsSend {
   }
 
   /**
-   * THE SEATING ONE PAYOUT GOES BY, AND ITS FAILED SEATS (kanban #4459, ruling #4359 5 "HELD until a new epoch seats one"): the census epoch's
-   * seating while one of its seats has not failed the payout; once every one has (each gateway out of liquidity once, #3226/#4015), or once this
-   * seat no longer holds that epoch (kept 6 epochs back), the newest later epoch's seating this seat holds - never back to a seat that failed the
-   * payout in any epoch (ruling #4359 4; whether a re-seated one may be asked again is spec card #4471). Before, the payout was HELD for good and the
-   * refunded contract sat under the committee key (#2094 regressed by #4330). Only a payout the census seating left HELD changes: wherever that
-   * seating names a gateway, the answer is the one a seat without this fix gives. { seated: undefined } below the cut-over.
+   * THE SEATING ONE PAYOUT GOES BY, AND ITS FAILED SEATS (kanban #4459, ruling #4471 on #4359 4-5): failure is judged PER EPOCH. Attempt 0 reads
+   * the census epoch; attempt k+1 reads the gateway epoch of attempt k's expiration height (floor(h / 144) - 1, the census formula: the height its
+   * contract became refundable, a fact every seat holds in the same row - never a seat's own tip), and never an epoch before the one attempt k
+   * went in. A seat that failed the payout in epoch E is not asked again in E; in a later epoch that seats it again it is eligible like any seated
+   * gateway (being seated again is the "it pays again" #2094 waited for). When every seat of the epoch read has failed it there, or this seat does
+   * not hold that epoch, the next epoch whose seating is held is read. The order among the eligible is payoutGatewayOrder's H(payout id || node),
+   * so every seat (and sendPlanStands) meets on the same gateway. No epoch with an eligible seat held: { seated: [], failed: [] }, the payout HELD.
+   * { seated: undefined } below the cut-over.
    */
   payoutSeating(roundIdBytes, entryHex, listed, upTo = Infinity) {
     const seated = this.seatedFor(roundIdBytes);
     if (seated === undefined) return { seated, failed: [] };
-    const failed = this.failedSeats(roundIdBytes, entryHex, seated, upTo);
-    if (payoutGateway({ payoutId: fromHex(entryHex), seated, listed, failed, feeMax: this.feeMaxFor(roundIdBytes) }) || typeof this.seatedGatewaysOf !== 'function') return { seated, failed };
+    if (typeof this.seatedGatewaysOf !== 'function') return { seated, failed: this.failedSeats(roundIdBytes, entryHex, seated, upTo) };
     const c = this.roundContractOf(roundIdBytes);
     const fid = toHex(c.federationId), e0 = Math.floor(Number(c.censusHeight) / GATEWAY_EPOCH_BLOCKS) - 1;
-    let now = null;
-    for (let e = e0 + 1; e <= e0 + SEATING_SCAN_EPOCHS; e++) { const s = this.seatedGatewaysOf(fid, e); if (Array.isArray(s)) now = s; }
-    return now ? { seated: now, failed: [...new Set([...failed, ...this.failedSeats(roundIdBytes, entryHex, now, upTo)])] } : { seated, failed };
+    const held = new Map();
+    const seatingOf = (e) => { if (!held.has(e)) { const s = this.seatedGatewaysOf(fid, e); held.set(e, Array.isArray(s) ? s : null); } return held.get(e); };
+    const rows = this.round.sendAttemptsOf(roundIdBytes).filter((r) => toHex(r.entryId) === entryHex && r.attempt <= upTo && r.gatewayUrl)
+      .sort((x, y) => Number(x.attempt) - Number(y.attempt));
+    const went = [];   // { key, at }: each attempt's gateway URL key and the epoch it went in
+    const failedIn = (e, s) => { const keys = new Set(went.filter((x) => x.at === e).map((x) => x.key));
+      return s.filter((x) => x && keys.has(gatewayUrlKey(x.url))).map((x) => String(x.node).toLowerCase()); };
+    let base = e0;
+    for (const r of rows) {
+      // the epoch attempt r went in: the first from its base whose seating seats its gateway and had not seen it fail there; none held - its base
+      const key = gatewayUrlKey(r.gatewayUrl);
+      let at = base;
+      for (let e = base; e <= base + SEATING_SCAN_EPOCHS; e++) {
+        const s = seatingOf(e); if (!s) continue;
+        const own = s.find((x) => x && gatewayUrlKey(x.url) === key);
+        if (own && !failedIn(e, s).includes(String(own.node).toLowerCase())) { at = e; break; }
+      }
+      went.push({ key, at });
+      const ex = Number(r.expiration);
+      base = Math.max(at, Number.isSafeInteger(ex) && ex > 0 ? Math.floor(ex / GATEWAY_EPOCH_BLOCKS) - 1 : at);
+    }
+    for (let e = base; e <= base + SEATING_SCAN_EPOCHS; e++) {
+      const s = seatingOf(e); if (!s || !s.length) continue;
+      const failed = failedIn(e, s);
+      if (payoutGateway({ payoutId: fromHex(entryHex), seated: s, listed, failed, feeMax: this.feeMaxFor(roundIdBytes) })) return { seated: s, failed };
+    }
+    return { seated: [], failed: [] };
   }
 
   /** The seated nodes whose gateway an entry's attempts 0..upTo went through (ruling #4359 4: a failed gateway is judged by its seat, never its URL). */
