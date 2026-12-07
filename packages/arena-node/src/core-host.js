@@ -12,11 +12,13 @@ import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { workerData } from 'node:worker_threads';
 import { getHeapStatistics } from 'node:v8';
-import { DEPTH_LOCKDOWN, DEPTH_MODULE } from './core-depth.js';
+import { depthLockdown, DEPTH_MODULE, DEPTH_EXPORTS } from './core-depth.js';
 import { CORE_INTRINSICS } from './core-intrinsics.js';   // kanban #3358
 import { NEST_LOCKDOWN } from './core-nest.js';   // kanban #3540
 
-const { files: fileList, entry, name, port, ctrl: ctrlBuffer, arrayBudget, liveCap, answerMax } = workerData;
+const { files: fileList, entry, name, port, ctrl: ctrlBuffer, arrayBudget, liveCap, answerMax, v40 } = workerData;
+// kanban #4453: a core of a version-40 manifest - the allocation count and the engine's errors replaced (core-depth.js)
+const V40 = v40 === true;
 const files = new Map(fileList);
 const ctrl = new Int32Array(ctrlBuffer);
 const DRIVER = readFileSync(new URL('./core-driver.js', import.meta.url), 'utf8');
@@ -388,7 +390,7 @@ const LOCKDOWN = `'use strict';
   Object.defineProperty(globalThis, 'Error', { writable: false, configurable: false });
   // the script's value, handed only to this thread and kept on no global: the core never reaches it
   // kanban #2220, #2476: the core's call depth (core-depth.js), counted in its own realm
-  const depth = ${DEPTH_LOCKDOWN};
+  const depth = ${depthLockdown(V40)};
   // kanban #3540 (the owner 2026-11-25): the built-ins that recurse on the core's data count each level on the same count (core-nest.js)
   ${NEST_LOCKDOWN}(depth);
   // AN OVERFLOW HANDED TO A REJECTION HANDLER IS STICKY TOO (kanban #2852, #1489 r26-hosting-1): String or JSON.stringify run as a promise
@@ -399,7 +401,8 @@ const LOCKDOWN = `'use strict';
   // untouched. (Replacing then breaks V8's then protector for this thread: a promise of the node's own realm - import()'s refusal - then
   // settles through the node's microtask queue, between two calls; each call drains the core's queue first, below.)
   { const then0 = Promise.prototype.then, applyP = Reflect.apply;
-    const guard = (f) => (typeof f === 'function' ? function (r) { depth.c(r); return applyP(f, this, [r]); } : f);
+    // kanban #4453 (ruling #4446 (b)): in a version-40 core the reason handed over is never an engine error's text (depth.R)
+    const guard = (f) => (typeof f === 'function' ? function (r) { depth.c(r); return applyP(f, this, [depth.R(r)]); } : f);
     Object.defineProperty(Promise.prototype, 'then', { value: { then(a, b) { return applyP(then0, this, [a, guard(b)]); } }.then,
       writable: false, configurable: false, enumerable: false }); }
   return Object.freeze({ begin() { used = 0; depth.begin(); }, over: () => (over !== null ? over : depth.over()), used: () => used,
@@ -470,8 +473,8 @@ function build() {
   };
   // kanban #2220, #2476: the count's functions, the core's realm's own (made by the lockdown), as the module every core file
   // imports first (core-depth.js instrumentCore wrote that import; a core that writes one itself is refused there)
-  const depthModule = new vm.SyntheticModule(['e', 'x', 'c'], function () {
-    this.setExport('e', budget.depth.e); this.setExport('x', budget.depth.x); this.setExport('c', budget.depth.c);
+  const depthModule = new vm.SyntheticModule(DEPTH_EXPORTS, function () {
+    for (const k of DEPTH_EXPORTS) this.setExport(k, budget.depth[k]);   // kanban #4453: and the version-40 count's
   }, { context, identifier: DEPTH_MODULE });
   const moduleOf = (rel) => {
     if (rel === DEPTH_MODULE) return depthModule;
