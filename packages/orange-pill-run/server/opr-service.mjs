@@ -708,10 +708,11 @@ export function createOpr(o = {}) {
   }
 
   // ---------- board, players, placement ----------
-  const nameOf = (pk) => { const p = q('SELECT name FROM players WHERE pubkey = ?').get(pk); return (p && p.name) || `player ${pk.slice(0, 8)}`; };
-  // ONE NAME, ONE PLAYER (kanban #3277, #3280): a chosen name another key holds (any case) is refused, and the default form 'player <8 hex>' is kept
-  // for the players without one. A board row names its player by rowKey (a hash of the key; GET /me tells a player its own), never by name
-  const nameRefusal = (pk, n) => (/^player [0-9a-f]{8}$/i.test(n) ? "that name is kept for players without one ('player' and 8 hex)"
+  const nameOf = (pk) => { const p = q('SELECT name FROM players WHERE pubkey = ?').get(pk); return (p && p.name) || `player ${pk.slice(0, 16)}`; };
+  // ONE NAME, ONE PLAYER (kanban #3277, #3280): a chosen name another key holds (any case) is refused, and the default form 'player <16 hex>' is kept
+  // for the players without one (the old 8-hex form too). The default label is 64 bits of the key (#4389): 8 hex (32 bits) could be ground offline,
+  // so a fresh key showed under the leader's label with no name ever chosen. A board row names its player by rowKey (a hash of the key; GET /me tells a player its own), never by name
+  const nameRefusal = (pk, n) => (/^player [0-9a-f]{8}([0-9a-f]{8})?$/i.test(n) ? "that name is kept for players without one ('player' and 16 hex)"
     : q('SELECT 1 AS x FROM players WHERE lower(name) = lower(?) AND pubkey != ?').get(n, pk) ? 'that name is taken - pick another' : null);
   const rowKeyOf = (pk) => sha(`opr-row|${pk}`).slice(0, 16);
   const dq = (round) => new Set(q('SELECT player FROM disqualified WHERE round = ?').all(round).map((x) => x.player));
