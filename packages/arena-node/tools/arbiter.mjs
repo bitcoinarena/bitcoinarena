@@ -43,6 +43,7 @@ import { liquidationEvent, slashEvent, stampEvent, signEvent, eventKey } from '.
 import { fedimintNoteValidator } from '../src/note-validate.js';
 import { decodeSpentSet, spentNonceSet } from '../../arena-protocol/src/spent-set.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
+import { decodeTheftProof, theftVerifyInput, sessionsShowMark, spendStands, THEFT_VERIFY_MODE } from '../../arena-protocol/src/theft-slash.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 
 import { bondSetFor } from '../src/curve.js';
@@ -380,6 +381,72 @@ async function learnCarrierPayouts() {
   if (changed) keep();
 }
 
+// THIS ARBITER'S OWN RE-CHECK OF A THEFT (RULED 2026-12-07 on kanban #4479 Q1): a TheftProof of that federation that a seat lists (GET /slashes theftSlashes, its
+// bytes at GET /slashes?proof=), naming the mark the seats confirmed; its sessions verified by this arbiter's own stake-lock tool (theft-verify, sessionsShowMark)
+// and, for an unbacked spend, the spend read on this arbiter's own chain 6 deep (spendStands). Kept once verified: the seats stop listing a theft row once its
+// bond is started. Answers { ok, markHeight, proof } - the spend's block height - or why not.
+const runTheftVerify = (input) => new Promise((done) => {
+  if (!env.ARENA_STAKE_LOCK_BIN) { done(null); return; }
+  import('node:child_process').then(({ spawn }) => {
+    let out = ''; const c = spawn(env.ARENA_STAKE_LOCK_BIN, ['--mode', THEFT_VERIFY_MODE], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const t = setTimeout(() => { try { c.kill('SIGKILL'); } catch { /* gone */ } }, 600000);
+    c.stdout.on('data', (b) => { out += b; }); c.on('error', () => { clearTimeout(t); done(null); });
+    c.on('close', () => { clearTimeout(t); const l = String(out).trim().split('\n').reverse().find((x) => x.startsWith('{')); try { done(l ? JSON.parse(l) : null); } catch { done(null); } });
+    c.stdin.end(JSON.stringify(input));
+  }, () => done(null));
+});
+// EVERY PASS, EVERY CONFIRMED MARK A STRICT MAJORITY OF THE SEATS LIST IS RE-CHECKED while its proof is listed (kanban #4479), and kept once it stands
+async function learnTheftMarks() {
+  const votes = new Map();
+  for (const seat of seats) {
+    let j; try { j = await get(`${seat}/liquidations`); } catch { continue; }
+    for (const l of (j && j.liquidations) || []) {
+      const a = l && l.alarm; if (!a || a.state !== 'CONFIRMED' || a.kind !== 'unbacked-spend') continue;
+      const k = `${String(l.federation).toLowerCase()}|${String(a.txid).toLowerCase()}`; votes.set(k, (votes.get(k) || 0) + 1);
+    }
+  }
+  for (const [k, c] of votes) {
+    if (c < Math.floor(seats.length / 2) + 1) continue;
+    const [fid, txid] = k.split('|');
+    if (state.theftChecked && state.theftChecked[fid] && state.theftChecked[fid].key === `spend:${txid}`) continue;
+    const v = await verifyTheft(fid, { kind: 'unbacked-spend', txid, session: null });
+    if (!v.ok) say({ theft: fid.slice(0, 16), waits: v.why });
+  }
+}
+async function verifyTheft(fid, mark) {
+  const key = mark.kind === 'unbacked-spend' ? `spend:${mark.txid}` : `session:${mark.session}`;
+  state.theftChecked = state.theftChecked || {};
+  const held = state.theftChecked[fid];
+  if (held && held.key === key) return { ok: true, markHeight: held.markHeight, proof: held.proof };
+  const ids = new Map();
+  for (const seat of seats) { try { const j = await get(`${seat}/slashes`); for (const r of [...(j.theftSlashes || []), ...(j.theftProofs || [])]) if (String(r.federation).toLowerCase() === fid && !ids.has(r.proof)) ids.set(r.proof, seat); } catch { /* next seat */ } }
+  if (!ids.size) return { ok: false, why: 'no seat lists a TheftProof of that federation yet' };
+  let why = 'no TheftProof of that mark';
+  for (const [id, seat] of ids) {
+    let p; try { p = decodeTheftProof(await get(`${seat}/slashes?proof=${id}`, 'bytes')); } catch (e) { why = `proof ${id.slice(0, 16)} not read: ${e.message}`; continue; }
+    if (toHex(p.federationId) !== fid || p.mark.kind !== mark.kind) { why = 'a listed proof names another federation or mark'; continue; }
+    if (mark.kind === 'unbacked-spend' && toHex(p.mark.spendTxid) !== mark.txid) { why = 'a listed proof names another spend'; continue; }
+    let spendHeight = null, spend = null;
+    if (mark.kind === 'unbacked-spend') {
+      let tx = null; try { tx = await rpc('getrawtransaction', [mark.txid, true]); } catch { tx = null; }
+      const confirmations = tx && Number.isInteger(tx.confirmations) ? tx.confirmations : null;
+      spend = spendStands(p, { confirmations });
+      if (!spend.ok) { why = `the spend on this arbiter's chain: ${spend.why}`; continue; }
+      try { spendHeight = Number((await rpc('getblockheader', [tx.blockhash])).height); } catch { spendHeight = null; }
+      if (!Number.isInteger(spendHeight)) { why = 'the spend\'s block was not read on this arbiter\'s chain'; continue; }
+    }
+    const v = await runTheftVerify(theftVerifyInput(p));
+    if (!v || v.mode !== THEFT_VERIFY_MODE) { why = 'this arbiter\'s stake-lock tool verifies no theft proof'; continue; }
+    const shown = sessionsShowMark(p, v, { spendHeight });
+    if (!shown.ok) { why = `the sessions: ${shown.why}`; continue; }
+    const markHeight = mark.kind === 'unbacked-spend' ? spendHeight : Number(p.mark.height);
+    state.theftChecked[fid] = { key, markHeight, proof: id, why: shown.why, atMs: Date.now() }; keep();
+    say({ theft: fid.slice(0, 16), verified: shown.why, markHeight, proof: id.slice(0, 16) });
+    return { ok: true, markHeight, proof: id };
+  }
+  return { ok: false, why };
+}
+
 const haltOfListing = (l) => ({ height: Number(l.haltHeight), proof: l.haltProof ? { session: l.haltProof.session, observers: l.haltProof.observers,
   abandoned: l.haltProof.abandoned || [], id: l.haltProof.id } : null });
 
@@ -460,6 +527,7 @@ async function pass() {
   await learnGuardianKeys().catch((e) => say({ guardianKeysError: e.message }));
   await payLiquidations().catch((e) => say({ liquidationsError: e.message }));
   await learnCarrierPayouts().catch((e) => say({ carrierPayoutsError: e.message }));
+  await learnTheftMarks().catch((e) => say({ theftMarksError: e.message }));
   // THE PROOFS OF A ROUND IN ASCENDING PROOF ID (§5A.3): the first pays each loss, a later one only what is still owed
   const found = new Map(), abandoned = [];
   for (const seat of seats) {
@@ -612,7 +680,7 @@ if (liqClients.size) {
       }))).filter(Boolean);
       if (!listings.length) return null;
       state.liquidationHalts = state.liquidationHalts || {};
-      const got = await liquidationFromSeats(fid, listings, { seatCount: seats.length, clocks: liqClocks, verifyHalt: (bytes) => verifyHalt(fid, bytes), verifyHaltProof: (rows) => verifyHaltProof(fid, rows),
+      const got = await liquidationFromSeats(fid, listings, { seatCount: seats.length, clocks: liqClocks, verifyHalt: (bytes) => verifyHalt(fid, bytes), verifyHaltProof: (rows) => verifyHaltProof(fid, rows), verifyTheft,
         frozen: state.liquidationHalts[fid] || null });
       if (!got.ok) { say({ liquidation: fid.slice(0, 16), refused: got.why }); return got; }
       if (!state.liquidationHalts[fid]) { state.liquidationHalts[fid] = { height: got.haltHeight, record: got.haltRecord, atMs: Date.now() }; keep(); }
