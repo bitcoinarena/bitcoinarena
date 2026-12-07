@@ -686,6 +686,14 @@ const keysOf = (b) => [...new Set((Array.isArray(b && b.keys) ? b.keys : []).map
 // another mark, by_ip kept. A browser under automation (navigator.webdriver) sends kind 'bot'; every other admin browser 'owner'.
 const PENDING_MARK_MS = 2 * DAY_MS;
 const pendingTable = (env) => env.DB.prepare('CREATE TABLE IF NOT EXISTS mark_pending (key TEXT PRIMARY KEY, kind TEXT NOT NULL, at_ms INTEGER NOT NULL, by_ip TEXT)').run();
+// kanban #4367: the player key column (migration 0011) of the rows stored before it, PLAYER_FILL rows a minute - read through the partial index
+// of the unfilled rows, so once all are filled a read costs nothing
+const PLAYER_FILL = 500;
+export async function fillPlayerKeys(env) {
+  await env.DB.prepare(`UPDATE txs SET player = COALESCE(lower(json_extract(json, '$.entry.player')), '')
+    WHERE id IN (SELECT id FROM txs WHERE player IS NULL LIMIT ${PLAYER_FILL})`).run();
+}
+
 export async function applyPendingMarks(env, now = Date.now()) {
   await pendingTable(env);
   await env.DB.batch([
@@ -1004,6 +1012,7 @@ async function readWindow(env, since, limit, before) {
   }
   for (let i = 0; i < writes.length; i += 50) await env.DB.batch(writes.slice(i, i + 50));
   await applyPendingMarks(env).catch((e) => console.log(JSON.stringify({ pendingMarksError: String(e && e.message ? e.message : e) })));
+  await fillPlayerKeys(env).catch((e) => console.log(JSON.stringify({ playerKeysError: String(e && e.message ? e.message : e) })));
   return { seats: [...answered.values()].filter(Boolean).length, txs: ids.length, written: writes.length, ms: Date.now() - t0 };
 }
 
@@ -1053,7 +1062,8 @@ function filterSql(q, now = Date.now(), { substring = true } = {}) {
   // gibt ein flag um es einzublenden"): an order whose entry id or player key is marked (POST /api/mark), and every other transaction of a round
   // whose orders are all marked; ?marked=1 shows them
   if (q.get('marked') !== '1') {
-    const markedOrder = (t) => `EXISTS (SELECT 1 FROM marked m WHERE m.key = ${t}.id OR m.key = lower(json_extract(${t}.json, '$.entry.player')))`;
+    // the player key from its column (kanban #4367: no parse of the stored json per walked row), from the json only for a row not filled yet
+    const markedOrder = (t) => `EXISTS (SELECT 1 FROM marked m WHERE m.key = ${t}.id OR m.key = NULLIF(COALESCE(${t}.player, lower(json_extract(${t}.json, '$.entry.player'))), ''))`;
     where.push(`NOT ${markedOrder('txs')}`);
     where.push(`NOT (txs.round IS NOT NULL AND COALESCE(txs.kind, 'order') != 'order'
       AND EXISTS (SELECT 1 FROM txs o WHERE o.round = txs.round AND COALESCE(o.kind, 'order') = 'order')
