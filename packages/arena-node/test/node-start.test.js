@@ -250,3 +250,31 @@ test('#1177 a setup-mode node with no key files still starts a fresh setup (its 
     } finally { await n.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('#4098 a guardian its owner stopped (#3814 kept Stop) is not started in a fresh setup by a founding, nor by retire; the owner\'s Start clears it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'node-start-4098-'));
+  const { seen, chain } = standInSeen(dir);
+  const path = join(dir, 'n.db');
+  const p = await port(23781);
+  const n = await launchNode({ db: openStore(path), path }, { port: p }, chain({ ARENA_FOUNDING: '1' }));
+  try {
+    const ctl = n.guardianControl;
+    assert.equal((await lines(seen, 1)).length, 1, 'the setup guardian started once');
+    assert.equal((await ctl.stop()).ok, true);
+    assert.equal(ctl.running(), false);
+    mkdirSync(`${path}.guardian/database`, { recursive: true });
+    const r = await ctl.freshSetup();
+    console.log(`#4098 freshSetup over a kept Stop: ok=${r.ok} why="${r.why || ''}" running=${ctl.running()}`);
+    assert.equal(r.ok, false, 'the owner\'s Stop holds');
+    assert.equal(ctl.running(), false);
+    assert.ok(existsSync(`${path}.guardian/database`), 'nothing set aside');
+    const rr = await ctl.retire();
+    assert.equal(rr.ok, true, rr.why); assert.equal(rr.setup, false, 'no setup guardian over the kept Stop');
+    assert.equal(ctl.running(), false);
+    await new Promise((ok) => setTimeout(ok, 300));
+    assert.equal(readFileSync(seen, 'utf8').trim().split('\n').length, 1, 'fedimintd was not started again');
+    assert.equal((await ctl.start()).ok, true, 'the owner\'s Start still starts it');
+    assert.equal(ctl.running(), true);
+    assert.equal((await ctl.freshSetup()).ok, true, 'and after it a fresh setup is allowed again');
+  } finally { await n.close(); }
+});
