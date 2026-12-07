@@ -26,7 +26,8 @@ const body = src.slice(from, src.indexOf('\n    };\n', from) + 7);
 const NAMES = ['chainTip', 'GATEWAY_EPOCH_BLOCKS', 'fedRecords', 'addressBook', 'toHex', 'round', 'liquiditySeatings', 'ownLiquiditySeatings', 'getJson',
   'checkGatewayClaim', 'checkLiquidityClaim', 'schnorrVerify', 'chainTxOut', 'provenFreeSats', 'messageCurve', 'liquiditySeatingFrom', 'liquiditySaid',
   'signLiquiditySeating', 'standingLiquiditySeating', 'schnorr', 'keepSeating', 'seatingEpochAt', 'dialEntryOf', 'gatewaySeatings', 'seatedGateways', 'readSeatedGateways'];   // 2.0: the epoch read and the dialed entry (#3743, #3919)
-const makeGather = new Function(...NAMES, `${body}\nreturn gatherLiquidity;`);
+const makeGather = new Function(...NAMES, `const seatingKeepFrom = (epoch) => epoch - 6;   // kanban #4386: #4459 keeps older epochs only for an open send (none here)
+${body}\nreturn gatherLiquidity;`);
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const fid = 'f0'.repeat(32), lnKey = '03' + '99'.repeat(32);
