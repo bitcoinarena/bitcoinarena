@@ -654,7 +654,7 @@ export function haltProofFromSeats({ said, record, censusSeats, abandonBlocks, v
  *   THE REST       the spent set checked against the verified record (spentSetFromSeats); the issued set only as a strict majority lists it.
  * Answers { ok: true, haltHeight, record (the verified record), haltRecord (hex), ... } or { ok: false, why } - the arbiter then settles nothing.
  */
-export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks, verifyHalt, verifyHaltProof = null, verify = verifySchnorr, frozen = null }) {
+export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks, verifyHalt, verifyHaltProof = null, verifyTheft = null, verify = verifySchnorr, frozen = null }) {
   const fid = String(fidHex).toLowerCase();
   const rows = (listings || []).filter((l) => l && String(l.federation || '').toLowerCase() === fid);
   if (!rows.length) return { ok: false, why: 'no seat lists that federation as liquidating' };
@@ -686,10 +686,31 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
     if (toHex(v.proof.id) !== id) return { ok: false, why: 'this arbiter\'s own check makes another halt proof than the one the seats list' };
     return { ok: true, haltHeight: Number(v.haltHeight), record: v.record, proof: v.proof, count };
   };
-  const byRecord = await fromRecord(), byProof = await fromProof();
-  if (!byRecord.ok && !byProof.ok) return { ok: false, why: `${byRecord.why}; ${byProof.why}` };
-  // BOTH: the earlier halt height counts (the ruling)
-  const pick = byRecord.ok && byProof.ok ? (byProof.haltHeight < byRecord.haltHeight ? byProof : byRecord) : byRecord.ok ? byRecord : byProof;
+  // OR A THEFT (RULED 2026-12-07 on kanban #4479 Q1): a federation robbed by 2f + 1 never signs its own halt and its sessions go on, so neither of the two
+  // above ever stands. A strict majority of the seats listing the same CONFIRMED mark is the trigger only; `verifyTheft(fid, mark)` - this arbiter's own
+  // re-check of the TheftProof (sessionsShowMark with theft-verify, spendStands on its own chain 6 deep) - decides, and answers { ok, markHeight } or why
+  // not. The clocks count from the mark height, the theft spend's block. A mark this arbiter cannot re-check is not settled, however many seats list it
+  const fromTheft = async () => {
+    const votes = new Map(), marks = new Map();
+    for (const l of rows) {
+      const a = l.alarm && typeof l.alarm === 'object' && l.alarm.state === 'CONFIRMED' ? l.alarm : null;
+      if (!a || !['unbacked-spend', 'inflation'].includes(a.kind)) continue;
+      const key = a.kind === 'unbacked-spend' ? `spend:${String(a.txid || '').toLowerCase()}` : `session:${Number(a.session)}`;
+      votes.set(key, (votes.get(key) || 0) + 1); if (!marks.has(key)) marks.set(key, a);
+    }
+    const [key, count] = [...votes.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0] || [null, 0];
+    if (!key) return { ok: false, why: 'no seat lists a confirmed theft mark of that federation' };
+    if (count < need) return { ok: false, why: `the seats disagree on the theft mark: the most listed one is listed by ${count} of ${n} seats, ${need} needed` };
+    if (typeof verifyTheft !== 'function') return { ok: false, why: 'this arbiter checks no theft proof' };
+    const m = marks.get(key);
+    let v; try { v = await verifyTheft(fid, { kind: m.kind, txid: m.txid ? String(m.txid).toLowerCase() : null, session: Number.isInteger(m.session) ? m.session : null }); } catch (e) { v = { ok: false, why: e.message }; }
+    if (!v || !v.ok || !Number.isInteger(v.markHeight)) return { ok: false, why: `the theft mark ${count} of ${n} seats list does not stand on this arbiter's own check: ${(v && v.why) || 'not verified'}` };
+    return { ok: true, haltHeight: v.markHeight, record: v.record || null, theft: { kind: m.kind, txid: m.txid || null, session: m.session ?? null, proof: v.proof || null }, count };
+  };
+  const byRecord = await fromRecord(), byProof = await fromProof(), byTheft = await fromTheft();
+  if (!byRecord.ok && !byProof.ok && !byTheft.ok) return { ok: false, why: `${byRecord.why}; ${byProof.why}; ${byTheft.why}` };
+  // MORE THAN ONE: the earliest halt height counts (the rulings of #3901 and #4479)
+  const pick = [byRecord, byProof, byTheft].filter((x) => x.ok).sort((a, b) => a.haltHeight - b.haltHeight)[0];
   const v = { record: pick.record, signers: byRecord.ok ? byRecord.signers : null };
   const recHex = byRecord.ok ? byRecord.haltRecord : null, count = pick.count;
   const haltHeight = pick.haltHeight;
@@ -710,7 +731,7 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
     liquidatesAt: when.claimWindowOpens, claimWindowCloses: when.claimWindowCloses, lateClaimsUntil: when.lateClaimsUntil, remainderSplitsAt: when.remainderSplitsAt,
     spentNonces: ss.spentNonces, spentSetSession: ss.session ?? null, ...(ss.spentNonces === null ? { spentSetWhy: ss.why } : {}),
     issuedHashes: issuedKey && issuedCount >= need ? JSON.parse(issuedKey) : null, haltProof: proofKey && proofCount >= need ? JSON.parse(proofKey) : null,
-    haltBy: pick === byProof ? 'proof' : 'record' };
+    haltBy: pick === byTheft ? 'theft' : pick === byProof ? 'proof' : 'record', ...(pick === byTheft ? { theft: byTheft.theft } : {}) };
 }
 
 /**

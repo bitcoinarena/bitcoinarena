@@ -17950,7 +17950,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // AND THE PROOFS OF A NAMED CLAIM'S OFFENCE (§5A.3 rows (a), (b), kanban #1044 B1): row 1 (a), 2 (b), 3 (a) at level 2, against a settlement's or a forfeit's named signers
         const namedRows = round.namedClaimProofs().map((r) => ({ round: toHex(r.roundId), node: toHex(r.nodePubkey), row: r.row, proof: toHex(r.proofId), seenMs: r.seenMs }));
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
-        return res.end(JSON.stringify({ node: toHex(round.pubkey), slashes: rows, auditSlashes: auditRows, doubleSlashes: doubleRows, tableSlashes: tableRows, clientSlashes: clientRows, namedSlashes: namedRows, abandonedSlashes: abandonedRows, theftSlashes: theftRows, boundSlashes: boundRows, haltAbandonedSlashes: haltRows }));
+        return res.end(JSON.stringify({ node: toHex(round.pubkey), slashes: rows, auditSlashes: auditRows, doubleSlashes: doubleRows, tableSlashes: tableRows, clientSlashes: clientRows, namedSlashes: namedRows, abandonedSlashes: abandonedRows, theftProofs: fedRecords && typeof fedRecords.theftProofsListed === 'function' ? fedRecords.theftProofsListed() : [] /* kanban #4479 */, theftSlashes: theftRows, boundSlashes: boundRows, haltAbandonedSlashes: haltRows }));
       }
       // A ROUND'S PROOFS OF FALSE TABLES, as published (proof, ack, the rest), one after another (kanban #1040)
       if (req.method === 'GET' && url.pathname === '/table-slash-proofs') {
