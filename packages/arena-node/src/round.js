@@ -27,6 +27,8 @@ import { LATE_JOIN_MS, seriesPublicationSigned } from '../../arena-protocol/src/
 import { ticksForMs, msForTicks } from '../../arena-protocol/src/tick.js';
 // kanban #2826: how far (2 price sample periods of 5 s) a live mark may lag this seat's clock for its run and still be receipted
 export const MARK_LAG_TICKS = 600;
+// GET /transcript keeps a built answer only for a chain of at least this many batches (kanban #4388): a shorter one is cheaper to build than to keep
+export const HANDOVER_KEEP_FROM = 64;
 import { KNOWN_GOOD_GAMES } from '../../arena-protocol/src/known-games.js';
 import { worldSecretFits } from '../../arena-protocol/src/seed.js';
 import { copiedRunApplies, COPIED_RUN_RULE_HASH, copiedRunRuleHashFor, copiedRunOf, copiedRunByReceipt, runInputs } from '../../arena-protocol/src/copied-run.js';   // §13D, kanban #3612, #4093
@@ -2022,13 +2024,21 @@ export class Round {
     // A PAIR WITH NO BATCHES TAKES NO KEY (kanban #3827, #1489 r40-play-1): any stranger may name any (round, entry) pair, and each
     // made-up one used to take one of the 256 keys and push a long run's answer out, so ~257 cheap asks bought a whole rebuild of it.
     // An empty chain costs nothing to build, so it is built per ask and never kept.
-    if (now.n === 0) return this.#handOverBuilt(roundIdBytes, entryIdBytes);
+    // A SHORT CHAIN TAKES NO KEY EITHER, AND A FULL CACHE DROPS ITS SHORTEST (kanban #4388, audit play a10-3-1): real entries with one batch
+    // each pushed a long run's answer out just the same (257 cheap asks, one whole rebuild). A chain under HANDOVER_KEEP_FROM batches costs
+    // about a millisecond to build, so it is built per ask; when the 256 keys are full, the kept chain with the fewest batches goes first
+    // (the oldest of those), so only longer runs can push a long run out.
+    if (now.n < HANDOVER_KEEP_FROM) return this.#handOverBuilt(roundIdBytes, entryIdBytes);
     if (!this.handedOver) this.handedOver = new Map();
     const kept = this.handedOver.get(key);
     if (kept && kept.n === now.n && kept.last === now.last) return kept.out;
     const out = this.#handOverBuilt(roundIdBytes, entryIdBytes);
     this.handedOver.delete(key); this.handedOver.set(key, { n: now.n, last: now.last, out });
-    if (this.handedOver.size > 256) this.handedOver.delete(this.handedOver.keys().next().value);
+    if (this.handedOver.size > 256) {
+      let drop = null, least = Infinity;
+      for (const [k, v] of this.handedOver) if (v.n < least) { least = v.n; drop = k; }
+      this.handedOver.delete(drop);
+    }
     return out;
   }
 
