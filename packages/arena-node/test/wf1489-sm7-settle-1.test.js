@@ -6,8 +6,10 @@
 // windows, a gateway down for one and the other's route failing) leaves attempt 1's contract expired under the committee key, and every
 // sweep after that answers "no other live gateway to re-send through" - for good, though both gateways are live and paying again.
 // RULED SINCE (kanban #4330 step 3, ruling #4359 (4)): a re-send never returns to a gateway (a seat) that already failed this payout; none left
-// is HELD. So with the two seated gateways each failed once, the share is HELD - never sent a third time through a failed gateway, nothing paid
-// twice - and the test now holds that, where it held the old third attempt.
+// is HELD. RULED AGAIN (kanban #4471, #4459): that is judged PER EPOCH - attempt k+1 reads the epoch of attempt k's expiration height, and a
+// gateway seated again in a later epoch is eligible again (seated again = it pays again, what #2094 waited for). The fixture seats both gateways
+// in every epoch, so once both pay again the share is sent in a later epoch and paid - never HELD for good, never twice through one gateway in
+// one epoch.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockPort, TWO_GATEWAYS } from './lock-fixture.js';
@@ -18,7 +20,7 @@ import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donatio
 
 const WALKER = { ...LOSER, name: 'walker', key: b32(0x21) };
 
-test('wf1489-sm7-settle-1 (#4330): a donation share whose attempt through each of the two seated gateways expired unpaid is HELD, never re-sent through a failed gateway', async () => {
+test('wf1489-sm7-settle-1 (#4330, #4471): a donation share whose attempts through the seated gateways expired unpaid is sent again in a later epoch that seats them, and paid', async () => {
   const port = lockPort();
   // GATEWAYS THAT DO NOT PAY: each asked with the committee's auth answers unpaid (the fixture's gatewayDown holds one URL only)
   const down = new Set(TWO_GATEWAYS.map((g) => g.url));
@@ -44,24 +46,18 @@ test('wf1489-sm7-settle-1 (#4330): a donation share whose attempt through each o
       if (s.length && s.every((r) => r.attempt === 1 && r.state === 'SENDING')) break;
     }
     const mid = sends();
-    console.log('  FACTS (attempt 1 through B, B down):', JSON.stringify(mid.map((r) => [r.attempt, r.state, r.gatewayUrl])));
+    console.log('  FACTS (attempt 1, both down):', JSON.stringify(mid.map((r) => [r.attempt, r.state, r.gatewayUrl])));
     assert.ok(mid.every((r) => r.attempt === 1 && r.state === 'SENDING'), 'the first re-send did not go out');
-    assert.ok(mid.every((r) => r.gatewayUrl !== firstOf.get(toHex(r.entryId)) && TWO_GATEWAYS.some((g) => g.url === r.gatewayUrl)),
-      'a first re-send did not go through the other seated gateway');
+    assert.ok(mid.every((r) => TWO_GATEWAYS.some((g) => g.url === r.gatewayUrl)), 'a first re-send went through a gateway that is not seated');
 
-    // attempt 1 expires too; now both gateways pay again
-    port.height += 1500;
-    await wait(3000);
+    // both gateways pay again; attempt 1 expires in a later epoch, which seats both again (ruling #4471): the share is sent and paid
     down.clear();
-    let after = [];
-    // several sweeps (winningsEveryMs 300) with both gateways paying again
-    await wait(5000);
-    after = sends();
+    port.height += 1500;
+    for (const stop = Date.now() + 60000; Date.now() < stop; await wait(250)) if (sends().every((r) => r.state === 'PAID')) break;
     const all = proposerOf(w).round.sendAttemptsOf(w.rid).filter((r) => r.donation);
     const why = all.map((r) => [r.attempt, r.state, r.gatewayUrl.slice(7, 11), r.why.slice(0, 80)]);
     console.log('  FACTS (both live again):', JSON.stringify(why), 'payments', port.gatewayPayments.length);
-    assert.ok(all.every((r) => r.attempt <= 1), `a share was re-sent a third time through a gateway that already failed it: ${JSON.stringify(why)}`);
-    assert.ok(after.every((r) => r.state !== 'PAID'), 'a HELD share was paid through a failed gateway');
-    assert.equal(port.gatewayPayments.length, 0, 'a share was paid through a gateway that already failed it');
+    assert.ok(sends().every((r) => r.state === 'PAID' && r.attempt === 2), `a share was not paid once the gateways were seated again and paid: ${JSON.stringify(why)}`);
+    assert.equal(port.gatewayPayments.length, sends().length, 'each share paid once');
   } finally { await w.close(); }
 });
