@@ -5,7 +5,7 @@
 // /api/opr/* (src/website/worker.js). Listens on 127.0.0.1 only. Environment (secrets are files or hashes, never values in the unit):
 //   OPR_PORT (18877), OPR_DB (the sqlite file), OPR_ADMIN_SHA256 (sha256 hex of the admin code), OPR_WORKER_KEY (the Worker's x-arena-worker key)
 //   OPR_PUBLIC_BASES (comma list of public /api/opr URLs the NIP-98 sign-in may name; default the testnet stage)
-//   OPR_ENTRY_SATS (0: free rounds, kanban #3273): the entry of a round made from now on
+//   OPR_ENTRY_SATS (0 only: the 2.0 rounds are free, kanban #4061 - any other value and the service does not start)
 //   OPR_LNCLI, OPR_LND=<lnddir>|<rpc host:port>, OPR_LN_NETWORK (testnet4): the lnd that makes and reads the entry invoices (optional: free rounds need none)
 //   OPR_BITCOIN_CLI, OPR_BITCOIN_DATADIR, OPR_BITCOIN_CHAIN (optional), OPR_WALLET (arena-opr), OPR_FEE_RATE (sat/vB, 1),
 //   OPR_PENDING_FILE (miner C's list), OPR_CONFIRMATIONS (1); OPR_CHAIN=off opens rounds without a post (local runs only)
@@ -26,6 +26,11 @@ import { ceilingInWorker } from './opr-ceiling.mjs';
 // rounds day rounds hosted by their committees, its client a hosted client (#3991); the round service ends with its invoices, its payouts and
 // the page's ARENA_OPR.pay / signHttpAuth bridge. This process does not start from a 2.0 tree. The service's modules stay as the reference the
 // core's replay was held to (test/core-replay-3987.test.js, same-log-cut-3613.test.js).
+// FREE ONLY (kanban #4061, ruling 13778): an entry fee is refused by name before anything else
+if (process.env.OPR_ENTRY_SATS != null && process.env.OPR_ENTRY_SATS !== '' && Number(process.env.OPR_ENTRY_SATS) !== 0) {
+  console.error(`arena-opr: OPR_ENTRY_SATS is ${process.env.OPR_ENTRY_SATS}: the 2.0 Orange Pill Run is free, no entry fee (kanban #4061) - not started`);
+  process.exit(2);
+}
 console.error('arena-opr: the Orange Pill Run round service is retired on the 2.0 line (kanban #3992): the game is played as a game of the network');
 process.exit(2);
 const env = process.env;

@@ -26,7 +26,8 @@ export function fakeLnd() {
     inv,
     async create({ sats, memo, expirySeconds }) { const hash = randomBytes(32).toString('hex'); inv.set(hash, { sats, memo, expirySeconds, state: 'OPEN', paidMsat: 0 }); return { hash, invoice: `lntb${sats}n1${hash.slice(0, 40)}` }; },
     async lookup(hash) { const x = inv.get(hash); if (!x) throw new Error('unknown'); return { state: x.state, paidMsat: x.paidMsat, settleMs: x.settleMs || null }; },
-    pay(invoice, msat = null) { const h = [...inv.keys()].find((k) => invoice.endsWith(k.slice(0, 40))); const x = inv.get(h); x.state = 'SETTLED'; x.paidMsat = msat ?? x.sats * 1000; },
+    pay(invoice, msat = null) { if (invoice == null) return;   // kanban #4061: a free run has no invoice - nothing to pay
+      const h = [...inv.keys()].find((k) => invoice.endsWith(k.slice(0, 40))); const x = inv.get(h); x.state = 'SETTLED'; x.paidMsat = msat ?? x.sats * 1000; },
   };
 }
 export function fakeChain() {
@@ -80,7 +81,7 @@ export function world({ start = '2026-11-23T00:00:00Z', cfg = {}, chain = fakeCh
   const xLookup = async (name) => { xAsked.push(name); if (xs.get('*') === 'down') return { userId: null, member: null, why: 'x 503' };
     const id = xs.get(String(name).toLowerCase()); return id ? (xNot.has(String(name).toLowerCase()) ? { userId: id, username: name, member: false, why: 'does not follow' } : { userId: id, username: name, member: true, why: 'follows' }) : { userId: null, username: name, member: false, why: 'no such X account' }; };
   const opr = createOpr({ xLookup, botXHandles: () => new Set([...xs.keys()].filter((k) => k.startsWith('bot'))), lnCheck: lnCheck || lnFake, now: clock.now, sim: stubSim, fetchCandles: async (d) => candles48(d), checkLevel: async () => ({ ok: true, seed: 7, tries: 1, hash: 'h' }),
-    invoices: lnd, chain, s2, alert: (x) => alerts.push(x), log: (m) => lines.push(m), cfg: { adminSha: createHash('sha256').update('letmein').digest('hex'), showTest: true, entrySats: 100, ...cfg } });   // the paid tests keep 100; free: cfg.entrySats 0 (#3273)
+    invoices: lnd, chain, s2, alert: (x) => alerts.push(x), log: (m) => lines.push(m), cfg: { adminSha: createHash('sha256').update('letmein').digest('hex'), showTest: true, ...cfg } });   // kanban #4061: free only (a fee makes createOpr throw)
   const link = (pk, verified = true, username = null) => {
     xn++; if (!verified) return;
     const r = gameLink(opr, pk, { userId: `x${xn}`, username: username || `user${xn}`, nowMs: t });
@@ -99,7 +100,7 @@ export async function openRound(w, id = null) {
 /** A paid, started attempt: { attempt, token }. */
 export async function paidAttempt(w, pk, round) {
   const s = await w.opr.startAttempt(pk, { round });
-  if (!s.ok) return s;
+  if (!s.ok || s.free) return s;   // kanban #4061: every round is free - started at once, nothing to pay
   w.lnd.pay(s.invoice);
   const c = await w.opr.checkAttempt(pk, s.attempt);
   return { ...c, attempt: s.attempt };
