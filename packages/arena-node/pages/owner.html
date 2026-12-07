@@ -580,6 +580,7 @@ async function area() {
   standingPanel();
   uptimePanel();
   gatewayWatch(); setInterval(gatewayWatch, 300000);   // kanban #2773
+  heldPayoutsWatch(); setInterval(heldPayoutsWatch, 300000);   // kanban #4471
   outsideReachPanel();   // kanban #3932
   unpaidWatch(); setInterval(unpaidWatch, 300000);   // kanban #3936
   hostingWatch(); setInterval(hostingWatch, 300000);   // kanban #3984
@@ -963,6 +964,16 @@ function uptimePanel() {
 // THE GATEWAY MONEY-LOSS WARNING (kanban #2773, the owner 2026-11-14: "eine Warnung im owner dashboard"): the gateway this node hosts,
 // as /dashboard.json reads it (hosts.js + gateway-loss.js) - failed payments "note already spent", e-cash gone with no payment to
 // explain it, dead notes - on the Overview, red; read again every 5 minutes; nothing when the node hosts no gateway
+// THE HELD PAYOUTS (kanban #4471, ruling #4471 5): a winning or donation share this seat could not re-send - no seated gateway left that has not
+// failed it in the epoch read, or what is left below one more attempt's fees - named on the Overview with its round, entry and reason (GET
+// /owner/held-payouts); read again every 5 minutes, gone once a re-send of it is proposed
+async function heldPayoutsWatch() {
+  try {
+    const r = await getJson('/owner/held-payouts'), h = r && Array.isArray(r.held) ? r.held : [];
+    const one = (x) => `round ${String(x.round).slice(0, 8)} ${x.donation ? 'donation share' : 'entry'} ${String(x.entry).slice(0, 8)} (${Math.floor(Number(x.payoutMsat) / 1000)} sat, ${x.attempts} attempt(s), last via ${x.lastGateway || '-'}): ${x.why}`;
+    need('held-payouts', h.length ? 'warn' : null, h.length ? `${h.length} payout(s) HELD: ${h.slice(0, 3).map(one).join('; ')}${h.length > 3 ? '; ...' : ''}` : '', 'overview');
+  } catch { /* not answered: said nowhere, read again */ }
+}
 async function gatewayWatch() {
   try {
     const d = await getJson('/dashboard.json'), g = d && d.hosts && d.hosts.gateway, w = g && g.warning;

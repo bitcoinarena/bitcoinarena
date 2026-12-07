@@ -12875,6 +12875,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           return answer(200, { managed: !!devClients, clients,
             beside: devClientDir ? { ...devClientSnapshot(devClientDir), split: devSplitOfDir(devClientDir) } : null });
         }
+        // THE HELD PAYOUTS (kanban #4471, ruling #4471 5): a winning or donation share this seat could not re-send - no seated gateway left that
+        // has not failed it in the epoch read, or what is left below one more attempt's fees - named until a re-send of it is proposed
+        if (req.method === 'GET' && url.pathname === '/owner/held-payouts') return answer(200, { held: winnings && typeof winnings.heldList === 'function' ? winnings.heldList() : [] });
         if (req.method === 'GET' && url.pathname === '/owner/donations') {
           const newest = new Map();
           for (const s of [...donationSets, ...approvedSets()]) { const k = toHex(s.networkId); if (!newest.has(k) || Number(s.serial) > Number(newest.get(k).serial)) newest.set(k, s); }
