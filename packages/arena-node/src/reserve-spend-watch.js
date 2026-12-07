@@ -38,7 +38,11 @@ export function createReserveSpendWatch({ walletOutpoint, isSpent, spenderOf, hi
     let now = null; try { now = await walletOutpoint(f); } catch { now = null; }
     // a new outpoint is remembered; a known one's height moves only when the chain says it is still unspent (below), so its spender is
     // looked for from the last block it was seen unspent - the one the threshold still names too: a guardian set that stole names its old output
-    if (now && !(now in row.seen)) row.seen[now] = h;
+    // NEVER SEEN UNSPENT (kanban #1093, the devnet theft 2026-12-07): an output first named here may be stolen already (a seat started after
+    // the theft, or a theft right after the peg-in), and the guardians that stole still name it. It is remembered from height 0 - "not seen
+    // unspent yet": an unspent one moves to this tip on the pass below, a spent one has its spender looked for in the blocks before (bounded
+    // by the reads, spendWatchReads maxBlocks). It was remembered at this tip, so a spend below it was never found and never marked.
+    if (now && !(now in row.seen)) row.seen[now] = 0;
     const out = [];
     // 1b. every spend held, judged or not, is held to its block: one that left the chain is dropped (and its alarm withdrawn)
     for (const [op, s] of Object.entries(row.spends)) {

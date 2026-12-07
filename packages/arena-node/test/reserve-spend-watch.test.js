@@ -117,3 +117,25 @@ test('the federation\'s own move is never a mark while the session that signed i
   assert.deepEqual((await watch.watchOne(FED)).results, [{ outpoint: A, consensus: own }]);
   assert.equal(alarms.of(FED), null);
 });
+
+// KANBAN #1093 (the devnet theft, 2026-12-07): the reserve output was stolen before this seat first asked the guardians - a seat restarted,
+// a new seat, or a theft right after the peg-in. The guardians still name the stolen output; it was remembered at the tip it was first seen and
+// its spender looked for only from there, so a spend below that tip was never found and the theft never marked.
+test('an output first seen already spent: its spender is looked for in the blocks before the first sighting, and the theft is marked', async () => {
+  const { w, alarms, watch } = world();
+  const thief = 'ee'.repeat(32);
+  w.spent.add(A); w.spender.set(A, { txid: thief, height: 1003 }); w.tip = 1005; w.now = 5;
+  const asked = [];
+  const inner = createReserveSpendWatch({ walletOutpoint: async () => w.wallet, isSpent: async (op) => w.spent.has(op),
+    spenderOf: async (op, from, to) => { asked.push([from, to]); const s = w.spender.get(op); return s && s.height >= from && s.height <= to ? s : null; },
+    historyTxids: async () => ({ txids: w.hist, startedAtMs: w.readAtMs, lastSession: w.session }), tip: async () => w.tip, load: (f) => w.rows.get(f) || null, save: (f, r) => w.rows.set(f, r),
+    alarms, nowMs: () => w.now });
+  await inner.watchOne(FED);
+  assert.ok(asked.length && asked[0][0] <= 1003, `the spender is looked for below the first sighting: ${JSON.stringify(asked)}`);
+  w.tip = 1010; w.readAtMs = 6; await inner.watchOne(FED);
+  w.session = 11;
+  const r = await inner.watchOne(FED);
+  assert.deepEqual(r.results, [{ outpoint: A, unbacked: thief }]);
+  assert.equal(alarms.of(FED).txid, thief);
+  void watch;
+});
