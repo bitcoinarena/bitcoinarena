@@ -66,15 +66,19 @@ const IMPORT = `import{e as ${RESERVED}e,x as ${RESERVED}x,c as ${RESERVED}c}fro
 //    message ENGINE_ERROR_SAID and no stack (an AggregateError keeps its errors, a SuppressedError its error and suppressed, each replaced
 //    alike). Errors the core made itself keep their message.
 // Below 40 nothing of this is written: those cores load byte for byte as before (ruling #4445 item 4).
+// PER TICK (RULED #4481, comment 13722, 1): "per call" is one step of the game - the counters start again at every tick the core runs (each
+// step of a replay or a warm run, each decide), with the same bounds; a replay of N ticks is N steps' work, not one.
 export const CORE_CALL_ALLOCS = 1000000;
 export const CORE_CALL_STRING_BYTES = 32 * 1024 * 1024;
-export const ALLOCS_SAID = `the core allocated more than ${CORE_CALL_ALLOCS} objects, arrays, functions and strings in one call`;
-export const STRING_SAID = `the core grew its strings by more than ${CORE_CALL_STRING_BYTES} bytes in one call`;
+export const ALLOCS_SAID = `the core allocated more than ${CORE_CALL_ALLOCS} objects, arrays, functions and strings in one tick`;
+export const STRING_SAID = `the core grew its strings by more than ${CORE_CALL_STRING_BYTES} bytes in one tick`;
 export const ENGINE_ERROR_SAID = 'an error of the engine (its text is not shown to a core)';
 const V40_NAMES = ['A', 'W', 'K', 'N', 'S', 'P', 'Q', 'U', 'T', 'R'];
 const IMPORT_V40 = `import{e as ${RESERVED}e,x as ${RESERVED}x,c as ${RESERVED}c,${V40_NAMES.map((k) => `${k} as ${RESERVED}${k}`).join(',')}}from'${DEPTH_MODULE}';`;
 /** What the sandbox's own module exports (core-host.js): the depth count's, and the version-40 count's. */
 export const DEPTH_EXPORTS = ['e', 'x', 'c', ...V40_NAMES];
+/** What the driver (core-driver.js) imports of it: `tick`, the version-40 count's reset as each tick begins (RULED #4481). */
+export const DRIVER_EXPORTS = ['tick'];
 // kanban #2731 (#1489 r5-hosting-4): what leaves a core function by a throw asks the count too - an overflow raised in a builtin the
 // function called (String() of a deep array) and taken by a promise's rejection handler passed no catch clause and was never made sticky;
 // it now turns sticky as it leaves the first function of the core's it passes through, before any handler can read it
@@ -390,7 +394,10 @@ export const depthLockdown = (v40) => `(() => {
       apply(wsAdd, made, [f]);
       return f;
     };
-    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, W, K, N, S, P, Q, U, T, R,
+    // RULED #4481 (comment 13722) 1: the count is per TICK - each step of a replay or a warm run (and the start), each decide (one call). The
+    // driver calls tick() as each begins; a crossed bound stays sticky. Below 40 nothing reads the counters.
+    const tick = () => { allocs = 0; bytes = 0; top = 0; pLen = -1; };
+    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, W, K, N, S, P, Q, U, T, R, tick,
       begin() { d = 0; allocs = 0; bytes = 0; top = 0; pLen = -1; }, over: () => sticky });
   })()`;
 /** The depth count's lockdown for a core below version 40 (as before kanban #4453). */

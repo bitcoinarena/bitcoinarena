@@ -104,3 +104,24 @@ test('#4453 the plugin trial runs the bound: a version-40 adapter over it is ref
   const at39 = trialRun(src, manifest(39), { ms: 30000 });
   assert.equal(at39.ok, true, at39.why);
 });
+
+// RULED #4481 (comment 13722) 1: the counters reset at every tick the core runs - each step of a replay or a warm run, and each decide
+const tickCore = (perStep) => `export const CORE = { name: "t", start() { return { n: 0 }; }, eventsOf() { return { before() {}, count: 0 }; },
+  step(st) { for (let i = 0; i < ${perStep}; i++) { const o = {}; } st.n++; }, stateHash(st) { return "h" + st.n; }, result(st) { return { outcome: null, score: st.n }; } };\n`;
+const replayOf = (src, ticks) => {
+  const box = loadCore(one(src), { v40: true });
+  try { return { ok: true, v: box.call('replay', { seedWord: 1, config: {}, runTicks: ticks, start: 0, words: Array.from({ length: ticks }, () => [0, 0, 0, 0, 0]), events: [], marks: [], pictures: [] }) }; }
+  catch (e) { return { ok: false, why: e.message }; } finally { try { box.end(); } catch { /* gone */ } }
+};
+
+test('#4481 a replay is counted per tick: 20 ticks of 600,000 allocations each answer, one tick of 1.2 M fails alike at every seat', () => {
+  const many = replayOf(tickCore(600000), 20);
+  assert.equal(many.ok, true, many.why); assert.equal(many.v.score, 20);
+  const runs = Array.from({ length: 3 }, () => replayOf(tickCore(1200000), 3));
+  console.log('  FACTS 4481 one tick 1.2 M:', JSON.stringify(runs.map((r) => r.ok ? 'ok' : r.why)));
+  for (const r of runs) { assert.equal(r.ok, false); assert.match(r.why, /allocated more than 1000000/); }
+  assert.equal(new Set(runs.map((r) => r.why)).size, 1);
+  // the warm run steps per tick too
+  const box = loadCore(one(tickCore(600000)), { v40: true, oneThread: true });
+  try { const id = box.call('open', { seedWord: 1, config: {}, runTicks: 10 }); box.call('stepTo', { id, events: [], from: 0, words: [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]] }); } finally { box.end(); }
+});

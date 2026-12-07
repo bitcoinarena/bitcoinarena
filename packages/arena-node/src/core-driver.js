@@ -8,6 +8,9 @@
 //
 // It imports nothing else and names no global the sandbox lacks: JSON, Map and arrays are the language's own.
 import * as M from 'arena:core';
+// RULED #4481 (kanban #4453): the sandbox's per-tick reset of a version-40 core's allocation count (a no-op count below 40)
+import { tick } from 'arena:depth';
+const tickBegins = tick;   // (replay's loop names its tick number `tick`)
 
 const A = M.CORE || null;
 // A DECIDE ADAPTER IS READ ONCE, AT LOAD, ON EVERY THREAD ALIKE (kanban #2730, #1489 r5-hosting-1): meta read D.name on the trial's kept
@@ -74,6 +77,7 @@ function replay({ seedWord, config, runTicks, items, slot, level, start, words, 
   const wanted = new Set(pictures);
   const taken = [];
   const events = A.eventsOf(ev);
+  tick();
   const st = A.start(seedWord, config, startOptions(runTicks, items, slot, level));
   let checked = 0;
   let divergedAt = null;
@@ -83,6 +87,7 @@ function replay({ seedWord, config, runTicks, items, slot, level, start, words, 
   if (hashWant.has(start)) hashes.push([start, A.stateHash(st)]);
   for (let i = 0; i < words.length; i++) {
     const tick = start + i;
+    tickBegins();
     events.before(st, tick);
     A.step(st, words[i]);
     if (wanted.has(tick) && typeof A.picture === 'function') taken.push({ tick, ...A.picture(st) });
@@ -101,6 +106,7 @@ function replay({ seedWord, config, runTicks, items, slot, level, start, words, 
 /** THE WARM GHOST: a run kept here and stepped forward a slice at a time; the node holds only its number. */
 function open({ seedWord, config, runTicks, items, slot, level }) {
   const id = nextId++;
+  tick();
   states.set(id, A.start(seedWord, config, startOptions(runTicks, items, slot, level)));
   return id;
 }
@@ -113,6 +119,7 @@ function stepTo({ id, events: ev, from, words }) {
   if (!st) throw new Error('no such run in this sandbox');
   const events = A.eventsOf(ev);
   for (let i = 0; i < words.length; i++) {
+    tick();
     events.before(st, from + i);
     A.step(st, words[i]);
   }
