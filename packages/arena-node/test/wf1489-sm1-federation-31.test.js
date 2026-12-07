@@ -66,3 +66,51 @@ test('sm1-federation-31: a held payout re-asked after the census epoch left the 
   const g = w.nextGateway(new Uint8Array(32), ENTRY, [A, B], -1);
   assert.ok(g, 'a payout of a round whose census is 8 epochs back (a held donation share whose recipient answers now) can never be sent');
 });
+
+// RULING #4471 (spec, 2026-12-06): failure is judged per epoch; attempt k+1 reads the epoch of attempt k's expiration height; a gateway seated
+// again in a later epoch is eligible again; the order is H(payout id || seated node) at every seat.
+import { payoutGateway } from '../../arena-protocol/src/winnings-send.js';
+const inEpoch = (e, off = 10) => (e + 1) * GATEWAY_EPOCH_BLOCKS + off;   // a height whose gateway epoch is e
+const hFirst = (seated, listed, failed = []) => payoutGateway({ payoutId: fromHex(ENTRY), seated, listed, failed });
+
+test('#4471: A and B fail in E - HELD while only E is held; E+1 seats A and B again - the H-ordered first of them; a seat holding more epochs picks the same', () => {
+  const E = CENSUS_EPOCH;
+  const listed = [A, B];
+  let held = new Set([E]);
+  const { w, attempts } = sender((ep) => (held.has(ep) ? [SA, SB] : null));
+  const g0 = w.nextGateway(new Uint8Array(32), ENTRY, listed, -1);
+  assert.equal(g0.url, hFirst([SA, SB], listed).url, 'attempt 0: the H-ordered first of the census seating');
+  attempts.push({ entryId: fromHex(ENTRY), attempt: 0, gatewayUrl: g0.url, expiration: inEpoch(E, 50) });
+  const g1 = w.nextGateway(new Uint8Array(32), ENTRY, listed, 0);
+  assert.ok(g1 && g1.url !== g0.url, 'attempt 1 in the same epoch E: the other seat');
+  attempts.push({ entryId: fromHex(ENTRY), attempt: 1, gatewayUrl: g1.url, expiration: inEpoch(E, 120) });
+  assert.equal(w.nextGateway(new Uint8Array(32), ENTRY, listed, 1), null, 'both failed in E and no later epoch held: HELD');
+  held = new Set([E, E + 1]);
+  const g2 = w.nextGateway(new Uint8Array(32), ENTRY, listed, 1);
+  assert.equal(g2 && g2.url, g0.url, 'E+1 seats A and B again: eligible again, the H-ordered first');
+  held = new Set([E, E + 1, E + 2, E + 3]);
+  assert.equal(w.nextGateway(new Uint8Array(32), ENTRY, listed, 1).url, g0.url, 'a seat holding later epochs too picks the same epoch and gateway');
+});
+
+test('#4471: a later epoch seating C as well - the H-ordered first of A, B, C, whichever it is', () => {
+  const E = CENSUS_EPOCH;
+  const listed = [A, B, C];
+  const { w, attempts } = sender((ep) => (ep === E ? [SA, SB] : ep === E + 1 ? [SA, SB, SC] : null));
+  const g0 = w.nextGateway(new Uint8Array(32), ENTRY, listed, -1);
+  attempts.push({ entryId: fromHex(ENTRY), attempt: 0, gatewayUrl: g0.url, expiration: inEpoch(E, 40) });
+  const g1 = w.nextGateway(new Uint8Array(32), ENTRY, listed, 0);
+  attempts.push({ entryId: fromHex(ENTRY), attempt: 1, gatewayUrl: g1.url, expiration: inEpoch(E, 100) });
+  assert.equal(w.nextGateway(new Uint8Array(32), ENTRY, listed, 1).url, hFirst([SA, SB, SC], listed).url);
+});
+
+test('#4471: attempt k+1 reads the epoch of attempt k\'s expiration - attempt 0 expired in E+1, which seats A and B: A (or B) by H-order, the failed one too', () => {
+  const E = CENSUS_EPOCH;
+  const listed = [A, B];
+  const { w, attempts } = sender((ep) => (ep >= E && ep <= E + 2 ? [SA, SB] : null));
+  const g0 = w.nextGateway(new Uint8Array(32), ENTRY, listed, -1);
+  attempts.push({ entryId: fromHex(ENTRY), attempt: 0, gatewayUrl: g0.url, expiration: inEpoch(E + 1) });
+  assert.equal(w.nextGateway(new Uint8Array(32), ENTRY, listed, 0).url, g0.url, 'failed in E, seated again in E+1: the same H-ordered first');
+  attempts.push({ entryId: fromHex(ENTRY), attempt: 1, gatewayUrl: g0.url, expiration: inEpoch(E + 1, 90) });
+  const g2 = w.nextGateway(new Uint8Array(32), ENTRY, listed, 1);
+  assert.ok(g2 && g2.url !== g0.url, 'it failed in E+1 too: not again in E+1, the other one');
+});
