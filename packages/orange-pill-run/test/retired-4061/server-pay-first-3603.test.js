@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// RETIRED ON 2.0 (kanban #4061, ruling 13778): the paid entry path - an entry fee is refused and no invoice is made; kept as the reference, not run.
 // #3603 (feedback #437): a pending-entry run (#3265) could be paid after its score was known - submit moved an unpaid run to 'awaiting' with its
 // score, and settle() scored it whenever the invoice settled before the deadline, so a player paid only for runs that beat the board. Now a
 // paid entry must settle first: within entryPayMs (30 s) of the run's start and before its submit; the invoice lives only that long, and a run

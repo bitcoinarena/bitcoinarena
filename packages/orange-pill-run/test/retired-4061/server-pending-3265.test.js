@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// RETIRED ON 2.0 (kanban #4061, ruling 13778): the paid entry path - an entry fee is refused and no invoice is made; kept as the reference, not run.
 // #3265 (the owner 2026-11-21: play at once from the game URL with an empty new wallet): a run opens before its entry is paid; it is scored and
 // placed only when the 100-sat invoice settles before the run's deadline.
 // kanban #4368: these tests open a key's attempts side by side; ruling #4438 (2)'s one open attempt per key is tested in audit-opr-a10-1-1

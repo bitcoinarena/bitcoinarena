@@ -34,7 +34,7 @@ test('#3251 GET /me: 0, then 1 right after POST /attempt, still 1 after POST /su
   try {
     let m = await me(); assert.equal(m.status, 200); assert.equal(m.json.used, 0); assert.equal(m.json.maxAttempts, 99);
     const a = await call('POST', '/attempt', { round: id }); assert.equal(a.status, 200, a.json.why);
-    m = await me(); assert.equal(m.json.used, 1); assert.equal(m.json.attempts[0].state, 'pending-entry');   // the entry not paid yet: it counts
+    m = await me(); assert.equal(m.json.used, 1); assert.equal(m.json.attempts[0].state, 'started');   // kanban #4061: free - started at once, it counts
     // the same second, again: a second sign-in with its own nonce is taken
     const m2 = await me(); assert.equal(m2.status, 200); assert.equal(m2.json.used, 1);
     // without a nonce, the second same-second read is the same event - and refused, as before (replay protection stays)
