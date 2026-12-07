@@ -62,3 +62,23 @@ test('an unbacked spend with no spend watch row, or sessions short of the spend,
   const short = theftTools({ bin: '/stake-lock', dirOf: () => dir, spawn: fakeSpawn([]), spendOf: async () => ({ outpoint: RESERVE, height: 390 }), lastSessionOf: async () => 4, rawTxOf: async () => Uint8Array.from([1]) });
   assert.equal(await short.theftEvidenceOf(FED, { kind: 'unbacked-spend', height: 390, txid: SPEND }), null, 'the sessions reach 380, the spend is at 390');
 });
+
+// KANBAN #4480: a walletv2 federation's first deposit is its reserve, taken by a WalletInputV0 that names an output index, not the outpoint - the tool
+// found no creating session. The reserve's own transaction now travels to the verifier and in the proof, so the tool can match the output's script.
+test('#4480: the reserve\'s own transaction goes to the verifier and into the proof, and the judge hands it on', async () => {
+  const calls = [];
+  const dir = mkdtempSync(join(tmpdir(), 'theft-4480-'));
+  const RTX = Uint8Array.from([9, 8, 7]);
+  const t = theftTools({ bin: '/stake-lock', dirOf: () => dir, spawn: fakeSpawn(calls),
+    spendOf: async () => ({ outpoint: RESERVE, height: 370 }), lastSessionOf: async () => 4,
+    rawTxOf: async (txid) => (txid === SPEND ? Uint8Array.from([1, 2, 3]) : txid === 'cc'.repeat(32) ? RTX : null) });
+  const ev = await t.theftEvidenceOf(FED, { kind: 'unbacked-spend', height: 370, txid: SPEND });
+  assert.equal(JSON.parse(calls.find((c) => c.mode === 'theft-verify').input).reserveTx, '090807', 'the verifier is handed the reserve\'s transaction');
+  assert.deepEqual([...ev.reserveTx], [9, 8, 7]);
+  const p = decodeTheftProof(encodeTheftProof({ federationId: Buffer.from(FED, 'hex'), nodePubkey: new Uint8Array(32).fill(7), txid: new Uint8Array(32).fill(9), vout: 0, record: new Uint8Array([5]), ...ev }));
+  assert.deepEqual([...p.reserveTx], [9, 8, 7]);
+  assert.equal(theftVerifyInput(p).reserveTx, '090807');
+  const { reserveTx, ...older } = ev; void reserveTx;
+  const q = decodeTheftProof(encodeTheftProof({ federationId: Buffer.from(FED, 'hex'), nodePubkey: new Uint8Array(32).fill(7), txid: new Uint8Array(32).fill(9), vout: 0, record: new Uint8Array([5]), ...older }));
+  assert.equal(q.reserveTx, undefined, 'a proof without it decodes as before');
+});
