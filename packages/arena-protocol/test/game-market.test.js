@@ -26,7 +26,7 @@ import { buildRules, SLASHING_V1_HASH } from '../src/rules.js';
 import { seriesRound } from '../src/series.js';
 import { toHex, fromHex, sha256 } from '../src/hash.js';
 import { TEST_FEDERATION_ID } from '../src/test-federation.js';
-import { HELLO_WORLD_MANIFEST_HEX } from '../../hello-world/plugin/hello-world-manifest.js';
+import { HELLO_WORLD_MANIFEST_HEX } from '../../arena-node/test/fixtures/hello-world/hello-world-manifest.js';   // kanban #4026: the in-repo fixture
 import { NEXTBLOCK_MANIFEST_HEX } from '../../nextblock/plugin/nextblock-manifest.js';
 import { UPDOWN_TN4_MANIFEST_HEX } from '../../btc-updown/plugin/updown-tn4-manifest.js';
 import { RPS_MANIFEST_HEX } from '../../rock-paper-scissors/plugin/rps-manifest.js';
@@ -41,7 +41,7 @@ const verifyEd = (sig, digest, key) => edVerify(null, Buffer.from(digest), creat
 // ---- THE BYTES THAT MUST NOT MOVE ------------------------------------------------------------------------------------------
 
 const SIGNED = [
-  ['hello-world', HELLO_WORLD_MANIFEST_HEX, '32ee1aa45e485eb2bc6b35d118a79f9724ab8019a0ceeb71eda45a84200c130f'],
+  ['hello-world', HELLO_WORLD_MANIFEST_HEX, '2b0a12bfaa8d6e08805f34bcad661a951fef59d7f5ca86384b6b0f962cb89cc6'],
   ['nextblock v1', NEXTBLOCK_MANIFEST_HEX, '495516ae59539661062cd72fd8716afbb378bd386297ab09b20aba0a2cd44150'],
   ['nextblock v2', NEXTBLOCK_V2_HEX, 'c693585b01cef147f311e39c304f7b40f99774afc032f58db35ef8094cfa78dc'],
   ['btc-updown-15m testnet4 v1', UPDOWN_TN4_MANIFEST_HEX, '672415c814e61b47ce038cd7f9a9431be8b41123c59502c371d5cd6a79c7684f'],
