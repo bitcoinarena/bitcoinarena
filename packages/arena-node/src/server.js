@@ -108,6 +108,7 @@ import { seriesRoundIdOf, stakePointIsTheHandouts, entryId as idOfEntry } from '
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
 import { createAdvertSelf, firstCheckDelayMs } from './advert-self.js';
+import { createUpdateNow } from './reach-update-now.js';   // kanban #4081
 import { paysBondMarker } from '../../arena-protocol/src/chain.js';
 import { createServer, request as httpRequest } from 'node:http';
 import { settleHoldOn } from './test-named-offence.js';
@@ -13319,6 +13320,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             return answer(200, { ok: true, plan: r.plan || null, already: !!r.already, bond: r.bond || null, restarting: !!r.bond });
           } catch (e) { return answer(500, { ok: false, why: `the key could not be moved: ${e.message}` }); }
         }
+        // SEND THE UPDATE NOW (kanban #4081, "Check my node"'s button): the advertisement update naming this node's address, posted at once by
+        // the pass the address clock runs every 10 min (reach-follow.js), and what came of it; 429 with the wait within a minute of the last press.
+        // An installed node only, as /owner/reach.
+        if (url.pathname === '/owner/reach-update-now') {
+          const a = owner.authorize(body, 'reach-update-now');
+          if (!a.ok) return answer(a.status || 401, a);
+          if (!process.env.ARENA_HOME) return answer(501, { ok: false, why: 'this node was not installed by the Arena installer: send the update with node tools/testnet4-advert-update.mjs --publish' });
+          const r = await reachUpdateNow.press();
+          return answer(r.status, r.body);
+        }
         // REFRESH NOW (kanban #3965, the stale warning's button): one pass of the node's own advertisement refresher - the games update sent when
         // the advertisement names fewer games or protocols than this node serves, the wallet and the updater read again. An installed node only.
         if (url.pathname === '/owner/hosting-test') {
@@ -19347,10 +19358,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     if (g) console.log(`[address] WARNING ${g.why}`);
   }
   const followReachNow = (list, opts = {}) => { if (!followBusy) followBusy = followReachOnce(list, opts).finally(() => { followBusy = null; }); return followBusy; };
+  // SEND THE UPDATE NOW (kanban #4081, reach-update-now.js): the owner's press runs the same pass at once - after a pass already running - with
+  // the 10-min wait after a failed try skipped; one press a minute
+  const reachUpdateNow = createUpdateNow({ run: async () => {
+    if (followBusy) await followBusy.catch(() => null);
+    return followReachNow(await censusForAddresses(), { now: true });
+  } });
   // PUBLIC_URL AGAINST THE ADVERTISEMENT, SAID LOUDLY (kanban #3885): once per difference in the log - an installed node's and a hand-set one's
   let mismatchSaid = null;
   const sayMismatch = (line) => { if (line && line !== mismatchSaid) console.log(`[address] WARNING ${line}`); mismatchSaid = line || null; };
-  const followReachOnce = async (list, { adoptUrl = null } = {}) => {
+  const followReachOnce = async (list, { adoptUrl = null, now = false } = {}) => {
     const home = process.env.ARENA_HOME;
     const own = toHex(round.pubkey);
     const mine = (list || []).filter((e) => e && e.pubkey && toHex(e.pubkey) === own && e.advert).map((e) => String(e.advert.endpoint || ''));
@@ -19364,7 +19381,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const { followReach } = await import('../../arena-installer/src/reach-follow.js');
       const release = fileURLToPath(new URL('../../../', import.meta.url));
       const accept = null;   // kanban #3886 needs the seats' GET /reach-probe (#3798), which 2.0 does not have yet
-      const f = await followReach({ home, publicEndpoint, censusRead: !!(list && list.length), ownEndpoints: mine, startedMs: SEAT_STARTED_MS, adoptUrl, accept,
+      const f = await followReach({ home, publicEndpoint, censusRead: !!(list && list.length), ownEndpoints: mine, startedMs: SEAT_STARTED_MS, adoptUrl, accept, now,
         refresh: async (o) => (await import('../../arena-installer/src/change-roles.js')).refreshEndpoint({ ...o, release }),
         depthOf: async (chain, txid, o) => (await import('../../arena-installer/src/wallet.js')).txDepth(chain, txid, o),   // kanban #3889
         feeCheck: async () => (await import('../../arena-installer/src/change-roles.js')).advertFeeCheck({ home, release }),   // kanban #3888
