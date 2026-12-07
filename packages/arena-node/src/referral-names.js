@@ -39,6 +39,14 @@ export function referralNameStep(had, next) {
  */
 export const REFERRAL_NAMES_UNEARNED_MAX = 256;
 
+/**
+ * THE LEAST TIME BETWEEN TWO HANDED-ON RENAMES OF ONE SITE (kanban #4385, audit settle-a10-3-1): one site key could sign rename after rename, 1 ms
+ * apart, and each one was handed on to every seat. A rename dated less than this after the name held still stands here (refusing it would let two
+ * seats that got two names in other orders keep other names, #1190) but is answered `quiet` and not handed on. The gap is the one #2425 rules for
+ * a node's own signed record (FACTS_KEEP_GAP_MS, 15 minutes).
+ */
+export const REFERRAL_RENAME_GAP_MS = 15 * 60000;
+
 const earnedSql = "SELECT recipient_pk FROM donation_outputs WHERE item = 'website'";
 function hasEarned(db, site) {
   try { return !!db.prepare(`${earnedSql} AND recipient_pk = ? LIMIT 1`).get(site); } catch { return false; }   // no donation_outputs yet: nothing earned
@@ -86,6 +94,7 @@ export function keepReferralName(db, body, { verify, nowMs = Date.now() }) {
       .run(site, r.name, next.atMs, Buffer.from(bytes), Buffer.from(sig), nowMs);
     seen();
     if (own) db.exec('COMMIT');
+    if (had && next.atMs - had.atMs < REFERRAL_RENAME_GAP_MS) return { ok: true, kept: 'new', quiet: true, site, name: r.name };
   } catch (e) { if (own) { try { db.exec('ROLLBACK'); } catch { /* none open */ } } throw e; }
   return { ok: true, kept: 'new', site, name: r.name };
 }
