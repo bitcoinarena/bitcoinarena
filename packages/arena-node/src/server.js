@@ -13540,7 +13540,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const { keepReferralName } = await import('./referral-names.js');
           keepReferralName(round.db, JSON.parse(msg), { verify: (sg, m, kk) => schnorr.verify(sg, m, kk) });
           let told = 0;
-          await Promise.all(networkSeats().map(async (s2) => { try { const r2 = await seasonFetch(`${s2}/referral-name`, { method: 'POST', body: msg, signal: AbortSignal.timeout(20000) }); if (r2.ok) told++; } catch { /* the next pass */ } }));
+          await Promise.all(networkSeats().map(async (s2) => { try { const r2 = await seasonFetch(`${s2}/referral-name`, { method: 'POST', headers: { 'x-arena-forwarded': '1' }, body: msg, signal: AbortSignal.timeout(20000) }); if (r2.ok) told++; } catch { /* the next pass */ } }));
           dashboardKept = null;
           return answer(200, { ok: true, slug, site: k.recipientPkHex, name: rec.name, told });
         }
@@ -17564,7 +17564,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const { keepReferralName } = await import('./referral-names.js');
         const got = keepReferralName(round.db, j, { verify: (sg, m, k) => schnorr.verify(sg, m, k) });
         if (!got.ok) return text(res, got.status, got.why);
-        if (got.kept === 'new') { const body = JSON.stringify({ record: j.record, signature: j.signature }); for (const s2 of networkSeats()) seasonFetch(`${s2}/referral-name`, { method: 'POST', body, signal: AbortSignal.timeout(30000) }).catch(() => {}); }
+        // kanban #4385: a hand-on is marked x-arena-forwarded and a marked POST is kept but not handed on again - one rename costs N-1 seat POSTs,
+        // not (N-1)^2. The header is anyone's to send (#2431), but a record is signed by its site key, so a marked one hurts only its own signer
+        if (got.kept === 'new' && !req.headers['x-arena-forwarded']) { const body = JSON.stringify({ record: j.record, signature: j.signature }); for (const s2 of networkSeats()) seasonFetch(`${s2}/referral-name`, { method: 'POST', headers: { 'x-arena-forwarded': '1' }, body, signal: AbortSignal.timeout(30000) }).catch(() => {}); }
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
         return res.end(JSON.stringify(got));
       }
