@@ -300,6 +300,15 @@ export function addressKey(ip) {
   const groups = a.includes('::') ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
   return `${groups.slice(0, 4).map((g) => parseInt(g || '0', 16).toString(16)).join(':')}::/64`;
 }
+// kanban #4391 (gap in #4028): the same churn spread over the /64s of one IPv6 /48 was never cooled down - each /64 stayed far under its
+// share while the /48 cost 6 times it. The /48 is charged too, and cooled like an address past FANOUT_NET_TIMES its share (200,000 in 10 s),
+// so a household /48 with a few busy /64s is not hit. IPv4 has no network unit.
+export const FANOUT_NET_TIMES = 4;
+/** kanban #4391: the IPv6 /48 an address's near misses are also charged to ('' for IPv4 and unknown) */
+export function networkKey(ip) {
+  const k = addressKey(ip);
+  return k.endsWith('::/64') ? `${k.split(':').slice(0, 3).join(':')}::/48` : '';
+}
 /** kanban #4028: the client's address - the socket's peer, or, when that peer is a trusted proxy, the address it reports in `proxyHeader`
  *  (a list such as X-Forwarded-For is read from the right, past the trusted proxies in it) */
 export function clientAddress(remote, headers = {}, { trustProxy = [], proxyHeader = 'x-forwarded-for' } = {}) {
@@ -550,6 +559,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     fanoutWaste: FANOUT_WASTE, fanoutWindowMs: FANOUT_WINDOW_MS, fanoutCoolMs: FANOUT_COOL_MS, fanoutCoolMaxMs: FANOUT_COOL_MAX_MS,
     fanoutCoolRepeatMs: FANOUT_COOL_REPEAT_MS, ...limits };   // kanban #4021: fanoutWaste, fanoutWindowMs; #4028: fanoutAddressWaste, the cool-down
   if (!(lim.fanoutAddressWaste > 0)) lim.fanoutAddressWaste = Math.floor(lim.fanoutWaste * FANOUT_ADDRESS_SHARE);   // kanban #4028: 50,000
+  if (!(lim.fanoutNetWaste > 0)) lim.fanoutNetWaste = lim.fanoutAddressWaste * FANOUT_NET_TIMES;   // kanban #4391: an IPv6 /48, 200,000
   // THE UNFINISHED MESSAGES OF ALL SOCKETS TOGETHER (kanban #3691, bypass audit wf_12229180-099, the twin of #2075 in the seat): a socket may send
   // a message of up to maxPayload (128 KiB), and with no cap on sockets per address (the tunnel) N sockets that each sent most of a frame and
   // never its end held N x 128 KiB for as long as they stayed open. Every socket's bytes since its last whole message now count against
@@ -920,8 +930,9 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     const subs = new Map();
     const c = { ws, subs, held: 0, badSigs: 0, seq: ++clientSeq };   // kanban #3145: badSigs, this socket's refused signatures
     // kanban #4028: the address this socket is charged to (a trusted proxy's report of it, else the peer)
-    c.addr = addrOf(addressKey(clientAddress(req && req.socket && req.socket.remoteAddress, req && req.headers, proxyOpts)));
-    c.addr.conns.add(c);
+    { const ip = clientAddress(req && req.socket && req.socket.remoteAddress, req && req.headers, proxyOpts), nk = networkKey(ip);
+      c.addr = addrOf(addressKey(ip)); c.net = nk ? addrOf(nk) : null; }   // kanban #4391: and its IPv6 /48
+    c.addr.conns.add(c); if (c.net) c.net.conns.add(c);
     // kanban #2839: every change of a kept subscription goes through these two, so the charges are given back on CLOSE, a cut and the close
     const dropSub = (sid) => {
       const had = subs.get(sid); if (!had) return;
@@ -946,7 +957,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
       queued += d.length + 2;
       if (queued > lim.totalSlowBytes) shed();
     });
-    ws.on('close', () => { clients.delete(c); clearInterval(refill); for (const sid of [...subs.keys()]) dropSub(sid); c.addr.conns.delete(c); });
+    ws.on('close', () => { clients.delete(c); clearInterval(refill); for (const sid of [...subs.keys()]) dropSub(sid); c.addr.conns.delete(c); if (c.net) c.net.conns.delete(c); });
     // kanban #1470, #1726, #1796, #1833: a frame ws itself refuses (over maxPayload, a text frame that is not UTF-8, a reserved bit set, a bad
     // opcode) never reaches 'message' - ws emits 'error' on this socket and closes it. Without a listener the EventEmitter throws and the relay
     // process ends for every player; with one, only this socket goes.
@@ -1158,6 +1169,7 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
           if (!wasters.has(s)) { wasters.add(s); s.wasteRing = ring(); }
           ringAdd(s.wasteRing, st, s.touches); ringAdd(openWaste, st, s.touches); ringAdd(s.o.addr.near, st, s.touches);
           if (s.o.addr.near.sum > lim.fanoutAddressWaste) over.add(s.o.addr);
+          if (s.o.net) { ringAdd(s.o.net.near, st, s.touches); if (s.o.net.near.sum > lim.fanoutNetWaste) over.add(s.o.net); }   // kanban #4391
         }
         // kanban #4028: an address over its share has ALL its subscriptions closed and its REQs refused for a cool-down
         for (const a of over) {
@@ -1184,7 +1196,8 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
         if (!sid || sid.length > 64) return send(['CLOSED', sid, 'invalid: subscription id']);
         if (!filters.length || filters.length > MAX_FILTERS) return send(['CLOSED', sid, `invalid: 1 to ${MAX_FILTERS} filters`]);
         { const bad = filters.map(filterRefusal).find(Boolean); if (bad) return send(['CLOSED', sid, `invalid: ${bad}`]); }   // kanban #1470
-        if (c.addr.coolUntil > now()) { dropSub(sid); return send(['CLOSED', sid, `rate-limited: this address's subscriptions cost the relay's fan-out too many near misses; try again in ${Math.ceil((c.addr.coolUntil - now()) / 1000)} s`]); }   // kanban #4028
+        { const cool = Math.max(c.addr.coolUntil, c.net ? c.net.coolUntil : 0);   // kanban #4028; #4391: or its IPv6 /48
+          if (cool > now()) { dropSub(sid); return send(['CLOSED', sid, `rate-limited: this address's subscriptions cost the relay's fan-out too many near misses; try again in ${Math.ceil((cool - now()) / 1000)} s`]); } }
         if (!subs.has(sid) && subs.size >= MAX_SUBS) return send(['CLOSED', sid, `blocked: at most ${MAX_SUBS} subscriptions`]);
         { const compiled = filters.map(compileFilter);   // kanban #1752: Sets, built once
           const charge = valuesOf(compiled), was = subs.has(sid) ? (subs.get(sid).charge || 0) : 0;
