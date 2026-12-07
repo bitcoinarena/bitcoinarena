@@ -71,6 +71,8 @@ export function diagnose({ reach = null, pageBase = null, probes = [], rounds = 
     else fix = 'No update naming your new address has been sent yet. Your node sends one by itself within 10 minutes; if this stays red, restart the node.';
     lines.push({ id: 'census', level: f && f.update && f.update.txid ? 'warn' : 'bad', title: 'Address the network has', says: `The network still sends players to ${old}, not to your current address.`, fix });
   }
+  // SEND THE UPDATE NOW (kanban #4081): on an installed, bonded node (the node follows its address) while no update naming it is on its way
+  { const c = lines[lines.length - 1]; if (c.id === 'census' && c.level === 'bad' && bonded) c.send = true; }
   // 3 REACHABLE FROM OUTSIDE: each seat's results for the address now (the census one when the seat holds no other)
   const all = answered.flatMap((p) => (p.body.results || []).map((r) => ({ ...r, seat: p.seat })));
   const forCurrent = current ? all.filter((r) => norm(r.url) === norm(current)) : [];
@@ -111,6 +113,7 @@ export class ReachCheckPanel extends React.Component {
     super(props);
     this.state = { busy: false, lines: null, atMs: null, ...(props.initial || {}) };
     this.run = this.run.bind(this);
+    this.sendNow = this.sendNow.bind(this);
   }
   componentDidMount() {
     if (!this.props.api || this.state.lines) return;
@@ -137,8 +140,22 @@ export class ReachCheckPanel extends React.Component {
     this.setState({ busy: false, lines, atMs: Date.now() });
     if (this.props.onResult) this.props.onResult(worst(lines), lines);
   }
+  // SEND THE UPDATE NOW (kanban #4081): the node posts the advertisement update at once (POST /owner/reach-update-now) and says what came of
+  // it - sent, or refused with the reason, or the wait when pressed within a minute; then the check runs again
+  async sendNow() {
+    if (this.state.sending) return;
+    this.setState({ sending: true, sent: null });
+    const { api } = this.props;
+    let r;
+    try { r = await api.post('/owner/reach-update-now', await api.signed('reach-update-now')); } catch (e) { r = { ok: false, why: (e && e.message) || 'the node did not answer' }; }
+    const sent = !r || typeof r !== 'object' ? { ok: false, says: 'The node did not answer.' }
+      : r.ok && r.sent ? { ok: true, says: r.already ? `Already sent (${String(r.txid || '').slice(0, 12)}…): it is on its way.` : `Sent (${String(r.txid || '').slice(0, 12)}…). The network takes it about 12 blocks later.` }
+        : { ok: false, says: r.waitS ? `Pressed a moment ago: try again in ${r.waitS} s.` : `Not sent: ${r.why || 'no reason given'}.`.replace(/\.\.$/, '.') };
+    this.setState({ sending: false, sent });
+    await this.run();
+  }
   render() {
-    const { busy, lines, atMs } = this.state;
+    const { busy, lines, atMs, sending, sent } = this.state;
     return (
       <div className="reachcheck">
         <p className="lead">Is your node reachable from the internet? This asks three nodes of the network to visit your node, the way players and other nodes do.</p>
@@ -146,7 +163,11 @@ export class ReachCheckPanel extends React.Component {
         {lines ? <ul className="rc-lines">{lines.map((l) => (
           <li key={l.id} className={`rc rc-${l.level}`} data-check={l.id}>
             <span className="rc-mark" aria-hidden="true">{MARK[l.level]}</span>
-            <div><b>{l.title}</b><div className="rc-says">{l.says}</div>{l.fix ? <div className="rc-fix">{l.fix}</div> : null}</div>
+            <div><b>{l.title}</b><div className="rc-says">{l.says}</div>{l.fix ? <div className="rc-fix">{l.fix}</div> : null}
+              {l.id === 'census' && (l.send || sent) ? <div className="rc-send">
+                {l.send ? <Button disabled={sending || busy} onClick={this.sendNow}>{sending ? 'Sending…' : 'Send the update now'}</Button> : null}
+                {sent ? <div className={`rc-sent ${sent.ok ? 'rc-sent-ok' : 'rc-sent-no'}`} data-sent={sent.ok ? 'ok' : 'no'}>{sent.says}</div> : null}
+              </div> : null}</div>
           </li>))}</ul> : null}
         {atMs ? <p className="sub">Checked at {new Date(atMs).toISOString().slice(11, 16)} UTC. It runs again by itself every few minutes.</p> : null}
       </div>);

@@ -15379,6 +15379,48 @@
  },
  {
   "method": "POST",
+  "path": "/owner/reach-update-now",
+  "params": "body JSON signed request, action \"reach-update-now\", args {}",
+  "auth": "owner's signed JSON request {pubkey, action, args, atMs, sig} or a Nostr kind 27235 event; key must be the claimed owner",
+  "returns": "200 JSON {ok:true, sent, txid?, already?, why, follow}; 401/403 not the owner; 429 {ok:false, why, waitS} within a minute of the last press; 501 not an installed node",
+  "purpose": "Send the update now (kanban #4081, the owner page's Check my node): the pass the address clock runs every 10 min (reach-follow.js) run at once, without the 10-min wait after a failed try - the advertisement update naming this node's address posted when the census names another - and what came of it: sent (txid) or not, with the reason. At most one press a minute.",
+  "audience": "operator/monitoring",
+  "summary": "Send the address update now",
+  "query": [],
+  "body": {
+   "contentType": "application/json",
+   "required": true,
+   "description": "Owner-signed request {pubkey, action:\"reach-update-now\", args {}, atMs, sig} or a Nostr kind 27235 event."
+  },
+  "responses": [
+   {
+    "status": "200",
+    "contentType": "application/json",
+    "description": "{ok:true, sent, txid?, why} the pass's outcome."
+   },
+   {
+    "status": "401",
+    "contentType": "application/json",
+    "description": "Not signed by the owner."
+   },
+   {
+    "status": "429",
+    "contentType": "application/json",
+    "description": "{ok:false, why, waitS} pressed within a minute of the last press."
+   },
+   {
+    "status": "501",
+    "contentType": "application/json",
+    "description": "Not an installed node."
+   }
+  ],
+  "headers": [],
+  "changesState": true,
+  "needsAuth": "owner",
+  "pathParams": []
+ },
+ {
+  "method": "POST",
   "path": "/day-level-reading",
   "params": "body JSON",
   "auth": "the committee seats' signatures",

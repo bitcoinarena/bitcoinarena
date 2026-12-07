@@ -34,10 +34,10 @@ export function switchPlan(was, mode, nowMs = Date.now()) {
 /**
  * One pass. `publicEndpoint` the address this seat runs on (ARENA_WSS_<port>); `censusRead` whether the seat has read its census, and
  * `ownEndpoints` the endpoints the census's entries for this node's key name; `refresh(o)` refreshEndpoint, `removeTunnel()` the installer's
- * removeProgram for the tunnel; `startedMs` when this seat started. Answers { did: [...], view } - the view for GET /owner/reach.
+ * removeProgram for the tunnel; `startedMs` when this seat started; `now` the owner's press (kanban #4081): no wait after a failed try. Answers { did: [...], view } - the view for GET /owner/reach.
  */
 export async function followReach({ home, state = null, publicEndpoint, censusRead = false, ownEndpoints = [], refresh, removeTunnel, nowMs = Date.now(),
-  startedMs = null, retryMs = UPDATE_RETRY_MS, adoptUrl = null, accept = null, feeCheck = null, depthOf = null }) {
+  startedMs = null, retryMs = UPDATE_RETRY_MS, adoptUrl = null, accept = null, feeCheck = null, depthOf = null, now = false }) {
   const st = state || nodeState(home);
   const did = [];
   let s = st.read();
@@ -89,7 +89,8 @@ export async function followReach({ home, state = null, publicEndpoint, censusRe
       const u = s.endpointUpdate;
       const same = !!u && norm(u.endpoint) === norm(r.url);
       const onItsWay = same && !!u.txid;
-      const failedLately = same && !u.txid && nowMs - Number(u.atMs || 0) < retryMs;
+      // kanban #4081: the owner's "Send the update now" (`now`) does not wait out the 10 min after a failed try
+      const failedLately = !now && same && !u.txid && nowMs - Number(u.atMs || 0) < retryMs;
       if (!onItsWay && !failedLately) {
         const g = accept ? await gate(r.url) : { ok: true };
         if (!g.ok) st.save({ endpointUpdate: { endpoint: r.url, why: `checked from outside first: ${g.why || 'not reached'}`, outside: g.detail || null, atMs: nowMs } });
