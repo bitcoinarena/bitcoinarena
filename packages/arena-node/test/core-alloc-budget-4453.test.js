@@ -125,3 +125,38 @@ test('#4481 a replay is counted per tick: 20 ticks of 600,000 allocations each a
   const box = loadCore(one(tickCore(600000)), { v40: true, oneThread: true });
   try { const id = box.call('open', { seedWord: 1, config: {}, runTicks: 10 }); box.call('stepTo', { id, events: [], from: 0, words: [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]] }); } finally { box.end(); }
 });
+
+// RULED #4483 (comment 13735): the run start has its own bound (4 M / 64 MiB), and the state the core keeps - st and everything its module
+// scope reaches - is measured by the sandbox's fixed walk at every mark and at the end: above CORE_STATE_BYTES (8 MiB) the call fails
+const replayMarks = (src, ticks, marks = []) => {
+  const box = loadCore(one(src), { v40: true });
+  try { return { ok: true, v: box.call('replay', { seedWord: 1, config: {}, runTicks: ticks, start: 0, words: Array.from({ length: ticks }, () => [0, 0, 0, 0, 0]), events: [], marks, pictures: [] }) }; }
+  catch (e) { return { ok: false, why: e.message }; } finally { try { box.end(); } catch { /* gone */ } }
+};
+const startCore = (n) => `export const CORE = { name: "t", start() { for (let i = 0; i < ${n}; i++) { const o = {}; } return { n: 0 }; }, eventsOf() { return { before() {}, count: 0 }; },
+  step(st) { st.n++; }, stateHash(st) { return "h" + st.n; }, result(st) { return { outcome: null, score: st.n }; } };\n`;
+
+test('#4483 the run start has its own bound: 3.9 M allocations in start answer, 4.1 M fail alike at every seat', async () => {
+  const { CORE_START_ALLOCS, CORE_START_STRING_BYTES } = await import('../src/core-depth.js');
+  assert.equal(CORE_START_ALLOCS, 4000000); assert.equal(CORE_START_STRING_BYTES, 64 * 1024 * 1024);
+  const fits = replayMarks(startCore(3900000), 3);
+  assert.equal(fits.ok, true, fits.why);
+  const runs = Array.from({ length: 2 }, () => replayMarks(startCore(4100000), 3));
+  for (const r of runs) { assert.equal(r.ok, false); assert.match(r.why, /allocated more than 4000000 .* in its run's start/); }
+  assert.equal(runs[0].why, runs[1].why);
+});
+
+const keepCore = (where) => `${where === 'module' ? 'const kept = [];' : ''}
+export const CORE = { name: "t", start() { return { n: 0, kept: [] }; }, eventsOf() { return { before() {}, count: 0 }; },
+  step(st) { st.n++; ${where === 'module' ? 'kept' : 'st.kept'}.push(new Uint8Array(1 << 20)); }, stateHash(st) { return "h" + st.n; }, result(st) { return { outcome: null, score: st.n }; } };\n`;
+
+test('#4483 state kept past 8 MiB fails at the next mark - in st or hidden in a module variable - and under it answers', async () => {
+  const { CORE_STATE_BYTES } = await import('../src/core-depth.js');
+  assert.equal(CORE_STATE_BYTES, 8 * 1024 * 1024);
+  for (const where of ['st', 'module']) {
+    assert.equal(replayMarks(keepCore(where), 6, [[6, 'h6']]).ok, true, `${where}: 6 MiB kept`);
+    const over = replayMarks(keepCore(where), 12, [[4, 'h4'], [12, 'h12']]);
+    console.log(`  FACTS 4483 ${where} 12 MiB:`, over.ok ? 'ok' : over.why);
+    assert.equal(over.ok, false, where); assert.match(over.why, /keeps more than 8388608 bytes of state/);
+  }
+});
