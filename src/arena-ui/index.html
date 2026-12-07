@@ -2621,11 +2621,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (insecure(url)) throw new TypeError('not asked: an http:// node from an https:// page');
       if (refused(url)) throw new TypeError('not asked: a private address');
       const k = closeKey(url);
+      // A 404 AT A DOOR CLOSES THE NODE THE REQUEST WAS MADE FOR, NOT ITS PARENT (kanban #4390, audit client a10-3-1): a link naming
+      // https://h/guardian-1/x made the page ask /guardian-1/x/games, and that 404 closed https://h/guardian-1 - the honest path seat's own
+      // route - for 5 then 30 min. A door's 404 now closes the key only when the request's base (its path without the door) IS the key;
+      // a deeper base closes nothing (it is only that one request that fails).
+      const doorOfKey = (() => { try { const x = new URL(String(url), location.href); const m = x.pathname.match(/^(.*)\/(headers|rounds|games)$/);
+        return !!(k && m && x.origin + m[1].replace(/\/+$/, '') === k); } catch { return false; } })();
       if (k && (closedUntil.get(k) || 0) > Date.now()) throw new TypeError('not asked: ' + k + ' did not answer a moment ago');
       try {
         const got = await RealFetch(input, init);
         if (k) {
-          if (got.status === 404 && /\/(headers|rounds|games)$/.test(new URL(String(url), location.href).pathname)) closeIt(k);
+          if (got.status === 404 && doorOfKey) closeIt(k);
           else { closedUntil.delete(k); closedTimes.delete(k); answeredHere.add(k); }
         }
         return got;
