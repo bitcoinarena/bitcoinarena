@@ -348,6 +348,38 @@ async function payLiquidations() {
   }
 }
 
+// THE CARRIERS' PAYOUTS (kanban #1093): a guardian bond's census-key escrow pays each claim through a carrier seat in a safe federation, and that lock
+// was listed nowhere a page reads - GET /liquidation-payouts named only what this set paid itself, so a player paid at face from a guardian's bond
+// never collected it. Each seat lists where it carried (GET /liquidations escrows[].carried[].payouts); a row is kept only for a claim this set
+// accepted, to that claim's key, at most its face. A seat's false row costs the page one failed refund (liquidation-claim.js, kanban #2328 cap).
+async function learnCarrierPayouts() {
+  if (!claims) return;
+  state.carried = state.carried || {};
+  let changed = false;
+  for (const seat of seats) {
+    let j; try { j = await get(`${seat}/liquidations`); } catch { continue; }
+    for (const l of (j && j.liquidations) || []) {
+      const fid = String((l && l.federation) || '').toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(fid) || !Array.isArray(l.escrows)) continue;
+      const accepted = new Map(claims.claimed(fid).map((c) => [String(c.nonce).toLowerCase(), c]));
+      if (!accepted.size) continue;
+      const kept = state.carried[fid] = state.carried[fid] || {};
+      for (const e of l.escrows) for (const c of (e && e.carried) || []) for (const p of (c && c.payouts) || []) {
+        const a = accepted.get(String(p && p.nonce).toLowerCase());
+        if (!a || String(a.payoutPk).toLowerCase() !== String(p.payoutPk).toLowerCase()) continue;
+        let msat; try { msat = BigInt(String(p.msat)); } catch { continue; }
+        if (msat <= 0n || msat > BigInt(a.amountMsat)) continue;
+        if (!/^[0-9a-f]{64}$/.test(String(p.txid)) || !Number.isInteger(p.outIdx) || p.outIdx < 0 || !/^[0-9a-f]{64}$/.test(String(c.into))) continue;
+        const at = `${p.txid}:${p.outIdx}`;
+        if (kept[at]) continue;
+        kept[at] = { payoutPk: String(p.payoutPk).toLowerCase(), msat: String(msat), txid: p.txid, outIdx: p.outIdx, into: c.into, nonce: String(p.nonce).toLowerCase(), part: 'claim', carrier: seat };
+        changed = true;
+      }
+    }
+  }
+  if (changed) keep();
+}
+
 const haltOfListing = (l) => ({ height: Number(l.haltHeight), proof: l.haltProof ? { session: l.haltProof.session, observers: l.haltProof.observers,
   abandoned: l.haltProof.abandoned || [], id: l.haltProof.id } : null });
 
@@ -427,6 +459,7 @@ async function resumeKept(seat, s, kind) {
 async function pass() {
   await learnGuardianKeys().catch((e) => say({ guardianKeysError: e.message }));
   await payLiquidations().catch((e) => say({ liquidationsError: e.message }));
+  await learnCarrierPayouts().catch((e) => say({ carrierPayoutsError: e.message }));
   // THE PROOFS OF A ROUND IN ASCENDING PROOF ID (§5A.3): the first pays each loss, a later one only what is still owed
   const found = new Map(), abandoned = [];
   for (const seat of seats) {
@@ -604,7 +637,8 @@ if (liqClients.size) {
 }
 // the paid claims' locks, from the state each pass keeps (ARENA_LIQ_PAY_FEDERATION: the safe federation ARENA_LIQ_PAY_DIR is a client of)
 const liquidationPayouts = () => Object.entries(state.liquidations || {}).flatMap(([fid, v]) => (v.payouts || []).concat(v.remainderPayouts || [])
-  .map((p) => ({ federation: fid, into: String(env.ARENA_LIQ_PAY_FEDERATION || '').toLowerCase(), ...p })));
+  .map((p) => ({ federation: fid, into: String(env.ARENA_LIQ_PAY_FEDERATION || '').toLowerCase(), ...p })))
+  .concat(Object.entries(state.carried || {}).flatMap(([fid, m]) => Object.values(m).map((p) => ({ federation: fid, ...p }))));   // kanban #1093
 // EVERY REFUSED NOTE KEPT with its reason (kanban #723: the liquidation's event says the claims accepted and refused), at most 500 a federation
 const keepRefused = (body, got) => {
   const fid = String(body && body.federation || '').toLowerCase();

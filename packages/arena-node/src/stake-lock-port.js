@@ -383,7 +383,7 @@ export function stakeLockPort({ bin, dataDir, readDataDir = dataDir, timeoutMs =
     async payouts(list, { key = null } = {}) {
       const j = await run(bin, ['--mode', 'pay', '--data-dir', dataDir, '--payouts', list.map((p) => `${p.key}:${p.msat}`).join(','), ...(key ? ['--key', String(key)] : [])], timeoutMs * 5);
       if (!j.txid) throw new Error(`no payout transaction: ${j.error || JSON.stringify(j).slice(0, 160)}`);
-      return { txid: String(j.txid), again: j.again === true, payouts: (j.payouts || []).map((y) => ({ refundPk: String(y.refund_pk).toLowerCase(), outIdx: y.out_idx, contractId: y.contract_id })) };
+      return { txid: String(j.txid), again: j.again === true, payouts: (j.payouts || []).map((y) => ({ refundPk: String(y.refund_pk).toLowerCase(), outIdx: y.out_idx, contractId: y.contract_id, msat: y.amount_msat ?? null })) };
     },
     /**
      * WHAT A KEYED PAYOUT PAID (kanban #1174, the tool's pay-sent): { found, txid, payouts, rejected } - found false: never submitted under that key;
@@ -393,7 +393,7 @@ export function stakeLockPort({ bin, dataDir, readDataDir = dataDir, timeoutMs =
       const j = await run(bin, ['--mode', 'pay-sent', '--data-dir', dataDir, '--payouts', list.map((p) => `${p.key}:${p.msat}`).join(','), '--key', String(key)], timeoutMs);
       if (j.mode !== 'pay-sent' || typeof j.found !== 'boolean') throw new Error(`this stake-lock tool cannot read a keyed payout back: ${j.error || JSON.stringify(j).slice(0, 120)}`);
       return { found: j.found, rejected: j.rejected === true, why: j.why || null, txid: j.txid ? String(j.txid) : null,
-        payouts: (j.payouts || []).map((y) => ({ refundPk: String(y.refund_pk).toLowerCase(), outIdx: y.out_idx, contractId: y.contract_id })) };
+        payouts: (j.payouts || []).map((y) => ({ refundPk: String(y.refund_pk).toLowerCase(), outIdx: y.out_idx, contractId: y.contract_id, msat: y.amount_msat ?? null })) };
     },
     /**
      * E-cash reissued into the seat's client here: { state: 'Success' | 'Rejected' | 'AlreadyReceived' | 'Invalid', msat } (kanban #614;
