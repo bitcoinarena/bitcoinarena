@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-11-30",
+  "version": "2026-12-07",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -403,6 +403,35 @@
       "description": "The bundle; or a listed file's bytes.",
       "content": {
        "application/json": {}
+      }
+     }
+    }
+   }
+  },
+  "/asset/": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "A hosted game asset by its hash",
+    "description": "A file a hosted game's package lists, by its SHA-256 (GET or HEAD /asset/<64 hex>), immutable and signed by the node's served header.\n\nAccess: none\n\nReturns: 200 the file, served header signed; 404\n\nSource: `packages/arena-node/src/server.js` line 11063.",
+    "operationId": "get_asset",
+    "responses": {
+     "200": {
+      "description": "The asset, its own content type.",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "No such asset here.",
+      "content": {
+       "text/plain": {}
       }
      }
     }
@@ -2148,6 +2177,41 @@
     }
    }
   },
+  "/claim-key-stalled": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "STALLED words of a table",
+    "description": "The STALLED words this seat holds for a table: a seated member at whose view the table's claim-key epoch failed signs one (kanban #4455); f+1 of them trigger an early reseat.\n\nAccess: none\n\nReturns: 200 JSON {words}; 400/404\n\nSource: `packages/arena-node/src/server.js` line 13610.",
+    "operationId": "get_claim_key_stalled",
+    "parameters": [
+     {
+      "name": "table",
+      "in": "query",
+      "required": true,
+      "description": "The table's first round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The words / the reseats held for that table.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "No table named.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
   "/closing": {
    "get": {
     "tags": [
@@ -2387,6 +2451,196 @@
     }
    }
   },
+  "/day-board": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "A day's board",
+    "description": "The board of a day round as this seat reads it (kanban #3988).\n\nAccess: none\n\nReturns: 200 JSON; 409\n\nSource: `packages/arena-node/src/server.js` line 15119.",
+    "operationId": "get_day_board",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The day's board.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/day-level": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "The day levels this seat holds",
+    "description": "The day-level readings and certificates this seat holds for a round (kanban #3988, day-level.js).\n\nAccess: none\n\nReturns: 200 JSON; 409\n\nSource: `packages/arena-node/src/server.js` line 15125.",
+    "operationId": "get_day_level",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "What this seat holds.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/day-level-attested": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "[signed] A day-level certificate that stood",
+    "description": "The certificate of a day level that stood, handed to a seat to hold (kanban #3988, day-level.js).\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the committee seats' signatures\n\nReturns: 200 JSON; 400 not JSON; 409 refused\n\nSource: `packages/arena-node/src/server.js` line 15110.",
+    "operationId": "post_day_level_attested",
+    "requestBody": {
+     "required": true,
+     "description": "The signed message.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Taken.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Not JSON.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/day-level-reading": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "[signed] A committee seat's day-level reading",
+    "description": "A committee seat's own reading of the day level (kanban #3988, day-level.js).\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the committee seats' signatures\n\nReturns: 200 JSON; 400 not JSON; 409 refused\n\nSource: `packages/arena-node/src/server.js` line 15110.",
+    "operationId": "post_day_level_reading",
+    "requestBody": {
+     "required": true,
+     "description": "The signed message.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Taken.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Not JSON.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/day-level-sign": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "[signed] The leader's ask to countersign a day level",
+    "description": "The leader asks a committee seat to countersign the day level (kanban #3988, day-level.js).\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the committee seats' signatures\n\nReturns: 200 JSON; 400 not JSON; 409 refused\n\nSource: `packages/arena-node/src/server.js` line 15110.",
+    "operationId": "post_day_level_sign",
+    "requestBody": {
+     "required": true,
+     "description": "The signed message.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Taken.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Not JSON.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/departure": {
    "post": {
     "tags": [
@@ -2564,6 +2818,105 @@
       }
      }
     }
+   }
+  },
+  "/dkg-attempts": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Claim-key attempt messages",
+    "description": "This signer node's messages of the claim key's numbered attempts (ruling #4055): its proposals, SIGNs and ABANDONs, and the dealings its newest proposal names. Each is signed or named by id, so a peer checks them itself. The attempts count from the committee's first seating close, kept on disk, and stop 30 s before the round's entry close (kanban #4082). A node serves its last four attempts and its newest SIGN; with abandon=j it signs ABANDON(j) for an attempt it did not sign whose window has ended (kanban #4083).\n\nAccess: none\n\nReturns: 200 JSON this node's attempt messages; 400; 409\n\nSource: `packages/arena-node/src/server.js` line 17884.",
+    "operationId": "get_dkg_attempts",
+    "parameters": [
+     {
+      "name": "epoch",
+      "in": "query",
+      "required": true,
+      "description": "Epoch id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "abandon",
+      "in": "query",
+      "required": false,
+      "description": "Attempt number j: this node signs ABANDON(j) when it did not sign j and j's window has ended (kanban #4083).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The attempt messages.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Answer a claim-key attempt proposal",
+    "description": "A peer hands its proposal of a claim-key attempt; this node checks it and answers with its own signed message for that attempt (ruling #4055). A proposal for attempt k carries three ABANDONs of attempt k-1 from distinct seats (|S| - 4 below seven), nothing older (kanban #4083).\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none; checked by dkg.answerProposal\n\nReturns: 200 JSON this node's answer (its SIGN or ABANDON); 400; 409\n\nSource: `packages/arena-node/src/server.js` line 17876.",
+    "operationId": "post_dkg_attempts",
+    "parameters": [
+     {
+      "name": "epoch",
+      "in": "query",
+      "required": true,
+      "description": "Epoch id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "description": "The proposal as the proposer signed it.",
+     "content": {
+      "text/plain": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "This node's signed answer.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Malformed id or request.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "409": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
    }
   },
   "/donation-ballot": {
@@ -5513,6 +5866,222 @@
     "x-changes-state": true
    }
   },
+  "/hosting/attest": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Hand in hosting attests",
+    "description": "A prober's hosting attests in (kanban #3982, hosting-book.js).\n\nAccess: none (each attest is signed by its prober)\n\nReturns: 201 JSON what was taken; 404 no hosting test here\n\nSource: `packages/arena-node/src/server.js` line 11413.",
+    "operationId": "post_hosting_attest",
+    "responses": {
+     "200": {
+      "description": "201 JSON what was taken; 404 no hosting test here"
+     }
+    }
+   }
+  },
+  "/hosting/attests": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Hosting attests of a day",
+    "description": "The hosting attests held for a day, optionally about one node (kanban #3982).\n\nAccess: none\n\nReturns: 200 JSON {day, attests[up to 4096]}; 400; 404 no hosting test here\n\nSource: `packages/arena-node/src/server.js` line 11414.",
+    "operationId": "get_hosting_attests",
+    "responses": {
+     "200": {
+      "description": "200 JSON {day, attests[up to 4096]}; 400; 404 no hosting test here"
+     }
+    }
+   }
+  },
+  "/hosting/client": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Hosting test: a game's client",
+    "description": "The daily hosting test's client door (kanban #3982, step 4): a prober fetches a game's client from this node and checks it.\n\nAccess: none\n\nReturns: 200 the game's client bytes (HEAD: headers only); 4xx with why\n\nSource: `packages/arena-node/src/server.js` line 11404.",
+    "operationId": "get_hosting_client",
+    "responses": {
+     "200": {
+      "description": "200 the game's client bytes (HEAD: headers only); 4xx with why"
+     }
+    }
+   }
+  },
+  "/hosting/probe": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Bandwidth probe bytes",
+    "description": "n bytes (1 to HOSTING_PROBE_BYTES) that only the seed names, so no cache can answer them; a prober computes the same bytes and times the download (HOSTING_MIN_MBPS). Held hard per address, in all and at once - not a traffic pump.\n\nAccess: none\n\nReturns: 200 octet-stream n bytes; 400; 429/503 held back\n\nSource: `packages/arena-node/src/server.js` line 11062.",
+    "operationId": "get_hosting_probe",
+    "parameters": [
+     {
+      "name": "seed",
+      "in": "query",
+      "required": true,
+      "description": "32 bytes, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "n",
+      "in": "query",
+      "required": true,
+      "description": "How many bytes.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The probe bytes, streamed.",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "A malformed seed or n.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "429": {
+      "description": "Too many probes from this address.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "503": {
+      "description": "Too many probes at once.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/hosting/ready": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Signed word that this node serves a round's client now",
+    "description": "This node's signed word that it will serve the round's client now (arena-protocol hosting.js), given only where /play would serve it. The frontend asks it of rank 1 before it navigates; a prober times its first byte. Held to a few asks a minute per address.\n\nAccess: none\n\nReturns: 200 JSON signed answer; 400 bad round or nonce; 429 too many asks\n\nSource: `packages/arena-node/src/server.js` line 11057.",
+    "operationId": "get_hosting_ready",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "nonce",
+      "in": "query",
+      "required": true,
+      "description": "The asker's nonce, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The signed ready answer.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "A malformed round or nonce.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "429": {
+      "description": "Too many asks from this address.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   }
+  },
+  "/hosting/self-test": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "Hosting self-test (local)",
+    "description": "The installer's hosting self-test on the node's own machine (kanban #3984).\n\nAccess: loopback only, no proxy headers (403 otherwise)\n\nReturns: 200 JSON {test, status}; 403\n\nSource: `packages/arena-node/src/server.js` line 11432.",
+    "operationId": "get_hosting_self_test",
+    "responses": {
+     "200": {
+      "description": "200 JSON {test, status}; 403"
+     }
+    }
+   }
+  },
+  "/hosting/standing": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "A hosting bundle by root",
+    "description": "A day's hosting bundle by its root (kanban #3982): which nodes kept their hosting standing.\n\nAccess: none\n\nReturns: 200 JSON the hosting bundle; 404 none held for that root\n\nSource: `packages/arena-node/src/server.js` line 11420.",
+    "operationId": "get_hosting_standing",
+    "responses": {
+     "200": {
+      "description": "200 JSON the hosting bundle; 404 none held for that root"
+     }
+    }
+   }
+  },
+  "/hosting/state": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "Hosting prober state",
+    "description": "This node's hosting prober state (kanban #3982).\n\nAccess: none\n\nReturns: 200 JSON {prober}; 404 no hosting test here\n\nSource: `packages/arena-node/src/server.js` line 11424.",
+    "operationId": "get_hosting_state",
+    "responses": {
+     "200": {
+      "description": "200 JSON {prober}; 404 no hosting test here"
+     }
+    }
+   }
+  },
+  "/hosting/test": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Test a node's hosting now",
+    "description": "Test another node's hosting now (kanban #3984, the owner page's Test now).\n\nAccess: none\n\nReturns: JSON test result with its status\n\nSource: `packages/arena-node/src/server.js` line 11427.",
+    "operationId": "get_hosting_test",
+    "responses": {
+     "200": {
+      "description": "JSON test result with its status"
+     }
+    }
+   }
+  },
   "/identity": {
    "get": {
     "tags": [
@@ -6859,6 +7428,52 @@
     "x-changes-state": true
    }
   },
+  "/owner/advert-refresh": {
+   "post": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "[signed] Refresh this node's advertisement now",
+    "description": "One pass of the node's own advertisement refresher (kanban #3965, the stale warning's button): the games update sent when the advertisement names fewer games or protocols than this node serves; the wallet and the updater read again. An installed node only.\n\n**Needs the node owner: a request signed by the claimed owner key (BIP-340 JSON or a NIP-98 kind 27235 event).**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: owner's signed JSON request {pubkey, action, args, atMs, sig} or a Nostr kind 27235 event; key must be the claimed owner\n\nReturns: 200 JSON {ok, ...}; 401 not the owner; 500; 501 not an installed node or the refresher off\n\nSource: `packages/arena-node/src/server.js` line 12211.",
+    "operationId": "post_owner_advert_refresh",
+    "requestBody": {
+     "required": true,
+     "description": "The owner's signed request.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "What the refresh did.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "401": {
+      "description": "Not the owner.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "500": {
+      "description": "The refresh could not run.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "501": {
+      "description": "Not an installed node, or the refresher is off.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
   "/owner/app-devs": {
    "get": {
     "tags": [
@@ -8042,6 +8657,36 @@
      }
     },
     "x-changes-state": true
+   }
+  },
+  "/owner/hosting": {
+   "get": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "Hosting status",
+    "description": "Hosting on the owner page (\u00a725B.9, kanban #3984): ready, test tomorrow, or not ready with the reason and the fix, and the warning before standing is lost.\n\nAccess: none\n\nReturns: 200 JSON hosting status\n\nSource: `packages/arena-node/src/server.js` line 11788.",
+    "operationId": "get_owner_hosting",
+    "responses": {
+     "200": {
+      "description": "200 JSON hosting status"
+     }
+    }
+   }
+  },
+  "/owner/hosting-test": {
+   "post": {
+    "tags": [
+     "Operators"
+    ],
+    "summary": "Run the hosting test now",
+    "description": "Run the hosting self-test now from the owner page (kanban #3984).\n\nAccess: owner's signed JSON request {pubkey, action, args, atMs, sig} or a Nostr kind 27235 event; key must be the claimed owner\n\nReturns: 200 JSON {ok, ..., status}; 401 not the owner; 503 the test failed\n\nSource: `packages/arena-node/src/server.js` line 12591.",
+    "operationId": "post_owner_hosting_test",
+    "responses": {
+     "200": {
+      "description": "200 JSON {ok, ..., status}; 401 not the owner; 503 the test failed"
+     }
+    }
    }
   },
   "/owner/key-from-words": {
@@ -9895,6 +10540,66 @@
       "content": {
        "application/json": {}
       }
+     }
+    }
+   }
+  },
+  "/page-check": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Hand in a page check",
+    "description": "Hand in one page check (kanban #3997, spec \u00a724C.2, \u00a724C.5, page-checks.js): a census checker's signed check, a mismatch with its path and the subject's serving header.\n\nAccess: a PAGE_CHECK signed by a census checker\n\nReturns: 200 {ok, kept}; 400 with why\n\nSource: `packages/arena-node/src/server.js` line 17115.",
+    "operationId": "post_page_check",
+    "responses": {
+     "200": {
+      "description": "200 {ok, kept}; 400 with why"
+     }
+    }
+   }
+  },
+  "/page-check-request": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Ask for a page check",
+    "description": "Ask this node to check the asker's page soon (kanban #3997); at most once in 10 minutes per node.\n\nAccess: none\n\nReturns: 200 {ok, queued}; 400; 409 not a node of this seat's census\n\nSource: `packages/arena-node/src/server.js` line 17129.",
+    "operationId": "post_page_check_request",
+    "responses": {
+     "200": {
+      "description": "200 {ok, queued}; 400; 409 not a node of this seat's census"
+     }
+    }
+   }
+  },
+  "/page-checks": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Page checks held",
+    "description": "The page checks held about one subject and its state, or every check held after a time (the pull) (kanban #3997).\n\nAccess: none\n\nReturns: 200 JSON {node, state, checks[up to 500]} or {since, checks[up to 2000], more}; 400\n\nSource: `packages/arena-node/src/server.js` line 17120.",
+    "operationId": "get_page_checks",
+    "responses": {
+     "200": {
+      "description": "200 JSON {node, state, checks[up to 500]} or {since, checks[up to 2000], more}; 400"
+     }
+    }
+   }
+  },
+  "/page-states": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Page states of the node list",
+    "description": "The node list's page states, the login page's places and this node's own (kanban #3997, \u00a724C.6).\n\nAccess: none\n\nReturns: 200 JSON the page states\n\nSource: `packages/arena-node/src/server.js` line 17139.",
+    "operationId": "get_page_states",
+    "responses": {
+     "200": {
+      "description": "200 JSON the page states"
      }
     }
    }
@@ -11923,6 +12628,41 @@
     }
    }
   },
+  "/reseat": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Early reseats of a table",
+    "description": "The early reseats of a table this seat holds, each signed by it - the page takes one that threshold members of its new seating signed (kanban #4455).\n\nAccess: none\n\nReturns: 200 JSON {node, reseats: [{anchor, scope, base, keyEpoch, H, blockHash, words, excluded, seated, sig}]}; 400/404\n\nSource: `packages/arena-node/src/server.js` line 13610.",
+    "operationId": "get_reseat",
+    "parameters": [
+     {
+      "name": "table",
+      "in": "query",
+      "required": true,
+      "description": "The table's first round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The words / the reseats held for that table.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "No table named.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
   "/resend-sends": {
    "post": {
     "tags": [
@@ -13441,6 +14181,41 @@
     "x-changes-state": true
    }
   },
+  "/series-publication-sigs": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "A series' signed publication proofs",
+    "description": "The signed publication proofs this seat keeps for a version-40 series (its creator's signature per publication txid), which a seat that missed the announcement pulls and checks against the creator's key.\n\nAccess: none\n\nReturns: 200 JSON {series, sigs: [{txid, sig}]}; 400\n\nSource: `packages/arena-node/src/server.js` line 17153.",
+    "operationId": "get_series_publication_sigs",
+    "parameters": [
+     {
+      "name": "series",
+      "in": "query",
+      "required": true,
+      "description": "Series id, 64 hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{series, sigs: [{txid, sig hex}]}; sigs empty when none are kept.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "No series id or not 64 hex.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
   "/series-template": {
    "get": {
     "tags": [
@@ -13531,6 +14306,36 @@
       "content": {
        "text/plain": {}
       }
+     }
+    }
+   }
+  },
+  "/served-proof": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Hand in a served-file mismatch proof",
+    "description": "A page's proof that a node served a file other than its signed release names (kanban #4396 ruling 12713 Q5, \u00a725B.7): the release sums, the path listed under another hash and the subject's own x-arena-served signature over (that path, the wrong body). It becomes this seat's own signed PAGE_CHECK (mismatch), kept, served and handed to every census seat.\n\nAccess: none (the subject's x-arena-served signature and the release's signed sums are the proof)\n\nReturns: 200 JSON when the proof stands and is kept; 400 with why\n\nSource: `packages/arena-node/src/server.js` line 17233.",
+    "operationId": "post_served_proof",
+    "responses": {
+     "200": {
+      "description": "200 JSON when the proof stands and is kept; 400 with why"
+     }
+    }
+   }
+  },
+  "/served-report": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Report a served answer",
+    "description": "A signed serving answer a client kept (\u00a725B.7, kanban #3983): its body's hash is held against the round's manifest; a false one is a fraud proof.\n\nAccess: none (the answer carries its seat's signature)\n\nReturns: JSON {status, body}; 400 not JSON\n\nSource: `packages/arena-node/src/server.js` line 11397.",
+    "operationId": "post_served_report",
+    "responses": {
+     "200": {
+      "description": "JSON {status, body}; 400 not JSON"
      }
     }
    }
@@ -14984,6 +15789,297 @@
       }
      }
     }
+   }
+  },
+  "/sync-announcement": {
+   "post": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "[signed] A sync server's announcement",
+    "description": "A node's signed SYNC_ANNOUNCE (kanban #3994, spec \u00a724C.1): this seat keeps it in its list of sync servers (sync-book.js).\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the announcing node's signature\n\nReturns: 200 JSON; 400\n\nSource: `packages/arena-node/src/server.js` line 16724.",
+    "operationId": "post_sync_announcement",
+    "requestBody": {
+     "required": true,
+     "description": "{ announce: hex }",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Kept.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Not an announcement, or it does not check.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/sync-servers": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "The sync servers this seat lists",
+    "description": "Every bonded node's sync service this seat holds an announcement of, with the census tip and the bond minimum (kanban #3994, spec \u00a724C.1).\n\nAccess: none\n\nReturns: 200 JSON { tip, bondMinSats, servers }\n\nSource: `packages/arena-node/src/server.js` line 16729.",
+    "operationId": "get_sync_servers",
+    "responses": {
+     "200": {
+      "description": "{ tip, bondMinSats, servers }",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   }
+  },
+  "/sync/eval": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Evaluate a PIN (counts a try)",
+    "description": "Counts one try on the record, then evaluates the blinded PIN under the service's OPRF key; tries are spaced and a record locks after too many (sync-service.js). 404 when this node runs no sync service.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none\n\nReturns: 200 JSON; 423 locked; 429 spaced, with retry-after\n\nSource: `packages/arena-node/src/server.js` line 16741.",
+    "operationId": "post_sync_eval",
+    "requestBody": {
+     "required": true,
+     "description": "The record id and the blinded input.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The evaluation.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "423": {
+      "description": "The record is locked.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "429": {
+      "description": "Too soon: wait as retry-after says.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/sync/forget": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "[signed] Drop a sync record",
+    "description": "The record dropped, by its auth key or its owner key (sync-service.js). 404 when this node runs no sync service.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the record's auth or owner key\n\nReturns: 200 JSON; 4xx refused\n\nSource: `packages/arena-node/src/server.js` line 16745.",
+    "operationId": "post_sync_forget",
+    "requestBody": {
+     "required": true,
+     "description": "The signed forget.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Dropped.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/sync/info": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "The sync service's keys",
+    "description": "This node's sync service (kanban #3994, spec \u00a724C.1, sync-service.js): its OPRF public key and signed announcement. 404 when this node runs no sync service.\n\nAccess: none\n\nReturns: 200 JSON; 404\n\nSource: `packages/arena-node/src/server.js` line 16739.",
+    "operationId": "get_sync_info",
+    "responses": {
+     "200": {
+      "description": "The service's info.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "404": {
+      "description": "No sync service on this node.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
+  "/sync/open": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Open a sync record with the PIN's proof",
+    "description": "The proof of the PIN: the share's record out and the tries forgiven (sync-service.js). 404 when this node runs no sync service.\n\n**Changes state on the node:** this page does not send it.\n\nAccess: none\n\nReturns: 200 JSON; 4xx refused\n\nSource: `packages/arena-node/src/server.js` line 16742.",
+    "operationId": "post_sync_open",
+    "requestBody": {
+     "required": true,
+     "description": "The record id and the proof.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The record.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/sync/record": {
+   "get": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "A sync record",
+    "description": "A stored SYNC_RECORD by its id (sync-service.js). 404 when this node runs no sync service.\n\nAccess: none\n\nReturns: 200 JSON; 404\n\nSource: `packages/arena-node/src/server.js` line 16740.",
+    "operationId": "get_sync_record",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "query",
+      "required": true,
+      "description": "The record id, hex.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The record.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "404": {
+      "description": "No such record, or no sync service.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "[signed] Store or replace a sync record",
+    "description": "First come creates; a replacement needs a higher rev and the stored auth or owner key's signature (sync-service.js). 404 when this node runs no sync service.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the record's auth or owner key, for a replacement\n\nReturns: 200 JSON; 4xx refused\n\nSource: `packages/arena-node/src/server.js` line 16740.",
+    "operationId": "put_sync_record",
+    "requestBody": {
+     "required": true,
+     "description": "The SYNC_RECORD and its signature.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Stored.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "413": {
+      "description": "The record is too large.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
+   }
+  },
+  "/sync/unlock": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "[signed] Unlock a locked sync record",
+    "description": "The owner key opens a locked record again (tries back to 0), signed within SYNC_SIGNED_SKEW_MS of the server's clock (sync-service.js). 404 when this node runs no sync service.\n\n**Needs a signature: the body or record must be signed by the key named below.**\n\n**Changes state on the node:** this page does not send it.\n\nAccess: the record's owner key\n\nReturns: 200 JSON; 4xx refused\n\nSource: `packages/arena-node/src/server.js` line 16744.",
+    "operationId": "post_sync_unlock",
+    "requestBody": {
+     "required": true,
+     "description": "The signed unlock.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Unlocked.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Refused, with the reason.",
+      "content": {
+       "application/json": {}
+      }
+     }
+    },
+    "x-changes-state": true
    }
   },
   "/table-slash-proofs": {
