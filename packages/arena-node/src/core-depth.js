@@ -72,13 +72,21 @@ export const CORE_CALL_ALLOCS = 1000000;
 export const CORE_CALL_STRING_BYTES = 32 * 1024 * 1024;
 export const ALLOCS_SAID = `the core allocated more than ${CORE_CALL_ALLOCS} objects, arrays, functions and strings in one tick`;
 export const STRING_SAID = `the core grew its strings by more than ${CORE_CALL_STRING_BYTES} bytes in one tick`;
+// RULED #4483 (comment 13735): THE RUN START has its own bound - a start builds the run once from its inputs (Orange Pill Run's level from the
+// day's candles: 1.25-1.5 M allocations measured), it is not a step. And THE STATE A CORE KEEPS - the state object it hands back and every value
+// its module scope reaches - is measured by the sandbox's fixed walk (stateSizeOf below) at every mark and at the end of a replay or warm-run
+// call: past CORE_STATE_BYTES the call fails, sticky, alike everywhere. Garbage that dies within a tick costs nothing beyond the tick's count.
+export const CORE_START_ALLOCS = 4000000;
+export const CORE_START_STRING_BYTES = 64 * 1024 * 1024;
+export const CORE_STATE_BYTES = 8 * 1024 * 1024;
+export const STATE_SAID = `the core keeps more than ${CORE_STATE_BYTES} bytes of state`;
 export const ENGINE_ERROR_SAID = 'an error of the engine (its text is not shown to a core)';
-const V40_NAMES = ['A', 'W', 'K', 'N', 'S', 'P', 'Q', 'U', 'T', 'R'];
+const V40_NAMES = ['A', 'W', 'K', 'N', 'S', 'P', 'Q', 'U', 'T', 'R', 'M'];
 const IMPORT_V40 = `import{e as ${RESERVED}e,x as ${RESERVED}x,c as ${RESERVED}c,${V40_NAMES.map((k) => `${k} as ${RESERVED}${k}`).join(',')}}from'${DEPTH_MODULE}';`;
 /** What the sandbox's own module exports (core-host.js): the depth count's, and the version-40 count's. */
 export const DEPTH_EXPORTS = ['e', 'x', 'c', ...V40_NAMES];
 /** What the driver (core-driver.js) imports of it: `tick`, the version-40 count's reset as each tick begins (RULED #4481). */
-export const DRIVER_EXPORTS = ['tick'];
+export const DRIVER_EXPORTS = ['tick', 'startBegins', 'mark'];
 // kanban #2731 (#1489 r5-hosting-4): what leaves a core function by a throw asks the count too - an overflow raised in a builtin the
 // function called (String() of a deep array) and taken by a promise's rejection handler passed no catch clause and was never made sticky;
 // it now turns sticky as it leaves the first function of the core's it passes through, before any handler can read it
@@ -279,7 +287,29 @@ export function instrumentCore(text, rel = 'core', budget = coreBudget(), { v40 
   };
   walk(ast, 0);
   // a hashbang line stays the first; the import goes on the first line of code, so the core's line numbers do not move
-  const IMPORT_ = v40 ? IMPORT_V40 : IMPORT;
+  // RULED #4483 Q2 1: the module's top-level bindings, handed to the walk as a getter M reads each one through (one in its TDZ is skipped)
+  let IMPORT_ = IMPORT;
+  if (v40) {
+    const names = new Set();
+    const bind = (p) => {
+      if (!p) return;
+      if (p.type === 'Identifier') names.add(p.name);
+      else if (p.type === 'ObjectPattern') for (const q of p.properties) bind(q.type === 'RestElement' ? q.argument : q.value);
+      else if (p.type === 'ArrayPattern') for (const q of p.elements) bind(q);
+      else if (p.type === 'RestElement') bind(p.argument);
+      else if (p.type === 'AssignmentPattern') bind(p.left);
+    };
+    for (let st of ast.body) {
+      if ((st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration') && st.declaration) st = st.declaration;
+      if (st.type === 'VariableDeclaration') for (const d of st.declarations) bind(d.id);
+      else if ((st.type === 'FunctionDeclaration' || st.type === 'ClassDeclaration') && st.id) names.add(st.id.name);
+      else if (st.type === 'ImportDeclaration') for (const sp of st.specifiers) names.add(sp.local.name);
+    }
+    const list = [...names];
+    const get = `${$}M(${list.length},(${$}i)=>{switch(${$}i){${list.map((n, i) => `case ${i}:return ${n};`).join('')}}});`;
+    budget.out -= get.length; if (budget.out < 0) throw tooBig();
+    IMPORT_ = IMPORT_V40 + get;
+  }
   if (!text.startsWith('#!')) add(0, -Infinity, IMPORT_);
   else if (text.indexOf('\n') >= 0) add(text.indexOf('\n') + 1, -Infinity, IMPORT_);
   else add(text.length, -Infinity, '\n' + IMPORT_);
@@ -347,9 +377,13 @@ export const depthLockdown = (v40) => `(() => {
     // THE VERSION-40 COUNT (kanban #4453, ruling #4445 items 2-3): allocations and string growth per call, sticky past either bound
     const v40 = ${v40 ? 'true' : 'false'}, ALLOCS = ${CORE_CALL_ALLOCS}, BYTES = ${CORE_CALL_STRING_BYTES};
     const allocsSaid = ${JSON.stringify(ALLOCS_SAID)}, bytesSaid = ${JSON.stringify(STRING_SAID)};
-    let allocs = 0, bytes = 0;
-    const A = (k) => { if (sticky !== null) throw new RE(sticky); allocs += k; if (allocs > ALLOCS) { sticky = allocsSaid; throw new RE(sticky); } };
-    const grow = (k) => { if (k > 0) { bytes += 2 * k; if (bytes > BYTES) { sticky = bytesSaid; throw new RE(sticky); } } };
+    // RULED #4483 Q1: a run's start is held to its own bound
+    const START_ALLOCS = ${CORE_START_ALLOCS}, START_BYTES = ${CORE_START_STRING_BYTES};
+    const startAllocsSaid = ${JSON.stringify(`the core allocated more than ${CORE_START_ALLOCS} objects, arrays, functions and strings in its run's start`)};
+    const startBytesSaid = ${JSON.stringify(`the core grew its strings by more than ${CORE_START_STRING_BYTES} bytes in its run's start`)};
+    let allocs = 0, bytes = 0, limA = ALLOCS, limB = BYTES, saidA = allocsSaid, saidB = bytesSaid;
+    const A = (k) => { if (sticky !== null) throw new RE(sticky); allocs += k; if (allocs > limA) { sticky = saidA; throw new RE(sticky); } };
+    const grow = (k) => { if (k > 0) { bytes += 2 * k; if (bytes > limB) { sticky = saidB; throw new RE(sticky); } } };
     const W = (k, v) => { A(k); return v; };
     // a function or class that takes its name from its place: the name the wrapping took from it is given back (its own static 'name' is kept)
     const defProp = Object.defineProperty, isError = typeof Error.isError === 'function' ? Error.isError : (v) => apply(isProto, Error.prototype, [v]), ownName = (f) => ownDesc(f, 'name');
@@ -396,9 +430,78 @@ export const depthLockdown = (v40) => `(() => {
     };
     // RULED #4481 (comment 13722) 1: the count is per TICK - each step of a replay or a warm run (and the start), each decide (one call). The
     // driver calls tick() as each begins; a crossed bound stays sticky. Below 40 nothing reads the counters.
-    const tick = () => { allocs = 0; bytes = 0; top = 0; pLen = -1; };
-    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, W, K, N, S, P, Q, U, T, R, tick,
-      begin() { d = 0; allocs = 0; bytes = 0; top = 0; pLen = -1; }, over: () => sticky });
+    const tick = () => { allocs = 0; bytes = 0; top = 0; pLen = -1; limA = ALLOCS; limB = BYTES; saidA = allocsSaid; saidB = bytesSaid; };
+    const startBegins = () => { tick(); limA = START_ALLOCS; limB = START_BYTES; saidA = startAllocsSaid; saidB = startBytesSaid; };
+    // RULED #4483 Q2: THE STATE WALK. Roots: the state object, the core's module namespace (the driver's) and every top-level binding of each
+    // module (M, written in by instrumentCore). Sizes by fixed rules: typed arrays, ArrayBuffers and DataViews by byteLength; strings 2 bytes a
+    // code unit; numbers 8; booleans, null, undefined 1; BigInt 8 per started 64 bits; symbols 8; arrays 16 + their elements; Map and Set 16 +
+    // their entries; functions 16; any other object 16 + per own key (2 x its length) + its value (an accessor: its getter and setter, never
+    // called) + its prototype when that is the core's. Each object once (identity); the built-ins and the sandbox's own objects are not walked.
+    // Only what was taken before any core code ran is used; the walk stops as soon as the total passes the bound.
+    const STATE = ${CORE_STATE_BYTES}, stateSaid = ${JSON.stringify(STATE_SAID)};
+    const modules = [];
+    const M = (k, get) => { if (modules.length < 4096) modules[modules.length] = { k, get }; };
+    const ownKeys = Reflect.ownKeys, gProto = Reflect.getPrototypeOf, mathCeil = Math.ceil, bigToStr = BigInt.prototype.toString;
+    const TAp = Object.getPrototypeOf(Int8Array.prototype);
+    const uc = (o, k) => { const g = ownDesc(o, k).get; return (v) => apply(g, v, []); };
+    const taLen = uc(TAp, 'byteLength'), abLen = uc(ArrayBuffer.prototype, 'byteLength'), dvLen = typeof DataView === 'function' ? uc(DataView.prototype, 'byteLength') : () => { throw 0; };
+    const mapSize = uc(Map.prototype, 'size'), setSize = uc(Set.prototype, 'size'), mapEach = Map.prototype.forEach, setEach = Set.prototype.forEach;
+    const builtins = new WS();
+    try { const keep = (v) => { if (v !== null && (typeof v === 'object' || typeof v === 'function')) { apply(wsAdd, builtins, [v]); const p = gProto(v); if (p !== null) apply(wsAdd, builtins, [p]); } };
+      keep(globalThis);
+      for (const k of ownKeys(globalThis)) { const d = ownDesc(globalThis, k); if (d && 'value' in d) { keep(d.value); if (d.value !== null && (typeof d.value === 'function' || typeof d.value === 'object')) { const pd = ownDesc(d.value, 'prototype'); if (pd && 'value' in pd) keep(pd.value); } } }
+      keep([][Symbol.iterator]()); keep(new Map()[Symbol.iterator]()); keep(new Set()[Symbol.iterator]()); keep(''[Symbol.iterator]()); keep(/x/[Symbol.matchAll]('x'));
+      const gf = function* () {}, agf = async function* () {}, af = async function () {}; keep(gf); keep(gf.prototype); keep(gProto(gf.prototype)); keep(agf); keep(agf.prototype); keep(gProto(agf.prototype)); keep(af); } catch { /* a built-in this node lacks: not kept */ }
+    const stateSizeOf = (roots) => {
+      let total = 0;
+      const seen = new WS(), todo = { __proto__: null };
+      let top2 = 0;
+      const add = (k) => { total += k; if (total > STATE) { sticky = stateSaid; throw new RE(sticky); } };
+      const val = (v) => {
+        switch (typeof v) {
+          case 'string': add(2 * v.length); return;
+          case 'number': add(8); return;
+          case 'boolean': case 'undefined': add(1); return;
+          case 'symbol': add(8); return;
+          case 'bigint': { const s = apply(bigToStr, v < 0n ? -v : v, [16]); add(8 * (mathCeil((s.length * 4) / 64) || 1)); return; }
+          default:
+            if (v === null) { add(1); return; }
+            if (apply(wsHas, builtins, [v]) || apply(wsHas, seen, [v])) return;
+            apply(wsAdd, seen, [v]); todo[top2++] = v;
+        }
+      };
+      const prop = (o, k) => { let d; try { d = ownDesc(o, k); } catch { return; } if (!d) return; if ('value' in d) val(d.value); else { val(d.get); val(d.set); } };
+      for (let i = 0; i < roots.length; i++) val(roots[i]);
+      for (let i = 0; i < modules.length; i++) { const m = modules[i]; for (let j = 0; j < m.k; j++) { let v; try { v = m.get(j); } catch { continue; } val(v); } }
+      while (top2 > 0) {
+        const o = todo[--top2];
+        if (typeof o === 'function') { add(16); continue; }
+        let n;
+        try { n = taLen(o); } catch { n = -1; } if (n >= 0) { add(n); continue; }
+        try { n = abLen(o); } catch { n = -1; } if (n >= 0) { add(n); continue; }
+        try { n = dvLen(o); } catch { n = -1; } if (n >= 0) { add(n); continue; }
+        try { mapSize(o); n = 1; } catch { n = -1; }
+        if (n >= 0) { add(16); apply(mapEach, o, [(v, k) => { val(k); val(v); }]); continue; }
+        try { setSize(o); n = 1; } catch { n = -1; }
+        if (n >= 0) { add(16); apply(setEach, o, [(v) => { val(v); }]); continue; }
+        if (isArr(o)) {
+          add(16);
+          const len = ownDesc(o, 'length'), L = len && typeof len.value === 'number' ? len.value : 0;
+          for (let i = 0; i < L; i++) prop(o, String(i));
+          continue;
+        }
+        add(16);
+        let keys; try { keys = ownKeys(o); } catch { keys = []; }
+        for (let i = 0; i < keys.length; i++) { const k = keys[i]; add(2 * (typeof k === 'string' ? k.length : String(k.description || '').length)); prop(o, k); }
+        let p; try { p = gProto(o); } catch { p = null; }
+        if (p !== null) val(p);
+      }
+      return total;
+    };
+    // at a mark and at the end of a replay or warm-run call (core-driver.js): below 40 nothing is walked
+    const mark = (st, ns) => { if (!v40) return; if (sticky !== null) throw new RE(sticky); stateSizeOf([st, ns]); };
+    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, W, K, N, S, P, Q, U, T, R, M, tick, startBegins, mark,
+      begin() { d = 0; tick(); }, over: () => sticky });
   })()`;
 /** The depth count's lockdown for a core below version 40 (as before kanban #4453). */
 export const DEPTH_LOCKDOWN = depthLockdown(false);

@@ -9,7 +9,7 @@
 // It imports nothing else and names no global the sandbox lacks: JSON, Map and arrays are the language's own.
 import * as M from 'arena:core';
 // RULED #4481 (kanban #4453): the sandbox's per-tick reset of a version-40 core's allocation count (a no-op count below 40)
-import { tick } from 'arena:depth';
+import { tick, startBegins, mark } from 'arena:depth';
 const tickBegins = tick;   // (replay's loop names its tick number `tick`)
 
 const A = M.CORE || null;
@@ -77,28 +77,30 @@ function replay({ seedWord, config, runTicks, items, slot, level, start, words, 
   const wanted = new Set(pictures);
   const taken = [];
   const events = A.eventsOf(ev);
-  tick();
+  startBegins();   // RULED #4483 Q1: the start's own bound
   const st = A.start(seedWord, config, startOptions(runTicks, items, slot, level));
   let checked = 0;
   let divergedAt = null;
   const atStart = want.get(start);
-  if (atStart !== undefined) { checked++; if (A.stateHash(st) !== atStart) divergedAt = start; }
+  if (atStart !== undefined) { mark(st, M); checked++; if (A.stateHash(st) !== atStart) divergedAt = start; }
   const last = start + words.length, hashWant = new Set((hashAt || []).map((t) => Math.max(start, Math.min(Number(t), last)))), hashes = [];
-  if (hashWant.has(start)) hashes.push([start, A.stateHash(st)]);
+  if (hashWant.has(start)) { mark(st, M); hashes.push([start, A.stateHash(st)]); }
   for (let i = 0; i < words.length; i++) {
     const tick = start + i;
     tickBegins();
     events.before(st, tick);
     A.step(st, words[i]);
     if (wanted.has(tick) && typeof A.picture === 'function') taken.push({ tick, ...A.picture(st) });
-    if (hashWant.has(tick + 1)) hashes.push([tick + 1, A.stateHash(st)]);
+    if (hashWant.has(tick + 1)) { mark(st, M); hashes.push([tick + 1, A.stateHash(st)]); }
     const at = want.get(tick + 1);
     if (at !== undefined) {
+      mark(st, M);   // RULED #4483 Q2: the state walk at every mark
       checked++;
       if (A.stateHash(st) !== at && divergedAt === null) divergedAt = tick + 1;
     }
   }
   const ran = A.result(st);
+  mark(st, M);   // and at the end of the call
   // kanban #3987: a core's bot score (Orange Pill Run's, §25A.8 "a rule of the core, replayed") comes back beside its score when it has one
   return { outcome: ran.outcome, score: ran.score, heat: ran.heat, ...(ran.bot !== undefined ? { bot: ran.bot } : {}), stateHash: A.stateHash(st), taken, count: events.count, checked, divergedAt, hashes, last };
 }
@@ -106,8 +108,9 @@ function replay({ seedWord, config, runTicks, items, slot, level, start, words, 
 /** THE WARM GHOST: a run kept here and stepped forward a slice at a time; the node holds only its number. */
 function open({ seedWord, config, runTicks, items, slot, level }) {
   const id = nextId++;
-  tick();
+  startBegins();
   states.set(id, A.start(seedWord, config, startOptions(runTicks, items, slot, level)));
+  mark(states.get(id), M);
   return id;
 }
 function pose(id) {
@@ -123,6 +126,7 @@ function stepTo({ id, events: ev, from, words }) {
     events.before(st, from + i);
     A.step(st, words[i]);
   }
+  mark(st, M);
   return pose(id);
 }
 
