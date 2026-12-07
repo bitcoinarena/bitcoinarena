@@ -1050,6 +1050,14 @@ async function totalRoom(env, q, now = Date.now()) {
   const kept = read && typeof read === 'object' && !Array.isArray(read) ? Object.entries(read).filter(([, e]) => live(e)) : [];
   return kept.some(([k]) => k === key) || kept.length < RECENT_TOTAL_KEYS;
 }
+async function recentTotalSlot(env, now) {
+  await env.DB.prepare(`WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n + 1 < ?)
+    INSERT OR IGNORE INTO state (k, v) SELECT 'recent-totals-slot-' || n, '0' FROM i`).bind(RECENT_TOTAL_KEYS).run();
+  const r = await env.DB.prepare(`UPDATE state SET v = ? WHERE k = (SELECT k FROM state WHERE k >= 'recent-totals-slot-' AND k < 'recent-totals-slot.'
+    AND (CAST(v AS INTEGER) <= ? OR CAST(v AS INTEGER) > ?) LIMIT 1)`).bind(String(now), now - RECENT_TOTAL_KEEP_MS, now).run();
+  const changes = r && r.meta && r.meta.changes !== undefined ? r.meta.changes : r && r.changes !== undefined ? r.changes : 1;
+  return Number(changes) > 0;
+}
 async function recentTotal(env, q, where, binds, now = Date.now()) {
   const key = totalKey(q);
   const read = await stateGet(env, 'recent-totals').then((v) => (v ? JSON.parse(v) : null)).catch(() => null);
@@ -1057,6 +1065,11 @@ async function recentTotal(env, q, where, binds, now = Date.now()) {
   const kept = Object.fromEntries(read && typeof read === 'object' && !Array.isArray(read) ? Object.entries(read).filter(([, e]) => live(e)) : []);
   if (Object.prototype.hasOwnProperty.call(kept, key)) return kept[key].n;
   if (Object.keys(kept).length >= RECENT_TOTAL_KEYS) return null;
+  // A COUNT IS CLAIMED IN STATE FIRST (kanban #4377, audit faucet-a10-2-1): requests that arrived together all read the same old row, all saw
+  // room and each ran its own whole-table count, and the last write won, so the 32-a-minute bound never filled. Now each count takes one of
+  // RECENT_TOTAL_KEYS slot rows ('recent-totals-slot-<i>', v = the time it was taken) by one UPDATE of a slot taken
+  // RECENT_TOTAL_KEEP_MS or more ago; a request that finds no slot free answers total: null like one past the kept row's room
+  if (!(await recentTotalSlot(env, now).catch(() => false))) return null;
   const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM txs${where.length ? ' WHERE ' + where.join(' AND ') : ''}`).bind(...binds).first();
   const n = count ? Number(count.n) : null;
   kept[key] = { at: now, n };
