@@ -804,7 +804,11 @@ export class LockSettlement {
     let table;
     // a scalar market's book (§0A.7e) settles on the signed value between THIS round's bounds (marketOfRound)
     const scalar = isScalar(a.plugin.manifest) ? { value: a.finality.value, bounds: marketOfRound(a.plugin.manifest, contract).scalar } : null;
-    try { table = bookSettlement({ positions: L.positions, outcome: a.finality.outcome, scalar }); } catch (e) { return refuse(`no lock is claimed: ${e.message}`); }
+    // AN ORDER LOCKED TO ANOTHER KEY THAN THE ROUND'S IS NO POSITION OF IT (kanban #4461, ruling #4472 3): a gone stake - not in the book's pool,
+    // not claimed, back to its owner at expiry; the book settles by the round's one key with the others (the pool pro rata as before)
+    const offKey = (hex) => { const id = fromHex(String(hex)); return offRoundKey(this.round.stakeLock(id), claimPk) || offRoundKey(this.round.feeLock ? this.round.feeLock(id) : null, claimPk); };
+    const positions = [...L.positions.values()].some((p) => offKey(p.entry)) ? new Map([...L.positions].filter(([, p]) => !offKey(p.entry))) : L.positions;
+    try { table = bookSettlement({ positions, outcome: a.finality.outcome, scalar }); } catch (e) { return refuse(`no lock is claimed: ${e.message}`); }
     const entries = [];
     const locks = new Map();
     const lockEntry = new Map();
