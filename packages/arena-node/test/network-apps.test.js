@@ -23,13 +23,13 @@ import { gameInfoStands, gameInfoFits, gameTypeOf } from '../../arena-protocol/s
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { ROCK_PAPER_SCISSORS } from '../../rock-paper-scissors/plugin/rock-paper-scissors.js';
 import { UPDOWN_TN4 } from '../../btc-updown/plugin/btc-updown.js';
-import { HELLO_WORLD } from '../../hello-world/plugin/hello-world.js';
+import { HELLO_WORLD } from './fixtures/hello-world/hello-world.js';   // kanban #4026: the in-repo fixture, never a placed app
 
 const HELLO = toHex(HELLO_WORLD.gameId);
 const stands = (g, info = g.info) => gameInfoStands(info, { gameId: g.gameId, manifest: g.manifest, verify: verifyEd25519 });
 
 test('each game\'s description and website stand under its developer key, and its id is the one the seats advertise', () => {
-  for (const [g, id] of [[NEXTBLOCK, '495516ae'], [ROCK_PAPER_SCISSORS, '1e9ab4b7'], [UPDOWN_TN4, '672415c8'], [HELLO_WORLD, '32ee1aa4']]) {
+  for (const [g, id] of [[NEXTBLOCK, '495516ae'], [ROCK_PAPER_SCISSORS, '1e9ab4b7'], [UPDOWN_TN4, '672415c8'], [HELLO_WORLD, '2b0a12bf']]) {
     assert.equal(toHex(g.gameId).slice(0, 8), id, `${g.name}: the id did not move`);
     const s = stands(g);
     assert.equal(s.ok, true, `${g.name}: ${s.why}`);

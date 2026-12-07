@@ -20,7 +20,7 @@ import { toHex, fromHex, sha256 } from '../src/hash.js';
 import { TEST_FEDERATION_ID } from '../src/test-federation.js';
 import { NETWORK_ID_REGTEST } from '../src/genesis-ids.js';
 import { KNOWN_GOOD_GAMES } from '../src/known-games.js';
-import { HELLO_WORLD_MANIFEST_HEX } from '../../hello-world/plugin/hello-world-manifest.js';
+import { HELLO_WORLD_MANIFEST_HEX } from '../../arena-node/test/fixtures/hello-world/hello-world-manifest.js';   // kanban #4026: the in-repo fixture
 import { NEXTBLOCK_MANIFEST_HEX } from '../../nextblock/plugin/nextblock-manifest.js';
 import { UPDOWN_TN4_MANIFEST_HEX } from '../../btc-updown/plugin/updown-tn4-manifest.js';
 import { RPS_MANIFEST_HEX } from '../../rock-paper-scissors/plugin/rps-manifest.js';
@@ -33,9 +33,9 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 // ---- THE IDS THAT MUST NOT MOVE -------------------------------------------------------------------------------------------
 
 // Every signed manifest in the repo and its game id, as origin/main a3f31b4f computes it (Up/Down 672415c8 and f5f3f187,
-// Rock Paper Scissors 1e9ab4b7 and a75f54fd, nextblock 495516ae and c693585b, hello-world 32ee1aa4)
+// Rock Paper Scissors 1e9ab4b7 and a75f54fd, nextblock 495516ae and c693585b, hello-world 2b0a12bf - the in-repo fixture of kanban #4026)
 const SIGNED = [
-  ['hello-world', HELLO_WORLD_MANIFEST_HEX, '32ee1aa45e485eb2bc6b35d118a79f9724ab8019a0ceeb71eda45a84200c130f'],
+  ['hello-world', HELLO_WORLD_MANIFEST_HEX, '2b0a12bfaa8d6e08805f34bcad661a951fef59d7f5ca86384b6b0f962cb89cc6'],
   ['nextblock v1', NEXTBLOCK_MANIFEST_HEX, '495516ae59539661062cd72fd8716afbb378bd386297ab09b20aba0a2cd44150'],
   ['nextblock v2 (requires 2026.0.2)', NEXTBLOCK_V2_HEX, 'c693585b01cef147f311e39c304f7b40f99774afc032f58db35ef8094cfa78dc'],
   ['btc-updown-15m testnet4 v1', UPDOWN_TN4_MANIFEST_HEX, '672415c814e61b47ce038cd7f9a9431be8b41123c59502c371d5cd6a79c7684f'],
