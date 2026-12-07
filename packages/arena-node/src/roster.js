@@ -495,7 +495,7 @@ export class Roster {
    * proof of work. The work itself is not skipped: it runs when the view is new and when a header arrives, and the key
    * says so - a round it has not seen, or a view of a different length, misses and rebuilds. Only a pass is kept.
    */
-  seedFor(roundIdBytes, contract) {
+  seedFor(roundIdBytes, contract, { foreign = false, served = false } = {}) {
     const view = this.chainFor({ contract, roundIdBytes });
     // AND THE BEACON'S OWN BLOCK IN THE KEY (kanban #727): a chain that left the beacon's block for another at the same height keeps
     // the view's start and length - the seed drawn on the block it left was kept and every committee drawn on it again
@@ -507,7 +507,7 @@ export class Roster {
     // TIMED WHERE THE PROFILE POINTED: this is the chain check - every header hashed, its proof of work read - and it
     // runs when the view is new or a header has arrived, never twice for the same one.
     const answer = timed(`committee chain check ${toHex(roundIdBytes).slice(0, 8)}`,
-      () => this.#seedFor(roundIdBytes, contract, view), { over: 20 });
+      () => this.#seedFor(roundIdBytes, contract, view, foreign, served), { over: 20 });
     if (kept && answer.ok) {
       this.seeds.set(kept, answer);
       if (this.seeds.size > this.#perRoundKept()) this.seeds.delete(this.seeds.keys().next().value);
@@ -515,7 +515,7 @@ export class Roster {
     return answer;
   }
 
-  #seedFor(roundIdBytes, contract, viewGiven) {
+  #seedFor(roundIdBytes, contract, viewGiven, foreign = false, served = false) {
     const given = this.randomnessFor({ contract, roundIdBytes });
     const randomness = given instanceof Uint8Array ? given : given && given.hash;
     if (!randomness)
@@ -565,6 +565,10 @@ export class Roster {
       const had = this.chainChecks.get(chainKey);
       return had.ok ? { ...seeded, checkedAgainstChain: true } : had;
     }
+    // kanban #4374 (gap in #3863): the chain check of a round this seat does not hold (findPublication reads every transaction of the
+    // view, keyed per round id for a round of no series) is charged to the same budget as a foreign census derivation; past it, pending
+    if (foreign && !this.#foreignDeriveAllowed(served))
+      return { ok: false, pending: true, why: `this node is still checking rounds it does not hold against its chain (at most ${Roster.FOREIGN_DERIVE_MAX} a minute)` };
     const checked = this.#chainCheck(roundIdBytes, contract, view, randomness, given);
     if (chainKey) {
       this.chainChecks.set(chainKey, checked);
@@ -1131,7 +1135,11 @@ export class Roster {
     const contract = held || posted;
     const given = held ? null : posted;
     const census = contract ? this.censusFor(roundIdBytes, null, { ...(given ? { posted: given, foreign: true, served } : {}), asCommitted }) : null;   // kanban #3863, #4208
-    const seeded = contract ? this.seedFor(roundIdBytes, contract) : null;
+    // kanban #4374: a posted round whose census is refused or pending is not seeded (its chain check is not run for nothing), and its
+    // draw is charged to the #3863 budget; a refused seed is answered here, not asked a second time below
+    if (given && census && !census.ok) return census;
+    const seeded = contract ? this.seedFor(roundIdBytes, contract, given ? { foreign: true, served } : {}) : null;
+    if (given && seeded && !seeded.ok) return { ok: false, why: seeded.why, root: census && census.root, ...(seeded.pending ? { pending: true } : {}) };
     // AND TAKE THE TABLE'S SEATING (pick (c)): the certificate of the table's first round seats every round of it
     const anchor = contract ? tableAnchorOf(contract) : null;
     const seated = this.seatedFor ? this.seatedFor(anchor ? anchor.anchorId : roundIdBytes, role, roundIdBytes) : null;   // the seating at this round (kanban #1020)
@@ -1235,7 +1243,7 @@ export class Roster {
     // THE LOTTERY IS DRAWN ON THE BEACON'S SEED. Not on `contract.committeeSeed`:
     // that field is the author's claim about it, and 34 offline tries were
     // enough to make it signer node a chosen pair.
-    const seeded = this.seedFor(roundIdBytes, contract);
+    const seeded = this.seedFor(roundIdBytes, contract, posted ? { foreign: true, served } : {});   // kanban #4374
     if (!seeded.ok) return { ok: false, why: seeded.why, root: census.root };
 
     // THE DRAW (§5A.7): more than the seats - 9 for 7 - in score order; the committee is who a seating certificate seats,
