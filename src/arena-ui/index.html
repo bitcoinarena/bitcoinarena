@@ -6925,6 +6925,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           : r.kind === 'moved-in' ? `Moved in from federation ${String(r.from || '').slice(0, 8)}`
           : r.kind === 'moved-out' ? `Moved to federation ${String(r.to || '').slice(0, 8)}${r.feeMsat && r.feeMsat !== '0' ? ' (fee ' + sat(r.feeMsat) + ')' : ''}`
           : r.kind === 'swapped-in' ? `Swapped in from federation ${String(r.from || '').slice(0, 8)}`
+          // A MONTH'S OLDEST ROWS AS ONE (kanban #4452, ruling #4444 item 5): the browser keeps the newest rows, the rest summed per month
+          : r.kind === 'rollup' ? `Earlier activity \u00b7 ${r.month === 'earlier' ? 'before the history kept times' : r.month} \u00b7 ${Number(r.rows) || 0} entries`
           : r.kind === 'swapped-out' ? `Swapped to federation ${String(r.to || '').slice(0, 8)}${r.feeMsat && r.feeMsat !== '0' ? ' (fee ' + sat(r.feeMsat) + ')' : ''}`
           // ENTERED AS THE LOCK'S OWN RECORD SAYS (kanban #593: the row is written when the lock is made, entry null, and was never
           // told the seats took it - "not entered" on orders that filled and won)
@@ -6974,7 +6976,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const txOfRound = new Map(rows.filter((r) => r.kind === 'stake' && r.entry && r.round).map((r) => [r.round, r.entry]));
       const slow = window.ARENA_SLOW_TX ? window.ARENA_SLOW_TX() : new Map();
       const view = rows.map((r, i) => {
-        const plus = r.kind === 'deposit' || r.kind === 'winnings' || r.kind === 'refund' || r.kind === 'returned' || r.kind === 'slash-payout' || r.kind === 'moved-in' || r.kind === 'swapped-in' || r.kind === 'referral' || r.kind === 'zap-in';
+        const plus = r.kind === 'rollup' ? r.plus !== false : r.kind === 'deposit' || r.kind === 'winnings' || r.kind === 'refund' || r.kind === 'returned' || r.kind === 'slash-payout' || r.kind === 'moved-in' || r.kind === 'swapped-in' || r.kind === 'referral' || r.kind === 'zap-in';
         const when = r.atMs ? new Date(r.atMs).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : 'earlier';
         const what = WHAT(r, sat);
         return { key: `${r.fed}:${r.atMs || 'x'}:${r.kind}:${i}`, plus, when, what: what + (feds.length > 1 ? ' · ' + String(r.fed).slice(0, 8) : ''), amt: (plus ? '+' : '−') + sat(r.msat),

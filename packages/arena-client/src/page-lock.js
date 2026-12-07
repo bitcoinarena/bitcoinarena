@@ -455,6 +455,8 @@ export function tidyStorage(storage, { seeds = [], current = null, federations =
   for (const [, ks] of lockGroups) { for (const k of ks) { bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); removed++; } wallets++; }
   // A DONE ROUND'S RECORDS SHRINK TO A LINE (kanban #4198, ruling #4444): every pass, after the lock wallets above went
   { const c = compactDoneCollects(storage, { now }); removed += c.removed; bytes += c.bytes; }
+  // THE HISTORY'S OLDEST ROWS INTO THEIR MONTHS (kanban #4452, ruling #4444 item 5)
+  for (const f of feds) { const c = compactLedger(storage, f); removed += c.removed; bytes += c.bytes; }
   for (const [prefix, ks] of groups) {
     const o = owned.get(prefix);
     let go = !o;
@@ -1385,7 +1387,7 @@ function moveOutRowOfClaim(storage, toFederationId, d) {
   const from = fromHex(String(row.from).toLowerCase());
   if (moveOutRowOnce(storage, from, { invoice: d.invoice }, { kind: MOVE_OUT_KIND[row.kind], msat: String(d.amountMsat), feeUnknown: true, to: fedHexOf(toFederationId) })) return true;
   let h = null; try { h = toHex(decodeBolt11(d.invoice).paymentHash); } catch { h = null; }
-  try { return !!h && ledgerRows(storage, from).some((r) => r && r.invoiceHash === h && r.kind === MOVE_OUT_KIND[row.kind]); } catch { return false; }
+  try { return !!h && ledgerRows(storage, from).some((r) => ledgerRowNames(r, MOVE_OUT_KIND[row.kind], h)); } catch { return false; }
 }
 /** Is this claimed deposit's history row held in this browser (kanban #2534)? By its invoice's hash, else by its operation's row key. */
 function depositRowHeld(storage, federationId, d) {
@@ -1393,8 +1395,8 @@ function depositRowHeld(storage, federationId, d) {
   let invoiceHash = null;
   try { invoiceHash = toHex(decodeBolt11(d.invoice).paymentHash); } catch { invoiceHash = null; }
   const kind = d.row && typeof d.row.kind === 'string' ? d.row.kind : 'deposit';
-  if (invoiceHash) return ledgerRows(storage, federationId).some((r) => r.kind === kind && r.invoiceHash === invoiceHash);
-  if (d.operation) { try { return storage.getItem(`${ledgerKey(federationId)}.dep-op-${String(d.operation).toLowerCase().replace(/[^0-9a-z_-]/g, '')}`) !== null; } catch { return false; } }
+  if (invoiceHash) return ledgerRows(storage, federationId).some((r) => ledgerRowNames(r, kind, invoiceHash));
+  if (d.operation) return ledgerIdHeld(storage, federationId, `dep-op-${String(d.operation)}`);
   return false;
 }
 /** THE WELCOME THAT CAME AS E-CASH (kanban #1381): one deposit row per e-cash string, however many pages received it. */
@@ -1410,7 +1412,7 @@ function depositRowOnce(storage, federationId, d) {
   try { invoiceHash = toHex(decodeBolt11(d.invoice).paymentHash); } catch { invoiceHash = null; }
   // A MOVE'S RECEIVE LEG (kanban #1774) writes its own row (moved-in / swapped-in, `d.row`), once per invoice as a deposit's
   const row = d.row && typeof d.row.kind === 'string' ? d.row : { kind: 'deposit' };
-  if (invoiceHash && ledgerRows(storage, federationId).some((r) => r.kind === row.kind && r.invoiceHash === invoiceHash)) return false;
+  if (invoiceHash && ledgerRows(storage, federationId).some((r) => ledgerRowNames(r, row.kind, invoiceHash))) return false;
   // ITS ROW'S KEY IS THE INVOICE'S (kanban #1179), or the operation's for a deposit found without its invoice: two tabs that see one claim write one key
   const id = invoiceHash ? `dep-${invoiceHash}` : d.operation ? `dep-op-${String(d.operation).toLowerCase()}` : null;
   return ledgerAppend(storage, federationId, { ...row, msat: String(d.amountMsat), invoiceHash }, id);
@@ -1558,10 +1560,12 @@ export function recordReceived(storage, federationId, { kind, msat, round = null
 }
 /** The kinds the history adds (the wallet screen draws them as plus rows); every other kind takes off. */
 const LEDGER_PLUS = new Set(['deposit', 'winnings', 'refund', 'returned', 'slash-payout', 'moved-in', 'swapped-in', 'referral', 'zap-in']);
+/** One row's part of the net: + for a plus kind, - for every other; a month's roll-up (kanban #4452) its own signed total. */
+const ledgerRowNetMsat = (r) => (r && r.kind === LEDGER_ROLLUP_KIND ? BigInt(r.netMsat || 0) : (LEDGER_PLUS.has(r.kind) ? 1n : -1n) * BigInt(r.msat || 0));
 /** What this federation's history adds up to, in msat: its plus rows less every other row. */
 export function ledgerNetMsat(storage, federationId) {
   let n = 0n;
-  for (const r of ledgerRowsKept(storage, federationId)) { try { n += (LEDGER_PLUS.has(r.kind) ? 1n : -1n) * BigInt(r.msat || 0); } catch { /* a row with no amount */ } }
+  for (const r of ledgerRowsKept(storage, federationId)) { try { n += ledgerRowNetMsat(r); } catch { /* a row with no amount */ } }
   return n;
 }
 /**
@@ -1587,7 +1591,7 @@ export function recordReturned(storage, federationId, { msat, outpoint = null, w
   const id = outpoint ? `zap-${String(outpoint).toLowerCase().replace(/[^0-9a-z_-]/g, '')}` : ledgerRowId();
   const key = `${ledgerKey(federationId)}.${id}`;
   if (ledgerOwed.has(key)) return writeOwed(storage, key);
-  try { if (outpoint && storage.getItem(key) !== null) return true; } catch { /* unreadable: written below */ }
+  if (outpoint && ledgerIdHeld(storage, federationId, id)) return true;   // kanban #4452: its key, or a month's roll-up that replaced it
   let book = fetched;
   if (walletMsat !== null && walletMsat !== undefined) {
     const lack = BigInt(walletMsat) - ledgerNetMsat(storage, federationId);
@@ -1601,7 +1605,7 @@ function writeOwed(storage, key) {
   const o = ledgerOwed.get(key);
   if (!o) return true;
   try {
-    if (storage.getItem(key) === null) putRoomy(storage, key, JSON.stringify([o.row]));
+    if (storage.getItem(key) === null && !ledgerIdHeld(storage, o.fed, key.slice(ledgerKey(o.fed).length + 1))) putRoomy(storage, key, JSON.stringify([o.row]));
     ledgerOwed.delete(key);
     return true;
   } catch { return false; /* still refused: owed, the next read of the history writes it */ }
@@ -2060,11 +2064,13 @@ function ledgerRowsKept(storage, federationId) {
   const base = ledgerKey(federationId);
   let rows = [];
   try { const raw = storage.getItem(base); const l = raw ? JSON.parse(raw) : []; rows = Array.isArray(l) ? l : []; } catch { rows = []; }
-  const own = [];
+  const own = [], rolled = new Set();
   for (const k of storageKeys(storage)) {
     if (!k.startsWith(`${base}.`) || !LEDGER_ROW_RE.test(k)) continue;
-    try { const l = JSON.parse(storage.getItem(k)); for (const r of Array.isArray(l) ? l : [l]) if (r) own.push({ k, r }); } catch { /* that row unreadable */ }
+    try { const l = JSON.parse(storage.getItem(k)); for (const r of Array.isArray(l) ? l : [l]) if (r) { own.push({ k, r }); if (r.kind === LEDGER_ROLLUP_KIND && Array.isArray(r.ids)) for (const id of r.ids) rolled.add(`${base}.${id}`); } } catch { /* that row unreadable */ }
   }
+  // kanban #4452: a row whose month's roll-up already names it (a tidy that stopped between the roll-up and the removal) is counted there, once
+  if (rolled.size) for (let i = own.length - 1; i >= 0; i--) if (own[i].r.kind !== LEDGER_ROLLUP_KIND && rolled.has(own[i].k)) own.splice(i, 1);
   own.sort((a, b) => (Number(a.r.atMs) || 0) - (Number(b.r.atMs) || 0) || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
   return [...rows, ...own.map((x) => x.r)];
 }
@@ -2105,7 +2111,7 @@ function ledgerAppend(storage, federationId, row, id = null) {
   }
   const key = `${ledgerKey(federationId)}.${id ? String(id).toLowerCase().replace(/[^0-9a-z_-]/g, '') : ledgerRowId()}`;
   try {
-    if (id && storage.getItem(key) !== null) return false;
+    if (id && ledgerIdHeld(storage, federationId, id)) return false;   // kanban #4452: a row rolled up into its month is held too
     storage.setItem(key, JSON.stringify([{ atMs: Date.now(), ...row }]));
     return true;
   } catch { return false; /* a tab that cannot write keeps no history; the money is not touched */ }
@@ -2115,6 +2121,93 @@ const storageKeys = (storage) => {
   try { for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (k) out.push(k); } } catch { /* none */ }
   return out;
 };
+/**
+ * THE HISTORY IS CAPPED (kanban #4452, ruling #4444 item 5): a federation's rows of their own keys past LEDGER_ROWS_CAP are rolled up, oldest
+ * first, into one row per month (arena.ledger.<fed>.rollup-<YYYY-MM>, rows with no time into rollup-earlier) until LEDGER_ROWS_KEEP are left.
+ * A roll-up keeps what the net needs and what a row's key kept: its signed total (netMsat - ledgerNetMsat sums it, so the balance check
+ * and Rescan's 'returned' row read the same net), every row key it replaced (`ids`: an id-keyed row - dep-op-*, zap-*, out-*, read-* - is
+ * written once by whoever comes first, and a key gone would let a later page write it again: a deposit counted twice) and each kind's
+ * invoice hashes (`invoices`: the deposit and move rows are also deduped by them). The roll-up is written first and read back; only the rows
+ * it names are removed, a few at a time (LEDGER_ROLLUP_CHUNK) so a full browser frees room as it goes; a row still there that a roll-up
+ * names is read once (ledgerRowsKept). Runs on every tidyStorage pass and so in the storage-full handler.
+ */
+export const LEDGER_ROWS_CAP = 400;
+export const LEDGER_ROWS_KEEP = 300;
+const LEDGER_ROLLUP_CHUNK = 50;
+const LEDGER_ROLLUP_KIND = 'rollup';
+const LEDGER_ROLLUP_ID_RE = /^rollup-(?:\d{4}-\d{2}|earlier)$/;
+const ledgerIdOf = (id) => String(id).toLowerCase().replace(/[^0-9a-z_-]/g, '');
+const readLedgerRow = (storage, k) => { try { const l = JSON.parse(storage.getItem(k)); return Array.isArray(l) ? (l.length === 1 ? l[0] : null) : l; } catch { return null; } };
+/** Does a row (or a month's roll-up) name this kind's invoice hash? */
+export function ledgerRowNames(r, kind, invoiceHash) {
+  if (!r || !invoiceHash) return false;
+  if (r.kind === LEDGER_ROLLUP_KIND) return !!(r.invoices && Array.isArray(r.invoices[kind]) && r.invoices[kind].includes(invoiceHash));
+  return r.kind === kind && r.invoiceHash === invoiceHash;
+}
+/** Is the row of this id held - its own key, or a month's roll-up that replaced it? */
+function ledgerIdHeld(storage, federationId, id) {
+  if (!storage || !fedHexOf(federationId) || id === null || id === undefined) return false;
+  const base = ledgerKey(federationId), clean = ledgerIdOf(id);
+  try { if (storage.getItem(`${base}.${clean}`) !== null) return true; } catch { return false; }
+  if (typeof storage.key !== 'function') return false;
+  for (const k of storageKeys(storage)) {
+    if (!k.startsWith(`${base}.rollup-`)) continue;
+    const r = readLedgerRow(storage, k);
+    if (r && r.kind === LEDGER_ROLLUP_KIND && Array.isArray(r.ids) && r.ids.includes(clean)) return true;
+  }
+  return false;
+}
+const ledgerMonthOf = (r) => { const t = r && r.atMs !== null && r.atMs !== undefined ? Number(r.atMs) : NaN; try { return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 7) : 'earlier'; } catch { return 'earlier'; } };
+/** Rolls this federation's oldest rows into their months' totals (above). Answers { removed, bytes, rolled }. */
+export function compactLedger(storage, federationId, { cap = LEDGER_ROWS_CAP, keep = LEDGER_ROWS_KEEP } = {}) {
+  const out = { removed: 0, bytes: 0, rolled: 0 };
+  if (!storage || typeof storage.key !== 'function' || !fedHexOf(federationId)) return out;
+  const base = ledgerKey(federationId);
+  const rows = [], rolled = new Set();
+  for (const k of storageKeys(storage)) {
+    if (!k.startsWith(`${base}.`) || !LEDGER_ROW_RE.test(k)) continue;
+    const r = readLedgerRow(storage, k);
+    if (!r) continue;   // unreadable, or a list of several: left as it is
+    if (r.kind === LEDGER_ROLLUP_KIND) { if (Array.isArray(r.ids)) for (const id of r.ids) rolled.add(String(id)); continue; }
+    rows.push({ k, id: k.slice(base.length + 1), r });
+  }
+  const drop = (k) => { try { out.bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); out.removed++; } catch { /* the next pass */ } };
+  // a row its roll-up already names (a pass that stopped between the two): removed, it is counted there
+  for (let i = rows.length - 1; i >= 0; i--) if (rolled.has(rows[i].id)) { drop(rows[i].k); rows.splice(i, 1); }
+  if (rows.length <= cap) return out;
+  rows.sort((a, b) => (Number(a.r.atMs) || 0) - (Number(b.r.atMs) || 0) || (a.k < b.k ? -1 : a.k > b.k ? 1 : 0));
+  const take = rows.slice(0, rows.length - Math.min(keep, cap));
+  const byMonth = new Map();
+  for (const x of take) { const m = ledgerMonthOf(x.r); if (!byMonth.has(m)) byMonth.set(m, []); byMonth.get(m).push(x); }
+  for (const [month, xs] of byMonth) {
+    const key = `${base}.rollup-${month}`;
+    for (let i = 0; i < xs.length; i += LEDGER_ROLLUP_CHUNK) {
+      const chunk = xs.slice(i, i + LEDGER_ROLLUP_CHUNK);
+      const was = readLedgerRow(storage, key);
+      const up = was && was.kind === LEDGER_ROLLUP_KIND ? { ...was, ids: [...(was.ids || [])], invoices: { ...(was.invoices || {}) } }
+        : { atMs: null, kind: LEDGER_ROLLUP_KIND, month, rows: 0, netMsat: '0', ids: [], invoices: {} };
+      let net = 0n; try { net = BigInt(up.netMsat || 0); } catch { net = 0n; }
+      const has = new Set(up.ids);
+      for (const x of chunk) {
+        if (has.has(x.id)) continue;
+        try { net += ledgerRowNetMsat(x.r); } catch { /* a row with no amount */ }
+        up.ids.push(x.id); has.add(x.id);
+        up.rows = (Number(up.rows) || 0) + 1;
+        if (x.r.invoiceHash) { const l = Array.isArray(up.invoices[x.r.kind]) ? [...up.invoices[x.r.kind]] : []; if (!l.includes(x.r.invoiceHash)) l.push(x.r.invoiceHash); up.invoices[x.r.kind] = l; }
+        const t = Number(x.r.atMs);
+        if (x.r.atMs !== null && x.r.atMs !== undefined && Number.isFinite(t) && !(Number(up.atMs) >= t)) up.atMs = t;
+      }
+      up.netMsat = String(net);
+      up.msat = String(net < 0n ? -net : net);
+      up.plus = net >= 0n;
+      try { storage.setItem(key, JSON.stringify([up])); } catch { break; }   // no room even for the roll-up: the rows stay, the next pass
+      const back = readLedgerRow(storage, key);
+      const named = new Set(back && Array.isArray(back.ids) ? back.ids : []);
+      for (const x of chunk) if (named.has(x.id)) { drop(x.k); out.rolled++; }
+    }
+  }
+  return out;
+}
 const lockTotalMsat = (j) => BigInt(j.fields && j.fields.amountMsat ? j.fields.amountMsat : 0)
   + BigInt(j.feeLock && j.feeLock.fields && j.feeLock.fields.amountMsat ? j.feeLock.fields.amountMsat : 0);
 /**
@@ -4580,7 +4673,7 @@ export async function landPendingCredits({ client, storage, federationId, wallet
     if (!p || !p.rowId) continue;
     if (p.wallet && p.wallet !== wallet) continue;   // kanban #3812: another phrase's wallet - landed in its own record's pass
     if (issuing && (p.txids || []).some((t) => issuing.has(String(t).toLowerCase()))) continue;
-    if (ledgerAppend(storage, federationId, p.row, p.rowId) || storage.getItem(`${ledgerKey(federationId)}.${String(p.rowId).toLowerCase()}`) !== null) {
+    if (ledgerAppend(storage, federationId, p.row, p.rowId) || ledgerIdHeld(storage, federationId, p.rowId)) {
       try { storage.removeItem(k); } catch { /* landed again next pass, the row id keeps it one row */ }
       wrote += 1;
     }
