@@ -39,6 +39,9 @@ export function createReserveAudit({ federations, run, load, save, alarms, heigh
       // A SESSION THAT DID NOT VERIFY is never counted: the totals stop before the first one, and it is asked again
       const unverified = (got.unverified || []).map(Number).filter(Number.isInteger).sort((a, b) => a - b);
       if (unverified.length) return { federation: fid, why: `session ${unverified[0]} does not verify against the federation's keys: asked again next pass`, unverified };
+      // NO SESSION FINISHED YET (kanban #4478): the tool answers lastSession null while the first session is open; Number(null) is 0, so it was kept
+      // as read and session 0 - its peg-ins and the federation's own walletv2 sweep - was never read, and the sweep raised a false theft alarm
+      if (got.lastSession === null || got.lastSession === undefined) return { federation: fid, sessions: 0, why: from > 0 ? null : 'no session of that federation has finished yet' };
       const last = Number(got.lastSession);
       if (!Number.isInteger(last) || last < from - 1) return { federation: fid, why: 'the audit named no last session' };
       // THE BITCOIN TRANSACTIONS THE SIGNED HISTORY NAMES (kanban #1108): the tool's signedPegOutTxids - a stock wallet's PegOutSignature, a

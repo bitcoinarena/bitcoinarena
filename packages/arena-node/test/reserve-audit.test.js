@@ -76,3 +76,28 @@ test('the kept txids are the bitcoin txids the history signed, never the peg-out
   await audit.pass();
   assert.deepEqual(b.kept.get(FED).pegOutTxids, ['dd'.repeat(32), 'bb'.repeat(32)], 'lower-case hex, old garbage gone; session 3 was before this range');
 });
+
+// KANBAN #4478 (from #1093, MacBook devnet dn1093f 2026-12-07): a pass while the federation's first session was still open - the tool answers
+// lastSession null (no session finished) - was kept as lastSession 0 (Number(null)), so session 0 was never read: its peg-ins and the
+// federation's own walletv2 sweep (its Signatures txid) were missing, and the sweep raised a false CONFIRMED theft alarm.
+test('no session finished yet (lastSession null): nothing is kept, and session 0 is read once it finishes', async () => {
+  const sweep = 'cd'.repeat(32);
+  let finished = 0;
+  const calls = [];
+  const run = async (args) => {
+    const a = Object.fromEntries(args.reduce((acc, x, i) => (x.startsWith('--') ? [...acc, [x.slice(2), args[i + 1]]] : acc), []));
+    calls.push(a.from);
+    if (!finished) return { mode: 'session-audit', federation: FED, sessions: 0, lastSession: null, unverified: [], cumulativeIssuedMsat: a['carry-issued-msat'], cumulativeRedeemedMsat: a['carry-redeemed-msat'], firstInflationSession: null, pegOutTxids: [], signedPegOutTxids: [] };
+    return { mode: 'session-audit', federation: FED, sessions: 1, lastSession: 0, unverified: [], cumulativeIssuedMsat: '399167488', cumulativeRedeemedMsat: '0', firstInflationSession: null, pegOutTxids: [], signedPegOutTxids: [sweep] };
+  };
+  const b = book(), alarms = createReserveAlarms();
+  const audit = createReserveAudit({ federations: async () => [{ federation: FED, dataDir: '/c' }], run, load: b.load, save: b.save, alarms, perPass: 200 });
+  await audit.pass();
+  const early = b.kept.get(FED);
+  assert.ok(!early || early.lastSession < 0, `no session read, none kept as read: ${JSON.stringify(early)}`);
+  finished = 1;
+  await audit.pass();
+  assert.deepEqual(calls, ['0', '0'], 'session 0 asked again once it finished');
+  const r = b.kept.get(FED);
+  assert.deepEqual([r.lastSession, r.issuedMsat, r.pegOutTxids], [0, '399167488', [sweep]]);
+});
