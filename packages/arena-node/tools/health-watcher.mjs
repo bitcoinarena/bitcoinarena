@@ -46,6 +46,7 @@ import { readGateway } from '../src/hosts.js';
 import { netMoves } from '../src/gateway-loss.js';
 import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
+import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
 
 const H = process.env.HOME || '/home/arena';
@@ -91,6 +92,7 @@ export function config(env = process.env, argv = []) {
     chat: { url: env.HW_CHAT_URL || 'https://seat.example.com/arenachat/api/channels/1/messages', tokenFile: env.HW_CHAT_TOKEN_FILE || `${H}/.config/blwp/arenachat-token`,
       mention: env.HW_MENTION || '@owner' },
     probeCensus: env.HW_PROBE_CENSUS !== '0',
+    wallet: walletConfig(env),                          // the posting wallet's days of postings (./health-watcher-wallet.mjs, #4475)
     pubs: pubsConfig(env, H),
     bots: botsConfig(env),                              // g. the testnet LNDs and the test bots' top-ups (./health-watcher-bots.mjs, kanban #3893)                           // f. the round publications on both chains (./health-watcher-pubs.mjs)
     // g. "name,base,password file[,dead-notes file]" per gateway, separated by ";" (kanban #2773)
@@ -183,6 +185,8 @@ export async function gather(io, cfg, state, nowMs) {
   // planned downtime: the announced windows and the roll jobs running now (kanban #2773)
   f.planned = io.planned ? await io.planned().catch(() => []) : [];
   f.rolls = io.rolls ? await io.rolls().catch(() => []) : [];
+  // the posting wallet's balance against ~10 days of postings (kanban #4475), read only
+  f.wallet = io.wallet && cfg.wallet && cfg.wallet.on ? await io.wallet(cfg.wallet, nowMs).catch((e) => ({ error: e.message })) : null;
   return f;
 }
 const dedupeGames = (gs) => [...new Map(gs.map((g) => [String(g.id).toLowerCase(), g])).values()];
@@ -388,6 +392,9 @@ export function assess(f, prev, cfg) {
         tried: ['nothing (read-only)'], needs: 'the gateway stopped from paying and its notes checked (runbook #2771)', alert: true, signal: true });
     }
   }
+
+  // the posting wallet (kanban #4475)
+  if (cfg.wallet) assessWallet(f.wallet, cfg.wallet, problems, streak, cfg.confirm);
 
   // e. LOAD
   if (l15 > cfg.loadMax) {
@@ -647,6 +654,7 @@ export function realIo(cfg) {
       } catch { return null; }
     },
     // as ops/pending-to-minerc.sh / minerc-727.sh: a backup, the txids appended once each, then the miner stopped - loop-c.sh starts it again with the list
+    wallet: (c, nowMs) => readWallet((cmd, args, timeout) => run(cmd, args, { timeout }), c, nowMs),
     chainLook: async (chain, opts) => parseLook(await onChain(chain, lookScript(cliOf(chain), opts), 300000)),
     publicHttp: cfg.pubs.esplora.length ? publicHttp : undefined,
     chainCalls: async (chain, calls) => {
@@ -725,6 +733,7 @@ export function saveState(path, st) { mkdirSync(dirname(path), { recursive: true
 /** What a pass did, for the log: one JSON line, and in --dry each alert written out. */
 export function report(r, cfg) {
   const out = [JSON.stringify({ hw: 'pass', at: new Date(r.facts.nowMs).toISOString(), dry: cfg.dry, load: r.facts.load,
+    ...(r.facts.wallet ? { wallet: walletLine(r.facts.wallet, cfg.wallet) } : {}),
     ...(r.facts.mem ? { mem: `${r.facts.mem.availMb} MB available, swap ${r.facts.mem.swapFreeMb}/${r.facts.mem.swapTotalMb} MB free` } : {}),
     seats: `${r.facts.seats.filter((s) => s.ok).length}/${r.facts.seats.length}`, lists: `${r.facts.lists.filter(Boolean).length}/${r.facts.lists.length}`,
     problems: r.problems.map((p) => `${p.alert ? '!' : '-'} ${p.key}: ${p.title}`),
