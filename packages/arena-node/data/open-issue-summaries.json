@@ -4714,5 +4714,41 @@
  "4473": {
   "text": "Other: a missing claim key logs a false remake and retries a failed round when creation stops early",
   "kind": "bug"
+ },
+ "4486": {
+  "text": "Other: a holder that missed a newer key epoch picks that key and the round is never signed",
+  "kind": "bug"
+ },
+ "4487": {
+  "text": "Slashing: a theft mark confirmed after a freeze can stall liquidation",
+  "kind": "bug"
+ },
+ "4488": {
+  "text": "Slashing: a timed-out reissue claim can be accepted without its notes",
+  "kind": "bug"
+ },
+ "4489": {
+  "text": "Node software: a head-to-head match record can diverge at a seat that missed naming itself",
+  "kind": "bug"
+ },
+ "4490": {
+  "text": "Settlement: an off-key lock can leave a paid head-to-head seat out of settlement",
+  "kind": "bug"
+ },
+ "4491": {
+  "text": "Federation: a timed-out reissue can close a running federation's claims window",
+  "kind": "bug"
+ },
+ "4492": {
+  "text": "Node software: an unread inflation cap can leave marked claims unpaid",
+  "kind": "bug"
+ },
+ "4493": {
+  "text": "Other: a late-certified lapsed batch can fill an order already treated as cancelled",
+  "kind": "bug"
+ },
+ "4494": {
+  "text": "Lightning payouts: a fold can forget a paid invoice and book the welcome as unpaid",
+  "kind": "bug"
  }
 }
