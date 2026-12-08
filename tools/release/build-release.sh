@@ -55,10 +55,13 @@ fetch() { # url sha file [fallback url]
 # their pins - apps.lock.json (repository, commit) and apps.files.json (each file's SHA-256) - from which the installer, an update and the
 # seat's start fetch and check them (arena-node/src/app-fetch.js) into packages/<app>. arena-sdk stays, which their registrations import
 # as arena-sdk/<name> through the tracked link packages/node_modules/arena-sdk (arena-installer/test/release-bundles checks this line)
+# (Orange Pill Run, kanban #3989/#4008: the one app that lives in this repository - its app.json, signed registration, core (src/sim) and hosted
+# client package; it is no app of apps.lock.json)
 # (arena-attestor's src: the seat's drawn attestor imports it, kanban #630 - 2026.1.8 shipped without it and its node never started;
 # release-bundles checks that every relative import of an archived module lands inside the archive)
 git -C "$ROOT" archive "$REF" LICENSE apps.lock.json apps.files.json packages/arena-installer packages/arena-node packages/arena-protocol packages/arena-client/src packages/arena-web/dist \
   packages/arena-sdk packages/node_modules/arena-sdk packages/arena-donor/src/manifest-sign.js packages/arena-attestor/package.json packages/arena-attestor/src \
+  packages/orange-pill-run/app.json packages/orange-pill-run/package.json packages/orange-pill-run/plugin packages/orange-pill-run/src/sim packages/orange-pill-run/hosted \
   | tar -x -C "$STAGE"
 # THE FRONTEND BUNDLE (kanban #3996, spec §24C.2): tools/release/page-bundle.mjs <out> --version <version> --ref <commit> wrote <out>/app
 # (the files PAGE-SHA256SUMS lists, nothing else: the directory its cid names) and beside it <out>/PAGE-SHA256SUMS and <out>/PAGE-POINTER,
@@ -141,6 +144,9 @@ fi
 # d7d91d1e0b9 + that patch; tools/release/custody-check.sh holds every release to it.
 # Built 2026-11-28: FORK_HASH=6aae042d92aae94c32f9154dc0dc1329b0360227 STAKE_LOCK_FEATURES=arena-lock tools/release/custody-build.sh on the MacBook (zig 0.16.0).
 CUSTODY_TAG=custody-6aae042d
+# arena-stake-lock REBUILT 2026-12-08 (kanban #4480: theft-verify finds the session of a walletv2 first deposit by its WalletInputV0 tweak): the same
+# fork 6aae042d, arena-stake-lock from 2.0 43f7c6e8f (fix cc239cddc), --features arena-lock, zig 0.16.0 (custody-build.sh BINS=arena-stake-lock on the
+# MacBook). Its five binaries are not yet assets of $CUSTODY_TAG: build with ARENA_CUSTODY_DIR naming them until they are uploaded there.
 # the pinned binaries, "<bin>:<os>-<arch>" -> SHA-256 (out/SHA256SUMS.custody of tools/release/custody-build.sh)
 declare -A CUSTODY_SHA=(
   [gatewayd:darwin-arm64]=b99642100d379388b13fffd83064b3c2404904bb0a49c4e81ca013760dd22a27
@@ -163,11 +169,11 @@ declare -A CUSTODY_SHA=(
   [fedimint-dbtool:linux-arm64]=98309e638aea32ec0a29e05f842eee15ea7fcff0688a788bea6b66788aef7990
   [fedimint-dbtool:linux-x64]=8d35442c6bfe1825105ee9a601785fba9dcd604de9ea8dfd1b2ec4018927b643
   [fedimint-dbtool:windows-x64]=cf55948edda6817acc7f997acf3e68f0e090afcb6ff176b8aa6319d49a83b1f9
-  [arena-stake-lock:darwin-arm64]=2bd47cf34ad8a15b73ea34d08060d86e260b47bded4a033c1d81cdfc004fd584
-  [arena-stake-lock:darwin-x64]=45e60d105aec69b6aa6817273683035c9472f6edd6e5512d061bebec48482dc1
-  [arena-stake-lock:linux-arm64]=a2ee72594ffb5a620163a734aa97b80838ef1dd6512b5ab2d0d4528b6081cf87
-  [arena-stake-lock:linux-x64]=0fc6db1034f7523bb21d3bfa524f3ecc3e56beebc5641c7c12d1ff4746303076
-  [arena-stake-lock:windows-x64]=6458d6362d7c932aaf8801cf0777481139038f9286e499f978130b2d9c52dfef
+  [arena-stake-lock:darwin-arm64]=155ccb82ed2ffefdcb7fd9520be450249df7d196e6c91ef08cdff12e18becff8
+  [arena-stake-lock:darwin-x64]=ed6abdfabf8f7b4d4f74bbbadba96efa4eb5699c99663695d9164bd8a1c4dc72
+  [arena-stake-lock:linux-arm64]=660ea0da07dfc45b394a7255524dad9248aa0836161a04d3be8547e2917856b9
+  [arena-stake-lock:linux-x64]=f6914fbd4e155a2576b2c7e4aefb618fc72a0451232a4ce4e1a0d4013791ffe3
+  [arena-stake-lock:windows-x64]=a9837284745f416e4c823e5905e2e91706e0357a2c3789c77b8f47e9c4f98423
 )
 EXE=""; if [ "$OS" = windows ]; then EXE=.exe; fi   # (an assignment from a failing $(...) ends a set -e script: CI run 39128370301)
 # fedimint-dbtool (kanban #718): taken once pinned here (custody-build.sh builds it); a release without it starts a restored RAM guardian unchecked

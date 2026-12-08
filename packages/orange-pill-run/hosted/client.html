@@ -1,0 +1,215 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0 -->
+<!-- Orange Pill Run, the hosted client (kanban #3991): built by tools/hosted-games/client.mjs. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Orange Pill Run</title>
+<style>
+/* Layout: one screen. Title row, the pixel-art playfield filling the rest (HUD drawn inside), touch buttons on touch screens; start and result cards sit over the playfield. Single dark look. */
+:root {
+  color-scheme: dark;
+  --bg: #0f0a10; --panel: #1c151e; --line: #46343f; --text: #f6ece4; --soft: #c8bab2; --dim: #8c8086;
+  --btc: #f7931a; --gold: #ffd166; --ink: #1e1208; --blue: #58a6ff; --green: #3fb950; --red: #f85149;
+  --display: "Space Grotesk", "Segoe UI", system-ui, sans-serif;
+  --body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+[hidden] { display: none !important; }
+/* a game screen: no text selection, no long-press menu, no tap flash, no double-tap zoom (iOS) */
+html, body, #stage, canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+html, body { touch-action: manipulation; overscroll-behavior: none; }
+body.playing { touch-action: none; }
+.box, .box * { -webkit-user-select: text; user-select: text; }
+html, body { height: 100%; }
+body {
+  background: var(--bg); color: var(--text); font-family: var(--body); box-sizing: border-box; margin: 0;   /* #3251: the default 8 px margin made the frame scroll */
+  padding-block: 10px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 10px; align-items: center;
+}
+header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; width: 100%; }
+h1 { font-family: var(--display); font-size: 1.4rem; margin: 0; }
+header p { margin: 0; color: var(--soft); font-size: .85rem; min-width: 0; }
+.tag { margin-left: auto; font-family: var(--display); font-size: .68rem; letter-spacing: .08em; color: var(--dim); border: 1px solid var(--dim); border-radius: 99px; padding: 3px 10px; white-space: nowrap; }
+#stage { flex: 1; min-height: 0; width: 100%; position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #0d0a1e; }
+#cv { display: block; position: absolute; inset: 0; touch-action: none; }
+.sheet { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 10px; overflow: auto; background: rgba(10,6,14,.55); }
+.box { background: rgba(28,21,30,.97); border: 1px solid var(--line); border-radius: 14px; padding: 18px; width: min(540px, 100%); box-sizing: border-box; box-shadow: 0 12px 50px rgba(0,0,0,.6); }
+.box h2 { font-family: var(--display); margin: 0 0 6px; font-size: 1.6rem; text-wrap: balance; }
+.box p { margin: 0 0 10px; color: var(--soft); font-size: 1rem; line-height: 1.5; }
+.box .keys { color: var(--dim); font-size: .85rem; }
+.price { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin: 0 0 10px; font-family: var(--display); }
+.price b { font-size: 1.3rem; } .price .dn { color: var(--red); } .price .up { color: var(--green); } .price small { color: var(--dim); font-family: var(--body); font-size: .8rem; }
+.eyebrow { font-family: var(--display); font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; color: var(--btc); margin: 14px 0 6px; }
+table { border-collapse: collapse; width: 100%; font-size: .95rem; font-variant-numeric: tabular-nums; }
+th { color: var(--dim); font-weight: 400; font-size: .75rem; text-align: right; padding: 3px 6px; }
+td { text-align: right; padding: 5px 6px; border-top: 1px solid var(--line); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+td:first-child { white-space: normal; }   /* kanban #3251: a long label wraps; the numbers stay in view on a phone */
+td i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 6px; }
+tr.me td { background: #3c240e; }
+td.tot { font-family: var(--display); font-weight: 700; color: var(--gold); }
+.tw { overflow-x: auto; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+button { font-family: var(--display); font-weight: 700; font-size: 1rem; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 11px 18px; cursor: pointer; touch-action: manipulation; }
+button.primary { background: var(--btc); color: var(--ink); border-color: var(--btc); }
+button:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+@media (max-width: 600px) { header p { display: none; } }
+/* kanban #3251: the intro, result, leaderboard, rules and replay screens; #3265: the entry's line while the run goes on */
+/* kanban #3251 (owner 2026-11-22): no JUMP button - a tap anywhere on the field jumps; this hint says so for the first 2 s of a run */
+#hint { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); font-family: var(--display); font-weight: 700; font-size: 1.05rem; color: var(--ink);
+  background: var(--btc); border-radius: 99px; padding: 8px 18px; pointer-events: none; white-space: nowrap; box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+.wal { font-family: var(--display); font-size: .78rem; color: var(--soft); white-space: nowrap; }
+.wal b { color: var(--gold); }
+.box.intro h2 { font-size: 1.5rem; margin: 0 0 2px; }
+.box .line { font-size: .98rem; margin: 0 0 10px; color: var(--soft); }
+.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 12px; margin: 0 0 12px; }
+.facts div { min-width: 0; } .facts .wide { grid-column: 1 / -1; }
+.facts dt { font-size: .72rem; color: var(--dim); margin: 0; }
+.facts dd { margin: 1px 0 0; font-size: .95rem; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+button.big { width: 100%; padding: 14px 18px; font-size: 1.1rem; }
+button:disabled { opacity: .5; cursor: default; }
+.why { min-height: 1.2em; margin: 8px 0 0 !important; font-size: .88rem !important; color: var(--soft); }
+.links { display: flex; gap: 16px; margin-top: 10px; font-size: .92rem; }
+.links a, a.lk { color: var(--btc); text-decoration: none; } .links a:hover, a.lk:hover { text-decoration: underline; }
+.entry { font-size: .95rem !important; font-weight: 600; margin: 0 0 8px !important; }
+.entry.ok { color: var(--green) !important; } .entry.bad { color: var(--red) !important; } .entry.wait { color: var(--gold) !important; }
+.facts2 { margin: 10px 0 0; display: grid; gap: 3px; font-size: .95rem; color: var(--soft); }
+.facts2 b { color: var(--text); }
+.rules ol { margin: 0; padding-left: 1.1em; display: grid; gap: 6px; color: var(--soft); font-size: .92rem; line-height: 1.4; }
+.rules ol b { color: var(--text); }
+.box.wide { width: min(620px, 100%); max-height: 100%; overflow: auto; }
+td button.rp { padding: 3px 8px; font-size: .8rem; border-radius: 7px; }
+/* THE LEADERBOARD FITS A PHONE (owner 2026-11-22: the replay column was cut, the names misaligned): fixed columns, names cut with an
+   ellipsis, the replay as ▶ */
+#bTable { table-layout: fixed; width: 100%; font-size: .9rem; }
+#bTable th, #bTable td { padding: 4px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#bTable .c-rk { width: 2.1em; text-align: left; } #bTable .c-nm { text-align: left; } #bTable .c-sc { width: 3.9em; text-align: right; } #bTable .c-tm { width: 4.4em; text-align: right; } #bTable .c-rp { width: 2.4em; text-align: center; }
+#bTable td button.rp { padding: 2px 0; width: 100%; font-size: .8rem; }
+#board .tw { overflow-x: hidden; }
+/* THE REPLAY'S CONTROLS BELOW THE FIELD (#3251, owner 2026-11-22: they lay over the play field): a slim bar under the stage, icons, 44 px
+   tall (a thumb); the stage gives up that height while a replay runs and the canvas refits */
+#rbar { flex: none; display: flex; gap: 10px; justify-content: center; width: 100%; }
+#rbar button { min-width: 64px; height: 44px; padding: 0 14px; font-size: 1.15rem; line-height: 1; border-radius: 12px; }
+#rbar #rb2x { font-size: 1rem; }
+#rbar button[aria-pressed="true"] { border-color: var(--btc); color: var(--btc); }
+@media (max-height: 700px) { #rbar button { height: 40px; } }
+#pill { position: absolute; left: 50%; top: 44px; transform: translateX(-50%); max-width: calc(100% - 20px); box-sizing: border-box; font-size: .8rem; color: var(--text);
+  background: rgba(28,21,30,.85); border: 1px solid var(--line); border-radius: 99px; padding: 4px 12px; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#pill.ok { border-color: var(--green); } #pill.bad { border-color: var(--red); } #pill.wait { border-color: var(--gold); }
+/* in the Arena's frame the page's bar carries the name: the header is one line, the wallet and the round */
+body.bridged header h1, body.bridged header p { display: none; }
+body.bridged header { justify-content: space-between; }
+body.bridged .tag { margin-left: 0; }
+/* kanban #3251 (owner 2026-11-22, iPhone): the intro fits the frame with no scrollbar. The three short facts stay one row; short frames
+   (a phone with its browser bars: the frame is the screen less the bars and the Arena's 41 + 30 px) get tighter type and spacing. If a
+   frame is smaller still, only the sheet scrolls, without a visible bar. */
+.facts .f3 dd { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sheet { scrollbar-width: none; } .sheet::-webkit-scrollbar { display: none; }
+@media (max-height: 700px) {
+  body { padding-block: 8px; gap: 8px; }
+  .box { padding: 14px 16px; } .box.intro h2 { font-size: 1.3rem; }
+  .box .line { font-size: .92rem; line-height: 1.35; margin: 0 0 8px; }
+  .facts { gap: 4px 10px; margin: 0 0 10px; } .facts dd { font-size: .92rem; }
+  .why { margin: 6px 0 0 !important; } .links { margin-top: 8px; }
+}
+@media (max-height: 560px) {
+  .sheet { padding: 6px; } .box { padding: 12px 14px; } .box.intro h2 { font-size: 1.15rem; }
+  .box .line { font-size: .85rem; margin: 0 0 6px; }
+  .facts { gap: 2px 10px; margin: 0 0 8px; } .facts dt { font-size: .68rem; } .facts dd { font-size: .86rem; }
+  button.big { padding: 10px 14px; font-size: 1rem; } .why { font-size: .8rem !important; } .links { margin-top: 6px; font-size: .86rem; }
+}
+/* kanban #3251: the faucet's top-up under the reason, when the wallet cannot pay the entry and its fee */
+.whyrow { display: flex; align-items: center; gap: 10px; } .whyrow .why { flex: 1; min-width: 0; }
+.topup { flex: none; margin-top: 6px; padding: 6px 12px; font-size: .86rem; border-color: var(--green); color: var(--green); white-space: nowrap; }
+/* a small phone (owner 2026-11-22): one-line eligibility, a smaller facts row */
+@media (max-height: 760px) { .facts dt { font-size: .66rem; } .facts dd { font-size: .86rem; } .facts { margin: 0 0 8px; } }
+/* THE RESULT ON A PHONE (owner 2026-11-22, iPhone: "alle Knöpfe in eine Zeile"; the sheet scrolled): the three buttons in one row of equal
+   widths, short labels on a phone; a compact score table; one line for the facts */
+.row.r3 { flex-wrap: nowrap; } .row.r3 button { flex: 1 1 0; min-width: 0; padding: 11px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.r3 .sm { display: none; }
+@media (max-width: 430px) { .row.r3 .lg { display: none; } .row.r3 .sm { display: inline; } }
+#result .box { display: flex; flex-direction: column; max-height: 100%; } #result .box > * { flex: none; } #result .box > .tw { flex: 0 1 auto; min-height: 5rem; overflow-y: auto; }
+#rScore { font-size: .86rem; } #rScore td { padding: 2px 6px; line-height: 1.25; }
+#result h2 { font-size: 1.3rem; margin: 0 0 4px; }
+#rFacts { margin: 6px 0 0; }
+@media (max-height: 760px) { #result .box { padding: 12px 14px; } #result .row { margin-top: 10px; } .row.r3 button { padding: 9px 6px; } }
+/* THE SPEAKER AND THE ROUND IN THE HUD (owner 2026-11-22: "Oben ist ungenutzter Platz"): no top row on a free round; render.js places them */
+#hudctl { position: absolute; inset: 0; pointer-events: none; z-index: 6; }
+#hudctl > * { position: absolute; left: -999px; top: 0; pointer-events: auto; box-sizing: border-box; display: flex; align-items: center; justify-content: center; margin: 0;
+  background: rgba(14,9,16,.82); border: 1.5px solid rgba(255,255,255,.14); border-radius: 99px; }
+#hudctl .snd { padding: 0; font-size: .9rem; line-height: 1; }
+#hudctl .tag { padding: 0 9px; font-family: var(--display); font-weight: 700; font-size: .9rem; letter-spacing: 0; color: var(--text); white-space: nowrap; }
+#hudctl .tag.test { border-style: dashed; border-color: rgba(255,255,255,.35); }
+body.bridged.nowal header { display: none; }
+/* kanban #3251: the speaker toggle in the header (music + effects, effects only, off) */
+.snd { font-size: .9rem; line-height: 1; padding: 3px 8px; border-radius: 99px; color: var(--soft); white-space: nowrap; flex: none; }
+/* ONE TOP ROW, ALWAYS (owner 2026-11-22, iPhone): the wallet truncates, the speaker and the round badge stay right */
+body.bridged header { flex-wrap: nowrap; align-items: center; gap: 8px; } body.bridged .wal { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; } body.bridged .tag { flex: none; }
+body.bridged .snd { margin-left: auto; } body:not(.bridged) .snd { margin-left: auto; } body:not(.bridged) .tag { margin-left: 0; }
+/* kanban #3251 (owner 2026-11-22): the top 10 on the intro, compact rows; on a short frame only this list scrolls, never the page */
+.iboard { margin: 0 0 10px; max-height: min(16.5rem, 34vh); overflow-y: auto; scrollbar-width: thin; border: 1px solid var(--line); border-radius: 10px; }
+.iboard table { font-size: .84rem; }
+.iboard td { padding: 2px 8px; border-top: 1px solid rgba(70,52,63,.55); line-height: 1.25; }
+.iboard tr:first-child td { border-top: 0; }
+/* the intro never outgrows its frame: it is a column as tall as the sheet at most, and the board is the one part that gives way (and scrolls) */
+.box.intro { display: flex; flex-direction: column; max-height: 100%; } .box.intro > * { flex: none; } .box.intro > .iboard { flex: 0 1 auto; min-height: 1.9rem; }
+.iboard td.rk { width: 1.8em; color: var(--dim); } .iboard td.nm { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 9.5em; }
+.iboard tr.gap td { border-top: 2px dashed var(--dim); }
+.iboard .iempty { margin: 6px 10px !important; font-size: .88rem !important; }
+@media (max-height: 700px) { .iboard { margin: 0 0 8px; max-height: min(15rem, 25vh); } .iboard td { padding: 1px 8px; } }
+@media (max-height: 560px) { .iboard { max-height: 24vh; } .iboard table { font-size: .8rem; } }
+/* the hosted client (kanban #3991): who hosts the round, the way back, a refusal in red */
+header { flex-wrap: nowrap; align-items: center; } header p#who { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .78rem; color: var(--dim); }
+#back { flex: none; font-size: .8rem; padding: 6px 12px; background: transparent; color: var(--soft); }
+.why.bad { color: var(--red) !important; } #rSay { margin-top: 8px !important; } #bTable td:nth-child(2) { text-align: left; font-family: ui-monospace, monospace; }
+@media (max-width: 600px) { header h1 { display: none; } header p#who { display: block !important; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Orange Pill Run</h1>
+  <p id="who">Reading the round from its nodes …</p>
+  <button id="back" type="button">Back to the lobby</button>
+</header>
+<div id="stage">
+  <canvas id="cv" aria-label="Game"></canvas>
+  <div class="sheet" id="intro">
+    <div class="box intro">
+      <h2>Orange Pill Run</h2>
+      <p class="line" id="iLine">Run yesterday's Bitcoin chart. Tap to jump. Don't fall.</p>
+      <dl class="facts" id="iFacts" hidden></dl>
+      <div class="price" id="iPrice"></div>
+      <p class="why" id="say" role="status">Loading …</p>
+      <nav class="links"><a href="#rules" id="rulesLink">Rules</a></nav>
+    </div>
+  </div>
+  <div class="sheet" id="result" hidden>
+    <div class="box">
+      <h2 id="rTitle"></h2>
+      <p class="entry" id="rEntry" role="status"></p>
+      <div class="tw"><table id="rScore"></table></div>
+      <p class="eyebrow" id="bLine">Today's board</p>
+      <div class="iboard"><table id="bTable"></table></div>
+      <p class="why" id="rSay" role="status"></p>
+      <div class="row"><button class="primary" id="againBtn" type="button">Back to the lobby</button></div>
+    </div>
+  </div>
+  <div class="sheet" id="rules" hidden>
+    <div class="box wide rules">
+      <h2 id="rulesTitle">Rules</h2>
+      <ol id="rulesList"></ol>
+      <div class="row"><button class="primary" id="rulesBack" type="button">Back</button></div>
+    </div>
+  </div>
+  <div id="pill" hidden role="status"></div>
+  <div id="hint" hidden>Tap: small hop · hold: high jump</div>
+  <div id="hudctl"><button class="snd" id="sndBtn" type="button" aria-label="Sound">🔊</button><span class="tag" id="modeTag">·</span></div>
+</div>
+<script src="/asset/d8832a9024b75d11e24016d15629b8b4f344977cabc9829a9ee51a24aaab3f61" integrity="sha256-2IMqkCS3XRHiQBbRVim4tPNEl3yryYKanuUaJKqrP2E="></script>
+<script src="/asset/74049eb0a8c990cd1ce7486791fceb17d7e8f34b64583913af1ef0f8d6ccf9e0" integrity="sha256-dASesKjJkM0c50hnkfzrF9fo80tkWDkTrx7w+NbM+eA="></script>
+<script src="/asset/b1a36e9bfb2bedb49c89b8a40a947db08d70f454c08e2fefe1c757b26fd0b8d5" integrity="sha256-saNum/sr7bScibikCpR9sI1w9FTAji/v4cdXsm/QuNU="></script>
+<script src="/asset/1db3e60d2b4b49967d06cb416829c9347016f78374c46e876e0a24ce9fa6e230" integrity="sha256-HbPmDStLSZZ9BstBaCnJNHAW94N0xG6Hbgokzp+m4jA="></script>
+</body>
+</html>
