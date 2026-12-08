@@ -4750,5 +4750,17 @@
  "4494": {
   "text": "Lightning payouts: a fold can forget a paid invoice and book the welcome as unpaid",
   "kind": "bug"
+ },
+ "4495": {
+  "text": "Other: a history roll-up can hide a paid move, so it looks unpaid until it lands",
+  "kind": "bug"
+ },
+ "4496": {
+  "text": "Lightning payouts: a slow seat can leave theft claims paid short for good",
+  "kind": "bug"
+ },
+ "4497": {
+  "text": "Committees and bonds: returning to an earlier address can leave the census on the other address",
+  "kind": "bug"
  }
 }
