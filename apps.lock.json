@@ -3,7 +3,7 @@
   "apps": {
     "arena-app-next-block": {
       "repo": "bitcoinarena/arena-app-next-block",
-      "commit": "82cd7010caaf080fb6a04b2f3ea10766f44ba6cd",
+      "commit": "c6a59e2b4663b32b0b30590491051cdf63532143",
       "paths": [
         "/*",
         "!/unity/",
@@ -28,7 +28,7 @@
     },
     "arena-app-rock-paper-scissors": {
       "repo": "bitcoinarena/arena-app-rock-paper-scissors",
-      "commit": "35263ea1c2439d1b09905aeb4e2a53e7acb7ba3d",
+      "commit": "b6433ed84fe05a42a93dd35047b96a77c9c51350",
       "copy": "packages/rock-paper-scissors",
       "paths": [
         "/*"
@@ -36,7 +36,7 @@
     },
     "arena-app-up-or-down": {
       "repo": "bitcoinarena/arena-app-up-or-down",
-      "commit": "13baa31455a2945b55d0c781888b0d60f0fd6a68",
+      "commit": "18480be02d4934dd797ddc8b95a909d42dbc4f98",
       "copy": "packages/btc-updown",
       "paths": [
         "/*"
