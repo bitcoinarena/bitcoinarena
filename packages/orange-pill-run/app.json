@@ -1,0 +1,9 @@
+{
+  "about": "What a node hosts of this app (kanban #569, #4008): the registrations it loads. Orange Pill Run's first signed manifest (#3989).",
+  "id": "orange-pill-run",
+  "title": "Orange Pill Run",
+  "short": "Orange Pill Run",
+  "registrations": [
+    "plugin/orange-pill-run-v1.js"
+  ]
+}
