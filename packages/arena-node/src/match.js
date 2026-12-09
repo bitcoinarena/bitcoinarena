@@ -117,8 +117,12 @@ function matchAt(round, plugins, roundIdBytes, depth) {
   for (const idHex of ids) {
     // kanban #2280: the rounds it is a side of by its consented name record count too (a forfeit against a third player ends the match), the
     // same two ways its sides are named above - h2h_identities alone holds only the rounds it revealed in
-    const consented = typeof round.roundsOfConsentedIdentity === 'function' ? round.roundsOfConsentedIdentity(fromHex(idHex)) : [];
-    for (const r of [...round.roundsOfIdentity(fromHex(idHex)), ...consented]) {
+    // ON 40 BY THE ENTRIES' OWN IDENTITY (kanban #4489, state audit sm1-h2h-1208-1): the sides are named by entry.identityPubkey (#4468), and the
+    // round before is found the same way - h2h_identities / lobby_names rows exist only at a seat that took the POST /name, so a seat that missed
+    // it kept 1:0 with no round before where the others kept 2:0
+    const consented = !v40 && typeof round.roundsOfConsentedIdentity === 'function' ? round.roundsOfConsentedIdentity(fromHex(idHex)) : [];
+    const rounds = v40 && typeof round.roundsOfEntryIdentity === 'function' ? round.roundsOfEntryIdentity(fromHex(idHex)) : [...round.roundsOfIdentity(fromHex(idHex)), ...consented];
+    for (const r of rounds) {
       if (toHex(r.roundId) === toHex(roundIdBytes)) continue;
       const pr = round.get(r.roundId);
       if (!pr) continue;
@@ -134,7 +138,7 @@ function matchAt(round, plugins, roundIdBytes, depth) {
   if (typeof round.roundsNamingIdentity === 'function') {
     const seen = new Set();
     for (const idHex of ids) {
-      for (const r of round.roundsNamingIdentity(fromHex(idHex))) {
+      for (const r of (v40 && typeof round.roundsOfEntryIdentity === 'function' ? round.roundsOfEntryIdentity(fromHex(idHex)) : round.roundsNamingIdentity(fromHex(idHex)))) {   // kanban #4489
         const h = toHex(r.roundId);
         if (h === toHex(roundIdBytes) || seen.has(h)) continue;
         seen.add(h);
