@@ -26,6 +26,7 @@ import { isAttested, isHeadToHead, DUTY_KIND, developerSigned as manifestDevelop
 import { gameListing } from '../../arena-protocol/src/game-listing.js';
 import { stakeWithinCeiling, isTestNetwork } from '../../arena-protocol/src/census-health.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { protocolMostOf } from './game-protocol-most.js';   // kanban #4502
 import { verifyEd25519 } from './ed25519.js';
 import { dayEntryCloseMs, dayLengthFits } from '../../arena-protocol/src/day-round.js';
 import { START_DEADLINE_TICKS } from '../../arena-protocol/src/constants.js';
@@ -167,21 +168,22 @@ export function templateStakes(shape, { entries, networkId }) {
 export function templateFieldsOf(entry, shape, { preferCore = '', h2h = {}, fromHex }) {
   const m = entry.manifest, gameId = fromHex(entry.id), ZERO = new Uint8Array(32);
   const required = Math.max(Number(m.requiredProtocolVersion || 0), TWO_ZERO_VERSION);
+  const protocolMost = protocolMostOf(m);   // kanban #4502: the highest version this game version speaks, or null
   if (isAttested(m)) {
     if (!m.marketTerms) return { ok: false, why: `${entry.name} ${entry.version} is attested and names no market terms` };
     // ITS KIND IS ITS DEFINITION'S (kanban #4410, ruling 12921): the market shape's book or pool, written into every round posted from it
     if (!shape || !shape.marketKind || !['book', 'pool'].includes(shape.marketKind)) return { ok: false, why: `${entry.name} ${entry.version}: its market shape names no kind (book or pool)` };
-    return { ok: true, fields: { gameId, simCoreHash: ZERO, configHash: ZERO, minScore: 0, marketKind: shape.marketKind }, periodMs: Number(shape.roundMs), marketTerms: m.marketTerms, requiredProtocol: required };
+    return { ok: true, fields: { gameId, simCoreHash: ZERO, configHash: ZERO, minScore: 0, marketKind: shape.marketKind }, periodMs: Number(shape.roundMs), marketTerms: m.marketTerms, requiredProtocol: required, protocolMost };
   }
   const c = pickCore(m.cores, '', preferCore);
   if (!c.ok) return { ok: false, why: `${entry.name} ${entry.version}: ${c.why}` };
   const configs = (m.cores[c.index].configs || []).map((x) => (typeof x === 'string' ? x : toHex(x)).toLowerCase());
   if (!configs.length) return { ok: false, why: `${entry.name} ${entry.version}: its core ${c.hash.slice(0, 8)} names no config` };
   const curve = { rankNumerator: m.rankNumerator, rankDenominator: m.rankDenominator };
-  if (isHeadToHead(m)) return { ok: true, fields: { ...h2h, gameId, simCoreHash: fromHex(c.hash), configHash: fromHex(configs[0]), minScore: Number(m.minScore), ...curve }, requiredProtocol: required };
+  if (isHeadToHead(m)) return { ok: true, fields: { ...h2h, gameId, simCoreHash: fromHex(c.hash), configHash: fromHex(configs[0]), minScore: Number(m.minScore), ...curve }, requiredProtocol: required, protocolMost };
   // A DAY ROUND (kanban #3990): free, its run the shape's runTicks (day-round.js dayRoundOf holds both)
   const day = shape && shape.kind === DUTY_KIND.DAY ? { blockTicks: shape.runTicks, minScore: Number(m.minScore || 0), stakeMsat: 0n } : {};
-  return { ok: true, fields: { gameId, simCoreHash: fromHex(c.hash), ...curve, ...day }, configs, minScoreAtLeast: Number(m.minScore || 0), runTicksMax: Number(m.runTicksMax || 0), requiredProtocol: required };
+  return { ok: true, fields: { gameId, simCoreHash: fromHex(c.hash), ...curve, ...day }, configs, minScoreAtLeast: Number(m.minScore || 0), runTicksMax: Number(m.runTicksMax || 0), requiredProtocol: required, protocolMost };
 }
 
 /**
