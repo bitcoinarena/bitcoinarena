@@ -3219,11 +3219,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const done = (a) => { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ...a })); };
           const counted = (out) => { if (C.confirmAllowanceOf(store(), rid)) C.confirmAllowanceSpend(store(), rid, { kind: req.kind, sats: cost, ok: !!(out && out.ok), atMs: Date.now(), id: req.id }); };
           const result = (out) => (out && out.ok ? { ok: true, result: out.result || null } : { ok: false, why: (out && out.why) || 'not done' });
+          // THE ENTRY KEPT IN THE ROUND'S RECORD (kanban #4506, found by its devnet smoke): a "looking" handoff names no entry, so the way back
+          // said "no entry kept for that round" although the confirmation had made it - the entry a confirmed stake made is the round's entry
+          const keepEntry = (out) => {
+            const entry = out && out.ok && out.result && /^[0-9a-f]{64}$/.test(String(out.result.entry || '')) ? String(out.result.entry) : null;
+            const now = C.handoffRecordOf(store(), rid);
+            if (entry && req.kind === 'stake' && now && !now.entry) { try { C.handoffRemember(store(), { ...now, entry }); } catch (e) { console.warn('[arena] #4506 the entry was not kept: ' + (e && e.message ? e.message : e)); } }
+          };
           // WITHIN THE ALLOWANCE: signed without a question, shown as it happens
           if (C.confirmAllowanceCovers(C.confirmAllowanceOf(store(), rid), req, { feeBps })) {
             card('Signing within your allowance', [{ id: 'arena-confirm-words', text: words }, 'Within the allowance you set for this round: signed without asking.', ...allowanceLines()], []);
             const out = await act(req);
-            counted(out);
+            counted(out); keepEntry(out);
             window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, allowance: true, out };
             done(result(out)); idle();
             return;
@@ -3233,7 +3240,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             { label: 'Confirm', id: 'arena-confirm-yes', go: true, onclick: async () => {
               card('Working …', [{ id: 'arena-confirm-words', text: words }], []);
               const out = await act(req);
-              counted(out);
+              counted(out); keepEntry(out);
               window.ARENA_CONFIRM_DONE = { id: req.id, kind: req.kind, allowance: false, out };
               done(result(out));
               card(out && out.ok ? 'Done' : 'Not done', [out && out.ok ? 'Done as confirmed.' : 'Nothing was signed or paid: ' + ((out && out.why) || 'not done') + '.', ...allowanceLines()], allowanceButtons());
