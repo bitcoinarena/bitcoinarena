@@ -6598,7 +6598,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const sn = await Promise.race([prepRound(roundIdHex, round, nodes).signer, new Promise((_, no) => setTimeout(() => no(new Error('no committee in 20 s')), 20000))]);
         const census = ARENACLIENT.checkedCensusFor(round);
         const localOk = !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname));
-        const at = ARENACLIENT.seatEndpointsOf(census && census.entries, sn.signerNodes || [], { announced: window.ARENA_ANNOUNCED || null, localOk });
+        const at = ARENACLIENT.seatEndpointsOf(census, sn.signerNodes || [], { announced: window.ARENA_ANNOUNCED || null, localOk });
         return at.map((u) => (window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(u) : u));
       } catch (e) { console.log('[arena] the round\'s committee seats: ' + (e && e.message ? e.message : e)); return []; }
     };
@@ -6610,7 +6610,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!keys.length) throw new Error('this client drew no game committee for that round');
       const census = ARENACLIENT.checkedCensusFor(round);
       const localOk = !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname));
-      return keys.map((k) => ({ node: ARENACLIENT.toHex(k), endpoint: ARENACLIENT.seatEndpointsOf(census && census.entries, [k], { announced: window.ARENA_ANNOUNCED || null, localOk })[0] || null }));
+      return keys.map((k) => ({ node: ARENACLIENT.toHex(k), endpoint: ARENACLIENT.seatEndpointsOf(census, [k], { announced: window.ARENA_ANNOUNCED || null, localOk })[0] || null }));
     };
     // ENTERED HERE, PLAYED AT A NODE'S OWN ADDRESS (kanban #3978, §25B.4: "Entry happens before the navigation"): the join made the entry and its
     // stake lock (ARENA_ENTRY, ARENA_STAKE_LOCK) as for every round. This page makes the entry's session key, completes the entry with it, hands
@@ -10127,7 +10127,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
                 await Promise.race([ARENACLIENT.clientSettlementSignerNodes(x.r.id, x.c, nodes, { curve: window.ARENA_CURVE, explorer: window.ARENA_EXPLORER_FOR ? window.ARENA_EXPLORER_FOR(x.c) : null }),
                   new Promise((_, no) => setTimeout(() => no(new Error('no committee in 20 s')), 20000))]);
                 const census = ARENACLIENT.checkedCensusFor(x.c);
-                const n = census && census.entries ? census.entries.length : 0;
+                const n = Array.isArray(census) ? census.length : 0;   // kanban #4499: checkedCensusFor answers the entries
                 console.log('[arena] census of round ' + x.r.id.slice(0, 8) + ' (protocol ' + (x.c.protocolVersion || 1) + '): ' + n + ' nodes');
                 if (census && (!best || n > best.n)) best = { x, census, n };
                 if (best && best.n >= 14) break;   // every node of both federations: no later census names more
