@@ -9,7 +9,7 @@
   "apps": {
     "arena-app-next-block": {
       "repo": "bitcoinarena/arena-app-next-block",
-      "commit": "c6a59e2b4663b32b0b30590491051cdf63532143",
+      "commit": "755d34b6c35cd8ec50879236706c8d4110e64fd7",
       "paths": [
         "/*",
         "!/unity/",
