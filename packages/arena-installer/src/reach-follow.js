@@ -88,7 +88,9 @@ export async function followReach({ home, state = null, publicEndpoint, censusRe
     if (r.mode !== 'quick' && here && s.bond && s.bond.txid && !namesNew) {
       const u = s.endpointUpdate;
       const same = !!u && norm(u.endpoint) === norm(r.url);
-      const onItsWay = same && !!u.txid;
+      // ... AND STILL THE NEWEST ADVERT (kanban #4497, state audit sm1-node-40): another advert update (roles, games, a bond) named another address
+      // after it - the node moved and came back - so that update is no longer on its way; a new one is built
+      const onItsWay = same && !!u.txid && norm(s.advertEndpoint || '') === norm(u.endpoint);
       // kanban #4081: the owner's "Send the update now" (`now`) does not wait out the 10 min after a failed try
       const failedLately = !now && same && !u.txid && nowMs - Number(u.atMs || 0) < retryMs;
       if (!onItsWay && !failedLately) {
