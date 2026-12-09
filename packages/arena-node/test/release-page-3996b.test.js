@@ -92,8 +92,13 @@ test('#3996b the legacy clients are placed under legacy/ and checked by hash whe
     ['textures.json', 'legacy/textures.json'], ['index.html', 'index.html'], ['arena-client.js', 'arena-client.js'], ['wallet/index.html', 'wallet/index.html']]) assert.equal(sitePath(rel), at, rel);
   const held = { 'legacy/a.js': Buffer.from('A'), 'legacy/b.css': Buffer.from('B') };
   const out = withIntegrity('<script src="legacy/a.js"></script><link rel="stylesheet" href="legacy/b.css"><script src="arena-client.js"></script>', (p) => held[p] || null);
-  assert.equal(out, `<script src="legacy/a.js" integrity="sha256-${createHash('sha256').update('A').digest('base64')}"></script>`
-    + `<link rel="stylesheet" href="legacy/b.css" integrity="sha256-${createHash('sha256').update('B').digest('base64')}"><script src="arena-client.js"></script>`);
+  // kanban #4500 (found by #4498 on rc2): the app document runs in a sandbox="allow-scripts" frame, an opaque origin, so every file is
+  // cross-origin to it - a no-cors load cannot be checked against its integrity and the browser refuses it ("BLWP is not defined");
+  // crossorigin="anonymous" makes it a CORS load the hash is checked on
+  assert.equal(out, `<script src="legacy/a.js" integrity="sha256-${createHash('sha256').update('A').digest('base64')}" crossorigin="anonymous"></script>`
+    + `<link rel="stylesheet" href="legacy/b.css" integrity="sha256-${createHash('sha256').update('B').digest('base64')}" crossorigin="anonymous"><script src="arena-client.js"></script>`);
+  assert.equal(withIntegrity('<script src="legacy/a.js" crossorigin="anonymous"></script>', (p) => held[p]),
+    `<script src="legacy/a.js" integrity="sha256-${createHash('sha256').update('A').digest('base64')}" crossorigin="anonymous"></script>`, 'one crossorigin only');
   assert.throws(() => withIntegrity('<script src="legacy/none.js"></script>', () => null), /does not hold/);
   assert.throws(() => withIntegrity('<script src="legacy/a.js" integrity="sha256-x"></script>', (p) => held[p]), /already has an integrity/);
   // the page names its legacy files at legacy/, and fetches the client's files from there against their pins

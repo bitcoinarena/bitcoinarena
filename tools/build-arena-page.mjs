@@ -50,7 +50,10 @@ export function withIntegrity(html, bytesOf) {
     if (/\sintegrity\s*=/.test(before + after)) throw new Error(`${path}: its tag already has an integrity attribute`);
     const b = bytesOf(path);
     if (!b) throw new Error(`the page names ${path}, which it does not hold`);
-    return `<${name}${before} ${attr}="${path}" integrity="sha256-${createHash('sha256').update(b).digest('base64')}"${after}>`;
+    // kanban #4500: the app document runs in a sandbox="allow-scripts" frame (an opaque origin), where a no-cors load fails its integrity
+    // check; crossorigin="anonymous" makes it a CORS load (the site answers Access-Control-Allow-Origin: *) the hash is checked on
+    const noCors = (t) => t.replace(/\s+crossorigin(\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?/gi, '');   // one attribute, always anonymous
+    return `<${name}${noCors(before)} ${attr}="${path}" integrity="sha256-${createHash('sha256').update(b).digest('base64')}" crossorigin="anonymous"${noCors(after)}>`;
   });
 }
 
