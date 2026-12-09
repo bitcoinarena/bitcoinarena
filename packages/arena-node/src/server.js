@@ -655,6 +655,9 @@ const CORS = {
     + 'x-arena-served',   // kanban #4396 Q5: the login page keeps a node's signed serving header of a wrong /app/ answer as the proof it posts
 };
 
+// kanban #4506 (3): the preflight of the entry door (POST /entry) alone allows the entry proof header
+const CORS_ENTRY_DOOR = { ...CORS, 'access-control-allow-headers': CORS['access-control-allow-headers'] + ', ' + ENTRY_PROOF_HEADER };
+
 const bytes = (res, code, body) => {
   res.writeHead(code, { 'content-type': 'application/octet-stream', ...CORS });
   res.end(Buffer.from(body));
@@ -11976,7 +11979,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
 
       // The preflight a browser sends before a POST it cannot classify as
       // simple. Answered and nothing else: there is no state to change here.
-      if (req.method === 'OPTIONS') { res.writeHead(204, CORS); return res.end(); }
+      // THE ENTRY PROOF ON THE ENTRY DOOR ONLY (kanban #4506 (3), rc3 smoke #3896 comment 13915): a browser sends x-arena-entry-proof beside its
+      // entry (#3824) and no seat's preflight allowed it - no browser entry into a version-40 round reached a seat. Allowed on POST /entry's
+      // preflight and on no other door.
+      if (req.method === 'OPTIONS') { res.writeHead(204, url.pathname === '/entry' ? CORS_ENTRY_DOOR : CORS); return res.end(); }
 
       // WHETHER THIS NODE IS A GUARDIAN, and the endpoint a phone opens for it (its own public address).
       // THE RELEASE THIS NODE RUNS, SINCE WHEN, AND WHETHER ITS GUARDIAN ANSWERS (kanban #1093 part 3, staged updates): what a fellow guardian's
