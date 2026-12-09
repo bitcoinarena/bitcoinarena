@@ -30,6 +30,25 @@ export async function theftCapMsat({ federationId, config, sessions, markHeight,
 }
 
 /**
+ * THE INSURED TOTAL OF AN INFLATION (kanban #4492, RULED 2026-12-09 comment 13863 point 2): the outstanding e-cash at the end of the last signed session
+ * BEFORE the first inflation session - the last moment the total was all honest notes (at the inflation session's end the thief's own notes are in it).
+ * An inflation in session 0 has none before it: the cap is 0, said so. `sessions` the signed sessions from 0 the proof's range holds; one short of the
+ * session the cap is read at is a named reason (point 4: never a wait on a height the range cannot reach).
+ */
+export async function inflationCapMsat({ federationId, config, sessions, inflationSession, verify }) {
+  if (!Number.isInteger(inflationSession) || inflationSession < 0) return { ok: false, why: 'an inflation cap is read before an inflation session' };
+  if (inflationSession === 0) return { ok: true, session: null, capMsat: 0n, why: 'the inflation is in session 0: no session before it, the cap is 0' };
+  const k = inflationSession - 1;
+  if (!Array.isArray(sessions) || sessions.length < k + 1) return { ok: false, terminal: true, why: `cap session ${k} not available` };
+  let v;
+  try { v = await verify({ federationId: String(federationId).toLowerCase(), config, firstSession: 0, sessions: sessions.slice(0, k + 1) }); } catch (e) { v = null; }
+  if (!v || v.federationMatches === false || v.verified !== k + 1) return { ok: false, terminal: true, why: `cap session ${k} not available: sessions 0-${k} do not verify` };
+  const capMsat = BigInt(v.cumulativeIssuedMsat) - BigInt(v.cumulativeRedeemedMsat);
+  return { ok: true, session: k, coversHeight: Number.isInteger(v.coversHeight) ? v.coversHeight : null, capMsat: capMsat > 0n ? capMsat : 0n,
+    issuedMsat: String(v.cumulativeIssuedMsat), redeemedMsat: String(v.cumulativeRedeemedMsat) };
+}
+
+/**
  * THE PAYOUT AT THE WINDOW'S END (the same ruling): `claims` [{ amountMsat (BigInt|string), ... }] in the ledger's order, `payableMsat` = min(cap, the guardian-bond
  * escrows available). At or below it every claim in full; above it every claim pro rata, claim x payable / sum, rounded down to the msat. Answers the claims
  * with their paid amountMsat (strings) and the total.
