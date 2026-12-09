@@ -453,7 +453,7 @@ export function decodeRoundContract(bytes) {
   if (type !== TYPE_ROUND_CONTRACT) throw new Error('not a RoundContract: type ' + type);
   const version = r.u16();
   if (!speaksVersion(version))
-    throw new Error('protocol version ' + version + ', this build speaks ' + PROTOCOL_VERSION);
+    throw new Error('protocol version ' + version + ', this build speaks ' + SUPPORTED_PROTOCOL_VERSIONS.join(', '));   // kanban #4502
 
   const c = {
     // ON THE WIRE SINCE VERSION ONE AND DISCARDED BY THIS DECODER UNTIL NOW.
