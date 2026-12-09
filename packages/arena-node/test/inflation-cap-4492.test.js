@@ -59,3 +59,13 @@ test('#4492 an inflation in session 0 has a cap of 0, said so; a cap session the
   assert.match(plan.theftPay.why, /cap session 2 not available; the escrow is held/);
   assert.equal(plan.split, null, 'nothing goes to the reserves while the cap is unread');
 });
+
+test('#4492 the arbiter names an escrow held for an unread cap on its status door (point 4)', async () => {
+  const { serveArbiter } = await import('../src/arbiter.js');
+  const held = [{ federation: FID, why: 'cap session 2 not available', escrowMsat: '50000000' }];
+  const doors = await serveArbiter({ set: { network: 'regtest', k: 5, members: [] }, allow: () => ({ ok: false }), theftHeld: () => held });
+  try {
+    const st = await (await fetch(`http://127.0.0.1:${doors.port}/status`)).json();
+    assert.deepEqual(st.theftHeld, held);
+  } finally { await doors.close(); }
+});

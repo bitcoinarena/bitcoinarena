@@ -54,7 +54,10 @@ export function createReserveAudit({ federations, run, load, save, alarms, heigh
       const marked = got.firstInflationSession !== null && got.firstInflationSession !== undefined && Number.isInteger(Number(got.firstInflationSession))
         ? Number(got.firstInflationSession) : (BigInt(row.redeemedMsat) > BigInt(row.issuedMsat) ? last : null);
       if (marked !== null) {
-        const r = alarms.raise({ federation: fid, kind: 'inflation', height: Number(await height()), session: marked, issuedMsat: row.issuedMsat, redeemedMsat: row.redeemedMsat });
+        // kanban #4492 (RULED comment 13863 point 1): the first inflation session's consensus height, as the stake-lock audit reports it - a signed,
+        // shared fact; this seat's tip only from a tool that reports none (it no longer counts: the proof and the arbiter read the sessions' own)
+        const at = Number.isInteger(got.firstInflationHeight) && Number(got.firstInflationSession) === marked ? got.firstInflationHeight : Number(await height());
+        const r = alarms.raise({ federation: fid, kind: 'inflation', height: at, session: marked, issuedMsat: row.issuedMsat, redeemedMsat: row.redeemedMsat });
         say({ federation: fid.slice(0, 16), inflation: marked, issued: row.issuedMsat, redeemed: row.redeemedMsat, kept: r.kept });
         return { federation: fid, alarm: true, session: marked, ...row };
       }
