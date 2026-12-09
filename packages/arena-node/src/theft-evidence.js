@@ -90,7 +90,11 @@ export function theftTools({ bin, dirOf = () => null, spawn = spawnDefault, log 
     if (alarm.kind !== 'inflation') return null;
     const ex = await exportTo(alarm.session);
     if (!ex) return null;
-    return { mark: { kind: 'inflation', height: alarm.height, session: alarm.session }, config: fromHex(ex.config), firstSession: 0, sessions: ex.sessions.map((s) => fromHex(s)) };
+    // THE MARK'S HEIGHT IS THE INFLATION SESSION'S CONSENSUS HEIGHT (kanban #4492, RULED comment 13863 point 1): a signed, shared fact, never this
+    // seat's chain tip at its audit pass (no signed session reached the tip, so the cap waited for good)
+    const v = await verifySessions({ federationId: String(fid).toLowerCase(), config: ex.config, firstSession: 0, sessions: ex.sessions });
+    if (!v || !Number.isInteger(v.coversHeight) || v.verified !== ex.sessions.length) { once(`inflation-height:${fid}`, `[theft] ${String(fid).slice(0, 16)}: sessions 0-${alarm.session} were not verified here: the inflation mark's height waits`); return null; }
+    return { mark: { kind: 'inflation', height: v.coversHeight, session: alarm.session }, config: fromHex(ex.config), firstSession: 0, sessions: ex.sessions.map((s) => fromHex(s)) };
   }
   return { theftEvidenceOf, verifySessions };
 }
