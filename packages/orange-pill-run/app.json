@@ -4,6 +4,7 @@
   "title": "Orange Pill Run",
   "short": "Orange Pill Run",
   "registrations": [
-    "plugin/orange-pill-run-v1.js"
+    "plugin/orange-pill-run-v1.js",
+    "plugin/orange-pill-run-v2.js"
   ]
 }
