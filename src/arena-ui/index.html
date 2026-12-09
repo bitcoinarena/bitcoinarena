@@ -6827,7 +6827,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // A TOP-UP ASKED FROM A HOSTED ROUND (kanban #3978, §25B.4): the confirmation page's act - this page's own Deposit, as the wallet bar opens it
     // A STAKE AND AN ORDER ASKED FROM A HOSTED ROUND (kanban #3978 ruling 12083 (3)): made by this page's own join, as a pick or a hidden move
     // is - the entry, its locks, the seats - and answered { ok, result: { entry } } once a seat took it
-    const confirmJoin = (round, set, doneOf, ms = 90000) => new Promise((resolve) => {
+    // THE ROUND'S GAME, OPENED BY THE CONFIRMATION ITSELF (kanban #4506 (1), rc3 smoke #3896 comment 13915): the confirmation window - the login
+    // page's frame since #4501, booted with no game named - showed the chooser, so there was no lobby (ARENA_LOBBY_ACT) to join from and every
+    // stake was answered "this page could not start the entry for that round". The record's game is opened here, as a game link opens it, and the
+    // join waits until that lobby lists the round (at most `ms`). A page that already has a lobby open is left as it is.
+    const confirmLobbyFor = async (round, game, ms = 30000) => {
+      if (window.ARENA_LOBBY_ACT || !/^[0-9a-f]{64}$/.test(String(game || ''))) return;
+      const q = new URLSearchParams(location.search.replace(/^\?/, '')); q.set('game', String(game));
+      history.replaceState(history.state, '', location.pathname + '?' + q.toString());
+      if (!(await showTheLobbyIfOneWasNamed())) return;
+      const listed = () => !!window.ARENA_LOBBY_ACT && (window.ARENA_LOBBY_ROWS || []).some((x) => x && x.id === round && x.joinable);
+      for (const t0 = Date.now(); !listed() && Date.now() - t0 < ms;) await new Promise((r) => setTimeout(r, 250));
+    };
+    const confirmJoin = (round, set, doneOf, ms = 90000, game = null) => new Promise(async (resolve) => {
+      await confirmLobbyFor(round, game).catch((e) => console.warn('[arena] #4506 the round\'s game did not open: ' + (e && e.message ? e.message : e)));
       window.ARENA_JOIN_REFUSED = null; set();
       const ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round);
       if (!ok) { resolve({ ok: false, why: (window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round' }); return; }
@@ -6841,14 +6854,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     });
     window.ARENA_CONFIRM_ACTS = Object.assign(window.ARENA_CONFIRM_ACTS || {}, {
       stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
-        () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }),
+        () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }, 90000, rec && rec.game),
       order: (req, rec) => confirmJoin(req.round, () => {
         let orderIndex = 0;
         try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
         window.ARENA_PICKED = null;
         window.ARENA_PICK_CHOSEN = { round: req.round, pick: req.side, label: String(req.side), gameId: rec.game, confirmed: true, limitPrice: req.price, orderExpiryMs: req.expiry, orderIndex,
           stakeMsat: String((req.costSats || ARENACLIENT.confirmOrderMost({ size: req.size, price: req.price })) * 1000) };
-      }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }),
+      }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 90000, rec && rec.game),
       topup: async () => { if (window.ARENA_HOSTED_CLOSE) window.ARENA_HOSTED_CLOSE(); const r = await openMoney('deposit', window.ARENA_WALLET_BAR_SAY); return r && r.ok === false ? r : { ok: true, result: { opened: 'deposit' } }; },
     });
     function openMoney(which, say = (t) => { window.ArenaText.say(document.getElementById('arena-money-why'), t); }, opts = {}) {
