@@ -61,7 +61,7 @@ fetch() { # url sha file [fallback url]
 # release-bundles checks that every relative import of an archived module lands inside the archive)
 git -C "$ROOT" archive "$REF" LICENSE apps.lock.json apps.files.json packages/arena-installer packages/arena-node packages/arena-protocol packages/arena-client/src packages/arena-web/dist \
   packages/arena-sdk packages/node_modules/arena-sdk packages/arena-donor/src/manifest-sign.js packages/arena-attestor/package.json packages/arena-attestor/src \
-  packages/orange-pill-run/app.json packages/orange-pill-run/package.json packages/orange-pill-run/plugin packages/orange-pill-run/src/sim packages/orange-pill-run/hosted \
+  packages/orange-pill-run/app.json packages/orange-pill-run/package.json packages/orange-pill-run/plugin packages/orange-pill-run/src/sim packages/orange-pill-run/hosted packages/orange-pill-run/hosted-v2 \
   | tar -x -C "$STAGE"
 # THE FRONTEND BUNDLE (kanban #3996, spec §24C.2): tools/release/page-bundle.mjs <out> --version <version> --ref <commit> wrote <out>/app
 # (the files PAGE-SHA256SUMS lists, nothing else: the directory its cid names) and beside it <out>/PAGE-SHA256SUMS and <out>/PAGE-POINTER,
