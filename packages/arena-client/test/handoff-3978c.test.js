@@ -48,7 +48,7 @@ test('#3978c at most one of the two; the old opaque fields are refused by name',
 
 test('#3978c the page enters the choice only as commit or pick, and refuses a pick its signed terms do not name', () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.match(html, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, commit: req\.commit, pick: req\.pick, stakeSats: req\.stake \};/);
+  assert.match(html, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0, commit: req\.commit, pick: req\.pick, stakeSats: req\.stake \};/);
   assert.match(html, /\.\.\.\(askedPick !== null \? \{ pick: askedPick \} : \{\}\),/);
   assert.match(html, /if \(commit\) entry\.commit = commit;/);
   assert.match(html, /if \(req\.kind === 'stake' && req\.pick !== undefined && !\(req\.pick < outcomes\.length\)\)/);

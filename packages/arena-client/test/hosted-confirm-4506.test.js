@@ -6,6 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
+import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
+import { handoffSessionSecret, handoffSessionPkcs8 } from '../src/handoff.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const R = 'cd'.repeat(32), G = 'ef'.repeat(32);
@@ -53,4 +57,34 @@ test('#4506 (1) a round no lobby lists is still refused in words, nothing joined
   assert.equal(out.ok, false);
   assert.match(out.why, /could not start the entry/);
   assert.deepEqual(joined, []);
+});
+
+// the page's key and proof helpers (ARENA_ENTRY_PROOF .. joinTheRoundIfOneWasNamed), with the real Web Crypto
+function keys(seed) {
+  const a = PAGE.indexOf('    window.ARENA_ENTRY_PROOF = async function entryProof');
+  const b = PAGE.indexOf('    async function joinTheRoundIfOneWasNamed', a);
+  assert.ok(a > 0 && b > a, 'index.html has no ARENA_ENTRY_PROOF before joinTheRoundIfOneWasNamed');
+  const w = { crypto: webcrypto, atob, TextEncoder, Uint8Array, DataView, Number, String, Object, Promise, console: { log() {}, warn() {}, error() {} }, sessionStorage: {},
+    ARENACLIENT: { fromHex, toHex, entryProofDigest, entryId: (e) => e.id, tabSeed: () => seed, handoffSessionSecret, handoffSessionPkcs8 } };
+  w.window = w;
+  vm.createContext(w);
+  vm.runInContext(PAGE.slice(a, b), w);
+  return w;
+}
+
+test('#4506 (2) the stake a hosted round asked for goes out with its entry proof, signed by the hosted session key', async () => {
+  const seed = new Uint8Array(32).fill(7), w = keys(seed);
+  const k = await w.ARENA_HOSTED_SESSION_KEY(R, 1, 2);   // the key the handoff handed over: entry index 1, draw 2
+  assert.equal(typeof w.ARENA_ASKED_STAKE_PROOF, 'function', 'index.html has no ARENA_ASKED_STAKE_PROOF');
+  const entry = { id: new Uint8Array(32).fill(9) };
+  const proof = await w.ARENA_ASKED_STAKE_PROOF(entry, { round: R, session: k.pubHex, index: 1 });
+  const ed = await webcrypto.subtle.importKey('raw', fromHex(k.pubHex), { name: 'Ed25519' }, false, ['verify']);
+  assert.ok(await webcrypto.subtle.verify({ name: 'Ed25519' }, ed, fromHex(proof), entryProofDigest(entry.id)));   // what a seat's entryProofHolds checks
+  // a session key this wallet does not make: no proof (the seat says why)
+  assert.equal(await w.ARENA_ASKED_STAKE_PROOF(entry, { round: R, session: 'ab'.repeat(32), index: 0 }), null);
+  // and the asked stake's entry carries it to the seats, the index from the handoff record
+  const asked = PAGE.slice(PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED'), PAGE.indexOf('const askedStake = window.ARENA_STAKE_ASKED') + 6000);
+  assert.match(asked, /const proof = await window\.ARENA_ASKED_STAKE_PROOF\(entry, askedStake\)/);
+  assert.match(asked, /ARENACLIENT\.submitPick\(\{ entry, stakeLock, nodes: named\.nodes, proof, /);
+  assert.match(PAGE, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
 });

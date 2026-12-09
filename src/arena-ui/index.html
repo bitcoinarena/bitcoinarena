@@ -4427,6 +4427,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return { pkcs8Hex: ARENACLIENT.toHex(pkcs8), pub, pubHex: ARENACLIENT.toHex(pub), priv };
       } catch { return null; }
     };
+    // THE PROOF OF A STAKE A HOSTED ROUND ASKED FOR (kanban #4506 (2), rc3 smoke #3896 comment 13915): the asked entry went to the seats with no
+    // entry proof and a round of version 40 refused it ("none came with it", kanban #3824). Its session key is the wallet-made hosted key the
+    // handoff handed over (entry index from the handoff record, the draw found by its public half, as `rebuilt` finds it); that key signs the
+    // proof. Null when this wallet does not make that key: the seats then say why.
+    window.ARENA_ASKED_STAKE_PROOF = async function askedStakeProof(entry, asked) {
+      if (!asked || !/^[0-9a-f]{64}$/.test(String(asked.session || '')) || typeof window.ARENA_HOSTED_SESSION_KEY !== 'function') return null;
+      for (let draw = 0; draw < 64; draw++) {
+        const k = await window.ARENA_HOSTED_SESSION_KEY(asked.round, Number(asked.index) || 0, draw);
+        if (!k) return null;
+        if (k.pubHex === asked.session) return window.ARENA_ENTRY_PROOF(entry, k.pkcs8Hex);
+      }
+      return null;
+    };
     async function joinTheRoundIfOneWasNamed() {
       if (typeof ARENACLIENT === 'undefined') return;
       const thisJoin = window.ARENA_JOIN || null;   // the lobby's join this call makes (null for a round link)
@@ -5392,7 +5405,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the stake still goes */ }
         let sent;
         try {
-          sent = await new Promise((res, no) => { ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, onEntries: (x) => res(x) }).then((x) => res(x), no); });
+          const proof = await window.ARENA_ASKED_STAKE_PROOF(entry, askedStake);   // kanban #4506 (2): with its entry proof (#3824)
+          sent = await new Promise((res, no) => { ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, proof, onEntries: (x) => res(x) }).then((x) => res(x), no); });
         } catch (e) { said({ ok: false, why: 'the entry did not go out: ' + (e && e.message ? e.message : e) }); return; }
         const took = (sent.entries || []).some((x) => x.status === 201 || x.status === 200);
         console.log('[arena] #3978 stake asked by the hosted client of ' + named.roundIdHex.slice(0, 16) + ': ' + JSON.stringify((sent.entries || []).map((x) => x.status)));
@@ -6853,7 +6867,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }, 200);
     });
     window.ARENA_CONFIRM_ACTS = Object.assign(window.ARENA_CONFIRM_ACTS || {}, {
-      stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
+      stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, index: (rec && rec.index) || 0, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
         () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }, 90000, rec && rec.game),
       order: (req, rec) => confirmJoin(req.round, () => {
         let orderIndex = 0;
