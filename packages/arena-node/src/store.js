@@ -319,6 +319,15 @@ export function openStore(path = ':memory:') {
     -- the seat holds, contract blobs and all - SQLite's own time was the largest left in the seat.
     CREATE INDEX IF NOT EXISTS entries_by_round ON entries (round_id);
 
+    -- THE IDENTITY A VERSION-40 ENTRY NAMES IN ITS OWN CONTRACT (kanban #4489, state audit sm1-h2h-1208-1): a head-to-head match finds the round before
+    -- by it - the same rows at every seat that holds the entries, where h2h_identities / lobby_names hold rows only at a seat that took the POST /name
+    CREATE TABLE IF NOT EXISTS entry_identities (
+      entry_id   BLOB PRIMARY KEY,
+      round_id   BLOB NOT NULL,
+      identity   BLOB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS entry_identities_by_identity ON entry_identities (identity);
+
     -- WHICH ENTRIES NAME A LOCK OUTPOINT, IN EVERY ROUND (kanban #1692, #1758): a lock goes to the first entry naming it in ANY round this seat
     -- holds - every round on the same seats has the same claim key, so a copy into another round passed lockMatchesEntry. Written when an
     -- entry is first kept; entries kept before this table are still read by their own round (Round.firstNamingOfLock).
