@@ -146,7 +146,13 @@ export function dutyProtocolFloor(env, game) {
  * on nodes whose advertisement speaks its version, so a floor named before the adverts are deep posts the day at the old version, said loudly,
  * instead of a day nobody can be drawn for. -> { version, raised: boolean, why: string | null }
  */
-export async function gridProtocolOf({ templateVersion, required, floor, drawableAt, capitalAt = null, speaks = SUPPORTED_PROTOCOL_VERSIONS, inForce = null }) {
+// `most` (kanban #4502, ruling 13892): the highest version the game version speaks (game-protocol-most.js) - a ceiling over the version in force,
+// the floor and 41; null: none
+export async function gridProtocolOf({ templateVersion, required, floor, drawableAt, capitalAt = null, speaks: speaksAll = SUPPORTED_PROTOCOL_VERSIONS, inForce: inForceAll = null, most = null }) {
+  const capped = Number.isInteger(most) && most >= Number(required || 0);
+  const speaks = capped ? speaksAll.filter((v) => v <= most) : speaksAll;
+  const inForce = capped && Number.isInteger(inForceAll) ? Math.min(inForceAll, most) : inForceAll;
+  if (capped && Number.isInteger(floor) && floor > most) floor = most;
   // AT LEAST THE VERSION IN FORCE AT THE DAY'S CENSUS HEIGHT (kanban #4189, ruling #4393 2 and 4: "a duty poster republishes at the version in
   // force"): 2026-12-05 the 12-05 days were posted at 11 (Next Block) and 3 (Up/Down) with 33 in force, and every seat on the floor refused them
   const base = Math.max(Number(templateVersion || 3), Number(required || 0), Number.isInteger(inForce) ? inForce : 0);
@@ -535,6 +541,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       if (inForce && inForce.pending) return { ok: false, why: `the version in force at census height ${kind.fields.censusHeight} is not known here yet` };
     }
     const picked = await gridProtocolOf({ templateVersion: t.contract.protocolVersion, required: base.requiredProtocol, floor: floor.version, inForce: Number.isInteger(inForce) ? inForce : null,
+      most: Number.isInteger(base.protocolMost) ? base.protocolMost : null,   // kanban #4502
       drawableAt: async (v) => {
         const c = { ...t.contract, ...kind.fields, protocolVersion: v, censusHeight: kind.fields.censusHeight };
         return guard.hostsOf((await censusFor(c)).entries, c, kind.fields.gameId);
