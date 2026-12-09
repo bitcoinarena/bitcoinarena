@@ -12891,6 +12891,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // THE HELD PAYOUTS (kanban #4471, ruling #4471 5): a winning or donation share this seat could not re-send - no seated gateway left that
         // has not failed it in the epoch read, or what is left below one more attempt's fees - named until a re-send of it is proposed
         if (req.method === 'GET' && url.pathname === '/owner/held-payouts') return answer(200, { held: winnings && typeof winnings.heldList === 'function' ? winnings.heldList() : [] });
+        // A THEFT ESCROW HELD FOR AN UNREAD CAP (kanban #4492, RULED comment 13863 point 4): the arbiter beside this node (tools/arbiter.mjs, its doors at
+        // 127.0.0.1:ARENA_ARBITER_PORT, default 31290) names each on GET /status (theftHeld); none, or no arbiter here: an empty list
+        if (req.method === 'GET' && url.pathname === '/owner/theft-held') {
+          let held = [];
+          try {
+            const r = await fetch(`http://127.0.0.1:${Number(process.env.ARENA_ARBITER_PORT) || 31290}/status`, { signal: AbortSignal.timeout(3000) });
+            const j = r.ok ? await r.json() : null;
+            held = j && Array.isArray(j.theftHeld) ? j.theftHeld.slice(0, 64) : [];
+          } catch { held = []; }
+          return answer(200, { held });
+        }
         if (req.method === 'GET' && url.pathname === '/owner/donations') {
           const newest = new Map();
           for (const s of [...donationSets, ...approvedSets()]) { const k = toHex(s.networkId); if (!newest.has(k) || Number(s.serial) > Number(newest.get(k).serial)) newest.set(k, s); }
