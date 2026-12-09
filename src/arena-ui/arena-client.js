@@ -2897,7 +2897,7 @@ function decodeRoundContract(bytes) {
   if (type !== TYPE_ROUND_CONTRACT) throw new Error('not a RoundContract: type ' + type);
   const version = r.u16();
   if (!speaksVersion(version))
-    throw new Error('protocol version ' + version + ', this build speaks ' + PROTOCOL_VERSION);
+    throw new Error('protocol version ' + version + ', this build speaks ' + SUPPORTED_PROTOCOL_VERSIONS.join(', '));   // kanban #4502
 
   const c = {
     // ON THE WIRE SINCE VERSION ONE AND DISCARDED BY THIS DECODER UNTIL NOW.
@@ -5150,7 +5150,7 @@ function familiesOf(byId, { verify, continues = null } = {}) {
 function readBody(r) {
   if (r.u8() !== TYPE_GAME_MANIFEST) throw new Error('not a game manifest');
   const version = r.u16();
-  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${PROTOCOL_VERSION}`);
+  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`);   // kanban #4502
   const body = {
     gameName: r.str(),
     gameDevPubkey: r.bytes32(),
@@ -19614,9 +19614,11 @@ function versionInForce(entries, { network, versions }) {
  * its census height (null: no floor), and for a round of a series or grid `inForceBefore` the version in force SERIES_RUN_OUT_BLOCKS before
  * its census height (undefined/null: not known, no run-out). -> null when taken, else the refusal's words.
  */
-function writtenVersionRefusal({ written, inForce, series = false, inForceBefore = null }) {
+// `gameMost` (kanban #4502, ruling 13892): the highest version the round's game version speaks - a round at it is taken below a newer version in force
+function writtenVersionRefusal({ written, inForce, series = false, inForceBefore = null, gameMost = null }) {
   const v = Number(written);
   if (!Number.isInteger(inForce) || v >= inForce) return null;
+  if (Number.isInteger(gameMost) && gameMost < inForce && v >= gameMost) return null;
   if (series && Number.isInteger(inForceBefore) && inForceBefore <= v) return null;   // published before a newer version came in: still running out
   return `round written at version ${v}, the version in force at its census height is ${inForce}`
     + (series ? ` (a series published at an older version runs out within ${SERIES_RUN_OUT_BLOCKS} blocks of a newer one coming into force)` : '');
@@ -33990,7 +33992,9 @@ function movesInFlight(storage, phrase16 = null) {
       let paid = false;
       if (/^[0-9a-f]{64}$/.test(from) && p.invoice) {
         try { const h = toHex(decodeBolt11(p.invoice).paymentHash);
-          paid = ledgerRowsKept(storage, from).some((r) => r && String(r.invoiceHash || '').toLowerCase() === h); } catch { paid = false; }
+          // kanban #4495: or a month's roll-up (#4452) that took the out row in - it keeps the hash under invoices[kind]
+          paid = ledgerRowsKept(storage, from).some((r) => r && (r.kind === LEDGER_ROLLUP_KIND ? Object.values(MOVE_OUT_KIND).some((kind) => ledgerRowNames(r, kind, h))
+            : String(r.invoiceHash || '').toLowerCase() === h)); } catch { paid = false; }
       }
       out.push({ to, from, msat, beforeMsat, paid, operation: String(p.operation), atMs: Number(p.atMs) || 0 });
     }
@@ -49715,7 +49719,7 @@ function decodeAttestation(bytes) {
   const r = new Reader(bytes);
   if (r.u8() !== TYPE_OUTCOME_ATTESTATION) throw new Error('not an outcome attestation');
   const version = r.u16();
-  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${PROTOCOL_VERSION}`);
+  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`);   // kanban #4502
   const a = { roundId: r.bytes32(), outcome: r.u8(), observedAtMs: r.u64() };
   a.signatures = r.vec((rr) => ({ key: rr.bytes32(), signature: rr.bytes(OUTCOME_SIGNATURE_BYTES) }));
   r.end();
