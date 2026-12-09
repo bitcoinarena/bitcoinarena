@@ -28,7 +28,7 @@ import { BOOTSTRAP_HINTS } from './bootstrap-hints-compiled.js';
 import { gatherHints } from './bootstrap.js';
 import { phraseFromSeed, seedFromPhrase } from './bip39.js';
 import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
-import { confirmOfSearch, confirmRelayIn, confirmRelayOut } from './confirm-relay.js';   // kanban #4501
+import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } from './confirm-relay.js';   // kanban #4501, #4506
 // kanban #4405 (ruling 12713 Q4 (a)): the census checked in the page, by the page's own round check (headers of two chain sources agreeing)
 import { clientCommittee, checkedCensusFor } from './committee.js';
 import { pageCurve } from './page-curve.js';
@@ -496,6 +496,7 @@ function startLogin() {
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
   const confirmRound = confirmOfSearch(location.search), askers = new Set();
+  const back = confirmRound ? null : returnedOfSearch(location.search);   // kanban #4506 (4): the way back, handed to the frame in the boot
   if (confirmRound && !window.opener) say('returned', 'The game page that asked for this confirmation is closed. Nothing is signed here: go back to the game and ask again.');
   else if (confirmRound) say('returned', 'Enter your PIN to confirm this stake.');
 
@@ -633,7 +634,7 @@ function startLogin() {
     const m = ev.data;
     if (!m || typeof m !== 'object' || m.proto !== FRAME_PROTOCOL) return;
     const reply = (o) => frame.contentWindow.postMessage({ proto: FRAME_PROTOCOL, ...o }, '*');
-    if (m.t === 'ready' && seed) reply({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(seed) }, ...(confirmRound && window.opener ? { confirm: confirmRound } : {}) });   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
+    if (m.t === 'ready' && seed) reply({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(seed) }, ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) });   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
     else if (m.t === 'confirm-out') { const o = confirmRelayOut({ message: m, opener: window.opener, askers }); if (o) { try { window.opener.postMessage(o.data, o.origin); } catch { /* that window is gone */ } } }   // kanban #4501
     else if (m.t === 'store-get') reply({ t: 'store-value', key: m.key, value: await fstore.get(m.key), id: m.id ?? null });
     else if (m.t === 'store-put') reply({ t: 'store-done', key: m.key, ok: await fstore.put(m.key, m.value), id: m.id ?? null });
