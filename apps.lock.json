@@ -1,5 +1,11 @@
 {
   "about": "The apps' own repositories at the commits the Arena takes them from (kanban #569, #575): bitcoin-arena tracks no app. tools/fetch-apps.mjs checks the listed paths out into .apps/<name> and places each app at `copy` (not tracked; Next Block without its Unity project, which only its own repository holds); arena-client's apps-pinned test checks every placed app against its checkout, and apps.files.json (tools/pin-apps.mjs) names the files a node downloads of each.",
+  "protocolMostAbout": "kanban #4502 (ruling 13892): the highest protocol version a game version speaks, where its signed manifest does not name it - read off its pinned client library's SUPPORTED list (tools/hosted-games/client.mjs LIBS: lib/arena-client.js 74049eb0 to 40, LIBS_BOOK lib/arena-client-182b1d4e.js to 41). A seat writes and takes that game's rounds at min(the network's newest, this). <gameName>@<version> -> version.",
+  "protocolMost": {
+    "rock-paper-scissors@16": 40,
+    "orange-pill-run@1": 40,
+    "btc-updown-15m@28": 41
+  },
   "apps": {
     "arena-app-next-block": {
       "repo": "bitcoinarena/arena-app-next-block",

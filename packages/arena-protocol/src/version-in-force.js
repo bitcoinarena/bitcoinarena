@@ -65,9 +65,11 @@ export function versionInForce(entries, { network, versions }) {
  * its census height (null: no floor), and for a round of a series or grid `inForceBefore` the version in force SERIES_RUN_OUT_BLOCKS before
  * its census height (undefined/null: not known, no run-out). -> null when taken, else the refusal's words.
  */
-export function writtenVersionRefusal({ written, inForce, series = false, inForceBefore = null }) {
+// `gameMost` (kanban #4502, ruling 13892): the highest version the round's game version speaks - a round at it is taken below a newer version in force
+export function writtenVersionRefusal({ written, inForce, series = false, inForceBefore = null, gameMost = null }) {
   const v = Number(written);
   if (!Number.isInteger(inForce) || v >= inForce) return null;
+  if (Number.isInteger(gameMost) && gameMost < inForce && v >= gameMost) return null;
   if (series && Number.isInteger(inForceBefore) && inForceBefore <= v) return null;   // published before a newer version came in: still running out
   return `round written at version ${v}, the version in force at its census height is ${inForce}`
     + (series ? ` (a series published at an older version runs out within ${SERIES_RUN_OUT_BLOCKS} blocks of a newer one coming into force)` : '');

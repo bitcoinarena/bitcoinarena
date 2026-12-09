@@ -102,7 +102,8 @@ import { stakeWithinCeiling, isTestNetwork, maxRoundPoolSats, attestedGrossCapSa
 import { pruneTranscripts, pruneRelayed, pruneUnusedRounds, readUsedRoundsSliced, PRUNE_EVERY_MS } from './transcript-prune.js';
 import { maxPlayersPerRound } from '../../arena-protocol/src/replay-budget.js';
 import { bondWeightedMedian, bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
-import { versionInForce, writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';   // kanban #4189
+import { versionInForce, writtenVersionRefusal, SERIES_RUN_OUT_BLOCKS } from '../../arena-protocol/src/version-in-force.js';
+import { protocolMostOf } from './game-protocol-most.js';   // kanban #4502   // kanban #4189
 import { publicationFee, publisherPayoutMsat } from '../../arena-protocol/src/publisher-payout.js';
 import { seriesRoundIdOf, stakePointIsTheHandouts, entryId as idOfEntry } from '../../arena-protocol/src/contracts.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
@@ -8348,12 +8349,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const w = inForceAt(contract, H);
     if (w && w.pending) return { status: 503, why: pendingWhy };
     if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
+    // kanban #4502 (ruling 13892): a game version that speaks no higher version is taken at its own highest
+    let gameMost = null;
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? protocolMostOf(f.plugin.manifest) : null; }
     let before = null;
     if (series) {
       before = inForceAt(contract, H - SERIES_RUN_OUT_BLOCKS);
       if (before && before.pending) return { status: 503, why: pendingWhy };
     }
-    const why = writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, series, inForceBefore: Number.isInteger(before) ? before : null });
+    const why = writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, series, inForceBefore: Number.isInteger(before) ? before : null, gameMost });
     return why ? { status: 409, why } : null;
   };
   const offerRefusal = (contract, { held = false } = {}) => seriesRefusal(contract) || droppedRefusal(contract) || donationInForceRefusal(contract) || reserveRefusal(contract)
