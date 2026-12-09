@@ -417,6 +417,7 @@ async function learnTheftMarks() {
 }
 // THE CAP OF A ROBBED FEDERATION (kanban #4482 part 2): its outstanding e-cash at the end of the first signed session at or after the mark, read from the
 // sessions this set's own client of it exports (0 .. the proof's last session) with its own theft-verify; null until it can be read
+const heldEscrowMsat = new Map();   // kanban #4492: fid -> the escrows available at its last pass, named with a held cap
 const capWhy = new Map();   // kanban #4492: fid -> why its cap is not read (named on the plan, terminal after the window)
 // AN INFLATION'S CAP (kanban #4492, RULED comment 13863): at the end of the session before the inflation session (lastSession, the proof's mark), by
 // session - never by a height; one that cannot be read is said by name (capWhy), the escrow held
@@ -748,6 +749,7 @@ if (liqClients.size) {
         const avail = escrowsAvailableOf(listings, t.chains);
         keep();
         got.escrowsAvailableMsat = t.answered.length >= Math.floor(seats.length / 2) + 1 ? avail : null;
+        if (avail !== null) heldEscrowMsat.set(fid, avail);
       }
       if (!state.liquidationHalts[fid]) { state.liquidationHalts[fid] = { height: got.haltHeight, record: got.haltRecord, atMs: Date.now() }; keep(); }
       if (got.spentNonces === null) say({ liquidation: fid.slice(0, 16), spentSet: got.spentSetWhy });
@@ -784,7 +786,7 @@ const keepRefused = (body, got) => {
 };
 const claimsDoor = claims ? { ...claims, offer: async (b) => keepRefused(b, await claims.offer(b)), offerPending: async (b) => keepRefused(b, await claims.offerPending(b)) } : null;
 const doors = await serveArbiter({ set, allow, port: Number(env.ARENA_ARBITER_PORT || 31290), posted: posted(), payouts, claims: claimsDoor, liquidationPayouts,
-  theftHeld: () => [...capWhy].map(([federation, why]) => ({ federation, why })) });   // kanban #4492: an escrow held while a theft's cap is unread
+  theftHeld: () => [...capWhy].map(([federation, why]) => ({ federation, why, escrowMsat: heldEscrowMsat.get(federation) ?? null })) });   // kanban #4492: an escrow held while a theft's cap is unread
 say({ up: doors.port, network, seats: seats.length, members: set.members.length, k: set.k });
 await pass();
 if (process.argv.includes('--once')) { await doors.close(); process.exit(0); }
