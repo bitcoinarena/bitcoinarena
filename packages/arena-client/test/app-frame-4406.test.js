@@ -150,3 +150,27 @@ test('in the frame the app cannot move the tab, type the words or keep a deleted
   assert.match(restore, /if \(window\.ARENA_FRAME\) return \{ ok: false,/);
   assert.match(PAGE, /onDeleted: \(\) => \(window\.ARENA_FRAME \? window\.ARENA_FRAME\.signOut\(\) : location\.reload\(\)\)/);
 });
+
+// kanban #4501 (RULED comment 13888): the confirmation window's round comes in the boot, and its requests and answers go through the login page
+test('#4501 boot.confirm names the confirmation\'s round; confirm-in from the parent reaches the app, its answers go out as confirm-out', () => {
+  const b = browser();
+  b.run();
+  const R = 'ab'.repeat(32);
+  b.from({ t: 'boot', config: {}, wallet: { seed: SEED }, confirm: R });
+  b.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: null });
+  assert.equal(b.w.ARENA_FRAME.confirm, R);
+  const seen = [];
+  const before = b.events.length;
+  b.from({ t: 'confirm-in', origin: 'https://node.example', data: { type: 'arena-confirm-request', id: 'x1' } });
+  b.from({ t: 'confirm-in', origin: 'https://evil.example', data: { type: 'arena-confirm-request' } }, {});   // not from the parent: dropped
+  for (const e of b.events.slice(before)) seen.push(JSON.parse(JSON.stringify([e.type, e.detail])));
+  assert.deepEqual(seen, [['arena-confirm-in', { origin: 'https://node.example', data: { type: 'arena-confirm-request', id: 'x1' } }]]);
+  const n = b.sent.length;
+  b.w.ARENA_FRAME.confirmOpener.postMessage({ type: 'arena-confirm-answer', id: 'x1', ok: true }, 'https://node.example');
+  assert.deepEqual(b.sent.slice(n).map((x) => x.m), [{ t: 'confirm-out', origin: 'https://node.example', data: { type: 'arena-confirm-answer', id: 'x1', ok: true }, proto: P }]);
+  // a boot without one, or with no round id: no confirmation
+  const c = browser(); c.run();
+  c.from({ t: 'boot', config: {}, wallet: { seed: SEED }, confirm: 'not a round' });
+  c.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: null });
+  assert.equal(c.w.ARENA_FRAME.confirm, null);
+});
