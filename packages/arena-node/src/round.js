@@ -1108,7 +1108,7 @@ export class Round {
     const joined = this.now();
     const put = this.db.prepare('INSERT OR IGNORE INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)')
       .run(id, contract.roundId, encodeEntryContract(contract), joined);
-    if (put.changes) this.#noteLockNames(id, contract, joined);
+    if (put.changes) { this.#noteLockNames(id, contract, joined); this.noteEntryIdentity(id, contract); }
     if (proven) this.#keepEntryProof(id, proven);
     return id;
   }
@@ -1151,9 +1151,19 @@ export class Round {
     const joined = this.now();
     const put = this.db.prepare('INSERT OR IGNORE INTO entries (entry_id, round_id, contract, joined_ms) VALUES (?, ?, ?, ?)')
       .run(id, contract.roundId, encodeEntryContract(contract), joined);
-    if (put.changes) this.#noteLockNames(id, contract, joined);
+    if (put.changes) { this.#noteLockNames(id, contract, joined); this.noteEntryIdentity(id, contract); }
     if (proven) this.#keepEntryProof(id, proven);
     return id;
+  }
+
+  // kanban #4489: the identity a version-40 entry names in its contract, kept beside it (roundsOfEntryIdentity); every entry insert calls it
+  noteEntryIdentity(id, contract) {
+    if (!(contract.identityPubkey instanceof Uint8Array) || contract.identityPubkey.length !== 32) return;
+    this.db.prepare('INSERT OR IGNORE INTO entry_identities (entry_id, round_id, identity) VALUES (?, ?, ?)').run(Buffer.from(id), Buffer.from(contract.roundId), Buffer.from(contract.identityPubkey));
+  }
+  /** kanban #4489: the rounds whose entries name `identity` in their own contract (version 40): [{ roundId }]. */
+  roundsOfEntryIdentity(identity) {
+    return this.db.prepare('SELECT DISTINCT round_id FROM entry_identities WHERE identity = ?').all(Buffer.from(identity)).map((r) => ({ roundId: new Uint8Array(r.round_id) }));
   }
 
   // THE LOCK OUTPOINTS AN ENTRY NAMES, KEPT BESIDE IT (kanban #1692, #1758): read across every round by firstNamingOfLock
