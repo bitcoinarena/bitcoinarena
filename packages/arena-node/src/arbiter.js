@@ -870,7 +870,7 @@ export { REPLAY_CONTRADICTS, AUDIT_CONTRADICTED };
  * pubnonces; POST /musig/partial { sessionId, aggnonce } -> their partial signatures (each nonce used once); GET /status
  * -> the set and what it posted. `posted` is the arbiter loop's record of path B spends it broadcast.
  */
-export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', posted = [], payouts = () => [], claims = null, liquidationPayouts = () => [] }) {
+export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', posted = [], payouts = () => [], claims = null, liquidationPayouts = () => [], theftHeld = () => [] }) {
   const { createServer } = await import('node:http');
   const party = musigParty({ set, allow });
   // ALL ARBITER BODIES SHARE ONE BUDGET, COUNTED ON BYTES RECEIVED (kanban #1911, #1953; 2.0 port: body-read.js's readBody stays the
@@ -884,7 +884,8 @@ export async function serveArbiter({ set, allow, port = 0, host = '127.0.0.1', p
     // kanban #3048: a target that is no URL (`GET //[`) threw in this async handler - an unhandled rejection ends the process
     let url; try { url = new URL(req.url, 'http://x'); } catch { return answer(400, { ok: false, why: 'that request target is no URL' }); }
     if (req.method === 'GET' && url.pathname === '/status')
-      return answer(200, { network: set.network, k: set.k, members: set.members.map((m) => toHex(m.key)), posted });
+      // kanban #4492 (RULED comment 13863 point 4): a proven theft whose cap is unread holds its escrow in the set's client, named here
+      return answer(200, { network: set.network, k: set.k, members: set.members.map((m) => toHex(m.key)), posted, theftHeld: (() => { try { return theftHeld(); } catch { return []; } })() });
     // THE SLASH'S PAYOUTS: every share this set locked to a wronged player - round, entry, the player's refund
     // key, msat, and the pre-expired lock's outpoint - for one round with ?round=, else all; a page collects its own
     if (req.method === 'GET' && url.pathname === '/slash-payouts') {

@@ -146,7 +146,10 @@ fi
 CUSTODY_TAG=custody-6aae042d
 # arena-stake-lock REBUILT 2026-12-08 (kanban #4480: theft-verify finds the session of a walletv2 first deposit by its WalletInputV0 tweak): the same
 # fork 6aae042d, arena-stake-lock from 2.0 43f7c6e8f (fix cc239cddc), --features arena-lock, zig 0.16.0 (custody-build.sh BINS=arena-stake-lock on the
-# MacBook). Its five binaries are not yet assets of $CUSTODY_TAG: build with ARENA_CUSTODY_DIR naming them until they are uploaded there.
+# MacBook).
+# arena-stake-lock REBUILT 2026-12-09 (kanban #4492, RULED comment 13863 point 1: session-audit reports firstInflationHeight, the first inflation
+# session's consensus height): the same fork 6aae042d, arena-stake-lock from 2.0 worktree-health-199 (this commit's audit.rs), --features arena-lock,
+# zig 0.16.0 (custody-build.sh BINS=arena-stake-lock on the MacBook); its five binaries uploaded to $CUSTODY_TAG (gh --clobber), the digests below.
 # the pinned binaries, "<bin>:<os>-<arch>" -> SHA-256 (out/SHA256SUMS.custody of tools/release/custody-build.sh)
 declare -A CUSTODY_SHA=(
   [gatewayd:darwin-arm64]=b99642100d379388b13fffd83064b3c2404904bb0a49c4e81ca013760dd22a27
@@ -169,11 +172,11 @@ declare -A CUSTODY_SHA=(
   [fedimint-dbtool:linux-arm64]=98309e638aea32ec0a29e05f842eee15ea7fcff0688a788bea6b66788aef7990
   [fedimint-dbtool:linux-x64]=8d35442c6bfe1825105ee9a601785fba9dcd604de9ea8dfd1b2ec4018927b643
   [fedimint-dbtool:windows-x64]=cf55948edda6817acc7f997acf3e68f0e090afcb6ff176b8aa6319d49a83b1f9
-  [arena-stake-lock:darwin-arm64]=155ccb82ed2ffefdcb7fd9520be450249df7d196e6c91ef08cdff12e18becff8
-  [arena-stake-lock:darwin-x64]=ed6abdfabf8f7b4d4f74bbbadba96efa4eb5699c99663695d9164bd8a1c4dc72
-  [arena-stake-lock:linux-arm64]=660ea0da07dfc45b394a7255524dad9248aa0836161a04d3be8547e2917856b9
-  [arena-stake-lock:linux-x64]=f6914fbd4e155a2576b2c7e4aefb618fc72a0451232a4ce4e1a0d4013791ffe3
-  [arena-stake-lock:windows-x64]=a9837284745f416e4c823e5905e2e91706e0357a2c3789c77b8f47e9c4f98423
+  [arena-stake-lock:darwin-arm64]=c1d266b4af032a718ba37cbc4ab53cefeb42d61d40c52a32849170c4f7b7b371
+  [arena-stake-lock:darwin-x64]=1700821ad04d0e8c030476312fe331488abd31c1bb1b36a57919ac432d347d71
+  [arena-stake-lock:linux-arm64]=ac156ce2b4fa5ae314002923c3f397b0145b1c7d3954ef3511cdc74ddd832685
+  [arena-stake-lock:linux-x64]=c0730d78996ed7be725bbcd05a5c90cac245a539bb0383323ae7220c564bf5f5
+  [arena-stake-lock:windows-x64]=6febbf990120775be5e7e3f3fc76b6a740df96c7eba797b14643834396adbfda
 )
 EXE=""; if [ "$OS" = windows ]; then EXE=.exe; fi   # (an assignment from a failing $(...) ends a set -e script: CI run 39128370301)
 # fedimint-dbtool (kanban #718): taken once pinned here (custody-build.sh builds it); a release without it starts a restored RAM guardian unchecked
