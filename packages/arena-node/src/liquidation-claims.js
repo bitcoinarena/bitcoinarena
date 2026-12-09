@@ -169,7 +169,10 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
       const capOk = liq.theftCapMsat !== null && liq.theftCapMsat !== undefined && /^[0-9]+$/.test(String(liq.theftCapMsat));
       const availOk = liq.escrowsAvailableMsat !== null && liq.escrowsAvailableMsat !== undefined && /^[0-9]+$/.test(String(liq.escrowsAvailableMsat));
       if (!closed || !capOk || !availOk) {
-        theftPay = { held: true, why: !closed ? 'claims are collected until the window closes: nothing is paid before' : !capOk ? 'the cap is not read yet' : 'the escrows available are not read yet', taken: mine.length };
+        // kanban #4492 (RULED comment 13863 point 4): a cap that cannot be read is said by name after the window ("cap session N not available"),
+        // the escrow held in the set's client - never split to the reserves while a proven theft's cap is unread
+        theftPay = { held: true, why: !closed ? 'claims are collected until the window closes: nothing is paid before' : !capOk ? (liq.theftCapWhy ? `the cap is not read: ${liq.theftCapWhy}; the escrow is held` : 'the cap is not read yet')
+          : 'the escrows available are not read yet', taken: mine.length };
         mine = [];
       } else {
         const cap = BigInt(liq.theftCapMsat), avail = BigInt(liq.escrowsAvailableMsat), payable = cap < avail ? cap : avail;
