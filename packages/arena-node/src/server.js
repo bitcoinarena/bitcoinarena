@@ -3093,6 +3093,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     now: () => Number(round.now()),
     ...(dkgTiming || {}),
   });
+  // kanban #4490: the round's one key for its seats and its lock set view (round.js seatedEntriesOf, onKeyEntriesOf)
+  round.lockKeyOf = (rid) => { const c = round.contractOf(rid); return c && !namedClaims(c) && c.stakeMsat > 0n ? roundLockKeyOf(round, rid, dkg, c.nodes) : null; };
   earlyReseat = createEarlyReseat({ db: round.db, me: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret), verify: (sg, m, k) => schnorr.verify(sg, m, k),
     fetcher: (u, o) => fetch(u, o), seats: () => { try { return everySeat(); } catch { return []; } },
     tipHeight: typeof chainTip === 'function' ? async () => Number(await chainTip()) : (ballot && typeof ballot.tipHeight === 'function' ? ballot.tipHeight : null),
@@ -5634,7 +5636,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the seats are the game's `players` lowest ids of the CERTIFIED set (lock-set.js certifiedSeats, verify.js #headToHeadClose): an entry only
   // some seats saw drops out alone. Rounds below 33 keep the cut view byte for byte.
   const noMember = (entryId) => { const v = round.entryVoid(entryId); return !!v && v.evidenceKind === 'below-threshold'; };
-  const lockSetView = (rid, c) => (lockSetViewsAllSeen(c) ? round.entriesOf(rid).filter(({ entryId }) => !noMember(entryId)) : round.seatedEntriesOf(rid, c.stakeMsat, { played: true }))
+  // kanban #4490: a lock to another key than the round's is in no view (round.js onKeyEntriesOf; seatedEntriesOf leaves it out the same way)
+  const lockSetView = (rid, c) => (lockSetViewsAllSeen(c) ? round.onKeyEntriesOf(rid).filter(({ entryId }) => !noMember(entryId)) : round.seatedEntriesOf(rid, c.stakeMsat, { played: true }))
     .filter(({ entryId }) => { const seen = round.stakeSeen(entryId); return !!seen && BigInt(Math.floor(Number(seen.seenMs))) < c.entryCloseMs; })
     .map(({ entryId }) => toHex(entryId)).slice(0, LOCK_SET_MAX_ENTRIES);
   // version 40 (kanban #4201, rulings #4428 / #4431 (d)): an entry a threshold of views names, not in this seat's own view - existence and fields at its federation

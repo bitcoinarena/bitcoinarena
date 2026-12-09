@@ -61,7 +61,7 @@ import { PRICE_SCALE, TICK, SHARE_MSAT, MIN_SHARES, MIN_ORDER_MSAT, MAX_ORDER_MS
 import { OPEN, CLOSED, nodeIdentity } from './store.js';
 import { receiptsNeeded } from '../../arena-protocol/src/genesis.js';
 import { decodeHandout } from '../../arena-protocol/src/handout.js';
-import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
+import { refundKeyOf, lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
 import { stakePointIsTheHandouts } from '../../arena-protocol/src/contracts.js';
 import { encodeFraudProof, fraudProofHash } from '../../arena-protocol/src/slash.js';
 import { lockClaimDigest, lockClaimKeyOf, LOCK_CLAIM_BYTES } from '../../arena-protocol/src/lock-claim.js';
@@ -292,6 +292,9 @@ export class Round {
   constructor(db, now = () => Date.now(), { plugins = [] } = {}) {
     this.db = db;
     this.now = now;
+    // THE ROUND'S ONE CLAIM KEY (kanban #4490, #4461 ruling #4472 3): (roundIdBytes) -> the key its locks settle by (settlement.js roundLockKeyOf),
+    // null for none / a round whose locks name their claims; the server sets it once its Dkg exists. A lock to another key takes no seat.
+    this.lockKeyOf = null;
     // A COUNT THAT MOVES WHENEVER A ROUND OPENS, CLOSES OR HAS ITS CONTRACT CHANGED (kanban #576): a caller that keeps what it read
     // of the open rounds reads them again only once this has moved
     this.openSeq = 0;
@@ -2801,6 +2804,18 @@ export class Round {
    * with the lowest entry ids (kanban #2538: not the order the entries were taken here - entries posted at the same moment reach the seats in
    * network order). A locked entry outside the seats is played against nobody and signed VOID: its lock is never claimed and comes back.
    */
+  /** kanban #4490: (entryId) -> whether its stake or fee lock names another claim key than the round's (this.lockKeyOf); never, with no key. */
+  #offKeyOf(roundIdBytes) {
+    let key = null;
+    try { key = typeof this.lockKeyOf === 'function' ? this.lockKeyOf(roundIdBytes) : null; } catch { key = null; }
+    if (!(key instanceof Uint8Array)) return () => false;
+    const kh = toHex(key);
+    const off = (l) => { if (!l || !l.fields) return false; try { return toHex(lockFieldsFromJson(l.fields).claimPk) !== kh; } catch { return false; } };
+    return (entryId) => off(this.stakeLock(entryId)) || off(typeof this.feeLock === 'function' ? this.feeLock(entryId) : null);
+  }
+  /** kanban #4490: the round's entries whose locks do not name another claim key than the round's (a lock set's view, server.js). */
+  onKeyEntriesOf(roundIdBytes) { const offKey = this.#offKeyOf(roundIdBytes); return this.entriesOf(roundIdBytes).filter(({ entryId }) => !offKey(entryId)); }
+
   seatedEntriesOf(roundIdBytes, stakeMsat, { played = false } = {}) {
     const all = this.entriesOf(roundIdBytes);
     if (stakeMsat === 0n) return all;
@@ -2825,7 +2840,11 @@ export class Round {
     // 'below-threshold' here (§17, server.js lookAtMembers), but it still counted among the lock-backed entries - with the lowest entry id it
     // took a seat here while the other seats seated the member whose lock it pushed out: two seat sets, no threshold result.
     const noMember = (entryId) => { const v = this.entryVoid(entryId); return !!v && v.evidenceKind === 'below-threshold'; };
-    const locked = all.filter(({ entryId }) => { if (noMember(entryId)) return false; const seen = this.stakeSeen(entryId), lock = this.stakeLock(entryId);
+    // A LOCK TO ANOTHER KEY THAN THE ROUND'S TAKES NO SEAT (kanban #4490, state audit sm1-h2h-1208-2; ruling #4472 3 "not in the game, not
+    // claimed, back at expiry"): #4461 left it out of the settlement only, so it was seated, played and signed WIN/LOSS for an entry the round
+    // never settles, and a valid third entry was VOID in its place
+    const offKey = this.#offKeyOf(roundIdBytes);
+    const locked = all.filter(({ entryId }) => { if (noMember(entryId) || offKey(entryId)) return false; const seen = this.stakeSeen(entryId), lock = this.stakeLock(entryId);
       return (!!seen && inTime(seen.seenMs)) || (!feeDoorShut && !!lock && inTime(lock.verifiedMs)); });
     // `played` (kanban #1544) keeps of the seats only the entries whose stake is SEEN - the seats themselves are the same as the door's (#1588)
     const playedOnly = (list) => played ? list.filter(({ entryId }) => !!this.stakeSeen(entryId)) : list;
