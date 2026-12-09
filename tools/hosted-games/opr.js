@@ -27,7 +27,7 @@
 //   8f3b7f294b4ad509 packages/arena-protocol/src/receipt.js
 //   64fc558694cbae0e packages/arena-protocol/src/lock-expiry.js
 //   e04022a6149a7989 packages/arena-protocol/src/point.js
-//   a003fb858251130b packages/arena-protocol/src/contracts.js
+//   2676296dd49c5c8d packages/arena-protocol/src/contracts.js
 //   569208b5a74074fc packages/arena-protocol/src/tick.js
 //   246f70f04cc61368 packages/arena-protocol/src/batch.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
@@ -4440,7 +4440,7 @@ function decodeRoundContract(bytes) {
   if (type !== TYPE_ROUND_CONTRACT) throw new Error('not a RoundContract: type ' + type);
   const version = r.u16();
   if (!speaksVersion(version))
-    throw new Error('protocol version ' + version + ', this build speaks ' + PROTOCOL_VERSION);
+    throw new Error('protocol version ' + version + ', this build speaks ' + SUPPORTED_PROTOCOL_VERSIONS.join(', '));   // kanban #4502
 
   const c = {
     // ON THE WIRE SINCE VERSION ONE AND DISCARDED BY THIS DECODER UNTIL NOW.
