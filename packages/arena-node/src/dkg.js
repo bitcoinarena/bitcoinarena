@@ -331,6 +331,26 @@ export class Dkg {
     return null;
   }
 
+  /**
+   * THE EPOCH OF A CLAIM KEY THIS NODE KNOWS NO EPOCH OF (kanban #4486, audit sm1-round-1): the lowest key epoch of the committee this node holds no
+   * formed key of - one it took no part in, or joined after it formed - or, holding a formed key of every epoch up to its newest, the next one: a key
+   * of the committee this node did not form is of an epoch it did not form. Counting every unknown key as the lowest (-1) made a holder of K0 that
+   * missed epoch 1 take K1 for a round every other member settles by K0.
+   */
+  unknownKeyEpoch(signerNodes) {
+    const ids = [];
+    try { ids.push(this.epochOf(signerNodes)); } catch { /* none */ }
+    if (typeof this.plainEpochOf === 'function') { try { ids.push(this.plainEpochOf(signerNodes)); } catch { /* none */ } }
+    const formed = new Set(); let top = 0;
+    for (const id of ids) for (const e of this.keyEpochsOf(id)) {
+      top = Math.max(top, e.keyEpoch);
+      const h = this.round.epoch(e.epochId);
+      if (h && h.groupPubkey) formed.add(e.keyEpoch);
+    }
+    for (let k = 0; k <= top; k++) if (!formed.has(k)) return k;
+    return top + 1;
+  }
+
   /** kanban #4450: the newest key epoch of a committee this node opened or joined (0: none past the first), and the one it serves. */
   keyEpochOf(signerNodes) { const w = this.epochFor(signerNodes); return w.ok ? w.keyEpoch : 0; }
   servedKeyEpochOf(signerNodes) { const w = this.epochFor(signerNodes, { served: true }); return w.ok ? w.keyEpoch : 0; }
