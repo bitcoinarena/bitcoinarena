@@ -195,12 +195,17 @@ export function foldPlayerBook(book, nowMs = Date.now()) {
   if (!out.size) return { book, archive: out };
   const days = new Map((Array.isArray(book.playerDays) ? book.playerDays : []).map((x) => [`${x.day}|${x.kind}`, { ...x }]));
   const welcomed = new Set(Array.isArray(book.welcomed) ? book.welcomed : []);
+  // THE PAID HASHES STAY KNOWN (kanban #4494, state audit sm1-faucet-1208-1): a folded row's payment hash left every list grant() reads, so an old
+  // paid invoice posted again under any account was booked pending, found SUCCEEDED by the sweep and "booked again" - a welcome nobody paid, and
+  // that account refused its real one. `foldedHashes` keeps them; grant() and the sweep read it beside players, unsure and refills
+  const folded = new Set(Array.isArray(book.foldedHashes) ? book.foldedHashes : []);
   for (const [day, rows] of out) for (const p of rows) {
+    if (typeof p.hash === 'string' && p.hash) folded.add(p.hash);
     const k = `${day}|${p.kind}`, a = days.get(k) || { day, kind: p.kind, grants: 0, sats: 0 };
     a.grants += 1; a.sats += Number(p.sats) || 0; days.set(k, a);
     if (p.kind === 'welcome' && typeof p.account === 'string') welcomed.add(p.account);
   }
-  return { book: { ...book, players: keep, playerDays: [...days.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)), welcomed: [...welcomed] }, archive: out };
+  return { book: { ...book, players: keep, playerDays: [...days.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)), welcomed: [...welcomed], foldedHashes: [...folded] }, archive: out };
 }
 
 // THE TEST OPPONENT'S TOP-UP (kanban #947, the owner 2026-11-01: "der bot muss aufgefüllt werden wenn die balance leer ist"): a stake waits in a lock until its round settles, so its wallets run dry
