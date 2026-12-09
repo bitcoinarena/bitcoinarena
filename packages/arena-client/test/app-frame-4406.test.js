@@ -174,3 +174,23 @@ test('#4501 boot.confirm names the confirmation\'s round; confirm-in from the pa
   c.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: null });
   assert.equal(c.w.ARENA_FRAME.confirm, null);
 });
+
+// kanban #4506 (4), rc3 smoke #3896 comment 13915: the way back - the login page opened as ?returned=<round>&via=<keys> boots its frame with them;
+// the frame keeps them (ARENA_FRAME.returned / .via) and the app shows the result card from them instead of moving on to the closed round
+test('#4506 boot.returned and boot.via name the round the player came back from; anything else is none', () => {
+  const b = browser();
+  b.run();
+  const R = 'cd'.repeat(32), K = 'ef'.repeat(32);
+  b.from({ t: 'boot', config: {}, wallet: { seed: SEED }, returned: R, via: [K, 'not a key', K.toUpperCase()] });
+  b.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: null });
+  assert.equal(b.w.ARENA_FRAME.returned, R);
+  assert.deepEqual([...b.w.ARENA_FRAME.via], [K]);
+  const c = browser(); c.run();
+  c.from({ t: 'boot', config: {}, wallet: { seed: SEED }, returned: 'not a round', via: 'x' });
+  c.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: null });
+  assert.equal(c.w.ARENA_FRAME.returned, null);
+  assert.deepEqual([...c.w.ARENA_FRAME.via], []);
+  // the app reads it where it reads ?returned, and its result card names the hosters the frame was told of
+  assert.match(PAGE, /const rid = C\.handoffReturned\(location\.search\) \|\| \(window\.ARENA_FRAME && window\.ARENA_FRAME\.returned\) \|\| null;/);
+  assert.match(PAGE, /C\.handoffReturnedVia\(returnedSearch\(\), /);
+});

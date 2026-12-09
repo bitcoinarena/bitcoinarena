@@ -56,6 +56,8 @@
         openRound: function (hoster, handoff) { flush(); tell({ t: 'open-round', hoster: String(hoster), handoff: handoff }); },
         // kanban #4501 (RULED comment 13888): the confirmation window's round, and its way back to the game page through the login page
         confirm: booted.confirm,
+        // kanban #4506 (4): the round the player came back from (the login page's ?returned=) and the hosters the game named (?via=)
+        returned: booted.returned, via: Object.freeze(booted.via.slice()),
         confirmOpener: Object.freeze({ postMessage: function (data, origin) { tell({ t: 'confirm-out', origin: String(origin), data: data }); } }) });
       d.open(); d.write(html); d.close();
       window.addEventListener('pagehide', flush);
@@ -79,7 +81,9 @@
         var seed = String((m.wallet && m.wallet.seed) || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(seed)) return;
         booted = { config: Object.freeze(Object.assign({}, m.config && typeof m.config === 'object' ? m.config : {})),
-          confirm: /^[0-9a-f]{64}$/.test(String(m.confirm || '')) ? String(m.confirm) : null };   // kanban #4501
+          confirm: /^[0-9a-f]{64}$/.test(String(m.confirm || '')) ? String(m.confirm) : null,   // kanban #4501
+          returned: /^[0-9a-f]{64}$/.test(String(m.returned || '')) ? String(m.returned) : null,   // kanban #4506 (4)
+          via: Array.isArray(m.via) ? m.via.map(String).filter(function (k) { return /^[0-9a-f]{64}$/.test(k); }).slice(0, 16) : [] };
         T.setItem('arena.player.seed', seed); T.setItem('arena.player.seed.from', 'imported');
         tell({ t: 'store-get', key: INDEX, id: 'arena-frame:index' });
       } else if (m.t === 'store-value' && booted && m.id === 'arena-frame:index' && !asked) {
@@ -3129,11 +3133,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
 
       // THE WAY BACK (§25B.4): ?returned=<round> - the result read from the committee's signed records, never from the hoster or the game, and the
       // line of §25B.1: the nodes whose signatures the result carries, and every hoster the player was sent to
+      // kanban #4506 (4): in the login page's frame the address is the frame's own; the way back came in the boot (ARENA_FRAME.returned / .via)
+      const returnedSearch = () => (C.handoffReturned(location.search) || !window.ARENA_FRAME ? location.search : '?via=' + (window.ARENA_FRAME.via || []).join(','));
       const returned = async (rid) => {
         C.handoffPendingDone(tab(), rid);
         const rec = C.handoffRecordOf(store(), rid);
         // THE HOSTERS THE GAME SAYS IT USED (ruling 12096 (3)): ?via=, a key only of the round's committee; the game's word, shown as such
-        const reported = rec ? C.handoffReturnedVia(location.search, (rec.hosters || []).map((x) => x.node)) : [];
+        const reported = rec ? C.handoffReturnedVia(returnedSearch(), (rec.hosters || []).map((x) => x.node)) : [];
         if (rec && !rec.returned) { try { C.handoffRemember(store(), { ...rec, returned: Date.now() }); } catch (e) { /* the record stays as it was */ } }
         // THE ADDRESS KEEPS ?returned UNTIL THE PLAYER CLOSES THE CARD (measured in Chrome: a reload of the page in the meantime - a phrase lock taken
         // by the confirmation window - came back without it, and the result was never shown)
@@ -3239,7 +3245,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
 
       const start = () => {
-        const rid = C.handoffReturned(location.search);
+        const rid = C.handoffReturned(location.search) || (window.ARENA_FRAME && window.ARENA_FRAME.returned) || null;   // kanban #4506 (4): the boot's way back in the frame
         if (rid) returned(rid).catch((e) => console.error('[arena] #3978 the way back: ' + (e && e.message ? e.message : e)));
         const cid = C.confirmRoundOf(location.search) || (window.ARENA_FRAME && window.ARENA_FRAME.confirm) || null;   // kanban #4501: the boot's round in the login page's frame
         if (cid) confirmPage(cid);
@@ -3247,7 +3253,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
       // the back button may give this page from the browser's back-forward cache: no load, no start - its pageshow then
-      window.addEventListener('pageshow', (ev) => { if (ev.persisted && !C.handoffReturned(location.search) && !C.confirmRoundOf(location.search)) moveOn(); });
+      window.addEventListener('pageshow', (ev) => { if (ev.persisted && !C.handoffReturned(location.search) && !(window.ARENA_FRAME && window.ARENA_FRAME.returned) && !C.confirmRoundOf(location.search)) moveOn(); });
     })();
   </script>
   <script>

@@ -42,3 +42,17 @@ export function confirmRelayOut({ message, opener, askers }) {
   if (d.type !== CONFIRM_READY && !(askers && askers.has(message.origin))) return null;
   return { origin: message.origin, data: d };
 }
+
+/**
+ * THE WAY BACK, FOR THE FRAME (kanban #4506 (4), rc3 smoke #3896 comment 13915): the login page opened as ?returned=<round>&via=<node keys> - the
+ * hoster's way back (§25B.4) - booted its frame with config and wallet only, the app read its own empty address, showed no result and moved the
+ * player on to the closed round. Answers { returned, via } (the round, and at most 16 distinct node keys, lowercase hex) for the boot, or null.
+ */
+export function returnedOfSearch(search) {
+  let q; try { q = new URLSearchParams(String(search || '').replace(/^\?/, '')); } catch { return null; }
+  const returned = String(q.get('returned') || '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(returned)) return null;
+  const via = [];
+  for (const k of String(q.get('via') || '').split(',').slice(0, 16)) { const x = k.trim().toLowerCase(); if (/^[0-9a-f]{64}$/.test(x) && !via.includes(x)) via.push(x); }
+  return { returned, via };
+}

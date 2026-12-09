@@ -88,3 +88,14 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   assert.match(asked, /ARENACLIENT\.submitPick\(\{ entry, stakeLock, nodes: named\.nodes, proof, /);
   assert.match(PAGE, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
 });
+
+test('#4506 (4) the login page boots its frame with ?returned= and ?via= (the way back), as it does ?confirm=', async () => {
+  const { returnedOfSearch } = await import('../src/confirm-relay.js');
+  const K = 'ef'.repeat(32);
+  assert.deepEqual(returnedOfSearch(`?returned=${R}&via=${K},zz,${K.toUpperCase()}`), { returned: R, via: [K] });
+  assert.deepEqual(returnedOfSearch(`?returned=${R.toUpperCase()}`), { returned: R, via: [] });
+  assert.equal(returnedOfSearch('?returned=abc'), null);
+  assert.equal(returnedOfSearch(''), null);
+  const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
+  assert.match(VP, /\.\.\.\(back \? \{ returned: back\.returned, via: back\.via \} : \{\}\)/);
+});
