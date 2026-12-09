@@ -112,7 +112,7 @@ export function oprBody(dev = RELEASE_DEV_SET) {
 
 /** Every manifest a placed app ships (its plugin/*.js MANIFEST..._HEX exports), decoded; [] when the app is not placed in this tree. */
 export async function shippedManifests(game, root = ROOT) {
-  const dir = join(root, RULED[game].dir, 'plugin');
+  const dir = join(root, game === 'orange-pill-run' ? 'packages/orange-pill-run' : RULED[game].dir, 'plugin');
   if (!existsSync(dir)) return [];
   const out = new Map();
   for (const f of readdirSync(dir).filter((x) => x.endsWith('.js'))) {
@@ -147,8 +147,13 @@ export function nextBody(newest, ruled, dev = RELEASE_DEV_SET) {
   return next;
 }
 
+// ORANGE PILL RUN'S NEXT VERSION (kanban #3896, rc3): once a signed version of it is shipped (packages/orange-pill-run/plugin/*.js; v1 574eb19e
+// runs on live seats since rc2), a changed hosted client is a new version on it - version + 1, parent = the newest shipped, the same developer
+// set (no handover) - never the first version signed again over another body
+const oprNextRuled = () => { const f = FIRST['orange-pill-run'];
+  return { info: f.info, duty: f.duty, roundFacts: f.roundFacts, clients: [fromHex(hostedGameClient('orange-pill-run'))] }; };
 export async function bodyOf(game, root = ROOT, dev = RELEASE_DEV_SET) {
-  if (game === 'orange-pill-run') return oprBody(dev);
+  if (game === 'orange-pill-run') { const shipped = await shippedManifests(game, root); return shipped.length ? nextBody(newestOf(shipped), oprNextRuled(), dev) : oprBody(dev); }
   if (!RULED[game]) throw new Error(`no ruled values for ${game}`);
   const body = nextBody(newestOf(await shippedManifests(game, root)), RULED[game], dev);
   // THE HOSTED CLIENT CARRIES THE CORE THIS BODY NAMES (RULED #4409, 12828): tools/hosted-nextblock derives its core from the same newest
@@ -161,7 +166,7 @@ export async function bodyOf(game, root = ROOT, dev = RELEASE_DEV_SET) {
 }
 /** The manifest a game's next version builds on (its parent: the one whose developer hands it over), or null for a first version. */
 export async function parentOf(game, root = ROOT) {
-  if (game === 'orange-pill-run') return null;
+  if (game === 'orange-pill-run') { const shipped = await shippedManifests(game, root); return shipped.length ? newestOf(shipped) : null; }
   if (!RULED[game]) throw new Error(`no ruled values for ${game}`);
   return newestOf(await shippedManifests(game, root));
 }
@@ -172,14 +177,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const games = args.length ? args : [...Object.keys(RULED), ...Object.keys(FIRST)];
   const devJson = (b) => ({ developer: toHex(b.gameDevPubkey), keySet: b.devKeySet ? { threshold: b.devKeySet.threshold, keys: b.devKeySet.keys.map(toHex) } : null });
   for (const g of games) {
-    if (g === 'orange-pill-run') {
+    if (g === 'orange-pill-run' && !(await shippedManifests(g)).length) {
       const b = oprBody();
       console.log(JSON.stringify({ game: g, buildsOn: null, version: b.version, requiredProtocolVersion: b.requiredProtocolVersion,
         core: OPR_CORE_HASH, config: OPR_CONFIG_HASH, bodyId: toHex(manifestBodyId(b)), gameId: toHex(gameIdOf(b)), ...devJson(b), handoverBy: null,
         info: infoJson(b.info), duty: dutyJson(b.duty), roundFacts: factsJson(b.roundFacts), signed: false }));
       continue;
     }
-    const all = await shippedManifests(g), newest = newestOf(all), b = nextBody(newest, RULED[g]);
+    const all = await shippedManifests(g), newest = newestOf(all), b = nextBody(newest, g === 'orange-pill-run' ? oprNextRuled() : RULED[g]);
     console.log(JSON.stringify({ game: g, buildsOn: { version: newest.version, gameId: toHex(gameIdOf(newest)) }, version: b.version,
       requiredProtocolVersion: b.requiredProtocolVersion, bodyId: toHex(manifestBodyId(b)), gameId: toHex(gameIdOf(b)), ...devJson(b), handoverBy: toHex(newest.gameDevPubkey),
       info: infoJson(b.info), duty: dutyJson(b.duty), roundFacts: factsJson(b.roundFacts || null), signed: false }));
