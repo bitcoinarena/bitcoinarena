@@ -9164,7 +9164,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     function hostedGameLobby(game) {
       const el = document.getElementById('arena-games');
       window.ArenaText.say(el.querySelector('h2'), game.title || game.name);
-      window.ArenaText.say(el.querySelector('.why'), 'Its rounds are played at one of their nodes. Pick a round: you go there to make your choice, and you confirm the stake here.');
+      window.ArenaText.say(el.querySelector('.why'), ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(game.manifest)
+        ? 'Its rounds are played at one of their nodes. Pick a round: you go there to make your choice, and you confirm the stake here.'
+        : 'Its rounds are played at one of their nodes. Pick a round: you enter it here and play it there.');
       const list = el.querySelector('.list'); list.textContent = '';
       const rows = document.createElement('div'); rows.id = 'arena-hosted-rows'; list.append(rows);
       const line = document.createElement('p'); line.id = 'arena-hosted-join'; list.append(line);
@@ -9196,7 +9198,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     }
     window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;
     async function loadTheGameClient(game) {
-      if (game && game.manifest && Number(game.manifest.requiredProtocolVersion || 0) >= 40 && ARENACLIENT.handoffEntersInGame && ARENACLIENT.handoffEntersInGame(game.manifest)) return hostedGameLobby(game);
+      // kanban #4503: EVERY 2.0 version - Next Block v10 is entered here, not in its game, and fetched the legacy page a 2.0 bundle does not hold
+      if (game && game.manifest && Number(game.manifest.requiredProtocolVersion || 0) >= 40) return hostedGameLobby(game);
       window.ARENA_CLIENT_SAYS_JOIN = false;   // set again by a client that says its orders' progress itself
       const digest = (b) => crypto.subtle.digest('SHA-256', b);
       const t0 = Date.now();

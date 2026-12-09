@@ -219,7 +219,7 @@ test('#3981 the confirmation page takes a free round\'s stake request and says i
   // THE PAGE: such a game has no client here - its rounds are listed and PLAY goes to the hoster looking (ARENA_HOSTED_LOOK); the confirmation's own
   // join (a stake asked, or an order's confirmed pick) comes back to the in-page entry
   const page = readFileSync(join(ROOT, 'src/arena-ui/index.html'), 'utf8');
-  assert.match(page, /if \(game && game\.manifest && Number\(game\.manifest\.requiredProtocolVersion \|\| 0\) >= 40 && ARENACLIENT\.handoffEntersInGame && ARENACLIENT\.handoffEntersInGame\(game\.manifest\)\) return hostedGameLobby\(game\);/);
+  assert.match(page, /if \(game && game\.manifest && Number\(game\.manifest\.requiredProtocolVersion \|\| 0\) >= 40\) return hostedGameLobby\(game\);/);   // kanban #4503: every 2.0 version
   assert.match(page, /const asked = \(window\.ARENA_STAKE_ASKED && window\.ARENA_STAKE_ASKED\.round === id\) \|\| \(window\.ARENA_PICK_CHOSEN && window\.ARENA_PICK_CHOSEN\.confirmed && window\.ARENA_PICK_CHOSEN\.round === id\);/);
   assert.match(page, /Promise\.resolve\(\)\.then\(\(\) => window\.ARENA_HOSTED_LOOK\(id, c\)\)/);
   const bundle = readFileSync(join(ROOT, 'src/arena-ui/arena-client.js'), 'utf8');
