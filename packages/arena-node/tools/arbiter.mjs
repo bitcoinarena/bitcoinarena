@@ -433,12 +433,16 @@ async function capOf(fid, markHeight, lastSession) {
 // THE GUARDIAN-BOND ESCROWS AVAILABLE (kanban #4482 part 2): each census-key escrow chain the seats list, at its first spend's value, less the carrier's margin
 // (payout and peg-in parts) and a fee allowance - what the escrows can pay claims at most. Null while none is listed
 const ESCROW_FEE_ALLOWANCE_MSAT = 10_000_000n;
-function escrowsAvailableOf(listings) {
-  const first = new Map();
+// EVERY CHAIN ANY PASS SAW (kanban #4496, state audit sm1-federation-41): read from the seats that answered one pass only, a seat slow in the pass
+// after the close dropped its chain, the payout was pro-rated on half the escrows and the paid notes are final - short for good. `kept` (state, per
+// federation: start -> its first spend as seen) holds every chain listed in any pass; a pass adds to it and never takes one away.
+function escrowsAvailableOf(listings, kept = null) {
+  const first = new Map(kept ? Object.entries(kept) : []);
   for (const l of listings || []) for (const e of (l && l.escrows) || []) {
     const k = String(e.start || e.escrow || ''); if (!k) continue;
     const had = first.get(k); if (!had || Number(e.seq) < Number(had.seq)) first.set(k, e);
   }
+  if (kept) for (const [k, e] of first) kept[k] = { start: e.start, escrow: e.escrow, seq: e.seq, sats: String(e.sats) };
   if (!first.size) return null;
   const net = CARRIER_PEGIN_FEE_MSAT[network] !== undefined ? network : 'regtest';
   const margin = CARRIER_PAYOUT_FEE_MSAT[net] + CARRIER_PEGIN_FEE_MSAT[net] + ESCROW_FEE_ALLOWANCE_MSAT;
@@ -721,15 +725,24 @@ if (liqClients.size) {
     // unchecked, so one seat listed first voided every claim. liquidationFromSeats: the halt record a strict majority of the seats list, verified
     // against the federation's guardian keys and this arbiter's own census; the clocks computed here
     liquidationOf: async (fid) => {
+      const answered = new Set();
       const listings = (await Promise.all(seats.map(async (s) => {
-        try { const j = await (await fetch(`${s}/liquidations`, { signal: AbortSignal.timeout(15000) })).json(); return (j.liquidations || []).find((x) => x.federation === fid) || null; } catch { return null; }
+        try { const j = await (await fetch(`${s}/liquidations`, { signal: AbortSignal.timeout(15000) })).json(); answered.add(s); return (j.liquidations || []).find((x) => x.federation === fid) || null; } catch { return null; }
       }))).filter(Boolean);
       if (!listings.length) return null;
       state.liquidationHalts = state.liquidationHalts || {};
       const got = await liquidationFromSeats(fid, listings, { seatCount: seats.length, clocks: liqClocks, verifyHalt: (bytes) => verifyHalt(fid, bytes), verifyHaltProof: (rows) => verifyHaltProof(fid, rows), verifyTheft, reissueStoppedAt: (state.reissueStopped || {})[fid] ?? null,
         frozen: state.liquidationHalts[fid] || null });
       if (!got.ok) { say({ liquidation: fid.slice(0, 16), refused: got.why }); return got; }
-      if (got.haltBy === 'theft') got.escrowsAvailableMsat = escrowsAvailableOf(listings);   // kanban #4482 part 2
+      // kanban #4482 part 2; #4496: every chain any pass listed (kept), and only once a strict majority of the seats has answered in some pass
+      if (got.haltBy === 'theft') {
+        state.theftEscrows = state.theftEscrows || {};
+        const t = state.theftEscrows[fid] = state.theftEscrows[fid] || { chains: {}, answered: [] };
+        t.answered = [...new Set([...t.answered, ...answered])];
+        const avail = escrowsAvailableOf(listings, t.chains);
+        keep();
+        got.escrowsAvailableMsat = t.answered.length >= Math.floor(seats.length / 2) + 1 ? avail : null;
+      }
       if (!state.liquidationHalts[fid]) { state.liquidationHalts[fid] = { height: got.haltHeight, record: got.haltRecord, atMs: Date.now() }; keep(); }
       if (got.spentNonces === null) say({ liquidation: fid.slice(0, 16), spentSet: got.spentSetWhy });
       return got;
