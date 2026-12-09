@@ -210,7 +210,7 @@ export function createGridBase({ chainCall, prepare = null, censusEntriesAt, con
         if (!f.ok) return { ok: false, why: f.why };
         if (!st.stakesSat.length) return { ok: false, why: `${name} ${tp.pick.version}: every stake of its duty shape is over this census's bracket (${st.skipped.map((x) => x.why).join('; ')})` };
         return { ok: true, fields: f.fields, configs: f.configs || null, periodMs: f.periodMs, marketTerms: f.marketTerms, version: tp.pick.version, id: tp.pick.id,
-          hosts: `${tp.have}/${tp.need}`, requiredProtocol: f.requiredProtocol, minScoreAtLeast: f.minScoreAtLeast, runTicksMax: f.runTicksMax,
+          hosts: `${tp.have}/${tp.need}`, requiredProtocol: f.requiredProtocol, protocolMost: f.protocolMost ?? null, minScoreAtLeast: f.minScoreAtLeast, runTicksMax: f.runTicksMax,
           template: { ...guard.templateShapeOf(tp.shape, fam && fam.dayMs ? { dayMs: fam.dayMs } : {}), stakesSat: st.stakesSat, skipped: st.skipped } };
       }
       notTemplate = tp.ok ? `protocol 40 not written: ${cap ? cap.why : 'not read'}` : tp.why;
