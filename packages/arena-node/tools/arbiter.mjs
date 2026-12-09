@@ -44,7 +44,7 @@ import { fedimintNoteValidator } from '../src/note-validate.js';
 import { decodeSpentSet, spentNonceSet } from '../../arena-protocol/src/spent-set.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { decodeTheftProof, theftVerifyInput, sessionsShowMark, spendStands, THEFT_VERIFY_MODE } from '../../arena-protocol/src/theft-slash.js';
-import { theftCapMsat } from '../src/theft-cap.js';
+import { theftCapMsat, inflationCapMsat } from '../src/theft-cap.js';
 import { CARRIER_PAYOUT_FEE_MSAT, CARRIER_PEGIN_FEE_MSAT } from '../../arena-protocol/src/genesis.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 
@@ -417,7 +417,11 @@ async function learnTheftMarks() {
 }
 // THE CAP OF A ROBBED FEDERATION (kanban #4482 part 2): its outstanding e-cash at the end of the first signed session at or after the mark, read from the
 // sessions this set's own client of it exports (0 .. the proof's last session) with its own theft-verify; null until it can be read
-async function capOf(fid, markHeight, lastSession) {
+const capWhy = new Map();   // kanban #4492: fid -> why its cap is not read (named on the plan, terminal after the window)
+// AN INFLATION'S CAP (kanban #4492, RULED comment 13863): at the end of the session before the inflation session (lastSession, the proof's mark), by
+// session - never by a height; one that cannot be read is said by name (capWhy), the escrow held
+async function capOf(fid, markHeight, lastSession, kind = null) {
+  capWhy.delete(fid);
   const dir = liqClients.get(fid);
   if (!dir || !env.ARENA_STAKE_LOCK_BIN || !Number.isInteger(lastSession)) return null;
   const { spawnSync } = await import('node:child_process');
@@ -425,8 +429,9 @@ async function capOf(fid, markHeight, lastSession) {
   const r = spawnSync(env.ARENA_STAKE_LOCK_BIN, ['--mode', 'session-export', '--data-dir', dir, '--from', '0', '--to', String(lastSession), '--out', out], { encoding: 'utf8', timeout: 600000 });
   let ex = null; try { ex = JSON.parse(readFileSync(out, 'utf8')); } catch { ex = null; }
   if (!ex || !Array.isArray(ex.sessions) || ex.sessions.length !== lastSession + 1) { say({ theft: fid.slice(0, 16), cap: `the sessions were not exported: ${String(r.stderr || '').trim().slice(-200)}` }); return null; }
-  const c = await theftCapMsat({ federationId: fid, config: ex.config, sessions: ex.sessions, markHeight, verify: runTheftVerify });
-  if (!c.ok) { say({ theft: fid.slice(0, 16), cap: c.why }); return null; }
+  const c = kind === 'inflation' ? await inflationCapMsat({ federationId: fid, config: ex.config, sessions: ex.sessions, inflationSession: lastSession, verify: runTheftVerify })
+    : await theftCapMsat({ federationId: fid, config: ex.config, sessions: ex.sessions, markHeight, verify: runTheftVerify });
+  if (!c.ok) { say({ theft: fid.slice(0, 16), cap: c.why }); capWhy.set(fid, c.why); return null; }
   say({ theft: fid.slice(0, 16), capMsat: String(c.capMsat), session: c.session, coversHeight: c.coversHeight, issued: c.issuedMsat, redeemed: c.redeemedMsat });
   return String(c.capMsat);
 }
@@ -455,8 +460,8 @@ async function verifyTheft(fid, mark) {
   state.theftChecked = state.theftChecked || {};
   const held = state.theftChecked[fid];
   if (held && held.key === key) {
-    if (held.capMsat === undefined || held.capMsat === null) { const c = await capOf(fid, held.markHeight, held.lastSession); if (c !== null) { held.capMsat = c; keep(); } }
-    return { ok: true, markHeight: held.markHeight, proof: held.proof, capMsat: held.capMsat ?? null };
+    if (held.capMsat === undefined || held.capMsat === null) { const c = await capOf(fid, held.markHeight, held.lastSession, mark.kind); if (c !== null) { held.capMsat = c; keep(); } }
+    return { ok: true, markHeight: held.markHeight, proof: held.proof, capMsat: held.capMsat ?? null, capWhy: held.capMsat == null ? capWhy.get(fid) || null : null };
   }
   const ids = new Map();
   for (const seat of seats) { try { const j = await get(`${seat}/slashes`); for (const r of [...(j.theftSlashes || []), ...(j.theftProofs || [])]) if (String(r.federation).toLowerCase() === fid && !ids.has(r.proof)) ids.set(r.proof, seat); } catch { /* next seat */ } }
@@ -479,11 +484,12 @@ async function verifyTheft(fid, mark) {
     if (!v || v.mode !== THEFT_VERIFY_MODE) { why = 'this arbiter\'s stake-lock tool verifies no theft proof'; continue; }
     const shown = sessionsShowMark(p, v, { spendHeight });
     if (!shown.ok) { why = `the sessions: ${shown.why}`; continue; }
-    const markHeight = mark.kind === 'unbacked-spend' ? spendHeight : Number(p.mark.height);
-    const capMsat = await capOf(fid, markHeight, p.mark.session);
+    // kanban #4492 (RULED comment 13863 point 1): an inflation's mark height is its session's consensus height, as the verified sessions 0..mark say it
+    const markHeight = mark.kind === 'unbacked-spend' ? spendHeight : (Number.isInteger(v.coversHeight) ? v.coversHeight : Number(p.mark.height));
+    const capMsat = await capOf(fid, markHeight, p.mark.session, mark.kind);
     state.theftChecked[fid] = { key, markHeight, proof: id, why: shown.why, lastSession: p.mark.session, capMsat, atMs: Date.now() }; keep();
     say({ theft: fid.slice(0, 16), verified: shown.why, markHeight, proof: id.slice(0, 16), capMsat });
-    return { ok: true, markHeight, proof: id, capMsat };
+    return { ok: true, markHeight, proof: id, capMsat, capWhy: capMsat === null ? capWhy.get(fid) || null : null };
   }
   return { ok: false, why };
 }

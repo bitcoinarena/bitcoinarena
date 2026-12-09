@@ -145,12 +145,13 @@ test('the stake-lock tool: theft-verify gets the proof on stdin; a tool without 
   const seen = [];
   const tools = theftTools({ bin: '/bin/tool', dirOf: () => dir, spawn: fakeSpawn((args, input) => {
     seen.push(args);
-    if (args[1] === 'theft-verify') return JSON.stringify(answer(JSON.parse(input)));
+    // kanban #4492: the inflation mark's height is the verified sessions' consensus height (330 here), never the alarm's tip
+    if (args[1] === 'theft-verify') return JSON.stringify(answer(JSON.parse(input), { coversHeight: 330 }));
     const out = args[args.indexOf('--out') + 1];
     writeFileSync(out, JSON.stringify({ federationId: toHex(FED), config: '0707', firstSession: 0, sessions: sessions.map(toHex) }));
     return JSON.stringify({ mode: 'session-export', sessions: 5 });
   }) });
-  const ev = await tools.theftEvidenceOf(toHex(FED), ALARM);
+  const ev = await tools.theftEvidenceOf(toHex(FED), { ...ALARM, height: 999 });   // kanban #4492: the alarm's own height (a tip) is not the mark's
   assert.deepEqual([ev.mark, toHex(ev.config), ev.firstSession, ev.sessions.map(toHex)], [EVIDENCE.mark, '0707', 0, sessions.map(toHex)]);
   assert.deepEqual(seen[0].slice(0, 2), ['--mode', 'session-export']);
   assert.deepEqual(seen[0].slice(4, 8), ['--from', '0', '--to', '4']);
