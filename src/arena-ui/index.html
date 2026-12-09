@@ -53,11 +53,18 @@
       var html = '<!DOCTYPE html><html' + (lang ? ' lang="' + lang.replace(/[^a-zA-Z-]/g, '') + '"' : '') + '><head>' + d.head.innerHTML + (rest ? rest.textContent : '');
       window.ARENA_FRAME = Object.freeze({ proto: P, config: booted.config, flush: flush,
         signOut: function () { flush(); tell({ t: 'sign-out' }); },
-        openRound: function (hoster, handoff) { flush(); tell({ t: 'open-round', hoster: String(hoster), handoff: handoff }); } });
+        openRound: function (hoster, handoff) { flush(); tell({ t: 'open-round', hoster: String(hoster), handoff: handoff }); },
+        // kanban #4501 (RULED comment 13888): the confirmation window's round, and its way back to the game page through the login page
+        confirm: booted.confirm,
+        confirmOpener: Object.freeze({ postMessage: function (data, origin) { tell({ t: 'confirm-out', origin: String(origin), data: data }); } }) });
       d.open(); d.write(html); d.close();
       window.addEventListener('pagehide', flush);
       window.addEventListener('message', function (e) {
         var m = e.data;
+        if (e.source === window.parent && m && m.proto === P && m.t === 'confirm-in' && booted.confirm) {   // kanban #4501: the game page's request, its origin the browser's
+          window.dispatchEvent(new CustomEvent('arena-confirm-in', { detail: { origin: String(m.origin), data: m.data } }));
+          return;
+        }
         if (e.source !== window.parent || !m || m.proto !== P || m.t !== 'open-round-refused') return;
         console.warn('[arena] #4406 the login page did not open the round: ' + String(m.why || '').slice(0, 200));
         window.dispatchEvent(new CustomEvent('arena-open-round-refused', { detail: { why: String(m.why || '') } }));
@@ -71,7 +78,8 @@
       if (m.t === 'boot' && !booted) {
         var seed = String((m.wallet && m.wallet.seed) || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(seed)) return;
-        booted = { config: Object.freeze(Object.assign({}, m.config && typeof m.config === 'object' ? m.config : {})) };
+        booted = { config: Object.freeze(Object.assign({}, m.config && typeof m.config === 'object' ? m.config : {})),
+          confirm: /^[0-9a-f]{64}$/.test(String(m.confirm || '')) ? String(m.confirm) : null };   // kanban #4501
         T.setItem('arena.player.seed', seed); T.setItem('arena.player.seed.from', 'imported');
         tell({ t: 'store-get', key: INDEX, id: 'arena-frame:index' });
       } else if (m.t === 'store-value' && booted && m.id === 'arena-frame:index' && !asked) {
@@ -3148,7 +3156,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // page's words and acted on only when the player confirms. The acts are the page's own (window.ARENA_CONFIRM_ACTS[kind](request, record)).
       const confirmPage = (rid) => {
         const rec = C.handoffRecordOf(store(), rid);
-        const opener = window.opener;
+        // IN THE LOGIN PAGE'S FRAME (kanban #4501, RULED comment 13888): the game page is the login page's opener; its requests come as arena-confirm-in
+        // (the origin the browser gave the login page), the answers go back through it. Every check below is this page's, as before
+        const framed = !!(window.ARENA_FRAME && window.ARENA_FRAME.confirm === rid);
+        const opener = framed ? window.ARENA_FRAME.confirmOpener : window.opener;
         card('A request from your round', [{ id: 'arena-confirm-words', text: rec && opener ? 'Waiting for the game to say what it asks …' : 'This page sent you to no node for that round: nothing is asked here.' }],
           [{ label: 'Close', id: 'arena-confirm-close', onclick: () => window.close() }]);
         window.ARENA_CONFIRM_SEEN = [];
@@ -3181,7 +3192,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           if (typeof f !== 'function') return { ok: false, why: 'this page does not do a ' + req.kind + ' from a hosted round yet' };
           try { return await f(req, rec); } catch (e) { return { ok: false, why: e && e.message ? e.message : String(e) }; }
         };
-        window.addEventListener('message', async (event) => {
+        const onRequest = async (event) => {
           const chk = C.confirmCheck({ event, opener, record: C.handoffRecordOf(store(), rid), round: rid });
           window.ARENA_CONFIRM_SEEN.push({ origin: event.origin, ok: chk.ok, why: chk.ok ? null : chk.why });
           if (!chk.ok) {
@@ -3221,13 +3232,16 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               done(result(out));
               card(out && out.ok ? 'Done' : 'Not done', [out && out.ok ? 'Done as confirmed.' : 'Nothing was signed or paid: ' + ((out && out.why) || 'not done') + '.', ...allowanceLines()], allowanceButtons());
             } }]);
-        });
+        };
+        // kanban #4501: framed, the requests come as arena-confirm-in from the login page (the asker's origin the browser gave it); as a window of its own, as before
+        if (framed) window.addEventListener('arena-confirm-in', (e) => onRequest({ data: e.detail && e.detail.data, origin: e.detail && e.detail.origin, source: opener }));
+        else window.addEventListener('message', onRequest);
       };
 
       const start = () => {
         const rid = C.handoffReturned(location.search);
         if (rid) returned(rid).catch((e) => console.error('[arena] #3978 the way back: ' + (e && e.message ? e.message : e)));
-        const cid = C.confirmRoundOf(location.search);
+        const cid = C.confirmRoundOf(location.search) || (window.ARENA_FRAME && window.ARENA_FRAME.confirm) || null;   // kanban #4501: the boot's round in the login page's frame
         if (cid) confirmPage(cid);
         if (!rid && !cid) moveOn();
       };

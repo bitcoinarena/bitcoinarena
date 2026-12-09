@@ -9613,8 +9613,15 @@ owner page and the node's self-check; nothing a player's safety rests on.
    encrypted under a key from the seed, one namespace per wallet;
    "open-round" `{ hoster, handoff }` - the page shows the operated-by /
    hosted-by notice (§25B.1) itself and navigates the tab to the hoster's
-   address, the return address being the page; "sign-out". Nothing else
-   crosses.
+   address, the return address being the page; "sign-out". THE
+   CONFIRMATION RELAY (kanban #4501, ruling 13888), additive: opened as
+   `?confirm=<round>`, the page adds `confirm: <round id>` to "boot"; it
+   hands its frame only its window.opener's confirm requests as
+   "confirm-in" `{ origin, data }` (origin: the browser's, never the
+   sender's), and posts a frame's "confirm-out" `{ origin, data }` to the
+   opener only at an origin that asked in this window (the window's
+   "ready", carrying the round only, at the origin the frame names). Every
+   check and the signature stay in the app. Nothing else crosses.
 8. A node's own page, opened directly, has no name, PIN or word field at
    all. It shows what it is, its checker result (A), its address to copy,
    and one sentence: "Sign in only on your verify page. No node ever asks
