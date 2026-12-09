@@ -100,6 +100,12 @@ pub struct State {
     pub signed_peg_out_txids: BTreeMap<String, u64>,
     pub unbacked: Vec<Unbacked>,
     pub items_by_kind: BTreeMap<String, u64>,
+    /// kanban #4492 (RULED comment 13863 point 1): each peer's highest wallet BlockCount vote so far (peer id as text), and a copy of them as they
+    /// stood at the end of the first inflation session - its consensus height is the inflation mark's height, never a seat's chain tip
+    #[serde(default)]
+    pub block_votes: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub first_inflation_votes: Option<BTreeMap<String, u32>>,
 }
 
 impl State {
@@ -189,12 +195,27 @@ impl State {
                 ConsensusItem::Default { variant, .. } => { *self.items_by_kind.entry(format!("default:{variant}")).or_default() += 1; }
             }
         }
+        // kanban #4492: the wallet's (or walletv2's) BlockCount votes, as theft-verify counts them
+        for item in &sso.session_outcome.items {
+            if let ConsensusItem::Module(m) = &item.item {
+                let c = match m.as_any().downcast_ref::<fedimint_wallet_client::WalletConsensusItem>() {
+                    Some(fedimint_wallet_client::WalletConsensusItem::BlockCount(c)) => Some(*c),
+                    _ => match m.as_any().downcast_ref::<fedimint_walletv2_client::common::WalletConsensusItem>() {
+                        Some(fedimint_walletv2_client::common::WalletConsensusItem::BlockCount(c)) => Some(u32::try_from(*c).unwrap_or(u32::MAX)),
+                        _ => None,
+                    },
+                };
+                if let Some(c) = c { let v = self.block_votes.entry(item.peer.to_string()).or_default(); *v = (*v).max(c); }
+            }
+        }
         if self.first_inflation_session.is_none() {
             if self.redeemed_msat > self.issued_msat {
                 self.first_inflation_session = Some(idx);
+                self.first_inflation_votes = Some(self.block_votes.clone());
             } else if let Some((d, _)) = self.denominations.iter().find(|(_, n)| **n < 0) {
                 self.first_inflation_session = Some(idx);
                 self.inflation_denomination = Some(*d);
+                self.first_inflation_votes = Some(self.block_votes.clone());
             }
         }
         self.next = idx + 1;
@@ -473,6 +494,9 @@ pub async fn session_audit(a: &Args, client: &ClientHandle) -> anyhow::Result<()
             "outstandingByDenomination": outstanding_by_denomination,
             "inflation": state.first_inflation_session.is_some(), "firstInflationSession": state.first_inflation_session,
             "inflationDenomination": state.inflation_denomination,
+            // kanban #4492: the first inflation session's consensus height (the agreed BlockCount - 1, as theft-verify's coversHeight); null when unknown
+            "firstInflationHeight": state.first_inflation_votes.as_ref()
+                .and_then(|v| agreed_block_count(&v.iter().filter_map(|(p, c)| p.parse::<u16>().ok().map(|p| (PeerId::from(p), *c))).collect(), keys.len()).checked_sub(1)),
             "pegIns": state.peg_ins, "pegInsSats": state.peg_ins_sats,
             "pegOuts": state.peg_outs.len(), "pegOutsSats": state.peg_outs_sats, "pegOutFeesSats": state.peg_out_fees_sats,
             "pegOutTxids": peg_out_txids,
