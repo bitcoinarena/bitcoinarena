@@ -94,7 +94,9 @@ export function createLiquidationClaims({ validate, liquidationOf, height, escro
             persist();
             return { ok: false, status: 409, why: `the federation refused to reissue those notes into the arbitration set's client: ${(t && t.why) || 'no answer'}` };
           }
-        } else if (liq.alarm) return { ok: false, status: 503, why: `the federation answers no reissue (${t.why}), and its halt is a mark of theft, not stopped consensus: the notes are claimed once they are taken - present them again` };
+        // kanban #4488: the arbiter's liquidationFromSeats names a theft as haltBy 'theft' (with `theft`) and sets no `alarm` - the same still-running
+        // federation, so the same refusal
+        } else if (liq.alarm || liq.haltBy === 'theft' || liq.theft) return { ok: false, status: 503, why: `the federation answers no reissue (${t.why}), and its halt is a mark of theft, not stopped consensus: the notes are claimed once they are taken - present them again` };
       }
     }
     const accepted = []; const refused = [];
