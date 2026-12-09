@@ -1915,8 +1915,26 @@ export class OrderBook {
     // order of the round "in a batch not decided yet" at each seat that signed it - no return, no stake secret, though the settlement
     // (pending({ lapsedOut })) passed it over. An order a lapsed set names still waits (its locks by expiry); every other is read off the ledger.
     const eh = toHex(entryIdBytes).toLowerCase();
-    const inLapsed = () => this.db.prepare('SELECT k, record FROM market_batches WHERE round_id = ? AND certificate IS NULL').all(Buffer.from(roundIdBytes))
-      .some((r) => { if (!this.lapsed(Number(r.k))) return false; try { return (JSON.parse(r.record).orders || []).some((o) => String(o).toLowerCase() === eh); } catch { return true; } });
+    // ... AND EVERY ORDER IT WOULD FILL (kanban #4493, state audit 2026-12-08): a lapsed k is still certified later "with the effect it would have
+    // had at its cutoff" (ruling #4356 part 2), so a resting order its set crosses - not named in it - was read cancelled, unfilled, decided and
+    // returned here, then filled by k's late certificate. The certified batches are replayed with k in its place: an order k would fill waits.
+    const rid = Buffer.from(roundIdBytes);
+    const recvd = this.db.prepare('SELECT received_ms FROM market_orders WHERE order_id = ? AND round_id = ?').get(eh, rid);
+    const wouldFill = (rec) => {
+      if (!((rec.orders || []).length || (rec.sells || []).length) || (recvd && Number(recvd.received_ms) >= this.cutoffOf(rec.k))) return false;   // tradable only after k: never in it
+      const x = this.#parsedBatch(roundIdBytes, rec, { verified: false });
+      const c = this.#certifiedBatches(roundIdBytes, { read: true });
+      if (!x.ok || !c.ok) return true;   // not read: it waits, as an unread record does
+      try {
+        const st = new BookLedgerState({ feeBps: L.market.feeBps });
+        let put = false;
+        for (const b of c.batches) { if (!put && b.k > x.batch.k) { st.apply(x.batch); put = true; } st.apply(b); }
+        if (!put) st.apply(x.batch);
+        return positionFilled(st.result().positions.get(toHex(entryIdBytes)));
+      } catch { return true; }
+    };
+    const inLapsed = () => this.db.prepare('SELECT k, record FROM market_batches WHERE round_id = ? AND certificate IS NULL').all(rid)
+      .some((r) => { if (!this.lapsed(Number(r.k))) return false; try { const rec = JSON.parse(r.record); return (rec.orders || []).some((o) => String(o).toLowerCase() === eh) || wouldFill(rec); } catch { return true; } });
     const inPending = this.pending(roundIdBytes, { lapsedOut: true }).length > 0 || inLapsed();
     return { book: true, filled: positionFilled(p), cancelled: !!(p && p.cancelled), inPending };
   }
