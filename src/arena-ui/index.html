@@ -56,6 +56,8 @@
         openRound: function (hoster, handoff) { flush(); tell({ t: 'open-round', hoster: String(hoster), handoff: handoff }); },
         // kanban #4501 (RULED comment 13888): the confirmation window's round, and its way back to the game page through the login page
         confirm: booted.confirm,
+        // kanban #4506 (4): the round the player came back from (the login page's ?returned=) and the hosters the game named (?via=)
+        returned: booted.returned, via: Object.freeze(booted.via.slice()),
         confirmOpener: Object.freeze({ postMessage: function (data, origin) { tell({ t: 'confirm-out', origin: String(origin), data: data }); } }) });
       d.open(); d.write(html); d.close();
       window.addEventListener('pagehide', flush);
@@ -79,7 +81,9 @@
         var seed = String((m.wallet && m.wallet.seed) || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(seed)) return;
         booted = { config: Object.freeze(Object.assign({}, m.config && typeof m.config === 'object' ? m.config : {})),
-          confirm: /^[0-9a-f]{64}$/.test(String(m.confirm || '')) ? String(m.confirm) : null };   // kanban #4501
+          confirm: /^[0-9a-f]{64}$/.test(String(m.confirm || '')) ? String(m.confirm) : null,   // kanban #4501
+          returned: /^[0-9a-f]{64}$/.test(String(m.returned || '')) ? String(m.returned) : null,   // kanban #4506 (4)
+          via: Array.isArray(m.via) ? m.via.map(String).filter(function (k) { return /^[0-9a-f]{64}$/.test(k); }).slice(0, 16) : [] };
         T.setItem('arena.player.seed', seed); T.setItem('arena.player.seed.from', 'imported');
         tell({ t: 'store-get', key: INDEX, id: 'arena-frame:index' });
       } else if (m.t === 'store-value' && booted && m.id === 'arena-frame:index' && !asked) {
@@ -3129,11 +3133,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
 
       // THE WAY BACK (§25B.4): ?returned=<round> - the result read from the committee's signed records, never from the hoster or the game, and the
       // line of §25B.1: the nodes whose signatures the result carries, and every hoster the player was sent to
+      // kanban #4506 (4): in the login page's frame the address is the frame's own; the way back came in the boot (ARENA_FRAME.returned / .via)
+      const returnedSearch = () => (C.handoffReturned(location.search) || !window.ARENA_FRAME ? location.search : '?via=' + (window.ARENA_FRAME.via || []).join(','));
       const returned = async (rid) => {
         C.handoffPendingDone(tab(), rid);
         const rec = C.handoffRecordOf(store(), rid);
         // THE HOSTERS THE GAME SAYS IT USED (ruling 12096 (3)): ?via=, a key only of the round's committee; the game's word, shown as such
-        const reported = rec ? C.handoffReturnedVia(location.search, (rec.hosters || []).map((x) => x.node)) : [];
+        const reported = rec ? C.handoffReturnedVia(returnedSearch(), (rec.hosters || []).map((x) => x.node)) : [];
         if (rec && !rec.returned) { try { C.handoffRemember(store(), { ...rec, returned: Date.now() }); } catch (e) { /* the record stays as it was */ } }
         // THE ADDRESS KEEPS ?returned UNTIL THE PLAYER CLOSES THE CARD (measured in Chrome: a reload of the page in the meantime - a phrase lock taken
         // by the confirmation window - came back without it, and the result was never shown)
@@ -3239,7 +3245,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
 
       const start = () => {
-        const rid = C.handoffReturned(location.search);
+        const rid = C.handoffReturned(location.search) || (window.ARENA_FRAME && window.ARENA_FRAME.returned) || null;   // kanban #4506 (4): the boot's way back in the frame
         if (rid) returned(rid).catch((e) => console.error('[arena] #3978 the way back: ' + (e && e.message ? e.message : e)));
         const cid = C.confirmRoundOf(location.search) || (window.ARENA_FRAME && window.ARENA_FRAME.confirm) || null;   // kanban #4501: the boot's round in the login page's frame
         if (cid) confirmPage(cid);
@@ -3247,7 +3253,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       };
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true }); else start();
       // the back button may give this page from the browser's back-forward cache: no load, no start - its pageshow then
-      window.addEventListener('pageshow', (ev) => { if (ev.persisted && !C.handoffReturned(location.search) && !C.confirmRoundOf(location.search)) moveOn(); });
+      window.addEventListener('pageshow', (ev) => { if (ev.persisted && !C.handoffReturned(location.search) && !(window.ARENA_FRAME && window.ARENA_FRAME.returned) && !C.confirmRoundOf(location.search)) moveOn(); });
     })();
   </script>
   <script>
@@ -4427,6 +4433,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return { pkcs8Hex: ARENACLIENT.toHex(pkcs8), pub, pubHex: ARENACLIENT.toHex(pub), priv };
       } catch { return null; }
     };
+    // THE PROOF OF A STAKE A HOSTED ROUND ASKED FOR (kanban #4506 (2), rc3 smoke #3896 comment 13915): the asked entry went to the seats with no
+    // entry proof and a round of version 40 refused it ("none came with it", kanban #3824). Its session key is the wallet-made hosted key the
+    // handoff handed over (entry index from the handoff record, the draw found by its public half, as `rebuilt` finds it); that key signs the
+    // proof. Null when this wallet does not make that key: the seats then say why.
+    window.ARENA_ASKED_STAKE_PROOF = async function askedStakeProof(entry, asked) {
+      if (!asked || !/^[0-9a-f]{64}$/.test(String(asked.session || '')) || typeof window.ARENA_HOSTED_SESSION_KEY !== 'function') return null;
+      for (let draw = 0; draw < 64; draw++) {
+        const k = await window.ARENA_HOSTED_SESSION_KEY(asked.round, Number(asked.index) || 0, draw);
+        if (!k) return null;
+        if (k.pubHex === asked.session) return window.ARENA_ENTRY_PROOF(entry, k.pkcs8Hex);
+      }
+      return null;
+    };
     async function joinTheRoundIfOneWasNamed() {
       if (typeof ARENACLIENT === 'undefined') return;
       const thisJoin = window.ARENA_JOIN || null;   // the lobby's join this call makes (null for a round link)
@@ -5392,7 +5411,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         try { if (window.ARENA_MADE_ENTRY) window.ARENA_MADE_ENTRY(ARENACLIENT.toHex(ARENACLIENT.entryId(entry))); } catch { /* the stake still goes */ }
         let sent;
         try {
-          sent = await new Promise((res, no) => { ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, onEntries: (x) => res(x) }).then((x) => res(x), no); });
+          const proof = await window.ARENA_ASKED_STAKE_PROOF(entry, askedStake);   // kanban #4506 (2): with its entry proof (#3824)
+          sent = await new Promise((res, no) => { ARENACLIENT.submitPick({ entry, stakeLock, nodes: named.nodes, proof, onEntries: (x) => res(x) }).then((x) => res(x), no); });
         } catch (e) { said({ ok: false, why: 'the entry did not go out: ' + (e && e.message ? e.message : e) }); return; }
         const took = (sent.entries || []).some((x) => x.status === 201 || x.status === 200);
         console.log('[arena] #3978 stake asked by the hosted client of ' + named.roundIdHex.slice(0, 16) + ': ' + JSON.stringify((sent.entries || []).map((x) => x.status)));
@@ -6827,7 +6847,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // A TOP-UP ASKED FROM A HOSTED ROUND (kanban #3978, §25B.4): the confirmation page's act - this page's own Deposit, as the wallet bar opens it
     // A STAKE AND AN ORDER ASKED FROM A HOSTED ROUND (kanban #3978 ruling 12083 (3)): made by this page's own join, as a pick or a hidden move
     // is - the entry, its locks, the seats - and answered { ok, result: { entry } } once a seat took it
-    const confirmJoin = (round, set, doneOf, ms = 90000) => new Promise((resolve) => {
+    // THE ROUND'S GAME, OPENED BY THE CONFIRMATION ITSELF (kanban #4506 (1), rc3 smoke #3896 comment 13915): the confirmation window - the login
+    // page's frame since #4501, booted with no game named - showed the chooser, so there was no lobby (ARENA_LOBBY_ACT) to join from and every
+    // stake was answered "this page could not start the entry for that round". The record's game is opened here, as a game link opens it, and the
+    // join waits until that lobby lists the round (at most `ms`). A page that already has a lobby open is left as it is.
+    const confirmLobbyFor = async (round, game, ms = 30000) => {
+      if (window.ARENA_LOBBY_ACT || !/^[0-9a-f]{64}$/.test(String(game || ''))) return;
+      const q = new URLSearchParams(location.search.replace(/^\?/, '')); q.set('game', String(game));
+      history.replaceState(history.state, '', location.pathname + '?' + q.toString());
+      if (!(await showTheLobbyIfOneWasNamed())) return;
+      const listed = () => !!window.ARENA_LOBBY_ACT && (window.ARENA_LOBBY_ROWS || []).some((x) => x && x.id === round && x.joinable);
+      for (const t0 = Date.now(); !listed() && Date.now() - t0 < ms;) await new Promise((r) => setTimeout(r, 250));
+    };
+    const confirmJoin = (round, set, doneOf, ms = 90000, game = null) => new Promise(async (resolve) => {
+      await confirmLobbyFor(round, game).catch((e) => console.warn('[arena] #4506 the round\'s game did not open: ' + (e && e.message ? e.message : e)));
       window.ARENA_JOIN_REFUSED = null; set();
       const ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round);
       if (!ok) { resolve({ ok: false, why: (window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round' }); return; }
@@ -6840,15 +6873,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       }, 200);
     });
     window.ARENA_CONFIRM_ACTS = Object.assign(window.ARENA_CONFIRM_ACTS || {}, {
-      stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
-        () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }),
+      stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, index: (rec && rec.index) || 0, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
+        () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }, 90000, rec && rec.game),
       order: (req, rec) => confirmJoin(req.round, () => {
         let orderIndex = 0;
         try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
         window.ARENA_PICKED = null;
         window.ARENA_PICK_CHOSEN = { round: req.round, pick: req.side, label: String(req.side), gameId: rec.game, confirmed: true, limitPrice: req.price, orderExpiryMs: req.expiry, orderIndex,
           stakeMsat: String((req.costSats || ARENACLIENT.confirmOrderMost({ size: req.size, price: req.price })) * 1000) };
-      }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }),
+      }, () => { const p = window.ARENA_PICKED; return p && p.round === req.round && p.entryIdHex ? { ok: true, result: { entry: p.entryIdHex } } : null; }, 90000, rec && rec.game),
       topup: async () => { if (window.ARENA_HOSTED_CLOSE) window.ARENA_HOSTED_CLOSE(); const r = await openMoney('deposit', window.ARENA_WALLET_BAR_SAY); return r && r.ok === false ? r : { ok: true, result: { opened: 'deposit' } }; },
     });
     function openMoney(which, say = (t) => { window.ArenaText.say(document.getElementById('arena-money-why'), t); }, opts = {}) {
