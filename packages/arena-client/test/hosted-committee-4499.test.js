@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A HOSTED ROUND'S COMMITTEE AT ITS ADDRESSES (kanban #4499, found by #4498 on rc2 3d60291f0): checkedCensusFor answers the census ENTRIES
+// (an array); index.html read `census.entries` off it - Array.prototype.entries, a function - and seatEndpointsOf threw
+// "(entries || []).find is not a function", so every Play of a hosted round was refused. index.html's two readers, run as written.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { seatEndpointsOf } from '../src/bootstrap.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
+
+const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+const grab = (name) => {
+  const m = new RegExp(`(window\\.${name} = async \\(roundIdHex, round, nodes\\) => \\{[\\s\\S]*?\\n    \\};)`).exec(PAGE);
+  assert.ok(m, name + ' is in index.html');
+  return m[1];
+};
+
+test('ARENA_HOSTED_COMMITTEE and ARENA_COMMITTEE_SEATS find the drawn nodes in the checked census entries', async () => {
+  const k1 = new Uint8Array(32).fill(1), k2 = new Uint8Array(32).fill(2);
+  const entries = [{ pubkey: k1, advert: { endpoint: 'https://n1.example' } }, { pubkey: k2, advert: { endpoint: 'https://n2.example' } }];
+  const w = { ARENA_ANNOUNCED: null, console: { log() {} } };
+  w.window = w;
+  const ctx = vm.createContext({ window: w, location: { hostname: 'arena.example' }, console: w.console, setTimeout, Promise, Error,
+    prepRound: () => ({ signer: Promise.resolve({ signerNodes: [k2], derived: { committees: { game: [k1, k2] } } }) }),
+    ARENACLIENT: { checkedCensusFor: () => entries, seatEndpointsOf, toHex, localHostName: () => false } });
+  vm.runInContext(grab('ARENA_HOSTED_COMMITTEE') + '\n' + grab('ARENA_COMMITTEE_SEATS'), ctx);
+  const hosted = await w.ARENA_HOSTED_COMMITTEE('ab', {}, []);
+  assert.deepEqual(hosted.map((x) => ({ ...x })), [{ node: toHex(k1), endpoint: 'https://n1.example' }, { node: toHex(k2), endpoint: 'https://n2.example' }]);
+  assert.deepEqual([...await w.ARENA_COMMITTEE_SEATS('ab', {}, [])], ['https://n2.example']);
+});
