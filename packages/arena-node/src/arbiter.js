@@ -713,7 +713,11 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
   const byRecord = await fromRecord(), byProof = await fromProof(), byTheft = await fromTheft();
   if (!byRecord.ok && !byProof.ok && !byTheft.ok) return { ok: false, why: `${byRecord.why}; ${byProof.why}; ${byTheft.why}` };
   // MORE THAN ONE: the earliest halt height counts (the rulings of #3901 and #4479)
-  const pick = [byRecord, byProof, byTheft].filter((x) => x.ok).sort((a, b) => a.haltHeight - b.haltHeight)[0];
+  // ... BEFORE THE FIRST GOOD PASS ONLY (kanban #4487, state audit sm1-settle-1208-2): once this arbiter froze a halt height (#2617) - claims taken,
+  // the escrow pegged in - a halt the seats list later at an earlier height (a theft mark confirmed 6 deep after the record) does not move it:
+  // the source at the frozen height goes on. Every later pass was refused "the seats now list a halt at ..." and nothing was paid again.
+  const oks = [byRecord, byProof, byTheft].filter((x) => x.ok).sort((a, b) => a.haltHeight - b.haltHeight);
+  const pick = (frozen && Number.isInteger(frozen.height) && oks.find((x) => x.haltHeight === frozen.height)) || oks[0];
   const v = { record: pick.record, signers: byRecord.ok ? byRecord.signers : null };
   const recHex = byRecord.ok ? byRecord.haltRecord : null, count = pick.count;
   const haltHeight = pick.haltHeight;
