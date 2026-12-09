@@ -5222,7 +5222,9 @@ export function movesInFlight(storage, phrase16 = null) {
       let paid = false;
       if (/^[0-9a-f]{64}$/.test(from) && p.invoice) {
         try { const h = toHex(decodeBolt11(p.invoice).paymentHash);
-          paid = ledgerRowsKept(storage, from).some((r) => r && String(r.invoiceHash || '').toLowerCase() === h); } catch { paid = false; }
+          // kanban #4495: or a month's roll-up (#4452) that took the out row in - it keeps the hash under invoices[kind]
+          paid = ledgerRowsKept(storage, from).some((r) => r && (r.kind === LEDGER_ROLLUP_KIND ? Object.values(MOVE_OUT_KIND).some((kind) => ledgerRowNames(r, kind, h))
+            : String(r.invoiceHash || '').toLowerCase() === h)); } catch { paid = false; }
       }
       out.push({ to, from, msat, beforeMsat, paid, operation: String(p.operation), atMs: Number(p.atMs) || 0 });
     }
