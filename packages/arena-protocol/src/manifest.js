@@ -67,7 +67,7 @@
 // donation authority signs with), and a manifest with no verifier to check it is not a game.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
-import { TWO_ZERO_VERSION, PROTOCOL_VERSION, speaksVersion, TYPE_GAME_MANIFEST, TAG, ROUND_PERIOD_MS, TOP_SPLIT_VERSION, GAME_MARKET_VERSION, SCALAR_VERSION, SCALAR_TEMPLATE_VERSION } from './constants.js';
+import { TWO_ZERO_VERSION, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, speaksVersion, TYPE_GAME_MANIFEST, TAG, ROUND_PERIOD_MS, TOP_SPLIT_VERSION, GAME_MARKET_VERSION, SCALAR_VERSION, SCALAR_TEMPLATE_VERSION } from './constants.js';
 import { protocolVersionName } from './protocol-version.js';
 import { itemsFit, writeItems, readItems, ITEMS_MARKER } from './items.js';
 import { infoFits, dutyFits, factsFits, writeInfo, readInfo, writeDuty, readDuty, writeFacts, readFacts, INFO_MARKER, DUTY_MARKER, FACTS_MARKER, DUTY_KIND } from './manifest-info.js';
@@ -747,7 +747,7 @@ export function familiesOf(byId, { verify, continues = null } = {}) {
 function readBody(r) {
   if (r.u8() !== TYPE_GAME_MANIFEST) throw new Error('not a game manifest');
   const version = r.u16();
-  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${PROTOCOL_VERSION}`);
+  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`);   // kanban #4502
   const body = {
     gameName: r.str(),
     gameDevPubkey: r.bytes32(),

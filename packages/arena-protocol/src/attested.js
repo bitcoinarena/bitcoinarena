@@ -20,7 +20,7 @@
 // each standing on its own, naming different outcomes. That pair is the proof; a round holding it settles on neither.
 import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
-import { PROTOCOL_VERSION, speaksVersion, TYPE_OUTCOME_ATTESTATION, TAG, runsDisjointRules, TWO_ZERO_VERSION } from './constants.js';
+import { PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, speaksVersion, TYPE_OUTCOME_ATTESTATION, TAG, runsDisjointRules, TWO_ZERO_VERSION } from './constants.js';
 /**
  * ONE CUT FOR EVERY SEAT (kanban #4114, ruling #4404, version 40): a market's objection window was each seat's own firstMs + W (when IT
  * received the first standing attestation), so a contradiction posted between two seats' window ends left one seat VOID and the other FINAL,
@@ -74,7 +74,7 @@ export function decodeAttestation(bytes) {
   const r = new Reader(bytes);
   if (r.u8() !== TYPE_OUTCOME_ATTESTATION) throw new Error('not an outcome attestation');
   const version = r.u16();
-  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${PROTOCOL_VERSION}`);
+  if (!speaksVersion(version)) throw new Error(`protocol version ${version}, this build speaks ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`);   // kanban #4502
   const a = { roundId: r.bytes32(), outcome: r.u8(), observedAtMs: r.u64() };
   a.signatures = r.vec((rr) => ({ key: rr.bytes32(), signature: rr.bytes(OUTCOME_SIGNATURE_BYTES) }));
   r.end();
