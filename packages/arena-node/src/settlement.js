@@ -93,7 +93,7 @@ import { namedSlots, NamedNonces, aggregateBatch, signerSetKey, encodeNamedCommi
  * settled by it if it can still sign (its holders there), or goes back by expiry.
  * ONE KEY PER ROUND (kanban #4461, ruling #4472 1): of the claim keys the round's verified locks (stake and fee) name, the one of the LOWEST key
  * epoch (dkg.claimKeyEpoch) - the same at every seat that holds the same lock set, never the first row in a seat's own order. A key this seat
- * knows no epoch of counts as the lowest (an older epoch it took no part in, so it cannot sign by it: the round is not settled here); ties by the
+ * knows no epoch of counts as dkg.unknownKeyEpoch reads it (kanban #4486: the lowest epoch it formed no key of, else the next); ties by the
  * key's bytes. A round with no lock here: null (the key the seat serves).
  */
 export function roundLockKeyOf(round, roundIdBytes, dkg = null, nodes = null) {
@@ -110,7 +110,9 @@ export function roundLockKeyOf(round, roundIdBytes, dkg = null, nodes = null) {
   if (keys.size <= 1) return keys.size ? [...keys.values()][0] : null;
   let nodesOf = nodes;
   if (!nodesOf) { try { const row = round.get(roundIdBytes); nodesOf = row ? decodeRoundContract(new Uint8Array(row.contract)).nodes : null; } catch { nodesOf = null; } }
-  const epochOf = (pk) => { try { const e = dkg && nodesOf && typeof dkg.claimKeyEpoch === 'function' ? dkg.claimKeyEpoch(nodesOf, pk) : null; return Number.isInteger(e) ? e : -1; } catch { return -1; } };
+  // a key this seat knows no epoch of: dkg.unknownKeyEpoch (kanban #4486) - not always the lowest, a newer epoch it missed is newer
+  const unknown = () => { try { const u = dkg && nodesOf && typeof dkg.unknownKeyEpoch === 'function' ? dkg.unknownKeyEpoch(nodesOf) : null; return Number.isInteger(u) ? u : -1; } catch { return -1; } };
+  const epochOf = (pk) => { try { const e = dkg && nodesOf && typeof dkg.claimKeyEpoch === 'function' ? dkg.claimKeyEpoch(nodesOf, pk) : null; return Number.isInteger(e) ? e : unknown(); } catch { return -1; } };
   return [...keys.entries()].map(([hex, pk]) => ({ hex, pk, e: epochOf(pk) }))
     .sort((x, y) => (x.e !== y.e ? (x.e < y.e ? -1 : 1) : x.hex < y.hex ? -1 : x.hex > y.hex ? 1 : 0))[0].pk;
 }
