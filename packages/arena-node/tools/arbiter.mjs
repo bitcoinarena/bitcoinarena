@@ -709,7 +709,9 @@ if (liqClients.size) {
     take: async (fid, ecash) => {
       let t; try { t = await reissueInto(fid, ecash); } catch (e) { t = { ok: false, offline: true, why: e.message }; }
       state.reissueStopped = state.reissueStopped || {};
-      if (t && t.ok) { if (state.reissueStopped[fid] !== undefined) { delete state.reissueStopped[fid]; keep(); } }
+      // ANY ANSWER OF THE FEDERATION IS A REISSUING ONE (kanban #4491): a reissue that timed out but landed is refused as spent when presented
+      // again - the federation answered, so it runs; only `ok` cleared the stop, and one timeout closed the window of a running federation
+      if (t && (t.ok || !t.offline)) { if (state.reissueStopped[fid] !== undefined) { delete state.reissueStopped[fid]; keep(); } }
       else if (t && t.offline && state.reissueStopped[fid] === undefined) { try { state.reissueStopped[fid] = Number(await rpc('getblockcount')); keep(); } catch { /* next claim */ } }
       return t;
     },
