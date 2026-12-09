@@ -583,6 +583,7 @@ async function area() {
   uptimePanel();
   gatewayWatch(); setInterval(gatewayWatch, 300000);   // kanban #2773
   heldPayoutsWatch(); setInterval(heldPayoutsWatch, 300000);   // kanban #4471
+  theftHeldWatch(); setInterval(theftHeldWatch, 300000);   // kanban #4492
   outsideReachPanel();   // kanban #3932
   unpaidWatch(); setInterval(unpaidWatch, 300000);   // kanban #3936
   hostingWatch(); setInterval(hostingWatch, 300000);   // kanban #3984
@@ -974,6 +975,15 @@ async function heldPayoutsWatch() {
     const r = await getJson('/owner/held-payouts'), h = r && Array.isArray(r.held) ? r.held : [];
     const one = (x) => `round ${String(x.round).slice(0, 8)} ${x.donation ? 'donation share' : 'entry'} ${String(x.entry).slice(0, 8)} (${Math.floor(Number(x.payoutMsat) / 1000)} sat, ${x.attempts} attempt(s), last via ${x.lastGateway || '-'}): ${x.why}`;
     need('held-payouts', h.length ? 'warn' : null, h.length ? `${h.length} payout(s) HELD: ${h.slice(0, 3).map(one).join('; ')}${h.length > 3 ? '; ...' : ''}` : '', 'overview');
+  } catch { /* not answered: said nowhere, read again */ }
+}
+// A THEFT ESCROW HELD FOR AN UNREAD CAP (kanban #4492, RULED comment 13863 point 4): on a node of the arbitration set, each escrow its arbiter holds
+// while a proven theft's cap cannot be read - the federation, the amount and the reason by name (GET /owner/theft-held); read again every 5 minutes
+async function theftHeldWatch() {
+  try {
+    const r = await getJson('/owner/theft-held'), h = r && Array.isArray(r.held) ? r.held : [];
+    const one = (x) => `federation ${String(x.federation).slice(0, 8)}${x.escrowMsat != null ? ` (${Math.floor(Number(x.escrowMsat) / 1000).toLocaleString('en-US')} sat)` : ''}: ${x.why}`;
+    need('theft-held', h.length ? 'bad' : null, h.length ? `Theft escrow held, nothing paid: ${h.slice(0, 3).map(one).join('; ')}${h.length > 3 ? '; ...' : ''}` : '', 'overview');
   } catch { /* not answered: said nowhere, read again */ }
 }
 async function gatewayWatch() {
