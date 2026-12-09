@@ -274,7 +274,9 @@ export async function refreshEndpoint({ home, release, post = false, chainKit = 
     const built = await advertUpdateOf({ st, s, release, roles: s.roles || [], nowMs, chainKit });
     return built.ok ? { ok: true, plan: planOf(built.update) } : built;
   }
-  const r = await onchainAction({ state: st, kind: 'endpoint', key: endpoint, chainKit,
+  // kanban #4497: keyed by the address AND the one the newest advert names - a return to an earlier address after another advert named a
+  // different one is a new update, not "already" (the last endpoint action's key was that earlier address)
+  const r = await onchainAction({ state: st, kind: 'endpoint', key: `${endpoint}|${s.advertEndpoint || ''}`, chainKit,
     build: async (s2) => {
       if (!s2.bond || s2.bond.txid !== s.bond.txid) return { ok: false, why: 'the bond changed meanwhile: ask again' };
       if (!s2.reach || s2.reach.url !== endpoint) return { ok: false, why: 'the address changed meanwhile: ask again' };
