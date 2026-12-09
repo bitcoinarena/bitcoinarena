@@ -129,6 +129,6 @@ test('#3979b (3) the way back names the hosters the game used; the page takes on
   assert.equal(line, `This result is signed by nodes ${keys[0].pk.slice(0, 8)}; the round was hosted by node ${keys[0].pk.slice(0, 8)} at node0.example; reported by the game, not verified: hosted by node ${keys[0].pk.slice(0, 8)}, then ${keys[1].pk.slice(0, 8)}.`);
   assert.equal(handoffResultLine({ signers: [], hosters: [] }), 'This result is signed by nodes (none yet).', 'nothing reported: the line as before');
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.match(html, /const reported = rec \? C\.handoffReturnedVia\(location\.search, \(rec\.hosters \|\| \[\]\)\.map\(\(x\) => x\.node\)\) : \[\];/);
+  assert.match(html, /const reported = rec \? C\.handoffReturnedVia\(returnedSearch\(\), \(rec\.hosters \|\| \[\]\)\.map\(\(x\) => x\.node\)\) : \[\];/);
   assert.match(html, /C\.handoffResultLine\(\{ signers: got\.ok \? got\.signers : \[\], hosters: rec\.sent, reported \}\)/);
 });

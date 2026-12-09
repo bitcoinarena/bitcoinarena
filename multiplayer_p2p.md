@@ -9621,7 +9621,11 @@ owner page and the node's self-check; nothing a player's safety rests on.
    sender's), and posts a frame's "confirm-out" `{ origin, data }` to the
    opener only at an origin that asked in this window (the window's
    "ready", carrying the round only, at the origin the frame names). Every
-   check and the signature stay in the app. Nothing else crosses.
+   check and the signature stay in the app. THE WAY BACK (kanban #4506),
+   additive: opened as `?returned=<round>&via=<keys>` (§25B.4), the page
+   adds `returned: <round id>, via: [<node key>, ...]` (at most 16) to
+   "boot"; the app shows that round's signed result from them, as it does
+   for its own ?returned. Nothing else crosses.
 8. A node's own page, opened directly, has no name, PIN or word field at
    all. It shows what it is, its checker result (A), its address to copy,
    and one sentence: "Sign in only on your verify page. No node ever asks
