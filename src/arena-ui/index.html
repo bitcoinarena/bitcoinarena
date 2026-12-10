@@ -72,10 +72,11 @@
         window.dispatchEvent(new CustomEvent('arena-open-round-refused', { detail: { why: String(m.why || '') } }));
       });
     };
-    // kanban #4507: the rewrite takes the held rest from <plaintext> - only after the first parse reached the end of the file (over a real
-    // network the boot can come first, and the rest so far is a truncated app)
+    // kanban #4507: the rewrite takes the held rest from <plaintext> - only after the first document has loaded (over a real network the
+    // boot can come first, and the rest so far is a truncated app). Not at DOMContentLoaded: a rewrite before the first document's load
+    // event lost the new document's first parser-blocking script (ERR_ABORTED) and its parse ended there (MacBook Chrome, live seats).
     var waiting = false;
-    var go = function () { if (d.readyState === 'loading') { waiting = true; d.addEventListener('DOMContentLoaded', start, { once: true }); } else start(); };
+    var go = function () { if (d.readyState !== 'complete') { waiting = true; window.addEventListener('load', start, { once: true }); } else start(); };
     var answered = new Set();
     var got = function (k, v) { if (answered.has(k)) return; answered.add(k); if (typeof v === 'string') L._m.set(k, v); if (--left === 0) go(); };
     var onMessage = function (e) {

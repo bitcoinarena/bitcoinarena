@@ -198,7 +198,7 @@ test('#4506 boot.returned and boot.via name the round the player came back from;
 
 // kanban #4507 (#4504 live smoke): over a real network the boot came before the first parse reached the end of index.html - the rewrite took
 // the ~180 kB parsed so far into <plaintext> and the app frame stayed blank. The rewrite waits for the end of the first parse.
-test('#4507 a boot answered while the document is still loading rewrites it only after the first parse ended, with the whole rest', () => {
+test('#4507 a boot answered while the document is still loading rewrites it only after the first document loaded, with the whole rest', () => {
   const b = browser({ loading: true });
   b.doc.plaintext = REST.slice(0, 20);   // what the parser has reached so far
   b.run();
@@ -209,6 +209,9 @@ test('#4507 a boot answered while the document is still loading rewrites it only
   assert.equal(b.doc.opened, 0, 'the frame showed the notice while it waited for the end of the parse');
   b.doc.plaintext = REST; b.doc.readyState = 'interactive';
   for (const f of b.doc.on.DOMContentLoaded || []) f();
+  assert.equal(b.doc.opened, 0, 'the document was rewritten before the first one loaded (its first blocking script is lost)');
+  b.doc.readyState = 'complete';
+  for (const f of b.listeners.load || []) f();
   assert.equal(b.doc.opened, 1);
   assert.ok(b.doc.written.at(-1).endsWith(REST), 'the rewrite did not take the whole rest of the page');
   assert.equal(b.w.ARENA_FRAME.proto, P);
