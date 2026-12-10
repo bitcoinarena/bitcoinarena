@@ -10,6 +10,9 @@
 //   what it keeps reaches the page's store, never the seed; a reloaded frame gets it back; open-round and sign-out reach the page.
 //
 //     PLAYWRIGHT_DIR=<dir holding node_modules/playwright> node tools/release/app-frame-chrome.mjs [<out dir for screenshots>]
+// kanban #4507: UI_DIR=<a built bundle's app/> serves that instead of src/arena-ui (its CSP hashes are the built ones); SLOWIDX=1 sends
+// index.html in 64 KiB pieces 60 ms apart and SLOW=<ms> holds each legacy/*.js that long - a real network's order: the boot comes
+// before the first document has loaded. The DOC line says how much of the app the frame holds (the whole index.html is ~1.25 MB).
 import { createRequire } from 'node:module';
 import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import http from 'node:http';
@@ -17,7 +20,8 @@ import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
-const UI = join(ROOT, 'src/arena-ui');
+const UI = process.env.UI_DIR || join(ROOT, 'src/arena-ui');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const require = createRequire(join(process.env.PLAYWRIGHT_DIR || join(process.env.HOME, 'wf1489/smoke-pw'), 'package.json'));
 const { chromium } = require('playwright');
 const OUT = process.argv[2] || null;
@@ -28,13 +32,16 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '
 const serve = (handler) => new Promise((r) => { const s = http.createServer(handler); s.listen(0, '127.0.0.1', () => r({ s, port: s.address().port })); });
 
 // the app's directory, as a place serves it
-const app = await serve((req, res) => {
+const app = await serve(async (req, res) => {
   const p = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^\/+/, '') || 'index.html';
   // legacy/ is the bundle's directory for the old files (tools/release/page-bundle.mjs); in the source tree the cores sit at the top
   const f = existsSync(join(UI, p)) || !p.startsWith('legacy/') ? join(UI, p) : join(UI, p.slice(7));
   if (!f.startsWith(UI) || !existsSync(f) || !statSync(f).isFile()) { res.writeHead(404, { 'access-control-allow-origin': '*' }); return res.end(); }
   res.writeHead(200, { 'content-type': TYPES[extname(f)] || 'application/octet-stream', 'access-control-allow-origin': '*' });
-  res.end(readFileSync(f));
+  const body = readFileSync(f);
+  if (process.env.SLOWIDX && p === 'index.html') { for (let i = 0; i < body.length; i += 65536) { res.write(body.subarray(i, i + 65536)); await sleep(60); } return res.end(); }
+  if (process.env.SLOW && p.startsWith('legacy/') && p.endsWith('.js')) await sleep(Number(process.env.SLOW));
+  res.end(body);
 });
 const APP = `http://127.0.0.1:${app.port}/index.html`;
 // the login page's part: a parent of another origin (localhost) that frames the app and answers it as verify.html does
@@ -87,10 +94,12 @@ try {
   p2.on('pageerror', (e) => errors.push(String(e.message || e).slice(0, 200)));
   await p2.goto(PARENT_URL, { waitUntil: 'load' });
   await p2.evaluate(() => window.startApp());
-  const appFrame = async () => { for (let i = 0; i < 200; i++) { const f = p2.frames().find((x) => x.url() === APP); if (f) return f; await p2.waitForTimeout(100); } return null; };
+  // kanban #4507: the app may add its referral query (utm_source) to its address - the frame is found by its path
+  const appFrame = async () => { for (let i = 0; i < 200; i++) { const f = p2.frames().find((x) => x.url().split("?")[0] === APP); if (f) return f; await p2.waitForTimeout(100); } return null; };
   let f = await appFrame();
   const ranIn = async (fr, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await fr.evaluate(() => typeof window.ARENACLIENT === 'object' && !!window.ARENA_FRAME && document.readyState === 'complete')) return Date.now() - t0; } catch { /* navigating */ } await p2.waitForTimeout(200); } return -1; };
   const ran = f ? await ranIn(f, 60000) : -1;
+  if (f) console.log('DOC', JSON.stringify(await f.evaluate(() => ({ len: document.documentElement.outerHTML.length, scripts: document.scripts.length, last: (document.scripts[document.scripts.length - 1] || {}).outerHTML?.slice(0, 120), stage: (document.getElementById('stage') || {}).textContent }))));
   const s2 = f ? await f.evaluate(() => {
     let own = 'none'; try { indexedDB.open('x'); own = 'open'; } catch (e) { own = 'refused: ' + e.name; }
     let seed = null; try { seed = Array.from(window.ARENACLIENT.tabSeed({ storage: sessionStorage, random: () => { throw new Error('minted'); } }), (b) => b.toString(16).padStart(2, '0')).join(''); } catch (e) { seed = 'error: ' + e.message; }
