@@ -186,7 +186,7 @@ import { leaveStatus, takesRound } from './owner-leave.js';
 import { packageOf, verifyPackage, installPackage, registrationFromPackage } from './plugin-package.js';
 import { withAssetsFrom } from './plugin-assets.js';   // kanban #3975
 import { PACKAGE_FORMAT_V2 } from './plugin-check.js';   // kanban #3975
-import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck } from './hosted-client.js';   // kanban #3975, #3977
+import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck, clientOf } from './hosted-client.js';   // kanban #3975, #3977
 import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { createHostingBook } from './hosting-book.js';   // kanban #3982
 import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
@@ -7951,7 +7951,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   let testAsks = [];
   const testAsksBy = new Map();
   let lastHostingTest = null, selfTestAtMs = 0;
-  const hostedClientGames = () => [...hosted.entries()].filter(([, g]) => g && g.manifest && Array.isArray(g.manifest.clients) && g.manifest.clients.length)
+  // kanban #4508: only a game whose client this node holds (clientOf, as /hosting/ready answers) - an old version's manifest names clients nobody
+  // serves (the in-page legacy ones), and the tester took the first game both named: every test failed at step 2
+  const hostedClientGames = () => [...hosted.entries()].filter(([, g]) => g && g.manifest && Array.isArray(g.manifest.clients) && g.manifest.clients.length && clientOf(g).ok)
     .map(([id, g]) => ({ id: String(id).toLowerCase(), clients: g.manifest.clients.map(toHex) }));
   const testForPeer = async ({ node, address, games }) => {
     const n = String(node || '').toLowerCase();
