@@ -48,7 +48,7 @@ test('build-release.sh archives the apps\' pins, not the apps, and arena-sdk wit
   for (const f of ['apps.lock.json', 'apps.files.json']) assert.match(archive, new RegExp(` ${f.replace('.', '\\.')} `), `the archive carries ${f}`);
   for (const p of ['arena-sdk', 'node_modules/arena-sdk']) assert.match(archive, new RegExp(` packages/${p} `), `the archive carries packages/${p}`);
   // arena-sdk/manifest-sign points at the developer's signing module: it travels too (it imports only the protocol)
-  assert.match(archive, / packages\/arena-donor\/src\/manifest-sign\.js /, 'the archive carries manifest-sign');
+  for (const p of ['arena-donor/package.json', 'arena-donor/src', 'arena-donor/bin']) assert.match(archive, new RegExp(` packages/${p} `), `the archive carries packages/${p} (kanban #3896)`);
   const loop = lines.find((l) => /^for p in arena-node /.test(l));
   assert.ok(loop.split(/[\s;]+/).includes('arena-sdk'), 'arena-sdk\'s tests and node_modules link are dropped');
   // the seat's arena-client/src imports @noble (sync-crypto.js, #3994): linked to arena-node's dependencies, a copy on Windows (kanban #3919)
@@ -67,8 +67,8 @@ test('no module of the installer or the seat imports an app', () => {
 // EVERY MODULE THE RELEASE STARTS FINDS WHAT IT IMPORTS (the owner's 2026.1.8 playtest 2026-10-25: the seat's drawn attestor imports
 // ../../arena-attestor/src/attestor.js, the archive did not carry it, and the node stopped at ERR_MODULE_NOT_FOUND on every start while
 // the installer showed "Installing and starting your node"): from the installer's programs and the seat's main, every relative import
-// (static or import()) resolves to a file the archive carries. Not followed: the apps (fetched), and the dev clients' donor, which
-// main.js loads only on a node the owner gave ARENA_DEV_WASM_PKG (a developer's node, run from a checkout)
+// (static or import()) resolves to a file the archive carries. Not followed: the apps (fetched). Followed since kanban #3896: the dev
+// clients' donor (main.js imports donor.js and runs bin/arena-donor.mjs on a node given ARENA_DEV_WASM_PKG, as every seat is; rc2 lacked it)
 test('every module the node and the installer load is in the archive', () => {
   const sh = readFileSync(join(repo, 'tools/release/build-release.sh'), 'utf8');
   const lines = sh.split('\n'); const start = lines.findIndex((l) => l.startsWith('git -C "$ROOT" archive "$REF"'));
@@ -76,9 +76,9 @@ test('every module the node and the installer load is in the archive', () => {
   for (let i = start; i < lines.length; i++) { archive += ` ${lines[i].replace(/\\$/, '')} `; if (!lines[i].endsWith('\\')) break; }
   const roots = archive.split(/\s+/).filter((w) => w.startsWith('packages/'));
   const carried = new Set(execFileSync('git', ['ls-files', ...roots], { cwd: repo, encoding: 'utf8' }).split('\n').filter((f) => f && !/^packages\/[^/]+\/test\//.test(f)));
-  const skip = /^packages\/(nextblock|rock-paper-scissors|btc-updown|hello-world|arena-donor\/src\/donor\.js$)/;
+  const skip = /^packages\/(nextblock|rock-paper-scissors|btc-updown|hello-world)\//;
   const entries = execFileSync('git', ['ls-files', 'packages/arena-installer/bin', 'packages/arena-installer/src'], { cwd: repo, encoding: 'utf8' }).split('\n').filter((f) => /\.m?js$/.test(f));
-  const todo = [...entries, 'packages/arena-node/src/main.js']; const seen = new Set(); const missing = [];
+  const todo = [...entries, 'packages/arena-node/src/main.js', 'packages/arena-donor/bin/arena-donor.mjs']; const seen = new Set(); const missing = [];
   while (todo.length) {
     const f = todo.pop(); if (seen.has(f)) continue; seen.add(f);
     if (!carried.has(f)) { missing.push(f); continue; }
@@ -90,5 +90,6 @@ test('every module the node and the installer load is in the archive', () => {
     }
   }
   assert.ok(seen.has('packages/arena-node/src/drawn-attestor.js'), 'the walk reaches the seat');
+  assert.ok(seen.has('packages/arena-donor/src/donor.js'), 'the walk reaches the dev clients\' donor (kanban #3896)');
   assert.deepEqual(missing, [], 'modules the release does not carry');
 });
