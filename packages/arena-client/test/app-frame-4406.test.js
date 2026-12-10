@@ -13,9 +13,10 @@ const P = 'arena-frame/1';
 const SEED = 'ab'.repeat(32);
 const REST = '<script>window.APP_RAN = 1</script></head><body>the app</body></html>';
 
-function browser({ framed = true, top = false } = {}) {
+function browser({ framed = true, top = false, loading = false } = {}) {
   const timers = [];
-  const doc = { written: [], opened: 0, closed: 0, lang: 'en', plaintext: REST,
+  const doc = { written: [], opened: 0, closed: 0, lang: 'en', plaintext: REST, readyState: loading ? 'loading' : 'complete', on: {},
+    addEventListener(n, f) { (this.on[n] = this.on[n] || []).push(f); },
     write(s) { this.written.push(s); }, open() { this.opened++; this.written.push('<<open>>'); }, close() { this.closed++; },
     querySelector(q) { return q === 'plaintext' ? { textContent: this.plaintext } : null; },
     head: { innerHTML: '<meta http-equiv="Content-Security-Policy" content="x"><script id="arena-frame">…</script>' },
@@ -193,4 +194,22 @@ test('#4506 boot.returned and boot.via name the round the player came back from;
   // the app reads it where it reads ?returned, and its result card names the hosters the frame was told of
   assert.match(PAGE, /const rid = C\.handoffReturned\(location\.search\) \|\| \(window\.ARENA_FRAME && window\.ARENA_FRAME\.returned\) \|\| null;/);
   assert.match(PAGE, /C\.handoffReturnedVia\(returnedSearch\(\), /);
+});
+
+// kanban #4507 (#4504 live smoke): over a real network the boot came before the first parse reached the end of index.html - the rewrite took
+// the ~180 kB parsed so far into <plaintext> and the app frame stayed blank. The rewrite waits for the end of the first parse.
+test('#4507 a boot answered while the document is still loading rewrites it only after the first parse ended, with the whole rest', () => {
+  const b = browser({ loading: true });
+  b.doc.plaintext = REST.slice(0, 20);   // what the parser has reached so far
+  b.run();
+  b.from({ t: 'boot', config: {}, wallet: { seed: SEED } });
+  b.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: null });
+  assert.equal(b.doc.opened, 0, 'the document was rewritten before its first parse ended (a truncated app)');
+  for (let i = 0; i < 45; i++) b.tick();   // a slow end of the parse: the frame does not give up on a boot it has
+  assert.equal(b.doc.opened, 0, 'the frame showed the notice while it waited for the end of the parse');
+  b.doc.plaintext = REST; b.doc.readyState = 'interactive';
+  for (const f of b.doc.on.DOMContentLoaded || []) f();
+  assert.equal(b.doc.opened, 1);
+  assert.ok(b.doc.written.at(-1).endsWith(REST), 'the rewrite did not take the whole rest of the page');
+  assert.equal(b.w.ARENA_FRAME.proto, P);
 });

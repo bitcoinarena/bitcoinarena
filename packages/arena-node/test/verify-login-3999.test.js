@@ -60,10 +60,10 @@ test('#3999 no secret field off the top document or on a path-style gateway (§2
 
 // three nodes over HTTP on this machine (a local page may read http://127.0.0.1)
 const FILES = { 'verify.html': '<!doctype html><title>v</title>', 'index.html': '<!doctype html><title>a</title>', 'assets/a.js': 'a()', 'legacy/core.js': 'old()' };
-async function network(P, { tamper = {}, operators = ['A', 'B', 'C', 'D'] } = {}) {
+async function network(P, { tamper = {}, operators = ['A', 'B', 'C', 'D'], extraSums = '' } = {}) {
   const list = pageHashesText({ csp: "default-src 'none'", cspLegacy: "default-src 'none'", files: FILES });
   const bundle = sha(list);
-  const sums = Buffer.from(`${bundle}  PAGE-SHA256SUMS\n`);
+  const sums = Buffer.from(`${bundle}  PAGE-SHA256SUMS\n${extraSums}`);
   const secrets = operators.map((_, i) => Uint8Array.from(Buffer.alloc(32, 61 + i)));
   const keys = secrets.map((s) => hex(schnorr.getPublicKey(s)));
   const servers = [], asked = [];
@@ -190,4 +190,46 @@ test('#4405 censusFromChain: a listed round read by id (its bytes hash to it), i
     const other = await V.censusFromChain([base], { check: async () => { called = true; return { ok: true }; }, entriesOf: () => [{ pubkey: Buffer.alloc(32, 7) }] });
     assert.equal(other.ok, false); assert.equal(called, false);
   } finally { await new Promise((r) => srv.close(r)); }
+});
+
+// OWNER DECISION 2026-12-10 (kanban #4507 follow-up, test mode): a testnet test build - a git build on our seats, not a release - is accepted ONLY
+// when the chain-checked census is testnet4's, its sums carry the TESTNET-DEV-BUILD line and ONE named key (key 2) signed them; the page says
+// so. Anywhere else (no checked census, another network, no marker) the 2-of-3 rule stands unchanged.
+test('#4507 testnet test build: one key\'s signature over sums marked TESTNET-DEV-BUILD, only on a testnet4 census, named as not a release', async () => {
+  const { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } = await import('../../arena-protocol/src/genesis-ids.js');
+  const T4 = hex(NETWORK_ID_TESTNET4);
+  assert.deepEqual([...V.TESTNET_DEV.keys], [V.BUILT_IN.genesis.keys[1]], 'the test build key is not key 2 of the release set');
+  assert.equal(V.TESTNET_DEV.network, T4);
+  assert.equal(V.BUILT_IN.genesis.threshold, 2, 'the release rule changed');
+  const D = publisher('dev'), mark = `${V.TESTNET_DEV.mark}  TESTNET-DEV-BUILD\n`;
+  const devKeys = [D.p.genesis.keys[0]];
+  const one = (b) => D.sigs(b, 1);
+  const n = await network({ sigs: one }, { extraSums: mark });
+  const plain = await network({ sigs: one });
+  const store = new Map();
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
+  try {
+    const ok = await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true, network: T4, devKeys });
+    assert.equal(ok.ok, true, ok.why);
+    assert.equal(ok.release.testBuild, true);
+    assert.match(ok.release.publisherName, /testnet test build, not a release/);
+    assert.equal(ok.verified, 3);
+    for (const [why, o, node] of [['no checked census', { network: null }, n], ['regtest', { network: hex(NETWORK_ID_REGTEST) }, n], ['no TESTNET-DEV-BUILD line', { network: T4 }, plain]]) {
+      const r = await V.checkPick({ endpoint: node.servers[0].base }, { localOk: true, devKeys, ...o });
+      assert.equal(r.ok, false, why); assert.match(r.why, /no publisher in your list/, why);
+    }
+    // a key other than the named one: not taken
+    const E = publisher('other');
+    const r = await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true, network: T4, devKeys: [E.p.genesis.keys[0]] });
+    assert.equal(r.ok, false);
+  } finally { Reflect.deleteProperty(globalThis, 'localStorage'); await n.close(); await plain.close(); }
+});
+
+test('#4507 the node list hands on the checked census\'s network', async () => {
+  const P = publisher();
+  const n = await network(P);
+  try {
+    const r = await V.buildNodeList({ extra: [n.servers[0].base], localOk: true, censusCheck: async () => ({ ok: true, height: 900, keys: new Set(n.keys), round: 'ab'.repeat(32), network: 'cd'.repeat(32) }) });
+    assert.equal(r.chain.network, 'cd'.repeat(32));
+  } finally { await n.close(); }
 });
