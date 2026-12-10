@@ -72,8 +72,12 @@
         window.dispatchEvent(new CustomEvent('arena-open-round-refused', { detail: { why: String(m.why || '') } }));
       });
     };
+    // kanban #4507: the rewrite takes the held rest from <plaintext> - only after the first parse reached the end of the file (over a real
+    // network the boot can come first, and the rest so far is a truncated app)
+    var waiting = false;
+    var go = function () { if (d.readyState === 'loading') { waiting = true; d.addEventListener('DOMContentLoaded', start, { once: true }); } else start(); };
     var answered = new Set();
-    var got = function (k, v) { if (answered.has(k)) return; answered.add(k); if (typeof v === 'string') L._m.set(k, v); if (--left === 0) start(); };
+    var got = function (k, v) { if (answered.has(k)) return; answered.add(k); if (typeof v === 'string') L._m.set(k, v); if (--left === 0) go(); };
     var onMessage = function (e) {
       var m = e.data;
       if (e.source !== window.parent || !m || typeof m !== 'object' || m.proto !== P) return;
@@ -92,7 +96,7 @@
         if (ix && ix.slots && typeof ix.slots === 'object') { slots = ix.slots; next = Math.max(1, Number(ix.next) || 1); }
         held = Object.keys(slots).filter(function (k) { return !NEVER.test(k); });
         left = held.length;
-        if (!left) { start(); return; }
+        if (!left) { go(); return; }
         held.forEach(function (k) { tell({ t: 'store-get', key: slots[k], id: 'arena-frame:' + k }); });
       } else if (m.t === 'store-value' && asked && typeof m.id === 'string' && m.id.indexOf('arena-frame:') === 0 && left > 0) {
         var k = m.id.slice(12);
@@ -102,7 +106,7 @@
     window.addEventListener('message', onMessage);
     // the page answers only once its player is signed in; a frame nobody boots (another site's) says what this page is, as a tab of its own does
     (function ask() {
-      if (window.ARENA_FRAME) return;
+      if (window.ARENA_FRAME || waiting) return;
       if (tries++ >= 40) { d.open(); d.write('<!DOCTYPE html><html><head>' + NOTICE + '</body></html>'); d.close(); return; }
       if (!booted) tell({ t: 'ready' });
       setTimeout(ask, 500);
