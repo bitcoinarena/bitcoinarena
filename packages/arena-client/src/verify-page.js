@@ -33,6 +33,7 @@ import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } fr
 import { clientCommittee, checkedCensusFor } from './committee.js';
 import { pageCurve } from './page-curve.js';
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
+import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 
 // ---- constants ----
 export const PUBLISHERS_FORMAT = 'arena-release-publishers/1';
@@ -55,6 +56,13 @@ export const BUILT_IN = { name: 'Bitcoin Arena', genesis: { threshold: 2, keys: 
   'ce8d1ee7c371883e7c2e843f243ee6c648d3952a14f9e1eabf71e8cc5a90c892',
   '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',
   '5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95'] }, sources: ['https://testnet.bitcoinarena.io/release/latest.json'] };
+// A TESTNET TEST BUILD (owner decision 2026-12-10, kanban #4507): a git build on testnet seats, not a release. Taken only when the census the
+// page checked against the chain is testnet4's, the node's sums carry the line "<mark>  TESTNET-DEV-BUILD" (a release's never do) and key 2
+// of the release set signed them alone; the page names it "testnet test build, not a release". Never on another network: there the 2-of-3
+// rule above is the only one.
+export const TESTNET_DEV = Object.freeze({ keys: Object.freeze([BUILT_IN.genesis.keys[1]]), network: Array.from(NETWORK_ID_TESTNET4, (x) => x.toString(16).padStart(2, '0')).join(''),
+  mark: '18cfd38c879ae352ceec8144e5c9afc26ce04427e223614b7922a42274314887',   // SHA-256 of 'arena-testnet-dev-build/1'
+  line: 'TESTNET-DEV-BUILD', label: 'testnet test build, not a release' });
 
 // ---- bytes ----
 const enc = new TextEncoder();
@@ -340,7 +348,7 @@ export async function censusFromChain(nodes, { fetcher = fetch, check = clientCo
       if (!c || hex(roundIdOf(c)) !== r.id) continue;   // a contract that does not hash to its id is nobody's
       let got; try { got = await check(r.id, c, nodes, { curve: pageCurve, fetcher, least }); } catch (e) { got = { ok: false, why: e.message }; }
       const entries = got && got.ok ? entriesOf(c) : null;
-      if (entries && entries.length) return { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), round: r.id };
+      if (entries && entries.length) return { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), round: r.id, network: hex(c.networkId) };
       if (tried.length >= 4) return { ok: false, why: (got && got.why) || 'no census checked' };
     }
   }
@@ -368,25 +376,30 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
   store.set(NODES_KEY, JSON.stringify(nodes.slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId }))));
   const order = shuffled(nodes);
   return { listed: order.filter((n) => n.page.state !== STATE.MISMATCH), apart: order.filter((n) => n.page.state === STATE.MISMATCH), asked: g.asked,
-    chain: chain && chain.ok ? { ok: true, height: chain.height, round: chain.round } : { ok: false, why: (chain && chain.why) || null } };
+    chain: chain && chain.ok ? { ok: true, height: chain.height, round: chain.round, ...(chain.network ? { network: chain.network } : {}) } : { ok: false, why: (chain && chain.why) || null } };
 }
 /**
  * The check of a picked node (§24C.3 (B) 2-3): -> { ok, base, bundle, release, verified, list } or { ok: false, why, path?, expected?, got? }.
  * Files under legacy/ are the in-page clients of the frozen game ids, run by the app, not by this page: listed, not fetched here.
  */
-export async function checkPick(node, { localOk = false, onStep = () => {} } = {}) {
+export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys } = {}) {
   let base; try { base = nodeBase(node.endpoint, { localOk }); } catch (e) { return { ok: false, why: e.message }; }
   onStep('reading the node\'s signed release');
   const [sums, sigs, hashes] = await Promise.all([get(`${base}/release/sums`), get(`${base}/release/sums.sigs`), get(`${base}/release/page-hashes`)]);
   if (!sums || !sigs || !hashes) return { ok: false, why: 'the node serves no signed release' };
   const { list } = await publishers();
-  const p = await signedBy(sums, dec.decode(sigs), list);
+  let p = await signedBy(sums, dec.decode(sigs), list), testBuild = false;
+  // kanban #4507: a testnet test build (TESTNET_DEV) - only on a checked testnet4 census, only sums marked as one, only the named key
+  if (!p && network === TESTNET_DEV.network && sumsLine(sums, TESTNET_DEV.line) === TESTNET_DEV.mark) {
+    const dev = await signedBy(sums, dec.decode(sigs), [{ id: 'testnet-test-build', name: `Bitcoin Arena ${TESTNET_DEV.label}`, keys: [...devKeys], threshold: 1 }]);
+    if (dev) { p = dev; testBuild = true; }
+  }
   if (!p) return { ok: false, why: 'no publisher in your list signed the release this node runs' };
   const bundle = await sha256(hashes);
   if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return { ok: false, why: 'the node\'s page hashes are not a line of the signed sums', path: 'PAGE-SHA256SUMS', expected: sumsLine(sums, 'PAGE-SHA256SUMS'), got: bundle };
   let files; try { files = parseList(hashes); } catch (e) { return { ok: false, why: e.message }; }
   let version = node.release && node.release.version;
-  const ptr = await get(`${base}/release/pointer?publisher=${p.id}`);
+  const ptr = testBuild ? null : await get(`${base}/release/pointer?publisher=${p.id}`);
   if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
   let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
   let verified = 0;
@@ -406,7 +419,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {} } = {
     done.add(`${want.sha256}:${want.size}`); verified++;
   }
   store.set(VERIFIED_KEY, JSON.stringify([...done].slice(-4096)));
-  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name }, verified, files };
+  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, verified, files };
 }
 
 // the wallet's data, kept at this page's origin, encrypted under a key from the seed, one namespace per wallet (§24C.3 (B) 7)
@@ -492,6 +505,7 @@ function startLogin() {
   const refusal = secretRefusal(location, { top: window.top === window });
   const say = (id, t) => { $(id).textContent = t; };
   const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step' : 'hidden'; };
+  let listNetwork = null;
   let picked = null, checked = null, seed = null, frame = null, fstore = null, held = null, waiting = null;
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
@@ -518,6 +532,7 @@ function startLogin() {
     say('nodes-state', 'Finding nodes…');
     const extra = new URLSearchParams(location.search).getAll('node');
     const r = await buildNodeList({ extra, localOk });
+    listNetwork = r.chain.ok && r.chain.network ? r.chain.network : null;   // kanban #4507: a testnet test build only on a checked testnet4 census
     const row = (n) => {
       const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
       b.onclick = () => pick(n);
@@ -537,7 +552,7 @@ function startLogin() {
     picked = n; checked = null;
     show('signin-step');
     say('signin-state', ''); $('signin-form').className = 'hidden'; $('bar').className = 'hidden';
-    const c = await checkPick(n, { localOk, onStep: (s) => say('check-step', s) });
+    const c = await checkPick(n, { localOk, network: listNetwork, onStep: (s) => say('check-step', s) });
     say('check-step', '');
     if (!c.ok) {
       say('signin-state', `Stopped: ${c.why}${c.path ? ` - ${c.path}: expected ${String(c.expected).slice(0, 16)}…, got ${String(c.got || 'nothing').slice(0, 16)}…` : ''}. No name or PIN is taken. Choose another node.`);
@@ -552,7 +567,7 @@ function startLogin() {
     checked = c;
     // 4. the bar, outside the app, for as long as it runs
     say('bar-node', n.endpoint); say('bar-operator', n.operatorId || '(none named)'); say('bar-release', `${c.release.version || '?'} of ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)})`);
-    say('bar-files', `${c.verified} files verified`); say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
+    say('bar-files', `${c.verified} files verified${c.release.testBuild ? ` - ${TESTNET_DEV.label.toUpperCase()}` : ''}`); say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
     $('bar').className = 'bar';
     if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return; }
     $('signin-state').className = '';

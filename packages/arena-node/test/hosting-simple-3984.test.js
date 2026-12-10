@@ -100,3 +100,26 @@ test('#3984 a new operator: "test tomorrow", Test now from three census nodes pa
     console.log(`after its first day: ${after.status.line}`);
   } finally { await node.close(); for (const p of peers) await p.close(); }
 });
+
+// kanban #4508 (live seats on rc5, 2026-12-10): every node also hosts older versions whose signed manifests name clients it does not hold (the
+// in-page legacy clients, no clientUrls). The tester took the first game of its list the testee named - such an old one - and every test failed at
+// step 2 ("holds no client of that game"). Only a game whose client a node holds is named or picked.
+test('#4508 Test now passes when both sides also host a game whose manifest names a client nobody holds', async () => {
+  const reg = hostedGame();
+  const [, core] = [...ROCK_PAPER_SCISSORS.cores][0];
+  const legacy = testHeadToHeadGame({ name: 'hosting-4508-legacy', core, clients: [fromHex(sha(Buffer.from('a client nobody holds')))] });
+  const plugins = [legacy, reg];   // the old version first, as ARENA_APPS lists them
+  const holderOf = () => ({ book: null, dayMs: 86400000, verdict() { return { ok: false, notYet: true }; } });
+  const peers = [];
+  for (let i = 0; i < 3; i++) peers.push(await serve(openStore(), { plugins, port: 0, chain: 'bitcoin-regtest', hosting: { holder: holderOf(), dayMs: 86400000, networkIdHex: toHex(NETWORK_ID_REGTEST), anchorCensus: async () => ({ ok: false, why: 'not in this test' }) } }));
+  const census = new Set(peers.map((p) => toHex(p.round.pubkey)));
+  const port = 20000 + Math.floor(Math.random() * 10000);
+  const node = await serve(openStore(), { plugins, port, chain: 'bitcoin-regtest', publicEndpoint: `http://127.0.0.1:${port}`, peers: peers.map((p) => `http://127.0.0.1:${p.port}`),
+    hosting: { holder: holderOf(), dayMs: 86400000, networkIdHex: toHex(NETWORK_ID_REGTEST), isCensusKey: (k) => census.has(k), anchorCensus: async () => ({ ok: false, why: 'no anchor' }) } });
+  try {
+    const said = await hostingSelfCheck({ port });
+    assert.equal(said.ok, true, said.why);
+    assert.equal(said.results.length, 3);
+    assert.ok(said.results.every((r) => r.passed), JSON.stringify(said.results));
+  } finally { await node.close(); for (const p of peers) await p.close(); }
+});
