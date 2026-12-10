@@ -38,7 +38,6 @@ test('a seat started from the unpacked Linux package answers /identity (kanban #
     ]);
     const res = await fetch(`http://127.0.0.1:${port}/identity`);
     assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.match(JSON.stringify(body), /[0-9a-f]{64}/, 'the identity names the node key');
+    assert.equal((await res.arrayBuffer()).byteLength, 32, 'the identity is the node key, 32 bytes');
   } finally { child.kill('SIGTERM'); await exited; }
 });
