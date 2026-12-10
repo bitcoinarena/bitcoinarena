@@ -94,7 +94,8 @@ try {
   p2.on('pageerror', (e) => errors.push(String(e.message || e).slice(0, 200)));
   await p2.goto(PARENT_URL, { waitUntil: 'load' });
   await p2.evaluate(() => window.startApp());
-  const appFrame = async () => { for (let i = 0; i < 200; i++) { const f = p2.frames().find((x) => x.url() === APP); if (f) return f; await p2.waitForTimeout(100); } return null; };
+  // kanban #4507: the app may add its referral query (utm_source) to its address - the frame is found by its path
+  const appFrame = async () => { for (let i = 0; i < 200; i++) { const f = p2.frames().find((x) => x.url().split("?")[0] === APP); if (f) return f; await p2.waitForTimeout(100); } return null; };
   let f = await appFrame();
   const ranIn = async (fr, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await fr.evaluate(() => typeof window.ARENACLIENT === 'object' && !!window.ARENA_FRAME && document.readyState === 'complete')) return Date.now() - t0; } catch { /* navigating */ } await p2.waitForTimeout(200); } return -1; };
   const ran = f ? await ranIn(f, 60000) : -1;
