@@ -57,10 +57,12 @@ fetch() { # url sha file [fallback url]
 # as arena-sdk/<name> through the tracked link packages/node_modules/arena-sdk (arena-installer/test/release-bundles checks this line)
 # (Orange Pill Run, kanban #3989/#4008: the one app that lives in this repository - its app.json, signed registration, core (src/sim) and hosted
 # client package; it is no app of apps.lock.json)
+# (arena-donor's package, src and bin: main.js imports its donor.js and runs bin/arena-donor.mjs on every node given ARENA_DEV_WASM_PKG -
+# the seats are; 2026.2.0-rc.2 carried only manifest-sign.js and each seat needed arena-donor copied from git, kanban #3896)
 # (arena-attestor's src: the seat's drawn attestor imports it, kanban #630 - 2026.1.8 shipped without it and its node never started;
 # release-bundles checks that every relative import of an archived module lands inside the archive)
 git -C "$ROOT" archive "$REF" LICENSE apps.lock.json apps.files.json packages/arena-installer packages/arena-node packages/arena-protocol packages/arena-client/src packages/arena-web/dist \
-  packages/arena-sdk packages/node_modules/arena-sdk packages/arena-donor/src/manifest-sign.js packages/arena-attestor/package.json packages/arena-attestor/src \
+  packages/arena-sdk packages/node_modules/arena-sdk packages/arena-donor/package.json packages/arena-donor/src packages/arena-donor/bin packages/arena-attestor/package.json packages/arena-attestor/src \
   packages/orange-pill-run/app.json packages/orange-pill-run/package.json packages/orange-pill-run/plugin packages/orange-pill-run/src/sim packages/orange-pill-run/hosted packages/orange-pill-run/hosted-v2 \
   | tar -x -C "$STAGE"
 # THE FRONTEND BUNDLE (kanban #3996, spec §24C.2): tools/release/page-bundle.mjs <out> --version <version> --ref <commit> wrote <out>/app
