@@ -10,9 +10,8 @@ const moved = (url) => { if (!OLD_DOMAIN.test(url.hostname)) return null; const 
 // seats' public addresses as ?node= hints - hints only, trusted for nothing: the page checks the census against the chain itself.
 const HINTS = [1, 2, 3, 4, 5, 6, 7].map((n) => `node=${encodeURIComponent(`https://seat${n}.testnet.bitcoinarena.io`)}`).join('&');
 
-// kanban #4530/#4532 (owner 2026-12-11): the root is the login page of the 2.0 branch head (verify-next.html: it picks a node by itself on a
-// testnet host, creates a testnet wallet on the sync servers there are, shows the 24 words and asks three back), until the seats run that
-// head and verify.html is it. /verify.html stays the signed bytes of the release the seats run: the page's own-directory check reads that path.
+// kanban #4530/#4532/#4534: the root is the login page (verify.html) of the release the seats run - since the seats run 1c9e489e0 it is the
+// page that picks a node by itself on a testnet host; /verify.html is the same signed bytes
 const pretty = (p) => p.endsWith('/index.html') ? p.slice(0, -'index.html'.length) : p.endsWith('.html') ? p.slice(0, -'.html'.length) : null;
 export default {
   async fetch(request, env) {
@@ -22,7 +21,7 @@ export default {
     if (url.pathname === '/' && !url.search && (request.method === 'GET' || request.method === 'HEAD')) return Response.redirect(`${url.origin}/?${HINTS}`, 302);
     if (url.pathname === '/classic') return Response.redirect(new URL('/classic/' + url.search, url).toString(), 308);
     if (url.pathname.startsWith('/classic/')) url.pathname = '/v19/' + url.pathname.slice('/classic/'.length);
-    const p = url.pathname === '/' ? '/verify-next' : pretty(url.pathname);
+    const p = url.pathname === '/' ? '/verify' : pretty(url.pathname);
     if (p !== null && (request.method === 'GET' || request.method === 'HEAD')) {
       const r = await fetch(new Request(origin + p + url.search, request), { redirect: 'manual' });
       if (r.status === 200 || r.status === 304) return r;
