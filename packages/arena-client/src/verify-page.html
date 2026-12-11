@@ -90,6 +90,12 @@ li.node .sw{font-size:13px;margin:0 0 4px}
 li.node .sw.good{color:var(--ok)}
 li.node .sw.bad{color:var(--bad)}
 li.node.suggested{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.choice{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;text-align:left;padding:18px;margin:10px 0;border-radius:14px;font-weight:400}
+.choice b{font-size:13px;color:var(--mute);font-weight:600}
+.choice span{font-size:18px;font-weight:700;color:var(--fg)}
+#choose-create{border-color:var(--accent)}
+#choose-create span{color:var(--accent)}
+button.link{background:none;border:0;padding:4px 0;color:var(--accent);font-weight:500;text-decoration:underline;font-size:13px}
 .steps{display:flex;gap:6px;font-size:12px;color:var(--mute);margin:6px 0 2px;flex-wrap:wrap}
 .steps span{border:1px solid var(--line);border-radius:999px;padding:2px 10px}
 .steps span.on{border-color:var(--accent);color:var(--accent)}
@@ -153,17 +159,23 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
     <p id="signin-state" aria-live="polite"></p>
     <ol id="create-steps" class="hidden"></ol>
     <div id="signin-form" class="hidden">
-      <div id="signin-main">
+      <div id="signin-choice">
+        <button id="choose-create" type="button" class="choice"><b>New here?</b><span>Create your new wallet</span></button>
+        <button id="choose-signin" type="button" class="choice"><b>Existing users</b><span>Sign in</span></button>
+      </div>
+      <div id="signin-main" class="hidden">
+        <h2 id="signin-title">Sign in</h2>
         <label for="name">Sign-in name (private - never your display name)</label>
         <input id="name" autocomplete="username" spellcheck="false">
         <label for="pin">PIN (6+ digits) or password (6+ characters)</label>
         <input id="pin" type="password" autocomplete="current-password">
-        <div class="row"><button id="signin" type="button">Sign in</button> <button id="create" type="button">Create a new wallet</button></div>
-        <details><summary>Restore with 24 words</summary>
+        <div class="row"><button id="signin" type="button">Sign in</button> <button id="create" type="button" class="primary">Create my wallet</button></div>
+        <details id="restore"><summary>Restore with 24 words</summary>
           <label for="words-in">Your 24 words</label>
           <textarea id="words-in" rows="3" autocomplete="off" spellcheck="false"></textarea>
           <p><button id="words-go" type="button">Open with my words</button></p>
         </details>
+        <p><button id="signin-back" type="button" class="link">&larr; Back</button></p>
       </div>
       <div id="words-box" class="hidden">
         <p id="words-note" class="hidden"></p>
