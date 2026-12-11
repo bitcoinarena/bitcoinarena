@@ -509,10 +509,14 @@ function startLogin() {
   const say = (id, t) => { $(id).textContent = t; };
   const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step' : 'hidden'; };
   let listNetwork = null;
+  const verifiedAt = new Map();   // kanban #4532: node hex -> the https address its key was verified at, from the node list
+  const onTestnet = () => listNetwork === TESTNET_DEV.network;
+  const hostName = (e) => { try { return new URL(e).hostname; } catch { return String(e); } };
   let picked = null, checked = null, seed = null, frame = null, fstore = null, held = null, waiting = null;
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
   const confirmRound = confirmOfSearch(location.search), askers = new Set();
+  let auto = /(^|[.-])testnet[.-]/.test(location.hostname) && !confirmRound;   // kanban #4530
   const back = confirmRound ? null : returnedOfSearch(location.search);   // kanban #4506 (4): the way back, handed to the frame in the boot
   if (confirmRound && !window.opener) say('returned', 'The game page that asked for this confirmation is closed. Nothing is signed here: go back to the game and ask again.');
   else if (confirmRound) say('returned', 'Enter your PIN to confirm this stake.');
@@ -536,6 +540,7 @@ function startLogin() {
     const extra = new URLSearchParams(location.search).getAll('node');
     const r = await buildNodeList({ extra, localOk });
     listNetwork = r.chain.ok && r.chain.network ? r.chain.network : null;   // kanban #4507: a testnet test build only on a checked testnet4 census
+    for (const n of [...r.listed, ...r.apart]) if (n.node && n.endpoint && !verifiedAt.has(n.node)) verifiedAt.set(n.node, n.endpoint);
     const row = (n) => {
       const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
       b.onclick = () => pick(n);
@@ -548,6 +553,7 @@ function startLogin() {
     $('nodes-apart').replaceChildren(...r.apart.map(row));
     $('apart-head').className = r.apart.length ? '' : 'hidden';
     say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended. ${r.chain.ok ? `The census was checked against the chain at height ${r.chain.height}.` : NOT_CHAIN_CHECKED}` : 'No node answered. Enter a node\'s address.');
+    if (auto && onTestnet() && r.chain.ok) { say('auto-state', 'Census checked against the chain - picking a node for you…'); autoPick(r.listed); }
   };
   $('address-go').onclick = async () => { const a = $('address').value.trim(); if (!a) return; const f = await nodeFacts({ endpoint: a }, { localOk }); if (!f) { say('nodes-state', 'That address did not answer as a node.'); return; } pick({ ...f, page: { state: STATE.NOT_CHECKED, checkers: 0 } }); };
   // 3. the pick, checked
@@ -565,22 +571,47 @@ function startLogin() {
         const took = await postProof(c.proof, seats);
         say('check-step', `The node's signed wrong answer was handed to ${took} other node(s) as a proof.`);
       }
-      return;
+      return false;
     }
     checked = c;
+    $('st-1').className = 'on'; $('st-2').className = 'on';
     // 4. the bar, outside the app, for as long as it runs
     say('bar-node', n.endpoint); say('bar-operator', n.operatorId || '(none named)'); say('bar-release', `${c.release.version || '?'} of ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)})`);
     say('bar-files', `${c.verified} files verified${c.release.testBuild ? ` - ${TESTNET_DEV.label.toUpperCase()}` : ''}`); say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
     $('bar').className = 'bar';
-    if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return; }
+    if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return true; }
     $('signin-state').className = '';
     $('signin-form').className = '';
+    return true;
   };
-  $('back-to-list').onclick = () => listNodes();
+  $('back-to-list').onclick = () => { auto = false; listNodes(); };
+  // THE TESTNET PAGE PICKS BY ITSELF (kanban #4530, owner 2026-12-11 "Die testnet url soll automatisch unseren signierten releases trusten, soll
+  // also automatisch auf die Node seite uebergehen"): on a testnet host, once the census is checked against the chain and is testnet4's, the
+  // listed nodes are tried in this visit's random order (those that name a release first) with the same check a click runs; the first that
+  // passes goes to its sign-in, a refusal is said and the next is tried. "Choose another node" goes back to the list and stops it. Elsewhere
+  // (mainnet) nothing changes: the player picks.
+  const autoPick = async (listed) => {
+    const order = [...listed.filter((n) => n.release && n.release.version), ...listed.filter((n) => !(n.release && n.release.version))];
+    const failed = [];
+    for (const n of order) {
+      if (!auto) return;
+      say('auto-state', `Checking node ${hostName(n.endpoint)}…${failed.length ? ` (${failed.join('; ')})` : ''}`);
+      if (await pick(n)) {
+        // the node must run the release this page's own directory holds, or its app cannot start here (runApp checks the same again)
+        const own = checked ? await checkOwnDirectory(checked.files, location.href) : { ok: true };
+        if (own.ok) { say('auto-state', ''); return; }
+        $('signin-form').className = 'hidden'; $('bar').className = 'hidden'; checked = null;
+        say('signin-state', 'Stopped: it runs another release than this page'); $('signin-state').className = 'bad';
+      }
+      failed.push(`${hostName(n.endpoint)}: ${($('signin-state').textContent || 'refused').replace(/^Stopped: /, '').slice(0, 80)}, trying next`);
+    }
+    auto = false; await listNodes();
+    say('nodes-state', `No node passed the check by itself (${failed.join('; ')}). Choose one.`);
+  };
   // 5. name + PIN, or the 24 words
   const servers = async () => {
     const others = [picked.endpoint, ...new Set((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))].slice(0, 5);
-    return W.syncServersFrom({ seats: others, localOk });
+    return W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk }), verifiedAt, { localOk });
   };
   const signed = (s, how) => { seed = s; say('signin-state', how); runApp(); };
   $('signin').onclick = async () => {
@@ -609,11 +640,43 @@ function startLogin() {
     const s = crypto.getRandomValues(new Uint8Array(32));
     say('signin-state', 'Creating your wallet…');
     try {
-      await W.createPortableWallet({ name, pin, seed: s, servers: await servers(), onStep: (x) => say('signin-state', x) });
-      say('words', phraseFromSeed(s).phrase); $('words-box').className = '';
-      $('words-done').onclick = () => { $('words-box').className = 'hidden'; say('words', ''); signed(s, 'Wallet created.'); };
+      // THE ACCOUNT STATUS (kanban #4532): every step a line, done ones checked, a failing one red with its reason
+      const list = $('create-steps'); list.replaceChildren(); list.className = '';
+      const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); };
+      step('finding the sync servers');
+      let made;
+      try { made = await W.createPortableWallet({ name, pin, seed: s, servers: await servers(), fewOk: onTestnet(), onStep: step }); }
+      catch (e) { for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${String(e.message || e)}`; } throw e; }
+      for (const li of list.querySelectorAll('li.now')) li.className = 'done';
+      list.append(el('li', { cls: 'done', text: 'account created' }));
+      say('signin-state', 'Account created.');
+      say('words-note', made.count < 3 ? `Backup on ${made.count} sync servers, ${made.threshold} of ${made.count} needed to open it (testnet; mainnet needs 3 independent ones).` : '');
+      $('words-note').className = made.count < 3 ? 'note warn' : 'hidden';
+      showWords(s);
     } catch (e) { say('signin-state', String(e.message || e)); }
   };
+  // THE 24 WORDS, SHOWN ONCE, THEN ASKED BACK (kanban #4532): a numbered grid with a copy button; "I wrote them down" asks three of them at
+  // random; "Verify later" goes on without
+  const showWords = (s) => {
+    const words = phraseFromSeed(s).phrase.split(' ');
+    $('words').replaceChildren(...words.map((w, i) => el('li', {}, el('span', { cls: 'n', text: String(i + 1) }), el('span', { text: w }))));
+    $('words-box').className = 'words'; $('words-shown').className = ''; $('words-verify').className = 'hidden'; $('signin-main').className = 'hidden';
+    $('words-copy').onclick = async () => { try { await navigator.clipboard.writeText(words.join(' ')); say('words-copied', 'Copied.'); } catch { say('words-copied', 'Copy is not allowed here - write them down.'); } };
+    const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); $('signin-main').className = ''; signed(s, 'Account created.'); };
+    $('words-later').onclick = done;
+    $('words-done').onclick = () => {
+      const ask = [...crypto.getRandomValues(new Uint32Array(24))].map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, i]) => i).sort((a, b) => a - b);
+      $('words').replaceChildren(); $('words-shown').className = 'hidden'; $('words-verify').className = '';
+      $('words-ask').replaceChildren(...ask.map((i) => el('label', {}, el('span', { text: `Word ${i + 1}` }), el('input', { 'data-i': String(i), autocomplete: 'off', spellcheck: 'false' }))));
+      $('words-check').onclick = () => {
+        const bad = [...$('words-ask').querySelectorAll('input')].filter((x) => x.value.trim().toLowerCase() !== words[Number(x.dataset.i)]);
+        if (bad.length) { say('words-why', `Word ${bad.map((x) => Number(x.dataset.i) + 1).join(', ')} does not match. Check what you wrote down.`); return; }
+        say('words-why', ''); done();
+      };
+      $('words-later2').onclick = done;
+    };
+  };
+  for (const id of ['name', 'pin']) $(id).addEventListener('input', () => { if ($('signin-state').className !== 'bad') say('signin-state', ''); });
   $('words-go').onclick = () => {
     if (refusal) return;
     const r = seedFromPhrase($('words-in').value); $('words-in').value = '';
@@ -623,6 +686,7 @@ function startLogin() {
   // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses
   const runApp = async () => {
     show('app-step');
+    $('st-3').className = 'on'; $('create-steps').className = 'hidden';
     $('pin').value = '';
     // the app's files, from this page's own directory, each held to the picked release's list before the frame gets its URL (ruling 12713 Q1)
     const own = await checkOwnDirectory(checked.files, location.href);
@@ -670,7 +734,9 @@ function startLogin() {
   });
   const returned = new URLSearchParams(location.search).get('returned');
   if (returned && /^[0-9a-f]{64}$/.test(returned)) say('returned', `Back from round ${returned.slice(0, 16)}. Sign in again to see your result.`);
-  if (storedList()) listNodes(); else askPublisher();
+  if (storedList()) listNodes();
+  else if (auto) trustPublishers([BUILT_IN]).then(() => listNodes());   // kanban #4530: the testnet page trusts the built-in publisher by itself
+  else askPublisher();
 }
 
 // ---- start ----

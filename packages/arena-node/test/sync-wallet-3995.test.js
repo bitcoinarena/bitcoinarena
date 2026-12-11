@@ -217,3 +217,28 @@ test('#3995 a server that evaluates under another key than it announced is skipp
   assert.deepEqual(got.seed, SEED);
   assert.ok(!got.opened.has(liar));
 });
+
+test('#4532 testnet: a census of 2 operators creates 2 of 2 only when the page asks for it (fewOk); signs in; the default is refused as before', async () => {
+  const net = network(4, { operators: ['ours', 'ours', 'ours', 'other'] });
+  await assert.rejects(W.createPortableWallet({ name: 'tina', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng }), /2 sync servers of different operators and hosts .* 3 are needed/);
+  const c = await W.createPortableWallet({ name: 'tina', pin: 'abcdef', seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, fewOk: true });
+  assert.equal(c.threshold, 2); assert.equal(c.count, 2); assert.equal(c.set.length, 2);
+  const ops = new Set(net.servers.filter((s) => c.set.includes(s.node)).map((s) => s.operatorId));
+  assert.equal(ops.size, 2, 'still two different operators');
+  const got = await W.signInPortableWallet({ name: 'tina', pin: 'abcdef', servers: net.servers, fetcher: net.fetcher });
+  assert.deepEqual(got.seed, SEED); assert.equal(got.needsReshare, false);
+  // a census with enough operators still gets the default, fewOk or not
+  const big = network(5);
+  const d = await W.createPortableWallet({ name: 'tom', pin: PIN, seed: SEED, servers: big.servers, fetcher: big.fetcher, random: rng, fewOk: true });
+  assert.equal(d.count, 3);
+});
+
+test('#4532 a sync server is asked at the https address its key was verified at, and counts on that host', () => {
+  const net = network(2, { hosts: ['beelink.tail1.ts.net', 'beelink.tail1.ts.net'] });
+  const verified = new Map([[net.servers[0].node, 'https://seat1.testnet.example.org'], [net.servers[1].node, 'wss://seat2.testnet.example.org']]);
+  const at = W.atVerifiedAddress(net.servers, verified);
+  assert.equal(at[0].root, 'https://seat1.testnet.example.org'); assert.equal(at[0].host, 'seat1.testnet.example.org');
+  assert.equal(at[1].host, 'seat2.testnet.example.org');
+  assert.equal(W.atVerifiedAddress(net.servers, new Map())[0].host, 'beelink.tail1.ts.net');
+  assert.equal(W.atVerifiedAddress(net.servers, new Map([[net.servers[0].node, 'http://evil.example.org']]))[0].host, 'beelink.tail1.ts.net');
+});
