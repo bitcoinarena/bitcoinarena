@@ -442,11 +442,22 @@ const ESCROW_FEE_ALLOWANCE_MSAT = 10_000_000n;
 // EVERY CHAIN ANY PASS SAW (kanban #4496, state audit sm1-federation-41): read from the seats that answered one pass only, a seat slow in the pass
 // after the close dropped its chain, the payout was pro-rated on half the escrows and the paid notes are final - short for good. `kept` (state, per
 // federation: start -> its first spend as seen) holds every chain listed in any pass; a pass adds to it and never takes one away.
+// ONE SEAT'S LISTING CANNOT EMPTY A CHAIN (kanban #4529): a seat listed the honest chains' starts again at seq -1 with 0 sats, the lower seq
+// replaced the kept one and the theft payout was pro-rated on 0 - every claim paid 0, the escrow to the reserves. A listed chain counts only
+// with a whole seq >= 0 and whole sats >= 0; at a chain's lowest seq the sats most listings (the kept one among them) name win, a tie the larger.
 function escrowsAvailableOf(listings, kept = null) {
-  const first = new Map(kept ? Object.entries(kept) : []);
-  for (const l of listings || []) for (const e of (l && l.escrows) || []) {
-    const k = String(e.start || e.escrow || ''); if (!k) continue;
-    const had = first.get(k); if (!had || Number(e.seq) < Number(had.seq)) first.set(k, e);
+  const valid = (e) => !!e && Number.isSafeInteger(Number(e.seq)) && Number(e.seq) >= 0 && /^[0-9]{1,16}$/.test(String(e.sats));
+  const seen = new Map();   // start -> [entries]
+  const add = (k, e) => { if (!k || !valid(e)) return; (seen.get(k) || seen.set(k, []).get(k)).push(e); };
+  if (kept) for (const [k, e] of Object.entries(kept)) add(k, e);
+  for (const l of listings || []) for (const e of (l && l.escrows) || []) add(String((e && (e.start || e.escrow)) || ''), e);
+  const first = new Map();
+  for (const [k, es] of seen) {
+    const low = Math.min(...es.map((e) => Number(e.seq)));
+    const at = es.filter((e) => Number(e.seq) === low), votes = new Map();
+    for (const e of at) votes.set(String(e.sats), (votes.get(String(e.sats)) || 0) + 1);
+    const sats = [...votes.entries()].sort((a, b) => b[1] - a[1] || (BigInt(b[0]) > BigInt(a[0]) ? 1 : BigInt(b[0]) < BigInt(a[0]) ? -1 : 0))[0][0];
+    first.set(k, at.find((e) => String(e.sats) === sats));
   }
   if (kept) for (const [k, e] of first) kept[k] = { start: e.start, escrow: e.escrow, seq: e.seq, sats: String(e.sats) };
   if (!first.size) return null;
