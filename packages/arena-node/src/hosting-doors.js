@@ -25,6 +25,7 @@
 // the asset kind (its hash is its name).
 import { createHash } from 'node:crypto';
 import { canonicalAddress, askerAddress } from './reach-check.js';
+import { ipKey } from './faucet.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { signHostingReady, HOSTING_PROBE_BYTES } from '../../arena-protocol/src/hosting.js';
 import { checkHostingProbeAsk, hostingDayOf, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
@@ -43,6 +44,9 @@ export const PROBE_AT_ONCE_KEYED = 1;
 export const PROBE_RETRY_AFTER_S = 20;
 export const READY_PER_ASKER = 60;
 export const READY_ALL = 1200;
+// ONE NETWORK CANNOT TAKE THE WHOLE BUDGET (kanban #4520, #4525): an asker is counted by its /64 (IPv6) or address (IPv4), and one wider
+// network - an IPv6 /48 or an IPv4 /24 - takes at most this many of READY_ALL a minute
+export const READY_PER_NET = 300;
 const HEX32 = /^[0-9a-f]{64}$/;
 const TAG = Buffer.from(PROBE_TAG, 'utf8');
 
@@ -61,19 +65,34 @@ export function probeBytes(seed, n) {
 }
 
 /** A sliding-window counter per asking address and in all: take(ip) -> null (taken) or why not. */
-function limiter({ perAsker, all, windowMs, nowMs }) {
-  const asks = new Map(); let every = [];
+function limiter({ perAsker, all, windowMs, nowMs, perNet = Infinity, netOf = null }) {
+  const asks = new Map(), nets = new Map(); let every = [];
   return (ip) => {
     const now = nowMs();
     const mine = (asks.get(ip) || []).filter((t) => now - t < windowMs);
     if (mine.length >= perAsker) return `at most ${perAsker} in ${Math.round(windowMs / 60000)} min from one address`;
+    const net = netOf ? netOf(ip) : null;
+    const ours = net === null ? null : (nets.get(net) || []).filter((t) => now - t < windowMs);
+    if (ours && ours.length >= perNet) return `at most ${perNet} in ${Math.round(windowMs / 60000)} min from one network`;
     every = every.filter((t) => now - t < windowMs);
     if (every.length >= all) return 'this node is busy with such asks: try later';
     mine.push(now); asks.set(ip, mine); every.push(now);
+    if (ours) { ours.push(now); nets.set(net, ours); }
     if (asks.size > 10000) for (const [a, v] of asks) if (!v.some((t) => now - t < windowMs)) asks.delete(a);
+    if (nets.size > 10000) for (const [a, v] of nets) if (!v.some((t) => now - t < windowMs)) nets.delete(a);
     return null;
   };
 }
+
+/** The asker as a limit counts it (kanban #4520/#4525): an IPv6 address by its /64, an IPv4 address as it is. */
+const askerKey = (ip) => ipKey(ip) || String(ip || '');
+/** Its wider network: an IPv6 /48 (of a /64 key), an IPv4 /24. */
+const askerNet = (k) => {
+  const v6 = /^([0-9a-f]{4}:[0-9a-f]{4}:[0-9a-f]{4}):[0-9a-f]{4}::\/64$/.exec(k);
+  if (v6) return v6[1] + '::/48';
+  const v4 = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(k);
+  return v4 ? v4[1] + '.0/24' : k;
+};
 
 /**
  * The doors' logic for server.js. `roundOf(ridBytes)` the round contract this node holds (or null), `hosted` its hosted games, `committeeOf(rid,
@@ -86,11 +105,14 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
   const keyed = typeof isCensusKey === 'function' && typeof verify === 'function';
   const atOnce = probeAtOnce ?? (keyed ? PROBE_AT_ONCE_KEYED : PROBE_AT_ONCE);
   const byKey = new Map();   // `${day}:${key}` -> asks taken
-  const readyLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs });
+  const readyLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs, perNet: READY_PER_NET, netOf: askerNet });
+  // ASKS FOR A ROUND THIS NODE DOES NOT SERVE (kanban #4520) are answered from a local lookup and counted apart: junk round ids never take
+  // the budget of the asks this node hosts
+  const junkLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs, perNet: READY_PER_NET, netOf: askerNet });
   const probeLimit = limiter({ perAsker: probePerAsker, all: probeAll, windowMs: probeWindowMs, nowMs });
   const keyedLimit = limiter({ perAsker: probeAll, all: probeAll, windowMs: probeWindowMs, nowMs });
   let running = 0;
-  const ipOf = (req) => canonicalAddress(askerAddress(req, { env }));
+  const ipOf = (req) => askerKey(canonicalAddress(askerAddress(req, { env })));
 
   // A GAME THIS NODE HOSTS AND HOLDS A CLIENT OF (the daily test's steps 2 and 4): { ok, g, client } or { ok: false, status, why }
   const gameClient = (game) => {
@@ -105,21 +127,21 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
     if (game !== null && game !== undefined && !round) {
       const gh = String(game).toLowerCase();
       if (!HEX32.test(gh) || !HEX32.test(n)) return { status: 400, body: { ok: false, why: 'GET /hosting/ready?game=<64 hex>&nonce=<64 hex>' } };
+      const gc = gameClient(gh);
+      if (!gc.ok) { const no = junkLimit(ipOf(req)); return no ? { status: 429, body: { ok: false, why: no } } : { status: gc.status, body: { ok: false, why: gc.why } }; }
       const no = readyLimit(ipOf(req));
       if (no) return { status: 429, body: { ok: false, why: no } };
-      const gc = gameClient(gh);
-      if (!gc.ok) return { status: gc.status, body: { ok: false, why: gc.why } };
       const own = ownOriginCheck(ownAddress(req));
       if (!own.ok) return { status: own.status, body: { ok: false, why: own.why } };
       return { status: 200, body: signHostingReady({ node: nodePubkey, round: '00'.repeat(32), game: gh, client: gc.client.hash, nonce: n, time: Math.floor(nowMs() / 1000) }, sign) };
     }
     if (!HEX32.test(r) || !HEX32.test(n)) return { status: 400, body: { ok: false, why: 'GET /hosting/ready?round=<64 hex>&nonce=<64 hex>' } };
-    const no = readyLimit(ipOf(req));
-    if (no) return { status: 429, body: { ok: false, why: no } };
     const rid = fromHex(r);
     let contract = null; try { contract = roundOf(rid); } catch { contract = null; }
     const s = servingCheck({ contract, hosted, committeeOf: (role) => committeeOf(rid, role), nodePubkey });
-    if (!s.ok) return { status: s.status, body: { ok: false, why: s.why } };
+    if (!s.ok) { const no = junkLimit(ipOf(req)); return no ? { status: 429, body: { ok: false, why: no } } : { status: s.status, body: { ok: false, why: s.why } }; }
+    const no = readyLimit(ipOf(req));
+    if (no) return { status: 429, body: { ok: false, why: no } };
     // ONE NODE, ONE ORIGIN (kanban #3977, §25B.2): never ready where /play would refuse for the address
     const own = ownOriginCheck(ownAddress(req));
     if (!own.ok) return { status: own.status, body: { ok: false, why: own.why } };
@@ -131,10 +153,10 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
   function client(req, { game }) {
     const gh = String(game || '').toLowerCase();
     if (!HEX32.test(gh)) return { status: 400, why: 'GET /hosting/client?game=<64 hex>' };
+    const gc = gameClient(gh);
+    if (!gc.ok) { const no = junkLimit(ipOf(req)); return no ? { status: 429, why: no } : { status: gc.status, why: gc.why }; }
     const no = readyLimit(ipOf(req));
     if (no) return { status: 429, why: no };
-    const gc = gameClient(gh);
-    if (!gc.ok) return { status: gc.status, why: gc.why };
     const h = fromHex(gc.client.hash);
     const signed = servedHeader({ kind: SERVED_KIND.ASSET, subject: h, bodyHash: h, time: Math.floor(nowMs() / 1000), nodeKey: nodePubkey, sign });
     return { status: 200, body: gc.client.bytes, headers: { 'content-type': 'application/octet-stream', 'content-length': gc.client.bytes.length, 'cache-control': 'no-store',
