@@ -50047,7 +50047,10 @@ function transitionOver(prev, held, { D, W, now, voids, C = null, G = 0 }) {
     if (s.state === MARKET_STATE.OPEN) {
       if (e.void) return { state: MARKET_STATE.VOID, atMs: e.at, reason: 'game', why: e.void.why || 'its source round\'s result refunds this market: every stake goes back' };
       s = { state: MARKET_STATE.ATTESTED, ...(typeof e.h.value === 'bigint' ? { value: e.h.value } : { outcome: e.h.outcome }),
-        observedAtMs: e.h.observedAtMs !== undefined ? BigInt(e.h.observedAtMs) : undefined, firstMs: e.at, finalAtMs: C !== null ? C : e.at + W };   // kanban #4114: the common cut
+        observedAtMs: e.h.observedAtMs !== undefined ? BigInt(e.h.observedAtMs) : undefined, firstMs: e.at,
+        // kanban #4114: the common cut; a first outcome taken AT OR AFTER the cut (kanban #4528) gets its own window - FINAL on it at once let one
+        // attestor post two outcomes to two halves of the seats after the cut and split them FINAL 0 / FINAL 1
+        finalAtMs: C !== null ? (e.at >= C ? e.at + W : C) : e.at + W };
       continue;
     }
     if (e.at >= s.finalAtMs) break;                          // after the window: evidence only, and so is all that follows
