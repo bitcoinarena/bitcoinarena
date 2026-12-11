@@ -22,6 +22,8 @@ export const ATTESTS_PER_POST = 256;
 /** A root not found at any seat is asked again after this long. */
 export const BUNDLE_ASK_AGAIN_MS = 30000;
 const HEX64 = /^[0-9a-f]{64}$/;
+/** At most this many attests of one prober about one node on one day are kept, its latest (kanban #4523, #4524). */
+export const ATTESTS_PER_PROBER = 4;
 
 // MISSES (kanban #4407): `missesOf(day)` -> [{ node, round, notes }] the misses of rounds whose entry window closed that day (the stall book's), put in
 // the day's bundle; `missRoundOf(roundHex)` -> { seats, day } this seat's reading of a round a bundle's miss names, for the check
@@ -43,15 +45,44 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     try { db.prepare('DELETE FROM hosting_bundles WHERE day < ?').run(today() - HOSTING_KEEP_DAYS - 2); } catch { /* next time */ }
   };
 
+  // THE DRAWN PROBERS OF A NODE ON A DAY, once the day's anchor census is read here (kanban #4523, #4524): an attest of any other key is not
+  // kept. The census is read in the background (anchorCensus is async); until it is, an attest is kept under the per-prober cap only.
+  const censusOfDay = new Map();   // day -> { ac } | { atMs } (asked, not read)
+  const drawnOf = new Map();       // `${day}:${node}` -> Set of prober hex
+  const drawnFor = (day, node) => {
+    const k = `${day}:${node}`;
+    if (drawnOf.has(k)) return drawnOf.get(k);
+    const c = censusOfDay.get(day);
+    if (c && c.ac) {
+      let set = null;
+      try { set = new Set(drawHostingProbers({ networkId: fromHex(nid()), day, subject: node, entries: c.ac.probers })); } catch { set = null; }
+      if (set) { drawnOf.set(k, set); if (drawnOf.size > 8192) drawnOf.delete(drawnOf.keys().next().value); }
+      return set;
+    }
+    if (!c || nowMs() - c.atMs > 60000) {
+      censusOfDay.set(day, { atMs: nowMs() });
+      Promise.resolve().then(() => anchorCensus(day)).then((ac) => { if (ac && ac.ok && Array.isArray(ac.probers)) censusOfDay.set(day, { ac }); }, () => {});
+      if (censusOfDay.size > 16) censusOfDay.delete(censusOfDay.keys().next().value);
+    }
+    return null;
+  };
+
   /** One attest, checked and kept: { ok, attest, fresh } or { ok: false, why }. Only the last HOSTING_KEEP_DAYS days and today+1. */
   function take(bytes) {
     const v = verifyHostingAttest(bytes, { verify });
     if (!v.ok) return v;
     const a = v.attest, t = today();
     if (a.day < t - HOSTING_KEEP_DAYS || a.day > t + 1) return { ok: false, why: `an attest of day ${a.day}, this seat keeps ${t - HOSTING_KEEP_DAYS} to ${t + 1}` };
+    const drawn = drawnFor(a.day, a.node);
+    if (drawn && !drawn.has(a.prober)) return { ok: false, why: `${a.prober.slice(0, 16)} is not a drawn prober of ${a.node.slice(0, 16)} on day ${a.day}` };
     let fresh = false;
     try { fresh = db.prepare('INSERT OR IGNORE INTO hosting_attests (node, day, prober, at_ms, passed, bytes) VALUES (?, ?, ?, ?, ?, ?)')
       .run(a.node, a.day, a.prober, Number(a.at), a.passed ? 1 : 0, Buffer.from(bytes)).changes > 0; } catch (e) { return { ok: false, why: e.message }; }
+    // ONE PROBER'S WORD IS ITS LAST FEW (kanban #4523, #4524): a key's older attests about the node that day beyond ATTESTS_PER_PROBER go
+    if (fresh) {
+      try { db.prepare('DELETE FROM hosting_attests WHERE node = ? AND day = ? AND prober = ? AND at_ms NOT IN (SELECT at_ms FROM hosting_attests WHERE node = ? AND day = ? AND prober = ? ORDER BY at_ms DESC LIMIT ?)')
+        .run(a.node, a.day, a.prober, a.node, a.day, a.prober, ATTESTS_PER_PROBER); } catch { /* kept */ }
+    }
     prune();
     return { ok: true, attest: a, fresh };
   }
@@ -71,7 +102,8 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     const rows = node ? db.prepare('SELECT bytes FROM hosting_attests WHERE day = ? AND node = ? LIMIT 4096').all(day, String(node).toLowerCase())
       : db.prepare('SELECT bytes FROM hosting_attests WHERE day = ? LIMIT 65536').all(day);
     const out = [];
-    for (const r of rows) { const v = verifyHostingAttest(new Uint8Array(r.bytes), { verify }); if (v.ok) out.push({ attest: v.attest, hex: toHex(new Uint8Array(r.bytes)) }); }
+    // each row's signature was checked when it was taken (take): read here without checking again (kanban #4523: a GET re-verified every row)
+    for (const r of rows) { const v = verifyHostingAttest(new Uint8Array(r.bytes), { verify: () => true }); if (v.ok) out.push({ attest: v.attest, hex: toHex(new Uint8Array(r.bytes)) }); }
     return out;
   }
   /** How many distinct drawn probers this seat holds a pass of, for `node` on `day` (their last word). */
