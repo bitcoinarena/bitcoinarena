@@ -850,6 +850,24 @@ function startLogin() {
     if (onTestnet()) { const at = new Set([...verifiedAt.values()].map((e) => { try { return new URL(e).hostname; } catch { return ''; } })); const ok = all.filter((x) => at.has(x.host)); if (ok.length >= 2) return ok; }
     return all;
   };
+  // ONE THING AT A TIME (kanban #4531, owner 2026-12-11: "create a new wallet oder sign in, aber nicht beides gleichzeitig"): a choice first -
+  // "New here? Create your new wallet" or "Existing users: Sign in" - then only that form; the last choice is kept, so a returning player
+  // lands on Sign in
+  const MODE_KEY = 'arena.verify.mode';
+  const setMode = (m) => {
+    $('signin-choice').className = m === 'choice' ? '' : 'hidden';
+    $('signin-main').className = m === 'choice' ? 'hidden' : '';
+    $('signin').className = m === 'signin' ? '' : 'hidden';
+    $('create').className = m === 'create' ? 'primary' : 'hidden';
+    $('restore').className = m === 'signin' ? '' : 'hidden';
+    say('signin-title', m === 'create' ? 'Create your new wallet' : 'Sign in');
+    $('pin').setAttribute('autocomplete', m === 'create' ? 'new-password' : 'current-password');
+    if (m !== 'choice') store.set(MODE_KEY, m);
+  };
+  $('choose-create').onclick = () => setMode('create');
+  $('choose-signin').onclick = () => setMode('signin');
+  $('signin-back').onclick = () => { say('signin-state', ''); setMode('choice'); };
+  setMode(store.get(MODE_KEY) === 'signin' ? 'signin' : 'choice');
   const signed = (s, how) => { seed = s; say('signin-state', how); runApp(); };
   $('signin').onclick = async () => {
     if (refusal) return;
@@ -899,7 +917,7 @@ function startLogin() {
     $('words').replaceChildren(...words.map((w, i) => el('li', {}, el('span', { cls: 'n', text: String(i + 1) }), el('span', { text: w }))));
     $('words-box').className = 'words'; $('words-shown').className = ''; $('words-verify').className = 'hidden'; $('signin-main').className = 'hidden';
     $('words-copy').onclick = async () => { try { await navigator.clipboard.writeText(words.join(' ')); say('words-copied', 'Copied.'); } catch { say('words-copied', 'Copy is not allowed here - write them down.'); } };
-    const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); $('signin-main').className = ''; signed(s, 'Account created.'); };
+    const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); setMode('signin'); signed(s, 'Account created.'); };
     $('words-later').onclick = done;
     $('words-done').onclick = () => {
       const ask = [...crypto.getRandomValues(new Uint32Array(24))].map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, i]) => i).sort((a, b) => a - b);
