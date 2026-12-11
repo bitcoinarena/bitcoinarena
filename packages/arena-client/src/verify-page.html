@@ -55,7 +55,7 @@ li.node .page{margin:4px 0}
 .bar{position:sticky;top:0;z-index:2;background:rgba(11,16,32,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--line);padding:8px 16px;font-size:12px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
 .bar>span{background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
 .bar #bar-files{border-color:var(--ok);color:var(--ok)}
-.progress{max-width:528px;margin:14px auto}
+.progress{margin:14px 0}
 .track{height:8px;border-radius:999px;background:#0e1527;border:1px solid var(--line);overflow:hidden}
 #progress-fill{height:100%;width:3%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .3s}
 #progress-text{font-size:13px;color:var(--mute);margin:8px 0 0}
@@ -63,7 +63,15 @@ li.node .page{margin:4px 0}
 .bar .testb{border-color:var(--warn);color:#1a1205;background:var(--warn);font-weight:700}
 .bar details{font-size:11px;color:var(--mute)}
 .bar details summary{display:inline;cursor:pointer}
-.notice{background:var(--card);border:1px solid var(--warn);border-radius:12px;padding:10px 12px;margin:8px 0}
+.how h2{font-size:15px}
+.how-steps{margin:6px 0 0;padding-left:20px;font-size:14px;color:var(--mute)}
+.how-steps li{margin:6px 0}
+.how-steps b{color:var(--fg);font-weight:600}
+#returned:not(:empty){background:var(--card);border:1px solid var(--line);border-left:3px solid var(--ok);border-radius:12px;padding:10px 12px}
+.notice::before{content:"\2192  ";color:var(--accent);font-weight:700}
+.notice.bad::before{content:"!  ";color:var(--bad)}
+.notice{background:var(--card);border:1px solid var(--accent);border-radius:12px;padding:12px 14px;margin:8px 0;font-weight:500}
+.notice.bad{border-color:var(--bad)}
 .note{border-radius:10px;padding:8px 10px;margin:10px 0;font-size:13px}
 .note.warn{background:rgba(245,185,66,.12);border:1px solid var(--warn);color:var(--warn)}
 #auto-state:not(:empty){background:var(--card);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:10px 12px;margin:10px 0}
@@ -100,11 +108,12 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
   <span id="bar-files"></span><span id="bar-test" class="hidden testb">TESTNET TEST BUILD, NOT A RELEASE</span>
   <details class="bar-more"><summary>details</summary><span id="bar-detail"></span> · <span id="bar-time"></span></details>
 </div>
-<div id="progress" class="hidden" aria-live="polite"><div class="track"><div id="progress-fill"></div></div><p id="progress-text"></p></div>
+
 <main>
   <h1><span class="brand">Bitcoin Arena</span> - sign in</h1>
   <div class="steps" aria-hidden="true"><span id="st-1">1 Node checked</span><span id="st-2">2 Sign in</span><span id="st-3">3 Play</span></div>
   <p id="returned"></p>
+  <div id="progress" class="hidden" aria-live="polite"><div class="track"><div id="progress-fill"></div></div><p id="progress-text"></p></div>
   <p id="auto-state" aria-live="polite"></p>
   <section id="publisher-step" class="hidden card">
     <h2>Which release publisher do you trust?</h2>
@@ -165,8 +174,18 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
     <div id="notice" class="hidden"></div>
     <div id="app"></div>
   </section>
-  <p id="trust" class="mute small"></p>
-  <p id="where" class="mute small"></p>
+  <div class="card how">
+    <h2>What happens here</h2>
+    <ol class="how-steps">
+      <li><b>We pick a game node for you</b> and check its files against the Bitcoin Arena release signature - so this node cannot hand you altered software.</li>
+      <li><b>Your sign-in name and PIN unlock your wallet here in your browser.</b> They never leave this device.</li>
+      <li><b>Then you play at that node.</b> Each round may be hosted by another node; you are moved there automatically.</li>
+    </ol>
+    <details><summary>Why? The technical detail</summary>
+      <p id="trust" class="mute small"></p>
+      <p id="where" class="mute small"></p>
+    </details>
+  </div>
 </main>
 </div>
 <script>/*@VERIFY_PAGE_SCRIPT@*/</script>
