@@ -3012,9 +3012,33 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return el;
       };
       // one card at a time: a title, lines (text or { id, text }), buttons ({ label, id, go, disabled, onclick })
-      const card = (title, lines, buttons = []) => {
+      // THE LOGO AND WHERE THE PLAYER IS (kanban #4531, owner 2026-12-11: "Bei allen Node-Seiten die neu sind fehlt das Bitcoin Arena Logo und
+      // ein Breadcrumb was gerade passiert"): `crumbs` [[label, 'done'|'now'|'']] - Lobby > Game node > Round at node ... > Result
+      const crumbsEl = (crumbs) => {
+        const top = document.createElement('div'); top.style.cssText = 'display:flex;align-items:center;gap:8px;margin:0 0 8px';
+        const img = document.createElement('img'); img.src = 'arena-mark-44.webp'; img.alt = 'Bitcoin Arena'; img.width = 32; img.height = 32; img.style.borderRadius = '8px';
+        const b = document.createElement('b'); b.textContent = 'Bitcoin Arena'; b.style.color = '#f7931a';
+        top.append(img, b);
+        const nav = document.createElement('div'); nav.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px 6px;font-size:12px;margin:0 0 10px';
+        crumbs.forEach(([label, st], i) => {
+          if (i) { const sep = document.createElement('span'); sep.textContent = '\u203a'; sep.style.opacity = '.6'; nav.appendChild(sep); }
+          const x = document.createElement('span'); x.textContent = (st === 'done' ? '\u2713 ' : '') + label;
+          x.style.cssText = 'border:1px solid ' + (st === 'done' ? '#4cc38a' : st === 'now' ? '#f7931a' : '#2a2f3a') + ';color:' + (st === 'done' ? '#4cc38a' : st === 'now' ? '#f7931a' : '#9aa3b8') + ';border-radius:999px;padding:1px 9px' + (st === 'now' ? ';font-weight:600' : '');
+          nav.appendChild(x);
+        });
+        const w = document.createElement('div'); w.append(top, nav); return w;
+      };
+      const roundCrumbs = (stage, node) => {
+        const at = node ? 'Round at game node ' + String(node).slice(0, 8) : 'Round at a game node';
+        if (stage === 'find') return [['Lobby', 'done'], ['Finding the game node', 'now'], [at, ''], ['Result', '']];
+        if (stage === 'go') return [['Lobby', 'done'], ['Game node found', 'done'], [at, 'now'], ['Result', '']];
+        if (stage === 'moved') return [['Lobby', 'done'], ['Game node did not answer', 'done'], [at, 'now'], ['Result', '']];
+        return [['Lobby', 'done'], [at, 'done'], ['Result', 'now']];
+      };
+      const card = (title, lines, buttons = [], crumbs = null) => {
         const el = sheet(); el.textContent = '';
         const c = document.createElement('div'); c.className = 'card';
+        if (crumbs) c.appendChild(crumbsEl(crumbs));
         const h = document.createElement('h2'); h.textContent = title; c.appendChild(h);
         for (const l of lines) { const p = document.createElement('p'); if (l && l.id) p.id = l.id; p.textContent = l && typeof l === 'object' ? l.text : String(l); c.appendChild(p); }
         const row = document.createElement('div'); row.className = 'row';
@@ -3027,11 +3051,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // THE NOTICE (§25B.1, made exact by #3978 ruling 12083 (5)): on its own page; "Go now" from 2 s, by itself at 5 s - at 2 s when the round
       // already runs (a late join: the entry's clock is counting, and the notice must not cost the player his start deadline). "Stay here" stops
       // it: the entry stands, and the round goes on by its own clock.
-      const notice = ({ text, leaving, ms, autoMs }) => new Promise((resolve) => {
+      const notice = ({ text, leaving, ms, autoMs, crumbs = null }) => new Promise((resolve) => {
         const t0 = Date.now(); let done = false, tick = null;
         const finish = (go) => { if (done) return; done = true; clearInterval(tick); resolve({ go, shownMs: Date.now() - t0 }); };
         const c = card('Off to your game node', [{ id: 'arena-hosted-notice', text }, { id: 'arena-hosted-leaving', text: leaving }],
-          [{ label: 'Stay here', id: 'arena-hosted-stay', onclick: () => finish(false) }, { label: 'Go now', id: 'arena-hosted-go', go: true, disabled: true, onclick: () => { if (Date.now() - t0 >= ms) finish(true); } }]);
+          [{ label: 'Stay here', id: 'arena-hosted-stay', onclick: () => finish(false) }, { label: 'Go now', id: 'arena-hosted-go', go: true, disabled: true, onclick: () => { if (Date.now() - t0 >= ms) finish(true); } }], crumbs);
         const go = c.querySelector('#arena-hosted-go');
         tick = setInterval(() => { const t = Date.now() - t0; if (t >= ms) go.disabled = false; if (t >= Math.max(ms, autoMs)) finish(true); }, 100);
       });
@@ -3052,7 +3076,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ARENA_HANDOFF = async (o) => {
         const t0 = Date.now();
         const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: o.committee, dayEntryId: o.dayEntryHex || null });
-        card(o.moved ? 'Your game node did not answer' : 'Finding the game node for your round', ['Asking the round\'s game nodes one by one, in the order the draw gave them …']);
+        card(o.moved ? 'Your game node did not answer' : 'Finding the game node for your round', ['Asking the round\'s game nodes one by one, in the order the draw gave them …'], [], roundCrumbs(o.moved ? 'moved' : 'find'));
         // THE PROBES (kanban #3979, §25B.5): per rank /identity bound to its host and a signed /hosting/ready for this round under the drawn key, for
         // a client of the manifest, each within 2 s - late, unsigned, another client or another key and the next rank is asked
         const clients = (o.clients && o.clients.length ? o.clients : [o.clientHash]).map((x) => String(x).toLowerCase());
@@ -3063,7 +3087,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!pick.ok) {
           console.warn('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ': ' + pick.why + ' - ' + pick.passed.map((p) => 'rank ' + p.rank + ' ' + p.node.slice(0, 8) + ': ' + p.why).join('; '));
           // NEVER BACK TO THE FRONTEND'S SERVERS (§25B.5): said plainly; the entry meets its start deadline or it does not
-          card('No game node of this round answers right now', [pick.why, ...pick.passed.slice(0, 7).map((p) => 'Rank ' + p.rank + ', node ' + p.node.slice(0, 8) + ': ' + p.why)], [{ label: 'Back', onclick: close }]);
+          card('No game node of this round answers right now', [pick.why, ...pick.passed.slice(0, 7).map((p) => 'Rank ' + p.rank + ', node ' + p.node.slice(0, 8) + ': ' + p.why)], [{ label: 'Back', onclick: close }], roundCrumbs('find'));
           return { ok: false, why: pick.why, passed: pick.passed };
         }
         // THE COMMITTEE IN RANK ORDER (kanban #3979): a hosted client whose hoster is gone takes the next of this list - no draw needed there
@@ -3082,7 +3106,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const line = pick.back ? 'Your round is still hosted by node ' + pick.hoster.node.slice(0, 8) + ': back to it.' : C.handoffMovedLine(o.moved.from, pick.hoster.node);
           window.ARENA_HANDOFF_LAST.movedLine = line; window.ARENA_HANDOFF_LAST.back = !!pick.back;
           const times = C.handoffNoticeTimes({ running: true });
-          const said = await notice({ text: line, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : times.goNowMs, autoMs: times.autoMs });
+          const said = await notice({ text: line, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : times.goNowMs, autoMs: times.autoMs, crumbs: roundCrumbs('moved', pick.hoster.node) });
           window.ARENA_HANDOFF_LAST.shownMs = said.shownMs;
           if (!said.go) { close(); return { ok: false, why: 'the player stayed on this page', stayed: true, moved: line }; }
           // passed over on a later way back: the ones that did not answer since he last came back (none when he goes back to his own hoster)
@@ -3092,7 +3116,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         }
         const text = C.handoffNotice({ drawn: o.committee.map((c) => c.node), threshold: o.threshold, hoster: pick.hoster });
         const times = C.handoffNoticeTimes({ running: !!o.running });
-        const said = await notice({ text, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : times.goNowMs, autoMs: times.autoMs });
+        const said = await notice({ text, leaving: C.handoffLeaving(frontendName()), ms: Number.isFinite(o.noticeMs) ? o.noticeMs : times.goNowMs, autoMs: times.autoMs, crumbs: roundCrumbs('go', pick.hoster.node) });
         window.ARENA_HANDOFF_LAST.shownMs = said.shownMs;
         if (!said.go) { close(); return { ok: false, why: 'the player stayed on this page', stayed: true }; }
         // the tab keeps the handoff (it carries the session key: the tab's storage only) for the way back after a navigation that did not arrive
@@ -3152,7 +3176,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!rec) { unname(); console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', which this page sent nobody to'); return; }
         console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', hosted by ' + (rec.sent || []).map((x) => x.node.slice(0, 8)).join(', then '));
         card('Back from your round - result', [{ id: 'arena-hosted-result', text: 'Reading the result the round\'s nodes signed …' }, { id: 'arena-hosted-line', text: C.handoffResultLine({ signers: [], hosters: rec.sent, reported }) }],
-          [{ label: 'Close', id: 'arena-hosted-close', onclick: () => { unname(); close(); } }]);
+          [{ label: 'Close', id: 'arena-hosted-close', onclick: () => { unname(); close(); } }], roundCrumbs('result', ((rec.sent || [])[(rec.sent || []).length - 1] || {}).node));
         const committee = (rec.hosters || []).filter((x) => x.endpoint).map((x) => ({ node: x.node, endpoint: window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(x.endpoint) : x.endpoint }));
         const got = rec.entry ? await C.handoffSignedResult({ roundId: rid, entryId: rec.entry, committee, verify }) : { ok: false, why: 'no entry kept for that round' };
         window.ARENA_HANDOFF_RETURNED = { round: rid, got, sent: rec.sent, reported };

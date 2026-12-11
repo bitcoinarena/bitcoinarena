@@ -42,6 +42,10 @@ export const PUBLISHER_STRING_PREFIX = 'arena-publisher:';
 export const LIST_KEY = 'arena.verify.publishers';
 const NEWEST_KEY = 'arena.verify.newest';
 const NODES_KEY = 'arena.verify.nodes';
+const LOGO_DATA = 'data:image/webp;base64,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';
+const CHOSEN_KEY = 'arena.verify.chosen';
+const CENSUS_KEY = 'arena.verify.census';   // kanban #4531: the census this page last checked against the chain, { height, network, keys, atMs }
+const CENSUS_KEPT_MS = 6 * 3600 * 1000;   // kanban #4530: the node the player chose on the testnet page, { node, endpoint }
 const VERIFIED_KEY = 'arena.verify.files';
 const MESSAGE_MOST = 64 * 1048576;
 export const FRAME_PROTOCOL = 'arena-frame/1';
@@ -318,13 +322,13 @@ export function shuffled(list, random = (n) => crypto.getRandomValues(new Uint32
   return a;
 }
 /** One node, as the list shows it: { endpoint, node (verified at its address), operatorId, release (its word), config, games }. */
-async function nodeFacts(h, { localOk }) {
+async function nodeFacts(h, { localOk, ms = 3000 }) {
   let base; try { base = nodeBase(h.endpoint, { localOk }); } catch { return null; }
-  const id = await get(`${base}/identity`, { ms: 3000 });
+  const id = await get(`${base}/identity`, { ms });
   if (!id || id.length !== 32) return null;
   const node = hex(id);
   if (h.node && h.node !== node) return null;   // it does not answer under the key the census names for that address
-  const [running, config] = await Promise.all([getJson(`${base}/release/running`, { ms: 3000 }), getJson(`${base}/app-config.json`, { ms: 3000 })]);
+  const [running, config] = await Promise.all([getJson(`${base}/release/running`, { ms }), getJson(`${base}/app-config.json`, { ms })]);
   return { endpoint: base, node, operatorId: (config && typeof config.operator_id === 'string' && config.operator_id) || h.operator || null,
     release: running ? { version: running.version || null, publisher: running.publisher || null, bundle: running.bundle || null } : null, config: config || null };
 }
@@ -369,14 +373,21 @@ export async function censusFromChain(nodes, { fetcher = fetch, check = clientCo
 }
 
 /** The node list (§24C.6). -> { listed: [...], apart: [...], asked, chain }. `censusCheck`: censusFromChain (a test hands its own). */
-export async function buildNodeList({ extra = [], localOk = false, censusCheck = censusFromChain, onStep = () => {}, budgetMs = 0 } = {}) {
+// ADDRESSES A PUBLIC PAGE CANNOT USE (kanban #4530, owner 2026-12-11): a tailnet name (*.ts.net) is refused by the browser's private-network
+// check; `skipQuick` (the testnet page) also leaves out quick tunnels (*.trycloudflare.com), which change on every restart
+export const unusableHere = (endpoint, { localOk = false, skipQuick = false } = {}) => {
+  let h; try { h = new URL(String(endpoint).replace(/^wss?:/i, 'https:')).hostname.toLowerCase(); } catch { return true; }
+  if (!localOk && /(^|\.)ts\.net$/.test(h)) return true;
+  return skipQuick && /(^|\.)trycloudflare\.com$/.test(h);
+};
+export async function buildNodeList({ extra = [], localOk = false, censusCheck = censusFromChain, onStep = () => {}, budgetMs = 0, skipQuick = false } = {}) {
   let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { kept = []; }
   onStep('asking nodes for other nodes', 5);
   const g = await gatherHints({ kept: [...extra, ...kept], compiled: BOOTSTRAP_HINTS, localOk, need: 3, budgetMs, ...(budgetMs ? { askMs: 3000 } : {}) });
   const hints = new Map();
   for (const r of g.reached) hints.set(r.endpoint, r);
   for (const e of g.nodes) if (!hints.has(e)) hints.set(e, { endpoint: e });
-  const all = [...hints.values()].slice(0, 64);
+  const all = [...hints.values()].filter((h) => !unusableHere(h.endpoint, { localOk, skipQuick })).slice(0, 64);
   // every address asked at once (kanban #4531: 8 at a time waited 8 s per batch on dead addresses)
   let answered = 0;
   onStep(`reading node keys (0/${all.length})`, 20);
@@ -408,10 +419,10 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
  * The check of a picked node (§24C.3 (B) 2-3): -> { ok, base, bundle, release, verified, list } or { ok: false, why, path?, expected?, got? }.
  * Files under legacy/ are the in-page clients of the frozen game ids, run by the app, not by this page: listed, not fetched here.
  */
-export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys, light = false } = {}) {
+export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys, light = false, lightMs = 8000 } = {}) {
   let base; try { base = nodeBase(node.endpoint, { localOk }); } catch (e) { return { ok: false, why: e.message }; }
   onStep('reading the node\'s signed release');
-  const ms = light ? 8000 : 15000;
+  const ms = light ? lightMs : 15000;
   const [sums, sigs, hashes] = await Promise.all([get(`${base}/release/sums`, { ms }), get(`${base}/release/sums.sigs`, { ms }), get(`${base}/release/page-hashes`, { ms })]);
   if (!sums || !sigs || !hashes) return { ok: false, why: 'the node serves no signed release' };
   const { list } = await publishers();
@@ -429,7 +440,8 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   const ptr = testBuild ? null : await get(`${base}/release/pointer?publisher=${p.id}`);
   if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
   // `light` (kanban #4531, the testnet page's own pick): the signed release and its list only - the files are fetched for the one node chosen
-  if (light) return { ok: true, light: true, base, bundle, files };
+  if (light) return { ok: true, light: true, base, bundle, files, testBuild, verified: 0,
+    release: { version: (node.release && node.release.version) || null, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) } };
   let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
   // THE FILES, 8 AT A TIME (kanban #4531: one by one took ~10 s for 50 files): each fetched from the node and hashed; a wrong one ends it
   const todo = [...files].filter(([path]) => !path.startsWith('legacy/'));
@@ -540,10 +552,16 @@ function startLogin() {
   const say = (id, t) => { $(id).textContent = t; };
   const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step card' : 'hidden'; if (id === 'app-step') $('app-step').className = 'step'; };
   // THE PROGRESS BAR (kanban #4531, owner: "mach eine progress bar und er soll sagen was er gerade macht")
+  // THE BREADCRUMB (kanban #4531, owner: "ein Breadcrumb was gerade passiert"): Find node > Check software > Sign in > Lobby, the current one
+  // highlighted, the ones before it checked
+  // the Bitcoin Arena mark (arena-mark-80.webp), inside this file: the page loads nothing from anywhere (#3998)
+  $('logo').src = LOGO_DATA;
+  const crumb = (at) => { const order = ['find', 'check', 'signin', 'lobby'], k = order.indexOf(at); order.forEach((x, i) => { $(`bc-${x}`).className = i < k ? 'done' : i === k ? 'now' : ''; }); };
   const progress = (pct, text) => { if (pct === null) { $('progress').className = 'hidden'; return; } $('progress').className = 'progress card'; $('progress-fill').style.width = `${Math.max(3, Math.min(100, pct))}%`; say('progress-text', text); };
   let listNetwork = null;
   const verifiedAt = new Map();   // kanban #4532: node hex -> the https address its key was verified at, from the node list
   const onTestnet = () => listNetwork === TESTNET_DEV.network;
+  const choosing = new URLSearchParams(location.search).get('choose') === '1';
   const hostName = (e) => { try { return new URL(e).hostname; } catch { return String(e); } };
   let picked = null, checked = null, seed = null, frame = null, fstore = null, held = null, waiting = null;
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
@@ -570,18 +588,19 @@ function startLogin() {
   // 2. the node list
   const listNodes = async () => {
     if (auto) show(null); else show('nodes-step');
+    crumb('find');
     say('nodes-state', 'Finding nodes…');
     const extra = new URLSearchParams(location.search).getAll('node');
     const t0 = Date.now();
     progress(2, 'Finding nodes…');
-    const r = await buildNodeList({ extra, localOk, budgetMs: auto ? 3000 : 0, onStep: (t, p) => progress(auto ? Math.round(p * 0.75) : p, `${t[0].toUpperCase()}${t.slice(1)}…`) });
+    const r = await buildNodeList({ extra, localOk, budgetMs: auto ? 3000 : 0, skipQuick: auto, onStep: (t, p) => progress(auto ? Math.round(p * 0.75) : p, `${t[0].toUpperCase()}${t.slice(1)}…`) });
     console.log(`[arena] node list in ${Date.now() - t0} ms`);
     listNetwork = r.chain.ok && r.chain.network ? r.chain.network : null;   // kanban #4507: a testnet test build only on a checked testnet4 census
     for (const n of [...r.listed, ...r.apart]) if (n.node && n.endpoint && !verifiedAt.has(n.node)) verifiedAt.set(n.node, n.endpoint);
     const row = (n) => {
       const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
       b.onclick = () => pick(n);
-      return el('li', { cls: 'node', 'data-node': n.node },
+      return el('li', { cls: 'node', 'data-node': n.node }, el('div', { cls: 'sw mute', text: '' }),
         el('div', {}, el('strong', { text: n.node.slice(0, 8) }), el('span', { cls: 'mute', text: ' key, verified at ' }), el('code', { text: n.endpoint })),
         el('div', { cls: 'mute', text: `operator ${n.operatorId || '(none named)'} · release ${n.release && n.release.version ? n.release.version : '?'} (its word)` }),
         el('div', { cls: `page ${n.page.state.replace(/ /g, '-')}`, text: `${pageStateLine(n.page)} (verified from ${n.page.checkers || 0} checks)` }), b);
@@ -590,14 +609,25 @@ function startLogin() {
     $('nodes-apart').replaceChildren(...r.apart.map(row));
     $('apart-head').className = r.apart.length ? '' : 'hidden';
     say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended. ${r.chain.ok ? `The census was checked against the chain at height ${r.chain.height}.` : NOT_CHAIN_CHECKED}` : 'No node answered. Enter a node\'s address.');
-    if (auto && onTestnet() && r.chain.ok) { autoPick(r.listed); return; }
+    // THE TESTNET PAGE (kanban #4530, owner 2026-12-11 "erst eine auswaehlen lassen und dann speichern und jederzeit die Moeglichkeit haben sie
+    // zu wechseln"): the node the player chose before is gone to straight away - fully checked again, with the progress bar; without one, or
+    // when it fails, the list, each node's software checked in the background and the first that passes marked as suggested
+    if (auto && onTestnet() && r.chain.ok) {
+      let chosen = null; try { chosen = JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { chosen = null; }
+      const n = chosen && !choosing ? [...r.listed, ...r.apart].find((x) => x.node === chosen.node) : null;
+      if (n) { if (await goChosen(n)) return; say('auto-state', `Your node ${hostName(n.endpoint)} did not pass the check just now - choose a node.`); }
+      progress(null); show('nodes-step'); crumb('find');
+      say('nodes-state', `${r.listed.length} node(s) checked against the chain at height ${r.chain.height}, in a random order drawn for this visit. Their software is checked now; the first that passes is marked as suggested. Your choice is kept in this browser; "Change node" is always at the top.`);
+      softwareOf(r.listed);
+      return;
+    }
     progress(null); auto = false; show('nodes-step');
   };
   $('address-go').onclick = async () => { const a = $('address').value.trim(); if (!a) return; const f = await nodeFacts({ endpoint: a }, { localOk }); if (!f) { say('nodes-state', 'That address did not answer as a node.'); return; } pick({ ...f, page: { state: STATE.NOT_CHECKED, checkers: 0 } }); };
   // 3. the pick, checked
   const pick = async (n, { held: holdForm = false } = {}) => {
     picked = n; checked = null;
-    show('signin-step');
+    show('signin-step'); crumb('check');
     say('signin-state', ''); $('signin-form').className = 'hidden'; $('bar').className = 'hidden';
     const c = await checkPick(n, { localOk, network: listNetwork, onStep: (s) => say('check-step', s) });
     say('check-step', '');
@@ -615,8 +645,9 @@ function startLogin() {
   };
   const applyPick = (n, c, { holdForm = false } = {}) => {
     picked = n; checked = c;
+    if (auto && onTestnet()) store.set(CHOSEN_KEY, JSON.stringify({ node: n.node, endpoint: n.endpoint }));   // kanban #4530: kept for the next visit
     show('signin-step'); say('check-step', ''); say('signin-state', '');
-    $('st-1').className = 'on'; $('st-2').className = 'on';
+    crumb('signin');
     // 4. the bar, outside the app, for as long as it runs
     // IN PLAIN WORDS (kanban #4531, owner: "operator 2of2 versteht auch keiner"): the node's host, who runs it, what software it runs; the ids
     // under "details". The operator id is what the node's app-config names (our seats: "2of2", a label, not a name) - never shown as a name
@@ -632,16 +663,142 @@ function startLogin() {
     if (!holdForm) $('signin-form').className = '';
     return true;
   };
-  $('back-to-list').onclick = () => { auto = false; listNodes(); };
+  // "Change node" (kanban #4530), in the node bar on every step and below the sign-in: the page again, with the list - the frame and the
+  // wallet this tab holds go with the old page
+  const changeNode = () => { const q = new URLSearchParams(location.search); q.set('choose', '1'); q.delete('returned'); q.delete('via'); location.assign(`${location.pathname}?${q.toString()}`); };
+  $('back-to-list').onclick = () => { if (auto) changeNode(); else listNodes(); };
+  $('bar-change').onclick = changeNode;
   // THE TESTNET PAGE PICKS BY ITSELF (kanban #4530, owner 2026-12-11 "Die testnet url soll automatisch unseren signierten releases trusten, soll
   // also automatisch auf die Node seite uebergehen"): on a testnet host, once the census is checked against the chain and is testnet4's, the
   // listed nodes are tried in this visit's random order (those that name a release first) with the same check a click runs; the first that
   // passes goes to its sign-in, a refusal is said and the next is tried. "Choose another node" goes back to the list and stops it. Elsewhere
   // (mainnet) nothing changes: the player picks.
+  // the chosen node, gone to straight away: the same full check a click runs, then its sign-in; false when it does not pass
+  const goChosen = async (n) => {
+    crumb('check'); progress(78, `Checking your node ${hostName(n.endpoint)}…`);
+    const c = await checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) progress(78 + Math.round(20 * k / of), `Your node ${hostName(n.endpoint)}: ${t}`); } });
+    if (!c.ok) { say('signin-state', `Stopped: ${c.why}`); return false; }
+    const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+    if (!own.ok) { say('signin-state', 'Stopped: it runs another release than this page'); return false; }
+    progress(100, `Node ${hostName(n.endpoint)} verified - connecting…`); applyPick(n, c); setTimeout(() => progress(null), 600);
+    return true;
+  };
+  // each listed node's software, checked in the background (its signed release and list - small - and this page's release): the row says it
+  const softwareOf = async (listed) => {
+    let suggested = false;
+    await Promise.all(listed.map(async (n) => {
+      const li = $('nodes').querySelector(`li[data-node="${n.node}"]`); const sw = li && li.querySelector('.sw');
+      if (sw) { sw.textContent = 'checking its software…'; sw.className = 'sw mute'; }
+      const c = await checkPick(n, { localOk, network: listNetwork, light: true });
+      let line, ok = false;
+      if (!c.ok) line = /serves no signed release/.test(c.why) ? 'not reachable or no signed release' : c.why;
+      else {
+        const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+        ok = own.ok; line = own.ok ? `\u2713 ${c.testBuild ? 'Bitcoin Arena test build' : 'official Bitcoin Arena software'} - signature verified` : 'runs another release than this page';
+      }
+      if (!sw) return;
+      sw.textContent = line; sw.className = ok ? 'sw good' : 'sw bad';
+      if (ok && !suggested) { suggested = true; li.classList.add('suggested'); sw.textContent = `Suggested - ${line}`; $('nodes').prepend(li); }
+    }));
+  };
+  // THE FAST TESTNET START (kanban #4531, owner: "Node suchen und verifizieren ist viel zu langsam"): the last known nodes and census from this
+  // browser at once; every address asked in parallel and each node shown as it answers; its signed release (small) checked at once with a short
+  // wait; the census checked against the chain beside it (kept 6 h: a repeat visit does not wait for it); the chosen node gone to as soon as its
+  // signed release passed - its files are fetched and hashed in the background while the player signs in, and the app waits for them
+  let fullCheck = null;
+  const ms = () => Math.round(performance.now());
+  const T0 = ms(); const T = (m) => console.log(`[arena] #4531 ${ms() - T0} ms ${m}`);
+  const goFast = async (n, light) => {
+    if (picked && picked.node === n.node) return;
+    applyPick(n, light);
+    checkOwnDirectory(light.files, location.href).then((o) => T(`this page's own files ${o.ok ? 'match' : 'differ'}`));   // read while the player signs in (runApp checks them, from memory)
+    $('bar-files').textContent = 'verifying files…';
+    fullCheck = checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) say('bar-files', `verifying files ${k}/${of}`); } })
+      .then((f) => { T(`files of ${hostName(n.endpoint)} ${f.ok ? 'verified' : 'refused: ' + f.why}`); say('bar-files', f.ok ? `${f.verified} files verified` : `files refused: ${f.why}`); return f; });
+  };
+  const fastStart = async () => {
+    show('nodes-step'); crumb('find'); progress(10, 'Finding nodes…');
+    let chosen = null; try { chosen = choosing ? null : JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { chosen = null; }
+    let census = null; try { census = JSON.parse(store.get(CENSUS_KEY) || 'null'); } catch { census = null; }
+    if (census && !(Date.now() - census.atMs < CENSUS_KEPT_MS && census.network === TESTNET_DEV.network)) census = null;
+    let keys = census ? new Set(census.keys) : null;
+    if (census) { listNetwork = census.network; T(`census from this browser (height ${census.height})`); }
+    let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { kept = []; }
+    const extra = new URLSearchParams(location.search).getAll('node');
+    const seen = new Set(), rows = new Map(), facts = new Map(), lights = new Map();
+    let suggested = false, chainDone = !!census, waitingChosen = null;
+    const shown = () => say('nodes-state', `${rows.size} node(s)${keys ? ' of the census checked against the chain' : ', checking the census against the chain…'}. Your choice is kept in this browser; "Change node" is always at the top.`);
+    const statusOf = (n) => {
+      const r = rows.get(n.node); if (!r) return;
+      const l = lights.get(n.node);
+      if (!l) { r.sw.textContent = 'checking its software…'; r.sw.className = 'sw mute'; return; }
+      if (!l.ok) { r.sw.textContent = l.line; r.sw.className = 'sw bad'; return; }
+      r.sw.textContent = (r.li.classList.contains('suggested') ? 'Suggested - ' : '') + l.line; r.sw.className = 'sw good';
+    };
+    const decide = (n) => {
+      const l = lights.get(n.node);
+      if (!l || !l.ok || !keys || !keys.has(n.node)) return;
+      if (!suggested) { suggested = true; const r = rows.get(n.node); r.li.classList.add('suggested'); $('nodes').prepend(r.li); statusOf(n); }
+      if (chosen && chosen.node === n.node && !picked) { T(`chosen node ${hostName(n.endpoint)} passed - sign-in`); progress(null); goFast(n, l.c); }
+    };
+    const render = (n) => {
+      if (rows.has(n.node) || (keys && !keys.has(n.node))) return;
+      const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
+      const sw = el('div', { cls: 'sw mute', text: '' });
+      const li = el('li', { cls: 'node', 'data-node': n.node }, sw, el('div', {}, el('strong', { text: hostName(n.endpoint) }), el('span', { cls: 'mute', text: ` · node ${n.node.slice(0, 8)}` })),
+        el('div', { cls: 'mute', text: `run by ${operatorLabel(n.operatorId)} · release ${n.release && n.release.version ? n.release.version : '?'}` }), b);
+      b.onclick = async () => { const l = lights.get(n.node); if (l && l.ok && keys && keys.has(n.node)) goFast(n, l.c); else pick(n); };
+      rows.set(n.node, { li, sw, n }); $('nodes').append(li); statusOf(n); shown();
+      if (rows.size === 1) { progress(null); T('first node shown'); }
+    };
+    const lightOf = async (n) => {
+      const c = await checkPick(n, { localOk, network: TESTNET_DEV.network, light: true, lightMs: 2500 });
+      let l;
+      if (!c.ok) l = { ok: false, line: /serves no signed release/.test(c.why) ? 'not reachable just now' : c.why };
+      else {
+        const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+        l = own.ok ? { ok: true, c, line: `\u2713 ${c.testBuild ? 'Bitcoin Arena test build' : 'official Bitcoin Arena software'} - signature verified` } : { ok: false, line: 'runs another release than this page' };
+      }
+      lights.set(n.node, l); T(`software of ${hostName(n.endpoint)}: ${l.line}`); statusOf(n); decide(n);
+    };
+    const ask = (endpoint) => {
+      if (seen.has(endpoint) || unusableHere(endpoint, { localOk, skipQuick: true })) return;
+      seen.add(endpoint);
+      nodeFacts({ endpoint }, { localOk, ms: 2000 }).then((f) => {
+        if (!f || facts.has(f.node)) return;
+        facts.set(f.node, f); verifiedAt.set(f.node, f.endpoint); T(`node ${hostName(f.endpoint)} answered`);
+        render(f); lightOf(f);
+        if (!chainDone && facts.size >= 2) checkChain();
+      });
+    };
+    let chainP = null;
+    const checkChain = () => {
+      if (chainP) return chainP;
+      chainP = censusFromChain([...facts.values()].map((f) => f.endpoint), { localOk }).then((ch) => {
+        T(`census checked against the chain: ${ch.ok ? 'height ' + ch.height : ch.why}`);
+        if (!ch.ok || ch.network !== TESTNET_DEV.network) { if (!keys) { auto = false; progress(null); listNodes(); } return; }
+        listNetwork = ch.network; keys = ch.keys; chainDone = true;
+        store.set(CENSUS_KEY, JSON.stringify({ height: ch.height, network: ch.network, keys: [...ch.keys], atMs: Date.now() }));
+        for (const [k, r] of rows) if (!keys.has(k)) { r.li.remove(); rows.delete(k); }
+        for (const f of facts.values()) { render(f); decide(f); }
+        shown();
+      });
+      return chainP;
+    };
+    shown();
+    for (const e of [...(chosen ? [chosen.endpoint] : []), ...extra, ...kept.map((k) => k.endpoint)]) ask(e);
+    // more nodes from what the asked ones know (bootstrap answers), in the background
+    gatherHints({ kept: [...seen], compiled: BOOTSTRAP_HINTS, localOk, need: 3, budgetMs: 2000, askMs: 1500 }).then((g) => { for (const e of g.nodes) ask(e); });
+    setTimeout(() => { if (!chainDone && facts.size) checkChain(); }, 1500);
+    // the census in the background when it came from this browser: a node no longer in it disappears
+    if (census) setTimeout(() => { chainDone = false; chainP = null; if (facts.size) checkChain(); }, 2500);
+    setTimeout(() => { store.set(NODES_KEY, JSON.stringify([...facts.values()].filter((f) => !keys || keys.has(f.node)).slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId })))); }, 8000);
+  };
   const autoPick = async (listed) => {
     const t0 = Date.now();
     const order = [...listed.filter((n) => n.release && n.release.version), ...listed.filter((n) => !(n.release && n.release.version))];
     const failed = []; let won = null;
+    crumb('check');
     progress(76, `Checking the signed release of ${order.length} nodes…`);
     // EVERY CANDIDATE'S SIGNED RELEASE AT ONCE, THEN THE FILES OF ONE (kanban #4531): a node's page is ~30 MB (the lock wasm 20 MB); three
     // nodes' files at once tripled the download from the seats' uplink. So the signatures and lists of all are read together (small), those
@@ -660,7 +817,7 @@ function startLogin() {
         }
         left--;
         if (l.ok) { if (waiters.length) waiters.shift()(l); else passed.push(l); }
-        else { failed.push(`${host(l.n)}: ${l.why}`); say('auto-state', failed.join(' · ')); if (!left) while (waiters.length) waiters.shift()(null); }
+        else { failed.push(`${host(l.n)}: ${l.why}`); say('auto-state', ''); if (!left) while (waiters.length) waiters.shift()(null); }
       })();
     }
     for (let l = await next(); l && auto; l = await next()) {
@@ -669,7 +826,7 @@ function startLogin() {
       const c = await checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) progress(80 + Math.round(18 * k / of), `Node ${host(n)}: ${t}`); } });
       if (!auto) return;
       if (c.ok) { won = { n, c }; break; }
-      failed.push(`${host(n)}: ${c.why}, trying next`); say('auto-state', failed.join(' · '));
+      failed.push(`${host(n)}: ${c.why}, trying next`); say('auto-state', '');
       if (c.proof) { let seats = []; try { seats = (JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint).filter((e) => e && e !== n.endpoint); } catch { seats = []; } postProof(c.proof, seats); }
     }
     if (!auto) return;
@@ -766,8 +923,12 @@ function startLogin() {
   // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses
   const runApp = async () => {
     show('app-step');
-    $('st-3').className = 'on'; $('create-steps').className = 'hidden';
+    crumb('lobby'); $('create-steps').className = 'hidden';
     $('pin').value = '';
+    // THE NODE'S FILES, CHECKED IN THE BACKGROUND (kanban #4531): the app runs from this page's own directory, held below to the signed list of
+    // the picked release - that is what makes it safe to start. Whether the node itself serves those files (~30 MB) is checked beside it; a
+    // node found serving other bytes is named at once and the player is told to change node
+    if (fullCheck) fullCheck.then((f) => { if (!f.ok) { say('notice', `This node serves a file that is not in its signed release (${f.path || f.why}). Change node.`); $('notice').className = 'notice bad'; } });
     // the app's files, from this page's own directory, each held to the picked release's list before the frame gets its URL (ruling 12713 Q1)
     const own = await checkOwnDirectory(checked.files, location.href);
     if (!own.ok) { say('notice', `Not started: ${own.why} - ${own.path}: expected ${String(own.expected).slice(0, 16)}…, got ${String(own.got || 'nothing').slice(0, 16)}…`); $('notice').className = 'notice bad'; return; }
@@ -814,8 +975,8 @@ function startLogin() {
   });
   const returned = new URLSearchParams(location.search).get('returned');
   if (returned && /^[0-9a-f]{64}$/.test(returned)) say('returned', `Back from round ${returned.slice(0, 16)}. Sign in again to see your result.`);
-  if (storedList()) listNodes();
-  else if (auto) trustPublishers([BUILT_IN]).then(() => listNodes());   // kanban #4530: the testnet page trusts the built-in publisher by itself
+  if (auto) (storedList() ? Promise.resolve() : trustPublishers([BUILT_IN])).then(() => fastStart());
+  else if (storedList()) listNodes();   // kanban #4530: the testnet page trusts the built-in publisher by itself
   else askPublisher();
 }
 
