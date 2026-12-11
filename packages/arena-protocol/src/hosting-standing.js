@@ -221,16 +221,26 @@ function markersOfBlock(block) {
  * duty posting at or below that height, not more than `staleDays` days before `censusDay` (the day of the census block's median time; null: not
  * bounded). { day, root, height } or null.
  */
-export function governingHostingRoot(view, censusHeight, { censusDay = null, staleDays = HOSTING_ROOT_STALE_DAYS } = {}) {
-  if (!view || !Array.isArray(view.blocks)) return null;
+export function governingHostingRoot(view, censusHeight, opts = {}) {
+  return hostingRootCandidates(view, censusHeight, opts)[0] || null;
+}
+
+/**
+ * EVERY HOSTING ROOT THAT MAY GOVERN A CENSUS, the governing one first: newest day first, a day's first-confirmed marker first, each { day, root,
+ * height }. A marker of a day after the census's own day is no day's root yet (kanban #4510: a stranger's "ARN" 'D' + 'H' of a far day took the
+ * honest root's place and froze every census of 41) and is not a candidate; nor is one more than `staleDays` before it.
+ */
+export function hostingRootCandidates(view, censusHeight, { censusDay = null, staleDays = HOSTING_ROOT_STALE_DAYS } = {}) {
+  if (!view || !Array.isArray(view.blocks)) return [];
   const first = Number(view.firstHeight);
-  let best = null;
+  const out = [];
   for (let h = first, top = Math.min(Number(censusHeight), first + view.blocks.length - 1); h <= top; h++) {
-    for (const m of markersOfBlock(view.blocks[h - first])) if (!best || m.day > best.day) best = { ...m, height: h };
+    for (const m of markersOfBlock(view.blocks[h - first])) {
+      if (censusDay !== null && (m.day > censusDay || m.day < censusDay - staleDays)) continue;
+      out.push({ ...m, height: h });
+    }
   }
-  if (!best) return null;
-  if (censusDay !== null && best.day < censusDay - staleDays) return null;
-  return best;
+  return out.sort((a, b) => b.day - a.day || a.height - b.height);
 }
 
 // ---- A HOSTER THAT FAILS IN A ROUND (§25B.6 last bullet, kanban #4407, ruling 12701 (7) on #4392) ----

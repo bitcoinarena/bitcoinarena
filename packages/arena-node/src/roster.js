@@ -23,7 +23,7 @@ import { presignedBond, roundPresigPlan } from '../../arena-protocol/src/slash-p
 import { standingKeysName } from '../../arena-protocol/src/census-key.js';
 import { dropsAbsent, withoutAbsent, absenceWithinCap, presenceWindow, censusTimeMs, ABSENT_WHY } from '../../arena-protocol/src/presence.js';
 import { stallsOut, STALLED_WHY } from '../../arena-protocol/src/stall.js';
-import { runsHostingRule, governingHostingRoot, withHostingStanding, hostingDayOf, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
+import { runsHostingRule, hostingRootCandidates, withHostingStanding, hostingDayOf, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
 import { selectCommittee, drawCommittee, drawPanels, slotsForRole, drawAttestors } from '../../arena-protocol/src/sortition.js';
 import { drawHeartbeat, hasHeartbeats, heartbeatCloseMs } from '../../arena-protocol/src/heartbeat.js';
 import { decodeRoundContract, roundId as roundIdOfContract } from '../../arena-protocol/src/contracts.js';
@@ -286,9 +286,15 @@ export async function warmCensusView(view, network, { sliceMs = 15 } = {}) {
 export function hostingCensus(census, view, contract, hosting) {
   if (!census || !census.ok || !hosting || typeof hosting.verdict !== 'function' || !runsHostingRule(contract.protocolVersion)) return census;
   const t = censusTimeMs(view, Number(contract.censusHeight));
-  const gov = governingHostingRoot(view, Number(contract.censusHeight), { censusDay: t === null ? null : hostingDayOf(Number(t), hosting.dayMs || HOSTING_DAY_MS) });
+  // A ROOT REFUSED HERE IS PASSED OVER FOR THE NEXT (kanban #4510): a forged marker's root - no seat serves a bundle for it, or the bundle does
+  // not stand - does not take the honest root's place; with none left the census is as before
+  let gov = null, v = null;
+  for (const c of hostingRootCandidates(view, Number(contract.censusHeight), { censusDay: t === null ? null : hostingDayOf(Number(t), hosting.dayMs || HOSTING_DAY_MS) })) {
+    const cv = hosting.verdict(c.root);
+    if (cv && cv.refused) continue;
+    gov = c; v = cv; break;
+  }
   if (!gov) return census;
-  const v = hosting.verdict(gov.root);
   if (v && v.notYet) return { ok: false, pending: true, notYet: true, why: `the hosting root ${gov.root.slice(0, 16)} of day ${gov.day} that governs this census is not judged here yet` };
   if (!v || !v.ok) return census;
   const keptEntries = withHostingStanding(census.entries, v.standing);
