@@ -259,7 +259,7 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
  * somebody's - choose another), else `count` servers drawn and a share written to each. -> { set, rev, threshold, count }.
  */
 export async function createPortableWallet({ name, pin, seed, servers, threshold = S.SYNC_DEFAULT.threshold, count = S.SYNC_DEFAULT.count, fetcher = fetch,
-  random = randomBytes, nowMs = () => Date.now(), onStep = () => {} } = {}) {
+  random = randomBytes, nowMs = () => Date.now(), onStep = () => {}, fewOk = false } = {}) {
   const why = signInNameRefusal(name) || portableSecretRefusal(pin) || shapeRefusal(threshold, count);
   if (why) throw new Error(why);
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('a wallet seed is 32 bytes');
@@ -268,7 +268,12 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   if (probes.some((p) => p.exists && p.rev >= 2n)) throw new Error('this sign-in name is taken - choose another (it is private: never your display name)');
   const free = probes.filter((p) => p.exists === false).map((p) => p.server);
   const draw = (o) => drawSyncServers(free, { count: 1, random, ...o });
-  const drawn = drawSyncServers(free, { count, random });
+  // TESTNET ONLY (kanban #4532, owner 2026-12-10 "3 fuer testnet erstmal ignorieren"; 12-11 "Das muss auch auf testnet gehen"): `fewOk`, which only
+  // the login page on a checked testnet4 census sets, takes the smallest set the record format allows (2 of 2, sync-crypto: threshold >= 2)
+  // when the census has too few distinct operators and hosts for the default; a census that has them still gets the default
+  let drawn;
+  try { drawn = drawSyncServers(free, { count, random }); }
+  catch (e) { if (!fewOk) throw e; count = 2; threshold = 2; drawn = drawSyncServers(free, { count, random }); }
   const targets = drawn.map((s) => ({ server: s, id: probes.find((p) => p.server === s).id, held: false, fresh: true }));
   const w = await writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev: 2n, nowMs, random, draw, onStep });
   if (w.failed) throw new Error(`the share at ${w.failed.server.slice(0, 16)} was not written (${w.failed.why}) - create the wallet again`);
@@ -364,4 +369,18 @@ export async function unlockPortableWallet({ name, seed, servers, fetcher = fetc
     out.push({ node: p.server.node, ok: r.status === 200, status: r.status });
   }
   return out;
+}
+
+/**
+ * THE SYNC SERVERS AT THE ADDRESS THEIR KEY WAS VERIFIED AT (kanban #4532): a seat's sync announcement may still name an old address a public
+ * page cannot reach (a tailnet name: Chrome's private-network check refuses it). `verified`: Map(node hex -> https address at which this
+ * page read that node's key, GET /identity). A server whose node is in it is asked there, and counts on that host; the rest are unchanged.
+ */
+export function atVerifiedAddress(servers, verified, { localOk = false } = {}) {
+  return (servers || []).map((s) => {
+    const at = verified && verified.get(s.node);
+    if (!at || (!localOk && !/^(https|wss):\/\//i.test(at)) || nodeEndpointRefusal(at, { localOk })) return s;
+    const root = endpointRoot(at);
+    return root ? { ...s, root, host: hostOf(root, localOk) } : s;
+  });
 }
