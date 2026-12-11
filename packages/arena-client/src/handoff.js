@@ -718,6 +718,9 @@ export function confirmAllowanceOf(store, round, { nowMs = Date.now() } = {}) {
 /** Whether the allowance covers a request without a question: a stake or an order whose cost fits in what is left; never a top-up. */
 export function confirmAllowanceCovers(allowance, request, { feeBps = 100 } = {}) {
   if (!allowance || (request.kind !== 'stake' && request.kind !== 'order')) return false;
+  // a stake is signed without a question only when the page checked it is the round's own stake (kanban #4511/#4516): the hoster's number alone
+  // is never what an allowance counts
+  if (request.kind === 'stake' && request.roundStakeSats !== request.stake) return false;
   const cost = confirmCostSats(request, { feeBps });
   return cost > 0 && allowance.spent + cost <= allowance.sats;
 }
