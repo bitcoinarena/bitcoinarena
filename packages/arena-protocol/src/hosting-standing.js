@@ -307,12 +307,18 @@ export function buildHostingBundle({ networkId, day, anchor, entries, proberEntr
  * { ok, standing: Set(hex), noStanding: Set(hex) } or { ok: false, why, node? }.
  */
 export function checkHostingBundle(b, { networkId, root, entries, proberEntries = entries, verify, seen = null, missRoundOf = null }) {
+  // `peer: true` on a refusal: the fault is the answer's (its proofs, its shape), not the root's - the root hashes only { day, anchor, noStanding },
+  // so another seat's answer may stand (kanban #4522); a refusal without it is the root's own verdict
   if (!b || !dayOk(b.day) || !Number.isInteger(b.anchor) || !Array.isArray(b.noStanding) || !b.proofs || typeof b.proofs !== 'object')
-    return { ok: false, why: 'not a hosting bundle: { day, anchor, noStanding, proofs }' };
+    return { ok: false, peer: true, why: 'not a hosting bundle: { day, anchor, noStanding, proofs }' };
   const listed = b.noStanding.map(hx);
-  for (let i = 1; i < listed.length; i++) if (!(listed[i - 1] < listed[i])) return { ok: false, why: 'the bundle\'s nodes without standing are not sorted, or one is named twice' };
-  if (toHex(hostingRoot({ day: b.day, anchor: b.anchor, noStanding: listed })) !== hx(root)) return { ok: false, why: 'the bundle\'s set does not hash to the root posted' };
+  for (let i = 1; i < listed.length; i++) if (!(listed[i - 1] < listed[i])) return { ok: false, peer: true, why: 'the bundle\'s nodes without standing are not sorted, or one is named twice' };
+  if (toHex(hostingRoot({ day: b.day, anchor: b.anchor, noStanding: listed })) !== hx(root)) return { ok: false, peer: true, why: 'the bundle\'s set does not hash to the root posted' };
   const subjects = hostingSubjectsOf(entries), inCensus = new Set(subjects), out = new Set(listed);
+  // A PADDED BUNDLE IS REFUSED BEFORE ANY SIGNATURE (kanban #4521): at most one proof list per node of the census, each at most HOSTING_PROBERS long
+  const proofKeys = Object.keys(b.proofs);
+  if (proofKeys.length > subjects.length) return { ok: false, peer: true, why: `the bundle carries ${proofKeys.length} proof lists, the census has ${subjects.length} nodes` };
+  for (const k of proofKeys) if (!Array.isArray(b.proofs[k]) || b.proofs[k].length > HOSTING_PROBERS) return { ok: false, peer: true, node: hx(k), why: `the proof of ${hx(k).slice(0, 16)} is not a list of at most ${HOSTING_PROBERS} attests` };
   for (const k of listed) if (!inCensus.has(k)) return { ok: false, node: k, why: `the root names ${k.slice(0, 16)} without standing, and it is not in the census of the day's anchor` };
   const standing = new Set();
   for (const s of subjects) {
@@ -326,22 +332,22 @@ export function checkHostingBundle(b, { networkId, root, entries, proberEntries 
       continue;
     }
     const proof = b.proofs[s];
-    if (!Array.isArray(proof) || proof.length < HOSTING_PASSES) return { ok: false, node: s, why: `the bundle carries no proof that ${s.slice(0, 16)} has standing, and the root does not name it without` };
+    if (!Array.isArray(proof) || proof.length < HOSTING_PASSES) return { ok: false, peer: true, node: s, why: `the bundle carries no proof that ${s.slice(0, 16)} has standing, and the root does not name it without` };
     const probers = new Set(drawHostingProbers({ networkId, day: b.day, subject: s, entries: proberEntries }));
     const by = new Set();
     for (const h of proof) {
-      let bytes; try { bytes = fromHex(String(h)); } catch { return { ok: false, node: s, why: 'a proof attest is not hex' }; }
+      let bytes; try { bytes = fromHex(String(h)); } catch { return { ok: false, peer: true, node: s, why: 'a proof attest is not hex' }; }
       const v = verifyHostingAttest(bytes, { verify });
-      if (!v.ok) return { ok: false, node: s, why: `a proof of ${s.slice(0, 16)}: ${v.why}` };
+      if (!v.ok) return { ok: false, peer: true, node: s, why: `a proof of ${s.slice(0, 16)}: ${v.why}` };
       const a = v.attest;
-      if (a.node !== s || a.day !== b.day || !a.passed) return { ok: false, node: s, why: `a proof of ${s.slice(0, 16)} is not a pass of that node on day ${b.day}` };
-      if (!probers.has(a.prober)) return { ok: false, node: s, why: `a proof of ${s.slice(0, 16)} is signed by ${a.prober.slice(0, 16)}, who is not drawn to test it that day` };
+      if (a.node !== s || a.day !== b.day || !a.passed) return { ok: false, peer: true, node: s, why: `a proof of ${s.slice(0, 16)} is not a pass of that node on day ${b.day}` };
+      if (!probers.has(a.prober)) return { ok: false, peer: true, node: s, why: `a proof of ${s.slice(0, 16)} is signed by ${a.prober.slice(0, 16)}, who is not drawn to test it that day` };
       by.add(a.prober);
     }
-    if (by.size < HOSTING_PASSES) return { ok: false, node: s, why: `the proof of ${s.slice(0, 16)} has ${by.size} distinct probers, it takes ${HOSTING_PASSES}` };
+    if (by.size < HOSTING_PASSES) return { ok: false, peer: true, node: s, why: `the proof of ${s.slice(0, 16)} has ${by.size} distinct probers, it takes ${HOSTING_PASSES}` };
     standing.add(s);
   }
-  for (const k of Object.keys(b.proofs)) if (!inCensus.has(hx(k))) return { ok: false, node: hx(k), why: `the bundle proves standing of ${hx(k).slice(0, 16)}, which is not in the census of the day's anchor` };
+  for (const k of Object.keys(b.proofs)) if (!inCensus.has(hx(k))) return { ok: false, peer: true, node: hx(k), why: `the bundle proves standing of ${hx(k).slice(0, 16)}, which is not in the census of the day's anchor` };
   return { ok: true, standing, noStanding: out };
 }
 

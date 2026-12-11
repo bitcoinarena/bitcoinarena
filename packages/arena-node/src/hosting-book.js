@@ -126,9 +126,13 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   async function judge(root, b) {
     const ac = await anchorCensus(b.day);
     if (!ac || !ac.ok) return { ok: false, notYet: true, why: `the anchor census of day ${b.day} cannot be read here yet: ${(ac && ac.why) || 'not read'}` };
-    if (ac.anchor !== b.anchor) return { ok: false, refused: true, why: `the bundle names anchor ${b.anchor}, the day's anchor is ${ac.anchor}` };
     const seen = (node) => seenPasses(node, b.day, drawHostingProbers({ networkId: fromHex(nid()), day: b.day, subject: node, entries: ac.probers }));
     const c = checkHostingBundle(b, { networkId: fromHex(nid()), root, entries: ac.subjects, proberEntries: ac.probers, verify, seen, missRoundOf });
+    // AN ANSWER'S FAULT IS NOT THE ROOT'S VERDICT (kanban #4522): a bundle whose proofs or shape fail (or that does not hash to the root) is that
+    // seat's answer - nothing is cached, the next seat (or a later ask) may serve the bundle that stands
+    if (!c.ok && c.peer) { say({ hosting: 'bundle answer refused', root: root.slice(0, 16), day: b.day, why: c.why }); return { ok: false, notYet: true, peer: true, why: c.why }; }
+    // the root hashes the anchor: past the hash check a bundle naming another anchor than the day's is the root's own fault
+    if (ac.anchor !== b.anchor) { const v = { ok: false, refused: true, why: `the bundle names anchor ${b.anchor}, the day's anchor is ${ac.anchor}` }; verdicts.set(root, v); return v; }
     // the proofs it carries are attests this seat holds from now on
     if (c.ok) for (const list of Object.values(b.proofs)) for (const h of list) { try { take(fromHex(h)); } catch { /* checked above */ } }
     const v = c.ok ? { ok: true, day: b.day, standing: c.standing, noStanding: c.noStanding } : { ok: false, refused: true, why: c.why };
@@ -145,10 +149,14 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     const had = asking.get(r);
     if (had && (had.p || nowMs() - had.atMs < BUNDLE_ASK_AGAIN_MS)) return had.p || Promise.resolve(null);
     const p = (async () => {
-      let b = bundleBody(r);
-      if (!b && typeof fetchBundle === 'function') { try { b = await fetchBundle(r); } catch { b = null; } }
-      if (!b) return null;
-      return judge(r, b);
+      const b = bundleBody(r);
+      if (b) return judge(r, b);
+      if (typeof fetchBundle !== 'function') return null;
+      // each seat's answer is judged as it comes; the fetch goes on past an answer whose own fault refused it (kanban #4522)
+      let last = null, got = null;
+      try { got = await fetchBundle(r, async (x) => { last = await judge(r, x); return !!(last && (last.ok || last.refused)); }); } catch { got = null; }
+      if (got && !last) last = await judge(r, got);   // a fetch that does not ask
+      return last;
     })().catch((e) => { say({ hosting: 'root not judged', root: r.slice(0, 16), why: e.message }); return null; })
       .finally(() => { asking.set(r, { atMs: nowMs(), p: null }); if (asking.size > 256) asking.delete(asking.keys().next().value); });
     asking.set(r, { atMs: nowMs(), p });
