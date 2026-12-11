@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0 -->
+<!-- THE GUARD'S REGISTRAR (kanban #4531): loaded by the login page in a hidden frame at https://<node>/site/verify-sw.html. It registers
+     verify-sw.js (scope: this directory), passes it the signed list the login page sends, and answers the login page with the guard's word.
+     It holds no secret and loads nothing but the guard. -->
+<html lang="en"><head><meta charset="utf-8"><title>Bitcoin Arena - guard</title></head><body>
+<script>
+(() => {
+  const up = (m) => { try { window.parent.postMessage(m, '*'); } catch { /* no parent */ } };
+  if (!('serviceWorker' in navigator)) { up({ t: 'arena-sw-refused', why: 'this browser has no service workers' }); return; }
+  const ready = navigator.serviceWorker.register('verify-sw.js', { scope: './' }).then(() => navigator.serviceWorker.ready);
+  ready.then(() => up({ t: 'arena-sw-registrar-ready' }), (e) => up({ t: 'arena-sw-refused', why: String((e && e.message) || e) }));
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent || !e.data || e.data.t !== 'arena-sw-config') return;
+    ready.then((reg) => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = (r) => up(r.data);
+      reg.active.postMessage({ t: 'arena-sw-config', list: String(e.data.list), release: String(e.data.release || ''), bundle: String(e.data.bundle || ''), selfHash: String(e.data.selfHash || '') }, [ch.port2]);
+    }, (err) => up({ t: 'arena-sw-refused', why: String((err && err.message) || err) }));
+  });
+})();
+</script>
+</body></html>
