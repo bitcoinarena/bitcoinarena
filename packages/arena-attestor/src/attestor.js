@@ -107,7 +107,12 @@ export function verifyEd25519Word(signature, digest, key) {
 // seat's attestationStands refused the whole of it on C's key - each retry the same, the round VOID at its deadline. `manifest`
 // (the decoded manifest of the version the round's contract names) now decides which keys count and the threshold; `attestors` /
 // `threshold` stand only when no manifest is known. A drawn market's per-round set is passed as `attestors`, with no manifest.
-export function combine(words, { attestors = [], threshold, manifest = null, verify = verifyEd25519Word }) {
+// ONLY THE ROUND'S OWN WORDS (kanban #4517): a seat answered GET /attestation-word with an older round's public words, three signers against R's
+// two, and R2's attestation won and was posted as R's - every seat refused it, R went VOID. `roundId` names the round (default: the caller's own
+// word, words[0]); a word of any other round is left out.
+export function combine(words, { attestors = [], threshold, manifest = null, verify = verifyEd25519Word, roundId = null }) {
+  const ridOf = (x) => { try { return x === null || x === undefined ? null : (typeof x === 'string' ? x.toLowerCase() : toHex(x)); } catch { return null; } };
+  const rid = roundId !== null ? ridOf(roundId) : (words && words[0] && words[0].body ? ridOf(words[0].body.roundId) : null);
   if (manifest && Array.isArray(manifest.attestors) && manifest.attestors.length && Number.isInteger(manifest.attestThreshold) && manifest.attestThreshold > 0) {
     attestors = manifest.attestors;
     threshold = manifest.attestThreshold;
@@ -116,6 +121,7 @@ export function combine(words, { attestors = [], threshold, manifest = null, ver
   const byBody = new Map();
   for (const w of words) {
     if (!w || !w.body || !named.has(w.key)) continue;
+    if (rid !== null && ridOf(w.body.roundId) !== rid) continue;
     // an outcome word and a value word never meet in one body: each is identified under its own tag
     let digest; try { digest = isValueWord(w) ? valueAttestationBodyId(w.body) : attestationBodyId(w.body); } catch { continue; }
     const id = isValueWord(w) ? `v${toHex(digest)}` : toHex(digest);
