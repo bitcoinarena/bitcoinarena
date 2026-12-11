@@ -33,7 +33,7 @@ import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } fr
 import { clientCommittee, checkedCensusFor } from './committee.js';
 import { pageCurve } from './page-curve.js';
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
-import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
+import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 
 // ---- constants ----
 export const PUBLISHERS_FORMAT = 'arena-release-publishers/1';
@@ -335,7 +335,9 @@ async function pageStateFrom(node, others, census, operatorOf) {
  * from at least `least` sources that agree, every bond rebuilt against it) checks that round's census; its entries are the nodes. The newest
  * census a few nodes name; none checks: { ok: false } and the list says it is not checked. -> { ok, height, keys: Set(node hex), round }.
  */
-export async function censusFromChain(nodes, { fetcher = fetch, check = clientCommittee, entriesOf = checkedCensusFor, least = 2 } = {}) {
+// A REGTEST CENSUS IS NO CHAIN'S WORD (kanban #4527): anyone mines regtest blocks on its public genesis - a ?node= link to two stranger hosts made
+// the page take their self-mined census as "checked" and hide every honest node. A regtest round counts only on a local page (`localOk`).
+export async function censusFromChain(nodes, { fetcher = fetch, check = clientCommittee, entriesOf = checkedCensusFor, least = 2, localOk = false } = {}) {
   const tried = [];
   for (const n of nodes.slice(0, 4)) {
     const listed = await getJson(`${n}/rounds?next=1&ahead=7200000`, { ms: 8000 });
@@ -346,6 +348,7 @@ export async function censusFromChain(nodes, { fetcher = fetch, check = clientCo
       const b = await get(`${n}/round?id=${r.id}`, { ms: 8000 });
       let c; try { c = b ? decodeRoundContract(b) : null; } catch { c = null; }
       if (!c || hex(roundIdOf(c)) !== r.id) continue;   // a contract that does not hash to its id is nobody's
+      if (!localOk && hex(c.networkId) === hex(NETWORK_ID_REGTEST)) continue;   // kanban #4527
       let got; try { got = await check(r.id, c, nodes, { curve: pageCurve, fetcher, least }); } catch (e) { got = { ok: false, why: e.message }; }
       const entries = got && got.ok ? entriesOf(c) : null;
       if (entries && entries.length) return { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), round: r.id, network: hex(c.networkId) };
@@ -368,7 +371,7 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
   let nodes = [...new Map(facts.filter(Boolean).map((f) => [f.node, f])).values()];
   // the chain decides who is a node (ruling 12713 Q4 (a)): with a checked census only its nodes are listed; without one the list is what nodes
   // announced, and says so
-  let chain; try { chain = await censusCheck(nodes.map((n) => n.endpoint)); } catch (e) { chain = { ok: false, why: e.message }; }
+  let chain; try { chain = await censusCheck(nodes.map((n) => n.endpoint), { localOk }); } catch (e) { chain = { ok: false, why: e.message }; }
   if (chain && chain.ok) nodes = nodes.filter((n) => chain.keys.has(n.node));
   const census = new Set(nodes.map((n) => n.node));
   const ops = new Map(nodes.map((n) => [n.node, n.operatorId]));
