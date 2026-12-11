@@ -84,7 +84,7 @@ async function askOne(h, { fetcher, askMs }) {
  * `nodes` the roots to name as the lobby's - those that answered first, in the order they were asked, then the rest learned.
  */
 export async function gatherHints({ kept = [], compiled = [], scan = null, fetcher = fetch, localOk = false, need = BOOTSTRAP_OPERATORS_NEEDED,
-  askMs = BOOTSTRAP_ASK_MS } = {}) {
+  askMs = BOOTSTRAP_ASK_MS, budgetMs = 0 } = {}) {
   const known = new Map();                                     // endpoint -> hint, in the order learned
   const reached = new Map();                                   // endpoint -> { ...hint, from }
   const asked = new Set();
@@ -121,15 +121,25 @@ export async function gatherHints({ kept = [], compiled = [], scan = null, fetch
     await Promise.all(Array.from({ length: Math.min(BOOTSTRAP_ASK_AT_ONCE, todo.length) }, worker));
   };
   const hop = async () => { const l = learned; learned = []; await askAll(l); };
-  await askAll(learn(kept, 'kept'));
-  if (!enough()) await hop();
-  if (!enough()) { await askAll(learn(compiled, 'compiled')); if (!enough()) await hop(); }
-  if (!enough() && typeof scan === 'function') {
-    let found = [];
-    try { found = await scan(); } catch { found = []; }
-    await askAll(learn(found, 'scan'));
+  // with a budget, the kept nodes get until a second after the first answer (a dead one is not waited for its whole askMs)
+  const keptDone = askAll(learn(kept, 'kept'));
+  if (budgetMs > 0) {
+    await Promise.race([keptDone, (async () => { while (!reached.size) await new Promise((r) => setTimeout(r, 100)); await new Promise((r) => setTimeout(r, 1000)); })(),
+      new Promise((r) => setTimeout(r, askMs))]);
+  } else await keptDone;
+  // `budgetMs` (kanban #4531, the login page): once a kept node answered, the further hops (compiled hints, the scan - often dead addresses,
+  // each waited for askMs) get that long in all; what answered by then is used. 0: no limit, as before
+  const rest = (async () => {
     if (!enough()) await hop();
-  }
+    if (!enough()) { await askAll(learn(compiled, 'compiled')); if (!enough()) await hop(); }
+    if (!enough() && typeof scan === 'function') {
+      let found = [];
+      try { found = await scan(); } catch { found = []; }
+      await askAll(learn(found, 'scan'));
+      if (!enough()) await hop();
+    }
+  })();
+  if (budgetMs > 0 && reached.size) await Promise.race([rest, new Promise((r) => setTimeout(r, budgetMs))]); else await rest;
   const first = [...reached.keys()];
   const nodes = [...first, ...[...known.keys()].filter((e) => !reached.has(e))];
   return { nodes, reached: [...reached.values()], operators: operators(), enough: enough(), asked: asked.size };

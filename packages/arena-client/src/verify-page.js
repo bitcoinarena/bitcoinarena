@@ -195,16 +195,24 @@ export async function postProof(proof, seats) {
  * `base` (this page's directory) and held to its line of the picked release's list; this page itself among them (its own verify.html - a
  * directory of another release cannot run with this list). -> { ok, checked } or { ok: false, path, expected, got, why }.
  */
+// THIS PAGE'S OWN FILES, READ ONCE PER PAGE LOAD (kanban #4531: a second candidate node of the same release does not read them again): url ->
+// Promise<{ sha256, size } | null>, hashed when read; the app is later loaded from the same directory
+const ownRead = new Map();
+const ownFile = (url) => { if (!ownRead.has(url)) ownRead.set(url, get(url, { ms: 60000 }).then(async (b) => (b ? { sha256: await sha256(b), size: b.length } : null))); return ownRead.get(url); };
+/** `fn` over `items`, `n` at a time; resolves to the results in item order. */
+export async function inPool(items, n, fn) {
+  const out = new Array(items.length); let i = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k); } }));
+  return out;
+}
 export async function checkOwnDirectory(files, base) {
-  let checked = 0;
-  for (const [path, want] of files) {
-    if (path.startsWith('legacy/')) continue;
-    const b = await get(new URL(path.split('/').map(encodeURIComponent).join('/'), base).href, { ms: 60000 });
-    const got = b ? await sha256(b) : null;
-    if (!b || b.length !== want.size || got !== want.sha256) return { ok: false, path, expected: want.sha256, got, why: b ? 'this page\'s own directory holds another file than the release the node runs' : 'this page\'s own directory does not hold a file of that release' };
-    checked++;
+  const list = [...files].filter(([path]) => !path.startsWith('legacy/'));
+  const got = await inPool(list, 8, ([path]) => ownFile(new URL(path.split('/').map(encodeURIComponent).join('/'), base).href));
+  for (let k = 0; k < list.length; k++) {
+    const [path, want] = list[k], g = got[k];
+    if (!g || g.size !== want.size || g.sha256 !== want.sha256) return { ok: false, path, expected: want.sha256, got: g ? g.sha256 : null, why: g ? 'this page\'s own directory holds another file than the release the node runs' : 'this page\'s own directory does not hold a file of that release' };
   }
-  return { ok: true, checked };
+  return { ok: true, checked: list.length };
 }
 async function get(url, { ms = 15000 } = {}) {
   try {
@@ -251,6 +259,8 @@ export async function check(msg) {
   if (version && newest && versionCmp(version, newest) < 0) return answer('outdated', { release, newest, files: [] });
   return answer('match', { release, newest: newest || version, files: [] });
 }
+/** Who runs a node, in words: a 64-hex operator key is shown short, any other operator id (a label such as "2of2") as "an independent operator". */
+export const operatorLabel = (id) => (/^[0-9a-f]{64}$/i.test(String(id || '')) ? `operator ${String(id).slice(0, 8)}` : 'an independent operator');
 const RESULT_LINE = {
   match: (a) => `Matches release ${a.release.version || '(version not named)'} of ${a.release.name}.`,
   outdated: (a) => `Outdated: release ${a.release.version} of ${a.release.name}; ${a.newest} is newer.`,
@@ -310,11 +320,11 @@ export function shuffled(list, random = (n) => crypto.getRandomValues(new Uint32
 /** One node, as the list shows it: { endpoint, node (verified at its address), operatorId, release (its word), config, games }. */
 async function nodeFacts(h, { localOk }) {
   let base; try { base = nodeBase(h.endpoint, { localOk }); } catch { return null; }
-  const id = await get(`${base}/identity`, { ms: 8000 });
+  const id = await get(`${base}/identity`, { ms: 3000 });
   if (!id || id.length !== 32) return null;
   const node = hex(id);
   if (h.node && h.node !== node) return null;   // it does not answer under the key the census names for that address
-  const [running, config] = await Promise.all([getJson(`${base}/release/running`, { ms: 8000 }), getJson(`${base}/app-config.json`, { ms: 8000 })]);
+  const [running, config] = await Promise.all([getJson(`${base}/release/running`, { ms: 3000 }), getJson(`${base}/app-config.json`, { ms: 3000 })]);
   return { endpoint: base, node, operatorId: (config && typeof config.operator_id === 'string' && config.operator_id) || h.operator || null,
     release: running ? { version: running.version || null, publisher: running.publisher || null, bundle: running.bundle || null } : null, config: config || null };
 }
@@ -322,7 +332,7 @@ async function nodeFacts(h, { localOk }) {
 async function pageStateFrom(node, others, census, operatorOf) {
   const asked = others.filter((o) => o.node !== node.node).slice(0, 3);
   const seen = new Map();
-  for (const a of await Promise.all(asked.map((o) => getJson(`${o.endpoint}/page-checks?node=${node.node}`, { ms: 8000 })))) {
+  for (const a of await Promise.all(asked.map((o) => getJson(`${o.endpoint}/page-checks?node=${node.node}`, { ms: 3000 })))) {
     for (const w of (a && Array.isArray(a.checks) ? a.checks : []).slice(0, 500)) {
       try { const c = decodePageCheck(String(w.check)); if (c.valid && c.subject === node.node && census.has(c.checker) && !seen.has(c.hex)) seen.set(c.hex, c); } catch { /* not one */ }
     }
@@ -359,23 +369,36 @@ export async function censusFromChain(nodes, { fetcher = fetch, check = clientCo
 }
 
 /** The node list (§24C.6). -> { listed: [...], apart: [...], asked, chain }. `censusCheck`: censusFromChain (a test hands its own). */
-export async function buildNodeList({ extra = [], localOk = false, censusCheck = censusFromChain } = {}) {
+export async function buildNodeList({ extra = [], localOk = false, censusCheck = censusFromChain, onStep = () => {}, budgetMs = 0 } = {}) {
   let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { kept = []; }
-  const g = await gatherHints({ kept: [...extra, ...kept], compiled: BOOTSTRAP_HINTS, localOk, need: 3 });
+  onStep('asking nodes for other nodes', 5);
+  const g = await gatherHints({ kept: [...extra, ...kept], compiled: BOOTSTRAP_HINTS, localOk, need: 3, budgetMs, ...(budgetMs ? { askMs: 3000 } : {}) });
   const hints = new Map();
   for (const r of g.reached) hints.set(r.endpoint, r);
   for (const e of g.nodes) if (!hints.has(e)) hints.set(e, { endpoint: e });
   const all = [...hints.values()].slice(0, 64);
+  // every address asked at once (kanban #4531: 8 at a time waited 8 s per batch on dead addresses)
+  let answered = 0;
+  onStep(`reading node keys (0/${all.length})`, 20);
   const facts = [];
-  for (let i = 0; i < all.length; i += 8) facts.push(...(await Promise.all(all.slice(i, i + 8).map((h) => nodeFacts(h, { localOk })))));
-  let nodes = [...new Map(facts.filter(Boolean).map((f) => [f.node, f])).values()];
+  const asking = Promise.all(all.map(async (h) => { const f = await nodeFacts(h, { localOk }); answered++; if (f) facts.push(f); onStep(`reading node keys (${answered}/${all.length})`, 20 + Math.round(20 * answered / Math.max(1, all.length))); }));
+  // with a budget (the testnet page): what answered by 1.5 s after the second answer - a dead address is not waited for
+  if (budgetMs > 0) await Promise.race([asking, (async () => { while (facts.length < 2) await new Promise((r) => setTimeout(r, 100)); await new Promise((r) => setTimeout(r, 1500)); })(), new Promise((r) => setTimeout(r, 4000))]);
+  else await asking;
+  let nodes = [...new Map([...facts].filter(Boolean).map((f) => [f.node, f])).values()];
   // the chain decides who is a node (ruling 12713 Q4 (a)): with a checked census only its nodes are listed; without one the list is what nodes
   // announced, and says so
+  onStep(`reading the census from the chain (${nodes.length} nodes)`, 45);
   let chain; try { chain = await censusCheck(nodes.map((n) => n.endpoint), { localOk }); } catch (e) { chain = { ok: false, why: e.message }; }
+  onStep(chain && chain.ok ? `census checked against the chain at height ${chain.height}` : 'census not checked', 70);
   if (chain && chain.ok) nodes = nodes.filter((n) => chain.keys.has(n.node));
   const census = new Set(nodes.map((n) => n.node));
   const ops = new Map(nodes.map((n) => [n.node, n.operatorId]));
-  await Promise.all(nodes.map(async (n) => { n.page = await pageStateFrom(n, shuffled(nodes), census, (k) => ops.get(k) || null); }));
+  onStep('reading what other nodes saw of each node\'s page', 72);
+  const states = Promise.all(nodes.map(async (n) => { n.page = await pageStateFrom(n, shuffled(nodes), census, (k) => ops.get(k) || null); }));
+  // with a budget: 1.5 s; a node whose checks did not come in by then shows "no answer" (pageStateOf of none), as one with none does
+  if (budgetMs > 0) await Promise.race([states, new Promise((r) => setTimeout(r, 1500))]); else await states;
+  for (const n of nodes) if (!n.page) n.page = pageStateOf([], { nowMs: Date.now(), operatorOf: (k) => ops.get(k) || null, selfOf: n.node });
   store.set(NODES_KEY, JSON.stringify(nodes.slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId }))));
   const order = shuffled(nodes);
   return { listed: order.filter((n) => n.page.state !== STATE.MISMATCH), apart: order.filter((n) => n.page.state === STATE.MISMATCH), asked: g.asked,
@@ -385,10 +408,11 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
  * The check of a picked node (§24C.3 (B) 2-3): -> { ok, base, bundle, release, verified, list } or { ok: false, why, path?, expected?, got? }.
  * Files under legacy/ are the in-page clients of the frozen game ids, run by the app, not by this page: listed, not fetched here.
  */
-export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys } = {}) {
+export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys, light = false } = {}) {
   let base; try { base = nodeBase(node.endpoint, { localOk }); } catch (e) { return { ok: false, why: e.message }; }
   onStep('reading the node\'s signed release');
-  const [sums, sigs, hashes] = await Promise.all([get(`${base}/release/sums`), get(`${base}/release/sums.sigs`), get(`${base}/release/page-hashes`)]);
+  const ms = light ? 4000 : 15000;
+  const [sums, sigs, hashes] = await Promise.all([get(`${base}/release/sums`, { ms }), get(`${base}/release/sums.sigs`, { ms }), get(`${base}/release/page-hashes`, { ms })]);
   if (!sums || !sigs || !hashes) return { ok: false, why: 'the node serves no signed release' };
   const { list } = await publishers();
   let p = await signedBy(sums, dec.decode(sigs), list), testBuild = false;
@@ -404,12 +428,16 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   let version = node.release && node.release.version;
   const ptr = testBuild ? null : await get(`${base}/release/pointer?publisher=${p.id}`);
   if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
+  // `light` (kanban #4531, the testnet page's own pick): the signed release and its list only - the files are fetched for the one node chosen
+  if (light) return { ok: true, light: true, base, bundle, files };
   let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
-  let verified = 0;
-  for (const [path, want] of files) {
-    if (path.startsWith('legacy/')) continue;
-    if (done.has(`${want.sha256}:${want.size}`)) { verified++; continue; }   // verified under the same hash before: not fetched again
-    onStep(`checking ${path}`);
+  // THE FILES, 8 AT A TIME (kanban #4531: one by one took ~10 s for 50 files): each fetched from the node and hashed; a wrong one ends it
+  const todo = [...files].filter(([path]) => !path.startsWith('legacy/'));
+  let verified = 0, bad = null;
+  onStep(`verifying release files 0/${todo.length}`, 0, todo.length);
+  await inPool(todo, 8, async ([path, want]) => {
+    if (bad) return;
+    if (done.has(`${want.sha256}:${want.size}`)) { verified++; onStep(`verifying release files ${verified}/${todo.length} - ${path}`, verified, todo.length); return; }   // verified under the same hash before: not fetched again
     const a = await getWithHeader(`${base}/app/${bundle}/${path.split('/').map(encodeURIComponent).join('/')}`, 'x-arena-served', { ms: 60000 });
     const b = a.bytes;
     const got = b ? await sha256(b) : null;
@@ -417,10 +445,13 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
       // A SIGNED WRONG ANSWER IS EVIDENCE (ruling 12713 Q5, §25B.7): the node's own serving header over a body the release does not list, posted
       // to the census seats, who check it themselves; an answer without that header proves nothing and is not sent - the node is only skipped
       const proof = b && a.header ? { header: a.header, path, bodyHash: got, sums: dec.decode(sums), sigs: dec.decode(sigs), pageHashes: dec.decode(hashes) } : null;
-      return { ok: false, why: b ? 'a file of the node\'s page is not the one the signed list names' : 'the node did not serve a file of its page', path, expected: want.sha256, got, proof };
+      if (!bad) bad = { ok: false, why: b ? 'a file of the node\'s page is not the one the signed list names' : 'the node did not serve a file of its page', path, expected: want.sha256, got, proof };
+      return;
     }
     done.add(`${want.sha256}:${want.size}`); verified++;
-  }
+    onStep(`verifying release files ${verified}/${todo.length} - ${path}`, verified, todo.length);
+  });
+  if (bad) return bad;
   store.set(VERIFIED_KEY, JSON.stringify([...done].slice(-4096)));
   return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, verified, files };
 }
@@ -507,7 +538,9 @@ function startLogin() {
   $('where').textContent = `This page: ${location.protocol === 'file:' ? 'a local file' : location.origin}`;
   const refusal = secretRefusal(location, { top: window.top === window });
   const say = (id, t) => { $(id).textContent = t; };
-  const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step' : 'hidden'; };
+  const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step card' : 'hidden'; if (id === 'app-step') $('app-step').className = 'step'; };
+  // THE PROGRESS BAR (kanban #4531, owner: "mach eine progress bar und er soll sagen was er gerade macht")
+  const progress = (pct, text) => { if (pct === null) { $('progress').className = 'hidden'; return; } $('progress').className = 'progress card'; $('progress-fill').style.width = `${Math.max(3, Math.min(100, pct))}%`; say('progress-text', text); };
   let listNetwork = null;
   const verifiedAt = new Map();   // kanban #4532: node hex -> the https address its key was verified at, from the node list
   const onTestnet = () => listNetwork === TESTNET_DEV.network;
@@ -517,6 +550,7 @@ function startLogin() {
   // proof the player is here; with the game page gone nothing is asked (point 6)
   const confirmRound = confirmOfSearch(location.search), askers = new Set();
   let auto = /(^|[.-])testnet[.-]/.test(location.hostname) && !confirmRound;   // kanban #4530
+  if (auto) for (const f of ['index.html', 'arena-client.js']) ownFile(new URL(f, location.href).href);   // kanban #4531: read while the nodes are found
   const back = confirmRound ? null : returnedOfSearch(location.search);   // kanban #4506 (4): the way back, handed to the frame in the boot
   if (confirmRound && !window.opener) say('returned', 'The game page that asked for this confirmation is closed. Nothing is signed here: go back to the game and ask again.');
   else if (confirmRound) say('returned', 'Enter your PIN to confirm this stake.');
@@ -535,10 +569,13 @@ function startLogin() {
   };
   // 2. the node list
   const listNodes = async () => {
-    show('nodes-step');
+    if (auto) show(null); else show('nodes-step');
     say('nodes-state', 'Finding nodes…');
     const extra = new URLSearchParams(location.search).getAll('node');
-    const r = await buildNodeList({ extra, localOk });
+    const t0 = Date.now();
+    progress(2, 'Finding nodes…');
+    const r = await buildNodeList({ extra, localOk, budgetMs: auto ? 3000 : 0, onStep: (t, p) => progress(auto ? Math.round(p * 0.75) : p, `${t[0].toUpperCase()}${t.slice(1)}…`) });
+    console.log(`[arena] node list in ${Date.now() - t0} ms`);
     listNetwork = r.chain.ok && r.chain.network ? r.chain.network : null;   // kanban #4507: a testnet test build only on a checked testnet4 census
     for (const n of [...r.listed, ...r.apart]) if (n.node && n.endpoint && !verifiedAt.has(n.node)) verifiedAt.set(n.node, n.endpoint);
     const row = (n) => {
@@ -553,7 +590,8 @@ function startLogin() {
     $('nodes-apart').replaceChildren(...r.apart.map(row));
     $('apart-head').className = r.apart.length ? '' : 'hidden';
     say('nodes-state', r.listed.length + r.apart.length ? `${r.listed.length + r.apart.length} node(s), in a random order drawn for this visit. None is ranked or recommended. ${r.chain.ok ? `The census was checked against the chain at height ${r.chain.height}.` : NOT_CHAIN_CHECKED}` : 'No node answered. Enter a node\'s address.');
-    if (auto && onTestnet() && r.chain.ok) { say('auto-state', 'Census checked against the chain - picking a node for you…'); autoPick(r.listed); }
+    if (auto && onTestnet() && r.chain.ok) { autoPick(r.listed); return; }
+    progress(null); auto = false; show('nodes-step');
   };
   $('address-go').onclick = async () => { const a = $('address').value.trim(); if (!a) return; const f = await nodeFacts({ endpoint: a }, { localOk }); if (!f) { say('nodes-state', 'That address did not answer as a node.'); return; } pick({ ...f, page: { state: STATE.NOT_CHECKED, checkers: 0 } }); };
   // 3. the pick, checked
@@ -573,11 +611,21 @@ function startLogin() {
       }
       return false;
     }
-    checked = c;
+    return applyPick(n, c, { holdForm });
+  };
+  const applyPick = (n, c, { holdForm = false } = {}) => {
+    picked = n; checked = c;
+    show('signin-step'); say('check-step', ''); say('signin-state', '');
     $('st-1').className = 'on'; $('st-2').className = 'on';
     // 4. the bar, outside the app, for as long as it runs
-    say('bar-node', n.endpoint); say('bar-operator', n.operatorId || '(none named)'); say('bar-release', `${c.release.version || '?'} of ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)})`);
-    say('bar-files', `${c.verified} files verified${c.release.testBuild ? ` - ${TESTNET_DEV.label.toUpperCase()}` : ''}`); say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
+    // IN PLAIN WORDS (kanban #4531, owner: "operator 2of2 versteht auch keiner"): the node's host, who runs it, what software it runs; the ids
+    // under "details". The operator id is what the node's app-config names (our seats: "2of2", a label, not a name) - never shown as a name
+    say('bar-node', hostName(n.endpoint));
+    say('bar-operator', operatorLabel(n.operatorId));
+    say('bar-release', `\u2713 ${c.release.testBuild ? 'Bitcoin Arena test build' : 'Official Bitcoin Arena software'} ${c.release.version || ''} (verified)`);
+    say('bar-files', `${c.verified} files verified`); $('bar-test').className = c.release.testBuild ? 'testb' : 'hidden';
+    say('bar-detail', `operator id ${n.operatorId || '(none named)'} · signed by ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)}) · page bundle ${String(c.bundle || '').slice(0, 16)} · ${n.endpoint}`);
+    say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
     $('bar').className = 'bar';
     if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return true; }
     $('signin-state').className = '';
@@ -591,23 +639,51 @@ function startLogin() {
   // passes goes to its sign-in, a refusal is said and the next is tried. "Choose another node" goes back to the list and stops it. Elsewhere
   // (mainnet) nothing changes: the player picks.
   const autoPick = async (listed) => {
+    const t0 = Date.now();
     const order = [...listed.filter((n) => n.release && n.release.version), ...listed.filter((n) => !(n.release && n.release.version))];
-    const failed = [];
+    const failed = []; let won = null;
+    progress(76, `Checking the signed release of ${order.length} nodes…`);
+    // EVERY CANDIDATE'S SIGNED RELEASE AT ONCE, THEN THE FILES OF ONE (kanban #4531): a node's page is ~30 MB (the lock wasm 20 MB); three
+    // nodes' files at once tripled the download from the seats' uplink. So the signatures and lists of all are read together (small), those
+    // that pass and run this page's release are kept in this visit's random order, and the files are fetched from the first; a refusal moves on
+    const host = (n) => hostName(n.endpoint);
+    const passed = [], waiters = []; let left = order.length;
+    const next = () => new Promise((r) => { if (passed.length) r(passed.shift()); else if (!left) r(null); else waiters.push(r); });
     for (const n of order) {
-      if (!auto) return;
-      say('auto-state', `Checking node ${hostName(n.endpoint)}…${failed.length ? ` (${failed.join('; ')})` : ''}`);
-      if (await pick(n, { held: true })) {
-        // the node must run the release this page's own directory holds, or its app cannot start here (runApp checks the same again)
-        const own = checked ? await checkOwnDirectory(checked.files, location.href) : { ok: true };
-        if (own.ok) { say('auto-state', ''); if (!refusal) $('signin-form').className = ''; return; }
-        $('signin-form').className = 'hidden'; $('bar').className = 'hidden'; checked = null;
-        say('signin-state', 'Stopped: it runs another release than this page'); $('signin-state').className = 'bad';
-      }
-      failed.push(`${hostName(n.endpoint)}: ${($('signin-state').textContent || 'refused').replace(/^Stopped: /, '').slice(0, 80)}, trying next`);
+      (async () => {
+        const c = await checkPick(n, { localOk, network: listNetwork, light: true });
+        let l;
+        if (!c.ok) l = { n, why: c.why };
+        else {
+          const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+          l = own.ok ? { n, ok: true } : { n, why: 'runs another release than this page' };
+        }
+        left--;
+        if (l.ok) { if (waiters.length) waiters.shift()(l); else passed.push(l); }
+        else { failed.push(`${host(l.n)}: ${l.why}`); say('auto-state', failed.join(' · ')); if (!left) while (waiters.length) waiters.shift()(null); }
+      })();
     }
-    auto = false; await listNodes();
+    for (let l = await next(); l && auto; l = await next()) {
+      const n = l.n;
+      progress(80, `Node ${host(n)}: signed release checked - verifying its files…`);
+      const c = await checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) progress(80 + Math.round(18 * k / of), `Node ${host(n)}: ${t}`); } });
+      if (!auto) return;
+      if (c.ok) { won = { n, c }; break; }
+      failed.push(`${host(n)}: ${c.why}, trying next`); say('auto-state', failed.join(' · '));
+      if (c.proof) { let seats = []; try { seats = (JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint).filter((e) => e && e !== n.endpoint); } catch { seats = []; } postProof(c.proof, seats); }
+    }
+    if (!auto) return;
+    if (won) {
+      console.log(`[arena] node picked in ${Date.now() - t0} ms`);
+      progress(100, `Node ${hostName(won.n.endpoint)} verified - connecting…`);
+      applyPick(won.n, won.c);
+      setTimeout(() => progress(null), 600); say('auto-state', '');
+      return;
+    }
+    auto = false; progress(null); await listNodes();
     say('nodes-state', `No node passed the check by itself (${failed.join('; ')}). Choose one.`);
   };
+
   // 5. name + PIN, or the 24 words
   const servers = async () => {
     const others = [picked.endpoint, ...new Set((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))].slice(0, 5);
