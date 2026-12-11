@@ -242,3 +242,13 @@ test('#4532 a sync server is asked at the https address its key was verified at,
   assert.equal(W.atVerifiedAddress(net.servers, new Map())[0].host, 'beelink.tail1.ts.net');
   assert.equal(W.atVerifiedAddress(net.servers, new Map([[net.servers[0].node, 'http://evil.example.org']]))[0].host, 'beelink.tail1.ts.net');
 });
+
+test('#4532 testnet: one operator on many hosts still makes 2 of 2 on two hosts (fewOk), marked as one operator; never without fewOk', async () => {
+  const net = network(3, { operators: ['ours', 'ours', 'ours'] });
+  await assert.rejects(W.createPortableWallet({ name: 'uma', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng }), /3 are needed/);
+  const c = await W.createPortableWallet({ name: 'uma', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, fewOk: true });
+  assert.equal(c.count, 2); assert.equal(c.sameOperator, true);
+  assert.equal(new Set(net.servers.filter((s) => c.set.includes(s.node)).map((s) => s.host)).size, 2, 'two hosts');
+  const got = await W.signInPortableWallet({ name: 'uma', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  assert.deepEqual(got.seed, SEED);
+});

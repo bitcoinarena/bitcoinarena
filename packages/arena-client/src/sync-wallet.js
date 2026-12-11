@@ -117,14 +117,15 @@ function below(n, random) {
     if (v < n) return v;
   }
 }
-const operatorOf = (s) => s.operatorId || `node:${s.node}`;
+const operatorOfServer = (s) => s.operatorId || `node:${s.node}`;
 
 /**
  * `count` servers of `servers`, at random weighted by bond, no two of one operator_id and no two on one host (§24C.1 C5 - never derived
  * from the name). `keep`: servers already in the set (their operators and hosts are taken); `avoid`: node hexes not to draw.
  * -> the drawn servers (keep not included). Throws when the census has too few distinct operators.
  */
-export function drawSyncServers(servers, { count = S.SYNC_DEFAULT.count, keep = [], avoid = [], random = randomBytes } = {}) {
+export function drawSyncServers(servers, { count = S.SYNC_DEFAULT.count, keep = [], avoid = [], random = randomBytes, anyOperator = false } = {}) {
+  const operatorOf = anyOperator ? (s) => `node:${s.node}` : operatorOfServer;   // kanban #4532: testnet only - see createPortableWallet
   const ops = new Set(keep.map(operatorOf)), hosts = new Set(keep.map((s) => s.host)), nodes = new Set([...keep.map((s) => s.node), ...avoid]);
   const out = [];
   while (out.length < count) {
@@ -271,13 +272,20 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   // TESTNET ONLY (kanban #4532, owner 2026-12-10 "3 fuer testnet erstmal ignorieren"; 12-11 "Das muss auch auf testnet gehen"): `fewOk`, which only
   // the login page on a checked testnet4 census sets, takes the smallest set the record format allows (2 of 2, sync-crypto: threshold >= 2)
   // when the census has too few distinct operators and hosts for the default; a census that has them still gets the default
-  let drawn;
+  // and when even two operators are not there (our testnet: 13 of 14 seats name one operator id), two servers on two hosts regardless of
+  // operator - "3 fuer testnet erstmal ignorieren" (owner 2026-12-10)
+  let drawn, sameOperator = false;
   try { drawn = drawSyncServers(free, { count, random }); }
-  catch (e) { if (!fewOk) throw e; count = 2; threshold = 2; drawn = drawSyncServers(free, { count, random }); }
+  catch (e) {
+    if (!fewOk) throw e;
+    count = 2; threshold = 2;
+    try { drawn = drawSyncServers(free, { count, random }); }
+    catch { drawn = drawSyncServers(free, { count, random, anyOperator: true }); sameOperator = true; }
+  }
   const targets = drawn.map((s) => ({ server: s, id: probes.find((p) => p.server === s).id, held: false, fresh: true }));
   const w = await writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev: 2n, nowMs, random, draw, onStep });
   if (w.failed) throw new Error(`the share at ${w.failed.server.slice(0, 16)} was not written (${w.failed.why}) - create the wallet again`);
-  return { set: w.set, rev: w.rev, threshold, count };
+  return { set: w.set, rev: w.rev, threshold, count, ...(sameOperator ? { sameOperator: true } : {}) };
 }
 
 /**
