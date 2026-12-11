@@ -21,6 +21,8 @@ export const HOSTING_KEEP_DAYS = 4;
 export const ATTESTS_PER_POST = 256;
 /** A root not found at any seat is asked again after this long. */
 export const BUNDLE_ASK_AGAIN_MS = 30000;
+/** A root whose bundle no seat served for this long (asked at least 3 times) is refused here as missing - asked again later (kanban #4510). */
+export const BUNDLE_MISSING_MS = 600000;
 const HEX64 = /^[0-9a-f]{64}$/;
 /** At most this many attests of one prober about one node on one day are kept, its latest (kanban #4523, #4524). */
 export const ATTESTS_PER_PROBER = 4;
@@ -35,6 +37,7 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   `);
   const verdicts = new Map();      // root hex -> { ok: true, day, standing: Set } | { ok: false, refused: true, why }
   const asking = new Map();        // root hex -> { atMs, p }
+  const missing = new Map();       // root hex -> { firstMs, n } asks that found no bundle at any seat
   const nid = () => (typeof networkIdHex === 'function' ? networkIdHex() : networkIdHex);
   const today = () => hostingDayOf(nowMs(), dayMs);
   let pruned = 0;
@@ -156,6 +159,16 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
       let last = null, got = null;
       try { got = await fetchBundle(r, async (x) => { last = await judge(r, x); return !!(last && (last.ok || last.refused)); }); } catch { got = null; }
       if (got && !last) last = await judge(r, got);   // a fetch that does not ask
+      // NO SEAT SERVES IT (kanban #4510): a root posted with no bundle behind it is refused after BUNDLE_MISSING_MS - the census passes it over
+      if (!got) {
+        const m = missing.get(r) || { firstMs: nowMs(), n: 0 }; m.n++; missing.set(r, m);
+        if (missing.size > 256) missing.delete(missing.keys().next().value);
+        if (m.n >= 3 && nowMs() - m.firstMs >= BUNDLE_MISSING_MS && !(verdicts.get(r) && verdicts.get(r).ok)) {
+          const v = { ok: false, refused: true, missing: true, why: `no seat serves the bundle of hosting root ${r.slice(0, 16)} (asked ${m.n} times since ${new Date(m.firstMs).toISOString()})` };
+          verdicts.set(r, v); say({ hosting: 'root missing', root: r.slice(0, 16), asks: m.n });
+          return v;
+        }
+      } else missing.delete(r);
       return last;
     })().catch((e) => { say({ hosting: 'root not judged', root: r.slice(0, 16), why: e.message }); return null; })
       .finally(() => { asking.set(r, { atMs: nowMs(), p: null }); if (asking.size > 256) asking.delete(asking.keys().next().value); });
@@ -170,7 +183,7 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   function verdict(root) {
     const r = String(root).toLowerCase();
     const v = verdicts.get(r);
-    if (v) return v;
+    if (v) { if (v.missing) ensure(r); return v; }   // a missing bundle is asked for again: once one stands, it governs
     ensure(r);
     return { ok: false, notYet: true, why: `the bundle of hosting root ${r.slice(0, 16)} is not judged here yet` };
   }
