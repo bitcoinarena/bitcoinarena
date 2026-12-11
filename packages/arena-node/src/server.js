@@ -4754,9 +4754,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     verify: verifyBip340, anchorCensus: hostingOpts.anchorCensus, dayMs: hostingOpts.dayMs,
     // A HOSTER THAT FAILS IN A ROUND (kanban #4407): the stall book's HOSTING notes (made from this seat's probes below, gathered from the others)
     missesOf: (day) => stall.missesOfDay(day, hostingOpts.dayMs || 86400000), missRoundOf: (r) => stall.missRoundOf(r, hostingOpts.dayMs || 86400000),
-    fetchBundle: async (root) => {
+    // each seat's answer read up to PEER_LISTING_BYTES (kanban #4521) and handed to `accept` (the book's judge): an answer it refuses for its own
+    // fault (a proof dropped, a list padded) is passed over for the next seat's (kanban #4522)
+    fetchBundle: async (root, accept = null) => {
       for (const u of networkSeats()) {
-        try { const r = await fetch(`${u}/hosting/standing?root=${root}`, { signal: AbortSignal.timeout(10000) }); if (!r.ok) continue; const b = await r.json(); if (b && b.root === root) return b; } catch { /* the next seat */ }
+        try {
+          const r = await fetch(`${u}/hosting/standing?root=${root}`, { signal: AbortSignal.timeout(10000) }); if (!r.ok) continue;
+          const b = await jsonUpTo(r, PEER_LISTING_BYTES);
+          if (b && b.root === root && (!accept || await accept(b))) return b;
+        } catch { /* the next seat */ }
       }
       return null;
     },
