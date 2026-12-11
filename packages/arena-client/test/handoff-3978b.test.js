@@ -84,7 +84,8 @@ test('#3978b (3) the allowance: set by the player only, covers stake and order r
   const b = confirmAllowanceOf(s, RID, { nowMs: 1 });
   assert.equal(b.spent, 102); assert.equal(b.acts.length, 2);
   assert.equal(confirmAllowanceCovers(b, order), false, '18 sat left: the next one is asked');
-  assert.equal(confirmAllowanceCovers(b, { kind: 'stake', stake: 18 }), true);
+  assert.equal(confirmAllowanceCovers(b, { kind: 'stake', stake: 18, roundStakeSats: 18 }), true);
+  assert.equal(confirmAllowanceCovers(b, { kind: 'stake', stake: 18 }), false, 'kanban #4511: a stake the page did not check against the round is asked');
   confirmAllowanceSpend(s, RID, { kind: 'stake', sats: 18, ok: false, atMs: 7, id: 's1' });
   assert.equal(confirmAllowanceOf(s, RID, { nowMs: 1 }).spent, 102, 'an act not done costs nothing');
   assert.equal(confirmAllowanceOf(s, RID, { nowMs: 20000 }), null, 'it ends with its round');

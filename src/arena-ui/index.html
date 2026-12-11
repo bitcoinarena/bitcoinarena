@@ -3215,6 +3215,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const req = chk.request;
           if (busy) { answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: 'another request is being confirmed' })); return; }
           busy = true;
+          // THE ROUND'S OWN STAKE BEFORE ANY WORDS (kanban #4511/#4514/#4516): a stake request naming another amount than the round stakes is
+          // refused; only a stake the page checked against its lobby (roundStakeSats) can be signed within an allowance
+          if (req.kind === 'stake') {
+            const sats = window.ARENA_CONFIRM_ROUND_STAKE ? await window.ARENA_CONFIRM_ROUND_STAKE(rid, rec.game).catch(() => null) : null;
+            if (sats !== null && sats !== req.stake) { busy = false; answer(event.origin, C.confirmAnswer({ id: req.id, ok: false, why: 'the request named a stake of ' + req.stake + ' sat; this round stakes ' + sats + ' sat' })); return; }
+            if (sats !== null) req.roundStakeSats = sats;
+          }
           const g = game(), feeBps = feeOf(g), cost = C.confirmCostSats(req, { feeBps });
           req.costSats = cost;   // what the words said it may cost: an order stakes exactly that
           const outcomes = g && g.manifest && Array.isArray(g.manifest.outcomes) ? g.manifest.outcomes : [];
@@ -5412,6 +5419,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const askedPick = askedStake.pick !== undefined ? askedStake.pick : null;
         if (commit && commit.length !== 32) { said({ ok: false, why: 'a commit is exactly 32 bytes (' + commit.length + ' asked)' }); return; }
         if (commit && askedPick !== null) { said({ ok: false, why: 'a stake carries a commit or a pick, not both' }); return; }
+        // THE STAKE CONFIRMED IS THE STAKE LOCKED (kanban #4511/#4514/#4516): the entry locks the round's own stake (stakeFor(named.round)); a
+        // request that named another amount - what the window showed and the allowance counted - makes no entry and locks nothing
+        const roundSats = Number(BigInt(named.round.stakeMsat || 0) / 1000n);
+        if (!Number.isSafeInteger(askedStake.stakeSats) || askedStake.stakeSats !== roundSats) {
+          said({ ok: false, why: 'the request named a stake of ' + askedStake.stakeSats + ' sat; this round stakes ' + roundSats + ' sat - nothing was locked' }); return;
+        }
         const entry = Object.assign(ARENACLIENT.entryFor(
           Object.assign({}, named.round, { id: ARENACLIENT.fromHex(named.roundIdHex) }), {
             seed, curve: window.ARENA_CURVE, playerPubkey: player.pubkey, playerOrder: player.order || 0, random, ...(stake ? { stake } : {}),
@@ -6871,8 +6884,20 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const listed = () => !!window.ARENA_LOBBY_ACT && (window.ARENA_LOBBY_ROWS || []).some((x) => x && x.id === round && x.joinable);
       for (const t0 = Date.now(); !listed() && Date.now() - t0 < ms;) await new Promise((r) => setTimeout(r, 250));
     };
-    const confirmJoin = (round, set, doneOf, ms = 90000, game = null) => new Promise(async (resolve) => {
+    // THE ROUND'S OWN STAKE, in sat, as this page's lobby lists the round (kanban #4511): null when the lobby does not list it
+    const confirmRoundStakeSats = (round) => {
+      const row = (window.ARENA_LOBBY_ROWS || []).find((x) => x && x.id === round);
+      if (!row) return null;
+      return row.stakeMsat !== undefined ? ARENACLIENT.lobbyStakeSats(row) : (row.free ? 0 : Number(row.stakeSats));
+    };
+    window.ARENA_CONFIRM_ROUND_STAKE = async (round, game) => {
+      await confirmLobbyFor(round, game).catch(() => {});
+      return confirmRoundStakeSats(round);
+    };
+    const confirmJoin = (round, set, doneOf, ms = 90000, game = null, refuse = null) => new Promise(async (resolve) => {
       await confirmLobbyFor(round, game).catch((e) => console.warn('[arena] #4506 the round\'s game did not open: ' + (e && e.message ? e.message : e)));
+      const no = refuse ? refuse() : null;
+      if (no) { resolve({ ok: false, why: no }); return; }
       window.ARENA_JOIN_REFUSED = null; set();
       const ok = window.ARENA_LOBBY_ACT && window.ARENA_LOBBY_ACT.join(round);
       if (!ok) { resolve({ ok: false, why: (window.ARENA_JOIN_ANSWER && window.ARENA_JOIN_ANSWER.why) || 'this page could not start the entry for that round' }); return; }
@@ -6886,7 +6911,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     });
     window.ARENA_CONFIRM_ACTS = Object.assign(window.ARENA_CONFIRM_ACTS || {}, {
       stake: (req, rec) => confirmJoin(req.round, () => { window.ARENA_STAKE_DONE = null; window.ARENA_STAKE_ASKED = { round: req.round, session: req.session, index: (rec && rec.index) || 0, commit: req.commit, pick: req.pick, stakeSats: req.stake }; },
-        () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }, 90000, rec && rec.game),
+        () => { const d = window.ARENA_STAKE_DONE; return d && d.round === req.round ? (d.ok ? { ok: true, result: { entry: d.entry } } : { ok: false, why: d.why }) : null; }, 90000, rec && rec.game,
+        // kanban #4511/#4514/#4516: a stake request is joined only when it names the round's own stake - the amount shown is the amount locked
+        () => { const sats = confirmRoundStakeSats(req.round); return sats === null ? 'this page could not start the entry for that round: its lobby does not list it, so its stake is not known - nothing was locked'
+          : sats !== req.stake ? 'the request named a stake of ' + req.stake + ' sat; this round stakes ' + sats + ' sat - nothing was locked' : null; }),
       order: (req, rec) => confirmJoin(req.round, () => {
         let orderIndex = 0;
         try { const k = 'arena.order.next.' + req.round; orderIndex = Number(window.sessionStorage.getItem(k) || 0) || 0; window.sessionStorage.setItem(k, String(orderIndex + 1)); } catch { orderIndex = 0; }
