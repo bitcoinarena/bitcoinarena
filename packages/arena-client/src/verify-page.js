@@ -557,7 +557,7 @@ function startLogin() {
   };
   $('address-go').onclick = async () => { const a = $('address').value.trim(); if (!a) return; const f = await nodeFacts({ endpoint: a }, { localOk }); if (!f) { say('nodes-state', 'That address did not answer as a node.'); return; } pick({ ...f, page: { state: STATE.NOT_CHECKED, checkers: 0 } }); };
   // 3. the pick, checked
-  const pick = async (n) => {
+  const pick = async (n, { held: holdForm = false } = {}) => {
     picked = n; checked = null;
     show('signin-step');
     say('signin-state', ''); $('signin-form').className = 'hidden'; $('bar').className = 'hidden';
@@ -581,7 +581,7 @@ function startLogin() {
     $('bar').className = 'bar';
     if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return true; }
     $('signin-state').className = '';
-    $('signin-form').className = '';
+    if (!holdForm) $('signin-form').className = '';
     return true;
   };
   $('back-to-list').onclick = () => { auto = false; listNodes(); };
@@ -596,10 +596,10 @@ function startLogin() {
     for (const n of order) {
       if (!auto) return;
       say('auto-state', `Checking node ${hostName(n.endpoint)}…${failed.length ? ` (${failed.join('; ')})` : ''}`);
-      if (await pick(n)) {
+      if (await pick(n, { held: true })) {
         // the node must run the release this page's own directory holds, or its app cannot start here (runApp checks the same again)
         const own = checked ? await checkOwnDirectory(checked.files, location.href) : { ok: true };
-        if (own.ok) { say('auto-state', ''); return; }
+        if (own.ok) { say('auto-state', ''); if (!refusal) $('signin-form').className = ''; return; }
         $('signin-form').className = 'hidden'; $('bar').className = 'hidden'; checked = null;
         say('signin-state', 'Stopped: it runs another release than this page'); $('signin-state').className = 'bad';
       }
