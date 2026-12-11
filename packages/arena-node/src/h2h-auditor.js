@@ -53,6 +53,15 @@ export class H2hAuditor {
       if (!data) continue;   // not every entry agreed yet: the next pass
       let mine;
       try { mine = h2hCheck(data.check); } catch (e) { this.log(`[h2h-audit] ${id.slice(0, 16)}: the check failed: ${e.message}`); continue; }
+      // ONE SEAT'S REVEAL TIMES DO NOT DECIDE (kanban #4512): receivedMs is the answering seat's own word - the next seats' reveals are read
+      // before the round is found to differ; it differs only when no seat's reveals give the committee's results
+      for (let from = data.seat; toHex(mine.resultsHash) !== toHex(data.agreedHash) && Number.isInteger(from); ) {
+        let next = null; try { next = await this.dataFor(r.roundId, from + 1); } catch { next = null; }
+        if (!next) break;
+        let m2; try { m2 = h2hCheck(next.check); } catch { from = next.seat; continue; }
+        if (toHex(m2.resultsHash) === toHex(next.agreedHash)) { data = next; mine = m2; break; }
+        from = next.seat;
+      }
       if (toHex(mine.resultsHash) !== toHex(data.agreedHash)) {
         this.done.set(id, 'differs');
         this.log(`[h2h-audit] ${id.slice(0, 16)}: the committee's results are not what the moves give${mine.refused.length ? ` (${mine.refused.map((x) => x.why).join('; ')})` : ''} - no H2H_AUDIT; the dissent is a §13A objection`);
@@ -79,10 +88,14 @@ export class H2hAuditor {
  * { moveCount, players, config }; `committeeFor`, `contractOf`, `decodeEntry` as the server has them.
  */
 export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry, decideFor, revealWindowOf, fetcher = (u, o) => fetch(u, o), timeoutMs = 6000 }) {
-  async function dataFor(roundId) {
+  // `from` the index of the first seat asked (kanban #4512: the auditor reads the next seats when one seat's reveals differ); the answer names
+  // the seat it came from (`seat`)
+  async function dataFor(roundId, from = 0) {
     const c = contractOf(roundId), committee = committeeFor(roundId), game = decideFor(roundId);
     if (!c || !committee || !game) return null;
-    for (const seat of seatsFor(roundId)) {
+    const all = seatsFor(roundId);
+    for (let i = Math.max(0, Number(from) || 0); i < all.length; i++) {
+      const seat = all[i];
       const base = String(seat).replace(/\/+$/, '');
       try {
         const [run, rev] = await Promise.all([`${base}/audit-run?round=${toHex(roundId)}`, `${base}/reveals?round=${toHex(roundId)}`]
@@ -90,7 +103,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
         if (!run || !rev || !Array.isArray(run.entries) || !Array.isArray(rev.reveals)) continue;
         const entries = run.entries.map((x) => ({ entryId: fromHex(x.id), entry: decodeEntry(fromHex(x.entry)), results: (x.results || []).map(fromHex) }));
         const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
-        if (!agreed.ok) return null;
+        if (!agreed.ok) continue;   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
         const revealOf = new Map(rev.reveals.map((x) => [x.entry, x]));
         const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players,
           entryCloseMs: c.entryCloseMs, revealWindowMs: revealWindowOf(c),
@@ -98,7 +111,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
             // a reveal the seat took names when (receivedMs); one with no time is judged at the window's start, as it stood at that seat
             return { entryId: e.entryId, entryKey: e.entry.sessionPubkey, commit: e.entry.commit,
               reveal: x ? { move: Number(x.move), salt: fromHex(x.salt), atMs: Number.isFinite(Number(x.receivedMs)) ? BigInt(x.receivedMs) : c.entryCloseMs } : null }; }) };
-        return { check, agreedHash: agreed.resultsHash };
+        return { check, agreedHash: agreed.resultsHash, seat: i };
       } catch { /* the next seat */ }
     }
     return null;
