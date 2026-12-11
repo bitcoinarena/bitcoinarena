@@ -126,8 +126,8 @@ test('#3979b (3) the way back names the hosters the game used; the page takes on
   assert.deepEqual(handoffReturnedVia(search, committee.map((c) => c.node)), [keys[0].pk, keys[1].pk], 'committee keys only, in order, once');
   assert.deepEqual(handoffReturnedVia(`?returned=${RID}`, committee.map((c) => c.node)), []);
   const line = handoffResultLine({ signers: [keys[0].pk], hosters: [{ node: keys[0].pk, origin: 'https://node0.example' }], reported: [keys[0].pk, keys[1].pk] });
-  assert.equal(line, `This result is signed by nodes ${keys[0].pk.slice(0, 8)}; the round was hosted by node ${keys[0].pk.slice(0, 8)} at node0.example; reported by the game, not verified: hosted by node ${keys[0].pk.slice(0, 8)}, then ${keys[1].pk.slice(0, 8)}.`);
-  assert.equal(handoffResultLine({ signers: [], hosters: [] }), 'This result is signed by nodes (none yet).', 'nothing reported: the line as before');
+  assert.equal(line, `Signed by game nodes ${keys[0].pk.slice(0, 8)}. You played at node ${keys[0].pk.slice(0, 8)} at node0.example. The game says it also used node ${keys[0].pk.slice(0, 8)}, then ${keys[1].pk.slice(0, 8)} (its own word, not checked).`);
+  assert.equal(handoffResultLine({ signers: [], hosters: [] }), 'No game node has signed this result yet.', 'nothing reported: the line as before');
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
   assert.match(html, /const reported = rec \? C\.handoffReturnedVia\(returnedSearch\(\), \(rec\.hosters \|\| \[\]\)\.map\(\(x\) => x\.node\)\) : \[\];/);
   assert.match(html, /C\.handoffResultLine\(\{ signers: got\.ok \? got\.signers : \[\], hosters: rec\.sent, reported \}\)/);

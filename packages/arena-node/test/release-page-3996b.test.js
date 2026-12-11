@@ -75,6 +75,21 @@ test('#3996b each document carries its policy as the first element of <head>; no
   assert.deepEqual(bundleCsp(withPolicyMeta(files, c)), c);
 });
 
+test('#4533 the policy goes into the real <head>, never into a comment that names "<head>" (verify.html did: its CSP was not applied)', () => {
+  const list = { csp: "default-src 'none'; script-src 'self'", cspLegacy: "default-src 'none'" };
+  const doc = '<!doctype html>\n<!-- the build puts that\n     policy first in <head>). Edit the template. -->\n<html lang="en">\n<head>\n<meta charset="utf-8"></head></html>';
+  const out = withPolicyMeta({ 'verify.html': Buffer.from(doc) }, list)['verify.html'].toString();
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${list.csp}">`;
+  assert.ok(out.includes('<head>\n'.replace('\n', '') + meta), 'right after the real <head>');
+  assert.equal(out.indexOf(meta) > out.indexOf('-->'), true, 'not inside the comment');
+  assert.ok(out.includes('policy first in <head>). Edit'), 'the comment is unchanged');
+  // a policy meta inside a comment is not "already carried", and the live verify.html's own template is placed right
+  assert.doesNotThrow(() => withPolicyMeta({ 'v.html': Buffer.from('<!-- <meta http-equiv="content-security-policy" content="x"> --><head></head>') }, list));
+  const real = readFileSync(new URL('../../../src/arena-ui/verify.html', import.meta.url), 'utf8');
+  const v = withPolicyMeta({ 'verify.html': Buffer.from(real) }, list)['verify.html'].toString();
+  assert.ok(v.indexOf(meta) > v.indexOf('-->'), 'verify.html: the policy after its leading comment');
+});
+
 test('#3996b no game code outside legacy/, nothing loaded from another origin (the analytics script is out)', () => {
   assert.deepEqual(bundleRefusals({ 'legacy/games/nextblock/unity-page.js': Buffer.from(''), 'legacy/Build/a.wasm.unityweb': Buffer.from(''), 'arena-client.js': Buffer.from('') }), []);
   assert.deepEqual(bundleRefusals({ 'games/rps/client.js': Buffer.from(''), 'Build/a.js': Buffer.from(''), 'blwp-core.js': Buffer.from(''), 'core-0847c99f.js': Buffer.from('') }).length, 4);

@@ -3030,7 +3030,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const notice = ({ text, leaving, ms, autoMs }) => new Promise((resolve) => {
         const t0 = Date.now(); let done = false, tick = null;
         const finish = (go) => { if (done) return; done = true; clearInterval(tick); resolve({ go, shownMs: Date.now() - t0 }); };
-        const c = card('Your round is hosted by one of its nodes', [{ id: 'arena-hosted-notice', text }, { id: 'arena-hosted-leaving', text: leaving }],
+        const c = card('Off to your game node', [{ id: 'arena-hosted-notice', text }, { id: 'arena-hosted-leaving', text: leaving }],
           [{ label: 'Stay here', id: 'arena-hosted-stay', onclick: () => finish(false) }, { label: 'Go now', id: 'arena-hosted-go', go: true, disabled: true, onclick: () => { if (Date.now() - t0 >= ms) finish(true); } }]);
         const go = c.querySelector('#arena-hosted-go');
         tick = setInterval(() => { const t = Date.now() - t0; if (t >= ms) go.disabled = false; if (t >= Math.max(ms, autoMs)) finish(true); }, 100);
@@ -3052,7 +3052,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ARENA_HANDOFF = async (o) => {
         const t0 = Date.now();
         const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: o.committee, dayEntryId: o.dayEntryHex || null });
-        card(o.moved ? 'Your hoster did not answer' : 'Finding the node that hosts your round', ['Each node of the round is asked at its own address, in the order the draw gives them.']);
+        card(o.moved ? 'Your game node did not answer' : 'Finding the game node for your round', ['Asking the round\'s game nodes one by one, in the order the draw gave them …']);
         // THE PROBES (kanban #3979, §25B.5): per rank /identity bound to its host and a signed /hosting/ready for this round under the drawn key, for
         // a client of the manifest, each within 2 s - late, unsigned, another client or another key and the next rank is asked
         const clients = (o.clients && o.clients.length ? o.clients : [o.clientHash]).map((x) => String(x).toLowerCase());
@@ -3063,7 +3063,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!pick.ok) {
           console.warn('[arena] #3979 round ' + o.roundIdHex.slice(0, 8) + ': ' + pick.why + ' - ' + pick.passed.map((p) => 'rank ' + p.rank + ' ' + p.node.slice(0, 8) + ': ' + p.why).join('; '));
           // NEVER BACK TO THE FRONTEND'S SERVERS (§25B.5): said plainly; the entry meets its start deadline or it does not
-          card('No node of this round can host it right now', [pick.why, ...pick.passed.slice(0, 7).map((p) => 'Rank ' + p.rank + ', node ' + p.node.slice(0, 8) + ': ' + p.why)], [{ label: 'Back', onclick: close }]);
+          card('No game node of this round answers right now', [pick.why, ...pick.passed.slice(0, 7).map((p) => 'Rank ' + p.rank + ', node ' + p.node.slice(0, 8) + ': ' + p.why)], [{ label: 'Back', onclick: close }]);
           return { ok: false, why: pick.why, passed: pick.passed };
         }
         // THE COMMITTEE IN RANK ORDER (kanban #3979): a hosted client whose hoster is gone takes the next of this list - no draw needed there
@@ -3151,7 +3151,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const unname = () => { const q = new URLSearchParams(location.search); q.delete('returned'); q.delete('via'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q.toString() : '')); };
         if (!rec) { unname(); console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', which this page sent nobody to'); return; }
         console.log('[arena] #3978 back from round ' + rid.slice(0, 8) + ', hosted by ' + (rec.sent || []).map((x) => x.node.slice(0, 8)).join(', then '));
-        card('Back from your round', [{ id: 'arena-hosted-result', text: 'Reading the result the round\'s nodes signed …' }, { id: 'arena-hosted-line', text: C.handoffResultLine({ signers: [], hosters: rec.sent, reported }) }],
+        card('Back from your round - result', [{ id: 'arena-hosted-result', text: 'Reading the result the round\'s nodes signed …' }, { id: 'arena-hosted-line', text: C.handoffResultLine({ signers: [], hosters: rec.sent, reported }) }],
           [{ label: 'Close', id: 'arena-hosted-close', onclick: () => { unname(); close(); } }]);
         const committee = (rec.hosters || []).filter((x) => x.endpoint).map((x) => ({ node: x.node, endpoint: window.ARENA_VIA_ALT ? window.ARENA_VIA_ALT(x.endpoint) : x.endpoint }));
         const got = rec.entry ? await C.handoffSignedResult({ roundId: rid, entryId: rec.entry, committee, verify }) : { ok: false, why: 'no entry kept for that round' };

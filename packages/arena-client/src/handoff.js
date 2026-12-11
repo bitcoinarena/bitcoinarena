@@ -377,8 +377,9 @@ const handoffHostOf = (origin) => { try { return new URL(origin).host; } catch {
  */
 export function handoffNotice({ drawn, threshold, hoster }) {
   const ids = (drawn || []).map(handoffShort);
-  const of = Number(threshold) > 0 ? `${threshold} of ${ids.length}` : `of ${ids.length}`;
-  return `This round is operated by nodes ${ids.join(', ')} (${of} sign every result)\nand hosted by node ${handoffShort(hoster.node)} at ${handoffHostOf(hoster.origin)}.`;
+  // IN PLAIN WORDS (kanban #4531, owner 2026-12-11): where the player plays, then who runs the round; every fact of §25B.1 kept
+  return `You play this round at ${handoffHostOf(hoster.origin)} (game node ${handoffShort(hoster.node)}).\n`
+    + `${ids.length} game nodes run it together and ${Number(threshold) > 0 ? threshold : 'each'} of them must sign every result: ${ids.join(', ')}.`;
 }
 
 /**
@@ -389,8 +390,8 @@ export function handoffResultLine({ signers, hosters, reported = [] }) {
   const s = (signers || []).map(handoffShort);
   const h = (hosters || []).map((x) => `node ${handoffShort(x.node)} at ${handoffHostOf(x.origin)}`);
   const r = (reported || []).map(handoffShort);
-  return `This result is signed by nodes ${s.length ? s.join(', ') : '(none yet)'}${h.length ? `; the round was hosted by ${h.join(', then ')}` : ''}`
-    + `${r.length ? `; reported by the game, not verified: hosted by node ${r.join(', then ')}` : ''}.`;
+  return `${s.length ? `Signed by game nodes ${s.join(', ')}` : 'No game node has signed this result yet'}${h.length ? `. You played at ${h.join(', then at ')}` : ''}`
+    + `${r.length ? `. The game says it also used node ${r.join(', then ')} (its own word, not checked)` : ''}.`;
 }
 
 /**
@@ -441,7 +442,7 @@ export async function handoffSignedResult({ roundId, entryId, committee, verify,
 }
 
 /** What the page says before the player leaves it (§25B.4). */
-export const handoffLeaving = (frontend) => `You are leaving ${frontend} for a node of this round. A node never asks for your recovery words.`;
+export const handoffLeaving = (frontend) => `You are leaving ${frontend} for the game node of this round. A node never asks for your recovery words, name or PIN.`;
 
 // ------------------------------------------------------------ the page's record of a handoff
 
@@ -513,7 +514,7 @@ export function handoffPendingDone(tab, round) {
 }
 
 /** What the page says when it sends the player on (§25B.5). */
-export const handoffMovedLine = (from, to) => `Hoster ${handoffShort(from)} did not answer; now hosted by ${handoffShort(to)}.`;
+export const handoffMovedLine = (from, to) => `The game node of your round (${handoffShort(from)}) did not answer - you continue at game node ${handoffShort(to)}.`;
 
 /** The handoff's committee as the hosters in rank order (the page hands it so): [{ node, endpoint, origin, why, rank }]. */
 export function handoffRanksOf(h) {

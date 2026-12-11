@@ -121,11 +121,11 @@ test('#3978 the page navigates to <hoster origin>/play/<round>#<handoff>; the wa
 test('#3978 the notice names all seven drawn nodes and the hoster at its address, as §25B.1 writes it; the result line names signers and hosters', () => {
   const drawn = ['3f2a91bc', '91bc07d2', 'a07e5512', 'c4d1e9a0', '5e88b3f1', '0b9f6c44', 'd612aa08'].map((p) => p + '0'.repeat(56));
   assert.equal(handoffNotice({ drawn, threshold: 5, hoster: { node: drawn[1], origin: 'https://quiet-river-4821.trycloudflare.com' } }),
-    'This round is operated by nodes 3f2a91bc, 91bc07d2, a07e5512, c4d1e9a0, 5e88b3f1, 0b9f6c44, d612aa08 (5 of 7 sign every result)\n'
-    + 'and hosted by node 91bc07d2 at quiet-river-4821.trycloudflare.com.');
+    'You play this round at quiet-river-4821.trycloudflare.com (game node 91bc07d2).\n'
+    + '7 game nodes run it together and 5 of them must sign every result: 3f2a91bc, 91bc07d2, a07e5512, c4d1e9a0, 5e88b3f1, 0b9f6c44, d612aa08.');
   assert.equal(handoffResultLine({ signers: drawn.slice(0, 5), hosters: [{ node: drawn[1], origin: 'https://a.example' }, { node: drawn[3], origin: 'http://127.0.0.1:9000' }] }),
-    'This result is signed by nodes 3f2a91bc, 91bc07d2, a07e5512, c4d1e9a0, 5e88b3f1; the round was hosted by node 91bc07d2 at a.example, then node c4d1e9a0 at 127.0.0.1:9000.');
-  assert.equal(handoffLeaving('the Arena login page'), 'You are leaving the Arena login page for a node of this round. A node never asks for your recovery words.');
+    'Signed by game nodes 3f2a91bc, 91bc07d2, a07e5512, c4d1e9a0, 5e88b3f1. You played at node 91bc07d2 at a.example, then at node c4d1e9a0 at 127.0.0.1:9000.');
+  assert.equal(handoffLeaving('the Arena login page'), 'You are leaving the Arena login page for the game node of this round. A node never asks for your recovery words, name or PIN.');
   assert.equal(HANDOFF_NOTICE_MS, 2000);
 });
 

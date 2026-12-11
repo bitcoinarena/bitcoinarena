@@ -52132,7 +52132,7 @@ async function askOne(h, { fetcher, askMs }) {
  * `nodes` the roots to name as the lobby's - those that answered first, in the order they were asked, then the rest learned.
  */
 async function gatherHints({ kept = [], compiled = [], scan = null, fetcher = fetch, localOk = false, need = BOOTSTRAP_OPERATORS_NEEDED,
-  askMs = BOOTSTRAP_ASK_MS } = {}) {
+  askMs = BOOTSTRAP_ASK_MS, budgetMs = 0 } = {}) {
   const known = new Map();                                     // endpoint -> hint, in the order learned
   const reached = new Map();                                   // endpoint -> { ...hint, from }
   const asked = new Set();
@@ -52169,15 +52169,25 @@ async function gatherHints({ kept = [], compiled = [], scan = null, fetcher = fe
     await Promise.all(Array.from({ length: Math.min(BOOTSTRAP_ASK_AT_ONCE, todo.length) }, worker));
   };
   const hop = async () => { const l = learned; learned = []; await askAll(l); };
-  await askAll(learn(kept, 'kept'));
-  if (!enough()) await hop();
-  if (!enough()) { await askAll(learn(compiled, 'compiled')); if (!enough()) await hop(); }
-  if (!enough() && typeof scan === 'function') {
-    let found = [];
-    try { found = await scan(); } catch { found = []; }
-    await askAll(learn(found, 'scan'));
+  // with a budget, the kept nodes get until a second after the first answer (a dead one is not waited for its whole askMs)
+  const keptDone = askAll(learn(kept, 'kept'));
+  if (budgetMs > 0) {
+    await Promise.race([keptDone, (async () => { while (!reached.size) await new Promise((r) => setTimeout(r, 100)); await new Promise((r) => setTimeout(r, 1000)); })(),
+      new Promise((r) => setTimeout(r, askMs))]);
+  } else await keptDone;
+  // `budgetMs` (kanban #4531, the login page): once a kept node answered, the further hops (compiled hints, the scan - often dead addresses,
+  // each waited for askMs) get that long in all; what answered by then is used. 0: no limit, as before
+  const rest = (async () => {
     if (!enough()) await hop();
-  }
+    if (!enough()) { await askAll(learn(compiled, 'compiled')); if (!enough()) await hop(); }
+    if (!enough() && typeof scan === 'function') {
+      let found = [];
+      try { found = await scan(); } catch { found = []; }
+      await askAll(learn(found, 'scan'));
+      if (!enough()) await hop();
+    }
+  })();
+  if (budgetMs > 0 && reached.size) await Promise.race([rest, new Promise((r) => setTimeout(r, budgetMs))]); else await rest;
   const first = [...reached.keys()];
   const nodes = [...first, ...[...known.keys()].filter((e) => !reached.has(e))];
   return { nodes, reached: [...reached.values()], operators: operators(), enough: enough(), asked: asked.size };
@@ -54139,8 +54149,9 @@ const handoffHostOf = (origin) => { try { return new URL(origin).host; } catch {
  */
 function handoffNotice({ drawn, threshold, hoster }) {
   const ids = (drawn || []).map(handoffShort);
-  const of = Number(threshold) > 0 ? `${threshold} of ${ids.length}` : `of ${ids.length}`;
-  return `This round is operated by nodes ${ids.join(', ')} (${of} sign every result)\nand hosted by node ${handoffShort(hoster.node)} at ${handoffHostOf(hoster.origin)}.`;
+  // IN PLAIN WORDS (kanban #4531, owner 2026-12-11): where the player plays, then who runs the round; every fact of §25B.1 kept
+  return `You play this round at ${handoffHostOf(hoster.origin)} (game node ${handoffShort(hoster.node)}).\n`
+    + `${ids.length} game nodes run it together and ${Number(threshold) > 0 ? threshold : 'each'} of them must sign every result: ${ids.join(', ')}.`;
 }
 
 /**
@@ -54151,8 +54162,8 @@ function handoffResultLine({ signers, hosters, reported = [] }) {
   const s = (signers || []).map(handoffShort);
   const h = (hosters || []).map((x) => `node ${handoffShort(x.node)} at ${handoffHostOf(x.origin)}`);
   const r = (reported || []).map(handoffShort);
-  return `This result is signed by nodes ${s.length ? s.join(', ') : '(none yet)'}${h.length ? `; the round was hosted by ${h.join(', then ')}` : ''}`
-    + `${r.length ? `; reported by the game, not verified: hosted by node ${r.join(', then ')}` : ''}.`;
+  return `${s.length ? `Signed by game nodes ${s.join(', ')}` : 'No game node has signed this result yet'}${h.length ? `. You played at ${h.join(', then at ')}` : ''}`
+    + `${r.length ? `. The game says it also used node ${r.join(', then ')} (its own word, not checked)` : ''}.`;
 }
 
 /**
@@ -54203,7 +54214,7 @@ async function handoffSignedResult({ roundId, entryId, committee, verify, fetche
 }
 
 /** What the page says before the player leaves it (§25B.4). */
-const handoffLeaving = (frontend) => `You are leaving ${frontend} for a node of this round. A node never asks for your recovery words.`;
+const handoffLeaving = (frontend) => `You are leaving ${frontend} for the game node of this round. A node never asks for your recovery words, name or PIN.`;
 
 // ------------------------------------------------------------ the page's record of a handoff
 
@@ -54275,7 +54286,7 @@ function handoffPendingDone(tab, round) {
 }
 
 /** What the page says when it sends the player on (§25B.5). */
-const handoffMovedLine = (from, to) => `Hoster ${handoffShort(from)} did not answer; now hosted by ${handoffShort(to)}.`;
+const handoffMovedLine = (from, to) => `The game node of your round (${handoffShort(from)}) did not answer - you continue at game node ${handoffShort(to)}.`;
 
 /** The handoff's committee as the hosters in rank order (the page hands it so): [{ node, endpoint, origin, why, rank }]. */
 function handoffRanksOf(h) {
