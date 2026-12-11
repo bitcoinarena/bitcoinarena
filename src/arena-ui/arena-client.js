@@ -54162,8 +54162,13 @@ async function handoffSignedResult({ roundId, entryId, committee, verify, fetche
   const rid = handoffHex(roundId, 32), eid = handoffHex(entryId, 32);
   if (!rid || !eid) return { ok: false, why: 'a result is read by its round and entry' };
   const members = new Set((committee || []).map((c) => handoffHex(c && c.node, 32)).filter(Boolean));
-  const byId = new Map();
+  const byId = new Map(), counted = new Set();
   await Promise.all((committee || []).map(async (c) => {
+    // EACH SEAT SPEAKS FOR ITSELF (kanban #4515, #4518): a seat's answer counts only with the record its own node signed, and one record per
+    // node - another node's record copied into one seat's answer (another player's result, public, validly signed) never counts, so one seat
+    // cannot make the page show another player's or the opponent's result as this entry's
+    const own = handoffHex(c && c.node, 32);
+    if (!own) return;
     try {
       const r = await fetcher(`${String(c.endpoint).replace(/\/+$/, '').replace(/^ws/, 'http')}/results?round=${rid}&entry=${eid}`, { signal: AbortSignal.timeout(ms) });
       if (!r || !r.ok) return;
@@ -54171,13 +54176,14 @@ async function handoffSignedResult({ roundId, entryId, committee, verify, fetche
         let body, signature, res;
         try { ({ body, signature } = splitSignedResult(rec)); res = decodePlayerResult(body); } catch { continue; }
         const node = toHex(res.nodePubkey);
-        if (!members.has(node) || toHex(res.roundId) !== rid) continue;
+        if (!members.has(node) || node !== own || counted.has(node) || toHex(res.roundId) !== rid) continue;
         const id = resultId(res);
         let ok = false; try { ok = verify(signature, id, res.nodePubkey) === true; } catch { ok = false; }
         if (!ok) continue;
         // ONE RESULT, SIGNED BY MANY (kanban #3981, measured on dn3981: a hosted RPS win read "signed by 1 of the 5 nodes" while all seven had
         // signed it): each node's record names its own key, so its result id is its own - the records are grouped by what they say, the
         // result with no node key, and each signature is checked over its own record's id
+        counted.add(node);
         const k = toHex(resultId({ ...res, nodePubkey: new Uint8Array(32) }));
         const g = byId.get(k) || { outcome: res.outcome, score: res.score, signers: new Set() };
         g.signers.add(node); byId.set(k, g);
