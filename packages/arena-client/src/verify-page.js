@@ -440,7 +440,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   const ptr = testBuild ? null : await get(`${base}/release/pointer?publisher=${p.id}`);
   if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
   // `light` (kanban #4531, the testnet page's own pick): the signed release and its list only - the files are fetched for the one node chosen
-  if (light) return { ok: true, light: true, base, bundle, files, testBuild, verified: 0,
+  if (light) return { ok: true, light: true, base, bundle, files, testBuild, verified: 0, listText: dec.decode(hashes),
     release: { version: (node.release && node.release.version) || null, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) } };
   let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
   // THE FILES, 8 AT A TIME (kanban #4531: one by one took ~10 s for 50 files): each fetched from the node and hashed; a wrong one ends it
@@ -868,7 +868,31 @@ function startLogin() {
   $('choose-signin').onclick = () => setMode('signin');
   $('signin-back').onclick = () => { say('signin-state', ''); setMode('choice'); };
   setMode(store.get(MODE_KEY) === 'signin' ? 'signin' : 'choice');
-  const signed = (s, how) => { seed = s; say('signin-state', how); runApp(); };
+  // NO FRAME (kanban #4531, preview only: ?redirect=1 on a testnet host): the node's own page at https://<node>/site/, behind the guard
+  const redirectMode = auto && new URLSearchParams(location.search).get('redirect') === '1';
+  const goNodeSite = async () => {
+    const c = checked, n = picked, base = c.base;
+    crumb('lobby'); say('signin-state', 'Checking the guard of your node…');
+    const fileOk = async (path) => { const want = c.files.get(path); const b = want ? await get(`${base}/app/${c.bundle}/${path}`, { ms: 15000 }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
+    if (!(await fileOk('verify-sw.js')) || !(await fileOk('verify-sw.html'))) { say('signin-state', 'Stopped: the node does not serve the signed guard. Change node.'); $('signin-state').className = 'bad'; return; }
+    const selfHash = c.files.get('verify-sw.js').sha256;
+    const frame = el('iframe', { src: `${base}/site/verify-sw.html`, title: 'guard', 'aria-hidden': 'true' }); frame.className = 'hidden'; document.body.append(frame);
+    const word = await new Promise((resolve) => {
+      const done = (x) => { window.removeEventListener('message', on); clearTimeout(t); resolve(x); };
+      const t = setTimeout(() => done({ t: 'arena-sw-refused', why: 'the guard did not answer in 20 s' }), 20000);
+      const on = (e) => {
+        if (e.source !== frame.contentWindow || e.origin !== new URL(base).origin || !e.data) return;
+        if (e.data.t === 'arena-sw-registrar-ready') frame.contentWindow.postMessage({ t: 'arena-sw-config', list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash }, new URL(base).origin);
+        else if (e.data.t === 'arena-sw-ready' || e.data.t === 'arena-sw-refused') done(e.data);
+      };
+      window.addEventListener('message', on);
+    });
+    if (word.t !== 'arena-sw-ready' || word.selfHash !== selfHash) { say('signin-state', `Stopped: the guard of the node did not start (${word.why || 'another guard'}). Change node.`); $('signin-state').className = 'bad'; return; }
+    say('signin-state', `Guard active: ${word.files} files of release ${word.release || '?'} - going to ${hostName(n.endpoint)}…`);
+    T(`guard active at ${hostName(n.endpoint)} (${word.files} files) - redirect`);
+    location.assign(`${base}/site/`);
+  };
+  const signed = (s, how) => { seed = s; say('signin-state', how); if (redirectMode && checked && checked.listText) goNodeSite(); else runApp(); };
   $('signin').onclick = async () => {
     if (refusal) return;
     say('signin-state', 'Signing in…');

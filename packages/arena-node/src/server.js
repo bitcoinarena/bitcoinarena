@@ -12112,6 +12112,29 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         st.on('error', () => res.destroy());
         return st.pipe(res);
       }
+      // THE PAGE AT THE NODE'S OWN ORIGIN, GUARDED (kanban #4531, owner 2026-12-11: no frame - the login page sends the player to the node):
+      // GET /site/<path> - the bundle's files at a fixed path, an HTML file shown (not an attachment as on /app/), under the bundle's policy.
+      // The login page first has /site/verify-sw.html register /site/verify-sw.js, the guard that serves every /site/ file only when its bytes
+      // are the signed list's; the guard itself and its registrar are checked by the login page. The guard script is never cached long.
+      if ((req.method === 'GET' || req.method === 'HEAD') && (url.pathname === '/site' || url.pathname.startsWith('/site/'))) {
+        if (url.pathname === '/site') { res.writeHead(308, { location: '/site/' + url.search }); return res.end(); }
+        const ab = frontend.held();
+        if (!ab.ok) return text(res, 404, ab.why);
+        let path; try { path = decodeURIComponent(url.pathname.slice('/site/'.length)) || 'index.html'; } catch { return text(res, 404, 'that path is not one the bundle lists'); }
+        const f = frontend.file(path);
+        if (!f.ok) return text(res, f.status, f.why);
+        const servedSite = servedHeader({ kind: SERVED_KIND.APP, subject: appServedSubject(ab.bundle, path), bodyHash: fromHex(f.sha256),
+          time: Math.floor(Date.now() / 1000), nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
+        // the registrar is framed by the login page (hidden): it alone may be framed, by an https page; it holds nothing
+        const csp = path === 'verify-sw.html' ? String(f.csp).replace(/;\s*frame-ancestors 'none'/, '; frame-ancestors https:') : f.csp;
+        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': csp, [SERVED_HEADER]: servedSite,
+          'cache-control': path === 'verify-sw.js' || path === 'verify-sw.html' ? 'no-cache' : 'public, max-age=300, no-transform', 'x-content-type-options': 'nosniff',
+          etag: `"${f.sha256}"`, ...CORS });
+        if (req.method === 'HEAD') return res.end();
+        const st = frontend.stream(f.abs);
+        st.on('error', () => res.destroy());
+        return st.pipe(res);
+      }
       // A ROUND'S GAME, SERVED BY ITS NODE (kanban #3975, #3925 step 1, spec §25B.3, §25B.7, hosted-client.js): GET /play/<round_id> - the round's
       // game client, the HTML file its manifest's clients[] names, byte for byte, for a round of protocol 40 or later that this node sits on, with
       // a content security policy that lets it reach only this node and the round's committee; GET /asset/<sha256> - a file a hosted game's
