@@ -54169,6 +54169,9 @@ async function handoffSignedResult({ roundId, entryId, committee, verify, fetche
     // cannot make the page show another player's or the opponent's result as this entry's
     const own = handoffHex(c && c.node, 32);
     if (!own) return;
+    // AT MOST A FEW SIGNATURE CHECKS PER SEAT (kanban #4526): one seat answered 20 000 records under its own key with junk signatures and the page
+    // ran a BIP-340 verify for each on its main thread
+    let checks = 0;
     try {
       const r = await fetcher(`${String(c.endpoint).replace(/\/+$/, '').replace(/^ws/, 'http')}/results?round=${rid}&entry=${eid}`, { signal: AbortSignal.timeout(ms) });
       if (!r || !r.ok) return;
@@ -54177,6 +54180,7 @@ async function handoffSignedResult({ roundId, entryId, committee, verify, fetche
         try { ({ body, signature } = splitSignedResult(rec)); res = decodePlayerResult(body); } catch { continue; }
         const node = toHex(res.nodePubkey);
         if (!members.has(node) || node !== own || counted.has(node) || toHex(res.roundId) !== rid) continue;
+        if (++checks > 4) break;
         const id = resultId(res);
         let ok = false; try { ok = verify(signature, id, res.nodePubkey) === true; } catch { ok = false; }
         if (!ok) continue;
