@@ -411,7 +411,7 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
 export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys, light = false } = {}) {
   let base; try { base = nodeBase(node.endpoint, { localOk }); } catch (e) { return { ok: false, why: e.message }; }
   onStep('reading the node\'s signed release');
-  const ms = light ? 4000 : 15000;
+  const ms = light ? 8000 : 15000;
   const [sums, sigs, hashes] = await Promise.all([get(`${base}/release/sums`, { ms }), get(`${base}/release/sums.sigs`, { ms }), get(`${base}/release/page-hashes`, { ms })]);
   if (!sums || !sigs || !hashes) return { ok: false, why: 'the node serves no signed release' };
   const { list } = await publishers();
@@ -687,7 +687,11 @@ function startLogin() {
   // 5. name + PIN, or the 24 words
   const servers = async () => {
     const others = [picked.endpoint, ...new Set((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))].slice(0, 5);
-    return W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk }), verifiedAt, { localOk });
+    const all = W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk }), verifiedAt, { localOk });
+    // kanban #4532: on testnet only the servers at an address this page verified - the others announce an address a public page cannot
+    // reach (a tailnet name) and each held creation and sign-in for the whole 10 s door wait
+    if (onTestnet()) { const at = new Set([...verifiedAt.values()].map((e) => { try { return new URL(e).hostname; } catch { return ''; } })); const ok = all.filter((x) => at.has(x.host)); if (ok.length >= 2) return ok; }
+    return all;
   };
   const signed = (s, how) => { seed = s; say('signin-state', how); runApp(); };
   $('signin').onclick = async () => {
@@ -726,7 +730,7 @@ function startLogin() {
       for (const li of list.querySelectorAll('li.now')) li.className = 'done';
       list.append(el('li', { cls: 'done', text: 'account created' }));
       say('signin-state', 'Account created.');
-      say('words-note', made.count < 3 ? `Backup on ${made.count} sync servers, ${made.threshold} of ${made.count} needed to open it (testnet; mainnet needs 3 independent ones).` : '');
+      say('words-note', made.count < 3 ? `Backup on ${made.count} sync servers, ${made.threshold} of ${made.count} needed to open it${made.sameOperator ? ', both of one operator' : ''} (testnet; mainnet needs 3 independent ones).` : '');
       $('words-note').className = made.count < 3 ? 'note warn' : 'hidden';
       showWords(s);
     } catch (e) { say('signin-state', String(e.message || e)); }
