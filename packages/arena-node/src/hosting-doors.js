@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { canonicalAddress, askerAddress } from './reach-check.js';
 import { ipKey } from './faucet.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
-import { signHostingReady, HOSTING_PROBE_BYTES } from '../../arena-protocol/src/hosting.js';
+import { signHostingReady, HOSTING_PROBE_BYTES, HOSTING_MIN_MBPS } from '../../arena-protocol/src/hosting.js';
 import { checkHostingProbeAsk, hostingDayOf, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
 import { SERVED_HEADER, SERVED_KIND, servedHeader } from '../../arena-protocol/src/served-sig.js';
 import { servingCheck, ownOriginCheck, clientOf, SERVED_COMMON } from './hosted-client.js';
@@ -195,6 +195,11 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
       if (req.method === 'HEAD') return res.end();
       let gone = false;
       res.on('close', () => { gone = true; });
+      // A PROBE NOBODY READS ENDS (kanban #4519): the answer has twice its own time at the floor rate (HOSTING_MIN_MBPS) plus 5 s; a reader that
+      // stops reading (a paused socket never drains) is cut then and the probe line is free for the next prober
+      const deadlineMs = 2 * Math.ceil((len * 8 * 1000) / (HOSTING_MIN_MBPS * 1e6)) + 5000;
+      const cut = setTimeout(() => { if (!gone) { gone = true; try { res.destroy(); } catch { /* gone */ } } }, deadlineMs);
+      res.on('close', () => clearTimeout(cut));
       for (let j = 0, at = 0; at < len && !gone; j++, at += PROBE_CHUNK) {
         const c = probeChunk(seedBytes, j);
         const part = at + PROBE_CHUNK <= len ? c : c.subarray(0, len - at);
