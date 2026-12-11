@@ -141,8 +141,11 @@ export function withPolicyMeta(files, list) {
   for (const [p, b] of Object.entries(files)) {
     if (!/\.html?$/i.test(p)) { out[p] = b; continue; }
     const s = Buffer.from(b).toString('utf8');
-    if (/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy/i.test(s)) throw new Error(`${p} already carries a policy meta: the bundle's is the only one`);
-    const head = /<head(\s[^>]*)?>/i.exec(s);
+    // THE REAL <head>, NOT ONE A COMMENT NAMES (kanban #4533): verify.html's leading comment says "policy first in <head>)" and the meta went
+    // into the comment, so its policy was never applied. Comments are blanked (same length) before looking; the meta goes into the document
+    const seen = s.replace(/<!--[\s\S]*?-->/g, (c) => ' '.repeat(c.length));
+    if (/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy/i.test(seen)) throw new Error(`${p} already carries a policy meta: the bundle's is the only one`);
+    const head = /<head(\s[^>]*)?>/i.exec(seen);
     if (!head) { if (isLegacyPath(p)) { out[p] = b; continue; } throw new Error(`${p} has no <head> to carry its policy`); }
     const at = head.index + head[0].length;
     out[p] = Buffer.from(s.slice(0, at) + policyMeta(policyOf(list, p)) + s.slice(at), 'utf8');

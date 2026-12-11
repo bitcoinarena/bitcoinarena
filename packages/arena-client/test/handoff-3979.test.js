@@ -115,7 +115,7 @@ test('#3979 the tab keeps the handoff before the navigation; back without a resu
   assert.equal(got.hoster.rank, 2);
   assert.match(got.passed[0].why, /sent there and it did not answer/);
   assert.equal(n.asked.some((x) => x.startsWith(hosters[0].origin)), false, 'the hoster that did not answer is not asked');
-  assert.equal(handoffMovedLine(hosters[0].node, got.hoster.node), `Hoster ${hosters[0].node.slice(0, 8)} did not answer; now hosted by ${got.hoster.node.slice(0, 8)}.`);
+  assert.equal(handoffMovedLine(hosters[0].node, got.hoster.node), `The game node of your round (${hosters[0].node.slice(0, 8)}) did not answer - you continue at game node ${got.hoster.node.slice(0, 8)}.`);
   // sent on to rank 2, which does not answer either: the next way back passes over both - and only those, not every hoster of the round
   handoffPendingKeep(tab, { ...h, hoster: hosters[1].node, rank: 2 }, { clients: [CLIENT], failed: [hosters[0].node] });
   assert.deepEqual(handoffPendingOf(tab).failed, [hosters[0].node]);
