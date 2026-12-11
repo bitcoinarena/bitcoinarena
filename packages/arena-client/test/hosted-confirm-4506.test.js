@@ -32,7 +32,7 @@ function acts({ lobbyOn }) {
     showTheLobbyIfOneWasNamed: async () => {
       const g = new URLSearchParams(loc.search).get('game');
       if (g !== lobbyOn) return false;
-      w.ARENA_LOBBY_ROWS = [{ id: R, joinable: true }];
+      w.ARENA_LOBBY_ROWS = [{ id: R, joinable: true, stakeSats: 0 }];   // a free round (kanban #4511: the stake asked is the round's)
       w.ARENA_LOBBY_ACT = { join: (id) => { joined.push(id); setTimeout(() => { w.ARENA_STAKE_DONE = { round: id, ok: true, entry: 'ee'.repeat(32) }; }, 20); return true; } };
       return true;
     },
