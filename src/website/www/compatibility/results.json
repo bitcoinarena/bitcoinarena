@@ -35,20 +35,17 @@
  },
  {
   "name": "Sidecar",
-  "version": "1.20.0",
+  "version": "1.20.1",
   "kind": "Browser extension",
-  "date": "2026-12-08",
+  "date": "2026-12-11",
   "testedBy": null,
   "how": "automatic",
   "url": "https://sidecar.top/",
   "platform": "Chrome, Firefox",
   "checks": {
-   "login": "ok",
-   "seed": "ok",
-   "decrypt": "ok",
-   "sign": "ok"
+   "browser": "open login: locator.click: Timeout 90000ms exceeded."
   },
-  "result": "works"
+  "result": "problems"
  },
  {
   "name": "Amber",
