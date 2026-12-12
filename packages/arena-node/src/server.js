@@ -5043,10 +5043,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     },
   }) : null;
   if (drawnAttestor) {
+    // kanban #4734: one read and pass at a time - a slow pass is not piled on by the next tick (sockets and sandbox workers held twice)
+    let drawnPassing = false;
     const t = setInterval(async () => {
-      await drawnAttestor.read();
-      try { for (const d of await drawnAttestor.pass()) console.log(`[attest] ${d.round.slice(0, 16)}: outcome ${d.outcome} attested by ${d.signers} of 7 drawn seats, held and handed on`); }
-      catch (e) { console.log(`[attest] pass: ${e.message}`); }
+      if (drawnPassing) return;
+      drawnPassing = true;
+      try {
+        await drawnAttestor.read();
+        try { for (const d of await drawnAttestor.pass()) console.log(`[attest] ${d.round.slice(0, 16)}: outcome ${d.outcome} attested by ${d.signers} of 7 drawn seats, held and handed on`); }
+        catch (e) { console.log(`[attest] pass: ${e.message}`); }
+      } catch (e) { console.log(`[attest] read: ${e.message}`); } finally { drawnPassing = false; }
     }, 10000);
     if (t.unref) t.unref();
   }

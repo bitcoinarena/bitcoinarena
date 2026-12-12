@@ -47,6 +47,13 @@ export const SETTLE_MS = 5000;
 export const ASK_MS = 4000;
 // kanban #2461: the longest stretch between two of this seat's readings it still counts as having read (two missed reads)
 export const READ_GAP_MS = 3 * READ_MS;
+// kanban #4734: a market's own source (up to 3 reads of 30 s, the sandbox) runs beside the plain rounds, never in line before them:
+// at most SOURCES_AT_ONCE rounds' sources at a time, one run in flight per round, and a pass waits for them at most SOURCE_PASS_MS
+export const SOURCES_AT_ONCE = 8;
+export const SOURCE_PASS_MS = 8000;
+// kanban #4734: a source that answered a value naming no outcome (its result maybe not posted yet) is run again by the passes only
+// after NO_OUTCOME_RETRY_MS - not on every 10 s pass of its 30 min due time
+export const NO_OUTCOME_RETRY_MS = 5 * 60 * 1000;
 
 /**
  * WAS THE WINDOW READ (kanban #2461, state audit 2026-11-12): upDownPrices takes each reading as in force until the next, so a seat
@@ -106,6 +113,8 @@ export class DrawnAttestor {
     this.words = new Map();     // round hex -> this seat's word
     this.held = new Set();      // round hex: an attestation of it is held - nothing more to do
     this.delivering = new Map(); // round hex -> combined bytes: held here, not yet taken by every seat of the round (kanban #1989)
+    this.sourcing = new Map();  // round hex -> its source round still in flight (kanban #4734): never run twice at once
+    this.unanswered = new Map(); // round hex -> when its source last answered no outcome (kanban #4734): passes wait NO_OUTCOME_RETRY_MS
     // THE READINGS AND WORDS IN THE SEAT'S STORE (kanban #1844, state audit 2026-11-12): kept in memory only, a seat restarted after
     // its round's window ended (a host reboot, a roll of the seats) came back with no reading before the window's start and never
     // signed it - three of seven drawn seats restarted together and the market went VOID although all seven read the window. As the
@@ -181,8 +190,11 @@ export class DrawnAttestor {
     if (BigInt(this.now()) < r.window.endMs + BigInt(SETTLE_MS)) return null;
     if (r.source.rule === MARKET_RULE.RISES && this.#start(id) === undefined) return null;
     const got = await this.runSource(r.source, { outcomes: r.outcomes, start: this.#start(id) }, r.listed);
-    const outcome = got.ok ? outcomeIndex(got.out, r.outcomes) : null;
-    if (outcome === null) return null;
+    if (!got || !got.ok) return null;
+    const outcome = outcomeIndex(got.out, r.outcomes);
+    // kanban #4734: an answer naming no outcome is noted, so pass() runs this source again only after NO_OUTCOME_RETRY_MS - a hostile
+    // market's source is not rerun on every pass for the whole due time (a failed read is still tried on the next pass)
+    if (outcome === null) { this.unanswered.set(id, this.now()); return null; }
     const body = { roundId: r.roundId, outcome, observedAtMs: r.window.endMs };
     const word = { body, key: this.selfKey, signature: toHex(this.sign(attestationBodyId(body))) };
     return this.#keep(id, word);
@@ -222,18 +234,46 @@ export class DrawnAttestor {
   async pass() {
     const done = [];
     const dueNow = this.due();
+    // kanban #4734: walked in line, one market whose source stalls (a socket held 30 s, three reads, every due round of it) held back
+    // every other round's word, combine and hand-on of the pass. Source rounds now run beside the plain ones (at most SOURCES_AT_ONCE,
+    // one in flight per round, carried over to the next pass when still running), and the pass waits for them at most SOURCE_PASS_MS
+    const sourcing = [];
     for (const r of dueNow) {
+      if (!r.source || this.sourcing.size >= SOURCES_AT_ONCE) continue;
       const id = toHex(r.roundId);
-      if (this.held.has(id)) continue;
+      if (this.sourcing.has(id) || this.held.has(id)) continue;
+      if (this.unanswered.has(id) && this.now() - this.unanswered.get(id) < NO_OUTCOME_RETRY_MS) continue;
+      const p = this.#round(r, done).catch(() => { /* asked again next pass */ }).finally(() => this.sourcing.delete(id));
+      this.sourcing.set(id, p); sourcing.push(p);
+    }
+    for (const r of dueNow) if (!r.source) await this.#round(r, done);
+    if (sourcing.length) {
+      let t;
+      await Promise.race([Promise.all(sourcing), new Promise((res) => { t = setTimeout(res, SOURCE_PASS_MS); if (t.unref) t.unref(); })]);
+      clearTimeout(t);
+    }
+    // a round still due keeps its word in memory (kanban #1376); the store keeps every one
+    const due = new Set(dueNow.map((r) => toHex(r.roundId)));
+    for (const id of [...this.words.keys()].filter((k) => !due.has(k)).slice(0, Math.max(0, this.words.size - 512))) this.words.delete(id);
+    for (const id of [...this.delivering.keys()].slice(0, Math.max(0, this.delivering.size - 512))) this.delivering.delete(id);
+    for (const id of [...this.unanswered.keys()]) if (!due.has(id)) this.unanswered.delete(id);
+    return done;
+  }
+
+  /** One due round of a pass: this seat's word made, the others' asked for, and an attestation of 5 held (pushed to `done`). */
+  async #round(r, done) {
+    {
+      const id = toHex(r.roundId);
+      if (this.held.has(id)) return;
       // COMBINED, STILL DELIVERING (kanban #1989): the attestation was held here, but a settlement or drawn seat did not take the one
       // push (restarting, past the 8 s, 404/409 at that moment) - and no seat pulls outcomes, so it would stay OPEN and turn VOID at the
       // deadline while the others are FINAL. Handed again on every pass while the round is due, to the seats that have not taken it
       if (this.delivering.has(id)) {
         try { const got = await this.hold(this.delivering.get(id), r.roundId); if (got === true || (got && got.delivered)) { this.delivering.delete(id); this.held.add(id); } } catch { /* asked again next pass */ }
-        continue;
+        return;
       }
       const mine = r.source ? await this.wordForSource(r) : this.wordFor(r.roundId, r.window);
-      if (!mine) continue;
+      if (!mine) return;
       const drawn = this.attestorsFor(r.roundId) || [];
       const theirs = await Promise.all((this.peersFor(r.roundId) || []).map(async (base) => {
         try {
@@ -244,7 +284,7 @@ export class DrawnAttestor {
       }));
       // each word checked with the drawn attestors' scheme (BIP-340, kanban #1487): a junk signature counts for nothing and never replaces a good one
       const got = combine([mine, ...theirs], { attestors: drawn, threshold: this.threshold, verify: this.verify });
-      if (!got) continue;
+      if (!got) return;
       try {
         const h = await this.hold(got.bytes, r.roundId);
         if (h === true || (h && h.held)) {
@@ -253,10 +293,5 @@ export class DrawnAttestor {
         }
       } catch { /* asked again next pass */ }
     }
-    // a round still due keeps its word in memory (kanban #1376); the store keeps every one
-    const due = new Set(dueNow.map((r) => toHex(r.roundId)));
-    for (const id of [...this.words.keys()].filter((k) => !due.has(k)).slice(0, Math.max(0, this.words.size - 512))) this.words.delete(id);
-    for (const id of [...this.delivering.keys()].slice(0, Math.max(0, this.delivering.size - 512))) this.delivering.delete(id);
-    return done;
   }
 }

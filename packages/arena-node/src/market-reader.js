@@ -70,6 +70,8 @@ export function readSocket(r, { most = SOCKET_MESSAGES, waitMs = SOCKET_MS, WS =
       ws.onopen = () => { if (r.subscribe) ws.send(String(r.subscribe)); start(null); };
       ws.onmessage = (m) => { const one = parsed(String(m.data)); got.push(one); if (got.length >= most) end(); else start(one); };
       ws.onerror = () => { clearTimeout(t); fail(new Error('the socket refused')); };
+      // kanban #4734: a socket the far end closed ends its read with what it got - never held open for the whole SOCKET_MS
+      ws.onclose = () => end();
     });
   });
 }
