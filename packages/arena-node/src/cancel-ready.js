@@ -15,7 +15,7 @@ import { decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { cancelId } from '../../arena-protocol/src/order-book.js';
 import { cancelReadyId, cancelListId, cancelReadyRule } from '../../arena-protocol/src/cancel-ready.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
-import { marketCutOf, roundTermsOf, MARKET_CUT_GRACE_MS } from '../../arena-protocol/src/attested.js';
+import { marketCutOf, roundTermsOf, marketTimes, MARKET_CUT_GRACE_MS } from '../../arena-protocol/src/attested.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { askPeers, PEER_READ_MS } from './peer-ask.js';
 import { jsonUpTo, BODY_MOST } from './body-read.js';
@@ -42,10 +42,26 @@ export function cancelDecisionMs(contract, manifest) {
  * the time from the entry close when that is shorter) lets each of them spread to every honest seat before any seat builds its table.
  */
 export const CANCEL_READY_QUIET_MS = 360000;
+/**
+ * kanban #4622: THE LISTS ARE BOUND TO THE CLOSE. The decision instant lies past the market's resolve time, so a cut taken from it alone let
+ * colluding seats serve their signed lists after the outcome was public - naming a losing pick's provisional cancel (its stake refunded out of
+ * the winners' pool) and never a winning one's: a free option, and every honest seat agreed. Now no mark is signed - so no list counts towards
+ * one - from CANCEL_LIST_BOUND_MS after the entry close (past the passes of 1 s .. 3 min), nor from the market's resolve time when that is
+ * earlier: a provisional cancel's fate is fixed by what the seats listed before any outcome can be public. A market resolving at its close
+ * signs none: its provisional cancels are dropped (fail closed).
+ */
+export const CANCEL_LIST_BOUND_MS = 240000;
 export function cancelReadyCutMs(contract, manifest) {
   const at = cancelDecisionMs(contract, manifest), close = Number(contract.entryCloseMs);
-  return Math.max(close + Math.floor((at - close) / 2), at - CANCEL_READY_QUIET_MS);
+  let resolveAt = Infinity;
+  try {
+    const terms = manifest ? roundTermsOf(manifest, contract) : null;
+    if (terms) resolveAt = Number(marketTimes({ entryCloseMs: contract.entryCloseMs, terms }).resolveAtMs);
+  } catch { resolveAt = close; }   // kanban #4622: terms that cannot be read sign nothing after the close
+  return Math.min(Math.max(close + Math.floor((at - close) / 2), at - CANCEL_READY_QUIET_MS), close + CANCEL_LIST_BOUND_MS, resolveAt);
 }
+/** kanban #4622: whether a READY pass started at `nowMs` may sign marks - it ends (its peer reads bounded) before the READY cut. */
+export const cancelReadySigns = (contract, manifest, nowMs) => Number(nowMs) < cancelReadyCutMs(contract, manifest) - PEER_READ_MS;
 
 const HEX64 = /^[0-9a-f]{64}$/, HEX128 = /^[0-9a-f]{128}$/;
 /** kanban #4619: failed READY marks one peer answer may cost this seat in one pass before the rest of its marks are skipped. */
