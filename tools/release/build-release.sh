@@ -13,14 +13,14 @@
 # files under the name releases before 2026.1.8 had, for the update channel a node before 2026.1.8 reads (auto-update.js).
 set -euo pipefail
 VER="$1"; OS="$2"; ARCH="$3"; OUT="$(mkdir -p "$4" && cd "$4" && pwd)"; REF="${5:-HEAD}"
-NODE_VER=24.22.3   # kanban #1482: the 2026-11-10 security release (llhttp, undici, sqlite; the owner 2026-11-11); hashes from nodejs.org SHASUMS256.txt, its signature checked (release key 5BE8A3F6...B168D356, Antoine du Hamel). Before: 24.22.1 (#574)
+NODE_VER=24.24.0   # kanban #4847 (prepub D-02): the 2026-12-07 security release (TLS renegotiation `authorized`, IPv6 server identity, PEM parsing, http2; V8 13.6.233.17 as before); hashes from nodejs.org SHASUMS256.txt, its signature checked (release key 5BE8A3F6...B168D356, Antoine du Hamel). Before: 24.22.3 (#1482), 24.22.1 (#574)
 CF_VER=2026.9.1
 # the runtimes, by os-arch: Node's file and SHA-256 (nodejs.org SHASUMS256.txt), cloudflared's (its release notes)
 declare -A NODE_FILE=([linux-x64]=node-v$NODE_VER-linux-x64.tar.xz [linux-arm64]=node-v$NODE_VER-linux-arm64.tar.xz
   [darwin-x64]=node-v$NODE_VER-darwin-x64.tar.gz [darwin-arm64]=node-v$NODE_VER-darwin-arm64.tar.gz [windows-x64]=node-v$NODE_VER-win-x64.zip)
-declare -A NODE_SHA=([linux-x64]=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb [linux-arm64]=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c
-  [darwin-x64]=977614af0504c81045e7fd85596dbca0e5f951b96681516dadafedcca8c447f7 [darwin-arm64]=ff6e17d4874b76d272212b908cc020d6e815fba5a6c7eaaa06add725840307fd
-  [windows-x64]=e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f)
+declare -A NODE_SHA=([linux-x64]=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 [linux-arm64]=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31
+  [darwin-x64]=584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272 [darwin-arm64]=a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14
+  [windows-x64]=97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc)
 declare -A CF_FILE=([linux-x64]=cloudflared-linux-amd64 [linux-arm64]=cloudflared-linux-arm64 [darwin-x64]=cloudflared-darwin-amd64.tgz
   [darwin-arm64]=cloudflared-darwin-arm64.tgz [windows-x64]=cloudflared-windows-amd64.exe)
 declare -A CF_SHA=([linux-x64]=03f1f25d1cc93b9ad6c60569d44060bc4f17ed97075760ed8cfca4b12dcd68cc [linux-arm64]=3d97437c71848bd8df68041e12436b484a661d95073ea1937f01a845ce88faa3
