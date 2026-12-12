@@ -241,7 +241,13 @@ export function evidenceNamesCensusKey(evidence) {
  * is, and its signatures counted against the shares of that census. So a seat can withhold a key and cannot make one up. Keys are read in chain order: a record's census reads the keys
  * standing below it, in `bond.standingKeys`. `firstHeight` is the network's, `keyFirstHeight` where its keys begin. Answers { ok, key: { epoch, publicKey, height } } or { ok: false, why }.
  */
-export function censusKeyRecordFromEvidence({ item, evidence, networkId, network, genesis = null, keyFirstHeight, censusConfirmations, headers, firstHeight, bond, verify, sharesMax = undefined }) {
+/**
+ * THE ANCHOR BEFORE ITS CENSUS (kanban #4627, audit c0-page-census-2): everything about a record that needs no census - its transaction, its proof
+ * into the agreed headers, the body its anchor names, its network and censusKeyRecordDue. A page runs this before it asks a seat for the census the
+ * record names, so a junk record a seat lists buys no census read; and the census it then reads is the one the record's epoch reads, not the height
+ * the seat wrote beside it. Answers { ok, record, signatures, height, censusHeight } or { ok: false, why }.
+ */
+export function censusKeyRecordDueFromItem({ item, networkId, network, keyFirstHeight, censusConfirmations, headers, firstHeight }) {
   const b = proofOf(item);
   if (!b || !b.transaction) return { ok: false, why: 'no anchor transaction' };
   let tx; try { tx = parseTransaction(b.transaction); } catch (e) { return { ok: false, why: `the anchor is not a transaction: ${e.message}` }; }
@@ -254,6 +260,13 @@ export function censusKeyRecordFromEvidence({ item, evidence, networkId, network
   if (!sameCC(record.networkId, networkId)) return { ok: false, why: 'that record is for another network' };
   const due = censusKeyRecordDue({ record, height, network, firstHeight: keyFirstHeight, censusConfirmations });
   if (!due.ok) return due;
+  return { ok: true, record, signatures, height, censusHeight: due.censusHeight };
+}
+
+export function censusKeyRecordFromEvidence({ item, evidence, networkId, network, genesis = null, keyFirstHeight, censusConfirmations, headers, firstHeight, bond, verify, sharesMax = undefined }) {
+  const due = censusKeyRecordDueFromItem({ item, networkId, network, keyFirstHeight, censusConfirmations, headers, firstHeight });
+  if (!due.ok) return due;
+  const { record, signatures, height } = due;
   const contract = censusKeyContract({ networkId, network, height: due.censusHeight, censusConfirmations, genesis });
   const entries = [];
   for (const piece of evidence || []) {

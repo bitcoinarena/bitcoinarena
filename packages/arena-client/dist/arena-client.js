@@ -19279,7 +19279,13 @@ function evidenceNamesCensusKey(evidence) {
  * is, and its signatures counted against the shares of that census. So a seat can withhold a key and cannot make one up. Keys are read in chain order: a record's census reads the keys
  * standing below it, in `bond.standingKeys`. `firstHeight` is the network's, `keyFirstHeight` where its keys begin. Answers { ok, key: { epoch, publicKey, height } } or { ok: false, why }.
  */
-function censusKeyRecordFromEvidence({ item, evidence, networkId, network, genesis = null, keyFirstHeight, censusConfirmations, headers, firstHeight, bond, verify, sharesMax = undefined }) {
+/**
+ * THE ANCHOR BEFORE ITS CENSUS (kanban #4627, audit c0-page-census-2): everything about a record that needs no census - its transaction, its proof
+ * into the agreed headers, the body its anchor names, its network and censusKeyRecordDue. A page runs this before it asks a seat for the census the
+ * record names, so a junk record a seat lists buys no census read; and the census it then reads is the one the record's epoch reads, not the height
+ * the seat wrote beside it. Answers { ok, record, signatures, height, censusHeight } or { ok: false, why }.
+ */
+function censusKeyRecordDueFromItem({ item, networkId, network, keyFirstHeight, censusConfirmations, headers, firstHeight }) {
   const b = proofOf(item);
   if (!b || !b.transaction) return { ok: false, why: 'no anchor transaction' };
   let tx; try { tx = parseTransaction(b.transaction); } catch (e) { return { ok: false, why: `the anchor is not a transaction: ${e.message}` }; }
@@ -19292,6 +19298,13 @@ function censusKeyRecordFromEvidence({ item, evidence, networkId, network, genes
   if (!sameCC(record.networkId, networkId)) return { ok: false, why: 'that record is for another network' };
   const due = censusKeyRecordDue({ record, height, network, firstHeight: keyFirstHeight, censusConfirmations });
   if (!due.ok) return due;
+  return { ok: true, record, signatures, height, censusHeight: due.censusHeight };
+}
+
+function censusKeyRecordFromEvidence({ item, evidence, networkId, network, genesis = null, keyFirstHeight, censusConfirmations, headers, firstHeight, bond, verify, sharesMax = undefined }) {
+  const due = censusKeyRecordDueFromItem({ item, networkId, network, keyFirstHeight, censusConfirmations, headers, firstHeight });
+  if (!due.ok) return due;
+  const { record, signatures, height } = due;
   const contract = censusKeyContract({ networkId, network, height: due.censusHeight, censusConfirmations, genesis });
   const entries = [];
   for (const piece of evidence || []) {
@@ -21284,7 +21297,8 @@ async function standingKeysFor({ contract, nodes, chain, bond, verify, genesis =
     try {
       const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census-key/records`);
       if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
-      const j = await r.json();
+      // BOUNDED, AS /census IS (kanban #4627, the door #2740 missed): a seat's padded answer was read whole by r.json() and every record in it acted on
+      const j = await jsonUpTo(r, CENSUS_ANSWER_MAX);
       if (Number.isInteger(j && j.firstHeight)) doorFirst = j.firstHeight;
       for (const item of (j && Array.isArray(j.records) ? j.records : [])) {
         if (!item || typeof item.transaction !== 'string' || !item.transaction) continue;
@@ -21314,14 +21328,21 @@ async function standingKeysFor({ contract, nodes, chain, bond, verify, genesis =
     for (const copies of left) {
       let done = false;
       for (const { item, from } of copies) {
-        const door = `${from}|${num(item.censusHeight)}`;
+        // THE ANCHOR FIRST, THEN ITS CENSUS (kanban #4627, audit c0-page-census-2): each record a seat listed bought a serial census read (up to READ_MS
+        // each) before its transaction was even parsed, so one seat listing 400 junk records held the join for hours. The record is proved into the agreed
+        // headers and held to censusKeyRecordDue first; a record that fails costs no read, and the census read is the one its epoch names (one per seat
+        // and epoch), not the height the seat wrote. The census answer is bounded as /census is.
+        const pre = censusKeyRecordDueFromItem({ item, networkId: contract.networkId, network, keyFirstHeight, censusConfirmations: Number(contract.censusConfirmations ?? 0),
+          headers: chain.headers, firstHeight: chain.firstHeight });
+        if (!pre.ok) { refused.push(`${from}: ${pre.why}`); continue; }
+        const door = `${from}|${pre.censusHeight}`;
         if (!censusAt.has(door)) {
           let evidence = null;
-          try { const r = await readWithOneRetry(fetcher, `${baseOf(from)}/census-key/census?height=${Number(item.censusHeight)}`); if (r.ok) { const e = (await r.json()).entries; if (Array.isArray(e)) evidence = e; } } catch { /* said below */ }
+          try { const r = await readWithOneRetry(fetcher, `${baseOf(from)}/census-key/census?height=${pre.censusHeight}`); if (r.ok) { const e = (await jsonUpTo(r, CENSUS_ANSWER_MAX)).entries; if (Array.isArray(e)) evidence = e; } } catch { /* said below */ }
           censusAt.set(door, evidence);
         }
         const evidence = censusAt.get(door);
-        if (!evidence) { readFailed = true; refused.push(`${from}: no census at ${item.censusHeight}`); continue; }
+        if (!evidence) { readFailed = true; refused.push(`${from}: no census at ${pre.censusHeight}`); continue; }
         const got = censusKeyRecordFromEvidence({ item, evidence, networkId: contract.networkId, network, genesis, keyFirstHeight, censusConfirmations: Number(contract.censusConfirmations ?? 0),
           headers: chain.headers, firstHeight: chain.firstHeight, bond: { ...bond, standingKeys: keys }, verify });
         if (!got.ok) { refused.push(`${from}: ${got.why}`); continue; }

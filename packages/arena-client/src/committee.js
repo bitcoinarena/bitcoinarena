@@ -11,7 +11,7 @@
 // Kept per census and committee time: every round of a series shares them, so a series' second join asks nothing new.
 import { verifySeating, seatingBefore } from '../../arena-protocol/src/seating.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
-import { committeeFromChain, absenceFromChain, censusKeyRecordFromEvidence, evidenceNamesCensusKey } from '../../arena-protocol/src/client-committee.js';
+import { committeeFromChain, absenceFromChain, censusKeyRecordFromEvidence, censusKeyRecordDueFromItem, evidenceNamesCensusKey } from '../../arena-protocol/src/client-committee.js';
 import { dropsAbsent } from '../../arena-protocol/src/presence.js';
 import { blockHashOf, TESTNET4_ANCHOR_HEIGHT } from '../../arena-protocol/src/chain.js';
 import { networkOf, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
@@ -361,7 +361,8 @@ export async function standingKeysFor({ contract, nodes, chain, bond, verify, ge
     try {
       const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census-key/records`);
       if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
-      const j = await r.json();
+      // BOUNDED, AS /census IS (kanban #4627, the door #2740 missed): a seat's padded answer was read whole by r.json() and every record in it acted on
+      const j = await jsonUpTo(r, CENSUS_ANSWER_MAX);
       if (Number.isInteger(j && j.firstHeight)) doorFirst = j.firstHeight;
       for (const item of (j && Array.isArray(j.records) ? j.records : [])) {
         if (!item || typeof item.transaction !== 'string' || !item.transaction) continue;
@@ -391,14 +392,21 @@ export async function standingKeysFor({ contract, nodes, chain, bond, verify, ge
     for (const copies of left) {
       let done = false;
       for (const { item, from } of copies) {
-        const door = `${from}|${num(item.censusHeight)}`;
+        // THE ANCHOR FIRST, THEN ITS CENSUS (kanban #4627, audit c0-page-census-2): each record a seat listed bought a serial census read (up to READ_MS
+        // each) before its transaction was even parsed, so one seat listing 400 junk records held the join for hours. The record is proved into the agreed
+        // headers and held to censusKeyRecordDue first; a record that fails costs no read, and the census read is the one its epoch names (one per seat
+        // and epoch), not the height the seat wrote. The census answer is bounded as /census is.
+        const pre = censusKeyRecordDueFromItem({ item, networkId: contract.networkId, network, keyFirstHeight, censusConfirmations: Number(contract.censusConfirmations ?? 0),
+          headers: chain.headers, firstHeight: chain.firstHeight });
+        if (!pre.ok) { refused.push(`${from}: ${pre.why}`); continue; }
+        const door = `${from}|${pre.censusHeight}`;
         if (!censusAt.has(door)) {
           let evidence = null;
-          try { const r = await readWithOneRetry(fetcher, `${baseOf(from)}/census-key/census?height=${Number(item.censusHeight)}`); if (r.ok) { const e = (await r.json()).entries; if (Array.isArray(e)) evidence = e; } } catch { /* said below */ }
+          try { const r = await readWithOneRetry(fetcher, `${baseOf(from)}/census-key/census?height=${pre.censusHeight}`); if (r.ok) { const e = (await jsonUpTo(r, CENSUS_ANSWER_MAX)).entries; if (Array.isArray(e)) evidence = e; } } catch { /* said below */ }
           censusAt.set(door, evidence);
         }
         const evidence = censusAt.get(door);
-        if (!evidence) { readFailed = true; refused.push(`${from}: no census at ${item.censusHeight}`); continue; }
+        if (!evidence) { readFailed = true; refused.push(`${from}: no census at ${pre.censusHeight}`); continue; }
         const got = censusKeyRecordFromEvidence({ item, evidence, networkId: contract.networkId, network, genesis, keyFirstHeight, censusConfirmations: Number(contract.censusConfirmations ?? 0),
           headers: chain.headers, firstHeight: chain.firstHeight, bond: { ...bond, standingKeys: keys }, verify });
         if (!got.ok) { refused.push(`${from}: ${got.why}`); continue; }

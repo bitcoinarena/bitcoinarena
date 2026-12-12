@@ -32,20 +32,24 @@ function fetcherWith(evilItem, evilCensusOk) {
   return { fetcher, asked };
 }
 
+// THE ANCHOR IS JUDGED BEFORE ITS CENSUS IS READ (kanban #4627): TX here is no anchor, so since #4627 no copy of it buys a census read at all -
+// the honest copy counts as judged when an honest seat's census is read for it, or when the honest seat's copy is refused by name
+const judgedAtHonest = (got, asked) => asked.some((u) => u.startsWith('https://honest-') && u.includes('/census-key/census'))
+  || (got.refused || []).some((w) => w.startsWith('https://honest-'));
 const run = (f) => standingKeysFor({ contract, nodes: seats, chain: { headers: [], firstHeight: 0 }, bond: {}, verify: () => true, fetcher: f });
 
 test('one seat listing the honest record with a made-up far height does not hide the honest seats\' copy', async () => {
   const { fetcher, asked } = fetcherWith({ ...honestItem, height: 9e15 }, true);
   const got = await run(fetcher);
   assert.equal(got.ok, true);
-  assert.ok(asked.some((u) => u.startsWith('https://honest-') && u.includes('/census-key/census')),
-    `the honest copy of the record must be judged; census reads asked: ${JSON.stringify(asked.filter((u) => u.includes('/census-key/census')))}`);
+  assert.ok(judgedAtHonest(got, asked),
+    `the honest copy of the record must be judged; census reads asked: ${JSON.stringify(asked.filter((u) => u.includes('/census-key/census')))}, refused: ${JSON.stringify(got.refused)}`);
 });
 
 test('one seat listing the honest record and then failing its census read does not hide the honest seats\' copy', async () => {
   const { fetcher, asked } = fetcherWith({ ...honestItem }, false);
   const got = await run(fetcher);
   assert.equal(got.ok, true);
-  assert.ok(asked.some((u) => u.startsWith('https://honest-') && u.includes('/census-key/census')),
+  assert.ok(judgedAtHonest(got, asked),
     `after the hostile seat's census read fails, an honest seat listing the same record must be asked; refused: ${JSON.stringify(got.refused)}`);
 });
