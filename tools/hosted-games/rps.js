@@ -37,8 +37,50 @@
     var others = Object.keys(reveals || {}).filter(function (k) { return k !== mineHex; });
     return others.length === 1 && Number.isInteger(reveals[others[0]]) ? { entry: others[0], move: reveals[others[0]] } : null;
   }
+  // THE REVEAL SIGNED BY THE SESSION KEY (kanban #4736): a seat takes no unsigned reveal of a round of version 40 or later (#4381: POST /reveal
+  // answers 403), and that is every round this client is served for. The frozen client library (client.mjs LIBS, 74049eb0) predates #4381:
+  // it has no revealSignerOfPkcs8 and its revealMove sends a bare { move, salt } - so every hosted reveal was refused and the honest player's
+  // entry FORFEITed. The library stays frozen (and hosted.js, which Up or Down and Orange Pill Run load too, unchanged); the reveal goes out
+  // through this fetcher, which adds `proof` to each POST /reveal?entry=<id> body: the session key's Ed25519 signature over
+  // tagged_hash("ARENA/v1/RevealProof", round || entry || move || salt) (arena-protocol entry-proof.js revealProofDigest). Any other request,
+  // or a body that already carries a proof, goes on unchanged.
+  var REVEAL_PROOF_TAG = 'ARENA/v1/RevealProof';
+  var HEX64 = /^[0-9a-f]{64}$/;
+  function hexOf(b) { return Array.prototype.map.call(b, function (x) { return (x < 16 ? '0' : '') + x.toString(16); }).join(''); }
+  function bytesOfHex(s) { var o = new Uint8Array(s.length / 2); for (var i = 0; i < o.length; i++) o[i] = parseInt(s.substr(i * 2, 2), 16); return o; }
+  /** tagged_hash(REVEAL_PROOF_TAG, round || entry || move || salt) by `subtle` (hex inputs, checked by the caller). Answers the 32 bytes. */
+  function revealProofDigestOf(subtle, roundHex, entryHex, move, saltHex) {
+    return subtle.digest('SHA-256', new TextEncoder().encode(REVEAL_PROOF_TAG)).then(function (t) {
+      var tag = new Uint8Array(t), m = new Uint8Array(64 + 97);
+      m.set(tag, 0); m.set(tag, 32); m.set(bytesOfHex(roundHex), 64); m.set(bytesOfHex(entryHex), 96); m[128] = move; m.set(bytesOfHex(saltHex), 129);
+      return subtle.digest('SHA-256', m);
+    }).then(function (d) { return new Uint8Array(d); });
+  }
+  /** A fetcher that signs each reveal of round `roundHex` with the session key (PKCS#8 hex) before handing it to `fetcher`. */
+  function signedRevealFetcher(o) {
+    var subtle = o.subtle, fetcher = o.fetcher, roundHex = String(o.roundHex || '').toLowerCase(), pkcs8 = String(o.pkcs8Hex || ''), key = null;
+    if (!subtle || !HEX64.test(roundHex) || !/^[0-9a-f]+$/i.test(pkcs8) || pkcs8.length % 2) return fetcher;
+    return function (url, init) {
+      var m = /\/reveal\?entry=([0-9a-fA-F]{64})$/.exec(String(url)), b = null;
+      if (!m || !init || String(init.method).toUpperCase() !== 'POST') return fetcher(url, init);
+      try { b = JSON.parse(init.body); } catch (e) { b = null; }
+      if (!b || typeof b !== 'object' || b.proof != null || !Number.isInteger(b.move) || b.move < 0 || b.move > 255 || !HEX64.test(String(b.salt))) return fetcher(url, init);
+      return revealProofDigestOf(subtle, roundHex, m[1].toLowerCase(), b.move, b.salt).then(function (digest) {
+        return (key || (key = subtle.importKey('pkcs8', bytesOfHex(pkcs8), { name: 'Ed25519' }, false, ['sign']))).then(function (k) {
+          return subtle.sign({ name: 'Ed25519' }, k, digest);
+        });
+      }).then(function (sg) {
+        sg = new Uint8Array(sg);
+        if (sg.length === 64) b.proof = hexOf(sg);
+        return b;
+      }, function () { return b; }).then(function (signed) {   // no signature: sent as before (the seat says why)
+        return fetcher(url, Object.assign({}, init, { body: JSON.stringify(signed) }));
+      });
+    };
+  }
   var keptKey = function (round) { return 'arena.hosted.rps.' + round; };
-  W.ARENA_RPS = { MOVES: MOVES, SALT_TAG: SALT_TAG, verdict: verdict, secretOfPkcs8: secretOfPkcs8, saltInput: saltInput, theirMove: theirMove, keptKey: keptKey };
+  W.ARENA_RPS = { MOVES: MOVES, SALT_TAG: SALT_TAG, verdict: verdict, secretOfPkcs8: secretOfPkcs8, saltInput: saltInput, theirMove: theirMove, keptKey: keptKey,
+    REVEAL_PROOF_TAG: REVEAL_PROOF_TAG, revealProofDigestOf: revealProofDigestOf, signedRevealFetcher: signedRevealFetcher };
   if (typeof document === 'undefined' || !W.ARENACLIENT || !W.ARENA_HOSTED || !W.ARENA_HOSTED.ready) return;
 
   // ------------------------------------------------------------ the page
@@ -80,9 +122,12 @@
       return new Promise(function (r) { setTimeout(r, wait); }).then(function () { return salt; }).then(function (s) {
         A.step('revealing');
         say('Revealing your move once the round\'s nodes have certified who is at the table …');
-        // kanban #4381: signed by the session key (a seat takes no unsigned reveal of a version-40 round)
+        // kanban #4381: signed by the session key (a seat takes no unsigned reveal of a version-40 round). kanban #4736: the frozen library
+        // (client.mjs LIBS) has no revealSignerOfPkcs8 and its revealMove ignores `sign`, so its reveals go out through signedRevealFetcher above,
+        // which adds the session key's proof to each POST /reveal (without it every seat answered 403 and the entry FORFEITed)
         return C.revealWhenCertified({ roundIdHex: h.round, entryIdHex: entryHex, move: move, salt: s, nodes: A.seats,
           sign: C.revealSignerOfPkcs8 ? C.revealSignerOfPkcs8(h.session) : null,
+          fetcher: R.signedRevealFetcher({ subtle: crypto.subtle, pkcs8Hex: h.session, roundHex: h.round, fetcher: W.fetch.bind(W) }),
           committee: (round.nodes || []).map(function (k) { return C.toHex(k); }), verify: A.verify, entryCloseMs: round.entryCloseMs,
           onWait: function () { say('Waiting for the round\'s nodes to certify the table …'); } });
       }).then(function (rv) {
