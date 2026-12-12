@@ -164,13 +164,33 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   const named = (runIdHex) => active.get(runIdHex) || null;
   const NOT_IN_A_RUN = 'this node is not in a census key run';
 
-  function keepSignedDeal(r, wire) {
+  /** A signed deal of this run by one of its dealers, its signature checked: { ok, deal, id } or { ok: false, why }. */
+  function readSignedDeal(r, wire) {
     let parts, deal;
     try { parts = splitSignedCensusDeal(wire); deal = decodeCensusDeal(parts.bytes); } catch (e) { return { ok: false, why: e.message }; }
     if (toHex(deal.runId) !== toHex(r.run.runId)) return { ok: false, why: 'that deal belongs to another run' };
     if (!dealersOf(r).some((h) => h.key === toHex(deal.from))) return { ok: false, why: 'that deal is by a node that is not a dealer of this run' };
-    if (!safeVerify(parts.signature, censusDealId(deal), deal.from)) return { ok: false, why: 'that deal is not signed by its dealer' };
-    return { ok: true, fresh: store.keepDeal(r.run.runId, deal.from, wire) };
+    const id = censusDealId(deal);
+    if (!safeVerify(parts.signature, id, deal.from)) return { ok: false, why: 'that deal is not signed by its dealer' };
+    return { ok: true, deal, id };
+  }
+
+  function keepSignedDeal(r, wire) {
+    const read = readSignedDeal(r, wire);
+    return read.ok ? { ok: true, fresh: store.keepDeal(r.run.runId, read.deal.from, wire) } : read;
+  }
+
+  /**
+   * A DEALER THAT SIGNED TWO DEALS FOR ONE RUN (kanban #4656). Before: the first deal a holder heard stood and nobody compared, so a dealer that gave deal A to some holders and deal B
+   * to the rest split the deal sets, the holders signed different records and none reached the threshold - every epoch, on one seat's word. Now two valid deals of one dealer with
+   * different ids are kept as a proof anyone checks, the dealer is dropped from the set at every node as a proven complaint's is, and the proof is passed on.
+   */
+  function keepTwin(r, a, b) {
+    if (!a || !b) return false;
+    const x = readSignedDeal(r, a), y = readSignedDeal(r, b);
+    if (!x.ok || !y.ok || toHex(x.deal.from) !== toHex(y.deal.from) || toHex(x.id) === toHex(y.id)) return false;
+    if (store.keepTwin(r.run.runId, x.deal.from, a, b)) log(`[census-key] epoch ${r.run.epoch}: dealer ${toHex(x.deal.from).slice(0, 16)} signed two deals, it is dropped`);
+    return true;
   }
 
   /** POST /census-dkg/deal. The deal set closes at the midpoint, by this node's own tip. */
@@ -232,13 +252,18 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     const r = named(runIdHex);
     if (!r) return null;
     const id = r.run.runId;
-    return { run: runIdHex, epoch: r.run.epoch, dealers: store.dealers(id), set: r.state.set || null, recordId: r.state.recordId || null,
+    return { run: runIdHex, epoch: r.run.epoch, dealers: store.dealers(id), tags: store.dealTags(id), twins: store.twinDealers(id), set: r.state.set || null, recordId: r.state.recordId || null,
       statements: store.statements(id).map((s) => ({ node: toHex(s.node), recordId: toHex(s.recordId), signature: toHex(s.signature) })),
       complaints: store.complaints(id).map((c) => toHex(c.bytes)) };
   }
 
-  /** GET /census-dkg/deal?run=&dealer=: the signed bytes, so a holder that missed a deal asks a peer and not the dealer. */
-  const dealWire = (runIdHex, dealerHex) => { const r = named(runIdHex); return r && /^[0-9a-f]{64}$/.test(dealerHex) ? store.dealOf(r.run.runId, fromHex(dealerHex)) : null; };
+  /** GET /census-dkg/deal?run=&dealer=[&twin=a|b]: the signed bytes, so a holder that missed a deal asks a peer and not the dealer; with `twin` one side of a dealer's proof (kanban #4656). */
+  const dealWire = (runIdHex, dealerHex, twin = null) => {
+    const r = named(runIdHex);
+    if (!r || !/^[0-9a-f]{64}$/.test(String(dealerHex))) return null;
+    if (twin === 'a' || twin === 'b') return store.twinOf(r.run.runId, fromHex(dealerHex), twin);
+    return store.dealOf(r.run.runId, fromHex(dealerHex));
+  };
 
   // THE PASS
 
@@ -257,8 +282,38 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
         r.heard.add(c);
         try { await takeComplaint(fromHex(c)); } catch { /* it proves nothing */ }
       }
+      await compareDeals(r, u, held);
       if (deals) await pullDeals(r, u, held.dealers || []);
     }));
+  }
+
+  const peerWire = async (url) => {
+    const got = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) });
+    return got.ok ? new Uint8Array(await got.arrayBuffer()) : null;
+  };
+
+  /**
+   * THE DEALS A PEER HOLDS AGAINST THIS NODE'S (kanban #4656): a dealer whose signature tag differs is asked for at that peer and, if it is a second valid deal, makes a proof; a proof
+   * the peer names is fetched whole and checked here. Each (dealer, tag) and (dealer, peer) once: a peer lists all of them on every pass. Only dealers of this run are looked at.
+   */
+  async function compareDeals(r, u, held) {
+    const id = toHex(r.run.runId), dealerKeys = new Set(dealersOf(r).map((h) => h.key));
+    const proven = new Set(store.twinDealers(r.run.runId));
+    const mine = store.dealTags(r.run.runId);
+    const tags = held.tags && typeof held.tags === 'object' ? held.tags : {};
+    for (const d of dealerKeys) {
+      const tag = tags[d];
+      if (proven.has(d) || typeof tag !== 'string' || !mine[d] || mine[d] === tag || r.heard.has(`tag:${d}:${tag}`)) continue;
+      r.heard.add(`tag:${d}:${tag}`);
+      try { if (keepTwin(r, store.dealOf(r.run.runId, fromHex(d)), await peerWire(`${u}/census-dkg/deal?run=${id}&dealer=${d}`))) proven.add(d); } catch { /* it proves nothing */ }
+    }
+    for (const d of Array.isArray(held.twins) ? held.twins : []) {
+      if (!dealerKeys.has(d) || proven.has(d) || r.heard.has(`twin:${d}:${u}`)) continue;
+      r.heard.add(`twin:${d}:${u}`);
+      try {
+        if (keepTwin(r, await peerWire(`${u}/census-dkg/deal?run=${id}&dealer=${d}&twin=a`), await peerWire(`${u}/census-dkg/deal?run=${id}&dealer=${d}&twin=b`))) proven.add(d);
+      } catch { /* it proves nothing */ }
+    }
   }
 
   async function pullDeals(r, url, dealers) {
@@ -273,7 +328,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
 
   const job = (r, kind, extra = {}) => work({ kind, key, secret, run: r.run, part: r.part, ...extra });
   const plainDeals = (r, only = null) => {
-    const dropped = new Set([...(r.state.bad || []), ...store.complaints(r.run.runId).map((c) => c.dealer)]);
+    const dropped = new Set([...(r.state.bad || []), ...store.complaints(r.run.runId).map((c) => c.dealer), ...store.twinDealers(r.run.runId)]);   // a dealer of two deals too (kanban #4656)
     return store.deals(r.run.runId).filter((d) => (only ? only.includes(d.dealer) : !dropped.has(d.dealer))).map((d) => new Uint8Array(splitSignedCensusDeal(d.wire).bytes));
   };
 
@@ -366,7 +421,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   /** A reshare's runs over one generation of a key share what they named. */
   const generationName = (t) => `${t.key}:${t.generation.epoch}`;
   /** Who this run's checks named: this node's own reading of each part and share, and the complaints it heard, each one proven. */
-  const namedIn = (r) => [...new Set([...(r.state.bad || []), ...store.complaints(r.run.runId).map((c) => c.dealer)])];
+  const namedIn = (r) => [...new Set([...(r.state.bad || []), ...store.complaints(r.run.runId).map((c) => c.dealer), ...store.twinDealers(r.run.runId)])];
 
   /** One run's steps, a keygen's or a reshare's: deals to the midpoint, the check there, the statement a block later, the record and its anchor. */
   async function step(r, tip) {

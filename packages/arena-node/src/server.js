@@ -19334,7 +19334,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return res.end(JSON.stringify(held));
       }
       if (censusKeyRun && req.method === 'GET' && url.pathname === '/census-dkg/deal') {
-        const wire = censusKeyRun.dealWire(String(url.searchParams.get('run') || '').toLowerCase(), String(url.searchParams.get('dealer') || '').toLowerCase());
+        const wire = censusKeyRun.dealWire(String(url.searchParams.get('run') || '').toLowerCase(), String(url.searchParams.get('dealer') || '').toLowerCase(), url.searchParams.get('twin'));   // kanban #4656
         if (!wire) return text(res, 404, 'this node holds no such deal');
         res.writeHead(200, { 'content-type': 'application/octet-stream', ...CORS });
         return res.end(Buffer.from(wire));
