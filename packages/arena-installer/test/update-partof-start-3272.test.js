@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { updateNode, releaseOfUnit, partOfCompanions } from '../src/update.js';
 import { seatUnit, UNIT, unitName } from '../src/service.js';
+import { LND_FILES } from '../src/lnd.js';
 
 const KEY = Buffer.alloc(32, 7);
 const fast = (ms) => new Promise((ok) => setTimeout(ok, Math.min(ms, 20)));
@@ -55,8 +56,8 @@ function linuxNode() {
     writeFileSync(join(home, 'node.db'), 'the database of the node\n');
     writeFileSync(join(units, UNIT), seatUnit({ node: process.execPath, release: v1, home, port }));
     writeFileSync(join(units, TOR), `[Unit]\nDescription=Tor\n\n[Service]\nExecStart=${join(home, 'tor', 'run-tor.sh')} ${join(v1, 'runtime', 'tor', 'tor')}\n\n[Install]\nWantedBy=default.target\n`);
-    // the pinned LND: it names no release, so the update does not move its file
-    writeFileSync(join(units, LND), `[Unit]\nDescription=LND\nAfter=network-online.target ${TOR}\nPartOf=${TOR}\n\n[Service]\nExecStart=${join(home, 'lnd-bin', 'lnd-linux-amd64-v0.21.5-beta.rc1', 'lnd')} --lnddir=${join(home, 'lnd')}\n\n[Install]\nWantedBy=default.target\n`);
+    // the pinned LND (the pin of this release, kanban #4848): it names no release, so the update does not move its file
+    writeFileSync(join(units, LND), `[Unit]\nDescription=LND\nAfter=network-online.target ${TOR}\nPartOf=${TOR}\n\n[Service]\nExecStart=${join(home, 'lnd-bin', LND_FILES['linux-x64'].file.replace('.tar.gz', ''), 'lnd')} --lnddir=${join(home, 'lnd')}\n\n[Install]\nWantedBy=default.target\n`);
     for (const u of [UNIT, TOR, LND]) running.add(u);
     n.seat = v1;
   };

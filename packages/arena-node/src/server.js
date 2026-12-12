@@ -4704,11 +4704,21 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const s = settlements.signerNodesFor(rid, contract);
       const audit = auditSetFor(rid);
       if (s && audit && audit.eligible) {
-        const nodes = [...(s.gameVerify || []), ...(s.settlement || []), ...(contract.nodes || []), ...(s.guardian || []), ...(s.gateway || []), ...(s.liquidity || [])];
+        // AND THE GUARDIANS SEATED SINCE THE ROUND'S CENSUS HEIGHT (kanban #4883, audit f0-collusion-settle 1): the live pool is the newest record's,
+        // and a guardian the settlement paid that has left the record since (or a draining predecessor that closed) dropped out of it - every
+        // later pass then filed the round's honest signers under OFF_TABLE_CLAIM. Each record in force from the census height on counts.
+        let since = [];
+        try {
+          if (contract.federationId instanceof Uint8Array && fedRecords && typeof fedRecords.guardiansSeatedSince === 'function') {
+            since = fedRecords.guardiansSeatedSince(toHex(contract.federationId), Number(contract.censusHeight),
+              (FEDERATION_CLOCKS[String(chain || '').replace(/^bitcoin-/, '').replace(/^testnet$/, 'testnet4')] || FEDERATION_CLOCKS.mainnet).drainBlocks) || [];
+          }
+        } catch { since = []; }
+        const nodes = [...(s.gameVerify || []), ...(s.settlement || []), ...(contract.nodes || []), ...(s.guardian || []), ...since, ...(s.gateway || []), ...(s.liquidity || [])];
         nodeKeys = new Set(nodes.map((k) => toHex(refundKeyOf(k))));
         for (const k of audit.eligible.keys()) nodeKeys.add(toHex(refundKeyOf(fromHex(k))));
         // an advert payout key only for a node seated in one of those roles (#1140 A): anyone can sign an advert
-        const seated = new Set([...(s.guardian || []), ...(s.gateway || []), ...(s.liquidity || [])].map((k) => toHex(k)));
+        const seated = new Set([...(s.guardian || []), ...since, ...(s.gateway || []), ...(s.liquidity || [])].map((k) => toHex(k)));
         if (s.guardianPayout instanceof Map) for (const [node, pk] of s.guardianPayout) { const h = hex33(pk); if (h && seated.has(String(node).toLowerCase())) nodeKeys.add(h); }
         if (contract.seriesId instanceof Uint8Array && contract.creatorPubkey instanceof Uint8Array) nodeKeys.add(toHex(refundKeyOf(contract.creatorPubkey)));
       }

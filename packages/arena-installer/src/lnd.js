@@ -3,8 +3,8 @@
 // LIGHTNING FOR CUSTODY: LND, SET UP BY THE WIZARD ("Custody help: set up LND (create or connect), its wallet and
 // the gateway, test it; or connect an existing LND"). Ruling 2: LND publishes a Windows build itself, so this part runs on all three.
 //
-//   install    LND v0.21.5-beta.rc1 for this system from its GitHub release, checked against the SHA-256 its manifest names; the
-//              manifest's signature was checked against roasbeef's key from the LND repo (scripts/keys/roasbeef.asc) on 2026-10-22
+//   install    LND v0.21.8-beta for this system from its GitHub release, checked against the SHA-256 its manifest names; the
+//              manifest's signature was checked against roasbeef's key from the LND repo (scripts/keys/roasbeef.asc) on 2026-12-12
 //   configure  <home>/lnd/lnd.conf: testnet4 on the node's own Bitcoin Core (RPC polling, its cookie - no ZMQ needed), RPC and REST on
 //              127.0.0.1 only (REST on 10080: 8080 is often taken), peers on 9735, the wallet unlocked from a password file at start
 //   wallet     created from the node's own 24 words (a BIP32 key under its own tag, so one written seed covers it), its password random
@@ -20,16 +20,21 @@ import { execFile } from 'node:child_process';
 import https from 'node:https';
 import { taggedHash } from '../../arena-protocol/src/hash.js';
 
-export const LND_VERSION = 'v0.21.5-beta.rc1';
-/** The release files and their SHA-256 (manifest-v0.21.5-beta.rc1.txt, signature by roasbeef checked 2026-10-22). kanban #584 (the owner
- *  2026-10-22): the first LND release built with Go 1.27.3 (CVE-2026-111943, the eMudhra intermediates); 0.21.4 was built with Go 1.27.1. */
+export const LND_VERSION = 'v0.21.8-beta';
+/** The release files and their SHA-256 (manifest-v0.21.8-beta.txt, signature by roasbeef - key A5B6 1896 952D 9FDA 83BC 054C DC42 612E 8923
+ *  7182 - checked 2026-12-12). kanban #584 (the owner 2026-10-22): the first LND release built with Go 1.27.3 (CVE-2026-111943) was 0.21.5.
+ *  kanban #4848 (pre-release audit D-03): no longer the pre-release v0.21.5-beta.rc1 - 0.21.6 mitigates a remotely exploitable Linux kernel
+ *  use-after-free reached through Go's default MPTCP listeners; a node updated to this release moves its LND here too (update.js staleLnd). */
 export const LND_FILES = Object.freeze({
-  'linux-x64': { file: 'lnd-linux-amd64-v0.21.5-beta.rc1.tar.gz', sha256: '258dcfa10342401bf6e443cc448c8846b64a783bff798ec2ddbb72e67f67713d' },
-  'linux-arm64': { file: 'lnd-linux-arm64-v0.21.5-beta.rc1.tar.gz', sha256: '4619dd4f00ecd47c5d001a755a077fdef291ebad94edac9e7089be00df455cee' },
-  'darwin-x64': { file: 'lnd-darwin-amd64-v0.21.5-beta.rc1.tar.gz', sha256: 'f0444e5c5d4ed39f0bb0e0b711f7109dca236ce4c8a793ba55e90d22ec8668f6' },
-  'darwin-arm64': { file: 'lnd-darwin-arm64-v0.21.5-beta.rc1.tar.gz', sha256: 'e40ecc179ae8b4c2407945ed211138962c510580a367db5e4bea67dc0c53c3ad' },
-  'win32-x64': { file: 'lnd-windows-amd64-v0.21.5-beta.rc1.zip', sha256: '46f4a3ff311ada65f11939d43609a2fbc8b59ff56eebfd5baab3c567a14049b3' },
+  'linux-x64': { file: 'lnd-linux-amd64-v0.21.8-beta.tar.gz', sha256: '4910a14801e10164ca2ea67f5935e2486874331d56bbd0638a68c6158a8e82c9' },
+  'linux-arm64': { file: 'lnd-linux-arm64-v0.21.8-beta.tar.gz', sha256: 'ff7dc069a0b04f20163fa8c5201753684403c31fa62426f0999f5bc115153bc1' },
+  'darwin-x64': { file: 'lnd-darwin-amd64-v0.21.8-beta.tar.gz', sha256: '8074ff97f4f6ff3a8ec9c7b48300ccad9c7a0c7000f1924816b4ca9aec2fa952' },
+  'darwin-arm64': { file: 'lnd-darwin-arm64-v0.21.8-beta.tar.gz', sha256: '7285680ddda27e6c640b4608d2ec089a1690ba6fd2cafa98e2a0964c4f0b2024' },
+  'win32-x64': { file: 'lnd-windows-amd64-v0.21.8-beta.zip', sha256: '5da4ec92aa9aaa5a1ff8a48e11866dcc8b5e470c87576c34594bc08890e0e785' },
 });
+/** LND'S ENVIRONMENT AS A SERVICE (kanban #4848, audit D-03): no MPTCP - Go listens with multipath TCP by default, and LND's peer port may be
+ *  open on 0.0.0.0; GODEBUG=multipathtcp=0 keeps the kernel's MPTCP code out of reach whatever the release. */
+export const LND_VARS = Object.freeze({ GODEBUG: 'multipathtcp=0' });
 /** LND's ports on this machine. */
 export const LND_PORTS = Object.freeze({ rpc: port(10009), rest: port(10080), p2p: port(9735) });   // + ARENA_PORT_OFFSET (instance.js)
 const LND_SEED_TAG = 'arena/lnd/v1';

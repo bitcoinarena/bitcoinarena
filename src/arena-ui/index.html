@@ -24,7 +24,10 @@
     if (top && guarded) return;
     if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }
     d.write('<plaintext hidden>');
-    var tell = function (o) { o.proto = P; try { window.parent.postMessage(o, '*'); } catch (e) { /* the page is gone */ } };
+    // kanban #4859 (prepub K-02): "ready" says port: 1; a login page that hands a MessageChannel port with the boot is spoken to over it only
+    // (a document this frame navigates to has no port, so the page answers it nothing); an older page's boot has none: the window, as before
+    var port = null;
+    var tell = function (o) { o.proto = P; try { if (port) port.postMessage(o); else window.parent.postMessage(o, '*'); } catch (e) { /* the page is gone */ } };
     var NEVER = /^arena\.(player\.seed|seeds$|seed\.held\.)/, INDEX = 'arena-frame.index';
     var slots = {}, next = 1, dirty = new Set(), timer = null, L = null;
     var shelf = function (changed) {
@@ -66,17 +69,18 @@
         confirmOpener: Object.freeze({ postMessage: function (data, origin) { tell({ t: 'confirm-out', origin: String(origin), data: data }); } }) });
       d.open(); d.write(html); d.close();
       window.addEventListener('pagehide', flush);
-      window.addEventListener('message', function (e) {
-        var m = e.data;
-        if (e.source === window.parent && m && m.proto === P && m.t === 'confirm-in' && booted.confirm) {   // kanban #4501: the game page's request, its origin the browser's
+      late = function (m) {
+        if (m && m.proto === P && m.t === 'confirm-in' && booted.confirm) {   // kanban #4501: the game page's request, its origin the browser's
           window.dispatchEvent(new CustomEvent('arena-confirm-in', { detail: { origin: String(m.origin), data: m.data } }));
           return;
         }
-        if (e.source !== window.parent || !m || m.proto !== P || m.t !== 'open-round-refused') return;
+        if (!m || m.proto !== P || m.t !== 'open-round-refused') return;
         console.warn('[arena] #4406 the login page did not open the round: ' + String(m.why || '').slice(0, 200));
         window.dispatchEvent(new CustomEvent('arena-open-round-refused', { detail: { why: String(m.why || '') } }));
-      });
+      };
+      window.addEventListener('message', function (e) { if (e.source === window.parent && !port) late(e.data); });
     };
+    var late = null;
     // kanban #4507: the rewrite takes the held rest from <plaintext> - only after the first document has loaded (over a real network the
     // boot can come first, and the rest so far is a truncated app). Not at DOMContentLoaded: a rewrite before the first document's load
     // event lost the new document's first parser-blocking script (ERR_ABORTED) and its parse ended there (MacBook Chrome, live seats).
@@ -85,11 +89,18 @@
     var answered = new Set();
     var got = function (k, v) { if (answered.has(k)) return; answered.add(k); if (typeof v === 'string') L._m.set(k, v); if (--left === 0) go(); };
     var onMessage = function (e) {
-      var m = e.data;
-      if (e.source !== window.parent || !m || typeof m !== 'object' || m.proto !== P) return;
+      if (e.source !== window.parent || port) return;
+      take(e.data, e.ports);
+    };
+    var take = function (m, ports) {
+      if (!m || typeof m !== 'object' || m.proto !== P) return;
       if (m.t === 'boot' && !booted) {
         var seed = String((m.wallet && m.wallet.seed) || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(seed)) return;
+        if (ports && ports[0] && typeof ports[0].postMessage === 'function') {   // kanban #4859: from here on the port only
+          port = ports[0];
+          port.onmessage = function (ev) { var x = ev.data; if (late) late(x); else take(x, null); };
+        }
         booted = { config: Object.freeze(Object.assign({}, m.config && typeof m.config === 'object' ? m.config : {})),
           confirm: /^[0-9a-f]{64}$/.test(String(m.confirm || '')) ? String(m.confirm) : null,   // kanban #4501
           returned: /^[0-9a-f]{64}$/.test(String(m.returned || '')) ? String(m.returned) : null,   // kanban #4506 (4)
@@ -114,7 +125,7 @@
     (function ask() {
       if (window.ARENA_FRAME || waiting) return;
       if (tries++ >= 40) { d.open(); d.write('<!DOCTYPE html><html><head>' + NOTICE + '</body></html>'); d.close(); return; }
-      if (!booted) tell({ t: 'ready' });
+      if (!booted) tell({ t: 'ready', port: 1 });   // kanban #4859
       setTimeout(ask, 500);
     })();
   })();

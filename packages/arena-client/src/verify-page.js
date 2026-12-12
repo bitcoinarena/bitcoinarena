@@ -52,6 +52,38 @@ const CENSUS_KEPT_MS = 6 * 3600 * 1000;   // kanban #4530: the node the player c
 const VERIFIED_KEY = 'arena.verify.files';
 const MESSAGE_MOST = 64 * 1048576;
 export const FRAME_PROTOCOL = 'arena-frame/1';
+// THE FRAME'S LINE TO THIS PAGE, BOUND TO THE APP'S OWN DOCUMENT (kanban #4859, prepub K-02): `ev.source === frame.contentWindow` stays
+// true after the frame navigates (a link in the app, a redirect), so whatever document then sat in the frame was handed the seed at its
+// "ready" and the wallet's store at its store-get. Now: the boot (the seed) goes out ONCE per frame - a later "ready" is never answered; an
+// app that says { t: 'ready', port: 1 } gets, with that one boot, a MessageChannel port and from then on only that port is heard (a document
+// the frame navigates to has no port: nothing it posts on the window is taken, nothing is sent to it). An app of an older release (no port: 1)
+// keeps the window line after its boot - backward compatible, the seed still one-shot. -> { fromWindow(ev) -> message|null, boot(o, ready),
+// send(o), close(), booted, ported }; inbound port messages go to onMessage.
+export function frameLink(win, { Channel = typeof MessageChannel === 'function' ? MessageChannel : null, onMessage = () => {} } = {}) {
+  let booted = false, port = null, closed = false;
+  const ok = (m) => !!m && typeof m === 'object' && m.proto === FRAME_PROTOCOL;
+  const fromWindow = (ev) => {
+    if (closed || !ev || !win || ev.source !== win || !ok(ev.data)) return null;
+    const m = ev.data;
+    if (port) return null;   // bound to the port: the window line carries nothing more
+    if (m.t === 'ready') return booted ? null : m;   // one boot per frame
+    return booted ? m : null;   // nothing but "ready" before the boot
+  };
+  const boot = (o, ready) => {
+    if (booted || closed) return false;
+    booted = true;
+    const msg = { proto: FRAME_PROTOCOL, ...o };
+    if (ready && ready.port === 1 && Channel) {
+      const c = new Channel(); port = c.port1;
+      port.onmessage = (e) => { if (!closed && ok(e.data) && e.data.t !== 'ready') onMessage(e.data); };
+      win.postMessage(msg, '*', [c.port2]);
+    } else win.postMessage(msg, '*');
+    return true;
+  };
+  const send = (o) => { if (closed) return; const msg = { proto: FRAME_PROTOCOL, ...o }; if (port) port.postMessage(msg); else if (booted) win.postMessage(msg, '*'); };
+  const close = () => { closed = true; if (port) { try { port.onmessage = null; port.close(); } catch { /* gone */ } port = null; } };
+  return { fromWindow, boot, send, close, get booted() { return booted; }, get ported() { return !!port; } };
+}
 export const CHECKER_SENTENCE = 'This checked the code this page sent. It finds mistakes - an outdated or broken page, another publisher\'s build. It cannot detect an operator who wants to deceive you. To sign in, use Verify & sign in.';
 export const TRUST_SENTENCE = 'You trust the place you got this page from, once. A content address (IPFS) or a local copy whose SHA-256 you checked trusts nobody.';
 export const NODE_NEVER_ASKS = 'Sign in only on your verify page. No node ever asks for your name, PIN or words.';
@@ -64,10 +96,12 @@ export const BUILT_IN = { name: 'Bitcoin Arena', genesis: { threshold: 2, keys: 
   '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',
   '5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95'] }, sources: ['https://testnet.bitcoinarena.io/release/latest.json'] };
 // A TESTNET TEST BUILD (owner decision 2026-12-10, kanban #4507): a git build on testnet seats, not a release. Taken only when the census the
-// page checked against the chain is testnet4's, the node's sums carry the line "<mark>  TESTNET-DEV-BUILD" (a release's never do) and key 2
-// of the release set signed them alone; the page names it "testnet test build, not a release". Never on another network: there the 2-of-3
-// rule above is the only one.
-export const TESTNET_DEV = Object.freeze({ keys: Object.freeze([BUILT_IN.genesis.keys[1]]), network: Array.from(NETWORK_ID_TESTNET4, (x) => x.toString(16).padStart(2, '0')).join(''),
+// page checked against the chain is testnet4's and the node's sums carry the line "<mark>  TESTNET-DEV-BUILD" (a release's never do); the
+// page names it "testnet test build, not a release". Never on another network.
+// kanban #4852 (prepub H-01): a test build gets the seed like a release, so it takes 2 of the 3 release keys like a release - key 2 alone (held
+// by an automated session) no longer ships code to testnet4 browsers. What stays different from a release: the label, and no release pointer.
+export const TESTNET_DEV = Object.freeze({ keys: Object.freeze([...BUILT_IN.genesis.keys]), threshold: BUILT_IN.genesis.threshold,
+  network: Array.from(NETWORK_ID_TESTNET4, (x) => x.toString(16).padStart(2, '0')).join(''),
   mark: '18cfd38c879ae352ceec8144e5c9afc26ce04427e223614b7922a42274314887',   // SHA-256 of 'arena-testnet-dev-build/1'
   line: 'TESTNET-DEV-BUILD', label: 'testnet test build, not a release' });
 
@@ -428,7 +462,7 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
  * The check of a picked node (§24C.3 (B) 2-3): -> { ok, base, bundle, release, verified, list } or { ok: false, why, path?, expected?, got? }.
  * Files under legacy/ are the in-page clients of the frozen game ids, run by the app, not by this page: listed, not fetched here.
  */
-export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys, light = false, lightMs = 8000 } = {}) {
+export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys, devThreshold = TESTNET_DEV.threshold, light = false, lightMs = 8000 } = {}) {
   let base; try { base = nodeBase(node.endpoint, { localOk }); } catch (e) { return { ok: false, why: e.message }; }
   onStep('reading the node\'s signed release');
   const ms = light ? lightMs : 15000;
@@ -436,9 +470,10 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   if (!sums || !sigs || !hashes) return { ok: false, why: 'the node serves no signed release' };
   const { list } = await publishers();
   let p = await signedBy(sums, dec.decode(sigs), list), testBuild = false;
-  // kanban #4507: a testnet test build (TESTNET_DEV) - only on a checked testnet4 census, only sums marked as one, only the named key
-  if (!p && network === TESTNET_DEV.network && sumsLine(sums, TESTNET_DEV.line) === TESTNET_DEV.mark) {
-    const dev = await signedBy(sums, dec.decode(sigs), [{ id: 'testnet-test-build', name: `Bitcoin Arena ${TESTNET_DEV.label}`, keys: [...devKeys], threshold: 1 }]);
+  // kanban #4507: a testnet test build (TESTNET_DEV) - only on a checked testnet4 census, only sums marked as one, and (kanban #4852, prepub
+  // H-01) only with the release threshold of the named keys (never below 2); a marked build is named a test build however it was signed
+  if (network === TESTNET_DEV.network && sumsLine(sums, TESTNET_DEV.line) === TESTNET_DEV.mark) {
+    const dev = p || await signedBy(sums, dec.decode(sigs), [{ id: 'testnet-test-build', name: `Bitcoin Arena ${TESTNET_DEV.label}`, keys: [...devKeys], threshold: Math.max(2, devThreshold) }]);
     if (dev) { p = dev; testBuild = true; }
   }
   if (!p) return { ok: false, why: 'no publisher in your list signed the release this node runs' };
@@ -569,10 +604,11 @@ function startLogin() {
   const progress = (pct, text) => { if (pct === null) { $('progress').className = 'hidden'; return; } $('progress').className = 'progress card'; $('progress-fill').style.width = `${Math.max(3, Math.min(100, pct))}%`; say('progress-text', text); };
   let listNetwork = null;
   const verifiedAt = new Map();   // kanban #4532: node hex -> the https address its key was verified at, from the node list
+  let censusKeys = null;   // kanban #4861 (prepub K-04): the node keys of the census this page checked against the chain - only they are sync servers
   const onTestnet = () => listNetwork === TESTNET_DEV.network;
   const choosing = new URLSearchParams(location.search).get('choose') === '1';
   const hostName = (e) => { try { return new URL(e).hostname; } catch { return String(e); } };
-  let picked = null, checked = null, seed = null, frame = null, fstore = null, held = null, waiting = null;
+  let picked = null, checked = null, seed = null, frame = null, link = null, fstore = null, held = null, waiting = null;
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
   const confirmRound = confirmOfSearch(location.search), askers = new Set();
@@ -607,6 +643,7 @@ function startLogin() {
     const r = await buildNodeList({ extra, localOk, budgetMs: auto ? 3000 : 0, skipQuick: auto, onStep: (t, p) => progress(auto ? Math.round(p * 0.75) : p, `${t[0].toUpperCase()}${t.slice(1)}…`) });
     console.log(`[arena] node list in ${Date.now() - t0} ms`);
     listNetwork = r.chain.ok && r.chain.network ? r.chain.network : null;   // kanban #4507: a testnet test build only on a checked testnet4 census
+    if (r.chain.ok && r.chain.keys) censusKeys = r.chain.keys;   // kanban #4861
     for (const n of [...r.listed, ...r.apart]) if (n.node && n.endpoint && !verifiedAt.has(n.node)) verifiedAt.set(n.node, n.endpoint);
     const row = (n) => {
       const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
@@ -739,6 +776,7 @@ function startLogin() {
     let census = null; try { census = JSON.parse(store.get(CENSUS_KEY) || 'null'); } catch { census = null; }
     if (census && !(Date.now() - census.atMs < CENSUS_KEPT_MS && census.network === TESTNET_DEV.network)) census = null;
     let keys = census ? new Set(census.keys) : null;
+    if (keys) censusKeys = keys;   // kanban #4861
     if (census) { listNetwork = census.network; T(`census from this browser (height ${census.height})`); }
     let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { kept = []; }
     const extra = new URLSearchParams(location.search).getAll('node');
@@ -794,7 +832,7 @@ function startLogin() {
       chainP = censusFromChain([...facts.values()].map((f) => f.endpoint), { localOk }).then((ch) => {
         T(`census checked against the chain: ${ch.ok ? 'height ' + ch.height : ch.why}`);
         if (!ch.ok || ch.network !== TESTNET_DEV.network) { if (!keys) { auto = false; progress(null); listNodes(); } return; }
-        listNetwork = ch.network; keys = ch.keys; chainDone = true;
+        listNetwork = ch.network; keys = ch.keys; censusKeys = keys; chainDone = true;
         store.set(CENSUS_KEY, JSON.stringify({ height: ch.height, network: ch.network, keys: [...ch.keys], atMs: Date.now() }));
         for (const [k, r] of rows) if (!keys.has(k)) { r.li.remove(); rows.delete(k); }
         for (const f of facts.values()) { render(f); decide(f); }
@@ -870,7 +908,7 @@ function startLogin() {
       await Promise.all(ask.map(async (e) => { const f = await nodeFacts({ endpoint: e }, { localOk, ms: 8000 }); if (f && !verifiedAt.has(f.node)) verifiedAt.set(f.node, f.endpoint); }));
     }
     const others = [picked.endpoint, ...new Set((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))].slice(0, 5);
-    const all = W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk }), verifiedAt, { localOk });
+    const all = W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk, census: censusKeys }), verifiedAt, { localOk });
     // kanban #4532: on testnet only the servers at an address this page verified - the others announce an address a public page cannot
     // reach (a tailnet name) and each held creation and sign-in for the whole 10 s door wait
     if (onTestnet()) { const at = new Set([...verifiedAt.values()].map((e) => { try { return new URL(e).hostname; } catch { return ''; } })); const ok = all.filter((x) => at.has(x.host)); if (ok.length >= 2) return ok; }
@@ -1065,16 +1103,22 @@ function startLogin() {
     frame = el('iframe', { sandbox: 'allow-scripts', title: 'Bitcoin Arena', referrerpolicy: 'no-referrer' });
     frame.src = new URL('index.html', location.href).href;
     $('app').replaceChildren(frame);
+    // kanban #4859 (prepub K-02): this frame's line, bound to the app's own document (frameLink)
+    if (link) link.close();
+    link = frameLink(frame.contentWindow, { onMessage: (m) => fromFrame(m, link) });
   };
   addEventListener('message', async (ev) => {
     // kanban #4501: the opener's confirm requests, handed to the frame as confirm-in with the browser's origin - nothing else of anyone else's
     { const inMsg = confirmRelayIn({ event: ev, opener: window.opener, confirm: confirmRound, askers });
-      if (inMsg) { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ proto: FRAME_PROTOCOL, ...inMsg }, '*'); return; } }
-    if (!frame || ev.source !== frame.contentWindow) return;   // the page answers only its own frame
-    const m = ev.data;
-    if (!m || typeof m !== 'object' || m.proto !== FRAME_PROTOCOL) return;
-    const reply = (o) => frame.contentWindow.postMessage({ proto: FRAME_PROTOCOL, ...o }, '*');
-    if (m.t === 'ready' && seed) reply({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(seed) }, ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) });   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
+      if (inMsg) { if (link) link.send(inMsg); return; } }
+    if (!frame || !link) return;
+    const m = link.fromWindow(ev);   // the page answers only its own frame's app (kanban #4859)
+    if (m) fromFrame(m, link);
+  });
+  const fromFrame = async (m, l) => {
+    if (l !== link || !frame) return;
+    const reply = (o) => l.send(o);
+    if (m.t === 'ready' && seed) l.boot({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(seed) }, ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) }, m);   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
     else if (m.t === 'confirm-out') { const o = confirmRelayOut({ message: m, opener: window.opener, askers }); if (o) { try { window.opener.postMessage(o.data, o.origin); } catch { /* that window is gone */ } } }   // kanban #4501
     else if (m.t === 'store-get') reply({ t: 'store-value', key: m.key, value: await fstore.get(m.key), id: m.id ?? null });
     else if (m.t === 'store-put') reply({ t: 'store-done', key: m.key, ok: await fstore.put(m.key, m.value), id: m.id ?? null });
@@ -1088,8 +1132,8 @@ function startLogin() {
       say('notice', `This round is operated by its drawn nodes and hosted by node ${String(h.hoster).slice(0, 8)} at ${new URL(url).host}. You are leaving this page for it; a node never asks for your name, PIN or words.`);
       $('notice').className = 'notice';
       setTimeout(() => location.assign(url), 2000);
-    } else if (m.t === 'sign-out') { seed = null; fstore = null; frame.remove(); frame = null; if (held) { held.release(); held = null; } show('signin-step'); say('signin-state', 'Signed out.'); }
-  });
+    } else if (m.t === 'sign-out') { seed = null; fstore = null; l.close(); link = null; frame.remove(); frame = null; if (held) { held.release(); held = null; } show('signin-step'); say('signin-state', 'Signed out.'); }
+  };
   const returned = new URLSearchParams(location.search).get('returned');
   if (returned && /^[0-9a-f]{64}$/.test(returned)) say('returned', `Back from round ${returned.slice(0, 16)}. Sign in again to see your result.`);
   if (auto) (storedList() ? Promise.resolve() : trustPublishers([BUILT_IN])).then(() => fastStart());

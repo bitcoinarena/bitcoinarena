@@ -379,7 +379,8 @@ export class DoneStep extends React.Component {
         const origin = new URL(url).origin;
         const on = (e) => {
           if (e.source !== w || !e.data || e.data.type !== 'arena-owner-ready') return;
-          w.postMessage({ type: 'arena-owner-key', kind: h.kind, seed: h.seed, secret: h.secret }, origin);
+          // kanban #4860 (prepub K-03): the owner key and developer key the words derive (GET /api/owner/handoff), or the nsec - no seed
+          w.postMessage({ type: 'arena-owner-key', kind: h.kind, secret: h.secret, dev: h.dev }, origin);
           window.removeEventListener('message', on);
         };
         window.addEventListener('message', on);

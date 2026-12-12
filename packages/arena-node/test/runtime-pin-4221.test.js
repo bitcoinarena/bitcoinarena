@@ -20,7 +20,7 @@ test('#4221 the release runtime is the build script\'s NODE_VER; on it core answ
 test('#4221 on Node 25 (V8 14.1) the seat signs no core answer: a replay answers not ok, /roles says why', async () => {
   runtimeVersionsForTest({ node: '25.9.0', v8: '14.1.146.11-node.14' });
   const why = coreAnswersRefused();
-  assert.match(why, /Node 25\.9\.0.*the release runs 24\.22\.3.*not signed/);
+  assert.match(why, /Node 25\.9\.0.*the release runs 24\.24\.0.*not signed/);
   const said = runtimeSaid();
   assert.equal(said.coreAnswers, 'not signed'); assert.equal(said.node, '25.9.0');
   const answer = await new ReplayPool().submit({ key: 'r:e' });

@@ -330,12 +330,19 @@ async function siteBase() {
 // BEFORE THE NODE IS LOOKED UP (kanban #713, measured 2026-10-26 in Chromium: a node no seat announced - new, or down - never reached the
 // hand-over below the lookup, so its key was never kept): the keys it writes need no address
 const LOCAL_PATH = location.pathname.replace(/\/[Dd]ashboard\/owner\/?$/, '');
-const HSTORE = ON_SITE ? 'arena-owner-seed:node:' + NODE_KEY : 'arena-owner-seed:' + LOCAL_PATH;
 const HNSTORE = ON_SITE ? 'arena-owner-nostr:node:' + NODE_KEY : 'arena-owner-nostr:' + LOCAL_PATH;
 // THE KEY FROM THE INSTALLER (kanban #668): opened by the installer's last button with owner-handoff in its #, this page asks its opener
 // for the owner key - window to window, never in a URL - and keeps it here, so the owner area opens logged in at an address that stays
+// NO MASTER SEED HANDED OVER (kanban #4860, prepub K-03: the installer and `bitcoinarena open` handed this page the node's 24-word seed, and
+// on the site it sat in localStorage on a public origin that loads remote scripts - the seed also makes the node's wallet, its identity and
+// its emergency code): the installer hands over the owner key and the developer key the words derive (kind 'owner'), kept as a login
+// { how: 'owner', secret, dev }. A seed an older installer still posts is turned into those two here (the tagged hashes of owner.js
+// ownerSecretFromSeed and owner-dev.js devSeedFromSeed) and the seed itself is never kept
+const hex32 = /^[0-9a-f]{64}$/;
+const ownerOfSeed = async (hexSeed) => { const sha = async (b) => new Uint8Array(await crypto.subtle.digest('SHA-256', b)); const seed = Uint8Array.from(hexSeed.match(/../g), (x) => parseInt(x, 16)); const tagged = async (tag) => { const t = await sha(new TextEncoder().encode(tag)), m = new Uint8Array(96); m.set(t, 0); m.set(t, 32); m.set(seed, 64); return Array.from(await sha(m), (b) => b.toString(16).padStart(2, '0')).join(''); }; return JSON.stringify({ how: 'owner', secret: await tagged('arena/node-owner/key/v1'), dev: await tagged('arena/node-owner/dev-key/v1') }); };
+const ownerKept = (d) => JSON.stringify({ how: 'owner', secret: d.secret, ...(hex32.test(String(d.dev || '')) ? { dev: d.dev } : {}) });
 const handoff = HASH.has('owner-handoff') && window.opener ? new Promise((done) => {
-  const on = (e) => {
+  const on = async (e) => {
     const d = e.data;
     if (e.source !== window.opener || !d || d.type !== 'arena-owner-key') return;
     // ONLY FROM THE INSTALLER ON THIS MACHINE, AND NEVER OVER A KEY ALREADY KEPT (audit 8, kanban #1433: any site that opened this page with
@@ -343,13 +350,15 @@ const handoff = HASH.has('owner-handoff') && window.opener ? new Promise((done) 
     if (!/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(e.origin || ''))) return;
     const keep = (k, v) => { try { if (!localStorage.getItem(k)) localStorage.setItem(k, v); } catch {} };
     try {
-      if (d.kind === 'seed' && /^[0-9a-f]{64}$/.test(d.seed)) keep(HSTORE, d.seed);
+      if (d.kind === 'owner' && hex32.test(String(d.secret || ''))) keep(HNSTORE, ownerKept(d));
+      else if (d.kind === 'seed' && hex32.test(String(d.seed || ''))) keep(HNSTORE, await ownerOfSeed(d.seed));
       else if (d.kind === 'nsec' && /^[0-9a-f]{64}$/.test(d.secret)) keep(HNSTORE, JSON.stringify({ how: 'nsec', secret: d.secret }));
       // EVERY NODE OF THE MACHINE AT ONCE (kanban #713, 2026-10-26: "You need to store credentials for *all* owner pages where its needed and
       // provide links"): `keys` names each node by its key, and each owner key is kept under that node, as its own page keeps it
       if (ON_SITE && Array.isArray(d.keys)) for (const k of d.keys) {
         if (!k || !/^[0-9a-f]{64}$/.test(String(k.node || ''))) continue;
-        if (k.kind === 'seed' && /^[0-9a-f]{64}$/.test(k.seed)) keep('arena-owner-seed:node:' + k.node, k.seed);
+        if (k.kind === 'owner' && hex32.test(String(k.secret || ''))) keep('arena-owner-nostr:node:' + k.node, ownerKept(k));
+        else if (k.kind === 'seed' && hex32.test(String(k.seed || ''))) keep('arena-owner-nostr:node:' + k.node, await ownerOfSeed(k.seed));
         else if (k.kind === 'nsec' && /^[0-9a-f]{64}$/.test(k.secret)) keep('arena-owner-nostr:node:' + k.node, JSON.stringify({ how: 'nsec', secret: k.secret }));
       }
     } catch {}
@@ -443,7 +452,7 @@ const holdSeed = (seed) => { held = { seed }; };
 // LOGIN WITH NOSTR (2026-10-10: "a login with Nostr feature for node claiming instead of generating your
 // own seed"): the owner key is the Nostr key itself. An nsec signs owner requests as the words' key does; an extension
 // (NIP-07) or a remote signer (NIP-46: bunker://, or a code a phone signer scans) signs each request as a Nostr event.
-// Kept per node address in this browser: { how: 'nsec', secret } | { how: 'extension', pubkey } | { how: 'bunker', bunker, client }
+// Kept per node address in this browser: { how: 'nsec', secret } | { how: 'extension', pubkey } | { how: 'bunker', bunker, client } | { how: 'owner', secret, dev } (#4860)
 const NSTORE = ON_SITE ? 'arena-owner-nostr:node:' + NODE_KEY : 'arena-owner-nostr:' + BASE;
 
 const readNostr = () => { if (held) return held.nostr || null; try { const j = JSON.parse(localStorage.getItem(NSTORE) || 'null'); return j && j.how ? j : null; } catch { return null; } };
@@ -467,6 +476,8 @@ async function identity() {
   const n = readNostr();
   if (!n) return null;
   if (n.how === 'nsec') { const secret = C.fromHex(n.secret); return (me = { how: 'nsec', pubkey: C.toHex(C.pubkeyOf(secret)), sign: plain(secret), signEvent: plainEvent(secret), devSeed: C.devSeedFromSeed(secret) }); }
+  // the owner key the installer handed over (kanban #4860): derived from the words, with their developer key - the words stay on the machine
+  if (n.how === 'owner' && /^[0-9a-f]{64}$/.test(String(n.secret || ''))) { const secret = C.fromHex(n.secret); return (me = { how: 'owner', pubkey: C.toHex(C.pubkeyOf(secret)), sign: plain(secret), signEvent: plainEvent(secret), devSeed: /^[0-9a-f]{64}$/.test(String(n.dev || '')) ? C.fromHex(n.dev) : null }); }
   const viaEvent = (signEvent) => (action, args) => C.signOwnerEvent({ node: state.node, action, args, signEvent });
   if (n.how === 'extension') {
     const x = await C.extensionSigner(window.nostr);
