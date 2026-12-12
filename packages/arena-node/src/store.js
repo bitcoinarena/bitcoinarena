@@ -866,6 +866,14 @@ export function openStore(path = ':memory:') {
       bytes   BLOB NOT NULL,
       PRIMARY KEY (run_id, dealer, node)
     );
+    -- TWO SIGNED DEALS OF ONE DEALER IN ONE RUN (kanban #4656): the proof that it equivocated, both wires, kept so the dealer is dropped and the proof passed on
+    CREATE TABLE IF NOT EXISTS census_key_twins (
+      run_id  BLOB NOT NULL,
+      dealer  BLOB NOT NULL,
+      wire_a  BLOB NOT NULL,
+      wire_b  BLOB NOT NULL,
+      PRIMARY KEY (run_id, dealer)
+    );
     CREATE TABLE IF NOT EXISTS census_key_statements (
       run_id     BLOB NOT NULL,
       node       BLOB NOT NULL,

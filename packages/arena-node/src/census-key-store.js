@@ -44,6 +44,29 @@ export class CensusKeyStore {
     return this.db.prepare('SELECT dealer, wire FROM census_key_deals WHERE run_id = ? ORDER BY dealer').all(buf(runId)).map((r) => ({ dealer: toHex(u8(r.dealer)), wire: u8(r.wire) }));
   }
 
+  /** Per dealer the last 64 bytes of the deal held, its signature, in hex: cheap to list, and two holders whose tags differ may hold two deals of one dealer (kanban #4656). */
+  dealTags(runId) {
+    const out = {};
+    for (const r of this.db.prepare('SELECT dealer, substr(wire, -64) AS tag FROM census_key_deals WHERE run_id = ?').all(buf(runId))) out[toHex(u8(r.dealer))] = toHex(u8(r.tag));
+    return out;
+  }
+
+  /** TWO VALID SIGNED DEALS OF ONE DEALER (kanban #4656), checked by the caller: the proof of its equivocation. The first proof stands. */
+  keepTwin(runId, dealer, a, b) {
+    return this.db.prepare('INSERT OR IGNORE INTO census_key_twins (run_id, dealer, wire_a, wire_b) VALUES (?, ?, ?, ?)').run(buf(runId), buf(dealer), buf(a), buf(b)).changes > 0;
+  }
+
+  /** The dealers proven to have dealt twice in this run, hex, ascending. */
+  twinDealers(runId) {
+    return this.db.prepare('SELECT dealer FROM census_key_twins WHERE run_id = ? ORDER BY dealer').all(buf(runId)).map((r) => toHex(u8(r.dealer)));
+  }
+
+  /** One side, 'a' or 'b', of a dealer's proof, or null. */
+  twinOf(runId, dealer, side) {
+    const row = this.db.prepare('SELECT wire_a, wire_b FROM census_key_twins WHERE run_id = ? AND dealer = ?').get(buf(runId), buf(dealer));
+    return row ? u8(side === 'a' ? row.wire_a : row.wire_b) : null;
+  }
+
   keepComplaint(runId, dealer, node, bytes) {
     return this.db.prepare('INSERT OR IGNORE INTO census_key_complaints (run_id, dealer, node, bytes) VALUES (?, ?, ?, ?)').run(buf(runId), buf(dealer), buf(node), buf(bytes)).changes > 0;
   }
@@ -92,7 +115,7 @@ export class CensusKeyStore {
 
   /** A run over: its deals, complaints and statements go. Its state stays, and the epochs that failed are read from it. */
   dropRunData(runId) {
-    for (const t of ['census_key_deals', 'census_key_complaints', 'census_key_statements']) this.db.prepare(`DELETE FROM ${t} WHERE run_id = ?`).run(buf(runId));
+    for (const t of ['census_key_deals', 'census_key_complaints', 'census_key_statements', 'census_key_twins']) this.db.prepare(`DELETE FROM ${t} WHERE run_id = ?`).run(buf(runId));
   }
 
   /** Runs of epochs below `epoch`. */
