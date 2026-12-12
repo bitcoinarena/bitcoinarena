@@ -75,6 +75,13 @@ export async function gatherAttests({ fetcher = fetch, pairs, ridHex, claimPkHex
 }
 /** The most words one table keeps (a seating is 7 members, a few key epochs, a few seatings) and one answer carries. */
 export const WORDS_PER_TABLE = 256;
+/**
+ * kanban #4572: THE MOST WORDS ONE SIGNER HAS KEPT PER TABLE SEATING. A word needs no proof that its epoch failed, so one seated member
+ * could sign 256 words for invented key epochs, fill the table's cap through honest pulls, and keep out every honest word (this seat's own
+ * too) when a real epoch then FAILS - no f+1 trigger, no early reseat, the table VOID. Each signer keeps at most this many key epochs of a
+ * seating (the first valid ones), and this seat's own word is always kept: one member's words never keep out another member's.
+ */
+export const WORDS_PER_SIGNER = 8;
 const WORDS_ANSWER_MAX = 256 * 1024;
 
 const sortedHex = (list) => [...(list || [])].map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))).sort();
@@ -147,11 +154,16 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
   /** The key scope of a table seating: H of the reseat that seated it, 0 for the table's own. */
   const scopeOf = (anchorHex, nodesHex) => { const r = recordOfNodes(anchorHex, nodesHex); return r ? r.H : 0; };
 
-  const wordsOf = (anchorHex) => db.prepare('SELECT word FROM claim_key_stalled WHERE anchor = ? LIMIT ?').all(anchorHex, WORDS_PER_TABLE)
+  // kanban #4572: this seat's own words first, then the lowest key epochs - the cut of an answer never drops them
+  const wordsOf = (anchorHex) => db.prepare('SELECT word FROM claim_key_stalled WHERE anchor = ? ORDER BY (signer = ?) DESC, key_epoch, signer LIMIT ?')
+    .all(anchorHex, meHex, WORDS_PER_TABLE)
     .map((r) => { try { return JSON.parse(r.word); } catch { return null; } }).filter(Boolean);
   const countOf = (anchorHex) => db.prepare('SELECT count(*) AS n FROM claim_key_stalled WHERE anchor = ?').get(anchorHex).n;
+  const countBySigner = (w) => db.prepare('SELECT count(*) AS n FROM claim_key_stalled WHERE anchor = ? AND scope = ? AND base = ? AND signer = ?')
+    .get(w.anchor, w.scope, w.base, w.signer).n;
   function keepWord(w) {
-    if (countOf(w.anchor) >= WORDS_PER_TABLE) return false;
+    // kanban #4572: a cap per signer and seating; this seat's own word is kept even when the table's cap is full
+    if (w.signer !== meHex && (countOf(w.anchor) >= WORDS_PER_TABLE || countBySigner(w) >= WORDS_PER_SIGNER)) return false;
     return db.prepare('INSERT OR IGNORE INTO claim_key_stalled (anchor, scope, base, key_epoch, signer, word) VALUES (?, ?, ?, ?, ?, ?)')
       .run(w.anchor, w.scope, w.base, w.keyEpoch, w.signer, JSON.stringify(w)).changes > 0;
   }
