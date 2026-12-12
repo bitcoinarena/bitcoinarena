@@ -2189,6 +2189,8 @@ export class LockSettlement {
       const own = await this.commit(roundIdBytes, { ...opts, acks: held.acks });
       if (!own.ok) return own;
       const ask = this.#askHeaders(roundIdBytes, m, q, ASK_COMMIT, held.acks);
+      // enough counts distinct seats, not answers: a relayed copy of a seat's word does not end the wait for that seat's own base (kanban #4553)
+      const seen = new Set([own.seat]);
       const asked = await askPeers(this.peersFor(roundIdBytes), async (base, signal) => {
         const r = await this.fetcher(`${base}/settle-commit?${q}&txid=${m.txid}&named=1`, { method: 'POST', signal, ...(held.acks ? { body: held.acks } : {}), ...ask });
         if (!r.ok) return { why: (await r.text()).trim(), byName: refusedByName(r) };
@@ -2197,11 +2199,17 @@ export class LockSettlement {
         const word = h ? fromHex(h) : null;
         const seat = word ? this.#namedWord(roundIdBytes, m, word, pubnonces) : null;
         return seat === null ? { why: 'its commit carries no signed word over this body and these nonces', byName: true } : { seat, word, pubnonces };
-      }, { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: threshold - 1, counts: (x) => !!(x && x.word) });
-      const members = [{ seat: own.seat, word: own.word, pubnonces: own.pubnonces, base: null }];
+      }, { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: threshold - 1, counts: (x) => !!(x && x.word && !seen.has(x.seat) && seen.add(x.seat)) });
+      // A SEAT'S COMMIT IS ITS SIGNED WORD, NOT THE BASE THAT HANDED IT OVER (kanban #4553): a seat can relay the ask to another seat and answer
+      // with that seat's word as its own. Every base that answered a signed word of that seat over the same nonces is kept (a word's Schnorr signature differs per signing), so the seat's partials are asked
+      // at each of them and a relaying base that then answers nothing cannot get the honest seat dropped.
+      const members = [{ seat: own.seat, word: own.word, pubnonces: own.pubnonces, base: null, bases: [] }];
       const refused = [], refusedBy = [];
+      const same = (a, b) => a.length === b.length && a.every((p, k) => toHex(p) === toHex(b[k]));
       for (const { peer: base, value, error } of asked) {
-        if (value && value.word && value.pubnonces.length === own.pubnonces.length && !members.some((x) => x.seat === value.seat)) { members.push({ ...value, base }); continue; }
+        const had = value && value.word ? members.find((x) => x.seat === value.seat) : null;
+        if (had && had.base !== null && same(had.pubnonces, value.pubnonces)) { had.bases.push(base); continue; }
+        if (value && value.word && value.pubnonces.length === own.pubnonces.length && !had) { members.push({ ...value, base, bases: [base] }); continue; }
         refused.push(`${base}: ${value ? value.why || 'another number of nonces' : error.message}`);
         if (value && value.byName) refusedBy.push(base);
       }
@@ -2221,15 +2229,29 @@ export class LockSettlement {
         partialsBy.set(own.seat, mine.partials);
       }
       const shareAsk = this.#askHeaders(roundIdBytes, m, q, ASK_SHARE, body);
-      const peers = list.filter((x) => x.base !== null);
+      // every base a member's word came from (kanban #4553); a seat's candidates are tried in peer order, the next one only where the last did not verify
+      const peers = list.filter((x) => x.base !== null).flatMap((x) => x.bases.map((base) => ({ seat: x.seat, base })));
       const got = await askPeers(peers.map((x) => x.base), async (base, signal) => {
         const r = await this.fetcher(`${base}/settle-share?${q}&named=1`, { method: 'POST', body, signal, ...shareAsk });
         if (!r.ok) return { why: (await r.text()).trim() };
         return { partials: decodeNamedPartials(new Uint8Array(await r.arrayBuffer())) };
       }, { boundMs: this.peerAskMs });
-      got.forEach(({ value }, i) => { if (value && value.partials && value.partials.length === built.messages.length) partialsBy.set(peers[i].seat, value.partials); });
-      const agg = aggregateBatch({ claimKeys: seatKeys, threshold, signers, messages: built.messages, pubnoncesBySigner: list.map((x) => x.pubnonces),
-        partialsBySigner: signers.map((i) => partialsBy.get(i) || null) });
+      const candidates = new Map();
+      got.forEach(({ value }, k) => {
+        if (!value || !value.partials || value.partials.length !== built.messages.length) return;
+        const at = peers[k];
+        if (!candidates.has(at.seat)) candidates.set(at.seat, []);
+        candidates.get(at.seat).push(value.partials);
+      });
+      for (const [seat, c] of candidates) partialsBy.set(seat, c.shift());
+      let agg;
+      for (;;) {
+        agg = aggregateBatch({ claimKeys: seatKeys, threshold, signers, messages: built.messages, pubnoncesBySigner: list.map((x) => x.pubnonces),
+          partialsBySigner: signers.map((i) => partialsBy.get(i) || null) });
+        const next = agg.ok ? [] : agg.bad.filter((i) => candidates.has(i) && candidates.get(i).length);
+        if (!next.length) break;
+        for (const i of next) partialsBy.set(i, candidates.get(i).shift());
+      }
       if (agg.ok) return { ok: true, signers, signatures: agg.signatures, built };
       dropped.push(...agg.bad.filter((i) => !dropped.includes(i)));
       console.log(`[settle] ${toHex(roundIdBytes).slice(0, 16)} named signing left out seat(s) ${agg.bad.join(', ')}: ${agg.why}`);
