@@ -141,10 +141,46 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
     return null;
   }
 
-  /** Where the escrow stands: its spends on the chain (kept once found) and the output it is now, with its confirmation height. */
+  /**
+   * kanban #4646: WHETHER THE CHAIN STILL HOLDS A KEPT SPEND. A spend is kept at one confirmation, and two signed spends of one escrow output come about in the normal course: a
+   * reorg can mine the other. A kept spend is dropped only on proof: its escrow output is unspent again, or another spend of it has a confirmed output. One of its own outputs
+   * confirmed, or a spent escrow output with no other spend seen, keeps it (a spend whose outputs are all spent since is not dropped for that).
+   */
+  const settled = new Set();
+  async function stillHeld(ctx, row) {
+    if (settled.has(row.txid)) return true;
+    const n = decodeLiquidationEscrowOutputs(new Uint8Array(row.outputs)).outputs.length;
+    for (let i = 1; i <= n; i++) {
+      const o = await txOut(row.txid, i).catch(() => null);
+      if (o && o.confirmations > 0) { if (o.confirmations >= 100) settled.add(row.txid); return true; }
+    }
+    const [t, v] = String(row.escrow_in).split(':');
+    const e = await txOut(t, Number(v)).catch(() => null);
+    if (e && e.confirmations > 0) return false;
+    const other = await findSpend(ctx, row.escrow_in, BigInt(row.value)).catch(() => null);
+    return !(other && other.txid !== row.txid);
+  }
+  /** kanban #4646: drop the kept spends of a table from `seq` on, and turn back to free the claims only they carried (the one way out of CARRIED: the chain took the spend back). */
+  function dropFrom(ctx, seq) {
+    const gone = db.prepare('SELECT claims FROM liq_escrow_chain WHERE table_id = ? AND seq >= ?').all(ctx.tableId, seq);
+    db.prepare('DELETE FROM liq_escrow_chain WHERE table_id = ? AND seq >= ?').run(ctx.tableId, seq);
+    for (const r of gone) for (const c of decodeLiquidationClaims(new Uint8Array(r.claims))) {
+      if (!carriedOnChain(ctx.federation, c.nonce)) db.prepare('UPDATE liq_claim_locks SET state = ?, start = NULL, escrow = NULL, outputs_id = NULL, load_height = NULL, at_ms = ? WHERE federation = ? AND nonce = ? AND state = ?')
+        .run(CLAIM_LOCK.FREE, now(), ctx.federation, c.nonce, CLAIM_LOCK.CARRIED);
+    }
+    log(`[liquidation] the chain no longer holds the escrow spend ${seq} of ${ctx.start.slice(0, 16)}: read again from there`);
+  }
+
+  /** Where the escrow stands: its spends on the chain (kept once found, dropped when a reorg took them back - kanban #4646) and the output it is now, with its confirmation height. */
   async function walk(ctx) {
     const tip = await tipHeight();
     let rows = chainOf(ctx.tableId), cur = ctx.first;
+    for (let k = 0; k < 16 && rows.length; k++) {   // kanban #4646: the last kept spend still on the chain (it on the chain holds the earlier ones there too)
+      const last = rows[rows.length - 1];
+      if (await stillHeld(ctx, last)) break;
+      dropFrom(ctx, last.seq);
+      rows = chainOf(ctx.tableId);
+    }
     const backOf = (d) => d.outputs.findIndex((x) => x.pays === 'escrow');
     if (rows.length) {
       const last = rows[rows.length - 1], d = decodeLiquidationEscrowOutputs(new Uint8Array(last.outputs)), back = backOf(d);

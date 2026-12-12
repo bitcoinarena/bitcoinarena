@@ -116,6 +116,25 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
   }
 
   /**
+   * kanban #4646: whether the chain still holds a kept spend. Dropped only on proof: its escrow output is unspent again, or another spend of it has a confirmed output. One of its
+   * own outputs confirmed, or a spent escrow output with no other spend seen, keeps it.
+   */
+  const settled = new Set();
+  async function stillHeld(ctx, row) {
+    if (settled.has(row.txid)) return true;
+    const n = decodeSlashEscrowOutputs(new Uint8Array(row.outputs)).outputs.length;
+    for (let i = 1; i <= n; i++) {
+      const o = await txOut(row.txid, i).catch(() => null);
+      if (o && o.confirmations > 0) { if (o.confirmations >= 100) settled.add(row.txid); return true; }
+    }
+    const [t, v] = String(row.escrow_in).split(':');
+    const e = await txOut(t, Number(v)).catch(() => null);
+    if (e && e.confirmations > 0) return false;
+    const other = await findSpend(ctx, row.escrow_in, BigInt(row.value)).catch(() => null);
+    return !(other && other.txid !== row.txid);
+  }
+
+  /**
    * WHERE THE ESCROW STANDS: its spends on the chain (kept once found) and the output it is now, with its confirmation height; `done` when a spend left nothing in it, `wait` when
    * this seat cannot see it confirmed yet.
    */
@@ -123,6 +142,13 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const tip = await tipHeight();
     let rows = chainOf(ctx.tableId);
     let cur = ctx.first;
+    for (let k = 0; k < 16 && rows.length; k++) {   // kanban #4646: a kept spend a reorg took back for another spend of the same escrow is dropped, as in liquidation-escrow-run.js
+      const last = rows[rows.length - 1];
+      if (await stillHeld(ctx, last)) break;
+      db.prepare('DELETE FROM slash_escrow_chain WHERE table_id = ? AND seq >= ?').run(ctx.tableId, last.seq);
+      log(`[slash-escrow] the chain no longer holds the escrow spend ${last.seq} of ${ctx.start.slice(0, 16)}: read again from there`);
+      rows = chainOf(ctx.tableId);
+    }
     if (rows.length) {
       const last = rows[rows.length - 1], o = decodeSlashEscrowOutputs(new Uint8Array(last.outputs)).outputs;
       const back = o.findIndex((x) => x.pays === 'escrow');
