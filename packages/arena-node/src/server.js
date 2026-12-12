@@ -2755,11 +2755,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return { at: kept.at, json };
   };
   // A MARKET ANOTHER SEAT PUBLISHED (kanban #920) is taken at each read, unless the owner turned that off (owner settings `takeMarkets: false`)
+  // A TAKE THAT FAILED WAITS (kanban #4589): the first five sourced markets of the listing (sorted by title, a developer-signed name) were
+  // taken from their first listing seat at every pass, and nothing remembered a failed take - one seat listing five markets named to sort
+  // first and answering 404 for them held that slice for ever, and no other sourced market of the network was taken automatically. Now a
+  // failed id waits NETWORK_APPS_MS x 2^(fails-1) (at most MARKET_TAKE_WAIT_MAX_MS; per process, bounded) before it is a candidate again,
+  // so the next five are tried at the next pass, and each retry asks the row's next listing seat in turn.
+  const MARKET_TAKE_WAIT_MAX_MS = 6 * 3600000;
+  const marketTakeFails = new Map();   // game id -> { at, n }
+  const marketTakeWaits = (id) => {
+    const f = marketTakeFails.get(id); if (!f) return false;
+    return Date.now() - f.at < Math.min(MARKET_TAKE_WAIT_MAX_MS, NETWORK_APPS_MS * 2 ** Math.min(f.n - 1, 30));
+  };
   const takeMarkets = async (ng) => {
     if (owner && owner.storeSettings().takeMarkets === false) return;
-    for (const g of ng.games.filter((x) => x.sourced && !hosted.has(x.id)).slice(0, 5)) {
-      const r = await takeGame({ game: g.id, from: g.seats[0] }).catch((e) => ({ why: e.message }));
-      console.log(`[plugins] market ${g.id.slice(0, 16)} from ${g.seats[0]}: ${r.ok ? 'hosted' : r.why}`);
+    for (const g of ng.games.filter((x) => x.sourced && !hosted.has(x.id) && !marketTakeWaits(x.id)).slice(0, 5)) {
+      const f = marketTakeFails.get(g.id);
+      const from = g.seats[(f ? f.n : 0) % g.seats.length];
+      const r = await takeGame({ game: g.id, from }).catch((e) => ({ why: e.message }));
+      if (r.ok) marketTakeFails.delete(g.id);
+      else {
+        marketTakeFails.delete(g.id);
+        if (marketTakeFails.size >= TRIAL_REFUSED_MAX) marketTakeFails.delete(marketTakeFails.keys().next().value);
+        marketTakeFails.set(g.id, { at: Date.now(), n: (f ? f.n : 0) + 1 });
+      }
+      console.log(`[plugins] market ${g.id.slice(0, 16)} from ${from}: ${r.ok ? 'hosted' : r.why}`);
     }
   };
   const networkAppsTimer = setInterval(() => { networkAppsNow().then(takeMarkets).catch((e) => console.error(`[plugins] network games: ${e.message}`)); }, NETWORK_APPS_MS);
