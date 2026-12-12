@@ -211,6 +211,12 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     let c; try { c = decodeCensusComplaint(bytes); } catch (e) { return { ok: false, status: 400, why: e.message }; }
     const r = active.get(toHex(c.runId));
     if (!r) return { ok: false, status: 409, why: 'that complaint belongs to another run' };
+    // A COMPLAINT KEPT BACK PAST THE CHECK (kanban #4814). Before: a complaint was taken at any height, so a holder that dealt itself a crooked share (no honest holder opens it)
+    // handed its proven complaint only to the seats that had not signed yet - they dropped its deal, the first ones kept it, two records, no threshold, every epoch. Now a
+    // complaint is taken only before the statements (tip < midpoint + 1, the block the check's complaints have to go round), and never one of a dealer against its own deal:
+    // a crooked share to itself harms only its own share, and dropping the deal on its word alone is that seat's switch over the run
+    if (toHex(c.node) === toHex(c.dealer)) return { ok: false, status: 409, why: 'a dealer\'s complaint against its own deal is not taken' };
+    if (Number(await tipHeight()) >= r.window.midpoint + 1) return { ok: false, status: 409, why: `the complaints of this run closed at ${r.window.midpoint + 1}` };
     const wire = store.dealOf(r.run.runId, c.dealer);
     if (!wire) return { ok: false, status: 409, why: 'this node holds no such deal' };
     const proven = await censusComplaintHolds({ complaint: c, deal: decodeCensusDeal(splitSignedCensusDeal(wire).bytes), holders: r.run.holders, curve: feldmanGroup });
