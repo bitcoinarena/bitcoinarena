@@ -36,21 +36,32 @@ const peers = String(opt('--peers', '')).split(',').filter(Boolean);
 const seedsUrl = opt('--seeds', 'https://testnet.bitcoinarena.io/daily.json');
 const toHttp = (u) => String(u || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
 let seats = [], seatsAt = 0, current = null;
-// one node's census: the endpoints of every census node (GET /roles), or null when it does not answer
+// one node's census: every census node with its endpoint (GET /roles: { endpoint, node }), or null when it does not answer. The node key
+// goes with the endpoint (kanban #4615): a gateway claim counts only when signed by the census node behind the endpoint serving it
 const rolesOf = async (n) => { try { const r = await fetch(`${toHttp(n)}/roles`, { signal: AbortSignal.timeout(10000) }); if (r.status !== 200) return null;
-  const d = await r.json(); const e = [...new Set((d.nodes || []).map((x) => toHttp(x.endpoint)).filter((u) => /^https?:\/\//.test(u)))]; return e.length ? e : null; } catch { return null; } };
+  const d = await r.json(); const seen = new Set(), e = [];
+  for (const x of (Array.isArray(d.nodes) ? d.nodes : []).slice(0, 5000)) {
+    const endpoint = toHttp(x && x.endpoint), node = String((x && x.node) || '').toLowerCase();
+    if (!/^https?:\/\//.test(endpoint) || !/^[0-9a-f]{64}$/.test(node) || seen.has(`${node} ${endpoint}`)) continue;
+    seen.add(`${node} ${endpoint}`); e.push({ endpoint, node });
+  }
+  return e.length ? e : null; } catch { return null; } };
+// TWO ANSWERS AGREE (kanban #4615): one node's /roles alone set the whole list, so the first node asked could name made-up nodes behind
+// its own endpoints. With a second answer, only the (node, endpoint) pairs both name are kept; a lone answer stands only when no other node answers
+const agreed = (x, y) => { if (!y) return x; const k = new Set(y.map((v) => `${v.node} ${v.endpoint}`)); const both = x.filter((v) => k.has(`${v.node} ${v.endpoint}`)); return both.length ? both : null; };
 const endpoints = async () => {
   if (Date.now() - seatsAt > 600000) {          // a new node is found within 10 minutes of its bond
     // the nodes to ask: every node learned before, then the seed list (daily.json) only if none of those answers
-    const askOrder = [...(state.known || [])];
-    let census = null;
-    for (const n of askOrder) { census = await rolesOf(n); if (census) break; }
-    if (!census) {
+    const askOrder = [...(state.known || [])].map((x) => (x && typeof x === 'object' ? x.endpoint : x)).filter(Boolean).slice(0, 50);
+    const answers = [];
+    for (const n of askOrder) { const c = await rolesOf(n); if (c) answers.push(c); if (answers.length >= 2) break; }
+    if (answers.length < 2) {
       let seeds = [];
       try { const d = await (await fetch(seedsUrl, { signal: AbortSignal.timeout(15000) })).json(); seeds = [...new Set(JSON.stringify(d).match(/https:\/\/[a-z0-9.-]+\/[a-z0-9-]+(?=")/g) || [])]; } catch { seeds = []; }
-      for (const n of seeds) { census = await rolesOf(n); if (census) break; }
+      for (const n of seeds.filter((u) => !askOrder.includes(u)).slice(0, 50)) { const c = await rolesOf(n); if (c) answers.push(c); if (answers.length >= 2) break; }
     }
-    if (census) { seats = census; state.known = census; seatsAt = Date.now(); }
+    const census = answers.length ? agreed(answers[0], answers[1]) : null;
+    if (census) { seats = census; state.known = census.map((x) => x.endpoint); seatsAt = Date.now(); }
   }
   return [...peers, ...seats];
 };

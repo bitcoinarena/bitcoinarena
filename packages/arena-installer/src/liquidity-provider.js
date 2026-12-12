@@ -15,10 +15,11 @@ import { checkGatewayClaim } from '../../arena-protocol/src/gateway-claim.js';
 import { tagAt, TAG_PAIRS } from '../../arena-protocol/src/tag-switch.js';
 
 export const SKIP_AFTER_MS = 3600000;
+export const FUNDED_AGAIN_MS = 30 * 24 * 3600000;   // kanban #4615: one channel per node per 30 days from this provider
 
 /**
  * `node` this provider's node key (hex) and `sign(hash) -> sig`; `lnd` { channels(), funds(), connect({ pubkey, host }), openTo({ pubkey,
- * sats }), info(), coins() and signWithAddr({ address, message }) - the last two optional: without them the claim proves no coin }; `endpoints()` the network's seat addresses; `writeClaim(claim)`; `state` (kept between ticks: rankedAt, opened).
+ * sats }), info(), coins() and signWithAddr({ address, message }) - the last two optional: without them the claim proves no coin }; `endpoints()` the network's seat addresses - { endpoint, node } for a census node (its gateway claim counts only when signed by `node`), or a bare address (liquidity claims only); `writeClaim(claim)`; `state` (kept between ticks: rankedAt, opened).
  * Answers per tick { ok, claim, opened: [node], why }.
  */
 export function createLiquidityProvider({ node, sign, verify, lnd, endpoints, writeClaim, network = 'testnet4', state = {}, fetcher = fetch, nowMs = () => Date.now(), log = () => {} }) {
@@ -52,15 +53,23 @@ export function createLiquidityProvider({ node, sign, verify, lnd, endpoints, wr
     // the others, as every provider reads them
     const eps = (await endpoints()) || [];
     const claims = [claim], needs = [];
+    // A GATEWAY CLAIM NEEDS ITS CENSUS NODE (kanban #4615): any endpoint could serve a claim signed by a key it made a moment ago, naming a
+    // Lightning node of its choosing, and each such claim drew a channel of L - one endpoint drained the free coins in a few minutes. An
+    // endpoint now comes as { endpoint, node } (the census node /roles names behind it); its gateway claim is taken only when signed by THAT
+    // node, once per node. A bare address (a peer of --peers) is read for liquidity claims only.
+    const seenGw = new Set();
     for (const e of eps) {
-      const base = String(e).replace(/\/+$/, '');
+      const censusNode = e && typeof e === 'object' && /^[0-9a-f]{64}$/.test(String(e.node || '')) ? String(e.node) : null;
+      const base = String(e && typeof e === 'object' ? e.endpoint : e).replace(/\/+$/, '');
       const [lc, gc] = await Promise.all([getJson(`${base}/liquidity-claim`), getJson(`${base}/gateway-claim`)]);
       // one claim per provider, the newest: a provider is reached at its seat and as a peer, and counted twice it could be drawn twice
       if (lc && lc.node !== node && checkLiquidityClaim(lc, verify).ok) {
         const i = claims.findIndex((c) => c.node === lc.node);
         if (i < 0) claims.push(lc); else if (BigInt(lc.atMs) > BigInt(claims[i].atMs)) claims[i] = lc;
       }
-      if (gc && checkGatewayClaim(gc, verify).ok) needs.push({ node: gc.node, lightningPubkey: gc.lightningPubkey, lightningAddr: gc.lightningAddr || '' });
+      if (gc && censusNode && gc.node === censusNode && !seenGw.has(gc.node) && checkGatewayClaim(gc, verify).ok) {
+        seenGw.add(gc.node); needs.push({ node: gc.node, lightningPubkey: gc.lightningPubkey, lightningAddr: gc.lightningAddr || '' });
+      }
     }
     // skipped: a provider the assignment named for a node that still shows no channel to it an hour later
     state.rankedAt = state.rankedAt || {};
@@ -68,13 +77,18 @@ export function createLiquidityProvider({ node, sign, verify, lnd, endpoints, wr
     const plan = assignLiquidity({ needs, claims, network, skipped, atMs: nowMs() });
     for (const p of plan) for (const prov of p.open) { const k = `${p.node}:${prov}`; if (!state.rankedAt[k]) state.rankedAt[k] = nowMs(); }
     const opened = [];
+    // ONE CHANNEL PER CENSUS NODE (kanban #4615): a node that rotates its Lightning key shows "no channel yet" each time; what this provider
+    // opened to a node is kept (state.fundedAt) and it opens none again to that node for FUNDED_AGAIN_MS
+    state.fundedAt = state.fundedAt || {};
+    for (const [k, at] of Object.entries(state.fundedAt)) if (nowMs() - at > FUNDED_AGAIN_MS) delete state.fundedAt[k];
     for (const p of plan.filter((x) => x.open.includes(node))) {
+      if (state.fundedAt[p.node]) continue;
       if (BigInt(f.onchainSats) - BigInt(opened.length) * L < L + 1000n) { log(`named for ${p.node.slice(0, 12)}… but holds ${f.onchainSats} sat: top up`); break; }
       const target = needs.find((n) => n.node === p.node);
       if (target && target.lightningAddr) await lnd.connect({ pubkey: p.lightningPubkey, host: target.lightningAddr });
       const o = await lnd.openTo({ pubkey: p.lightningPubkey, sats: L });
       if (!o.ok) { log(`channel to ${p.node.slice(0, 12)}… not opened: ${o.why}`); continue; }
-      opened.push(p.node);
+      opened.push(p.node); state.fundedAt[p.node] = nowMs();
       log(`liquidity for ${p.node.slice(0, 12)}…: ${L} sat channel, ${o.fundingTxid}`);
     }
     return { ok: true, claim, opened, why: `${claims.length} provider(s), ${needs.length} node(s) with a gateway, ${plan.length} wanting liquidity, ${opened.length} opened by this one` };
