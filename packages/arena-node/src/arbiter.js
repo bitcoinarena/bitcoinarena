@@ -28,13 +28,13 @@ const ARBITER_DOOR_MOST = 64 * 1024;
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { haltProof, decodeHaltObservation, decodeGuardianHaltObservation, haltObservationId, guardianHaltObservationId } from '../../arena-protocol/src/halt-proof.js';
+import { haltProof, haltQuorum, decodeHaltObservation, decodeGuardianHaltObservation, haltObservationId, guardianHaltObservationId } from '../../arena-protocol/src/halt-proof.js';
 import { decodeSpentSet, spentNonceSet, newestSpentSet } from '../../arena-protocol/src/spent-set.js';
 import { affectedEntries, realLosses, slashHolds, slashHoldsOnRerun, splitRerunSlashEvidence, slashHeightIsValid, slashDistribution, splitSlashEvidence, REPLAY_CONTRADICTS, TWO_RESULTS,
   splitAuditSlashEvidence, slashHoldsOnAudit, AUDIT_CONTRADICTED, splitDoubleSlashEvidence, slashHoldsOnDoubleSign, splitTableSlashEvidence, slashHoldsOnTable, splitReleaseSlashEvidence, slashHoldsOnRelease, slashHoldsOnReleaseTable,
   namedClaimLosses, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
 import { abandonedSlashStands, abandonedProofId, decodeAbandonedProof } from '../../arena-protocol/src/abandoned-slash.js';
-import { verifyFederationRecord, splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
+import { verifyFederationRecord, splitSignedRecord, thresholdOf } from '../../arena-protocol/src/federation-record.js';
 import { abandonedSlashPoint, networkOf } from '../../arena-protocol/src/constants.js';
 import { decodeSettlementTable } from '../../arena-protocol/src/settlement-ack.js';
 import { tableBuild } from '../../arena-protocol/src/settlement-rebuild.js';
@@ -620,8 +620,8 @@ export function verifyHaltRecord(bytes, { fid, keys, census, tip, networkId = nu
 /**
  * A HALT PROOF, CHECKED HERE (RULED 2026-11-28 on kanban #3901 Q1). `said` every seat's GET /halt-observations answer ({ observations, guardianObservations } as hex
  * pairs), believed for nothing: each observation is decoded and its signature checked by haltProof itself; `record` the federation's newest record, verified here;
- * `censusSeats` the node keys of this arbiter's own census's active seats; `abandonBlocks` its clock. Any signed observation naming a session after the one a quorum
- * halted at voids the halt (progress, §23A.5 step 2). Answers { ok, haltHeight, record, proof } or { ok: false, why }.
+ * `censusSeats` the node keys of this arbiter's own census's active seats; `abandonBlocks` its clock. A session after the one a quorum halted at, named by a
+ * census quorum of seats or f + 1 guardians, voids the halt (progress, §23A.5 step 2; kanban #4689). Answers { ok, haltHeight, record, proof } or { ok: false, why }.
  */
 export function haltProofFromSeats({ said, record, censusSeats, abandonBlocks, verify = verifySchnorr }) {
   // SIGNED BEFORE CHOSEN (kanban #4624): each observation's signature is checked as it is decoded, before it may take a key or the widest span. One seat's
@@ -640,8 +640,18 @@ export function haltProofFromSeats({ said, record, censusSeats, abandonBlocks, v
   for (const o of obs.values()) { const k = `${toHex(o.observer)}:${o.session}`, had = widest.get(k); if (!had || o.height - o.firstHeight > had.height - had.firstHeight) widest.set(k, o); }
   const observations = [...widest.values()];
   if (!observations.length) return { ok: false, why: 'no seat hands over a signed halt observation of that federation' };
-  const sessions = [...observations.map((o) => o.session), ...[...gobs.values()].map((o) => o.session)];
-  const laterSession = sessions.length ? Math.max(...sessions) : null;
+  // A LATER SESSION VOIDS ONLY ON MORE THAN ONE SIGNER'S WORD (kanban #4689, the #1223 rule at the arbiter): the highest session ANY signed observation
+  // named voided the halt, so one census seat's own observation at session 2^32-1, taken and listed by every seat, refused every seat halt proof for
+  // good - no liquidation, no claim, no slash. Now only census seats' observations are read, each signer counts once (its highest session), and the
+  // later session is the highest one a census quorum of seats (haltQuorum) - or f + 1 of the record's guardians - each name at or above
+  const seats = new Set((censusSeats || []).map(toHex));
+  const kthHighest = (bySigner, k) => { const v = [...bySigner.values()].sort((a, b) => b - a); return k >= 1 && v.length >= k ? v[k - 1] : null; };
+  const seatTop = new Map(), guardianTop = new Map();
+  for (const o of observations) { const k = toHex(o.observer); if (seats.has(k)) seatTop.set(k, Math.max(seatTop.get(k) ?? -1, o.session)); }
+  for (const o of gobs.values()) { const k = toHex(o.guardian); guardianTop.set(k, Math.max(guardianTop.get(k) ?? -1, o.session)); }
+  const nominal = Math.max(Number(record.nominal) || 0, (record.guardians || []).length);
+  const laterBy = [kthHighest(seatTop, haltQuorum(seats.size)), kthHighest(guardianTop, nominal - thresholdOf(nominal) + 1)].filter((x) => x !== null);
+  const laterSession = laterBy.length ? Math.max(...laterBy) : null;
   const p = haltProof(observations, { record, censusSeats, abandonBlocks, verify, laterSession, guardianObservations: [...gobs.values()] });
   if (!p.ok) return { ok: false, why: p.why };
   return { ok: true, haltHeight: p.haltHeight, record, proof: p };

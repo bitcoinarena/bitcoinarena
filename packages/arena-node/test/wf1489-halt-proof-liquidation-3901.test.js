@@ -52,8 +52,8 @@ test('#3901 a halt proven by the seats alone is settled, on the arbiter\'s own c
   const said = nodes.map(() => ({ observations: obsAt(28).map(asHex), guardianObservations: gObs.map(asHexG) }));
   const rows = nodes.slice(0, 7).map(() => listing());
   const ok = await settle(rows, checkerOf(said));
-  // a recovery: one seat signed an observation of session 29 - progress voids the halt
-  const later = await settle(rows, checkerOf([...said, { observations: obsAt(29, nodes.slice(0, 1)).map(asHex) }]));
+  // a recovery: a census quorum of seats signed an observation of session 29 - progress voids the halt (one seat's word alone does not: kanban #4689)
+  const later = await settle(rows, checkerOf([...said, { observations: obsAt(29, nodes.slice(0, 6)).map(asHex) }]));
   const foreign = await settle(rows, checkerOf(said, Array.from({ length: 10 }, (_, i) => schnorr.getPublicKey(new Uint8Array(32).fill(0x90 + i)))));
   const minority = await settle([...nodes.slice(0, 3).map(() => listing()), ...nodes.slice(3, 7).map(() => listing({ haltProof: null }))], checkerOf(said));
   // a signed HALTED record at 1000 beside the proof at 909: the earlier halt height counts
