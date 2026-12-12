@@ -350,7 +350,11 @@ export { evidenceFor as censusEvidenceFor };
  */
 export async function standingKeysFor({ contract, nodes, chain, bond, verify, genesis = null, fetcher = fetch }) {
   const network = networkOf(contract.networkId);
-  const seen = new Map();          // transaction hex -> { item, from }
+  // EVERY SEAT'S COPY IS KEPT (kanban #4544, audit d0-page-halt-1): seen kept only the first seat's copy of a transaction, so one seat listing an honest
+  // anchor first - with a made-up height, or then failing its own census read - hid the honest seats' copies, the epoch's key was missing and every
+  // template-3 bond on it failed. Each transaction keeps one copy per seat; each copy is judged at its own seat until one stands, and the height
+  // that counts is the one the anchor is proven at in the agreed headers, not the one a seat wrote.
+  const seen = new Map();          // transaction hex -> [{ item, from }], one per seat
   let doorFirst = null;
   const refused = [];
   await Promise.all(headerSources(nodes, { n: CENSUS_KEY_SEATS_ASKED }).map(async (u) => {
@@ -359,7 +363,12 @@ export async function standingKeysFor({ contract, nodes, chain, bond, verify, ge
       if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
       const j = await r.json();
       if (Number.isInteger(j && j.firstHeight)) doorFirst = j.firstHeight;
-      for (const item of (j && Array.isArray(j.records) ? j.records : [])) if (item && item.transaction && !seen.has(item.transaction)) seen.set(item.transaction, { item, from: u });
+      for (const item of (j && Array.isArray(j.records) ? j.records : [])) {
+        if (!item || typeof item.transaction !== 'string' || !item.transaction) continue;
+        const copies = seen.get(item.transaction) || [];
+        if (!copies.some((c) => c.from === u)) copies.push({ item, from: u });     // a seat's first copy of a transaction is its copy
+        seen.set(item.transaction, copies);
+      }
     } catch (e) { refused.push(`${u}: ${e.message}`); }
   }));
   // REGTEST ALONE TAKES A SEAT'S WORD FOR WHERE KEYS BEGIN: a harness names its own, and a network with a page has its height in this build
@@ -367,19 +376,46 @@ export async function standingKeysFor({ contract, nodes, chain, bond, verify, ge
   if (keyFirstHeight === null || keyFirstHeight === undefined) return { ok: false, why: `${network} names no first census key height` };
   const keys = genesis && genesis.censusKey0 ? [{ epoch: 0, publicKey: genesis.censusKey0.publicKey, height: 0 }] : [];
   const taken = new Set(keys.map((k) => k.epoch));
-  for (const { item, from } of [...seen.values()].sort((a, b) => a.item.height - b.item.height || a.item.position - b.item.position)) {
-    if (item.height > Number(contract.censusHeight)) continue;
-    let evidence = null;
-    try { const r = await readWithOneRetry(fetcher, `${baseOf(from)}/census-key/census?height=${Number(item.censusHeight)}`); if (r.ok) evidence = (await r.json()).entries; } catch { /* said below */ }
-    if (!evidence) { refused.push(`${from}: no census at ${item.censusHeight}`); continue; }
-    const got = censusKeyRecordFromEvidence({ item, evidence, networkId: contract.networkId, network, genesis, keyFirstHeight, censusConfirmations: Number(contract.censusConfirmations ?? 0),
-      headers: chain.headers, firstHeight: chain.firstHeight, bond: { ...bond, standingKeys: keys }, verify });
-    if (!got.ok) { refused.push(`${from}: ${got.why}`); continue; }
-    if (taken.has(got.key.epoch)) continue;       // the first valid record of an epoch stands
-    taken.add(got.key.epoch);
-    keys.push(got.key);
+  const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : Infinity);
+  const lowest = (copies) => copies.reduce((a, c) => Math.min(a, num(c.item.height)), Infinity);
+  const lowestPos = (copies) => copies.reduce((a, c) => Math.min(a, num(c.item.position)), Infinity);
+  // a transaction every copy of which places above this census is not read; one honest copy at or below it is enough to judge it
+  let left = [...seen.values()].filter((copies) => lowest(copies) <= Number(contract.censusHeight))
+    .sort((a, b) => lowest(a) - lowest(b) || lowestPos(a) - lowestPos(b));
+  const censusAt = new Map();      // `${from}|${censusHeight}` -> entries or null: each door is read once
+  let readFailed = false;
+  // seat-written heights only order the reading: a record judged before the key it needs stands below it is judged again once a pass added a key
+  for (let progress = true; progress && left.length;) {
+    progress = false;
+    const still = [];
+    for (const copies of left) {
+      let done = false;
+      for (const { item, from } of copies) {
+        const door = `${from}|${num(item.censusHeight)}`;
+        if (!censusAt.has(door)) {
+          let evidence = null;
+          try { const r = await readWithOneRetry(fetcher, `${baseOf(from)}/census-key/census?height=${Number(item.censusHeight)}`); if (r.ok) { const e = (await r.json()).entries; if (Array.isArray(e)) evidence = e; } } catch { /* said below */ }
+          censusAt.set(door, evidence);
+        }
+        const evidence = censusAt.get(door);
+        if (!evidence) { readFailed = true; refused.push(`${from}: no census at ${item.censusHeight}`); continue; }
+        const got = censusKeyRecordFromEvidence({ item, evidence, networkId: contract.networkId, network, genesis, keyFirstHeight, censusConfirmations: Number(contract.censusConfirmations ?? 0),
+          headers: chain.headers, firstHeight: chain.firstHeight, bond: { ...bond, standingKeys: keys }, verify });
+        if (!got.ok) { refused.push(`${from}: ${got.why}`); continue; }
+        done = true;
+        if (got.key.height > Number(contract.censusHeight)) break;    // proven above this census: not a key of it
+        if (taken.has(got.key.epoch)) break;       // the first valid record of an epoch stands
+        taken.add(got.key.epoch);
+        keys.push(got.key);
+        progress = true;
+        break;
+      }
+      if (!done) still.push(copies);
+    }
+    left = still;
   }
-  return { ok: true, keys, refused };
+  // a record left unread because a seat's census read failed is not a settled answer: the caller does not keep this list for later rounds
+  return { ok: true, keys, refused, partial: left.length > 0 && readFailed };
 }
 
 /** The absent claim of a 22 round's census root, checked here (client-committee.js absenceFromChain); no claim held anywhere: none. */
@@ -466,7 +502,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
       const read = await standingKeysFor({ contract, nodes, chain: { headers: chain.chain.headers, firstHeight: chain.firstHeight }, bond: bondTerms, verify: curve.verify, genesis, fetcher });
       if (!read.ok) return bondTerms;
       kept = { below: height, keys: read.keys };
-      STANDING_KEPT.set(name, kept);
+      if (!read.partial) STANDING_KEPT.set(name, kept);    // kanban #4544: a list short only for a failed census read is used, not kept
     }
     return { ...bondTerms, standingKeys: kept.keys.filter((k) => k.height <= height) };
   };
