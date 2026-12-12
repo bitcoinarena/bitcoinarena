@@ -142,37 +142,56 @@ else A.ready.then(async () => {
     step("resumed", { sentTo, over });
   }
   const presses = () => { const out = []; let down = -1; for (let t = 0; t < sentTo; t++) { if (tape[t] && down < 0) down = t; else if (!tape[t] && down >= 0) { out.push([down, t]); down = -1; } } if (down >= 0) out.push([down, sentTo]); return out; };
-  const keep = () => { try { store.setItem(keptKey, JSON.stringify(keptRun(presses(), sentTo, prev, prevMark, receipts))); } catch (e) { /* no storage: a reload starts over */ } };
+  // the heads kept are those of the last cut reported (sentTo), not of a later cut already built (kanban #4629: building runs ahead of the seats)
+  const keep = (pv, pm) => { try { store.setItem(keptKey, JSON.stringify(keptRun(presses(), sentTo, pv, pm, receipts))); } catch (e) { /* no storage: a reload starts over */ } };
 
-  // THE WIRE: batches and marks, signed by the session key, to every seat in order (one chain at a time)
+  // THE WIRE: batches and marks, signed by the session key, to every seat in order - ONE QUEUE PER SEAT (kanban #4629). One chain for all
+  // seats behind Promise.all let one seat that takes the /play socket and never answers (3 tries x 20 s each message) hold every later batch
+  // and the run's last mark back from EVERY seat for minutes, past the lag bound the honest seats refuse a mark at (round.js #3704, final
+  // #4275): one seat voided an honest run. Now the messages are built in order on their own chain (no seat waited on), each seat sends its
+  // copies in order on its own queue (a slow seat delays only its own copy), and a cut is reported once `needed` seats took all of it.
   const sign = async (bytes) => new Uint8Array(await crypto.subtle.sign("Ed25519", A.sessionKey, bytes));
   const sessionPubkey = A.sessionPub, roundId = C.fromHex(rid), entryIdBytes = C.fromHex(h.entry);
   const sent = O.sent = [];
-  let chain = Promise.resolve();
-  const deliver = async (msgs, cut) => {
-    const row = { from: cut[0], to: cut[1], batches: 0, receipts: 0, refusals: [] };
-    await Promise.all(seats.map(async (s) => {
-      for (const [i, m] of msgs.entries()) {
-        let got = null;
-        for (let tries = 0; tries < 3; tries++) {
-          try { got = await sayAt(s, m); break; } catch (e) { got = "error " + e.message; await wait(1500); }
-        }
-        if (got instanceof Uint8Array && got.length === SIGNED_RECEIPT_BYTES) row.receipts++;
-        else if (i === 0 && typeof got === "string" && /^\d+$/.test(got)) row.batches++;
-        else if (row.refusals.length < 3) row.refusals.push(s.replace(/^https?:\/\//, "") + ": " + (got instanceof Uint8Array ? got.length + " bytes" : String(got).slice(0, 120)));
+  const queues = new Map(seats.map((s) => [s, Promise.resolve()]));
+  let built = Promise.resolve(), chain = Promise.resolve();
+  const toSeat = async (s, msgs, row) => {
+    let whole = true;
+    for (const [i, m] of msgs.entries()) {
+      let got = null;
+      for (let tries = 0; tries < 3; tries++) {
+        try { got = await sayAt(s, m); break; } catch (e) { got = "error " + e.message; await wait(1500); }
       }
-    }));
-    sent.push(row);
-    return row;
+      if (got instanceof Uint8Array && got.length === SIGNED_RECEIPT_BYTES) row.receipts++;
+      else if (i === 0 && typeof got === "string" && /^\d+$/.test(got)) row.batches++;
+      else { whole = false; if (row.refusals.length < 3) row.refusals.push(s.replace(/^https?:\/\//, "") + ": " + (got instanceof Uint8Array ? got.length + " bytes" : String(got).slice(0, 120))); }
+    }
+    return whole;
   };
+  /** Queues the cut's messages at every seat; resolves with its row once `needed` seats took every message or every seat is done. */
+  const deliver = (msgs, cut) => new Promise((done) => {
+    const row = { from: cut[0], to: cut[1], batches: 0, receipts: 0, refusals: [] };
+    let whole = 0, settled = 0;
+    const one = (ok) => { whole += ok ? 1 : 0; settled++; if (whole >= needed || settled === seats.length) done(row); };
+    for (const s of seats) {
+      const q = queues.get(s).then(() => toSeat(s, msgs, row)).then(one, () => one(false));
+      queues.set(s, q);
+    }
+  });
   const cut = (a, b, mark) => {
     const ticks = tape.slice(a, b), stateHash = mark ? CORE.stateHash(st) : null;
-    chain = chain.then(async () => {
+    const r = built = built.then(async () => {
       const r = await batchMessages({ roundId, entryId: entryIdBytes, joinTick: join, from: a, to: b, ticks, prev, prevMark, stateHash, sessionPubkey, sign });
       prev = r.prev; prevMark = r.prevMark;
-      const row = await deliver(r.msgs, [a, b]);
+      return { heads: r, row: deliver(r.msgs, [a, b]) };
+    });
+    built = r.catch(() => {});   // a cut that failed to build does not stop the cuts after it from being built (as the one chain did)
+    chain = chain.then(async () => {
+      const { heads, row: pending } = await r;
+      const row = await pending;
+      sent.push(row);
       if (stateHash) receipts = row.receipts;
-      sentTo = b; keep();
+      sentTo = b; keep(heads.prev, heads.prevMark);
       step("sent", { from: a, to: b, batches: row.batches, receipts: stateHash ? row.receipts : null, refusals: row.refusals });
       if (stateHash && row.receipts < needed) pill("bad", "Your run is held by " + row.receipts + " of the " + needed + " nodes it needs");
       else if (stateHash) pill("ok", "Held by " + row.receipts + " nodes");
