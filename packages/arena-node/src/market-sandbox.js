@@ -7,15 +7,25 @@
 // JSON builtin, where V8 cannot end only the thread: the whole seat aborted (SIGABRT, the #3067 lesson; cores left the seat's process for it in #3557/#3732).
 // Now a heap overrun kills only this child. And the answer is bounded in the context before it leaves (MARKET_ANSWER_MAX; an outcome is a few hundred
 // bytes), the child never parses it, and the seat reads at most that much of the child's output before it parses.
+// kanban #4864 (prepub K-07): THE HEAP LIMIT BOUNDS ONLY THE HEAP. ArrayBuffer and the typed arrays allocate outside it (the audit's PoC held 1.5 GB
+// resident), so the context has none of them: no ArrayBuffer, DataView or typed array (a pure decide() over JSON needs none). And where the machine
+// shows it (/proc), the seat watches the child's resident size and ends it past MARKET_RSS_MAX_MB, whatever else would allocate off the heap.
 import { spawn } from 'node:child_process';
-import { writeSync } from 'node:fs';
+import { readFileSync, writeSync } from 'node:fs';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 export const MARKET_RUN_MS = 2000;
 /** kanban #4783: the most characters of a market code's JSON answer. */
 export const MARKET_ANSWER_MAX = 64 * 1024;
-const REMOVED = ['Date', 'Intl', 'WebAssembly', 'SharedArrayBuffer', 'Atomics', 'eval', 'Function', 'WeakRef', 'FinalizationRegistry', 'console'];
+/** kanban #4864: the child ends past this resident size (node itself, its 128 MB heap, the young generation, and room). */
+export const MARKET_RSS_MAX_MB = 400;
+const REMOVED = ['Date', 'Intl', 'WebAssembly', 'SharedArrayBuffer', 'Atomics', 'eval', 'Function', 'WeakRef', 'FinalizationRegistry', 'console',
+  // kanban #4864: everything that allocates memory outside the heap limit
+  'ArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array',
+  'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
+// kanban #4864: the child's resident size in MB, where /proc shows it (Linux); null elsewhere
+const rssMb = (pid) => { try { const m = /VmRSS:\s*(\d+)\s*kB/.exec(readFileSync(`/proc/${pid}/status`, 'utf8')); return m ? Number(m[1]) / 1024 : null; } catch { return null; } };
 const SELF = fileURLToPath(import.meta.url);
 const CHILD_FLAG = '--arena-market-run';
 // how long the child may take to start before its own limit runs (a loaded machine starts node slowly; that is not the code's time)
@@ -31,9 +41,11 @@ export function runMarketCode({ code, reads, market }, { limitMs = MARKET_RUN_MS
       p = spawn(process.execPath, ['--max-old-space-size=128', '--max-semi-space-size=8', SELF, CHILD_FLAG],
         { env: {}, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) { done({ ok: false, why: `the sandbox did not start: ${String(e.message).slice(0, 200)}` }); return; }
-    let over = false; let out = Buffer.alloc(0); let said = ''; let t = null;
-    const end = (r) => { if (over) return; over = true; clearTimeout(t); clearTimeout(s); try { p.kill('SIGKILL'); } catch { /* gone */ } done(r); };
+    let over = false; let out = Buffer.alloc(0); let said = ''; let t = null; let w = null;
+    const end = (r) => { if (over) return; over = true; clearTimeout(t); clearTimeout(s); clearInterval(w); try { p.kill('SIGKILL'); } catch { /* gone */ } done(r); };
     const s = setTimeout(() => end({ ok: false, why: 'The sandbox did not start in time' }), START_MS);
+    // kanban #4864: the RSS watch (stops itself where /proc is not there)
+    w = setInterval(() => { const mb = rssMb(p.pid); if (mb === null) clearInterval(w); else if (mb > MARKET_RSS_MAX_MB) end({ ok: false, why: 'Out of memory' }); }, 25);
     const go = () => { if (t || over) return; clearTimeout(s); t = setTimeout(() => end({ ok: false, why: `Stopped after ${limitMs / 1000} s` }), limitMs); };
     p.stdout.on('data', (c) => {
       if (over) return;
