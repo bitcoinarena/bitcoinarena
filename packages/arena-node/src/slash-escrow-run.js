@@ -27,6 +27,7 @@ import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
+import { isStandardPegInScript } from './pegin-script.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const display = (internalHex) => toHex(fromHex(internalHex).reverse());
@@ -178,7 +179,8 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     const out = [];
     for (const k of await carrierKeys(ctx, path)) {
       if (!bonds.has(k)) continue;
-      const mine = rows.filter((r) => r.node === k).sort((a, b) => (a.federation === ctx.playersFed ? -1 : b.federation === ctx.playersFed ? 1 : a.federation < b.federation ? -1 : 1));
+      const mine = rows.filter((r) => r.node === k && isStandardPegInScript(new Uint8Array(r.script)))   // kanban #4580: a row kept before the check
+       .sort((a, b) => (a.federation === ctx.playersFed ? -1 : b.federation === ctx.playersFed ? 1 : a.federation < b.federation ? -1 : 1));
       for (const r of mine) out.push({ key: k, federation: r.federation, script: new Uint8Array(r.script), bondSats: bonds.get(k) });
     }
     return out;
@@ -199,6 +201,8 @@ export function createSlashEscrow({ asker = null, secret, me, clocks, db, tweakP
     let script, signature, fid, at;
     try { script = fromHex(String(rec.script)); signature = fromHex(String(rec.signature)); fid = String(rec.federation).toLowerCase(); at = outpointOf(rec.escrow); if (fromHex(fid).length !== 32 || at.txid.length !== 32 || !Number.isInteger(at.vout)) throw new Error('bad'); }
     catch { return { ok: false, status: 400, why: 'a CarrierPegIn is { node, tableId, escrow, federation, script, signature }' }; }
+    // kanban #4580: a script bitcoind does not relay would be an output of every seat's spend and stop it for good - refused at the door
+    if (!isStandardPegInScript(script)) return { ok: false, status: 400, why: 'a CarrierPegIn script is a standard output (P2TR, P2WSH, P2WPKH, P2SH, P2PKH)' };
     const name = String(rec.escrow).toLowerCase();
     const known = name === nameOf(ctx.first.txid, ctx.first.vout) || chainOf(tid).some((r) => { const o = decodeSlashEscrowOutputs(new Uint8Array(r.outputs)).outputs; const b = o.findIndex((x) => x.pays === 'escrow'); return b >= 0 && nameOf(r.txid, b + 1) === name; });
     if (!known) return { ok: false, status: 409, why: 'that is no escrow outpoint of this table here' };
