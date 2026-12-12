@@ -37,6 +37,8 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 export const PORTABLE_SECRET_MIN = 6;
 export const SYNC_DOOR_MS = 10000;
 const SEATS_ASKED_MOST = 5;
+const SEATS_AGREEING_LEAST = 2;   // kanban #4861: a server one seat alone names is never taken, whatever answered
+const ROWS_PER_SEAT_MOST = 256;   // kanban #4861: a seat's list is cut here (the census has a few dozen sync servers)
 const randomBytes = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n));
 
 /** Why `pin` is not taken as a PIN or password, or null: at least 6 characters (a PIN of 6 digits, or a longer password), at most 128. */
@@ -85,8 +87,14 @@ const hostOf = (root, localOk = false) => {
  * the seat's word. A server is kept only when more than half of the seats that answered name it with the same endpoint and operatorId, and
  * its bond is the lower median of what those seats say. One seat can no longer add servers of its own (nor inflate a bond, nor move an
  * endpoint) and so draw a threshold of a new wallet's shares onto servers whose OPRF keys it holds.
+ *
+ * NOR ONE ANSWERING SEAT, NOR SEATS OUTSIDE THE CENSUS (kanban #4861, prepub K-04): a majority of one is one - when only the picked seat
+ * answered, it alone chose every server. A server is now kept only when at least two seats name it alike (with none answering besides, no
+ * server: fail closed); `census` (the node keys of the census the page checked against the chain, a Set or array of hex) when given keeps
+ * only its nodes, so seats that agree still cannot add servers of their own; a seat's list is read up to 256 rows.
  */
-export async function syncServersFrom({ seats, fetcher = fetch, localOk = false, ms = SYNC_DOOR_MS } = {}) {
+export async function syncServersFrom({ seats, fetcher = fetch, localOk = false, ms = SYNC_DOOR_MS, census = null } = {}) {
+  const inCensus = census ? new Set([...census].map((k) => String(k).toLowerCase())) : null;
   const asked = (seats || []).slice(0, SEATS_ASKED_MOST);
   const lists = await Promise.all(asked.map((s) => door(fetcher, String(s).replace(/\/+$/, ''), '/sync-servers', { ms })));
   // per node key and (endpoint, operatorId): each seat's newest row for it (a seat counts once)
@@ -95,9 +103,9 @@ export async function syncServersFrom({ seats, fetcher = fetch, localOk = false,
   lists.forEach((l, seat) => {
     if (l.status !== 200 || !l.body || !Array.isArray(l.body.servers)) return;
     answered++;
-    for (const row of l.body.servers.slice(0, 1000)) {
+    for (const row of l.body.servers.slice(0, ROWS_PER_SEAT_MOST)) {
       const s = serverOfRow(row, { localOk });
-      if (!s) continue;
+      if (!s || (inCensus && !inCensus.has(s.node))) continue;   // kanban #4861: only the checked census's nodes
       const claims = byNode.get(s.node) || new Map(); byNode.set(s.node, claims);
       const key = JSON.stringify([s.root, s.operatorId]);
       const bySeat = claims.get(key) || new Map(); claims.set(key, bySeat);
@@ -108,7 +116,7 @@ export async function syncServersFrom({ seats, fetcher = fetch, localOk = false,
   for (const claims of byNode.values()) {
     let top = null;
     for (const bySeat of claims.values()) if (!top || bySeat.size > top.size) top = bySeat;
-    if (!top || top.size * 2 <= answered) continue;   // kanban #4538: a majority of the answering seats, or not taken
+    if (!top || top.size * 2 <= answered || top.size < SEATS_AGREEING_LEAST) continue;   // kanban #4538: a majority of the answering seats; #4861: never one seat alone
     const rows = [...top.values()];
     const bonds = rows.map((r) => r.bondSats).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const newest = rows.reduce((a, r) => (r.atMs > a.atMs ? r : a));

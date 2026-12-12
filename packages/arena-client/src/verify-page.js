@@ -602,6 +602,7 @@ function startLogin() {
   const progress = (pct, text) => { if (pct === null) { $('progress').className = 'hidden'; return; } $('progress').className = 'progress card'; $('progress-fill').style.width = `${Math.max(3, Math.min(100, pct))}%`; say('progress-text', text); };
   let listNetwork = null;
   const verifiedAt = new Map();   // kanban #4532: node hex -> the https address its key was verified at, from the node list
+  let censusKeys = null;   // kanban #4861 (prepub K-04): the node keys of the census this page checked against the chain - only they are sync servers
   const onTestnet = () => listNetwork === TESTNET_DEV.network;
   const choosing = new URLSearchParams(location.search).get('choose') === '1';
   const hostName = (e) => { try { return new URL(e).hostname; } catch { return String(e); } };
@@ -640,6 +641,7 @@ function startLogin() {
     const r = await buildNodeList({ extra, localOk, budgetMs: auto ? 3000 : 0, skipQuick: auto, onStep: (t, p) => progress(auto ? Math.round(p * 0.75) : p, `${t[0].toUpperCase()}${t.slice(1)}…`) });
     console.log(`[arena] node list in ${Date.now() - t0} ms`);
     listNetwork = r.chain.ok && r.chain.network ? r.chain.network : null;   // kanban #4507: a testnet test build only on a checked testnet4 census
+    if (r.chain.ok && r.chain.keys) censusKeys = r.chain.keys;   // kanban #4861
     for (const n of [...r.listed, ...r.apart]) if (n.node && n.endpoint && !verifiedAt.has(n.node)) verifiedAt.set(n.node, n.endpoint);
     const row = (n) => {
       const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
@@ -772,6 +774,7 @@ function startLogin() {
     let census = null; try { census = JSON.parse(store.get(CENSUS_KEY) || 'null'); } catch { census = null; }
     if (census && !(Date.now() - census.atMs < CENSUS_KEPT_MS && census.network === TESTNET_DEV.network)) census = null;
     let keys = census ? new Set(census.keys) : null;
+    if (keys) censusKeys = keys;   // kanban #4861
     if (census) { listNetwork = census.network; T(`census from this browser (height ${census.height})`); }
     let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { kept = []; }
     const extra = new URLSearchParams(location.search).getAll('node');
@@ -827,7 +830,7 @@ function startLogin() {
       chainP = censusFromChain([...facts.values()].map((f) => f.endpoint), { localOk }).then((ch) => {
         T(`census checked against the chain: ${ch.ok ? 'height ' + ch.height : ch.why}`);
         if (!ch.ok || ch.network !== TESTNET_DEV.network) { if (!keys) { auto = false; progress(null); listNodes(); } return; }
-        listNetwork = ch.network; keys = ch.keys; chainDone = true;
+        listNetwork = ch.network; keys = ch.keys; censusKeys = keys; chainDone = true;
         store.set(CENSUS_KEY, JSON.stringify({ height: ch.height, network: ch.network, keys: [...ch.keys], atMs: Date.now() }));
         for (const [k, r] of rows) if (!keys.has(k)) { r.li.remove(); rows.delete(k); }
         for (const f of facts.values()) { render(f); decide(f); }
@@ -903,7 +906,7 @@ function startLogin() {
       await Promise.all(ask.map(async (e) => { const f = await nodeFacts({ endpoint: e }, { localOk, ms: 8000 }); if (f && !verifiedAt.has(f.node)) verifiedAt.set(f.node, f.endpoint); }));
     }
     const others = [picked.endpoint, ...new Set((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))].slice(0, 5);
-    const all = W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk }), verifiedAt, { localOk });
+    const all = W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk, census: censusKeys }), verifiedAt, { localOk });
     // kanban #4532: on testnet only the servers at an address this page verified - the others announce an address a public page cannot
     // reach (a tailnet name) and each held creation and sign-in for the whole 10 s door wait
     if (onTestnet()) { const at = new Set([...verifiedAt.values()].map((e) => { try { return new URL(e).hostname; } catch { return ''; } })); const ok = all.filter((x) => at.has(x.host)); if (ok.length >= 2) return ok; }
