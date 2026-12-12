@@ -18353,6 +18353,20 @@ const DUTY_PROOF_ITEMS = Object.freeze(Object.fromEntries(DUTY_PROOF_APPS.flatMa
   [toHex(itemTag(`${app}-day-emergency`)), Object.freeze({ app, item: `${app}-day-emergency`, emergency: true })]])));
 /** The game names of the three apps' families (duty-guard.js DUTY_APP_NAMES): their further template shapes are `<app>-day-s<i>`. */
 const DUTY_PROOF_APP_NAMES = Object.freeze({ updown: 'btc-updown-15m', rps: 'rock-paper-scissors', nextblock: 'nextblock' });
+/**
+ * AND THEIR DEVELOPER KEYS (kanban #4582): a family is a game name under one developer key, so the legacy `<app>-day-s<i>` names belong to the
+ * app's own key only - Next Block's and Rock Paper Scissors' signed manifests (nextblock-manifest.js, rps-manifest.js) and BTC Up or Down's
+ * (known-games.js attested.devKey). A same-name game under any other key is a family like any other (`t-<name>-<dev 16 hex>`): matched by name
+ * alone, a clone took the genuine family's shape-1 tags, its first-confirmed posting made the real day's rounds prove nothing and answered the
+ * real emergency grid's isPrimaryOf.
+ */
+const DUTY_PROOF_APP_DEVS = Object.freeze({
+  updown: Object.freeze(['65bcaf4120e334b6c17f276376d0b7129866317ab2a9b178ae0188e9c358a11a']),
+  rps: Object.freeze(['db57bd7ad41ef92d72fb53a6d4bf5f4b614150fadeedf5430be1af7814091dab']),
+  nextblock: Object.freeze(['5b8dee95235997d24c9a6e1d9c2c8cdb7e8fecaa79d3a19186df4375e50020e4']) });
+/** The legacy app (`updown` | `rps` | `nextblock`) whose family is `name` under developer key `devHex`, or undefined (kanban #4582). */
+const legacyAppOf = (name, devHex) => Object.keys(DUTY_PROOF_APP_NAMES)
+  .find((a) => DUTY_PROOF_APP_NAMES[a] === name && DUTY_PROOF_APP_DEVS[a].includes(String(devHex).toLowerCase()));
 // EVERY LISTED FAMILY'S DAY ITEMS PROVE FROM PROTOCOL 40 (§25A.4, RULED 2026-11-29 on kanban #3970, comment 12041): "every day item that duty
 // posts for a LISTED family at the day's census ... is a duty-proof item, and its seatings and slots count for presence and for an absence claim
 // exactly as updown-day, rps-day and nextblock-day do today." The item names are the poster's (duty-poster.js templateFamilies): a family - a
@@ -18365,7 +18379,7 @@ const DUTY_PROOF_APP_NAMES = Object.freeze({ updown: 'btc-updown-15m', rps: 'roc
 const familyItemBase = (name, devHex) => `t-${String(name).toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 40)}-${String(devHex).toLowerCase().slice(0, 16)}`;
 /** Each plain day item of a family with `shapes` duty shapes (the poster's names; a legacy app's shape 0 is DUTY_PROOF_ITEMS'). */
 function familyDayItems({ name, devHex, shapes }) {
-  const app = Object.keys(DUTY_PROOF_APP_NAMES).find((a) => DUTY_PROOF_APP_NAMES[a] === name);
+  const app = legacyAppOf(name, devHex);   // the name under the app's own developer key, never the name alone (kanban #4582)
   const base = familyItemBase(name, devHex), out = [];
   for (let i = 0; i < Math.min(Number(shapes) || 0, 64); i++) {
     if (app) { if (i) out.push(`${app}-day-s${i}`, `${base}-day-s${i}`); continue; }

@@ -30,7 +30,7 @@ import { decodeManifest, gameIdOf, roundFitsManifest } from '../../arena-protoco
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 // kanban #3090/#3093
 import { peerEndpointRefusal } from './address-book.js';
-import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase } from '../../arena-protocol/src/duty.js';
+import { daySlotOf, targetDay, dayStartMs, DUTY_FALLBACK_MS, DUTY_BACKUP_AFTER_MS, DUTY_BACKUP_RANK_CAP, DUTY_PROOF_RANKS, familyItemBase, legacyAppOf, DUTY_PROOF_APP_DEVS } from '../../arena-protocol/src/duty.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
@@ -487,9 +487,16 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     try {
       const cat = guard.catalogOf([await seatJson(`${own}/games`)], { decode: decodeManifest, idOf: gameIdOf });
       const out = {};
-      for (const [game, name] of Object.entries(guard.DUTY_APP_NAMES)) { const g = [...cat.values()].find((x) => x.name === name); if (g) out[game] = g.dev; }
-      // a legacy app this node posts (ARENA_DUTY_APPS) keeps its template's shape 0 as its own day; one it does not post is a family like any other
-      const legacy = Object.fromEntries(Object.entries(out).filter(([a]) => apps.includes(a)).map(([a, d]) => [a, { name: guard.DUTY_APP_NAMES[a], dev: d }]));
+      // the app under its own developer key first (kanban #4582: a same-name clone listed first is not the app; duty.js DUTY_PROOF_APP_DEVS)
+      for (const [game, name] of Object.entries(guard.DUTY_APP_NAMES)) {
+        const same = [...cat.values()].filter((x) => x.name === name);
+        const g = same.find((x) => (DUTY_PROOF_APP_DEVS[game] || []).includes(String(x.dev).toLowerCase())) || same[0];
+        if (g) out[game] = g.dev;
+      }
+      // a legacy app this node posts (ARENA_DUTY_APPS) keeps its template's shape 0 as its own day; one it does not post is a family like any other,
+      // and so is the name under any key but the app's own (kanban #4582: the absence proofs read `<app>-day-s<i>` for that key only)
+      const legacy = Object.fromEntries(Object.entries(out).filter(([a, d]) => apps.includes(a) && legacyAppOf(guard.DUTY_APP_NAMES[a], d) === a)
+        .map(([a, d]) => [a, { name: guard.DUTY_APP_NAMES[a], dev: d }]));
       fams = templatesOn ? templateFamilies(cat, legacy) : new Map();
       // a DAY shape's day (kanban #3990): the UTC day, or a regtest devnet's ARENA_DUTY_DAY_MS (dayClockOf refuses it anywhere else)
       for (const f of fams.values()) if (f.kind === DUTY_KIND.DAY) f.dayMs = Number(env.ARENA_DUTY_DAY_MS || guard.DUTY_DAY_MS);

@@ -11,9 +11,9 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const NET = b32(0x4e);
 
 test('a family\'s day items from its manifest; a marker is read against the round\'s own family only', async () => {
-  const { familyDutyItemsOf, familyDayItems, familyItemBase, dutyMarkerOf, dutyMarkerOutput, itemTag, DUTY_PROOF_ITEMS } = await import('../src/duty.js');
+  const { familyDutyItemsOf, familyDayItems, familyItemBase, dutyMarkerOf, dutyMarkerOutput, itemTag, DUTY_PROOF_ITEMS, DUTY_PROOF_APP_DEVS } = await import('../src/duty.js');
   const { templateFamilies } = await import('../../arena-node/src/duty-poster.js');
-  const { toHex } = await import('../src/hash.js');
+  const { toHex, fromHex } = await import('../src/hash.js');
   const { serializeSpend } = await import('../src/bond-spend.js');
   const dev = b32(0xd1), devHex = toHex(dev);
   const m = { gameName: 'Orbit Run', gameDevPubkey: dev, duty: [{}, {}] };
@@ -26,9 +26,14 @@ test('a family\'s day items from its manifest; a marker is read against the roun
   assert.deepEqual([...items.values()].map((x) => x.item).sort(), [`${base}-day`, `${base}-day-emergency`, `${base}-day-s1`, `${base}-day-s1-emergency`].sort());
   for (const x of items.values()) assert.equal(x.primaryTag, toHex(itemTag(x.item.replace(/-emergency$/, ''))));
   assert.equal(familyDutyItemsOf({ ...m, duty: [] }).size, 0, 'no template, no items');
-  // a legacy app's family: shape 0 is the app's own item (DUTY_PROOF_ITEMS), its further shapes both names the poster may write
-  const nb = [...familyDutyItemsOf({ gameName: 'nextblock', gameDevPubkey: dev, duty: [{}, {}] }).values()].map((x) => x.item).sort();
-  assert.deepEqual(nb, ['nextblock-day-s1', 'nextblock-day-s1-emergency', `${familyItemBase('nextblock', devHex)}-day-s1`, `${familyItemBase('nextblock', devHex)}-day-s1-emergency`].sort());
+  // a legacy app's family (its name under its own developer key, kanban #4582): shape 0 is the app's own item (DUTY_PROOF_ITEMS), its further
+  // shapes both names the poster may write
+  const nbHex = DUTY_PROOF_APP_DEVS.nextblock[0], nbDev = fromHex(nbHex);
+  const nb = [...familyDutyItemsOf({ gameName: 'nextblock', gameDevPubkey: nbDev, duty: [{}, {}] }).values()].map((x) => x.item).sort();
+  assert.deepEqual(nb, ['nextblock-day-s1', 'nextblock-day-s1-emergency', `${familyItemBase('nextblock', nbHex)}-day-s1`, `${familyItemBase('nextblock', nbHex)}-day-s1-emergency`].sort());
+  // the same name under any other key is a family like any other (kanban #4582)
+  const nbClone = [...familyDutyItemsOf({ gameName: 'nextblock', gameDevPubkey: dev, duty: [{}, {}] }).values()].map((x) => x.item);
+  assert.equal(nbClone.some((i) => i.startsWith('nextblock-')), false);
   assert.equal(Object.keys(DUTY_PROOF_ITEMS).length, 6, 'the three apps\' items are unchanged');
   // the marker: not a duty item without the family; the family's with it; another family's items do not read it
   const d = 20780;
