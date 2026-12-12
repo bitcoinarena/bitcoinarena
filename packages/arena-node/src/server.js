@@ -12376,7 +12376,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const answers = new Map(fed.members.map((k) => [toHex(k), null]));
         for (const a of reads) if (a && typeof a.node === 'string' && answers.has(a.node.toLowerCase())) answers.set(a.node.toLowerCase(), a);
         if (!stageBook) stageBook = createStageBook(round.db);
-        const d = stageDecision({ version, self: round.pubkey, members: fed.members, answers, nonce, verify: schnorrVerify, seen: stageBook.read(fed.members.map(toHex)) });
+        const d = stageDecision({ version, self: round.pubkey, members: fed.members, answers, nonce, verify: schnorrVerify, seen: stageBook.read(fed.members.map(toHex), version) });   // with the turn rows of this release (kanban #4585)
         stageBook.write(d.rows, version);
         const { fellows, rows, ...said } = d;
         const body = { federation: own.federation, members: fed.members.length, answered: reads.filter(Boolean).length, fellows: Object.fromEntries(fellows), ...said };
