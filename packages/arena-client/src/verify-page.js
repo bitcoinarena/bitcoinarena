@@ -32,6 +32,7 @@ import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } fr
 // kanban #4405 (ruling 12713 Q4 (a)): the census checked in the page, by the page's own round check (headers of two chain sources agreeing)
 import { clientCommittee, checkedCensusFor } from './committee.js';
 import { pageCurve } from './page-curve.js';
+import { provenKeyAt } from './seat-identity.js';   // kanban #4618
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 
@@ -324,9 +325,15 @@ export function shuffled(list, random = (n) => crypto.getRandomValues(new Uint32
 /** One node, as the list shows it: { endpoint, node (verified at its address), operatorId, release (its word), config, games }. */
 async function nodeFacts(h, { localOk, ms = 3000 }) {
   let base; try { base = nodeBase(h.endpoint, { localOk }); } catch { return null; }
-  const id = await get(`${base}/identity`, { ms });
-  if (!id || id.length !== 32) return null;
-  const node = hex(id);
+  // A KEY IS AN ADDRESS'S ONLY WHERE THE ADDRESS PROVES IT (kanban #4618, audit wf20 d0-outsider-client #1): a bare GET /identity is an
+  // unsigned 32-byte echo - a stranger named in a ?node= link answered an honest census node's public key, was listed as "key, verified at"
+  // its own address, kept in arena.verify.nodes / arena.verify.chosen, and atVerifiedAddress moved that node's sync server (name probes, PIN
+  // evaluations, share writes, opens) to it. Now the address must sign a fresh page-chosen nonce bound to the host asked (GET
+  // /identity?nonce=, seat-identity.js provenKeyAt `bound`, kanban #2982/#3800): a box without the key cannot sign, and one that relays the
+  // node's own /identity gets the node's host signed, not its own. No proof: not a node at that address (fail closed).
+  const node = await provenKeyAt(base, { verify: pageCurve.verify, bound: true, ms,
+    fetcher: (u, o = {}) => fetch(u, { ...o, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer' }) });
+  if (!node) return null;
   if (h.node && h.node !== node) return null;   // it does not answer under the key the census names for that address
   const [running, config] = await Promise.all([getJson(`${base}/release/running`, { ms }), getJson(`${base}/app-config.json`, { ms })]);
   return { endpoint: base, node, operatorId: (config && typeof config.operator_id === 'string' && config.operator_id) || h.operator || null,
