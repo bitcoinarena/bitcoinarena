@@ -233,8 +233,15 @@ export function createCustodyAgent({ state, release, chainKit = { coinsOf, broad
       if (nowMs() - last >= 3600000 || (claimedUrl && claimedUrl !== s.gateway.publicUrl)) {
         const ch = await channels(s.lightning);
         // inbound from OUTSIDE the federation is what takes deposits from the wider network; the ring's channels do not count for it
-        const inside = new Set(((await membersOf(s)) || []).map((m) => m.lightningPubkey));
-        const outsideIn = ch.ok ? ch.open.filter((x) => x.public && x.active && !inside.has(x.peer)).reduce((a, x) => a + (x.remoteSats || 0), 0) : 0;
+        // A MEMBER'S LIGHTNING KEY IS ITS OWN WORD (kanban #4647): one seated guardian whose claim named the hub's key (or an outside peer
+        // read off the public graph) made every honest gateway count its outside channel as inside, claim 0 outside inbound and lose its
+        // seat. A configured hub, the outside peer this node opened to and its own key are never inside, whatever a claim names; a channel
+        // this node opened itself is inside only when it is the ring channel it opened to its next neighbour.
+        const notInside = new Set([...hubs.map((u) => String(u).split('@')[0]), c.outside && c.outside.pubkey, s.lightning.pubkey].filter(Boolean));
+        const inside = new Set(((await membersOf(s)) || []).map((m) => m.lightningPubkey).filter((k) => k && !notInside.has(k)));
+        const ringPeer = c.ring && c.ring.lightningPubkey;
+        const isInside = (x) => inside.has(x.peer) && (!x.initiator || x.peer === ringPeer);
+        const outsideIn = ch.ok ? ch.open.filter((x) => x.public && x.active && !isInside(x)).reduce((a, x) => a + (x.remoteSats || 0), 0) : 0;
         const { schnorr } = await import('@noble/curves/secp256k1.js');
         const nodeSecret = nodeSecretOf();
         const claim = signGatewayClaim({ node: Buffer.from(schnorr.getPublicKey(nodeSecret)).toString('hex'), federationId: g.federationId, gatewayUrl: s.gateway.publicUrl,
