@@ -32463,14 +32463,18 @@ async function returnStake({ round, roundId, invite, seed, curve, LockClient, st
   // reload mid-redeem). Final, and said so; measured before: "not back yet - ... No contract
   // found for given ContractId", asked again every 5 s.
   const spent = !ok && rs.length > 0 && rs.every((r) => r.accepted !== true && (r.stored_before === null || r.stored_before === undefined));
-  const res = { ok, final: ok || spent, spent, amountMsat: BigInt(rs.reduce((t, r) => t + Number(r.amount_msat || 0), 0)),
+  // A HELD LOCK LEFT WITHOUT A FORFEIT KEEPS THE RECORD OPEN (kanban #4651): redeemStake redeemed the outpoints whose forfeit stands and named the
+  // others (`waiting`, #4322); they are still stored under this seed's refund key, so no final note is written - the next look reads them waiting,
+  // and owed by refund past their expiry
+  const held = Array.isArray(got.waiting) ? got.waiting : [];
+  const res = { ok, final: (ok || spent) && !held.length, spent, ...(held.length ? { waiting: held } : {}), amountMsat: BigInt(rs.reduce((t, r) => t + Number(r.amount_msat || 0), 0)),
     // what each accepted redeem brought, by its own balance reads (kanban #2350)
     broughtMsat: rs.filter((r) => r.accepted === true).reduce((t, r) => t + broughtOf(r.amount_msat, r.balance_before, r.balance_after), 0n),
     balance_before: rs.length ? rs[0].balance_before : undefined, balance_after: rs.length ? rs[rs.length - 1].balance_after : undefined,
     txid: rs.length ? rs[0].txid : undefined, txids: rs.filter((r) => r.accepted === true).map((r) => r.txid).filter(Boolean), forfeitFrom: rs.length ? rs[0].forfeitFrom : undefined,
     why: ok ? undefined : spent ? 'the stake lock is already spent - back to this seed\'s key, the only key that can after the seats\' forfeit'
       : (rs.find((r) => r.error) || {}).error || 'the federation did not accept the redeem' };
-  if (ok && storage) {
+  if (ok && !held.length && storage) {
     try { storage.setItem(noted, JSON.stringify({ ...res, amountMsat: String(res.amountMsat), broughtMsat: String(res.broughtMsat) })); } catch { /* unkept: a reload asks again */ }
   }
   return { ...res, client: got.client };
@@ -32713,6 +32717,8 @@ function collectState(look, co = null) {
   const payoutDone = PAYOUT_TERMINAL.has(look.payout.state) || (look.payout.state === 'owed' && ok(got.payout));
   const stakeDone = STAKE_TERMINAL.has(look.stake.state)
     || (look.stake.state === 'owed' && (look.stake.how === 'refund' ? ok(got.refund) : ok(got.stake)));
+  // A HELD LOCK THE REDEEM LEFT WITHOUT A FORFEIT (kanban #4651): the stake came back by forfeit, a lock under this seed's refund key is still stored
+  if (got.stake && Array.isArray(got.stake.waiting) && got.stake.waiting.length) return { state: 'open', why: 'a lock under this seed\'s refund key has no forfeit yet and is still in the federation' };
   // A KEPT FEE LOCK STILL STORED AFTER THE COLLECT (kanban #2149, #2215): the look before the collect said the stake alone was owed, and the
   // collect brought it back while the order's fee lock stayed in the federation - never done on that look; the next look owes the fee
   if (got.feeHeld) return { state: 'open', why: 'this tab\'s fee lock is still in the federation' };
@@ -33519,16 +33525,27 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
         for (const l of real) { const k = `${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`; if (!byOutpoint.has(k)) byOutpoint.set(k, []); byOutpoint.get(k).push(l); }
         const msat = [...byOutpoint.values()].reduce((t, v) => t + BigInt(v[0].fields.amountMsat), 0n);
         // A FORFEIT FOR EVERY LOCK HELD, never the first one named alone (kanban #1238)
-        let f = { ok: true };
-        for (const v of byOutpoint.values()) {
+        // EACH OUTPOINT ON ITS OWN FORFEIT, AS redeemStake REDEEMS IT (kanban #4651, audit wf20 d1-page-settle-1, gap in #4322): every field of a
+        // winner's stake lock but its outpoint is public, so a stranger's 1-sat lock under them at a new outpoint, listed by ONE seat, never got a
+        // forfeit - and this loop stopped at it: the whole stake read 'waiting' (its 1 sat counted in), stakeMsat 0, and the collect never reached
+        // redeemStake, which since #4322 redeems each outpoint with a standing forfeit. Now every outpoint is asked (at once, each bounded by
+        // SEAT_READ_MS, as #4369 asks them); the outpoints with a verified forfeit are owed by forfeit, their amounts only, and the others are named
+        // apart (`waiting`) and come back by the refund key at their expiry on a later look. None with a forfeit reads as before.
+        const outs = await Promise.all([...byOutpoint.values()].map(async (v) => {
+          let g = { ok: false, why: 'no seat gave a forfeit of this lock' };
           for (const l of v) {
-            f = await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
+            g = await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
               check: forfeitCheck({ curve, fields: l.fields, storedId: await storedIdAt(client, l), contractIdOf }) });
-            if (f.ok) break;
+            if (g.ok) break;
           }
-          if (!f.ok) break;
-        }
-        if (f.ok) stake = { state: 'owed', msat, how: 'forfeit' };
+          return { lock: v[0], f: g };
+        }));
+        const given = outs.filter((o) => o.f.ok), missing = outs.filter((o) => !o.f.ok);
+        const f = missing.length ? missing[0].f : { ok: true };
+        if (given.length && missing.length)
+          stake = { state: 'owed', how: 'forfeit', msat: given.reduce((t, o) => t + BigInt(o.lock.fields.amountMsat), 0n),
+            waiting: missing.map((o) => ({ outpoint: lockAt(o.lock), msat: String(o.lock.fields.amountMsat), why: o.f.why })) };
+        else if (f.ok) stake = { state: 'owed', msat, how: 'forfeit' };
         // NOBODY WON (2026-10-03) - SAID, NEVER FINAL (kanban #1163: "lost" was decided by a regex over the seats' error text and closed the
         // record with the stake still in its lock): a stake the settlement claimed reads gone above; one still held comes back at its expiry
         else {
