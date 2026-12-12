@@ -25,7 +25,8 @@ import { GENESIS } from '../../arena-protocol/src/transcript.js';
 import { entryId, encodeEntryContract, decodeEntryContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { createRequire } from 'node:module';
 const require3991 = createRequire(import.meta.url);
-import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { entryProofDigest, dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { ticksGone } from '../../arena-protocol/src/day-round.js';
 import { COPIED_RUN_RULE_HASH_40 } from '../../arena-protocol/src/copied-run.js';
@@ -121,6 +122,9 @@ test('#3991 the level: the one most seats name, once enough name it; the board a
   assert.equal(r.rows.length, 10); assert.equal(r.own.rank, 13); assert.equal(r.own.me, true);
 });
 
+// kanban #4601: a day round's entry proof - the session key's signature, then the round key's
+const dayProof = (e, session, sk) => { const id = entryId(e), o = new Uint8Array(128);
+  o.set(ed25519.sign(entryProofDigest(id), session), 0); o.set(schnorr.sign(dayEntryPlayerDigest(id), sk), 64); return o; };
 // ------------------------------------------------------------ the wire, taken by a day round's seat
 test('#3991 the hosted client\'s batches and marks are the devnet player\'s bytes; a day round\'s seat takes them and replays the run to the core\'s result', async () => {
   const clock = { now: Number(DAY0 + 700000n) };
@@ -129,10 +133,11 @@ test('#3991 the hosted client\'s batches and marks are the devnet player\'s byte
   r.dayGate = () => ({ ok: true });
   const session = ed25519.utils.randomSecretKey(), pub = ed25519.getPublicKey(session);
   const join = ticksGone(DAY0, BigInt(clock.now)) + 60;
-  const e = { roundId: rid, playerPubkey: b32(0x51), sessionPubkey: pub, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: join,
+  const roundSk = schnorr.utils.randomSecretKey();   // kanban #4601: the round key signs the entry proof's tail
+  const e = { roundId: rid, playerPubkey: schnorr.getPublicKey(roundSk), sessionPubkey: pub, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: join,
     worldSecret: b32(0), vssSharesRef: b32(0), stakePoint: new Uint8Array(33), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0), outIdx: 0n },
     feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH_40, attempt: 0 };
-  r.enter(e, { proof: ed25519.sign(entryProofDigest(entryId(e)), session) });
+  r.enter(e, { proof: dayProof(e, session, roundSk) });
   const eid = entryId(e);
   // THE ENTRY AS THE CLIENT READS IT (measured on dn3991): the games' frozen client library refuses a day round's entry (its attempt marker), so
   // the game script carries the tree's decoder - which reads it back to the same id

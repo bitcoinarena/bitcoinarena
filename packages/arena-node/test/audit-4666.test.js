@@ -16,7 +16,8 @@ import { serve } from '../src/server.js';
 import { entryId } from '../../arena-protocol/src/contracts.js';
 import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
-import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { entryProofDigest, dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
 import { ticksGone } from '../../arena-protocol/src/day-round.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { COPIED_RUN_RULE_HASH_40 as COPIED_RUN_RULE_HASH } from '../../arena-protocol/src/copied-run.js';
@@ -66,6 +67,9 @@ const day = JSON.parse(readFileSync(new URL('../../orange-pill-run/test/fixtures
 const RUNS = Number(process.env.C0_RUNS || 60);   // free entries of the day round, one fresh player key each
 const TICKS = 10000;                              // each run so far
 
+// kanban #4601: a day round's entry proof - the session key's signature, then the round key's
+const dayProof = (e, session, sk) => { const id = entryId(e), o = new Uint8Array(128);
+  o.set(ed25519.sign(entryProofDigest(id), session), 0); o.set(schnorr.sign(dayEntryPlayerDigest(id), sk), 64); return o; };
 test('kanban #4666: a stranger\'s GET /day-board does not read every run nor replay moved runs on the seat\'s thread', { timeout: 280000 }, async () => {
   const clock = { now: Number(DAY0 + 700000n) };
   const reg = oprRegistration(OPR_TEST_MANIFEST);
@@ -83,11 +87,11 @@ test('kanban #4666: a stranger\'s GET /day-board does not read every run nor rep
     const runs = [];
     for (let n = 0; n < RUNS; n++) {
       const session = ed25519.utils.randomSecretKey();
-      const pk = new Uint8Array(32); new DataView(pk.buffer).setUint32(0, n + 1); pk[31] = 0x51;
+      const sk = schnorr.utils.randomSecretKey(), pk = schnorr.getPublicKey(sk);   // kanban #4601: a round key that signs its entry
       const e = { roundId: rid, playerPubkey: pk, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
         joinTick: j, attempt: 0, worldSecret: b32(0), vssSharesRef: b32(0), stakePoint: new Uint8Array(33), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0), outIdx: 0n },
         feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH };
-      r.enter(e, { proof: ed25519.sign(entryProofDigest(entryId(e)), session) });
+      r.enter(e, { proof: dayProof(e, session, sk) });
       const run = { eid: entryId(e), session, prev: GENESIS, next: j };
       run.post = (k) => {
         const b = { roundId: rid, entryId: run.eid, previousHash: run.prev, firstTick: run.next, ticks: Array.from({ length: k }, (_, i) => [((run.next + i + n) % 40) < 3 ? 1 : 0, 0, 0, 0, 0]), liquidations: [], loads: [] };

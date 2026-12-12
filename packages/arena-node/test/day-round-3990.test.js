@@ -15,7 +15,8 @@ import { sandboxFor } from '../src/core-sandbox.js';
 import { entryId, roundId } from '../../arena-protocol/src/contracts.js';
 import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
-import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { entryProofDigest, dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { ticksGone } from '../../arena-protocol/src/day-round.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -40,8 +41,12 @@ function seat(nowAt) {
 }
 function player(n) {
   const session = ed25519.utils.randomSecretKey();
-  return { key: b32(0x50 + n), session, pub: ed25519.getPublicKey(session) };
+  const sk = schnorr.utils.randomSecretKey();   // kanban #4601: the round key, whose consent a day round's entry proof carries
+  return { key: schnorr.getPublicKey(sk), sk, session, pub: ed25519.getPublicKey(session) };
 }
+// kanban #4601: a day round's entry proof - the session key's signature, then the round key's
+const dayProof = (e, session, sk) => { const id = entryId(e), o = new Uint8Array(128);
+  o.set(ed25519.sign(entryProofDigest(id), session), 0); o.set(schnorr.sign(dayEntryPlayerDigest(id), sk), 64); return o; };
 // each entry under a session key of its own (one entry per session key); the player is his identity key
 function enter(s, who, over) {
   const session = ed25519.utils.randomSecretKey();
@@ -49,7 +54,7 @@ function enter(s, who, over) {
   const e = { roundId: s.rid, playerPubkey: who.key, sessionPubkey: who.pub, stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
     joinTick: 0, worldSecret: b32(0), vssSharesRef: b32(0), stakePoint: new Uint8Array(33), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0), outIdx: 0n },
     feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH, ...over };
-  s.r.enter(e, { proof: ed25519.sign(entryProofDigest(entryId(e)), who.session) });
+  s.r.enter(e, { proof: dayProof(e, who.session, who.sk) });
   return e;
 }
 const why = (f) => { try { f(); return 'taken'; } catch (e) { return e.message; } };
@@ -88,7 +93,7 @@ test('#3990 the day round\'s door: entry_open and the level, one attempt each, o
   const relayed = (over) => { a.session = ed25519.utils.randomSecretKey(); a.pub = ed25519.getPublicKey(a.session); const e = { roundId: s.rid, playerPubkey: a.key, sessionPubkey: a.pub, stakeCommitment: b32(8), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
     joinTick: 0, worldSecret: b32(0), vssSharesRef: b32(0), stakePoint: new Uint8Array(33), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0), outIdx: 0n },
     feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH, ...over };
-    return why(() => s.r.enter(e, { accepted: true, proof: ed25519.sign(entryProofDigest(entryId(e)), a.session) })); };
+    return why(() => s.r.enter(e, { accepted: true, proof: dayProof(e, a.session, a.sk) })); };
   assert.match(relayed({ attempt: 2, joinTick: second + 30000 }), /already holds attempt 2/);
   assert.equal(relayed({ attempt: 3, joinTick: second + 30000 }), 'taken');
 });

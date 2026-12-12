@@ -44,7 +44,7 @@ import {
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
-import { requiresEntryProof, entryProofHolds } from '../../arena-protocol/src/entry-proof.js';
+import { requiresEntryProof, entryProofHolds, dayEntryPlayerHolds } from '../../arena-protocol/src/entry-proof.js';
 import { matchProofId } from '../../arena-protocol/src/match.js';   // kanban #4281: an entry's identity consent
 import { namesNoDraw, mediansPrices, FRONTEND_FEE_VERSION, ITEMS_VERSION, objectionWindowFits, STAKE_NOT_SEEN, timesByRoundClock, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -871,6 +871,12 @@ export class Round {
     { const day = this.dayOf(asks);
       if (day && !this.db.prepare('SELECT 1 FROM entries WHERE entry_id = ?').get(Buffer.from(entryId(contract)))) {
         if (contract.stakeMsat !== 0n) throw new Error('a day round is free: its entries stake nothing');
+        // kanban #4601: AND ONLY WITH ITS ROUND KEY'S CONSENT - the attempts and one-run-at-a-time below count by player_pubkey, which the day board shows
+        // to everyone; a stranger's free entry under a victim's round key (his own session key, the last entry tick) took the victim's day. On every
+        // path, relayed copies too, so no seat counts an entry the round key did not sign for (entry-proof.js dayEntryPlayerHolds)
+        if (requiresEntryProof(asks) && !dayEntryPlayerHolds({ entryId: entryId(contract), playerPubkey: contract.playerPubkey, proof: proven, verify: verifyNode }))
+          throw Object.assign(new Error('a day round takes an entry only with its round key\'s consent: the entry proof is 128 bytes, the session key\'s signature '
+            + 'then the round key\'s BIP340 signature over the entry id (ARENA/v1/DayEntryPlayer, kanban #4601)'), { code: ENTRY_PROOF });
         // kanban #4584: the player's own entries only (entriesOfKey, #4310), not every entry of the round decoded and filtered - a stranger's
         // free day-round entries (fresh keys all day) made each later door call, relayed copies included, grow with the day's entries.
         const held = this.entriesOfKey(contract.roundId, contract.playerPubkey)

@@ -46,7 +46,7 @@ import { INPUTS_READ_HEADER, inputsReadHeader } from '../../arena-protocol/src/i
 import { batchId, batchTicks, signBatch, encodeInputBatch, joinSignedBatch, splitSignedBatch, SIGNED_BATCH_SIGNATURE_BYTES } from '../../arena-protocol/src/batch.js';
 import { centsToTapeUnits } from '../../arena-protocol/src/price-sample.js';
 import { fromHex, toHex, sha256 } from '../../arena-protocol/src/hash.js';
-import { entryProofDigest, ENTRY_PROOF_HEADER } from '../../arena-protocol/src/entry-proof.js';
+import { entryProofDigest, dayEntryPlayerDigest, ENTRY_PROOF_HEADER } from '../../arena-protocol/src/entry-proof.js';
 import {
   decodeCheckpointReceipt, receiptId, splitSignedReceipt, SIGNED_RECEIPT_BYTES,
 } from '../../arena-protocol/src/receipt.js';
@@ -340,9 +340,17 @@ const LOCK_ACCEPT_HEAD_MS = 3000;   // the lock client's acceptance first; the s
 // feed's 'no such entry' path offers it again. The market's submitPick bounds the same door (ENTRY_WAIT_MS).
 export const ENTRY_ANSWER_MS = 15000;
 /** kanban #3824: the header carrying an entry's proof, made by `sign` (the session key's async signer); null when there is no signer or it fails. */
-export async function entryProofHeadersFor(entryIdBytes, sign) {
+// kanban #4601: `signPlayer` (the round key's BIP340 signer, a day round's entry only) appends the round key's consent - a day round takes no entry
+// without it (entry-proof.js dayEntryPlayerDigest); null from it, or a throw, sends the session key's proof alone and the seats say why.
+export async function entryProofHeadersFor(entryIdBytes, sign, signPlayer = null) {
   if (typeof sign !== 'function') return null;
-  try { const sig = await sign(entryProofDigest(entryIdBytes)); return sig && sig.length === 64 ? { [ENTRY_PROOF_HEADER]: toHex(sig) } : null; } catch { return null; }
+  try {
+    const sig = await sign(entryProofDigest(entryIdBytes));
+    if (!(sig && sig.length === 64)) return null;
+    let tail = null;
+    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes)); tail = t && t.length === 64 ? t : null; } catch { tail = null; } }
+    return { [ENTRY_PROOF_HEADER]: toHex(sig) + (tail ? toHex(tail) : '') };
+  } catch { return null; }
 }
 async function entryAnswered(fetcher, url, body, ms = ENTRY_ANSWER_MS, headers = null) {
   let timer;
@@ -442,7 +450,7 @@ export class Client {
    * the node's own fixtures talk to a process on localhost that has no bond
    * and never will - and a test that wants the real door calls this one.
    */
-  static async at(discovery, { core, sign, verify, verifySession, contract, roundIdGiven, stakeLock, localOk }) {
+  static async at(discovery, { core, sign, signPlayer, verify, verifySession, contract, roundIdGiven, stakeLock, localOk }) {
     if (!contract || !contract.nodes)
       throw new Error('no round contract, so there is no committee to check against');
 
@@ -514,6 +522,7 @@ export class Client {
     const client = new Client({
       base: seen.endpoint.replace(/^ws/, 'http'), core, sign, verify, ...(verifySession ? { verifySession } : {}),
     });
+    if (typeof signPlayer === 'function') client.signPlayer = signPlayer;   // kanban #4601: a day round's entry carries its round key's consent
     // THE CHAIN THIS CALL PROVED, carried on the client so the page can open its NEXT round from it rather than
     // proving the same headers again at a boundary where a starved tab misses the ten seconds (2026-09-18).
     client.provedChain = seen.chain || null;
@@ -758,7 +767,7 @@ export class Client {
     let r;
     // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
     // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
-    this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign);
+    this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
     try { r = await postEntry(`${this.base}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders }); } catch (e) {
       // a seat's own refusal stands; silence is asked about (kanban #3673)
       if (/^the node refused the entry/.test(String(e && e.message))) throw e;

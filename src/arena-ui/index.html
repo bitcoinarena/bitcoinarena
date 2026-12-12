@@ -6739,7 +6739,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // A DAY ROUND (kanban #3991, #3990: Orange Pill Run's day): each entry one attempt, its index the lowest this player has not played, its run from its
       // own join tick - the hand-over's lead from now, after the player's last run. Read from the round's seats (GET /day-board); the seats check it again.
       // The session key is the wallet's for that entry index (ruling 12096 (2): "the attempt index of a day round").
-      let entryIndex = 0;
+      let entryIndex = 0, signPlayer = null;
       const dayGame = (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === ARENACLIENT.toHex(round.gameId));
       if (dayGame && ARENACLIENT.dayGameOf(dayGame.manifest)) {
         let board = null;
@@ -6748,6 +6748,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!plan.ok) throw new Error(plan.why);
         entry0 = Object.assign({}, entry0, { attempt: plan.attempt, joinTick: plan.joinTick });
         entryIndex = plan.attempt;
+        // AND THE ROUND KEY'S CONSENT (kanban #4601): a day round takes an entry only with its round key's signature beside the session key's - a
+        // stranger can no longer spend this player's attempts under his public round key. The round key is this tab's for the round (playerFor).
+        try {
+          const seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: () => null });
+          const withId = Object.assign({}, round, { id: ARENACLIENT.fromHex(roundIdHex) });
+          const want = ARENACLIENT.toHex(entry0.playerPubkey);
+          for (let order = 0; order < 16 && !signPlayer; order++) {
+            const p = ARENACLIENT.playerFor(withId, { seed, curve: window.ARENA_CURVE, order });
+            if (ARENACLIENT.toHex(p.pubkey) === want) signPlayer = async (m) => window.ARENA_CURVE.signSchnorr(m, p.secret);
+          }
+        } catch (e) { console.log('[arena] the round key\'s consent for this day entry: ' + (e && e.message ? e.message : e)); }
       }
       // A SHARED WORLD'S FREE SLOT (kanban #3980): in a round of one world (Next Block's), the session key places the player in that world, so
       // it is made as the in-page bridge made it - again until its slot is one no entry of the round holds (keyOnFreeSlot); any other round: one key
@@ -6761,7 +6772,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const entry = Object.assign({}, entry0, { roundId: ARENACLIENT.fromHex(roundIdHex), sessionPubkey });
       const sign = async (m) => new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, m));
       const client = await ARENACLIENT.Client.at({ headers: c.headers, bonds: c.bonds, committee: round.nodes, nodes,
-        signedAdvert: d && d.signedAdvert ? ARENACLIENT.fromHex(d.signedAdvert) : undefined }, { core: { hash: () => new Uint8Array(32) }, sign, contract: round,
+        signedAdvert: d && d.signedAdvert ? ARENACLIENT.fromHex(d.signedAdvert) : undefined }, { core: { hash: () => new Uint8Array(32) }, sign, ...(signPlayer ? { signPlayer } : {}), contract: round,
         roundIdGiven: ARENACLIENT.fromHex(roundIdHex), localOk: !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname)) });
       await client.openRound(round);
       await client.join(entry);

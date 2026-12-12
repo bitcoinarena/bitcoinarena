@@ -5640,7 +5640,7 @@ const commitHex = (c) => toHex(c);
 
 const ENTRY_PROOF_VERSION = 40;   // kanban #3921: 37 is the 1.9 line's (late settlement, no publisher) and 1.9 has no entry proof - 2.0-only, so 40
 const ENTRY_PROOF_TAG = 'ARENA/v1/EntryProof';
-/** The header POST /entry, the relay and GET /entry carry the proof in: 64 bytes as hex. */
+/** The header POST /entry, the relay and GET /entry carry the proof in: 64 bytes as hex (a day round's: 128, kanban #4601). */
 const ENTRY_PROOF_HEADER = 'x-arena-entry-proof';
 
 /** Does this round require the proof? By the round's own version, never the seat's. */
@@ -5655,18 +5655,38 @@ const entryProofDigest = (entryId) => {
 /** Is `proof` (64 bytes) the session key's signature over this entry id? `verify(sig, msg, pubkey)` is the session scheme's (Ed25519; the curve is
  *  injected, as everywhere in this package). Never throws. */
 function entryProofHolds({ entryId, sessionPubkey, proof, verify }) {
-  if (!(proof instanceof Uint8Array) || proof.length !== 64) return false;
+  if (!(proof instanceof Uint8Array) || (proof.length !== 64 && proof.length !== DAY_ENTRY_PROOF_BYTES)) return false;   // kanban #4601: or the day round's 128
   if (!(sessionPubkey instanceof Uint8Array) || sessionPubkey.length !== 32) return false;
-  try { return !!verify(proof, entryProofDigest(entryId), sessionPubkey); } catch { return false; }
+  try { return !!verify(proof.subarray(0, 64), entryProofDigest(entryId), sessionPubkey); } catch { return false; }
 }
 
-/** A header value (hex) as 64 bytes, or null. */
+/** A header value (hex) as 64 bytes (or 128: a day round's entry proof with its round key's consent, kanban #4601), or null. */
 function entryProofFromHeader(value) {
   const s = String(Array.isArray(value) ? value[0] : (value || '')).trim().toLowerCase();
-  if (!/^[0-9a-f]{128}$/.test(s)) return null;
-  const out = new Uint8Array(64);
-  for (let i = 0; i < 64; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
+  if (!/^(?:[0-9a-f]{128}|[0-9a-f]{256})$/.test(s)) return null;
+  const out = new Uint8Array(s.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
   return out;
+}
+
+// A DAY ROUND'S ENTRY IS ITS PLAYER'S OWN (kanban #4601, audit wf20 c0-outsider-entry-1): a day round (#3990) counts a player's attempts and his
+// one-run-at-a-time rule by the entry's round key (player_pubkey), which the day board shows to everyone - so a stranger with no bond posted one free
+// entry under a victim's round key, signed by his own session key, at the round's last entry tick, and every later attempt of the victim was refused
+// for the day. On a day round the entry proof is 128 bytes: the session key's signature as above, then the ROUND KEY's BIP340 signature over
+// tagged_hash("ARENA/v1/DayEntryPlayer", entry_id). The same header, store and relay carry it; a round of any other kind keeps the 64-byte proof
+// (a 128-byte one is taken there too, its tail unread). The entry id and every signed result are unchanged.
+const DAY_ENTRY_PLAYER_TAG = 'ARENA/v1/DayEntryPlayer';
+const DAY_ENTRY_PROOF_BYTES = 128;
+/** What the round key signs for a day round's entry: tagged_hash("ARENA/v1/DayEntryPlayer", entry_id). */
+const dayEntryPlayerDigest = (entryId) => {
+  if (!(entryId instanceof Uint8Array) || entryId.length !== 32) throw new Error('an entry id is 32 bytes');
+  return taggedHash(DAY_ENTRY_PLAYER_TAG, entryId);
+};
+/** Does the 128-byte proof carry the round key's consent to this entry? `verify(sig, msg, pubkey)` is BIP340 (x-only). Never throws. */
+function dayEntryPlayerHolds({ entryId, playerPubkey, proof, verify }) {
+  if (!(proof instanceof Uint8Array) || proof.length !== DAY_ENTRY_PROOF_BYTES) return false;
+  if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32) return false;
+  try { return !!verify(proof.subarray(64), dayEntryPlayerDigest(entryId), playerPubkey); } catch { return false; }
 }
 
 // A HEAD-TO-HEAD REVEAL IS SIGNED BY THE ENTRY'S SESSION KEY TOO (kanban #4381, ruling #4439 (a), version 40): POST /reveal, and every reveal a seat
@@ -41127,9 +41147,17 @@ const LOCK_ACCEPT_HEAD_MS = 3000;   // the lock client's acceptance first; the s
 // feed's 'no such entry' path offers it again. The market's submitPick bounds the same door (ENTRY_WAIT_MS).
 const ENTRY_ANSWER_MS = 15000;
 /** kanban #3824: the header carrying an entry's proof, made by `sign` (the session key's async signer); null when there is no signer or it fails. */
-async function entryProofHeadersFor(entryIdBytes, sign) {
+// kanban #4601: `signPlayer` (the round key's BIP340 signer, a day round's entry only) appends the round key's consent - a day round takes no entry
+// without it (entry-proof.js dayEntryPlayerDigest); null from it, or a throw, sends the session key's proof alone and the seats say why.
+async function entryProofHeadersFor(entryIdBytes, sign, signPlayer = null) {
   if (typeof sign !== 'function') return null;
-  try { const sig = await sign(entryProofDigest(entryIdBytes)); return sig && sig.length === 64 ? { [ENTRY_PROOF_HEADER]: toHex(sig) } : null; } catch { return null; }
+  try {
+    const sig = await sign(entryProofDigest(entryIdBytes));
+    if (!(sig && sig.length === 64)) return null;
+    let tail = null;
+    if (typeof signPlayer === 'function') { try { const t = await signPlayer(dayEntryPlayerDigest(entryIdBytes)); tail = t && t.length === 64 ? t : null; } catch { tail = null; } }
+    return { [ENTRY_PROOF_HEADER]: toHex(sig) + (tail ? toHex(tail) : '') };
+  } catch { return null; }
 }
 async function entryAnswered(fetcher, url, body, ms = ENTRY_ANSWER_MS, headers = null) {
   let timer;
@@ -41229,7 +41257,7 @@ class Client {
    * the node's own fixtures talk to a process on localhost that has no bond
    * and never will - and a test that wants the real door calls this one.
    */
-  static async at(discovery, { core, sign, verify, verifySession, contract, roundIdGiven, stakeLock, localOk }) {
+  static async at(discovery, { core, sign, signPlayer, verify, verifySession, contract, roundIdGiven, stakeLock, localOk }) {
     if (!contract || !contract.nodes)
       throw new Error('no round contract, so there is no committee to check against');
 
@@ -41301,6 +41329,7 @@ class Client {
     const client = new Client({
       base: seen.endpoint.replace(/^ws/, 'http'), core, sign, verify, ...(verifySession ? { verifySession } : {}),
     });
+    if (typeof signPlayer === 'function') client.signPlayer = signPlayer;   // kanban #4601: a day round's entry carries its round key's consent
     // THE CHAIN THIS CALL PROVED, carried on the client so the page can open its NEXT round from it rather than
     // proving the same headers again at a boundary where a starved tab misses the ten seconds (2026-09-18).
     client.provedChain = seen.chain || null;
@@ -41545,7 +41574,7 @@ class Client {
     let r;
     // THE ENTRY PROOF (kanban #3824): the session key - the one this client signs the marks with - signs the entry id; sent for every round
     // (a seat of an older round ignores the header, a round of ENTRY_PROOF_VERSION or later takes no entry without it)
-    this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign);
+    this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null);   // kanban #4601: and the round key's, given one
     try { r = await postEntry(`${this.base}/entry`, encodeEntryContract(entry), { headers: this.entryProofHeaders }); } catch (e) {
       // a seat's own refusal stands; silence is asked about (kanban #3673)
       if (/^the node refused the entry/.test(String(e && e.message))) throw e;

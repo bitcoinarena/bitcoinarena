@@ -15,7 +15,8 @@ import { randomBytes } from 'node:crypto';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { entryId } from '../../arena-protocol/src/contracts.js';
-import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { entryProofDigest, dayEntryPlayerDigest } from '../../arena-protocol/src/entry-proof.js';
 import { ticksGone } from '../../arena-protocol/src/day-round.js';
 import { COPIED_RUN_RULE_HASH_40 as COPIED_RUN_RULE_HASH } from '../../arena-protocol/src/copied-run.js';
 import { oprRegistration } from '../../orange-pill-run/plugin/opr.js';
@@ -60,12 +61,16 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const DAY0 = 1796083200000n;
 const median = (xs) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
 
+// kanban #4601: a day round's entry proof - the session key's signature, then the round key's
+const dayProof = (e, session, sk) => { const id = entryId(e), o = new Uint8Array(128);
+  o.set(ed25519.sign(entryProofDigest(id), session), 0); o.set(schnorr.sign(dayEntryPlayerDigest(id), sk), 64); return o; };
 function freeEntry(r, rid, joinTick) {
   const session = ed25519.utils.randomSecretKey();
-  const e = { roundId: rid, playerPubkey: new Uint8Array(randomBytes(32)), sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
+  const sk = schnorr.utils.randomSecretKey();   // kanban #4601: a round key that signs its entry
+  const e = { roundId: rid, playerPubkey: schnorr.getPublicKey(sk), sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: b32(7), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
     joinTick, attempt: 0, worldSecret: b32(0), vssSharesRef: b32(0), stakePoint: new Uint8Array(33), feePreimage: b32(0), stakeLockOutpoint: { txid: b32(0), outIdx: 0n },
     feeLockOutpoint: { txid: b32(0), outIdx: 0n }, claimKeyAttestationRef: b32(0), copiedRunRule: COPIED_RUN_RULE_HASH };
-  return { e, proof: ed25519.sign(entryProofDigest(entryId(e)), session) };
+  return { e, proof: dayProof(e, session, sk) };
 }
 
 test('audit-4584: a day round\'s free entries do not make each later entry decode the whole round', { timeout: 600000 }, () => {

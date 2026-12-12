@@ -1488,7 +1488,7 @@ async function playDay() {
   const { SIGNED_RECEIPT_BYTES } = await import('../../arena-protocol/src/receipt.js');
   const { receiptsNeeded } = await import('../../arena-protocol/src/threshold.js');
   const { cutSignedResults, splitSignedResult, decodePlayerResult, resultId } = await import('../../arena-protocol/src/result.js');
-  const { entryProofDigest, ENTRY_PROOF_HEADER } = await import('../../arena-protocol/src/entry-proof.js');
+  const { entryProofDigest, dayEntryPlayerDigest, ENTRY_PROOF_HEADER } = await import('../../arena-protocol/src/entry-proof.js');
   const { dayRoundOf, ticksGone } = await import('../../arena-protocol/src/day-round.js');
   const { coreCandles } = await import('../../arena-protocol/src/day-level.js');
   const { msForTicks } = await import('../../arena-protocol/src/tick.js');
@@ -1559,7 +1559,8 @@ async function playDay() {
     const entry = { roundId: fromHex(rid), playerPubkey: who.pub, sessionPubkey: ed25519.getPublicKey(session), stakeCommitment: sha256(rand(32)),
       stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: join, worldSecret: z32, vssSharesRef: z32, stakePoint: new Uint8Array(33), feePreimage: z32,
       stakeLockOutpoint: { txid: z32, outIdx: 0n }, feeLockOutpoint: { txid: z32, outIdx: 0n }, claimKeyAttestationRef: z32, attempt: a, ...(who.bot ? { bot: true } : {}), ...ruleOf };
-    const eid = toHex(entryId(entry)), proof = toHex(ed25519.sign(entryProofDigest(entryId(entry)), session));
+    // kanban #4601: a day round's entry proof carries the round key's consent after the session key's signature
+    const eid = toHex(entryId(entry)), proof = toHex(ed25519.sign(entryProofDigest(entryId(entry)), session)) + toHex(schnorr.sign(dayEntryPlayerDigest(entryId(entry)), who.sk));
     const took = await Promise.all(NODES.map(async (n) => { const r = await fetch(`${n}/entry`, { method: 'POST', body: encodeEntryContract(entry), headers: { [ENTRY_PROOF_HEADER]: proof } }); return { status: r.status, said: (await r.text()).slice(0, 140) }; }));
     const ok = took.filter((x) => x.status < 300).length;
     say({ step: 'entry', player: p, attempt: a, entry: eid.slice(0, 16), joinTick: join, took: ok, refused: took.filter((x) => x.status >= 300).map((x) => x.said).slice(0, 2) });
@@ -1598,7 +1599,7 @@ async function playDay() {
     return { p, a, eid, entered: true, local };
   };
   const players = Array.from({ length: P }, (_, p) => { let sk; do { sk = secp256k1.utils.randomSecretKey(); } while (secp256k1.getPublicKey(sk, true)[0] !== 0x02);
-    return { pub: schnorr.getPublicKey(sk), style: p === 0 ? 'bot' : 'pattern', bot: p === P - 1 && P > 2 }; });
+    return { sk, pub: schnorr.getPublicKey(sk), style: p === 0 ? 'bot' : 'pattern', bot: p === P - 1 && P > 2 }; });
   // a refused attempt: index out of range at every seat
   { const r = await Promise.all(NODES.map(async (n) => { const e = { roundId: fromHex(rid), playerPubkey: players[0].pub, sessionPubkey: ed25519.getPublicKey(ed25519.utils.randomSecretKey()), stakeCommitment: z32, stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n,
       joinTick: ticksGone(d.startMs, BigInt(Date.now())) + 60, worldSecret: z32, vssSharesRef: z32, stakePoint: new Uint8Array(33), feePreimage: z32, stakeLockOutpoint: { txid: z32, outIdx: 0n }, feeLockOutpoint: { txid: z32, outIdx: 0n }, claimKeyAttestationRef: z32, attempt: d.attempts, ...ruleOf };
