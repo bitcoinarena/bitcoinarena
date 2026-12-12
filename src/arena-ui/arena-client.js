@@ -25076,6 +25076,12 @@ function decodePurchase(bytes) {
 /** What the buyer signs, and the purchase's id. */
 const purchaseId = (p) => taggedHash(TAG_ITEM_PURCHASE, encodePurchase(p));
 
+// kanban #4697: a donation set may name up to 2048 keys, and a purchase record carries at most PURCHASE_OUTPUTS_MAX outputs - refuse
+// the split before the page pays it, instead of paying and then failing to encode the record (the price gone, the item never owned)
+function outputsFit(n) {
+  if (n > PURCHASE_OUTPUTS_MAX) throw new Error(`the purchase would pay ${n} outputs, and a purchase record carries at most ${PURCHASE_OUTPUTS_MAX}`);
+}
+
 /**
  * THE OUTPUTS A PURCHASE MUST PAY: [{ pk (33 bytes), msat }] sorted by key, one per payee (a key paid as a node and as a developer
  * is paid once, the sum), none of 0 msat. `servedKeys` the served nodes' keys in hex; `networkSet` / `gameSet` the two donation
@@ -25092,6 +25098,7 @@ function purchaseOutputs({ priceSat, servedKeys, networkSet, gameSet, devsPct = 
     if (!(s.recipientPk instanceof Uint8Array)) throw new Error('an item is paid in the federation: both donation sets must pay keys, not LNURLs');
     add(s.recipientPk, s.amountMsat);
   }
+  outputsFit(by.size);
   return { outputs: [...by.values()].sort((a, b) => (toHex(a.pk) < toHex(b.pk) ? -1 : 1)), split, devs };
 }
 
@@ -25119,6 +25126,7 @@ function purchaseOutputsReserves({ priceSat, servedKeys, networkSet, gameSet, de
   }
   if (by.has(toHex(reserveKey))) throw new Error('the reserve key is also another payee\'s key: the reserves\' output must stand alone');
   add(reserveKey, split.reservesMsat);
+  outputsFit(by.size);
   return { outputs: [...by.values()].sort((a, b) => (toHex(a.pk) < toHex(b.pk) ? -1 : 1)), split: { ...split, perNodeMsat, nodes: keys },
     devs, reserve: { pk: reserveKey, msat: split.reservesMsat } };
 }
@@ -44670,6 +44678,9 @@ function giftOutputs({ totalMsat, recipients, networkSet = null, gameSet = null 
     if (!(s.recipientPk instanceof Uint8Array)) throw new Error('a gift is paid in the federation: the set must pay keys, not LNURLs');
     out.push({ pk: s.recipientPk, msat: s.amountMsat });
   }
+  // kanban #4697: a set may name up to 2048 keys, and a gift record carries at most 255 outputs - refuse the split here, before the
+  // page pays it, instead of paying and then failing to encode the record (the sats gone, no record ever kept)
+  if (out.length > 255) throw new Error(`the gift would pay ${out.length} outputs, and a gift record carries at most 255`);
   return out;
 }
 

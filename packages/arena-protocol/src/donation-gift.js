@@ -101,6 +101,9 @@ export function giftOutputs({ totalMsat, recipients, networkSet = null, gameSet 
     if (!(s.recipientPk instanceof Uint8Array)) throw new Error('a gift is paid in the federation: the set must pay keys, not LNURLs');
     out.push({ pk: s.recipientPk, msat: s.amountMsat });
   }
+  // kanban #4697: a set may name up to 2048 keys, and a gift record carries at most 255 outputs - refuse the split here, before the
+  // page pays it, instead of paying and then failing to encode the record (the sats gone, no record ever kept)
+  if (out.length > 255) throw new Error(`the gift would pay ${out.length} outputs, and a gift record carries at most 255`);
   return out;
 }
 
