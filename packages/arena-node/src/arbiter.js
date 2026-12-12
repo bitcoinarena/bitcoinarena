@@ -744,7 +744,15 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
   // the escrow pegged in - a halt the seats list later at an earlier height (a theft mark confirmed 6 deep after the record) does not move it:
   // the source at the frozen height goes on. Every later pass was refused "the seats now list a halt at ..." and nothing was paid again.
   const oks = [byRecord, byProof, byTheft].filter((x) => x.ok).sort((a, b) => a.haltHeight - b.haltHeight);
-  const pick = (frozen && Number.isInteger(frozen.height) && oks.find((x) => x.haltHeight === frozen.height)) || oks[0];
+  // ... AND A HALT PROOF THAT MOVED STILL SETTLES AT THE FROZEN HEIGHT (kanban #4723, audit wf20-d1-longrun-halt-1): a proof's height is the need-th
+  // smallest first_height of the CURRENT census's observers - a seat bonding in or out (need 5 -> 6) or one census seat re-signing its own observation
+  // with another first_height moves it a block or more, and every later pass was refused for good: no claim paid, the escrow stuck. Once frozen, a
+  // halt proof that still stands on this arbiter's own census (of the same session, when the frozen state names one) keeps the frozen height for the clocks
+  const frozenAt = frozen && Number.isInteger(frozen.height) ? frozen.height : null;
+  const proofHolds = frozenAt !== null && byProof.ok && !oks.some((x) => x.haltHeight === frozenAt)
+    && (!Number.isInteger(frozen.session) || (byProof.proof && byProof.proof.session === frozen.session));
+  if (proofHolds) { byProof.haltHeight = frozenAt; oks.sort((a, b) => a.haltHeight - b.haltHeight); }
+  const pick = (frozenAt !== null && oks.find((x) => x.haltHeight === frozenAt)) || oks[0];
   const v = { record: pick.record, signers: byRecord.ok ? byRecord.signers : null };
   const recHex = byRecord.ok ? byRecord.haltRecord : null, count = pick.count;
   const haltHeight = pick.haltHeight;
@@ -782,7 +790,7 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
     liquidatesAt: when.claimWindowOpens, claimWindowCloses: when.claimWindowCloses, lateClaimsUntil: when.lateClaimsUntil, remainderSplitsAt: when.remainderSplitsAt,
     spentNonces: ss.spentNonces, spentSetSession: ss.session ?? null, ...(ss.spentNonces === null ? { spentSetWhy: ss.why } : {}),
     issuedHashes: issuedKey && issuedCount >= need ? JSON.parse(issuedKey) : null, haltProof: proofKey && proofCount >= need ? JSON.parse(proofKey) : null,
-    haltBy: pick === byTheft ? 'theft' : pick === byProof ? 'proof' : 'record', ...(pick === byTheft ? { theft: byTheft.theft, windowOpen, closeFrom, theftCapMsat: byTheft.capMsat ?? null /* kanban #4482 part 2 */, theftCapWhy: byTheft.capWhy ?? null /* kanban #4492 */ } : {}) };
+    haltBy: pick === byTheft ? 'theft' : pick === byProof ? 'proof' : 'record', ...(pick === byProof && byProof.proof && Number.isInteger(byProof.proof.session) ? { haltSession: byProof.proof.session /* kanban #4723 */ } : {}), ...(pick === byTheft ? { theft: byTheft.theft, windowOpen, closeFrom, theftCapMsat: byTheft.capMsat ?? null /* kanban #4482 part 2 */, theftCapWhy: byTheft.capWhy ?? null /* kanban #4492 */ } : {}) };
 }
 
 /**

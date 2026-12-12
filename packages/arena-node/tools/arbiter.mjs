@@ -773,7 +773,7 @@ if (liqClients.size) {
         got.escrowsAvailableMsat = t.answered.length >= Math.floor(seats.length / 2) + 1 ? avail : null;
         if (avail !== null) heldEscrowMsat.set(fid, avail);
       }
-      if (!state.liquidationHalts[fid]) { state.liquidationHalts[fid] = { height: got.haltHeight, record: got.haltRecord, atMs: Date.now() }; keep(); }
+      if (!state.liquidationHalts[fid]) { state.liquidationHalts[fid] = { height: got.haltHeight, record: got.haltRecord, ...(Number.isInteger(got.haltSession) ? { session: got.haltSession } : {}) /* kanban #4723 */, atMs: Date.now() }; keep(); }
       if (got.spentNonces === null) say({ liquidation: fid.slice(0, 16), spentSet: got.spentSetWhy });
       return got;
     },
