@@ -48,6 +48,9 @@
         const nodes = (Array.isArray(handover.nodes) ? handover.nodes : []).filter((n) => n && /^https:\/\//.test(String(n.endpoint)))
           .slice(0, 64).map((n) => ({ endpoint: String(n.endpoint), node: hex64(n.node) ? String(n.node) : null }));
         localStorage.setItem('arena.nodes.testnet', JSON.stringify(nodes));
+        // the login page's public routes for seats the census names only by a tailnet path (host/path -> public host)
+        const alt = {}; if (handover.alt && typeof handover.alt === 'object') for (const [k, v] of Object.entries(handover.alt).slice(0, 256)) if (typeof v === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(v)) alt[String(k).slice(0, 255)] = v;
+        localStorage.setItem('arena.routes.alt', JSON.stringify(alt));
       } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
       say('Files verified: ' + w.files + ' files of release ' + (w.release || '?') + '. Opening the lobby…');
       const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';

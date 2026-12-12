@@ -912,7 +912,9 @@ function startLogin() {
         say('signin-state', `Stopped: the node does not serve the signed guard (${path}). Change node.`); $('signin-state').className = 'bad'; return;
       }
     }
-    const handover = { list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
+    // kanban #4708: this page's own public routes (daily.json testnet.alt: a seat the census names by a tailnet path -> its public host), for the lobby there
+    let alt = {}; try { const r = await fetch('daily.json', { cache: 'no-store' }); const d = r.ok ? await r.json() : null; if (d && d.testnet && d.testnet.alt && typeof d.testnet.alt === 'object') alt = d.testnet.alt; } catch { alt = {}; }
+    const handover = { alt, list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
     say('signin-state', `Guard checked - going to ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);

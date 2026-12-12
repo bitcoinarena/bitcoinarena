@@ -34,7 +34,7 @@ function registrar({ hash, guardSays }) {
 }
 const SELF = 'ab'.repeat(32), SEED = 'cd'.repeat(32);
 const handover = (o = {}) => '#arena-handover=' + encodeURIComponent(JSON.stringify({ list: 'arena-page-hashes/1\n', release: 'r', bundle: 'b', selfHash: SELF, seed: SEED,
-  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: 'https://login.example/login.html?net=testnet', ...o }));
+  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: 'https://login.example/login.html?net=testnet', alt: { 'beelink.tail1723e2.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, ...o }));
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 test('#4708 the registrar keeps the seed and the nodes only after the guard says it serves the signed files, then opens the lobby', async () => {
@@ -46,6 +46,7 @@ test('#4708 the registrar keeps the seed and the nodes only after the guard says
   assert.deepEqual(JSON.parse(r.local.get('arena.nodes.testnet')), [{ endpoint: 'https://seat6.testnet.example.org', node: 'ef'.repeat(32) }], 'https addresses only');
   assert.equal(JSON.parse(r.local.get('arena.seeds'))[0].hex, SEED);
   assert.deepEqual(r.replaced, ['./']);
+  assert.deepEqual(JSON.parse(r.local.get('arena.routes.alt')), { 'beelink.tail1723e2.ts.net/guardian-6': 'testnet.bitcoinarena.io' }, 'the login page\'s routes, host names only');
 });
 
 test('#4708 another guard, or a refused one: nothing is kept, no move to the lobby', async () => {
@@ -81,4 +82,10 @@ test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only 
   assert.match(run('/site/', null), /Open your login page/);
   assert.match(run('/index.html', '/site/verify-sw.js'), /Open your login page/);
   assert.match(run('/site/', '/other-sw.js'), /Open your login page/);
+});
+
+test('#4708 the app on /site/ takes the routes the login page handed over', () => {
+  const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+  assert.match(INDEX, /JSON\.parse\(window\.localStorage\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
+  assert.match(VP, /const handover = \{ alt, list: c\.listText/);
 });

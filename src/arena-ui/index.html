@@ -2620,6 +2620,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     const Real = window.WebSocket;
     if (!Real) return;
     const routes = window.ARENA_ALT_ROUTES = window.ARENA_ALT_ROUTES || {};
+    // kanban #4708: on a node's /site/ there is no daily.json (the guard serves only the signed files) - the login page handed over its own
+    // routes (arena.routes.alt): a seat named in the census only by a tailnet path goes over the public route the login page knows for it
+    try { const kept = JSON.parse(window.localStorage.getItem('arena.routes.alt') || 'null'); if (kept && typeof kept === 'object' && !Array.isArray(kept)) for (const [k, v] of Object.entries(kept)) if (typeof v === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(v) && typeof k === 'string' && k.length < 256) routes[k] = v; } catch (e) { /* none kept */ }
     // KNOWN FROM THE PAGE'S START (PAID-NIGHT-2155, measured: a page opened on a round link never read the lobby's
     // daily.json, so its play socket went to the Funnel host alone and failed, 1006): read here at once.
     fetch('daily.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
