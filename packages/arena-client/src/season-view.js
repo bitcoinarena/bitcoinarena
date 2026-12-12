@@ -180,7 +180,13 @@ export function confirmRows(views, seatOf = (v) => v.seat) {
       // was every honest seat's first row of that name, and its key moved onto the player's row. Under a name the view shows more than once
       // the row with this row's own key answers; with none of them carrying it, the view names nobody for this row. A row with no name: by its key.
       const same = (v.rows || []).filter((x) => x && (r.name ? x.name === r.name : x.player === r.player));
-      const o = same.length === 1 ? same[0] : same.find((x) => x.player === r.player) || null;
+      // THE ROW, NOT ONLY ITS KEY (kanban #4703, audit wf20 c1-page-nostr-1): that lookup confirmed the key exists under the name, not that it
+      // is this row's key - one seat answering first drew the leader's numbers under the copycat's key (leaving the copycat's own small row
+      // out), and the honest seats found that key on the copycat's row and confirmed it. Under a shared name the row answering is the one
+      // with this row's numbers (rounds, wins, net); with several such rows the one with this row's key; with none, the view names nobody
+      const sameNumbers = (x) => x.rounds === r.rounds && x.wins === r.wins && String(x.netMsat) === String(r.netMsat);
+      const alike = same.length > 1 ? same.filter(sameNumbers) : same;
+      const o = alike.length === 1 ? alike[0] : alike.find((x) => x.player === r.player) || null;
       if (o && typeof o.player === 'string') { const k = seatOf(v); if (!bySeat.has(k)) bySeat.set(k, new Set()); bySeat.get(k).add(o.player); }
     }
     const count = new Map();
