@@ -166,6 +166,22 @@ export function ownOriginCheck(address) {
 }
 
 /**
+ * NO OWNER KEY WHERE GAMES RUN (kanban #4858, pre-release audit K-01): a hosted client runs top-level at this node's public origin, with
+ * that origin's storage - and the owner page keeps the owner seed or nsec in its origin's localStorage. A sandboxed play policy (an opaque
+ * origin) would break every pinned client (its <script integrity> tags load /asset/ without CORS, which fails at an opaque origin), so the
+ * owner page stays off the hosting origin instead: true when a request (its `headers`) reached this node at its public address `publicEndpoint`
+ * - its Host is that address's host (any case, a default port dropped) - or came through a proxy (forwarding headers) while the node has a
+ * public address. The owner area is then on the node's own machine (127.0.0.1) or on the Arena site's owner page.
+ */
+export function atHostingOrigin(publicEndpoint, headers = {}) {
+  if (!publicEndpoint) return false;
+  if (['x-forwarded-for', 'x-forwarded-host', 'cf-connecting-ip', 'forwarded', 'x-real-ip'].some((h) => headers[h] !== undefined)) return true;
+  let pub; try { pub = new URL(/^[a-z]+:\/\//i.test(String(publicEndpoint)) ? String(publicEndpoint) : `https://${publicEndpoint}`); } catch { return true; }
+  const host = String(headers.host || '').trim().toLowerCase().replace(/:(80|443)$/, '');
+  return host === pub.hostname.toLowerCase() || host === pub.host.toLowerCase();
+}
+
+/**
  * THE ANSWER OF GET /play/<round_id> (server.js): `contract` the round as this node holds it (null: none), `hosted` the games it hosts,
  * `committeeOf(role)` the roster's draw ({ ok, committee: [{ pubkey }], why }), `peersOf()` the committee's endpoints, `nodePubkey` and
  * `sign(digest)` this node's key, `nowSec` unix seconds, `origin` this node's own origin (its public address). Answers { status, why } or { status: 200, headers, body }.
