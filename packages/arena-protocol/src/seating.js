@@ -201,7 +201,10 @@ export const JUSTIFICATION_DEPTH = 8;
 // SEEN `present` list (the member among them), `signature` the signer's own SEEN signature over S, `bound` 32 zero bytes, and after the flags
 // vec(leftOut) - the SEEN's other list. What it shows is the signer's word that the member was there and did not sign; a slow honest node loses its
 // seat to a reserve, which the text accepts.
-export const SILENT_AFTER_MS = 20000;
+// kanban #4593 (measured 2026-12-12 on the live seats): 20 s was shorter than the seating signatures took to reach each seat under load, and
+// each seat then called a different set of members silent - the seatings split and no certificate formed. 75 s: still inside the 120 s
+// from seating_close to the start. A seat may set its own (seatingAgent silentAfterMs, ARENA_SILENT_AFTER_MS); every seat of a draw should agree.
+export const SILENT_AFTER_MS = 75000;
 /** How many steps a justification carries in all: itself and the signer's steps before (prior). */
 export const justificationSteps = (j) => (j ? 1 + (j.prior ? justificationSteps(j.prior.justification) : 0) : 0);
 /** Does seating `a` come before seating `b` (node keys hex, both in score order) in a draw (`rank`: node key hex -> draw index)? */

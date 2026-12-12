@@ -5075,7 +5075,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const emergencyFirstPull = setTimeout(() => { pullEmergencies().catch(() => {}); pullDepartures().catch(() => {}); scanDepartureChain(); }, 30000);
   if (emergencyFirstPull.unref) emergencyFirstPull.unref();
   const holdsOfRound = (rid, contract) => roster.slashHoldsFor(rid, { posted: contract });
-  const seating = (seatingOn ?? process.env.ARENA_SEATING === '1') ? seatingAgent({ round, roster, endpointOf: addressBook.endpointOf,
+  // kanban #4593: the silent-member grace after seating_close (default SILENT_AFTER_MS, 75 s); ARENA_SILENT_AFTER_MS sets it (every seat of a draw alike)
+  const silentAfterMs = /^\d{4,6}$/.test(String(process.env.ARENA_SILENT_AFTER_MS || '')) ? Number(process.env.ARENA_SILENT_AFTER_MS) : undefined;
+  const seating = (seatingOn ?? process.env.ARENA_SEATING === '1') ? seatingAgent({ round, roster, endpointOf: addressBook.endpointOf, ...(silentAfterMs ? { silentAfterMs } : {}),
     // kanban #3932 (spec ruling 2026-11-28 point 2): a node is named in this seat's SEEN only if it signed this seat's nonce at its endpoint
     // in the seating window; ARENA_SEEN_REACH=0 turns it off (a harness whose peers answer no /identity)
     proveReach: process.env.ARENA_SEEN_REACH === '0' ? null : (at, node) => provesNodeKey(at, node, { ms: 8000 }),
