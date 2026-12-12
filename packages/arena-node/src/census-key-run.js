@@ -426,8 +426,18 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
 
   /** A reshare's runs over one generation of a key share what they named. */
   const generationName = (t) => `${t.key}:${t.generation.epoch}`;
-  /** Who this run's checks named: this node's own reading of each part and share, and the complaints it heard, each one proven. */
-  const namedIn = (r) => [...new Set([...(r.state.bad || []), ...store.complaints(r.run.runId).map((c) => c.dealer), ...store.twinDealers(r.run.runId)])];
+  /**
+   * Who this run's checks named: this node's own reading of each part and share, and the complaints it heard, each one proven. AND A LISTED DEALER THAT DEALT
+   * NOTHING (kanban #4684): a reshare fails if one of its dealers withholds its deal, and before, an old holder could say ready every window, be listed, never deal
+   * and so block every reshare of the key. Its deal is not held here by the run's end, so it is named; readyPass leaves it off the next list only where the others
+   * still cover the old threshold, as it does a bad dealer.
+   */
+  const silentDealers = (r) => {
+    if (!r.run.reshare) return [];
+    const dealt = new Set(store.dealers(r.run.runId));
+    return r.run.reshare.dealers.map((h) => h.key).filter((k) => !dealt.has(k));
+  };
+  const namedIn = (r) => [...new Set([...(r.state.bad || []), ...store.complaints(r.run.runId).map((c) => c.dealer), ...store.twinDealers(r.run.runId), ...silentDealers(r)])];
 
   /** One run's steps, a keygen's or a reshare's: deals to the midpoint, the check there, the statement a block later, the record and its anchor. */
   async function step(r, tip) {
