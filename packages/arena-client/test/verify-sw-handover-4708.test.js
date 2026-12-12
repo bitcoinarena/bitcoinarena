@@ -66,3 +66,19 @@ test('#4708 the testnet login page moves to the node\'s registrar by default, th
   assert.match(VP, /fileOk\(`\$\{base\}\/app\/\$\{c\.bundle\}\/\$\{path\}`, path\)\) \|\| !\(await fileOk\(`\$\{base\}\/site\/\$\{path\}`, path\)\)/);
   assert.match(VP, /location\.assign\(`\$\{base\}\/site\/verify-sw\.html#arena-handover=\$\{encodeURIComponent\(JSON\.stringify\(handover\)\)\}`\)/);
 });
+
+// kanban #4708 (measured on seat 6 at f928f432a, MacBook Chrome): the handover reached /site/ under the guard and the app said "Open your login
+// page" - it ran only framed. On a node's /site/ under its guard it runs as the page itself; anywhere else as a tab it still refuses.
+test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only there', () => {
+  const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+  const from = INDEX.indexOf('(function () {\n    if (window.ARENA_FRAME) return;');
+  const code = INDEX.slice(from, INDEX.indexOf("d.write('<plaintext hidden>');", from));
+  const run = (pathname, sw) => { const written = []; const win = {}; win.top = win; win.parent = win;
+    vm.runInNewContext(code + '})();', { window: win, document: { write: (x) => written.push(x) }, location: { pathname }, URL,
+      navigator: { serviceWorker: sw ? { controller: { scriptURL: 'https://seat6.example' + sw } } : undefined } });
+    return written.join(''); };
+  assert.equal(run('/site/', '/site/verify-sw.js'), '', 'runs');
+  assert.match(run('/site/', null), /Open your login page/);
+  assert.match(run('/index.html', '/site/verify-sw.js'), /Open your login page/);
+  assert.match(run('/site/', '/other-sw.js'), /Open your login page/);
+});

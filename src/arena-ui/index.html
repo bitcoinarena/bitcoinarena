@@ -17,6 +17,11 @@
     try { framed = !top && !!window.parent && window.parent !== window && typeof window.parent.postMessage === 'function'; } catch (e) { framed = false; }
     if (!d || typeof d.write !== 'function' || (!top && !framed)) return;   // not a browser's window (a test's): nothing to hold
     var NOTICE = '<title>Bitcoin Arena</title></head><body><main id="arena-open-login"><h1>Open your login page</h1></main>';
+    // A NODE'S OWN /site/ UNDER ITS GUARD (kanban #4708, owner 2026-12-12: no visible frame): the login page sent the top window here after the
+    // guard (verify-sw.js) took the signed list; the app runs as the page itself, with this origin's own storage (the seed handed over for this tab)
+    var guarded = false;
+    try { var c = navigator.serviceWorker && navigator.serviceWorker.controller; guarded = !!(c && /\/site\/verify-sw\.js$/.test(new URL(c.scriptURL).pathname) && /^\/site\//.test(location.pathname)); } catch (e) { guarded = false; }
+    if (top && guarded) return;
     if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }
     d.write('<plaintext hidden>');
     var tell = function (o) { o.proto = P; try { window.parent.postMessage(o, '*'); } catch (e) { /* the page is gone */ } };
