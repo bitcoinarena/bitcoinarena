@@ -23,7 +23,13 @@
 // reaches t before the old one falls below t at every step.
 //
 // THE SIGN-IN NAME IS PRIVATE (§24C.1): the servers keep only ids; a name is guessable, so a wrong PIN costs a try at each server asked -
-// the sign-in stops after two refusals with nothing opened, so a mistyped PIN costs at most two tries, at two servers.
+// the sign-in stops after threshold + 1 evaluations with nothing opened, so a mistyped PIN costs at most three tries (2 of 3), at three servers.
+//
+// NO ONE SERVER CAN TEST THE PIN (kanban #4588): records are version 2 (sync-crypto.js) - the share masked by the server's POPRF output, the
+// auth key from K. A server answers its record with the evaluation; the page joins K from a threshold of masked shares and opens the blob,
+// which is the one check of the PIN, and only then signs the opens (which forgive the tries) with the K-derived auth key. The page never
+// signs with a key of one server's output alone - a server that answers no version 2 record gets no open, so it cannot turn the page's
+// signature into an offline PIN test either. A wrong PIN is told by no subset of the shares opening the blob, not by a server's refusal.
 import * as S from './sync-crypto.js';
 import { endpointRoot, nodeEndpointRefusal, localHostName } from './node-discovery.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -171,7 +177,8 @@ const probe = async (fetcher, s, name) => {
   return { server: s, id, exists: null, status: r.status };   // not answered: neither held nor free
 };
 
-/** POST /sync/eval + finalize: -> { out, nonce } or { status, why, retryAfter }. Counts one try at that server. */
+/** POST /sync/eval + finalize: -> { out, nonce, record } or { status, why, retryAfter }. Counts one try at that server. `record`: the
+ * bytes the server answered with the evaluation (kanban #4588: where the masked share comes from), or null. */
 async function evaluateAt(fetcher, s, id, pin) {
   const b = S.blindPin(pin, id, s.oprfPub);
   const e = await door(fetcher, s.root, '/sync/eval', { method: 'POST', body: { id: toHex(id), blinded: toHex(b.blinded) } });
@@ -179,12 +186,27 @@ async function evaluateAt(fetcher, s, id, pin) {
   let out;
   try { out = S.finalizePin(pin, id, b, { evaluated: fromHex(e.body.evaluated), proof: fromHex(e.body.proof) }); }
   catch { return { status: -1, why: 'the server\'s evaluation does not prove its announced key' }; }
-  return { out, nonce: fromHex(e.body.nonce), triesLeft: e.body.tries_left };
+  const record = typeof e.body.record === 'string' && /^[0-9a-f]+$/i.test(e.body.record) && e.body.record.length <= S.SYNC_RECORD_MAX * 2 ? fromHex(e.body.record.toLowerCase()) : null;
+  return { out, nonce: fromHex(e.body.nonce), triesLeft: e.body.tries_left, record };
 }
 
-/** POST /sync/open: -> { record (decoded), bytes } or { status, why }. */
-async function openAt(fetcher, s, id, out, nonce) {
-  const auth = S.authKeyOf(out, id);
+/** kanban #4588: the version 2 record a server answered with its evaluation, checked against what was asked - or null. */
+function evalRecordOf(e, id, rev) {
+  let rec; try { rec = e.record && S.decodeSyncRecord(e.record); } catch { return null; }
+  if (!rec || rec.version !== S.SYNC_RECORD_VERSION || !rec.valid || toHex(rec.id) !== toHex(id) || rec.rev !== rev) return null;
+  let y; try { y = S.unmaskShare(e.out, id, rec.encShare); } catch { return null; }
+  return { rec, x: rec.index, y };
+}
+/** All `k`-subsets of `list` with distinct share indexes (k <= 5, list <= 6: at most 20). */
+function subsetsOf(list, k, from = 0, pick = []) {
+  if (pick.length === k) return [pick];
+  const out = [];
+  for (let i = from; i < list.length; i++) if (!pick.some((p) => p.x === list[i].x)) out.push(...subsetsOf(list, k, i + 1, [...pick, list[i]]));
+  return out;
+}
+
+/** POST /sync/open with `auth` (kanban #4588: the record's K-derived auth key): -> { record (decoded) } or { status, why }. */
+async function openAt(fetcher, s, id, auth, nonce) {
   const o = await door(fetcher, s.root, '/sync/open', { method: 'POST', body: { id: toHex(id), nonce: toHex(nonce), sig: toHex(S.signOpen(auth.secret, id, nonce)) } });
   if (o.status !== 200 || !o.body || typeof o.body.record !== 'string') return { status: o.status, why: (o.body && o.body.why) || o.why || `open answered ${o.status}` };
   let rec; try { rec = S.decodeSyncRecord(fromHex(o.body.record)); } catch (e) { return { status: -1, why: `the server answered no SYNC_RECORD: ${e.message}` }; }
@@ -217,14 +239,15 @@ async function prepareAt(fetcher, s, id, pin, owner, shape, held, random) {
 }
 
 /** PHASE 2 at one server: the real record at `rev`, owner-signed, then (when a nonce is open) the open that proves it and forgives the try. */
-async function commitAt(fetcher, s, prep, { id, rev, threshold, count, index, share, blob, owner }) {
-  const shareKey = S.shareKeyOf(prep.out, id), auth = S.authKeyOf(prep.out, id);
-  const encShare = await S.sealShare(shareKey, share, id, rev);
-  const bytes = S.encodeSyncRecord({ id, rev, threshold, count, index, authPub: auth.pub, ownerPub: owner.pub, encShare, blob }, { signer: S.SIGNER_OWNER, secret: owner.secret });
+async function commitAt(fetcher, s, prep, { id, rev, threshold, count, index, share, blob, owner, K }) {
+  // kanban #4588: version 2 - the share masked by this server's output, the auth key from K (no PIN test for this server alone)
+  const auth = S.recordAuthKeyOf(K, id);
+  const encShare = S.maskShare(prep.out, id, share);
+  const bytes = S.encodeSyncRecord({ version: S.SYNC_RECORD_VERSION, id, rev, threshold, count, index, authPub: auth.pub, ownerPub: owner.pub, encShare, blob }, { signer: S.SIGNER_OWNER, secret: owner.secret });
   const w = await putRecord(fetcher, s, bytes);
   if (w.status !== 200 && w.status !== 201) return { ok: false, why: (w.body && w.body.why) || w.why || `the write answered ${w.status}` };
   if (prep.nonce) {
-    const o = await openAt(fetcher, s, id, prep.out, prep.nonce);
+    const o = await openAt(fetcher, s, id, auth, prep.nonce);
     // the write stands (owner-signed, its rev answered); only the proof and the forgiven try are missing - said, not fatal
     if (!o.record) return { ok: true, rev, unproven: o.why };
     if (o.record.rev !== BigInt(rev)) return { ok: false, why: `the server opened rev ${o.record.rev}, not the rev ${rev} just written` };
@@ -270,7 +293,7 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
   for (let i = 0; i < ready.length; i++) {
     const t = ready[i];
     onStep(`writing share ${i + 1} of ${count} to ${t.server.host}`);
-    const c = await commitAt(fetcher, t.server, t.prep, { id: t.id, rev, threshold, count, index: shares[i].x, share: shares[i].y, blob, owner });
+    const c = await commitAt(fetcher, t.server, t.prep, { id: t.id, rev, threshold, count, index: shares[i].x, share: shares[i].y, blob, owner, K });
     if (!c.ok) return { set, rev, written, failed: { server: t.server.node, why: c.why } };
     written.push(t.server.node);
   }
@@ -315,7 +338,8 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
 
 /**
  * SIGN IN: every sync server asked for its lookup id; the newest rev whose holders open a threshold of shares under this PIN gives K,
- * the blob gives the seed and the set. Stops after two refusals with nothing opened (wrong name or PIN: at most two tries spent).
+ * the blob gives the seed and the set. Stops after threshold + 1 evaluations with nothing opened (wrong name or PIN: at most three tries
+ * spent for 2 of 3 - one more than the threshold, so one holder answering a bad share does not stop a right PIN).
  * -> { seed (32), set, rev, threshold, count, created, opened: Map(node -> { id, out }), holders, missing, needsReshare, locked: [node] }.
  */
 export async function signInPortableWallet({ name, pin, servers, fetcher = fetch, onStep = () => {} } = {}) {
@@ -327,37 +351,51 @@ export async function signInPortableWallet({ name, pin, servers, fetcher = fetch
   const locked = holders.filter((p) => p.locked).map((p) => p.server.node);
   if (!holders.length) throw new Error(probes.some((p) => p.exists === null) ? 'no sync server holds this name - some did not answer; try again later' : 'no wallet under this sign-in name');
   const revs = [...new Set(holders.map((p) => p.rev))].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
-  const opened = new Map();
-  let refused = 0, waits = [];
+  // kanban #4588: no server refuses a wrong PIN any more (it cannot tell) - the page stops after threshold + 1 evaluations that opened nothing
+  const most = Math.min(S.SYNC_MAX_COUNT, Math.max(2, ...holders.map((p) => (Number.isInteger(p.threshold) ? p.threshold : 2)))) + 1;
+  const evaluated = new Map();   // node -> { id, out, rev }: every proven evaluation of this sign-in
+  let joinFailed = false, oldFormat = 0;
+  const waits = [];
   for (const rev of revs) {
     const group = holders.filter((p) => p.rev === rev && !p.locked);
-    const shares = new Map();   // threshold/count key -> [{ x, y, record }]
+    const shares = new Map();   // threshold/count key -> [{ x, y, rec, h, nonce }]
     for (const h of group) {
-      if (refused >= 2 && !opened.size) throw new Error('wrong sign-in name or PIN');
+      if (evaluated.size >= most) break;
       onStep(`opening the share at ${h.server.host}`);
       const e = await evaluateAt(fetcher, h.server, h.id, pin);
       if (!e.out) { if (e.status === 429) waits.push(e.retryAfter); continue; }
-      const o = await openAt(fetcher, h.server, h.id, e.out, e.nonce);
-      if (!o.record) { if (o.status === 400) refused++; continue; }
-      opened.set(h.server.node, { id: h.id, out: e.out, rev: o.record.rev });
-      if (o.record.rev !== rev) continue;
-      let y; try { y = await S.openShare(S.shareKeyOf(e.out, h.id), o.record.encShare, h.id, rev); } catch { continue; }
-      const k = `${o.record.threshold}/${o.record.count}`;
-      const list = shares.get(k) || []; if (!list.some((s) => s.x === o.record.index)) list.push({ x: o.record.index, y, record: o.record }); shares.set(k, list);
-      if (list.length < o.record.threshold) continue;
-      const K = S.shamirJoin(list.map(({ x, y: yy }) => ({ x, y: yy })));
-      let blob = null;
-      for (const s of list) { try { blob = await S.openBlob(K, s.record.blob, rev); break; } catch { /* another holder's copy */ } }
-      if (!blob || !/^[0-9a-f]{64}$/.test(String(blob.seed)) || !Array.isArray(blob.set)) continue;
+      evaluated.set(h.server.node, { id: h.id, out: e.out, rev });
+      const got = evalRecordOf(e, h.id, rev);
+      if (!got) { try { if (e.record && S.decodeSyncRecord(e.record).version === 1) oldFormat++; } catch { /* not a record */ } continue; }
+      const k = `${got.rec.threshold}/${got.rec.count}`;
+      const list = shares.get(k) || []; list.push({ ...got, h, nonce: e.nonce }); shares.set(k, list);
+      if (new Set(list.map((s) => s.x)).size < got.rec.threshold) continue;
+      // the one check of the PIN: some threshold of the masked shares gives a K that opens the blob
+      let K = null, blob = null, used = null;
+      for (const sub of subsetsOf(list, got.rec.threshold)) {
+        const cand = S.shamirJoin(sub.map(({ x, y }) => ({ x, y })));
+        for (const s of sub) { try { blob = await S.openBlob(cand, s.rec.blob, rev); break; } catch { blob = null; } }
+        if (blob && /^[0-9a-f]{64}$/.test(String(blob.seed)) && Array.isArray(blob.set)) { K = cand; used = sub; break; }
+        blob = null;
+      }
+      if (!K) { joinFailed = true; continue; }
+      // the PIN is right: the opens forgive the tries, signed with each record's K-derived auth key (a server whose record names another
+      // auth key gets no signature)
+      for (const s of list) {
+        const auth = S.recordAuthKeyOf(K, s.h.id);
+        if (toHex(s.rec.authPub) === toHex(auth.pub)) await openAt(fetcher, s.h.server, s.h.id, auth, s.nonce);
+      }
       const set = blob.set.map((n) => String(n).toLowerCase());
       const byNode = new Map((servers || []).map((s) => [s.node, s]));
       const holdsRev = new Set(holders.filter((p) => p.rev === rev && !p.locked).map((p) => p.server.node));
       const missing = set.filter((n) => !byNode.has(n) || !holdsRev.has(n));
-      return { seed: fromHex(blob.seed), set, rev, threshold: o.record.threshold, count: o.record.count, created: blob.created, opened, holders, missing,
-        needsReshare: missing.length > 0 || set.length < o.record.count, locked };
+      const rec = used[0].rec;
+      return { seed: fromHex(blob.seed), set, rev, threshold: rec.threshold, count: rec.count, created: blob.created, opened: evaluated, holders, missing,
+        needsReshare: missing.length > 0 || set.length < rec.count, locked };
     }
   }
-  if (refused >= 1 && !opened.size) throw new Error('wrong sign-in name or PIN');
+  if (oldFormat && !joinFailed) throw new Error('this wallet was saved by an older page whose format is no longer opened with a PIN (kanban #4588) - sign in with the 24 words');
+  if (joinFailed || evaluated.size >= most) throw new Error('wrong sign-in name or PIN');
   if (waits.length) throw new Error(`the sync servers ask to wait before the next try (${Math.min(...waits.filter(Number.isFinite))} s)`);
   if (locked.length) throw new Error('the record is locked after too many wrong tries: the 24 words (or a signed-in device) unlock it');
   throw new Error('fewer sync servers than the threshold opened a share - try again later, or sign in with the 24 words');

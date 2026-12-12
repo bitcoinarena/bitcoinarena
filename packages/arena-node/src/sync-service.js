@@ -7,7 +7,7 @@
 //
 //   GET  /sync/info                  -> { announce, node, oprfPub, maxRecord, atMs }       this node's signed SYNC_ANNOUNCE
 //   GET  /sync/record?id=            -> { exists, rev, threshold, count, locked }           no secret
-//   POST /sync/eval { id, blinded }  -> { evaluated, proof, nonce, tries_left }             counts one try
+//   POST /sync/eval { id, blinded }  -> { evaluated, proof, nonce, tries_left, record }     counts one try
 //   POST /sync/open { id, nonce, sig } within 60 s of its eval -> { record }               the tries are reset
 //   PUT  /sync/record { record }     -> 201 new, 200 replaced
 //   POST /sync/unlock { unlock }, POST /sync/forget { forget }
@@ -24,10 +24,14 @@
 // the record's auth key, derived from the POPRF output). Tries 1..5 come at once; tries 6..10 wait 1 min, 5 min, 30 min, 2 h, 12 h after
 // the try before; 10 tries not forgiven LOCK the record - no evaluation, data kept - until a SYNC_UNLOCK signed by the owner key. The
 // 10th try may still be forgiven inside its 60 s: the lock stands once no open of it is pending.
+// ONE SERVER CANNOT TEST A PIN (kanban #4588): a record is version 2 (sync-crypto.js) - its share masked by the POPRF output, its auth key
+// from K - so this node's own OPRF key checks no PIN guess against what it holds. The evaluation hands the record out with its answer
+// (after the try is counted): the page needs a threshold of masked shares to join K before it can sign an open. A PUT of a version 1
+// record (share and auth key of this node's output alone) is refused; a version 1 record already held stays until replaced or dropped.
 // THE OPRF KEY IS NOT IN THE DATABASE (§24C.1 tests: "a stolen server database without its OPRF key opens nothing"): it is the caller's
 // (main.js keeps it in a file of its own beside the store); the records and tries are in the store.
 import {
-  SYNC_VERSION, SYNC_RECORD_MAX, decodeSyncRecord, decodeSyncUnlock, decodeSyncForget, encodeSyncAnnounce, evaluatePin, openSigned,
+  SYNC_VERSION, SYNC_RECORD_VERSION, SYNC_RECORD_MAX, decodeSyncRecord, decodeSyncUnlock, decodeSyncForget, encodeSyncAnnounce, evaluatePin, openSigned,
 } from '../../arena-client/src/sync-crypto.js';
 
 export const SYNC_TRIES_LOCK = 10;
@@ -184,7 +188,8 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     m.set(toHex(nonce), now + SYNC_OPEN_WINDOW_MS);
     while (m.size > SYNC_TRIES_LOCK) m.delete(m.keys().next().value);
     pending.set(id, m);
-    return { status: 200, body: { evaluated: toHex(out.evaluated), proof: toHex(out.proof), nonce: toHex(nonce), tries_left: SYNC_TRIES_LOCK - tries } };
+    // kanban #4588: the record goes with the counted try - its masked share is what the page joins K from (nothing in it checks a PIN)
+    return { status: 200, body: { evaluated: toHex(out.evaluated), proof: toHex(out.proof), nonce: toHex(nonce), tries_left: SYNC_TRIES_LOCK - tries, record: toHex(row.body) } };
   }
 
   /** POST /sync/open: the proof of the PIN; the share's record out, the tries forgiven. */
@@ -211,7 +216,8 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     if (!bytes) return no(400, 'record: a SYNC_RECORD in hex');
     if (bytes.length > SYNC_RECORD_MAX) return no(413, `a SYNC_RECORD is at most ${SYNC_RECORD_MAX} bytes`);
     let r; try { r = decodeSyncRecord(bytes); } catch (e) { return no(400, `not a SYNC_RECORD: ${e.message}`); }
-    if (r.version !== SYNC_VERSION) return no(400, `a version ${SYNC_VERSION} record`);
+    // kanban #4588: only version 2 - a version 1 record lets this node test PIN guesses offline with its own OPRF key
+    if (r.version !== SYNC_RECORD_VERSION) return no(400, `a version ${SYNC_RECORD_VERSION} record (a page of this release)`);
     const id = toHex(r.id);
     const now = nowMs();
     const row = getRow.get(id);
