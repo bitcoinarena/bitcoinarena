@@ -277,6 +277,8 @@ export async function warmCensusView(view, network, { sliceMs = 15 } = {}) {
   } catch { /* read by the census itself */ }
 }
 
+/** At most this many hosting roots not judged yet are asked for by one census derivation (kanban #4557). */
+export const HOSTING_ROOTS_ASKED_AT_ONCE = 64;
 /**
  * FROM PROTOCOL 41 ONLY NODES WITH HOSTING STANDING (§25B.6, kanban #3982): the census of a round of 41 is the chain census less every output of a node
  * the governing hosting root's bundle does not prove standing for (hosting-standing.js; the root: the newest duty posting's marker at or below the
@@ -288,7 +290,11 @@ export function hostingCensus(census, view, contract, hosting) {
   const t = censusTimeMs(view, Number(contract.censusHeight));
   // A ROOT REFUSED HERE IS PASSED OVER FOR THE NEXT (kanban #4510): a forged marker's root - no seat serves a bundle for it, or the bundle does
   // not stand - does not take the honest root's place; with none left the census is as before
-  let gov = null, v = null;
+  // EVERY ROOT THAT MAY STILL GOVERN IS ASKED FOR AT ONCE (kanban #4557): with only the first one not refused asked, a stranger's k forged markers
+  // (one tx: "ARN" 'D' + k 'H' of the census day) were judged missing one after another - every census of 41 pending k x BUNDLE_MISSING_MS. The
+  // walk goes on asking (verdict starts the background ask) past a root not judged yet, up to the first root that stands - none after it can
+  // govern - and at most HOSTING_ROOTS_ASKED_AT_ONCE roots not judged yet per derivation; the governing root is chosen exactly as before
+  let gov = null, v = null, waiting = 0;
   for (const c of hostingRootCandidates(view, Number(contract.censusHeight), { censusDay: t === null ? null : hostingDayOf(Number(t), hosting.dayMs || HOSTING_DAY_MS) })) {
     const cv = hosting.verdict(c.root);
     if (cv && cv.refused) continue;
@@ -296,7 +302,8 @@ export function hostingCensus(census, view, contract, hosting) {
     // hostingMarkerFor). A stranger's marker of the census day over an old bundle re-cut to drop nodes (its attests pruned here, so the absence
     // rule cannot see them) stood and governed before the honest root; a root whose judged bundle is of another day than its marker is passed over
     if (cv && cv.ok && cv.day !== undefined && Number(cv.day) !== Number(c.day)) continue;
-    gov = c; v = cv; break;
+    if (!gov) { gov = c; v = cv; }
+    if ((cv && cv.ok) || ++waiting >= HOSTING_ROOTS_ASKED_AT_ONCE) break;
   }
   if (!gov) return census;
   if (v && v.notYet) return { ok: false, pending: true, notYet: true, why: `the hosting root ${gov.root.slice(0, 16)} of day ${gov.day} that governs this census is not judged here yet` };
