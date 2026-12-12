@@ -9,6 +9,35 @@
 import { giftStands, encodeDonationGift, decodeDonationGift, GIFT_TO_BOTH } from '../../arena-protocol/src/donation-gift.js';
 import { donationContractFields } from './stake-lock-signer-node.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { vestedShares, vestedSetsNear, VESTING_DAY_BLOCKS, VESTING_STEPS_BACK } from '../../arena-protocol/src/donation.js';
+
+/**
+ * THE NETWORK SPLITS A PAGE MAY HAVE PAID (kanban #4600): the page splits a gift or a purchase over the set IN FORCE at its lobby round's
+ * census height (donation-pay.js), a seat checks at its own tip - when an approved set change lies between the two, the tip's set and
+ * its vesting steps (vestedSetsNear, #3293) are not the one paid, and every seat refused a paid record. `setAt(h)` answers the network
+ * set's recipients in force at height h (the seat's own verified donationSetInForce) or null; `censusHeights` the census heights of
+ * this seat's recent rounds. Answered: the tip's vested sets first, then the set in force and vested at each of those census heights
+ * and at each vesting step below the tip - only heights at most the tip and at most VESTING_STEPS_BACK days below it, at most 8
+ * census heights, distinct splits once.
+ */
+export function networkSetsNear({ setAt, height, censusHeights = [] }) {
+  const tip = Number(height) || 0, floor = tip - VESTING_STEPS_BACK * VESTING_DAY_BLOCKS;
+  const tipSet = setAt(tip);
+  const out = tipSet ? [...vestedSetsNear(tipSet, tip)] : [];
+  const keyOf = (set) => (Array.isArray(set) ? set.map((r) => `${r && r.recipientPk ? toHex(r.recipientPk) : ''}:${r && r.shareBps}`).join(',') : '');
+  const seen = new Set(out.map(keyOf));
+  const heights = [];
+  for (const h of (Array.isArray(censusHeights) ? censusHeights : []).slice(0, 8)) if (Number.isSafeInteger(Number(h))) heights.push(Number(h));
+  for (let k = 1; k <= VESTING_STEPS_BACK; k++) heights.push(tip - k * VESTING_DAY_BLOCKS);
+  for (const h of heights) {
+    if (h > tip || h < floor || h < 0) continue;
+    let r = null; try { r = setAt(h); } catch { r = null; }
+    if (!Array.isArray(r)) continue;
+    const set = vestedShares(r, h), key = keyOf(set);
+    if (!seen.has(key)) { seen.add(key); out.push(set); }
+  }
+  return out;
+}
 
 export const DONATION_GIFTS_SQL = `CREATE TABLE IF NOT EXISTS donation_gifts (
   id TEXT PRIMARY KEY, donor TEXT NOT NULL, target INTEGER NOT NULL, game_dev TEXT NOT NULL, game_name TEXT NOT NULL,

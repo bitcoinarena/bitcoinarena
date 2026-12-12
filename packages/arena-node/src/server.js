@@ -41,7 +41,7 @@ import { textUpTo, jsonUpTo, listedGames, PEER_LISTING_BYTES, PEER_PACKAGE_BYTES
 // refuses a read of the global fetch past this door.
 const fetch = answersUpTo((...a) => globalThis.fetch(...a));
 import { keepItemPurchase, itemsOwned, purchasesSince } from './item-purchase-seat.js';
-import { keepDonationGift, giftsOf, giftsSince } from './donation-gift-seat.js';
+import { keepDonationGift, giftsOf, giftsSince, networkSetsNear } from './donation-gift-seat.js';
 import { decodeDonationGift, GIFT_TO_GAME, GIFT_TO_PLAYER, GIFT_TO_BOTH, playerGiftRecipients } from '../../arena-protocol/src/donation-gift.js';
 import { federationGatewayCount } from '../../arena-protocol/src/gateways.js';
 import { guardianThreshold } from '../../arena-protocol/src/threshold.js';
@@ -355,7 +355,7 @@ import { decodeSeatingCertificate, encodeSeatingCertificate, signPresent, SEATIN
 import { attemptTimingOf, claimKeyFormedLate, DKG_VOID_BEFORE_ENTRY_CLOSE_MS, marketKeyWindowFromMs, runsTwoZeroClock } from './dkg-attempts.js';
 import { receiptsNeeded as roundThreshold, donationKeysForNetworkId } from '../../arena-protocol/src/genesis.js';
 import { authorityAt, donationSetSignedBy, donationSetInForce, encodeDonationSetBody, encodeAuthorityRotation, donationSetBodyId, authorityRotationId } from '../../arena-protocol/src/authority.js';
-import { donationSetId, donationOutputsExpected, encodeDonationSet, vestedShares, vestedSetsNear } from '../../arena-protocol/src/donation.js';
+import { donationSetId, donationOutputsExpected, encodeDonationSet, vestedShares } from '../../arena-protocol/src/donation.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { timed, watchLoop } from './slow.js';
 import { resultFinality, finalSignatureNow, finalRerunResult, NO_RUN } from './finality.js';
@@ -3413,6 +3413,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!c || !c.ok || !Array.isArray(c.entries) || !c.entries.length) continue;
         const keys = new Set(c.entries.map((e) => toHex(e.pubkey).toLowerCase())), sig = [...keys].sort().join();
         if (!seen.has(sig)) { seen.add(sig); out.push(keys); }
+      }
+    } catch { /* no rounds readable: none */ }
+    return out;
+  };
+  // kanban #4600: the distinct census heights of this seat's newest rounds (the lobby rows a page splits a donation at), newest first
+  const recentCensusHeights = (most = 8) => {
+    const out = [];
+    try {
+      for (const row of round.db.prepare('SELECT contract FROM rounds ORDER BY rowid DESC LIMIT 400').all()) {
+        if (out.length >= most) break;
+        let h; try { h = Number(decodeRoundContract(new Uint8Array(row.contract)).censusHeight); } catch { continue; }
+        if (Number.isSafeInteger(h) && !out.includes(h)) out.push(h);
       }
     } catch { /* no rounds readable: none */ }
     return out;
@@ -15136,7 +15148,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let undrawnNet = null; try { undrawnNet = networkOf(net.networkId); } catch { undrawnNet = null; }
         if (merged.root !== toHex(p.servedRoot) && undrawnRootTaken({ drawn: !!p.drawn, network: undrawnNet, height }))
           for (const keys of [bondedNodeKeys(), ...recentCensusKeySets()]) { const m = mergedBy(keys, null); if (m.root === toHex(p.servedRoot)) { merged = m; break; } }
-        const got = await keepItemPurchase({ p, manifest: game.manifest, networkSet: vestedShares(forced.recipients, height), networkSets: vestedSetsNear(forced.recipients, height), gameSet: game.donationSet,
+        // kanban #4600: also the set in force at a recent round's census height (an approved change may lie between it and the tip)
+        const setAtP = (h) => { const f = h === height ? forced : donationSetInForce({ networkId: net.networkId, authority: keys.authority, recovery: keys.recovery, sets: donationSets,
+          rotations: donationRotations, height: h, verify: verifyDonation, approved: approvedSets() }); return f && f.ok ? f.recipients : null; };
+        const got = await keepItemPurchase({ p, manifest: game.manifest, networkSet: vestedShares(forced.recipients, height), networkSets: networkSetsNear({ setAt: setAtP, height, censusHeights: recentCensusHeights() }), gameSet: game.donationSet,
           served: { fromMs: merged.fromMs, toMs: merged.toMs, nodes: merged.nodes, root: merged.root }, port: await portOfFederation(p.federationId), db: round.db,
           verify: (sg, m, k) => schnorr.verify(sg, m, k), reserveKey: itemReserveKey, keepReserve: (row) => round.putDonationOutputs([row]), keepDonations: (rows) => round.putDonationOutputs(rows), fees: feesAtHeight(height),
           // kanban #1180: the payment names the item (purchaseImage); a payment with the buyer's key alone as its image only where the
@@ -15173,9 +15188,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const keys = net ? donationKeysForNetworkId(net.networkId) : null;
           if (!keys) return { status: 503, why: 'this seat knows no network donation authority to check a gift to the protocol developers against' };
           let height = net.censusHeight; try { if (typeof chainTip === 'function') height = Number(await chainTip()); } catch { /* the newest round's height */ }
-          const forced = donationSetInForce({ networkId: net.networkId, authority: keys.authority, recovery: keys.recovery, sets: donationSets,
-            rotations: donationRotations, height, verify: verifyDonation, approved: approvedSets() });
-          return forced.ok ? { set: vestedShares(forced.recipients, height), near: vestedSetsNear(forced.recipients, height) } : { status: 503, why: `no network donation set in force here: ${forced.why}` };
+          const inForceAt = (h) => donationSetInForce({ networkId: net.networkId, authority: keys.authority, recovery: keys.recovery, sets: donationSets,
+            rotations: donationRotations, height: h, verify: verifyDonation, approved: approvedSets() });
+          const forced = inForceAt(height);
+          // kanban #4600: the page split at its round's census height - the set in force THERE too, not only the tip's vesting steps
+          const setAt = (h) => { const f = h === height ? forced : inForceAt(h); return f && f.ok ? f.recipients : null; };
+          return forced.ok ? { set: vestedShares(forced.recipients, height), near: networkSetsNear({ setAt, height, censusHeights: recentCensusHeights() }) } : { status: 503, why: `no network donation set in force here: ${forced.why}` };
         };
         let networkSets = null;   // kanban #3293: the page split at its round's census height, a vesting step or two below the tip
         // A ZAP TO A PLAYER: its one output to the player's identity key, refundKeyOf - no set to hold
