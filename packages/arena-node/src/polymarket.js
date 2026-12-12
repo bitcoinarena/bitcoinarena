@@ -33,6 +33,10 @@ export const BASE = '/polymarket';
 export const FIRST_CURSOR = 'MA==';
 export const END_CURSOR = 'LTE=';
 const TICK_SIZE = '0.01';
+// POST /books bounds (kanban #4687): a list of at most BOOKS_MOST token ids (Polymarket's own /books takes a bounded list) in a body of at
+// most BOOKS_BODY_MOST bytes (500 ids of ~95 bytes each fit with room)
+const BOOKS_MOST = 500;
+const BOOKS_BODY_MOST = 64 * 1024;
 const isHex64 = (s) => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
 const iso = (ms) => new Date(Number(ms)).toISOString();
 
@@ -411,9 +415,10 @@ export function createPolymarketRouter(ctx) {
     const path = url.pathname.slice(BASE.length) || '/';
     if (req.method === 'OPTIONS') { res.writeHead(204, CORS); res.end(); return true; }
     // A BODY READ BEFORE ANY ANSWER (a request body left unread resets the client's kept-alive connection): the one door that uses it
-    // (POST /books) reads it here too
-    let body = null;
-    if (req.method !== 'GET' && req.method !== 'HEAD') { try { body = Buffer.from(await ctx.read(req)).toString('utf8'); } catch { body = ''; } }
+      // (POST /books) reads it here too. Kanban #4687: with a small cap (BOOKS_BODY_MOST), not the seat's 8 MiB - a stranger's 5.6 MB list of
+    // 60,000 copies of one token made the seat build 60,000 books (70 MB) on its one thread; a body over the cap is refused (413)
+    let body = null, tooBig = false;
+    if (req.method !== 'GET' && req.method !== 'HEAD') { try { body = Buffer.from(await ctx.read(req, BOOKS_BODY_MOST)).toString('utf8'); } catch { body = ''; tooBig = true; } }
     // THE CLIENT'S FIRST CALLS: health and time
     if (path === '/' || path === '/ok') return json(res, 200, 'OK');
     if (path === '/time') return json(res, 200, Math.floor(now() / 1000));
@@ -442,9 +447,12 @@ export function createPolymarketRouter(ctx) {
       return json(res, 200, bookJson({ roundHex: x.hex, outcome: x.outcome, levels: L.levels, last: lastOf(L), nowMs: now() }));
     }
     if (req.method === 'POST' && path === '/books') {
+      if (tooBig) return fail(res, 413, `a body of at most ${BOOKS_BODY_MOST} bytes: [{ token_id }], at most ${BOOKS_MOST} of them`);
       let asked; try { asked = JSON.parse(body || '[]'); } catch { return fail(res, 400, 'a body of [{ token_id }]'); }
-      const out = [];
-      for (const b of Array.isArray(asked) ? asked : []) { const x = tokenOf(b && b.token_id); if (!x || now() >= Number(x.contract.entryCloseMs)) continue; const L = ledgerOf(x); out.push(bookJson({ roundHex: x.hex, outcome: x.outcome, levels: L.levels, last: lastOf(L), nowMs: now() })); }
+      // kanban #4687: at most BOOKS_MOST tokens per request (refused beyond), each distinct token's book built once
+      if (Array.isArray(asked) && asked.length > BOOKS_MOST) return fail(res, 400, `at most ${BOOKS_MOST} token_ids per request`);
+      const out = [], seen = new Set();
+      for (const b of Array.isArray(asked) ? asked : []) { const id = String((b && b.token_id) ?? ''); if (seen.has(id)) continue; seen.add(id); const x = tokenOf(b && b.token_id); if (!x || now() >= Number(x.contract.entryCloseMs)) continue; const L = ledgerOf(x); out.push(bookJson({ roundHex: x.hex, outcome: x.outcome, levels: L.levels, last: lastOf(L), nowMs: now() })); }
       return json(res, 200, out);
     }
     if (req.method === 'GET' && (path === '/price' || path === '/midpoint' || path === '/spread' || path === '/last-trade-price')) {
