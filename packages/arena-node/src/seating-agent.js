@@ -102,7 +102,7 @@ function leavesFor(rank, p, q) {
 const joinBytes = (list) => { const out = new Uint8Array(list.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of list) { out.set(x, at); at += x.length; } return out; };
 
 export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, nowMs = () => Date.now(), log = () => {}, windowOf = () => null,
-  onSeated = () => {}, leftNode = () => false, contractOf = () => null, leftOutOf = () => [], testHoldPresents = null, endpointOf = null, holdsOf = null, servesRound = () => true, proveReach = null }) {
+  onSeated = () => {}, leftNode = () => false, contractOf = () => null, leftOutOf = () => [], testHoldPresents = null, endpointOf = null, holdsOf = null, servesRound = () => true, proveReach = null, silentAfterMs = SILENT_AFTER_MS }) {
   // `proveReach(endpoint, nodeHex)` (kanban #3932, spec ruling 2026-11-28 point 2): does the node at its advertised (or announced) endpoint
   // sign a fresh nonce (GET /identity?nonce=, server.js provesNodeKey)? Given, a node is named in this seat's SEEN only if it was reached so
   // within the seating window - a PRESENT from a node the seat cannot dial is not seen. Not given: SEEN as before (the unit harnesses).
@@ -1435,7 +1435,7 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
     // A SILENT MEMBER (§5A.7 RULED 2026-11-07, kanban #1314/#1332): a member of this node's seating that signed nothing for it by seating_close + Δ
     // (20 s) does not hold the round - in a 22 round, where this node's own signed SEEN of that seating attests the member was present
     let close = null; try { close = Number(seatingCloseMs(w.t.contract)); } catch { close = null; }
-    if (seatingListsPresent(w.t.contract) && signed.seen && Number.isFinite(close) && nowMs() >= close + SILENT_AFTER_MS) {
+    if (seatingListsPresent(w.t.contract) && signed.seen && Number.isFinite(close) && nowMs() >= close + silentAfterMs) {
       const silent = signed.seated.filter((k) => k !== me && !db.prepare('SELECT 1 FROM seat_sigs WHERE round_id = ? AND role = ? AND seating = ? AND node = ?').get(w.t.rid, w.role, id, k)
         && (signed.seen.present || []).includes(k));
       if (silent.length) return { node: silent[0], silent, seating: id, seated: signed.seated };
