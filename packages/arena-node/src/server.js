@@ -194,7 +194,7 @@ import { createHostingBook } from './hosting-book.js';   // kanban #3982
 import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
 import { runHostingTest } from './hosting-test.js';   // kanban #3984
 import { hostingStatusOf } from './hosting-status.js';   // kanban #3984
-import { drawHostingProbers, hostingStandingOf, hostingDayOf } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3984
+import { drawHostingProbers, hostingStandingOf, hostingDayOf, HOSTING_ASK_NOW } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3984
 import { hostingMarkerOutput, hosterOrder, HOSTING_MISS_RANKS } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3982, #4407
 import { clientSlashProofOf, slashHoldsOnClient, decodeClientSlashProof } from '../../arena-protocol/src/client-slash.js';   // kanban #3983
 import { HOSTING_VERSION as HOSTING_VERSION_3983 } from '../../arena-protocol/src/constants.js';   // kanban #3983
@@ -8098,7 +8098,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     testAsks.push(now); mine.push(now); testAsksBy.set(n, mine);
     if (testAsksBy.size > 2000) testAsksBy.clear();
     const r = await runHostingTest({ base: String(address), subject: n, prober: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
-      game, allowHttp: String(chain || '').endsWith('regtest'),
+      // kanban #4640: a run for whoever asks signs its probe ask as "Test now", so it never spends a drawn prober's daily asks at the node
+      game, allowHttp: String(chain || '').endsWith('regtest'), kind: HOSTING_ASK_NOW,
       ...(Number(process.env.ARENA_HOSTING_PROBE_BYTES) > 0 && String(chain || '').endsWith('regtest') ? { n: Number(process.env.ARENA_HOSTING_PROBE_BYTES) } : {}) });
     return { status: 200, body: { ok: true, prober: toHex(round.pubkey), ...r, ...(r.mbps ? { mbps: Math.round(r.mbps * 10) / 10 } : {}), ...(r.ttfbMs ? { ttfbMs: Math.round(r.ttfbMs) } : {}), ...(r.bodyMs ? { bodyMs: Math.round(r.bodyMs) } : {}) } };
   };
@@ -12309,7 +12310,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return res.end(JSON.stringify(r.body));
       }
       if (req.method === 'GET' && url.pathname === '/hosting/probe') return hostingDoors.probe(req, res, { seed: url.searchParams.get('seed'), n: url.searchParams.get('n'),
-        prober: url.searchParams.get('prober'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig') });
+        prober: url.searchParams.get('prober'), at: url.searchParams.get('at'), sig: url.searchParams.get('sig'), kind: url.searchParams.get('kind') });
       // A SIGNED ANSWER A CLIENT KEPT (§25B.7, kanban #3983): its body's hash against the round's manifest; a false one is a fraud proof
       if (req.method === 'POST' && url.pathname === '/served-report') {
         let o; try { o = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'that is not JSON'); }   // kanban #3536

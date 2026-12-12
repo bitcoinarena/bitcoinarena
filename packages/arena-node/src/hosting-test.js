@@ -37,7 +37,7 @@ const ASSET_REF = /\/asset\/([0-9a-f]{64})/g;
  * and its floor scales with it).
  */
 export async function runHostingTest({ base, subject, prober, sign, verify, game, fetchFn = fetch, nowMs = () => Date.now(), allowHttp = false,
-  seed = randomBytes(32), n = HOSTING_PROBE_BYTES, timeoutMs = 30000 }) {
+  seed = randomBytes(32), n = HOSTING_PROBE_BYTES, timeoutMs = 30000, kind = null }) {
   const fail = (step, why, more = {}) => ({ passed: false, step, why, ...more });
   const sub = String(subject).toLowerCase();
   // 1 IDENTITY: an origin of its own, https a browser takes, the node key proven there
@@ -72,8 +72,9 @@ export async function runHostingTest({ base, subject, prober, sign, verify, game
   // 3 BANDWIDTH, every byte checked
   let bodyMs, mbps;
   try {
-    const q = signHostingProbeAsk({ subject: sub, seed, n, prober, atMs: nowMs() }, sign);
-    const r = await fetchFn(`${origin}/hosting/probe?seed=${q.seed}&n=${q.n}&prober=${q.prober}&at=${q.at}&sig=${q.sig}`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+    // kanban #4640: `kind` 'now' for a "Test now" run (GET /hosting/test) - signed, and counted apart from the daily test at the node's door
+    const q = signHostingProbeAsk({ subject: sub, seed, n, prober, atMs: nowMs(), kind }, sign);
+    const r = await fetchFn(`${origin}/hosting/probe?seed=${q.seed}&n=${q.n}&prober=${q.prober}&at=${q.at}${q.kind ? `&kind=${q.kind}` : ''}&sig=${q.sig}`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
     if (r.status === 429 || r.status === 503) { await r.arrayBuffer().catch(() => null); return { busy: true, why: `the probe door is busy (${r.status}): asked again in the slot`, retryAfterS: Number(r.headers.get('retry-after')) || 30 }; }
     if (r.status !== 200 || !r.body) return fail(3, `GET /hosting/probe answered ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`, { ttfbMs });
     const reader = r.body.getReader();

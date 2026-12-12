@@ -28,7 +28,7 @@ import { canonicalAddress, askerAddress } from './reach-check.js';
 import { ipKey } from './faucet.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { signHostingReady, HOSTING_PROBE_BYTES, HOSTING_MIN_MBPS } from '../../arena-protocol/src/hosting.js';
-import { checkHostingProbeAsk, hostingDayOf, HOSTING_DAY_MS } from '../../arena-protocol/src/hosting-standing.js';
+import { checkHostingProbeAsk, hostingDayOf, HOSTING_DAY_MS, HOSTING_ASK_NOW } from '../../arena-protocol/src/hosting-standing.js';
 import { SERVED_HEADER, SERVED_KIND, servedHeader } from '../../arena-protocol/src/served-sig.js';
 import { servingCheck, ownOriginCheck, clientOf, SERVED_COMMON } from './hosted-client.js';
 
@@ -41,6 +41,10 @@ export const PROBE_AT_ONCE = 2;
 /** From #3982: asks per prober key and day, and one probe at a time. */
 export const PROBE_PER_KEY_DAY = 2;
 export const PROBE_AT_ONCE_KEYED = 1;
+// "TEST NOW" ASKS ARE COUNTED APART (kanban #4640): an ask signed as kind 'now' (GET /hosting/test, run for whoever names this node) takes
+// PROBE_NOW_PER_KEY_DAY a key and day and PROBE_NOW_ALL in PROBE_WINDOW_MS of its own - never the drawn prober's daily test and its retry
+export const PROBE_NOW_PER_KEY_DAY = 3;
+export const PROBE_NOW_ALL = 6;
 export const PROBE_RETRY_AFTER_S = 20;
 export const READY_PER_ASKER = 60;
 export const READY_ALL = 1200;
@@ -101,16 +105,17 @@ const askerNet = (k) => {
  */
 export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, sign, ownAddress = (req) => `http://${String(req.headers.host || '')}`, nowMs = () => Date.now(), env = process.env,
   probeWindowMs = PROBE_WINDOW_MS, probePerAsker = PROBE_PER_ASKER, probeAll = PROBE_ALL, probeAtOnce = null, isCensusKey = null, verify = null, dayMs = HOSTING_DAY_MS,
-  perKeyDay = PROBE_PER_KEY_DAY } = {}) {
+  perKeyDay = PROBE_PER_KEY_DAY, nowPerKeyDay = PROBE_NOW_PER_KEY_DAY } = {}) {
   const keyed = typeof isCensusKey === 'function' && typeof verify === 'function';
   const atOnce = probeAtOnce ?? (keyed ? PROBE_AT_ONCE_KEYED : PROBE_AT_ONCE);
-  const byKey = new Map();   // `${day}:${key}` -> asks taken
+  const byKey = new Map();   // `${day}:${key}` -> asks taken (`${day}:now:${key}` for "Test now" asks, kanban #4640)
   const readyLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs, perNet: READY_PER_NET, netOf: askerNet });
   // ASKS FOR A ROUND THIS NODE DOES NOT SERVE (kanban #4520) are answered from a local lookup and counted apart: junk round ids never take
   // the budget of the asks this node hosts
   const junkLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs, perNet: READY_PER_NET, netOf: askerNet });
   const probeLimit = limiter({ perAsker: probePerAsker, all: probeAll, windowMs: probeWindowMs, nowMs });
   const keyedLimit = limiter({ perAsker: probeAll, all: probeAll, windowMs: probeWindowMs, nowMs });
+  const nowLimit = limiter({ perAsker: PROBE_NOW_ALL, all: PROBE_NOW_ALL, windowMs: probeWindowMs, nowMs });
   let running = 0;
   const ipOf = (req) => askerKey(canonicalAddress(askerAddress(req, { env })));
 
@@ -163,22 +168,24 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
       'content-security-policy': "default-src 'none'; sandbox", [SERVED_HEADER]: signed, 'x-arena-client': gc.client.hash, ...SERVED_COMMON } };
   }
 
-  async function probe(req, res, { seed, n, prober = null, at = null, sig = null }) {
+  async function probe(req, res, { seed, n, prober = null, at = null, sig = null, kind = null }) {
     const s = String(seed || '').toLowerCase();
     const len = Number(n);
     const refuse = (status, why) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify({ ok: false, why })); };
     if (!HEX32.test(s) || !/^[1-9][0-9]{0,8}$/.test(String(n ?? '')) || len > HOSTING_PROBE_BYTES)
       return refuse(400, `GET /hosting/probe?seed=<64 hex>&n=<1 to ${HOSTING_PROBE_BYTES}>`);
     if (keyed) {
-      const q = { seed: s, n: len, prober: String(prober || '').toLowerCase(), at, sig: String(sig || '').toLowerCase() };
+      const q = { seed: s, n: len, prober: String(prober || '').toLowerCase(), at, sig: String(sig || '').toLowerCase(), kind };
       const c = checkHostingProbeAsk(q, { subject: nodePubkey, verify, nowMs: nowMs() });
       if (!c.ok) return refuse(401, c.why);
       let isKey = false; try { isKey = isCensusKey(q.prober) === true; } catch { isKey = false; }
       if (!isKey) return refuse(403, 'the probe answers a census key only, and that key is not in the census this node read');
       if (running >= atOnce) { res.setHeader('retry-after', String(PROBE_RETRY_AFTER_S)); return refuse(429, 'this node is sending another probe now: ask again in your slot'); }
-      const k = `${hostingDayOf(nowMs(), dayMs)}:${q.prober}`, had = byKey.get(k) || 0;
-      if (had >= perKeyDay) return refuse(429, `at most ${perKeyDay} probes a day from one key`);
-      const no = keyedLimit('all');
+      // kanban #4640: a "Test now" ask (signed as such) is counted apart, so nobody's GET /hosting/test spends a drawn prober's daily asks here
+      const isNow = kind === HOSTING_ASK_NOW, cap = isNow ? nowPerKeyDay : perKeyDay;
+      const k = `${hostingDayOf(nowMs(), dayMs)}:${isNow ? 'now:' : ''}${q.prober}`, had = byKey.get(k) || 0;
+      if (had >= cap) return refuse(429, `at most ${cap} ${isNow ? '"Test now" ' : ''}probes a day from one key`);
+      const no = (isNow ? nowLimit : keyedLimit)('all');
       if (no) { res.setHeader('retry-after', String(PROBE_RETRY_AFTER_S)); return refuse(429, no); }
       byKey.set(k, had + 1);
       if (byKey.size > 20000) for (const x of byKey.keys()) if (!x.startsWith(`${hostingDayOf(nowMs(), dayMs)}:`)) byKey.delete(x);

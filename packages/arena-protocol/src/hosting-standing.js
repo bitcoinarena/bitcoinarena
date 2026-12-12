@@ -130,22 +130,32 @@ export function hostingProbeTime({ networkId, day, subject, prober, rank, dayMs 
 }
 
 // ---- A PROBER'S SIGNED ASK AT GET /hosting/probe (ruling on kanban #3976 (2): the door answers only a census key) ----
-/** The 32 bytes a prober signs: the node asked, the seed, the length, the prober, the time (ms). */
-export function hostingProbeAskDigest({ subject, seed, n, prober, atMs }) {
+// A "TEST NOW" ASK IS MARKED (kanban #4640): GET /hosting/test runs for whoever names a node, and its asks were counted on the prober's key
+// like the drawn daily test's - two stranger runs took a drawn prober's whole day at an honest node (429 in its slot, no attest). An ask made
+// for "Test now" signs one more byte (HOSTING_ASK_NOW) after the time, and the door counts it apart from the daily test's. Backward
+// compatible: an unmarked ask (the daily test's) hashes exactly as before; only a marked ask is new, and a node before #4640 refuses it (401).
+export const HOSTING_ASK_NOW = 'now';
+/** The 32 bytes a prober signs: the node asked, the seed, the length, the prober, the time (ms) - and for a "Test now" ask (`kind` 'now') a 1. */
+export function hostingProbeAskDigest({ subject, seed, n, prober, atMs, kind = null }) {
   const w = new Writer(); w.bytes32(b32(subject, 'node key')); w.bytes32(b32(seed, 'seed')); w.u32(Number(n)); w.bytes32(b32(prober, 'prober key')); w.u64(BigInt(atMs));
+  if (kind === HOSTING_ASK_NOW) w.u8(1);
+  else if (kind !== null && kind !== undefined) throw new Error(`a probe ask's kind is '${HOSTING_ASK_NOW}' or none`);
   return taggedHash(TAG.hostingProbeAsk, w.finish());
 }
-/** The query of a signed ask: { seed, n, prober, at, sig } (hex but n and at). */
-export function signHostingProbeAsk({ subject, seed, n, prober, atMs }, sign) {
-  return { seed: hx(seed), n: Number(n), prober: hx(prober), at: Number(atMs), sig: toHex(sign(hostingProbeAskDigest({ subject, seed, n, prober, atMs }))) };
+/** The query of a signed ask: { seed, n, prober, at, sig } (hex but n and at), and kind: 'now' for a "Test now" ask. */
+export function signHostingProbeAsk({ subject, seed, n, prober, atMs, kind = null }, sign) {
+  return { seed: hx(seed), n: Number(n), prober: hx(prober), at: Number(atMs), ...(kind === HOSTING_ASK_NOW ? { kind } : {}),
+    sig: toHex(sign(hostingProbeAskDigest({ subject, seed, n, prober, atMs, kind }))) };
 }
 /** Whether an ask stands at node `subject` now: signed by the prober it names, at a time near `nowMs`. { ok, why }. Who may ask is the door's. */
 export function checkHostingProbeAsk(q, { subject, verify, nowMs = Date.now(), skewMs = HOSTING_ASK_SKEW_MS }) {
   if (!q || !/^[0-9a-f]{64}$/.test(String(q.prober || '')) || !/^[0-9a-f]{128}$/.test(String(q.sig || ''))) return { ok: false, why: 'the probe is asked by a census key: prober=<64 hex>&at=<ms>&sig=<128 hex>' };
+  const kind = q.kind === null || q.kind === undefined || q.kind === '' ? null : String(q.kind);
+  if (kind !== null && kind !== HOSTING_ASK_NOW) return { ok: false, why: `a probe ask's kind is '${HOSTING_ASK_NOW}' or none` };
   const at = Number(q.at);
   if (!Number.isSafeInteger(at) || Math.abs(at - Number(nowMs)) > skewMs) return { ok: false, why: 'that probe ask\'s time is too far from this node\'s clock' };
   let good = false;
-  try { good = verify(fromHex(q.sig), hostingProbeAskDigest({ subject, seed: q.seed, n: q.n, prober: q.prober, atMs: at }), fromHex(q.prober)) === true; } catch { good = false; }
+  try { good = verify(fromHex(q.sig), hostingProbeAskDigest({ subject, seed: q.seed, n: q.n, prober: q.prober, atMs: at, kind }), fromHex(q.prober)) === true; } catch { good = false; }
   return good ? { ok: true, why: null } : { ok: false, why: 'that probe ask is not signed by the key it names' };
 }
 
