@@ -472,7 +472,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   });
   if (bad) return bad;
   store.set(VERIFIED_KEY, JSON.stringify([...done].slice(-4096)));
-  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, verified, files };
+  return { ok: true, base, bundle, release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) }, verified, files, listText: dec.decode(hashes) };   // kanban #4708: the list the node's guard is given
 }
 
 // the wallet's data, kept at this page's origin, encrypted under a key from the seed, one namespace per wallet (§24C.3 (B) 7)
@@ -896,29 +896,27 @@ function startLogin() {
   $('choose-signin').onclick = () => setMode('signin');
   $('signin-back').onclick = () => { say('signin-state', ''); setMode('signin'); };
   setMode(store.get(MODE_KEY) === 'signin' ? 'signin' : 'choice');
-  // NO FRAME (kanban #4531, preview only: ?redirect=1 on a testnet host): the node's own page at https://<node>/site/, behind the guard
-  const redirectMode = auto && new URLSearchParams(location.search).get('redirect') === '1';
+  // NO FRAME (kanban #4531; the default on the testnet page since kanban #4708, owner 2026-12-12: "hidden iframe verifies everything, then a
+  // top-level redirect to https://seatN.testnet.bitcoinarena.io/site/ with NO visible iframe", the wallet handed to the node's origin): the
+  // guard and its registrar are held to the signed list first, at the node's /app/ and at /site/ where the browser will load them; then the
+  // page moves to the registrar itself with the list, the guard's sha256, the seed and the verified node addresses in the fragment (never sent
+  // to the node). A browser keeps a framed page's storage and service worker apart per top site, so the node's own origin is set up only by
+  // a page opened as itself. ?redirect=0 keeps the framed lobby; a browser without service workers gets it too.
+  const redirectMode = auto && new URLSearchParams(location.search).get('redirect') !== '0' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
   const goNodeSite = async () => {
     const c = checked, n = picked, base = c.base;
     crumb('lobby'); say('signin-state', 'Checking the guard of your node…');
-    const fileOk = async (path) => { const want = c.files.get(path); const b = want ? await get(`${base}/app/${c.bundle}/${path}`, { ms: 15000 }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
-    if (!(await fileOk('verify-sw.js')) || !(await fileOk('verify-sw.html'))) { say('signin-state', 'Stopped: the node does not serve the signed guard. Change node.'); $('signin-state').className = 'bad'; return; }
-    const selfHash = c.files.get('verify-sw.js').sha256;
-    const frame = el('iframe', { src: `${base}/site/verify-sw.html`, title: 'guard', 'aria-hidden': 'true' }); frame.className = 'hidden'; document.body.append(frame);
-    const word = await new Promise((resolve) => {
-      const done = (x) => { window.removeEventListener('message', on); clearTimeout(t); resolve(x); };
-      const t = setTimeout(() => done({ t: 'arena-sw-refused', why: 'the guard did not answer in 20 s' }), 20000);
-      const on = (e) => {
-        if (e.source !== frame.contentWindow || e.origin !== new URL(base).origin || !e.data) return;
-        if (e.data.t === 'arena-sw-registrar-ready') frame.contentWindow.postMessage({ t: 'arena-sw-config', list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash }, new URL(base).origin);
-        else if (e.data.t === 'arena-sw-ready' || e.data.t === 'arena-sw-refused') done(e.data);
-      };
-      window.addEventListener('message', on);
-    });
-    if (word.t !== 'arena-sw-ready' || word.selfHash !== selfHash) { say('signin-state', `Stopped: the guard of the node did not start (${word.why || 'another guard'}). Change node.`); $('signin-state').className = 'bad'; return; }
-    say('signin-state', `Guard active: ${word.files} files of release ${word.release || '?'} - going to ${hostName(n.endpoint)}…`);
-    T(`guard active at ${hostName(n.endpoint)} (${word.files} files) - redirect`);
-    location.assign(`${base}/site/`);
+    const fileOk = async (url, path) => { const want = c.files.get(path); const b = want ? await get(url, { ms: 15000 }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
+    for (const path of ['verify-sw.js', 'verify-sw.html']) {
+      if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path)) || !(await fileOk(`${base}/site/${path}`, path))) {
+        say('signin-state', `Stopped: the node does not serve the signed guard (${path}). Change node.`); $('signin-state').className = 'bad'; return;
+      }
+    }
+    const handover = { list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
+      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
+    say('signin-state', `Guard checked - going to ${hostName(n.endpoint)}…`);
+    T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
+    location.assign(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   };
   const signed = (s, how) => { seed = s; say('signin-state', how); if (redirectMode && checked && checked.listText) goNodeSite(); else runApp(); };
   $('signin').onclick = async () => {

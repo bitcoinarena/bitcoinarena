@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// kanban #4708 (owner 2026-12-12): no visible frame - the login page checks the node's guard, then moves the top window to the node's registrar
+// (https://<node>/site/verify-sw.html#arena-handover=...) with the signed list, the guard's sha256, the wallet's seed and the verified node
+// addresses. The registrar sets up the guard, keeps the seed for the tab and the nodes for the lobby only once the guard said it serves the
+// signed files under the sha256 the login page checked, drops the fragment at once, and moves on to the lobby through the guard.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+
+const HTML = readFileSync(new URL('../../../src/arena-ui/verify-sw.html', import.meta.url), 'utf8');
+const SCRIPT = /<script>([\s\S]*?)<\/script>/.exec(HTML)[1];
+const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
+
+function registrar({ hash, guardSays }) {
+  const session = new Map(), local = new Map(), moves = [], replaced = [], posted = [];
+  const el = { textContent: '', style: {}, appendChild: () => {} };
+  const reg = { active: { postMessage: (m, [port]) => { posted.push(m); setTimeout(() => port.postMessage(guardSays(m)), 0); } } };
+  class MC { constructor() { this.port1 = {}; this.port2 = { postMessage: (d) => this.port1.onmessage && this.port1.onmessage({ data: d }) }; } }
+  const win = {};
+  const ctx = {
+    window: win, document: { getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
+    navigator: { serviceWorker: { register: async () => reg, ready: Promise.resolve(reg) } },
+    location: { hash, pathname: '/site/verify-sw.html', replace: (u) => replaced.push(u), assign: (u) => moves.push(u) },
+    history: { replaceState: (a, b, u) => moves.push(['replaceState', u]) },
+    sessionStorage: { setItem: (k, v) => session.set(k, v), getItem: (k) => session.get(k) ?? null },
+    localStorage: { setItem: (k, v) => local.set(k, v), getItem: (k) => local.get(k) ?? null },
+    decodeURIComponent, Array, String,
+  };
+  win.parent = win; ctx.window = win;
+  vm.runInNewContext(SCRIPT, ctx);
+  return { session, local, moves, replaced, posted, el };
+}
+const SELF = 'ab'.repeat(32), SEED = 'cd'.repeat(32);
+const handover = (o = {}) => '#arena-handover=' + encodeURIComponent(JSON.stringify({ list: 'arena-page-hashes/1\n', release: 'r', bundle: 'b', selfHash: SELF, seed: SEED,
+  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: 'https://login.example/login.html?net=testnet', ...o }));
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+test('#4708 the registrar keeps the seed and the nodes only after the guard says it serves the signed files, then opens the lobby', async () => {
+  const r = registrar({ hash: handover(), guardSays: (m) => ({ t: 'arena-sw-ready', files: 52, release: 'r', selfHash: m.selfHash }) });
+  assert.deepEqual(r.moves[0], ['replaceState', '/site/verify-sw.html'], 'the fragment (the seed) leaves the address at once');
+  await settle();
+  assert.equal(r.posted[0].selfHash, SELF);
+  assert.equal(r.session.get('arena.player.seed'), SEED);
+  assert.deepEqual(JSON.parse(r.local.get('arena.nodes.testnet')), [{ endpoint: 'https://seat6.testnet.example.org', node: 'ef'.repeat(32) }], 'https addresses only');
+  assert.equal(JSON.parse(r.local.get('arena.seeds'))[0].hex, SEED);
+  assert.deepEqual(r.replaced, ['./']);
+});
+
+test('#4708 another guard, or a refused one: nothing is kept, no move to the lobby', async () => {
+  for (const says of [() => ({ t: 'arena-sw-ready', files: 52, selfHash: '00'.repeat(32) }), () => ({ t: 'arena-sw-refused', why: 'changed guard refused' })]) {
+    const r = registrar({ hash: handover(), guardSays: says });
+    await settle();
+    assert.equal(r.session.size + r.local.size, 0);
+    assert.deepEqual(r.replaced, []);
+    assert.match(r.el.textContent, /^Stopped/);
+  }
+  const bad = registrar({ hash: handover({ seed: 'x' }), guardSays: () => ({ t: 'arena-sw-ready', selfHash: SELF }) });
+  await settle();
+  assert.equal(bad.session.size, 0); assert.deepEqual(bad.posted, []);
+});
+
+test('#4708 the testnet login page moves to the node\'s registrar by default, the guard checked at /app/ and at /site/ first', () => {
+  assert.match(VP, /get\('redirect'\) !== '0'/);
+  assert.match(VP, /fileOk\(`\$\{base\}\/app\/\$\{c\.bundle\}\/\$\{path\}`, path\)\) \|\| !\(await fileOk\(`\$\{base\}\/site\/\$\{path\}`, path\)\)/);
+  assert.match(VP, /location\.assign\(`\$\{base\}\/site\/verify-sw\.html#arena-handover=\$\{encodeURIComponent\(JSON\.stringify\(handover\)\)\}`\)/);
+});

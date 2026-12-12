@@ -186,6 +186,8 @@ async function chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, expl
   chainReads.set(key, read);
   try { return await read; } finally { if (chainReads.get(key) === read) chainReads.delete(key); }
 }
+/** kanban #4708: how many more turns of header sources readChain asks after the first four failed. */
+export const HEADER_TURNS = 4;
 const chainReads = new Map();     // network:explorer -> the chain read under way
 async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
   const anchor = anchorAt ? anchorAt.hash : chainAnchorsFor(contract.networkId);
@@ -196,13 +198,17 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
   // AND THE OTHER SEATS WHEN TOO FEW OF THOSE ANSWERED (playtest 2026-10-24 21:08Z: "no agreed headers: only 1 of 4 providers gave a
   // chain" - two of the four picked were second-host seats answering /headers in 4-15 s right after a restart, while 12 others answered in
   // 0.2 s): every seat not asked yet is asked, the same two needed to agree
+  // IN TURNS OF FOUR, NOT ALL AT ONCE (kanban #4708, live 2026-12-12: "the other 41 seat(s): only 1 of 41" - 41 reads of ~1 MB each started
+  // together through one browser, and every one was aborted at its 10 s): the next few, then the next, until two agree or HEADER_TURNS are used
   if (!chain.ok) {
     const askedKeys = new Set(picked.map(originOf));
     const rest = headerSources(nodes, { n: 64 }).filter((u) => !askedKeys.has(originOf(u)));
-    if (rest.length) {
-      const more = rest.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
+    const turn = Math.max(2, picked.length || 4);
+    for (let i = 0, k = 0; !chain.ok && i < rest.length && k < HEADER_TURNS; i += turn, k++) {
+      const some = rest.slice(i, i + turn);
+      const more = some.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
       const again = await agreedChain(more, { least: Math.min(least, more.length), anchor });
-      chain = again.ok ? again : { ...chain, why: `${chain.why}; the other ${rest.length} seat(s): ${again.why}` };
+      chain = again.ok ? again : { ...chain, why: `${chain.why}; seats ${i + 1}-${i + some.length} of the other ${rest.length}: ${again.why}` };
     }
   }
   if (!chain.ok) return { ok: false, why: `no agreed headers: ${chain.why}` };

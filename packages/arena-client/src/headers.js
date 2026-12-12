@@ -349,7 +349,13 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
 export const HEADER_SOURCES_ASKED = 4;
 // one source per seat: the origin and the first path segment (join.js sourceKey) - the seats behind one public host differ by path
 const headerSourceKey = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return null; } };
-export function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random } = {}) {
+/** kanban #4708: tunnel services whose names change at every restart - never a stable header source. */
+export const QUICK_TUNNEL = /(^|\.)(trycloudflare\.com|ngrok-free\.(app|dev)|ngrok\.(io|app|dev)|pinggy\.(net|link|online)|lhr\.life|loca\.lt|serveo\.net|localhost\.run)$/;
+const originKey = (u) => { try { return new URL(String(u).replace(/^wss?:/i, 'https:')).origin.toLowerCase(); } catch { return ''; } };
+let preferredSources = new Set();
+/** kanban #4708: the addresses a page verified a node key at - asked first for headers. Replaces the earlier list. */
+export function preferHeaderSources(list) { preferredSources = new Set((list || []).map((x) => originKey(typeof x === 'string' ? x : x && x.endpoint)).filter(Boolean)); return preferredSources.size; }
+export function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random, prefer = preferredSources } = {}) {
   const bySource = new Map();
   for (const u of urls || []) { const k = headerSourceKey(u); if (k && !bySource.has(k)) bySource.set(k, u); }
   const all = [...bySource.values()];
@@ -359,10 +365,16 @@ export function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.ra
   // ... and (live again 06:0xZ: "not asked: a private address" for three of four) a private or local address (10/8, 172.16/12, 192.168/16,
   // 127/8, ::1, localhost, a tailnet *.ts.net name) only after the public ones: a public page cannot ask them, a local page still can
   const host = (u) => { try { return new URL(String(u).replace(/^wss?:/i, 'https:')).hostname.toLowerCase(); } catch { return ''; } };
-  const quick = (u) => /(^|\.)trycloudflare\.com$/.test(host(u));
+  const quick = (u) => QUICK_TUNNEL.test(host(u));
   const privateish = (u) => { const h = host(u).replace(/^\[|\]$/g, ''); return !h || h === 'localhost' || h === '::1' || /(^|\.)ts\.net$/.test(h)
     || /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h); };
-  const rank = (u) => (privateish(u) ? 2 : quick(u) ? 1 : 0);
-  const ordered = [0, 1, 2].flatMap((r) => all.filter((u) => rank(u) === r));
+  // kanban #4708 (owner's playtest 2026-12-12 ~09:53 local, measured after: "only 0 of 4 providers gave a chain; the other 41 seat(s): only 1 of
+  // 41") - the four drawn were dead tunnels at public names (ngrok, pinggy, lhr.life), and the seats came only in the rest, all at once, each
+  // aborted at 10 s. Quick tunnels of every kind and private/tailnet names are left out whenever two other sources are there (a devnet of
+  // local nodes keeps them), and the addresses this page verified a node key at (preferHeaderSources: the login page's list, the node the page
+  // runs on) come first.
+  const rank = (u) => (prefer.has(originKey(u)) ? 0 : privateish(u) ? 3 : quick(u) ? 2 : 1);
+  const usable = all.filter((u) => rank(u) < 2);
+  const ordered = usable.length >= 2 ? [0, 1].flatMap((r) => usable.filter((u) => rank(u) === r)) : [0, 1, 2, 3].flatMap((r) => all.filter((u) => rank(u) === r));
   return ordered.slice(0, Math.max(2, n));
 }

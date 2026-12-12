@@ -13,7 +13,7 @@ import { hintOf } from '../src/bootstrap.js';
 const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const at = html.indexOf('function keptHints()');
 const body = html.slice(at, html.indexOf('\n    }\n', at) + 6);
-const kept = (win) => vm.runInNewContext(`(() => { ${body} return keptHints(); })()`, { window: win, JSON, Array, String });
+const kept = (win, location = { pathname: '/index.html', protocol: 'https:', origin: 'https://login.example' }) => vm.runInNewContext(`(() => { ${body} return keptHints(); })()`, { window: win, JSON, Array, String, location });
 const store = (o = {}) => () => ({ getItem: (k) => o[k] ?? null });
 
 test('#4708 the framed app asks the login page\'s picked node first', () => {
@@ -30,4 +30,9 @@ test('#4708 kept nodes still count; no frame, no extra hint', () => {
   assert.equal(JSON.stringify(out), JSON.stringify(['https://seat1.testnet.bitcoinarena.io']));
   const both = kept({ ARENA_BROWSER_STORE: store({ 'arena.nodes.lobby': JSON.stringify(['https://seat1.testnet.bitcoinarena.io']) }), ARENA_FRAME: { config: { endpoint: 'wss://seat6.testnet.bitcoinarena.io' } } });
   assert.equal(both.length, 2);
+});
+
+test('#4708 on a node\'s own /site/ the node itself is a hint', () => {
+  const out = kept({ ARENA_BROWSER_STORE: store() }, { pathname: '/site/', protocol: 'https:', origin: 'https://seat6.testnet.bitcoinarena.io' });
+  assert.equal(JSON.stringify(out), JSON.stringify(['https://seat6.testnet.bitcoinarena.io']));
 });
