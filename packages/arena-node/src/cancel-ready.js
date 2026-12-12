@@ -35,6 +35,8 @@ export function cancelDecisionMs(contract, manifest) {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/, HEX128 = /^[0-9a-f]{128}$/;
+/** kanban #4619: failed READY marks one peer answer may cost this seat in one pass before the rest of its marks are skipped. */
+const BAD_MARKS_MOST = 64;
 
 /** GET /cancels of a version-40 round: { round, cancels: [{ entry, signature, provisional? }], seat, listSig, ready: [{ entry, signature, seat, readySig }] }. */
 export function cancelListAnswer(round, roundIdBytes) {
@@ -62,7 +64,15 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
   const me = toHex(round.pubkey);
   const n = committee.length || peers.length + 1;
   const units = new Map();
+  // kanban #4619: each distinct (entry, signature) is checked once per pass - a seat's signed list or marks that repeat one real cancel
+  // thousands of times cost one entry read and one Ed25519 verify, not one each
+  const checked = new Map();
   const goodCancel = (entryId, signature) => {
+    const k = toHex(entryId) + toHex(signature);
+    if (!checked.has(k)) checked.set(k, checkCancel(entryId, signature));
+    return checked.get(k);
+  };
+  const checkCancel = (entryId, signature) => {
     const raw = round.entry(entryId);
     if (!raw) return false;
     let e; try { e = decodeEntryContract(raw); } catch { return false; }
@@ -90,20 +100,27 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
       const items = raw.map((x) => ({ entryId: fromHex(x.entry), signature: fromHex(x.signature), provisional: x.provisional === true }));
       let signed = false;
       try { signed = schnorr.verify(fromHex(String(body.listSig).toLowerCase()), cancelListId(roundIdBytes, items), fromHex(seat)); } catch { signed = false; }
-      if (signed) for (const i of items) if (goodCancel(i.entryId, i.signature)) unitOf(i.entryId, i.signature).lists.add(seat);
+      if (signed) for (const i of items) {
+        const u = units.get(toHex(i.entryId));
+        if (u && u.lists.has(seat)) continue;   // kanban #4619: an entry this list already counted for is not checked again
+        if (goodCancel(i.entryId, i.signature)) unitOf(i.entryId, i.signature).lists.add(seat);
+      }
     }
-    // READY MARKS: each counts for the seat that signed it, whoever serves it
+    // READY MARKS: each counts for the seat that signed it, whoever serves it. kanban #4619: an honest seat serves only marks it verified, so
+    // after BAD_MARKS_MOST marks of one answer fail (a bad READY signature, or a cancel not good here) the rest of that answer is not read
+    let bad = 0;
     for (const x of (Array.isArray(body.ready) ? body.ready : []).slice(0, 4096)) {
+      if (bad >= BAD_MARKS_MOST) break;
       try {
         const s = String((x && x.seat) || '').toLowerCase();
         if (!seats.has(s) || !HEX64.test(String(x.entry)) || !HEX128.test(String(x.signature)) || !HEX128.test(String(x.readySig))) continue;
         const entryId = fromHex(x.entry), signature = fromHex(x.signature), readySig = fromHex(x.readySig);
         const u = units.get(x.entry);
         if (u && u.ready.has(s)) continue;
-        if (!schnorr.verify(readySig, cancelReadyId(roundIdBytes, entryId), fromHex(s)) || !goodCancel(entryId, signature)) continue;
+        if (!schnorr.verify(readySig, cancelReadyId(roundIdBytes, entryId), fromHex(s)) || !goodCancel(entryId, signature)) { bad++; continue; }
         unitOf(entryId, signature).ready.set(s, readySig);
         round.putCancelReady({ roundId: roundIdBytes, entryId, seat: fromHex(s), signature, readySig });
-      } catch { /* not counted */ }
+      } catch { bad++; /* not counted */ }
     }
   }
   // READY (point 2): 2f + 1 seats' lists name it, or f + 1 seats' marks over it verify; once READY, it stays
