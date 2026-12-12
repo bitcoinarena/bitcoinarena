@@ -260,20 +260,26 @@ export function gameMarkets({ round, plugins, committeeFor, verify, now = () => 
     const had = sourceOf(m.market);
     if (had) return had;
     const hex = toHex(m.market.sourceRoundId);
-    const miss = missed.get(hex);
+    // kanban #4613: the miss and the shared in-flight fetch are keyed by the source AND the peers asked (the calling market round's
+    // census), never by the source alone - another market round on the same source naming a dead census (its author's POST
+    // /game-outcome, no auth) no longer refuses an honest market whose own census serves the source. Only a fetch that checked
+    // (`fetched`, by source id) is shared across market rounds.
+    const peers = (sourcePeers(marketRoundIdBytes) || []).slice(0, peersMax).map(String);
+    const key = `${hex}|${peers.join(' ')}`;
+    const miss = missed.get(key);
     if (miss && now() - miss.atMs < SOURCE_MISS_MS) return miss.answer;
-    if (inFlight.has(hex)) return inFlight.get(hex);
-    const p = fetchSourceOnce(marketRoundIdBytes, m).then((answer) => {
-      if (!answer.ok) { missed.delete(hex); missed.set(hex, { atMs: now(), answer }); if (missed.size > SOURCES_KEPT) missed.delete(missed.keys().next().value); }
+    if (inFlight.has(key)) return inFlight.get(key);
+    const p = fetchSourceOnce(m, peers).then((answer) => {
+      if (!answer.ok) { missed.delete(key); missed.set(key, { atMs: now(), answer }); if (missed.size > SOURCES_KEPT) missed.delete(missed.keys().next().value); }
       return answer;
-    }).finally(() => inFlight.delete(hex));
-    inFlight.set(hex, p);
+    }).finally(() => inFlight.delete(key));
+    inFlight.set(key, p);
     return p;
   }
-  async function fetchSourceOnce(marketRoundIdBytes, { market, manifest }) {
+  async function fetchSourceOnce({ market, manifest }, peers) {
     const sid = market.sourceRoundId, hex = toHex(sid);
     const passed = [];
-    for (const base of (sourcePeers(marketRoundIdBytes) || []).slice(0, peersMax)) {
+    for (const base of peers) {
       let bytes, source;
       try {
         const r = await fetcher(`${String(base).replace(/\/+$/, '')}/round?id=${hex}`, { signal: AbortSignal.timeout(timeoutMs) });
