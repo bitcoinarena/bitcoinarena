@@ -29,6 +29,7 @@ export function openFaucetBookStore(path = ':memory:', { importFrom = null } = {
     archive: db.prepare('INSERT INTO book_archive (day, json) VALUES (?, ?)'),
     count: db.prepare('SELECT (SELECT COUNT(*) FROM book_rows) + (SELECT COUNT(*) FROM book_meta) AS n'),
     archived: db.prepare('SELECT json FROM book_archive WHERE day = ? ORDER BY id'),
+    list: db.prepare('SELECT json FROM book_rows WHERE list = ? ORDER BY id'),
   };
   const tx = (fn) => { db.exec('BEGIN IMMEDIATE'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { try { db.exec('ROLLBACK'); } catch { /* none open */ } throw e; } };
   const read = () => {
@@ -68,5 +69,8 @@ export function openFaucetBookStore(path = ':memory:', { importFrom = null } = {
     tx(() => writeDiff(book));
     renameSync(importFrom, `${importFrom}.migrated-${Date.now()}`);
   }
-  return { read, save, archived: (day) => q.archived.all(String(day)).map((r) => JSON.parse(r.json)), close: () => db.close(), db };
+  // ONE LIST, NOT THE WHOLE BOOK (kanban #4643): the node faucet's public door needs only `paid`; read() parsed every players' row for it.
+  // A list read here is for looking only (it is not a book save() can diff against)
+  const readList = (name) => q.list.all(String(name)).map((r) => JSON.parse(r.json));
+  return { read, readList, save, archived: (day) => q.archived.all(String(day)).map((r) => JSON.parse(r.json)), close: () => db.close(), db };
 }

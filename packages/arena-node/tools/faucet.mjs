@@ -198,7 +198,20 @@ const readBook = () => {
 };
 const PLAYER_TOTALS_MS = 30000;   // kanban #4163: GET /player's totals are at most this old
 let playerTotalsKept = null;
-const saveBook = (b) => { if (BOOK_DB) { BOOK_DB.save(b); return; } writeFileSync(`${env.FAUCET_BOOK}.new`, JSON.stringify(b, null, 1)); renameSync(`${env.FAUCET_BOOK}.new`, env.FAUCET_BOOK); };
+// THE NODE FAUCET'S OWN LIST, KEPT (kanban #4643, audit wf20 c0-outsider-faucet-1, gap in #4163): GET and POST /faucet read and parsed the WHOLE book
+// (today's and yesterday's player rows, ~17 MB at the caps) on every request, before any check - 20 junk POSTs of `{}` held every other door for
+// seconds. They now read only `paid` (the store reads that one list), at most once per PAID_KEEP_MS and again after a save; the door's answer is
+// only a first look - pay() decides again on a freshly read book in the queue
+const PAID_KEEP_MS = 5000;
+let paidKept = null;
+const FAUCET_ASKING = new Set();   // kanban #4643: callers (ipKey) with a POST /faucet in the queue
+const paidCached = () => {
+  if (paidKept && Date.now() - paidKept.atMs < PAID_KEEP_MS) return paidKept.paid;
+  const paid = BOOK_DB ? (() => { try { return BOOK_DB.readList('paid'); } catch (e) { throw new Error(`the book cannot be read just now (${(e && e.code) || 'error'}): try again`); } })() : (readBook().paid || []);
+  paidKept = { atMs: Date.now(), paid };
+  return paid;
+};
+const saveBook = (b) => { paidKept = null; if (BOOK_DB) { BOOK_DB.save(b); return; } writeFileSync(`${env.FAUCET_BOOK}.new`, JSON.stringify(b, null, 1)); renameSync(`${env.FAUCET_BOOK}.new`, env.FAUCET_BOOK); };
 const balanceSats = async () => Math.round(Number((await rpc('getbalances')).mine.trusted) * 1e8);
 // THE PUBLIC BALANCE, READ OUTSIDE THE PAYMENT QUEUE (kanban #2664, #1489 r2-faucet-3): GET /faucet is the installer's open door, and each one
 // was a getbalances RPC queued in one() beside every welcome and top-up - a few hundred open GETs held a new player's welcome for 9 s and more.
@@ -1501,7 +1514,7 @@ createServer((req, res) => {
   if (req.method === 'GET') {
     return (async () => {
       const day = Math.floor(Date.now() / DAY_MS);
-      const given = readBook().paid.filter((p) => Math.floor(p.atMs / DAY_MS) === day).reduce((a, p) => a + p.sats, 0);
+      const given = paidCached().filter((p) => Math.floor(p.atMs / DAY_MS) === day).reduce((a, p) => a + p.sats, 0);
       return { ok: true, balanceSats: await balanceCached(), maxSats: FAUCET_MAX_SATS, leftTodaySats: Math.max(0, FAUCET_DAY_CAP_SATS - given) };
     })().then((b) => send(200, b), (e) => send(500, { ok: false, why: e.message }));
   }
@@ -1514,9 +1527,18 @@ createServer((req, res) => {
     try { ask = JSON.parse(body || '{}'); } catch { return send(400, { ok: false, why: 'not JSON' }); }
     // THE BOOK'S OWN RULES FIRST, OUTSIDE THE QUEUE (kanban #2664): an ask the book refuses (no address, an address paid, a limit) is answered
     // at once, with no RPC and no place in the queue the welcomes wait in; only an ask the book would pay is queued and checked again there
-    const pre = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, readBook(), { balanceSats: Number.MAX_SAFE_INTEGER });
+    // kanban #4643: the checks that need no book (address, amount) first, then the kept `paid` list - never the whole book at the door; and one
+    // ask in the queue per caller (ipKey) at a time, so one caller's many fresh addresses do not line up book reads before everyone else
+    const first = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, { paid: [] }, { balanceSats: Number.MAX_SAFE_INTEGER });
+    if (!first.ok) return send(200, first);
+    let pre;
+    try { pre = faucetDecide({ address: ask.address, sats: ask.sats, ip: ipOf(req) }, { paid: paidCached() }, { balanceSats: Number.MAX_SAFE_INTEGER }); } catch { return send(503, { ok: false, why: 'try again' }); }
     if (!pre.ok) return send(200, pre);
+    const callerKey = ipOf(req) ? (ipKey(ipOf(req)) || String(ipOf(req))) : null;
+    if (callerKey && FAUCET_ASKING.has(callerKey)) return send(200, { ok: false, why: 'your earlier ask is still being paid: wait for its answer' });
+    if (callerKey) FAUCET_ASKING.add(callerKey);
     one(() => pay({ address: ask.address, sats: ask.sats, ip: ipOf(req) }))
+      .finally(() => { if (callerKey) FAUCET_ASKING.delete(callerKey); })
       .then((r) => send(200, r), (e) => { console.log(`${new Date().toISOString()} failed: ${e.message}`); send(500, { ok: false, why: `the faucet could not pay: ${e.message}` }); });
   });
 })
