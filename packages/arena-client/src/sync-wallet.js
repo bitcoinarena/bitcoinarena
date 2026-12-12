@@ -38,6 +38,7 @@ export const PORTABLE_SECRET_MIN = 6;
 export const SYNC_DOOR_MS = 10000;
 const SEATS_ASKED_MOST = 5;
 const SEATS_AGREEING_LEAST = 2;   // kanban #4861: a server one seat alone names is never taken, whatever answered
+const HOLDERS_TAKEN_LEAST = 2;    // kanban #4614: servers holding a real record under a name before create calls it taken
 const ROWS_PER_SEAT_MOST = 256;   // kanban #4861: a seat's list is cut here (the census has a few dozen sync servers)
 const randomBytes = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n));
 
@@ -180,7 +181,15 @@ export function drawSyncServers(servers, { count = S.SYNC_DEFAULT.count, keep = 
 const probe = async (fetcher, s, name) => {
   const id = S.lookupId(s.nodeKey, name);
   const r = await door(fetcher, s.root, `/sync/record?id=${toHex(id)}`);
-  if (r.status === 200 && r.body && r.body.exists) return { server: s, id, rev: BigInt(r.body.rev), threshold: r.body.threshold, count: r.body.count, locked: !!r.body.locked, exists: true };
+  // kanban #4614: one server's answer is read inside its own check - a rev that is no u64 decimal, or a threshold / count out of the record
+  // format's range, makes that server 'not answered' (neither held nor free), never a throw out of the Promise.all over every server
+  if (r.status === 200 && r.body && r.body.exists === true) {
+    const { rev, threshold, count } = r.body;
+    const ok = typeof rev === 'string' && /^\d{1,20}$/.test(rev) && BigInt(rev) < (1n << 64n)
+      && Number.isInteger(threshold) && Number.isInteger(count) && threshold >= 2 && threshold <= count && count <= S.SYNC_MAX_COUNT;
+    if (ok) return { server: s, id, rev: BigInt(rev), threshold, count, locked: r.body.locked === true, exists: true };
+    return { server: s, id, exists: null, status: r.status };
+  }
   if (r.status === 404) return { server: s, id, exists: false };
   return { server: s, id, exists: null, status: r.status };   // not answered: neither held nor free
 };
@@ -319,7 +328,9 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('a wallet seed is 32 bytes');
   onStep('asking every sync server whether the name is free');
   const probes = await Promise.all((servers || []).map((s) => probe(fetcher, s, name)));
-  if (probes.some((p) => p.exists && p.rev >= 2n)) throw new Error('this sign-in name is taken - choose another (it is private: never your display name)');
+  // kanban #4614: a name is taken when at least two servers hold a real record under it (every record is at least 2 of n, so a wallet has
+  // two holders) - one server's word alone does not make every fresh name taken; that server is only left out of the draw (not 'free')
+  if (probes.filter((p) => p.exists && p.rev >= 2n).length >= HOLDERS_TAKEN_LEAST) throw new Error('this sign-in name is taken - choose another (it is private: never your display name)');
   const free = probes.filter((p) => p.exists === false).map((p) => p.server);
   const draw = (o) => drawSyncServers(free, { count: 1, random, ...o });
   // TESTNET ONLY (kanban #4532, owner 2026-12-10 "3 fuer testnet erstmal ignorieren"; 12-11 "Das muss auch auf testnet gehen"): `fewOk`, which only
