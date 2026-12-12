@@ -15,7 +15,8 @@
 //   POST /census-sign/share    { session, signers: [{ id, node, xs, hiding, binding }] } -> { ok, z }
 import { randomBytes } from 'node:crypto';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { aggregate340, nonceGenerate340 } from '../../arena-protocol/src/frost-bip340.js';
+import { aggregate340, nonceGenerate340, verifyNodeShare340 } from '../../arena-protocol/src/frost-bip340.js';
+import { lagrangeOf } from '../../arena-protocol/src/census-dkg.js';
 import { fromHex, toHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import { decodeCensusKeyRecord } from '../../arena-protocol/src/census-key.js';
 import { feldmanGroup } from './curve.js';
@@ -195,15 +196,61 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
     if (!z.ok) return z;
     return { ok: true, z: scalarHex(z.z) };
   }
-  return { takeCommit, takeShare, sessions: () => sessions.size, stateOf };
+  // THE KEY'S PUBLIC SHARES AS THIS NODE KEPT THEM (kanban #4650): the Feldman commitments its own keygen checked, so a filer that holds can name a holder whose share is junk
+  const publicShares = (publicKey) => { const h = held(publicKey); return h && Array.isArray(h.commitments) && h.commitments.length ? h.commitments : null; };
+  return { takeCommit, takeShare, sessions: () => sessions.size, stateOf, publicShares };
 }
 
 /**
  * THE FILER'S SIDE: asks holders until the threshold of shares has committed, then each of those for its share, and answers { ok, signature } or { ok: false, why, refused }. A share that does not add up shows in the
  * signature, which is checked here before anything is sent. `urls` the seats to ask, `own` this node's signer or null, `request` as `check` reads it. A holder that refuses is named in `refused`, with its reason.
+ *
+ * ONE LYING HOLDER DOES NOT STOP THE KEY (kanban #4650): a holder could commit like any other and then answer no share or a junk one, and the whole try failed - every
+ * try, since the next one asked the same holders. Now a try that fails on a share is made again, with fresh commits, without the holder that broke it: one that gave
+ * no share is named at once; for a sum that does not add up, each share is checked against its holder's public part (z.G = s.(D + rho.E) + c.sum lambda_x.Y_x,
+ * Y_x from the key's Feldman commitments: `commitments`, or this node's own record of them through `own`) and the ones that fail are named. A filer that knows no
+ * commitments cannot name the liar, so it signs next with the fewest holders that reach the threshold, the least suspected first, and never again with a set
+ * that already failed. At most `rounds` tries, and it fails closed: no signature leaves here unverified.
  */
 // `asker` { node (hex), sign(digest) }: this filer's node key - each remote ask goes signed (kanban #1386); null: unsigned, as before
-export async function gatherCensusSignature({ request, digest, publicKey, threshold, urls, own = null, fetchFn = fetch, timeoutMs = 60000, atOnce = 8, asker = null }) {
+export async function gatherCensusSignature({ request, digest, publicKey, threshold, urls, own = null, fetchFn = fetch, timeoutMs = 60000, atOnce = 8, asker = null, commitments = null, rounds = 6 }) {
+  const known = publicPointsOf(commitments || (own && typeof own.publicShares === 'function' ? own.publicShares(publicKey) : null), publicKey);
+  const refused = [], dropped = new Set(), failed = [];
+  let last = null;
+  for (let round = 0; round < rounds; round += 1) {
+    const got = await gatherOnce({ request, digest, publicKey, threshold, urls: urls.filter((u) => !dropped.has(u)), own: own && !dropped.has(OWN) ? own : null, fetchFn, timeoutMs, atOnce, asker, known, failed });
+    refused.push(...got.refused);
+    if (got.ok) return { ...got, refused };
+    last = got;
+    if (got.named && got.named.length) {
+      for (const n of got.named) { dropped.add(n.ask || OWN); refused.push({ who: n.ask || 'this node', why: n.why }); }
+    } else if (got.unnamed) failed.push(got.unnamed);
+    else break;                                    // not enough commits, or no set left to try: another round asks the same
+  }
+  return { ok: false, why: last.why, refused };
+}
+const OWN = '\u0000own';
+/** The key's Feldman commitments as points, or null: the first is the even group key itself, or they are another key's (kanban #4650). */
+function publicPointsOf(list, publicKey) {
+  if (!Array.isArray(list) || !list.length) return null;
+  const points = list.map((c) => (typeof c === 'string' ? (isHex(c, 33) ? fromHex(c) : null) : c instanceof Uint8Array && c.length === 33 ? c : null));
+  if (points.some((p) => !p) || toHex(points[0]) !== `02${toHex(publicKey)}`) return null;
+  return points;
+}
+/** Sum over a node's x of lambda_x.Y_x = sum over j of C_j.(sum over x of lambda_x.x^j), one multi-scalar product (kanban #4650). */
+function publicPartOf(points, all, xs) {
+  const lambda = lagrangeOf(all, xs);
+  const scalars = points.map(() => 0n);
+  for (const x of xs) {
+    let power = 1n;
+    for (let j = 0; j < points.length; j += 1) { scalars[j] = (scalars[j] + lambda.get(x) * power) % CURVE_N; power = (power * BigInt(x)) % CURVE_N; }
+  }
+  return feldmanGroup.msm(points, scalars);
+}
+const CURVE_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+
+/** ONE TRY: commits, a signing set, shares. A failure on a share answers `named` (the holders that broke it) or `unnamed` (the set, when nobody can be named). */
+async function gatherOnce({ request, digest, publicKey, threshold, urls, own, fetchFn, timeoutMs, atOnce, asker, known, failed }) {
   const post = async (url, path, body) => {
     const r = await fetchFn(`${url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
     return r.json();
@@ -226,18 +273,43 @@ export async function gatherCensusSignature({ request, digest, publicKey, thresh
     await Promise.all(left.splice(0, atOnce).map(async (u) => takeOrHandBack(u, await post(u, '/census-sign/commit', asker ? signAsk(request, asker) : request).catch((e) => ({ ok: false, why: e.message })))));
   }
   if (have < threshold) { await handBack([...said, ...unused]); return { ok: false, why: `${have} of the ${threshold} shares of that key answered`, refused }; }
+  // AFTER A SUM THAT NAMED NOBODY (kanban #4650): the fewest holders that reach the threshold, the least suspected first, and never a set that already failed
+  let chosen = said;
+  if (failed.length) {
+    const keyOf = (c) => c.ask || OWN;
+    const suspicion = (c) => failed.filter((f) => f.has(keyOf(c))).length;
+    const order = [...said].sort((a, b) => suspicion(a) - suspicion(b) || (a.node < b.node ? -1 : 1));
+    chosen = [];
+    let count = 0;
+    for (const c of order) { if (count >= threshold) break; chosen.push(c); count += c.xs.length; }
+    const keys = new Set(chosen.map(keyOf));
+    if (failed.some((f) => [...f].every((k) => keys.has(k)))) { await handBack([...said, ...unused]); return { ok: false, why: 'the shares of every set of these holders that reaches the threshold do not add up to a signature of that key', refused }; }
+    unused.push(...said.filter((c) => !chosen.includes(c)));
+  }
   if (unused.length) await handBack(unused);
-  const signers = [...said].sort((a, b) => (a.node < b.node ? -1 : 1)).map((c, i) => ({ id: i + 1, node: c.node, xs: c.xs, hiding: c.hiding, binding: c.binding, session: c.session, ask: c.ask }));
+  const signers = [...chosen].sort((a, b) => (a.node < b.node ? -1 : 1)).map((c, i) => ({ id: i + 1, node: c.node, xs: c.xs, hiding: c.hiding, binding: c.binding, session: c.session, ask: c.ask }));
   const wire = signers.map(({ id, node, xs, hiding, binding }) => ({ id, node, xs, hiding, binding }));
   const answers = await Promise.all(signers.map(async (s) => {
     const body = { session: s.session, signers: wire };
     return s.ask ? post(s.ask, '/census-sign/share', body).catch((e) => ({ ok: false, why: e.message })) : own.takeShare(body).catch((e) => ({ ok: false, why: e.message }));
   }));
-  const bad = answers.findIndex((a) => !a || !a.ok);
-  if (bad >= 0) return { ok: false, why: `${signers[bad].node.slice(0, 16)} gave no share: ${answers[bad] && answers[bad].why}`, refused };
+  // A HOLDER THAT GAVE NO SHARE, OR NO SCALAR, IS NAMED (kanban #4650), and the next try goes without it
+  const zOf = (a) => (a && a.ok && isHex(a.z, 32) ? BigInt(`0x${a.z}`) : null);
+  const missing = signers.filter((s, i) => { const z = zOf(answers[i]); return z === null || z <= 0n || z >= CURVE_N; });
+  if (missing.length) {
+    return { ok: false, why: `${missing[0].node.slice(0, 16)} gave no share: ${answers[signers.indexOf(missing[0])] && answers[signers.indexOf(missing[0])].why}`, refused,
+      named: missing.map((s) => ({ ask: s.ask, why: `gave no share: ${String((answers[signers.indexOf(s)] || {}).why || 'none').slice(0, 200)}` })) };
+  }
   const groupPublicKey = Uint8Array.from([0x02, ...publicKey]);
-  const { signature } = aggregate340({ commitments: commitmentsOf(signers), message: digest, groupPublicKey, shares: answers.map((a) => BigInt(`0x${a.z}`)), curve: feldmanGroup });
+  const list = commitmentsOf(signers);
+  const { signature } = aggregate340({ commitments: list, message: digest, groupPublicKey, shares: answers.map(zOf), curve: feldmanGroup });
   let good = false; try { good = schnorr.verify(signature, digest, publicKey); } catch { good = false; }
-  if (!good) return { ok: false, why: `the ${signers.length} shares do not add up to a signature of that key`, refused };
-  return { ok: true, signature, signers: signers.map((s) => s.node), shares: have, refused };
+  if (good) return { ok: true, signature, signers: signers.map((s) => s.node), shares: signers.reduce((n, s) => n + s.xs.length, 0), refused };
+  const why = `the ${signers.length} shares do not add up to a signature of that key`;
+  if (known) {
+    const all = signers.flatMap((s) => s.xs);
+    const broke = signers.filter((s, i) => !verifyNodeShare340({ id: s.id, share: zOf(answers[i]), publicPart: publicPartOf(known, all, s.xs), groupPublicKey, message: digest, commitments: list, curve: feldmanGroup }));
+    if (broke.length) return { ok: false, why, refused, named: broke.map((s) => ({ ask: s.ask, why: 'its signature share does not match its public share of the key' })) };
+  }
+  return { ok: false, why, refused, unnamed: new Set(signers.map((s) => s.ask || OWN)) };
 }
