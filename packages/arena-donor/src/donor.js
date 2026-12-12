@@ -168,6 +168,15 @@ const wellFormedRow = (d) => !!d && /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint)
 // kept, counted by the seats listing it, and offered for redeeming (most-listed first, donorOrder); a row whose outpoint is listed in
 // more than one version carries VERSIONS > 1, and such a row is filed spent only when no other version of it is waiting (redeemAll).
 export const VERSIONS = Symbol('versions of this outpoint');
+// kanban #4566: a market donation's `parts` come from any one seat and were copied unchecked - one seat's part whose feeMsat is not a
+// number made marketParts throw in donationRecord, and settleRead (so the donor's whole pass) stopped there every pass. Parts are now
+// taken only when well formed (at most MAX_PARTS objects, hex entry and player keys, feeMsat a whole number); a bad set is dropped,
+// never trusted, and the first valid set named for a row is kept.
+const MAX_PARTS = 500;
+const HEX_KEY = /^(?:[0-9a-f]{64}|[0-9a-f]{66})$/i;
+export const wellFormedParts = (p) => Array.isArray(p) && p.length > 0 && p.length <= MAX_PARTS && p.every((x) => !!x && typeof x === 'object'
+  && HEX_KEY.test(String(x.entryId)) && HEX_KEY.test(String(x.playerPubkey)) && /^\d{1,21}$/.test(String(x.feeMsat)));
+const cleanParts = (p) => p.map((x) => ({ entryId: String(x.entryId), playerPubkey: String(x.playerPubkey), feeMsat: String(x.feeMsat) }));
 const imageOf = (d) => (d.senderOnContract && /^[0-9a-f]{64}$/.test(String(d.playerKey || '')) ? d.playerKey : '00'.repeat(32));
 const versionOf = (d) => `${d.outpoint}|${String(d.federationId).toLowerCase()}|${BigInt(d.amountMsat)}|${imageOf(d)}`;
 export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, since = 0 }) {
@@ -187,8 +196,9 @@ export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, 
         const v = versionOf(d);
         const was = byVersion.get(v);
         // a seat that names a market donation's parts (kanban #580) completes the row another seat gave without them
-        if (was) { was.seats++; if (si < was[FIRST_SEAT]) was[FIRST_SEAT] = si; if (!was.parts && Array.isArray(d.parts) && d.parts.length) was.parts = d.parts; continue; }
-        const row = { ...d, seats: 1 };
+        if (was) { was.seats++; if (si < was[FIRST_SEAT]) was[FIRST_SEAT] = si; if (!was.parts && wellFormedParts(d.parts)) was.parts = cleanParts(d.parts); continue; }
+        const { parts, ...rest } = d;
+        const row = { ...rest, ...(wellFormedParts(parts) ? { parts: cleanParts(parts) } : {}), seats: 1 };
         Object.defineProperty(row, FIRST_SEAT, { value: si, writable: true, enumerable: false });
         byVersion.set(v, row);
       }
@@ -523,7 +533,7 @@ export const donationRecord = (d, rate, { recordedAt = Date.now() } = {}) => ({
   ...(d.item ? itemFields(d.item) : {}),
   // A MARKET'S DONATION, ORDER BY ORDER (kanban #580): each filled order's entry, player key and its share of this output in msat (the
   // output times its fee over all the parts' fees, the rest of a msat to the first); one order alone is the row's player
-  ...(Array.isArray(d.parts) && d.parts.length ? marketParts(d) : {}),
+  ...(wellFormedParts(d.parts) ? marketParts(d) : {}),   // kanban #4566: malformed parts are left out, never thrown on
 });
 export function marketParts(d) {
   const amount = BigInt(d.amountMsat || 0), weights = d.parts.map((x) => BigInt(x.feeMsat || 0)), total = weights.reduce((t, w) => t + w, 0n);
