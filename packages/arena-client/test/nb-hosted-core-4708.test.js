@@ -18,3 +18,13 @@ test('#4708 a hosted (protocol 40) Tick Tock round runs no core in the page; a l
   assert.equal(ownClient({ ARENA_GAME_CHOSEN: { name: 'nextblock', manifest: { requiredProtocolVersion: 11 } } }, { round: { protocolVersion: 22 } }), false, 'NB v9 (legacy): its core here');
   assert.equal(ownClient({ ARENA_GAME_CHOSEN: { name: 'rock-paper-scissors' } }, { round: { protocolVersion: 22 } }), true);
 });
+
+// kanban #4708 (live 2026-12-12 06:2xZ): the hosted NB v11 join reached "handing the round to its node" and was refused "no committee in 20 s" -
+// this client's committee draw took 20.3 s on the live seats (measured 05:4xZ: "committee built by this client ... (20302 ms)")
+test('#4708 the hosted round waits up to 60 s for the committee this client draws', () => {
+  const at = html.indexOf('window.ARENA_HOSTED_COMMITTEE = async');
+  assert.ok(at > 0);
+  const body = html.slice(at, at + 600);
+  const ms = Number((/setTimeout\(\(\) => no\(new Error\('no committee in (\d+) s'\)\), (\d+)\)/.exec(body) || [])[2]);
+  assert.ok(ms >= 60000, `the hosted committee wait is ${ms} ms`);
+});
