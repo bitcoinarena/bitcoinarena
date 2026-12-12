@@ -1570,6 +1570,10 @@ export class Round {
         const words = new Uint8Array(new Int32Array(b.ticks[i]).buffer);
         fresh += put.run(b.roundId, b.entryId, at[i], words).changes;
       }
+      // kanban #4570: the first time this seat held the run's inputs through this batch's last tick (the first arrival is kept)
+      if (fresh > 0 && at.length)
+        this.db.prepare('INSERT OR IGNORE INTO input_arrivals (round_id, entry_id, last_tick, received_ms) VALUES (?, ?, ?, ?)')
+          .run(Buffer.from(b.roundId), Buffer.from(b.entryId), Math.max(...at), Number(this.now()));
       for (const [tick, size] of b.liquidations) putLiq.run(b.roundId, b.entryId, tick, size);
       for (const [tick, fee, btc, room] of (b.loads || []))
         putLoad.run(b.roundId, b.entryId, tick, fee, btc, room === undefined ? null : room);
@@ -1931,42 +1935,25 @@ export class Round {
     if (rcNow && timesByRoundClock(rcNow.protocolVersion)) {
       if (this.#lateStakeVoid(c.entryId))
         throw new Error('this signer node holds the entry ENTRY_VOID: its stake was seen held only after its start deadline on the round clock (2026.0.39)');
-      if (round.state === OPEN) {
-        const since = BigInt(this.now()) - rcNow.startTimeMs;
-        const behind = since > 0n ? Number(ticksForMs(since).ticks) - c.tick : 0;
-        const bound = MARK_LAG_TICKS + startDeadlineOf(rcNow);
-        if (behind > bound) {
-          if (live) this.#noteLagRefused(id, c.roundId);
-          throw new Error(`the mark at tick ${c.tick} is ${behind} ticks behind the round's clock (more than ${MARK_LAG_TICKS} + the start deadline, ${bound}): not receipted here`);
-        }
-      }
-    } else if (round.state === OPEN && head.tick !== null) {
-      const now = BigInt(this.now());
-      const behindSince = (fromMs, fromTick) => {
-        const since = now - BigInt(fromMs);
-        return since > 0n ? Number(ticksForMs(since).ticks) - (c.tick - Number(fromTick)) : null;
-      };
-      const first = this.db.prepare('SELECT tick, received_ms FROM checkpoints WHERE round_id = ? AND entry_id = ? ORDER BY tick ASC LIMIT 1')
-        .get(c.roundId, c.entryId);
-      const clocks = [];
-      if (first) clocks.push(behindSince(first.received_ms, first.tick));
-      const held = this.db.prepare('SELECT tick, seen_ms FROM stake_seen_tick WHERE entry_id = ?').get(Buffer.from(c.entryId));
-      if (held) {
-        let startMs = null; let joinTick = null;
-        try {
-          startMs = decodeRoundContract(new Uint8Array(round.contract)).startTimeMs;
-          joinTick = decodeEntryContract(new Uint8Array(entry.contract)).joinTick;
-        } catch { startMs = null; }
-        if (startMs !== null) {
-          const originMs = BigInt(held.seen_ms) > startMs ? BigInt(held.seen_ms) : startMs;
-          clocks.push(behindSince(originMs, Math.max(Number(joinTick), Number(held.tick))));
-        }
-      }
-      const behind = Math.max(...clocks.filter((b) => b !== null), -Infinity);
-      if (behind > MARK_LAG_TICKS) {
+    }
+    if (round.state === OPEN && (rcNow && timesByRoundClock(rcNow.protocolVersion) || head.tick !== null)) {
+      const lag = this.#markLag(round, entry, c.roundId, c.entryId, c.tick, this.now());
+      if (lag.behind > lag.bound) {
         if (live) this.#noteLagRefused(id, c.roundId);
-        throw new Error(`the mark at tick ${c.tick} is ${behind} ticks behind this seat's clock for the run (more than ${MARK_LAG_TICKS}): not receipted here`);
+        throw new Error(lag.roundClock
+          ? `the mark at tick ${c.tick} is ${lag.behind} ticks behind the round's clock (more than ${MARK_LAG_TICKS} + the start deadline, ${lag.bound}): not receipted here`
+          : `the mark at tick ${c.tick} is ${lag.behind} ticks behind this seat's clock for the run (more than ${MARK_LAG_TICKS}): not receipted here`);
       }
+    }
+    // AFTER THE CLOSE, THE HELD FINAL MARK IS TIMED BY ITS INPUTS' ARRIVAL HERE (kanban #4570, audit #4535 c0-pat-play-1): the #4275 memory
+    // holds only a live /play refusal, so a player that sent the late tail's batches here but its late mark only to a colluding seat left
+    // nothing remembered, and #peerFinalMark took that seat's mark at the close - a tail played ~30 s behind the clock, with attested prices
+    // known, receipted and signed DELIVERED here. The mark at tick T could not have been played before this seat first held the inputs
+    // through T-1, so the same lag rule as at the live door is applied at that time: when those inputs came too far behind, the mark is not
+    // taken; with no arrival on record (inputs stored before this rule) it is not taken either - fail closed.
+    if (round.state !== OPEN) {
+      const late = this.inputsLagged(c.roundId, c.entryId, c.tick);
+      if (late !== false) throw new Error(`the held final mark at tick ${c.tick} is not taken after the close: ${late}`);
     }
     // A MARK REFUSED HERE FOR LAG IS NEVER TAKEN LATER (kanban #4275, audit #4138): after the close the lag check does not run, so the
     // held-back final mark a colluding seat alone receipted - the run's tail played long behind the round clock, with attested prices
@@ -4046,6 +4033,59 @@ export class Round {
   heldInputTicks(roundIdBytes, entryIdBytes) {
     const r = this.db.prepare('SELECT MAX(tick) AS t FROM ticks WHERE round_id = ? AND entry_id = ?').get(Buffer.from(roundIdBytes), Buffer.from(entryIdBytes));
     return r && r.t !== null ? r.t + 1 : 0;
+  }
+
+  /**
+   * THE LAG RULE OF THE LIVE DOOR, read at `nowMs` (kanban #2826, #3568, #3704; factored out for #4570). From 2026.0.39 one clock, the
+   * round's: { behind, bound: MARK_LAG_TICKS + the start deadline, roundClock: true }. Below 39 this seat's clocks for the run - from its
+   * first mark here and from the stake seen held - the stricter deciding: { behind, bound: MARK_LAG_TICKS } (behind -Infinity with no clock yet).
+   */
+  #markLag(round, entry, roundIdBytes, entryIdBytes, tick, nowMs) {
+    let rc = null; try { rc = decodeRoundContract(new Uint8Array(round.contract)); } catch { rc = null; }
+    const now = BigInt(nowMs);
+    if (rc && timesByRoundClock(rc.protocolVersion)) {
+      const since = now - rc.startTimeMs;
+      const behind = since > 0n ? Number(ticksForMs(since).ticks) - tick : 0;
+      return { behind, bound: MARK_LAG_TICKS + startDeadlineOf(rc), roundClock: true };
+    }
+    const behindSince = (fromMs, fromTick) => {
+      const since = now - BigInt(fromMs);
+      return since > 0n ? Number(ticksForMs(since).ticks) - (tick - Number(fromTick)) : null;
+    };
+    const first = this.db.prepare('SELECT tick, received_ms FROM checkpoints WHERE round_id = ? AND entry_id = ? ORDER BY tick ASC LIMIT 1')
+      .get(roundIdBytes, entryIdBytes);
+    const clocks = [];
+    if (first) clocks.push(behindSince(first.received_ms, first.tick));
+    const held = this.db.prepare('SELECT tick, seen_ms FROM stake_seen_tick WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+    if (held) {
+      let startMs = null; let joinTick = null;
+      try {
+        startMs = rc ? rc.startTimeMs : null;
+        joinTick = decodeEntryContract(new Uint8Array(entry.contract)).joinTick;
+      } catch { startMs = null; }
+      if (startMs !== null) {
+        const originMs = BigInt(held.seen_ms) > startMs ? BigInt(held.seen_ms) : startMs;
+        clocks.push(behindSince(originMs, Math.max(Number(joinTick), Number(held.tick))));
+      }
+    }
+    const known = clocks.filter((x) => x !== null);
+    return { behind: Math.max(...known, -Infinity), bound: MARK_LAG_TICKS, roundClock: false };
+  }
+
+  /**
+   * kanban #4570: were the inputs a mark at `tick` commits to (ticks before it) first held here too far behind the clock - the live door's
+   * lag rule (#markLag) read at their arrival? false when they came in time; otherwise why (no arrival on record is not in time).
+   */
+  inputsLagged(roundIdBytes, entryIdBytes, tick) {
+    const round = this.get(roundIdBytes);
+    if (!round || tick <= 0) return false;
+    const entry = this.db.prepare('SELECT contract FROM entries WHERE entry_id = ?').get(Buffer.from(entryIdBytes));
+    if (!entry) return 'no such entry';
+    const row = this.db.prepare('SELECT MIN(received_ms) AS ms FROM input_arrivals WHERE round_id = ? AND entry_id = ? AND last_tick >= ?')
+      .get(Buffer.from(roundIdBytes), Buffer.from(entryIdBytes), tick - 1);
+    if (!row || row.ms === null) return `no arrival of its inputs through tick ${tick - 1} is on record here`;
+    const lag = this.#markLag(round, entry, roundIdBytes, entryIdBytes, tick, row.ms);
+    return lag.behind > lag.bound ? `its inputs reached this seat ${lag.behind} ticks behind the clock (more than ${lag.bound})` : false;
   }
 
   /** kanban #4275: did this seat refuse this mark for lag while its round was open? */

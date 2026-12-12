@@ -163,6 +163,9 @@ export function openStore(path = ':memory:') {
     -- what it was given, byte for byte.
     -- kanban #4275: the marks this seat refused for lag (behind the round clock) while the round was open - never taken after the close
     CREATE TABLE IF NOT EXISTS lag_refused_marks (checkpoint_id BLOB PRIMARY KEY, round_id BLOB NOT NULL, refused_ms INTEGER NOT NULL);
+    -- kanban #4570: when this seat first held a run's inputs through a tick (the first arrival of the batch that brought it) - the round-clock
+    -- lag rule judges a held final mark taken after the close by it, whatever door the mark itself came through
+    CREATE TABLE IF NOT EXISTS input_arrivals (round_id BLOB NOT NULL, entry_id BLOB NOT NULL, last_tick INTEGER NOT NULL, received_ms INTEGER NOT NULL, PRIMARY KEY (round_id, entry_id, last_tick));
     CREATE TABLE IF NOT EXISTS checkpoints (
       round_id      BLOB NOT NULL,
       entry_id      BLOB NOT NULL REFERENCES entries(entry_id),
