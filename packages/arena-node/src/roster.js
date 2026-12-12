@@ -292,6 +292,10 @@ export function hostingCensus(census, view, contract, hosting) {
   for (const c of hostingRootCandidates(view, Number(contract.censusHeight), { censusDay: t === null ? null : hostingDayOf(Number(t), hosting.dayMs || HOSTING_DAY_MS) })) {
     const cv = hosting.verdict(c.root);
     if (cv && cv.refused) continue;
+    // A MARKER GOVERNS ONLY WITH THE BUNDLE OF ITS OWN DAY (kanban #4549): the duty poster's marker names the day its bundle tests (server.js
+    // hostingMarkerFor). A stranger's marker of the census day over an old bundle re-cut to drop nodes (its attests pruned here, so the absence
+    // rule cannot see them) stood and governed before the honest root; a root whose judged bundle is of another day than its marker is passed over
+    if (cv && cv.ok && cv.day !== undefined && Number(cv.day) !== Number(c.day)) continue;
     gov = c; v = cv; break;
   }
   if (!gov) return census;
