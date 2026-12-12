@@ -9134,9 +9134,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         game = await new Promise((chosen) => {
           // THE TILES IN REACT (kanban #564, packages/arena-web GameTiles): drawn by the Arena page's bundle, the page's checks and taps
           // handed in; the page's own drawing is gone (2026-10-21: "no fall backs")
-          const drawn = window.ArenaGames.drawTiles(list, { tiles,
+          // NO "NOT PINNED" BEFORE THE CENSUS IS READ (kanban #4708, the owner's lobby 2026-12-12: every card said "Not pinned by this page:
+          // developer 2688a7e1..., manifest ..." in yellow): a game is listed or not by the verified census (#3967); with no census verified
+          // yet its listing is unknown, not "not pinned" - drawn as unknown; the game chosen is the one fetched, its `known` as it is
+          const shownTiles = tiles.map((t) => (t && t.listing && t.listing.noCensus && t.known === false ? Object.assign({}, t, { known: null }) : t));
+          const drawn = window.ArenaGames.drawTiles(list, { tiles: shownTiles,
             verifyInfo: (g) => (ARENACLIENT.checkedGameInfoOfTile || ARENACLIENT.checkedGameInfo)(g, pageEd25519Verify),
-            routed: window.ARENA_ROUTED_URL || null, onChoose: (g) => chosen(g),
+            routed: window.ARENA_ROUTED_URL || null, onChoose: (g) => chosen(tiles.find((t) => t.id === (g && g.id)) || g),
             onChip: (g, kind) => { if (window.ARENA_CHIP_LIST) window.ARENA_CHIP_LIST(g, kind, chosen); },
             onSeason: (g) => { if (window.ARENA_SEASON) window.ARENA_SEASON.open(g); },
             onTip: window.ARENA_ZAP ? (g, info) => window.ARENA_ZAP.open({ title: 'Tip the developer of ' + (g.title || g.name), address: info.lightning }) : null });
@@ -10231,6 +10235,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const checkFederationsEarly = async (nodes) => {
         if (window.ARENA_FED_TRIED || window.ARENA_FED_EARLY || !nodes || !nodes.length) return;
         window.ARENA_FED_EARLY = true;
+        const GAMES_SCREEN_COMMITTEE_MS = 60000;   // kanban #4708
         for (const node of nodes.slice(0, 3)) {
           try {
             const rows = await (await fetch(node.replace(/\/+$/, '') + '/rounds?next=2', { cache: 'no-store' })).json();
@@ -10264,7 +10269,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             for (const x of read.slice(0, 6)) {
               try {
                 await Promise.race([ARENACLIENT.clientSettlementSignerNodes(x.r.id, x.c, nodes, { curve: window.ARENA_CURVE, explorer: window.ARENA_EXPLORER_FOR ? window.ARENA_EXPLORER_FOR(x.c) : null }),
-                  new Promise((_, no) => setTimeout(() => no(new Error('no committee in 20 s')), 20000))]);
+                  // 60 s, as the hosted join waits (kanban #4708, the owner's lobby 2026-12-12: the balance stayed "Loading …" - this check gave up
+                  // "no committee in 20 s" on the only paid round it read, so no federation record and no wallet; the draw took 20.3 s before)
+                  new Promise((_, no) => setTimeout(() => no(new Error('no committee in 60 s')), GAMES_SCREEN_COMMITTEE_MS))]);
                 const census = ARENACLIENT.checkedCensusFor(x.c);
                 const n = Array.isArray(census) ? census.length : 0;   // kanban #4499: checkedCensusFor answers the entries
                 console.log('[arena] census of round ' + x.r.id.slice(0, 8) + ' (protocol ' + (x.c.protocolVersion || 1) + '): ' + n + ' nodes');

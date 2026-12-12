@@ -51995,7 +51995,7 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
         const listing = listingOf(id, census);
         // the title and icon are settled below, from what the answering nodes agree on (kanban #2033), never from one node
         byId.set(id, { id, name: manifest.gameName, title: manifest.gameName, icon: null, attested: isAttested(manifest),
-          known: listing.listed === true, listed: listing.listed === true, listing: { nodes: listing.nodes, bps: listing.bps, why: listing.why }, devKey: toHex(manifest.gameDevPubkey),
+          known: listing.listed === true, listed: listing.listed === true, listing: { nodes: listing.nodes, bps: listing.bps, why: listing.why, ...(listing.noCensus ? { noCensus: true } : {}) }, devKey: toHex(manifest.gameDevPubkey),
           manifest, manifestHex: String(g.manifest).toLowerCase(), nodes: [],
           // ITS SIGNED DESCRIPTION, AS HANDED: checked against the developer key by checkedGameInfo, never taken
           info: g.info && typeof g.info === 'object' ? g.info : null,
