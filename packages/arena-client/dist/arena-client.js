@@ -31851,6 +31851,15 @@ async function heldByGuardians(client, locks, contractIdOf = null) {
       const stored = String(st.stored.contract_id || '').toLowerCase();
       if (/^[0-9a-f]{64}$/.test(c) && /^[0-9a-f]{64}$/.test(stored) && c !== stored) continue;
     }
+    // AN ARENA LOCK COUNTS ONLY UNDER THE ID ITS FIELDS COMPUTE (kanban #4679, audit wf20 d1-page-settle-2, way around #4209): the refund key
+    // #4209 filters on is the one in the fields THE SEAT wrote, and this check was made for stock locks alone - one seat named another player's
+    // stored Arena lock outpoint with its refundPk rewritten to the winner's key, and it counted as held: its forfeit never verified, its amount
+    // read 'waiting' and after its expiry a refund the guardians refuse was asked on every pass. The page computes an Arena lock's id itself
+    // (arenaLockContractId), so the stored id vouches for its refund key and amount; fields that compute no id, or another one, are not held
+    if (isArenaLock(l.fields)) {
+      let c = null; try { c = toHex(arenaLockContractId(l.fields)).toLowerCase(); } catch { c = null; }
+      if (c !== String(st.stored.contract_id || '').toLowerCase()) continue;
+    }
     out.push(l);
   }
   return out;
