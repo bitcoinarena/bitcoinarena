@@ -2300,7 +2300,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // THE ADMIN FLAG (kanban #1092, the owner 2026-11-03: "Practice nur dann anzeigen wenn es ein bestaetigter Admin ist ueber das Frontend Flag"):
     // opened once with ?admin=<code>, the code is checked against its SHA-256 here and kept in this browser; ?admin=off takes it back. Unity
     // asks window.ARENA_ADMIN (arena.jslib ArenaIsAdmin) and shows PRACTICE only to an admin. The code itself is never in the page.
-    window.ARENA_ADMIN_SHA256 = '18fcacfac3164c5a5dc71e71d053c9061fea37403e63056eb9d11e602ab1bc79';
+    window.ARENA_ADMIN_SHA256 = '5539e5d63400f0144dca5dbda9499c073fec941bf8dd687d788526dc5ccf8fa3';   // kanban #4845 (prepub S-03): the admin code rotated 2026-12-12
     window.ARENA_ADMIN = false;
     (async () => {
       const hex = async (t) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t))), (b) => b.toString(16).padStart(2, '0')).join('');
