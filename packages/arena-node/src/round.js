@@ -2129,11 +2129,18 @@ export class Round {
         if (run) all.push({ entryId: toHex(e.entryId), run });
       }
       const mark = this.db.prepare('SELECT received_ms FROM checkpoints WHERE round_id = ? AND entry_id = ? AND tick > ? ORDER BY tick ASC LIMIT 1');
+      // kanban #4611: ordered by when this seat first HELD the matched inputs (the first arrival of the batch carrying the k-th change,
+      // input_arrivals #4570), not only by the next covering mark. Marks come once a second, batches ten times: a seat that leaked an honest
+      // page's batches let a copier that marks after every batch be receipted first and rule the honest player the copy. The earlier of the
+      // two is taken (a store from before #4570 has marks only); the copier's inputs and marks both reach every seat after the victim's batch.
+      const held = this.db.prepare('SELECT MIN(received_ms) AS ms FROM input_arrivals WHERE round_id = ? AND entry_id = ? AND last_tick >= ?');
       const receivedTick = (eidHex, run, k) => {
         const abs = run.joinTick + run.changes[k - 1][0];
         const r = mark.get(Buffer.from(roundIdBytes), Buffer.from(eidHex, 'hex'), abs);
-        if (!r || r.received_ms === null || r.received_ms === undefined) return null;
-        const since = BigInt(Math.floor(Number(r.received_ms))) - BigInt(contract.startTimeMs);
+        const h = held.get(Buffer.from(roundIdBytes), Buffer.from(eidHex, 'hex'), abs);
+        const times = [r && r.received_ms, h && h.ms].filter((v) => v !== null && v !== undefined).map((v) => Number(v));
+        if (!times.length) return null;
+        const since = BigInt(Math.floor(Math.min(...times))) - BigInt(contract.startTimeMs);
         return since < 0n ? 0 : Number(ticksForMs(since).ticks);
       };
       return copiedRunByReceipt({ entryId: toHex(entryIdBytes), run: mine }, all, receivedTick);
