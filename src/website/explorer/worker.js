@@ -644,7 +644,8 @@ async function readVolume(env) {
 // keeps (txs, kind order) since 2026-11-01, by its round. An entry is the OWNER's or a BOT's when its key was marked (POST /api/mark, with the
 // admin code the page's flag holds, kanban #1092); every other entry is a real player's - no country, no guess. A round is a real players'
 // round when at least one of its entries is. Counted per UTC day, ISO week (from Monday) and month, per game.
-const ADMIN_SHA256 = '18fcacfac3164c5a5dc71e71d053c9061fea37403e63056eb9d11e602ab1bc79';
+// ADMIN CODE ROTATED (prepub audit S-03, kanban #4845, owner 2026-12-12): the old code's hash had shipped publicly in this file for 133 versions
+const ADMIN_SHA256 = '5539e5d63400f0144dca5dbda9499c073fec941bf8dd687d788526dc5ccf8fa3';
 const PLAYED_FROM_MS = Date.UTC(2026, 10, 1);
 const sha256Hex = async (t) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(t))))].map((b) => b.toString(16).padStart(2, '0')).join('');
 // ADMIN BY ADDRESS (kanban #1414): an address that sent the admin code within ADMIN_IP_DAYS is the admin's - a private window or a fresh browser there
