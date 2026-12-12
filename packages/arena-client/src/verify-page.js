@@ -50,6 +50,38 @@ const CENSUS_KEPT_MS = 6 * 3600 * 1000;   // kanban #4530: the node the player c
 const VERIFIED_KEY = 'arena.verify.files';
 const MESSAGE_MOST = 64 * 1048576;
 export const FRAME_PROTOCOL = 'arena-frame/1';
+// THE FRAME'S LINE TO THIS PAGE, BOUND TO THE APP'S OWN DOCUMENT (kanban #4859, prepub K-02): `ev.source === frame.contentWindow` stays
+// true after the frame navigates (a link in the app, a redirect), so whatever document then sat in the frame was handed the seed at its
+// "ready" and the wallet's store at its store-get. Now: the boot (the seed) goes out ONCE per frame - a later "ready" is never answered; an
+// app that says { t: 'ready', port: 1 } gets, with that one boot, a MessageChannel port and from then on only that port is heard (a document
+// the frame navigates to has no port: nothing it posts on the window is taken, nothing is sent to it). An app of an older release (no port: 1)
+// keeps the window line after its boot - backward compatible, the seed still one-shot. -> { fromWindow(ev) -> message|null, boot(o, ready),
+// send(o), close(), booted, ported }; inbound port messages go to onMessage.
+export function frameLink(win, { Channel = typeof MessageChannel === 'function' ? MessageChannel : null, onMessage = () => {} } = {}) {
+  let booted = false, port = null, closed = false;
+  const ok = (m) => !!m && typeof m === 'object' && m.proto === FRAME_PROTOCOL;
+  const fromWindow = (ev) => {
+    if (closed || !ev || !win || ev.source !== win || !ok(ev.data)) return null;
+    const m = ev.data;
+    if (port) return null;   // bound to the port: the window line carries nothing more
+    if (m.t === 'ready') return booted ? null : m;   // one boot per frame
+    return booted ? m : null;   // nothing but "ready" before the boot
+  };
+  const boot = (o, ready) => {
+    if (booted || closed) return false;
+    booted = true;
+    const msg = { proto: FRAME_PROTOCOL, ...o };
+    if (ready && ready.port === 1 && Channel) {
+      const c = new Channel(); port = c.port1;
+      port.onmessage = (e) => { if (!closed && ok(e.data) && e.data.t !== 'ready') onMessage(e.data); };
+      win.postMessage(msg, '*', [c.port2]);
+    } else win.postMessage(msg, '*');
+    return true;
+  };
+  const send = (o) => { if (closed) return; const msg = { proto: FRAME_PROTOCOL, ...o }; if (port) port.postMessage(msg); else if (booted) win.postMessage(msg, '*'); };
+  const close = () => { closed = true; if (port) { try { port.onmessage = null; port.close(); } catch { /* gone */ } port = null; } };
+  return { fromWindow, boot, send, close, get booted() { return booted; }, get ported() { return !!port; } };
+}
 export const CHECKER_SENTENCE = 'This checked the code this page sent. It finds mistakes - an outdated or broken page, another publisher\'s build. It cannot detect an operator who wants to deceive you. To sign in, use Verify & sign in.';
 export const TRUST_SENTENCE = 'You trust the place you got this page from, once. A content address (IPFS) or a local copy whose SHA-256 you checked trusts nobody.';
 export const NODE_NEVER_ASKS = 'Sign in only on your verify page. No node ever asks for your name, PIN or words.';
@@ -573,7 +605,7 @@ function startLogin() {
   const onTestnet = () => listNetwork === TESTNET_DEV.network;
   const choosing = new URLSearchParams(location.search).get('choose') === '1';
   const hostName = (e) => { try { return new URL(e).hostname; } catch { return String(e); } };
-  let picked = null, checked = null, seed = null, frame = null, fstore = null, held = null, waiting = null;
+  let picked = null, checked = null, seed = null, frame = null, link = null, fstore = null, held = null, waiting = null;
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
   const confirmRound = confirmOfSearch(location.search), askers = new Set();
@@ -1045,16 +1077,22 @@ function startLogin() {
     frame = el('iframe', { sandbox: 'allow-scripts', title: 'Bitcoin Arena', referrerpolicy: 'no-referrer' });
     frame.src = new URL('index.html', location.href).href;
     $('app').replaceChildren(frame);
+    // kanban #4859 (prepub K-02): this frame's line, bound to the app's own document (frameLink)
+    if (link) link.close();
+    link = frameLink(frame.contentWindow, { onMessage: (m) => fromFrame(m, link) });
   };
   addEventListener('message', async (ev) => {
     // kanban #4501: the opener's confirm requests, handed to the frame as confirm-in with the browser's origin - nothing else of anyone else's
     { const inMsg = confirmRelayIn({ event: ev, opener: window.opener, confirm: confirmRound, askers });
-      if (inMsg) { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ proto: FRAME_PROTOCOL, ...inMsg }, '*'); return; } }
-    if (!frame || ev.source !== frame.contentWindow) return;   // the page answers only its own frame
-    const m = ev.data;
-    if (!m || typeof m !== 'object' || m.proto !== FRAME_PROTOCOL) return;
-    const reply = (o) => frame.contentWindow.postMessage({ proto: FRAME_PROTOCOL, ...o }, '*');
-    if (m.t === 'ready' && seed) reply({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(seed) }, ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) });   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
+      if (inMsg) { if (link) link.send(inMsg); return; } }
+    if (!frame || !link) return;
+    const m = link.fromWindow(ev);   // the page answers only its own frame's app (kanban #4859)
+    if (m) fromFrame(m, link);
+  });
+  const fromFrame = async (m, l) => {
+    if (l !== link || !frame) return;
+    const reply = (o) => l.send(o);
+    if (m.t === 'ready' && seed) l.boot({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(seed) }, ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) }, m);   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
     else if (m.t === 'confirm-out') { const o = confirmRelayOut({ message: m, opener: window.opener, askers }); if (o) { try { window.opener.postMessage(o.data, o.origin); } catch { /* that window is gone */ } } }   // kanban #4501
     else if (m.t === 'store-get') reply({ t: 'store-value', key: m.key, value: await fstore.get(m.key), id: m.id ?? null });
     else if (m.t === 'store-put') reply({ t: 'store-done', key: m.key, ok: await fstore.put(m.key, m.value), id: m.id ?? null });
@@ -1068,8 +1106,8 @@ function startLogin() {
       say('notice', `This round is operated by its drawn nodes and hosted by node ${String(h.hoster).slice(0, 8)} at ${new URL(url).host}. You are leaving this page for it; a node never asks for your name, PIN or words.`);
       $('notice').className = 'notice';
       setTimeout(() => location.assign(url), 2000);
-    } else if (m.t === 'sign-out') { seed = null; fstore = null; frame.remove(); frame = null; if (held) { held.release(); held = null; } show('signin-step'); say('signin-state', 'Signed out.'); }
-  });
+    } else if (m.t === 'sign-out') { seed = null; fstore = null; l.close(); link = null; frame.remove(); frame = null; if (held) { held.release(); held = null; } show('signin-step'); say('signin-state', 'Signed out.'); }
+  };
   const returned = new URLSearchParams(location.search).get('returned');
   if (returned && /^[0-9a-f]{64}$/.test(returned)) say('returned', `Back from round ${returned.slice(0, 16)}. Sign in again to see your result.`);
   if (auto) (storedList() ? Promise.resolve() : trustPublishers([BUILT_IN])).then(() => fastStart());

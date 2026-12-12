@@ -63,7 +63,7 @@ test('in the login page\'s frame: ready -> boot -> the stored keys -> the app pa
   const b = browser();
   b.run();
   assert.deepEqual(b.doc.written, ['<plaintext hidden>'], 'the app is not held until the boot');
-  assert.deepEqual(b.sent.map((x) => x.m), [{ t: 'ready', proto: P }]);
+  assert.deepEqual(b.sent.map((x) => x.m), [{ t: 'ready', port: 1, proto: P }]);
   assert.equal(typeof b.w.navigator.locks, 'undefined', 'the opaque origin\'s locks are still offered to the app');
   // a boot from anyone but the parent, or one without a seed, is not taken
   b.from({ t: 'boot', config: {}, wallet: { seed: SEED } }, {});
