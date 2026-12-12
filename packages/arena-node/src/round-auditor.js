@@ -118,41 +118,81 @@ export function auditorNet({ seatsFor, committeeFor, contractOf, check, secret, 
   const fromHexStr = (s) => Uint8Array.from(Buffer.from(String(s), 'hex'));
   const seatList = (rid) => { try { return [...new Set(seatsFor(rid) || [])].map((u) => String(u).replace(/\/+$/, '')); } catch { return []; } };
 
+  // EVERY ANSWERING SEAT, NOT THE FIRST (kanban #4645): one seat listed first (the same order for every drawn auditor) that stripped an entry's
+  // signed results held the round as "not all agreed yet" until it was late, and one that left an entry out had the auditor audit a subset
+  // every honest seat refuses. The auditor now reads GET /audit-run at every seat and takes the union (as settledRunOf does at the arbiter):
+  // an entry's results are signatures, counted by agreedRunsOf against the committee, so a seat can hold back and cannot add a run. An entry
+  // with no agreed run that only one of several answering seats lists is that seat's word and is left out; any other entry with no agreed
+  // run still waits for the next pass. Bounded: at most MAX_ENTRIES entries and MAX_RESULTS results an entry.
+  const MAX_ENTRIES = 4096, MAX_RESULTS = 64;
   async function entriesFor(roundId) {
     const contract = contractOf(roundId), committee = committeeFor(roundId);
     if (!contract || !committee || !committee.length) return null;
-    for (const seat of seatList(roundId)) {
+    const seats = seatList(roundId);
+    const answers = await Promise.all(seats.map(async (seat) => {
       let j;
       try {
         const r = await fetcher(`${seat}/audit-run?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(8000) });
-        if (r.status !== 200) continue;
+        if (r.status !== 200) return null;
         j = await r.json();
-      } catch { continue; }
+      } catch { return null; }
       const rows = [];
       try {
-        for (const x of j.entries || []) {
+        for (const x of (j && Array.isArray(j.entries) ? j.entries : []).slice(0, MAX_ENTRIES)) {
           const entry = decodeEntry(fromHexStr(x.entry));
           if (toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
-          rows.push({ entryId: entryIdOf(entry), entry, results: (x.results || []).map(fromHexStr) });
+          rows.push({ entryId: entryIdOf(entry), entry, results: (Array.isArray(x.results) ? x.results : []).slice(0, MAX_RESULTS).map(String) });
         }
-      } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} hands an entry that does not read: ${e.message}`); continue; }
-      const agreed = agreedRunsOf({ contract, committee, entries: rows });
-      if (!agreed.ok) return null;          // not all agreed yet at this seat: the next pass asks again
-      const entries = new Map();
-      for (const [i, run] of agreed.runs.entries()) {
-        const signed = rows[i].results.map((b) => { try { return decodeResult(b); } catch { return null; } })
-          .find((res) => res && toHex(res.runId) === toHex(run.runId));
-        entries.set(toHex(run.entryId), { entry: rows[i].entry, runId: run.runId, signed: signed ? signed.result : null, replayed: null });
+      } catch (e) { log(`[audit] ${toHex(roundId).slice(0, 16)}: ${seat} hands an entry that does not read: ${e.message}`); return null; }
+      return { seat, rows };
+    }));
+    const byEntry = new Map();   // entry hex -> { entryId, entry, results: Set(hex), seats: [] }; the first readable entry bytes kept
+    let answered = 0;
+    for (const a of answers) {
+      if (!a) continue;
+      answered++;
+      for (const row of a.rows) {
+        const k = toHex(row.entryId);
+        if (!byEntry.has(k) && byEntry.size >= MAX_ENTRIES) continue;
+        const had = byEntry.get(k) || { entryId: row.entryId, entry: row.entry, results: new Set(), seats: [] };
+        for (const x of row.results) if (had.results.size < MAX_RESULTS * seats.length) had.results.add(x);
+        if (!had.seats.includes(a.seat)) had.seats.push(a.seat);
+        byEntry.set(k, had);
       }
-      kept.set(toHex(roundId), { seat, entries, protocolVersion: contract.protocolVersion });
-      if (kept.size > 256) kept.delete(kept.keys().next().value);
-      return agreed.runs;
     }
-    return null;
+    if (!byEntry.size) return null;
+    const asRow = (u) => ({ entryId: u.entryId, entry: u.entry, results: [...u.results].map(fromHexStr), seats: u.seats });
+    const rows = [];
+    for (const u of [...byEntry.values()].sort((a, b) => (toHex(a.entryId) < toHex(b.entryId) ? -1 : 1))) {
+      const row = asRow(u);
+      if (agreedRunsOf({ contract, committee, entries: [row] }).ok) { rows.push(row); continue; }
+      if (answered > 1 && u.seats.length === 1) { log(`[audit] ${toHex(roundId).slice(0, 16)}: entry ${toHex(u.entryId).slice(0, 16)} only ${u.seats[0]} lists, with no agreed run - left out`); continue; }
+      return null;          // an entry not all agreed yet: the next pass asks again
+    }
+    const agreed = agreedRunsOf({ contract, committee, entries: rows });
+    if (!agreed.ok) return null;
+    const entries = new Map();
+    for (const [i, run] of agreed.runs.entries()) {
+      const signed = rows[i].results.map((b) => { try { return decodeResult(b); } catch { return null; } })
+        .find((res) => res && toHex(res.runId) === toHex(run.runId));
+      entries.set(toHex(run.entryId), { entry: rows[i].entry, runId: run.runId, signed: signed ? signed.result : null, replayed: null, seats: rows[i].seats });
+    }
+    kept.set(toHex(roundId), { entries, protocolVersion: contract.protocolVersion });
+    if (kept.size > 256) kept.delete(kept.keys().next().value);
+    return agreed.runs;
   }
 
-  const bundleOf = (roundId, entryId, k, claimed) => buildBundle({ base: kept.get(toHex(roundId)).seat, roundId, entryId, signedRunId: k.runId,
-    playerPubkey: k.entry.playerPubkey, claimed, objectorSecret: secret, atMs: BigInt(now()), fetcher, protocolVersion: kept.get(toHex(roundId)).protocolVersion });
+  // the bundle from the first of the entry's seats that hands it (kanban #4645: no longer one seat's answer for the whole round)
+  const bundleOf = async (roundId, entryId, k, claimed) => {
+    let last = null;
+    for (const base of k.seats) {
+      try {
+        return await buildBundle({ base, roundId, entryId, signedRunId: k.runId, playerPubkey: k.entry.playerPubkey, claimed, objectorSecret: secret,
+          atMs: BigInt(now()), fetcher, protocolVersion: kept.get(toHex(roundId)).protocolVersion });
+      } catch (e) { last = e; }
+    }
+    throw last || new Error('no seat hands the entry');
+  };
 
   /** The run this node's replay gives for one entry (bytes), or null when it could not replay it. */
   async function replay(roundId, entryId, hashTicks = []) {
