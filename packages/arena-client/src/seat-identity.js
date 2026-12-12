@@ -143,14 +143,16 @@ const advertKeys = (roots) => {
  * key is that URL's alone (kanban #3730). Without keys or verify every host is one seat.
  */
 // `bound` (kanban #3800): a round of 34+ (bindsIdentity) - a URL proves a key only with a proof bound to its host.
-export async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false } = {}) {
+// `ask` (kanban #4542): ask every URL for its proof even where no host has several URLs (a door that discounts unproven seats asks so the
+// round's real seats can prove themselves).
+export async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false, ask = false } = {}) {
   const want = new Set((keys || []).map(seatKeyHex).filter(Boolean));
   const sources = distinctSources(nodes);
   const order = new Map(sources.map((u, i) => [u, i]));
   const byHost = new Map();
   for (const u of sources) { const h = hostOf(u); if (!byHost.has(h)) byHost.set(h, []); byHost.get(h).push(u); }
   // proofs are asked only where some host has several URLs - and then of every URL (kanban #3730)
-  const asking = want.size > 0 && typeof verify === 'function' && [...byHost.values()].some((us) => us.length > 1);
+  const asking = want.size > 0 && typeof verify === 'function' && (ask || [...byHost.values()].some((us) => us.length > 1));
   const seats = [];
   if (!asking) {
     for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });

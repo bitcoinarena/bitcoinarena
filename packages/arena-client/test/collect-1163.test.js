@@ -23,6 +23,7 @@ import { keyAgg, xonlyOf } from '../../arena-node/src/musig2.js';
 import { CORE_HASH } from '../../arena-node/tools/core-hash.mjs';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
+import { identityProofDigest, forgetProofs } from '../src/seat-identity.js';   // kanban #4542
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -69,11 +70,36 @@ const wallet = (blocksLeft) => ({
 });
 const look = (say, blocksLeft = 100) => PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes: Object.keys(say).map((h) => `http://${h}`), fetcher: seats(say), client: wallet(blocksLeft) });
 
+// KANBAN #4542: where the list names more hosts than the round has seats, a "none" rests only on seats that prove a key of the round
+// (GET /identity). `proven(hosts)`: a round whose node keys those hosts hold, its player's key, and a fetcher wrapper answering their proofs.
+const proven = (hosts) => {
+  const secrets = hosts.map((_, i) => b32(0x61 + i));
+  const r = { ...round, nodes: secrets.map((k) => schnorr.getPublicKey(k)) };
+  const id = roundId(r);
+  const me = toHex(refundKeyOf(playerFor({ ...r, id }, { seed, curve: pageCurve }).pubkey));
+  const wrap = (fetcher) => async (url, o) => {
+    const u = new URL(url), at = hosts.indexOf(u.host);
+    if (u.pathname.endsWith('/identity') && at >= 0) {
+      const nonce = fromHex(u.searchParams.get('nonce'));
+      return new Response(JSON.stringify({ node: toHex(r.nodes[at]), sig: toHex(schnorr.sign(identityProofDigest(nonce), secrets[at])) }), { status: 200 });
+    }
+    return fetcher(url, o);
+  };
+  return { r, id, me, wrap };
+};
+
 test('#1163 one seat omitting the player does not make the payout "none" (old: the first ACCEPTED answer was the settlement)', async () => {
   // the liar answers first; the honest seat pays the player
   const lied = await look({ 'liar.test': { payees: [], forfeit: realForfeit }, 'honest.test': { payees: [mine], forfeit: realForfeit } });
-  // and two seats that agree the player is not paid outweigh one that says it is
-  const agreed = await look({ 'liar.test': { payees: [mine], forfeit: 'nope' }, 'a.test': { payees: [], forfeit: 'nope' }, 'b.test': { payees: [], forfeit: 'nope' } });
+  // and two seats that agree the player is not paid outweigh one that says it is - the round's two seats, proving their keys (kanban #4542:
+  // three names for a round of two seats, none proving a key, decide no "none": one of them is no seat of the round)
+  const P = proven(['a.test', 'b.test']);
+  const sayAgreed = (pk) => ({ 'liar.test': { payees: [pk], forfeit: 'nope' }, 'a.test': { payees: [], forfeit: 'nope' }, 'b.test': { payees: [], forfeit: 'nope' } });
+  forgetProofs();
+  const agreed = await PL.lookOwed({ round: P.r, roundId: P.id, seed, curve: pageCurve, nodes: ['http://liar.test', 'http://a.test', 'http://b.test'], fetcher: P.wrap(seats(sayAgreed(P.me))), client: wallet(100) });
+  forgetProofs();
+  const unproven = await look(sayAgreed(mine));
+  assert.notEqual(unproven.payout.state, 'none', 'three unproven names for a round of two seats made the payout "none" (kanban #4542)');
   const facts = { liarFirst: lied.payout.state, twoAgreeNone: agreed.payout.state, settledByOne: (await PL.settlementOf({ roundId: rid, nodes: ['http://x.test'], fetcher: seats({ 'x.test': { payees: [] } }), needed: 2 })).ok };
   console.log('  FACTS #1163 settlement:', JSON.stringify(facts));
   assert.equal(lied.payout.state, 'owed', 'one seat omitting the player made the payout final as none');
@@ -256,8 +282,15 @@ test('#1355 only the round\'s own seats\' answers make a stake "none": lobby sea
     return new Response('no', { status: 404 });
   };
   const nodes = [...own, ...lobby].map((h) => `http://${h}`);
-  const timedOut = await PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes, fetcher: fetcherOf({ ownStake: false }), client: wallet(100) });
-  const ownSaid = await PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes, fetcher: fetcherOf({ ownStake: true }), client: wallet(100) });
+  // kanban #4542: six hosts for a round of two seats - the round's own seats prove their keys (GET /identity), as the live seats do
+  const P = proven(own);
+  forgetProofs();
+  const timedOut = await PL.lookOwed({ round: P.r, roundId: P.id, seed, curve: pageCurve, nodes, fetcher: P.wrap(fetcherOf({ ownStake: false })), client: wallet(100) });
+  const ownSaid = await PL.lookOwed({ round: P.r, roundId: P.id, seed, curve: pageCurve, nodes, fetcher: P.wrap(fetcherOf({ ownStake: true })), client: wallet(100) });
+  forgetProofs();
+  // and unproven, the [] of two of six names is no "none" (kanban #4542): it waits
+  const unprovenSaid = await PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes, fetcher: fetcherOf({ ownStake: true }), client: wallet(100) });
+  assert.notEqual(unprovenSaid.stake.state, 'none', 'two unproven names of six closed the stake as none (kanban #4542)');
   console.log('  FACTS #1355:', JSON.stringify({ ownTimedOut: `${timedOut.stake.state} final=${timedOut.final}`, ownAnswered: `${ownSaid.stake.state} final=${ownSaid.final}` }));
   assert.equal(timedOut.stake.state, 'waiting', 'four lobby seats\' [] closed the stake as none');
   assert.equal(timedOut.final, false);
