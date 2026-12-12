@@ -15,6 +15,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { nodeBondOf } from '../../arena-protocol/src/census.js';
 import { tweakPoint, combine } from './curve.js';
+import { spendForPage } from './owner-spend.js';
 
 /** Testnet4 and mainnet both aim at ten-minute blocks: the date is an estimate, the height is the rule. */
 export const BLOCK_MS = 600000;
@@ -177,7 +178,7 @@ function sized({ bond, built, leaf, script, feeRate }) {
   const vsize = Math.ceil((3 * (first.length - wit) + first.length) / 4);
   const fee = BigInt(vsize * Math.max(1, Math.ceil(feeRate)) + 10);
   if (sats - fee < 330n) throw new Error(`a bond of ${sats} sat leaves nothing after a fee of ${fee} sat`);
-  return { make, fee, value: String(sats - fee), digest: digestOf(fee), unsigned: unsigned(fee), controlBlock };
+  return { make, fee, value: String(sats - fee), digest: digestOf(fee), unsigned: unsigned(fee), controlBlock, prevouts: [{ value: sats, script: spk }] };
 }
 
 /**
@@ -192,8 +193,11 @@ export function withdrawToSign({ bond, nodeKey, network, script, feeRate = 2 }) 
   const built = bondKeyOf(nodeKey, bond.maturity, network, fromHex(bond.censusKey), ownerKey);
   if (!built.ok) throw new Error(built.why);
   const leaf = recoveryLeaf(ownerKey, bond.maturity);
-  const { fee, value, digest, unsigned, controlBlock } = sized({ bond, built, leaf, script, feeRate });
-  return { digest: toHex(digest), fee: String(fee), value, tx: unsigned, leaf: toHex(leaf), controlBlock: toHex(controlBlock), ownerKey: bond.ownerKey };
+  const { fee, value, digest, unsigned, controlBlock, prevouts } = sized({ bond, built, leaf, script, feeRate });
+  // kanban #4788: `spend`, the unsigned spend itself, goes to the owner page, which rebuilds the digest from it (owner-spend.js) and signs
+  // only a spend of the whole bond to the address the owner typed - never a digest it cannot read
+  return { digest: toHex(digest), fee: String(fee), value, tx: unsigned, leaf: toHex(leaf), controlBlock: toHex(controlBlock), ownerKey: bond.ownerKey,
+    spend: spendForPage({ tx: unsigned, prevouts, leaf }) };
 }
 
 /** The prepared withdrawal with the owner's signature, as { hex, txid }: refused unless it verifies under the bond's owner key. */

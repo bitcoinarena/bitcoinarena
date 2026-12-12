@@ -131,7 +131,8 @@ export async function checkedFetch(url, { fetchFn = publicFetch, signal, headers
 export function lnurlPublicFetch(url, o = {}) {
   let host = ''; try { host = new URL(String(url)).hostname.toLowerCase(); } catch { /* refused below */ }
   if (/\.onion$/.test(host)) return fetch(String(url), { ...o, redirect: 'error' });
-  return checkedFetch(url, { signal: o.signal, headers: o.headers });
+  // kanban #4749: `redirect: 'error'` (a LUD-21 verify read, on the address's own host only) follows no redirect: the 3xx is handed back, refused by the caller
+  return checkedFetch(url, { signal: o.signal, headers: o.headers, ...(o.redirect === 'error' ? { redirects: 0 } : {}) });
 }
 
 /**

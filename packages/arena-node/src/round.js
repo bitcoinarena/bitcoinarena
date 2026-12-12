@@ -3797,10 +3797,21 @@ export class Round {
       entry: one('SELECT round_id FROM entries WHERE entry_id = ?') };
   }
   /** kanban #4350: does a stake or fee lock of ANOTHER entry (any round) hold this contract id here? Its forfeit would cancel this one too. */
-  contractIdHeldByAnother(contractId, entryIdBytes, exceptEntryId = null) {
+  // kanban #4772: AND A REFUSED ROUND'S KEPT LOCK AT ANOTHER OUTPOINT (POST /refused-lock): its return is the same Cancel. `outpoint` ("txid:idx",
+  // or {txid, outIdx}) is the lock being taken - a refused row at that very outpoint is returnedHere's (#1639) to judge, not this rule's.
+  contractIdHeldByAnother(contractId, entryIdBytes, exceptEntryId = null, outpoint = null) {
     const id = String(contractId), e = Buffer.from(entryIdBytes), x = exceptEntryId ? Buffer.from(exceptEntryId) : e;
+    const op = outpoint && typeof outpoint === 'object' ? `${Buffer.from(outpoint.txid).toString('hex')}:${outpoint.outIdx}` : String(outpoint || '');
     return !!(this.db.prepare('SELECT 1 FROM stake_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? LIMIT 1').get(id, e, x)
-      || this.db.prepare('SELECT 1 FROM fee_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? LIMIT 1').get(id, e, x));
+      || this.db.prepare('SELECT 1 FROM fee_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? LIMIT 1').get(id, e, x)
+      || this.db.prepare('SELECT 1 FROM refused_locks WHERE contract_id = ? AND outpoint != ? LIMIT 1').get(id, op));
+  }
+  /** kanban #4772 (gap in #4350): does a stake or fee lock of any entry here, at another outpoint than `outpointStr`, hold this contract id?
+   *  A refused round's lock with that id is never kept nor returned: its forfeit would be a valid Cancel of that staked lock too. */
+  contractIdStakedElsewhere(contractId, outpointStr) {
+    const id = String(contractId), op = String(outpointStr || '');
+    return !!(this.db.prepare('SELECT 1 FROM stake_locks WHERE contract_id = ? AND outpoint != ? LIMIT 1').get(id, op)
+      || this.db.prepare('SELECT 1 FROM fee_locks WHERE contract_id = ? AND outpoint != ? LIMIT 1').get(id, op));
   }
   stakeLock(entryIdBytes) {
     const r = this.db.prepare('SELECT outpoint, fields, contract_id, verified_ms FROM stake_locks WHERE entry_id = ?').get(Buffer.from(entryIdBytes));

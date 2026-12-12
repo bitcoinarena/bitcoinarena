@@ -3532,7 +3532,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     leaderboards: leaderboardsDue, winners: winnersBook,
     // an attempt expires only after its federation ran sessions (kanban #1354): the session count the halts book reads, null before it is read
     sessionsOf: (fid) => (halts ? halts.seen(String(fid).toLowerCase()) : null),
-    network: payoutNet, payRequest: lnurlAsk.payRequest, invoiceFor: lnurlAsk.invoiceFor, log: (l) => console.log(l),
+    network: payoutNet, payRequest: lnurlAsk.payRequest, invoiceFor: lnurlAsk.invoiceFor, invoiceProof: lnurlAsk.invoiceProof, log: (l) => console.log(l),
     seatedGatewaysOf, feeMaxOf: payoutFeeMaxOf,   // kanban #4330 step 4: reserve payouts and moves above the cut-over go through the seated gateways (2.0: the record's fee cap)
     // THE PAYMENTS A PASSED VOTE ALLOWS NOW (§27A.9.5): its tranches past the delay whose re-count still passes (rule 5), each within the
     // caps (rule 4): the proposal at most 10 % of the reserves, the window's payments at most 25 % of what the reserves held at its start
@@ -13885,7 +13885,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             const back = await holdWatch.returnTo(found.bond, script, BigInt(160 * Math.max(1, Math.ceil(Number((body.args || {}).feeRate) || 2)) + 10));
             if (!back.ok) return answer(409, back);
             keepOwnerSign({ kind: 'return', prepared: back.prepared, address: (body.args || {}).address });
-            return answer(200, { ok: true, sign: { digest: back.prepared.digest, ownerKey: found.bond.ownerKey || null, fee: back.prepared.feeSats, what: 'the return of the hold output' } });
+            // kanban #4788: the unsigned return goes with its digest - the owner page signs only what it rebuilt from it (owner-spend.js)
+            return answer(200, { ok: true, sign: { digest: back.prepared.digest, ownerKey: found.bond.ownerKey || null, fee: back.prepared.feeSats, what: 'the return of the hold output', spend: back.prepared.spend } });
           }
           const lock = lockAt(found.bond, tip);
           if (!lock || !lock.withdrawable) return answer(409, { ok: false, why: `the bond is locked until block ${found.bond.maturity}: ${lock ? lock.blocksLeft : '?'} blocks from now, about ${lock ? new Date(lock.estimatedMs).toISOString() : '?'}`, lock });
@@ -13905,7 +13906,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             let prepared; try { prepared = withdrawToSign({ bond: found.bond, nodeKey: round.pubkey, network: found.network, script, feeRate: Number((body.args || {}).feeRate) || 2 }); }
             catch (e) { return answer(400, { ok: false, why: e.message }); }
             keepOwnerSign({ kind: 'withdraw', prepared, address: (body.args || {}).address });
-            return answer(200, { ok: true, sign: { digest: prepared.digest, ownerKey: prepared.ownerKey, fee: prepared.fee, value: prepared.value, what: 'the bond, to your address' } });
+            // kanban #4788: the unsigned spend goes with its digest - the owner page signs only what it rebuilt from it (owner-spend.js)
+            return answer(200, { ok: true, sign: { digest: prepared.digest, ownerKey: prepared.ownerKey, fee: prepared.fee, value: prepared.value, what: 'the bond, to your address', spend: prepared.spend } });
           }
           let spend;
           try { spend = withdrawSpend({ bond: found.bond, nodeSecret: round.identity.secret, network: found.network, script, feeRate: Number((body.args || {}).feeRate) || 2 }); }
@@ -16991,6 +16993,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // read again after the federation's awaits (kanban #4079): a lock door or the close's repair may have staked it meanwhile
         if (round.stakeLockHolding(outpoint, rid, fields) || (round.feeLockAt && round.feeLockAt(outpoint)))   // kanban #4136: an unclaimed copy holds nothing
           return text(res, 409, 'that lock stakes an entry at this signer node: it is settled with its round, never returned as refused (kanban #4079)');
+        // ONE CONTRACT ID, ONE LOCK, AT THIS DOOR TOO (kanban #4772, gap in #4350): a forfeit is the claim key's signature over the contract id alone
+        // and the claim key is the committee's in every round it seats. A player staked in a live round made a second lock with the very same fields
+        // (same contract id) at a fresh outpoint and handed it here for an older refused round of the same seats: kept, its return was a valid Cancel
+        // of his live stake lock. A lock whose contract id a stake or fee lock of any entry holds here is never kept as refused (no await from here on).
+        if (typeof round.contractIdStakedElsewhere === 'function' && round.contractIdStakedElsewhere(id, opHex))
+          return text(res, 409, 'a lock with that contract id stakes an entry at this signer node: its forfeit would cancel that lock too (one contract id, one lock - kanban #4350, #4772)');
         // EVERY LOCK OF A HANDOUT KEPT ON ITS OWN, NEVER IN ANOTHER'S PLACE (kanban #1489, #1669, #1735, #1881). The image (A0), the
         // player's refund key and the round's claim key are public - and a fee lock is matched by its refund key alone, any hash -
         // so anyone can lock 1 sat with them. "The first kept lock stands" let such a lock, handed BEFORE the player's, take the

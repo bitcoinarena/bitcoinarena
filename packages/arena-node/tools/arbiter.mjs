@@ -294,6 +294,15 @@ const portOf = (fid) => {
   if (!ports.has(dir)) ports.set(dir, stakeLockPort({ bin: env.ARENA_STAKE_LOCK_BIN, dataDir: dir }));
   return ports.get(dir);
 };
+// THIS SET'S OWN CLIENT OF A SAFE FEDERATION A CARRIER PAID INTO (kanban #4740): the one named for it, else ARENA_LIQ_PAY_DIR when that is its client, else
+// ARENA_ARBITER_CLIENT_DIR - read only, to check each carried payout row before it is served (learnCarrierPayouts)
+const carrierPortOf = (fid) => {
+  const liqPay = String(env.ARENA_LIQ_PAY_FEDERATION || '').toLowerCase() === fid ? env.ARENA_LIQ_PAY_DIR : null;
+  const dir = clientDirs.get(fid) || liqPay || env.ARENA_ARBITER_CLIENT_DIR || null;
+  if (!dir || !env.ARENA_STAKE_LOCK_BIN) return null;
+  if (!ports.has(dir)) ports.set(dir, stakeLockPort({ bin: env.ARENA_STAKE_LOCK_BIN, dataDir: dir }));
+  return ports.get(dir);
+};
 // AFTER PATH B (§5A.3B step 5): the escrow into the federations, claimed, each loss and each reserve part paid (arbiter.js payOutSlash, through
 // ARENA_STAKE_LOCK_BIN on this set's clients: ARENA_ARBITER_CLIENT_DIRS=<federation hex>=<dir>,..., or the one client ARENA_ARBITER_CLIENT_DIR);
 // ARENA_ARBITER_RETIRED names the federations a ruling closed to new peg-ins
@@ -355,32 +364,83 @@ async function payLiquidations() {
 // was listed nowhere a page reads - GET /liquidation-payouts named only what this set paid itself, so a player paid at face from a guardian's bond
 // never collected it. Each seat lists where it carried (GET /liquidations escrows[].carried[].payouts); a row is kept only for a claim this set
 // accepted, to that claim's key, at most its face. A seat's false row costs the page one failed refund (liquidation-claim.js, kanban #2328 cap).
+// ONE SEAT'S ROW NO LONGER DECIDES A PAYOUT (kanban #4740, audit #4535 d1-pat-halt-3): the first row any seat listed per outpoint was kept for good,
+// with the msat and `into` that seat wrote - a seat listed ahead of the carrier copied its real outpoint with face-1 msat, the arbiter served that,
+// the page's refund was refused and the player's guardian-bond payout was never collected; a seat could also add rows for made-up txids every pass.
+// Now each row is checked in this set's own client of the federation it names (carrierPortOf): the contract stored at that outpoint must be the
+// refund the page will make - that msat to that claim's key - and the first row that holds is kept; a row that does not is never served. Where this
+// set reads no client of that federation, a claim's row is served only while it is the one row every seat listing that claim names (a contested
+// claim waits; such a row is decided again every pass it is listed, so a row kept before this change is dropped once contested). At most
+// CARRIED_ROWS_PER_CLAIM rows of one claim are read from one seat a pass, and a refused row is asked again only after CARRIED_RECHECK_MS.
 async function learnCarrierPayouts() {
   if (!claims) return;
   state.carried = state.carried || {};
-  let changed = false;
+  const before = JSON.stringify(state.carried);
+  const listed = new Map();   // fid -> nonce -> Map(row key -> row): every distinct row the seats list this pass
   for (const seat of seats) {
     let j; try { j = await get(`${seat}/liquidations`); } catch { continue; }
+    const perClaim = new Map();   // fid|nonce -> rows read from this seat
     for (const l of (j && j.liquidations) || []) {
       const fid = String((l && l.federation) || '').toLowerCase();
       if (!/^[0-9a-f]{64}$/.test(fid) || !Array.isArray(l.escrows)) continue;
       const accepted = new Map(claims.claimed(fid).map((c) => [String(c.nonce).toLowerCase(), c]));
       if (!accepted.size) continue;
-      const kept = state.carried[fid] = state.carried[fid] || {};
       for (const e of l.escrows) for (const c of (e && e.carried) || []) for (const p of (c && c.payouts) || []) {
-        const a = accepted.get(String(p && p.nonce).toLowerCase());
+        const nonce = String(p && p.nonce).toLowerCase();
+        const a = accepted.get(nonce);
         if (!a || String(a.payoutPk).toLowerCase() !== String(p.payoutPk).toLowerCase()) continue;
         let msat; try { msat = BigInt(String(p.msat)); } catch { continue; }
         if (msat <= 0n || msat > BigInt(a.amountMsat)) continue;
-        if (!/^[0-9a-f]{64}$/.test(String(p.txid)) || !Number.isInteger(p.outIdx) || p.outIdx < 0 || !/^[0-9a-f]{64}$/.test(String(c.into))) continue;
-        const at = `${p.txid}:${p.outIdx}`;
-        if (kept[at]) continue;
-        kept[at] = { payoutPk: String(p.payoutPk).toLowerCase(), msat: String(msat), txid: p.txid, outIdx: p.outIdx, into: c.into, nonce: String(p.nonce).toLowerCase(), part: 'claim', carrier: seat };
-        changed = true;
+        if (!/^[0-9a-f]{64}$/.test(String(p.txid)) || !Number.isInteger(p.outIdx) || p.outIdx < 0 || !/^[0-9a-f]{64}$/.test(String(c.into).toLowerCase())) continue;
+        const n = perClaim.get(`${fid}|${nonce}`) || 0;
+        if (n >= CARRIED_ROWS_PER_CLAIM) continue;
+        perClaim.set(`${fid}|${nonce}`, n + 1);
+        const r = { payoutPk: String(p.payoutPk).toLowerCase(), msat: String(msat), txid: String(p.txid), outIdx: p.outIdx, into: String(c.into).toLowerCase(), nonce, part: 'claim', carrier: seat };
+        const byNonce = listed.get(fid) || listed.set(fid, new Map()).get(fid);
+        const rows = byNonce.get(nonce) || byNonce.set(nonce, new Map()).get(nonce);
+        const k = `${r.txid}:${r.outIdx}|${r.msat}|${r.into}|${r.payoutPk}`;
+        if (!rows.has(k)) rows.set(k, r);
       }
     }
   }
-  if (changed) keep();
+  for (const [fid, byNonce] of listed) {
+    const kept = state.carried[fid] = state.carried[fid] || {};
+    for (const [nonce, rows] of byNonce) {
+      let held = Object.values(kept).some((x) => x.nonce === nonce && x.checked);
+      const open = [];
+      for (const r of rows.values()) {
+        const at = `${r.txid}:${r.outIdx}`;
+        if (kept[at] && kept[at].checked) continue;   // the first row the federation held at that outpoint stands
+        const ok = await carriedRowHolds(r);
+        if (ok === true) { kept[at] = { ...r, checked: true }; held = true; } else if (ok === null) open.push(r);
+      }
+      // unchecked rows of this claim: decided again on this pass's listing - served only while one row is all the seats name for it
+      for (const [at, x] of Object.entries(kept)) if (x.nonce === nonce && !x.checked) delete kept[at];
+      if (!held && rows.size === 1 && open.length === 1) { const r = open[0], at = `${r.txid}:${r.outIdx}`; if (!kept[at]) kept[at] = r; }
+    }
+  }
+  if (JSON.stringify(state.carried) !== before) keep();
+}
+
+// kanban #4740: a carried row checked in this set's client of the federation it names (learnCarrierPayouts, above)
+const CARRIED_ROWS_PER_CLAIM = 4, CARRIED_RECHECK_MS = 600000;
+const carriedRefused = new Map();   // kanban #4740: row -> when the federation refused it
+async function carriedRowHolds(r) {
+  const port = carrierPortOf(r.into);
+  if (!port) return null;   // no client of that federation here
+  const k = `${r.into}|${r.txid}:${r.outIdx}|${r.msat}|${r.payoutPk}`;
+  const t = carriedRefused.get(k); if (t && Date.now() - t < CARRIED_RECHECK_MS) return false;
+  let holds;
+  try {
+    const pk = fromHex(r.payoutPk);
+    const [st, id] = await Promise.all([port.status({ txid: fromHex(r.txid), outIdx: BigInt(r.outIdx) }),
+      port.contractId({ paymentImage: { kind: 'hash', bytes: new Uint8Array(32) }, amountMsat: BigInt(r.msat), claimPk: pk, refundPk: pk, expiration: 0 })]);
+    holds = !!(st && st.stored) && String(st.stored.contractId) === String(id);
+  } catch (e) { say({ carriedPayout: `${r.txid.slice(0, 16)}:${r.outIdx}`, unread: String(e.message).slice(0, 200) }); return null; }
+  if (holds) return true;
+  if (carriedRefused.size >= 4096) carriedRefused.clear();
+  carriedRefused.set(k, Date.now());
+  return false;
 }
 
 // THIS ARBITER'S OWN RE-CHECK OF A THEFT (RULED 2026-12-07 on kanban #4479 Q1): a TheftProof of that federation that a seat lists (GET /slashes theftSlashes, its

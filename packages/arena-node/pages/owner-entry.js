@@ -25,3 +25,5 @@ export { extensionSigner, bunkerSigner, nostrConnect, signerFromNsec, newAccount
 // any node to take an offline node out - the key is made from the code in the browser and signs the request there
 export { emergencyCodeBytes, emergencyCodeText, parseEmergencyCode, emergencySecret, signEmergencyDeparture, encodeEmergencyDeparture,
   EMERGENCY_FRESH_BLOCKS } from '../../arena-protocol/src/emergency.js';
+// WHAT THE OWNER KEY SIGNS, READ HERE (kanban #4788): a bond's withdrawal or return is rebuilt from the node's unsigned spend, never signed blind
+export { ownerSpendDigest } from '../src/owner-spend.js';

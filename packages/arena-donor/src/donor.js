@@ -8,6 +8,7 @@
 import { createHash, generateKeyPairSync, createPrivateKey, sign as ecdsaSign } from 'node:crypto';
 import { openSync, writeSync, fsyncSync, closeSync, readFileSync, existsSync, writeFileSync, renameSync, appendFileSync } from 'node:fs';
 import { donationsReadMessage } from '../../arena-protocol/src/donations-read.js';
+import { thresholdOf } from '../../arena-protocol/src/federation-record.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 
@@ -34,13 +35,23 @@ export function newKey() {
 // `federationIdOf` is given - its invite must name), and only when at least two of the seats that answered (the one seat of a one-seat list)
 // serve the same status and successor and more serve that than anything else; a federation without such agreement has no state (nothing
 // moves). Every call reads the states afresh: what was set before and is not agreed now is dropped.
+// NOT TWO SEATS' UNSIGNED WORD EITHER (kanban #4771, audit wf20 d2-collusion-donate-1, high): "two of the first three that answered" let two
+// colluding seats (2 of 7) serve one unsigned "R DRAINING -> X" and "X OPEN" and outvote the one honest OPEN - the donor paid the dev's whole
+// balance in R into X, run by them. The records are still not verified here (that needs a census checked against the chain, which this client
+// does not hold), so a state now needs thresholdOf(n) of the n distinct seats the donor is configured with to serve it: every seat is asked
+// (not only the first `want`), a seat that does not answer counts against, and fewer than a threshold agreeing leaves no state (nothing
+// moves, the move waits). With at most faultsOf(n) colluders, a threshold always includes faultsOf(n) + 1 honest seats, and an honest seat
+// lists only a record it verified (arena-node federation-records). Invites are still taken from the first `want` seats that answer.
 const STATUS_NAMES = Object.freeze({ 1: 'OPEN', 2: 'DRAINING', 3: 'CRITICAL', 4: 'CLOSED', 5: 'HALTED' });
 export async function invitesFromSeats({ seats, fetcher = fetch, decode, want = 3, timeoutMs = 15000, states = null, federationIdOf = null }) {
   const out = {};
   const votes = new Map();       // fid -> Map(status|successor -> { n, state })
   let answered = 0;
-  for (const seat of seats || []) {
-    if (answered >= want) break;
+  // kanban #4771: distinct seats; with `states` every one is asked
+  const list = [...new Set((seats || []).map((x) => String(x).replace(/\/+$/, '')))];
+  for (const seat of list) {
+    if (answered >= want && !states) break;
+    const forInvites = answered < want;
     let d;
     try { d = await (await fetcher(`${String(seat).replace(/\/+$/, '')}/federations`, { signal: AbortSignal.timeout(timeoutMs) })).json(); } catch { continue; }
     if (!d || !Array.isArray(d.federations)) continue;
@@ -54,7 +65,7 @@ export async function invitesFromSeats({ seats, fetcher = fetch, decode, want = 
         // the record's own federation (and its invite's), never only the seat's field - for its invite and its state alike
         if (r && r.federationId && Buffer.from(r.federationId).toString('hex') !== fid) continue;
         if (typeof federationIdOf === 'function') { let named = null; try { named = String(federationIdOf(r.invite)).toLowerCase(); } catch { named = null; } if (named !== fid) continue; }
-        if (r && r.invite) out[fid] = out[fid] || r.invite;
+        if (r && r.invite && forInvites) out[fid] = out[fid] || r.invite;
         if (!states || mine.has(fid)) continue;
         const status = r && Number.isInteger(r.status) ? STATUS_NAMES[r.status] : null;
         if (!status) continue;
@@ -68,7 +79,8 @@ export async function invitesFromSeats({ seats, fetcher = fetch, decode, want = 
     }
   }
   if (states) {
-    const need = Math.min(2, Math.max(1, answered));
+    // kanban #4771: a threshold of the configured seats, never of those that answered
+    const need = thresholdOf(Math.max(1, list.length));
     for (const k of Object.keys(states)) delete states[k];
     for (const [fid, m] of votes) {
       const ranked = [...m.values()].sort((a, b) => b.n - a.n);

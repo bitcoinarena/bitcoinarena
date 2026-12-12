@@ -18,6 +18,7 @@ import { isBoundProof } from '../../arena-protocol/src/bound-slash.js';
 import { isHaltAbandonedProof } from '../../arena-protocol/src/halt-abandoned-slash.js';
 import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
 import { judgeAbandoned } from './arbiter.js';
+import { spendForPage } from './owner-spend.js';
 import { TAG } from '../../arena-protocol/src/constants.js';
 import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 
@@ -96,7 +97,9 @@ export function returnToSign({ start, bondMaturity, returnBlocks, toScript, feeS
   const built = holdReturnSpend({ hold: { txid: start.txid, vout: 0, value: start.value, script: hold.script }, bondMaturity, returnBlocks, toScript, feeSats });
   if (!built.ok) throw new Error(built.why);
   const digest = tapSighash({ ...built.tx, prevouts: built.prevouts, inputIndex: 0, leafHash: hold.leaves.return });
-  return { digest: toHex(digest), tx: built.tx, script: hold.scripts.return, controlBlock: holdControlBlock('return', hold).controlBlock, feeSats: String(feeSats) };
+  // kanban #4788: `spend`, the unsigned return itself, for the owner page to rebuild the digest from and check where it pays (owner-spend.js)
+  return { digest: toHex(digest), tx: built.tx, script: hold.scripts.return, controlBlock: holdControlBlock('return', hold).controlBlock, feeSats: String(feeSats),
+    spend: spendForPage({ tx: built.tx, prevouts: built.prevouts, leaf: hold.scripts.return }) };
 }
 
 /** The return with the owner's signature in its witness, as hex: refused unless the signature verifies under `ownerKey` over the prepared digest. */

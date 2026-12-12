@@ -46,7 +46,7 @@ export function invoiceOf(msat, paymentHash, metadata, secret = PAYEE_SECRET) {
 }
 
 export function world({ rows = [60000000n, 40000000n, 50000000n], amountSats = 70000n, gatewayFails = false, down = [], create = createReservePayouts, more = () => ({}) } = {}) {
-  const fed = { height: 1000, contracts: new Map(), submits: [], payments: [], preimages: new Map(), invoiceAsks: 0, payeeAsks: 0, gatewayFails };
+  const fed = { height: 1000, contracts: new Map(), submits: [], payments: [], preimages: new Map(), invoiceAsks: 0, payeeAsks: 0, gatewayFails, issued: new Map() };
   const reserveRows = rows.map((m, i) => ({ outpoint: `${String(i + 1).padStart(2, '0').repeat(32)}:0`, amountMsat: String(m), verifiedMs: i + 1 }));
   for (const r of reserveRows) fed.contracts.set(r.outpoint, { key: toHex(KEY), msat: BigInt(r.amountMsat), expiration: 0, spent: false });
   const msgOf = (o) => sha256(new TextEncoder().encode(JSON.stringify(o, (k, v) => (typeof v === 'bigint' ? String(v) : v instanceof Uint8Array ? toHex(v) : v))));
@@ -85,7 +85,13 @@ export function world({ rows = [60000000n, 40000000n, 50000000n], amountSats = 7
     invoiceFor: async (address, msat) => { fed.invoiceAsks++;
       if (address !== LNURL) return { ok: false, why: 'no such address' };
       const pre = rand(32), hash = sha256(pre); fed.preimages.set(toHex(hash), pre);
-      return { ok: true, invoice: invoiceOf(msat, hash, METADATA), paymentHash: toHex(hash), metadata: METADATA }; },
+      const invoice = invoiceOf(msat, hash, METADATA); fed.issued.set(toHex(hash), invoice);
+      return { ok: true, invoice, paymentHash: toHex(hash), metadata: METADATA, verify: `https://x/verify/${toHex(hash)}` }; },
+    // the address's LUD-21 verify (kanban #4749): OK only for an invoice this address itself issued, at its own verify URL
+    invoiceProof: async ({ lnurl: address, verify, invoice, paymentHash }) => {
+      if (address !== LNURL) return { ok: false, why: 'no such address' };
+      if (verify !== `https://x/verify/${paymentHash}` || fed.issued.get(paymentHash) !== invoice) return { ok: false, why: 'the address did not issue that invoice' };
+      return { ok: true }; },
     // a co-signer's own invoice from the address, read only for its payee (kanban #1154): counted apart from the invoices a plan pays
     payeeFor: async (address, msat) => { fed.payeeAsks++;
       if (address !== LNURL) return { ok: false, why: 'no such address' };
@@ -99,7 +105,7 @@ export function world({ rows = [60000000n, 40000000n, 50000000n], amountSats = 7
     const s = { me, down: down.includes(i), inbox: [] };
     s.api = create({ db: openStore(':memory:'), me, heightNow: () => chain.tip, curve, random: rand, network: 'testnet4', sign: (d) => schnorr.sign(d, SECRET_OF.get(me)),
       passed: () => state.passed, reserveRows: () => [...reserveRows, ...state.kept.filter((k) => k.seat === i).map((k) => k.row)],
-      portOf: async () => port, payRequest: lnurl.payRequest, invoiceFor: lnurl.invoiceFor, payeeFor: lnurl.payeeFor,
+      portOf: async () => port, payRequest: lnurl.payRequest, invoiceFor: lnurl.invoiceFor, payeeFor: lnurl.payeeFor, invoiceProof: (q) => lnurl.invoiceProof(q),
       // as putDonationOutputs: one row per outpoint (INSERT OR REPLACE)
       keepRow: (row) => { const o = `${toHex(row.outpoint.txid)}:${row.outpoint.outIdx}`; if (!state.kept.some((k) => k.seat === i && k.row.outpoint === o)) state.kept.push({ seat: i, row: { outpoint: o, amountMsat: String(row.amountMsat), verifiedMs: 99 } }); },
       broadcast: (rec) => { for (const o of seats) if (o !== s) o.inbox.push(rec); },
