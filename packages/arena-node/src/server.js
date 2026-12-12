@@ -233,7 +233,7 @@ import { slashedGuardianPays } from '../../arena-protocol/src/theft-slash.js';
 import { createHalts, createGuardianHaltSigner, wsSessionCount, silentFederation } from './halts.js';
 import { encodeGuardianHaltObservation } from '../../arena-protocol/src/halt-proof.js';
 import { reserveMembersOf } from './reserve-members.js';
-import { stageDecision, signReleaseAnswer, createStageBook } from './update-stage.js';
+import { stageDecision, signReleaseAnswer, createStageBook, verifiedAnswer } from './update-stage.js';
 import { createSettleBackoff, refusedForGood, REFUSAL } from './settle-backoff.js';
 import { produceSpentSet, publishSpentSet } from './spent-set-producer.js';
 import { verifySchnorrKept, verifyEd25519Kept } from './verified.js';
@@ -12417,8 +12417,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const reads = await Promise.all((fed.peers || []).map(async (u) => {
           try { const r = await fetch(`${u}/release?nonce=${nonce}`, { signal: AbortSignal.timeout(8000) }); if (!r.ok) { try { await r.body?.cancel(); } catch { /* dropped */ } return null; } return await jsonUpTo(r, 8192); } catch { return null; }
         }));
+        // ONLY A FELLOW'S OWN SIGNED WORD FILLS ITS PLACE, AND THE FIRST ONE STAYS (kanban #4654): an answer is filed under the key it names,
+        // so one fellow answering in another's name with a junk signature overwrote that fellow's valid answer and put two places on trial;
+        // an answer is filed only once it verifies for the key it names over this nonce, and never replaces one already filed
         const answers = new Map(fed.members.map((k) => [toHex(k), null]));
-        for (const a of reads) if (a && typeof a.node === 'string' && answers.has(a.node.toLowerCase())) answers.set(a.node.toLowerCase(), a);
+        for (const a of reads) if (a && typeof a.node === 'string' && answers.has(a.node.toLowerCase()) && !answers.get(a.node.toLowerCase()) && verifiedAnswer(a, { node: a.node.toLowerCase(), nonce, verify: schnorrVerify })) answers.set(a.node.toLowerCase(), a);
         if (!stageBook) stageBook = createStageBook(round.db);
         const d = stageDecision({ version, self: round.pubkey, members: fed.members, answers, nonce, verify: schnorrVerify, seen: stageBook.read(fed.members.map(toHex), version) });   // with the turn rows of this release (kanban #4585)
         stageBook.write(d.rows, version);
