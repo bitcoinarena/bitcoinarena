@@ -1685,6 +1685,35 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
       }
       return out;
     },
+    // THE GUARDIANS A ROUND MAY HAVE PAID, FOR THE NAMED-CLAIM PAYEE CHECK (kanban #4883, audit f0-collusion-settle 1): the seated guardians of
+    // every record of the federation from the one in force at the round's census height up to the newest, and the seated guardians of every
+    // predecessor record of that span that drained into it (DRAINING or CRITICAL, paying drain shares, inside drain_blocks) - by node key. A
+    // settlement is paid by the record in force when it was planned; a guardian that left the record since (or a predecessor that closed) is
+    // still a key the round may have paid, so a later level-2 pass does not file its honest signers. Never throws; [] when none is held.
+    guardiansSeatedSince(fidHex, censusHeight, drainBlocks = null) {
+      const out = [];
+      try {
+        const f = String(fidHex).toLowerCase(), H = Number(censusHeight);
+        if (!Number.isInteger(H)) return out;
+        const recordsSince = (id) => {
+          recordAt(id, 0);
+          const m = history.get(id), from = recordAt(id, H), fromH = from ? Number(from.height) : -Infinity;
+          const recs = m ? [...m].filter(([h]) => h >= fromH).map(([, r]) => r) : [];
+          const k = kept.get(id); if (k && k.record) recs.push(k.record);
+          return recs;
+        };
+        for (const rec of recordsSince(f)) out.push(...seatedOf(rec));
+        for (const pred of new Set([...kept.keys(), ...history.keys()])) {
+          if (pred === f) continue;
+          if (Number.isInteger(drainBlocks)) { const dh = api.drainingHeight(pred); if (dh !== null && H >= dh + drainBlocks) continue; }
+          for (const rec of recordsSince(pred)) {
+            if (!['DRAINING', 'CRITICAL'].includes(recordStatusName(rec)) || !rec.successorId || toHex(rec.successorId) !== f || !paysDrainShares(rec)) continue;
+            out.push(...seatedOf(rec));
+          }
+        }
+      } catch { /* what was read so far */ }
+      return out;
+    },
     FEDERATION_STATUS,
   };
   return api;
