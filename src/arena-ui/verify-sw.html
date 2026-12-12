@@ -1,22 +1,64 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0 -->
-<!-- THE GUARD'S REGISTRAR (kanban #4531): loaded by the login page in a hidden frame at https://<node>/site/verify-sw.html. It registers
-     verify-sw.js (scope: this directory), passes it the signed list the login page sends, and answers the login page with the guard's word.
-     It holds no secret and loads nothing but the guard. -->
-<html lang="en"><head><meta charset="utf-8"><title>Bitcoin Arena - guard</title></head><body>
+<!-- THE GUARD'S REGISTRAR (kanban #4531, #4708): https://<node>/site/verify-sw.html registers verify-sw.js (scope: this directory) and passes it
+     the signed list the login page checked. Two ways in:
+     - framed (hidden) by the login page: the list comes by postMessage, the guard's word goes back the same way (kanban #4531);
+     - opened as the page itself (kanban #4708, the owner 2026-12-12: no visible frame, the wallet handed to the node's origin): the login page
+       navigates here with #arena-handover=<the list, release, the guard's sha256, the wallet's seed, the verified node addresses>. A browser
+       keeps a framed page's storage and service worker apart per top site, so only a page opened as itself can set up the node's own origin.
+       The fragment never reaches the node (it is not sent) and is dropped from the address at once; once the guard says it serves only the
+       signed files, the seed is kept for this tab and the node list for the lobby, and the page moves on to the lobby, through the guard.
+     It loads nothing but the guard. -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bitcoin Arena - checking your node</title></head>
+<body style="margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,sans-serif"><div style="max-width:560px;margin:40px auto;padding:24px">
+<h1 style="margin:0 0 8px;color:#f7931a;font-size:22px">Bitcoin Arena</h1><p id="state">Checking the files of this node…</p></div>
 <script>
 (() => {
-  const up = (m) => { try { window.parent.postMessage(m, '*'); } catch { /* no parent */ } };
-  if (!('serviceWorker' in navigator)) { up({ t: 'arena-sw-refused', why: 'this browser has no service workers' }); return; }
+  const up = (m) => { try { if (window.parent !== window) window.parent.postMessage(m, '*'); } catch { /* no parent */ } };
+  const say = (t, bad) => { const el = document.getElementById('state'); if (el) { el.textContent = t; if (bad) el.style.color = '#ff6b5e'; } };
+  const hex64 = (s) => /^[0-9a-f]{64}$/.test(String(s || ''));
+  let handover = null;
+  if (location.hash.indexOf('#arena-handover=') === 0) {
+    try { handover = JSON.parse(decodeURIComponent(location.hash.slice('#arena-handover='.length))); } catch { handover = null; }
+    try { history.replaceState(null, '', location.pathname); } catch { /* the address keeps it until the move */ }
+  }
+  const back = handover && /^https:\/\/[^/]+\//.test(String(handover.back || '')) ? String(handover.back) : null;
+  const stop = (why) => {
+    say('Stopped: ' + why + '. ', true);
+    if (back) { const a = document.createElement('a'); a.href = back; a.textContent = 'Back to the login page'; a.style.color = '#f7931a'; document.getElementById('state').appendChild(a); }
+    up({ t: 'arena-sw-refused', why });
+  };
+  if (!('serviceWorker' in navigator)) { stop('this browser has no service workers'); return; }
   const ready = navigator.serviceWorker.register('verify-sw.js', { scope: './' }).then(() => navigator.serviceWorker.ready);
+  const configure = (reg, c) => new Promise((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = (r) => resolve(r.data || {});
+    reg.active.postMessage({ t: 'arena-sw-config', list: String(c.list), release: String(c.release || ''), bundle: String(c.bundle || ''), selfHash: String(c.selfHash || '') }, [ch.port2]);
+  });
+  if (handover) {
+    if (!hex64(handover.seed) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
+    ready.then((reg) => configure(reg, handover)).then((w) => {
+      if (w.t !== 'arena-sw-ready' || w.selfHash !== handover.selfHash) { stop('the guard of this node did not start (' + (w.why || 'another guard') + ')'); return; }
+      try {
+        // the wallet for this tab (the app's seed keeper reads it), kept in this browser's list of phrases like an imported one
+        sessionStorage.setItem('arena.player.seed', handover.seed); sessionStorage.setItem('arena.player.seed.from', 'imported');
+        let list = []; try { list = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { list = []; }
+        if (!Array.isArray(list)) list = [];
+        if (!list.some((x) => x && x.hex === handover.seed)) { list.push({ hex: handover.seed, from: 'imported' }); localStorage.setItem('arena.seeds', JSON.stringify(list)); }
+        const nodes = (Array.isArray(handover.nodes) ? handover.nodes : []).filter((n) => n && /^https:\/\//.test(String(n.endpoint)))
+          .slice(0, 64).map((n) => ({ endpoint: String(n.endpoint), node: hex64(n.node) ? String(n.node) : null }));
+        localStorage.setItem('arena.nodes.testnet', JSON.stringify(nodes));
+      } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
+      say('Files verified: ' + w.files + ' files of release ' + (w.release || '?') + '. Opening the lobby…');
+      const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';
+      location.replace('./' + q);
+    }, (e) => stop(String((e && e.message) || e)));
+    return;
+  }
   ready.then(() => up({ t: 'arena-sw-registrar-ready' }), (e) => up({ t: 'arena-sw-refused', why: String((e && e.message) || e) }));
   window.addEventListener('message', (e) => {
     if (e.source !== window.parent || !e.data || e.data.t !== 'arena-sw-config') return;
-    ready.then((reg) => {
-      const ch = new MessageChannel();
-      ch.port1.onmessage = (r) => up(r.data);
-      reg.active.postMessage({ t: 'arena-sw-config', list: String(e.data.list), release: String(e.data.release || ''), bundle: String(e.data.bundle || ''), selfHash: String(e.data.selfHash || '') }, [ch.port2]);
-    }, (err) => up({ t: 'arena-sw-refused', why: String((err && err.message) || err) }));
+    ready.then((reg) => configure(reg, e.data).then(up), (err) => up({ t: 'arena-sw-refused', why: String((err && err.message) || err) }));
   });
 })();
 </script>
