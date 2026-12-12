@@ -37,9 +37,10 @@ export function createDonationBallots({ db, knownSets, verifySecp256k1, log = ()
   db.exec(`CREATE TABLE IF NOT EXISTS donation_ballot_decided (proposal TEXT PRIMARY KEY, state TEXT NOT NULL, valid_from INTEGER, last_row INTEGER NOT NULL)`);
   const decided = new Map(db.prepare('SELECT proposal, state, valid_from, last_row FROM donation_ballot_decided').all()
     .map((r) => [r.proposal, { state: r.state, validFrom: r.valid_from == null ? null : Number(r.valid_from), lastRow: Number(r.last_row) }]));
-  const frozen = new Set();   // proposals read from the rows they were decided on
+  // proposals read from the rows they were decided on: proposal id -> the later approval rows still read (kanban #4683)
+  const frozen = new Map();
   const rows = () => db.prepare('SELECT rowid AS rid, kind, proposal, hex FROM donation_ballots ORDER BY at_ms, rowid').all()
-    .filter((r) => r.kind !== 'approval' || !frozen.has(r.proposal) || Number(r.rid) <= decided.get(r.proposal).lastRow);
+    .filter((r) => r.kind !== 'approval' || !frozen.has(r.proposal) || Number(r.rid) <= decided.get(r.proposal).lastRow || frozen.get(r.proposal).has(Number(r.rid)));
   const split = (hex) => { const b = fromHex(hex); if (b.length <= SIG_BYTES) throw new Error('no signature'); return { body: b.slice(0, -SIG_BYTES), signature: b.slice(-SIG_BYTES) }; };
   // kanban #1528, #1710, #1775: a recipient key of a set (an LNURL entry has none, so it never matches - and never throws)
   const keyIn = (set, keyHex) => !!(set && Array.isArray(set.recipients) && set.recipients.some((r) => r && r.recipientPk instanceof Uint8Array && toHex(r.recipientPk) === keyHex));
@@ -94,6 +95,26 @@ export function createDonationBallots({ db, knownSets, verifySecp256k1, log = ()
     return out;
   };
   const heldSets = () => [...(knownSets() || []), ...approvedSets];
+  // A FREEZE MAY NOT DEPEND ON THE ORDER THE ROWS CAME IN (kanban #4683, audit wf20 d1-pat-donate-1): a peer that listed a late accept
+  // first and left out the early one made a pulling seat decide 'approved' at the late height and freeze it; the early accept, pulled a
+  // moment later, was "a row that would change the outcome" and never read - the same signed rows answered validFrom 141 here, 102
+  // elsewhere. The later rows of an 'approved' proposal by signers with NO row among the deciding ones, all of them accepts, are still
+  // read when they only bring the in-force height forward: such a row replaces no counted vote and cannot refuse or withdraw anything
+  // (the #2797 attack, a counted signer's backdated deny, stays frozen out). Every seat holding the same rows so reads the same height.
+  const lateFirstAccepts = (pid, lastRow) => {
+    const seen = new Set(), late = new Map();   // signer -> [rid] | null (a row of it is no accept)
+    for (const r of db.prepare(`SELECT rowid AS rid, hex FROM donation_ballots WHERE proposal = ? AND kind = 'approval'`).all(pid)) {
+      let a = null; try { a = decodeDonationApproval(split(r.hex).body); } catch { continue; }
+      const k = toHex(a.signer);
+      if (Number(r.rid) <= lastRow) { seen.add(k); continue; }
+      const ok = a.accept === true && toHex(a.proposalId) === pid;
+      const cur = late.has(k) ? late.get(k) : [];
+      late.set(k, ok && cur ? [...cur, Number(r.rid)] : null);
+    }
+    const out = new Set();
+    for (const [k, rids] of late) if (rids && !seen.has(k)) for (const rid of rids) out.add(rid);
+    return out;
+  };
   async function retally() {
     frozen.clear();
     for (let pass = 0; pass < 8; pass++) {
@@ -102,7 +123,15 @@ export function createDonationBallots({ db, knownSets, verifySecp256k1, log = ()
       let changed = false;
       for (const [pid, r] of t) {
         const d = decided.get(pid);
-        if (d) { if (!frozen.has(pid) && (r.state !== d.state || (r.validFrom ?? null) !== d.validFrom)) { frozen.add(pid); changed = true; } continue; }
+        if (d) {
+          if (r.state === d.state && (r.validFrom ?? null) === d.validFrom) continue;
+          const f = frozen.get(pid);
+          // kanban #4683: first read with the later first accepts of signers not yet counted, if any
+          if (!f) { frozen.set(pid, d.state === 'approved' ? lateFirstAccepts(pid, d.lastRow) : new Set()); changed = true; continue; }
+          // ...which stand only while the proposal stays approved and in force no later than decided
+          if (f.size && !(r.state === 'approved' && Number.isInteger(r.validFrom) && Number.isInteger(d.validFrom) && r.validFrom <= d.validFrom)) { frozen.set(pid, new Set()); changed = true; }
+          continue;
+        }
         if (!(r.state === 'approved' || (r.state === 'refused' && (r.counted || []).length))) continue;
         const last = db.prepare('SELECT MAX(rowid) AS m FROM donation_ballots WHERE proposal = ?').get(pid);
         const rec = { state: r.state, validFrom: r.validFrom ?? null, lastRow: Number(last && last.m) || 0 };
