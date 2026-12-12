@@ -126,7 +126,15 @@ test('a seat does not countersign a set that leaves out a reading it holds, nor 
   net.clock.now = START + 1000;
   await beatAll(net);                       // readings posted, nobody led yet
   const without6 = handCert(net, [0, 1, 2, 3, 4, 5], []);
-  const ask = (c) => ({ round: net.rh, certificate: { levelHash: c.levelHash, readings: c.readings } });
+  // the ask of the leader of now (kanban #4565: signed by it; an ask without its leader's signature is refused)
+  const leaderOf = (c) => {
+    const s = dayLevelReadingsStand({ roundId: net.rid, dayStartS: DAY, readings: c.readings, committee: net.keys.map((k) => k.pubkey), threshold: 5, verify });
+    const id = dayLevelCertificateId({ roundId: net.rid, dayStartS: DAY, levelHash: s.levelHash, readingIds: s.readingIds });
+    const k = net.keys[net.order[0]];
+    return { key: toHex(k.pubkey), signature: toHex(schnorr.sign(id, k.secret)) };
+  };
+  const ask = (c) => ({ round: net.rh, certificate: { levelHash: c.levelHash, readings: c.readings }, leader: leaderOf(c) });
+  assert.match(net.seats[2].sign({ ...ask(handCert(net, [0, 1, 2, 3, 4, 5, 6], [])), leader: undefined }).why, /leader's signature/);
   assert.match(net.seats[2].sign(ask(without6)).why, /leaves out the reading of/);
   const all = handCert(net, [0, 1, 2, 3, 4, 5, 6], []);
   const first = net.seats[2].sign(ask(all));

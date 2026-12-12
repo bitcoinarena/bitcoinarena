@@ -59,12 +59,18 @@ test('a seat\'s day level doors: readings in, its countersignature, the certific
       assert.ok(s.ok, s.why);
       return { levelHash: toHex(s.levelHash), readings: rs, id: dayLevelCertificateId({ roundId: rid, dayStartS: DAY, levelHash: s.levelHash, readingIds: s.readingIds }) };
     };
+    // the leader of now is the committee's seat 0 (the contract's first key): its signature of the certificate goes with the ask (kanban #4565)
+    const first = [me, ...others].find((k) => toHex(k.pubkey) === toHex(decodeRoundContract(bytes).nodes[0]));
+    const leaderOf = (cert) => ({ key: toHex(first.pubkey), signature: toHex(schnorr.sign(cert.id, first.secret)) });
     const without = certOf(readings.filter((x) => x.key !== toHex(me.pubkey)));
-    const no = await post('/day-level-sign', { round: rh, certificate: { levelHash: without.levelHash, readings: without.readings } });
+    const unled = await post('/day-level-sign', { round: rh, certificate: { levelHash: without.levelHash, readings: without.readings } });
+    assert.equal(unled.status, 400);
+    assert.match(await unled.text(), /leader's signature/);
+    const no = await post('/day-level-sign', { round: rh, certificate: { levelHash: without.levelHash, readings: without.readings }, leader: leaderOf(without) });
     assert.equal(no.status, 409);
     assert.match(await no.text(), /leaves out the reading of/);
     const all = certOf(readings);
-    const yes = await post('/day-level-sign', { round: rh, certificate: { levelHash: all.levelHash, readings: all.readings } });
+    const yes = await post('/day-level-sign', { round: rh, certificate: { levelHash: all.levelHash, readings: all.readings }, leader: leaderOf(all) });
     assert.equal(yes.status, 200);
     const counter = await yes.json();
     assert.equal(counter.key, toHex(me.pubkey));
@@ -88,7 +94,7 @@ test('a seat\'s day level doors: readings in, its countersignature, the certific
     assert.equal(other.status, 409);
     assert.match(await other.text(), /a different level .* is refused/);
     // and the seat signs no second certificate for the round
-    const again = await post('/day-level-sign', { round: rh, certificate: { levelHash: five.levelHash, readings: five.readings } });
+    const again = await post('/day-level-sign', { round: rh, certificate: { levelHash: five.levelHash, readings: five.readings }, leader: leaderOf(five) });
     assert.equal(again.status, 409);
     assert.match(await again.text(), /leaves out the reading of|signed another day level/);
     assert.equal((await fetch(url('/day-level?round=zz'))).status, 400);
