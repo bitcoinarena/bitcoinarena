@@ -119,6 +119,7 @@ import { displayNameFromKey } from '../../arena-protocol/src/display-name.js';
 import { donationsReadMessage, DONATIONS_READ_WINDOW_MS, SECP256K1_SPKI_PREFIX } from '../../arena-protocol/src/donations-read.js';
 import { WebSocketServer, WebSocket as WsClient } from 'ws';
 import { createP2pTunnels, carryP2p, carryApi, P2P_TUNNEL_PATHS, GUARDIAN_NEXT_PATH, GUARDIAN_API_RELAY_PATH } from './p2p-tunnel.js';
+import { siteEncodingOf, siteCompressed } from './site-compress.js';
 import { createAddressBook, announceOwn, pullAnnouncements, peerEndpointRefusal, announceAtStart } from './address-book.js';
 import { reserveKeyCache, payeeReserveKeysAt } from './reserve-key-cache.js';
 import { ownServices } from './own-services.js';
@@ -12270,10 +12271,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           time: Math.floor(Date.now() / 1000), nodeKey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret) });
         // the registrar is framed by the login page (hidden): it alone may be framed, by an https page; it holds nothing
         const csp = path === 'verify-sw.html' ? String(f.csp).replace(/;\s*frame-ancestors 'none'/, '; frame-ancestors https:') : f.csp;
-        res.writeHead(200, { 'content-type': f.type, 'content-length': f.size, 'content-security-policy': csp, [SERVED_HEADER]: servedSite,
+        // kanban #4531: a text file compressed when the asker takes it (site-compress.js: made once per file hash, behind the first ask)
+        const enc = siteEncodingOf(req.headers['accept-encoding'], f.type, f.size);
+        const packed = enc ? siteCompressed(f.abs, f.sha256, enc) : null;
+        res.writeHead(200, { 'content-type': f.type, 'content-length': packed ? packed.length : f.size, ...(packed ? { 'content-encoding': enc } : {}), vary: 'accept-encoding',
+          'content-security-policy': csp, [SERVED_HEADER]: servedSite,
           'cache-control': path === 'verify-sw.js' || path === 'verify-sw.html' ? 'no-cache' : 'public, max-age=300, no-transform', 'x-content-type-options': 'nosniff',
-          etag: `"${f.sha256}"`, ...CORS });
+          etag: `"${f.sha256}${packed ? `-${enc}` : ''}"`, ...CORS });
         if (req.method === 'HEAD') return res.end();
+        if (packed) return res.end(packed);
         const st = frontend.stream(f.abs);
         st.on('error', () => res.destroy());
         return st.pipe(res);
