@@ -40716,7 +40716,9 @@ async function fetchDonationSet({ round, nodes, fetcher = (u) => fetch(u), verif
   // census height - a page cannot read those rounds, so it takes each share only where more than half of the round's nodes name the same one
   let shareOf;
   if ((set.recipients || []).some((r) => r && r.contribution)) {
-    const agreed = await contributionSharesAgreed({ rid, nodes, fetcher });
+    // only the recipients that carry a contribution in this set are read (kanban #4547): a row naming any other recipient blocks nothing
+    const recipients = set.recipients.filter((r) => r && r.contribution).map((r) => toHex(r.recipientPk));
+    const agreed = await contributionSharesAgreed({ rid, nodes, fetcher, recipients });
     if (!agreed.ok) return { ok: false, why: agreed.why };
     shareOf = (r) => agreed.shares.get(toHex(r.recipientPk)) ?? 0;
   }
@@ -40729,27 +40731,42 @@ async function fetchDonationSet({ round, nodes, fetcher = (u) => fetch(u), verif
  * THE CONTRIBUTION SHARES OF A ROUND AS ITS SEATS AGREE THEM (kanban #1346): every node's GET /contribution-shares, each within
  * DONATION_ANSWER_MS; a recipient's share stands when more than half of the nodes asked name it. Answers { ok, shares: Map(recipient hex ->
  * share_bps) } or { ok: false, why }.
+ * ONE VOTE PER NODE PER RECIPIENT (kanban #4547): a node's answer counts each recipient once - one seat repeating a row N times no longer
+ * outvotes the other seats - and a node that names one recipient with two different shares has its whole answer dropped. With `recipients`
+ * (hex, the set's contribution recipients) only those are read and each needs a majority of the nodes asked; a row naming anyone else is
+ * ignored instead of failing the set.
  */
-async function contributionSharesAgreed({ rid, nodes, fetcher = (u) => fetch(u) }) {
+async function contributionSharesAgreed({ rid, nodes, fetcher = (u) => fetch(u), recipients = null }) {
   const asked = (nodes || []).length;
   if (!asked) return { ok: false, why: 'the round names no nodes to ask for its contribution shares' };
+  const wanted = Array.isArray(recipients) ? new Set(recipients.map((x) => String(x).toLowerCase())) : null;
   const answers = await Promise.all(nodes.map(async (node) => {
     try {
       const r = await donationWithinMs(fetcher(`${String(node).replace(/\/+$/, '')}/contribution-shares?round=${rid}`), DONATION_ANSWER_MS);
       if (r.status !== 200) return null;
       const j = await r.json();
-      return j && Array.isArray(j.shares) ? j.shares : null;
+      if (!j || !Array.isArray(j.shares)) return null;
+      const mine = new Map();   // recipient -> share, once per node (kanban #4547)
+      for (const x of j.shares) {
+        if (!x || typeof x.recipient !== 'string' || !Number.isInteger(x.shareBps)) continue;
+        const key = x.recipient.toLowerCase();
+        if (wanted && !wanted.has(key)) continue;
+        if (mine.has(key) && mine.get(key) !== x.shareBps) return null;   // two shares for one recipient: the answer is not counted
+        mine.set(key, x.shareBps);
+      }
+      return mine;
     } catch { return null; }
   }));
-  const votes = new Map();   // recipient -> share -> count
-  for (const a of answers) for (const x of a || []) {
-    if (!x || typeof x.recipient !== 'string' || !Number.isInteger(x.shareBps)) continue;
-    const per = votes.get(x.recipient.toLowerCase()) || new Map();
-    per.set(x.shareBps, (per.get(x.shareBps) || 0) + 1);
-    votes.set(x.recipient.toLowerCase(), per);
+  const votes = new Map();   // recipient -> share -> count of nodes
+  for (const mine of answers) for (const [key, bps] of mine || []) {
+    const per = votes.get(key) || new Map();
+    per.set(bps, (per.get(bps) || 0) + 1);
+    votes.set(key, per);
   }
   const shares = new Map();
-  for (const [recipient, per] of votes) {
+  for (const recipient of wanted || votes.keys()) {
+    const per = votes.get(recipient);
+    if (!per) return { ok: false, why: `none of the round's nodes name ${recipient.slice(0, 16)}'s contribution share` };
     const [best, n] = [...per.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0];
     if (n * 2 <= asked) return { ok: false, why: `the round's nodes do not agree on ${recipient.slice(0, 16)}'s contribution share (${n} of ${asked} name ${best} bps)` };
     shares.set(recipient, best);
