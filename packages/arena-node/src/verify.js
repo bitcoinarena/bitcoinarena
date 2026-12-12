@@ -192,6 +192,8 @@ export const NO_RANDOMNESS_SOURCE = () => undefined;
 
 /** How long a signer node waits on a peer's `/results` before it treats that peer as down for this pass. */
 const PEER_WAIT_MS = 2500;
+// kanban #4669: how many rows of one entry that open its commitment #recordHashesOf checks the session-key signature of, per peer answer
+const REVEAL_TRIES_PER_PEER = 2;
 // A READ THAT CARRIES A RUN'S RECORDS MAY BE LONGER, AND IT HAS A DEADLINE TOO (kanban #1060, measured on seven seats): a stopped seat takes the connection and never answers, and with
 // no deadline each one held a seat's receipt pull for 300 s, one peer at a time, past the re-run window's end.
 const PEER_DATA_WAIT_MS = 10000;
@@ -1281,9 +1283,11 @@ export class Verifier {
     try { signedOnly = requiresRevealProof(decodeRoundContract(new Uint8Array(row.contract))); } catch { signedOnly = false; }
     const opens = (move, salt, proof = undefined) => {
       if (!(entry.commit instanceof Uint8Array) || !Number.isInteger(move) || move < 0 || move > 254) return false;
+      // kanban #4669: the cheap commitment check first - a row that does not open it never buys a curve check
+      try { if (hex(headToHeadCommit({ roundId: entry.roundId, entryKey: entry.sessionPubkey, move, salt })) !== hex(entry.commit)) return false; } catch { return false; }
       if (signedOnly && proof !== undefined && !revealProofHolds({ roundId: entry.roundId, entryId: entryIdBytes, move, salt, sessionPubkey: entry.sessionPubkey, proof,
         verify: (sg, m, k) => sessionCurve.verify(sg, m, k) })) return false;
-      try { return hex(headToHeadCommit({ roundId: entry.roundId, entryKey: entry.sessionPubkey, move, salt })) === hex(entry.commit); } catch { return false; }
+      return true;
     };
     const own = (typeof this.round.revealsOf === 'function' ? this.round.revealsOf(roundIdBytes) : []).find((r) => hex(r.entryId) === hex(entryIdBytes));
     if (own && opens(own.move, own.salt)) { out.add(hex(transcriptBytesHash(this.#revealRecord(entryIdBytes, own)))); return out; }
@@ -1294,12 +1298,18 @@ export class Verifier {
         if (!answer.ok) continue;
         body = JSON.parse((await capped(answer, 65536 + 1024 * 1024)).toString('utf8'));
       } catch { continue; }
+      // kanban #4669: an entry has ONE reveal (its commitment binds move and salt), so a peer's rows of it after the first few that open the
+      // commitment are padding - a seat answering one reveal and thousands of copies with a junk session-key signature held this thread for
+      // seconds of Ed25519 checks per ask. At most REVEAL_TRIES_PER_PEER signature checks per peer, and none once the reveal is proven.
+      let tries = 0;
       for (const r of (body && Array.isArray(body.reveals) ? body.reveals : [])) {
         if (!r || typeof r !== 'object' || typeof r.entry !== 'string' || (r.salt !== undefined && typeof r.salt !== 'string')) continue;   // kanban #4327: a row that is no object is no reveal - never a throw out of the pull
         if (String(r.entry) !== hex(entryIdBytes) || !/^[0-9a-f]{64}$/i.test(String(r.salt))) continue;
         const salt = new Uint8Array(Buffer.from(String(r.salt), 'hex'));
         const proof = /^[0-9a-f]{128}$/i.test(String(r.proof)) ? new Uint8Array(Buffer.from(String(r.proof), 'hex')) : null;
-        if (opens(r.move, salt, proof)) out.add(hex(transcriptBytesHash(this.#revealRecord(entryIdBytes, { move: r.move, salt }))));
+        if (!opens(r.move, salt)) continue;                                       // cheap: no curve check (kanban #4669)
+        if (++tries > REVEAL_TRIES_PER_PEER) break;
+        if (opens(r.move, salt, proof)) { out.add(hex(transcriptBytesHash(this.#revealRecord(entryIdBytes, { move: r.move, salt })))); return out; }
       }
     }
     return out;
