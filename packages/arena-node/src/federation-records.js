@@ -623,16 +623,22 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (had && nowMs() - had.atMs < 60000) return had;
     const me = toHex(round.pubkey), guardians = guardiansOf(b.census, fromHex(fidHex));
     const others = guardians.filter((g) => toHex(g.nodePubkey) !== me).map((g) => String(g.advertEndpoint || '').replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')).filter(Boolean);
-    const hexes = new Set(); let answered = 1;
+    // ONE GUARDIAN'S ANSWER IS AT MOST MIRROR_ROWS_PER_ANSWER RECORDS (kanban #4648, as the /federations mirror #1818): the answer is the
+    // record in force below one height, and `from` remembers which guardian sent each, so wasFor bounds the chain reads one guardian causes
+    const hexes = new Set(), from = new Map(); let answered = 1;
     await Promise.all(others.map(async (base) => {
       try {
         const r = await fetcher(`${base}/federation-records-at?height=${b.height - 1}&federations=${fidHex}`, { signal: AbortSignal.timeout(3000) });
         if (!r.ok) return;
         answered++;
-        for (const x of ((await r.json()) || {}).records || []) if (String(x.federation).toLowerCase() === fidHex && x.record) hexes.add(String(x.record).toLowerCase());
+        const rows = ((await r.json()) || {}).records;
+        for (const x of (Array.isArray(rows) ? rows : []).filter((x) => x && String(x.federation).toLowerCase() === fidHex && x.record).slice(0, MIRROR_ROWS_PER_ANSWER)) {
+          const hex = String(x.record).toLowerCase(); hexes.add(hex);
+          if (!from.has(hex)) from.set(hex, new Set()); from.get(hex).add(base);
+        }
       } catch { /* out of reach */ }
     }));
-    const got = { atMs: nowMs(), hexes, answered, of: guardians.length };
+    const got = { atMs: nowMs(), hexes, from, answered, of: guardians.length };
     prevAsked.set(k, got);
     while (prevAsked.size > 16) prevAsked.delete(prevAsked.keys().next().value);
     return got;
@@ -664,19 +670,38 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
     const keys = await keysFor(fid);
     // EVERY RECORD BELOW THIS HEIGHT, JUDGED TOGETHER (kanban #2604): each with the census it stands against (this basis's, else its own height's)
-    const items = [];
-    for (const hex of new Set([...asked.hexes, ...(previous ? [String(previous).toLowerCase()] : [])])) {
+    // ONE FELLOW GUARDIAN'S ANSWER IS NOT A LIST OF CHAIN READS (kanban #4648, the mirror rule of #1818/#2339): a record that does not stand
+    // against this basis's census goes to the chain only if it first stands against its own guardian list (every signature and the
+    // threshold, bonds not: cheap) - junk signed by a stranger is dropped with no read, and no longer keeps this guardian from signing.
+    // Newest first, at most MIRROR_CENSUS_PER_ANSWER new heights per answer of the guardians that sent it; past that the record is dropped, as the
+    // mirror drops it. A height already read is free. The gatherer's `previous` keeps the bucket of #4632 and fails closed as before.
+    const items = [], later = [];
+    const spent = asked.spent || (asked.spent = new Map());   // guardian base -> new heights read for its answer (the ask, a minute)
+    const isNew = (h) => !chainCensus.has(h) && !prevCensus.has(h);
+    const prevHex = previous ? String(previous).toLowerCase() : null;
+    for (const hex of new Set([...asked.hexes, ...(prevHex ? [prevHex] : [])])) {
       let bytes, r; try { bytes = fromHex(hex); r = splitSignedRecord(bytes).record; } catch { continue; }
       if (toHex(r.federationId) !== fid || r.height >= b.height || !inviteFederationId) continue;
-      let census = b.census.entries;
-      const v = verifyFederationRecord(bytes, { census, verify, inviteFederationId, bandPoint: bandFrom, guardianKeys: keys });
-      if (!v.ok && typeof censusAt === 'function') {
-        const read = previousCensusAt(r.height);
-        const entries = read ? await read : null;
-        if (!entries) return { ok: false, why: `the census at ${r.height} is not read, so a record below ${b.height} cannot be checked: this guardian does not sign this round` };
-        census = entries;
+      let v; try { v = verifyFederationRecord(bytes, { census: b.census.entries, verify, inviteFederationId, bandPoint: bandFrom, guardianKeys: keys }); } catch (e) { v = { ok: false, why: e.message }; }
+      if (v.ok || typeof censusAt !== 'function') { items.push({ bytes, census: b.census.entries, hex }); continue; }
+      if (hex !== prevHex) {
+        const own = (Array.isArray(r.guardians) ? r.guardians : []).map((g) => ({ pubkey: g.nodePubkey, advert: { guardianOf: [{ federationId: r.federationId, guardianKey: g.peerKey }] } }));
+        let self = { ok: false }; try { self = verifyFederationRecord(bytes, { census: own, verify, inviteFederationId, bandPoint: bandFrom, guardianKeys: keys }); } catch { self = { ok: false }; }
+        if (!self.ok || !Number.isInteger(r.height)) continue;
       }
-      items.push({ bytes, census, hex });
+      later.push({ bytes, r, hex });
+    }
+    later.sort((p, q) => q.r.height - p.r.height);
+    for (const { bytes, r, hex } of later) {
+      if (hex !== prevHex && isNew(r.height)) {
+        const base = [...(asked.from?.get(hex) || [])].find((x) => (spent.get(x) || 0) < MIRROR_CENSUS_PER_ANSWER);
+        if (base === undefined) continue;    // its guardians spent their reads: dropped, as the mirror drops it
+        spent.set(base, (spent.get(base) || 0) + 1);
+      }
+      const read = previousCensusAt(r.height);
+      const entries = read ? await read : null;
+      if (!entries) return { ok: false, why: `the census at ${r.height} is not read, so a record below ${b.height} cannot be checked: this guardian does not sign this round` };
+      items.push({ bytes, census: entries, hex });
     }
     if (items.length) {
       const verdicts = judge(fid, items.map((x) => ({ bytes: x.bytes, census: x.census })), { inviteFederationId, keys, tip: await tipNow(), census: b.census.entries });
