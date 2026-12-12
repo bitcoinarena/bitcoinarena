@@ -28,6 +28,12 @@ const HEX64 = /^[0-9a-f]{64}$/;
 export const ATTESTS_PER_PROBER = 4;
 /** At most this many bundles that stood are kept for one test day - the first ones (kanban #4620: bundles are kept for good). */
 export const BUNDLES_PER_DAY = 4;
+/**
+ * While a day's anchor census is not read here, at most this many attests about one node that day, and in all that day, are kept unfiltered
+ * (kanban #4575); an attest of a day after today is not kept at all until its census is read.
+ */
+export const UNREAD_PER_NODE = 64;
+export const UNREAD_PER_DAY = 8192;
 
 // MISSES (kanban #4407): `missesOf(day)` -> [{ node, round, notes }] the misses of rounds whose entry window closed that day (the stall book's), put in
 // the day's bundle; `missRoundOf(roundHex)` -> { seats, day } this seat's reading of a round a bundle's miss names, for the check
@@ -57,7 +63,8 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   };
 
   // THE DRAWN PROBERS OF A NODE ON A DAY, once the day's anchor census is read here (kanban #4523, #4524): an attest of any other key is not
-  // kept. The census is read in the background (anchorCensus is async); until it is, an attest is kept under the per-prober cap only.
+  // kept. The census is read in the background (anchorCensus is async); until it is, an attest is kept under the per-prober cap and the
+  // UNREAD_PER_NODE / UNREAD_PER_DAY caps only, and once it is read the rows of keys not drawn for their node that day are dropped (kanban #4575).
   const censusOfDay = new Map();   // day -> { ac } | { atMs } (asked, not read)
   const drawnOf = new Map();       // `${day}:${node}` -> Set of prober hex
   const drawnFor = (day, node) => {
@@ -72,11 +79,27 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     }
     if (!c || nowMs() - c.atMs > 60000) {
       censusOfDay.set(day, { atMs: nowMs() });
-      Promise.resolve().then(() => anchorCensus(day)).then((ac) => { if (ac && ac.ok && Array.isArray(ac.probers)) censusOfDay.set(day, { ac }); }, () => {});
+      Promise.resolve().then(() => anchorCensus(day)).then((ac) => { if (ac && ac.ok && Array.isArray(ac.probers)) { censusOfDay.set(day, { ac }); dropUndrawn(day); } }, () => {});
       if (censusOfDay.size > 16) censusOfDay.delete(censusOfDay.keys().next().value);
     }
     return null;
   };
+
+  // THE ROWS TAKEN BEFORE THE CENSUS WAS READ ARE FILTERED WHEN IT IS (kanban #4575): a stranger's attests under thousands of fresh keys, taken
+  // while the census could not be read, stayed for good - held(day, node) reads LIMIT 4096 rows in key order, so keys sorting low hid the drawn
+  // probers' passes from seenPasses (the absence rule), GET /hosting/attests and the duty node's bundle. Each node's non-drawn rows go now.
+  function dropUndrawn(day) {
+    let nodes = [];
+    try { nodes = db.prepare('SELECT DISTINCT node FROM hosting_attests WHERE day = ?').all(day).map((r) => r.node); } catch { return; }
+    for (const node of nodes) {
+      const set = drawnFor(day, node);
+      if (!set) return;
+      try {
+        const keep = [...set];
+        db.prepare(`DELETE FROM hosting_attests WHERE node = ? AND day = ? AND prober NOT IN (${keep.map(() => '?').join(', ')})`).run(node, day, ...keep);
+      } catch { /* next read */ }
+    }
+  }
 
   /** One attest, checked and kept: { ok, attest, fresh } or { ok: false, why }. Only the last HOSTING_KEEP_DAYS days and today+1. */
   function take(bytes) {
@@ -86,6 +109,17 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     if (a.day < t - HOSTING_KEEP_DAYS || a.day > t + 1) return { ok: false, why: `an attest of day ${a.day}, this seat keeps ${t - HOSTING_KEEP_DAYS} to ${t + 1}` };
     const drawn = drawnFor(a.day, a.node);
     if (drawn && !drawn.has(a.prober)) return { ok: false, why: `${a.prober.slice(0, 16)} is not a drawn prober of ${a.node.slice(0, 16)} on day ${a.day}` };
+    // NOTHING UNFILTERED PILES UP (kanban #4575): tomorrow's census cannot be read for most of today, so an attest of a later day is not kept
+    // before its census is read here (hand it again then); one of a day whose census is not read yet is kept only under the caps
+    if (!drawn) {
+      if (a.day > t) return { ok: false, why: `the anchor census of day ${a.day} is not read here yet: hand the attest again later` };
+      try {
+        if (db.prepare('SELECT COUNT(*) AS n FROM hosting_attests WHERE node = ? AND day = ?').get(a.node, a.day).n >= UNREAD_PER_NODE
+          || db.prepare('SELECT COUNT(*) AS n FROM hosting_attests WHERE day = ?').get(a.day).n >= UNREAD_PER_DAY) {
+          return { ok: false, why: `the anchor census of day ${a.day} is not read here yet and the attests kept unread are full: hand it again later` };
+        }
+      } catch (e) { return { ok: false, why: e.message }; }
+    }
     let fresh = false;
     // the first taking is kept (INSERT OR IGNORE): the same attest handed again later does not move its took_ms (kanban #4665)
     try { fresh = db.prepare('INSERT OR IGNORE INTO hosting_attests (node, day, prober, at_ms, passed, bytes, took_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
