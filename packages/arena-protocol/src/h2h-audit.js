@@ -58,19 +58,26 @@ export function h2hResultsHash(results) {
  * THE AUDITOR'S CHECK of one head-to-head round, from what the round's seats publish. `entries`: [{ entryId, entryKey, commit, reveal: { move,
  * salt, atMs } | null }]; `decide`/`config` the game's adapter; `moveCount`, `players`, `entryCloseMs`, `revealWindowMs` (BigInt) the round's.
  * Answers { results: [{ entryId, outcome, score }], resultsHash, refused: [{ entryId, why }] } - a refused reveal is FORFEIT, as at the seats.
+ * `seated` (kanban #4563, optional): the entry ids (hex) that took a seat - as a seat plays a paying round (verify.js #headToHeadClose: the entries
+ * backed by a seen stake, from 28 the certified lock set, from 33 its `players` lowest ids). Every other entry is played against nobody and is VOID 0,
+ * as every seat signs it; without it every entry is seated, as before. The results hash is unchanged (every entry, in entry id order).
  */
-export function h2hCheck({ roundId, entries, decide, config, moveCount, players = 2, entryCloseMs, revealWindowMs }) {
+export function h2hCheck({ roundId, entries, decide, config, moveCount, players = 2, entryCloseMs, revealWindowMs, seated = null }) {
   if (!is32(roundId)) throw new Error('a round id is 32 bytes');
   const refused = [];
+  const seats = seated == null ? null : new Set([...seated].map((x) => String(x).toLowerCase()));
+  const inSeat = (e) => !seats || seats.has(toHex(e.entryId));
   const judged = entries.map((e) => {
+    if (!inSeat(e)) return { key: toHex(e.entryKey), entryId: e.entryId, move: null, unseated: true };
     if (!e.reveal) return { key: toHex(e.entryKey), entryId: e.entryId, move: null };
     const st = revealStands({ roundId, entryKey: e.entryKey, commit: e.commit, move: e.reveal.move, salt: e.reveal.salt, moveCount,
       atMs: e.reveal.atMs, entryCloseMs, revealWindowMs });
     if (!st.ok) { refused.push({ entryId: toHex(e.entryId), why: st.why }); return { key: toHex(e.entryKey), entryId: e.entryId, move: null }; }
     return { key: toHex(e.entryKey), entryId: e.entryId, move: e.reveal.move };
   });
-  const byKey = headToHeadResults(judged.map((j) => ({ key: j.key, move: j.move })), decide, config, { players });
-  const results = judged.map((j) => ({ entryId: j.entryId, outcome: byKey[j.key].outcome, score: byKey[j.key].score }));
+  const byKey = headToHeadResults(judged.filter((j) => !j.unseated).map((j) => ({ key: j.key, move: j.move })), decide, config, { players });
+  const results = judged.map((j) => (j.unseated ? { entryId: j.entryId, outcome: VOID, score: 0 }
+    : { entryId: j.entryId, outcome: byKey[j.key].outcome, score: byKey[j.key].score }));
   return { results, resultsHash: h2hResultsHash(results), refused };
 }
 

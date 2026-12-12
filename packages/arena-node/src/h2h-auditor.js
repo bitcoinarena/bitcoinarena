@@ -15,6 +15,9 @@ import { auditAlpha } from '../../arena-protocol/src/auditor.js';
 import { isH2hAuditor, h2hCheck, encodeH2hAudit, h2hAuditId } from '../../arena-protocol/src/h2h-audit.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { h2hAgreedResultsOf, h2hAuditLeadMs } from './h2h-audit-desk.js';
+import { certifiesLockSet, certifiedSeats, lockSetCertificateStands } from '../../arena-protocol/src/lock-set.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
+import { VOID } from '../../arena-protocol/src/payout.js';
 
 export class H2hAuditor {
   /**
@@ -90,7 +93,28 @@ export class H2hAuditor {
  * counts them (h2hAgreedResultsOf); POST /h2h-audit to every seat. `decideFor(roundId)` the game's decide adapter as this node hosts it, with
  * { moveCount, players, config }; `committeeFor`, `contractOf`, `decodeEntry` as the server has them.
  */
-export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry, decideFor, revealWindowOf, fetcher = (u, o) => fetch(u, o), timeoutMs = 6000 }) {
+export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry, decideFor, revealWindowOf, fetcher = (u, o) => fetch(u, o), timeoutMs = 6000, verify = null }) {
+  // THE SEATED ENTRIES (kanban #4563): a seat plays only the seated entries of a paying round and signs every other one VOID 0 (verify.js
+  // #headToHeadClose), so a lockless or unseated entry - a stranger's free one, a failed lock, a certified third entry above the `players` lowest
+  // ids - was judged FORFEIT here, never matched the committee's hash and kept every drawn auditor from posting (the round on the 600 s window).
+  // A certificate the seat serves (GET /lock-set) that stands against the committee gives the seats exactly (certifiedSeats); without one, an entry
+  // no seat served a reveal for and that the committee agreed VOID 0 is taken as unseated. Every entry that revealed stays seated, so a committee
+  // that VOIDs a seated forfeiter leaves its opponent fewer than `players` - VOID for all here too - and its WIN still differs from that.
+  async function seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf }) {
+    if (typeof verify === 'function' && certifiesLockSet(c, true)) {
+      try {
+        const r = await fetcher(`${base}/lock-set?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(timeoutMs) });
+        const ls = r && r.ok ? await r.json() : null;
+        if (ls && typeof ls.certificate === 'string' && !ls.contested && ls.certificate.length <= 2 * 65536) {
+          let threshold; try { threshold = receiptsNeeded(committee.length); } catch { threshold = Math.floor(committee.length / 2) + 1; }
+          const st = lockSetCertificateStands(fromHex(ls.certificate), { roundId, committee, threshold, entryCloseMs: c.entryCloseMs, verify });
+          if (st.ok) return new Set(certifiedSeats(st.entries, c, game.players));
+        }
+      } catch { /* no certificate from this seat: the agreed VOIDs below */ }
+    }
+    const voidOf = new Set(agreed.results.filter((x) => x.outcome === VOID && x.score === 0).map((x) => toHex(x.entryId)));
+    return new Set(entries.map((e) => toHex(e.entryId)).filter((h) => revealOf.has(h) || !voidOf.has(h)));
+  }
   // `from` the index of the first seat asked (kanban #4512: the auditor reads the next seats when one seat's reveals differ); the answer names
   // the seat it came from (`seat`)
   async function dataFor(roundId, from = 0) {
@@ -108,7 +132,8 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
         const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
         if (!agreed.ok) continue;   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
         const revealOf = new Map(rev.reveals.map((x) => [x.entry, x]));
-        const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players,
+        const seated = await seatedOf({ base, roundId, c, committee, game, entries, agreed, revealOf });   // kanban #4563
+        const check = { roundId, decide: game.decide, config: game.config, moveCount: game.moveCount, players: game.players, seated,
           entryCloseMs: c.entryCloseMs, revealWindowMs: revealWindowOf(c),
           entries: entries.map((e) => { const x = revealOf.get(toHex(e.entryId));
             // a reveal the seat took names when (receivedMs); one with no time is judged at the window's start, as it stood at that seat
