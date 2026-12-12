@@ -13,7 +13,7 @@
     "@noble/hashes": "^2.4.0",
     "acorn": "8.14.0",
     "bcryptjs": "^3.0.3",
-    "ws": "^8.21.3"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "nostr-tools": "2.25.2",

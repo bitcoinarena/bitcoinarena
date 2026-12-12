@@ -127,7 +127,8 @@ fi
 
 # 3. the npm dependencies, pinned (pure JavaScript: the same files for every architecture)
 ( cd "$STAGE/packages/arena-node" && npm install --omit=dev --no-audit --no-fund --no-package-lock --ignore-scripts \
-    @noble/curves@2.4.0 @noble/hashes@2.4.0 ws@8.21.3 bcryptjs@3.0.3 acorn@8.14.0 >/dev/null )   # bcryptjs: the gateway's admin password hash (gateway.js)
+    @noble/curves@2.4.0 @noble/hashes@2.4.0 ws@8.23.2 bcryptjs@3.0.3 acorn@8.14.0 >/dev/null )   # bcryptjs: the gateway's admin password hash (gateway.js)
+# kanban #4846 (prepub D-01): ws 8.23.2, not 8.21.3 - GHSA-37g9-w4hg-h9qr, unbounded automatic pongs on the public WebSocketServer
 # acorn (kanban #3919): the market code check (market-test.js, market-reader.js, proposals.js: a socket's init code) imports it - without it
 # the owner's market test and every proposal with init code failed in a release with "Cannot find package 'acorn'"
 
