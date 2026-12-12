@@ -223,12 +223,17 @@ test('a member checks the list\'s form and its own nonce, not that the list is t
   const second = await seats[2].share(RID, encodeNamedList(of([0, 1, 2, 3, 4])), {});
   assert.equal(second.ok, false);
   assert.match(second.why, /over another list/);
-  // a new commit takes new nonces, and the old list with the spent nonces no longer carries this seat's own
+  // a new commit takes new nonces; the old list over the spent nonces answers the partials it was given, and signs nothing new (kanban #4598:
+  // every commit draws its own pair, kept by its public nonces until it is swept)
   const fresh = await seats[2].commit(RID, { txid: m.txid, acks: joined });
   assert.notEqual(toHex(fresh.pubnonces[0]), toHex(c.get(2).pubnonces[0]));
   const stale = await seats[2].share(RID, encodeNamedList(of([0, 2, 3, 4, 5])), {});
-  assert.equal(stale.ok, false);
-  assert.match(stale.why, /own nonces/);
+  assert.equal(stale.ok, true, stale.why);
+  assert.deepEqual(stale.partials.map(toHex), skip.partials.map(toHex));
+  // a list carrying nonces this seat never drew is refused
+  const forged = of([0, 2, 3, 4, 5]).map((x) => (x.seat === 2 ? { ...x, pubnonces: c.get(6).pubnonces } : x));
+  const notOwn = await seats[2].share(RID, encodeNamedList(forged), {});
+  assert.equal(notOwn.ok, false);
 });
 
 test('the commit: below protocol 27 its bytes are unchanged; from 27 it hashes every nonce pair of the batch, in order', () => {
