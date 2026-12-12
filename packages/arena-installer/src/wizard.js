@@ -54,6 +54,7 @@ import { installLnd, configureLnd, lndArgs, createLndWallet, testLnd, lndFunds, 
 export const GATEWAY_SEAT = Object.freeze({ minInboundSats: 100000, minOutboundSats: 100000, minPegInSats: 50000, availability: 0.95, seats: 2, epochBlocks: 144 });
 import { findGatewayd, configureGateway, testGateway, joinFederation } from './gateway.js';
 import { signOwnerRequest, ownerEventTemplate } from '../../arena-node/src/owner.js';
+import { ownerKeyOfSeed } from './owner-handoff.js';   // kanban #4860
 import { openStore, adoptIdentity, nodeIdentity } from '../../arena-node/src/store.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { advertisedVersions } from '../../arena-protocol/src/constants.js';
@@ -781,7 +782,12 @@ const serviceRun = async (b) => {
         const db = new DatabaseSync(state.path('node.db'), { readOnly: true });
         try { return { ok: true, kind: 'nsec', secret: toHex(new Uint8Array(db.prepare('SELECT secret FROM identity WHERE one = 0').get().secret)) }; } finally { db.close(); }
       }
-      if ((s.owner || {}).mode === 'seed' && state.exists('seed.hex')) return { ok: true, kind: 'seed', seed: state.readSecret('seed.hex').trim() };
+      // kanban #4860 (prepub K-03): the owner key and the developer key the words derive, never the master seed - the page that takes it
+      // keeps it in localStorage on the public site, and the seed also makes this node's wallet, its identity and the emergency code
+      if ((s.owner || {}).mode === 'seed' && state.exists('seed.hex')) {
+        const seedHex = state.readSecret('seed.hex').trim();
+        if (/^[0-9a-f]{64}$/.test(seedHex)) return { ok: true, ...ownerKeyOfSeed(seedHex) };
+      }
       return { ok: false, why: 'this node\'s owner is a Nostr key from a signer: log in with it on the owner page' };
     },
     'GET /api/emergency': async () => {

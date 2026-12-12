@@ -11,11 +11,22 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { ownerSecretFromSeed } from '../../arena-node/src/owner.js';
+import { devSeedFromSeed } from '../../arena-node/src/owner-dev.js';
 
 export const HANDOFF_FILE = 'owner-handoff.json';
 const hex64 = /^[0-9a-f]{64}$/;
 
-/** The owner key of the node at `home` as the site's page takes it: { kind: 'seed', seed } | { kind: 'nsec', secret } | null. */
+/**
+ * The owner key of the node at `home` as the site's page takes it: { kind: 'owner', secret, dev } | { kind: 'nsec', secret } | null.
+ * kanban #4860 (prepub K-03): a words node hands over only what its 24 words derive for the owner page - the owner key and the developer
+ * key - never the master seed itself: the seed also makes the node's wallet, its identity and the emergency code, and the site's page keeps
+ * what it is handed in localStorage on a public origin.
+ */
+export function ownerKeyOfSeed(seedHex) {
+  const seed = Buffer.from(seedHex, 'hex');
+  return { kind: 'owner', secret: Buffer.from(ownerSecretFromSeed(seed)).toString('hex'), dev: Buffer.from(devSeedFromSeed(seed)).toString('hex') };
+}
 export function ownerKeyOf(home) {
   let s = {};
   try { s = JSON.parse(readFileSync(join(home, 'state.json'), 'utf8')); } catch { return null; }
@@ -27,14 +38,14 @@ export function ownerKeyOf(home) {
   }
   if ((s.owner || {}).mode === 'seed' && existsSync(join(home, 'seed.hex'))) {
     const seed = readFileSync(join(home, 'seed.hex'), 'utf8').trim();
-    return hex64.test(seed) ? { kind: 'seed', seed } : null;
+    return hex64.test(seed) ? ownerKeyOfSeed(seed) : null;
   }
   return null;
 }
 
 /**
  * EVERY NODE'S OWNER KEY AT ONCE (kanban #713, 2026-10-26: "You need to store credentials for *all* owner pages where its needed and provide
- * links"): the nodes here (machine-nodes.js nodesHere) with a key the site's page takes - { keys: [{ node, kind, seed | secret }], links:
+ * links"): the nodes here (machine-nodes.js nodesHere) with a key the site's page takes - { keys: [{ node, kind, secret, dev? }], links:
  * [{ node, label, url }], homes } - one hand-over stores them all, each under its node.
  */
 export function allOwnerKeys(nodes, ownerSite) {
@@ -77,7 +88,7 @@ addEventListener('message', async (e) => {
   try {
     const k = await (await fetch(BASE + '/key', { cache: 'no-store' })).json();
     if (!k.ok) return say('Not handed over: ' + k.why, 'bad');
-    w.postMessage(k.keys ? { type: 'arena-owner-key', keys: k.keys } : { type: 'arena-owner-key', kind: k.kind, seed: k.seed, secret: k.secret }, ORIGIN);
+    w.postMessage(k.keys ? { type: 'arena-owner-key', keys: k.keys } : { type: 'arena-owner-key', kind: k.kind, secret: k.secret, dev: k.dev }, ORIGIN);
     fetch(BASE + '/done', { method: 'POST' }).catch(() => {});
     say(LINKS.length > 1 ? 'Done: all ' + LINKS.length + ' owner pages are signed in in this browser.' : 'Done: your owner page is signed in. You can close this tab.', 'ok');
     document.getElementById('go').hidden = true;

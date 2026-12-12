@@ -333,7 +333,8 @@ addEventListener('message',(e)=>{const d=e.data;if(e.source!==window.opener||!d|
 // site that opened this page with #owner-handoff could replace the owner keys this browser keeps
 if(!/^http:\\/\\/(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d+)?$/.test(String(e.origin||'')))return;
 const keep=(k,v)=>{if(!localStorage.getItem(k))localStorage.setItem(k,v)};
-try{if(d.kind==='seed'&&/^[0-9a-f]{64}$/.test(d.seed))keep('arena-owner-seed:'+base,d.seed);
+// kanban #4860 (prepub K-03): the owner key and developer key the words derive (kind owner), never the master seed
+try{if(d.kind==='owner'&&/^[0-9a-f]{64}$/.test(String(d.secret||'')))keep('arena-owner-nostr:'+base,JSON.stringify({how:'owner',secret:d.secret,...(/^[0-9a-f]{64}$/.test(String(d.dev||''))?{dev:d.dev}:{})}));
 else if(d.kind==='nsec'&&/^[0-9a-f]{64}$/.test(d.secret))keep('arena-owner-nostr:'+base,JSON.stringify({how:'nsec',secret:d.secret}))}catch{}
 history.replaceState(null,'',location.pathname+location.search)});
 window.opener.postMessage({type:'arena-owner-ready'},'*')}

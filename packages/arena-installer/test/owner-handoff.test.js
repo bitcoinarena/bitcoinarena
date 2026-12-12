@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request } from 'node:http';
-import { ownerKeyOf, serveHandoff, handedAt } from '../src/owner-handoff.js';
+import { ownerKeyOf, serveHandoff, handedAt, ownerKeyOfSeed } from '../src/owner-handoff.js';
 
 const seed = '1f'.repeat(32);
 const ask = (url, { method = 'GET', host } = {}) => new Promise((ok, fail) => {
@@ -21,7 +21,8 @@ test('a seed node: the page opens the site with owner-handoff, the key is answer
   writeFileSync(join(home, 'state.json'), JSON.stringify({ owner: { mode: 'seed' } }));
   writeFileSync(join(home, 'seed.hex'), seed + '\n');
   const key = ownerKeyOf(home);
-  assert.deepEqual(key, { kind: 'seed', seed });
+  assert.deepEqual(key, ownerKeyOfSeed(seed));   // kanban #4860: the owner and developer keys, not the seed
+  assert.equal(key.kind, 'owner');
   const target = 'https://testnet.bitcoinarena.io/owner/#node=ab&owner-handoff';
   const { url, done } = await serveHandoff({ home, key, target });
   const page = await ask(url);
@@ -30,7 +31,7 @@ test('a seed node: the page opens the site with owner-handoff, the key is answer
   assert.ok(!page.body.includes(seed), 'the page itself never carries the key');
   assert.equal((await ask(url + '/key', { host: 'evil.example:80' })).status, 404, 'another host name gets nothing');
   assert.equal((await ask(url.replace(/\/[^/]+$/, '/wrong') + '/key')).status, 404);
-  assert.deepEqual(JSON.parse((await ask(url + '/key')).body), { ok: true, kind: 'seed', seed });
+  assert.deepEqual(JSON.parse((await ask(url + '/key')).body), { ok: true, ...ownerKeyOfSeed(seed) });
   assert.equal((await ask(url + '/key')).status, 410, 'once');
   assert.equal(handedAt(home), null);
   await ask(url + '/done', { method: 'POST' });
@@ -48,7 +49,7 @@ test('every node\'s key in one hand-over, each named by its node; the links list
   const nodes = [{ home: homes[0], key: 'a1'.repeat(32), instance: '', port: 8470 }, { home: homes[1], key: 'b2'.repeat(32), instance: 'b', port: 8570 },
     { home: homes[2], key: 'c3'.repeat(32), instance: 'c', port: 8670 }];
   const all = allOwnerKeys(nodes, 'https://testnet.bitcoinarena.io/owner/');
-  assert.deepEqual(all.keys, [{ node: 'a1'.repeat(32), kind: 'seed', seed }, { node: 'b2'.repeat(32), kind: 'seed', seed: '22'.repeat(32) }]);
+  assert.deepEqual(all.keys, [{ node: 'a1'.repeat(32), ...ownerKeyOfSeed(seed) }, { node: 'b2'.repeat(32), ...ownerKeyOfSeed('22'.repeat(32)) }]);
   assert.deepEqual(all.links.map((l) => [l.label, l.url]), [['Node 1', `https://testnet.bitcoinarena.io/owner/#node=${'a1'.repeat(32)}&local=http%3A%2F%2F127.0.0.1%3A8470`],
     ['Node b', `https://testnet.bitcoinarena.io/owner/#node=${'b2'.repeat(32)}&local=http%3A%2F%2F127.0.0.1%3A8570`]]);
   const { url, done } = await serveHandoff({ home: homes[0], key: { keys: all.keys }, target: `${all.links[0].url}&owner-handoff`, links: all.links, homes: all.homes });

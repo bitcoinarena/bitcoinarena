@@ -815,7 +815,8 @@ test('the owner key handed to the dashboard: the seed for a words owner, the nse
         assert.equal((await c.post('/api/start', { control, action: 'restore', words: words.join(' ') })).json.ok, true);
         assert.equal((await c.post('/api/owner', { mode: 'seed' })).json.ok, true);
         const h = (await c.get('/api/owner/handoff')).json;
-        assert.deepEqual([h.ok, h.kind, h.seed], [true, 'seed', nodeState(home).readSecret('seed.hex').trim()]);
+        // kanban #4860 (prepub K-03): the owner key and developer key the words derive, never the seed itself
+        assert.deepEqual([h.ok, h.kind, h.seed, JSON.stringify(h).includes(nodeState(home).readSecret('seed.hex').trim()), /^[0-9a-f]{64}$/.test(h.secret), /^[0-9a-f]{64}$/.test(h.dev)], [true, 'owner', undefined, false, true, true]);
       } else {
         const k = newNsec();
         assert.equal((await c.post('/api/start', { control, action: 'new', nsec: k.nsec })).json.ok, true);
@@ -827,7 +828,9 @@ test('the owner key handed to the dashboard: the seed for a words owner, the nse
   const { dashboardHtml } = await import('../../arena-node/src/dashboard.js');
   const page = typeof dashboardHtml === 'function' ? dashboardHtml() : dashboardHtml;
   assert.match(page, /location\.hash==='#owner-handoff'&&window\.opener/);
-  assert.match(page, /keep\('arena-owner-seed:'\+base,d\.seed\)/, 'where owner.html reads it (STORE)');
+  // kanban #4860 (prepub K-03): the owner key the words derive, as a login where owner.html reads it (NSTORE, how 'owner'); no seed kept
+  assert.match(page, /keep\('arena-owner-nostr:'\+base,JSON\.stringify\(\{how:'owner',secret:d\.secret/, 'where owner.html reads it (NSTORE)');
+  assert.doesNotMatch(page, /arena-owner-seed/, 'no seed kept');
   assert.match(page, /const keep=\(k,v\)=>\{if\(!localStorage\.getItem\(k\)\)localStorage\.setItem\(k,v\)\}/, 'never over a key already kept (kanban #2935)');
   assert.match(page, /e\.source!==window\.opener/, 'only from the tab that opened it');
 });
