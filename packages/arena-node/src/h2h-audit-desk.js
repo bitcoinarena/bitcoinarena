@@ -9,12 +9,23 @@
 // the hash over its own agreed per-entry outcomes, and when its PROVISIONALLY_FINAL stood.
 import { decodeH2hAudit, h2hAuditStands, h2hFinality, h2hResultsHash, h2hAuditId } from '../../arena-protocol/src/h2h-audit.js';
 import { OBJECTION_WINDOW_H2H_MS } from '../../arena-protocol/src/constants.js';
+import { AUDIT_TOLERANCE_MS } from '../../arena-protocol/src/auditor.js';
 import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { verifiedFinal, runId as runIdOf } from './verdict.js';
 
 /** What a seat signs when it hands an H2H_AUDIT (its bytes and the auditor's signature) on to the round's other seats. */
 export const H2H_FORWARD_TAG = 'ARENA/v1/H2hAuditForward';
+/**
+ * THE LEAD BEFORE THE CLOSE (kanban #4559): a seat takes an H2H_AUDIT posted to it directly only while more than H2H_AUDIT_LEAD_MS of the 60 s window
+ * remain, and only one signed within AUDIT_TOLERANCE_MS of its own clock and no later than the close less the lead, so its forward (one fetch, cut at
+ * 8 s) reaches the round's other seats before their close too. Before this an H2H_AUDIT posted to some seats 1 ms before the close was kept there and
+ * refused as late everywhere else: the seats held different auditor sets, built different settlement plans (one line per auditor) and the round
+ * stalled, one seat FINAL at 60 s and the other on 600 s. A forward is still taken up to the close. The honest H2hAuditor stops posting at the lead.
+ */
+export const H2H_AUDIT_LEAD_MS = 10_000;
+/** The lead for a short window of `windowMs` (60 s: 10 s; regtest's 5 s: 833 ms) - what the H2hAuditor keeps before the close it reads. */
+export const h2hAuditLeadMs = (windowMs) => Math.min(H2H_AUDIT_LEAD_MS, Math.floor(Number(windowMs) / 6));
 export const h2hForwardDigest = (body) => taggedHash(H2H_FORWARD_TAG, h2hAuditId(decodeH2hAudit(body.subarray(0, body.length - 64))));
 
 /**
@@ -54,6 +65,15 @@ export function createH2hAuditDesk({ db, now = () => Date.now(), contextFor, vrf
     if (!ctx || !ctx.ok) return { ok: false, status: 409, why: (ctx && ctx.why) || 'this seat holds nothing to check that H2H_AUDIT against' };
     const closeMs = BigInt(ctx.provisionalAtMs) + OBJECTION_WINDOW_H2H_MS;
     if (BigInt(arrived) > closeMs) return { ok: false, status: 409, why: 'the round\'s 60 s window has closed: an H2H_AUDIT counts only before it (the round finishes on the 600 s window)' };
+    // kanban #4559: signed no later than the close less the lead (the same answer at every seat: it reads the bytes), and a direct post taken only
+    // before that lead and signed within the tolerance of this seat's clock - a forward from a seat of the round counts up to the close
+    const leadMs = BigInt(H2H_AUDIT_LEAD_MS);
+    if (a.atMs > closeMs - leadMs) return { ok: false, status: 409, why: `an H2H_AUDIT is signed at least ${H2H_AUDIT_LEAD_MS / 1000} s before the 60 s window closes, so its forward reaches every seat in time` };
+    if (!forwarded) {
+      if (BigInt(arrived) > closeMs - leadMs) return { ok: false, status: 409, why: `an H2H_AUDIT is posted at least ${H2H_AUDIT_LEAD_MS / 1000} s before the 60 s window closes, so its forward reaches every seat in time` };
+      const d = a.atMs - BigInt(arrived);
+      if ((d < 0n ? -d : d) > BigInt(AUDIT_TOLERANCE_MS)) return { ok: false, status: 409, why: `an H2H_AUDIT's signed time is within ${AUDIT_TOLERANCE_MS / 1000} s of the seat's clock` };
+    }
     const st = h2hAuditStands(a, { signature, vrf, verify, eligible: ctx.eligible, total: ctx.total, resultsHash: ctx.resultsHash, windowCloseMs: closeMs });
     if (!st.ok) return { ok: false, status: 409, why: st.why };
     const r = insert.run(a.roundId, a.nodePubkey, bytes, signature, a.resultsHash, Number(a.atMs), arrived, forwarded ? 1 : 0);

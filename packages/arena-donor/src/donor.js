@@ -168,16 +168,59 @@ const wellFormedRow = (d) => !!d && /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint)
 // kept, counted by the seats listing it, and offered for redeeming (most-listed first, donorOrder); a row whose outpoint is listed in
 // more than one version carries VERSIONS > 1, and such a row is filed spent only when no other version of it is waiting (redeemAll).
 export const VERSIONS = Symbol('versions of this outpoint');
+// kanban #4566: a market donation's `parts` come from any one seat and were copied unchecked - one seat's part whose feeMsat is not a
+// number made marketParts throw in donationRecord, and settleRead (so the donor's whole pass) stopped there every pass. Parts are now
+// taken only when well formed (at most MAX_PARTS objects, hex entry and player keys, feeMsat a whole number); a bad set is dropped,
+// never trusted, and the first valid set named for a row is kept.
+const MAX_PARTS = 500;
+const HEX_KEY = /^(?:[0-9a-f]{64}|[0-9a-f]{66})$/i;
+export const wellFormedParts = (p) => Array.isArray(p) && p.length > 0 && p.length <= MAX_PARTS && p.every((x) => !!x && typeof x === 'object'
+  && HEX_KEY.test(String(x.entryId)) && HEX_KEY.test(String(x.playerPubkey)) && /^\d{1,21}$/.test(String(x.feeMsat)));
+const cleanParts = (p) => p.map((x) => ({ entryId: String(x.entryId), playerPubkey: String(x.playerPubkey), feeMsat: String(x.feeMsat) }));
 const imageOf = (d) => (d.senderOnContract && /^[0-9a-f]{64}$/.test(String(d.playerKey || '')) ? d.playerKey : '00'.repeat(32));
 const versionOf = (d) => `${d.outpoint}|${String(d.federationId).toLowerCase()}|${BigInt(d.amountMsat)}|${imageOf(d)}`;
-export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, since = 0 }) {
+// kanban #4586: one seat (or any peer in cfg.seats) that took GET /donations or POST /donations/read and never finished its answer,
+// or trickled an endless body, held gatherDonations / settleRead - so the donor's whole pass (redeem, receipt, recover, withdraw) -
+// for ever, and grew its memory without bound. Every such call now runs under a deadline (its signal aborts the fetch, and the
+// wait ends even for a fetcher that ignores the signal) and reads at most a byte cap; a seat past either is named unanswered.
+export const DONOR_SEAT_TIMEOUT_MS = 15000;
+export const DONOR_SEAT_ANSWER_BYTES_MAX = 4 * 1024 * 1024;
+export async function withinTime(ms, what, fn) {
+  const ac = new AbortController();
+  let timer;
+  const late = new Promise((_res, rej) => { timer = setTimeout(() => { ac.abort(); rej(new Error(`${what}: no answer within ${ms} ms`)); }, ms); });
+  try { return await Promise.race([fn(ac.signal), late]); } finally { clearTimeout(timer); }
+}
+export async function readTextUpTo(r, maxBytes) {
+  const len = Number(r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-length') : NaN);
+  if (Number.isFinite(len) && len > maxBytes) { try { await r.body?.cancel(); } catch { /* gone already */ } throw new Error(`its answer of ${len} bytes is over ${maxBytes}`); }
+  if (!r.body || typeof r.body.getReader !== 'function') {
+    if (typeof r.text === 'function') { const t = await r.text(); if (t.length > maxBytes) throw new Error(`its answer is over ${maxBytes} bytes`); return t; }
+    return null;                                                // a stand-in fetch with no body stream (tests): the caller uses json()
+  }
+  const reader = r.body.getReader(), parts = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { try { await reader.cancel(); } catch { /* gone already */ } throw new Error(`its answer is over ${maxBytes} bytes`); }
+    parts.push(value);
+  }
+  return Buffer.concat(parts.map((p) => Buffer.from(p.buffer, p.byteOffset, p.byteLength))).toString('utf8');
+}
+const readJsonUpTo = async (r, maxBytes) => { const t = await readTextUpTo(r, maxBytes); return t === null ? r.json() : JSON.parse(t); };
+export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, since = 0, timeoutMs = DONOR_SEAT_TIMEOUT_MS }) {
   const byVersion = new Map();
   const unanswered = [];
   await Promise.all(seats.map(async (seat, si) => {
     try {
-      const r = await fetcher(`${seat.replace(/\/$/, '')}/donations?key=${recipientPkHex}&since=${since}`);
-      if (!r.ok) { unanswered.push(`${seat}: ${r.status}`); return; }
-      const j = await r.json();
+      const got = await withinTime(timeoutMs, seat, async (signal) => {   // kanban #4586: a deadline and a byte cap
+        const r = await fetcher(`${seat.replace(/\/$/, '')}/donations?key=${recipientPkHex}&since=${since}`, { signal });
+        return r.ok ? { j: await readJsonUpTo(r, DONOR_SEAT_ANSWER_BYTES_MAX) } : { status: r.status };
+      });
+      if (!('j' in got)) { unanswered.push(`${seat}: ${got.status}`); return; }
+      const j = got.j;
       const list = j && Array.isArray(j.donations) ? j.donations : [];
       const mine = new Set(); // kanban #2133: a seat that lists an outpoint twice is one seat (its first version counts)
       for (const d of list) {
@@ -187,8 +230,9 @@ export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, 
         const v = versionOf(d);
         const was = byVersion.get(v);
         // a seat that names a market donation's parts (kanban #580) completes the row another seat gave without them
-        if (was) { was.seats++; if (si < was[FIRST_SEAT]) was[FIRST_SEAT] = si; if (!was.parts && Array.isArray(d.parts) && d.parts.length) was.parts = d.parts; continue; }
-        const row = { ...d, seats: 1 };
+        if (was) { was.seats++; if (si < was[FIRST_SEAT]) was[FIRST_SEAT] = si; if (!was.parts && wellFormedParts(d.parts)) was.parts = cleanParts(d.parts); continue; }
+        const { parts, ...rest } = d;
+        const row = { ...rest, ...(wellFormedParts(parts) ? { parts: cleanParts(parts) } : {}), seats: 1 };
         Object.defineProperty(row, FIRST_SEAT, { value: si, writable: true, enumerable: false });
         byVersion.set(v, row);
       }
@@ -502,9 +546,13 @@ export async function rateAt({ atMs, fetcher = fetch }) {
     const must = cur === 'usd' || cur === 'eur';
     let prices;
     try {
-      const r = await fetcher(`https://api.coingecko.com/api/v3/coins/bitcoin/market_chart/range?vs_currency=${cur}&from=${from}&to=${to}`);
-      if (!r.ok) { if (must) return { ok: false, provider: RATE_PROVIDER, why: `${RATE_PROVIDER} answered ${r.status} for ${cur}` }; continue; }
-      prices = (await r.json()).prices;
+      // kanban #4586: the price API answers within a deadline and a byte cap too (settleRead waits on it for every new donation)
+      const got = await withinTime(DONOR_SEAT_TIMEOUT_MS, RATE_PROVIDER, async (signal) => {
+        const r = await fetcher(`https://api.coingecko.com/api/v3/coins/bitcoin/market_chart/range?vs_currency=${cur}&from=${from}&to=${to}`, { signal });
+        return r.ok ? { j: await readJsonUpTo(r, DONOR_SEAT_ANSWER_BYTES_MAX) } : { status: r.status };
+      });
+      if (!('j' in got)) { if (must) return { ok: false, provider: RATE_PROVIDER, why: `${RATE_PROVIDER} answered ${got.status} for ${cur}` }; continue; }
+      prices = got.j?.prices;
     } catch (e) { if (must) return { ok: false, provider: RATE_PROVIDER, why: `${RATE_PROVIDER}: ${e.message}` }; continue; }
     if (!Array.isArray(prices) || !prices.length) { if (must) return { ok: false, provider: RATE_PROVIDER, why: `${RATE_PROVIDER} has no ${cur} price around ${new Date(Number(atMs)).toISOString()}` }; continue; }
     const [ms, price] = prices.reduce((best, p) => (Math.abs(p[0] - atMs) < Math.abs(best[0] - atMs) ? p : best));
@@ -523,7 +571,7 @@ export const donationRecord = (d, rate, { recordedAt = Date.now() } = {}) => ({
   ...(d.item ? itemFields(d.item) : {}),
   // A MARKET'S DONATION, ORDER BY ORDER (kanban #580): each filled order's entry, player key and its share of this output in msat (the
   // output times its fee over all the parts' fees, the rest of a msat to the first); one order alone is the row's player
-  ...(Array.isArray(d.parts) && d.parts.length ? marketParts(d) : {}),
+  ...(wellFormedParts(d.parts) ? marketParts(d) : {}),   // kanban #4566: malformed parts are left out, never thrown on
 });
 export function marketParts(d) {
   const amount = BigInt(d.amountMsat || 0), weights = d.parts.map((x) => BigInt(x.feeMsat || 0)), total = weights.reduce((t, w) => t + w, 0n);
@@ -557,7 +605,7 @@ export function signDonationsRead({ secretHex, key, atMs, outpoints }) {
  * donation whose rate is not to be had is not recorded and not receipted (the seats keep it for the next pass). Then the
  * recorded ones are redeemed; only those recorded AND redeemed or already spent are named in a read receipt to every seat.
  */
-export async function settleRead({ path, donations, client, key, seats, fetcher = fetch, now = () => Date.now(), done = new Set() }) {
+export async function settleRead({ path, donations, client, key, seats, fetcher = fetch, now = () => Date.now(), done = new Set(), timeoutMs = DONOR_SEAT_TIMEOUT_MS }) {
   const recorded = new Set(readRecord(path).map((r) => r.outpoint));
   const unrecorded = [];
   const fresh = [];
@@ -595,7 +643,13 @@ export async function settleRead({ path, donations, client, key, seats, fetcher 
     const atMs = now();
     const body = JSON.stringify({ key: key.recipientPkHex, atMs, outpoints: read, signature: signDonationsRead({ secretHex: key.secretHex, key: key.recipientPkHex, atMs, outpoints: read }) });
     for (const seat of seats) {
-      try { const a = await fetcher(`${seat.replace(/\/$/, '')}/donations/read`, { method: 'POST', body }); answers.push({ seat, status: a.status, said: (await a.text()).trim() }); }
+      // kanban #4586: each seat's receipt answer within a deadline and a byte cap - one silent seat no longer holds the pass
+      try {
+        answers.push(await withinTime(timeoutMs, seat, async (signal) => {
+          const a = await fetcher(`${seat.replace(/\/$/, '')}/donations/read`, { method: 'POST', body, signal });
+          return { seat, status: a.status, said: String((await readTextUpTo(a, 64 * 1024)) ?? '').trim() };
+        }));
+      }
       catch (e) { answers.push({ seat, why: e.message }); }
     }
   }

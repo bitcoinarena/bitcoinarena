@@ -27,7 +27,8 @@ import { receiptsNeeded } from "../../../arena-protocol/src/threshold.js";
 import { SIGNED_RECEIPT_BYTES } from "../../../arena-protocol/src/receipt.js";
 // THE ENTRY AS THE TREE DECODES IT (measured on dn3991: the games' frozen client library, built before #3990, refuses a day round's entry -
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
-import { decodeEntryContract, entryId } from "../../../arena-protocol/src/contracts.js";
+import { decodeEntryContract, entryId, runTicksForEntry } from "../../../arena-protocol/src/contracts.js";
+import { roundEndMs } from "../../../arena-protocol/src/first-mark.js";
 import { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, coreCandles, entryRefusal,
   boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } from "./hosted-plan.js";
 
@@ -105,8 +106,15 @@ else A.ready.then(async () => {
   let bs = [], lv = { ok: false, why: "not read" };
   for (let n = 0; n < 24; n++) { bs = await boards(seats, rid); lv = agreedLevel(bs, needed); if (lv.ok) break; say(lv.why + " - asking again …"); await wait(5000); }
   if (!lv.ok) return stop(lv.why);
-  const day = (bs.find((b) => b && b.day) || {}).day || {};
-  const runTicks = Math.min(CORE.RUN_TICKS, Number(day.runTicks) || CORE.RUN_TICKS), attempts = Number(day.attempts) || 0, endMs = Date.parse(day.end);
+  // THE RUN'S LENGTH AND THE DAY'S END ARE THE SIGNED ROUND'S, NOT ONE SEAT'S (kanban #4546): they were read from the first /day-board that
+  // carried a `day` - one seat of rank 0 answering the agreed level with runTicks: 1 ended every player's run after one tick (FAILED, an
+  // attempt spent). Now the run is the contract's blockTicks from the join tick (a day round's own clock, as every seat replays it,
+  // plugins.js), the day's end the contract's (first-mark.js roundEndMs), and the attempt count shown only one that `needed` seats name.
+  let runTicks = 0, endMs = NaN;
+  // (the core caps a longer run at its own RUN_TICKS, as it does in every seat's replay - CORE.start)
+  try { runTicks = Math.min(CORE.RUN_TICKS, runTicksForEntry(join, round.blockTicks, true)); endMs = Number(roundEndMs(round)); } catch (e) { return stop("the round names no run length: " + e.message); }
+  const named = new Map(); for (const b of bs) { const n = b && b.day ? Number(b.day.attempts) : NaN; if (Number.isInteger(n) && n > 0) named.set(n, (named.get(n) || 0) + 1); }
+  const attempts = ([...named].find(([, c]) => c >= needed) || [0])[0];
   const candles = coreCandles(lv.level.candles);
   // the seed derived here again: the same candles and round give the same level at every seat and in every page (CORE.levelSeed, ruling 12050 Q2)
   say("Building the level …");

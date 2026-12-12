@@ -84,6 +84,22 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
   const lastHour = db.prepare("SELECT out_msat, pay_msat FROM ecash_exchanges WHERE state IN ('paid', 'sending') AND COALESCE(pay_ms, made_ms) >= ?");
   // what the seat owes out of its notes already: payouts named and not yet paid, notes taken whose payout is not named yet (kanban #1637)
   const owedRows = db.prepare("SELECT state, in_msat, want_msat, pay_msat FROM ecash_exchanges WHERE to_fed = ? AND state IN ('taken', 'sending')");
+  // kanban #4550: the two hour queries and the owed query read by state, not by a scan of every row ever written
+  db.exec('CREATE INDEX IF NOT EXISTS ecash_exchanges_state_pay ON ecash_exchanges (state, pay_ms)');
+  db.exec('CREATE INDEX IF NOT EXISTS ecash_exchanges_to_state ON ecash_exchanges (to_fed, state)');
+  // A STRANGER'S MADE-UP E-CASH IS BOUNDED (kanban #4550, audit 2.0 c0-longrun-custody-1): any "fedimint" + base32 decodes, so each
+  // distinct junk string wrote a row (RECEIVING, then REFUSED, kept for good) and cost a reissue run of the seat's tool, one after the other
+  // on ONE queue with no cap - the table grew without end and an honest exchange waited behind every junk run. Now, for a NEW exchange only
+  // (a row that exists may hold the player's notes and is never answered 4xx here, kanban #1583):
+  // - a source (the asker's network, from server.js) whose new exchanges the federation refused `refusedPerSourceHour` times in its hour
+  //   gets 429 before any row or tool run;
+  // - a source has at most `waitingPerSource` new exchanges waiting at once, the seat at most `waitingAll`: 429 beyond, nothing written;
+  // - a row closed as "not e-cash" never held notes: it is dropped a day after it was made (asked again, the tool says Invalid again).
+  const refusedPerSourceHour = 32, waitingPerSource = 4, waitingAll = 64, junkKeepMs = 24 * 3_600_000;
+  const refusedBy = new Map();   // source -> { n, since }
+  const waitingBy = new Map();   // source -> new exchanges queued or running
+  let waiting = 0, prunedMs = 0;
+  const pruneJunk = db.prepare("DELETE FROM ecash_exchanges WHERE state = 'refused' AND why LIKE 'not e-cash%' AND made_ms < ?");
   let queue = Promise.resolve();
   const hex64 = /^[0-9a-f]{64}$/;
   const refuse = (status, why) => ({ ok: false, status, why });
@@ -106,7 +122,7 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
   }
   const note = (id, state, why) => db.prepare('UPDATE ecash_exchanges SET why = ? WHERE id = ? AND state = ?').run(String(why).slice(0, 300), id, state);
 
-  async function exchange({ from, to, ecash, amountMsat }) {
+  async function exchange({ from, to, ecash, amountMsat, source = '' }) {
     from = String(from || '').toLowerCase(); to = String(to || '').toLowerCase();
     if (!hex64.test(from) || !hex64.test(to)) return refuse(400, 'from and to are federation ids, 32 bytes hex');
     if (from === to) return refuse(400, 'from and to are the same federation: nothing to exchange');
@@ -116,7 +132,32 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
     // a row from before kanban #1204 is keyed by the string as it came: its retries find it there
     const legacy = createHash('sha256').update(ecash.trim()).digest('hex');
     const id = get.get(legacy) ? legacy : noteKey(ecash);
-    const run = queue.then(() => step({ id, from, to, ecash: ecash.trim(), want }));
+    // kanban #4550: a new exchange meets the source's refusal budget and the waiting caps at the door; a known row goes on as before
+    if (get.get(id) || !decodeEcashBytes(ecash)) return enqueue({ id, from, to, ecash: ecash.trim(), want });
+    const src = String(source || '').slice(0, 100), t = now();
+    if (refusedBy.size > 10_000) for (const [k, v] of refusedBy) if (t - v.since >= 3_600_000) refusedBy.delete(k);
+    const b = refusedBy.get(src);
+    if (b && t - b.since < 3_600_000 && b.n >= refusedPerSourceHour)
+      return refuse(429, `${refusedPerSourceHour} exchanges from your network were refused this hour (not e-cash of that federation): try again later`);
+    if ((waitingBy.get(src) || 0) >= waitingPerSource) return refuse(429, `${waitingPerSource} exchanges from your network are waiting already: try again when they are answered`);
+    if (waiting >= waitingAll) return refuse(429, 'this seat has too many exchanges waiting: try again in a minute');
+    waiting++; waitingBy.set(src, (waitingBy.get(src) || 0) + 1);
+    try {
+      const r = await enqueue({ id, from, to, ecash: ecash.trim(), want });
+      const after = get.get(id);
+      if (!r.ok && after && after.state === EXCHANGE.REFUSED) {
+        const c = refusedBy.get(src);
+        if (!c || now() - c.since >= 3_600_000) refusedBy.set(src, { n: 1, since: now() }); else c.n++;
+      }
+      return r;
+    } finally {
+      waiting--;
+      const n = (waitingBy.get(src) || 1) - 1;
+      if (n > 0) waitingBy.set(src, n); else waitingBy.delete(src);
+    }
+  }
+  function enqueue(job) {
+    const run = queue.then(() => step(job));
     queue = run.catch(() => {});
     return run;
   }
@@ -196,6 +237,8 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
       }
     }
     if (!r) {
+      // kanban #4550: rows that never held notes ("not e-cash" refusals) are dropped after a day, at most once a minute
+      if (now() - prunedMs > 60_000) { prunedMs = now(); pruneJunk.run(now() - junkKeepMs); }
       // THE RECORD FIRST (kanban #1160): the exchange exists before the player's notes are reissued
       const t = transition(id, null, EXCHANGE.RECEIVING, { from_fed: from, to_fed: to, want_msat: String(want), receive_asked: 0 });
       if (!t.ok) return t;

@@ -22,6 +22,16 @@ import { utf8Encode } from '../../arena-protocol/src/utf8.js';
 /** A healthy hour: a guardian on the new release this long, answering, no longer counts against the stage. */
 export const STAGE_HEALTHY_MS = 3_600_000;
 
+/**
+ * A TURN NOT TAKEN IS GIVEN UP (kanban #4585, audit 20 d0-collusion-installer-1): a fellow that stays on the old release (auto_update=0, or two
+ * colluding guardians with the lowest node keys) answered ELSEWHERE for ever and held the head of the queue for ever - nobody behind it ever
+ * updated. This seat now keeps, per fellow, since when its turn has come (a free place and nobody before it); a fellow still ELSEWHERE that
+ * long after its turn came gives up its place in the queue until it is no longer elsewhere. Two hours: four checks of a 30-minute updater.
+ */
+export const STAGE_TURN_MS = 2 * STAGE_HEALTHY_MS;
+/** Turn rows kept per fellow, over all releases asked for (kanban #4585). */
+export const STAGE_TURN_ROWS = 8;
+
 /** f of a federation of n guardians (n = 3f + 1, rounded down): 7 -> 2, 10 -> 3, 4 -> 1. */
 export const faultsOf = (n) => Math.max(0, Math.floor((Number(n) - 1) / 3));
 
@@ -74,7 +84,8 @@ export function fellowStep({ prev = null, reading = null, version, nowMs }) {
  *  `answers`  Map(node key hex -> its GET /release?nonce= answer | null)
  *  `nonce`    the nonce this ask sent; `verify(sig, msg, pubkey)` schnorr: an answer counts only signed by its node over that nonce
  *  `seen`     Map(node key hex -> { version, sinceMs }): this seat's kept rows (update_stage_seen)
- * Answers { go, onTrial, f, waitingBefore, why, fellows: Map(key -> FELLOW), rows: Map(key -> row | null) } - `rows` to be kept.
+ * Answers { go, onTrial, f, waitingBefore, why, fellows: Map(key -> FELLOW), rows: Map(key -> row | null) } - `rows` to be kept. A row is
+ * { version, sinceMs } (healthy on V since) or, for an ELSEWHERE fellow, { turnVersion, turnMs } (its turn for V came then: kanban #4585).
  */
 export function stageDecision({ version, self, members, answers, nonce = null, verify = null, seen = new Map(), nowMs = Date.now() }) {
   const me = hexOf(self);
@@ -91,25 +102,44 @@ export function stageDecision({ version, self, members, answers, nonce = null, v
   }
   const silent = [...fellows.values()].filter((s) => s === FELLOW.SILENT).length;
   const onTrial = [...fellows.values()].filter((s) => ON_TRIAL.includes(s)).length;
-  // the ones still to update, this one included, in node-key order: those before it go first
-  const waiting = [me, ...[...fellows].filter(([, s]) => s === FELLOW.ELSEWHERE).map(([k]) => k)].sort();
+  // the ones still to update, this one included, in node-key order: those before it go first - but a fellow whose turn came STAGE_TURN_MS ago
+  // and that is still elsewhere has given its place up (kanban #4585); the clock runs only while its turn lasts, and a given-up place stays given up
+  const turnOf = (k) => { const p = seen instanceof Map ? seen.get(k) : null; const t = p && p.turnVersion === version ? Number(p.turnMs) : 0; return t > 0 && t <= nowMs ? t : 0; };
+  const elsewhere = [...fellows].filter(([, s]) => s === FELLOW.ELSEWHERE).map(([k]) => k);
+  const passed = elsewhere.filter((k) => turnOf(k) && nowMs - turnOf(k) >= STAGE_TURN_MS);
+  const waiting = [me, ...elsewhere.filter((k) => !passed.includes(k))].sort();
   const waitingBefore = waiting.indexOf(me);
+  const places = Math.max(0, Math.max(f, 1) - onTrial);
+  for (const k of elsewhere) {
+    const t = passed.includes(k) ? turnOf(k) : waiting.indexOf(k) < places ? (turnOf(k) || nowMs) : 0;
+    rows.set(k, t ? { turnVersion: version, turnMs: t } : null);
+  }
   const silentWhy = silent ? ` (${silent} of them silent or unsigned: a guardian that does not answer may be down on ${version})` : '';
+  const passedWhy = passed.length ? ` (${passed.length} on another release long after its turn came: no longer waited for)` : '';
   if (f === 0) return { go: onTrial === 0 && waitingBefore === 0, onTrial, f, waitingBefore, fellows, rows,
     why: onTrial || waitingBefore ? `one guardian at a time in a federation of ${keys.length}${silentWhy}` : 'go' };
   const go = onTrial + waitingBefore < f;
   return { go, onTrial, f, waitingBefore, fellows, rows,
-    why: go ? `go: ${onTrial} of ${f} places on trial taken${waitingBefore ? `, ${waitingBefore} before this one` : ''}`
+    why: go ? `go: ${onTrial} of ${f} places on trial taken${waitingBefore ? `, ${waitingBefore} before this one` : ''}${passedWhy}`
       : `wait: ${onTrial} guardian(s) of ${keys.length} on trial for ${version}${silentWhy}${waitingBefore ? ` and ${waitingBefore} go before this one` : ''}; at most ${f} at a time` };
 }
 
 /** THIS SEAT'S OWN CLOCK PER FELLOW (kanban #1169): "seen healthy on V since t", kept in the node's store across restarts. */
 export function createStageBook(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS update_stage_seen (node TEXT PRIMARY KEY, version TEXT NOT NULL, since_ms INTEGER NOT NULL)`);
+  // since when a fellow still on another release has had its turn for a release (kanban #4585) - one row per fellow AND release, so an ask
+  // naming another release (anyone's GET /update-stage?version=x, kanban #1377) never restarts the clock of the real one; at most
+  // STAGE_TURN_ROWS per fellow (the oldest of other releases go first)
+  db.exec(`CREATE TABLE IF NOT EXISTS update_stage_turn (node TEXT NOT NULL, version TEXT NOT NULL, turn_ms INTEGER NOT NULL, PRIMARY KEY (node, version))`);
   return {
-    read: (keys) => {
+    // `version` (optional): the release asked for - its turn rows join the kept rows
+    read: (keys, version = null) => {
       const out = new Map(), q = db.prepare('SELECT version, since_ms FROM update_stage_seen WHERE node = ?');
-      for (const k of keys || []) { const r = q.get(hexOf(k)); if (r) out.set(hexOf(k), { version: r.version, sinceMs: Number(r.since_ms) }); }
+      const qt = db.prepare('SELECT version, turn_ms FROM update_stage_turn WHERE node = ? AND version = ?');
+      for (const k of keys || []) {
+        const r = q.get(hexOf(k)), t = version === null ? null : qt.get(hexOf(k), String(version));
+        if (r || t) out.set(hexOf(k), { ...(r ? { version: r.version, sinceMs: Number(r.since_ms) } : {}), ...(t ? { turnVersion: t.version, turnMs: Number(t.turn_ms) } : {}) });
+      }
       return out;
     },
     // `version` the release this decision was asked for (kanban #1377, audit 2 #1204 INSTALLER-DOORS-8): a fellow found elsewhere, silent or unhealthy
@@ -117,7 +147,20 @@ export function createStageBook(db) {
     write: (rows, version = null) => {
       const put = db.prepare('INSERT INTO update_stage_seen (node, version, since_ms) VALUES (?, ?, ?) ON CONFLICT(node) DO UPDATE SET version = excluded.version, since_ms = excluded.since_ms');
       const del = version === null ? db.prepare('DELETE FROM update_stage_seen WHERE node = ?') : db.prepare('DELETE FROM update_stage_seen WHERE node = ? AND version = ?');
-      for (const [k, row] of rows || []) { if (row) put.run(hexOf(k), String(row.version), Number(row.sinceMs)); else if (version === null) del.run(hexOf(k)); else del.run(hexOf(k), String(version)); }
+      const putTurn = db.prepare('INSERT INTO update_stage_turn (node, version, turn_ms) VALUES (?, ?, ?) ON CONFLICT(node, version) DO UPDATE SET turn_ms = excluded.turn_ms');
+      const delTurn = db.prepare('DELETE FROM update_stage_turn WHERE node = ? AND version = ?');
+      const trimTurn = db.prepare(`DELETE FROM update_stage_turn WHERE node = ? AND version <> ? AND version NOT IN (SELECT version FROM update_stage_turn WHERE node = ? AND version <> ? ORDER BY turn_ms DESC LIMIT ${STAGE_TURN_ROWS - 1})`);
+      for (const [k, row] of rows || []) {
+        const n = hexOf(k);
+        if (row && row.turnVersion !== undefined) {
+          const tv = String(row.turnVersion);
+          putTurn.run(n, tv, Number(row.turnMs)); trimTurn.run(n, tv, n, tv);
+          if (version === null) del.run(n); else del.run(n, String(version));
+          continue;
+        }
+        if (version !== null) delTurn.run(n, String(version));   // not elsewhere, or elsewhere without its turn: no turn clock for this release (kanban #4585)
+        if (row) put.run(n, String(row.version), Number(row.sinceMs)); else if (version === null) del.run(n); else del.run(n, String(version));
+      }
     },
   };
 }

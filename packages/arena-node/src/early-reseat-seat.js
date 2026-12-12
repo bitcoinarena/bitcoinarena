@@ -82,6 +82,13 @@ export const WORDS_PER_TABLE = 256;
  * seating (the first valid ones), and this seat's own word is always kept: one member's words never keep out another member's.
  */
 export const WORDS_PER_SIGNER = 8;
+/**
+ * kanban #4578: HOW FAR PAST THIS SEAT'S TIP A STALLED WORD'S TIP MAY LIE AND STILL COUNT. A word's tip is its signer's say alone, and the
+ * trigger's H is the highest tip of the canonical f+1 words (the lowest signer keys): two colluding members signing tip 0xfffffff0 set
+ * H ~2^32, every honest seat waited for that block for ever and the table stayed VOID. A word signed more than this many blocks past this
+ * seat's own chain does not count here (kept, never read into the trigger); an honest seat's tip is never that far ahead.
+ */
+export const STALLED_TIP_AHEAD = 2 * RESEAT_GRID;
 const WORDS_ANSWER_MAX = 256 * 1024;
 
 const sortedHex = (list) => [...(list || [])].map((k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k))).sort();
@@ -283,8 +290,15 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
    */
   async function evaluate(ctx, contract) {
     await dropReorged(ctx.anchorHex);   // kanban #4464
-    const words = wordsOf(ctx.anchorHex);
+    let words = wordsOf(ctx.anchorHex);
     if (!words.length) return { why: 'no STALLED word held' };
+    // kanban #4578: a word whose tip lies past this seat's chain (more than STALLED_TIP_AHEAD) does not count - its signer cannot set H
+    if (typeof tipHeight === 'function') {
+      let now; try { now = Number(await tipHeight()); } catch { return { why: 'the tip did not answer' }; }
+      if (!Number.isInteger(now) || now < 0) return { why: 'the tip did not answer' };
+      words = words.filter((w) => Number.isInteger(w.tip) && w.tip <= now + STALLED_TIP_AHEAD);
+    }
+    let waiting = null;   // kanban #4578: a group waiting for its block does not keep the seat from trying the next
     const groups = new Map();
     for (const w of words) { const k = `${w.scope}|${w.nodes.join()}`; if (!groups.has(k)) groups.set(k, { scope: w.scope, nodes: w.nodes }); }
     const own = sortedHex(ctx.ownNodes).join();
@@ -305,7 +319,7 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
         } }
       if (typeof tipHeight !== 'function' || typeof blockHashAt !== 'function' || typeof censusEntriesAt !== 'function') return { why: 'this seat reads no chain to draw on' };
       let tip; try { tip = Number(await tipHeight()); } catch { return { why: 'the tip did not answer' }; }
-      if (!(tip >= t.H)) return { waiting: true, H: t.H, why: `the trigger stands (key epoch ${t.keyEpoch}); waiting for block ${t.H} (tip ${tip})` };
+      if (!(tip >= t.H)) { waiting = waiting || { waiting: true, H: t.H, why: `the trigger stands (key epoch ${t.keyEpoch}); waiting for block ${t.H} (tip ${tip})` }; continue; }
       // RULED #4456 (comment 13617): the date guards only tables of protocol below 40 (1.9 history, read as 1.9 compiles it); a table of 40+ -
       // the version its rounds' contracts name - reseats early from the first day, no date read (§27A.10 point 4: the version is the switch)
       // THE DRAW HEIGHT D (kanban #4455, live 2026-12-06: every word of the stuck tables was signed before the activation, so H's block was
@@ -340,7 +354,7 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
         + `${t.excluded.length} left out (${t.excluded.map((k) => k.slice(0, 8)).join(', ') || 'none'}), seated ${drawn.seated.settlement.map((k) => k.slice(0, 8)).join(', ')} (kanban #4455)`);
       return { reseated: record };
     }
-    return { why: 'no trigger' };
+    return waiting || { why: 'no trigger' };
   }
 
   /** GET /reseat?table=: every early reseat of the table this seat holds, each signed by it (the page counts the new seating's signatures). */

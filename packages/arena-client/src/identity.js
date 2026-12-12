@@ -416,7 +416,9 @@ export async function collectZaps({ storage, keep = storage, random, curve, clie
       // While a version in another federation is waiting (no wallet open, or no budget left this pass), a spent answer elsewhere settles nothing.
       if (waits.some((w) => String(w.federationId).toLowerCase() !== String(d.federationId).toLowerCase())) {
         const r0 = await collectOne(d);
-        if (r0 === 'collected') { accepted.set(outpoint, d); seen.add(outpoint); keepSeen(); collecting.delete(outpoint); try { keepCollecting(); } catch { /* seen */ } settled = true; break; }
+        // kanban #4567: settled as the main path does - keepSeen/collecting/keepCollecting were never defined here, so a ReferenceError
+        // after the accepted refund lost the pass (no history row, no referral, arena.zaps.collected not written); seen is kept below
+        if (r0 === 'collected') { accepted.set(outpoint, d); seen.add(outpoint); settled = true; break; }
         if (r0 === 'waiting') waits.push(d); else if (r0 && r0.why !== undefined) tried.push(r0);
         continue;
       }

@@ -3228,7 +3228,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         for (const s of rec.sent || []) answer(s.origin, { type: C.CONFIRM_READY, v: 1, round: rid });
         const game = () => (window.ARENA_GAMES_FULL || []).find((g) => g && String(g.id).toLowerCase() === rec.game);
         // THE GAME'S TITLE FROM ITS SIGNED INFO (12083 (3)); the market's fee rate for an order's most
-        const titleOf = (g) => (g && ((g.info && g.info.title) || g.title)) || 'The game';
+        // kanban #4573: never g.info.title - g.info is the first seat's object as handed and no signature covers a title in it; the
+        // name is g.title, the signed manifest's gameName or a title more than half of the answering seats agree on (games.js, #2033)
+        const titleOf = (g) => (g && typeof g.title === 'string' && g.title) || 'The game';
         const feeOf = (g) => { const b = Number(g && g.manifest && (g.manifest.feeBps ?? g.manifest.marketFeeBps)); return Number.isInteger(b) && b >= 0 && b <= 10000 ? b : 100; };
         // THE ALLOWANCE (12083 (3), §24A): the player's, set here and never asked for by a game; up to it this window signs stake and order
         // requests without a question and shows each act as it happens, staying open. Default none.

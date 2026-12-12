@@ -77,6 +77,8 @@ export const CERTS_PER_ANSWER = 256;
 /** How far before the window a round may have been stored (series are posted up to ~2 days ahead). */
 const STORED_LEAD_MS = 4 * 86400000;
 const HEX64 = /^[0-9a-f]{64}$/;
+// kanban #4576: the game manifests claims hand over (presence_manifests), at most this many held, the newest kept (each up to 100 KB)
+const MANIFESTS_MOST = 512;
 
 export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null }) {
   // `closeOfRound(rid)`: a round's seating close (bigint) or null; `rootOfRound(rid)`: its census root (hex); `slotsOfRound(rid, role)`:
@@ -94,6 +96,15 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   `);
   // kanban #3970: the manifests of the games proof rounds play, as claims hand them over (a seat need not host every listed game)
   db.exec('CREATE TABLE IF NOT EXISTS presence_manifests (game_id TEXT PRIMARY KEY, bytes BLOB NOT NULL, kept_ms INTEGER NOT NULL)');
+  // THE OFFERS AND MANIFESTS HELD ARE BOUNDED ACROSS ROOTS AND GAMES (kanban #4576): POST /absent takes anyone's offer for any 32-byte root, and
+  // a stranger naming a fresh root each time wrote up to BODY_MOST (8 MiB) a request into absent_offers - 16 per root, no bound across roots,
+  // never pruned - until the disk filled. Each offer's size is kept beside it, and an index on (kept_ms, size) reads the totals without the text.
+  if (!db.prepare('PRAGMA table_info(absent_offers)').all().some((c) => c.name === 'size')) {
+    db.exec('ALTER TABLE absent_offers ADD COLUMN size INTEGER');
+    db.exec('UPDATE absent_offers SET size = LENGTH(claim) WHERE size IS NULL');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS absent_offers_kept ON absent_offers (kept_ms, size)');
+  db.exec('CREATE INDEX IF NOT EXISTS presence_manifests_kept ON presence_manifests (kept_ms)');
   // the seating agent's tables, so a seat with seating off reads empty ones
   db.exec(`
     CREATE TABLE IF NOT EXISTS seat_presents (round_id BLOB NOT NULL, role TEXT NOT NULL, node TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (round_id, role, node));
@@ -234,6 +245,8 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     let id; try { id = toHex(gameIdOf(m)); } catch { return false; }
     if (id !== gid) return false;
     db.prepare('INSERT OR IGNORE INTO presence_manifests (game_id, bytes, kept_ms) VALUES (?, ?, ?)').run(gid, Buffer.from(fromHex(hex.toLowerCase())), Date.now());
+    // kanban #4576: at most MANIFESTS_MOST held, the newest kept (one read already is cached in `families`; a claim hands it over again)
+    db.prepare(`DELETE FROM presence_manifests WHERE rowid IN (SELECT rowid FROM presence_manifests ORDER BY kept_ms DESC, rowid DESC LIMIT -1 OFFSET ${MANIFESTS_MOST})`).run();
     return true;
   };
   // A MARKED TRANSACTION'S DUTY MARKER AS ROUND `c` READS IT: the three apps' items, and from 40 its family's. Null: none; undefined: a marker
@@ -564,6 +577,9 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return true;
   };
   const OFFERS_PER_ROOT = 16;
+  // kanban #4576: one offer at most CLAIM_BYTES_MOST of JSON; all offers together at most OFFERS_MOST rows and OFFERS_BYTES_MOST bytes,
+  // the newest kept. An offer pushed out is asked of the seats again (server.js askClaims, once a minute while no claim stood for its root)
+  const CLAIM_BYTES_MOST = 4 * 1024 * 1024, OFFERS_MOST = 1024, OFFERS_BYTES_MOST = 64 * 1024 * 1024;
   /** Keep a claim for a root: well formed (the root decides whether it is the census's; the check decides whether it stands). */
   function keepClaim(rootHex, claim) {
     const root = String(rootHex || '').toLowerCase();
@@ -611,9 +627,13 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (m && typeof m === 'object') for (const [gid, hex] of Object.entries(m).slice(0, 64)) takeManifest(gid, hex);
     const kept = stalled.length ? { claims: clean, certs, stalled } : { claims: clean, certs };
     const text = JSON.stringify(kept);
+    if (text.length > CLAIM_BYTES_MOST) return { ok: false, why: `a claim is at most ${CLAIM_BYTES_MOST} bytes` };
     const digest = createHash('sha256').update(text).digest('hex');
-    db.prepare('INSERT OR IGNORE INTO absent_offers (root, digest, claim, kept_ms) VALUES (?, ?, ?, ?)').run(root, digest, text, Date.now());
+    db.prepare('INSERT OR IGNORE INTO absent_offers (root, digest, claim, kept_ms, size) VALUES (?, ?, ?, ?, ?)').run(root, digest, text, Date.now(), text.length);
     db.prepare(`DELETE FROM absent_offers WHERE root = ? AND digest NOT IN (SELECT digest FROM absent_offers WHERE root = ? ORDER BY kept_ms DESC, digest LIMIT ${OFFERS_PER_ROOT})`).run(root, root);
+    // kanban #4576: the bound across roots - past OFFERS_MOST rows or OFFERS_BYTES_MOST bytes the oldest go
+    db.prepare(`DELETE FROM absent_offers WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER w AS n, SUM(COALESCE(size, 0)) OVER w AS total
+      FROM absent_offers WINDOW w AS (ORDER BY kept_ms DESC, rowid DESC)) WHERE n > ${OFFERS_MOST} OR total > ${OFFERS_BYTES_MOST})`).run();
     return { ok: true, root, digest, kept, nodes: clean.length, certs: Object.keys(certs).length, ...(stalled.length ? { stalled: stalled.length } : {}) };
   }
 

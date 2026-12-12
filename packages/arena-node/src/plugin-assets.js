@@ -14,7 +14,10 @@ const b64 = (b) => Buffer.from(b).toString('base64');
  * to its listed size (at most MAX_ASSET_BYTES, all of them at most MAX_ASSETS_BYTES), held to its hash here; one that does not come or does
  * not hash is a refusal (throws). A v1 package is answered as it is.
  */
-export async function withAssetsFrom(pkg, from, { fetch: f = fetch, ms = 60000 } = {}) {
+// `totalMs` (kanban #4556): one deadline for all of a package's assets - 1024 assets each served just under `ms` held one take for ~17 h
+export const ASSETS_TOTAL_MS = 180000;
+export async function withAssetsFrom(pkg, from, { fetch: f = fetch, ms = 60000, totalMs = ASSETS_TOTAL_MS } = {}) {
+  const until = Date.now() + totalMs;
   if (!pkg || pkg.format !== PACKAGE_FORMAT_V2) return pkg;
   if (!Array.isArray(pkg.assets)) throw new Error('its assets are not a list');
   if (pkg.assets.length > MAX_PACKAGE_ASSETS) throw new Error(`it lists ${pkg.assets.length} assets, more than the ${MAX_PACKAGE_ASSETS} a seat hosts for one game`);   // before any fetch
@@ -25,7 +28,9 @@ export async function withAssetsFrom(pkg, from, { fetch: f = fetch, ms = 60000 }
     if (bad) throw new Error(bad);
     total += a.size;
     if (total > MAX_ASSETS_BYTES) throw new Error(`its assets are more than the ${MAX_ASSETS_BYTES} bytes a seat hosts for one game`);
-    const r = await f(`${String(from).replace(/\/+$/, '')}/asset/${a.hash}`, { signal: AbortSignal.timeout(ms) });
+    const left = until - Date.now();
+    if (left <= 0) throw new Error(`its assets did not all come within ${totalMs} ms`);
+    const r = await f(`${String(from).replace(/\/+$/, '')}/asset/${a.hash}`, { signal: AbortSignal.timeout(Math.min(ms, left)) });
     if (!r.ok) throw new Error(`asset ${a.hash.slice(0, 16)}: that seat answered ${r.status}`);
     const body = await bytesUpTo(r, Math.min(a.size, MAX_ASSET_BYTES));
     if (body.length !== a.size || sha(body) !== a.hash) throw new Error(`asset ${a.hash.slice(0, 16)}: the bytes that seat served are not the file it is named by`);
