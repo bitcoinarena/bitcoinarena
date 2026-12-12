@@ -20,7 +20,8 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { foundingPressureBond } from '../../arena-protocol/src/capacity.js';
 import { foundingRecordHeight } from '../../arena-protocol/src/guardian-founding.js';
 import { decodeFederationRecord, highestVerified, splitSignedRecord, verifyFederationRecord, loadReserveOf } from '../../arena-protocol/src/federation-record.js';
-import { federationsOf } from './federation-records.js';
+import { federationsOf, MIRROR_ROWS_PER_ANSWER, MIRROR_CENSUS_PER_ANSWER, MIRROR_CENSUS_PER_PASS } from './federation-records.js';
+import { answersUpTo } from './peer-read.js';
 
 /** How many seats are asked at a time, and how long each has. */
 const ASK_AT_ONCE = 8, ASK_MS = 8000;
@@ -36,16 +37,48 @@ export { highestVerified };
 export function foundingPressureReader({ point, bandPoint = undefined, bondMinGuardian, held = () => null, seats = () => [], censusAt, inviteFederationId, networkId = null, fetcher = fetch,
   verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } } }) {
   const answers = new Map();
+  // ONE SEAT'S ANSWER IS NOT A LIST OF CHAIN READS (kanban #4616, the #1818/#2339 rule of the /federations mirror): a record's height is its
+  // own, unsigned word, and censusAt derives a whole census from the chain. One seat answering 150 unsigned records of a real federation at
+  // 150 heights made this seat read 151 censuses before any signature was looked at, and one such record at a height whose census is not
+  // read threw "no draw yet" on every try. Now: the answer is read up to PEER_ANSWER_BYTES (answersUpTo), at most MIRROR_ROWS_PER_ANSWER
+  // rows of a federation from one seat, each kept only if it stands against its own guardian list first (every signature and the threshold,
+  // bonds not: cheap, junk stops here), and a seat's records reach the chain at most MIRROR_CENSUS_PER_ANSWER new heights, the pass
+  // MIRROR_CENSUS_PER_PASS (this seat's own records are not counted), newest first. Only such a record whose census is unread holds the draw
+  const capped = answersUpTo((...a) => fetcher(...a));
+  const selfStands = (hex, r) => {
+    if (!Array.isArray(r.guardians)) return false;
+    const own = r.guardians.map((g) => ({ pubkey: g.nodePubkey, advert: { guardianOf: [{ federationId: r.federationId, guardianKey: g.peerKey }] } }));
+    try { return verifyFederationRecord(fromHex(hex), { census: own, verify, inviteFederationId, networkId, bandPoint }).ok; } catch { return false; }
+  };
+  // found: federation -> record hex -> { r, own, bases }
   async function asked(height, fids) {
     const list = [...new Set((seats() || []).map((u) => String(u).replace(/\/+$/, '')))];
-    const found = new Map(fids.map((f) => [f, new Set()]));
-    for (const f of fids) { const own = held(f, height); if (own) found.get(f).add(String(own).toLowerCase()); }
+    const found = new Map(fids.map((f) => [f, new Map()]));
+    const note = (f, hex, base) => {
+      const had = found.get(f);
+      const x = had.get(hex);
+      if (x) { if (base === null) x.own = true; else x.bases.add(base); return; }
+      const r = decodes(hex);
+      if (!r || toHex(r.federationId) !== f || r.height > height) return;   // only what the height allows, whoever sent it
+      if (base !== null && !selfStands(hex, r)) return;
+      had.set(hex, { r, own: base === null, bases: new Set(base === null ? [] : [base]) });
+    };
+    for (const f of fids) { const own = held(f, height); if (own) note(f, String(own).toLowerCase(), null); }
     const one = async (base) => {
       try {
-        const r = await fetcher(`${base}/federation-records-at?height=${height}&federations=${fids.join(',')}`, { signal: AbortSignal.timeout(ASK_MS) });
+        const r = await capped(`${base}/federation-records-at?height=${height}&federations=${fids.join(',')}`, { signal: AbortSignal.timeout(ASK_MS) });
         if (!r.ok) return;
         const j = await r.json();
-        for (const x of (j && j.records) || []) { const had = found.get(String(x && x.federation).toLowerCase()); if (had && x.record) had.add(String(x.record).toLowerCase()); }
+        const rows = Array.isArray(j && j.records) ? j.records : [];
+        const per = new Map();
+        for (const x of rows) {
+          const f = String(x && x.federation).toLowerCase();
+          if (!found.has(f) || !x.record || typeof x.record !== 'string') continue;
+          const n = per.get(f) || 0;
+          if (n >= MIRROR_ROWS_PER_ANSWER) continue;
+          per.set(f, n + 1);
+          note(f, x.record.toLowerCase(), base);
+        }
       } catch { /* a seat out of reach: the others */ }
     };
     for (let i = 0; i < list.length; i += ASK_AT_ONCE) await Promise.all(list.slice(i, i + ASK_AT_ONCE).map(one));
@@ -60,14 +93,28 @@ export function foundingPressureReader({ point, bandPoint = undefined, bondMinGu
     const found = await asked(at, fids);
     const census = new Map();
     const censusOf = (h) => { if (!census.has(h)) census.set(h, Promise.resolve().then(() => censusAt(h)).catch(() => null)); return census.get(h); };
+    // the census reads a pass allows (kanban #4616): this seat's own records' heights first and free, then newest first, a height new to the
+    // pass charged to one seat that sent it with room left
+    const byBase = new Map(); let newHeights = 0;
+    const mayRead = (x) => {
+      const h = x.r.height;
+      if (census.has(h) || x.own) return true;
+      if (newHeights >= MIRROR_CENSUS_PER_PASS) return false;
+      for (const b of x.bases) {
+        const n = byBase.get(b) || 0;
+        if (n < MIRROR_CENSUS_PER_ANSWER) { byBase.set(b, n + 1); newHeights++; return true; }
+      }
+      return false;
+    };
+    for (const fid of fids) for (const x of found.get(fid).values()) if (x.own) censusOf(x.r.height);   // shared by any seat's record there
     const federations = [];
     for (const fid of fids) {
       const good = [];
-      for (const hex of found.get(fid)) {
-        const r = decodes(hex);
-        if (!r || toHex(r.federationId) !== fid || r.height > at) continue;   // only what the height allows, whoever sent it
-        const entriesThere = await censusOf(r.height);
-        if (!entriesThere) throw new Error(`the census at ${r.height} is not read yet, so a record of federation ${fid.slice(0, 16)} cannot be checked: no draw yet`);
+      const rows = [...found.get(fid).entries()].sort((p, q) => (q[1].own - p[1].own) || (q[1].r.height - p[1].r.height));
+      for (const [hex, x] of rows) {
+        if (!mayRead(x)) continue;   // past this pass's census reads: not checked, not counted
+        const entriesThere = await censusOf(x.r.height);
+        if (!entriesThere) throw new Error(`the census at ${x.r.height} is not read yet, so a record of federation ${fid.slice(0, 16)} cannot be checked: no draw yet`);
         const v = verifyFederationRecord(fromHex(hex), { census: entriesThere, verify, inviteFederationId, networkId, bandPoint });
         if (v.ok) good.push(v);
       }
