@@ -882,9 +882,10 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
   }
   /**
    * THIS SEAT'S OWN WORD ON A BOUND PROOF (kanban #1269, §5A.3, RULED #1262): the record in it on this seat's census, the copy the accused signed, a halt proof made of the observations on this
-   * seat's census seats, the copy above its bound, and the accused's template-3 output on this seat's chain. Undefined where this seat cannot say yet (no census, no bonds read).
+   * seat's census seats and voided by any later session this seat knows of (`laterSessionOf(fid)`, kanban #4649), the copy above its bound, and the accused's template-3
+   * output on this seat's chain. Undefined where this seat cannot say yet (no census, no bonds read).
    */
-  async function boundVerdict(bytes, inviteFederationId, beforeHeight = null) {
+  async function boundVerdict(bytes, inviteFederationId, beforeHeight = null, laterSessionOf = () => null) {
     let p; try { p = decodeBoundProof(bytes); } catch (e) { return { verdict: false, why: `that is no proof of a copy above the halt's bound: ${e.message}` }; }
     const st = await recordStands(p.record, inviteFederationId);
     if (!st.ok) return { verdict: st.wait ? undefined : false, why: st.why };
@@ -894,7 +895,11 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     if (!Array.isArray(bonds)) return { verdict: undefined, why: `the bonds at ${at} are not read here` };
     const seats = (() => { const b = basis(); return b.ok ? (b.census.entries || []).map((e) => e.pubkey).filter(Boolean) : []; })();
     if (!seats.length) return { verdict: undefined, why: 'this seat holds no census to weigh the halt observations on' };
-    const got = boundSlashStands({ record: st.record, proof: p, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } }, censusSeats: seats, abandonBlocks, bonds, atHeight: at });
+    // A STALL THE FEDERATION WENT ON FROM IS NO HALT TO SLASH ON (kanban #4649): the filer picks the observations, so a recovered stall at session 10 made an honest
+    // guardian's copy at session 40 'above the bound'. Like haltAbandonedVerdict, any later session this seat saw (`laterSessionOf(fid)`, halts.seen) voids the halt
+    let later = null; try { later = laterSessionOf(toHex(p.federationId)); } catch { later = null; }
+    const got = boundSlashStands({ record: st.record, proof: p, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } }, censusSeats: seats, abandonBlocks,
+      laterSession: Number.isInteger(later) ? later : null, bonds, atHeight: at });
     return { verdict: got.verdict, why: got.why };
   }
   /**

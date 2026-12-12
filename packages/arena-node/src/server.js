@@ -7394,7 +7394,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       (fid) => { const s = halts && typeof halts.seen === 'function' ? halts.seen(fid) : null; return s && Number.isInteger(s.session) ? s.session : null; },
       // the guardians' halt observations this seat holds itself count too, whatever the filer packed (kanban #4605)
       halts && typeof halts.guardianObservationsOf === 'function' ? (fid) => halts.guardianObservationsOf(fid) : null) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
-    bound: async (bytes, beforeHeight) => (fedRecords ? fedRecords.boundVerdict(bytes, (inv) => { const f = fedOfInvite(inv); return f ? fromHex(String(f)) : null; }, beforeHeight) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
+    // A BOUND PROOF's halt is void once this seat saw a session after it, as haltAbandoned's is (kanban #4649)
+    bound: async (bytes, beforeHeight) => (fedRecords ? fedRecords.boundVerdict(bytes, (inv) => { const f = fedOfInvite(inv); return f ? fromHex(String(f)) : null; }, beforeHeight,
+      (fid) => { const s = halts && typeof halts.seen === 'function' ? halts.seen(fid) : null; return s && Number.isInteger(s.session) ? s.session : null; }) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
     theft: async (bytes, beforeHeight) => (fedRecords ? fedRecords.theftVerdict(bytes, (inv) => { const f = fedOfInvite(inv); return f ? fromHex(String(f)) : null; }, beforeHeight) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
     coreOf: (contract, rid) => coreForRound(contract, rid, hosted), beaconOf: (contract, rid, entry, eid) => verifier.proofBeacon(contract, rid, entry, eid), replayRunOf: (rid, eid, core) => verifier.proofReplay(rid, eid, core), vrf: auditVrf,
     // WHO COULD AUDIT, AS THE DESK TOOK IT: the round's census less its drawn nodes. Its players come out where this seat holds the round: a seat that does not cannot name them, and an AUDIT a player signed was refused at every door that held it
