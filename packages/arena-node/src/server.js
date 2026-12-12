@@ -4747,6 +4747,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const c = round.contractOf(fromHex(rid)); if (!c) return true;
     try { return playedHere(fromHex(rid), c).played; } catch { return true; }
   } });
+  // kanban #4784: the first index read in pages behind the start, not in the first GET /games' turn
+  liveNow.warm().catch((e) => console.warn(`[live] warm: ${(e && e.message) || e}`));
   // HOSTING STANDING (§25B.6, protocol 41, kanban #3982, hosting-book.js): the attests this seat holds, the bundles behind the hosting roots on the
   // chain and its verdict on each - the roster's census of a round of 41 keeps only the nodes the governing root proves standing for
   const verifyBip340 = (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } };

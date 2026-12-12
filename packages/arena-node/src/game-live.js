@@ -19,16 +19,16 @@ const UNDRAWN_ASK_MS = 60000;
 /** Rounds read per statement by the index (kanban #3904). */
 export const LIVE_PAGE = 1024;
 
-export function gameLive(round, { nowMs = () => Date.now(), windowOf = () => null, drawable = null } = {}) {
+export function gameLive(round, { nowMs = () => Date.now(), windowOf = () => null, drawable = null, pageRows = LIVE_PAGE } = {}) {
   const db = round.db;
   const rounds = new Map();        // round id hex -> { game, open: bigint, end: bigint }
   let lastRow = 0;
   let kept = null;
-  const index = () => {
+  // ONE PAGE OF THE INDEX (kanban #4784): true while more rows may follow
+  const indexPage = () => {
     // a round live now was stored at most a series' lead before it (72 h): older rows are not read at all
     // PAGE BY PAGE (kanban #3904): four days of rounds are ~180,000 contracts on a testnet4 seat - one .all() held them all at once
-    for (let rows; !rows || rows.length === LIVE_PAGE;) {
-    rows = db.prepare('SELECT rowid, round_id, contract FROM rounds WHERE rowid > ? AND opened_ms > ? ORDER BY rowid LIMIT ?').all(lastRow, nowMs() - 4 * 86400000, LIVE_PAGE);
+    const rows = db.prepare('SELECT rowid, round_id, contract FROM rounds WHERE rowid > ? AND opened_ms > ? ORDER BY rowid LIMIT ?').all(lastRow, nowMs() - 4 * 86400000, pageRows);
     for (const r of rows) {
       lastRow = r.rowid;
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
@@ -43,10 +43,15 @@ export function gameLive(round, { nowMs = () => Date.now(), windowOf = () => nul
       const lastRunEnd = c.entryCloseMs > c.startTimeMs ? c.entryCloseMs + run : c.startTimeMs + run;
       rounds.set(toHex(new Uint8Array(r.round_id)), { game: toHex(c.gameId), open, end: lastRunEnd + 30000n });
     }
-    }
+    return rows.length === pageRows;
   };
+  // THE FIRST INDEX OFF THE ASKER'S TURN (kanban #4784, seat 6 restarted 2026-12-12 06:32Z: its first GET /games held the loop 30,988 ms
+  // reading four days of contracts in one turn, and the seat answered nothing - /identity included - while its accept queue filled):
+  // warm() reads the pages with the loop free between them; a listing asked meanwhile counts what is indexed so far and is not kept
+  let warming = null, warmed = false;
+  const index = () => { if (warming && !warmed) return; while (indexPage()) { /* the next page */ } };
   /** { [gameId hex]: { rounds, players } } - the rounds live now and the players entered in them. */
-  return function live() {
+  function live() {
     const now = BigInt(nowMs());
     if (kept && Number(now) - kept.at < KEPT_MS) return kept.by;
     index();
@@ -68,7 +73,11 @@ export function gameLive(round, { nowMs = () => Date.now(), windowOf = () => nul
       if (!r || now < r.open || now > r.end || (drawable && r.drawn !== true)) continue;
       (by[r.game] = by[r.game] || { rounds: 0, players: 0 }).players += Number(e.n);
     }
-    kept = { at: Number(now), by };
+    if (!warming || warmed) kept = { at: Number(now), by };
     return by;
-  };
+  }
+  live.warm = () => warming || (warming = (async () => {
+    try { while (indexPage()) await new Promise((r) => setImmediate(r)); } finally { warmed = true; }
+  })());
+  return live;
 }
