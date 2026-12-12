@@ -238,7 +238,7 @@ import { verifySchnorrKept, verifyEd25519Kept } from './verified.js';
 import { DrawnAttestor, drawnStoreOf, DUE_AFTER_END_MS, KEEP_MS as DRAWN_KEEP_MS } from './drawn-attestor.js';
 import { attestationWords, WORD_BYTES_MAX } from './attestation-words.js';
 import { relaySweep, createAuditDesk, agreedRunsOf, forwardDigest } from './audit-seat.js';
-import { createH2hAuditDesk, h2hAgreedResultsOf, h2hForwardDigest } from './h2h-audit-desk.js';
+import { createH2hAuditDesk, h2hAgreedResultsOf, h2hForwardDigest, h2hAuditLeadMs } from './h2h-audit-desk.js';
 import { H2hAuditor, h2hAuditorNet } from './h2h-auditor.js';
 import { sandboxFor as h2hSandboxFor } from './core-sandbox.js';
 import { decodeH2hAudit, h2hFinality } from '../../arena-protocol/src/h2h-audit.js';
@@ -5657,7 +5657,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const startMs = Number(w.closeMs) - Number(c.objectionWindowMs);
       if (now < startMs || now > Number(w.closeMs) || seatOf(rid)) continue;
       if (!auditSetFor(rid)) continue;
-      out.push({ roundId: rid, closeMs: Number(w.closeMs) });
+      // the lead the seats keep before the close (kanban #4559): 10 s of the 60 s window, scaled to regtest's 5 s
+      out.push({ roundId: rid, closeMs: Number(w.closeMs), leadMs: h2hAuditLeadMs(c.objectionWindowMs) });
     }
     return out;
   };

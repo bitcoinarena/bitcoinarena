@@ -14,12 +14,13 @@
 import { auditAlpha } from '../../arena-protocol/src/auditor.js';
 import { isH2hAuditor, h2hCheck, encodeH2hAudit, h2hAuditId } from '../../arena-protocol/src/h2h-audit.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { h2hAgreedResultsOf } from './h2h-audit-desk.js';
+import { h2hAgreedResultsOf, h2hAuditLeadMs } from './h2h-audit-desk.js';
 
 export class H2hAuditor {
   /**
    * `selfKey` this node's key; `prove(alpha)` its VRF proof and `outputOf(pi)` the proof's output; `sign(digest)` its BIP-340 signature; `due()` the
-   * head-to-head rounds whose short window is open, [{ roundId, closeMs }]; `eligibleFor(roundId)` { eligible, total } or null; `dataFor(roundId)` the
+   * head-to-head rounds whose short window is open, [{ roundId, closeMs, leadMs }] (none posted later than
+   * closeMs - leadMs, kanban #4559); `eligibleFor(roundId)` { eligible, total } or null; `dataFor(roundId)` the
    * check's inputs and the committee's agreed hash ({ check: h2hCheck's arguments, agreedHash } or null while not every entry is agreed);
    * `post(bytes, signature, roundId)` the number of seats that took it.
    */
@@ -46,7 +47,9 @@ export class H2hAuditor {
     for (const r of this.due()) {
       const id = toHex(r.roundId);
       if (this.done.has(id)) continue;
-      if (this.now() > r.closeMs) { this.done.set(id, 'late'); continue; }
+      // kanban #4559: the seats take a direct H2H_AUDIT only before the close less the lead (r.leadMs, h2h-audit-desk.js) - none is posted later
+      const lastMs = r.closeMs - (r.leadMs ?? h2hAuditLeadMs(60_000));
+      if (this.now() > lastMs) { this.done.set(id, 'late'); continue; }
       const draw = this.drawOf(r.roundId);
       if (!draw.drawn) { this.done.set(id, 'not drawn'); continue; }
       let data = null; try { data = await this.dataFor(r.roundId); } catch { data = null; }
@@ -68,7 +71,7 @@ export class H2hAuditor {
         did.push({ round: id, differs: true });
         continue;
       }
-      if (this.now() > r.closeMs) { this.done.set(id, 'late'); continue; }
+      if (this.now() > lastMs) { this.done.set(id, 'late'); continue; }
       const audit = { roundId: r.roundId, resultsHash: mine.resultsHash, nodePubkey: this.selfKey, atMs: BigInt(this.now()), beta: draw.beta, vrfProof: draw.pi };
       const bytes = encodeH2hAudit(audit), signature = this.sign(h2hAuditId(audit));
       let n = 0; try { n = await this.post(bytes, signature, r.roundId); } catch { n = 0; }
