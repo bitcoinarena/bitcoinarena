@@ -18,6 +18,8 @@ import { h2hAgreedResultsOf, h2hAuditLeadMs } from './h2h-audit-desk.js';
 import { certifiesLockSet, certifiedSeats, lockSetCertificateStands } from '../../arena-protocol/src/lock-set.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { VOID } from '../../arena-protocol/src/payout.js';
+import { peerJsonUpTo } from './peer-body.js';
+import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 
 export class H2hAuditor {
   /**
@@ -93,6 +95,18 @@ export class H2hAuditor {
  * counts them (h2hAgreedResultsOf); POST /h2h-audit to every seat. `decideFor(roundId)` the game's decide adapter as this node hosts it, with
  * { moveCount, players, config }; `committeeFor`, `contractOf`, `decodeEntry` as the server has them.
  */
+// A SEAT'S ANSWER, READ UP TO A CAP (kanban #4621, the #1550 / #1870 peer-body rule): a seat streamed 96 MiB of padded /audit-run and /reveals
+// into a drawn auditor in half a second, on every 3 s pass. /reveals is held to what the head-to-head client takes of the same answer
+// (H2H_REVEALS_CAP); /audit-run to H2H_AUDIT_RUN_MAX_BYTES - a head-to-head round's entries with every committee result, re-run and FINAL
+// signature, hex, are far below it. Past the cap the read stops, the connection is dropped and the seat gave no answer (the next seat is asked).
+export const H2H_AUDIT_RUN_MAX_BYTES = 4 * 1024 * 1024;
+export const H2H_AUDIT_REVEALS_MAX_BYTES = H2H_REVEALS_CAP;
+async function seatJsonUpTo(r, cap) {
+  if (!r || !r.ok) return null;
+  // a test's stub answer is no stream: read as it offers itself
+  if (r.body && typeof r.body[Symbol.asyncIterator] === 'function' && r.headers) return peerJsonUpTo(r, cap);
+  return typeof r.json === 'function' ? r.json() : null;
+}
 export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry, decideFor, revealWindowOf, fetcher = (u, o) => fetch(u, o), timeoutMs = 6000, verify = null }) {
   // THE SEATED ENTRIES (kanban #4563): a seat plays only the seated entries of a paying round and signs every other one VOID 0 (verify.js
   // #headToHeadClose), so a lockless or unseated entry - a stranger's free one, a failed lock, a certified third entry above the `players` lowest
@@ -104,7 +118,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     if (typeof verify === 'function' && certifiesLockSet(c, true)) {
       try {
         const r = await fetcher(`${base}/lock-set?round=${toHex(roundId)}`, { signal: AbortSignal.timeout(timeoutMs) });
-        const ls = r && r.ok ? await r.json() : null;
+        const ls = await seatJsonUpTo(r, H2H_AUDIT_RUN_MAX_BYTES);   // kanban #4621: capped (the views and signatures beside the certificate)
         if (ls && typeof ls.certificate === 'string' && !ls.contested && ls.certificate.length <= 2 * 65536) {
           let threshold; try { threshold = receiptsNeeded(committee.length); } catch { threshold = Math.floor(committee.length / 2) + 1; }
           const st = lockSetCertificateStands(fromHex(ls.certificate), { roundId, committee, threshold, entryCloseMs: c.entryCloseMs, verify });
@@ -125,8 +139,8 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
       const seat = all[i];
       const base = String(seat).replace(/\/+$/, '');
       try {
-        const [run, rev] = await Promise.all([`${base}/audit-run?round=${toHex(roundId)}`, `${base}/reveals?round=${toHex(roundId)}`]
-          .map((u) => fetcher(u, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => (r.ok ? r.json() : null))));
+        const [run, rev] = await Promise.all([[`${base}/audit-run?round=${toHex(roundId)}`, H2H_AUDIT_RUN_MAX_BYTES], [`${base}/reveals?round=${toHex(roundId)}`, H2H_AUDIT_REVEALS_MAX_BYTES]]
+          .map(([u, cap]) => fetcher(u, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, cap))));   // capped (kanban #4621)
         if (!run || !rev || !Array.isArray(run.entries) || !Array.isArray(rev.reveals)) continue;
         const entries = run.entries.map((x) => ({ entryId: fromHex(x.id), entry: decodeEntry(fromHex(x.entry)), results: (x.results || []).map(fromHex) }));
         const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
