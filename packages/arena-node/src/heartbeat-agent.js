@@ -27,6 +27,10 @@ export const BEAT_LEAD_MS = 60000n;
 export const HEARD_FOR_MS = 300000n;
 /** A member hands its HEARD out again this long after it first did, for a member that was not listening yet. */
 const HEARD_AGAIN_MS = 60000n;
+/** POST /heartbeats takes at most this many HEARTBEATs in one body (kanban #4664); the door reads at most this many bytes' worth. */
+export const MAX_HEARTBEATS_PER_BATCH = 1024;
+/** After this many HEARTBEATs of one body fail their signature check, the rest is not read (kanban #4664, as #2699). */
+const BAD_VERIFIES_PER_BATCH = 8;
 const HEX64 = /^[0-9a-f]{64}$/;
 const joinBytes = (list) => { const out = new Uint8Array(list.reduce((n, x) => n + x.length, 0)); let at = 0; for (const x of list) { out.set(x, at); at += x.length; } return out; };
 
@@ -72,21 +76,32 @@ export function heartbeatAgent({ round, roster, sign, verify, fetcher = fetch, n
     if (closeMs === null) return { ok: false, why: 'this node holds no heartbeat slot of that round' };
     // NONE AFTER THE CLOSE: a HEARD names who beat in time, and a late beat would make it a list of who beat at all
     if (BigInt(nowMs()) >= closeMs) return { ok: false, why: 'that heartbeat slot has closed' };
-    const v = verifyHeartbeat(bytes, { verify });
-    if (!v.ok) return v;
+    // THE CHEAP CHECKS FIRST (kanban #4664, audit wf20 c1-outsider-census-3): committee, census and departure are asked before the BIP-340
+    // verify, so a stranger's HEARTBEATs naming a key outside the census, or sent to a seat off the slot's committee, cost no verify.
     if (leftNode(node)) return { ok: false, why: 'that node\'s owner took it out of the seating (emergency departure, §23A.5a)' };
     const c = roster.heartbeatCommitteeFor(h.roundId, h.slot);
     if (!c.ok) return { ok: false, why: c.why };
     if (!c.committee.some((e) => toHex(e.pubkey) === me)) return { ok: false, why: 'this node is not on that slot\'s heartbeat committee' };
     if (!c.census.includes(node) && !c.leftOut.includes(node)) return { ok: false, why: 'that node is not in the round\'s census, nor left out by it' };
+    const v = verifyHeartbeat(bytes, { verify });
+    if (!v.ok) return { ...v, refusedVerify: true };
     db.prepare('INSERT OR IGNORE INTO hb_beats (round_id, slot, node, close_ms, bytes) VALUES (?, ?, ?, ?, ?)').run(h.roundId, h.slot, node, Number(closeMs), bytes);
     return { ok: true };
   }
   /** POST /heartbeats: a body of whole HEARTBEATs, each taken as above. */
   function takeHeartbeats(bytes) {
     if (!bytes.length || bytes.length % HEARTBEAT_BYTES !== 0) return { ok: false, why: `a batch of HEARTBEATs is a whole number of ${HEARTBEAT_BYTES}-byte HEARTBEATs` };
-    let taken = 0; const refused = [];
-    for (let i = 0; i < bytes.length; i += HEARTBEAT_BYTES) { const r = takeHeartbeat(bytes.subarray(i, i + HEARTBEAT_BYTES)); if (r.ok) taken++; else refused.push(r.why); }
+    // A BATCH IS ONE NODE'S OWN BEATS, AND JUNK STOPS EARLY (kanban #4664, as #2699 for POST /presents): an honest body holds one HEARTBEAT
+    // per open slot of the rounds its sender beats in - a handful - so more than MAX_HEARTBEATS_PER_BATCH is refused unread, and after
+    // BAD_VERIFIES_PER_BATCH that do not verify the rest is not read. Before, ~63,500 junk beats in the 8 MiB body cost ~61 s of verifies.
+    if (bytes.length / HEARTBEAT_BYTES > MAX_HEARTBEATS_PER_BATCH) return { ok: false, status: 413, why: `a batch holds at most ${MAX_HEARTBEATS_PER_BATCH} HEARTBEATs` };
+    let taken = 0, failed = 0; const refused = [];
+    for (let i = 0; i < bytes.length; i += HEARTBEAT_BYTES) {
+      const r = takeHeartbeat(bytes.subarray(i, i + HEARTBEAT_BYTES));
+      if (r.ok) taken++; else refused.push(r.why);
+      if (r.refusedVerify && ++failed >= BAD_VERIFIES_PER_BATCH)
+        return { ok: false, status: 422, taken, why: `${failed} HEARTBEATs of that batch do not verify: the rest of it is not read`, refused: refused.slice(0, 8) };
+    }
     return { ok: true, taken, refused: refused.slice(0, 8) };
   }
   /**

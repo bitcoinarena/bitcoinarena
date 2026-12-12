@@ -343,8 +343,8 @@ import { createEntryRelay, RELAY_HEADER, lookAtMembers, seatView, LOCKS_MAX_BYTE
 import { peerBody, peerJsonUpTo } from './peer-body.js';
 import { bytesUpTo } from './peer-read.js';
 import { seatingAgent, MAX_PRESENTS_PER_BATCH, PRESENT_BYTES } from './seating-agent.js';
-import { heartbeatAgent } from './heartbeat-agent.js';
-import { HEARTBEAT_SLOTS_PER_ROUND } from '../../arena-protocol/src/heartbeat.js';
+import { heartbeatAgent, MAX_HEARTBEATS_PER_BATCH } from './heartbeat-agent.js';
+import { HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_BYTES } from '../../arena-protocol/src/heartbeat.js';
 import { presenceBook } from './presence-book.js';
 import { stallBook } from './stall-book.js';
 import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protocol/src/presence.js';
@@ -18364,8 +18364,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // POST /heard: other members' HEARDs, JSON [{ round, slot, node, heard, leftOut, signature }]. GET /heartbeat-cert?round=&slot=: the
       // slot's certificate held here, hex.
       if (heartbeat && req.method === 'POST' && url.pathname === '/heartbeats') {
-        const r = heartbeat.takeHeartbeats(new Uint8Array(await read(req)));
-        return r.ok ? json(res, 201, r) : text(res, 400, r.why);
+        // read at most MAX_HEARTBEATS_PER_BATCH beats' worth, not the 8 MiB default (kanban #4664)
+        let body; try { body = new Uint8Array(await read(req, MAX_HEARTBEATS_PER_BATCH * HEARTBEAT_BYTES)); } catch (e) { return text(res, e && e.tooLarge ? 413 : 400, e && e.message || 'no body'); }
+        const r = heartbeat.takeHeartbeats(body);
+        return r.ok ? json(res, 201, r) : text(res, r.status || 400, r.why);
       }
       if (heartbeat && req.method === 'POST' && url.pathname === '/heard') {
         let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a JSON list of HEARDs'); }
