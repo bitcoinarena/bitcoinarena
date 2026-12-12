@@ -137,7 +137,7 @@ const opening = (tableId, outputs) => ({ value: 0n, script: Uint8Array.from([0x6
  *   remainder   null, or after the claim window { federations, retired }: what no claim takes goes to the reserves by §27A.9.2, each part to a carrier with a peg-in of that federation
  *
  * Claims are paid whole and in order: each to the first carrier in order with room for it (its bond less the margin), none skipped - a claim that fits nowhere waits, and so do the
- * ones after it. What the outputs do not take, less the fee at `rate`, goes back to the escrow. Answers { ok, spend: { tx, prevouts }, outputs, bytes, outputsId, digest, claims
+ * ones after it; only a claim larger than every carrier's whole room (it fits no carrier even empty) waits alone, and the claims after it go on (kanban #4673). What the outputs do not take, less the fee at `rate`, goes back to the escrow. Answers { ok, spend: { tx, prevouts }, outputs, bytes, outputsId, digest, claims
  * (claims_id's list), claimsId, feeSats, vsize } or { ok: false, due: false, why } when nothing is payable yet.
  */
 export function liquidationEscrowSpend({ escrow, output, tableId, loadHeight, owed = [], carriers = [], marginMsat = 0n, rate, fallbackBlocks, remainder = null }) {
@@ -153,8 +153,12 @@ export function liquidationEscrowSpend({ escrow, output, tableId, loadHeight, ow
     const outs = [], paid = [];
     const costOf = (claims) => { const sum = claims.reduce((a, c) => a + c.msat, 0n); const v = (sum + 999n) / 1000n + marginSats; return v < P2TR_DUST_SATS ? P2TR_DUST_SATS : v; };
     let ci = 0, cur = null;
+    // A CLAIM NO CARRIER COULD EVER HOLD WAITS ALONE (kanban #4673): one note above every carrier's whole room (bond less margin) closed each carrier in turn and ended the build,
+    // and as the carriers are fixed for the escrow, no claim after it was ever paid. It is skipped before it touches a carrier; the escrow being short still stops the rest
+    const widest = carriers.reduce((m, c) => { const r = BigInt(c.bondSats) * 1000n - BigInt(marginMsat); return r > m ? r : m; }, 0n);
     const close = () => { if (cur && cur.claims.length) outs.push({ value: costOf(cur.claims), script: cur.c.script, pays: 'claims_carrier', claims: cur.claims.length }); cur = null; };
     outer: for (const claim of owed) {
+      if (claim.msat > widest) continue;
       for (;;) {
         if (!cur) {
           if (ci >= carriers.length) break outer;
