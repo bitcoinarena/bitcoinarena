@@ -244,6 +244,47 @@ function ipv6Bytes(a) {
   return Buffer.from(words.flatMap((w) => { const n = parseInt(w || '0', 16); return [n >> 8, n & 255]; }));
 }
 
+// ONE WHOLE ANSWER (kanban #4672, audit wf20 d0-seat-gossip-1): a relay sees the TLS record boundaries. One that let the FIRST record of an
+// answer through (status line, headers, 16 KiB of body) and dropped the rest got its path remembered by #4371's "first bytes" rule, renewed on
+// every later dial and tried first - every answer longer than one record never reached the seat while an honest relay was there. A path is
+// now remembered only once one whole HTTP/1.x answer came back over it: its head, then content-length bytes, the chunks up to the last one,
+// a 101/204/304 at its head, or (no length given) the peer's end. answerWatch() -> (chunk | null at the end) -> true once one is whole.
+export function answerWatch() {
+  let buf = Buffer.alloc(0), st = 'head', left = 0;
+  return (chunk) => {
+    if (chunk === null) return st === 'close';
+    if (st === 'close' || st === 'bad') return false;
+    buf = buf.length ? Buffer.concat([buf, chunk]) : Buffer.from(chunk);
+    for (;;) {
+      if (st === 'head') {
+        const i = buf.indexOf('\r\n\r\n');
+        if (i < 0) { if (buf.length > 65536) { st = 'bad'; buf = Buffer.alloc(0); } return false; }
+        const head = buf.subarray(0, i).toString('latin1'); buf = buf.subarray(i + 4);
+        const m = /^HTTP\/1\.[01] (\d{3})/.exec(head);
+        if (!m) { st = 'bad'; buf = Buffer.alloc(0); return false; }
+        const code = Number(m[1]);
+        if (code === 101 || code === 204 || code === 304) return true;
+        if (code < 200) continue;   // 100 Continue and the like: the answer follows
+        if (/\r\ntransfer-encoding:[^\r]*chunked/i.test(head)) { st = 'size'; continue; }
+        const cl = /\r\ncontent-length:[ \t]*(\d{1,15})[ \t]*(?:\r|$)/i.exec(head);
+        if (cl) { left = Number(cl[1]); st = 'len'; continue; }
+        st = 'close'; buf = Buffer.alloc(0); return false;   // until the peer ends it
+      }
+      if (st === 'len') { if (buf.length >= left) return true; left -= buf.length; buf = Buffer.alloc(0); return false; }
+      if (st === 'data') { if (buf.length < left) { left -= buf.length; buf = Buffer.alloc(0); return false; } buf = buf.subarray(left); st = 'size'; continue; }
+      // 'size' or 'trailer': one line
+      const i = buf.indexOf('\r\n');
+      if (i < 0) { if (buf.length > 4096) { st = 'bad'; buf = Buffer.alloc(0); } return false; }
+      const line = buf.subarray(0, i).toString('latin1'); buf = buf.subarray(i + 2);
+      if (st === 'trailer') { if (!line) return true; continue; }
+      const m = /^([0-9a-fA-F]{1,12})/.exec(line);
+      if (!m) { st = 'bad'; buf = Buffer.alloc(0); return false; }
+      const n = parseInt(m[1], 16);
+      if (n === 0) st = 'trailer'; else { left = n + 2; st = 'data'; }
+    }
+  };
+}
+
 /**
  * The dialer. `lookup` the direct dials' (dial-guard.js guardedLookup); `proxies` the fallback_proxies text; `detect` finds local ones.
  * dial({ host, port, tls, servername, alpn, tlsOptions }) -> a connected socket (TLS secured when `tls`). connect is undici's connector.
@@ -262,6 +303,7 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
   const via = new Map();     // host:port -> { proxy, sinceMs, untilMs, nextDirectMs, directError, dials }
   const held = new Map();    // host:port -> untilMs: every fallback failed too
   const directSeen = new Map();   // host:port -> when a direct re-try last connected (a fallback dial finishing after it is not remembered)
+  const cut = new Map();     // `host:port path-id` -> untilMs: an answer over that path began and never ended (kanban #4672) - tried last
   let recent = []; const hostRecent = new Map(); let inFlight = 0;
   const counts = { direct: 0, fallback: 0, fallbackFailed: 0, limited: 0, backDirect: 0, directFailed: 0, hostLimited: 0, cooling: 0 };
   let found = null, foundAt = -Infinity, finding = null;
@@ -423,7 +465,10 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
     const list = [...(conf.relay ? relayPick(t) : []), ...(await proxyList())];
     if (first && first.kind === 'relay' && !list.some((p) => p.id === first.id)) list.push(first);
     if (!list.length) throw directError;
-    const order = first ? [first, ...list.filter((p) => p.id !== first.id)] : list;
+    let order = first ? [first, ...list.filter((p) => p.id !== first.id)] : list;
+    // kanban #4672: a path that cut an answer short to this peer comes after every other (stable: the random relay pick stays as it was)
+    const isCut = (p) => (cut.get(`${key} ${p.id}`) ?? -Infinity) > now;
+    order = [...order.filter((p) => !isCut(p)), ...order.filter(isCut)];
     let last = null; const t0 = nowMs();
     for (const p of order) {
       if (!mayFallBack(key)) { counts.limited++; throw directError; }
@@ -442,13 +487,26 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
             directError: String((directError && (directError.code || directError.message)) || ''), dials: ((was && was.dials) || 0) + 1 });
           if (via.size > HOSTS_KEPT_MOST) via.delete(via.keys().next().value);
         };
-        // seen at the stream's own push, not by a 'data' listener (one would switch the socket to flowing and lose the caller's first bytes)
+        // seen at the stream's own push, not by a 'data' listener (one would switch the socket to flowing and lose the caller's first bytes).
+        // kanban #4672: kept and renewed once one WHOLE answer came back (answerWatch), not at its first bytes; an answer that began and was
+        // never finished when the socket closed forgets the path (if it was the remembered one) and puts it after every other for this peer.
         if (typeof s.push === 'function' && typeof s.once === 'function') {
-          const push = s.push;
+          const push = s.push; const whole = answerWatch(); let began = false, done = false;
           s.push = function (chunk, ...rest) {
-            if (chunk && chunk.length) { s.push = push; remember(); }
+            if (chunk === null || (chunk && chunk.length)) {
+              if (chunk) began = true;
+              let ok = false; try { ok = whole(chunk); } catch { ok = false; }
+              if (ok) { done = true; s.push = push; remember(); cut.delete(`${key} ${p.id}`); }
+            }
             return push.call(this, chunk, ...rest);
           };
+          s.once('close', () => {
+            if (done || !began) return;
+            s.push = push;
+            cut.set(`${key} ${p.id}`, nowMs() + L.rememberMs);
+            if (cut.size > HOSTS_KEPT_MOST) cut.delete(cut.keys().next().value);
+            const v = via.get(key); if (v && v.proxy.id === p.id) via.delete(key);
+          });
         } else remember();
         if (!had || had.proxy.id !== p.id) log(`[peer-dial] ${key} not reached directly (${directError && (directError.code || directError.message)}): reached through ${p.id} (kanban #3934)`);
         counts.fallback++; held.delete(key);
