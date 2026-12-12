@@ -41880,7 +41880,7 @@ class Client {
     // EACH ANSWER WITHIN ITS DEADLINE (kanban #4150, audit #4138): a home seat that keeps its socket open and stops answering held this
     // relink - and with it the final mark - for good; the batches had their deadline (#3170/#3172), the marks did not
     const answers = await Promise.all([
-      this.#sendWithin(link.bytes, this.batchAnswerMs), ...peers.map((b) => this.sendPeer(b, link.bytes, this.peerAnswerMs))]);
+      this.#sendHome(link.bytes), ...peers.map((b) => this.sendPeer(b, link.bytes, this.peerAnswerMs))]);
     const refused = [];
     const unreached = [];
     answers.forEach((a, i) => {
@@ -42117,6 +42117,18 @@ class Client {
     return new Promise((r) => { this.said.push(r); this.sock.send(message); });
   }
 
+  /** Whether this client's own /play socket is down (closed, or not open yet). */
+  #homeDown() { return !this.sock || this.sock.readyState !== 1; }
+
+  /**
+   * A MARK TO THE HOME SEAT (kanban #4690): within batchAnswerMs on an open socket; with none, the home seat is `unreached` (CLOSED) -
+   * it never got the mark and refused nothing - and is offered it again, the same bytes, once it is back (#relink / #catchUpFinal).
+   */
+  async #sendHome(message) {
+    const a = await this.#sendWithin(message, this.batchAnswerMs);
+    return a === 'error there is no socket' && this.#homeDown() ? `${CLOSED}there is no socket to this client's own node` : a;
+  }
+
   /**
    * `send`, answered within `ms` (kanban #3170, #3172): the answer, the close word, or - when neither came in time - a
    * refusal naming the silence. The waiter that timed out is taken out of `said`, so the answers to what was sent after it
@@ -42165,7 +42177,7 @@ class Client {
     // mark was skipped and finish() never sent the final mark. A silent node's answer is now a refusal by name after batchAnswerMs (home) or
     // peerAnswerMs (a peer), as a batch's is, and the peers' receipts carry the mark.
     const [answer, ...theirs] = await Promise.all([
-      this.#sendWithin(built.bytes, this.batchAnswerMs), ...to.map((b) => this.sendPeer(b, built.bytes, this.peerAnswerMs))]);
+      this.#sendHome(built.bytes), ...to.map((b) => this.sendPeer(b, built.bytes, this.peerAnswerMs))]);
     // A PEER THAT NEVER GOT IT IS `unreached`, NOT `refused` - see CLOSED.
     const refused = [];
     const unreached = [];
@@ -43787,7 +43799,12 @@ class Client {
     // cannot go out while its moment passes is skipped - which is what the
     // count is for. Counted rather than silently dropped, so an outage is
     // visible in the same number a slow link is.
-    if (this.marking || !this.where || !this.sock || this.sock.readyState !== 1) {
+    // ONE HOME SEAT DOES NOT GATE THE MARKS EITHER (kanban #4690, audit wf20-c1-page-play-1, the marks half of #4262): a home seat that
+    // closed the /play socket and refused every upgrade kept every later mark - the first and the final one too - from every honest seat,
+    // which held the inputs and no checkpoint over them (FORFEIT at the first-mark window, or a DELIVERED run closed on its previous mark).
+    // With peers the mark goes to them now, the home seat's answer counted unreached (CLOSED); a mark not carried stays the pending link
+    // and is offered to the home seat again, the same bytes, once it is back (#relink / #catchUpFinal). Without peers: skipped, as before.
+    if (this.marking || !this.where || (this.#homeDown() && !this.peers.length)) {
       this.marksSkipped++;
       return null;
     }
@@ -43850,7 +43867,8 @@ class Client {
         // and the mark went to B alone and sat there pending. A mark that
         // cannot reach its own node is skipped and counted, the same rule as
         // when it is taken; nothing is sent to anybody.
-        if (!this.sock || this.sock.readyState !== 1) {
+        // With peers it goes to them (kanban #4690) - only a client with no peer skips here.
+        if (this.#homeDown() && !this.peers.length) {
           return {
             answer: `${CLOSED}the link to this client's own node went while the mark at tick ${tick} waited`,
             skippedNoSocket: true, refused: [], unreached: [], live: false, receipt: null,

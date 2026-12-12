@@ -644,7 +644,11 @@ test('a peer that is down is counted as down, not as refusing, and the re-sent c
 // dropped, B came back and caught up without it, and the mark woke with no
 // socket to its own node: "error there is no socket" was counted as a refusal
 // ("refused 1"), and the mark went to B alone - stored on B, left pending.
-test('a checkpoint that wakes after the player\'s own link went is skipped, not refused and not half-sent, and the run carries on after the reconnect', async () => {
+// RULED AGAIN (kanban #4690, audit wf20-c1-page-play-1): skipping it let one home seat that closed the socket and refused every upgrade
+// keep every mark - the first and the final one - from every honest seat. With peers the mark now goes to them: the home seat is
+// `unreached` (not refused, not skipped), the mark stays the pending link, and after the reconnect that same mark is offered to the
+// home seat again before the next one - one chain on both daemons, no fork.
+test('a checkpoint that wakes after the player\'s own link went goes to the peer, unreached at home (not refused), and the run carries on after the reconnect on one chain', async () => {
   const round = await standUpRound({ host: '127.0.0.1', portA: 18270, portB: 18271 });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let t;
@@ -672,13 +676,14 @@ test('a checkpoint that wakes after the player\'s own link went is skipped, not 
     console.log(`  own link gone at wake: "${r.answer}"; refused ${client.marksRefused}, skipped `
       + `${client.marksSkipped}, pending link ${client.pendingLink ? client.pendingLink.tick : 'none'}; `
       + `checkpoints A ${await stored(A, rid, eid)} B ${await stored(B, rid, eid)}; ${line}`);
-    assert.equal(r.skippedNoSocket, true, `the mark went out with no socket to its own node: ${r.answer}`);
+    assert.equal(r.skippedNoSocket, undefined, `the mark was skipped with a peer to carry it: ${r.answer}`);
+    assert.ok(r.answer.startsWith('closed: '), `the home seat's missing socket is not "unreached": ${r.answer}`);
     assert.equal(client.marksRefused, 0, 'the player\'s own drop was counted as a node refusing');
-    assert.equal(client.marksSkipped, 1);
-    assert.equal(client.pendingLink, null, 'the mark was half-sent to B');
-    assert.deepEqual([await stored(A, rid, eid), await stored(B, rid, eid)], [0, 0]);
+    assert.equal(client.marksSkipped, 0);
+    assert.equal(client.marksUnreached, 1);
+    assert.equal(client.pendingLink && client.pendingLink.tick, 60, 'the mark B stored is not kept as the pending link');
+    assert.equal(await stored(B, rid, eid), 1, 'B, which holds the inputs, did not get the mark');
     assert.equal(/refused/.test(line), false, `the line says refused for the player's own drop: ${line}`);
-    assert.match(line, / skipped 1\b/);
 
     // THE RECONNECT, and the run carries on on both daemons, with one chain.
     await client.reconnect(client.where);
@@ -689,8 +694,9 @@ test('a checkpoint that wakes after the player\'s own link went is skipped, not 
     console.log(`  after the reconnect: mark 120 ${next.answer}, live ${next.live}; checkpoints A ${marks[0]} `
       + `B ${marks[1]}; /equivocation A ${proofs[0]} B ${proofs[1]}; ${client.status(120)}`);
     assert.equal(next.live, true, `the run did not carry on: ${next.answer}`);
-    assert.deepEqual(marks, [1, 1]);
+    assert.deepEqual(marks, [2, 2]);
     assert.deepEqual(proofs, [204, 204]);
+    assert.equal(client.pendingLink, null, 'the pending mark 60 was never carried after the reconnect');
     assert.equal(await chainOn(B, rid, eid), await chainOn(A, rid, eid));
   } finally {
     if (t) { t.client.ended = true; t.client.close(); }
