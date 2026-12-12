@@ -2987,6 +2987,72 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     try { return contributionBook.shareAt(entry.contribution.agreement, Number(contract.censusHeight), contributionNetOf(contract), null, { main: contributionMain(contract) }).shareBps; } catch { return 0; }
   };
   const anyAgreement = () => [...donationSets, ...approvedSets()].some((st) => (st.recipients || []).some((r) => r && r.contribution));
+  // A CONTRIBUTOR'S LEAVE OR HIS TERMINATION, TAKEN THE SAME WAY WHEREVER IT COMES FROM (kanban #4680): a POST /contribution-end, a seat's
+  // forward, a seat's GET /contribution-end read by the pull below. Kept only by the seat it was posted to, the contributor chose which
+  // seats held which leave, and with two colluding seats the round's seats named no majority share: every paid join was refused. Now each
+  // end is checked here (decoded, the agreement carried by a set held here, signed by his key or the cold admin key), refused when dated
+  // more than the network's lag below this seat's tip (`slack` lags for one read from a peer, which may have heard it a while ago), kept by
+  // the book's rule every seat applies alike (earliest height), and a fresh one is handed on to every seat; the pull mends what a forward missed.
+  const takeContributionEnd = async (hexIn, { slack = 1 } = {}) => {
+    if (!contributionBook) return { code: 503, why: 'this seat keeps no contribution book' };
+    const hex = String(hexIn || '').trim().toLowerCase();
+    if (hex.length > 4096) return { code: 400, why: 'hex: the record and its 64-byte signature' };
+    let bytes; try { bytes = fromHex(hex); } catch { return { code: 400, why: 'hex: the record and its 64-byte signature' }; }
+    if (bytes.length < 65) return { code: 400, why: 'hex: the record and its 64-byte signature' };
+    const body = bytes.slice(0, -64), sig = bytes.slice(-64);
+    let kind, rec;
+    try { rec = decodeContributionLeave(body); kind = 'leave'; } catch { try { rec = decodeContributionTermination(body); kind = 'termination'; } catch { return { code: 400, why: 'that is no contribution leave or termination' }; } }
+    const want = toHex(rec.agreementId);
+    let carried = null, setNet = null;
+    for (const st of [...donationSets, ...approvedSets()]) for (const r of st.recipients || []) {
+      if (r && r.contribution && toHex(contributionAgreementId(r.contribution.agreement)) === want) { carried = r; setNet = st.networkId || null; }
+    }
+    if (!carried) return { code: 404, why: 'no donation set held here carries that agreement' };
+    let good = false;
+    if (kind === 'leave') good = verifySecp256k1(sig, contributionLeaveDigest(rec), carried.recipientPk);
+    else {
+      const keys = setNet instanceof Uint8Array ? donationKeysForNetworkId(setNet) : null;
+      good = !!keys && (await Promise.resolve(verifyDonation(sig, contributionTerminationDigest(rec), keys.recovery))) === true;
+    }
+    if (!good) return { code: 400, why: `that ${kind} is not signed by ${kind === 'leave' ? 'the contributor\'s key' : 'the cold admin key'}` };
+    let notBelow = null;
+    if (typeof chainTip === 'function') {
+      let tip; try { tip = Number(await chainTip()); } catch { tip = NaN; }
+      if (!Number.isSafeInteger(tip)) return { code: 503, why: 'this seat cannot read its chain tip now: ask again later' };   // fail closed
+      const lag = contributionLagOf(setNet instanceof Uint8Array ? ballotNetKind(toHex(setNet)) : 'mainnet');
+      notBelow = tip - slack * lag;
+    }
+    const got = contributionBook.addEnd(kind, rec, hex, { notBelow });
+    if (!got.ok) return { code: 409, why: got.why };
+    return { ok: true, kind, want, rec, hex, fresh: got.fresh };
+  };
+  const forwardContributionEnd = (hex) => {
+    let seats = []; try { seats = networkSeats(); } catch { seats = []; }
+    for (const base of seats) fetch(`${base}/contribution-end`, { method: 'POST', headers: { 'content-type': 'text/plain', 'x-arena-forwarded': '1' },
+      body: hex, signal: AbortSignal.timeout(8000) }).catch(() => {});
+  };
+  let endsPulling = false;
+  const pullContributionEnds = async () => {
+    if (!contributionBook || endsPulling) return 0;
+    endsPulling = true;
+    let took = 0;
+    try {
+      let seats = []; try { seats = networkSeats(); } catch { seats = []; }
+      for (const u of seats.slice(0, 32)) {
+        let got; try { const r = await seasonFetch(`${u}/contribution-end`, { signal: AbortSignal.timeout(10000) }); got = r.ok ? await jsonUpTo(r, PEER_LISTING_BYTES) : null; } catch { got = null; }
+        if (!got || !Array.isArray(got.ends)) continue;
+        for (const e of got.ends.slice(0, 256)) {
+          if (!e || typeof e.hex !== 'string') continue;
+          const t = await takeContributionEnd(e.hex, { slack: 2 });
+          if (t.ok && t.fresh) took++;
+        }
+      }
+      if (took) console.log(`[contribution] took ${took} leave(s)/termination(s) from the seats it knows`);
+    } finally { endsPulling = false; }
+    return took;
+  };
+  const endsPull = contributionBook && proposalsPullMs > 0 ? setInterval(() => { if (anyAgreement()) pullContributionEnds().catch(() => {}); }, proposalsPullMs) : null;
+  if (endsPull && endsPull.unref) endsPull.unref();
   const CONTRIBUTION_READ_MS = Number(process.env.ARENA_CONTRIBUTION_READ_MS || 30 * 60000);
   // THE INCOME TERM (§5A.10 RULED 2026-11-07, kanban #1280/#1282): income_seat of a round - the nodes' fee of the counted rounds of the season before its
   // census height, read as the contribution shares are (less the network's lag, so every seat holding the same counted rounds answers the same), ÷ its
@@ -18017,29 +18083,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return res.end(JSON.stringify({ ends: contributionBook ? contributionBook.ends().map((e) => ({ agreementId: e.agreement_id, kind: e.kind, atHeight: e.at_height, hex: e.hex })) : [] }));
       }
       if (url.pathname === '/contribution-end' && req.method === 'POST') {
-        if (!contributionBook) return text(res, 503, 'this seat keeps no contribution book');
-        const hex = Buffer.from(await read(req)).toString('utf8').trim().toLowerCase();
-        let bytes; try { bytes = fromHex(hex); } catch { return text(res, 400, 'hex: the record and its 64-byte signature'); }
-        if (bytes.length < 65) return text(res, 400, 'hex: the record and its 64-byte signature');
-        const body = bytes.slice(0, -64), sig = bytes.slice(-64);
-        let kind, rec;
-        try { rec = decodeContributionLeave(body); kind = 'leave'; } catch { try { rec = decodeContributionTermination(body); kind = 'termination'; } catch { return text(res, 400, 'that is no contribution leave or termination'); } }
-        const want = toHex(rec.agreementId);
-        let carried = null, setNet = null;
-        for (const st of [...donationSets, ...approvedSets()]) for (const r of st.recipients || []) {
-          if (r && r.contribution && toHex(contributionAgreementId(r.contribution.agreement)) === want) { carried = r; setNet = st.networkId || null; }
-        }
-        if (!carried) return text(res, 404, 'no donation set held here carries that agreement');
-        let good = false;
-        if (kind === 'leave') good = verifySecp256k1(sig, contributionLeaveDigest(rec), carried.recipientPk);
-        else {
-          const keys = setNet instanceof Uint8Array ? donationKeysForNetworkId(setNet) : null;
-          good = !!keys && (await Promise.resolve(verifyDonation(sig, contributionTerminationDigest(rec), keys.recovery))) === true;
-        }
-        if (!good) return text(res, 400, `that ${kind} is not signed by ${kind === 'leave' ? 'the contributor\'s key' : 'the cold admin key'}`);
-        const got = contributionBook.addEnd(kind, rec, hex);
+        const got = await takeContributionEnd(Buffer.from(await read(req)).toString('utf8'));   // kanban #4680: one door for posts, forwards and pulls
+        if (!got.ok) return text(res, got.code, got.why);
+        if (got.fresh) forwardContributionEnd(got.hex);
         res.writeHead(got.fresh ? 201 : 200, { 'content-type': 'application/json', ...CORS });
-        return res.end(JSON.stringify({ ok: true, kind, agreementId: want, atHeight: rec.atHeight, fresh: got.fresh }));
+        return res.end(JSON.stringify({ ok: true, kind: got.kind, agreementId: got.want, atHeight: got.rec.atHeight, fresh: got.fresh }));
       }
 
       if (req.method === 'GET' && url.pathname === '/claim-key') {

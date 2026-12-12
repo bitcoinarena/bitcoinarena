@@ -40,7 +40,7 @@ test('two seats with the same counted rounds answer the same share at every heig
   assert.equal(c.shareAt(agreement, t1 + 5000, 'testnet4').shareBps, 0);
 });
 
-test('a leave and a termination held in the book change the share; the first of each kind stands', async () => {
+test('a leave and a termination held in the book change the share; the earliest of each kind stands (kanban #4680)', async () => {
   const { contributionAgreementId } = await import('../../arena-protocol/src/contribution.js');
   const a = createContributionBook({ db: new DatabaseSync(':memory:'), accountsFor: async () => merged(rounds), heightOf });
   await a.refresh({});
@@ -48,7 +48,7 @@ test('a leave and a termination held in the book change the share; the first of 
   const vested = START + 999 + CONTRIBUTION_LAG_BLOCKS;
   assert.equal(a.shareAt(agreement, vested + 10, 'testnet4').shareBps, 250);
   assert.equal(a.addEnd('leave', { agreementId: id, atHeight: vested + 5 }, 'aa').fresh, true);
-  assert.equal(a.addEnd('leave', { agreementId: id, atHeight: vested + 1 }, 'bb').fresh, false, 'a second leave changes nothing');
+  assert.equal(a.addEnd('leave', { agreementId: id, atHeight: vested + 9 }, 'bb').fresh, false, 'a later second leave changes nothing (kanban #4680: the earliest stands on every seat)');
   assert.deepEqual(a.endsOf(toHex(id)), { leftAt: vested + 5, terminatedAt: null });
   assert.equal(a.shareAt(agreement, vested + 10, 'testnet4').state, 'tail');
   assert.equal(a.shareAt(agreement, vested + 10, 'testnet4').shareBps, 250, 'the tail pays what he had vested');

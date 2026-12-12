@@ -88,13 +88,23 @@ export function createContributionBook({ db, accountsFor, heightOf, now = () => 
   }
 
   /**
-   * A LEAVE OR A TERMINATION, its signature already checked by the caller (his key; the cold admin key): kept once per agreement and kind, the
-   * first one standing - a later one of the same kind changes nothing. Answers { ok, fresh }.
+   * A LEAVE OR A TERMINATION, its signature already checked by the caller (his key; the cold admin key): one kept per agreement and kind.
+   * KANBAN #4680: "the first one standing" let the contributor choose, by the order he posted to each seat, which seat held which leave
+   * height (and a seat never heard of one posted elsewhere), so the round's seats named no majority share and every paid join was refused.
+   * Now every seat keeps the same one whatever the order it heard them in: the EARLIEST at_height, ties by the smaller hex. The server
+   * hands each kept end on to every seat and pulls the seats' GET /contribution-end, so all hold the same set. `notBelow` (the door's tip
+   * less the lag): an end dated below it is refused - a late end cannot rewrite the shares of rounds already split. Answers { ok, fresh }.
    */
-  function addEnd(kind, { agreementId, atHeight }, hex) {
+  function addEnd(kind, { agreementId, atHeight }, hex, { notBelow = null } = {}) {
     if (kind !== 'leave' && kind !== 'termination') return { ok: false, why: 'a leave or a termination' };
-    const got = db.prepare('INSERT OR IGNORE INTO contribution_ends (agreement_id, kind, at_height, hex) VALUES (?, ?, ?, ?)').run(toHex(agreementId), kind, Number(atHeight), String(hex));
-    return { ok: true, fresh: got.changes > 0 };
+    const h = Number(atHeight), x = String(hex).toLowerCase();
+    if (!Number.isSafeInteger(h) || h < 0) return { ok: false, why: 'its height is no block height' };
+    if (notBelow !== null && h < Number(notBelow)) return { ok: false, why: `dated at ${h}, below ${Number(notBelow)} (the tip less the lag): too late to count` };
+    const aid = toHex(agreementId);
+    const was = db.prepare('SELECT at_height, hex FROM contribution_ends WHERE agreement_id = ? AND kind = ?').get(aid, kind);
+    if (was && (Number(was.at_height) < h || (Number(was.at_height) === h && String(was.hex) <= x))) return { ok: true, fresh: false };
+    db.prepare('INSERT OR REPLACE INTO contribution_ends (agreement_id, kind, at_height, hex) VALUES (?, ?, ?, ?)').run(aid, kind, h, x);
+    return { ok: true, fresh: true };
   }
   /** The agreement's leave and termination heights held here: { leftAt, terminatedAt } (null: none). */
   function endsOf(agreementIdHex) {
