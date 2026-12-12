@@ -2028,6 +2028,17 @@ export class LockSettlement {
   async #namedMessages(roundIdBytes, m, signers, opts = {}) {
     const memo = `${m.bodyId}:${this.#scopeOf(opts)}:${signers.join(',')}`;
     if (this.#namedBuilt.has(memo)) return this.#namedBuilt.get(memo);
+    // ONE TOOL BUILD PER SIGNER SET IN FLIGHT (kanban #4685): parallel asks for the same body, scope and S - a stranger's junk batches at the public
+    // /settle-signature door included - share the one running build instead of each spawning arena-settle plus a send/refund run per slot
+    const running = this.#namedBuilding.get(memo);
+    if (running) return running;
+    const p = this.#buildNamed(roundIdBytes, m, signers, opts, memo);
+    this.#namedBuilding.set(memo, p);
+    try { return await p; } finally { if (this.#namedBuilding.get(memo) === p) this.#namedBuilding.delete(memo); }
+  }
+  #namedBuilding = new Map();
+
+  async #buildNamed(roundIdBytes, m, signers, opts, memo) {
     const { seatKeys, threshold } = batchKeys(m);
     let refundKey;
     try { refundKey = signerSetKey(seatKeys, threshold, signers); } catch (e) { return refuse(`no signer set ${signers.join(',')}: ${e.message}`); }
@@ -2347,6 +2358,10 @@ export class LockSettlement {
   async #takeNamed(roundIdBytes, m, bytes, opts) {
     let got;
     try { got = decodeNamedBatch(bytes); } catch (e) { return refuse(`no batch: ${e.message}`, 400); }
+    // THE BATCH'S SHAPE BEFORE ANY TOOL RUN (kanban #4685): a body signs one message per slot, known from the table alone - a batch of another
+    // count is refused at the door, not after arena-settle and every send/refund run of its signer set
+    { const want = namedSlots(m.payouts).length;
+      if (got.signatures.length !== want) return refuse(`the batch carries ${got.signatures.length} signatures and this seat's body signs ${want}`, 400); }
     const built = await this.#namedMessages(roundIdBytes, m, got.signers, opts);
     if (!built.ok) return built;
     if (got.signatures.length !== built.messages.length) return refuse(`the batch carries ${got.signatures.length} signatures and this seat's body signs ${built.messages.length}`);
