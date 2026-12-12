@@ -10,9 +10,10 @@
 //           builds the certificate from ALL the readings it holds once every seat's reading is in or SERVE_AFTER_MS has passed,
 //           at least the threshold: the level is their per-position median; it signs the certificate and asks every seat
 //           (POST /day-level-sign).
-//   SIGN.   A seat countersigns only if (1) every reading verifies under a committee key, once per key, (2) the set holds every
-//           reading this seat holds itself, and (3) it has signed no other certificate for the round - what it signed is on its disk
-//           before the signature leaves it, so a restart signs no second one.
+//   SIGN.   A seat countersigns only an ask of the round's leader of now, signed by it (kanban #4565), and only if (1) every
+//           reading verifies under a committee key, once per key, (2) the set holds every reading this seat holds itself, and (3)
+//           it has signed no other certificate for the round - what it signed is on its disk before the signature leaves it, so a
+//           restart signs no second one.
 //   HOLD.   With the threshold the leader hands the certificate to every seat (POST /day-level-attested); each checks that it stands
 //           (dayLevelStands: the readings, the median, the hash, the signatures) and keeps the FIRST that stands. A different level
 //           for a round already held is refused by name. GET /day-level?round= serves the readings and the certificate held; a seat
@@ -35,6 +36,10 @@ export const LEAD_SLOT_MS = 60000;
 export const ENTRY_OPEN_AFTER_MS = 600000;
 /** No attested value by start_time + 3,600 s: the round is VOID (ruling 12010 item 2). */
 export const VOID_AFTER_MS = 3600000;
+/** kanban #4565: an ask to countersign is taken from the leader of a slot within this long before now (its catch-up and the post
+ *  take time) or LEAD_SKEW_MS after it (the clocks of two seats differ a little); from nobody else. */
+export const LEAD_GRACE_MS = 75000;
+export const LEAD_SKEW_MS = 15000;
 /** A seat without a certificate asks the committee for theirs at most this often; a failed read of the sources is tried again as often. */
 export const ASK_EVERY_MS = 30000;
 /** The most of one peer's GET /day-level answer that is read: seven readings of 48 candles are about 25 kB. */
@@ -192,6 +197,17 @@ export class DayLevel {
     const c = this.#contract(rid); if (!c.ok) return c;
     const rh = toHex(rid), cert = body.certificate;
     if (!cert || typeof cert !== 'object') return refuse('an ask carries the certificate', 400);
+    // kanban #4565: the ask comes from the round's leader of now (a slot within LEAD_GRACE_MS before, LEAD_SKEW_MS after), shown by its
+    // own signature of the certificate - checked below, before anything is kept. A seat that signs locks itself to that certificate
+    // (#signOnce): an ask from anyone else let one committee seat lock three honest seats to the six readings it saw, post its own
+    // reading to the other three only, and so leave every certificate short of the threshold - the round VOID.
+    const lead = body.leader && typeof body.leader === 'object' ? body.leader : null;
+    const leadKey = lead && typeof lead.key === 'string' ? lead.key.toLowerCase() : '';
+    const leadSig = lead && typeof lead.signature === 'string' && HEX128.test(lead.signature.toLowerCase()) ? lead.signature.toLowerCase() : null;
+    if (!HEX64.test(leadKey) || !leadSig) return refuse('an ask carries its leader\'s signature of the certificate (leader: { key, signature })', 400);
+    const now = this.now(), leaders = new Set();
+    for (let t = now - LEAD_GRACE_MS; t <= now + LEAD_SKEW_MS; t += LEAD_SKEW_MS) leaders.add(this.leaderAt(c, t));
+    if (!leaders.has(leadKey)) return refuse('that ask does not come from the round\'s leader of now');
     // a key that read the day twice: the leader shows both readings, and they count for none here as there
     for (const d of Array.isArray(body.doubles) ? body.doubles.slice(0, c.keys.length * 2) : []) if (d && typeof d === 'object') this.reading({ ...d, round: rh });
     // (1) every reading verifies under a committee key, once per key - and the level is their median
@@ -204,6 +220,7 @@ export class DayLevel {
     for (const [key, list] of this.#heardOf(rh)) if (list.length > 1 && inSet.has(key)) return refuse(`${key.slice(0, 16)} read the day twice: its reading counts for none`);
     // (3) it has signed no other certificate for the round
     const id = dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds });
+    if (!verify(fromHex(leadSig), id, fromHex(leadKey))) return refuse('the leader\'s signature of that certificate does not verify');   // kanban #4565
     return this.#signOnce(rh, toHex(id));
   }
 
@@ -279,7 +296,8 @@ export class DayLevel {
     const cert = { levelHash: b.levelHash, readings: b.readings };
     const doubles = [];
     for (const [key, list] of this.#heardOf(rh)) if (list.length > 1) for (const x of list.slice(0, 2)) doubles.push({ key, candles: x.candles, signature: x.signature });
-    const got = await this.#post(rid, 'day-level-sign', { round: rh, certificate: cert, ...(doubles.length ? { doubles } : {}) });
+    // kanban #4565: the leader's own signature of the certificate travels with the ask - the seats countersign only their leader's
+    const got = await this.#post(rid, 'day-level-sign', { round: rh, certificate: cert, leader: { key: own.key, signature: own.signature }, ...(doubles.length ? { doubles } : {}) });
     const sigs = [{ key: own.key, signature: own.signature }, ...got.filter((x) => x && typeof x.key === 'string' && typeof x.signature === 'string').map((x) => ({ key: x.key, signature: x.signature }))];
     const full = { ...cert, sigs };
     const kept = this.hold({ round: rh, certificate: full });
