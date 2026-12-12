@@ -5825,6 +5825,10 @@ export class Round {
     let e; try { e = decodeEntryContract(new Uint8Array(this.entry(at.entryId))); } catch { return at; }
     const img = (fields && fields.paymentImage) || {};
     if (!e || toHex(e.roundId) === toHex(roundIdBytes) || this.lockClaim(at.entryId)) return at;
+    // A STAKE THIS SEAT COUNTS IS NEVER A STRANGER'S COPY (kanban #4750, audit #1489 wf20-c1-pat-entry-2): the lock claim is the player's own
+    // optional word, not the proof the holder is the stake's owner - a player staked and counted in a live round without POST /lock-claim dealt a
+    // handout of an older round of the same committee with his own A0 and had his live stake lock kept and forfeited as that round's refused lock
+    if (this.stakeSeen(at.entryId)) return at;
     if (!(img.kind === 'point' && img.bytes instanceof Uint8Array && e.stakePoint && toHex(e.stakePoint) === toHex(img.bytes))) return at;
     let refund; try { refund = toHex(fields.refundPk); } catch { return at; }
     return this.handoutsWithA0(roundIdBytes, toHex(img.bytes)).some((h) => h.refund === refund) ? null : at;
