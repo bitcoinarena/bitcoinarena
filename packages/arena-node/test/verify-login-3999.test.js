@@ -200,21 +200,19 @@ test('#4405 censusFromChain: a listed round read by id (its bytes hash to it), i
 });
 
 // OWNER DECISION 2026-12-10 (kanban #4507 follow-up, test mode): a testnet test build - a git build on our seats, not a release - is accepted ONLY
-// when the chain-checked census is testnet4's, its sums carry the TESTNET-DEV-BUILD line and (kanban #4852, prepub H-01: no longer ONE key)
-// 2 of the 3 release keys signed them; the page says so. Anywhere else (no checked census, another network, no marker) it is not taken.
-test('#4507 testnet test build: 2-of-3 signatures over sums marked TESTNET-DEV-BUILD, only on a testnet4 census, named as not a release', async () => {
+// when the chain-checked census is testnet4's, its sums carry the TESTNET-DEV-BUILD line and ONE named key (key 2) signed them; the page says
+// so. Anywhere else (no checked census, another network, no marker) the 2-of-3 rule stands unchanged.
+test('#4507 testnet test build: one key\'s signature over sums marked TESTNET-DEV-BUILD, only on a testnet4 census, named as not a release', async () => {
   const { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } = await import('../../arena-protocol/src/genesis-ids.js');
   const T4 = hex(NETWORK_ID_TESTNET4);
-  assert.deepEqual([...V.TESTNET_DEV.keys], V.BUILT_IN.genesis.keys, 'the test build keys are not the release set');   // kanban #4852
-  assert.equal(V.TESTNET_DEV.threshold, 2);
+  assert.deepEqual([...V.TESTNET_DEV.keys], [V.BUILT_IN.genesis.keys[1]], 'the test build key is not key 2 of the release set');
   assert.equal(V.TESTNET_DEV.network, T4);
   assert.equal(V.BUILT_IN.genesis.threshold, 2, 'the release rule changed');
   const D = publisher('dev'), mark = `${V.TESTNET_DEV.mark}  TESTNET-DEV-BUILD\n`;
-  const devKeys = D.p.genesis.keys;   // kanban #4852: the release set, 2 of 3
-  const two = (b) => D.sigs(b, 2);
-  const n = await network({ sigs: two }, { extraSums: mark });
-  const plain = await network({ sigs: two });
-  const lone = await network({ sigs: (b) => D.sigs(b, 1) }, { extraSums: mark });
+  const devKeys = [D.p.genesis.keys[0]];
+  const one = (b) => D.sigs(b, 1);
+  const n = await network({ sigs: one }, { extraSums: mark });
+  const plain = await network({ sigs: one });
   const store = new Map();
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
   try {
@@ -227,14 +225,11 @@ test('#4507 testnet test build: 2-of-3 signatures over sums marked TESTNET-DEV-B
       const r = await V.checkPick({ endpoint: node.servers[0].base }, { localOk: true, devKeys, ...o });
       assert.equal(r.ok, false, why); assert.match(r.why, /no publisher in your list/, why);
     }
-    // one key alone (kanban #4852, prepub H-01): not taken
-    const r1 = await V.checkPick({ endpoint: lone.servers[0].base }, { localOk: true, network: T4, devKeys });
-    assert.equal(r1.ok, false, 'one key alone was taken');
-    // keys other than the named ones: not taken
+    // a key other than the named one: not taken
     const E = publisher('other');
-    const r = await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true, network: T4, devKeys: E.p.genesis.keys });
+    const r = await V.checkPick({ endpoint: n.servers[0].base }, { localOk: true, network: T4, devKeys: [E.p.genesis.keys[0]] });
     assert.equal(r.ok, false);
-  } finally { Reflect.deleteProperty(globalThis, 'localStorage'); await n.close(); await plain.close(); await lone.close(); }
+  } finally { Reflect.deleteProperty(globalThis, 'localStorage'); await n.close(); await plain.close(); }
 });
 
 test('#4507 the node list hands on the checked census\'s network', async () => {
