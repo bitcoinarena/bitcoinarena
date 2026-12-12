@@ -295,6 +295,8 @@ export const ENTRY_BACKOFF_MAX_MS = 60000;
  * they are kept apart from the first place they could be confused.
  */
 const CLOSED = 'closed: ';
+// the home seat's answer while a reconnect resumes it (kanban #4717): a refusal by name, so the peers carry the batch
+const RESUMING_ANSWER = 'error the home seat is being resumed: this batch goes to the peers now and to that seat after the resume';
 // THE LINK WORD IS THIS CLIENT'S OWN (kanban #3167, wf1489 r1120b refute 12-1): a seat that answered 'closed: ...' as text on
 // an open socket had its batch held and asked again for the rest of the run - no resume ran, the socket never closed - and the
 // peers never got it. Only this client's own close handler and no-socket paths say CLOSED; a node's text that starts with it is
@@ -699,6 +701,9 @@ export class Client {
     // Here there is one word, and `node --test` can load the file it is in.
     this.state = 'opening';
     this.reconnecting = null;
+    // whether a reconnect's resume (its reads, the re-sent watch) is running on the new socket (kanban #4717): with peers and a chain of
+    // this tab's own, batches go to the peers meanwhile and the home seat is fed them after it (#homeCatchUp)
+    this.resuming = false;
     this.drops = 0;
     this.tries = 0;
     this.backoff = 0;
@@ -1327,6 +1332,7 @@ export class Client {
         this.tries++;
         try {
           await this.connect();
+          this.resuming = true;
           const r = await this.resume(where);
           // AND ASK TO BE SHOWN THE OTHERS AGAIN. Third of the three things a
           // reconnect owes a run: a socket, the tick to carry on from, and the
@@ -1344,6 +1350,7 @@ export class Client {
           // back and started nothing, the resume answered from the CLOSED words, and the run was called ready with no socket
           // under it - nothing ever closed again, nothing reconnected, and all 1469 ticks stayed held). Round again instead.
           if (!this.sock || this.sock.readyState !== 1) throw new Error('the socket closed while the run was resuming');
+          this.resuming = false;
           this.resumedAt = r.nextTick;
           this.backoff = 0;
           this.state = 'ready';
@@ -1351,6 +1358,7 @@ export class Client {
           try { if (this.homeHolds < this.published.length) await this.#homeCatchUp(); } catch { /* the next batch asks again */ }
           return r;
         } catch (e) {
+          this.resuming = false;
           this.error = String(e.message || e);
           this.state = this.ended ? 'ended' : 'dropped';
           if (this.sock) { const sk = this.sock; this.sock = null; try { sk.close(); } catch { /* gone */ } }
@@ -1692,7 +1700,10 @@ export class Client {
     // batch the home seat never got, and every later batch was answered 'does not follow the chain head' and carried by the peer
     // again - the honest home seat held 0 of 120 ticks, and on a 2-seat committee no mark could go live. Its answer to the first
     // batch it still lacks stands for this one: a seat that still refuses is asked nothing more and the batch goes to the peers.
-    const behind = await this.#homeCatchUp();
+    // NOT TO A HOME SEAT THAT IS BEING RESUMED (kanban #4717): its answer is a refusal by name, the peers carry the batch, and the seat gets
+    // it after the resume (#homeCatchUp in reconnect) - nor is its transcript read for a forgery then (#homeForged), the read it stalls.
+    const resuming = !!(this.resuming && this.peers.length);
+    const behind = resuming ? RESUMING_ANSWER : await this.#homeCatchUp();
     const answer = behind !== null ? behind : await this.#sendWithin(bytes, this.batchAnswerMs);
 
     // The node answers how many ticks were NEW. A refusal is a named string
@@ -1715,7 +1726,7 @@ export class Client {
       // The peers' own stake view decides: enough of them take the batch and it is published; they answer 'stake not seen'
       // too and it stays the wait it was.
       if ((typeof answer !== 'string' || !answer.startsWith(CLOSED))
-          && this.peers.length && (await this.#homeForged(roundId, entryId), true)
+          && this.peers.length && (resuming || await this.#homeForged(roundId, entryId), true)
           && await this.#carriedByPeers(bytes, b.firstTick + ticks.length)) {
         this.batchHead = batchId(b);
         this.nextTick = b.firstTick + ticks.length;
@@ -2193,8 +2204,23 @@ export class Client {
         homeFault: this.homeFault, live: kept !== null, witnessed: kept ? this.witnessed(kept) : 0, transcript: t };
     }
     let homeCount = null;
+    let carried2 = carried;
     if (!carried) {
-      const longer = await this.#notBehindPeers(t, entry, roundId, entryId);
+      const publishedAt = this.published.length;
+      let longer = await this.#notBehindPeers(t, entry, roundId, entryId);
+      // A BATCH THE PEERS TOOK WHILE THIS READ WAS OUT (kanban #4717: drain() no longer waits for a reconnect's resume) is checked against
+      // the served chain again: one past it keeps this tab's numbers (the #3343 rule) - never a rewind onto a head already built on.
+      if (this.published.length !== publishedAt) {
+        carried2 = this.#notBehindPublished(t);
+        if (carried2 === 'homeFault') {
+          const { adopted, receipts, headWithheld } = await this.carriedHead({ roundId, entryId });
+          if (adopted) this.head = adopted;
+          const kept = headWithheld ? this.head : adopted;
+          return { ticks: ok.ticks, batches: t.batches.length, nextTick: this.nextTick, batchHead: this.batchHead, head: this.head, receipts,
+            homeFault: this.homeFault, live: kept !== null, witnessed: kept ? this.witnessed(kept) : 0, transcript: t };
+        }
+        if (carried2) longer = null;
+      }
       // A PEER'S LONGER CHAIN THAT EXTENDS THE HOME SEAT'S IS THE PLAYER'S RUN (kanban #4202, audit #4138, q91-2b): after a reload `published`
       // is empty, and the designed #2515/#3215 state - the home seat refused a batch, the peers carried it - was read as the home seat's
       // fault and ended the run. A peer chain every batch of which verifies under this entry's session key, with the home chain a prefix
@@ -2204,7 +2230,7 @@ export class Client {
 
     const before = this.nextTick;
     const last = t.batches[t.batches.length - 1];
-    if (!carried) {
+    if (!carried2) {
       this.batchHead = last ? batchId(last) : GENESIS;
       this.nextTick = last ? batchTicks(last).at(-1) + 1 : entry.joinTick;
       // (kanban #3758) the heads rebuilt from the served chain; a carried chain (#3343) keeps the ones this tab took, as batchHead does
@@ -2887,7 +2913,15 @@ export class Client {
     // and #homeCatchUp feeds the home seat once it answers again. Without peers this client waits for its one seat, as before.
     const homeDown = !this.sock || this.sock.readyState !== 1;
     // while a reconnect has a socket open it is resuming (re-reading nextTick): nothing goes out then; between its tries there is no socket
-    if (this.reconnecting && (!homeDown || !this.peers.length)) return this.reconnecting;
+    // NOR DOES A RESUME THE HOME SEAT STALLS (kanban #4717, audit wf20-c1-page-play-2; #4262 put a deadline only on the re-sent watch): a
+    // home seat that took the new socket and left the resume's GET /transcript unanswered (READ_MS a read, a signed one then an unsigned
+    // one) held every batch from every seat for 60 s a try, and for as long as it liked by answering just inside READ_MS - measured: the
+    // honest peer held 60 of 120 ticks after 51.6 s. With peers and a chain this tab published itself, the resume no longer gates: the
+    // batches go on this tab's own nextTick/batchHead to the peers only (#batchFrame answers for the home seat), and the resume does not
+    // rewind onto what it read before they went (it re-checks `published` after its last read). Without peers or with nothing published
+    // yet (a reload's numbers come from the resume), this client waits for the resume as before.
+    const resumeFree = this.resuming && this.peers.length && this.published.length;
+    if (this.reconnecting && (!homeDown || !this.peers.length) && !resumeFree) return this.reconnecting;
 
     // AND NOTHING GOES OUT WHILE THERE IS NO SOCKET. Without this the words
     // were sliced out of the hold, handed to a `send` that answered `error
