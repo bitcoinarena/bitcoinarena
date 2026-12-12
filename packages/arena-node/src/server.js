@@ -200,7 +200,7 @@ import { servedHeader, parseServedHeader, SERVED_HEADER, SERVED_KIND } from '../
 import { trialThreadsLingering } from './plugin-trial.js';   // kanban #4206 (2.0: the trial's own thread names, #1694)
 import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
-import { checkUpdate, checkHeadUpdate, boundedAncestors, MAX_PACKAGE_ANCESTORS } from './plugin-check.js';
+import { checkUpdate, checkHeadUpdate, boundedAncestors, MAX_PACKAGE_ANCESTORS, checkPackage } from './plugin-check.js';   // checkPackage: kanban #4556
 import { idleVersions } from './version-idle.js';   // kanban #4019: which older versions GET /games still lists
 import { machineOf } from './machine.js';
 import { createMarketEarnings } from './market-earnings.js';
@@ -1990,6 +1990,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // kanban #3975: asked as v2 (?v=2): a game with assets comes with its asset list, and each asset from that seat's GET /asset/<hash>
     try { const r = await fetch(`${from}/plugin?game=${game}&v=2`, { signal: AbortSignal.timeout(15000) }); if (!r.ok) throw new Error(`${r.status} ${(await textUpTo(r, 4096).catch(() => '')).slice(0, 300).trim()}`); pkg = await jsonUpTo(r, PEER_PACKAGE_BYTES); }
     catch (e) { return { ok: false, status: 502, why: `that seat did not hand the game over: ${e.message}` }; }
+    // CHECKED BEFORE ANY ASSET IS ASKED FOR (kanban #4556, audit wf20 d0-game-gossip-1): withAssetsFrom fetched every listed asset (up to 1024 x
+    // 60 s, 256 MiB) before the package was read at all, so a seat answering a junk manifest held the autoUpdate sweep for hours. The package is
+    // first checked as listed (manifest, game id, signatures, cores, clients, the asset list's form; no trial run), and an update judged, as
+    // adoptPackage checks it again with every body; only then are the bodies fetched, under one deadline for all of them (plugin-assets.js)
+    if (pkg && pkg.format === PACKAGE_FORMAT_V2) {
+      const updateOf = head ? checkHeadUpdate : checkUpdate;
+      let pre; try { pre = checkPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent, assets: 'listed' }); } catch (e) { pre = { ok: false, why: `that package does not read: ${e.message}` }; }
+      if (pre.ok && replaces !== null) { const u = updateOf(installedInfo(replaces), pre); if (!u.ok) pre = { ...pre, ok: false, checked: true, why: u.why }; }
+      if (!pre.ok) { console.log(`[plugins] refused ${game.slice(0, 16)} from ${from} before its assets: ${pre.why}`); return { ...pre, status: 422 }; }
+    }
     try { pkg = await withAssetsFrom(pkg, from); } catch (e) { return { ok: false, status: 502, why: `that seat did not hand the game's assets over: ${e.message}` }; }
     return adoptPackage(pkg, { game, from, replaces, head });
   }
