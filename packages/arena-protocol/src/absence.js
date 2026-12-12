@@ -159,11 +159,12 @@ export function departureStands(d, { record, departureNotice, verify, height: at
 /**
  * AN ABANDONMENT PROOF (§23A.4): from `attestations`, those signed by distinct guardians of `record` (never the absent peer) about
  * one peer whose absence lasts at least `abandonBlocks` (height - last_seen_height); at the record's threshold (2f + 1) it stands.
+ * They must agree on ONE absence (kanban #4727): every counted attestation spans one common window of at least `abandonBlocks`.
  * The peer is gone since the threshold-th smallest last_seen among them (kanban #4609). Answers { ok, peerKey, sinceHeight, signers, id } or why not.
  */
 export function abandonmentProof(attestations, { record, peerKey, abandonBlocks, verify }) {
   if (!guardianOf(record, peerKey)) return { ok: false, why: 'that peer is not a guardian of this federation' };
-  const counted = new Map();                      // attester node key hex -> attestation
+  const valid = [];                               // every attestation that passes on its own
   const why = [];
   for (const a of attestations || []) {
     try { encodeAbsence(a); } catch (e) { why.push(e.message); continue; }
@@ -173,8 +174,21 @@ export function abandonmentProof(attestations, { record, peerKey, abandonBlocks,
     if (toHex(g.peerKey) === toHex(peerKey)) { why.push('the absent peer cannot attest its own absence'); continue; }
     if (a.height - a.lastSeenHeight < abandonBlocks) { why.push(`an attestation spans ${a.height - a.lastSeenHeight} blocks, short of abandon_blocks ${abandonBlocks}`); continue; }
     if (!verify(a.signature, absenceId(a), a.attester)) { why.push('an attestation is not signed by its attester'); continue; }
-    if (!counted.has(toHex(a.attester))) counted.set(toHex(a.attester), a);
+    valid.push(a);
   }
+  // kanban #4727: the attestations must describe ONE absence, not each its own. Two colluders kept three honest attestations of
+  // three short past outages (each spanning abandon_blocks, no two overlapping), added two of their own for a window the peer served
+  // in, and the five distinct attesters made a proof: honest seats signed a serving guardian ABANDONED and its bond was slashed.
+  // Count, for each candidate window [L, L + abandonBlocks] (L one attestation's last_seen), the distinct attesters with an
+  // attestation covering all of it, and keep the window most attesters agree on (the earliest of equals); per attester the first
+  // such attestation given. Attestations that agree on one absence (the honest case) count exactly as before.
+  let counted = new Map();                        // attester node key hex -> attestation
+  for (const L of [...new Set(valid.map((a) => a.lastSeenHeight))].sort((x, y) => x - y)) {
+    const inWindow = new Map();
+    for (const a of valid) if (a.lastSeenHeight <= L && a.height >= L + abandonBlocks && !inWindow.has(toHex(a.attester))) inWindow.set(toHex(a.attester), a);
+    if (inWindow.size > counted.size) counted = inWindow;
+  }
+  if (valid.length && counted.size < new Set(valid.map((a) => toHex(a.attester))).size) why.unshift('the attestations do not share one window of abandon_blocks: they agree on no one absence');
   const need = record.threshold;
   if (counted.size < need) return { ok: false, why: `${counted.size} guardian(s) attest the absence, the threshold is ${need}${why.length ? ` (${why[0]})` : ''}` };
   const set = [...counted.values()].sort((x, y) => (toHex(x.attester) < toHex(y.attester) ? -1 : 1));
