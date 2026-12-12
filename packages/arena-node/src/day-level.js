@@ -215,8 +215,11 @@ export class DayLevel {
     if (!s.ok) return refuse(s.why);
     if (String(cert.levelHash || '').toLowerCase() !== toHex(s.levelHash)) return refuse('that certificate names another level than the median of its readings');
     // (2) the set holds every reading this seat holds itself (a key that read twice counts for none, here as there)
-    const inSet = new Map(cert.readings.map((x) => [String(x.key).toLowerCase(), String(x.signature).toLowerCase()]));
-    for (const x of this.#counted(rh)) if (inSet.get(x.key) !== x.signature) return refuse(`that set leaves out the reading of ${x.key.slice(0, 16)} this seat holds`);
+    // kanban #4818: a reading is its key and its candles (the reading id the certificate names), not its signature - BIP-340
+    // signatures are randomised, so a seat that signed its one reading twice and posted each signature to half the committee split
+    // the honest seats by signature and voided the round. Any valid signature of the same candles is the same reading here.
+    const inSet = new Map(cert.readings.map((x) => [String(x.key).toLowerCase(), x.candles]));
+    for (const x of this.#counted(rh)) if (!sameCandles(inSet.get(x.key), x.candles)) return refuse(`that set leaves out the reading of ${x.key.slice(0, 16)} this seat holds`);
     for (const [key, list] of this.#heardOf(rh)) if (list.length > 1 && inSet.has(key)) return refuse(`${key.slice(0, 16)} read the day twice: its reading counts for none`);
     // (3) it has signed no other certificate for the round
     const id = dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds });
