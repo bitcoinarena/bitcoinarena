@@ -2007,6 +2007,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // running at once - one fetched from another seat, or a version its developer signed in the owner page (an app's new split, app-version.js)
   // `head` (kanban #4019): the automatic update's take of a family's head, which may skip versions this seat never held; an owner's update
   // by hand stays the installed version's direct child (checkUpdate)
+  // kanban #4562: the hosted game of another developer and another family holding the name a fresh package `v` (checkPackage's report) signs, or null
+  function fresherNameClash(v, game) {
+    const want = String(v.name || '').toLowerCase();
+    const mine = new Set([game, String(v.parent || ''), ...(Array.isArray(v.chain) ? v.chain : [])]);
+    for (const [id, p] of hosted) {
+      if (String(p.name || '').toLowerCase() !== want && String(p.manifest.gameName || '').toLowerCase() !== want) continue;
+      if (toHex(p.manifest.gameDevPubkey) === String(v.devKey)) continue;
+      if (mine.has(id) || chainOf(p).some((m) => mine.has(toHex(gameIdOf(m))))) continue;
+      return `the name "${String(v.name).slice(0, 40)}" is held by the hosted game ${id.slice(0, 16)} of another developer: a game keeps off another game's name`;
+    }
+    return null;
+  }
   async function adoptPackage(pkg, { game, from, replaces = null, head = false }) {
     // a package the checks cannot even read is refused, never thrown out of an autoUpdate sweep (kanban #2307, refute of #1814)
     let v;
@@ -2017,6 +2029,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const accept = replaces !== null ? (r) => { const u = updateOf(installedInfo(replaces), r); return u.ok ? null : u.why; } : null;
     try { v = verifyPackage(pkg, { verify: verifyEd25519, want: game, parentOf: hostedParent, assets: pkg && pkg.format === PACKAGE_FORMAT_V2 ? 'all' : 'listed', hosting: true, accept }); } catch (e) { v = { ok: false, why: `that package does not read: ${e.message}` }; }
     if (!v.ok) { console.log(`[plugins] refused ${game.slice(0, 16)} from ${from}: ${v.why}`); return { ...v, status: 422 }; }
+    // A FRESH GAME KEEPS OFF ANOTHER GAME'S NAME (kanban #4562, audit wf20 c0-game-faucet-1; the #3306 rule for a fresh take): a market another
+    // seat published under a hosted game's name ('btc-updown') was taken by takeMarkets on its own and merged, by name, into that game's season
+    // (GET /season?game=<name>: the faucet's 'played' list, the board, badges). A package not replacing one is refused when a hosted game of
+    // another developer holds its name (case-insensitively, as seasonQuery reads it) and the two chains share no version (a handover family)
+    const clash = replaces === null ? fresherNameClash(v, game) : null;
+    if (clash) { console.log(`[plugins] refused ${game.slice(0, 16)} from ${from}: ${clash}`); return { ...v, ok: false, status: 422, checked: true, why: clash }; }
     // A MARKET FROM THE OWNER'S FORM (kanban #920): this seat's own check of its code and hosts, whoever handed it over, and at most MARKETS_PER_DEV from one developer
     const market = await marketRefused(decodeManifest(fromHex(String(pkg.manifest))));
     if (market) { console.log(`[plugins] refused market ${game.slice(0, 16)} from ${from}: ${market}`); return { ok: false, status: 422, why: market }; }
