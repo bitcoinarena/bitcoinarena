@@ -3083,7 +3083,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const goHosted = (url, hoster, h) => { if (window.ARENA_FRAME) window.ARENA_FRAME.openRound(hoster, h); else location.assign(url); };
       window.ARENA_HANDOFF = async (o) => {
         const t0 = Date.now();
-        const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: o.committee, dayEntryId: o.dayEntryHex || null });
+        // A HOSTER AT THE ADDRESS ITS KEY WAS VERIFIED AT (kanban #4708, live on seat 6's /site/ 2026-12-12 10:2xZ: "no node of this round's committee
+        // proves its key at an address of its own" - the census names the seats by tailnet paths, never a host of their own): a committee member
+        // the login page verified at a public https address (the handed-over arena.nodes.testnet) is asked there; its proofs are still asked there
+        const verifiedAddr = new Map();
+        try { for (const k of ['arena.nodes.testnet', 'arena.nodes.lobby']) for (const x of JSON.parse(store().getItem(k) || '[]')) if (x && typeof x === 'object' && /^[0-9a-f]{64}$/i.test(String(x.node || '')) && /^https:\/\/[^/]+\/?$/.test(String(x.endpoint || '')) && !verifiedAddr.has(String(x.node).toLowerCase())) verifiedAddr.set(String(x.node).toLowerCase(), String(x.endpoint).replace(/\/+$/, '')); } catch (e) { /* none kept */ }
+        const committeeAt = (o.committee || []).map((c) => { const at = c && verifiedAddr.get(String(c.node || '').toLowerCase()); return at ? { ...c, endpoint: at } : c; });
+        const hosters = C.handoffHosters({ roundId: o.roundIdHex, committee: committeeAt, dayEntryId: o.dayEntryHex || null });
         card(o.moved ? 'Your game node did not answer' : 'Finding the game node for your round', ['Asking the round\'s game nodes one by one, in the order the draw gave them …'], [], roundCrumbs(o.moved ? 'moved' : 'find'));
         // THE PROBES (kanban #3979, §25B.5): per rank /identity bound to its host and a signed /hosting/ready for this round under the drawn key, for
         // a client of the manifest, each within 2 s - late, unsigned, another client or another key and the next rank is asked

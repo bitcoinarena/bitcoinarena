@@ -89,3 +89,15 @@ test('#4708 the app on /site/ takes the routes the login page handed over', () =
   assert.match(INDEX, /JSON\.parse\(window\.localStorage\.getItem\('arena\.routes\.alt'\) \|\| 'null'\)/);
   assert.match(VP, /const handover = \{ alt, list: c\.listText/);
 });
+
+// kanban #4708 (live on seat 6's /site/ 2026-12-12 10:2xZ): the hosted join found "no node of this round's committee proves its key at an
+// address of its own" - the census names the seats only by tailnet paths. A member the login page verified at a public address is asked there.
+test('#4708 the hosters are asked at the public address their key was verified at', () => {
+  const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+  const at = INDEX.indexOf('const verifiedAddr = new Map();');
+  const code = INDEX.slice(at, INDEX.indexOf('const hosters = ', at));
+  const kept = { 'arena.nodes.testnet': JSON.stringify([{ node: 'AA'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { node: 'bb'.repeat(32), endpoint: 'https://evil.example/path' }]) };
+  const o = { committee: [{ node: 'aa'.repeat(32), endpoint: 'wss://beelink.tail.ts.net/guardian-6' }, { node: 'bb'.repeat(32), endpoint: 'wss://beelink.tail.ts.net/guardian-2' }, { node: 'cc'.repeat(32), endpoint: 'https://x.example' }] };
+  const got = vm.runInNewContext(`(() => { ${code} return committeeAt; })()`, { o, Map, JSON, String, store: () => ({ getItem: (k) => kept[k] ?? null }) });
+  assert.equal(JSON.stringify(got.map((c) => c.endpoint)), JSON.stringify(['https://seat6.testnet.example.org', 'wss://beelink.tail.ts.net/guardian-2', 'https://x.example']));
+});
