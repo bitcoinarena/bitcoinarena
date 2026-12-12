@@ -222,9 +222,8 @@ test('#4532 testnet: a census of 2 operators creates 2 of 2 only when the page a
   const net = network(4, { operators: ['ours', 'ours', 'ours', 'other'] });
   await assert.rejects(W.createPortableWallet({ name: 'tina', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng }), /2 sync servers of different operators and hosts .* 3 are needed/);
   const c = await W.createPortableWallet({ name: 'tina', pin: 'abcdef', seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, fewOk: true });
-  assert.equal(c.threshold, 2); assert.equal(c.count, 2); assert.equal(c.set.length, 2);
-  const ops = new Set(net.servers.filter((s) => c.set.includes(s.node)).map((s) => s.operatorId));
-  assert.equal(ops.size, 2, 'still two different operators');
+  // (#4531: 2 of 3 over three hosts now comes first, one operator allowed on testnet)
+  assert.equal(c.threshold, 2); assert.equal(c.count, 3); assert.equal(c.set.length, 3);
   const got = await W.signInPortableWallet({ name: 'tina', pin: 'abcdef', servers: net.servers, fetcher: net.fetcher });
   assert.deepEqual(got.seed, SEED); assert.equal(got.needsReshare, false);
   // a census with enough operators still gets the default, fewOk or not
@@ -247,8 +246,17 @@ test('#4532 testnet: one operator on many hosts still makes 2 of 2 on two hosts 
   const net = network(3, { operators: ['ours', 'ours', 'ours'] });
   await assert.rejects(W.createPortableWallet({ name: 'uma', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng }), /3 are needed/);
   const c = await W.createPortableWallet({ name: 'uma', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, fewOk: true });
-  assert.equal(c.count, 2); assert.equal(c.sameOperator, true);
-  assert.equal(new Set(net.servers.filter((s) => c.set.includes(s.node)).map((s) => s.host)).size, 2, 'two hosts');
+  assert.equal(c.count, 3); assert.equal(c.sameOperator, true);   // #4531: 2 of 3 when three hosts are there
+  assert.equal(new Set(net.servers.filter((s) => c.set.includes(s.node)).map((s) => s.host)).size, 3, 'three hosts');
   const got = await W.signInPortableWallet({ name: 'uma', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  assert.deepEqual(got.seed, SEED);
+});
+
+test('#4531 testnet: one operator on three hosts makes 2 of 3 (one seat may be down), and the wallet opens with one of the three down', async () => {
+  const net = network(3, { operators: ['ours', 'ours', 'ours'] });
+  const c = await W.createPortableWallet({ name: 'vera', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng, fewOk: true });
+  assert.equal(c.count, 3); assert.equal(c.threshold, 2); assert.equal(c.sameOperator, true);
+  net.down.add(net.nodes[0].host);
+  const got = await W.signInPortableWallet({ name: 'vera', pin: PIN, servers: net.servers, fetcher: net.fetcher });
   assert.deepEqual(got.seed, SEED);
 });

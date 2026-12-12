@@ -274,14 +274,17 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
   // when the census has too few distinct operators and hosts for the default; a census that has them still gets the default
   // and when even two operators are not there (our testnet: 13 of 14 seats name one operator id), two servers on two hosts regardless of
   // operator - "3 fuer testnet erstmal ignorieren" (owner 2026-12-10)
+  // kanban #4531 (playtest 2026-12-12 07:56 local: an account made 2 of 2 could not be opened while one of its two seats restarted): on testnet,
+  // with too few operators, 2 of 3 over three hosts first - one seat may be down at sign-in - and 2 of 2 only when three are not there
   let drawn, sameOperator = false;
-  try { drawn = drawSyncServers(free, { count, random }); }
-  catch (e) {
-    if (!fewOk) throw e;
-    count = 2; threshold = 2;
-    try { drawn = drawSyncServers(free, { count, random }); }
-    catch { drawn = drawSyncServers(free, { count, random, anyOperator: true }); sameOperator = true; }
+  const tries = [{ count, threshold }, { count: 3, threshold: 2, anyOperator: true }, { count: 2, threshold: 2 }, { count: 2, threshold: 2, anyOperator: true }];
+  let last = null;
+  for (const [k, t] of tries.entries()) {
+    if (k > 0 && !fewOk) break;
+    try { drawn = drawSyncServers(free, { count: t.count, random, ...(t.anyOperator ? { anyOperator: true } : {}) }); count = t.count; threshold = t.threshold; sameOperator = !!t.anyOperator; break; }
+    catch (e) { last = last || e; }
   }
+  if (!drawn) throw last;
   const targets = drawn.map((s) => ({ server: s, id: probes.find((p) => p.server === s).id, held: false, fresh: true }));
   const w = await writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev: 2n, nowMs, random, draw, onStep });
   if (w.failed) throw new Error(`the share at ${w.failed.server.slice(0, 16)} was not written (${w.failed.why}) - create the wallet again`);

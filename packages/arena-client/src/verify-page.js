@@ -641,6 +641,12 @@ function startLogin() {
       }
       return false;
     }
+    // ON THE TESTNET PAGE a node must also run THIS page's release before its sign-in (kanban #4531: a node marked "runs another release"
+    // was still clickable, signed in, and failed only at the lobby)
+    if (auto) {
+      const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+      if (!own.ok) { show('app-step'); launchError(n, own); return false; }
+    }
     return applyPick(n, c, { holdForm });
   };
   const applyPick = (n, c, { holdForm = false } = {}) => {
@@ -843,6 +849,15 @@ function startLogin() {
 
   // 5. name + PIN, or the 24 words
   const servers = async () => {
+    // (kanban #4531, playtest 07:56 local: "fewer sync servers than the threshold opened a share" - the account's two seats answered, but one
+    // had not answered the node list within its 2 s, so its key was never verified and its sync server left out) the seats this page was
+    // pointed at and kept are asked again, with time, before the sync servers are read
+    if (onTestnet()) {
+      const known = new Set(verifiedAt.values());
+      const ask = [...new Set([...new URLSearchParams(location.search).getAll('node'), ...((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))])]
+        .filter((e) => e && !known.has(e) && !unusableHere(e, { localOk, skipQuick: true })).slice(0, 16);
+      await Promise.all(ask.map(async (e) => { const f = await nodeFacts({ endpoint: e }, { localOk, ms: 8000 }); if (f && !verifiedAt.has(f.node)) verifiedAt.set(f.node, f.endpoint); }));
+    }
     const others = [picked.endpoint, ...new Set((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))].slice(0, 5);
     const all = W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk }), verifiedAt, { localOk });
     // kanban #4532: on testnet only the servers at an address this page verified - the others announce an address a public page cannot
@@ -901,8 +916,19 @@ function startLogin() {
     if (refusal) return;
     say('signin-state', 'Signing in…');
     try {
-      const name = $('name').value.trim().toLowerCase(), pin = $('pin').value, set = await servers();
-      const r = await W.signInPortableWallet({ name, pin, servers: set, onStep: (s) => say('signin-state', s) });
+      const name = $('name').value.trim().toLowerCase(), pin = $('pin').value;
+      // A SEAT THAT IS RESTARTING (kanban #4531): when too few of the account's servers answered, asked again for up to 60 s, said as such
+      let r = null;
+      for (const t0 = Date.now(); ;) {
+        const set = await servers();
+        try { r = await W.signInPortableWallet({ name, pin, servers: set, onStep: (s) => say('signin-state', s) }); break; }
+        catch (e) {
+          const m = String((e && e.message) || e);
+          if (!/fewer sync servers than the threshold|did not answer|try again later/.test(m) || Date.now() - t0 > 60000) throw e;
+          say('signin-state', `Waiting for the sync servers of this account (one may be restarting) - asked again in 5 s (${Math.round((Date.now() - t0) / 1000)} s)…`);
+          await new Promise((res) => setTimeout(res, 5000));
+        }
+      }
       // A SET FOUND SHORT IS RE-SHARED NOW (kanban #4465, spec §24C.1: "a wallet that finds fewer than all its servers re-shares with a new key
       // to a full set at the next sign-in"): before, the page ran the app and never re-shared, so a second server leaving made name + PIN open
       // nothing. A re-share that fails is said and tried again at the next sign-in; the app runs either way.
@@ -967,6 +993,19 @@ function startLogin() {
     signed(r.seed, 'Opened with your 24 words.');
   };
   // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses
+  // A LOBBY THAT CANNOT START HERE (kanban #4531, owner 2026-12-12 07:53 local on seat2: "Not started: this page's own directory holds another
+  // file than the release the node runs - arena-client.js: expected dfe4031e…, got 3ce2319a…"): its own card - which node, which file, what
+  // was expected and found - and one way on; the node is not kept as the player's choice
+  const launchError = (n, own) => {
+    if (n) { try { const c = JSON.parse(store.get(CHOSEN_KEY) || 'null'); if (c && c.node === n.node) store.del(CHOSEN_KEY); } catch { /* none kept */ } }
+    say('launch-error-title', `Could not launch Lobby on ${n ? hostName(n.endpoint) : 'this node'}`);
+    say('launch-error-why', 'This node runs another release than this page, so the lobby is not started here.');
+    const row = el('tr', {}, el('td', { text: String(own.path || '?') }), el('td', { text: String(own.expected || '?').slice(0, 16) + '…' }), el('td', { text: String(own.got || 'nothing').slice(0, 16) + '…' }));
+    $('launch-error-files').querySelector('tbody').replaceChildren(row);
+    $('launch-error').className = '';
+    $('launch-error-try').onclick = changeNode;
+    $('notice').className = 'hidden';
+  };
   const runApp = async () => {
     show('app-step');
     crumb('lobby'); $('create-steps').className = 'hidden';
@@ -977,7 +1016,7 @@ function startLogin() {
     if (fullCheck) fullCheck.then((f) => { if (!f.ok) { say('notice', `This node serves a file that is not in its signed release (${f.path || f.why}). Change node.`); $('notice').className = 'notice bad'; } });
     // the app's files, from this page's own directory, each held to the picked release's list before the frame gets its URL (ruling 12713 Q1)
     const own = await checkOwnDirectory(checked.files, location.href);
-    if (!own.ok) { say('notice', `Not started: ${own.why} - ${own.path}: expected ${String(own.expected).slice(0, 16)}…, got ${String(own.got || 'nothing').slice(0, 16)}…`); $('notice').className = 'notice bad'; return; }
+    if (!own.ok) { launchError(picked, own); return; }
     say('bar-files', `${checked.verified} files verified at the node, ${own.checked} here`);
     // one wallet, one framed app (kanban #4415): this tab holds the wallet before the app gets its keys
     if (waiting) waiting.abort();

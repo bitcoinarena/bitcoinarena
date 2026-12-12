@@ -97,6 +97,10 @@ li.node.suggested{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 #choose-create span{color:var(--accent)}
 button.link{background:none;border:0;padding:4px 0;color:var(--accent);font-weight:500;text-decoration:underline;font-size:13px}
 .hint{margin:4px 0 0}
+#launch-error{background:var(--card);border:2px solid var(--bad);border-radius:16px;padding:18px;margin:14px 0}
+#launch-error h2{color:var(--bad);font-size:18px}
+#launch-error table{font:12px ui-monospace,SFMono-Regular,Menlo,monospace}
+button.big{font-size:17px;padding:14px 22px;width:100%}
 .steps{display:flex;gap:6px;font-size:12px;color:var(--mute);margin:6px 0 2px;flex-wrap:wrap}
 .steps span{border:1px solid var(--line);border-radius:999px;padding:2px 10px}
 .steps span.on{border-color:var(--accent);color:var(--accent)}
@@ -200,6 +204,12 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
     <p><button id="back-to-list" type="button">Change node</button></p>
   </section>
   <section id="app-step" class="hidden">
+    <div id="launch-error" class="hidden">
+      <h2 id="launch-error-title"></h2>
+      <p class="mute small" id="launch-error-why"></p>
+      <table id="launch-error-files"><thead><tr><th>file</th><th>expected</th><th>got</th></tr></thead><tbody></tbody></table>
+      <p><button id="launch-error-try" type="button" class="primary big">Try another node</button></p>
+    </div>
     <div id="notice" class="hidden"></div>
     <div id="app"></div>
   </section>
