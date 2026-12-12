@@ -871,8 +871,9 @@ export class Round {
     { const day = this.dayOf(asks);
       if (day && !this.db.prepare('SELECT 1 FROM entries WHERE entry_id = ?').get(Buffer.from(entryId(contract)))) {
         if (contract.stakeMsat !== 0n) throw new Error('a day round is free: its entries stake nothing');
-        const player = Buffer.from(contract.playerPubkey).toString('hex');
-        const held = this.entriesOf(contract.roundId).filter((r) => Buffer.from(r.entry.playerPubkey).toString('hex') === player)
+        // kanban #4584: the player's own entries only (entriesOfKey, #4310), not every entry of the round decoded and filtered - a stranger's
+        // free day-round entries (fresh keys all day) made each later door call, relayed copies included, grow with the day's entries.
+        const held = this.entriesOfKey(contract.roundId, contract.playerPubkey)
           .map((r) => ({ attempt: r.entry.attempt, joinTick: r.entry.joinTick }));
         const fits = dayEntryFits({ day, entry: contract, held, nowMs: accepted ? day.entryOpenMs : now, slackMs: LATE_ENTRY_TICK_SLACK_MS });
         if (!fits.ok && !(accepted && /takes entries from|last entry was before|the round's clock is at/.test(fits.why))) throw new Error(fits.why);
