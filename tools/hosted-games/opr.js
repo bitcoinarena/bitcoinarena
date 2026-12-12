@@ -25,7 +25,7 @@
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
 //   76d888d28effc567 packages/arena-protocol/src/constants.js
 //   8f3b7f294b4ad509 packages/arena-protocol/src/receipt.js
-//   64fc558694cbae0e packages/arena-protocol/src/lock-expiry.js
+//   dc157311240c5908 packages/arena-protocol/src/lock-expiry.js
 //   e04022a6149a7989 packages/arena-protocol/src/point.js
 //   2676296dd49c5c8d packages/arena-protocol/src/contracts.js
 //   97b414948db141ca packages/arena-protocol/src/payout.js
@@ -34,7 +34,7 @@
 //   246f70f04cc61368 packages/arena-protocol/src/batch.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   236255bfb38c1de3 packages/orange-pill-run/client/src/hosted-plan.js
-//   7221e4e5a7fc6895 packages/orange-pill-run/client/src/hosted-run.js
+//   6a794636341c4547 packages/orange-pill-run/client/src/hosted-run.js
 (() => {
 "use strict";
 const __m = Object.create(null);
@@ -3946,7 +3946,7 @@ function marketExpiryBlocks(contract, terms) {
 
 /**
  * DOES THE ROUND NAME THE RIGHT LOCK SPAN? A market with terms (an attested manifest naming `marketTerms`): at least
- * `marketExpiryBlocks`; any other round: the ruled 144. `manifest` is the round's game's, as the seat hosts it or the page
+ * `marketExpiryBlocks` and at most twice that or 144 past it (kanban #4668); any other round: the ruled 144. `manifest` is the round's game's, as the seat hosts it or the page
  * pinned it; none - the ruled 144.
  */
 function stakeExpiryFits(contract, { manifest = null } = {}) {
@@ -3961,6 +3961,14 @@ function stakeExpiryFits(contract, { manifest = null } = {}) {
   if (!Number.isInteger(contract.stakeExpiryBlocks) || contract.stakeExpiryBlocks < need.blocks)
     return { ok: false, why: `that market round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks must last ${need.blocks} blocks `
       + `(committee time to window end + void deadline + objection window + 30 min, at ${need.blockMs} ms a block)` };
+  // ...AND AT MOST TWICE THAT, OR 144 PAST IT (kanban #4668): the page locks for exactly the round's number and every lock
+  // no seat settles or forfeits comes back only at expiry, so a round naming 0xffffffff blocks froze its players' sats for
+  // good. Creators name exactly `marketExpiryBlocks` (duty-day.js); the slack only absorbs a differing objection-window or
+  // clock reading. Page and seats both refuse more, before any lock.
+  const most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
+  if (contract.stakeExpiryBlocks > most)
+    return { ok: false, why: `that market round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks need only ${need.blocks} blocks `
+      + `(at most ${most} are taken: a longer lock freezes a player's stake past the round's whole life)` };
   return { ok: true, blocks: contract.stakeExpiryBlocks, need: need.blocks };
 }
 
@@ -6789,10 +6797,14 @@ function sayAt(seat, bytes) {
 }
 const getJson = (u, ms = 6000) => fetch(u, { signal: AbortSignal.timeout(ms), cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 const boards = (seats, rid) => Promise.all(seats.map((s) => getJson(s + "/day-board?round=" + rid)));
+// ONLY THE HANDED-OVER ENTRY COUNTS AS AN ANSWER (kanban #4670): any decodable body was taken, so one seat of rank 0 answering GET /entry
+// with another entry of the round (another player's, or one of its own making) stopped every player's run at entryRefusal - though the other
+// seats held the right one. An entry whose id is not the asked one is no answer: the next seat is asked.
 function entryAt(seats, eid, i = 0) {
   if (i >= seats.length) return Promise.resolve(null);
   return fetch(seats[i] + "/entry?id=" + eid, { signal: AbortSignal.timeout(6000) })
-    .then((r) => (r.ok ? r.arrayBuffer().then((b) => decodeEntryContract(new Uint8Array(b))) : null)).catch(() => null)
+    .then((r) => (r.ok ? r.arrayBuffer().then((b) => decodeEntryContract(new Uint8Array(b))) : null))
+    .then((e) => (e && C.toHex(entryId(e)) === String(eid).toLowerCase() ? e : null)).catch(() => null)
     .then((e) => e || entryAt(seats, eid, i + 1));
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

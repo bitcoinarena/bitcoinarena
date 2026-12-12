@@ -81,10 +81,14 @@ function sayAt(seat, bytes) {
 }
 const getJson = (u, ms = 6000) => fetch(u, { signal: AbortSignal.timeout(ms), cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 const boards = (seats, rid) => Promise.all(seats.map((s) => getJson(s + "/day-board?round=" + rid)));
+// ONLY THE HANDED-OVER ENTRY COUNTS AS AN ANSWER (kanban #4670): any decodable body was taken, so one seat of rank 0 answering GET /entry
+// with another entry of the round (another player's, or one of its own making) stopped every player's run at entryRefusal - though the other
+// seats held the right one. An entry whose id is not the asked one is no answer: the next seat is asked.
 function entryAt(seats, eid, i = 0) {
   if (i >= seats.length) return Promise.resolve(null);
   return fetch(seats[i] + "/entry?id=" + eid, { signal: AbortSignal.timeout(6000) })
-    .then((r) => (r.ok ? r.arrayBuffer().then((b) => decodeEntryContract(new Uint8Array(b))) : null)).catch(() => null)
+    .then((r) => (r.ok ? r.arrayBuffer().then((b) => decodeEntryContract(new Uint8Array(b))) : null))
+    .then((e) => (e && C.toHex(entryId(e)) === String(eid).toLowerCase() ? e : null)).catch(() => null)
     .then((e) => e || entryAt(seats, eid, i + 1));
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
