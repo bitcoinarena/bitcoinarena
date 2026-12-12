@@ -46,6 +46,28 @@
     if (u.protocol === 'http:' || u.protocol === 'https:') return u.protocol + '//' + u.host;
     return null;
   }
+  /**
+   * THE CENSUS ENTRIES MADE BOND PROVIDERS (kanban #4708, live 2026-12-12: "bond providers 1 and 2 are the same source, https://seat7.../bond" -
+   * the round's census held 2-4 bonds per seat, and every entry was a provider): in the committee's rank order, one per seat (its first bond in
+   * the census) and one per address (two seats behind one host are one source), three at most. `keyOf(entry)` the node key its advert names.
+   * -> [{ rank, at (the member's http(s) origin), entry }]
+   */
+  function bondEntriesOf(entries, committee, keyOf, most) {
+    var keys = (committee || []).map(function (c) { return String(c && c.node || '').toLowerCase(); });
+    var first = {};
+    (entries || []).forEach(function (e) {
+      var k = null; try { k = keyOf(e); } catch (x) { k = null; }
+      k = k ? String(k).toLowerCase() : null;
+      if (k && keys.indexOf(k) >= 0 && e && Array.isArray(e.branch) && !Object.prototype.hasOwnProperty.call(first, k)) first[k] = e;
+    });
+    var out = [], used = [];
+    for (var r = 0; r < keys.length && out.length < (most || 3); r++) {
+      var e = first[keys[r]]; if (!e) continue;
+      var at = httpOf(committee[r].endpoint); if (!at || used.indexOf(at) >= 0) continue;
+      used.push(at); out.push({ rank: r, at: at, entry: e });
+    }
+    return out;
+  }
   /** The seats of a handoff, rank order, as http(s) origins (each once). */
   function seatsOf(h) {
     var out = [];
@@ -161,7 +183,7 @@
     return null;
   }
 
-  W.NB_HOSTED = { httpOf: httpOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
+  W.NB_HOSTED = { httpOf: httpOf, bondEntriesOf: bondEntriesOf, seatsOf: seatsOf, joinSearchOf: joinSearchOf, routeOf: routeOf, integrityOf: integrityOf, entryRefusal: entryRefusal,
     joinAt: joinAt, lobbyOf: lobbyOf, outsideOf: outsideOf, klinesOf: klinesOf, tickerOf: tickerOf, headerOf: headerOf, heightsOf: heightsOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT) return;   // a test's sandbox: the pure parts only
 
@@ -359,7 +381,6 @@
   // discovery proves into the agreed chain - the handoff's committee in rank order, three at most. A seat's own /bond is only its own bond
   // and some seats serve none; the census holds every member's. Nothing is taken on a seat's word: the proof is checked against the chain.
   var bondsOfCommittee = function () {
-    var keys = h.committee.map(function (c) { return c.node; });
     var ask = function (i) {
       if (i >= seats.length) return Promise.resolve(null);
       return realFetch(seats[i] + '/census?round=' + h.round, { signal: AbortSignal.timeout(8000) })
@@ -367,15 +388,11 @@
         .then(function (j) { return j && Array.isArray(j.entries) ? j : ask(i + 1); });
     };
     return ask(0).then(function (j) {
-      var out = [];
-      ((j && j.entries) || []).forEach(function (e) {
-        var a = null; try { a = C.advertInTransaction(C.fromHex(String(e.transaction))); } catch (x) { a = null; }
-        var k = a && a.nodePubkey ? C.toHex(a.nodePubkey) : null;
-        if (k && keys.indexOf(k) >= 0 && Array.isArray(e.branch))
-          // each named by its member's own address: the bridge counts one provider per source (its own seat's bond, as /bond would hand it)
-          out.push({ rank: keys.indexOf(k), p: C.bondProvider((httpOf(h.committee[keys.indexOf(k)].endpoint) || seats[0]) + '/bond', { body: { hex: String(e.transaction), merkle: e.branch, pos: Number(e.position) | 0 } }) });
+      // each named by its member's own address: the bridge counts one provider per source - one per seat and per address (kanban #4708)
+      var keyOf = function (e) { var a = C.advertInTransaction(C.fromHex(String(e.transaction))); return a && a.nodePubkey ? C.toHex(a.nodePubkey) : null; };
+      return bondEntriesOf((j && j.entries) || [], h.committee, keyOf, 3).map(function (x) {
+        return C.bondProvider(x.at + '/bond', { body: { hex: String(x.entry.transaction), merkle: x.entry.branch, pos: Number(x.entry.position) | 0 } });
       });
-      return out.sort(function (x, y) { return x.rank - y.rank; }).slice(0, 3).map(function (x) { return x.p; });
     });
   };
   step('reading');
