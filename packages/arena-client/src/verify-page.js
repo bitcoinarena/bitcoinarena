@@ -854,19 +854,23 @@ function startLogin() {
   // "New here? Create your new wallet" or "Existing users: Sign in" - then only that form; the last choice is kept, so a returning player
   // lands on Sign in
   const MODE_KEY = 'arena.verify.mode';
+  // (kanban #4531, owner 2026-12-12: "Existing users - direkt darunter das Login-Feld und kein Link"): the create card on top, the sign-in form
+  // right below it with nothing to click first; "Create your new wallet" turns the form into the create form, "Back" returns
   const setMode = (m) => {
-    $('signin-choice').className = m === 'choice' ? '' : 'hidden';
-    $('signin-main').className = m === 'choice' ? 'hidden' : '';
-    $('signin').className = m === 'signin' ? '' : 'hidden';
+    if (m === 'choice') m = 'signin';
+    $('signin-choice').className = m === 'signin' ? '' : 'hidden';
+    $('signin-main').className = '';
+    $('signin').className = m === 'signin' ? 'primary' : 'hidden';
     $('create').className = m === 'create' ? 'primary' : 'hidden';
     $('restore').className = m === 'signin' ? '' : 'hidden';
-    say('signin-title', m === 'create' ? 'Create your new wallet' : 'Sign in');
+    $('signin-back').className = m === 'create' ? 'link' : 'hidden';
+    say('signin-title', m === 'create' ? 'Create your new wallet' : 'Existing users');
     $('pin').setAttribute('autocomplete', m === 'create' ? 'new-password' : 'current-password');
-    if (m !== 'choice') store.set(MODE_KEY, m);
+    store.set(MODE_KEY, m);
   };
   $('choose-create').onclick = () => setMode('create');
   $('choose-signin').onclick = () => setMode('signin');
-  $('signin-back').onclick = () => { say('signin-state', ''); setMode('choice'); };
+  $('signin-back').onclick = () => { say('signin-state', ''); setMode('signin'); };
   setMode(store.get(MODE_KEY) === 'signin' ? 'signin' : 'choice');
   // NO FRAME (kanban #4531, preview only: ?redirect=1 on a testnet host): the node's own page at https://<node>/site/, behind the guard
   const redirectMode = auto && new URLSearchParams(location.search).get('redirect') === '1';
