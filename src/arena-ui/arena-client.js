@@ -17581,7 +17581,11 @@ function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random } 
   for (const u of urls || []) { const k = headerSourceKey(u); if (k && !bySource.has(k)) bySource.set(k, u); }
   const all = [...bySource.values()];
   for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
-  return all.slice(0, Math.max(2, n));
+  // A NODE AT A STABLE ADDRESS FIRST (kanban #4708, live 2026-12-12: the four drawn from 59 were all quick tunnels that no longer resolve -
+  // "only 0 of 4 providers gave a chain"): a quick tunnel (*.trycloudflare.com, a new name at every restart) is drawn only to make up the count
+  const quick = (u) => { try { return /(^|\.)trycloudflare\.com$/i.test(new URL(String(u).replace(/^wss?:/i, 'https:')).hostname); } catch { return false; } };
+  const ordered = [...all.filter((u) => !quick(u)), ...all.filter(quick)];
+  return ordered.slice(0, Math.max(2, n));
 }
 
 // ---- arena-protocol/src/ancestor-endpoint.js
