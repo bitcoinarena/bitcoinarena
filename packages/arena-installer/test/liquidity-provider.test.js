@@ -21,7 +21,8 @@ test('two providers coordinate through their claims: the new node gets two chann
   const make = (n, free) => {
     const k = key(n); const pending = []; const calls = [];
     const p = createLiquidityProvider({ node: k.hex, sign: (h) => schnorr.sign(h, k.secret), verify, fetcher,
-      endpoints: async () => [...served.keys()],
+      // seat-g is a census node: its endpoint comes with its node key (kanban #4615)
+      endpoints: async () => [...served.keys()].map((u) => (u === 'https://seat-g' ? { endpoint: u, node: g.hex } : u)),
       writeClaim: async (c) => { served.set(`https://seat-${n}`, { '/liquidity-claim': c }); },
       lnd: { channels: async () => ({ ok: true, open: [], pending: pending.map((x) => ({ ...x, initiator: true })) }), funds: async () => ({ ok: true, onchainSats: free }),
         info: async () => ({ ok: true, pubkey: `02${String(n).repeat(64)}`.slice(0, 66), uris: [`02x@p${n}.onion:9735`] }),
