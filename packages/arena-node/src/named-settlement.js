@@ -10,6 +10,7 @@
 // valid signed commit; nothing is submitted until every signature of the batch exists, and every seat keeps the auths and the refunds.
 //
 // Here: which messages a body signs (`namedSlots`), one seat's nonces for one session (`NamedNonces`), and the bytes the doors carry.
+import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { nonceGen, nonceAgg, sign } from './musig2.js';
 import { evenYKey, signingSecret, namedContext, namedKey, aggregateNamed } from './named-claim.js';
 import { SIGNED_SETTLEMENT_COMMIT_BYTES } from '../../arena-protocol/src/settlement-ack.js';
@@ -84,11 +85,24 @@ function reader(bytes) {
   return { take, u8: () => take(1)[0], u16: () => { const b = take(2); return (b[0] << 8) | b[1]; }, end: () => { if (at !== bytes.length) throw new Error('the named settlement bytes run on'); } };
 }
 
+// A PUBLIC NONCE IS TWO POINTS (kanban #4779, the named path's #2331/#2345): one seat's signed commit over 66 junk bytes per nonce landed in S, and
+// every honest member's share then spent its secret nonce and threw 'invalid pubnonce' in nonceAgg - nobody was dropped, the round never settled.
+// Every decoder below refuses a nonce whose halves are not secp256k1 points (or are the identity), so the asker counts that seat as refused and a
+// share door refuses the list before a secret nonce is touched.
+function pubnonceOf(b, i) {
+  for (const half of [b.subarray(0, 33), b.subarray(33, PUBNONCE)]) {
+    let P;
+    try { P = secp256k1.Point.fromBytes(half); } catch { throw new Error(`public nonce ${i} is not two points of secp256k1`); }
+    if (P.equals(secp256k1.Point.ZERO)) throw new Error(`public nonce ${i} holds the identity`);
+  }
+  return b;
+}
+
 /** A seat's commitment at the commit door: u16 k, then k public nonces. */
 export const encodeNamedCommitment = (pubnonces) => cat(u16(pubnonces.length), ...pubnonces);
 export function decodeNamedCommitment(bytes) {
   const r = reader(bytes); const k = r.u16(); const out = [];
-  for (let i = 0; i < k; i++) out.push(r.take(PUBNONCE));
+  for (let i = 0; i < k; i++) out.push(pubnonceOf(r.take(PUBNONCE), i));
   r.end(); return out;
 }
 
@@ -99,7 +113,7 @@ export function decodeNamedList(bytes) {
   const r = reader(bytes); const n = r.u8(); const out = [];
   for (let i = 0; i < n; i++) {
     const seat = r.u8(); const word = r.take(SIGNED_SETTLEMENT_COMMIT_BYTES); const k = r.u16(); const pubnonces = [];
-    for (let j = 0; j < k; j++) pubnonces.push(r.take(PUBNONCE));
+    for (let j = 0; j < k; j++) pubnonces.push(pubnonceOf(r.take(PUBNONCE), j));
     out.push({ seat, word, pubnonces });
   }
   r.end(); return out;
