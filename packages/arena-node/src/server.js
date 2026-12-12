@@ -13885,7 +13885,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             const back = await holdWatch.returnTo(found.bond, script, BigInt(160 * Math.max(1, Math.ceil(Number((body.args || {}).feeRate) || 2)) + 10));
             if (!back.ok) return answer(409, back);
             keepOwnerSign({ kind: 'return', prepared: back.prepared, address: (body.args || {}).address });
-            return answer(200, { ok: true, sign: { digest: back.prepared.digest, ownerKey: found.bond.ownerKey || null, fee: back.prepared.feeSats, what: 'the return of the hold output' } });
+            // kanban #4788: the unsigned return goes with its digest - the owner page signs only what it rebuilt from it (owner-spend.js)
+            return answer(200, { ok: true, sign: { digest: back.prepared.digest, ownerKey: found.bond.ownerKey || null, fee: back.prepared.feeSats, what: 'the return of the hold output', spend: back.prepared.spend } });
           }
           const lock = lockAt(found.bond, tip);
           if (!lock || !lock.withdrawable) return answer(409, { ok: false, why: `the bond is locked until block ${found.bond.maturity}: ${lock ? lock.blocksLeft : '?'} blocks from now, about ${lock ? new Date(lock.estimatedMs).toISOString() : '?'}`, lock });
@@ -13905,7 +13906,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             let prepared; try { prepared = withdrawToSign({ bond: found.bond, nodeKey: round.pubkey, network: found.network, script, feeRate: Number((body.args || {}).feeRate) || 2 }); }
             catch (e) { return answer(400, { ok: false, why: e.message }); }
             keepOwnerSign({ kind: 'withdraw', prepared, address: (body.args || {}).address });
-            return answer(200, { ok: true, sign: { digest: prepared.digest, ownerKey: prepared.ownerKey, fee: prepared.fee, value: prepared.value, what: 'the bond, to your address' } });
+            // kanban #4788: the unsigned spend goes with its digest - the owner page signs only what it rebuilt from it (owner-spend.js)
+            return answer(200, { ok: true, sign: { digest: prepared.digest, ownerKey: prepared.ownerKey, fee: prepared.fee, value: prepared.value, what: 'the bond, to your address', spend: prepared.spend } });
           }
           let spend;
           try { spend = withdrawSpend({ bond: found.bond, nodeSecret: round.identity.secret, network: found.network, script, feeRate: Number((body.args || {}).feeRate) || 2 }); }

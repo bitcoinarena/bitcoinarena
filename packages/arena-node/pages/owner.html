@@ -928,7 +928,26 @@ function setupPanel() {
 // THE FIRST BOND SET UP HERE (kanban #728): the node wallet's address as a QR too
 // THE OWNER KEY SIGNS A 2.0 BOND'S WAY OUT (kanban #1093 part 1, ruling #1103): from the 24 words this browser holds, or the emergency code typed here
 // (the same key, §23A.5a); it must be the key the bond names. Only the signature leaves the page.
+// THE OWNER KEY SIGNS ONLY WHAT THIS PAGE READ (kanban #4788, attack audit 20: the page signed the node's 32-byte digest blind, and a hacked
+// node prepared the withdrawal to its own address - the owner's click signed the whole bond away): the node's answer to this page's own
+// POST /owner/bond-withdraw carries the unsigned spend; it is kept here with the address the owner typed, and ownerSign rebuilds the digest
+// from it (C.ownerSpendDigest: one output, to that address, a bounded fee) and signs that digest only - a digest it was not shown, or one
+// that is not the spend's, is refused before any key is read
+const ownerSpends = new Map();   // digest -> { address, spend }: the latest answer only
+const bondPost = async (path, body) => {
+  body = await body;
+  const r = await post(path, body);
+  if (path === '/owner/bond-withdraw' && r && r.ok && r.sign && typeof r.sign.digest === 'string') {
+    ownerSpends.clear();
+    ownerSpends.set(r.sign.digest, { address: String(((body && body.args) || {}).address || ''), spend: r.sign.spend });
+  }
+  return r;
+};
 async function ownerSign(digestHex, ownerKeyHex) {
+  const asked = ownerSpends.get(String(digestHex));
+  if (!asked) throw new Error('Not signed: this page did not ask your node for that transaction.');
+  const rebuilt = C.ownerSpendDigest(asked.spend, asked.address);
+  if (rebuilt.digest !== String(digestHex)) throw new Error('Not signed: your node asked for a signature over another transaction than the one it showed.');
   const keyOf = (secret) => C.toHex(C.pubkeyOf(secret));
   let secret = null;
   const seed = readSeed();
@@ -939,9 +958,9 @@ async function ownerSign(digestHex, ownerKeyHex) {
     secret = C.emergencySecret(C.parseEmergencyCode(typed));
   }
   if (ownerKeyHex && keyOf(secret) !== ownerKeyHex) throw new Error('That is not the owner key this bond names: check the emergency code.');
-  return C.toHex(C.sign(C.fromHex(digestHex), secret));
+  return C.toHex(C.sign(C.fromHex(rebuilt.digest), secret));
 }
-function bondPanel() { mount('bond', 'mountBond', { api: { get: getOk, post, signed }, ownerSign, qr: (t) => C.textQrSvg(t), onNeed: (level, text) => need('bond-state', level, text, 'bond') }); }
+function bondPanel() { mount('bond', 'mountBond', { api: { get: getOk, post: bondPost, signed }, ownerSign, qr: (t) => C.textQrSvg(t), onNeed: (level, text) => need('bond-state', level, text, 'bond') }); }
 
 // THE CAPACITY PLEA (§23A.3a, kanban #543): when a federation this node guards fills up, or the network does, the seat says how much
 // to add (GET /capacity?node=me: capacity.js capacityPlea); nothing while all is CALM - drawn by React (kanban #564, CapacityPlea)
