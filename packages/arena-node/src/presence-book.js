@@ -533,6 +533,16 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return r ? parsed(r) : null;
   };
   /**
+   * WHAT GET /absent SERVES: ONLY A CLAIM THAT STOOD HERE, NEVER AN OFFER (kanban #4554). POST /absent keeps anyone's well-formed offer,
+   * unsigned and unbonded, and the page checks the first seat's answer (arena-client committee.js absenceFor): a stranger's offer naming a
+   * node the census holds refused every join of every round on a root that leaves nobody out - no claim ever stands for such a root, so
+   * claimFor fell back to the offer. Offers stay for this seat's census to try (claimsFor); the posting node's own claim stands at once.
+   */
+  const stoodClaimFor = (rootHex) => {
+    const r = db.prepare('SELECT claim FROM absent_claims WHERE root = ?').get(String(rootHex).toLowerCase());
+    return r ? parsed(r) : null;
+  };
+  /**
    * EVERY CLAIM HELD FOR A ROOT (kanban #1367, audit 2 INSTALLER-DOORS-4 / FED-B3): the one that stood here first, then the offers newest first.
    * A posted claim never replaces another, so a junk claim cannot push the duty node's real one out; the census tries each (roster.js absentCensus).
    */
@@ -628,6 +638,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return out;
   }
 
-  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, claimsFor, stoodFor, standClaim, keepClaim, check, drawOf, dutyOf, heldCert,
+  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, check, drawOf, dutyOf, heldCert,
     publicationProofOf, primaryProofOf, creatorSignatureOf, roundsToReturn, claimsHeld, manifestHexOf, takeManifest };
 }

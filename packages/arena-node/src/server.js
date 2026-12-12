@@ -18283,8 +18283,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/absent') {
         const root = String(url.searchParams.get('root') || '').toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(root)) return text(res, 400, 'root: a census root, 32 bytes hex');
-        const held = presence.claimFor(root);
-        if (!held) return text(res, 404, 'no absent claim is held here for that root');
+        // only the claim that stood here, never a stranger's offer (kanban #4554): the page and the peers' pull trust what this answers
+        const held = presence.stoodClaimFor(root);
+        if (!held) return text(res, 404, 'no absent claim stood here for that root');
         // and, per named round, its publication with a merkle branch and its creator's signature: the client checks it is a duty
         // posting's round (kanban #727, client-committee.js absenceFromChain)
         const contracts = {}, publications = {}, creators = {}, primaries = {}, manifests = {};
