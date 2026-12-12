@@ -28,6 +28,7 @@ import { PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, speaksVersion, TYPE_OUTC
  * its resolve time (entry close + resolveAfterCloseMs, its signed terms) + W. A contradiction counts when a settlement seat took it before
  * that cut; no seat persists FINAL before the cut + MARKET_CUT_GRACE_MS, and inside the grace a contradiction handed on counts when
  * faulty + 1 settlement peers prove (their DISPUTED with disputedAtMs) they took it before the cut. Below 40, and with no terms: as before.
+ * A first outcome taken at or after the cut (kanban #4528, #4608) has its window end at the market's deadline, again one instant for every seat.
  */
 export const MARKET_CUT_GRACE_MS = 60000;
 export const marketCutOf = (contract, terms) => (contract && terms && Number(contract.protocolVersion) >= TWO_ZERO_VERSION
@@ -349,7 +350,8 @@ export function withoutEquivocators(held, { attestThreshold, deadlineMs = null, 
   const counted = (h) => typeof h.value === 'bigint' || (index && !h.game && h.outcome !== undefined && h.outcome !== null && Array.isArray(h.signatures) && h.signatures.length > 0);   // a game's result is no attestation
   const claimOf = (h) => (typeof h.value === 'bigint' ? `v:${h.value}` : `o:${Number(h.outcome)}`);
   const firstAt = Math.min(...held.filter((h) => counted(h) && Number(h.receivedMs) < D).map((h) => Number(h.receivedMs)));
-  const cut = cutMs !== null && cutMs !== undefined ? Math.min(D, Number(cutMs))   // kanban #4114: the common cut at 40
+  // kanban #4114: the common cut at 40; kanban #4608: when the first outcome came at or after it, the deadline (that outcome's window end)
+  const cut = cutMs !== null && cutMs !== undefined ? (firstAt >= Number(cutMs) ? D : Math.min(D, Number(cutMs)))
     : windowMs === null || windowMs === undefined || !Number.isFinite(firstAt) ? D : Math.min(D, firstAt + Number(windowMs));
   const valuesOf = new Map();
   for (const h of held) {
@@ -403,9 +405,12 @@ function transitionOver(prev, held, { D, W, now, voids, C = null, G = 0 }) {
       if (e.void) return { state: MARKET_STATE.VOID, atMs: e.at, reason: 'game', why: e.void.why || 'its source round\'s result refunds this market: every stake goes back' };
       s = { state: MARKET_STATE.ATTESTED, ...(typeof e.h.value === 'bigint' ? { value: e.h.value } : { outcome: e.h.outcome }),
         observedAtMs: e.h.observedAtMs !== undefined ? BigInt(e.h.observedAtMs) : undefined, firstMs: e.at,
-        // kanban #4114: the common cut; a first outcome taken AT OR AFTER the cut (kanban #4528) gets its own window - FINAL on it at once let one
-        // attestor post two outcomes to two halves of the seats after the cut and split them FINAL 0 / FINAL 1
-        finalAtMs: C !== null ? (e.at >= C ? e.at + W : C) : e.at + W };
+        // kanban #4114: the common cut; a first outcome taken AT OR AFTER the cut (kanban #4528) gets a window - FINAL on it at once let one
+        // attestor post two outcomes to two halves of the seats after the cut and split them FINAL 0 / FINAL 1. kanban #4608: that window
+        // ends at the market's DEADLINE, an instant every seat shares - its own arrival + W let the attestor time a contradiction 1 ms before
+        // three seats' window ends (VOID) whose hand-on reached the other four past theirs (FINAL); across the deadline a hand-on counts by
+        // the #2423 / #3738 peer proof, and FINAL waits out the grace past it
+        finalAtMs: C !== null ? (e.at >= C ? (Number.isFinite(D) ? D : e.at + W) : C) : e.at + W };
       continue;
     }
     if (e.at >= s.finalAtMs) break;                          // after the window: evidence only, and so is all that follows
