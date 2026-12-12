@@ -225,6 +225,19 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
   if (t.batches.length) {
     const belongs = transcriptBelongsToEntry(t, entry, runTicks, !!(core && core.ownClock === true));
     if (!belongs.ok) return no('entry', belongs.why);
+    // AT A SEAT, THE BATCHES IT STORED (kanban #4746, audit wf20-d1-collusion-settle-1, a way around #4170): the player holds the session key,
+    // so he signed a second run of his own losing entry - other batches, a mark at the tick of his real last mark - and ONE colluding seat
+    // receipted it; the batch path never held those batches to the ones this seat stored (signed by that key and receipted by the committee),
+    // and the objection held the honestly signed run SUSPENDED (a second one VOID, a late one slash proofs against the honest signers).
+    // Over the ticks this seat holds, batches other than its stored ones are a fork the player signed, not the run the committee carried
+    const differs = inputsDifferFromStored(form, storedInputs);
+    if (differs)
+      return no('inputs', `that transcript's ${differs} are not the ones this seat stored for that entry: a second run the player's session key signed is a fork of his own, not the run the committee receipted (kanban #4746)`);
+    // ...and not past them, beyond the checkpoints this seat holds receipted: a tail only the fork's own receipts stand behind
+    const held = storedInputs && Array.isArray(storedInputs.ticks) && storedInputs.ticks.length ? storedInputs.ticks[storedInputs.ticks.length - 1].tick : null;
+    if (held !== null && Number.isInteger(heldThroughTick) && Number.isInteger(chain.throughTick) && chain.throughTick > heldThroughTick
+      && form.ticks.length && form.ticks[form.ticks.length - 1].tick > held)
+      return no('inputs', `that transcript's batches reach tick ${form.ticks[form.ticks.length - 1].tick}, past the ticks this seat stored for that entry (to ${held}), and its checkpoints past the ones this seat holds receipted (through tick ${heldThroughTick}): a tail no seat stored is not the run the committee receipted (kanban #4746)`);
   } else {
     if (!form.ticks.length) return no('entry', 'those inputs carry no ticks, so there is nothing that began anywhere');
     if (form.ticks[0].tick !== entry.joinTick)
