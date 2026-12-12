@@ -170,7 +170,7 @@ import { PriceFeed } from './price-feed.js';
 import { DayLevel } from './day-level.js';
 import { dayRanking, ticksGone, levelDayOfRound } from '../../arena-protocol/src/day-round.js';   // kanban #3990
 import { levelDayOf, coreCandles } from '../../arena-protocol/src/day-level.js';
-import { replay } from './replay.js';
+import { replayInWorker } from './replay.js';   // kanban #4666: the day board replays off the seat's thread
 import { matchOf } from './match.js';
 import { matchProofId, presenceId, PRESENCE_MS } from '../../arena-protocol/src/match.js';
 import { dashboardData, dashboardHtml, keptPools, warmPools } from './dashboard.js';
@@ -4376,7 +4376,35 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THE DAY'S BOARD (ruling 12010 items 7, 8; ruling 12050 Q1): every run of the round this seat holds that has ended, replayed here (kept per
   // entry and its ticks), PROVISIONAL until round_end; from then on the outcome and score of this seat's own signed result. The bot score is
   // the core's, from the replay; the ranking is derived (day-round.js dayRanking), never signed.
+  // NOT ON THE SEAT'S THREAD, AND NOT PER ASK (kanban #4666, audit c0-outsider-play #3): every GET read every run's whole tick table only to
+  // count it, and replayed from its first tick, synchronously, every run that moved by one tick - 60 runs of 10,000 ticks held the seat 0.5-16 s
+  // per stranger's GET. Now a run's length is its last stored tick (one index seek), a moved run is queued for the board's ONE replay worker
+  // (replayInWorker; the worker reads the run itself when the store is a file) and the board shows what was replayed last until it answers
+  // (`replaying`), and the door is answered from DOOR_CACHE (one answer per round per DOOR_CACHE_MS).
   const dayRuns = new Map();   // entry hex -> { ticks, run }
+  const dayDue = new Map();    // entry hex -> { rid, eid, entry, ticks, core }: moved runs waiting for the board's worker, oldest first
+  let dayRunning = null;       // { ek, ticks } of the replay in the worker now
+  const dayLastTick = (rid, eid) => round.db.prepare('SELECT MAX(tick) AS hi FROM ticks WHERE round_id = ? AND entry_id = ?').get(rid, eid);
+  const dayReplayNext = () => {
+    if (dayRunning || shuttingDown || !dayDue.size) return;
+    const [ek, job] = dayDue.entries().next().value;
+    dayDue.delete(ek);
+    dayRunning = { ek, ticks: job.ticks };
+    const done = (run) => {
+      dayRunning = null;
+      if (!shuttingDown) {
+        dayRuns.set(ek, { ticks: run && run.ok && Number.isInteger(run.ticks) ? run.ticks : job.ticks, run: run || { ok: false, why: 'no answer from the replay' } });
+        if (dayRuns.size > 4096) dayRuns.delete(dayRuns.keys().next().value);
+      }
+      setImmediate(dayReplayNext);
+    };
+    try {
+      const store = round.db.arenaPath || null;
+      const input = store ? { transcript: null, source: { store, roundId: job.rid, entryId: job.eid } } : { transcript: readTranscript(round.db, job.rid, job.eid), source: null };
+      replayInWorker(input.transcript, job.entry, { core: job.core, source: input.source, seedWord: 0 })
+        .then(done, (e) => done({ ok: false, why: e.message }));
+    } catch (e) { done({ ok: false, why: e.message }); }
+  };
   const dayBoard = (ridHex) => {
     if (!/^[0-9a-f]{64}$/.test(ridHex)) return { ok: false, status: 400, why: 'name the round: ?round=<64 hex>' };
     const rid = fromHex(ridHex), row = round.get(rid);
@@ -4390,14 +4418,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let holdAbove = null; try { holdAbove = h2hSandboxFor(found.core).meta.botHoldAbove; } catch { holdAbove = null; }
     const runs = [];
     for (const { entryId: eid, entry } of round.entriesOf(rid)) {
-      const ek = toHex(eid), ticks = readTranscript(round.db, rid, eid), n = ticks && Array.isArray(ticks.ticks) ? ticks.ticks.length : 0;
-      let kept = dayRuns.get(ek);
-      if (!kept || kept.ticks !== n) {
-        let run = null;
-        if (n && level) { try { run = replay(ticks, entry, { core: { ...found.core, config: found.config, runTicks: found.runTicks, ownClock: true, level: { candles: level.candles, seed: level.seed } }, seedWord: 0 }); } catch (e) { run = { ok: false, why: e.message }; } }
-        kept = { ticks: n, run };
-        dayRuns.set(ek, kept);
-        if (dayRuns.size > 4096) dayRuns.delete(dayRuns.keys().next().value);
+      const ek = toHex(eid);
+      // kanban #4666: the run's length from its last stored tick (a gap is refused by the replay, as before), and a moved run replayed off this thread
+      const hi = (dayLastTick(rid, eid) || {}).hi, n = hi === null || hi === undefined ? 0 : Math.max(0, Number(hi) - entry.joinTick + 1);
+      let kept = dayRuns.get(ek) || { ticks: 0, run: null };
+      const moved = kept.ticks !== n;
+      if (moved && n && level && !(dayRunning && dayRunning.ek === ek && dayRunning.ticks === n)) {
+        dayDue.delete(ek);
+        dayDue.set(ek, { rid, eid, entry, ticks: n, core: { ...found.core, config: found.config, runTicks: found.runTicks, ownClock: true, level: { candles: level.candles, seed: level.seed } } });
+        while (dayDue.size > 4096) dayDue.delete(dayDue.keys().next().value);
       }
       const r = kept.run && kept.run.ok ? kept.run : null;
       let outcome = r ? r.outcome : null, score = r ? r.score : null, signed = false;
@@ -4410,8 +4439,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       runs.push({ entryId: ek, player: toHex(entry.playerPubkey), attempt: entry.attempt ?? null, joinTick: entry.joinTick, ticks: n,
         endTick: entry.joinTick + (r && Number.isInteger(r.ticks) ? r.ticks : n), outcome: ended ? (outcome || (final ? null : 'STOPPED')) : null,
         score: ended && Number.isFinite(Number(score)) ? Number(score) : (ended ? 0 : null), bot: r && r.bot ? r.bot : null, declaredBot: entry.bot === true, signed,
-        ...(kept.run && !kept.run.ok ? { why: kept.run.why } : {}) });
+        ...(kept.run && !kept.run.ok ? { why: kept.run.why } : {}), ...(moved && n ? { replaying: true } : {}) });
     }
+    dayReplayNext();
     const boards = dayRanking(runs.filter((x) => x.outcome && x.outcome !== 'STOPPED' || final), { holdAbove });
     return { ok: true, round: ridHex, node: toHex(round.pubkey), final, provisional: !final,
       day: { start: new Date(Number(day.startMs)).toISOString(), end: new Date(Number(day.endMs)).toISOString(), entryOpen: new Date(Number(day.entryOpenMs)).toISOString(),
@@ -11930,7 +11960,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #2901: the door counters and the short answer cache (see the dispatch above)
   // kanban #3057 (audit play r4-2-1, gap in #2743): GET /canonical and GET /replay/transcript rebuilt a whole run on the seat's thread for every
   // public request (10,800 one-tick batches decoded, checked and hashed each time); the same (round, entry) is answered from one answer per DOOR_CACHE_MS
-  const DOOR_CACHE = new Set(['/bootstrap', '/seating-batch', '/dkg-agreement', '/lock-namer', '/season-rounds', '/census', '/served', '/canonical', '/replay/transcript'])   // not /book-certificates: a fresh certificate must be read at once (book-sync);
+  // kanban #4666: and GET /day-board (a day round's live board, every entry of the round looked at per ask) - one answer per round per DOOR_CACHE_MS
+  const DOOR_CACHE = new Set(['/bootstrap', '/seating-batch', '/dkg-agreement', '/lock-namer', '/season-rounds', '/census', '/served', '/canonical', '/replay/transcript', '/day-board'])   // not /book-certificates: a fresh certificate must be read at once (book-sync);
   const DOOR_CACHE_MS = Number(process.env.ARENA_DOOR_CACHE_MS || 500);
   // kanban #2910 (measured 2026-11-16 ~19:45Z): GET /season-rounds (peers read 90 days of a game's season, paged) and GET /census (a round's census
   // evidence) held a seat's loop 1-3.2 s each, so a bot's handout reached that seat 3 s late and the round voided. Peers ask the same query again and
