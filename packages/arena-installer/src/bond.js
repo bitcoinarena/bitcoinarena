@@ -38,6 +38,21 @@ export const ADVERT_UPDATES_KEPT = 5;
 export const ADVERT_UPDATE_SATS = 3000n;   // measured at 2 sat/vB: 1 game 1,272 sat, 43 games 1,960, 80 games 2,568
 export const ADVERT_RESERVE_SATS = BigInt(ADVERT_UPDATES_KEPT) * ADVERT_UPDATE_SATS;
 export const CARRIER_TAG = 'arena/node-carrier/v1';
+// A BOUNDED COIN LIST (kanban #4675): the wallet's one address is public (the input of every bond funding), so a stranger can send it
+// ~1,800 dust coins in one transaction. Every builder below spent every coin coinsOf found: a funding of 1,801 key-path inputs,
+// 414,452 WU, past Bitcoin Core's standard weight (400,000) - refused by every mempool as "tx-size", the wallet frozen behind it. Now a
+// funding spends at most MAX_WALLET_INPUTS coins (~58 vB each: ~29,000 vB, well inside the standard size), the largest first, and never
+// a coin worth less than the fee of its own input at the rate asked.
+export const MAX_WALLET_INPUTS = 500;
+const KEY_PATH_INPUT_VB = 58n;
+export function boundedCoins(coins, feeRate = 2) {
+  const floor = KEY_PATH_INPUT_VB * BigInt(Math.max(1, Math.ceil(feeRate)));
+  const worth = (coins || []).filter((c) => c && BigInt(c.sats) > floor);
+  if (worth.length <= MAX_WALLET_INPUTS) return worth;
+  const kept = new Set(worth.map((c, i) => ({ c, i })).sort((x, y) => (BigInt(y.c.sats) > BigInt(x.c.sats) ? 1 : BigInt(y.c.sats) < BigInt(x.c.sats) ? -1 : x.i - y.i))
+    .slice(0, MAX_WALLET_INPUTS).map((x) => x.c));
+  return worth.filter((c) => kept.has(c));   // the wallet's own order kept among the ones spent
+}
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;   // the secp256k1 group order
 const CHUNK = 80;
 const piecesOf = (body) => { const out = []; for (let at = 0; at < body.length; at += CHUNK) out.push(body.subarray(at, Math.min(at + CHUNK, body.length))); return out; };
@@ -190,6 +205,7 @@ export function buildBond({ hostGroup = null, wallet, nodeSecret, coins, tip, bo
   ownerPubkey = null, ownerSecret = null, reserveSats = ADVERT_RESERVE_SATS , advertiseUpTo = process.env.ARENA_ADVERTISE_UP_TO, serving = true }) {
   // A NETWORK THAT READS TEMPLATE 3 ONLY NEVER FALLS BACK (5A.3B, kanban #1065): every bond a node posts is built here, so nothing below can lock money in a bond that does not count
   if (!censusKey && readsTemplate3Only(network)) throw new Error(NO_CENSUS_KEY_READ);
+  coins = boundedCoins(coins, feeRate);   // kanban #4675
   // A LARGER BOND, IN ONE STEP ("increasing the bond size"; a template-2 bond cannot be topped up in place):
   // `oldBond` { txid, vout, sats, maturity } - from its maturity on - is the funding's first input, spent on its recovery leaf by the
   // node's key (the transaction's locktime is that maturity), and the wallet's coins add the rest; the new bond is built as any
@@ -297,6 +313,7 @@ export function buildBond({ hostGroup = null, wallet, nodeSecret, coins, tip, bo
  * Answers { funding: { hex, txid }, update: { hex, txid }, advertId, changeSats, fees }.
  */
 export function buildAdvertUpdate({ wallet, nodeSecret, coins, bond, advert, feeRate = 2 }) {
+  coins = boundedCoins(coins, feeRate);   // kanban #4675
   if (!coins.length) throw new Error('the wallet holds no coins for the advertisement update');
   const nodeKey = schnorr.getPublicKey(nodeSecret);
   if (toHex(advert.nodePubkey) !== toHex(nodeKey)) throw new Error('an update names the node key that signs it');
@@ -339,6 +356,7 @@ export function buildAdvertUpdate({ wallet, nodeSecret, coins, bond, advert, fee
 
 /** A payment from the wallet (the custody peg-in): `sats` to `script`, the rest back to the wallet. Answers { hex, txid, fee, changeSats }. */
 export function buildSend({ wallet, coins, script, sats, feeRate = 2 }) {
+  coins = boundedCoins(coins, feeRate);   // kanban #4675
   const want = BigInt(sats);
   const kp = keyPathSecret(wallet.secret, wallet.xonly);
   const total = coins.reduce((a, c) => a + BigInt(c.sats), 0n);

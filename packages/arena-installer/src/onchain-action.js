@@ -20,6 +20,7 @@
 //     asked again with the same key answers the one done (the owner page's double click, a lost answer);
 //   - VOID only when the chain says it can never confirm: refused as a conflict (its inputs spent elsewhere) and seen neither in the
 //     mempool nor in a block since it was built. Anything else (no answer, a fee refused) keeps it open, to be sent again.
+//     Also VOID, the same way, when refused by a policy rule the same bytes can never pass (tx-size, dust, ...: kanban #4675).
 //   - NEVER VOID ONCE ANY OF ITS TRANSACTIONS IS THERE (kanban #2291, after #1776): an action's transactions are a chain (funding, bond,
 //     then for a key move one step-out funding and step-out per old bond). A later one refused as "missing inputs" while an earlier one
 //     was just accepted or is seen (a backend that has not seen the parent yet) says nothing about it never confirming; voiding it would
@@ -41,6 +42,9 @@ const MOVES = Object.freeze({ [A.BUILT]: [A.SENT, A.VOID], [A.SENT]: [A.DONE], [
 export const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(block ?chain|mempool|utxo set)|txn-already-(known|in-mempool)|already have transaction|outputs already in utxo set|transaction already exists/i;
 /** A refusal that means the transaction's inputs are spent by another one. */
 export const CONFLICT = /missing ?inputs|missingorspent|txn-mempool-conflict|rejecting replacement|spends-conflicting|bad-txns-inputs-spent/i;
+/** A policy refusal the same bytes can never pass (kanban #4675: a funding past the standard weight, refused as "tx-size", kept the action
+ *  open for good and froze every later one of the wallet): voided as a conflict is, under the same conditions. */
+export const NEVER = /\btx-size(-small)?\b|\bdust\b|\bscriptpubkey\b|bare-multisig|multi-op-return/i;
 
 export const txidOfHex = (hex) => toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txid).reverse());
 const onchainOf = (s) => (s && s.onchain && typeof s.onchain === 'object' ? s.onchain : {});
@@ -134,10 +138,10 @@ export async function settleOpen(state, { chainKit, log = () => {}, nowMs = () =
     let from = 0;
     const resent = new Set();   // kanban #2291: a child refused right after its parent was accepted is sent once more in this pass
     while (from < a.txs.length) {
-      let at = -1, why = null, conflict = false;
+      let at = -1, why = null, conflict = false, never = false;
       for (let i = from; i < a.txs.length; i++) {
         try { await chainKit.broadcast(chain, a.txs[i].hex); }
-        catch (e) { if (ALREADY.test(msgOf(e))) continue; at = i; why = msgOf(e); conflict = CONFLICT.test(why); break; }
+        catch (e) { if (ALREADY.test(msgOf(e))) continue; at = i; why = msgOf(e); conflict = CONFLICT.test(why); never = !conflict && NEVER.test(why); break; }
       }
       if (at < 0) break;
       // refused: one the chain has already (the funding is refused as "missing inputs" once its bond spent it in a block) - the newest seen
@@ -156,7 +160,8 @@ export async function settleOpen(state, { chainKit, log = () => {}, nowMs = () =
       const before = at > 0 || seen >= 0;
       if (before && conflict && !resent.has(at)) { resent.add(at); from = at; continue; }
       // (only with the tip it was built at: without it a mined one is not found in its block, and a mined bond must never be void)
-      if (!before && conflict && asked && Number.isInteger(a.tip)) {
+      // kanban #4675: a first transaction refused by a rule its bytes can never pass, seen nowhere, is void the same way
+      if (!before && (conflict || never) && asked && Number.isInteger(a.tip)) {
         log(`${a.kind}: ${a.txs[at].txid} can never confirm (${why}; seen nowhere since block ${a.tip}): void`);
         const closed = transition(state, a.id, A.BUILT, A.VOID, { why, nowMs: nowMs() });
         return closed ? { void: lastActionOf(closed, a.kind), why } : settleOpen(state, { chainKit, log, nowMs });
