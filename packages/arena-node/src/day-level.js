@@ -44,6 +44,9 @@ export const LEAD_SKEW_MS = 15000;
 export const ASK_EVERY_MS = 30000;
 /** The most of one peer's GET /day-level answer that is read: seven readings of 48 candles are about 25 kB. */
 export const FETCH_MAX_BYTES = 256 * 1024;
+/** kanban #4599: the most of one peer's answer to POST /day-level-reading, -sign or -attested that is read: a countersignature or a
+ *  refusal is well under 1 kB. A seat that answers with more (a JSON string that never ends) counts as no answer. */
+export const POST_ANSWER_MAX_BYTES = 16 * 1024;
 
 const verify = (sig, msg, key) => { try { return schnorr.verify(sig, msg, key); } catch { return false; } };
 const refuse = (why, status = 409) => ({ ok: false, status, why });
@@ -282,7 +285,8 @@ export class DayLevel {
     return Promise.all(this.peersFor(rid).map(async (base) => {
       try {
         const r = await this.fetcher(`${baseOf(base)}/${door}`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
-        return r.ok ? await r.json() : null;
+        if (!r.ok) { try { await r.body?.cancel?.(); } catch { /* gone */ } return null; }
+        return await cappedJson(r, POST_ANSWER_MAX_BYTES);   // kanban #4599: read up to a cap, never a peer's answer whole
       } catch { return null; }
     }));
   }
