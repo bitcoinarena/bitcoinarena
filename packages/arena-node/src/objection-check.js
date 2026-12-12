@@ -25,7 +25,7 @@ import { splitSignedReceipt, decodeCheckpointReceipt, receiptId, SIGNED_RECEIPT_
 import { entryId as entryIdOf } from '../../arena-protocol/src/contracts.js';
 import { resultFrom, runId, runIdAs, runIdAsWritten } from './verdict.js';
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';   // kanban #3903, ruling #4066
-import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
+import { TWO_ZERO_VERSION, decidesGenesisRun } from '../../arena-protocol/src/constants.js';   // decidesGenesisRun: kanban #4676
 import { replay } from './replay.js';
 import { dissentsOn } from './test-dissent.js';
 import { loadValueRefusal } from './load-checks.js';
@@ -361,7 +361,23 @@ export async function checkObjectionBundle({ bundle, roundId, entryId, entry, co
     return no('replay', `the inputs do not reproduce the receipted checkpoint at tick ${answer.divergedAt}`);
   if (answer && answer.ok && answer.unchecked > 0)
     return no('replay', `the inputs never reach ${answer.unchecked} of the ${marks.length} receipted checkpoints`);
-  if (answer && answer.ok && answer.outcome === null && Number.isInteger(chain.throughTick)) {
+  // A BATCH TRANSCRIPT IS SCORED AS THE CLOSE SCORES IT (kanban #4676, audit wf20-c1-game-play-2, critical): verify.js #atLastMark (#3372,
+  // #3567) signs every run at min(last mark's tick, end of the inputs it commits to), whatever the full replay reached. Cutting here only
+  // when the full replay was LIVE let a player whose last mark (tick 100) names a batch running to 119 object to the FAILED every honest
+  // seat signed with the DELIVERED ticks 100..119 give - the objection held, and judgeProof slashed the honest signers on it. Same rule,
+  // every outcome: the run is replayed to that cut, and one whose cut leaves no tick is FORFEIT 0 from protocol 34, as the close says.
+  if (answer && answer.ok && t.batches.length && Number.isInteger(chain.throughTick)) {
+    const inputs = form.ticks.length ? form.ticks[form.ticks.length - 1].tick + 1 : entry.joinTick;
+    const last = Math.min(chain.throughTick, inputs);
+    const cut = (rows) => (rows || []).filter((r) => r[0] < last);
+    const prefix = { ticks: form.ticks.filter((x) => x.tick < last), liquidations: cut(form.liquidations), loads: cut(form.loads),
+      samples: cut(form.samples), tapes: cut(form.tapes) };
+    if (prefix.ticks.length < form.ticks.length || !form.ticks.length) {
+      if (prefix.ticks.length) {
+        try { answer = await replayRun(prefix, entry, { core, roundRandomness, ...ht }); } catch (e) { answer = { ok: false, why: e.message }; }
+      } else if (decidesGenesisRun(contract && contract.protocolVersion)) answer = { ...answer, outcome: 'FORFEIT', score: 0 };
+    }
+  } else if (answer && answer.ok && answer.outcome === null && Number.isInteger(chain.throughTick)) {
     const last = chain.throughTick;
     const cut = (rows) => rows.filter((r) => r[0] < last);
     const prefix = { ticks: form.ticks.filter((x) => x.tick < last), liquidations: cut(form.liquidations), loads: cut(form.loads),
