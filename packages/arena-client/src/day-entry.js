@@ -19,19 +19,40 @@ export const dayGameOf = (manifest) => !!manifest && Array.isArray(manifest.duty
 export const DAY_JOIN_LEAD_MS = 20000;
 
 /**
- * `board` a seat's GET /day-board answer (its `day` and `runs`), `playerHex` this page's player key for the round, `startMs` the round's start
- * (contract.startTimeMs), `nowMs`. -> { ok: true, attempt, joinTick, attempts, runTicks } or { ok: false, why }
+ * `boards` the seats' GET /day-board answers (each its `day` and `runs`; `board` alone is one seat's), `seats` how many seats were asked (default
+ * the answers' count), `playerHex` this page's player key for the round, `startMs` the round's start (contract.startTimeMs), `nowMs`.
+ * -> { ok: true, attempt, joinTick, attempts, runTicks } or { ok: false, why }
+ *
+ * NOT ONE SEAT'S WORD (kanban #4678): a /day-board answer is unsigned, and the page used to take the first seat's - its day and its rows of this
+ * player - so one seat listed first moved the player's run to the day's last entry tick (an invented run row) or said every attempt was played.
+ * Now the day (attempts, run length, entry times) counts only when a majority of the seats asked name the same, and a run row of this player only
+ * when a majority list it; a join tick further than every attempt's run from now is refused in words rather than sent.
  */
-export function dayEntryOf({ board, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
-  if (!board || !board.day || !Array.isArray(board.runs)) return { ok: false, why: 'the round\'s nodes did not say its day' };
-  const d = board.day, attempts = Number(d.attempts), runTicks = Number(d.runTicks);
+export function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
+  const all = (Array.isArray(boards) ? boards : [board]).filter((b) => b && b.day && Array.isArray(b.runs));
+  const asked = Math.max(Number.isInteger(seats) ? seats : 0, all.length);
+  const need = Math.floor(asked / 2) + 1;
+  if (all.length < need) return { ok: false, why: 'too few of the round\'s nodes said its day: try again in a minute' };
+  const dayKey = (x) => JSON.stringify([Number(x.attempts), Number(x.runTicks), String(x.entryOpen), String(x.entryClose)]);
+  const dayVotes = new Map();
+  for (const b of all) { const k = dayKey(b.day); dayVotes.set(k, (dayVotes.get(k) || 0) + 1); }
+  const agreed = all.find((b) => dayVotes.get(dayKey(b.day)) >= need);
+  if (!agreed) return { ok: false, why: 'the round\'s nodes do not agree on its day: try again in a minute' };
+  const d = agreed.day, attempts = Number(d.attempts), runTicks = Number(d.runTicks);
   if (!Number.isInteger(attempts) || attempts < 1 || !Number.isInteger(runTicks) || runTicks < 1) return { ok: false, why: 'the round\'s nodes named no attempts or run length' };
   const now = Number(nowMs), open = Date.parse(d.entryOpen), close = Date.parse(d.entryClose);
   if (Number.isFinite(open) && now < open) return { ok: false, why: `the day's entries open at ${new Date(open).toISOString().slice(11, 16)} UTC` };
   if (Number.isFinite(close) && now + Number(leadMs) >= close) return { ok: false, why: 'the day\'s entries are closed: the next day\'s round opens at midnight UTC' };
-  if (!board.level) return { ok: false, why: 'the round\'s nodes do not hold the day\'s level yet: try again in a minute' };
+  if (all.filter((b) => b.level).length < need) return { ok: false, why: 'the round\'s nodes do not hold the day\'s level yet: try again in a minute' };
   const me = String(playerHex || '').toLowerCase();
-  const mine = board.runs.filter((r) => String(r.player || '').toLowerCase() === me);
+  // a row of this player counts only when a majority of the seats asked list it (kanban #4678); one seat's invented row is not counted
+  const rowVotes = new Map();
+  for (const b of all) {
+    const keys = new Set(b.runs.filter((r) => r && String(r.player || '').toLowerCase() === me && Number.isInteger(Number(r.attempt)) && Number.isFinite(Number(r.joinTick)))
+      .map((r) => Number(r.attempt) + ':' + Number(r.joinTick)));
+    for (const k of keys) rowVotes.set(k, (rowVotes.get(k) || 0) + 1);
+  }
+  const mine = [...rowVotes].filter(([, n]) => n >= need).map(([k]) => ({ attempt: Number(k.split(':')[0]), joinTick: Number(k.split(':')[1]) }));
   const taken = new Set(mine.map((r) => Number(r.attempt)).filter(Number.isInteger));
   let attempt = 0;
   while (taken.has(attempt)) attempt++;
@@ -40,5 +61,7 @@ export function dayEntryOf({ board, playerHex, startMs, nowMs = Date.now(), lead
   let joinTick = sinceStart > 0n ? Number(ticksForMs(sinceStart).ticks) : 0;
   const lastEnd = mine.reduce((m, r) => Math.max(m, Number(r.joinTick) + runTicks), 0);
   if (joinTick < lastEnd) joinTick = lastEnd;
+  // bounded (kanban #4678): no honest queue of this player's runs reaches further than every attempt's run from now - refuse, never send it
+  if (joinTick > (sinceStart > 0n ? Number(ticksForMs(sinceStart).ticks) : 0) + attempts * runTicks) return { ok: false, why: 'the round\'s nodes name a run of yours far ahead: try again in a minute' };
   return { ok: true, attempt, joinTick, attempts, runTicks };
 }
