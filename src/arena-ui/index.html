@@ -6162,9 +6162,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!invite) throw new Error('this page holds no invite of federation ' + String(fid).slice(0, 8));
         return ARENACLIENT.openPlayerWallet({ federationId: ARENACLIENT.fromHex(String(fid)), invite, seed, LockClient: wasm.LockClient, storage: vault() });
       };
-      for (const l of liq.filter((x) => held.includes(String(x.federation).toLowerCase()))) {
+      // ONE SIGNATURE BUDGET FOR THE WHOLE CLAIM LOOP (kanban #4677, audit wf20 d1-page-halt-1; the gap in #4185): one seat listed 200 made-up
+      // federations, 4 rows each with seven junk signatures under the arbitration keys; every one was put in `held` and presentNotes verified
+      // every row with no budget - 5,600 BIP-340 checks, 5-7 s of the page's thread on load and every 10 min (none answers `nothing`, so none is
+      // ever marked checked). The loop now shares one budget of 256 checks (LIQUIDATION_CHECKS_MAX); past it a federation reads as not standing
+      // and is read again next pass. Federations this browser keeps a ledger row in go first, so padding cannot push them out of the budget
+      let checksLeft = 256;
+      const budgeted = (...a) => (checksLeft-- > 0 ? verify(...a) : false);
+      const inLedger = (x) => (ledger.includes(String(x.federation).toLowerCase()) ? 0 : 1);
+      for (const l of liq.filter((x) => held.includes(String(x.federation).toLowerCase())).sort((x, y) => inLedger(x) - inLedger(y))) {
+        if (checksLeft <= 0) break;
         const key = ARENACLIENT.liquidationKeyFor(seed, l.federation, window.ARENA_CURVE);
-        const said = await ARENACLIENT.presentNotes({ events, network: NETWORK, verify, held: [String(l.federation).toLowerCase()].filter((f) => held.includes(f)), walletFor, payoutPk: key.payoutPk, height: tip, storage: vault() });
+        const said = await ARENACLIENT.presentNotes({ events, network: NETWORK, verify: budgeted, held: [String(l.federation).toLowerCase()].filter((f) => held.includes(f)), walletFor, payoutPk: key.payoutPk, height: tip, storage: vault() });
         for (const x of said) console.log('[arena] liquidation of ' + x.federation.slice(0, 8) + ': ' + (x.ok ? (x.nothing ? 'no note held' : (x.accepted || []).length + ' note(s) presented' + (x.waitsForSpentSet ? ', waiting for the federation\'s spent set' : '')) : x.why));
         // a federation this seed held nothing in, and never kept a ledger row in, is not opened again
         if (!ledger.includes(String(l.federation).toLowerCase()) && said.some((x) => x.nothing) && !said.some((x) => !x.ok || x.kept)) { try { vault().setItem(checkedKey(l.federation), String(Date.now())); } catch { /* read again next time */ } }
