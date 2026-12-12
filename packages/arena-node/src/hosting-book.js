@@ -140,7 +140,9 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     if (c.ok) for (const list of Object.values(b.proofs)) for (const h of list) { try { take(fromHex(h)); } catch { /* checked above */ } }
     const v = c.ok ? { ok: true, day: b.day, standing: c.standing, noStanding: c.noStanding } : { ok: false, refused: true, why: c.why };
     verdicts.set(root, v);
-    if (verdicts.size > 64) verdicts.delete(verdicts.keys().next().value);
+    // room for the verdicts of every root a census asks for at once (kanban #4557, roster.js HOSTING_ROOTS_ASKED_AT_ONCE): a forged root's refusal
+    // let go while the next ones are judged would be asked for again, the census pending meanwhile
+    if (verdicts.size > 512) verdicts.delete(verdicts.keys().next().value);
     if (c.ok) keepBundle({ ...b, root });
     say({ hosting: c.ok ? 'root stands' : 'root refused', root: root.slice(0, 16), day: b.day, ...(c.ok ? { standing: c.standing.size, without: c.noStanding.size } : { why: c.why }) });
     return v;
@@ -165,7 +167,8 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
         if (missing.size > 256) missing.delete(missing.keys().next().value);
         if (m.n >= 3 && nowMs() - m.firstMs >= BUNDLE_MISSING_MS && !(verdicts.get(r) && verdicts.get(r).ok)) {
           const v = { ok: false, refused: true, missing: true, why: `no seat serves the bundle of hosting root ${r.slice(0, 16)} (asked ${m.n} times since ${new Date(m.firstMs).toISOString()})` };
-          verdicts.set(r, v); say({ hosting: 'root missing', root: r.slice(0, 16), asks: m.n });
+          verdicts.set(r, v); if (verdicts.size > 512) verdicts.delete(verdicts.keys().next().value);   // bounded here too (kanban #4557)
+          say({ hosting: 'root missing', root: r.slice(0, 16), asks: m.n });
           return v;
         }
       } else missing.delete(r);
