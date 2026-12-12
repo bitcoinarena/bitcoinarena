@@ -788,7 +788,7 @@ export class PriceFeed {
    * kind: 'tape', prices, key, signature } - kept when its key is of the round's committee and it verifies. A second, different
    * reading by one key of one sample is kept beside the first, and that key then counts for neither.
    */
-  reading(body, persist = true) {
+  reading(body, persist = true, heardAtMs = null) {
     const rid = roundOf(body);
     if (!rid) return refuse('a reading names its round (64 hex)', 400);
     const c = this.#contract(rid); if (!c.ok) return c;
@@ -814,13 +814,17 @@ export class PriceFeed {
     if (list.length >= 2) return { ok: true, kept: false };   // a key that read twice counts for none already
     if (!verify(fromHex(signature), id, fromHex(key))) return refuse('that reading does not verify');
     const r = tape ? { prices: body.prices.slice(), signature } : { priceCents: body.priceCents, signature };
+    // WHEN IT CAME IN HERE, kept with it (kanban #4695): #fits lets a result leave out a once-read key on the word of fewer than
+    // faulty + 1 signers only when that reading came in after the round's end (a late key, #1935); read back from the database it keeps
+    // the time it was first heard (a row written before #4695 names none: 0, on time - the strict rule)
+    if (!tape) r.at = Number.isFinite(heardAtMs) ? heardAtMs : this.now();
     byKey.set(key, [...list, r]);
     this.built.delete(`${rh}:${tape ? 'tape' : k}`);
     // every end reading newly kept here is counted (kanban #2077): #result5 asks the committee again when one came in during its exchange
     if (!tape && persist && (k === 0 || k === kMax)) { if (!this.endsSeq) this.endsSeq = new Map(); this.endsSeq.set(rh, (this.endsSeq.get(rh) || 0) + 1); }
     if (!tape && persist && this.ends && (k === 0 || k === kMax)) {
       const s = this.#sample5(rh, rid, k, c);
-      try { this.ends.put.run(rh, k, sampleTick(k), s ? s.priceCents : 0, JSON.stringify(this.#allReadings(rh, k))); } catch { /* kept in memory */ }
+      try { this.ends.put.run(rh, k, sampleTick(k), s ? s.priceCents : 0, JSON.stringify([...this.#heardAt(rh, k)].flatMap(([key, l]) => l.map((x) => ({ key, priceCents: x.priceCents, signature: x.signature, at: x.at }))))); } catch { /* kept in memory */ }
     }
     return { ok: true, kept: true };
   }
@@ -834,7 +838,7 @@ export class PriceFeed {
     m.set(k, new Map());
     if (this.ends) {
       let row = null; try { row = this.ends.get.get(rh, k); } catch { row = null; }
-      if (row) for (const x of JSON.parse(row.sigs)) this.reading({ round: rh, kind: 'sample', k, priceCents: x.priceCents, key: x.key, signature: x.signature }, false);
+      if (row) for (const x of JSON.parse(row.sigs)) this.reading({ round: rh, kind: 'sample', k, priceCents: x.priceCents, key: x.key, signature: x.signature }, false, Number.isFinite(x.at) ? x.at : 0);
     }
     return m.get(k);
   }
@@ -991,18 +995,27 @@ export class PriceFeed {
    *  (or an honest reader slow past the wait) then reads once at the seats that sign later, and a signature is kept for good - refusing
    *  every result without it split the honest seats 3/3. So a result may also leave out keys that read once here, as long as MORE seats
    *  of the committee signed it (`signers`, this seat not counted) than it leaves keys out: one seat alone still cannot drop even one
-   *  honest reading by it (the guard of #1693), and a result that three seats signed - one of them honest - is always joined. */
-  #fits(p, rh, kClose, signers = 0) {
-    const left = new Set();
+   *  honest reading by it (the guard of #1693), and a result that three seats signed - one of them honest - is always joined.
+   *  ONLY A LATE KEY ON THE WORD OF FAULTY SEATS (kanban #4695, audit c1 collusion-attest 1): two colluding seats of a 5-of-7 committee
+   *  (faulty = n - threshold = 2, what the committee tolerates) waited for the honest readings, signed one result leaving out one honest
+   *  close reading and served it - 2 signers > 1 key left out, so every honest seat joined it and two seats chose the round's close. A
+   *  key left out whose reading came in here BEFORE the round's end (when no seat could yet sign) is no late key: leaving it out is
+   *  joined only when more than `faulty` seats signed it (one of them honest, which never leaves out a reading it held on time). A key
+   *  that came in after the end is still left out by more signers than keys left out, as #1935 / #1973 need. */
+  #fits(p, rh, kClose, signers = 0, c = null) {
+    const left = new Set(), onTime = new Set();
+    const endMs = c ? Number(c.contract.startTimeMs) + Number(msForTicks(BigInt(Number(c.contract.blockTicks))).ms) : Infinity;
+    const faulty = c ? c.committee.length - c.needed : 0;
     for (const [k, list] of [[0, p.open], [kClose, p.close]]) {
       const theirs = new Map(list.map((y) => [y.key, y]));
       for (const [key, held] of this.#heardAt(rh, k)) {
         if (held.length !== 1) continue;
         const y = theirs.get(key);
-        if (!y) left.add(key);
+        if (!y) { left.add(key); if (!(held[0].at > endMs)) onTime.add(key); }
         else if (y.priceCents !== held[0].priceCents) return false;
       }
     }
+    if (onTime.size && signers <= faulty) return false;
     return left.size < Math.max(1, signers);
   }
 
@@ -1094,7 +1107,7 @@ export class PriceFeed {
     const signersOf = new Map();
     for (const p of peers) { const s = signersOf.get(p.id) || new Set(); s.add(p.signer); signersOf.set(p.id, s); }
     const votes = new Map();
-    for (const p of [...(mine ? [mine] : []), ...peers.filter((p) => this.#fits(p, rh, kClose, signersOf.get(p.id).size))]) {
+    for (const p of [...(mine ? [mine] : []), ...peers.filter((p) => this.#fits(p, rh, kClose, signersOf.get(p.id).size, c))]) {
       const v = votes.get(p.id) || { signers: new Set(), p };
       v.signers.add(p.signer);
       votes.set(p.id, v);
