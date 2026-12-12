@@ -48,8 +48,15 @@ export const DONATION_GIFTS_SQL = `CREATE TABLE IF NOT EXISTS donation_gifts (
  * the federation's lock port (status, contractId); `db` the seat's store; `verify` BIP340; `keepRows(rows)` the store's
  * putDonationOutputs. Answers { ok, id, kept: 'new' | 'held' } or { ok: false, status, why }.
  */
+// A SEAT-WIDE BUDGET OF FEDERATION ASKS (kanban #4667, audit wf20-d1-outsider-donate-1, #2752/#4298 again): POST /donation-gift is open to
+// anyone, and a stranger's self-signed junk zap (fresh key, made-up txid, the exact split) passes every local check - each cost a status read
+// on the stake-lock read path every honest stake and fee check waits in, and a contract-id run, without limit. At most
+// FEDERATION_GIFT_ASKS_PER_SEC gifts a second per seat are now checked against the federation (above it 503, ask again), and the contract id
+// is run only for an output the federation holds something at.
+export const FEDERATION_GIFT_ASKS_PER_SEC = 16;
+const sharedGiftBudget = { second: -1, n: 0 };
 // `networkSets` (kanban #3293): the network sets vested a few days back (vestedSetsNear), the tip's first - a split at any of them stands
-export async function keepDonationGift({ g, recipients, networkSet = null, gameSet = null, networkSets = null, port, db, verify, keepRows, nowMs = Date.now() }) {
+export async function keepDonationGift({ g, recipients, networkSet = null, gameSet = null, networkSets = null, port, db, verify, keepRows, nowMs = Date.now(), budget = sharedGiftBudget }) {
   const no = (status, why) => ({ ok: false, status, why });
   let st = giftStands(g, { recipients, networkSet, gameSet, verify, nowMs });
   const both = g.target === GIFT_TO_BOTH;
@@ -64,12 +71,17 @@ export async function keepDonationGift({ g, recipients, networkSet = null, gameS
   if (had && had.id === id) return { ok: true, id, kept: 'held' };
   if (had) return no(409, `transaction ${toHex(g.txid).slice(0, 16)} already paid gift ${had.id.slice(0, 16)}: one payment is one gift`);
   if (!port) return no(503, 'this seat reaches no federation of that gift, so it cannot check its outputs');
+  const second = Math.floor(Number(nowMs) / 1000);   // kanban #4667: the seat-wide budget, spent once per gift asked about
+  if (budget.second !== second) { budget.second = second; budget.n = 0; }
+  if (budget.n >= FEDERATION_GIFT_ASKS_PER_SEC) return no(503, 'this seat checks no more gifts against the federation this second: ask again shortly');
+  budget.n++;
   const rows = [];
   for (const o of g.outputs) {
     const outpoint = { txid: g.txid, outIdx: BigInt(o.outIdx) };
     const at = `${toHex(g.txid).slice(0, 16)}…:${o.outIdx}`;
-    const [stored, want] = await Promise.all([port.status(outpoint), port.contractId(donationContractFields({ recipientPk: o.pk, amountMsat: o.msat, image: g.donor }))]);
+    const stored = await port.status(outpoint);
     if (!stored || !stored.stored) return no(409, `the federation holds nothing at ${at} (not accepted yet, or never)`);
+    const want = await port.contractId(donationContractFields({ recipientPk: o.pk, amountMsat: o.msat, image: g.donor }));   // kanban #4667: only when held
     if (String(stored.stored.contractId) !== String(want)) return no(422, `the output at ${at} is not ${o.msat} msat to key ${toHex(o.pk).slice(0, 16)}… from the donor`);
     rows.push({ outpoint, entryId: st.id, roundId: new Uint8Array(32), federationId: g.federationId, recipientPk: o.pk, amountMsat: o.msat,
       contractId: String(stored.stored.contractId), senderOnContract: true, image: toHex(g.donor), item: giftItem(g) });
