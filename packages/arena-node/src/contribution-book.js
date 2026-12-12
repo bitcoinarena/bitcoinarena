@@ -14,6 +14,7 @@
 //   SHARE    `shareAt(agreement, height, network, { leftAt, terminatedAt })` -> protocol contributionShare over the book's facts.
 import { contributionShare, contributionProgress, factsFromSeasonRounds, contributionAgreementId, contributionScaleOf } from '../../arena-protocol/src/contribution.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { SEASON_DAYS_MAX, DAY_MS } from '../../arena-protocol/src/season.js';
 
 /** The share at H reads rounds with census height <= H - this (288 blocks, ~2 days, on mainnet and testnet4; 6 on regtest and a devnet, kanban #1349). */
 export const CONTRIBUTION_LAG_BLOCKS = 288;
@@ -23,6 +24,7 @@ export const CONTRIBUTION_BOOK_SQL = `CREATE TABLE IF NOT EXISTS contribution_ro
   round TEXT NOT NULL, kept_ms INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS contribution_ends (agreement_id TEXT NOT NULL, kind TEXT NOT NULL, at_height INTEGER NOT NULL, hex TEXT NOT NULL,
     PRIMARY KEY (agreement_id, kind));
+  CREATE TABLE IF NOT EXISTS contribution_read (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
   CREATE INDEX IF NOT EXISTS contribution_rounds_h ON contribution_rounds (census_height)`;
 
 const big = (_k, v) => (typeof v === 'bigint' ? { big: String(v) } : v);
@@ -52,10 +54,30 @@ export function createContributionBook({ db, accountsFor, heightOf, now = () => 
     return n;
   }
 
-  /** Read the window from every seat and keep its counted rounds. */
+  // FROM WHERE THE BOOK STANDS (kanban #4638): the server asks for the last 3 days every 30 min, and nothing read older rounds again - a seat
+  // down from day 1 to day 8, restored onto a fresh DB or new to the census kept a hole for good, and answered another share (another
+  // donation split) than the seats that ran throughout. The book now keeps the end of its last window read in full (`covered`) and reads
+  // from there: a window starting after it is widened back to it, a book that never read one reads the most a seat serves
+  // (SEASON_DAYS_MAX, 90 days - rounds older than that no seat hands on, the limit of GET /season-rounds).
+  const coveredGet = db.prepare("SELECT v FROM contribution_read WHERE k = 'covered'");
+  const coveredPut = db.prepare("INSERT INTO contribution_read (k, v) VALUES ('covered', ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v");
+  const covered = () => { const r = coveredGet.get(); return r ? Number(r.v) : null; };
+  function widened(window) {
+    if (!window || !Number.isSafeInteger(window.toMs) || !Number.isSafeInteger(window.fromMs)) return window;
+    const had = covered();
+    const oldest = window.toMs - SEASON_DAYS_MAX * DAY_MS;
+    const fromMs = Math.max(oldest, had === null ? oldest : Math.min(window.fromMs, had));
+    if (fromMs >= window.fromMs) return window;
+    return { ...window, fromMs, days: Math.min(SEASON_DAYS_MAX, Math.ceil((window.toMs - fromMs) / DAY_MS)) };
+  }
+
+  /** Read the window from every seat - widened back to where the book stands (kanban #4638) - and keep its counted rounds. */
   async function refresh(window) {
-    const merged = await accountsFor(window);
-    return { kept: keep(merged), counted: merged && merged.ok ? (merged.rounds || []).length : 0, why: merged && !merged.ok ? merged.why : null };
+    const w = widened(window);
+    const merged = await accountsFor(w);
+    const kept = keep(merged);
+    if (merged && merged.ok && w && Number.isSafeInteger(w.toMs) && w.toMs > (covered() ?? -Infinity)) coveredPut.run(w.toMs);
+    return { kept, counted: merged && merged.ok ? (merged.rounds || []).length : 0, why: merged && !merged.ok ? merged.why : null, fromMs: w ? w.fromMs : null };
   }
 
   /** The facts for a share at `height`: the kept rounds with census height <= height - CONTRIBUTION_LAG_BLOCKS. */
@@ -96,5 +118,5 @@ export function createContributionBook({ db, accountsFor, heightOf, now = () => 
   const roundsBetween = (from, to) => db.prepare('SELECT round FROM contribution_rounds WHERE census_height > ? AND census_height <= ? ORDER BY round_id').all(Number(from), Number(to))
     .map((x) => JSON.parse(x.round, unbig));
   const ends = () => db.prepare('SELECT agreement_id, kind, at_height, hex FROM contribution_ends ORDER BY agreement_id, kind').all();
-  return { keep, refresh, factsAt, shareAt, held, addEnd, endsOf, ends, roundsBetween };
+  return { keep, refresh, covered, factsAt, shareAt, held, addEnd, endsOf, ends, roundsBetween };
 }
