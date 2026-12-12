@@ -16745,7 +16745,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           return send(await ecashExchange.offer(feds));
         }
         let body; try { body = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'an exchange is JSON: { from, to, ecash, amountMsat }'); }
-        const r = await ecashExchange.exchange(body || {});
+        // kanban #4550: the asker's network (never a field of the body) is the source the exchange's junk budget counts
+        const r = await ecashExchange.exchange({ ...(body && typeof body === 'object' ? body : {}), source: presenceSource(req) });
         return r.ok ? send(r) : text(res, r.status || 409, r.why);
       }
       if (req.method === 'POST' && url.pathname === '/lock') {
