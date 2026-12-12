@@ -450,7 +450,18 @@ function escrowsAvailableOf(listings, kept = null) {
   const seen = new Map();   // start -> [entries]
   const add = (k, e) => { if (!k || !valid(e)) return; (seen.get(k) || seen.set(k, []).get(k)).push(e); };
   if (kept) for (const [k, e] of Object.entries(kept)) add(k, e);
-  for (const l of listings || []) for (const e of (l && l.escrows) || []) add(String((e && (e.start || e.escrow)) || ''), e);
+  // ONE VOTE PER SEAT AND CHAIN (kanban #4709): one seat listed each honest chain's start 5 times at seq 0 with 0 sats - every copy counted as
+  // its own listing, the lie outvoted the kept entry and the holding seat and the theft payout was pro-rated on 0. Each listing (one seat's)
+  // now names a chain at most once: its valid entry at the lowest seq, the first of them
+  for (const l of listings || []) {
+    const mine = new Map();
+    for (const e of (l && l.escrows) || []) {
+      const k = String((e && (e.start || e.escrow)) || '');
+      if (!k || !valid(e)) continue;
+      const had = mine.get(k); if (!had || Number(e.seq) < Number(had.seq)) mine.set(k, e);
+    }
+    for (const [k, e] of mine) add(k, e);
+  }
   const first = new Map();
   for (const [k, es] of seen) {
     const low = Math.min(...es.map((e) => Number(e.seq)));
