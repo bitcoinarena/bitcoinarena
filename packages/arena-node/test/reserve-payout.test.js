@@ -140,6 +140,7 @@ test('kanban #1154 on the reserves: a plan whose invoice another node signed is 
   const evil = {
     invoiceFor: async (address, msat) => { const pre = rand(32), hash = sha256(pre); return { ok: true, invoice: invoiceOf(msat, hash, METADATA, OUT), paymentHash: toHex(hash), metadata: METADATA }; },
     payeeFor: async () => ({ ok: true, payee: toHex(secp256k1.getPublicKey(OUT, true)) }),
+    invoiceProof: async () => ({ ok: true }),   // kanban #4749: it skips the LUD-21 proof too, so the co-signers' payee check is what is measured here
   };
   const w = world({ more: (i) => (i === 0 ? evil : {}) });
   const out = await w.seats[0].api.round({ height: 500 });

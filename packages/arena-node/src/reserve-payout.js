@@ -28,7 +28,7 @@
 // The transport is injected: `peers` are objects with commit / share (the seat's HTTP doors; direct calls in a test).
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { signShare340, aggregate340, nonceGenerate340, verifyShare340 } from '../../arena-protocol/src/frost-bip340.js';
-import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpiration, payoutGateway, payoutDelta, gatewayUrlKey } from '../../arena-protocol/src/winnings-send.js';
+import { sendableInvoiceMsat, lowestLiveGateway, sendPlanStands, proposedExpiration, payoutGateway, payoutDelta, gatewayUrlKey, verifyUrlRefusal, donationProofStands } from '../../arena-protocol/src/winnings-send.js';
 import { GATEWAY_EPOCH_BLOCKS } from '../../arena-protocol/src/gateway-seats.js';
 import { priceFrontCheckHeight } from '../../arena-protocol/src/price-front-cutover.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
@@ -78,10 +78,14 @@ export function lnurlClient({ fetch: get, network = 'testnet4', timeoutMs = 1500
   };
   // read to at most LNURL_MAX_BYTES (kanban #1562): the proposal's LNURL is anyone's server
   const fetchJson = async (u) => readJsonBounded(await fetcher(u, { signal: AbortSignal.timeout(timeoutMs) }));
+  const endpointOf = (address) => {
+    if (/^lnurl1/i.test(String(address || ''))) { try { return { ok: true, url: urlOfLnurl(String(address).toLowerCase()) }; } catch (e) { return refuse(`that LNURL does not decode: ${e.message}`); } }
+    const ep = lightningAddressEndpoint(address); return ep.ok ? { ok: true, url: ep.url } : refuse(ep.why);
+  };
   async function payRequest(address, msat) {
-    let url;
-    if (/^lnurl1/i.test(String(address || ''))) { try { url = urlOfLnurl(String(address).toLowerCase()); } catch (e) { return refuse(`that LNURL does not decode: ${e.message}`); } }
-    else { const ep = lightningAddressEndpoint(address); if (!ep.ok) return refuse(ep.why); url = ep.url; }
+    const ep = endpointOf(address);
+    if (!ep.ok) return ep;
+    const url = ep.url;
     const why = await publicRefusal(url);
     if (why) return refuse(why);
     let said; try { said = await fetchJson(url); } catch (e) { return refuse(`${url} did not answer: ${e.message}`, 503); }
@@ -97,9 +101,34 @@ export function lnurlClient({ fetch: get, network = 'testnet4', timeoutMs = 1500
     let said; try { said = await fetchJson(cb); } catch (e) { return refuse(`the callback did not answer: ${e.message}`, 503); }
     const inv = invoiceAnswersPayRequest({ invoice: said && said.pr, amountMsat: msat, metadata: pr.metadata, network });
     if (!inv.ok) return refuse(inv.why);
-    return { ok: true, invoice: said.pr, paymentHash: toHex(inv.paymentHash), metadata: pr.metadata };
+    // kanban #4749: the LUD-21 verify URL the callback gave with it, if any - the plan carries it and every co-signer asks it (invoiceProof)
+    const verify = said && typeof said.verify === 'string' && said.verify.length <= 2048 ? said.verify : null;
+    return { ok: true, invoice: said.pr, paymentHash: toHex(inv.paymentHash), metadata: pr.metadata, ...(verify ? { verify } : {}) };
   }
-  return { payRequest, invoiceFor };
+  /**
+   * THE ADDRESS'S OWN PROOF THAT IT ISSUED A PLAN'S INVOICE (kanban #4749, the #3828 rule for reserve payouts): signed by the address's node key
+   * is no proof - on a shared or custodial node (LNbits, NWC make_invoice, a custodial wallet) every account's invoices carry that key and any
+   * account mints one with the proposal's description hash, so one coordinating guardian seat paid a passed proposal's X sat to its own account
+   * there. `verify` must be https on the LNURL endpoint's own host (verifyUrlRefusal), fetched here by this seat (no redirect, bounded, timed),
+   * answering status OK, a `pr` byte-equal to the plan's invoice and the plan's payment hash (donationProofStands). { ok } or a refusal.
+   */
+  async function invoiceProof({ lnurl, verify, invoice, paymentHash }) {
+    const ep = endpointOf(lnurl);
+    if (!ep.ok) return ep;
+    const bad = verifyUrlRefusal(verify, hostOf(ep.url));
+    if (bad) return refuse(bad);
+    const why = await publicRefusal(String(verify));
+    if (why) return refuse(`the address's verify URL: ${why}`);
+    let answer;
+    try {
+      const r = await fetcher(String(verify), { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+      if (r && r.status >= 300 && r.status < 400) throw new Error(`it answered a redirect (${r.status}), and a proof is read on the address's own host only`);
+      answer = await readJsonBounded(r);
+    } catch (e) { return refuse(`the address's verify URL did not answer: ${e.message}`, 503); }
+    const s = donationProofStands({ answer, invoice, paymentHash });
+    return s.ok ? { ok: true } : refuse(s.why);
+  }
+  return { payRequest, invoiceFor, invoiceProof };
 }
 
 // SUBMITTING, REFUNDING and EXPIRED are this seat's own (kanban #1159): the signed transaction (or refund) kept before it is handed to the
@@ -265,7 +294,7 @@ export function reserveRowsOfNetwork(rows, networkHex, networkOfRound) {
 
 export function createReservePayouts({ db, me, curve, random, passed, guardians, reserveRows, portOf, payRequest, invoiceFor, network = 'testnet',
   keepRow = () => {}, broadcast = () => {}, log = () => {}, now = () => Date.now(), moves = () => [], leaderboards = () => [], winners: winnersBook = NO_WINNERS,
-  sign: signNode = null, heightNow = () => null, payeeFor = null, sessionsOf = undefined, seatedGatewaysOf = null, feeMaxOf = null }) {
+  sign: signNode = null, heightNow = () => null, payeeFor = null, sessionsOf = undefined, seatedGatewaysOf = null, feeMaxOf = null, invoiceProof = null }) {
   db.exec(RESERVE_PAYOUT_SQL);
   // THE SEATED GATEWAYS A RESERVE PAYOUT OR MOVE GOES THROUGH (kanban #4330 step 4, ruling #4359; as winnings-send.js seatedFor): a payout whose
   // start height (startOf: the vote's decision, a move's drain) is at or above the 1.9.31 cut-over (#4066) goes only through a gateway seated for
@@ -601,6 +630,14 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
       payoutMsat: contractMsat, gateways: gws.gateways || [], height: gws.height, metadata: pr.metadata, network, payee: said.payee, payeeOf,
       ...(gw.seatedNode ? { seated: seatedAt(plan.federation, h0), payoutId: payoutIdOf(plan.proposal), failed: failedSeats(plan.proposal, attemptOf(plan), seatedAt(plan.federation, h0)), feeMax: feeMaxAt(plan.federation) } : {}) });
     if (!st.ok) return refuse(st.why);
+    // ONLY AN INVOICE THE PROPOSAL'S ADDRESS PROVES IT ISSUED (kanban #4749, the #3828 rule): amount, description hash and node key all
+    // stood for the coordinating seat's own account on the address's shared or custodial node, and the reserves paid it. With `invoiceProof`
+    // (server.js: lnurlClient's, every seat) the plan's LUD-21 `verify` is fetched here; no proof - no plan, no share: the payout waits (HELD).
+    // `verify` is not in the plan id (PLAN_KEYS), so a plan's id and the signed transaction are the same as before.
+    if (typeof invoiceProof === 'function') {
+      let held; try { held = await invoiceProof({ lnurl: plan.lnurl, verify: plan.verify, invoice: plan.invoice, paymentHash: plan.paymentHash }); } catch (e) { held = refuse(e.message); }
+      if (!held || !held.ok) return refuse(`HELD: no LUD-21 proof that the proposal's address issued the plan's invoice: ${held ? held.why : 'no answer'}`);
+    }
     noteGateway(plan);
     return { ok: true, planId: pid, signer: g };
   }
@@ -1270,7 +1307,7 @@ export function createReservePayouts({ db, me, curve, random, passed, guardians,
         plan = { proposal: v.id, federation: payer, reserveKey: toHex(g.key), lnurl: v.lnurl, amountSats: String(v.amountSats), invoiceMsat: String(invoiceMsat),
           contractMsat: String(contractMsat), changeMsat: String(payoutAmounts({ inputs, contractMsat, fees }).changeMsat), refunds: inputs, invoice: inv.invoice,
           paymentHash: inv.paymentHash, gatewayUrl: gw.url, gatewayPk: String(gw.modulePublicKey).toLowerCase(), expiration: String(proposedExpiration(gws.height, gw)),
-          nonce: toHex(nonceOf(v.id, attempt)), ...(attempt ? { attempt: String(attempt) } : {}) };
+          nonce: toHex(nonceOf(v.id, attempt)), ...(attempt ? { attempt: String(attempt) } : {}), ...(inv.verify ? { verify: String(inv.verify) } : {}) };   // kanban #4749
         const st = await planStands(plan);
         if (!st.ok) { log(`[payout] ${v.id.slice(0, 16)}: own plan refused - ${st.why}`); out.push({ id: v.id, ...st }); continue; }
         const t = transition(v.id, r ? r.state : null, PAYOUT.PLANNED, { ...FRESH, plan_id: st.planId, federation: payer, plan: JSON.stringify(plan), planned_at: height, attempt }, { plan, release: !!r });
