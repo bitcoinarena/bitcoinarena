@@ -177,8 +177,11 @@ test('#3982 the hosting book: the duty node\'s bundle stands at another seat; on
       attests.push(signHostingAttest({ node: s, day, prober: p, passed: i !== 0x44, at: now - 3600000 }, signer(pi)));
     }
   }
-  const A = createHostingBook({ db: new DatabaseSync(':memory:'), networkIdHex: NID, verify, anchorCensus, nowMs: () => now });
+  // A takes the attests while the day is open: only those count for its absence rule (kanban #4665)
+  let tA = now - 13 * 3600000;   // 23:00 of day `day`
+  const A = createHostingBook({ db: new DatabaseSync(':memory:'), networkIdHex: NID, verify, anchorCensus, nowMs: () => tA });
   const took = A.takeLines(attests.map(toHex).join('\n'));
+  tA = now;
   assert.deepEqual(took, { took: attests.length, refused: [] });
   assert.match(A.takeLines('00ff').refused[0], /not a HOSTING_ATTEST/);
   const own = await A.bundleFor(day);

@@ -13,7 +13,7 @@
 // Attests are kept HOSTING_KEEP_DAYS days, the bundles that stood for good (kanban #4620); one row per (node, day, prober, time) - a prober's later word replaces its earlier one when standing
 // is read (its retry).
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
-import { verifyHostingAttest, buildHostingBundle, checkHostingBundle, drawHostingProbers, hostingDayOf, HOSTING_DAY_MS }
+import { verifyHostingAttest, buildHostingBundle, checkHostingBundle, drawHostingProbers, hostingDayOf, hostingDayStartMs, HOSTING_DAY_MS }
   from '../../arena-protocol/src/hosting-standing.js';
 
 export const HOSTING_KEEP_DAYS = 4;
@@ -37,6 +37,9 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
       bytes BLOB NOT NULL, PRIMARY KEY (node, day, prober, at_ms));
     CREATE TABLE IF NOT EXISTS hosting_bundles (root TEXT PRIMARY KEY, day INTEGER NOT NULL, body TEXT NOT NULL, kept_ms INTEGER NOT NULL);
   `);
+  // WHEN THIS SEAT TOOK EACH ATTEST (kanban #4665): the absence rule counts only attests taken while their day was open (judge). A row of a book
+  // from before has none (NULL): it is not counted there.
+  try { if (!db.prepare('PRAGMA table_info(hosting_attests)').all().some((c) => c.name === 'took_ms')) db.exec('ALTER TABLE hosting_attests ADD COLUMN took_ms INTEGER'); } catch { /* counted as not in time */ }
   const verdicts = new Map();      // root hex -> { ok: true, day, standing: Set } | { ok: false, refused: true, why }
   const asking = new Map();        // root hex -> { atMs, p }
   const missing = new Map();       // root hex -> { firstMs, n } asks that found no bundle at any seat
@@ -84,8 +87,9 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     const drawn = drawnFor(a.day, a.node);
     if (drawn && !drawn.has(a.prober)) return { ok: false, why: `${a.prober.slice(0, 16)} is not a drawn prober of ${a.node.slice(0, 16)} on day ${a.day}` };
     let fresh = false;
-    try { fresh = db.prepare('INSERT OR IGNORE INTO hosting_attests (node, day, prober, at_ms, passed, bytes) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(a.node, a.day, a.prober, Number(a.at), a.passed ? 1 : 0, Buffer.from(bytes)).changes > 0; } catch (e) { return { ok: false, why: e.message }; }
+    // the first taking is kept (INSERT OR IGNORE): the same attest handed again later does not move its took_ms (kanban #4665)
+    try { fresh = db.prepare('INSERT OR IGNORE INTO hosting_attests (node, day, prober, at_ms, passed, bytes, took_ms) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(a.node, a.day, a.prober, Number(a.at), a.passed ? 1 : 0, Buffer.from(bytes), Number(nowMs())).changes > 0; } catch (e) { return { ok: false, why: e.message }; }
     // ONE PROBER'S WORD IS ITS LAST FEW (kanban #4523, #4524): a key's older attests about the node that day beyond ATTESTS_PER_PROBER go
     if (fresh) {
       try { db.prepare('DELETE FROM hosting_attests WHERE node = ? AND day = ? AND prober = ? AND at_ms NOT IN (SELECT at_ms FROM hosting_attests WHERE node = ? AND day = ? AND prober = ? ORDER BY at_ms DESC LIMIT ?)')
@@ -114,10 +118,20 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     for (const r of rows) { const v = verifyHostingAttest(new Uint8Array(r.bytes), { verify: () => true }); if (v.ok) out.push({ attest: v.attest, hex: toHex(new Uint8Array(r.bytes)) }); }
     return out;
   }
-  /** How many distinct drawn probers this seat holds a pass of, for `node` on `day` (their last word). */
-  function seenPasses(node, day, probers) {
+  /**
+   * How many distinct drawn probers this seat holds a pass of, for `node` on `day` (their last word). `tookBefore` (ms): only the attests this
+   * seat took before then (kanban #4665).
+   */
+  function seenPasses(node, day, probers, { tookBefore = null } = {}) {
     const drawn = new Set(probers), last = new Map();
-    for (const x of held(day, node)) if (drawn.has(x.attest.prober) && (!last.has(x.attest.prober) || BigInt(x.attest.at) > BigInt(last.get(x.attest.prober).at))) last.set(x.attest.prober, x.attest);
+    let rows = held(day, node);
+    if (tookBefore != null) {
+      rows = [];
+      for (const r of db.prepare('SELECT bytes FROM hosting_attests WHERE day = ? AND node = ? AND took_ms IS NOT NULL AND took_ms < ? LIMIT 4096').all(day, String(node).toLowerCase(), Number(tookBefore))) {
+        const v = verifyHostingAttest(new Uint8Array(r.bytes), { verify: () => true }); if (v.ok) rows.push({ attest: v.attest });
+      }
+    }
+    for (const x of rows) if (drawn.has(x.attest.prober) && (!last.has(x.attest.prober) || BigInt(x.attest.at) > BigInt(last.get(x.attest.prober).at))) last.set(x.attest.prober, x.attest);
     return [...last.values()].filter((a) => a.passed).length;
   }
 
@@ -139,7 +153,14 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   async function judge(root, b) {
     const ac = await anchorCensus(b.day);
     if (!ac || !ac.ok) return { ok: false, notYet: true, why: `the anchor census of day ${b.day} cannot be read here yet: ${(ac && ac.why) || 'not read'}` };
-    const seen = (node) => seenPasses(node, b.day, drawHostingProbers({ networkId: fromHex(nid()), day: b.day, subject: node, entries: ac.probers }));
+    // THE ABSENCE RULE COUNTS ONLY WHAT WAS OUT WHILE THE DAY WAS OPEN (kanban #4665): the day's root is built after the day closes (the duty
+    // node's primary of the next day). A pass a drawn prober kept back and handed to seats it picks after that - after the marker - made those
+    // seats refuse the duty node's honest root while the others kept it (two census roots for one round of 41), and a seat that had taken the
+    // root flipped on its next restart (verdicts are in memory, the attest was in the db). Only attests this seat took before the day's end
+    // count now: what it took later cannot change its verdict, and a restart judges the same rows again. A pass handed to only some seats while
+    // the day is open still counts there (the rule's purpose: a poster must not hide passes that were handed out).
+    const closed = hostingDayStartMs(b.day + 1, dayMs);
+    const seen = (node) => seenPasses(node, b.day, drawHostingProbers({ networkId: fromHex(nid()), day: b.day, subject: node, entries: ac.probers }), { tookBefore: closed });
     const c = checkHostingBundle(b, { networkId: fromHex(nid()), root, entries: ac.subjects, proberEntries: ac.probers, verify, seen, missRoundOf });
     // AN ANSWER'S FAULT IS NOT THE ROOT'S VERDICT (kanban #4522): a bundle whose proofs or shape fail (or that does not hash to the root) is that
     // seat's answer - nothing is cached, the next seat (or a later ask) may serve the bundle that stands
