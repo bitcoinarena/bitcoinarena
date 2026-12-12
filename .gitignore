@@ -19,3 +19,25 @@ packages/*/node_modules
 # #3388: Python's byte-code caches
 __pycache__/
 *.pyc
+# kanban #4854 (prepub H-07): a node's database and the secrets beside it, keys, a seat's settings, editors' folders, build and coverage output
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.db.*
+*.sqlite
+*.sqlite3
+seed.hex
+arena.conf
+*.pem
+!*.pub.pem
+*.key
+*.p12
+*.pfx
+.idea/
+.vscode/
+*.swp
+target/
+coverage/
+.nyc_output/
+*.lcov

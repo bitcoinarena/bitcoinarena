@@ -4,7 +4,7 @@
 //
 //     node src/main.js [port] [database]
 //
-// The database defaults to a file so a round survives the process; pass
+// The database defaults to a file so a round survives the process (none named: db-path.js, outside the repository); pass
 // `:memory:` for a node that forgets, which is what the tests use.
 //
 // CHAIN ACCESS COMES FROM TWO SETTINGS AND NO OTHERS:
@@ -54,7 +54,8 @@ import { startNode } from './node-start.js';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { resolve as resolvePath } from 'node:path';
 import { hostsFromEnv, hostsReader } from './hosts.js';
-import { statSync, readFileSync, existsSync, writeFileSync, rmSync, renameSync } from 'node:fs';
+import { statSync, readFileSync, existsSync, writeFileSync, rmSync, renameSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { oprfKeyPair } from '../../arena-client/src/sync-crypto.js';   // kanban #3994
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
 import { readAdvertUpdate } from '../../arena-protocol/src/advert-update.js';
@@ -84,6 +85,7 @@ import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-do
 import { installFetchRoutes } from './fetch-routes.js';
 import { readDurableJson, writeDurableJson } from './durable-json.js';
 import { serviceLog } from './log-level.js';
+import { defaultDbPath } from './db-path.js';
 // THE SEAT'S OWN FETCHES ROUTED AND CAPPED, before anything is asked of a peer (fetch-routes.js)
 { const f = installFetchRoutes(process.env); console.log(`[fetch] ${f.routes} route(s), at most ${f.maxPerOrigin} request(s) in flight per origin, ${f.timeoutMs} ms timeout, idle connections kept ${f.keepAliveMs} ms`); }
 // HOW MUCH THE SEAT LOGS (kanban #693, 2026-10-26: "add a --debug and --verbose flag that shows more info on what its doing, what is going
@@ -95,7 +97,13 @@ seatLog.tag('log').env(['ARENA_BITCOIND_URL', 'ARENA_BITCOIND_COOKIE', 'ARENA_LN
   'the settings that decide how this seat starts (chain, Lightning, custody, apps, network, address)');
 
 const port = Number(process.argv[2] || 8080);
-const path = process.argv[3] || 'round.db';
+// kanban #4854 (prepub H-07): no database named -> one outside the repository, unless an existing ./round.db is kept where it is (db-path.js)
+const path = (() => {
+  const d = defaultDbPath({ arg: process.argv[3], env: process.env, cwd: process.cwd(), home: homedir(), exists: existsSync });
+  if (d.dir) mkdirSync(d.dir, { recursive: true, mode: 0o700 });
+  if (!process.argv[3]) console.log(`[db] no database named: ${d.path}${d.kept ? ' (the one already in this directory, kept)' : ''}`);
+  return d.path;
+})();
 const host = process.env.ARENA_BIND || '127.0.0.1';
 const url = process.env.ARENA_BITCOIND_URL || '';
 const cookiePath = process.env.ARENA_BITCOIND_COOKIE || '';
