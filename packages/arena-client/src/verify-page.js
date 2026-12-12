@@ -567,7 +567,9 @@ function startLogin() {
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
   const confirmRound = confirmOfSearch(location.search), askers = new Set();
-  let auto = /(^|[.-])testnet[.-]/.test(location.hostname) && !confirmRound;   // kanban #4530
+  // kanban #4530; #4813: the same page hosted elsewhere (arena-verify.github.io) is told it is the testnet page by ?net=testnet - still only a
+  // census checked against the chain as testnet4's lets a testnet test build pass
+  let auto = (/(^|[.-])testnet[.-]/.test(location.hostname) || new URLSearchParams(location.search).get('net') === 'testnet') && !confirmRound;
   if (auto) for (const f of ['index.html', 'arena-client.js']) ownFile(new URL(f, location.href).href);   // kanban #4531: read while the nodes are found
   const back = confirmRound ? null : returnedOfSearch(location.search);   // kanban #4506 (4): the way back, handed to the frame in the boot
   if (confirmRound && !window.opener) say('returned', 'The game page that asked for this confirmation is closed. Nothing is signed here: go back to the game and ask again.');
