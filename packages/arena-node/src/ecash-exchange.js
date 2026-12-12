@@ -81,7 +81,22 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
   const markAsked = db.prepare("UPDATE ecash_exchanges SET receive_asked = 1 WHERE id = ? AND state = 'receiving'");
   const get = db.prepare('SELECT * FROM ecash_exchanges WHERE id = ?');
   // an hour's spend counts what is out or on its way out, by the time its payout was named (kanban #1637; a row from before: when it was made)
-  const lastHour = db.prepare("SELECT out_msat, pay_msat FROM ecash_exchanges WHERE state IN ('paid', 'sending') AND COALESCE(pay_ms, made_ms) >= ?");
+  const lastHour = db.prepare("SELECT from_fed, to_fed, in_msat, out_msat, pay_msat FROM ecash_exchanges WHERE state IN ('paid', 'sending') AND COALESCE(pay_ms, made_ms) >= ?");
+  // THE HOUR COUNTS WHAT LEFT A FEDERATION NET OF WHAT CAME BACK INTO IT (kanban #4698, audit 2.0 c1-outsider-custody-1): the hour added
+  // every payout of every caller in both directions, so a stranger with ~1,000 sat round-tripped it A -> B -> A ... at 1:1 for free and
+  // after 20 legs every honest exchange at the seat was 429 for the rest of the hour. Now each federation's payouts in the hour are offset
+  // by the notes the seat TOOK in that same federation in the hour (in_msat: what the reissued notes carried, verified by the federation),
+  // and only the net outflow counts: a round trip leaves the seat's holdings where they were and costs the hour nothing, while notes of one
+  // federation (even a bad one) never offset payouts in another.
+  function hourSpent() {
+    const net = new Map();
+    for (const x of lastHour.all(now() - 3_600_000)) {
+      net.set(x.to_fed, (net.get(x.to_fed) || 0n) + BigInt(x.out_msat || x.pay_msat || 0));
+      net.set(x.from_fed, (net.get(x.from_fed) || 0n) - BigInt(x.in_msat || 0));
+    }
+    let t = 0n; for (const v of net.values()) if (v > 0n) t += v;
+    return t;
+  }
   // what the seat owes out of its notes already: payouts named and not yet paid, notes taken whose payout is not named yet (kanban #1637)
   const owedRows = db.prepare("SELECT state, in_msat, want_msat, pay_msat FROM ecash_exchanges WHERE to_fed = ? AND state IN ('taken', 'sending')");
   // kanban #4550: the two hour queries and the owed query read by state, not by a scan of every row ever written
@@ -213,7 +228,7 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
     // other exchanges had spent the seat's notes in `to` meanwhile - the retry took the player's notes and the payout then failed
     if (!r || r.state === EXCHANGE.RECEIVING) {
       const w = r ? BigInt(r.want_msat || want) : want;
-      const paidHour = lastHour.all(now() - 3_600_000).reduce((t, x) => t + BigInt(x.out_msat || x.pay_msat || 0), 0n);
+      const paidHour = hourSpent();   // kanban #4698: net of what came back
       let no = null;
       if (paidHour + w > perHourMsat) no = refuse(429, `this seat's exchanges for this hour are spent (${perHourMsat / 1000n} sat an hour)`);
       else {
@@ -378,7 +393,9 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
       try { const p = await portOf(f); if (p && typeof p.ecashBalance === 'function') out[f] = await offerBalance(f, p); }
       catch { /* not answered */ }
     }
-    return { maxMsat: String(maxMsat), perHourMsat: String(perHourMsat), holds: out };
+    // kanban #4698: what is left of the hour, so a page skips a seat whose hour is spent
+    const left = perHourMsat - hourSpent();
+    return { maxMsat: String(maxMsat), perHourMsat: String(perHourMsat), hourLeftMsat: String(left > 0n ? left : 0n), holds: out };
   }
 
   return { exchange, offer, stateOf: (id) => get.get(String(id)) || null };
