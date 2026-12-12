@@ -2167,7 +2167,19 @@ export class Client {
     // one batch and then dropped the socket had this resume read that as a rewind and end the honest run (the peer kept 120 of 180 ticks).
     // A served chain that is a prefix of `published` and holds at least what that seat took is kept as it is: nothing rewinds, the chain
     // goes on from `published`, and #homeCatchUp feeds the seat the rest. A fork, or less than the seat itself took, is still its fault.
+    // A CUT OR FORKED CHAIN FROM A HOME SEAT THAT TOOK `published` IS THAT SEAT'S FAULT ALONE TOO (kanban #4590, audit wf20-c0-page-play-1, high):
+    // a home seat that acked every batch, then cut its store back to a prefix of the player's batches and dropped the socket, had this resume
+    // end the honest run (#2410's endRun) at a tick the seat chose - the peers kept only what came before the drop. The #4202 ruling now covers
+    // it: the seat is named on `homeFault`, it is counted as holding only the common prefix, nothing rewinds or is signed again, and
+    // #homeCatchUp and the peers' feeds carry the run on from `published`.
     const carried = this.#notBehindPublished(t);
+    if (carried === 'homeFault') {
+      const { adopted, receipts, headWithheld } = await this.carriedHead({ roundId, entryId });
+      if (adopted) this.head = adopted;
+      const kept = headWithheld ? this.head : adopted;
+      return { ticks: ok.ticks, batches: t.batches.length, nextTick: this.nextTick, batchHead: this.batchHead, head: this.head, receipts,
+        homeFault: this.homeFault, live: kept !== null, witnessed: kept ? this.witnessed(kept) : 0, transcript: t };
+    }
     let homeCount = null;
     if (!carried) {
       const longer = await this.#notBehindPeers(t, entry, roundId, entryId);
@@ -2296,7 +2308,9 @@ export class Client {
   }
 
   /** The served chain carries every batch this client published, in order (kanban #2410); a shorter or forked one is the seat's fault -
-   *  except one short of only the batches the peers carried without it (kanban #3343): answers true then, false when it carries them all. */
+   *  except one short of only the batches the peers carried without it (kanban #3343): answers true then, false when it carries them all.
+   *  The seat's fault no longer ends the run (kanban #4590, the #4202 ruling): it is named on `homeFault`, `homeHolds` drops to the common
+   *  prefix, and 'homeFault' is answered - nothing rewinds and nothing is signed again. */
   #notBehindPublished(t) {
     for (let i = 0; i < this.published.length; i++) {
       const mine = splitSignedBatch(this.published[i].bytes).id;
@@ -2304,9 +2318,12 @@ export class Client {
       if (served && toHex(batchId(served)) === toHex(mine)) continue;
       // short of only the batches the peers carried without it (kanban #3343): answered true, nothing rewinds
       if (!served && i === t.batches.length && i >= this.homeHolds) return true;
-      this.#servedBehind(t, `the node at ${this.base} serves ${t.batches.length} batches for this entry, `
+      const why = `the node at ${this.base} serves ${t.batches.length} batches for this entry, `
         + (served ? `and its batch ${i} is not the one this client published there` : `shorter than the ${this.published.length} this client already published`)
-        + ' - this client does not rewind and sign again on an older head, and that node is not trusted with this run');
+        + ' - this client does not rewind and sign again on an older head, and that node is not trusted with this run';
+      this.homeFault = { base: this.base, firstTick: served ? served.firstTick : null, batch: i, why };
+      this.homeHolds = Math.min(this.homeHolds, i);   // kanban #4590: the batches before `i` are the seat's; #homeCatchUp feeds it the rest
+      return 'homeFault';
     }
     return false;
   }
