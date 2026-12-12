@@ -162,8 +162,16 @@ export function donorOrder(donations) {
 }
 const wellFormedRow = (d) => !!d && /^[0-9a-f]{64}:\d+$/.test(String(d.outpoint)) && /^[0-9a-f]{64}$/i.test(String(d.federationId))
   && /^[1-9]\d{0,20}$/.test(String(d.amountMsat));
+// kanban #4537: the rows were merged by outpoint and the FIRST answering seat's row kept - one seat answering first with a real
+// donation's outpoint under another federation id or amount hid the version every honest seat lists (the page's collectZaps closed
+// this in #1557/#2696). Now each distinct version of an outpoint - the contract a redeem rebuilds: federation, amount, image - is
+// kept, counted by the seats listing it, and offered for redeeming (most-listed first, donorOrder); a row whose outpoint is listed in
+// more than one version carries VERSIONS > 1, and such a row is filed spent only when no other version of it is waiting (redeemAll).
+export const VERSIONS = Symbol('versions of this outpoint');
+const imageOf = (d) => (d.senderOnContract && /^[0-9a-f]{64}$/.test(String(d.playerKey || '')) ? d.playerKey : '00'.repeat(32));
+const versionOf = (d) => `${d.outpoint}|${String(d.federationId).toLowerCase()}|${BigInt(d.amountMsat)}|${imageOf(d)}`;
 export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, since = 0 }) {
-  const byOutpoint = new Map();
+  const byVersion = new Map();
   const unanswered = [];
   await Promise.all(seats.map(async (seat, si) => {
     try {
@@ -171,26 +179,30 @@ export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, 
       if (!r.ok) { unanswered.push(`${seat}: ${r.status}`); return; }
       const j = await r.json();
       const list = j && Array.isArray(j.donations) ? j.donations : [];
-      const mine = new Set(); // kanban #2133: a seat that lists an outpoint twice is one seat
+      const mine = new Set(); // kanban #2133: a seat that lists an outpoint twice is one seat (its first version counts)
       for (const d of list) {
         if (mine.size >= DONOR_ROWS_PER_SEAT) break;
         if (!wellFormedRow(d) || mine.has(d.outpoint)) continue;
         mine.add(d.outpoint);
-        const was = byOutpoint.get(d.outpoint);
+        const v = versionOf(d);
+        const was = byVersion.get(v);
         // a seat that names a market donation's parts (kanban #580) completes the row another seat gave without them
         if (was) { was.seats++; if (si < was[FIRST_SEAT]) was[FIRST_SEAT] = si; if (!was.parts && Array.isArray(d.parts) && d.parts.length) was.parts = d.parts; continue; }
         const row = { ...d, seats: 1 };
         Object.defineProperty(row, FIRST_SEAT, { value: si, writable: true, enumerable: false });
-        byOutpoint.set(d.outpoint, row);
+        byVersion.set(v, row);
       }
     } catch (e) { unanswered.push(`${seat}: ${e.message}`); }
   }));
+  const versions = new Map();
+  for (const d of byVersion.values()) versions.set(d.outpoint, (versions.get(d.outpoint) || 0) + 1);
   const byFederation = new Map();
-  for (const d of [...byOutpoint.values()].sort((a, b) => a.verifiedMs - b.verifiedMs)) {
+  for (const d of [...byVersion.values()].sort((a, b) => a.verifiedMs - b.verifiedMs)) {
+    Object.defineProperty(d, VERSIONS, { value: versions.get(d.outpoint), enumerable: false });
     if (!byFederation.has(d.federationId)) byFederation.set(d.federationId, []);
     byFederation.get(d.federationId).push(d);
   }
-  return { byFederation, unanswered, total: byOutpoint.size };
+  return { byFederation, unanswered, total: versions.size };
 }
 
 /** The payout contract a donation output is, as the lock client's `refund` rebuilds it (the seats' donationContractFields). */
@@ -214,18 +226,22 @@ export function splitOutpoint(s) {
  */
 export async function redeemAll({ client, donations, recipientPkHex, secretHex, done = new Set(), refundsPerPass = DONOR_REFUNDS_PER_PASS }) {
   const redeemed = [], spent = [], failed = [];
+  const settled = new Set();   // kanban #4537: an outpoint redeemed by one of its versions this pass is not asked again in another
   let asked = 0;
   for (const d of donorOrder(donations)) {
-    if (done.has(d.outpoint)) continue;
+    if (done.has(d.outpoint) || settled.has(d.outpoint)) continue;
     // kanban #2133, #2195: at most DONOR_REFUNDS_PER_PASS Refund calls a pass, most-listed first; the rest wait for the next pass
     if (asked >= refundsPerPass) break;
     asked++;
     const { txid, outIdx } = splitOutpoint(d.outpoint);
     let said;
-    const image = d.senderOnContract && /^[0-9a-f]{64}$/.test(String(d.playerKey || '')) ? d.playerKey : '00'.repeat(32);
-    try { said = JSON.parse(await client.refund(txid, outIdx, donationFields(recipientPkHex, d.amountMsat, image), secretHex)); }
+    try { said = JSON.parse(await client.refund(txid, outIdx, donationFields(recipientPkHex, d.amountMsat, imageOf(d)), secretHex)); }
     catch (e) { failed.push({ ...d, why: String(e.message || e) }); continue; }
-    if (said.accepted === true) redeemed.push({ ...d, txid: said.txid });
+    if (said.accepted === true) { redeemed.push({ ...d, txid: said.txid }); settled.add(d.outpoint); }
+    // kanban #4537: no contract under THIS version proves nothing while the seats list the outpoint in another version (another
+    // federation, another amount) - one seat's forged row would file a real donation spent and have every seat delete it. Such a
+    // row is failed (asked again, never receipted) until a version is redeemed or the other versions are no longer listed.
+    else if ((said.stored_before === null || said.stored_before === undefined) && (d[VERSIONS] || 1) > 1) failed.push({ ...d, why: 'no contract under this version, and the seats list this outpoint in another: not filed spent' });
     else if (said.stored_before === null || said.stored_before === undefined) spent.push(d);
     else failed.push({ ...d, why: said.error || 'the federation did not accept the redeem' });
   }
@@ -545,6 +561,9 @@ export async function settleRead({ path, donations, client, key, seats, fetcher 
   const recorded = new Set(readRecord(path).map((r) => r.outpoint));
   const unrecorded = [];
   const fresh = [];
+  // kanban #4537: a row whose outpoint the seats list in more than one version is rated now but recorded only after the redeem,
+  // under the version the federation accepted - a forged version is never written to the permanent record
+  const contested = new Map();
   let rated = 0, waiting = 0;
   for (const d of donorOrder(donations)) {
     if (recorded.has(d.outpoint)) continue;
@@ -553,11 +572,20 @@ export async function settleRead({ path, donations, client, key, seats, fetcher 
     rated++;
     const rate = await rateAt({ atMs: d.verifiedMs, fetcher });
     if (!rate.ok) { unrecorded.push({ outpoint: d.outpoint, why: rate.why }); continue; }
+    if ((d[VERSIONS] || 1) > 1) { contested.set(d, rate); continue; }
     fresh.push(donationRecord(d, rate, { recordedAt: now() }));
   }
   recordDonations(path, fresh);
   for (const r of fresh) recorded.add(r.outpoint);
-  const r = await redeemAll({ client, donations: donations.filter((d) => recorded.has(d.outpoint)), recipientPkHex: key.recipientPkHex, secretHex: key.secretHex, done });
+  const r = await redeemAll({ client, donations: donations.filter((d) => recorded.has(d.outpoint) || contested.has(d)), recipientPkHex: key.recipientPkHex, secretHex: key.secretHex, done });
+  const won = [];
+  for (const d of donations) {
+    if (!contested.has(d) || recorded.has(d.outpoint) || !r.redeemed.some((x) => x.outpoint === d.outpoint && versionOf(x) === versionOf(d))) continue;
+    won.push(donationRecord(d, contested.get(d), { recordedAt: now() }));
+    recorded.add(d.outpoint);
+  }
+  recordDonations(path, won);
+  fresh.push(...won);
   // A DONATION REDEEMED IN AN EARLIER PASS THAT A SEAT STILL LISTS (a seat that indexed it again, or whose
   // earlier receipt it refused) is named again - recorded first like any other - so the seats' copy goes in the end
   const again = donations.filter((d) => done.has(d.outpoint)).map((d) => d.outpoint);
