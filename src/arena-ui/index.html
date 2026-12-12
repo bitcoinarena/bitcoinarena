@@ -6691,7 +6691,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // A ROUND HOSTED BY ITS NODES (kanban #3978, §25B.1, §25B.4): its GAME committee as this client drew it (the draw prepRound checked), each key at
     // its checked census entry's address or its newer checked announcement - the notice's "operated by" and the hosters' list. [{ node, endpoint }]
     window.ARENA_HOSTED_COMMITTEE = async (roundIdHex, round, nodes) => {
-      const sn = await Promise.race([prepRound(roundIdHex, round, nodes).signer, new Promise((_, no) => setTimeout(() => no(new Error('no committee in 20 s')), 20000))]);
+      // (kanban #4708: 60 s - the draw took 20.3 s on the live seats under load, and a hosted join that waited 20 s was refused)
+      const sn = await Promise.race([prepRound(roundIdHex, round, nodes).signer, new Promise((_, no) => setTimeout(() => no(new Error('no committee in 60 s')), 60000))]);
       const keys = (sn && sn.derived && sn.derived.committees && sn.derived.committees.game) || [];
       if (!keys.length) throw new Error('this client drew no game committee for that round');
       const census = ARENACLIENT.checkedCensusFor(round);
