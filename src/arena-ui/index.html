@@ -8402,6 +8402,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // bootstrap - the federation's invite and its gateways come from its signed records, read once the census is checked.
     function keptHints() {
       const out = [];
+      // kanban #4708: framed by the login page, the node it picked and checked is the first hint (a fresh browser keeps none, and the page's own
+      // directory - arena-verify.github.io - serves no /bootstrap)
+      { const c = window.ARENA_FRAME && window.ARENA_FRAME.config; if (c && typeof c.endpoint === 'string') out.push({ endpoint: c.endpoint, node: c.node || null }); }
       for (const k of ['arena.nodes.lobby', 'arena.nodes.testnet']) {
         try { const l = JSON.parse(window.ARENA_BROWSER_STORE().getItem(k) || '[]'); if (Array.isArray(l)) out.push(...l); } catch { /* storage blocked */ }
       }
