@@ -186,7 +186,7 @@ import { leaveStatus, takesRound } from './owner-leave.js';
 import { packageOf, verifyPackage, installPackage, registrationFromPackage } from './plugin-package.js';
 import { withAssetsFrom } from './plugin-assets.js';   // kanban #3975
 import { PACKAGE_FORMAT_V2 } from './plugin-check.js';   // kanban #3975
-import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck, clientOf } from './hosted-client.js';   // kanban #3975, #3977
+import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck, clientOf, atHostingOrigin } from './hosted-client.js';   // kanban #3975, #3977
 import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { createHostingBook } from './hosting-book.js';   // kanban #3982
 import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
@@ -12418,8 +12418,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && (url.pathname === '/Dashboard/owner' || url.pathname === '/dashboard/owner')) {
         if (!owner) return text(res, 404, 'this node runs without an owner area');
         // the built copy, without the notes of pages/owner.html (kanban #838; packages/arena-web/tools/build.mjs)
+        // kanban #4858 (pre-release audit K-01): not at the public address, where hosted games run top-level and could read the owner key
+        // this page keeps in its origin's localStorage (hosted-client.js atHostingOrigin)
+        if (atHostingOrigin(publicEndpoint, req.headers)) return text(res, 403, 'the owner area is not served at this node\'s public address: hosted games run at this address and could read an owner key kept here. Open it on the node\'s own machine (http://127.0.0.1:<port>/Dashboard/owner) or on the Arena site\'s owner page. A browser that kept an owner key at this address before: clear this site\'s data.');
         let body; try { body = staticFile(new URL('../../arena-web/dist/owner-page.html', import.meta.url)); } catch { return text(res, 404, 'this release carries no owner page'); }
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+          'content-security-policy': "frame-ancestors 'none'; base-uri 'none'; object-src 'none'", 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
         return res.end(body);
       }
       // THE OWNER DASHBOARD'S REACT SCREENS (kanban #564, packages/arena-web): the bundle and its stylesheet, when this release carries
@@ -14459,7 +14463,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'GET' && url.pathname === '/game-icon') {
         const game = hosted.get(String(url.searchParams.get('game') || '').toLowerCase());
         if (!game || !game.icon || !existsSync(game.icon)) return text(res, 404, 'this node hosts no such game, or it has no icon');
-        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600', ...CORS });
+        // kanban #4858 (pre-release audit K-01): a game developer's SVG opened directly runs nothing at this node's origin
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff',
+          'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox", ...CORS });
         return res.end(readFileSync(game.icon));
       }
       // THE GAMES THIS NODE HOSTS: each with its signed manifest, so a lobby lists the games first and a page
