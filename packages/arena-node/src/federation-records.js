@@ -637,6 +637,24 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     while (prevAsked.size > 16) prevAsked.delete(prevAsked.keys().next().value);
     return got;
   }
+  // A STRANGER'S `previous` IS NO CHAIN READ PER MADE-UP HEIGHT (kanban #4632, bypass of #2270/#1818): GET /federation-record hands
+  // ?previous= from anyone to wasFor, and a record that does not verify against the basis census made the seat derive the chain's census
+  // at the record's own, unsigned height - one walk over ~2,017 blocks plus a census_kept row per new height, with no bucket. A height
+  // already read (chainCensus, or kept here) is free; a new one spends a token of the same bucket chainReady uses (namedToken), so a burst
+  // is at most NAMED_CENSUS_BURST reads. Without a token the census is "not read" and this guardian does not sign, as before (fail closed).
+  const prevCensus = new Map();              // height -> promise of the census entries read for a record below, the newest 16
+  const previousCensusAt = (h) => {
+    if (!Number.isInteger(h) || h < 0) return null;
+    const c = chainCensus.get(h);
+    if (c) return Promise.resolve(c.entries);
+    if (prevCensus.has(h)) return prevCensus.get(h);
+    if (!namedToken()) return null;
+    const p = Promise.resolve().then(() => censusAt(h)).catch(() => null)
+      .then((e) => { if (!e) prevCensus.delete(h); return e || null; });
+    prevCensus.set(h, p);
+    while (prevCensus.size > 16) prevCensus.delete(prevCensus.keys().next().value);
+    return p;
+  };
   async function wasFor(fidHex, b, previous = null, inviteFederationId = null) {
     if (!Number.isInteger(bandFrom) || b.height < bandFrom) return { ok: true, was: null, hex: null };
     const fid = String(fidHex).toLowerCase(), rows = [], own = recordAt(fid, b.height - 1);
@@ -653,7 +671,8 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
       let census = b.census.entries;
       const v = verifyFederationRecord(bytes, { census, verify, inviteFederationId, bandPoint: bandFrom, guardianKeys: keys });
       if (!v.ok && typeof censusAt === 'function') {
-        const entries = await Promise.resolve().then(() => censusAt(r.height)).catch(() => null);
+        const read = previousCensusAt(r.height);
+        const entries = read ? await read : null;
         if (!entries) return { ok: false, why: `the census at ${r.height} is not read, so a record below ${b.height} cannot be checked: this guardian does not sign this round` };
         census = entries;
       }
