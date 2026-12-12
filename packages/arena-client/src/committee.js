@@ -427,21 +427,51 @@ export async function standingKeysFor({ contract, nodes, chain, bond, verify, ge
 }
 
 /** The absent claim of a 22 round's census root, checked here (client-committee.js absenceFromChain); no claim held anywhere: none. */
+// ONE SEAT'S /absent ANSWER IS THAT SEAT'S (kanban #4642, audit wf20 d0-seat-client 2): the seats were asked one after another with no deadline and
+// the first answer carrying `claims` was the claim - one seat answering a claim that cannot stand refused the round from any place in the list
+// (the honest ones answer 404 where nobody is left out), and one that never answered held the join for ever. Now every seat is asked at once,
+// each under ABSENT_ASK_MS and ABSENT_ANSWER_MAX; each distinct claim is checked on its own (its census reads bounded the same way), and the first
+// that stands is taken. A claim that does not stand is named in `refused` and refuses the round only when every seat that answered at all
+// answered a claim and none stood (no seat said "no claim"). A seat that could not be read leaves a claimless answer `partial` (not kept).
+const ABSENT_ASK_MS = 8000, ABSENT_ANSWER_MAX = 4 * 1024 * 1024;
+const within = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`no answer within ${ms} ms`)), ms); })]).finally(() => clearTimeout(t)); };
 async function absenceFor(contract, nodes, { fetcher, headers, firstHeight, entries, bond, verify }) {
   const rootHex = toHex(contract.censusRoot);
-  let claim = null, from = null;
-  for (const u of nodes) {
-    try { const r = await fetcher(`${baseOf(u)}/absent?root=${rootHex}`); if (r.ok) { const j = await r.json(); if (j && Array.isArray(j.claims)) { claim = j; from = u; break; } } } catch { /* the next */ }
+  const readJson = (url) => within((async () => {
+    const r = await readWithOneRetry(fetcher, url, { signal: AbortSignal.timeout(ABSENT_ASK_MS) });
+    return r.ok ? { body: await jsonUpTo(r, ABSENT_ANSWER_MAX) } : { body: null };
+  })(), ABSENT_ASK_MS);
+  const said = await Promise.all(nodes.map((u) => readJson(`${baseOf(u)}/absent?root=${rootHex}`).catch(() => null)));
+  const unread = said.some((s) => s === null);
+  const noClaim = said.some((s) => s !== null && !(s.body && Array.isArray(s.body.claims)));
+  const claims = [];    // distinct claims in the nodes' order: { claim, from }
+  const seen = new Set();
+  said.forEach((s, i) => {
+    if (!s || !s.body || !Array.isArray(s.body.claims)) return;
+    let k; try { k = JSON.stringify(s.body); } catch { return; }
+    if (!seen.has(k)) { seen.add(k); claims.push({ claim: s.body, from: nodes[i] }); }
+  });
+  if (!claims.length) return { ok: true, absent: [], ...(unread ? { partial: true } : {}) };
+  const refused = [];
+  let last = null;
+  for (const { claim, from } of claims) {
+    const order = [from, ...nodes.filter((x) => x !== from)];
+    const evidence = new Map();
+    await Promise.all(Object.keys(claim.contracts || {}).slice(0, 64).map(async (rid) => {
+      for (const u of order) {
+        try { const j = (await readJson(`${baseOf(u)}/census?round=${rid}`)).body; if (j && Array.isArray(j.entries)) { evidence.set(rid, j.entries); return; } } catch { /* the next */ }
+      }
+    }));
+    let r;
+    try { r = absenceFromChain({ contract, claim, evidenceOf: (rid) => evidence.get(rid) || [], headers, firstHeight, bond, verify, entries }); }
+    catch (e) { r = { ok: false, why: `its claim cannot be checked: ${e && e.message ? e.message : String(e)}` }; }
+    if (r.ok) return { ...r, from, refused };
+    refused.push({ node: from, why: `its absent claim: ${r.why}` });
+    last = { ...r, from };
   }
-  if (!claim) return { ok: true, absent: [] };
-  const evidence = new Map();
-  for (const rid of Object.keys(claim.contracts || {}).slice(0, 64)) {
-    for (const u of [from, ...nodes.filter((x) => x !== from)]) {
-      try { const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census?round=${rid}`); if (r.ok) { const j = await r.json(); if (j && Array.isArray(j.entries)) { evidence.set(rid, j.entries); break; } } } catch { /* the next */ }
-    }
-  }
-  const r = absenceFromChain({ contract, claim, evidenceOf: (rid) => evidence.get(rid) || [], headers, firstHeight, bond, verify, entries });
-  return r.ok ? r : { ...r, from };
+  // no claim stood: a seat that said it holds none is believed over the seats whose claims fail; with none such the round is refused
+  if (noClaim) return { ok: true, absent: [], refused, ...(unread ? { partial: true } : {}) };
+  return { ...last, refused };
 }
 
 /**
@@ -574,7 +604,8 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     if (!absence) {
       absence = await absenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
         bond: bondRead, verify: curve.verify });
-      if (absence.ok) keptAbsence.set(rootHex, absence);
+      if (absence.ok && !absence.partial) keptAbsence.set(rootHex, absence);    // kanban #4642: a claimless answer short of a seat's read is not kept
+      for (const x of absence.refused || []) censusRefused.push(x);
     }
     if (!absence.ok) return { ok: false, why: `the round's census leaves out a node without proof: ${absence.why}`, absentRefused: absence };
     got.absent = absence.absent;
