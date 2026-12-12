@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE PORTABLE WALLET, CLIENT SIDE (kanban #3995, #3930 step 3, spec §24C.1) against real sync services (sync-service.js, step 2) behind a
-// fetch: the draw by bond over different operators and hosts; create with name + PIN (2 of 3); sign in; a wrong PIN costs at most two tries;
+// fetch: the draw by bond over different operators and hosts; create with name + PIN (2 of 3); sign in; a wrong PIN costs at most three tries (threshold + 1, kanban #4588);
 // a name taken; a stranger's record under the name elsewhere; sign-in with one server down, then the re-share to a full set; a new PIN;
 // a re-share cut off half way still opens; a locked record opened by the owner key; a server evaluating under another key than it announced.
 import { test } from 'node:test';
@@ -106,12 +106,13 @@ test('#3995 create with name + PIN (2 of 3 over different operators), sign in an
   assert.equal(x.svc.evaluate({ id: toHex(id), blinded: toHex(S.blindPin(PIN, id, x.oprf.publicKey).blinded) }, '1.1.1.1').body.tries_left, 9);
 });
 
-test('#3995 a wrong PIN costs at most two tries in all; a name somebody holds cannot be created again; bad inputs refused by name', async () => {
+test('#3995 a wrong PIN costs at most three tries in all (threshold + 1, kanban #4588); a name somebody holds cannot be created again; bad inputs refused by name', async () => {
   const net = network(4);
   await W.createPortableWallet({ name: 'bob', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
   const before = net.evals();
   await assert.rejects(W.signInPortableWallet({ name: 'bob', pin: '000000', servers: net.servers, fetcher: net.fetcher }), /wrong sign-in name or PIN/);
-  assert.equal(net.evals() - before, 2);
+  // kanban #4588: no server refuses a wrong PIN (none can test one alone); the page asks threshold + 1 holders before it says so
+  assert.equal(net.evals() - before, 3);
   await assert.rejects(W.signInPortableWallet({ name: 'nobody', pin: PIN, servers: net.servers, fetcher: net.fetcher }), /no wallet under this sign-in name/);
   await assert.rejects(W.createPortableWallet({ name: 'bob', pin: '999999', seed: fill(32, 1), servers: net.servers, fetcher: net.fetcher, random: rng }), /taken/);
   await assert.rejects(W.createPortableWallet({ name: 'bo', pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher }), /3 to 32/);

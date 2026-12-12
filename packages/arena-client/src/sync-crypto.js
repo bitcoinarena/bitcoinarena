@@ -10,11 +10,20 @@
 //
 //   lookup id   = tagged_hash("ARENA/v1/SyncLookup", server_node_pubkey || name), name NFKC, lower case, 3..32 of [a-z0-9._-]
 //   out         = POPRF Finalize (64 bytes)
-//   share_key   = HKDF-SHA256(out, salt id, info "ARENA/v1/SyncShareKey", 32) -> AES-256-GCM over the share, AAD id || rev (u64 BE)
-//   auth key    = Ed25519 from HKDF-SHA256(out, salt id, info "ARENA/v1/SyncAuth", 32)
+//   enc_share   = share XOR HKDF-SHA256(out, salt id, info "ARENA/v2/SyncShareMask", 32) || 28 zero bytes   (record version 2)
+//   auth key    = Ed25519 from HKDF-SHA256(K, salt id, info "ARENA/v2/SyncAuth", 32)                       (record version 2)
 //   owner key   = BIP-340 secp256k1, secret tagged_hash("ARENA/v1/SyncOwner", wallet seed) (the seed's child, as the node owner key is)
 //   K           = 32 random bytes, Shamir over GF(2^8) (polynomial 0x11b), x = index 1..count
 //   blob        = AES-256-GCM under K, AAD "ARENA/v1/SyncBlob" || rev (u64 BE), plaintext JSON { v: 1, seed, set: [node keys], created }
+//
+// ONE SERVER CANNOT TEST A PIN (kanban #4588, spec §24C.1: offline PIN trying needs a threshold of the player's servers). In record
+// version 1 the share was sealed (AES-GCM) under a key of the server's own POPRF output, and the auth key came from that output too: the
+// server holding the OPRF key ran Evaluate(its key, id, guess) over all PINs offline and checked each against its own auth_pub or enc_share,
+// then opened the seed with one try at an honest holder. In version 2 nothing a record holds is checkable with one output: the share is
+// only masked (every guess gives some share, none told apart) and the auth key comes from K, which takes a threshold of outputs. The page
+// gets the masked share with its evaluation (one counted try), joins K from a threshold, opens the blob - the one check of the PIN - and
+// only then signs the opens, with the K-derived key. Version 1 (shareKeyOf, sealShare, openShare, authKeyOf below) stays for reading old
+// fixtures; a server takes no new version 1 record and the page never signs with a version 1 auth key.
 //
 // Wire formats (binary, big endian): SYNC_ANNOUNCE 0x54, SYNC_RECORD 0x55 (at most 1280 bytes), SYNC_UNLOCK 0x56, SYNC_FORGET 0x57 -
 // encode*/decode* below; each signature is over tagged_hash(<its tag>, all bytes before it).
@@ -25,6 +34,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { taggedHash } from '../../arena-protocol/src/hash.js';
 
 export const SYNC_VERSION = 1;
+/** kanban #4588: the record format whose share is masked and whose auth key comes from K (announce, unlock and forget stay at 1). */
+export const SYNC_RECORD_VERSION = 2;
 export const TYPE_SYNC_ANNOUNCE = 0x54;
 export const TYPE_SYNC_RECORD = 0x55;
 export const TYPE_SYNC_UNLOCK = 0x56;
@@ -37,6 +48,7 @@ export const SYNC_TAGS = Object.freeze({
   lookup: 'ARENA/v1/SyncLookup', pin: 'ARENA/v1/SyncPin', announce: 'ARENA/v1/SyncAnnounce', record: 'ARENA/v1/SyncRecord',
   unlock: 'ARENA/v1/SyncUnlock', forget: 'ARENA/v1/SyncForget', open: 'ARENA/v1/SyncOpen', shareKey: 'ARENA/v1/SyncShareKey',
   auth: 'ARENA/v1/SyncAuth', owner: 'ARENA/v1/SyncOwner', blob: 'ARENA/v1/SyncBlob',
+  shareMask: 'ARENA/v2/SyncShareMask', recordAuth: 'ARENA/v2/SyncAuth',   // kanban #4588, record version 2
 });
 /** Threshold and count a record may carry: default 2 of 3, at most 3 of 5 (spec §24C.1). */
 export const SYNC_DEFAULT = Object.freeze({ threshold: 2, count: 3 });
@@ -104,6 +116,27 @@ export const shareKeyOf = (out, id) => hkdf(sha256, need(out, 64, 'POPRF output'
 /** The auth key: Ed25519 from HKDF-SHA256(out, salt id, info "ARENA/v1/SyncAuth"). -> { secret (32 seed), pub (32) }. */
 export function authKeyOf(out, id) {
   const secret = hkdf(sha256, need(out, 64, 'POPRF output'), need(id, 32, 'lookup id'), utf8(SYNC_TAGS.auth), 32);
+  return { secret, pub: ed25519.getPublicKey(secret) };
+}
+// kanban #4588 (record version 2): the mask and the auth key, neither checkable with one server's POPRF output
+const shareMaskOf = (out, id) => hkdf(sha256, need(out, 64, 'POPRF output'), need(id, 32, 'lookup id'), utf8(SYNC_TAGS.shareMask), 32);
+/** enc_share (60) of version 2: share XOR mask(out, id) || 28 zero bytes - no tag, so a wrong PIN gives a wrong share, not a refusal. */
+export function maskShare(out, id, share) {
+  const m = shareMaskOf(out, id), y = need(share, 32, 'share'), e = new Uint8Array(60);
+  for (let i = 0; i < 32; i++) e[i] = y[i] ^ m[i];
+  return e;
+}
+/** The share (32) from a version 2 enc_share; throws when the 28 padding bytes are not zero (not a version 2 share). */
+export function unmaskShare(out, id, encShare) {
+  need(encShare, 60, 'enc_share');
+  if (encShare.subarray(32).some((b) => b !== 0)) throw new Error('not a version 2 enc_share');
+  const m = shareMaskOf(out, id), y = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) y[i] = encShare[i] ^ m[i];
+  return y;
+}
+/** The auth key of a version 2 record: Ed25519 from HKDF-SHA256(K, salt id, info "ARENA/v2/SyncAuth"). -> { secret, pub }. */
+export function recordAuthKeyOf(K, id) {
+  const secret = hkdf(sha256, need(K, 32, 'K'), need(id, 32, 'lookup id'), utf8(SYNC_TAGS.recordAuth), 32);
   return { secret, pub: ed25519.getPublicKey(secret) };
 }
 /** The owner key: the wallet seed's child under "ARENA/v1/SyncOwner" (BIP-340). -> { secret, pub (32, x-only) }. */
@@ -216,7 +249,7 @@ export function decodeSyncAnnounce(bytes) {
  * `sign`: { signer: SIGNER_AUTH, secret: auth seed } or { signer: SIGNER_OWNER, secret: owner secret }.
  */
 export function encodeSyncRecord(rec, { signer, secret }) {
-  const { version = SYNC_VERSION, id, rev, threshold, count, index, authPub, ownerPub, encShare, blob } = rec;
+  const { version = SYNC_RECORD_VERSION, id, rev, threshold, count, index, authPub, ownerPub, encShare, blob } = rec;
   if (!(threshold >= 2 && threshold <= count && count <= SYNC_MAX_COUNT)) throw new Error(`2 <= threshold <= count <= ${SYNC_MAX_COUNT}`);
   if (!(index >= 1 && index <= count)) throw new Error('index is 1..count');
   if (!(blob instanceof Uint8Array) || blob.length < 28 || blob.length > SYNC_BLOB_MAX + 28) throw new Error(`blob: nonce 12, ciphertext <= ${SYNC_BLOB_MAX}, tag 16`);

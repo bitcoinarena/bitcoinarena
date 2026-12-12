@@ -76,7 +76,7 @@ test('audit-4538 (kanban #4538, wf20-d0-pat-client-1): one seat\'s unsigned bond
     const last = s.puts.map((h) => S.decodeSyncRecord(Buffer.from(h, 'hex'))).filter((r) => r.rev === 2n).pop();
     if (!last) continue;
     const out = S.evaluateDirect(s.oprf.secretKey, last.id, PIN);
-    const y = await S.openShare(S.shareKeyOf(out, last.id), last.encShare, last.id, 2n);
+    const y = S.unmaskShare(out, last.id, last.encShare);   // kanban #4588: version 2 records mask the share
     shares.push({ x: last.index, y, blob: last.blob });
   }
   if (shares.length >= made.threshold) {

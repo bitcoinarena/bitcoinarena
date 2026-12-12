@@ -9443,9 +9443,16 @@ SYNC_FORGET, type 0x57:
   tag "ARENA/v1/SyncForget"; the server drops the record
 ```
 
-Keys: out = POPRF Finalize (64). share_key = HKDF-SHA256(out, salt id, info
-"ARENA/v1/SyncShareKey") -> AES-256-GCM over the share, AAD id || rev. auth
-seed = HKDF(out, salt id, info "ARENA/v1/SyncAuth") -> Ed25519. owner key =
+Keys (record version 2, kanban #4588): out = POPRF Finalize (64). enc_share
+= share XOR HKDF-SHA256(out, salt id, info "ARENA/v2/SyncShareMask", 32) ||
+28 zero bytes (no tag: a wrong PIN gives a wrong share, not a refusal). auth
+seed = HKDF(K, salt id, info "ARENA/v2/SyncAuth") -> Ed25519. Nothing one
+server stores is checkable with its own POPRF output, so one server cannot
+try PINs offline; the page joins K from a threshold of masked shares (each
+handed out by `POST /sync/eval` with its counted try), opens the blob - the
+one check of the PIN - and only then signs the opens. Version 1 (share and
+auth key both from one server's out: that server could test every PIN
+offline) is refused at `PUT /sync/record`. owner key =
 the wallet seed's child under "ARENA/v1/SyncOwner". K = 32 random bytes,
 Shamir over GF(2^8) (polynomial 0x11b), x = index. blob = AES-256-GCM under
 K, AAD "ARENA/v1/SyncBlob" || rev, plaintext JSON `{ v: 1, seed, set: [node
@@ -9455,7 +9462,7 @@ Doors: `GET /sync/info` at the node and `GET /sync-servers` at every seat
 (newest valid announcement per census node). `GET /sync/record?id=` ->
 `{ exists, rev, threshold, count, locked }` (no secret). `POST /sync/eval
 { id, blinded (32) }` -> `{ evaluated (32), proof (64), nonce (16),
-tries_left }` - counts one try. `POST /sync/open { id, nonce, sig }`
+tries_left, record }` - counts one try. `POST /sync/open { id, nonce, sig }`
 (Ed25519 by the auth key over tagged_hash("ARENA/v1/SyncOpen", id || nonce))
 within 60 s -> the SYNC_RECORD, and the tries are reset. `PUT /sync/record`
 (SYNC_RECORD) -> 201 new, 200 replaced. `POST /sync/unlock`, `POST

@@ -168,7 +168,8 @@ test('#3993 SYNC_ANNOUNCE / RECORD / UNLOCK / FORGET: the bytes field by field, 
   const encShare = fill(60, 0x60), blob = fill(100, 0xb0);
   const rec = { id, rev: 5n, threshold: 2, count: 3, index: 2, authPub: auth.pub, ownerPub: owner.pub, encShare, blob };
   const r = S.encodeSyncRecord(rec, { signer: S.SIGNER_AUTH, secret: auth.secret });
-  const body = `550001${toHex(id)}0000000000000005020302${toHex(auth.pub)}${toHex(owner.pub)}${toHex(encShare)}0064${toHex(blob)}00`;
+  // kanban #4588: a record is version 2 (the share masked, the auth key from K)
+  const body = `550002${toHex(id)}0000000000000005020302${toHex(auth.pub)}${toHex(owner.pub)}${toHex(encShare)}0064${toHex(blob)}00`;
   assert.equal(toHex(r.subarray(0, r.length - 64)), body);
   const dr = S.decodeSyncRecord(r);
   assert.equal(dr.valid, true); assert.equal(dr.rev, 5n); assert.equal(dr.index, 2); assert.deepEqual(dr.blob, blob);
@@ -194,4 +195,17 @@ test('#3993 SYNC_ANNOUNCE / RECORD / UNLOCK / FORGET: the bytes field by field, 
   const nonce = fill(16, 0x0e);
   const sig = S.signOpen(auth.secret, id, nonce);
   assert.equal(S.openSigned(auth.pub, id, nonce, sig), true); assert.equal(S.openSigned(auth.pub, id, fill(16, 0x0f), sig), false);
+});
+
+test('kanban #4588: a version 2 share is masked (every output gives some share, none refused) and its auth key comes from K', () => {
+  const id = fill(32, 0x31), out = fill(64, 0x41), share = fill(32, 0x51), K = fill(32, 0x61);
+  const e = S.maskShare(out, id, share);
+  assert.equal(e.length, 60); assert.deepEqual(e.subarray(32), new Uint8Array(28));
+  assert.deepEqual(S.unmaskShare(out, id, e), share);
+  const wrong = S.unmaskShare(Uint8Array.from(out, (x) => x ^ 1), id, e);
+  assert.equal(wrong.length, 32); assert.notDeepEqual(wrong, share, 'another output gives another share, not a refusal');
+  assert.throws(() => S.unmaskShare(out, id, fill(60, 6)), /version 2/);
+  assert.deepEqual(S.recordAuthKeyOf(K, id).pub, S.recordAuthKeyOf(K, id).pub);
+  assert.notDeepEqual(S.recordAuthKeyOf(K, id).pub, S.recordAuthKeyOf(K, fill(32, 0x32)).pub, 'bound to the id');
+  assert.equal(S.SYNC_RECORD_VERSION, 2); assert.equal(S.SYNC_VERSION, 1, 'the announcement stays version 1');
 });
