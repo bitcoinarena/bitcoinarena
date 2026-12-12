@@ -105,27 +105,64 @@ export function clientOf(g) {
  * The asset index of the hosted games: hash -> { hash, url, type, size } (plugins.js assetsOf). `file(hash)` answers { ok, abs, size, type } or
  * { ok: false, status, why }: each file is hashed once, again only when its size or mtime moved (as app-bundle.js), so a changed file is never
  * served and a large one is not read again at every ask. The caller streams `abs`.
+ *
+ * ONE GAME'S UNSIGNED TYPE DOES NOT DECIDE HOW ANOTHER GAME'S BYTES ARE SERVED (kanban #4633): an asset's type is signed by nobody, and any
+ * author can list another game's public asset bytes in his own package under another type (an honest game's script as `txt`, its wasm as
+ * `data`) - served first-game-wins, the honest game's page broke on every seat hosting both. Every hosted game's claim for the hash is read,
+ * a binary type counts only when the bytes carry its signature (assetTypeOf), and the most specific claim is served, whatever the order of
+ * the games: a generic `txt`/`data`/`bin` never displaces the type a page needs, and none of them is ever served as a script it is not.
  */
 export function assetIndex(gamesOf) {
   const checked = new Map();   // abs path -> { stamp, ok }
   return {
     file(hash) {
-      let a = null;
-      for (const g of gamesOf()) { const x = g && g.assets instanceof Map ? g.assets.get(hash) : null; if (x) { a = x; break; } }
+      let a = null; const claims = new Set();   // kanban #4633: every hosted game's type for these bytes, not the first game's
+      for (const g of gamesOf()) { const x = g && g.assets instanceof Map ? g.assets.get(hash) : null; if (x) { if (!a) a = x; claims.add(x.type); } }
       if (!a) return { ok: false, status: 404, why: 'no game this node hosts carries that asset' };
       let abs, st;
       try { abs = fileURLToPath(a.url); st = statSync(abs); } catch { return { ok: false, status: 503, why: 'this node is missing that asset on disk' }; }
       const stamp = `${st.size}:${st.mtimeMs}`;
       let c = checked.get(abs);
       if (!c || c.stamp !== stamp) {
-        let ok = false; try { ok = sha(readFileSync(abs)) === hash; } catch { ok = false; }
-        c = { stamp, ok }; checked.set(abs, c);
+        let ok = false, head = null; try { const b = readFileSync(abs); ok = sha(b) === hash; head = b.subarray(0, 16); } catch { ok = false; }
+        c = { stamp, ok, head }; checked.set(abs, c);
         if (checked.size > 8192) checked.delete(checked.keys().next().value);
       }
       if (!c.ok) return { ok: false, status: 503, why: 'that asset changed on this node\'s disk: not served' };
-      return { ok: true, abs, size: st.size, type: contentTypeOf(`a.${a.type}`) };
+      return { ok: true, abs, size: st.size, type: contentTypeOf(`a.${assetTypeOf(claims, c.head) || a.type}`) };
     },
   };
+}
+
+// kanban #4633: the binary types whose bytes say what they are - a claim of one counts only when the bytes carry its signature
+const MAGIC = Object.freeze({
+  wasm: (b) => b.length >= 4 && b[0] === 0 && b[1] === 0x61 && b[2] === 0x73 && b[3] === 0x6d,
+  png: (b) => b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
+  gif: (b) => b.length >= 4 && b.subarray(0, 4).toString('latin1') === 'GIF8',
+  jpg: (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  jpeg: (b) => MAGIC.jpg(b),
+  webp: (b) => b.length >= 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP',
+  wav: (b) => b.length >= 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WAVE',
+  ogg: (b) => b.length >= 4 && b.subarray(0, 4).toString('latin1') === 'OggS',
+  woff: (b) => b.length >= 4 && b.subarray(0, 4).toString('latin1') === 'wOFF',
+  woff2: (b) => b.length >= 4 && b.subarray(0, 4).toString('latin1') === 'wOF2',
+  ico: (b) => b.length >= 4 && b[0] === 0 && b[1] === 0 && b[2] === 1 && b[3] === 0,
+});
+// the most specific first: a type whose bytes prove it, then the types a browser loads only under their own content type (nosniff), then the
+// rest, and last the generic ones any game can read with fetch whatever the content type
+const TYPE_RANK = ['wasm', 'png', 'gif', 'jpg', 'jpeg', 'webp', 'wav', 'ogg', 'woff', 'woff2', 'ico', 'js', 'mjs', 'css', 'json',
+  'ttf', 'mp3', 'mp4', 'webm', 'unityweb', 'bin', 'data', 'txt'];
+
+/**
+ * The type an asset is served as when the hosted games list it under `claims` (a Set of ASSET_TYPES), its bytes beginning with `head`
+ * (kanban #4633): a binary type counts only when the bytes carry its signature, and of the rest the most specific (TYPE_RANK) wins - the
+ * same answer whatever order the games are hosted in. null when no claim stands (the caller then serves the first game's, as before).
+ */
+export function assetTypeOf(claims, head) {
+  const b = Buffer.isBuffer(head) ? head : Buffer.alloc(0);
+  const standing = [...(claims || [])].filter((t) => TYPE_RANK.includes(t) && (!MAGIC[t] || MAGIC[t](b)));
+  if (!standing.length) return null;
+  return standing.sort((x, y) => TYPE_RANK.indexOf(x) - TYPE_RANK.indexOf(y))[0];
 }
 
 /**
