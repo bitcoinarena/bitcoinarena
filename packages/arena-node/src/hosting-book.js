@@ -10,7 +10,7 @@
 //             held and standing -> the nodes with standing; not held yet -> fetched from the seats in the background and the census is "not yet";
 //             refused (a forged proof, or a node named without standing that this seat holds 5 passes of) -> it governs nothing here
 //
-// Attests are kept HOSTING_KEEP_DAYS days; one row per (node, day, prober, time) - a prober's later word replaces its earlier one when standing
+// Attests are kept HOSTING_KEEP_DAYS days, the bundles that stood for good (kanban #4620); one row per (node, day, prober, time) - a prober's later word replaces its earlier one when standing
 // is read (its retry).
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { verifyHostingAttest, buildHostingBundle, checkHostingBundle, drawHostingProbers, hostingDayOf, HOSTING_DAY_MS }
@@ -26,6 +26,8 @@ export const BUNDLE_MISSING_MS = 600000;
 const HEX64 = /^[0-9a-f]{64}$/;
 /** At most this many attests of one prober about one node on one day are kept, its latest (kanban #4523, #4524). */
 export const ATTESTS_PER_PROBER = 4;
+/** At most this many bundles that stood are kept for one test day - the first ones (kanban #4620: bundles are kept for good). */
+export const BUNDLES_PER_DAY = 4;
 
 // MISSES (kanban #4407): `missesOf(day)` -> [{ node, round, notes }] the misses of rounds whose entry window closed that day (the stall book's), put in
 // the day's bundle; `missRoundOf(roundHex)` -> { seats, day } this seat's reading of a round a bundle's miss names, for the check
@@ -45,7 +47,10 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     if (nowMs() - pruned < 3600000) return;
     pruned = nowMs();
     try { db.prepare('DELETE FROM hosting_attests WHERE day < ?').run(today() - HOSTING_KEEP_DAYS); } catch { /* next time */ }
-    try { db.prepare('DELETE FROM hosting_bundles WHERE day < ?').run(today() - HOSTING_KEEP_DAYS - 2); } catch { /* next time */ }
+    // THE BUNDLES ARE NOT PRUNED (kanban #4620): each root is judged against the census under the root before it, back to the first day of
+    // protocol 41 - a seat back after a few days, or a new one, walks that chain from the start. Pruned at every seat, the oldest link was
+    // "missing", the next day's census read unfiltered, the honest proofs failed and every later root stayed "not yet" there for good. Only
+    // bundles that stood are kept, at most BUNDLES_PER_DAY a day (keepBundle): one bundle a day, bounded by PEER_LISTING_BYTES each.
   };
 
   // THE DRAWN PROBERS OF A NODE ON A DAY, once the day's anchor census is read here (kanban #4523, #4524): an attest of any other key is not
@@ -117,7 +122,12 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   }
 
   const keepBundle = (b) => {
-    try { db.prepare('INSERT OR REPLACE INTO hosting_bundles (root, day, body, kept_ms) VALUES (?, ?, ?, ?)').run(b.root, b.day, JSON.stringify(b), nowMs()); } catch { /* memory only */ }
+    try {
+      // kept for good (kanban #4620): the first BUNDLES_PER_DAY roots of a day that stood stay, a later one is judged but not stored
+      if (!db.prepare('SELECT 1 FROM hosting_bundles WHERE root = ?').get(b.root)
+        && db.prepare('SELECT COUNT(*) AS n FROM hosting_bundles WHERE day = ?').get(b.day).n >= BUNDLES_PER_DAY) return;
+      db.prepare('INSERT OR REPLACE INTO hosting_bundles (root, day, body, kept_ms) VALUES (?, ?, ?, ?)').run(b.root, b.day, JSON.stringify(b), nowMs());
+    } catch { /* memory only */ }
   };
   const bundleBody = (root) => {
     const r = String(root || '').toLowerCase();
