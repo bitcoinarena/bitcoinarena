@@ -6208,6 +6208,12 @@ async function lockSetOfSeats({ roundIdHex, nodes, committee = null, verify = nu
   const answered = said.filter((x) => x && typeof x === 'object');
   if (!answered.length) return { required: null, certified: null, void: false };
   if (!answered.some((x) => x.required === true)) return { required: false, certified: null, void: false };
+  // ONE SEAT'S UNSIGNED "REQUIRED" IS NOT THE ROUND'S (kanban #4630, audit d0-page-h2h-1, the way around #4152): in a free round the page keeps no
+  // committee, and one seat of seven answering a bare { required: true } made the page wait "certifying" until it gave up as VOID - no reveal posted,
+  // the honest player FORFEIT. With nothing to check a certificate against, a lock set is required only when more than half of the listed addresses
+  // say so; else the reveal is posted to every seat (revealUntilFinal), and each seat takes or refuses it by its own lock set, as #4152 does
+  if (!(committee && committee.length && typeof verify === 'function') && answered.filter((x) => x.required === true).length * 2 <= listed.length)
+    return { required: false, certified: null, void: false };
   let certified = null;
   const byEntries = new Map();
   const byHost = new Map();   // entries key -> hosts serving it (unsigned path)
