@@ -12064,10 +12064,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #3584: an id named in a query is exactly 64 hex digits (either case), or it is no id - not the bytes Buffer.from(x, 'hex') reads up to
   // the first non-hex character. Its bytes, or null.
   const doorId = (v) => (typeof v === 'string' && /^[0-9a-fA-F]{64}$/.test(v) ? Buffer.from(v, 'hex') : null);
+  // A BOUNDED COUNTER (kanban #4579): the path is the caller's own text (up to ~16 KB, tripled by new URL()'s percent-encoding), and a
+  // row per unique path held every caller-chosen path for a minute - 3,000 unique ~5 KB paths kept 43.6 MB, enough to crash a seat at
+  // ~1,000 requests/s. The counted label is the path cut to DOOR_COUNT_PATH_MOST characters, and past DOOR_COUNT_ROWS_MOST rows a new
+  // label is folded into one '(other)' row per method (the key is a fresh copy, never a slice that keeps the whole path alive), so the map and the once-a-minute sort stay small whatever a caller sends.
+  const DOOR_COUNT_PATH_MOST = 64;
+  const DOOR_COUNT_ROWS_MOST = 4096;
   const doorCounts = new Map();
   const doorCount = (req, url) => {
-    let who = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
-    const k = `${req.method} ${url.pathname} ${who}`;
+    const who = String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '').slice(0, 64);
+    const method = String(req.method || '').slice(0, 16);
+    const path = url.pathname.length > DOOR_COUNT_PATH_MOST ? `${url.pathname.slice(0, DOOR_COUNT_PATH_MOST)}...` : url.pathname;
+    // a fresh copy: a slice of the long path would keep the whole path alive behind it (V8 sliced strings)
+    let k = Buffer.from(`${method} ${path} ${who}`).toString();
+    if (!doorCounts.has(k) && doorCounts.size >= DOOR_COUNT_ROWS_MOST) k = `${method} (other)`;
     doorCounts.set(k, (doorCounts.get(k) || 0) + 1);
   };
   const doorCountTimer = setInterval(() => {
