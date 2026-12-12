@@ -159,7 +159,7 @@ export function departureStands(d, { record, departureNotice, verify, height: at
 /**
  * AN ABANDONMENT PROOF (§23A.4): from `attestations`, those signed by distinct guardians of `record` (never the absent peer) about
  * one peer whose absence lasts at least `abandonBlocks` (height - last_seen_height); at the record's threshold (2f + 1) it stands.
- * The peer is gone since the latest last_seen any of them names. Answers { ok, peerKey, sinceHeight, signers, id } or why not.
+ * The peer is gone since the threshold-th smallest last_seen among them (kanban #4609). Answers { ok, peerKey, sinceHeight, signers, id } or why not.
  */
 export function abandonmentProof(attestations, { record, peerKey, abandonBlocks, verify }) {
   if (!guardianOf(record, peerKey)) return { ok: false, why: 'that peer is not a guardian of this federation' };
@@ -178,7 +178,11 @@ export function abandonmentProof(attestations, { record, peerKey, abandonBlocks,
   const need = record.threshold;
   if (counted.size < need) return { ok: false, why: `${counted.size} guardian(s) attest the absence, the threshold is ${need}${why.length ? ` (${why[0]})` : ''}` };
   const set = [...counted.values()].sort((x, y) => (toHex(x.attester) < toHex(y.attester) ? -1 : 1));
-  const sinceHeight = Math.max(...set.map((a) => a.lastSeenHeight));
+  // kanban #4609: the peer is gone since the latest height a THRESHOLD of attesters agree it was gone by - the threshold-th
+  // smallest last_seen - not the largest any one of them names: one colluder's far-future last_seen moved the max past the bond's
+  // maturity (or leave_after) and turned an abandonment into a departure on schedule. Fewer than the threshold of colluders can
+  // move it neither up nor down past an honest attester's value; with agreeing attesters it is the same height as before.
+  const sinceHeight = set.map((a) => a.lastSeenHeight).sort((x, y) => x - y)[need - 1];
   const id = taggedHash(TAG.abandonmentProof, Uint8Array.from(set.flatMap((a) => [...absenceId(a)])));
   return { ok: true, peerKey, sinceHeight, signers: set.length, id, attestations: set };
 }
