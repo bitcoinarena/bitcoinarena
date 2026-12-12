@@ -24,6 +24,7 @@ import { judgeAbandoned } from './arbiter.js';
 import { abandonedRows, outputsLeft, encodeAbandonedProof, decodeAbandonedProof, abandonedProofId, startsByCensusKey } from '../../arena-protocol/src/abandoned-slash.js';
 import { abandonedSlashPoint, networkOf } from '../../arena-protocol/src/constants.js';
 import { decodeBoundProof, encodeBoundProof, boundProofId, boundSlashStands } from '../../arena-protocol/src/bound-slash.js';
+import { haltProof } from '../../arena-protocol/src/halt-proof.js';
 import { decodeHaltAbandonedProof, encodeHaltAbandonedProof, haltAbandonedProofId, haltAbandonedSlashStands, haltSlashDue } from '../../arena-protocol/src/halt-abandoned-slash.js';
 import { encodeTheftProof, decodeTheftProof, theftProofId, theftOutputs, theftSlashStands, theftTakes, sessionsShowMark, spendStands, theftVerifyInput } from '../../arena-protocol/src/theft-slash.js';
 import { absenceHex, readAbsenceHex, departureHex, readDepartureHex, dueDeparture, emergencyHex, readEmergencyHex } from './absences.js';
@@ -944,7 +945,22 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const st = await recordStands(p.record, inviteFederationId);
     if (!st.ok) return st;
     if (toHex(st.record.federationId) !== toHex(p.federationId)) return { ok: false, status: 409, why: 'that record is another federation\'s' };
-    if (!(st.record.guardians || []).some((g) => toHex(g.nodePubkey) === toHex(p.nodePubkey))) return { ok: false, status: 409, why: 'that record does not seat that node as a guardian' };
+    const seat = (st.record.guardians || []).find((g) => toHex(g.nodePubkey) === toHex(p.nodePubkey));
+    if (!seat) return { ok: false, status: 409, why: 'that record does not seat that node as a guardian' };
+    // THE OBSERVATIONS ARE VERIFIED BEFORE THE BYTES ARE KEPT (kanban #4827, audit wf20 e0-longrun-custody 2): any federation's public record
+    // seating the node was enough, so a stranger wrapped it with made-up observations and txid:vout into any number of distinct ids, each up to
+    // the body limit, all relayed under the 'transcript' tally until honest transcripts got 507 (#1532/#1816 again). Now the observations, at
+    // most two per census seat and two per guardian, must make a halt proof on this seat's census seats that names that guardian ABANDONED,
+    // at or above the abandoned-slash height - what no stranger can sign. A later session still voids it in haltAbandonedVerdict, not here
+    const seats = (() => { const b = basis(); return b && b.ok ? (b.census.entries || []).map((e) => e.pubkey).filter(Boolean) : []; })();
+    if (!seats.length || !Number.isInteger(abandonBlocks)) return { ok: false, status: 503, wait: true, why: 'this seat holds no census to weigh the halt observations on' };
+    if (p.observations.length > 2 * seats.length + 8 || p.guardianObservations.length > 2 * (st.record.guardians || []).length + 8)
+      return { ok: false, status: 413, why: 'more halt observations than the census seats and the guardians sign' };
+    const halt = haltProof(p.observations, { record: st.record, censusSeats: seats, abandonBlocks, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } },
+      guardianObservations: p.guardianObservations });
+    if (!halt.ok) return { ok: false, status: 409, why: `no halt proven: ${halt.why}` };
+    if (!halt.abandoned.some((k) => toHex(k) === toHex(seat.peerKey))) return { ok: false, status: 409, why: 'the halt proof does not name that guardian ABANDONED' };
+    if (!Number.isInteger(abandonedFrom) || halt.haltHeight < abandonedFrom) return { ok: false, status: 409, why: `a halt at ${halt.haltHeight} is below this network's abandoned-slash height` };
     keptProof(id, bytes);
     return { ok: true, status: 201 };
   }
