@@ -1906,6 +1906,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const owner = ownerFiles ? createOwner({ store: ownerFiles.store, node: toHex(round.pubkey), log: (l) => console.log(l),
     verify: (sig, msg, key) => schnorr.verify(sig, msg, key) }) : null;
   if (roundClock) round.now = roundClock;
+  // WHEN THIS PROCESS CAME UP, on the round clock (kanban #4625): an entry taken before it is one this seat may have been down for
+  const upSinceMs = Number(round.now());
+  /** Was this entry taken here before this process came up (so the seat may have been down when its first mark was offered)? */
+  const entryTakenBeforeUp = (eid) => {
+    try { const r = round.db.prepare('SELECT joined_ms FROM entries WHERE entry_id = ?').get(Buffer.from(eid)); return !!r && Number(r.joined_ms) < upSinceMs; }
+    catch { return false; }
+  };
   // THE CHAIN §13A'S WINDOWS ARE READ FROM (RULED 2026-09-24): this node's own chain view - blocks at both ends of
   // every window, and the block its own postings and re-runs name. A node given no chain decides no window.
   if (windowChain) round.chainView = windowChain;
@@ -14299,15 +14306,30 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           gatherOnProof(c.roundId, c.entryId);
           return answer(409, { why: TWO_FIRST_MARKS });
         }
-        if (!round.holdsMark(checkpointId(c))) {
-          const late = lateEvidenceHere(c, got.entryVoid, got.receipt ? fromHex(String(got.receipt)) : null);
+        const heldBefore = round.holdsMark(checkpointId(c));
+        if (!heldBefore) {
+          let late = lateEvidenceHere(c, got.entryVoid, got.receipt ? fromHex(String(got.receipt)) : null);
+          // NOT ON THE PLAYER'S OWN LATE MARK ALONE (kanban #4625, audit c0-collusion-play-1, gap in #3318): this door has no caller, so a
+          // player handed a seat that was up all along his on-time first mark with a mark he signed himself past the line as "evidence", and
+          // with needed-1 receipts at the peers the seat counted itself the one 'late' seat and recorded ENTRY_VOID - a refund chosen after
+          // seeing the run. A signer node that missed the first mark was down only if a peer that holds the entry ENTRY_VOID says so (its
+          // record, from its own offers): the 'mark' claim is checked as the /play door checks it, at the peers' GET /entry-void. Or by
+          // its own record: this process came up after it took the entry, so it was not up all along (a seat back from an outage whose
+          // Void signer nodes went down again before it could ask them)
+          let peerReceipts = [];
+          if (late && late.kind === 'mark' && !entryTakenBeforeUp(c.entryId)) {
+            const found = await lateByPeersOnce(c, bytes);
+            if (found && found.twoFirst) { gatherOnProof(c.roundId, c.entryId); return answer(409, { why: TWO_FIRST_MARKS }); }
+            late = found ? found.late : null;
+            peerReceipts = found ? found.receipts : [];
+          }
           if (late) {
             // NOT ON THE CALLER'S COUNT OF RECEIPTS (kanban #2838, #1489 r24-play-1): a stranger handed a seat that missed the first mark only 4 of
             // the 5 public receipts plus a later public mark, and the seat recorded ENTRY_VOID for a run the committee carried live. The receipts this
             // seat holds of the mark and the ones its peers serve at GET /receipts are counted with the given ones before any Void is recorded.
             // kanban #3045 (audit play r4-1-1, gap in #2838): a Void already recorded here is answered before any peer is asked - each replay of a
             // voided entry's public first mark made receiptsKnownOf pull GET /receipts from up to 16 peers again
-            const v = round.entryVoid(c.entryId) || voidHere(c, bytes, late, [...receiptsGiven(got), ...(await receiptsKnownOf(c))], got.ask === 'forfeit' ? 'forfeit-ask' : 'forward');
+            const v = round.entryVoid(c.entryId) || voidHere(c, bytes, late, [...receiptsGiven(got), ...peerReceipts, ...(await receiptsKnownOf(c))], got.ask === 'forfeit' ? 'forfeit-ask' : 'forward');
             if (v) return answer(409, { entryVoid: true, why: v.why });
           } else if (got.entryVoid) return answer(409, { why: 'that ENTRY_VOID claim does not verify at this signer node' });
         }
@@ -14325,6 +14347,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           return answer(409, /^FORFEIT/.test(e.message) ? { forfeit: true, why: e.message } : { why: e.message });
         }
         if (got.receipt) { try { round.takeReceipt(fromHex(String(got.receipt))); } catch { /* not this mark's */ } }
+        // A FIRST MARK NEWLY TAKEN HERE GOES ON, as the /play door hands it on (kanban #4625): taken only here, it reached no other seat, so
+        // the seats short of the threshold were never offered it - the first half of a self-made outage. Once per mark: a held one is not
+        // handed on again from this door
+        if (!heldBefore) forwardFirstMark({ bytes, c }).catch((e) => console.error(`[first-mark] ${e.message}`));
         return answer(200, { receipt: toHex(receipt) });
       }
 
