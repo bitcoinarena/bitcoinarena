@@ -526,19 +526,24 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
   // needed-th latest is the earliest - one seat among the first to answer set it alone (-86400000 refused every paid head-to-head lock, and the
   // seats' clock a day ahead for the tab). Up to f = seats - needed of them may lie: the close that counts is the (f+1)-th earliest, which an
   // honest seat's close bounds (with every seat's close it is the needed-th latest, as #2668 took); with no more than f closes, the earliest
-  const seatCount = new Set(seatIds).size, f = Math.max(0, seatCount - needed);
+  // OVER THE COMMITTEE, NOT THE LISTED URLS (kanban #4558, audit wf20 c0-page-entry-1; bypass of #4250): the page posts to every seat daily.json
+  // lists (14) while the handout's committee is 7, so f = 14 - 5 = 9 and the committee's at most 7 closes were never more than f - the earliest,
+  // one lying seat's, was kept. The seats that may hold a close are the handout's n signer nodes (nKeys, below) and never a seat that said it is
+  // no signer node of this handout: f = min(those, n) - needed
+  const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
+  const notSigner = (a) => a && !a.ok && a.said && /not one of the signer nodes that handout was dealt to/.test(a.why || '');
+  const mayHold = new Set(seatIds.filter((id, i) => !notSigner(answers[i]))).size;
+  const seatCount = nKeys > 0 ? Math.min(mayHold, nKeys) : mayHold, f = Math.max(0, seatCount - needed);
   const seatCloseAtMs = !closes.length ? null : closes.length > f ? closes[f] : closes[0];
   // AND BY ADDRESS, THE NAMES BEYOND THE COMMITTEE ADDED (kanban #4351, audit #4138 n91-fixbypass-h2h-2, bypass of #3753; #3593's addressesForShare):
   // one box under two DNS names is two hosts with one URL each, so seatsOf counted it as two seats and a table every committee seat refused passed
   // the recheck. With the handout's n signer nodes known, at most n of the listed addresses are seats: `needed` seats took it only if at least
   // (listed - n) + needed addresses did
-  const nKeys = (() => { const k = keys || handoutKeys(stake); return Array.isArray(k) ? new Set(k.map((x) => (x instanceof Uint8Array ? toHex(x) : String(x)))).size : 0; })();
   // ONLY THE ADDRESSES THAT MAY BE SEATS OF THE HANDOUT'S COMMITTEE (kanban #4351 regression, preview UI 776 2026-12-05 19:23Z): a listed seat outside
   // the handout's committee refuses it by design ("this node is not one of the signer nodes that handout was dealt to"), so with 14 listed seats and
   // a 7-seat committee at most 7 took it and (14 - 7) + 5 = 12 was never met - no paid entry passed. An address that said it is no signer node of
   // this handout is not one of the names to add: it takes nothing, and naming a box so gains it nothing. A non-signer still unanswered when the rule
   // would refuse is waited for (`rest`, each post bounded by waitMs) before refusing.
-  const notSigner = (a) => a && !a.ok && a.said && /not one of the signer nodes that handout was dealt to/.test(a.why || '');
   const byAddress = () => {
     const tookA = answers.filter((a) => a && a.ok).length;
     const listed = nodes.length - answers.filter(notSigner).length;
