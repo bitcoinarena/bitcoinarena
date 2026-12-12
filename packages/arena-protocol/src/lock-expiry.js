@@ -43,7 +43,7 @@ export function marketExpiryBlocks(contract, terms) {
 
 /**
  * DOES THE ROUND NAME THE RIGHT LOCK SPAN? A market with terms (an attested manifest naming `marketTerms`): at least
- * `marketExpiryBlocks`; any other round: the ruled 144. `manifest` is the round's game's, as the seat hosts it or the page
+ * `marketExpiryBlocks` and at most twice that or 144 past it (kanban #4668); any other round: the ruled 144. `manifest` is the round's game's, as the seat hosts it or the page
  * pinned it; none - the ruled 144.
  */
 export function stakeExpiryFits(contract, { manifest = null } = {}) {
@@ -58,5 +58,13 @@ export function stakeExpiryFits(contract, { manifest = null } = {}) {
   if (!Number.isInteger(contract.stakeExpiryBlocks) || contract.stakeExpiryBlocks < need.blocks)
     return { ok: false, why: `that market round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks must last ${need.blocks} blocks `
       + `(committee time to window end + void deadline + objection window + 30 min, at ${need.blockMs} ms a block)` };
+  // ...AND AT MOST TWICE THAT, OR 144 PAST IT (kanban #4668): the page locks for exactly the round's number and every lock
+  // no seat settles or forfeits comes back only at expiry, so a round naming 0xffffffff blocks froze its players' sats for
+  // good. Creators name exactly `marketExpiryBlocks` (duty-day.js); the slack only absorbs a differing objection-window or
+  // clock reading. Page and seats both refuse more, before any lock.
+  const most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
+  if (contract.stakeExpiryBlocks > most)
+    return { ok: false, why: `that market round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks need only ${need.blocks} blocks `
+      + `(at most ${most} are taken: a longer lock freezes a player's stake past the round's whole life)` };
   return { ok: true, blocks: contract.stakeExpiryBlocks, need: need.blocks };
 }
