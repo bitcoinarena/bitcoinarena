@@ -62,10 +62,12 @@ export const BUILT_IN = { name: 'Bitcoin Arena', genesis: { threshold: 2, keys: 
   '7ef3d6e6471b36e771da1e6e29432907ef22e35e422e8bf2893d55cec5c4c78e',
   '5fca22462162d1b75cea8cee12684243eac20ddaba11466c6dc392e5b6c7fe95'] }, sources: ['https://testnet.bitcoinarena.io/release/latest.json'] };
 // A TESTNET TEST BUILD (owner decision 2026-12-10, kanban #4507): a git build on testnet seats, not a release. Taken only when the census the
-// page checked against the chain is testnet4's, the node's sums carry the line "<mark>  TESTNET-DEV-BUILD" (a release's never do) and key 2
-// of the release set signed them alone; the page names it "testnet test build, not a release". Never on another network: there the 2-of-3
-// rule above is the only one.
-export const TESTNET_DEV = Object.freeze({ keys: Object.freeze([BUILT_IN.genesis.keys[1]]), network: Array.from(NETWORK_ID_TESTNET4, (x) => x.toString(16).padStart(2, '0')).join(''),
+// page checked against the chain is testnet4's and the node's sums carry the line "<mark>  TESTNET-DEV-BUILD" (a release's never do); the
+// page names it "testnet test build, not a release". Never on another network.
+// kanban #4852 (prepub H-01): a test build gets the seed like a release, so it takes 2 of the 3 release keys like a release - key 2 alone (held
+// by an automated session) no longer ships code to testnet4 browsers. What stays different from a release: the label, and no release pointer.
+export const TESTNET_DEV = Object.freeze({ keys: Object.freeze([...BUILT_IN.genesis.keys]), threshold: BUILT_IN.genesis.threshold,
+  network: Array.from(NETWORK_ID_TESTNET4, (x) => x.toString(16).padStart(2, '0')).join(''),
   mark: '18cfd38c879ae352ceec8144e5c9afc26ce04427e223614b7922a42274314887',   // SHA-256 of 'arena-testnet-dev-build/1'
   line: 'TESTNET-DEV-BUILD', label: 'testnet test build, not a release' });
 
@@ -426,7 +428,7 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
  * The check of a picked node (§24C.3 (B) 2-3): -> { ok, base, bundle, release, verified, list } or { ok: false, why, path?, expected?, got? }.
  * Files under legacy/ are the in-page clients of the frozen game ids, run by the app, not by this page: listed, not fetched here.
  */
-export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys, light = false, lightMs = 8000 } = {}) {
+export async function checkPick(node, { localOk = false, onStep = () => {}, network = null, devKeys = TESTNET_DEV.keys, devThreshold = TESTNET_DEV.threshold, light = false, lightMs = 8000 } = {}) {
   let base; try { base = nodeBase(node.endpoint, { localOk }); } catch (e) { return { ok: false, why: e.message }; }
   onStep('reading the node\'s signed release');
   const ms = light ? lightMs : 15000;
@@ -434,9 +436,10 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   if (!sums || !sigs || !hashes) return { ok: false, why: 'the node serves no signed release' };
   const { list } = await publishers();
   let p = await signedBy(sums, dec.decode(sigs), list), testBuild = false;
-  // kanban #4507: a testnet test build (TESTNET_DEV) - only on a checked testnet4 census, only sums marked as one, only the named key
-  if (!p && network === TESTNET_DEV.network && sumsLine(sums, TESTNET_DEV.line) === TESTNET_DEV.mark) {
-    const dev = await signedBy(sums, dec.decode(sigs), [{ id: 'testnet-test-build', name: `Bitcoin Arena ${TESTNET_DEV.label}`, keys: [...devKeys], threshold: 1 }]);
+  // kanban #4507: a testnet test build (TESTNET_DEV) - only on a checked testnet4 census, only sums marked as one, and (kanban #4852, prepub
+  // H-01) only with the release threshold of the named keys (never below 2); a marked build is named a test build however it was signed
+  if (network === TESTNET_DEV.network && sumsLine(sums, TESTNET_DEV.line) === TESTNET_DEV.mark) {
+    const dev = p || await signedBy(sums, dec.decode(sigs), [{ id: 'testnet-test-build', name: `Bitcoin Arena ${TESTNET_DEV.label}`, keys: [...devKeys], threshold: Math.max(2, devThreshold) }]);
     if (dev) { p = dev; testBuild = true; }
   }
   if (!p) return { ok: false, why: 'no publisher in your list signed the release this node runs' };
