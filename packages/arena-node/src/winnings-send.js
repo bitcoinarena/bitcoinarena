@@ -1209,10 +1209,27 @@ export class WinningsSend {
 
   async #signNamed(roundIdBytes, row, built, kind, q) {
     const entryHex = toHex(row.entryId);
-    const { seatKeys, threshold, seat, signers } = this.#namedSeat(built);
+    const { signers } = this.#namedSeat(built);
     if (!signers.length) return refuse('the settlement names no signer set S');
     const message = await this.messageFor(kind, roundIdBytes, row, built);
     if (!message) return refuse('this signer node cannot rebuild that message');
+    // A SEAT BYTE IS SELF-DECLARED (kanban #4583): /send-commit answers carry no proof of whose seat they are, so a peer outside S could answer first under
+    // a member's seat (e.g. forwarding that member's own commit) and then refuse the share, holding the re-send for good. A base whose claimed seat gave no
+    // standing partial is withheld for this signing and the commit round is asked again with fresh nonces, so the member itself (asked directly) is listed.
+    // Bounded: each pass withholds at least one more base, at most one pass per peer.
+    const withheld = new Set();
+    const bases = this.peersFor(roundIdBytes);
+    for (let pass = 0; ; pass++) {
+      const got = await this.#signNamedPass(roundIdBytes, row, built, kind, q, entryHex, message, bases.filter((b) => !withheld.has(b)));
+      if (got.ok || !got.badBases || !got.badBases.length || pass >= bases.length) { delete got.badBases; return got; }
+      const before = withheld.size;
+      for (const b of got.badBases) withheld.add(b);
+      if (withheld.size === before) { delete got.badBases; return got; }
+    }
+  }
+
+  async #signNamedPass(roundIdBytes, row, built, kind, q, entryHex, message, bases) {
+    const { seatKeys, threshold, seat, signers } = this.#namedSeat(built);
     const members = new Map();
     let mineKey = null;
     if (signers.includes(seat)) {
@@ -1221,7 +1238,7 @@ export class WinningsSend {
       members.set(seat, { seat, pubnonces: own.pubnonces, base: null });
       mineKey = `${kind}:${toHex(roundIdBytes)}:${entryHex}:${row.attempt}`;
     }
-    const asked = await askPeers(this.peersFor(roundIdBytes), async (base, signal) => {
+    const asked = await askPeers(bases, async (base, signal) => {
       const r = await this.fetcher(`${base}/send-commit?${q}`, { method: 'POST', signal });
       return r.ok ? decodeNamedResendCommit(new Uint8Array(await r.arrayBuffer())) : null;
     }, { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: signers.length - members.size, counts: (x) => !!(x && x.pubnonces) });
@@ -1248,7 +1265,8 @@ export class WinningsSend {
     got.forEach(({ value }, i) => { if (value && value.partial && value.partial.length === 32) partials.set(peers[i].seat, value.partial); });
     const agg = aggregateBatch({ claimKeys: seatKeys, threshold, signers, messages: [message], pubnoncesBySigner: list.map((x) => x.pubnonces),
       partialsBySigner: signers.map((i) => (partials.has(i) ? [partials.get(i)] : null)) });
-    if (!agg.ok) return { ...refuse(`the ${kind} under S was not made: ${agg.why} (seat(s) ${agg.bad.join(', ')})`), held: true };
+    if (!agg.ok) return { ...refuse(`the ${kind} under S was not made: ${agg.why} (seat(s) ${agg.bad.join(', ')})`), held: true,
+      badBases: list.filter((x) => x.base !== null && agg.bad.includes(x.seat)).map((x) => x.base) };   // kanban #4583
     const signature = agg.signatures[0];
     if (!schnorr.verify(signature, message, built.claimPk.subarray(1))) return refuse(`the ${kind} signature does not verify under the signer set's key`);
     return { ok: true, signature };
