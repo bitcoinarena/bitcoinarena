@@ -624,17 +624,23 @@ export function verifyHaltRecord(bytes, { fid, keys, census, tip, networkId = nu
  * halted at voids the halt (progress, §23A.5 step 2). Answers { ok, haltHeight, record, proof } or { ok: false, why }.
  */
 export function haltProofFromSeats({ said, record, censusSeats, abandonBlocks, verify = verifySchnorr }) {
+  // SIGNED BEFORE CHOSEN (kanban #4624): each observation's signature is checked as it is decoded, before it may take a key or the widest span. One seat's
+  // answer carried, for every other observer, an unsigned copy with a wider span (first_height 0): it displaced the honest signed observation, then failed
+  // its check and was dropped, so the arbiter saw one seat and refused the halt every honest seat lists. Unsigned copies are now never kept; the first
+  // signed copy of a key stays; a seat answer counts at most MAX_HALT_ROWS rows of each kind
+  const MAX_HALT_ROWS = 4096;
+  const guardianKey = (o) => (record.guardians || []).find((g) => toHex(g.peerKey) === toHex(o.guardian))?.nodePubkey;
   const obs = new Map(), gobs = new Map();
   for (const a of said || []) {
-    for (const x of (a && a.observations) || []) { try { const o = { ...decodeHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) }; obs.set(`${toHex(o.observer)}:${o.session}:${o.height}`, o); } catch { /* not one */ } }
-    for (const x of (a && a.guardianObservations) || []) { try { const o = { ...decodeGuardianHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) }; gobs.set(`${toHex(o.guardian)}:${o.session}:${o.height}`, o); } catch { /* not one */ } }
+    for (const x of ((a && a.observations) || []).slice(0, MAX_HALT_ROWS)) { try { const o = { ...decodeHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) }; const k = `${toHex(o.observer)}:${o.session}:${o.height}`; if (!obs.has(k) && verify(o.signature, haltObservationId(o), o.observer)) obs.set(k, o); } catch { /* not one */ } }
+    for (const x of ((a && a.guardianObservations) || []).slice(0, MAX_HALT_ROWS)) { try { const o = { ...decodeGuardianHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) }; const k = `${toHex(o.guardian)}:${o.session}:${o.height}`; const pk = guardianKey(o); if (!gobs.has(k) && pk && verify(o.signature, guardianHaltObservationId(o), pk)) gobs.set(k, o); } catch { /* not one */ } }
   }
-  // one per seat and session, the widest span (haltProof keeps one per seat and session)
+  // one per seat and session, the widest signed span (haltProof keeps one per seat and session)
   const widest = new Map();
   for (const o of obs.values()) { const k = `${toHex(o.observer)}:${o.session}`, had = widest.get(k); if (!had || o.height - o.firstHeight > had.height - had.firstHeight) widest.set(k, o); }
-  const observations = [...widest.values()].filter((o) => { try { return verify(o.signature, haltObservationId(o), o.observer); } catch { return false; } });
+  const observations = [...widest.values()];
   if (!observations.length) return { ok: false, why: 'no seat hands over a signed halt observation of that federation' };
-  const sessions = [...observations.map((o) => o.session), ...[...gobs.values()].filter((o) => { try { return verify(o.signature, guardianHaltObservationId(o), (record.guardians || []).find((g) => toHex(g.peerKey) === toHex(o.guardian))?.nodePubkey); } catch { return false; } }).map((o) => o.session)];
+  const sessions = [...observations.map((o) => o.session), ...[...gobs.values()].map((o) => o.session)];
   const laterSession = sessions.length ? Math.max(...sessions) : null;
   const p = haltProof(observations, { record, censusSeats, abandonBlocks, verify, laterSession, guardianObservations: [...gobs.values()] });
   if (!p.ok) return { ok: false, why: p.why };
