@@ -992,6 +992,9 @@ export class Verifier {
         const id = checkpointId(c);
         if (this.round.holdsMark(id) || !this.round.holdsMark(c.previousHash)) continue;
         if (typeof this.round.lagRefused === 'function' && this.round.lagRefused(id)) continue;   // kanban #4275: refused here for lag, never taken
+        // kanban #4570: inputs held here that came far behind the round clock - the mark is not asked for (the checkpoint door refuses it too)
+        if (typeof this.round.inputsLagged === 'function' && this.round.heldInputTicks(roundIdBytes, entryId) >= c.tick
+          && this.round.inputsLagged(roundIdBytes, entryId, c.tick) !== false) continue;
         let ok = false;
         try { ok = sessionCurve.verify(sig, id, entry.sessionPubkey, { zip215: false }); } catch { ok = false; }
         if (!ok) continue;
