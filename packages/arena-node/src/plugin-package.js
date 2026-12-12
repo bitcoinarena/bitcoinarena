@@ -303,7 +303,9 @@ const INSTALLED_RETRIES = 3, LINGER_WAIT_MS = 15000;   // kanban #2711
 // installed version of the same game (name and developer key) supersedes, whose trial passed at an earlier start - may stay unloaded
 // (version-idle.js idleVersions: no open round, no series, everything final and settled, 24 h). Those are checked as every version is
 // (signatures, chain, every file's hash) and hosted, but their cores are not loaded at start. Nothing on disk is moved or removed.
-export async function loadInstalled(dir, { verify, keepUnloaded = null } = {}) {
+// `load: false` (kanban #4626): a caller that needs only the ids (arena-installer apps.js hostedGameIdsOf, the seat's 30-minute games check)
+// loads no core whose trial passed here - each version is checked as above and handed unloaded; one with no kept trial is loaded as before
+export async function loadInstalled(dir, { verify, keepUnloaded = null, load: loadCores = true } = {}) {
   const registrations = [], refused = [], unloaded = [];
   if (!dir || !existsSync(dir)) return { registrations, refused, unloaded };
   const found = [];
@@ -347,7 +349,7 @@ export async function loadInstalled(dir, { verify, keepUnloaded = null } = {}) {
     keepChecked(pkg);
     if (!v.trialKept) markTrialPassed(at, pkg);   // kanban #3679: this version's trial passed here; the next start does not run it again
     // the title this seat wrote itself (kanban #1541, #1716, #1780): never package.json's, which an older build kept as a seat relayed it
-    const load = !(idle.has(id) && v.trialKept);   // kanban #3679: only a version whose trial result was kept is left unloaded
+    const load = !((idle.has(id) || !loadCores) && v.trialKept);   // kanban #3679: only a version whose trial result was kept is left unloaded (#4626)
     try { registrations.push(await registrationFromPackage(at, pkg, { title: seatTitleAt(at), load })); if (!load) unloaded.push(id); } catch (e) { refused.push({ dir: at, why: e.message }); }
   }
   return { registrations, refused, unloaded };

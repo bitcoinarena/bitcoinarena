@@ -91,7 +91,9 @@ async function installedRegistrationsOf(dir, have, refused) {
   const [{ loadInstalled }, { verifyEd25519 }, { toHex }] = await Promise.all([import('../../arena-node/src/plugin-package.js'),
     import('../../arena-node/src/ed25519.js'), import('../../arena-protocol/src/hash.js')]);
   let got;
-  try { got = await loadInstalled(dir, { verify: verifyEd25519 }); } catch (e) { if (refused) refused.push({ dir, why: e.message }); return []; }
+  // kanban #4626: the ids only - every package checked (signatures, chain, files' hashes, trial) but no core loaded whose trial passed, so a
+  // family of installed versions does not hold the seat's thread versions x cores x 2 loads at every games check (hostedPlugins skips `unloaded`)
+  try { got = await loadInstalled(dir, { verify: verifyEd25519, load: false }); } catch (e) { if (refused) refused.push({ dir, why: e.message }); return []; }
   if (refused) refused.push(...got.refused);
   const ids = new Set(have.map((g) => { try { return toHex(g.gameId); } catch { return ''; } }));
   return got.registrations.filter((g) => { const k = toHex(g.gameId); if (ids.has(k)) return false; ids.add(k); return true; });
