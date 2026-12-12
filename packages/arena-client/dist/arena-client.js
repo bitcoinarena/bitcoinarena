@@ -44205,8 +44205,18 @@ function playerStoreRecord({ secretKey, displayName = null }) {
 
 
 
+
 const fundingBaseOf = (n) => String(n).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
 const fundingMost = (xs) => { const c = new Map(); for (const x of xs) c.set(x, (c.get(x) || 0) + 1); return [...c.entries()].sort((a, b) => b[1] - a[1])[0] || [null, 0]; };
+
+// ONE SEAT'S /funding ANSWER IS BOUNDED (kanban #4560, audit wf20-c0-page-custody-1; the #1684 / #1864 pattern): one seat answered with
+// 20,000 copies of a name record, or 20,000 comments under a proposal honest seats hold, each with a made-up signature - 20,000 BIP-340
+// verifies a read on the page's main thread (about a minute frozen, the proposals page with it). An answer is read up to
+// FUNDING_ANSWER_MAX_BYTES, and each seat may cost the page at most FUNDING_VERIFIES_PER_SEAT signature checks a read (names and
+// comments together) of records not already checked in that read - an honest record every seat hands is checked once, by whichever
+// seat hands it first with budget left; what a seat hands beyond its budget is not shown from that seat.
+const FUNDING_ANSWER_MAX_BYTES = 8 * 1024 * 1024;
+const FUNDING_VERIFIES_PER_SEAT = 1000;
 
 const curveOf = (curve) => { const c = curve || globalThis.ARENA_CURVE; if (!c || typeof c.pointX !== 'function') throw new Error('no curve loaded (arena-curve.js)'); return c; };
 /** A visitor's key: 32 random bytes the curve takes, or the one an nsec names. */
@@ -44231,8 +44241,10 @@ const npubOfKey = (pkHex) => bech32Encode('npub', convertBits(fromHex(pkHex), 8,
 async function fetchProposals({ nodes, needed = 5, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000, verify = null } = {}) {
   const asked = [...new Set((nodes || []).map(fundingBaseOf))];
   const answers = (await Promise.all(asked.map(async (b) => {
-    try { const r = await fetcher(`${b}/funding`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await r.json() : null; } catch { return null; }
+    try { const r = await fetcher(`${b}/funding`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await answerJsonUpTo(r, FUNDING_ANSWER_MAX_BYTES) : null; } catch { return null; }
   }))).filter((a) => a && Array.isArray(a.proposals));
+  const budgets = new Map(answers.map((a) => [a, { left: FUNDING_VERIFIES_PER_SEAT }]));   // kanban #4560: verifies each seat may cost
+  const spend = (b) => { if (!b || b.left <= 0) return false; b.left--; return true; };
   if (answers.length < needed) return { ok: false, why: `only ${answers.length} of ${asked.length} nodes answered, and ${needed} must`, asked: asked.length };
   // ONE VIEW PER SEAT (kanban #2138, #2203, #2294): a seat that lists the same hex five times is one seat - `holding`, the stage
   // and the comments are counted by seats, never by entries
@@ -44242,26 +44254,33 @@ async function fetchProposals({ nodes, needed = 5, fetcher = (u, o) => fetch(u, 
     for (const p of a.proposals) {
       if (!p || typeof p.hex !== 'string' || mine.has(p.hex)) continue;
       mine.add(p.hex);
-      const had = by.get(p.hex) || { views: [] };
-      had.views.push(p);
+      const had = by.get(p.hex) || { views: [], budgets: [] };
+      had.views.push(p); had.budgets.push(budgets.get(a));
       by.set(p.hex, had);
     }
   }
   // EVERY PLAYER'S NAME (PIP, player-name.js): the newest record any node holds whose signature this page checks itself - a node can
   // leave a name out, never write one; without `verify` (a test) the nodes' word is taken
   const names = new Map();
-  for (const a of answers) for (const n of a.names || []) {
+  const nameChecked = new Map();   // kanban #4560: a name record's hex checked once per read (its decoded record, or null)
+  for (const a of answers) for (const n of Array.isArray(a.names) ? a.names : []) {
+    if (!n || typeof n !== 'object') continue;
     const player = String(n.player || '').toLowerCase(); if (!/^[0-9a-f]{64}$/.test(player)) continue;
-    if (verify) { const bytes = fromHex(String(n.hex || '')); if (bytes.length <= 64) continue;
-      let ok = false; try { const rec = decodePlayerName(bytes.slice(0, -64));
-        ok = toHex(rec.player) === player && rec.name === String(n.name) && String(rec.atMs) === String(n.atMs) && verify(bytes.slice(-64), playerNameId(rec), rec.player) === true; } catch { ok = false; }
-      if (!ok) continue; }
+    if (verify) { const hex = String(n.hex || '').toLowerCase();
+      if (!nameChecked.has(hex)) {
+        if (!spend(budgets.get(a))) continue;   // this seat's checks are spent: its further rows are not taken
+        let rec = null; try { const bytes = fromHex(hex);
+          if (bytes.length > 64) { const d = decodePlayerName(bytes.slice(0, -64)); if (verify(bytes.slice(-64), playerNameId(d), d.player) === true) rec = d; } } catch { rec = null; }
+        nameChecked.set(hex, rec);
+      }
+      const rec = nameChecked.get(hex);
+      if (!(rec && toHex(rec.player) === player && rec.name === String(n.name) && String(rec.atMs) === String(n.atMs))) continue; }
     const had = names.get(player);
     if (!had || BigInt(n.atMs) > BigInt(had.atMs)) names.set(player, { name: String(n.name), atMs: String(n.atMs) });
   }
   const proposals = [];
   const checked = new Map();   // a comment hex checked once per read
-  for (const { views } of by.values()) {
+  for (const { views, budgets: seatBudgets } of by.values()) {
     if (views.length < needed) continue;
     // WHAT IS SHOWN IS WHAT WAS SIGNED (kanban #1617): the id, purpose, amount, Lightning address, author, network and height come
     // from the signed hex the `needed` seats agree on, decoded here - never from the JSON beside it, which is only the first seat's
@@ -44294,7 +44313,7 @@ async function fetchProposals({ nodes, needed = 5, fetcher = (u, o) => fetch(u, 
     proposals.push({ id: p.id, purpose: p.purpose, amountSats: String(p.amountSats), lnurl: p.lnurl, author: p.author, network: p.network,
       publishedHeight: p.publishedHeight, signal: v ? v.signal : null, vote: v ? v.vote || null : null, cancelled: v ? v.cancelled || null : null, undecided: !v,
       signals: counts[Math.floor((counts.length - 1) / 2)],
-      comments: fundingComments(views, p.id, { needed, verify, checked }), holding: views.length });
+      comments: fundingComments(views, p.id, { needed, verify, checked, budgets: seatBudgets, spend }), holding: views.length });
   }
   // PIP NUMBERS (2026-10-17: "Project improvement proposals, PIP - each item set to vote is prefixed with PIP"): the earliest
   // published is PIP-1 - by its published block, then its id - so a number never changes once the proposals before it are held
@@ -44310,16 +44329,17 @@ async function fetchProposals({ nodes, needed = 5, fetcher = (u, o) => fetch(u, 
  * one under another key. A comment a seat hands without its hex (a seat on an older build) is shown only when `needed` seats hand the
  * same one field for field; without `verify` (a test) the version most seats hand is taken.
  */
-function fundingComments(views, proposalId, { needed, verify, checked }) {
+function fundingComments(views, proposalId, { needed, verify, checked, budgets = [], spend = () => true }) {
   const signed = new Map(), bare = new Map();
   const field = (c) => JSON.stringify([String(c.id), String(c.parent), String(c.author), Number(c.atHeight), String(c.text)]);
-  for (const view of views) {
+  for (const [vi, view] of views.entries()) {
     const seen = new Set();
     for (const c of Array.isArray(view.comments) ? view.comments : []) {
       if (!c || typeof c !== 'object') continue;
       if (typeof c.hex === 'string' && c.hex) {
         const hex = c.hex.toLowerCase();
         if (!checked.has(hex)) {
+          if (verify && !spend(budgets[vi])) continue;   // kanban #4560: this seat's checks are spent
           let got = null;
           try {
             const bytes = fromHex(hex);
