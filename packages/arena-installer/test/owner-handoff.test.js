@@ -10,9 +10,17 @@ import { request } from 'node:http';
 import { ownerKeyOf, serveHandoff, handedAt, ownerKeyOfSeed } from '../src/owner-handoff.js';
 
 const seed = '1f'.repeat(32);
+// kanban #4863 (prepub K-06): a browser's page - the cookie its first visit set, and a same-origin fetch's metadata on /key and /done
+let jar = '';
+const XHR = { 'sec-fetch-site': 'same-origin', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' };
 const ask = (url, { method = 'GET', host } = {}) => new Promise((ok, fail) => {
   const u = new URL(url);
-  const r = request({ host: '127.0.0.1', port: u.port, path: u.pathname, method, headers: host ? { host } : {} }, (res) => { let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => ok({ status: res.statusCode, body: b })); });
+  const page = u.pathname.split('/').length === 2;
+  const headers = { ...(host ? { host } : {}), ...(page ? {} : XHR), ...(jar ? { cookie: jar } : {}) };
+  const r = request({ host: '127.0.0.1', port: u.port, path: u.pathname, method, headers }, (res) => {
+    if (res.headers['set-cookie']) jar = res.headers['set-cookie'].map((c) => c.split(';')[0]).join('; ');
+    let b = ''; res.on('data', (d) => { b += d; }); res.on('end', () => ok({ status: res.statusCode, body: b }));
+  });
   r.on('error', fail); r.end();
 });
 
@@ -24,7 +32,7 @@ test('a seed node: the page opens the site with owner-handoff, the key is answer
   assert.deepEqual(key, ownerKeyOfSeed(seed));   // kanban #4860: the owner and developer keys, not the seed
   assert.equal(key.kind, 'owner');
   const target = 'https://testnet.bitcoinarena.io/owner/#node=ab&owner-handoff';
-  const { url, done } = await serveHandoff({ home, key, target });
+  const { url, done } = await serveHandoff({ home, key, target, holdMs: 20 });
   const page = await ask(url);
   assert.equal(page.status, 200);
   assert.ok(page.body.includes(JSON.stringify(target)) && page.body.includes('"https://testnet.bitcoinarena.io"'));
@@ -52,7 +60,7 @@ test('every node\'s key in one hand-over, each named by its node; the links list
   assert.deepEqual(all.keys, [{ node: 'a1'.repeat(32), ...ownerKeyOfSeed(seed) }, { node: 'b2'.repeat(32), ...ownerKeyOfSeed('22'.repeat(32)) }]);
   assert.deepEqual(all.links.map((l) => [l.label, l.url]), [['Node 1', `https://testnet.bitcoinarena.io/owner/#node=${'a1'.repeat(32)}&local=http%3A%2F%2F127.0.0.1%3A8470`],
     ['Node b', `https://testnet.bitcoinarena.io/owner/#node=${'b2'.repeat(32)}&local=http%3A%2F%2F127.0.0.1%3A8570`]]);
-  const { url, done } = await serveHandoff({ home: homes[0], key: { keys: all.keys }, target: `${all.links[0].url}&owner-handoff`, links: all.links, homes: all.homes });
+  const { url, done } = await serveHandoff({ home: homes[0], key: { keys: all.keys }, target: `${all.links[0].url}&owner-handoff`, links: all.links, homes: all.homes, holdMs: 20 });
   const page = await ask(url);
   assert.ok(page.body.includes('Node b') && page.body.includes(`#node=${'b2'.repeat(32)}`), 'the page lists every owner page');
   assert.ok(!page.body.includes(seed) && !page.body.includes('22'.repeat(32)), 'the page itself never carries a key');

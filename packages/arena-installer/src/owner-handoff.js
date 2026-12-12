@@ -7,7 +7,7 @@
 // window to window, never in a URL - as the installer does. The page's address carries a random token; the key is answered once, to that
 // page alone, and the server ends after it or after 3 minutes.
 import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -86,10 +86,10 @@ let w = null;
 addEventListener('message', async (e) => {
   if (!w || e.source !== w || e.origin !== ORIGIN || !e.data || e.data.type !== 'arena-owner-ready') return;
   try {
-    const k = await (await fetch(BASE + '/key', { cache: 'no-store' })).json();
+    const k = await (await fetch(BASE + '/key', { cache: 'no-store', credentials: 'same-origin' })).json();
     if (!k.ok) return say('Not handed over: ' + k.why, 'bad');
     w.postMessage(k.keys ? { type: 'arena-owner-key', keys: k.keys } : { type: 'arena-owner-key', kind: k.kind, secret: k.secret, dev: k.dev }, ORIGIN);
-    fetch(BASE + '/done', { method: 'POST' }).catch(() => {});
+    fetch(BASE + '/done', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     say(LINKS.length > 1 ? 'Done: all ' + LINKS.length + ' owner pages are signed in in this browser.' : 'Done: your owner page is signed in. You can close this tab.', 'ok');
     document.getElementById('go').hidden = true;
     const ul = document.getElementById('links');
@@ -104,34 +104,70 @@ go();
 
 /**
  * Serves the one-time page on 127.0.0.1. Answers { url, done } - done resolves with true once the key was handed over (recorded in
- * <home>/owner-handoff.json), false after `ttlMs`; the server is closed either way.
+ * <home>/owner-handoff.json), false after `ttlMs` or once a second opener spoiled it; the server is closed either way.
+ *
+ * kanban #4863 (prepub K-06): the address (with its token) reaches the browser on the command line of open / xdg-open / the browser itself,
+ * which every local user reads in `ps`. So the address only opens the page, once: its first opener gets a fresh secret as an HttpOnly,
+ * SameSite=Strict cookie, and /key and /done answer only that cookie with a browser's fetch metadata of a same-origin fetch (a missing
+ * header is refused). Anyone else who opens the address - a second opener without the cookie - spoils the hand-over: no key is answered
+ * to anyone and the page says so. The key is held back until `holdMs` after the page was first opened, so a local user who reads the
+ * address and opens it before the owner's browser is caught by the browser's own visit before the key leaves. Limit: a browser that takes
+ * longer than `holdMs` to start leaves that window open; the address still never answers the key by itself.
  */
-export function serveHandoff({ home, key, target, links = [], homes = null, ttlMs = 180000, port = 0, now = () => Date.now() }) {
+export function serveHandoff({ home, key, target, links = [], homes = null, ttlMs = 180000, holdMs = 3000, port = 0, now = () => Date.now() }) {
   const token = randomBytes(24).toString('base64url');
-  let taken = false, finish = null;
+  const session = randomBytes(32).toString('hex');
+  let taken = false, answered = false, finish = null, openedAt = null, spoiled = false, ended = false;
   const done = new Promise((ok) => { finish = ok; });
+  const end = (v, ms = 0) => { if (ended) return; ended = true; setTimeout(() => { server.close(); finish(v); }, ms); };
+  const cookieOk = (req) => {
+    const m = /(?:^|;\s*)arena-handoff=([0-9a-f]{64})(?:;|$)/.exec(String(req.headers.cookie || ''));
+    return !!m && timingSafeEqual(Buffer.from(m[1]), Buffer.from(session));
+  };
+  // a same-origin fetch of the page itself, as a browser marks it; a request without the headers is refused
+  const fetchOk = (req) => req.headers['sec-fetch-site'] === 'same-origin' && ['cors', 'same-origin'].includes(req.headers['sec-fetch-mode'])
+    && (req.headers['sec-fetch-dest'] || 'empty') === 'empty';
   const server = createServer((req, res) => {
     const host = String(req.headers.host || '');
     const path = String(req.url || '').split('?')[0];
     // this page's own address only (a site that points a name at 127.0.0.1 gets nothing), and no other site's request
     const own = host === `127.0.0.1:${server.address().port}` && !(req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']));
-    const send = (code, type, body) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }); res.end(body); };
+    const send = (code, type, body, extra = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...extra }); res.end(body); };
+    const spoilt = { ok: false, why: 'this sign-in address was opened by someone else too, so nothing was handed over; run the command again' };
     if (!own) return send(404, 'text/plain', 'not here');
-    if (req.method === 'GET' && path === `/${token}`) return send(200, 'text/html; charset=utf-8', handoffPage({ target, token, links }));
+    if (req.method === 'GET' && path === `/${token}`) {
+      if (openedAt === null && !spoiled) {
+        openedAt = now();
+        return send(200, 'text/html; charset=utf-8', handoffPage({ target, token, links }), { 'set-cookie': `arena-handoff=${session}; Path=/${token}; HttpOnly; SameSite=Strict` });
+      }
+      if (!spoiled && cookieOk(req)) return send(200, 'text/html; charset=utf-8', handoffPage({ target, token, links }));   // the same browser reloads
+      if (answered) return send(410, 'text/plain; charset=utf-8', 'The key was handed over already; run the command again.');
+      // kanban #4863: a second opener without the first one's cookie - someone read the address; nobody gets the key now
+      if (!spoiled) { spoiled = true; if (!taken) end(false, 500); }
+      return send(409, 'text/plain; charset=utf-8', `Not handed over: ${spoilt.why}.`);
+    }
     if (req.method === 'GET' && path === `/${token}/key`) {
+      if (spoiled) return send(409, 'application/json', JSON.stringify(spoilt));
+      if (!cookieOk(req) || !fetchOk(req)) return send(403, 'application/json', JSON.stringify({ ok: false, why: 'only the browser that opened this page gets the key' }));
       if (taken) return send(410, 'application/json', JSON.stringify({ ok: false, why: 'the key was handed over already; run the command again' }));
       taken = true;
-      return send(200, 'application/json', JSON.stringify({ ok: true, ...key }));
+      const wait = Math.max(0, openedAt + holdMs - now());
+      setTimeout(() => {
+        if (spoiled) { send(409, 'application/json', JSON.stringify(spoilt)); end(false); return; }
+        answered = true;
+        send(200, 'application/json', JSON.stringify({ ok: true, ...key }));
+      }, wait);
+      return;
     }
-    if (req.method === 'POST' && path === `/${token}/done` && taken) {
+    if (req.method === 'POST' && path === `/${token}/done` && taken && !spoiled && cookieOk(req) && fetchOk(req)) {
       for (const h of homes || [home]) { try { writeFileSync(join(h, HANDOFF_FILE), JSON.stringify({ atMs: now() }) + '\n', { mode: 0o600 }); } catch { /* asked again next time */ } }
       send(200, 'application/json', '{"ok":true}');
-      setTimeout(() => { server.close(); finish(true); }, 500);
+      end(true, 500);
       return;
     }
     return send(404, 'text/plain', 'not here');
   });
-  const timer = setTimeout(() => { server.close(); finish(false); }, ttlMs);
+  const timer = setTimeout(() => end(false), ttlMs);
   timer.unref();
   return new Promise((ok, fail) => {
     server.once('error', fail);
