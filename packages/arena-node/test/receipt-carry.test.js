@@ -170,7 +170,8 @@ test('a peer serving a forged receipt or a stranger\'s adds nothing, and a peer 
   const theirs = { checkpointId: checkpointId(w.mark), receivedAtMs: 1n, nodePubkey: schnorr.getPublicKey(stranger) };
   const strangers = joinSignedReceipt(encodeCheckpointReceipt(theirs), schnorr.sign(receiptId(theirs), stranger));
   const garbage = new Uint8Array(SIGNED_RECEIPT_BYTES).fill(0x33);
-  const bad = createServer((req, res) => { res.writeHead(200); res.end(Buffer.concat([garbage, strangers])); });
+  // the stranger's first: a record that is no receipt at all ends the peer's answer (kanban #4724), so garbage first would hide it
+  const bad = createServer((req, res) => { res.writeHead(200); res.end(Buffer.concat([strangers, garbage])); });
   await new Promise((r) => bad.listen(0, '127.0.0.1', r));
   const badUrl = `http://127.0.0.1:${bad.address().port}`;
   const downUrl = 'http://127.0.0.1:9';

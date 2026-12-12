@@ -587,7 +587,11 @@ export class Verifier {
               report.taken++;
             } catch (e) {
               // no receipt at all, or one whose signature does not verify: nothing that shows a start (kanban #2661)
-              if (!r || /does not verify/.test(e.message)) { report.ignored.push(`${peer}: ${e.message}`); if (/does not verify/.test(e.message)) { stop = true; at = body.length; break; } continue; }
+              // AND READ NO FURTHER (kanban #4724): an honest seat serves only receipts it decoded and verified itself, so a record
+              // that is no receipt at all ends that peer's answer like a failing signature does. Read on, 16 MiB of zero records
+              // put ~120,000 lines into one run's report (kept in `carried` for the newest 4096 runs): ~20 MB per entry closed,
+              // an honest seat's heap grew until it died. Now one line per peer's answer, at most.
+              if (!r || /does not verify/.test(e.message)) { report.ignored.push(`${peer}: ${e.message}`); stop = true; at = body.length; break; }
               report.refused.push(`${peer}: ${e.message}`);
               // kanban #2551: which mark a receipt for a mark this node has not got names - the close asks whether it is this entry's
               if (r && /a mark this node has not got/.test(e.message)) (report.foreign ||= []).push({ peer, at: report.refused.length - 1, markId: hex(r.checkpointId) });
