@@ -82,7 +82,7 @@ import { namedClaims, namedClaimKeys } from '../../arena-protocol/src/arena-lock
 import { signerSetKey } from './named-settlement.js';
 import { capacityView, capacityPlea, bondIncentive, pressureOf, guardianWeights as capacityGuardianWeights, gatewayWeights as capacityGatewayWeights } from '../../arena-protocol/src/capacity.js';
 import { GATEWAY_MINIMUMS, GATEWAY_EPOCH_BLOCKS, pegInPastCap } from '../../arena-protocol/src/gateway-seats.js';
-import { readSeatedGateways } from './seated-gateways.js';   // kanban #4330 step 2
+import { readSeatedGateways, claimGatewayKey } from './seated-gateways.js';   // kanban #4330 step 2; #4840: claimGatewayKey
 import { priceFrontJudged } from '../../arena-protocol/src/price-front-cutover.js';
 import { addressScript, HRP_OF } from '../../arena-protocol/src/address.js';
 import { nostrBadges, badgesOn, imageBaseOf, badgeImage } from './nostr-badges.js';
@@ -10830,9 +10830,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const st = gatewaySeatings.get(`${fid}:${ep}`);
           if (!st || !Array.isArray(st.seats)) continue;
           const kept = seatedGateways.get(`${fid}:${ep}`);
-          if (kept && kept.seats === st.seats.join(',') && !kept.unread.length) continue;
+          // kanban #4840: the running epoch is read again every pass, with the claims the other seats hold for it (a seated node that served
+          // two gateways to two halves of the seats is then seen equivocating at each), and what was seen is kept (`held`)
+          if (kept && kept.seats === st.seats.join(',') && !kept.unread.length && ep !== epoch) continue;
           try {
-            const got = await readSeatedGateways({ federationId: fid, seats: st.seats, endpointOf, getJson, verify: schnorrVerify });
+            const peers = entries.map((e) => toHex(e.pubkey)).filter((n) => n !== me).map((n) => endpointOf(n)).filter(Boolean);
+            const got = await readSeatedGateways({ federationId: fid, epoch: ep, seats: st.seats, endpointOf, getJson, verify: schnorrVerify, peers,
+              held: kept && kept.seats === st.seats.join(',') ? kept.claims : {} });
+            if (got.equivocated.length) console.log(`[gateways] ${fid.slice(0, 12)} epoch ${ep}: ${got.equivocated.map((n) => n.slice(0, 12)).join(', ')} signed claims naming two gateways - no payout gateway (kanban #4840)`);
             seatedGateways.set(`${fid}:${ep}`, { seats: st.seats.join(','), ...got });
           } catch { /* read again next pass */ }
         }
@@ -12344,6 +12349,19 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const claims = String(process.env.ARENA_GATEWAY_CLAIM_FILE || '').split(',').map((x) => x.trim()).filter(Boolean)
           .map((f) => { try { return withHeldLock(JSON.parse(readFileSync(f, 'utf8')), f, (p) => JSON.parse(readFileSync(p, 'utf8'))); } catch { return null; } }).filter(Boolean);
         const want = String(url.searchParams.get('federation') || '').toLowerCase();
+        // ?node=&epoch=: THE CLAIMS THIS SEAT HOLDS FOR A SEATED NODE (kanban #4840): the claims it read for that node of that federation in
+        // that epoch (at most two gateways, seated-gateways.js), so another seat sees a node that served it another gateway
+        const relayNode = String(url.searchParams.get('node') || '').toLowerCase();
+        if (relayNode) {
+          const relayEpoch = String(url.searchParams.get('epoch') || '');
+          if (!/^[0-9a-f]{64}$/.test(want) || !/^[0-9a-f]{64}$/.test(relayNode) || !/^(0|[1-9]\d{0,8})$/.test(relayEpoch)) return claimJson(400, { ok: false, why: 'federation and node are hex keys, epoch a whole number' });
+          const held = seatedGateways.get(`${want}:${Number(relayEpoch)}`), out = new Map();
+          for (const c of (held && held.claims && Array.isArray(held.claims[relayNode]) ? held.claims[relayNode] : [])) {
+            let key = null; try { key = claimGatewayKey(c); } catch { key = null; }
+            if (key && out.size < 2 && !out.has(key)) out.set(key, c);
+          }
+          return claimJson(200, { claims: [...out.values()] });
+        }
         const c = want ? claims.find((x) => String(x.federationId || '').toLowerCase() === want) : claims[0];
         // NONE, SAID QUIETLY TO ITS OWN PAGE (the 2026.1.9.11 install test: the owner page logged a 404 at every load on a node without a
         // gateway): with ?quiet=1 no claim is a 200 null; other seats ask without it and read the 404 as before
