@@ -7382,7 +7382,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     payeesOf: (contract, rid) => namedPayeesFor(contract, rid), entriesOf: (rid) => (round.get(rid) ? round.entriesOf(rid).map((x) => x.entry) : null),
     // A GUARDIAN A PROVEN HALT LEFT ABANDONED (kanban #3901, RULED Q2): judged on this seat's census, and void once this seat saw a session after the halted one
     haltAbandoned: async (bytes, beforeHeight) => (fedRecords ? fedRecords.haltAbandonedVerdict(bytes, (inv) => { const f = fedOfInvite(inv); return f ? fromHex(String(f)) : null; }, beforeHeight,
-      (fid) => { const s = halts && typeof halts.seen === 'function' ? halts.seen(fid) : null; return s && Number.isInteger(s.session) ? s.session : null; }) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
+      (fid) => { const s = halts && typeof halts.seen === 'function' ? halts.seen(fid) : null; return s && Number.isInteger(s.session) ? s.session : null; },
+      // the guardians' halt observations this seat holds itself count too, whatever the filer packed (kanban #4605)
+      halts && typeof halts.guardianObservationsOf === 'function' ? (fid) => halts.guardianObservationsOf(fid) : null) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
     bound: async (bytes, beforeHeight) => (fedRecords ? fedRecords.boundVerdict(bytes, (inv) => { const f = fedOfInvite(inv); return f ? fromHex(String(f)) : null; }, beforeHeight) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
     theft: async (bytes, beforeHeight) => (fedRecords ? fedRecords.theftVerdict(bytes, (inv) => { const f = fedOfInvite(inv); return f ? fromHex(String(f)) : null; }, beforeHeight) : { verdict: undefined, why: 'this seat holds no federation records yet' }),
     coreOf: (contract, rid) => coreForRound(contract, rid, hosted), beaconOf: (contract, rid, entry, eid) => verifier.proofBeacon(contract, rid, entry, eid), replayRunOf: (rid, eid, core) => verifier.proofReplay(rid, eid, core), vrf: auditVrf,
