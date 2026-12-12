@@ -347,7 +347,7 @@ import { bytesUpTo } from './peer-read.js';
 import { seatingAgent, MAX_PRESENTS_PER_BATCH, PRESENT_BYTES } from './seating-agent.js';
 import { heartbeatAgent, MAX_HEARTBEATS_PER_BATCH } from './heartbeat-agent.js';
 import { HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_BYTES } from '../../arena-protocol/src/heartbeat.js';
-import { presenceBook } from './presence-book.js';
+import { presenceBook, BAD_PROOFS_PER_BODY } from './presence-book.js';
 import { stallBook } from './stall-book.js';
 import { presenceWindow, censusTimeMs, withoutAbsent } from '../../arena-protocol/src/presence.js';
 import { stallsOut } from '../../arena-protocol/src/stall.js';
@@ -18527,7 +18527,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // `to`, when given, takes only proofs of the 24 h ending there
         let to = null; if (url.searchParams.get('to')) { try { to = BigInt(url.searchParams.get('to')); } catch { return text(res, 400, 'to: the census time in ms'); } }
         const lines = Buffer.from(await read(req)).toString('utf8').split(/\s+/).filter(Boolean).slice(0, 4096);
-        let took = 0; for (const h of lines) { try { if (presence.takeProof(fromHex(h), to === null ? null : presenceWindow(to)).ok) took++; } catch (e) { refusedBody(e); /* not one */ } }
+        // A BODY OF JUNK SIGNATURES STOPS EARLY (kanban #4686, as #2699 on POST /presents): an honest body is PRESENTs their nodes signed;
+        // after BAD_PROOFS_PER_BODY of them that do not verify, the rest is not read
+        let took = 0, bad = 0;
+        for (const h of lines) {
+          let r = null; try { r = presence.takeProof(fromHex(h), to === null ? null : presenceWindow(to)); } catch (e) { refusedBody(e); /* not one */ }
+          if (r && r.ok) took++;
+          else if (r && r.refusedVerify && ++bad >= BAD_PROOFS_PER_BODY) return json(res, 422, { took, of: lines.length, why: `${bad} PRESENTs of that body do not verify: the rest of it is not read` });
+        }
         return json(res, 201, { took, of: lines.length });
       }
       if (req.method === 'GET' && url.pathname === '/absent') {

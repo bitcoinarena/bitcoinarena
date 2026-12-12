@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
-import { seatingCloseMs, verifyPresent, decodeSeatingCertificate, SEATING_ROLES } from '../../arena-protocol/src/seating.js';
+import { seatingCloseMs, verifyPresent, decodePresent, decodeSeatingCertificate, SEATING_ROLES } from '../../arena-protocol/src/seating.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { absentFrom, weightsOf, checkAbsenceProof, provenProof, presentAt, missedAt, inWindow, ABSENCE_PROOF_SEATINGS } from '../../arena-protocol/src/presence.js';
@@ -79,6 +79,10 @@ const STORED_LEAD_MS = 4 * 86400000;
 const HEX64 = /^[0-9a-f]{64}$/;
 // kanban #4576: the game manifests claims hand over (presence_manifests), at most this many held, the newest kept (each up to 100 KB)
 const MANIFESTS_MOST = 512;
+// kanban #4686: at most this many rounds' seating closes remembered (a stranger's invented round ids reach closeOf)
+const CLOSES_KEPT = 16384;
+/** POST /presence: after this many PRESENTs of one body that do not verify, the rest is not read (kanban #4686, as #2699). */
+export const BAD_PROOFS_PER_BODY = 8;
 
 export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null }) {
   // `closeOfRound(rid)`: a round's seating close (bigint) or null; `rootOfRound(rid)`: its census root (hex); `slotsOfRound(rid, role)`:
@@ -127,6 +131,9 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   const closeOf = (rid) => {
     const h = toHex(rid);
     if (closes.has(h)) return closes.get(h);
+    // BOUNDED (kanban #4686): takeProof now asks this before any signature check, so a stranger's invented round ids reach it; the
+    // remembered answers are dropped and read again rather than grow without end
+    if (closes.size >= CLOSES_KEPT) { closes.clear(); roots.clear(); }
     if (closeOfRound) { const c = closeOfRound(rid); closes.set(h, c); roots.set(h, rootOfRound ? rootOfRound(rid) : null); return c; }
     let got = null, root = null;
     const row = round.get(rid);
@@ -463,12 +470,16 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
 
   /** A PRESENT handed over as a proof: signed by the node it names, for a round this seat holds whose seating closes in `w`. */
   function takeProof(bytes, w) {
-    const v = verifyPresent(bytes, { verify });
-    if (!v.ok) return v;
-    const { roundId, role, nodePubkey } = v.present;
-    const closeMs = closeOf(roundId);
+    // THE CHEAP CHECKS FIRST (kanban #4686, gap in #2699): POST /presence is open to anyone, and a body of 4,096 PRESENTs under any curve
+    // key with random signatures for invented rounds cost 4,096 BIP-340 verifies (~4 s of the seat's thread) before closeOf refused each
+    // for free. Decoded, then the round and the window are checked, and only a PRESENT this seat would keep is verified.
+    let p; try { p = decodePresent(bytes); } catch (e) { return { ok: false, why: e.message }; }
+    const closeMs = closeOf(p.roundId);
     if (closeMs === null) return { ok: false, why: 'this seat holds no seating of that round' };
     if (w && !inWindow(w, closeMs)) return { ok: false, why: 'that PRESENT is for a seating outside the 24 h' };
+    const v = verifyPresent(bytes, { verify });
+    if (!v.ok) return { ...v, refusedVerify: true };
+    const { roundId, role, nodePubkey } = v.present;
     db.prepare('INSERT OR IGNORE INTO presence_proofs (node, round_id, role, close_ms, bytes, received_ms) VALUES (?, ?, ?, ?, ?, ?)')
       .run(toHex(nodePubkey), roundId, role, Number(closeMs), bytes, nowMs());
     return { ok: true, node: toHex(nodePubkey) };
