@@ -163,7 +163,8 @@ import { OBJECTION_WINDOW_MS, FINAL_TOLERANCE_MS, windowsOf } from '../../arena-
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { entryFeeMsat, feeBpsOf, entryFeeBpsOf } from '../../arena-protocol/src/fee.js';
 import { cancelId, BATCH_MS } from '../../arena-protocol/src/order-book.js';
-import { runsCancelReady, cancelListAnswer, carryCancelReady, cancelDecisionMs } from './cancel-ready.js';   // kanban #4181, rulings #4422/#4425
+import { runsCancelReady, cancelListAnswer, carryCancelReady, cancelDecisionMs, cancelReadyCutMs } from './cancel-ready.js';   // kanban #4181, rulings #4422/#4425
+import { PEER_READ_MS } from './peer-ask.js';   // kanban #4587: a signing READY pass ends before the READY cut
 import { OrderBook, sourcePoolLeft } from './order-batch.js';
 import { createPolymarketRouter } from './polymarket.js';
 import { PriceFeed } from './price-feed.js';
@@ -8944,7 +8945,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     }
   });
   // THE READY PASSES OF A VERSION-40 MARKET'S CANCELS (RULED #4425 point 4, kanban #4181): from its entry close - 1 s, 3 s, 10 s, 30 s, 1 min,
-  // 3 min, then every 5 min - until its decision instant, so the READY marks spread before any seat builds its table; started by a take here
+  // 3 min, then every 5 min - until its decision instant, so the READY marks spread before any seat builds its table (kanban #4587: marks are
+  // signed only before the READY cut, cancelReadyCutMs; the passes after it only gather them); started by a take here
   // or by a peer's GET /cancels after the close. Once per round at a time.
   const cancelPassesOf = new Set();
   const cancelReadyPasses = (rid, c) => {
@@ -8953,6 +8955,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let manifest = null;
     try { const g = pluginForRound(c, hosted); manifest = g.ok ? g.plugin.manifest : null; } catch { manifest = null; }
     const until = cancelDecisionMs(c, manifest), close = Number(c.entryCloseMs);
+    const cut = cancelReadyCutMs(c, manifest);   // kanban #4587: marks are signed before it; after it the passes only gather them
     if (!(Number(round.now()) < until)) return;
     cancelPassesOf.add(k);
     const steps = [1000, 3000, 10000, 30000, 60000, 180000];
@@ -8962,11 +8965,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (shuttingDown || now >= until) { cancelPassesOf.delete(k); return; }
       while (i < steps.length && close + steps[i] <= now) i++;
       const at = i < steps.length ? close + steps[i] : now + 300000;
-      i++;
+      // kanban #4587: one pass right at the cut, so the last signed marks spread through the quiet time before the decision instant
+      const wake = now < cut ? Math.min(at, cut) : at;
+      if (wake === at) i++;
       const t = setTimeout(() => {
-        carryCancelReady({ round, roundIdBytes: new Uint8Array(rid), peers: settlementPeers(new Uint8Array(rid)) })
+        const sign = Number(round.now()) < cut - PEER_READ_MS;   // a signing pass ends (its peer reads bounded) before the cut
+        carryCancelReady({ round, roundIdBytes: new Uint8Array(rid), peers: settlementPeers(new Uint8Array(rid)), sign })
           .catch((e) => console.error(`[cancel] ready pass: ${e.message}`)).finally(next);
-      }, Math.max(250, Math.min(at - now, until - now)));
+      }, Math.max(250, Math.min(wake - now, until - now)));
       if (t && typeof t.unref === 'function') t.unref();
     };
     next();

@@ -6,8 +6,8 @@
 //     READY mark it holds (its own and each peer's it verified);
 //   - carryCancelReady: one pass over the round's other seats' GET /cancels - counts each cancel's signed lists and READY marks by the seat
 //     that signed them, keeps every verified mark, and marks READY when 2f + 1 lists or f + 1 marks name it;
-//   - decideCancels: once, at or after the decision instant (cancelDecisionMs), one last pass, then every cancel with 2f + 1 seats' READY
-//     marks stands here (market_cancels); the others stay out. Decided once: a mark that comes later changes nothing at this seat.
+//   - decideCancels: once, at or after the decision instant (cancelDecisionMs), one last pass that signs nothing (kanban #4587: marks are signed
+//     only before cancelReadyCutMs), then every cancel with 2f + 1 seats' READY marks stands here (market_cancels); the others stay out. Decided once: a mark that comes later changes nothing at this seat.
 // Below version 40 nothing here runs, and GET /cancels answers as before.
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -34,6 +34,19 @@ export function cancelDecisionMs(contract, manifest) {
   return Number(base) + MARKET_CUT_GRACE_MS;
 }
 
+/**
+ * kanban #4587: THE READY CUT. A seat signs READY marks only before it; from it to the decision instant its passes only gather marks, and the
+ * decisive pass in decideCancels signs none. A seat that served its signed list (or its mark) only from the decision instant on used to tip the
+ * later deciders' last pass over 2f + 1 lists - they marked and counted at once while the earlier ones had already dropped the cancel: two
+ * tables for good. Now every honest mark exists before the cut, and the quiet time after it (longer than one 5-minute pass interval, or half
+ * the time from the entry close when that is shorter) lets each of them spread to every honest seat before any seat builds its table.
+ */
+export const CANCEL_READY_QUIET_MS = 360000;
+export function cancelReadyCutMs(contract, manifest) {
+  const at = cancelDecisionMs(contract, manifest), close = Number(contract.entryCloseMs);
+  return Math.max(close + Math.floor((at - close) / 2), at - CANCEL_READY_QUIET_MS);
+}
+
 const HEX64 = /^[0-9a-f]{64}$/, HEX128 = /^[0-9a-f]{128}$/;
 /** kanban #4619: failed READY marks one peer answer may cost this seat in one pass before the rest of its marks are skipped. */
 const BAD_MARKS_MOST = 64;
@@ -58,7 +71,7 @@ export function cancelListAnswer(round, roundIdBytes) {
  * ready: Map seat -> sig } }. A list counts for the seat whose node key signed it - only a seat of the round, only over exactly what it served;
  * a cancel counts only if its player's session key signed it for an entry of this round this seat holds. This seat's own lists count too.
  */
-export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (u, o) => fetch(u, o), boundMs = PEER_READ_MS }) {
+export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (u, o) => fetch(u, o), boundMs = PEER_READ_MS, sign = true }) {
   const committee = round.signerNodes(roundIdBytes).map((k) => toHex(k));
   const seats = new Set(committee);
   const me = toHex(round.pubkey);
@@ -123,8 +136,9 @@ export async function carryCancelReady({ round, roundIdBytes, peers, fetcher = (
       } catch { bad++; /* not counted */ }
     }
   }
-  // READY (point 2): 2f + 1 seats' lists name it, or f + 1 seats' marks over it verify; once READY, it stays
-  if (seats.has(me)) {
+  // READY (point 2): 2f + 1 seats' lists name it, or f + 1 seats' marks over it verify; once READY, it stays.
+  // kanban #4587: only before the READY cut (sign false from it on: the pass only gathers marks)
+  if (sign && seats.has(me)) {
     for (const u of units.values()) {
       if (u.ready.has(me) || !cancelReadyRule({ n, lists: u.lists.size, readySeats: u.ready.size }).ready) continue;
       const readySig = schnorr.sign(cancelReadyId(roundIdBytes, u.entryId), round.identity.secret);
@@ -144,7 +158,8 @@ export async function decideCancels({ round, roundIdBytes, contract, manifest, p
   if (round.cancelsDecided(roundIdBytes)) return { ok: true, stood: 0, decided: true };
   const at = cancelDecisionMs(contract, manifest);
   if (Number(nowMs) < at) return { ok: false, why: `the market's cancels are decided at ${new Date(at).toISOString()} (its objection window's end plus its grace): no table before then` };
-  const { n, units } = await carryCancelReady({ round, roundIdBytes, peers, fetcher });
+  // kanban #4587: the decisive pass gathers marks and signs none - a mark signed here would count at once at this seat only
+  const { n, units } = await carryCancelReady({ round, roundIdBytes, peers, fetcher, sign: false });
   let stood = 0;
   for (const u of units.values()) {
     if (round.cancelled(u.entryId) || !cancelReadyRule({ n, lists: 0, readySeats: u.ready.size }).stands) continue;
