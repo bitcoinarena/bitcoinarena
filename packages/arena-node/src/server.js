@@ -12358,7 +12358,11 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // A SILENT OR UNSIGNED FELLOW HOLDS ITS PLACE ON TRIAL, AND THE HEALTHY HOUR IS THIS SEAT'S OWN (kanban #1169): each fellow answers signed over
         // this ask's nonce; this seat keeps "seen healthy on V since t" per fellow (update_stage_seen), written before it answers go
         const nonce = randomBytes(16).toString('hex');
-        const reads = await Promise.all((fed.peers || []).map((u) => fetch(`${u}/release?nonce=${nonce}`, { signal: AbortSignal.timeout(8000) }).then((r) => (r.ok ? r.json() : null), () => null)));
+        // ONE GARBLED FELLOW IS ONE SILENT FELLOW (kanban #4571): the body read and parse sit inside the catch too, read up to 8 KiB under the same
+        // 8 s timeout - a fellow answering 200 with junk, a stalled or an oversized body rejected Promise.all and the door answered no decision at all
+        const reads = await Promise.all((fed.peers || []).map(async (u) => {
+          try { const r = await fetch(`${u}/release?nonce=${nonce}`, { signal: AbortSignal.timeout(8000) }); if (!r.ok) { try { await r.body?.cancel(); } catch { /* dropped */ } return null; } return await jsonUpTo(r, 8192); } catch { return null; }
+        }));
         const answers = new Map(fed.members.map((k) => [toHex(k), null]));
         for (const a of reads) if (a && typeof a.node === 'string' && answers.has(a.node.toLowerCase())) answers.set(a.node.toLowerCase(), a);
         if (!stageBook) stageBook = createStageBook(round.db);
