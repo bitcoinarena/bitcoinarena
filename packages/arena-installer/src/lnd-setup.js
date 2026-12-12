@@ -7,7 +7,7 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { installLnd, configureLnd, lndArgs, createLndWallet, testLnd, LND_PORTS } from './lnd.js';
+import { installLnd, configureLnd, lndArgs, createLndWallet, testLnd, LND_PORTS, LND_VARS } from './lnd.js';
 import { installProgram } from './service.js';
 import { torBin, writeTorrc, torCommand, freeTorPorts, torControlInfo, torComplaint, ownTorCookie, TOR_PORTS } from './tor.js';
 
@@ -91,6 +91,7 @@ export async function setUpOwnLnd({ state, release, fetcher = fetch, reach = rea
   onStage('start');
   const cfg = lndKit.configureLnd({ home: state.home, chain, tor: torOn ? torPorts : null, externalIp: lnReach.reached ? lnReach.address : null, nat: Boolean(fwd && fwd.answered) });
   const r = await lndKit.installProgram({ id: 'lnd', description: 'LND for Bitcoin Arena (custody)', args: lndKit.lndArgs({ lnd: got.lnd, lnddir: cfg.lnddir }), home: state.home, boot, partOf: torOn ? 'tor' : null,
+    vars: LND_VARS,   // kanban #4848 (audit D-03): GODEBUG=multipathtcp=0, no MPTCP listener on its peer port
     // LND STARTS ONCE ITS TOR'S SOCKS PORT ANSWERS (kanban #720)
     waitPort: torOn ? torPorts.socks : null });
   if (!r.ok) return { ok: false, why: r.why };
