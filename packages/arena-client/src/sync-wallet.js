@@ -74,19 +74,41 @@ const hostOf = (root, localOk = false) => {
  * The sync servers of the census, from GET /sync-servers at up to five of `seats` (node roots): one per node key, the newest valid
  * announcement; an announcement whose signature does not verify, or that names another node or oprf key than the row, is dropped.
  * -> [{ node (hex), nodeKey (32), operatorId, bondSats (BigInt), root, host, oprfPub (32), atMs }].
+ *
+ * NO ONE SEAT DECIDES (kanban #4538): the announcement signs only node, oprf key and time - the row's endpoint, operatorId and bondSats are
+ * the seat's word. A server is kept only when more than half of the seats that answered name it with the same endpoint and operatorId, and
+ * its bond is the lower median of what those seats say. One seat can no longer add servers of its own (nor inflate a bond, nor move an
+ * endpoint) and so draw a threshold of a new wallet's shares onto servers whose OPRF keys it holds.
  */
 export async function syncServersFrom({ seats, fetcher = fetch, localOk = false, ms = SYNC_DOOR_MS } = {}) {
   const asked = (seats || []).slice(0, SEATS_ASKED_MOST);
   const lists = await Promise.all(asked.map((s) => door(fetcher, String(s).replace(/\/+$/, ''), '/sync-servers', { ms })));
-  const best = new Map();
-  for (const l of lists) {
-    if (l.status !== 200 || !l.body || !Array.isArray(l.body.servers)) continue;
+  // per node key and (endpoint, operatorId): each seat's newest row for it (a seat counts once)
+  const byNode = new Map();
+  let answered = 0;
+  lists.forEach((l, seat) => {
+    if (l.status !== 200 || !l.body || !Array.isArray(l.body.servers)) return;
+    answered++;
     for (const row of l.body.servers.slice(0, 1000)) {
       const s = serverOfRow(row, { localOk });
-      if (s && (!best.has(s.node) || best.get(s.node).atMs < s.atMs)) best.set(s.node, s);
+      if (!s) continue;
+      const claims = byNode.get(s.node) || new Map(); byNode.set(s.node, claims);
+      const key = JSON.stringify([s.root, s.operatorId]);
+      const bySeat = claims.get(key) || new Map(); claims.set(key, bySeat);
+      if (!bySeat.has(seat) || bySeat.get(seat).atMs < s.atMs) bySeat.set(seat, s);
     }
+  });
+  const out = [];
+  for (const claims of byNode.values()) {
+    let top = null;
+    for (const bySeat of claims.values()) if (!top || bySeat.size > top.size) top = bySeat;
+    if (!top || top.size * 2 <= answered) continue;   // kanban #4538: a majority of the answering seats, or not taken
+    const rows = [...top.values()];
+    const bonds = rows.map((r) => r.bondSats).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const newest = rows.reduce((a, r) => (r.atMs > a.atMs ? r : a));
+    out.push({ ...newest, bondSats: bonds[(bonds.length - 1) >> 1] });
   }
-  return [...best.values()].sort((a, b) => (a.node < b.node ? -1 : 1));
+  return out.sort((a, b) => (a.node < b.node ? -1 : 1));
 }
 /** One row of GET /sync-servers, checked: or null. */
 export function serverOfRow(row, { localOk = false } = {}) {
