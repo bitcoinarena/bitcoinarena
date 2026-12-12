@@ -1322,9 +1322,19 @@ export class Round {
       if (!sig || sig.length !== 64) return null;
       try { return ed25519.verify(sig, batchId(decodeInputBatch(bodies[i])), e.sessionPubkey, STRICT) ? sig : null; } catch { return null; }
     };
+    // kanban #4688 (audit c0-outsider-play-1, gap in #4177): each batch() read the run's batch count and byte total afresh (COUNT(*), SUM over
+    // every held batch), so one POST /first-mark endorsing 10,800 one-tick batches held the seat's thread 9.4 s (O(n^2)). They are read once
+    // here and carried along the chain: every row stored below is counted into them, and nothing else writes this entry's batches meanwhile.
+    const run = this.runBatchTotals(c.roundId, c.entryId);
     let taken = 0;
-    for (let i = 0; i < bodies.length; i++) { try { this.batch(bodies[i], sigOf(i)); taken++; } catch { /* held already, or refused: the mark says which */ } }
+    for (let i = 0; i < bodies.length; i++) { try { this.batch(bodies[i], sigOf(i), run); taken++; } catch { /* held already, or refused: the mark says which */ } }
     return { ok: true, taken };
+  }
+
+  /** How many batches, and how many bytes of them, this seat holds of a run (kanban #4688: carried by batchesEndorsedBy into batch). */
+  runBatchTotals(roundIdBytes, entryIdBytes) {
+    const r = this.db.prepare('SELECT COUNT(*) n, COALESCE(SUM(length(bytes)), 0) bytes FROM batches WHERE round_id = ? AND entry_id = ?').get(roundIdBytes, entryIdBytes);
+    return { n: Number(r.n), bytes: Number(r.bytes) };
   }
 
   /**
@@ -1339,7 +1349,7 @@ export class Round {
    * batchesEndorsedBy) - kept beside the row for GET /batch-signatures (kanban #1567), and added to a row taken bare
    * before. The stored bytes, id and chain are the same either way.
    */
-  batch(bytes, signature = null) {
+  batch(bytes, signature = null, run = null) {
     // NO BATCH A TRANSCRIPT CANNOT FRAME (measured live 2026-10-11 on round 6843f9fb: a 97,309-byte batch
     // was taken by all seven seats and every close then failed "u16 out of range" - the run could never be replayed)
     if (bytes.length > TRANSCRIPT_BATCH_MAX_BYTES)
@@ -1487,7 +1497,8 @@ export class Round {
     if (!seen) {
       if (!at.length && this.db.prepare('SELECT 1 FROM ticks WHERE round_id = ? AND entry_id = ? LIMIT 1').get(b.roundId, b.entryId))
         throw new Error(`a batch of no ticks after the run's first ticks cannot be carried in its transcript: send it with the batch that reaches tick ${this.nextTick(b.roundId, b.entryId)}`);
-      const held = this.db.prepare('SELECT COUNT(*) n FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId);
+      // kanban #4688: `run` - the run's count and byte total carried along an endorsed chain (batchesEndorsedBy) - read once, not per batch
+      const held = run ? { n: run.n } : this.db.prepare('SELECT COUNT(*) n FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId);
       // a batch of no ticks comes only before the run's first ticks (above): every batch held is one then
       if (!at.length && held && Number(held.n) >= MAX_LEADING_TICKLESS_BATCHES)
         throw new Error(`a run takes at most ${MAX_LEADING_TICKLESS_BATCHES} batches of no ticks before its first tick`);
@@ -1495,7 +1506,7 @@ export class Round {
         throw new Error(`a run's transcript carries at most ${MAX_TRANSCRIPT_BATCHES} batches`);
       // AND NO MORE BYTES THAN A PEER OR A RESUMING PAGE CAN READ (kanban #3291, audit play-a5-1-1, high): one signed batch could repeat one
       // event thousands of times, 64 KiB a tick, and every copy was kept - 18 MB in 280 ticks, held the loop at every handOver.
-      const size = this.db.prepare('SELECT COALESCE(SUM(length(bytes)), 0) n FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId);
+      const size = run ? { n: run.bytes } : this.db.prepare('SELECT COALESCE(SUM(length(bytes)), 0) n FROM batches WHERE round_id = ? AND entry_id = ?').get(b.roundId, b.entryId);
       if (Number(size.n) + bytes.length > RUN_MAX_BATCH_BYTES)
         throw new Error(`a run's transcript carries at most ${RUN_MAX_BATCH_BYTES} bytes of batches`);
     }
@@ -1604,6 +1615,7 @@ export class Round {
           .run(signature, b.roundId, b.entryId, id);
       }
       this.db.exec('COMMIT');
+      if (!seen && run) { run.n += 1; run.bytes += bytes.length; }   // kanban #4688: the carried totals follow the row just stored
     } catch (e) {
       // NOTHING HALF-STORED: a batch that threw leaves the store as it was, and the client is told, as before.
       try { this.db.exec('ROLLBACK'); } catch { /* already rolled back */ }
