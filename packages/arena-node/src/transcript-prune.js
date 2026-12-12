@@ -110,6 +110,13 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
   'handouts']);
 const TRANSCRIPT_TABLES = ['ticks', 'batches', 'checkpoints'];
+// A MARKER TABLE WHOSE ROW MARKS ITS ROUND ONLY UNDER A CONDITION (kanban #4671, audit #4535 c1-longrun-attest-2): a deadline VOID in
+// market_states is what any read of an unused market round past its deadline persists (marketStateOf) - one unauthenticated GET /outcome, or
+// the page's own GET /api/rounds - and it holds no evidence: nobody entered, nobody attested. Counted as a mark, it kept every unused market
+// round with its committee and seating rows from the prune forever. A deadline VOID now marks nothing; every other market state (ATTESTED,
+// FINAL, a dispute or game VOID) still marks its round. `p` the column prefix ('' in a SELECT, 'NEW.' in a trigger).
+const MARK_WHEN = { market_states: (p) => `NOT (${p}state = 'VOID' AND ${p}reason IS 'deadline')` };
+const markWhere = (t, p = '') => (MARK_WHEN[t] ? MARK_WHEN[t](p) : '1');
 /** At most this many rounds looked at in one pass: the backlog goes in steps, never one long stall of the seat. */
 export const UNUSED_BATCH = 5000;
 /** An unreadable round's keep after it was stored: a week, far past any window a readable one has. */
@@ -148,13 +155,13 @@ export function readUsedRounds(db, { nowMs = Date.now() } = {}) {
   const tables = usedMarkerTables(db);
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS ${MARKS} (round_id)`);
   for (const t of tables) {
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_i AFTER INSERT ON main.${t} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_i AFTER INSERT ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
   }
   // the marks folded so far are in what is read now (one synchronous step: nothing writes between)
   db.exec(`DELETE FROM temp.${MARKS}`);
   const ids = new Set();
-  for (const t of tables) for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t}`).iterate()) ids.add(idKey(u.round_id));
+  for (const t of tables) for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).iterate()) ids.add(idKey(u.round_id));
   return { ids, tables: tables.join(','), builtMs: Number(nowMs) };
 }
 
@@ -177,8 +184,8 @@ export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = U
   const tables = usedMarkerTables(db);
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS ${MARKS} (round_id)`);
   for (const t of tables) {
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_i AFTER INSERT ON main.${t} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
-    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_i AFTER INSERT ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
+    db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${MARKS}_${t}_u AFTER UPDATE OF round_id ON main.${t} WHEN ${markWhere(t, 'NEW.')} BEGIN INSERT INTO ${MARKS} (round_id) VALUES (NEW.round_id); END`);
   }
   db.exec(`DELETE FROM temp.${MARKS}`);
   const ids = new Set();
@@ -188,12 +195,12 @@ export async function readUsedRoundsSliced(db, { nowMs = Date.now(), sliceMs = U
     const led = db.prepare(`PRAGMA index_list(${t})`).all()
       .some((i) => { const cols = db.prepare(`PRAGMA index_info(${JSON.stringify(i.name)})`).all(); return cols.length && cols.sort((a, b) => a.seqno - b.seqno)[0].name === 'round_id'; });
     if (!led) {
-      for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t}`).all()) ids.add(idKey(u.round_id));
+      for (const u of db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)}`).all()) ids.add(idKey(u.round_id));
       await breathe();
       continue;
     }
-    const first = db.prepare(`SELECT DISTINCT round_id FROM ${t} ORDER BY round_id LIMIT ?`);
-    const next = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE round_id > ? ORDER BY round_id LIMIT ?`);
+    const first = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE ${markWhere(t)} ORDER BY round_id LIMIT ?`);
+    const next = db.prepare(`SELECT DISTINCT round_id FROM ${t} WHERE round_id > ? AND ${markWhere(t)} ORDER BY round_id LIMIT ?`);
     let rows = first.all(page);
     while (rows.length) {
       for (const u of rows) ids.add(idKey(u.round_id));
@@ -233,6 +240,8 @@ export function pruneUnusedRounds({ db, nowMs = Date.now(), afterRowid = 0, batc
   const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
   const dels = [...COMMITTEE_TABLES.filter((t) => t !== 'rounds' && present.has(t)), ...TRANSCRIPT_TABLES.filter((t) => present.has(t)), 'rounds']
     .map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`));
+  // kanban #4671: a deadline VOID (no mark) goes with its round, after the rounds row (store.js market_states_terminal_delete lets only that go)
+  if (present.has('market_states')) dels.push(db.prepare("DELETE FROM market_states WHERE round_id = ? AND state = 'VOID' AND reason IS 'deadline'"));
   const rowsOf = db.prepare('SELECT rowid, round_id, contract, opened_ms FROM rounds WHERE rowid > ? ORDER BY rowid LIMIT ?').all(afterRowid, batch);
   let deleted = 0, rows = 0, lastRowid = afterRowid;
   db.exec('BEGIN');

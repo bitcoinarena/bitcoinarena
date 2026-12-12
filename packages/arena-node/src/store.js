@@ -993,8 +993,13 @@ export function openStore(path = ':memory:') {
     );
     CREATE TRIGGER IF NOT EXISTS market_states_terminal_update BEFORE UPDATE ON market_states
       WHEN OLD.state IN ('FINAL', 'VOID') BEGIN SELECT RAISE(ABORT, 'a terminal market state is never changed'); END;
-    CREATE TRIGGER IF NOT EXISTS market_states_terminal_delete BEFORE DELETE ON market_states
-      WHEN OLD.state IN ('FINAL', 'VOID') BEGIN SELECT RAISE(ABORT, 'a terminal market state is never deleted'); END;
+    -- ONE EXCEPTION (kanban #4671): a deadline VOID whose round is gone - the unused-round prune (transcript-prune.js) deletes the rounds row
+    -- first and then that VOID, which only a read of the unused round past its deadline had persisted. Made anew on every open, so a store
+    -- made before takes it; any other terminal row, and a deadline VOID of a round still held, is still never deleted.
+    DROP TRIGGER IF EXISTS market_states_terminal_delete;
+    CREATE TRIGGER market_states_terminal_delete BEFORE DELETE ON market_states
+      WHEN OLD.state IN ('FINAL', 'VOID') AND NOT (OLD.state = 'VOID' AND OLD.reason IS 'deadline' AND NOT EXISTS (SELECT 1 FROM rounds WHERE round_id = OLD.round_id))
+      BEGIN SELECT RAISE(ABORT, 'a terminal market state is never deleted'); END;
 
     -- A HEAD-TO-HEAD ENTRY'S REVEALED MOVE: the (move, salt) that hashed to the commitment its entry named,
     -- taken by this seat's door inside the reveal window or pulled from a peer at the round's close. One per entry; never
