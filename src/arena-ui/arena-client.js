@@ -21061,22 +21061,28 @@ async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetch, veri
     } catch { return null; }
   }));
   if (!kept || kept.answers !== answers) { RESEAT_ANSWERS.set(anchorHex, { at: now, nodes: nodes.join(), answers }); if (RESEAT_ANSWERS.size > 64) RESEAT_ANSWERS.delete(RESEAT_ANSWERS.keys().next().value); }
-  // each distinct reseat (by what its members sign) with every signature handed for it
+  // each distinct reseat (by what its members sign) with every signature handed for it. kanban #4653: the digest does not cover the
+  // STALLED words the checks read H and the exclusions from, so one seat ahead of the honest ones handing the signed reseat with its
+  // words emptied must not shadow theirs - every distinct words list handed for a digest is kept and checked with the pooled signatures
+  // (bounded: at most RESEATS_KEPT reseats per seat's answer, as before)
   const byDigest = new Map();
   for (const a of answers) {
     if (!a) continue;
     for (const r of a.reseats.slice(0, RESEATS_KEPT)) {
-      let d; try { d = toHex(reseatDigest(r)); } catch { continue; }
-      if (!byDigest.has(d)) byDigest.set(d, { r, sigs: [] });
-      if (typeof r.sig === 'string') byDigest.get(d).sigs.push({ node: String(a.node).toLowerCase(), sig: r.sig });
+      let d, w; try { d = toHex(reseatDigest(r)); w = JSON.stringify(r.words ?? null); } catch { continue; }
+      if (!byDigest.has(d)) byDigest.set(d, { copies: new Map(), sigs: [] });
+      const e = byDigest.get(d);
+      if (!e.copies.has(w)) e.copies.set(w, r);
+      if (typeof r.sig === 'string') e.sigs.push({ node: String(a.node).toLowerCase(), sig: r.sig });
     }
   }
   if (!byDigest.size) return null;
+  const candidates = [...byDigest.values()].flatMap(({ copies, sigs }) => [...copies.values()].map((r) => ({ r, sigs })));
   const slots = slotsForRole(contract, 'settlement');
   let cur = base.map((k) => toHex(k)).sort(), scope = 0, taken = null;
   for (let link = 0; link < RESEATS_KEPT; link++) {
     let next = null;
-    for (const { r, sigs } of byDigest.values()) {
+    for (const { r, sigs } of candidates) {
       if (r.scope !== scope) continue;
       let seatingOf = cur;
       // the first link: the seating the words name may be one a certificate beside them proves (a check-in this page did not take)
