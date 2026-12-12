@@ -7180,6 +7180,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // Withdraw - a client frame covers the lobby's strip and its gear, so without this a market or Rock Paper Scissors
     // player could only ever deposit by joining. Painted while the bar is up; why-not lines under it, for 8 s; a wait ("…")
     // until what it waits for answers.
+    // WHAT THE BALANCE WAITS FOR, SAID (kanban #4708): the federation still being found, the wallet joining it - not a bare "Loading …"
+    function walletStepLine() {
+      const lob = window.ARENA_LEDGER_LOBBY;
+      return !(lob && lob.federation) ? 'Finding federation \u2026' : window.ARENA_WALLET_EARLY && !window.ARENA_WALLET_EARLY_MS ? 'Opening wallet \u2026' : 'Loading \u2026';
+    }
     function paintWalletBar() {
       paintHeaderBalance();
       const bar = document.getElementById('arena-wallet-bar');
@@ -7191,7 +7196,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const noWallet = !!start && getComputedStyle(start).display !== 'none' && start.getBoundingClientRect().height > 0;
       window.ArenaText.say(document.getElementById('arena-wb-sats'), bal ? Number(bal.sats || 0).toLocaleString('en-US') + ' sat'
         : window.ARENA_NEW_WALLET ? '0 sat'   // kanban #926: a wallet made a moment ago holds nothing yet, there is nothing to load
-        : !noWallet && window.ARENA_STILL_LOADING && window.ARENA_STILL_LOADING('ARENA_BALANCE_TRIED') ? 'Loading \u2026' : '– sat');
+        : !noWallet && window.ARENA_STILL_LOADING && window.ARENA_STILL_LOADING('ARENA_BALANCE_TRIED') ? walletStepLine() : '– sat');
       { const parts = [bal && bal.arriving ? Number(bal.arriving).toLocaleString('en-US') + ' arriving' + (bal.merging ? ' \u21c4' : '') : (bal && bal.merging ? '\u21c4' : ''),
           bal && bal.moving ? Number(bal.moving).toLocaleString('en-US') + ' moving' : '',   // kanban #3561: "2,961 sat · 2,806 moving"
           bal && bal.pending ? Number(bal.pending).toLocaleString('en-US') + ' pending' : ''].filter(Boolean);
@@ -10232,6 +10237,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       })().catch((e) => console.log('[arena] address announcements: ' + (e && e.message ? e.message : e)));
       // THE LOBBY WHOSE FEDERATION HOLDS THE PLAYER'S FUNDS, for the Settings history (the testnet one when there is one)
       window.ARENA_LEDGER_LOBBY = testnet ? testnet.named : named;
+      // THE WALLET'S FEDERATION FROM THIS BROWSER'S LAST VISIT (kanban #4708, measured on seat 2's /site/: the balance read "0 sat" ~40 s
+      // after the lobby - the invite comes only after the games screen drew a paid round's committee, ~20 s, and read the federation records):
+      // the invite the verified records named last time opens the wallet at once; the records are read again as before and name it anew
+      { const lob = window.ARENA_LEDGER_LOBBY; let kept = null; try { kept = window.localStorage.getItem('arena.wallet.invite'); } catch (e) { kept = null; }
+        if (lob && !lob.federation && typeof kept === 'string' && /^fed1[0-9a-z]{20,}$/.test(kept)) { lob.federation = kept; window.ARENA_WALLET_INVITE_KEPT = true; console.log('[arena] #4708 the wallet opens on the federation this browser used last'); } }
       // THE PLAYER WALLET OPENS BEFORE ANY ROUND IS LISTED (2026-10-12: the cold first deposit waited 41.5 s,
       // the federation join starting at the Deposit tap): from the invite daily.json names, as soon as this tab has a seed (the
       // start screen first), so the join runs while the games and their rounds load. Kept under the key a round's
@@ -10312,6 +10322,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
                   const pick = ARENACLIENT.pickFederation([...all.values()].filter((f) => f && f.invite), { need: 'deposit' }) || [...all.values()].find((f) => f && f.invite && f.status === 'OPEN');
                   if (pick && pick.invite) {
                     lob.federation = pick.invite;
+                    try { window.localStorage.setItem('arena.wallet.invite', pick.invite); } catch (e) { /* not kept */ }   // kanban #4708
                     console.log('[arena] the wallet\'s federation from its verified record: ' + String(pick.federation || '').slice(0, 16));
                     if (window.ARENA_OPEN_WALLET_EARLY) window.ARENA_OPEN_WALLET_EARLY(lob);
                     if (window.ARENA_FIND_OWED) window.ARENA_FIND_OWED(lob.nodes, lob.federation);

@@ -45,3 +45,22 @@ test('#4708 balance: the games screen waits 60 s for the committee that names th
   const fed = INDEX.slice(INDEX.indexOf('window.ARENA_FED_EARLY = true;'), INDEX.indexOf('federations from the games screen: '));
   assert.doesNotMatch(fed, /20000\)/, 'the games screen\'s own wait');
 });
+
+// kanban #4708 (measured on seat 2's /site/ at ebf6644d7: "0 sat" ~40 s after the lobby): the federation this browser's verified records named
+// last time opens the wallet at once, and the balance says what it waits for.
+test('#4708 balance: the kept federation invite opens the wallet at once; the button says what it waits for', () => {
+  const at = INDEX.indexOf("{ const lob = window.ARENA_LEDGER_LOBBY; let kept = null;");
+  assert.ok(at > 0);
+  const block = INDEX.slice(at, INDEX.indexOf('\n', INDEX.indexOf('console.log', at)) + 1);
+  const run = (lob, kept) => { const win = { ARENA_LEDGER_LOBBY: lob, localStorage: { getItem: () => kept } }; new Function('window', 'console', block)(win, { log() {} }); return win; };
+  const invite = 'fed11' + 'q'.repeat(60);
+  assert.equal(run({ nodes: [] }, invite).ARENA_LEDGER_LOBBY.federation, invite);
+  assert.equal(run({ nodes: [], federation: 'fed11other' }, invite).ARENA_LEDGER_LOBBY.federation, 'fed11other', 'a lobby that names one keeps it');
+  assert.equal(run({ nodes: [] }, 'javascript:x').ARENA_LEDGER_LOBBY.federation, undefined, 'only an invite');
+  assert.match(INDEX, /lob\.federation = pick\.invite;\n\s+try \{ window\.localStorage\.setItem\('arena\.wallet\.invite', pick\.invite\); \}/);
+  const f = INDEX.slice(INDEX.indexOf('function walletStepLine() {'), INDEX.indexOf('function paintWalletBar() {'));
+  const line = (w) => new Function('window', f + ' return walletStepLine();')(w);
+  assert.equal(line({ ARENA_LEDGER_LOBBY: {} }), 'Finding federation …');
+  assert.equal(line({ ARENA_LEDGER_LOBBY: { federation: 'fed11x' }, ARENA_WALLET_EARLY: {} }), 'Opening wallet …');
+  assert.match(INDEX, /ARENA_STILL_LOADING\('ARENA_BALANCE_TRIED'\) \? walletStepLine\(\) : '– sat'\)/);
+});
