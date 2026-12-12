@@ -211,15 +211,19 @@ test('#1170 the batch step: a row SUBMITTING or ACCEPTED on T freezes T\'s batch
 test('#1370 a batch taken while this seat\'s own pass signed: the pass keeps its batch beside it and submits nothing', async () => {
   const { seats, stores, log, down } = world();
   const origFetch = seats[1].fetcher;
-  let fired = false;
-  // seat 1 asks; at its first share request, seat 0 settles with seat 4 silent (S_A = 0,1,2,3,5) and hands T_A to seat 1
+  let fired = null;
+  // seat 1 asks; at its first share request, seat 0 settles with seat 4 silent (S_A = 0,1,2,3,5) and hands T_A to seat 1; every share request of
+  // seat 1 waits for that (kanban #4598: seat 0's pass no longer spends the pairs drawn for seat 1, so seat 1's own list S_B = 0,1,2,3,4 is signed
+  // and its batch T_B is the one kept beside the frozen row; before, seat 1's list was refused at the seats seat 0 had used and its pass ended)
   seats[1].fetcher = async (url, opts) => {
-    if (!fired && new URL(url).pathname === '/settle-share') {
-      fired = true;
-      down.push(4);
-      const a = await seats[0].settle(RID);
-      down.length = 0;
-      assert.equal(a.ok, true, a.why);
+    if (new URL(url).pathname === '/settle-share') {
+      if (!fired) fired = (async () => {
+        down.push(4);
+        const a = await seats[0].settle(RID);
+        down.length = 0;
+        assert.equal(a.ok, true, a.why);
+      })();
+      await fired;
     }
     return origFetch(url, opts);
   };

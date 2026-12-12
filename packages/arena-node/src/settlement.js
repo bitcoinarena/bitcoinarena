@@ -146,6 +146,8 @@ export const PAIRS_KEPT = PAIRS_PER_KEY;
 // WHO DREW A PAIR (kanban #2386, #2389 - the send's #2308, ported to 2.0's signed asks, #1075): this seat's own pass, a seat of the round by its signed
 // ask, or (below SETTLEMENT_ASK_HEIGHT, where the door reads no signature) every unsigned ask together
 const ASKER_OWN = 'own', ASKER_UNSIGNED = '';
+// a named pair's key in the nonce pool (kanban #4598): its public nonces, in the place of a FROST commitment's hiding and binding points
+const namedPairKey = (pubnonces) => ({ hiding: Uint8Array.from(pubnonces.flatMap((p) => [...p])), binding: new Uint8Array(0) });
 const listKey = (commitments) => commitments.map((c) => `${c.id}:${toHex(c.hiding)}:${toHex(c.binding)}`).sort().join('|');
 // `code` (settle-backoff.js REFUSAL, kanban #1186): what a sweep decides by - never the text
 const refuse = (why, status = 409, code = null, more = {}) => ({ ok: false, status, why, ...(code ? { code } : {}), ...more });
@@ -423,7 +425,7 @@ export class LockSettlement {
     this.planCertificates = new Map(); // round id hex [:late entry hex] -> { planId, certificate } the seats signed
     this.planRetries = new Map();    // round id hex -> how often a peer refused the send plan
     this.retryTimers = new Set();
-    this.pairs = new Map();          // round id hex [:late entry | :fed:federation | :fallback] -> a protocol-27 seat's { named, nonces, list } (kanban #1489)
+    this.pairs = new Map();          // round id hex [:late entry | :fed:federation | :fallback] -> unused since kanban #4598: a protocol-27 seat's named pairs are kept per asker in noncePool
     // round id hex [:late entry | :fed:federation | :fallback] -> the FROST pairs handed out for its settlement, each { message, hiding, binding, commitment, at,
     // own, list, share } (nonce-pool.js, kanban #1489, #2044); an unspent pair is surely kept for the asker's whole pass (commit ask, grace, share ask), twice over
     this.noncePool = new NoncePool({ holdMs: () => 2 * (2 * this.peerAskMs + this.peerGraceMs) });
@@ -2111,14 +2113,22 @@ export class LockSettlement {
   }
 
   /** ROUND ONE AT A PROTOCOL-27 SEAT: one fresh nonce pair per message of the body's batch, made before S is known; a pair that signed a list is spent. */
-  #commitNamed(roundIdBytes, m, key) {
+  // EVERY ASK ITS OWN PAIR, KEPT FOR ITS ASKER (kanban #4598; the FROST path's #2386/#2389, the named send's #1806/#2394): one pair per round scope
+  // was handed to every asker, so one seat asked the honest seats for their commits under its own signed ask, posted its own well formed list over
+  // them (ruling #1137 lets a member sign it), and the pair was spent: the asker's list was refused at every one of them and they were dropped as bad
+  // until no signer set was left. Now each commit draws its own NamedNonces, kept in the asker's pool of the nonce pool (bounded there, a spent or old
+  // pair makes room first) by its public nonces, and #shareNamed spends only the pair its list carries, and only for the asker that drew it.
+  #commitNamed(roundIdBytes, m, key, { own = false, asker = ASKER_UNSIGNED, askKey = null } = {}) {
     const { seatKeys } = namedClaimKeys(m.contract);
     const seat = seatKeys.findIndex((k) => toHex(k) === toHex(this.round.pubkey));
     if (seat < 0) return refuse('this node is not one of the round\'s settlement seats');
-    let pair = this.pairs.get(key);
-    if (!pair || !pair.named || toHex(pair.message) !== toHex(m.message) || pair.list) {
-      pair = { named: true, message: m.message, list: null, nonces: new NamedNonces({ count: namedSlots(m.payouts).length, secret: this.round.identity.secret, myKey: this.round.pubkey, rand: this.random }) };
-      this.pairs.set(key, pair);
+    const again = this.noncePool.replayed(askKey);
+    let pair = again && again.named && !again.list && toHex(again.message) === toHex(m.message) ? again : null;
+    if (!pair) {
+      const nonces = new NamedNonces({ count: namedSlots(m.payouts).length, secret: this.round.identity.secret, myKey: this.round.pubkey, rand: this.random });
+      pair = { named: true, message: m.message, list: null, nonces, commitment: namedPairKey(nonces.pubnonces) };
+      const kept = this.noncePool.add(key, pair, { own, asker, askKey });
+      if (!kept.ok) return refuse(kept.why, kept.status);
     }
     const pubnonces = pair.nonces.pubnonces;
     const word = signSettlementCommit({ roundId: roundIdBytes, settlementBodyId: fromHex(m.txid), nonces: pubnonces }, this.round.pubkey, (digest) => schnorr.sign(digest, this.round.identity.secret));
@@ -2138,7 +2148,7 @@ export class LockSettlement {
    * ROUND TWO AT A PROTOCOL-27 SEAT: the list names S, ascending, exactly t, each member with its signed commit over this body and its nonces;
    * this seat is in it with its own nonces. Its partials over every message it rebuilt for that S, once: the nonces are spent after.
    */
-  async #shareNamed(roundIdBytes, m, bytes, opts) {
+  async #shareNamed(roundIdBytes, m, bytes, { door = false, ask = null, ...opts } = {}) {
     let list;
     try { list = decodeNamedList(bytes); } catch (e) { return refuse(`no signer list: ${e.message}`, 400); }
     const { seatKeys, threshold } = batchKeys(m);
@@ -2149,19 +2159,21 @@ export class LockSettlement {
     const mine = list.find((x) => x.seat === me);
     if (!mine) return refuse('this signer node is not in that signer list');
     const key = this.#pairKey(roundIdBytes, opts);
-    const pair = this.pairs.get(key);
-    if (!pair || !pair.named || toHex(pair.message) !== toHex(m.message)) return refuse('this signer node committed to no settlement of that round');
-    if (mine.pubnonces.length !== pair.nonces.pubnonces.length || mine.pubnonces.some((p, k) => toHex(p) !== toHex(pair.nonces.pubnonces[k])))
-      return refuse('that list does not carry this signer node\'s own nonces');
+    // THE PAIR THE LIST CARRIES, DRAWN FOR THE ASKER THAT POSTS IT (kanban #4598): a list another seat posts spends only the pair its own ask drew
+    const found = this.noncePool.get(key, namedPairKey(mine.pubnonces));
+    const pair = found && found.named && toHex(found.message) === toHex(m.message) ? found : null;
+    if (!pair) return this.noncePool.holds(key) ? refuse('that list does not carry this signer node\'s own nonces') : refuse('this signer node committed to no settlement of that round');
+    if ((pair.asker ?? ASKER_UNSIGNED) !== (this.#askerOf(roundIdBytes, m, { ...opts, door, ask, step: ASK_SHARE, payload: bytes }) || ASKER_UNSIGNED))
+      return refuse('that list is not signed by the asker this signer node\'s nonce pair was drawn for: it spends nothing', 403);
     // every member's commit holds one nonce pair per message of this body's batch, checked before a secret nonce is touched (ruling #1137: the
     // member checks the list's form and its own nonce, never that the list is the lowest one)
     const odd = list.find((x) => x.pubnonces.length !== pair.nonces.pubnonces.length);
     if (odd) return refuse(`seat ${odd.seat} committed to ${odd.pubnonces.length} nonce pairs and this body's batch signs ${pair.nonces.pubnonces.length}`);
     const lk = toHex(bytes);
-    if (pair.list) return pair.list === lk ? { ok: true, partials: pair.nonces.partials, wire: encodeNamedPartials(pair.nonces.partials) } : refuse('this signer node signed that settlement over another list, and keeps no second pair');
+    if (pair.list) return pair.list === lk ? { ok: true, partials: pair.nonces.partials, wire: encodeNamedPartials(pair.nonces.partials) } : refuse('this signer node signed that settlement over another list, and keeps no second pair', BOUND_ELSEWHERE);
     const built = await this.#namedMessages(roundIdBytes, m, signers, opts);
     if (!built.ok) return built;
-    if (pair.list) return refuse('this signer node signed that settlement over another list meanwhile');
+    if (pair.list) return refuse('this signer node signed that settlement over another list meanwhile', BOUND_ELSEWHERE);
     { const c = this.#claiming(roundIdBytes, m, 'a settlement share given'); if (!c.ok) return c; }
     pair.list = lk;
     let partials;
@@ -2733,7 +2745,11 @@ export class LockSettlement {
           tableId: settlementTableId(m.ackTable), table: encodeSettlementTable(m.ackTable), acks: joinAcks(counted.kept) });
     }
     const key = this.#pairKey(roundIdBytes, { entry, federation, fallback });
-    if (m.named) return this.#commitNamed(roundIdBytes, m, key);
+    if (m.named) {
+      // THE NAMED PAIR IS DRAWN PER ASK AND KEPT FOR ITS ASKER TOO (kanban #4598): see #commitNamed
+      const asker = this.#askerOf(roundIdBytes, m, { door, ask, entry, federation, step: ASK_COMMIT, payload: acks && acks.length ? acks : null });
+      return this.#commitNamed(roundIdBytes, m, key, { own: own || asker === ASKER_OWN, asker: asker || ASKER_UNSIGNED, askKey: door && ask && asker !== ASKER_UNSIGNED ? `${asker}:${toHex(ask)}` : null });
+    }
     // A PAIR THAT SIGNED A LIST IS SPENT, and a new pair signs the next one (kanban #1061, #1070; a reserve payout's rule too: "a nonce pair signs one list once"): a list that never
     // completed - a seat on it hung after its commitment, or gave no share - otherwise held every seat that gave its share to that one list until it restarted.
     // EVERY COMMIT ITS OWN PAIR (kanban #1489): an unspent pair was handed to whoever asked next, so anyone at the door - below the signed-ask height no seat needed - took the
@@ -2774,7 +2790,7 @@ export class LockSettlement {
     const stranger = this.#askRefusal(roundIdBytes, m, { door, ask, entry, federation, step: ASK_SHARE, payload: m.named ? commitments : encodeCommitments(commitments) });
     if (stranger) return stranger;
     // PROTOCOL 27: `commitments` is the signer list's bytes (named-settlement.js encodeNamedList), answered with this seat's partials
-    if (m.named) return this.#shareNamed(roundIdBytes, m, commitments, { entry, federation, fallback });
+    if (m.named) return this.#shareNamed(roundIdBytes, m, commitments, { entry, federation, fallback, door, ask });
     const scope = this.#pairKey(roundIdBytes, { entry, federation, fallback });
     if (!this.noncePool.holds(scope)) return refuse('this signer node committed to no settlement of that round');
     // NO LIST LONGER THAN A COMMITTEE (kanban #1672): a stranger's 85 598-commitment list held the loop ~49 s; refused before any curve work
