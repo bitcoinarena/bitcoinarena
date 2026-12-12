@@ -78,9 +78,22 @@
       });
     };
   }
+  // THE COMMITTEE A LOCK-SET CERTIFICATE MUST STAND AGAINST (kanban #4755): the handoff's committee - the keys the login page drew and
+  // verified for this round, in rank order - never the `nodes` of the contract one seat served. From protocol 2 on the round id hashes the
+  // contract with `nodes` emptied, so the first seat whose GET /round hashes to the id (join.js fetchRound; rank 1, which need not host) could
+  // name a committee of its own key, serve a lock set signed by that key alone without the player's entry, and the honest certificate "did not
+  // stand": no reveal was posted and the player's paid entry FORFEITed. Each key once, lowercase hex; a malformed entry is left out.
+  function committeeKeysOf(h) {
+    var out = [];
+    (h && Array.isArray(h.committee) ? h.committee : []).forEach(function (c) {
+      var k = String(c && c.node || '').toLowerCase();
+      if (HEX64.test(k) && out.indexOf(k) < 0) out.push(k);
+    });
+    return out;
+  }
   var keptKey = function (round) { return 'arena.hosted.rps.' + round; };
   W.ARENA_RPS = { MOVES: MOVES, SALT_TAG: SALT_TAG, verdict: verdict, secretOfPkcs8: secretOfPkcs8, saltInput: saltInput, theirMove: theirMove, keptKey: keptKey,
-    REVEAL_PROOF_TAG: REVEAL_PROOF_TAG, revealProofDigestOf: revealProofDigestOf, signedRevealFetcher: signedRevealFetcher };
+    REVEAL_PROOF_TAG: REVEAL_PROOF_TAG, revealProofDigestOf: revealProofDigestOf, signedRevealFetcher: signedRevealFetcher, committeeKeysOf: committeeKeysOf };
   if (typeof document === 'undefined' || !W.ARENACLIENT || !W.ARENA_HOSTED || !W.ARENA_HOSTED.ready) return;
 
   // ------------------------------------------------------------ the page
@@ -128,7 +141,8 @@
         return C.revealWhenCertified({ roundIdHex: h.round, entryIdHex: entryHex, move: move, salt: s, nodes: A.seats,
           sign: C.revealSignerOfPkcs8 ? C.revealSignerOfPkcs8(h.session) : null,
           fetcher: R.signedRevealFetcher({ subtle: crypto.subtle, pkcs8Hex: h.session, roundHex: h.round, fetcher: W.fetch.bind(W) }),
-          committee: (round.nodes || []).map(function (k) { return C.toHex(k); }), verify: A.verify, entryCloseMs: round.entryCloseMs,
+          // kanban #4755: the handoff's verified committee, not the served contract's unsigned `nodes`
+          committee: committeeKeysOf(h), verify: A.verify, entryCloseMs: round.entryCloseMs,
           onWait: function () { say('Waiting for the round\'s nodes to certify the table …'); } });
       }).then(function (rv) {
         A.revealed = { void: !!rv.void, notCertified: !!rv.notCertified, why: rv.why || null, seats: (rv.seats || []).map(function (x) { return x.status; }) };
