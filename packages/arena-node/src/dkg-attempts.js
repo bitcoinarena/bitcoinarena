@@ -228,9 +228,13 @@ export function decodeAttemptMessage(x) {
  * such door and is left out of Q), its own messages, and the dealings its newest proposal names (each checked by the id it is named by).
  */
 // kanban #4090 (ruling #4353 1): `dealSigs[i]` - the dealer's signature (hex) of `dealings[i]`, or null; a seat on older code ignores the field
-export const encodeBundle = ({ from, messages, dealings = [], dealSigs = null }) =>
+// kanban #4681: `complaints` - proven complaints against crooked signed deals ({ deal, sig, complaint }, each proven by its reader); a seat on
+// older code ignores the field
+export const BUNDLE_COMPLAINTS_MOST = 64;
+export const encodeBundle = ({ from, messages, dealings = [], dealSigs = null, complaints = null }) =>
   JSON.stringify({ from: from ? toHex(from) : null, messages: messages.map(hexOut), dealings: dealings.map((d) => Buffer.from(d).toString('base64')),
-    ...(dealSigs ? { dealSigs: dealings.map((_, i) => (typeof dealSigs[i] === 'string' && /^[0-9a-f]{128}$/.test(dealSigs[i]) ? dealSigs[i] : null)) } : {}) });
+    ...(dealSigs ? { dealSigs: dealings.map((_, i) => (typeof dealSigs[i] === 'string' && /^[0-9a-f]{128}$/.test(dealSigs[i]) ? dealSigs[i] : null)) } : {}),
+    ...(complaints && complaints.length ? { complaints: complaints.slice(0, BUNDLE_COMPLAINTS_MOST) } : {}) });
 export function decodeBundle(text) {
   const o = JSON.parse(text);
   if (!o || !Array.isArray(o.messages) || o.messages.length > 4096 || (o.dealings && (!Array.isArray(o.dealings) || o.dealings.length > 64)))
@@ -240,7 +244,9 @@ export function decodeBundle(text) {
   const from = typeof o.from === 'string' && /^[0-9a-f]{64}$/.test(o.from) ? o.from : null;
   const dealings = (o.dealings || []).map((d) => new Uint8Array(Buffer.from(String(d), 'base64')));
   const dealSigs = dealings.map((_, i) => (Array.isArray(o.dealSigs) && typeof o.dealSigs[i] === 'string' && /^[0-9a-f]{128}$/.test(o.dealSigs[i]) ? o.dealSigs[i] : null));
-  return { from, messages, dealings, dealSigs };
+  // kanban #4681: at most BUNDLE_COMPLAINTS_MOST, objects only - each is proven by the reader before it counts
+  const complaints = Array.isArray(o.complaints) ? o.complaints.slice(0, BUNDLE_COMPLAINTS_MOST).filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : [];
+  return { from, messages, dealings, dealSigs, complaints };
 }
 
 /** Whether one message's signature holds under its signer's key (`verify(sig, digest, key)`). */

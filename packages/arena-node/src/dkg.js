@@ -25,14 +25,14 @@ import {
 } from '../../arena-protocol/src/dkg.js';
 import {
   dealCensusKey, acceptCensusDeal, openCensusDeal, checkDealsBatched, makeCensusComplaint, censusComplaintHolds, censusSetId, censusRecordOf,
-  censusRecordAgreed, combineCensusKey, encodeCensusDeal, decodeCensusDeal, checkReshareDeals,
+  censusRecordAgreed, combineCensusKey, encodeCensusDeal, decodeCensusDeal, checkReshareDeals, encodeCensusComplaint, decodeCensusComplaint,
 } from '../../arena-protocol/src/census-dkg.js';
 import { censusKeyRecordId } from '../../arena-protocol/src/census-key.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { createHash } from 'node:crypto';
 import { scalarFrom32, scalarTo32, FIELD, shareOpensTo } from '../../arena-protocol/src/shares.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { toHex, taggedHash } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import {
   DKG_ATTEMPT_WINDOW_MS, DKG_DEADLINE_AFTER_SEATING_MS, abandonsNeeded, proposerOf, makeAbandon, makeSign, makeProposal,
   encodeAttemptMessage, decodeAttemptMessage, encodeBundle, decodeBundle, proposalValid, messageVerifies, abandonDigest, abandonedBy,
@@ -258,6 +258,7 @@ export class Dkg {
     // node's contribution is not told again, a peer whose contribution this node holds is not asked again
     this.peersDone = new Map();           // epoch hex -> { told: Set of peer urls, got: Set of peer urls, peers: the committee's peer urls }
     this.pullsNow = new Map();            // epoch hex -> the pull a post started and has not finished (kanban #3852)
+    this.complaintsSeen = new Map();      // kanban #4681: epoch:sig:complaint -> the dealer it proved (hex) or null, each complaint checked once
   }
 
   get canDeal() { return !!(this.curve && this.random && this.round.identity); }
@@ -489,6 +490,8 @@ export class Dkg {
     }
     const dealerHex = toHex(c.from);
     if (this.dealerEquivocated(c.epochId, dealerHex)) return { ok: false, why: 'that dealer dealt two signed deals for this committee: none is kept' };
+    // kanban #4681: a dealer a proven complaint names (a signed deal whose share for a member does not open or is off its polynomial)
+    if (this.dealerComplained(c.epochId, dealerHex)) return { ok: false, why: 'a proven complaint shows that dealer\'s signed deal crooked: none of its deals is kept' };
     // two different SIGNED deals of one dealer for one scope: the pair is the proof (ruling #4353 4) - kept and served, neither is that dealer's
     const mineOfDealer = signed ? this.round.contributionsOf(c.epochId).find((r) => toHex(r.dealer) === dealerHex) : null;
     if (signed && mineOfDealer && Buffer.compare(Buffer.from(mineOfDealer.bytes), Buffer.from(encodeContribution(c))) !== 0) {
@@ -525,7 +528,14 @@ export class Dkg {
     const mine = await openMyContribution(c, {
       pubkey: this.round.pubkey, secret: this.round.identity.secret, curve: this.curve,
     });
-    if (!mine.ok) return mine;
+    // kanban #4681: A SIGNED DEAL WHOSE SHARE FOR THIS NODE DOES NOT OPEN OR IS OFF ITS POLYNOMIAL is complained of: the complaint (the deal,
+    // its signature and a DLEQ proof of the secret this node shares with its ephemeral key, as the census DKG's) is kept, served on GET
+    // /dkg-attempts and proven at every seat, which then holds that dealer in no Q. Before, the members that held such a deal (fullQ) and
+    // the ones it was crooked for refused each other's every proposal, and the claim key never formed
+    if (!mine.ok) {
+      if (signed && this.qualified) await this.complainOf(c, sigBytes);
+      return mine;
+    }
     // kanban #3852: a posted one is not kept in the dealer's name - this node fetches the dealer's own from the committee's peers
     if (pushed) {
       const id = toHex(c.epochId);
@@ -714,6 +724,76 @@ export class Dkg {
   /** Whether this node holds two different signed deals of `dealerHex` for an epoch (ruling #4353 4): that dealer is in no Q. */
   dealerEquivocated(epochIdBytes, dealerHex) {
     return typeof this.round.dkgAttempt === 'function' && this.round.dkgAttempt(epochIdBytes, `dealeq-${dealerHex}`, 0) !== null;
+  }
+
+  /** kanban #4681: whether a proven complaint against `dealerHex`'s signed deal of an epoch is kept here: that dealer is in no Q. */
+  dealerComplained(epochIdBytes, dealerHex) {
+    return typeof this.round.dkgAttempt === 'function' && this.round.dkgAttempt(epochIdBytes, `dealbad-${dealerHex}`, 0) !== null;
+  }
+
+  /** kanban #4681: the dealers (hex) a proven complaint names for an epoch. */
+  complainedDealers(epochIdBytes) { return typeof this.round.dkgAttemptsOfKind === 'function' ? new Set(this.round.dkgAttemptsOfKind(epochIdBytes, 'dealbad-').map((r) => r.kind.slice(8))) : new Set(); }
+
+  /** kanban #4681: the complaints this node keeps for an epoch, as a bundle carries them ({ deal, sig, complaint }). */
+  complaintsOf(epochIdBytes) {
+    const out = [];
+    for (const r of typeof this.round.dkgAttemptsOfKind === 'function' ? this.round.dkgAttemptsOfKind(epochIdBytes, 'dealbad-') : [])
+      try { out.push(JSON.parse(r.text)); } catch { /* skipped */ }
+    return out;
+  }
+
+  /**
+   * kanban #4681: COMPLAIN OF A SIGNED DEAL THIS NODE'S SHARE OF IS CROOKED - made only when it proves itself (a share that is good, or one
+   * this node was not dealt, makes none), and kept as the proof every other seat checks.
+   */
+  async complainOf(c, sigBytes) {
+    try {
+      const mine = c.shares.find((s) => toHex(s.signerNodePubkey) === toHex(this.round.pubkey));
+      if (!mine || !this.curve || !this.random) return null;
+      const made = makeCensusComplaint({ deal: { runId: c.epochId, from: c.from, ephemeralPubkey: c.ephemeralPubkey }, x: mine.signerNode,
+        secret: this.round.identity.secret, nonce: (scalarFrom32(this.random(32)) % (FIELD - 1n)) + 1n, curve: this.curve });
+      const rec = { deal: Buffer.from(encodeContribution(c)).toString('base64'), sig: toHex(sigBytes), complaint: toHex(encodeCensusComplaint(made)) };
+      return await this.hearComplaint(c.epochId, rec);
+    } catch { return null; }
+  }
+
+  /**
+   * kanban #4681: A COMPLAINT HEARD (from this node or a peer's bundle), checked before anything is kept: the deal is of this epoch, signed by
+   * the member it names, well formed; the complainer is a member the deal dealt share x to; its DLEQ proof holds and under that secret
+   * share x does not open or is off the published polynomial (censusComplaintHolds). A complaint against a good deal proves nothing and is
+   * dropped. Answers the dealer (hex) proven crooked, or null.
+   */
+  async hearComplaint(epochIdBytes, rec) {
+    if (!rec || typeof rec !== 'object' || typeof rec.deal !== 'string' || rec.deal.length > (1 << 16) || typeof rec.sig !== 'string'
+      || !/^[0-9a-f]{128}$/.test(rec.sig) || typeof rec.complaint !== 'string' || rec.complaint.length > 1024 || !/^[0-9a-f]*$/.test(rec.complaint)) return null;
+    const id = toHex(epochIdBytes);
+    const seenKey = `${id}:${rec.sig}:${rec.complaint}`;
+    if (this.complaintsSeen.has(seenKey)) return this.complaintsSeen.get(seenKey);
+    const answer = (v) => { Dkg.keep(this.complaintsSeen, seenKey, v, 4096); return v; };
+    let c, k;
+    try { c = decodeContribution(new Uint8Array(Buffer.from(rec.deal, 'base64'))); k = decodeCensusComplaint(fromHex(rec.complaint)); } catch { return answer(null); }
+    if (toHex(c.epochId) !== id) return answer(null);
+    const dealerHex = toHex(c.from);
+    if (this.dealerComplained(epochIdBytes, dealerHex)) return dealerHex;
+    const held = this.round.epoch(epochIdBytes);
+    if (!held || !held.signerNodes.some((m) => same(m, c.from)) || !held.signerNodes.some((m) => same(m, k.node))) return answer(null);
+    let signed = false;
+    try { signed = schnorr.verify(fromHex(rec.sig), dealDigest(c.epochId, encodeContribution(c)), c.from); } catch { signed = false; }
+    if (!signed || toHex(k.runId) !== id || toHex(k.dealer) !== dealerHex) return answer(null);
+    if (!acceptContribution(c, { curve: this.curve }).ok) return answer(null);
+    const share = c.shares.find((s) => s.signerNode === k.x);
+    if (!share || toHex(share.signerNodePubkey) !== toHex(k.node)) return answer(null);
+    const sealed = [];
+    for (const s of c.shares) if (Number.isInteger(s.signerNode) && s.signerNode >= 1 && s.signerNode <= 0xffff) sealed[s.signerNode - 1] = { bytes: s.sealed };
+    let proven = { ok: false };
+    try {
+      proven = await censusComplaintHolds({ complaint: k, deal: { runId: c.epochId, from: c.from, ephemeralPubkey: c.ephemeralPubkey, commitments: c.commitments, sealed },
+        holders: [{ key: toHex(k.node), ids: [k.x] }], curve: this.curve });
+    } catch { proven = { ok: false }; }
+    if (!proven.ok) return answer(null);
+    this.keepAttempt(epochIdBytes, `dealbad-${dealerHex}`, 0, JSON.stringify({ deal: rec.deal, sig: rec.sig, complaint: rec.complaint }));
+    console.log(`[claim-key] ${id.slice(0, 16)}: ${toHex(k.node).slice(0, 16)} proved dealer ${dealerHex.slice(0, 16)}'s signed deal crooked (${proven.why}) - it is in no Q of this committee (kanban #4681)`);
+    return answer(dealerHex);
   }
 
   /** The dealers (hex) proven to have dealt two signed deals for an epoch (ruling #4353 4). */
@@ -1110,6 +1190,7 @@ export class Dkg {
     const bundles = extra !== null ? [{ status: 'fulfilled', value: { ok: true, text: () => extra } }]
       : await Promise.allSettled(peers.map((peer) => askPeer(this.fetcher, `${peer.replace(/\/+$/, '')}/dkg-attempts?epoch=${id}`)));
     const relayed = [];
+    const complaintsHeard = [];
     const answered = new Set([meHex]);    // the members taking part in attempts now: a proposal's Q is among them (ruling 4)
     for (const a of bundles) {
       try {
@@ -1123,8 +1204,11 @@ export class Dkg {
         const signedBy = (who) => b.messages.some((m) => m && m.kind !== 'proposal' && toHex(m.signer) === who && m.k >= cur - 2 && messageVerifies(m, verify));
         if (extra === null && b.from && members.has(b.from) && (cur === 0 || signedBy(b.from))) answered.add(b.from);
         b.dealings.forEach((d, i) => relayed.push({ bytes: d, sig: b.dealSigs[i] }));
+        complaintsHeard.push(...b.complaints);   // kanban #4681
       } catch { /* a seat that does not answer is waited for, by name */ }
     }
+    // kanban #4681: each complaint a peer serves is proven here before it drops its dealer (one per dealer kept)
+    for (const rec of complaintsHeard) { await this.hearComplaint(epochIdBytes, rec); await slice(); }
 
     // kanban #4455 (2): every member whose SIGN of any attempt of this epoch this node held took part - kept on disk once per member
     { const seen = this.partSeen.get(id) || Dkg.keep(this.partSeen, id, new Set(this.partOf(epochIdBytes)), 1024);
@@ -1142,7 +1226,8 @@ export class Dkg {
       stored = storedNow();
     }
     // ruling #4353 4: a dealer proven to have dealt two signed deals is nobody's dealing here
-    const badDealers = this.equivocatingDealers(epochIdBytes);
+    // kanban #4681: and so is a dealer a proven complaint names (its signed deal crooked for a member)
+    const badDealers = new Set([...this.equivocatingDealers(epochIdBytes), ...this.complainedDealers(epochIdBytes)]);
     if (badDealers.size) stored = stored.filter((r) => !badDealers.has(toHex(r.dealer)));
     const decoded = stored.map((r) => decodeContribution(r.bytes));
     const idOf = new Map(decoded.map((c) => [toHex(c.from), toHex(contributionId(c))]));
@@ -1441,7 +1526,8 @@ export class Dkg {
     const dealSigs = dealings.map((d) => { try { return this.dealSigHex(epochIdBytes, toHex(decodeContribution(d).from)); } catch { return null; } });
     for (const r of this.round.dkgAttemptsOfKind(epochIdBytes, 'dealeq-'))
       try { for (const x of JSON.parse(r.text)) if (dealings.length < 64) { dealings.push(new Uint8Array(Buffer.from(x.bytes, 'base64'))); dealSigs.push(x.sig); } } catch { /* skipped */ }
-    const text = encodeBundle({ from: this.round.pubkey, messages, dealings, dealSigs });
+    // kanban #4681: and every proven complaint this node keeps
+    const text = encodeBundle({ from: this.round.pubkey, messages, dealings, dealSigs, complaints: this.complaintsOf(epochIdBytes) });
     Dkg.keep(this.bundleKept, id, text, 1024);
     return { ok: true, text };
   }
