@@ -22,6 +22,8 @@ import { checkHostingReady, HOSTING_PROBE_BYTES, HOSTING_MIN_MBPS, HOSTING_TTFB_
 import { signHostingProbeAsk } from '../../arena-protocol/src/hosting-standing.js';
 import { SERVED_HEADER, SERVED_KIND, servedStands } from '../../arena-protocol/src/served-sig.js';
 import { probeChunk, PROBE_CHUNK } from './hosting-doors.js';
+import { jsonUpTo, binaryUpTo, textHead } from './peer-read.js';   // kanban #4663
+import { MAX_ASSET_BYTES } from './plugin-check.js';   // kanban #4663
 
 /** The longest a probe's body may take: the rate is the rule, the bytes are fixed, the seconds follow (ruling on kanban #3976 (3)). */
 export const HOSTING_PROBE_MS = Math.ceil((HOSTING_PROBE_BYTES * 8 * 1000) / (HOSTING_MIN_MBPS * 1e6));
@@ -30,6 +32,11 @@ export const GAME_READY_ROUND = '00'.repeat(32);
 const identityDigest = (nonce) => taggedHash('ARENA/v1/NodeIdentityProof', nonce);
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const ASSET_REF = /\/asset\/([0-9a-f]{64})/g;
+// THE SUBJECT'S ANSWERS, READ UP TO A BOUND (kanban #4663): the tested node chose every body here, and a hostile seat answering /identity,
+// /hosting/client or /asset/ with a body that never ends made each of its 9 drawn probers (and any GET /hosting/test runner) buffer it whole
+// for the whole timeout (measured: 48 MiB of /identity, 160 MiB of /hosting/client). /identity and /hosting/ready are a few hundred bytes;
+// a client and an asset are at most MAX_ASSET_BYTES. Past its bound an answer is refused and the step fails.
+export const HOSTING_SMALL_ANSWER_BYTES = 16 * 1024;
 
 /**
  * `base` the node's public address; `subject` its key (hex); `prober`/`sign` the prober's census key; `game` { id, clients: [hex] } one game the node
@@ -49,7 +56,7 @@ export async function runHostingTest({ base, subject, prober, sign, verify, game
   try {
     const nonce = randomBytes(32);
     const r = await get(`/identity?nonce=${toHex(nonce)}`);
-    const j = r.ok ? await r.json() : null;
+    const j = r.ok ? await jsonUpTo(r, HOSTING_SMALL_ANSWER_BYTES) : null;
     if (!j || String(j.node || '').toLowerCase() !== sub) return fail(1, `${origin}/identity does not answer for this node`);
     let good = false; try { good = verify(fromHex(String(j.sig)), identityDigest(nonce), fromHex(sub)) === true; } catch { good = false; }
     if (!good) return fail(1, `${origin}/identity does not prove the node key`);
@@ -62,7 +69,7 @@ export async function runHostingTest({ base, subject, prober, sign, verify, game
     const t0 = performance.now();
     const r = await get(`/hosting/ready?game=${game.id}&nonce=${nonce}`, 5000);
     ttfbMs = performance.now() - t0;
-    const a = await r.json().catch(() => null);
+    const a = await jsonUpTo(r, HOSTING_SMALL_ANSWER_BYTES).catch(() => null);
     if (ttfbMs > HOSTING_TTFB_MS) return fail(2, `its first byte came after ${Math.round(ttfbMs)} ms, at most ${HOSTING_TTFB_MS} are taken`, { ttfbMs });
     if (r.status !== 200 || !a) return fail(2, `GET /hosting/ready answered ${r.status}${a && a.why ? `: ${a.why}` : ''}`, { ttfbMs });
     const c = checkHostingReady(a, { round: GAME_READY_ROUND, nonce, node: sub, verify, nowSec: Math.floor(nowMs() / 1000) });
@@ -75,8 +82,8 @@ export async function runHostingTest({ base, subject, prober, sign, verify, game
     // kanban #4640: `kind` 'now' for a "Test now" run (GET /hosting/test) - signed, and counted apart from the daily test at the node's door
     const q = signHostingProbeAsk({ subject: sub, seed, n, prober, atMs: nowMs(), kind }, sign);
     const r = await fetchFn(`${origin}/hosting/probe?seed=${q.seed}&n=${q.n}&prober=${q.prober}&at=${q.at}${q.kind ? `&kind=${q.kind}` : ''}&sig=${q.sig}`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
-    if (r.status === 429 || r.status === 503) { await r.arrayBuffer().catch(() => null); return { busy: true, why: `the probe door is busy (${r.status}): asked again in the slot`, retryAfterS: Number(r.headers.get('retry-after')) || 30 }; }
-    if (r.status !== 200 || !r.body) return fail(3, `GET /hosting/probe answered ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`, { ttfbMs });
+    if (r.status === 429 || r.status === 503) { await textHead(r, 0).catch(() => ''); return { busy: true, why: `the probe door is busy (${r.status}): asked again in the slot`, retryAfterS: Number(r.headers.get('retry-after')) || 30 }; }
+    if (r.status !== 200 || !r.body) return fail(3, `GET /hosting/probe answered ${r.status}: ${(await textHead(r, 200).catch(() => '')).slice(0, 200)}`, { ttfbMs });
     const reader = r.body.getReader();
     let at = 0, first = null, j = 0, chunk = probeChunk(seed, 0), off = 0, bad = false;
     for (;;) {
@@ -102,7 +109,7 @@ export async function runHostingTest({ base, subject, prober, sign, verify, game
   try {
     const r = await get(`/hosting/client?game=${game.id}`, 20000);
     if (r.status !== 200) return fail(4, `GET /hosting/client answered ${r.status}`, { ttfbMs, bodyMs, mbps });
-    const body = Buffer.from(await r.arrayBuffer());
+    const body = await binaryUpTo(r, MAX_ASSET_BYTES);
     const h = sha(body);
     if (!game.clients.map((x) => String(x).toLowerCase()).includes(h)) return fail(4, 'the client it serves is not the one its manifest names', { ttfbMs, bodyMs, mbps });
     const s = servedStands(r.headers.get(SERVED_HEADER), { kind: SERVED_KIND.ASSET, subject: fromHex(h), bodyHash: fromHex(h), node: fromHex(sub), verify });
@@ -111,7 +118,7 @@ export async function runHostingTest({ base, subject, prober, sign, verify, game
     const pick = refs.map((x) => ({ x, k: sha(Buffer.concat([Buffer.from(seed), Buffer.from(x, 'hex')])) })).sort((a, b) => (a.k < b.k ? -1 : 1)).slice(0, 3).map((y) => y.x);
     for (const a of pick) {
       const ar = await get(`/asset/${a}`, 20000);
-      const ab = ar.status === 200 ? Buffer.from(await ar.arrayBuffer()) : null;
+      const ab = ar.status === 200 ? await binaryUpTo(ar, MAX_ASSET_BYTES).catch(() => null) : null;
       if (!ab || sha(ab) !== a) return fail(4, `asset ${a.slice(0, 16)} is not served by its hash`, { ttfbMs, bodyMs, mbps });
     }
   } catch (e) { return fail(4, `the client could not be read: ${e.message}`, { ttfbMs, bodyMs, mbps }); }
