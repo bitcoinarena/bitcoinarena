@@ -22,6 +22,7 @@ import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { gatherCensusSignature } from './census-sign.js';
+import { isStandardPegInScript } from './pegin-script.js';
 import { keyedPay, payoutOf, PAYOUT } from './keyed-payout.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -194,7 +195,8 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
     const out = [];
     for (const k of await carrierKeys(ctx)) {
       if (!bonds.has(k)) continue;
-      const best = rows.filter((r) => r.node === k && rank.has(r.federation)).sort((a, b) => rank.get(a.federation) - rank.get(b.federation))[0];
+      const best = rows.filter((r) => r.node === k && rank.has(r.federation) && isStandardPegInScript(new Uint8Array(r.script)))   // kanban #4580: a row kept before the check
+       .sort((a, b) => rank.get(a.federation) - rank.get(b.federation))[0];
       if (best) out.push({ key: k, federation: best.federation, script: new Uint8Array(best.script), bondSats: bonds.get(k) });
     }
     return out;
@@ -210,6 +212,8 @@ export function createLiquidationEscrow({ asker = null, secret, me, networkId, c
     let script, signature, fid, at;
     try { script = fromHex(String(rec.script)); signature = fromHex(String(rec.signature)); fid = String(rec.federation).toLowerCase(); at = outpointOf(rec.escrow); if (fromHex(fid).length !== 32 || at.txid.length !== 32 || !Number.isInteger(at.vout)) throw new Error('bad'); }
     catch { return { ok: false, status: 400, why: 'a CarrierPegIn is { node, tableId, escrow, federation, script, signature }' }; }
+    // kanban #4580: a script bitcoind does not relay would be an output of every seat's spend and stop it for good - refused at the door
+    if (!isStandardPegInScript(script)) return { ok: false, status: 400, why: 'a CarrierPegIn script is a standard output (P2TR, P2WSH, P2WPKH, P2SH, P2PKH)' };
     const name = String(rec.escrow).toLowerCase();
     const known = name === nameOf(ctx.first.txid, ctx.first.vout) || chainOf(tid).some((r) => { const o = decodeLiquidationEscrowOutputs(new Uint8Array(r.outputs)).outputs; const b = o.findIndex((x) => x.pays === 'escrow'); return b >= 0 && nameOf(r.txid, b + 1) === name; });
     if (!known) return { ok: false, status: 409, why: 'that is no escrow outpoint of this table here' };
