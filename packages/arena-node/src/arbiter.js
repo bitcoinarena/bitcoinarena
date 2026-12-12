@@ -576,7 +576,7 @@ export function writeJsonAtomic(path, value, { fs = null } = {}) {
  * checked against it (spentSetStands: of that federation, signed by one of its guardians) and the newest session signed wins
  * (newestSpentSet). Answers { spentNonces, session, signers } or { spentNonces: null, why }.
  */
-export function spentSetFromSeats(listings, { verify, readRecord = (hex) => splitSignedRecord(fromHex(hex)).record, record: given = null }) {
+export function spentSetFromSeats(listings, { verify, readRecord = (hex) => splitSignedRecord(fromHex(hex)).record, record: given = null, haltSession: verifiedHalt, seatCount = 0 }) {
   const votes = new Map();
   for (const l of listings || []) { const r = l && (l.record || l.haltRecord); if (typeof r === 'string' && r) votes.set(r, (votes.get(r) || 0) + 1); }
   const recHex = [...votes.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map((e) => e[0])[0] || null;
@@ -591,10 +591,21 @@ export function spentSetFromSeats(listings, { verify, readRecord = (hex) => spli
       try { copies.push({ ...decodeSpentSet(fromHex(String(c.spentSet))), signature: fromHex(String(c.signature)) }); } catch { /* not a copy */ }
     }
   }
-  // THE HALT'S BOUND (kanban #1262): the halt proof's session as most seats list it, + 1
-  const halts = new Map();
-  for (const l of listings || []) { const hs = l && l.haltProof && l.haltProof.session; if (Number.isInteger(hs)) halts.set(hs, (halts.get(hs) || 0) + 1); }
-  const haltSession = [...halts.entries()].sort((a, b) => b[1] - a[1] || a[0] - b[0]).map((e) => e[0])[0];
+  // THE HALT'S BOUND (kanban #1262): the halt proof's session + 1
+  // ... ONLY FROM A VERIFIED HALT PROOF OR A STRICT MAJORITY OF THE SEATS (kanban #4714, audit wf20 d1-collusion-halt-1): it was the session most of
+  // the listings that carry one name, ties to the lowest - for a federation halted by a signed HALTED record (or a theft mark) every honest seat lists
+  // haltProof: null, so one hostile seat's unsigned { session: 0 } set the bound to 1, every honest guardian copy (session 41) was refused, spentNonces
+  // was null and notes the federation had redeemed were claimed and paid again from the escrow. Now `haltSession` (the session of a halt proof the
+  // caller verified itself; null: none, no bound) is used as given; when the caller has none to give (undefined), a listed session bounds the set
+  // only as a strict majority of max(seatCount, listings) seats list it - one seat, or a minority, moves nothing
+  let haltSession = null;
+  if (verifiedHalt !== undefined) haltSession = Number.isInteger(verifiedHalt) ? verifiedHalt : null;
+  else {
+    const halts = new Map(), n = Math.max(Number(seatCount) || 0, (listings || []).length);
+    for (const l of listings || []) { const hs = l && l.haltProof && l.haltProof.session; if (Number.isInteger(hs)) halts.set(hs, (halts.get(hs) || 0) + 1); }
+    const top = [...halts.entries()].find((e) => e[1] >= Math.floor(n / 2) + 1);
+    if (top) haltSession = top[0];
+  }
   const pick = newestSpentSet(copies, { record, verify, maxSession: Number.isInteger(haltSession) ? haltSession + 1 : null });
   return pick.copy ? { spentNonces: spentNonceSet(pick.copy), session: pick.session, signers: pick.signers } : { spentNonces: null, why: pick.why };
 }
@@ -757,7 +768,8 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
         remainderSplitsAt: Math.max(when0.remainderSplitsAt, after.remainderSplitsAt) };
     }
   }
-  const ss = spentSetFromSeats(rows, { verify, record: v.record });
+  // the spent set's halt bound only from the halt proof this arbiter verified itself (kanban #4714); an arbiter that checks no halt proof falls back to a strict majority of its seats
+  const ss = spentSetFromSeats(rows, { verify, record: v.record, seatCount: n, ...(typeof verifyHaltProof === 'function' ? { haltSession: byProof.ok && byProof.proof && Number.isInteger(byProof.proof.session) ? byProof.proof.session : null } : {}) });
   // the issued set (pending outputs): only as a strict majority of the seats list it, element for element
   const issuedVotes = new Map();
   for (const l of rows) if (Array.isArray(l.issuedHashes)) { const k = JSON.stringify(l.issuedHashes.map((h) => String(h).toLowerCase()).sort()); issuedVotes.set(k, (issuedVotes.get(k) || 0) + 1); }
