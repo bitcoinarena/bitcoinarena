@@ -17583,8 +17583,14 @@ function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random } 
   for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
   // A NODE AT A STABLE ADDRESS FIRST (kanban #4708, live 2026-12-12: the four drawn from 59 were all quick tunnels that no longer resolve -
   // "only 0 of 4 providers gave a chain"): a quick tunnel (*.trycloudflare.com, a new name at every restart) is drawn only to make up the count
-  const quick = (u) => { try { return /(^|\.)trycloudflare\.com$/i.test(new URL(String(u).replace(/^wss?:/i, 'https:')).hostname); } catch { return false; } };
-  const ordered = [...all.filter((u) => !quick(u)), ...all.filter(quick)];
+  // ... and (live again 06:0xZ: "not asked: a private address" for three of four) a private or local address (10/8, 172.16/12, 192.168/16,
+  // 127/8, ::1, localhost, a tailnet *.ts.net name) only after the public ones: a public page cannot ask them, a local page still can
+  const host = (u) => { try { return new URL(String(u).replace(/^wss?:/i, 'https:')).hostname.toLowerCase(); } catch { return ''; } };
+  const quick = (u) => /(^|\.)trycloudflare\.com$/.test(host(u));
+  const privateish = (u) => { const h = host(u).replace(/^\[|\]$/g, ''); return !h || h === 'localhost' || h === '::1' || /(^|\.)ts\.net$/.test(h)
+    || /^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h); };
+  const rank = (u) => (privateish(u) ? 2 : quick(u) ? 1 : 0);
+  const ordered = [0, 1, 2].flatMap((r) => all.filter((u) => rank(u) === r));
   return ordered.slice(0, Math.max(2, n));
 }
 
