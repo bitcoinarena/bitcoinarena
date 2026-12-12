@@ -60,6 +60,25 @@ export async function relaySweep({ rows = [], nowMs, swept, decode, audited, win
   return out;
 }
 
+// A RELAY'S GET /audits?full=1 ANSWER IS READ ONLY UP TO A BOUND (kanban #4693): one row per AUDIT held, an AUDIT a few hundred bytes
+export const RELAY_AUDITS_MAX_BYTES = 4 * 1024 * 1024;
+const RELAY_AUDIT_MAX_BYTES = 4096;
+async function jsonCapped(r, maxBytes) {
+  if (!r.body || typeof r.body.getReader !== 'function') return r.json();   // an answer that is no stream (a test's stand-in)
+  const len = Number(r.headers?.get?.('content-length'));
+  if (Number.isFinite(len) && len > maxBytes) { try { await r.body.cancel(); } catch {} throw new Error(`its answer of ${len} bytes is over ${maxBytes}`); }
+  const reader = r.body.getReader(), parts = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) { try { await reader.cancel(); } catch {} throw new Error(`its answer is over ${maxBytes} bytes`); }
+    parts.push(value);
+  }
+  return JSON.parse(Buffer.concat(parts, total).toString('utf8'));
+}
+
 export function createAuditDesk({ db, now = () => Date.now(), contextFor, vrf, verify }) {
   db.exec(`CREATE TABLE IF NOT EXISTS audits (
     round_id BLOB NOT NULL, node BLOB NOT NULL, bytes BLOB NOT NULL, signature BLOB NOT NULL, at_ms INTEGER NOT NULL, arrived_ms INTEGER NOT NULL,
@@ -72,14 +91,15 @@ export function createAuditDesk({ db, now = () => Date.now(), contextFor, vrf, v
   const mark = db.prepare('UPDATE audits SET contradicted = ? WHERE round_id = ? AND contradicted IS NULL');
 
   /** An AUDIT as posted: its bytes and the node's 64-byte signature after them. Answers { ok, kept, round, node } or { ok: false, why }. */
-  async function take(body, { forwarded = false, relayedAtMs = null } = {}) {
+  async function take(body, { forwarded = false, relayedAtMs = null, context = null } = {}) {
     // AN AUDIT A RELAY HELD (kanban #1331 (2)): its time is the relay's own arrival time, and it counts when that is before the window's close
     const arrived = relayedAtMs !== null ? Number(relayedAtMs) : now();
     if (!(body instanceof Uint8Array) || body.length <= 64) return { ok: false, status: 400, why: 'an AUDIT is posted as its bytes and its 64-byte signature' };
     const bytes = body.subarray(0, body.length - 64), signature = body.subarray(body.length - 64);
     let a;
     try { a = decodeAudit(bytes); } catch (e) { return { ok: false, status: 400, why: `that is not an AUDIT: ${e.message}` }; }
-    const ctx = await contextFor(a.roundId);
+    // THE SWEEP'S ONE CONTEXT (kanban #4693): fromRelays builds the round's context once and hands it in for an AUDIT of that round
+    const ctx = context && context.roundHex === toHex(a.roundId) ? context.ctx : await contextFor(a.roundId);
     if (!ctx || !ctx.ok) return { ok: false, status: 409, why: (ctx && ctx.why) || 'this seat holds nothing to check that AUDIT against' };
     if (BigInt(arrived) > BigInt(ctx.closeMs)) return { ok: false, status: 409, why: 'the round\'s window has closed: an AUDIT counts only before it' };
     // signed within the tolerance of when it was held: here, or at the relay that held it
@@ -122,17 +142,34 @@ export function createAuditDesk({ db, now = () => Date.now(), contextFor, vrf, v
    * and every AUDIT a relay held directly (not forwarded) before the window's close is taken here at the relay's arrival time - checked as any
    * AUDIT is. Answers { asked, taken }.
    */
-  async function fromRelays(roundId, relays, { fetcher = fetch, timeoutMs = 8000 } = {}) {
-    let taken = 0, asked = 0;
+  // A RELAY'S LIST IS BOUNDED AND READ CHEAPLY FIRST (kanban #4693): a hostile relay listed tens of thousands of junk AUDITs (one honest
+  // AUDIT's bytes, atMs varied, the signature broken) and every row cost a context build (agreedRunsOf: every entry's signed results verified
+  // again) and the signature checks, on each seat of the round, every round it relays. Now the answer is read up to a byte bound, the round's
+  // context is built once per sweep, and of each relay's rows only one per eligible node of this round that this seat does not hold yet is
+  // checked (a relay holds one per node and round, as this seat does) - the rest are left unread.
+  async function fromRelays(roundId, relays, { fetcher = fetch, timeoutMs = 8000, maxBytes = RELAY_AUDITS_MAX_BYTES } = {}) {
+    let taken = 0, asked = 0, context = null;
+    const roundHex = toHex(roundId);
     for (const relay of relays || []) {
       let j = null;
-      try { const r = await fetcher(`${String(relay).replace(/\/+$/, '')}/audits?round=${toHex(roundId)}&full=1`, { signal: AbortSignal.timeout(timeoutMs) }); if (r.ok) j = await r.json(); } catch { j = null; }
+      try { const r = await fetcher(`${String(relay).replace(/\/+$/, '')}/audits?round=${roundHex}&full=1`, { signal: AbortSignal.timeout(timeoutMs) }); if (r.ok) j = await jsonCapped(r, maxBytes); } catch { j = null; }
       if (!j || !Array.isArray(j.audits)) continue;
       asked += 1;
+      if (!context) context = { roundHex, ctx: await contextFor(roundId) };
+      const ctx = context.ctx;
+      if (!ctx || !ctx.ok || !ctx.eligible) break;   // this seat holds nothing to check the round's AUDITs against: no relay's list is read
+      const tried = new Set(), have = new Set(held(roundId));
       for (const x of j.audits) {
-        if (!x || x.forwarded || typeof x.audit !== 'string' || !/^[0-9a-f]+$/.test(x.audit) || !Number.isFinite(Number(x.arrivedMs))) continue;
-        const got = await take(fromHex(x.audit), { forwarded: true, relayedAtMs: Number(x.arrivedMs) });
-        if (got.ok && got.kept) taken += 1;
+        if (tried.size >= ctx.eligible.size) break;
+        if (!x || x.forwarded || typeof x.audit !== 'string' || x.audit.length > 2 * RELAY_AUDIT_MAX_BYTES || !/^[0-9a-f]+$/.test(x.audit) || !Number.isFinite(Number(x.arrivedMs))) continue;
+        const body = fromHex(x.audit);
+        if (body.length <= 64) continue;
+        let a; try { a = decodeAudit(body.subarray(0, body.length - 64)); } catch { continue; }
+        const key = toHex(a.nodePubkey);
+        if (toHex(a.roundId) !== roundHex || !ctx.eligible.has(key) || tried.has(key) || have.has(key)) continue;
+        tried.add(key);
+        const got = await take(body, { forwarded: true, relayedAtMs: Number(x.arrivedMs), context });
+        if (got.ok && got.kept) { taken += 1; have.add(key); }
       }
     }
     return { asked, taken };
