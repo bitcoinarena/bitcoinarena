@@ -17,13 +17,38 @@
  *  - a refused body is not read further, and the socket is ended only after the answer (413 / 503) was written, so the client
  *    sees "too large" or "busy" instead of a reset (`attach(req, res)` names the answer; without it the socket ends after 2 s).
  */
+import net from 'node:net';
+import { askerAddress, canonicalAddress } from './reach-check.js';
+
 const responseOf = new WeakMap();
+
+/**
+ * kanban #4865 (prepub K-08): THE SHARE IS THE CALLER'S, NOT THE TUNNEL'S. Both budgets took their per-address share from the socket's peer.
+ * Behind cloudflared, tailscale funnel or the tn4 local proxy every caller's socket comes from 127.0.0.1, so all strangers shared ONE share:
+ * one of them who uploaded ~18 MiB once (half the budget, then half the reserve) blocked every POST and every websocket message of the seat.
+ * Now the share is keyed on askerAddress (reach-check.js): the socket's peer, or - only when that peer is this machine's own proxy
+ * (loopback) - the right-most hop our proxy appended to X-Forwarded-For (a client-written hop or cf-connecting-ip is never trusted, see
+ * kanban #3055). An IPv6 caller is bucketed by its /64, so a stranger cannot take a fresh share per address of its own prefix. The budget's
+ * `total` stays the one global cap over all callers.
+ */
+export function budgetKeyOf(address) {
+  const a = canonicalAddress(address);
+  if (!net.isIPv6(a)) return a;
+  const [h, t] = a.includes('::') ? a.split('::') : [a, null];
+  const hs = h ? h.split(':') : [], ts = t ? t.split(':') : [];
+  const g = t === null ? hs : [...hs, ...Array(Math.max(0, 8 - hs.length - ts.length)).fill('0'), ...ts];
+  return `${g.slice(0, 4).map((x) => parseInt(x || '0', 16).toString(16)).join(':')}::/64`;
+}
+/** kanban #4865: the budget key of a request (or an upgrade's request): its caller as our proxy saw it, IPv6 by /64 */
+export function requestBudgetKey(req) {
+  try { return budgetKeyOf(askerAddress(req)); } catch { return budgetKeyOf(req && req.socket && req.socket.remoteAddress); }
+}
 
 export function bodyBudget({ total, perAddress = Math.floor(total / 2), reserve = 4 * 1024 * 1024, smallMost = 64 * 1024, idleMs = 10000, defaultMax = total } = {}) {
   let main = 0; let spare = 0;
   const mainBy = new Map(); const spareBy = new Map();
   const add = (m, k, n) => { const v = (m.get(k) || 0) + n; if (v > 0) m.set(k, v); else m.delete(k); };
-  const addressOf = (req) => { const a = String((req.socket && req.socket.remoteAddress) || ''); return a.startsWith('::ffff:') ? a.slice(7) : a; };
+  const addressOf = (req) => requestBudgetKey(req);   // kanban #4865 (prepub K-08): the caller behind our proxy, IPv6 by /64
   // A REFUSED BODY'S ANSWER REACHES THE CLIENT (kanban #3536): the seat answers at once, then reads and drops what the client still sends for at
   // most LINGER_MS before it closes. Closing with unread bytes in the socket resets it, and a client still writing its body (macOS at once) gets
   // EPIPE / ECONNRESET and loses the 413 it was already sent. Dropped bytes take no budget; the socket goes at the body's end or after LINGER_MS
@@ -116,7 +141,9 @@ export function messageBudget({ total, perAddress = Math.floor(total / 2), reser
   // `open` holds the sockets with an unfinished message, in the order their messages began (Map insertion order)
   const open = new Map();
   const add = (m, k, n) => { const v = (m.get(k) || 0) + n; if (v > 0) m.set(k, v); else m.delete(k); };
-  const plain = (a) => { const s = String(a || ''); return s.startsWith('::ffff:') ? s.slice(7) : s; };
+  // kanban #4865 (prepub K-08): an address is bucketed like the bodies' (IPv6 by /64); the caller passes requestBudgetKey(req) as `address`
+  // so a socket behind our proxy is charged to the client the proxy saw, not to 127.0.0.1
+  const plain = (a) => budgetKeyOf(String(a || ''));
 
   // `live()` (kanban #3188): false once `ws` no longer parses what `socket` reads (a dialled socket closing after a refused frame drains and drops it)
   //
