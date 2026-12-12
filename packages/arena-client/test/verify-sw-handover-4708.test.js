@@ -16,12 +16,12 @@ const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8
 function registrar({ hash, guardSays }) {
   const session = new Map(), local = new Map(), moves = [], replaced = [], posted = [];
   const el = { textContent: '', className: '', style: {}, appendChild: () => {} };
-  const reg = { active: { postMessage: (m, [port]) => { posted.push(m); setTimeout(() => port.postMessage(guardSays(m)), 0); } } };
+  const reg = { update: async () => {}, active: { postMessage: (m, [port]) => { posted.push(m); setTimeout(() => port.postMessage(guardSays(m)), 0); } } };
   class MC { constructor() { this.port1 = {}; this.port2 = { postMessage: (d) => this.port1.onmessage && this.port1.onmessage({ data: d }) }; } }
   const win = {};
   const ctx = {
     window: win, document: { getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
-    navigator: { serviceWorker: { register: async () => reg, ready: Promise.resolve(reg) } },
+    navigator: { serviceWorker: { register: async () => reg, ready: Promise.resolve(reg) } }, caches: { delete: async () => true },
     location: { hash, pathname: '/site/verify-sw.html', replace: (u) => replaced.push(u), assign: (u) => moves.push(u) },
     history: { replaceState: (a, b, u) => moves.push(['replaceState', u]) },
     sessionStorage: { setItem: (k, v) => session.set(k, v), getItem: (k) => session.get(k) ?? null },
@@ -52,7 +52,7 @@ test('#4708 the registrar keeps the seed and the nodes only after the guard says
 test('#4708 another guard, or a refused one: nothing is kept, no move to the lobby', async () => {
   for (const says of [() => ({ t: 'arena-sw-ready', files: 52, selfHash: '00'.repeat(32) }), () => ({ t: 'arena-sw-refused', why: 'changed guard refused' })]) {
     const r = registrar({ hash: handover(), guardSays: says });
-    await settle();
+    await new Promise((res) => setTimeout(res, 4500));   // kanban #4531: the registrar retries a guard that is not this release's for ~4 s
     assert.equal(r.session.size + r.local.size, 0);
     assert.deepEqual(r.replaced, []);
     assert.match(r.el.textContent, /^Stopped/);

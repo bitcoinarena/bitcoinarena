@@ -29,7 +29,9 @@
     up({ t: 'arena-sw-refused', why });
   };
   if (!('serviceWorker' in navigator)) { stop('this browser has no service workers'); return; }
-  const ready = navigator.serviceWorker.register('verify-sw.js', { scope: './' }).then(() => navigator.serviceWorker.ready);
+  // kanban #4531: with a handover the guard's kept configuration is cleared first (it is sent again below), so a new release's guard installs
+  const ready = (handover ? caches.delete('arena-verify-sw').catch(() => false) : Promise.resolve())
+    .then(() => navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' })).then(() => navigator.serviceWorker.ready);
   const configure = (reg, c) => new Promise((resolve) => {
     const ch = new MessageChannel();
     ch.port1.onmessage = (r) => resolve(r.data || {});
@@ -37,7 +39,20 @@
   });
   if (handover) {
     if (!hex64(handover.seed) || !hex64(handover.selfHash) || typeof handover.list !== 'string') { stop('the login page handed nothing usable'); return; }
-    ready.then((reg) => configure(reg, handover)).then((w) => {
+    // A GUARD OF AN EARLIER RELEASE IN THIS BROWSER (kanban #4531): it keeps the configuration that named its own bytes, refuses a list
+    // naming another guard and refuses to be replaced by bytes it did not name. The configuration is cleared before the register (above),
+    // so this release's guard - whose sha256 the login page checked - installs; it is configured once it is the active one
+    const fresh = async () => {
+      let reg = await ready;
+      try { await reg.update(); } catch { /* the one there */ }
+      for (let i = 0; i < 8; i++) {
+        reg = await navigator.serviceWorker.ready;
+        if (reg.active && !reg.installing && !reg.waiting) { const w = await configure(reg, handover); if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w; if (i === 0) say('Updating the guard of this node to its release…'); }
+        await new Promise((res) => setTimeout(res, 500));
+      }
+      return configure(await navigator.serviceWorker.ready, handover);
+    };
+    fresh().then((w) => {
       if (w.t !== 'arena-sw-ready' || w.selfHash !== handover.selfHash) { stop('the guard of this node did not start (' + (w.why || 'another guard') + ')'); return; }
       try {
         // the wallet for this tab (the app's seed keeper reads it), kept in this browser's list of phrases like an imported one

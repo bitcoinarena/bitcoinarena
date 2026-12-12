@@ -10,7 +10,7 @@
 // It loads nothing and keeps its state in one Cache Storage entry. No secret passes through it.
 'use strict';
 const ARENA_SW = (() => {
-  const STORE = 'arena-verify-sw', KEY = 'config';
+  const STORE = 'arena-verify-sw', KEY = 'config', FILES = 'arena-verify-files';   // kanban #4531: the verified files, by sha256
   const hex = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
   const sha256 = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
   /** PAGE-SHA256SUMS (arena-page-hashes/1) -> { path: { sha256, size } }; throws on anything else. */
@@ -36,7 +36,7 @@ const ARENA_SW = (() => {
     { status: 409, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'stopped' } });
   const tell = async (msg) => { try { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); } catch { /* none open */ } };
   /** The answer for one request of the scope: { response } served, or stopped. `fetcher` the network. */
-  const answer = async (request, { fetcher = fetch, config = null } = {}) => {
+  const answer = async (request, { fetcher = fetch, config = null, files = true } = {}) => {
     const url = new URL(request.url), base = scopePath();
     const rel = decodeURIComponent(url.pathname.slice(base.length)) || 'index.html';
     const nav = request.mode === 'navigate' || request.destination === 'document';
@@ -45,13 +45,24 @@ const ARENA_SW = (() => {
     if (!cfg || !cfg.files) return stop('this browser has no verified release for this node - open it through the login page');
     const want = cfg.files[rel];
     if (!want) return stop('the signed release does not list this file');
-    let r; try { r = await fetcher(new Request(url.href, { method: 'GET', credentials: 'omit', cache: 'no-cache', redirect: 'error' })); } catch (e) { return stop(`the node did not answer (${(e && e.message) || e})`); }
-    if (!r.ok) return stop(`the node answered ${r.status}`);
-    const bytes = await r.arrayBuffer();
-    const got = await sha256(bytes);
-    if (bytes.byteLength !== want.size || got !== want.sha256) return stop(`its bytes are not the signed ones (sha256 ${got.slice(0, 16)}…, the release says ${want.sha256.slice(0, 16)}…)`);
+    // A FILE VERIFIED BEFORE IS SERVED FROM THIS BROWSER (kanban #4531, measured on seat 2's /site/: a reload took 3.4-5.7 s to the page's
+    // DOMContentLoaded - every file fetched again with no-cache and hashed): kept by its sha256 in Cache Storage, and hashed again before it
+    // is served (a page of this origin outside the guard could have written the cache); a miss or other bytes go to the node as before
+    const store = files && typeof caches !== 'undefined' ? await caches.open(FILES).catch(() => null) : null;
+    const key = `${base}__sha256/${want.sha256}`;
+    let bytes = null, r = null;
+    if (store) { try { const hit = await store.match(key); if (hit) { const b = await hit.arrayBuffer(); if (b.byteLength === want.size && await sha256(b) === want.sha256) { bytes = b; r = hit; } } } catch { bytes = null; } }
+    const fromCache = !!bytes;
+    if (!bytes) {
+      try { r = await fetcher(new Request(url.href, { method: 'GET', credentials: 'omit', cache: 'default', redirect: 'error' })); } catch (e) { return stop(`the node did not answer (${(e && e.message) || e})`); }
+      if (!r.ok) return stop(`the node answered ${r.status}`);
+      bytes = await r.arrayBuffer();
+      const got = await sha256(bytes);
+      if (bytes.byteLength !== want.size || got !== want.sha256) return stop(`its bytes are not the signed ones (sha256 ${got.slice(0, 16)}…, the release says ${want.sha256.slice(0, 16)}…)`);
+    }
     const h = new Headers(); for (const k of ['content-type', 'content-security-policy', 'x-content-type-options']) { const v = r.headers.get(k); if (v) h.set(k, v); }
-    h.set('x-arena-sw', 'verified'); h.set('cache-control', 'no-store');
+    h.set('x-arena-sw', fromCache ? 'verified-kept' : 'verified'); h.set('cache-control', 'no-store');
+    if (store && !fromCache) { try { await store.put(key, new Response(bytes.slice(0), { status: 200, headers: h })); } catch { /* not kept: served all the same */ } }
     return new Response(bytes, { status: 200, headers: h });
   };
   /** The login page's configuration (through verify-sw.html): the signed list, the release, this script's sha256. */

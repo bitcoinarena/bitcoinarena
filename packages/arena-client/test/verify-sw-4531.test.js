@@ -25,7 +25,7 @@ function guard(net) {
   };
   const ctx = vm.createContext({ self, caches, crypto: webcrypto, fetch: fetchFn, Request, Response, Headers, URL, TextEncoder, module: { exports: null }, decodeURIComponent });
   vm.runInContext(SRC.toString(), ctx);
-  return { sw: ctx.module.exports, told, fetchFn };
+  return { sw: ctx.module.exports, told, fetchFn, caches };
 }
 const listOf = (files) => ['arena-page-hashes/1', "csp default-src 'none'", ...Object.entries(files).map(([p, b]) => `${sha(b)}  ${b.length}  ${p}`)].join('\n') + '\n';
 const req = (path, nav = false) => ({ url: `https://node.example/site/${path}`, mode: nav ? 'navigate' : 'cors', destination: nav ? 'document' : 'script' });
@@ -48,9 +48,13 @@ test('#4531 guard: configured by the signed list, serves the signed bytes; other
   net.set('arena-client.js', enc.encode('x=2'));
   const b = await sw.answer(req('arena-client.js'));
   assert.equal(b.status, 409); assert.equal(b.headers.get('x-arena-sw'), 'stopped');
+  // kanban #4531: a file verified before is served from this browser's copy (hashed again) - the node's other bytes never reach the page
   net.set('index.html', enc.encode('<p>evil</p>'));
   const c = await sw.answer(req('index.html', true));
-  assert.equal(c.status, 409); assert.match(await c.text(), /not in its signed Bitcoin Arena release/);
+  assert.equal(c.status, 200); assert.equal(c.headers.get('x-arena-sw'), 'verified-kept'); assert.equal(await c.text(), '<p>app</p>');
+  // and one not kept yet is stopped as before
+  const c2 = await sw.answer(req('index.html', true), { files: false });
+  assert.equal(c2.status, 409); assert.match(await c2.text(), /not in its signed Bitcoin Arena release/);
   assert.ok(told.some((m) => m.t === 'arena-sw-stop' && m.path === 'arena-client.js'));
   // a file the list does not name
   net.set('extra.js', enc.encode('y'));
@@ -66,4 +70,21 @@ test('#4531 guard: a changed guard script is not installed', async () => {
   assert.equal(await sw.installCheck(), true, 'the same bytes');
   net.set('verify-sw.js', Buffer.concat([SRC, enc.encode('\n// changed')]));
   await assert.rejects(sw.installCheck(), /changed guard refused/);
+});
+
+test('#4531 guard: a kept copy is served without the network, and a tampered copy is refetched', async () => {
+  const files = { 'index.html': enc.encode('<p>app</p>'), 'verify-sw.js': SRC };
+  const net = new Map(Object.entries(files));
+  const g = guard(net);
+  let asked = 0; const counting = async (r) => { asked++; return g.fetchFn(r); };
+  await g.sw.configure({ list: listOf(files), selfHash: sha(SRC) });
+  const a = await g.sw.answer(req('index.html', true), { fetcher: counting });
+  assert.equal(a.headers.get('x-arena-sw'), 'verified'); assert.equal(asked, 1);
+  const b = await g.sw.answer(req('index.html', true), { fetcher: counting });
+  assert.equal(b.headers.get('x-arena-sw'), 'verified-kept'); assert.equal(asked, 1, 'no network for a kept file');
+  // another page of this origin writes other bytes under the file's key: hashed, refused, fetched again from the node
+  const cache = await g.caches.open('arena-verify-files');
+  await cache.put(`/site/__sha256/${sha(files['index.html'])}`, new Response('<p>poison</p>'));
+  const c = await g.sw.answer(req('index.html', true), { fetcher: counting });
+  assert.equal(await c.text(), '<p>app</p>'); assert.equal(asked, 2);
 });
