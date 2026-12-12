@@ -817,13 +817,26 @@ export class Verifier {
       const mineBytes = this.round.checkpoints(roundIdBytes, entryId).bytes;
       if (!mineBytes || !mineBytes.length) return 0;
       const cap = (Math.floor(mineBytes.length / SIGNED_MARK_BYTES) + PEER_MARKS_AHEAD) * SIGNED_MARK_BYTES;
-      const mine = new Set();
-      for (let at = 0; at + SIGNED_MARK_BYTES <= mineBytes.length; at += SIGNED_MARK_BYTES) mine.add(hex(mineBytes.slice(at, at + SIGNED_MARK_BYTES)));
+      // ONE COPY PER PEER PER TICK, AND ONLY A LOWER ONE (kanban #4662): a peer's store holds one mark per tick, so its answer carries one
+      // record per tick. Only the first record at each tick is read, and it is offered (one strict session-key verify) only when its
+      // signature is bytewise lower than the one held - checked here, before any verify. One seat padding its answer with a thousand
+      // junk-signed copies of a held mark bought a thousand verifies on this seat's thread at every close and retry; now at most one per
+      // mark held per peer.
+      const mine = new Map();
+      for (let at = 0; at + SIGNED_MARK_BYTES <= mineBytes.length; at += SIGNED_MARK_BYTES) {
+        const b = mineBytes.slice(at, at + SIGNED_MARK_BYTES);
+        try { mine.set(decodeCheckpoint(splitSignedMark(b).body).tick, b); } catch { /* not a mark */ }
+      }
       for (const { body } of await peersCheckpoints(this.peersOf(roundIdBytes), roundIdBytes, entryId, cap)) {
         if (!body) continue;
+        const seen = new Set();
         for (let at = 0; at + SIGNED_MARK_BYTES <= body.length; at += SIGNED_MARK_BYTES) {
           const theirs = body.slice(at, at + SIGNED_MARK_BYTES);
-          if (mine.has(hex(theirs))) continue;
+          let tick; try { tick = decodeCheckpoint(splitSignedMark(theirs).body).tick; } catch { continue; }
+          if (seen.has(tick)) continue;
+          seen.add(tick);
+          const held = mine.get(tick);
+          if (!held || !signatureLower(theirs, held)) continue;
           if (this.round.offerMarkCopy(theirs)) n++;
         }
       }
@@ -3287,3 +3300,10 @@ export class Verifier {
 }
 
 const hex = (b) => [...b].map((v) => v.toString(16).padStart(2, '0')).join('');
+// kanban #4662: is `a`'s 64-byte signature (the record's tail) bytewise lower than `b`'s - the order round.lowerMarkSignature keeps
+function signatureLower(a, b) {
+  if (a.length !== b.length) return false;
+  const n = a.length;
+  for (let i = n - 64; i < n; i++) if (a[i] !== b[i]) return a[i] < b[i];
+  return false;
+}

@@ -1696,6 +1696,7 @@ export class Round {
     const at = this.db.prepare('SELECT checkpoint_id FROM checkpoints WHERE round_id = ? AND entry_id = ? AND tick = ?').get(c.roundId, c.entryId, c.tick);
     const id = checkpointId(c);
     if (!at || !same(new Uint8Array(at.checkpoint_id), id)) return false;
+    if (this.hasResult(c.roundId, c.entryId, this.pubkey)) return false;   // kanban #4662: signed already - nothing to replace, no verify spent
     let ok = false;
     try { ok = ed25519.verify(signature, id, decodeEntryContract(new Uint8Array(e.contract)).sessionPubkey, STRICT); } catch { ok = false; }
     return ok && this.lowerMarkSignature(c.roundId, c.entryId, c.tick, canon);
