@@ -89,16 +89,22 @@ export function createAuditDesk({ db, now = () => Date.now(), contextFor, vrf, v
     }
     // THE REPLAYED TICK (§13A.1 RULED 2026-11-09, kanban #1383): from AUDIT_TICK_VERSION the AUDIT's tick hash is checked against this seat's own replay
     // of every entry at the auditor's tick - t from the auditor's VRF output; a seat that cannot replay an entry leaves the AUDIT unread
+    // THE CHEAP CHECKS FIRST (kanban #4623): the window's lead, the signature, the node eligible, its VRF draw and the results - all of
+    // auditStands but the tick - stand before the seat replays any run, so an unsigned or never-drawn AUDIT (fresh keys name fresh ticks)
+    // costs no replay of the round; only a drawn auditor's signed AUDIT is replayed
+    const base = { signature, vrf, verify, eligible: ctx.eligible, total: ctx.total, resultsHash: ctx.resultsHash, windowCloseMs: ctx.closeMs };
+    const pre = auditStands(a, base);
+    if (!pre.ok) return { ok: false, status: 409, why: pre.why };
     let tickArgs = {};
     if (Number(ctx.protocolVersion) >= AUDIT_TICK_VERSION) {
-      let beta = null; try { beta = vrf.verify(vrfPublicKey(a.nodePubkey), auditAlpha(a.roundId), a.vrfProof); } catch { beta = null; }
+      const beta = pre.beta;   // the VRF output the cheap checks verified (kanban #4623)
       if (beta && typeof ctx.tickHashAt === 'function' && Number.isInteger(Number(ctx.runTicks))) {
         const t = auditTick({ beta, runTicks: Number(ctx.runTicks), checkpointEvery: Number(ctx.checkpointEvery || 0) });
         let mine = null; try { mine = await ctx.tickHashAt(t); } catch (e) { return { ok: false, status: 503, why: `this seat cannot read the AUDIT's tick ${t}: ${e.message}` }; }
         tickArgs = { protocolVersion: Number(ctx.protocolVersion), runTicks: Number(ctx.runTicks), checkpointEvery: Number(ctx.checkpointEvery || 0), stateHashAt: (x) => (x === t ? mine : null) };
       } else tickArgs = { protocolVersion: Number(ctx.protocolVersion) };
     }
-    const st = auditStands(a, { signature, vrf, verify, eligible: ctx.eligible, total: ctx.total, resultsHash: ctx.resultsHash, windowCloseMs: ctx.closeMs, ...tickArgs });
+    const st = auditStands(a, { ...base, ...tickArgs });
     if (!st.ok) return { ok: false, status: 409, why: st.why };
     const r = insert.run(a.roundId, a.nodePubkey, bytes, signature, Number(a.atMs), arrived, forwarded ? 1 : 0);
     return { ok: true, kept: r.changes > 0, round: toHex(a.roundId), node: toHex(a.nodePubkey), body };
