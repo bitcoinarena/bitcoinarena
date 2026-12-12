@@ -51,6 +51,12 @@ export const READY_ALL = 1200;
 // ONE NETWORK CANNOT TAKE THE WHOLE BUDGET (kanban #4520, #4525): an asker is counted by its /64 (IPv6) or address (IPv4), and one wider
 // network - an IPv6 /48 or an IPv4 /24 - takes at most this many of READY_ALL a minute
 export const READY_PER_NET = 300;
+// A FEW NETWORKS CANNOT SPEND THE WHOLE MINUTE (kanban #4682): READY_PER_NET alone lets four /48s take all of READY_ALL for a round this node
+// really serves, so every seat's hoster-rank probe, the player's page and a drawn prober's step 2 got 429. Once READY_ALL is spent, a network
+// that has asked at most READY_LIGHT this minute still draws from a reserve of READY_RESERVE asks no heavy network can touch: to shut the door
+// a stranger needs READY_RESERVE / READY_LIGHT more networks, each asking little; the work stays bounded at READY_ALL + READY_RESERVE a minute
+export const READY_LIGHT = 10;
+export const READY_RESERVE = 1200;
 const HEX32 = /^[0-9a-f]{64}$/;
 const TAG = Buffer.from(PROBE_TAG, 'utf8');
 
@@ -69,8 +75,8 @@ export function probeBytes(seed, n) {
 }
 
 /** A sliding-window counter per asking address and in all: take(ip) -> null (taken) or why not. */
-function limiter({ perAsker, all, windowMs, nowMs, perNet = Infinity, netOf = null }) {
-  const asks = new Map(), nets = new Map(); let every = [];
+function limiter({ perAsker, all, windowMs, nowMs, perNet = Infinity, netOf = null, light = 0, reserve = 0 }) {
+  const asks = new Map(), nets = new Map(); let every = [], spare = [];
   return (ip) => {
     const now = nowMs();
     const mine = (asks.get(ip) || []).filter((t) => now - t < windowMs);
@@ -79,8 +85,14 @@ function limiter({ perAsker, all, windowMs, nowMs, perNet = Infinity, netOf = nu
     const ours = net === null ? null : (nets.get(net) || []).filter((t) => now - t < windowMs);
     if (ours && ours.length >= perNet) return `at most ${perNet} in ${Math.round(windowMs / 60000)} min from one network`;
     every = every.filter((t) => now - t < windowMs);
-    if (every.length >= all) return 'this node is busy with such asks: try later';
-    mine.push(now); asks.set(ip, mine); every.push(now);
+    let pool = every;
+    if (every.length >= all) {
+      // kanban #4682: the reserve, for a network (or, with no netOf, an asker) that has asked little this minute
+      spare = spare.filter((t) => now - t < windowMs);
+      if ((ours || mine).length >= light || spare.length >= reserve) return 'this node is busy with such asks: try later';
+      pool = spare;
+    }
+    mine.push(now); asks.set(ip, mine); pool.push(now);
     if (ours) { ours.push(now); nets.set(net, ours); }
     if (asks.size > 10000) for (const [a, v] of asks) if (!v.some((t) => now - t < windowMs)) asks.delete(a);
     if (nets.size > 10000) for (const [a, v] of nets) if (!v.some((t) => now - t < windowMs)) nets.delete(a);
@@ -109,7 +121,8 @@ export function createHostingDoors({ roundOf, hosted, committeeOf, nodePubkey, s
   const keyed = typeof isCensusKey === 'function' && typeof verify === 'function';
   const atOnce = probeAtOnce ?? (keyed ? PROBE_AT_ONCE_KEYED : PROBE_AT_ONCE);
   const byKey = new Map();   // `${day}:${key}` -> asks taken (`${day}:now:${key}` for "Test now" asks, kanban #4640)
-  const readyLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs, perNet: READY_PER_NET, netOf: askerNet });
+  const readyLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs, perNet: READY_PER_NET, netOf: askerNet,
+    light: READY_LIGHT, reserve: READY_RESERVE });
   // ASKS FOR A ROUND THIS NODE DOES NOT SERVE (kanban #4520) are answered from a local lookup and counted apart: junk round ids never take
   // the budget of the asks this node hosts
   const junkLimit = limiter({ perAsker: READY_PER_ASKER, all: READY_ALL, windowMs: 60000, nowMs, perNet: READY_PER_NET, netOf: askerNet });
