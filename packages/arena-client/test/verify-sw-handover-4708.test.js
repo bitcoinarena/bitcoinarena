@@ -15,7 +15,7 @@ const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8
 
 function registrar({ hash, guardSays }) {
   const session = new Map(), local = new Map(), moves = [], replaced = [], posted = [];
-  const el = { textContent: '', style: {}, appendChild: () => {} };
+  const el = { textContent: '', className: '', style: {}, appendChild: () => {} };
   const reg = { active: { postMessage: (m, [port]) => { posted.push(m); setTimeout(() => port.postMessage(guardSays(m)), 0); } } };
   class MC { constructor() { this.port1 = {}; this.port2 = { postMessage: (d) => this.port1.onmessage && this.port1.onmessage({ data: d }) }; } }
   const win = {};
