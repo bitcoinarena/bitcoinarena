@@ -10,6 +10,16 @@ import { headerSources } from '../src/headers.js';
 const quick = Array.from({ length: 40 }, (_, i) => `https://dead-tunnel-${i}.trycloudflare.com`);
 const seats = Array.from({ length: 7 }, (_, i) => `https://seat${i + 1}.testnet.example.org`);
 
+const lan = ['http://192.168.1.65:31221', 'http://127.0.0.1:31231', 'https://beelink.tail1723e2.ts.net/guardian-3', 'http://10.0.0.5:9000', 'http://172.20.1.1:80'];
+test('#4708 header sources: public stable addresses first, then quick tunnels, private and tailnet addresses last', () => {
+  for (let k = 0; k < 50; k++) {
+    const got = headerSources([...quick, ...lan, ...seats].sort(() => Math.random() - 0.5));
+    assert.ok(got.every((u) => seats.includes(u)), `drew ${got.join(', ')}`);
+  }
+  const onlyLanAndOne = headerSources([...lan, seats[0]]);
+  assert.equal(onlyLanAndOne[0], seats[0]);
+});
+
 test('#4708 header sources: nodes at stable addresses before quick tunnels, whatever the draw', () => {
   for (let k = 0; k < 50; k++) {
     const got = headerSources([...quick, ...seats].sort(() => Math.random() - 0.5));
