@@ -5784,7 +5784,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     decideFor: (rid) => { const c = contractOfRound(rid); const f = c ? pluginForRound(c, hosted) : null; if (!f || !f.ok || f.headToHead !== true || !f.core) return null;
       let box; try { box = h2hSandboxFor(f.core); } catch { return null; }
       if (!box || !box.meta || !box.meta.decide) return null;
-      return { decide: (moves, config) => box.call('decide', { moves, config }), config: f.config, moveCount: f.plugin.manifest.moveCount, players: f.plugin.manifest.players }; } });
+      // kanban #4701: asked without blocking this node's thread (callAsync, as the seats ask it since #3556); h2h-auditor.js h2hCheckAsync awaits it
+      return { decide: (moves, config) => box.callAsync('decide', { moves, config }), config: f.config, moveCount: f.plugin.manifest.moveCount, players: f.plugin.manifest.players }; } });
   const h2hAuditor = new H2hAuditor({
     selfKey: round.pubkey, prove: (alpha) => auditVrf.prove(vrfSecretFor(round.identity.secret, secp256k1.Point), alpha),
     outputOf: (pi) => auditVrf.proofToHash(pi), sign: (d) => schnorr.sign(d, round.identity.secret), due: h2hDue, eligibleFor: auditSetFor,

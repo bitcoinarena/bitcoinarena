@@ -21,6 +21,31 @@ import { VOID } from '../../arena-protocol/src/payout.js';
 import { peerJsonUpTo } from './peer-body.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 
+// THE GAME'S DECIDE ASKED WITHOUT BLOCKING, WITH THE SEATS' KEYS (kanban #4701, a way around #3556): the auditor asked decide through the blocking
+// box.call with the entries' session keys, the seats through callAsync with their entry ids - a game that spins only on a ground session key
+// ('ffff...') let the seats agree and held every drawn auditor's thread ASK_MS (2 s) on every 3 s pass of the 60 s window, the round asked again
+// each pass. Now h2hCheck is run once to learn what decide is asked (the two-pass rule of verify.js headToHeadResultsAsync), the core is awaited
+// (`check.decide` may answer a promise: server.js wires box.callAsync) with every key turned into its entry id as a seat hands it, and the
+// verdict is turned back and checked by the same synchronous h2hCheck. A decide that fails or answers no verdict is DECIDE_FAILED: the caller
+// marks the round done ('no answer'), it is not asked again.
+export class DecideFailed extends Error {}
+export async function h2hCheckAsync(check) {
+  const ASK = Symbol('ask');
+  let asked = null;
+  try { return h2hCheck({ ...check, decide: (moves, config) => { asked = { moves, config }; throw ASK; } }); }
+  catch (e) { if (e !== ASK) throw e; }
+  const idOf = new Map(), keyOf = new Map();
+  for (const e of check.entries) { const k = toHex(e.entryKey), id = toHex(e.entryId); idOf.set(k, id); keyOf.set(id, k); }
+  if (idOf.size !== check.entries.length || keyOf.size !== check.entries.length) throw new DecideFailed('two entries share a key or an id');
+  let verdict;
+  try { verdict = await check.decide(asked.moves.map((m) => ({ key: idOf.get(m.key), move: m.move })), asked.config); }
+  catch (e) { throw new DecideFailed(`the game's decide gave no answer: ${e && e.message}`); }
+  const back = {};
+  if (verdict && typeof verdict === 'object') for (const m of asked.moves) back[m.key] = verdict[idOf.get(m.key)];
+  try { return h2hCheck({ ...check, decide: () => back }); }
+  catch (e) { throw new DecideFailed(e.message); }
+}
+
 export class H2hAuditor {
   /**
    * `selfKey` this node's key; `prove(alpha)` its VRF proof and `outputOf(pi)` the proof's output; `sign(digest)` its BIP-340 signature; `due()` the
@@ -32,7 +57,7 @@ export class H2hAuditor {
   constructor({ selfKey, prove, outputOf, sign, due, eligibleFor, dataFor, post, now = () => Date.now(), log = () => {} }) {
     Object.assign(this, { selfKey, prove, outputOf, sign, due, eligibleFor, dataFor, post, now, log });
     this.draws = new Map();
-    this.done = new Map();   // round hex -> 'not drawn' | 'audited' | 'differs' | 'late'
+    this.done = new Map();   // round hex -> 'not drawn' | 'audited' | 'differs' | 'late' | 'no answer' (kanban #4701)
   }
 
   drawOf(roundId) {
@@ -60,13 +85,17 @@ export class H2hAuditor {
       let data = null; try { data = await this.dataFor(r.roundId); } catch { data = null; }
       if (!data) continue;   // not every entry agreed yet: the next pass
       let mine;
-      try { mine = h2hCheck(data.check); } catch (e) { this.log(`[h2h-audit] ${id.slice(0, 16)}: the check failed: ${e.message}`); continue; }
+      try { mine = await h2hCheckAsync(data.check); } catch (e) {
+        // kanban #4701: a decide that failed is not asked again every pass
+        if (e instanceof DecideFailed) { this.done.set(id, 'no answer'); this.log(`[h2h-audit] ${id.slice(0, 16)}: ${e.message} - not asked again`); continue; }
+        this.log(`[h2h-audit] ${id.slice(0, 16)}: the check failed: ${e.message}`); continue;
+      }
       // ONE SEAT'S REVEAL TIMES DO NOT DECIDE (kanban #4512): receivedMs is the answering seat's own word - the next seats' reveals are read
       // before the round is found to differ; it differs only when no seat's reveals give the committee's results
       for (let from = data.seat; toHex(mine.resultsHash) !== toHex(data.agreedHash) && Number.isInteger(from); ) {
         let next = null; try { next = await this.dataFor(r.roundId, from + 1); } catch { next = null; }
         if (!next) break;
-        let m2; try { m2 = h2hCheck(next.check); } catch { from = next.seat; continue; }
+        let m2; try { m2 = await h2hCheckAsync(next.check); } catch (e) { if (e instanceof DecideFailed) break; from = next.seat; continue; }   // kanban #4701
         if (toHex(m2.resultsHash) === toHex(next.agreedHash)) { data = next; mine = m2; break; }
         from = next.seat;
       }
