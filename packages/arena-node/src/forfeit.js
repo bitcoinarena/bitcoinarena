@@ -295,6 +295,10 @@ export class Forfeit {
         const staked = this.round.stakeLockHolding ? (kf ? this.round.stakeLockHolding(at, roundIdBytes, kf) : this.round.stakeLockAt(at)) : (this.round.stakeLockAt && this.round.stakeLockAt(at));
         if (staked || (this.round.feeLockAt && this.round.feeLockAt(at)))
           return refuse('that lock stakes an entry at this signer node: it is settled with its round, never returned as refused');
+        // kanban #4772: nor a kept lock whose contract id a stake or fee lock of an entry holds here (a row kept before the door checked it) -
+        // its forfeit is a valid Cancel of that staked lock too (one contract id, one lock - #4350)
+        if (this.round.contractIdStakedElsewhere && this.round.contractIdStakedElsewhere(kept.contractId, kept.outpoint))
+          return refuse('a lock with that contract id stakes an entry at this signer node: its forfeit would cancel that lock too (one contract id, one lock - kanban #4350, #4772)', 409);
         lock = kept; refused = why;
       }
     }
