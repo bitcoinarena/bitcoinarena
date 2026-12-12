@@ -4536,7 +4536,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
 
       // A CORE LOADED ONLY FOR THE ROUNDS THAT NAME IT (f0cc7b7b, the larger truck's), before the round's core is taken
       // below - which refuses it by name if it did not load
-      if (window.ARENA_LOAD_CORE && !(window.ARENA_GAME_CHOSEN && window.ARENA_GAME_CHOSEN.name !== 'nextblock'))
+      if (window.ARENA_LOAD_CORE && !(window.ARENA_GAME_CHOSEN && window.ARENA_GAME_CHOSEN.name !== 'nextblock') && !(Number((named.round || {}).protocolVersion || 0) >= 40)   // kanban #4708
+        && !(window.ARENA_GAME_CHOSEN && Number((window.ARENA_GAME_CHOSEN.manifest || {}).requiredProtocolVersion || 0) >= 40))
         await window.ARENA_LOAD_CORE(ARENACLIENT.roundCoreHex(named.round));
       window.ARENA_ROUND = named.round;
       // THE ROUND'S OWN CORE, before anything of the round is made (path A): a round on a core this page does not carry is
@@ -4544,7 +4545,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       {
         // (measured 2026-10-14 04:12-04:40Z: an RPS tap moved to the next table was refused "that round runs core
         // d6560987..., and this page carries no such core" - a game played in its own client runs no Tick Tock core here)
-        const ownClient = !!(window.ARENA_GAME_CHOSEN && window.ARENA_GAME_CHOSEN.name !== 'nextblock');
+        // (kanban #4708, live 2026-12-12: a round of the hosted NB v11 - protocol 40, played at its nodes - was refused the same way: a hosted
+        // game's round, by its manifest or by the round's own protocol, runs no core here either)
+        const ownClient = !!(window.ARENA_GAME_CHOSEN && (window.ARENA_GAME_CHOSEN.name !== 'nextblock' || Number((window.ARENA_GAME_CHOSEN.manifest || {}).requiredProtocolVersion || 0) >= 40)) || Number((named.round || {}).protocolVersion || 0) >= 40;
         const core = window.ARENA_USE_CORE && !ownClient && !pickFor(named.roundIdHex) && !hiddenFor(named.roundIdHex) ? window.ARENA_USE_CORE(ARENACLIENT.roundCoreHex(named.round)) : { ok: true };
         // (a market's pick and a head-to-head move play no run on any core here:)
         if (!core.ok) {
