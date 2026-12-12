@@ -18,6 +18,8 @@ import * as V from '../../arena-client/src/verify-page.js';
 import { encodePageCheck, pathHashOf, RESULT, STATE } from '../../arena-client/src/page-check.js';
 import { pageHashesText } from '../src/app-bundle.js';
 import * as pubs from '../../arena-installer/src/release-publishers.js';
+import { identityBoundDigest, identityHostKey } from '../../arena-protocol/src/identity-proof.js';   // kanban #4618
+import { identityProofDigest } from '../../arena-client/src/seat-identity.js';
 
 const ROOT = new URL('../../../', import.meta.url);
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -73,6 +75,11 @@ async function network(P, { tamper = {}, operators = ['A', 'B', 'C', 'D'], extra
       const u = new URL(req.url, 'http://x');
       asked.push(`${i}:${u.pathname}`);
       const send = (b, t = 'text/plain') => { res.writeHead(200, { 'content-type': t, 'access-control-allow-origin': '*' }); res.end(b); };
+      // kanban #4618: the page takes a key at an address only from a proof over its fresh nonce bound to the host asked (as server.js answers)
+      if (u.pathname === '/identity' && /^[0-9a-f]{64}$/.test(u.searchParams.get('nonce') || '')) {
+        const nonce = Buffer.from(u.searchParams.get('nonce'), 'hex'), at = identityHostKey(req.headers.host);
+        return send(JSON.stringify({ node: k, nonce: hex(nonce), sig: hex(schnorr.sign(identityProofDigest(nonce), secrets[i])), at, atSig: hex(schnorr.sign(identityBoundDigest(nonce, at), secrets[i])) }), 'application/json');
+      }
       if (u.pathname === '/identity') return send(Buffer.from(k, 'hex'), 'application/octet-stream');
       if (u.pathname === '/bootstrap') return send(JSON.stringify({ node: k, operator: operators[i], nodes: servers.map((s, j) => ({ node: keys[j], endpoint: s.base, operator: operators[j] })) }), 'application/json');
       if (u.pathname === '/release/running') return send(JSON.stringify({ version: '2026.2.0', bundle }), 'application/json');
