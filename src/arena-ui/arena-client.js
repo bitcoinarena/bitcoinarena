@@ -20825,14 +20825,16 @@ const advertKeys = (roots) => {
  * key is that URL's alone (kanban #3730). Without keys or verify every host is one seat.
  */
 // `bound` (kanban #3800): a round of 34+ (bindsIdentity) - a URL proves a key only with a proof bound to its host.
-async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false } = {}) {
+// `ask` (kanban #4542): ask every URL for its proof even where no host has several URLs (a door that discounts unproven seats asks so the
+// round's real seats can prove themselves).
+async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 8000, advertised, bound = false, ask = false } = {}) {
   const want = new Set((keys || []).map(seatKeyHex).filter(Boolean));
   const sources = distinctSources(nodes);
   const order = new Map(sources.map((u, i) => [u, i]));
   const byHost = new Map();
   for (const u of sources) { const h = hostOf(u); if (!byHost.has(h)) byHost.set(h, []); byHost.get(h).push(u); }
   // proofs are asked only where some host has several URLs - and then of every URL (kanban #3730)
-  const asking = want.size > 0 && typeof verify === 'function' && [...byHost.values()].some((us) => us.length > 1);
+  const asking = want.size > 0 && typeof verify === 'function' && (ask || [...byHost.values()].some((us) => us.length > 1));
   const seats = [];
   if (!asking) {
     for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });
@@ -31911,6 +31913,23 @@ const distinctSeats = (nodes) => {
   for (const n of nodes || []) { const k = sourceKey(String(n)) || String(n).replace(/\/+$/, ''); if (!seen.has(k)) { seen.add(k); out.push(n); } }
   return out;
 };
+// WHAT A NODE LIST'S UNPROVEN NAMES ARE WORTH (kanban #4542, audit wf20 d0-page-settle-1, the #3593/#4351 gap on GET /lock-settlement): seatsOf
+// asks for proofs only where a host has several URLs, so one box under three DNS NAMES (liar1/2/3.test: wildcard DNS) was three host: seats,
+// none proving a key of the round, and their unsigned ACCEPTED settlement that left the winner out outvoted the round's two seats - the payout
+// read "none", final. The round names its n node keys (`keys`): at most n of the seats are the round's, so where more seats answer the list
+// than that, the unproven seats beyond n are counted out of every group (#3593's addressesForShare, seat side): a group's seats are its seats
+// that proved a key of the round, and its unproven ones less those beyond n. A seat proving a key counts as before; without keys, as before.
+// Where the list names more hosts than the round has keys, every URL is asked for its proof (seatsOf `ask`), so the round's own seats prove
+// themselves and keep their full vote; a list of at most n hosts is asked as before.
+const roundKeyCount = (keys) => new Set((Array.isArray(keys) ? keys : []).map((k) => { try { return (typeof k === 'string' ? k : toHex(k)).toLowerCase(); } catch { return ''; } }).filter(Boolean)).size;
+const askProofs = (nodes, keys) => { const n = roundKeyCount(keys); return n > 0 && new Set(distinctSeats(nodes).map(hostOf)).size > n; };
+const seatWeigher = (seats, keys) => {
+  const n = roundKeyCount(keys);
+  const proven = seats.filter((s) => s.key).length, unproven = seats.length - proven;
+  const beyond = n ? Math.max(0, unproven - Math.max(0, n - proven)) : 0;
+  // `isProven(a)`: the answer came from a seat that proved a key of the round
+  return (g, isProven) => { const p = g.filter(isProven).length; return p + Math.max(0, g.length - p - beyond); };
+};
 // ONE VOTE PER SEAT, NOT PER URL (kanban #3574, audit client-a7-1-1, the gap in #3350): http://liar.test/a, /b and /c of one box were still
 // three seats (distinctSeats keeps path-distinct URLs, as the live seats differ by path) and their unsigned ACCEPTED settlement outvoted the
 // round's two. Now the URLs of one host are one seat unless each proves a distinct node key of the round (`keys`: round.nodes; `verify`: the
@@ -31920,7 +31939,7 @@ const distinctSeats = (nodes) => {
 // key proven elsewhere is a relay, not that seat.
 // `bound` (kanban #3800): the round is of protocol 34+ - a URL proves a key only with a proof bound to its host (seatProofs sets it).
 async function settlementOf({ roundId, nodes, fetcher = fetch, needed = 1, payee = null, keys = [], verify = null, advertised, bound = false } = {}) {
-  const seats = await seatsOf(nodes, { keys, verify, fetcher, advertised, bound });
+  const seats = await seatsOf(nodes, { keys, verify, fetcher, advertised, bound, ask: askProofs(nodes, keys) });   // kanban #4542
   // EVERY SIGNER NODE AT ONCE (kanban #593)
   const asked = seats.flatMap((seat) => seat.urls.map((node) => ({ seat, node })));
   const answers = await Promise.all(asked.map(async ({ node }) => {
@@ -31946,10 +31965,10 @@ async function settlementOf({ roundId, nodes, fetcher = fetch, needed = 1, payee
   // (kanban #3574) one answer per seat: the one its URLs agree on, none when they disagree
   const bySeat = new Map(seats.map((seat) => [seat, []]));
   asked.forEach((q, i) => bySeat.get(q.seat).push(answers[i]));
-  const accepted = [];
+  const accepted = [], provenAnswers = new Set();
   for (const [seat, said] of bySeat) {
     const v = seatVoice(said, (a) => (a.ok ? a.key : null));
-    if (v) accepted.push({ ...v, urls: said.filter((a) => a.ok).map((a) => a.from) });
+    if (v) { const x = { ...v, urls: said.filter((a) => a.ok).map((a) => a.from) }; accepted.push(x); if (seat.key) provenAnswers.add(x); }   // kanban #4542
     else if (said.some((a) => a.ok)) answers.push({ said: `${seat.urls[0]}: its URLs disagree on the settlement - no vote` });
   }
   // the same settlement: its txid and its payouts in their order (an output's index is its place in the list)
@@ -31961,7 +31980,9 @@ async function settlementOf({ roundId, nodes, fetcher = fetch, needed = 1, payee
   const urls = distinctSeats(nodes).length;
   const need = Math.max(1, seats.length < urls ? Math.min(Number(needed) || 1, seats.length) : Number(needed) || 1);
   const pays = (a) => !!payee && a.moved.payouts.some((p) => isQualifierTo(p, payee));
-  const agreed = ranked.find((g) => g.length >= need) || null;
+  // (kanban #4542) the unproven seats beyond the round's n node keys count for nothing
+  const weigh = seatWeigher(seats, keys);
+  const agreed = ranked.find((g) => weigh(g, (a) => provenAnswers.has(a)) >= need) || null;
   // `seats`: the seats that answered this settlement (kanban #1355): the round's own, whose word a stake's "none" may rest on
   const seatsOfGroup = (g) => g.flatMap((a) => a.urls.map((u) => String(u).replace(/\/+$/, '')));
   if (agreed) return { ...agreed[0], agreeing: agreed.length, needed: need, seats: seatsOfGroup(agreed) };
@@ -32084,7 +32105,7 @@ const noteKeyOf = (prefix, roundId, mineHex, order, extra = '') => `${prefix}${t
  * spend, and nothing at its outpoint is no proof of a spend); a federation no group settles is `pending`.
  */
 async function federationSettlementsOf({ roundId, nodes, fetcher = fetch, needed = 1, payee = null, keys = [], verify = null, advertised, bound = false } = {}) {
-  const seats = await seatsOf(nodes, { keys, verify, fetcher, advertised, bound });
+  const seats = await seatsOf(nodes, { keys, verify, fetcher, advertised, bound, ask: askProofs(nodes, keys) });   // kanban #4542
   const asked = seats.flatMap((seat) => seat.urls.map((node) => ({ seat, node })));
   const answers = await Promise.all(asked.map(async ({ node }) => {
     try {
@@ -32109,8 +32130,8 @@ async function federationSettlementsOf({ roundId, nodes, fetcher = fetch, needed
   // (kanban #3574) one answer per seat: the one its URLs agree on, none when they disagree
   const bySeat = new Map(seats.map((seat) => [seat, []]));
   asked.forEach((q, i) => bySeat.get(q.seat).push(answers[i]));
-  const voices = [];
-  for (const said of bySeat.values()) { const v = seatVoice(said, (a) => (a.ok ? a.key : null)); if (v) voices.push(v); }
+  const voices = [], provenVoices = new Set();   // kanban #4542: the voices of seats that proved a key of the round
+  for (const [seat, said] of bySeat) { const v = seatVoice(said, (a) => (a.ok ? a.key : null)); if (v) { voices.push(v); if (seat.key) provenVoices.add(v); } }
   const said = answers.filter((a) => !a.ok).map((a) => a.said);
   if (!voices.length) return { ok: false, why: `no seat holds every federation's settlement of this round accepted yet (${said.join('; ')})` };
   const urls = distinctSeats(nodes).length;
@@ -32119,17 +32140,18 @@ async function federationSettlementsOf({ roundId, nodes, fetcher = fetch, needed
   const byFed = new Map();
   for (const v of voices) for (const f of v.federations) {
     if (!byFed.has(f.federation)) byFed.set(f.federation, new Map());
-    const g = byFed.get(f.federation); if (!g.has(f.key)) g.set(f.key, []); g.get(f.key).push({ ...f, from: v.from });
+    const g = byFed.get(f.federation); if (!g.has(f.key)) g.set(f.key, []); g.get(f.key).push({ ...f, from: v.from, proven: provenVoices.has(v) });
   }
   const pays = (f) => !!payee && f.moved.payouts.some((p) => isQualifierTo(p, payee));
+  const weigh = seatWeigher(seats, keys);   // kanban #4542
   const federations = [], pending = [];
   for (const [fid, groups] of byFed) {
     const ranked = [...groups.values()].sort((x, y) => y.length - x.length);
-    const agreed = ranked.find((g) => g.length >= need);
+    const agreed = ranked.find((g) => weigh(g, (x) => x.proven) >= need);   // kanban #4542
     const paying = agreed ? null : ranked.find((g) => g.some(pays));
     const g = agreed || paying;
     if (!g) { pending.push({ federation: fid, why: `only ${ranked[0].length} of the ${need} seats needed agree on this federation's settlement yet` }); continue; }
-    const { key, ...f } = g[0];
+    const { key, proven, ...f } = g[0];
     federations.push({ ...f, agreeing: g.length, needed: need, ...(agreed ? {} : { short: true }) });
   }
   return { ok: true, federations, pending, needed: need, from: voices[0].from };
