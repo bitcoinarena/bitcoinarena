@@ -948,7 +948,7 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
    * census seats and voided by any later session this seat knows of (`laterSessionOf(fid)`), the accused named ABANDONED by it, and the accused's template-3 output
    * left from before the halt height on this seat's chain. Undefined where this seat cannot say yet. Answers { verdict, why }.
    */
-  async function haltAbandonedVerdict(bytes, inviteFederationId, beforeHeight = null, laterSessionOf = () => null) {
+  async function haltAbandonedVerdict(bytes, inviteFederationId, beforeHeight = null, laterSessionOf = () => null, guardianObservationsOf = null) {
     let p; try { p = decodeHaltAbandonedProof(bytes); } catch (e) { return { verdict: false, why: `that is no proof of a guardian a halt left abandoned: ${e.message}` }; }
     const st = await recordStands(p.record, inviteFederationId);
     if (!st.ok) return { verdict: st.wait ? undefined : false, why: st.why };
@@ -959,8 +959,15 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     const seats = (() => { const b = basis(); return b.ok ? (b.census.entries || []).map((e) => e.pubkey).filter(Boolean) : []; })();
     if (!seats.length) return { verdict: undefined, why: 'this seat holds no census to weigh the halt observations on' };
     let later = null; try { later = laterSessionOf(toHex(p.federationId)); } catch { later = null; }
+    // THIS SEAT'S OWN GUARDIAN OBSERVATIONS COUNT, AND ONLY ONCE THE GUARDIANS HAD THEIR TIME (kanban #4605): the filer picked which guardians' signatures
+    // went in, and only the filer held itself to haltSlashDue. A seat that keeps no guardian observations cannot say who answered: undefined, never true
+    if (typeof guardianObservationsOf !== 'function') return { verdict: undefined, why: 'this seat keeps no guardian halt observations to weigh the proof against' };
+    let mine; try { mine = guardianObservationsOf(toHex(p.federationId)); } catch { mine = null; }
+    if (!Array.isArray(mine)) return { verdict: undefined, why: 'this seat cannot read its guardian halt observations yet' };
     const got = haltAbandonedSlashStands({ record: st.record, proof: p, verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } }, censusSeats: seats, abandonBlocks,
-      laterSession: Number.isInteger(later) ? later : null, bonds, from: abandonedFrom });
+      laterSession: Number.isInteger(later) ? later : null, bonds, from: abandonedFrom, guardianObservations: mine });
+    if (got.verdict === true && !haltSlashDue({ tip: at, haltHeight: got.halt.haltHeight, abandonBlocks }))
+      return { verdict: undefined, why: `the guardians have until ${got.halt.haltHeight + 2 * abandonBlocks} to sign their halt observations (height ${at} here)` };
     return { verdict: got.verdict, why: got.why };
   }
   const proofListed = new Map();             // the output and the row -> the hash this seat lists it under

@@ -60,13 +60,18 @@ export const haltAbandonedProofId = (bytes) => taggedHash(TAG.slashProof, bytes)
  * MAY THIS OUTPUT BE SLASHED ON THIS HALT, on one checker's own reads. `record` the proof's record, decoded and already held to its threshold on the checker's
  * census; `proof` decoded; `censusSeats` the node keys of the checker's census's active seats; `abandonBlocks`; `laterSession` the highest session the checker
  * knows of from a verified record or a signed attestation (null: none) - one after S voids the halt; `bonds` the checker's census read; `from` the network's
- * ABANDONED_SLASH_HEIGHT. Answers { verdict, why, output?, halt? }.
+ * ABANDONED_SLASH_HEIGHT; `guardianObservations` the guardians' signed halt observations the CHECKER holds itself (halts.js guardianObservationsOf).
+ * Answers { verdict, why, output?, halt? }.
  */
-export function haltAbandonedSlashStands({ record, proof, verify, censusSeats, abandonBlocks, laterSession = null, bonds, from }) {
+export function haltAbandonedSlashStands({ record, proof, verify, censusSeats, abandonBlocks, laterSession = null, bonds, from, guardianObservations = [] }) {
   if (!same(record.federationId, proof.federationId)) return { verdict: false, why: 'that record is another federation\'s' };
   const seat = (record.guardians || []).find((g) => same(g.nodePubkey, proof.nodePubkey));
   if (!seat) return { verdict: false, why: 'that record does not seat that node as a guardian' };
-  const halt = haltProof(proof.observations, { record, censusSeats, abandonBlocks, verify, laterSession, guardianObservations: proof.guardianObservations });
+  // THE FILER DOES NOT CHOOSE WHOSE SIGNATURES COUNT (kanban #4605, audit wf20 d0-collusion-halt 1): who is slashed was read from the proof's guardian
+  // observations alone, so a filer that left the live guardians' out got the whole federation named ABANDONED. The checker's own verified ones count too:
+  // countedGuardianObservations verifies each and keeps the newest per guardian, so adding more can only spare a guardian that really signed.
+  const mine = Array.isArray(guardianObservations) ? guardianObservations : [];
+  const halt = haltProof(proof.observations, { record, censusSeats, abandonBlocks, verify, laterSession, guardianObservations: [...(proof.guardianObservations || []), ...mine] });
   if (!halt.ok) return { verdict: false, why: `no halt proven: ${halt.why}` };
   if (!halt.abandoned.some((k) => same(k, seat.peerKey))) return { verdict: false, why: 'the halt proof does not name that guardian ABANDONED: it answered through the halt, or departed before it', halt };
   if (!Number.isInteger(from) || halt.haltHeight < from) return { verdict: false, why: `a halt at ${halt.haltHeight} is below this network's abandoned-slash height ${from}`, halt };
