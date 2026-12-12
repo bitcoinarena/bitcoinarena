@@ -352,10 +352,30 @@ export function createEcashExchange({ db, portOf, maxMsat = 1_000_000n, perHourM
   }
 
   /** What this seat can exchange: the federations it holds notes in, and how much, msat (kanban #614). */
+  // A STRANGER'S GET /exchange IS ONE BALANCE RUN AT MOST (kanban #4607, audit 2.0 c0-outsider-custody-3): offer() ran the seat's tool
+  // `--mode balance` on the SHARED WRITE directory once per id asked, ids not de-duplicated, off every queue - 25 parallel asks naming
+  // the home federation 8 times were 200 runs, 25 at once, each holding the client database the seat's settles and sends wait on. Now the
+  // ids are de-duplicated (and at most 8), and each federation's balance is ONE run shared by every ask that comes while it runs, its
+  // answer kept `offerFreshMs`; asks in that time read the kept answer. Runs for different federations go one after the other.
+  const offerFreshMs = 5_000;
+  const offerKept = new Map();   // federation -> { at, msat } | { running: Promise }
+  let offerChain = Promise.resolve();
+  function offerBalance(f, p) {
+    const k = offerKept.get(f);
+    if (k && k.running) return k.running;
+    if (k && now() - k.at < offerFreshMs) return Promise.resolve(k.msat);
+    const running = offerChain.then(() => p.ecashBalance()).then(
+      (v) => { offerKept.set(f, { at: now(), msat: String(v) }); return String(v); },
+      (e) => { offerKept.delete(f); throw e; });
+    offerChain = running.catch(() => {});
+    offerKept.set(f, { running });
+    return running;
+  }
   async function offer(feds) {
     const out = {};
-    for (const f of feds) {
-      try { const p = await portOf(String(f).toLowerCase()); if (p && typeof p.ecashBalance === 'function') out[String(f).toLowerCase()] = String(await p.ecashBalance()); }
+    const ids = [...new Set((Array.isArray(feds) ? feds : []).map((f) => String(f).toLowerCase()).filter((f) => hex64.test(f)))].slice(0, 8);
+    for (const f of ids) {
+      try { const p = await portOf(f); if (p && typeof p.ecashBalance === 'function') out[f] = await offerBalance(f, p); }
       catch { /* not answered */ }
     }
     return { maxMsat: String(maxMsat), perHourMsat: String(perHourMsat), holds: out };
