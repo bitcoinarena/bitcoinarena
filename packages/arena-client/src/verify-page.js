@@ -1026,7 +1026,7 @@ function startLogin() {
       // A BUTTON ON EVERY ROW (the owner 2026-12-13): "Use this server", always shown at the right - the suggested row's filled; the row
       // itself stays tappable
       const use = el('button', { type: 'button', cls: 'use', text: 'Use this server', title: `Use ${hostName(n.endpoint)}` });
-      const li = el('li', { cls: 'node', 'data-node': n.node, role: 'button', tabindex: '0' }, sw, el('span', { cls: 'host', text: hostName(n.endpoint).split('.')[0] }), chip,
+      const li = el('li', { cls: 'node pickrow', 'data-node': n.node, role: 'button', tabindex: '0' }, sw, el('span', { cls: 'host', text: hostName(n.endpoint).split('.')[0] }), chip,
         el('span', { cls: 'ping', text: Number.isFinite(n.pingMs) ? `${n.pingMs} ms` : '' }), use, more);
       let busy = false;
       const choose = async () => {
