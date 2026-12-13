@@ -14,15 +14,18 @@ on:
         description: 'version without v, e.g. 0.1.0-rc.1 (a dry run: built and tested, no release)'
         required: true
 
+# kanban #4850 (prepub D-05): every job reads only; the one that drafts the release is granted write below
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false   # kanban #4850 (prepub D-05): no token left in .git/config for later steps
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0   # the release's runtime (build-release.sh NODE_VER; kanban #4847, prepub D-02)
       # the tracked node_modules links point at a developer's checkout: CI installs the two pinned dependencies instead
@@ -54,20 +57,27 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: version
         id: v
-        run: echo "version=${{ github.event.inputs.version || github.ref_name }}" | sed 's/=v/=/' >> "$GITHUB_OUTPUT"
+        env:   # kanban #4850 (prepub D-05): the input and the tag name reach the shell as data, never as script text
+          REQ_VERSION: ${{ github.event.inputs.version || github.ref_name }}
+        run: |
+          v=${REQ_VERSION#v}
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.-]+)?$ ]] || { echo "refused version '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: build
         env:
           GH_TOKEN: ${{ github.token }}   # the custody binaries come from this repo's release custody-76012ad9 (build-release.sh 3b)
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
           for t in "linux x64" "linux arm64" "darwin arm64" "darwin x64" "windows x64"; do
-            set -- $t; tools/release/build-release.sh "${{ steps.v.outputs.version }}" $1 $2 out
+            set -- $t; tools/release/build-release.sh "$VERSION" $1 $2 out
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
         with:
           name: assets
           path: |
@@ -90,16 +100,18 @@ jobs:
           - { os: windows-latest, asset: windows-x64 }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: assets
           path: out
       - name: fresh install (Linux, macOS)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          ASSET: ${{ matrix.asset }}
         run: |
           set -eu
-          mkdir run && tar -xzf out/arena-node-*-${{ matrix.asset }}.tar.gz -C run
+          mkdir run && tar -xzf out/arena-node-*-${ASSET}.tar.gz -C run
           R=$(echo "$PWD"/run/arena-node-*)
           # the asset carries no app, only their pins (kanban #575): fetched from GitHub and checked, as the installer and the seat's start do
           [ ! -e "$R/packages/nextblock" ] || { echo "the asset still carries packages/nextblock"; exit 1; }
@@ -117,7 +129,7 @@ jobs:
           "$R/runtime/cloudflared" --version
           # the custody gateway (slice 5), built on the test host for this system: it runs here (glibc, architecture, signing)
           if [ -e "$R/runtime/custody/gatewayd" ]; then "$R/runtime/custody/gatewayd" --version; else echo "no custody binaries in this asset"; fi
-          echo "fresh install of $(cat "$R/VERSION") ($(cat "$R/COMMIT")) on ${{ matrix.asset }}: seat and installer run"
+          echo "fresh install of $(cat "$R/VERSION") ($(cat "$R/COMMIT")) on ${ASSET}: seat and installer run"
       - name: fresh install (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -151,18 +163,27 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false   # kanban #4850 (prepub D-05): no token left in .git/config for later steps
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: assets
           path: out
       - name: version
         id: v
-        run: echo "version=${{ github.event.inputs.version || github.ref_name }}" | sed 's/=v/=/' >> "$GITHUB_OUTPUT"
+        env:   # kanban #4850 (prepub D-05): the input and the tag name reach the shell as data, never as script text
+          REQ_VERSION: ${{ github.event.inputs.version || github.ref_name }}
+        run: |
+          v=${REQ_VERSION#v}
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.-]+)?$ ]] || { echo "refused version '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: NSIS
         run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
       - name: setup .exe and .debs
-        run: tools/release/package.sh "${{ steps.v.outputs.version }}" out windows linux
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: tools/release/package.sh "$VERSION" out windows linux
       # the x64 .deb installed here and its setup started: it prints the installer's one-time link (no desktop: the terminal way)
       - name: the .deb installs and its setup starts
         run: |
@@ -170,7 +191,7 @@ jobs:
           (HOME=$PWD/debhome timeout 60 arena-node-setup --local --port 31938 --seat-port 31939 > setup.log 2>&1 || true)
           cat setup.log | head -20
           grep -qE 'http://127.0.0.1:31938/\?t=' setup.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
         with:
           name: packages-linux
           path: |
@@ -182,17 +203,26 @@ jobs:
     needs: build
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false   # kanban #4850 (prepub D-05): no token left in .git/config for later steps
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: assets
           path: out
       - name: version
         id: v
-        run: echo "version=${{ github.event.inputs.version || github.ref_name }}" | sed 's/=v/=/' >> "$GITHUB_OUTPUT"
-      - name: .dmg
+        env:   # kanban #4850 (prepub D-05): the input and the tag name reach the shell as data, never as script text
+          REQ_VERSION: ${{ github.event.inputs.version || github.ref_name }}
         run: |
-          tools/release/package-mac.sh "${{ steps.v.outputs.version }}" out
+          v=${REQ_VERSION#v}
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.-]+)?$ ]] || { echo "refused version '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: .dmg
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          tools/release/package-mac.sh "$VERSION" out
           mv out/SHA256SUMS.packages out/SHA256SUMS.packages-mac
       # the arm64 image mounts and holds the app with its release; the release's runtime runs from it
       - name: the .dmg mounts and its app holds the node
@@ -201,7 +231,7 @@ jobs:
           test -x "/tmp/arenadmg/Arena Node.app/Contents/MacOS/arena-node-app"
           "/tmp/arenadmg/Arena Node.app/Contents/Resources/release/"arena-node-*/runtime/node --version
           hdiutil detach /tmp/arenadmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
         with:
           name: packages-mac
           path: |
@@ -213,7 +243,7 @@ jobs:
     needs: packages
     runs-on: windows-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: packages-linux
           path: pk
@@ -233,24 +263,28 @@ jobs:
     needs: [smoke, packages, packages-mac, packages-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the draft release (kanban #4850: the only job that writes)
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: assets
           path: assets
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: packages-linux
           path: assets
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with:
           name: packages-mac
           path: assets
       - name: draft
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           cat assets/SHA256SUMS assets/SHA256SUMS.packages assets/SHA256SUMS.packages-mac | sort -k2 > SHA256SUMS
-          gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft --title "Arena node ${{ github.ref_name }}" \
+          gh release create "$TAG" --repo "$REPO" --draft --title "Arena node $TAG" \
             --notes "Testnet4 only. Windows: ArenaNodeSetup-*.exe. macOS: ArenaNode-*.dmg (drag Arena Node to Applications; the first time right-click > Open). Linux: arena-node_*.deb (then Arena Node in the menu, or arena-node-setup). Or download the asset for your machine, unpack it, run ./arena-install and open the link it prints (add --tunnel on a remote machine). SHA256SUMS is signed by 2 of the 3 Arena release keys (SHA256SUMS.sigs; key 1 also in SHA256SUMS.sig, published at https://testnet.bitcoinarena.io/release-key.txt)." \
             assets/*.tar.gz assets/*.zip assets/*.exe assets/*.deb assets/*.dmg SHA256SUMS

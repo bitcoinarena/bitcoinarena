@@ -17,6 +17,10 @@ on:
     paths: ['packages/core/**', 'test-vectors/**']
   workflow_dispatch:
 
+# kanban #4850 (prepub D-05): the token only reads
+permissions:
+  contents: read
+
 jobs:
   acceptance:
     name: ${{ matrix.arch }} (${{ matrix.os }})
@@ -34,9 +38,11 @@ jobs:
         working-directory: packages/core
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262   # v4.4.0
+        with:
+          persist-credentials: false   # kanban #4850 (prepub D-05): no token left in .git/config for later steps
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24
 
@@ -70,9 +76,11 @@ jobs:
       # caught Math.pow moving.
       - name: fetch older Node releases
         shell: bash
+        env:
+          RUNNER: ${{ runner.os }}-${{ runner.arch }}
         run: |
           mkdir -p /tmp/nodevers
-          case "${{ runner.os }}-${{ runner.arch }}" in
+          case "$RUNNER" in
             Linux-X64)  plat=linux-x64 ;;
             macOS-ARM64) plat=darwin-arm64 ;;
             macOS-X64)  plat=darwin-x64 ;;
@@ -109,11 +117,13 @@ jobs:
           node test/engine-check.js
 
       - name: publish this architecture's corpus hash
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           node test/harness.js | tail -1 | awk '{print $2}' > /tmp/corpus.txt
-          echo "${{ matrix.arch }} $(cat /tmp/corpus.txt)"
+          echo "$ARCH $(cat /tmp/corpus.txt)"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02   # v4.6.2
         with:
           name: corpus-${{ matrix.arch }}
           path: /tmp/corpus.txt
@@ -123,7 +133,7 @@ jobs:
     needs: acceptance
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093   # v4.3.0
         with: { path: hashes }
 
       # Each architecture being self-consistent is not the claim. The claim is
