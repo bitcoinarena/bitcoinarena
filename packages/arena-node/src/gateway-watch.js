@@ -238,7 +238,12 @@ export function createGatewayWatch({ federationId, seated, entries, tip, beaconA
       // no proof counts 0, and a lock two claims name counts for neither
       let heldSet = null; if (aged) { try { heldSet = await heldSetFor(fid, e); } catch { heldSet = null; } }
       const lockNamed = new Map();
-      for (const [, r] of rows) { const o = r.claim.heldLock && String(r.claim.heldLock.outpoint || '').toLowerCase(); if (o) lockNamed.set(o, (lockNamed.get(o) || 0) + 1); }
+      // A NAMING IS A LOCK THAT STANDS FOR ITS OWN CLAIM (kanban #4754, attack audit wf20-c1-pat-custody-1): the heldLock sits beside the
+      // claim, outside its signature, and the honest one is public at its node's GET /gateway-claim - a seated guardian served a copy of it
+      // beside its own claim and the honest lock was "named twice", so the honest gateway's proved peg-in fell to 0. The reads name the
+      // gateway they were read for (heldReadHash covers it), so a lock counts as named only where its reads stand for that row's node; a
+      // lock genuinely read for two gateways still counts for neither
+      for (const [node, r] of rows) { const h = r.claim.heldLock, o = h && String(h.outpoint || '').toLowerCase(); if (o && heldSatsOf(fid, e, node, h, heldSet) > 0n) lockNamed.set(o, (lockNamed.get(o) || 0) + 1); }
       const heldOf = (node, r) => { const h = r.claim.heldLock; return h && lockNamed.get(String(h.outpoint || '').toLowerCase()) === 1 ? heldSatsOf(fid, e, node, h, heldSet) : 0n; };
       const proved = new Map(), pastCap = new Map();
       for (const [node, r] of rows) {
