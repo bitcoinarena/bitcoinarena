@@ -7,8 +7,8 @@
 // outpoint beside what it computed. This turns that answer into the two things
 // the round needs: the entry's stake_lock_outpoint (§7), and the contract a
 // signer node is handed at POST /lock (§23.1 step 5). An answer whose stored contract
-// is not the one computed, or whose stored expiry is not the computed one, is
-// refused here - the player would otherwise commit to a lock that is not theirs.
+// is not the one computed is refused here (its expiry is the one that id commits
+// to - kanban #4873) - the player would otherwise commit to a lock that is not theirs.
 // Not in the bundle yet: the page drives it in W1b.
 import { fromHex } from '../../arena-protocol/src/hash.js';
 
@@ -20,8 +20,10 @@ export function lockFromClient(answer, { point, hash, claimPk, refundPk }) {
   if (!Number.isInteger(j.out_idx) || j.out_idx < 0) throw new Error('the lock client named no output');
   if (j.ids_match !== true || j.stored_contract_id !== j.computed_contract_id)
     throw new Error('the guardians hold another contract at that outpoint than the one the lock client built');
-  if (j.stored_expiration !== j.computed_expiration)
-    throw new Error(`the guardians hold expiration ${j.stored_expiration}, and the lock client built ${j.computed_expiration}`);
+  // kanban #4873 (prepub K-17): the expiration is the one the held contract id commits to (the id is the hash of the contract
+  // built with computed_expiration), not stored_expiration - the block count plus a blocks-left count the lock client took from
+  // the guardians, which one byzantine guardian could set low and so make every funded lock refused here.
+  if (!Number.isSafeInteger(j.computed_expiration) || j.computed_expiration < 1) throw new Error('the lock client built no expiration');
   return {
     outpoint: { txid: fromHex(j.txid), outIdx: BigInt(j.out_idx) },
     fields: {

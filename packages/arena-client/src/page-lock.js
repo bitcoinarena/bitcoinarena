@@ -2145,7 +2145,9 @@ export async function lockArenaStake({ round, roundId, invite, seed, stake, play
   const held = (said, made, what) => {
     if (!said || said.ids_match !== true || String(said.stored_contract_id).toLowerCase() !== made.contractId || BigInt(said.out_idx) !== made.outpoint.outIdx)
       throw new Error(`the guardians hold the ${what} lock at another output than the entry names`);
-    if (Number(said.stored_expiration) !== made.fields.expiration) throw new Error(`the guardians hold the ${what} lock to another expiration than built`);
+    // kanban #4873 (prepub K-17): no check of said.stored_expiration - the held id is the hash of the lock built with
+    // made.fields.expiration, so it commits to that expiration; the blocks-left count behind stored_expiration is one any
+    // byzantine guardian could set low, which made every funded lock refused.
   };
   const accepted = (async () => {
     const all = JSON.parse(await client.arenaLockAccepted(JSON.stringify(submitted)));

@@ -213,7 +213,9 @@ function lockClient({ idsMatch = true, lockedMsat, lockFee = 2528n, feeRule = nu
       const s = JSON.parse(sub);
       log.push({ arenaLockAccepted: s.operation });
       const one = (o) => ({ txid: s.txid, out_idx: arena === 'moved' && o.role === 'stake' ? 7 : o.out_idx, computed_contract_id: o.computed_contract_id,
-        stored_contract_id: o.computed_contract_id, ids_match: true, computed_expiration: o.computed_expiration, stored_expiration: o.computed_expiration,
+        stored_contract_id: o.computed_contract_id, ids_match: true, computed_expiration: o.computed_expiration,
+        // kanban #4873 (prepub K-17): 'lowcount' - one byzantine guardian's blocks-left count, kept by the lock client, reads 3 blocks early
+        stored_expiration: arena === 'lowcount' ? o.computed_expiration - 3 : o.computed_expiration,
         amount_msat: o.amount_msat, recipient_pk: o.recipient_pk });
       return JSON.stringify({ stake: one(s.outputs[0]), fee: s.with_fee ? one(s.outputs[1]) : null, donations: s.outputs.filter((o) => o.role === 'donation').map(one) });
     };
@@ -2475,6 +2477,8 @@ test('a protocol-27 round: one arenaLockSubmit with stake, fee and donations, no
   assert.equal((await got.accepted).ok, true);
   // the guardians hold the stake elsewhere: acceptance rejects
   await assert.rejects((await (await go('moved')).got).accepted, /another output than the entry names/);
+  // kanban #4873 (prepub K-17): a blocks-left count lower than the expiration the held id commits to is not a refused lock
+  assert.equal((await (await (await go('lowcount')).got).accepted).ok, true);
   // a lock client that answers another id than the fields make: refused before the entry names it
   await assert.rejects((await go('lie')).got, /another Arena lock than the one this page computes/);
   // the seating the page verified: the same keys in any order pass, other keys refuse

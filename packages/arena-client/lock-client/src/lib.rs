@@ -198,9 +198,12 @@ async fn block_count(api: &DynModuleApi) -> anyhow::Result<u64> {
 /// (contract id, blocks left), and each guardian counts blocks left from its own consensus block count - measured on the
 /// 7-guardian regtest federation, those differ for up to ~1 s around a block-count change, and a threshold of IDENTICAL
 /// answers (request_current_consensus) waits that out. The contract id is what the lock is; so this asks for a threshold
-/// agreeing on the id (the same security: no fewer guardians than the federation's threshold), and keeps the smallest
-/// blocks left among them (the earliest expiry any of them sees). None once every guardian answered without such a
-/// threshold - not yet held - or on an error.
+/// agreeing on the id (the same security: no fewer guardians than the federation's threshold). kanban #4873 (prepub K-17):
+/// the blocks left kept is no longer the smallest among them - one byzantine guardian answering the right id with 0 blocks left
+/// made every funded lock read as expiring now, and the page refused it - but the (f+1)-th smallest (`trimmed_blocks_left`),
+/// which lies between two honest guardians' answers whatever f of them say. The expiration itself is the one the contract id
+/// commits to (the page checks the id, not this count). None once every guardian answered without such a threshold - not
+/// yet held - or on an error.
 struct StoredIdThreshold {
     seen: std::collections::BTreeMap<fedimint_core::PeerId, Option<(ContractId, u64)>>,
     threshold: usize,
@@ -214,10 +217,22 @@ impl fedimint_api_client::query::QueryStrategy<Option<(ContractId, u64)>, Option
         if let Some((id, _)) = response {
             let agreeing: Vec<u64> = self.seen.values().filter_map(|v| v.filter(|(i, _)| *i == id).map(|(_, left)| left)).collect();
             if agreeing.len() >= self.threshold {
-                return QueryStep::Success(Some((id, agreeing.into_iter().min().unwrap_or(0))));
+                return QueryStep::Success(Some((id, trimmed_blocks_left(agreeing, self.total.saturating_sub(self.threshold)))));
             }
         }
         if self.seen.len() >= self.total { QueryStep::Success(None) } else { QueryStep::Continue }
+    }
+}
+
+/// kanban #4873 (prepub K-17): the blocks left a threshold of guardians agreeing on a contract id stand for - with at most
+/// `faulty` of them byzantine (n - threshold), the (faulty+1)-th smallest answer: at least faulty+1 answers are at or below
+/// it and, as a threshold holds at least 2*faulty+1, at least faulty+1 at or above it, so an honest guardian's count bounds
+/// it on each side. Never the minimum, which any one guardian sets. 0 for no answers.
+fn trimmed_blocks_left(mut agreeing: Vec<u64>, faulty: usize) -> u64 {
+    agreeing.sort_unstable();
+    match agreeing.len() {
+        0 => 0,
+        n => agreeing[faulty.min(n - 1)],
     }
 }
 
@@ -1115,7 +1130,7 @@ impl LockClient {
                 "block_count_at_lock": count, "expiry_delta": expiry_delta,
                 "computed_contract_id": c.contract_id().0.to_string(), "computed_expiration": c.expiration,
                 "stored_contract_id": stored_id.0.to_string(), "stored_blocks_left": left,
-                "block_count_at_read": at_read, "stored_expiration": at_read + left,
+                "block_count_at_read": at_read, "stored_expiration": at_read.saturating_add(left),
                 "ids_match": stored_id == c.contract_id(), "amount_msat": c.amount.msats,
             }))
         };
@@ -1234,7 +1249,7 @@ impl LockClient {
                 "block_count_at_lock": count, "expiry_delta": expiry_delta,
                 "computed_contract_id": c.contract_id().0.to_string(), "computed_expiration": c.expiration,
                 "stored_contract_id": stored_id.0.to_string(), "stored_blocks_left": left,
-                "block_count_at_read": at_read, "stored_expiration": at_read + left,
+                "block_count_at_read": at_read, "stored_expiration": at_read.saturating_add(left),
                 "ids_match": stored_id == c.contract_id(), "amount_msat": c.amount.msats,
             }))
         };
@@ -1608,7 +1623,7 @@ impl LockClient {
                 "txid": txid.to_string(), "out_idx": out_idx, "block_count_at_lock": count, "expiry_delta": expiry_delta,
                 "computed_contract_id": computed, "computed_expiration": o.get("computed_expiration").cloned().unwrap_or_default(),
                 "stored_contract_id": stored_id.0.to_string(), "stored_blocks_left": left, "block_count_at_read": at_read,
-                "stored_expiration": at_read + left, "ids_match": ids_match, "amount_msat": o.get("amount_msat").cloned().unwrap_or_default(),
+                "stored_expiration": at_read.saturating_add(left), "ids_match": ids_match, "amount_msat": o.get("amount_msat").cloned().unwrap_or_default(),
                 "recipient_pk": o.get("recipient_pk").cloned().unwrap_or_default(),
             });
             match o.get("role").and_then(|v| v.as_str()) {
@@ -1698,7 +1713,7 @@ impl LockClient {
                     "block_count_at_lock": count, "expiry_delta": expiry_delta,
                     "computed_contract_id": contract_id.0.to_string(), "computed_expiration": contract.expiration,
                     "stored_contract_id": stored_id.0.to_string(), "stored_blocks_left": blocks_left,
-                    "block_count_at_read": at_read, "stored_expiration": at_read + blocks_left,
+                    "block_count_at_read": at_read, "stored_expiration": at_read.saturating_add(blocks_left),
                     "ids_match": stored_id == contract_id, "amount_msat": contract.amount.msats,
                 })
                 .to_string());

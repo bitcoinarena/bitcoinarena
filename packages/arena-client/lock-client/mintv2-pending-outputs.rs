@@ -1,6 +1,7 @@
 
 // BLWP (spec 23A.5 "Notes still in issuance at the halt", RULED 2026-10-14): every output the consensus issued to
-// this wallet's seed - the recovery items of ONE answering guardian, scanned as `recover` scans them - that is neither held as a
+// this wallet's seed - the recovery items f+1 guardians answer alike (kanban #4873, prepub K-17: once ONE answering guardian's, which
+// could leave out an output or add an Input that hides one), scanned as `recover` scans them - that is neither held as a
 // note nor spent, each with its consensus-encoded issuance request: the secret of a pending-output claim. Appended to
 // fedimint-mintv2-client/src/lib.rs by blwp-lock-client's build-wasm.sh; the fork's CLI `mintv2 pending-outputs` is the same scan.
 impl MintClientModule {
@@ -10,16 +11,35 @@ impl MintClientModule {
         let api = self.client_ctx.module_api();
         // IN PAGES (kanban #910): the whole list in one answer is refused, "Response is too big", on federations A and B
         const PAGE: u64 = 5000;
+        // kanban #4873 (prepub K-17): a page counts once f+1 guardians answer it byte for byte alike - at least one of them
+        // honest - never on one guardian's word. Asked one after another, stopping at f+1 alike; a page no f+1 agree on (a
+        // guardian behind at the list's end, or a byzantine one with too few honest answering) is an error, retried by the page.
+        let peers: Vec<_> = self.client_ctx.global_api().all_peers().iter().copied().collect();
+        let alike_needed = {
+            use fedimint_core::NumPeersExt as _;
+            let n = self.client_ctx.global_api().all_peers().to_num_peers();
+            n.total().saturating_sub(n.threshold()).saturating_add(1)
+        };
         let mut items = Vec::new();
         loop {
             let (start, mut page, mut said) = (items.len() as u64, None, Vec::new());
-            for peer in self.client_ctx.global_api().all_peers().iter().copied() {
-                match api.fetch_recovery_slice(peer, Duration::from_secs(20), start, start + PAGE).await {
-                    Ok(v) => { page = Some(v); break; }
+            // each different answer (its consensus bytes), the answer and how many guardians gave it
+            let mut answers: Vec<(Vec<u8>, Vec<RecoveryItem>, usize)> = Vec::new();
+            for peer in peers.iter().copied() {
+                match api.fetch_recovery_slice(peer, Duration::from_secs(20), start, start.saturating_add(PAGE)).await {
+                    Ok(v) => {
+                        let bytes = v.consensus_encode_to_vec();
+                        let at = match answers.iter().position(|(b, _, _)| *b == bytes) {
+                            Some(i) => { answers[i].2 += 1; i }
+                            None => { answers.push((bytes, v, 1)); answers.len() - 1 }
+                        };
+                        if answers[at].2 >= alike_needed { page = Some(answers.swap_remove(at).1); break; }
+                    }
                     Err(e) => said.push(format!("{peer}: {e}")),
                 }
             }
-            let page = page.ok_or_else(|| anyhow!("no guardian served its recovery items: {}", said.join("; ")))?;
+            let page = page.ok_or_else(|| anyhow!("no {alike_needed} guardians served the same recovery items from {start} ({} different answers{}{})",
+                answers.len(), if said.is_empty() { "" } else { "; " }, said.join("; ")))?;
             let last = (page.len() as u64) < PAGE;
             items.extend(page);
             if last { break; }

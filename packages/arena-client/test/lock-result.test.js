@@ -26,7 +26,9 @@ test('an answer whose stored contract is the one built gives the entry its outpo
 
 test('an answer whose guardians hold another contract, or another expiry, or that names no outpoint, is refused', () => {
   assert.throws(() => lockFromClient(answer({ ids_match: false, stored_contract_id: 'ee'.repeat(32) }), KEYS), /another contract at that outpoint/);
-  assert.throws(() => lockFromClient(answer({ stored_expiration: 455 }), KEYS), /hold expiration 455, and the lock client built 456/);
+  // kanban #4873 (prepub K-17): the expiry is the one the held contract id commits to, not the blocks-left count (see prepub-K-17.test.js)
+  assert.equal(lockFromClient(answer({ stored_expiration: 455 }), KEYS).fields.expiration, 456);
+  assert.throws(() => lockFromClient(answer({ computed_expiration: 'x' }), KEYS), /built no expiration/);
   assert.throws(() => lockFromClient(answer({ txid: 'nope' }), KEYS), /named no transaction/);
   assert.throws(() => lockFromClient(answer({ out_idx: -1 }), KEYS), /named no output/);
 });
