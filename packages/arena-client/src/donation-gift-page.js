@@ -45,9 +45,15 @@ export async function giftDonation({ game = null, player = null, recipients, net
   // THE SAME GIFT PAID BEFORE AND ITS RECORD NOT KEPT (kanban #2274): this donor's next press of the same gift (target and amount) hands that
   // record again and pays nothing; any other gift is paid as before. Kept under arena.gift.<donor16>.<to>.<sat> from the payment's answer on.
   const to = player ? 'player:' + toHex(player) : game ? 'app:' + game.gameName : 'network';
-  const keptKey = `${PAID_GIFT_PREFIX}${toHex(donor.pubkey).slice(0, 16)}.${to}.${amt.sat}`;
+  // ONE GAME'S DEVELOPER, ONE KEY (kanban #4790, as #4234 for item purchases): a gift in an app was kept under the game's NAME only, so a
+  // same-name game another developer signed left its paid gift under the genuine game's key - the next gift of that amount in the genuine
+  // game resumed the hostile record and paid nothing. A gift to a game is now kept under app:<dev16>.<gameName>.
+  const dev = !player && game ? toHex(game.gameDevPubkey) : null;
+  const keptKey = `${PAID_GIFT_PREFIX}${toHex(donor.pubkey).slice(0, 16)}.${dev ? `app:${dev.slice(0, 16)}.${game.gameName}` : to}.${amt.sat}`;
   // kanban #3117: also a paid gift kept beside the key (paidRecordPutIf), when another tab's payment held it
-  const found = paidRecordFind(storage, keptKey);
+  // kanban #4790: a gift written before under app:<gameName> is still resumed - only when it names this same developer
+  const legacy = dev ? paidRecordFind(storage, `${PAID_GIFT_PREFIX}${toHex(donor.pubkey).slice(0, 16)}.${to}.${amt.sat}`) : null;
+  const found = paidRecordFind(storage, keptKey) || (legacy && legacy.rec && legacy.rec.gameDevPubkey === dev ? legacy : null);
   const kept = found && found.rec;
   if (kept && kept.submitted) return finishGift({ rec: kept, keptKey: found.key, storage, wallet, federationId, walletOf, wallets, donor, seats, fetch, again: true });
   if (kept) {   // written ahead, the page gone before the federation answered
