@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0 -->
 <!-- Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE. -->
-<!-- THE VERIFY PAGE (kanban #3930: #3998 (A) the checker, #3999 (B) the login page; spec §24C.3-§24C.6). One self-contained file: it loads
+<!-- THE VERIFY PAGE ((A) the checker, (B) the login page; spec §24C.3-§24C.6). One self-contained file: it loads
      no file from anywhere - its code (packages/arena-client/src/verify-page.js, bundled by packages/arena-client/tools/bundle-verify.js into
      the one script below) and its style are inline, held to the bundle's strict policy by hash (tools/release/page-bundle.mjs puts that
      policy first in <head>). WRITTEN BY bundle-verify.js from packages/arena-client/src/verify-page.html: edit those, never this file.
@@ -128,7 +128,7 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
 #words-ask label{display:flex;gap:10px;align-items:center}
 #words-ask label span{min-width:70px}
 @media (max-width:480px){main{padding:12px}.card{padding:14px}}
-/* kanban #4531 (the owner 2026-12-13 on his phone: "Viel kompakter - bis zum Login nicht scrollen, NWC sichtbar"): one slim node line, the
+/* compact on a phone (no scrolling up to the sign-in, wallet connect visible): one slim node line, the
    header and the breadcrumb in one row, slim create button, compact inputs, Nostr Wallet Connect right under Sign in; one row per node */
 .bar{flex-wrap:nowrap;align-items:center;padding:6px 12px;gap:6px;overflow:hidden;white-space:nowrap}
 .bar>span{border:0;background:none;padding:0}
@@ -176,7 +176,7 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
 .foot{font-size:11px;text-align:center;margin:12px 0 20px;word-break:break-word}.foot a{color:var(--mute)}
 #trust-step a{color:var(--accent)}
 #trust-explain{padding:2px 4px;margin:4px 0 14px}#trust-explain a{color:var(--accent);font-weight:600}#trust-explain .how-rows li{font-size:13.5px}
-/* kanban #4531 (the owner on an iPhone: no info sign could be tapped - they were hover titles): every info sign is a button that opens a small
+/* on an iPhone no hover title can be tapped: every info sign is a button that opens a small
    text on tap (and with the keyboard), closed by a tap elsewhere or Escape; its hit area is 44 px */
 button.info{position:relative;background:none;border:0;padding:0 2px;margin:0;color:var(--accent);font:inherit;font-weight:600;line-height:1;cursor:pointer;min-width:0}
 button.info::before{content:"";position:absolute;inset:-14px -12px}
