@@ -26,3 +26,13 @@ test("dealSigHex: this seat's own deal is signed once, not on every ask", () => 
   const a = Dkg.prototype.dealSigHex.call({ round }, epoch, me);
   for (let i = 0; i < 5; i++) assert.equal(Dkg.prototype.dealSigHex.call({ round }, epoch, me), a, 'signed again');
 });
+
+test('a season read signs each round account once, also past the shared memo (signMemo with its own cap)', async () => {
+  const { signMemo } = await import('../src/sign-memo.js');
+  const sk = new Uint8Array(32).fill(6);
+  const season = signMemo(65536);
+  const ds = Array.from({ length: 6000 }, (_, i) => { const d = new Uint8Array(32); new DataView(d.buffer).setUint32(0, i); return d; });
+  const first = ds.map((d) => Buffer.from(season(d, sk)).toString('hex'));
+  const again = ds.map((d) => Buffer.from(season(d, sk)).toString('hex'));
+  assert.deepEqual(again, first, 'a round account was signed again');
+});

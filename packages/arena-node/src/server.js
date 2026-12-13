@@ -405,7 +405,8 @@ import { lockSetEntryCheck } from './lock-set-entry-check.js';
 import { refundKeyOf, lockFieldsToJson, lockMatchesEntry } from '../../arena-protocol/src/stake-lock.js';
 import { encodeClaimKeyAttestation, claimKeyAttestationId, decodeClaimKeyAttestation, claimKeyIsAttested } from '../../arena-protocol/src/claim-key.js';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
-import { signOnce } from './sign-memo.js';
+import { signOnce, signMemo } from './sign-memo.js';
+import { LiveMemo } from './live-memo.js';
 import { createDonationBallots } from './donation-ballots.js';
 import { createContributionBook, contributionLagOf } from './contribution-book.js';
 import { FEE_SIGNAL_CHAIN_HEIGHT, encodeFeeSignal, feeSignalMessage } from '../../arena-protocol/src/fee-signal-chain.js';
@@ -1561,7 +1562,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // every 60 s before it can change (kanban #576). A round this node signed into (SUBMITTING) keeps the backoff: its ask
   // looks in the federation whether the settlement went in.
   const attestedTurnAt = new Map();   // round hex -> the height its turn can come
-  const handOnDeadline = new Map();   // round hex -> its market deadline (ms) or null (kanban #2423)
+  // round hex -> its market deadline (ms) or null (kanban #2423); kept while the round is open in the sweep (kanban #4890: a FIFO cap of 8,192
+  // under ~10,000+ open rounds read and decoded every round's contract again every 5 s)
+  const handOnDeadline = new LiveMemo();
   const settleAttestedSoon = () => {
     if (attestedSweep || !settlements) return;
     let sweeping = false;
@@ -1575,17 +1578,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       const ids = round.db.prepare(`SELECT DISTINCT round_id FROM outcome_attestations UNION SELECT DISTINCT round_id FROM game_outcomes WHERE outcome <> ${GAME_MARKET_REFUND}`)
         .all().map((r) => new Uint8Array(r.round_id));
       const open = ids.map((rid) => ({ rid, k: toHex(rid) })).filter(({ k }) => !attestedDone.has(k));
-      attestedWait.keep(new Set(open.map(({ k }) => k)));
+      const openKeys = new Set(open.map(({ k }) => k));
+      attestedWait.keep(openKeys);
+      handOnDeadline.keep(openKeys);   // kanban #4890
       let anyWaiting = false, tipNow = NaN;
       try { tipNow = typeof chainTip === 'function' ? Number(await chainTip()) : NaN; } catch { tipNow = NaN; }
       for (const { rid, k } of open) {
         // THE HAND-ON DUTY SURVIVES A RESTART (kanban #2423): while a market is inside the grace past its deadline, each attestation it took
         // in time is handed on again to the peers that do not hold it yet (handOutcomeOn: once done, it posts nothing more)
-        let D = handOnDeadline.get(k);
-        if (D === undefined) {
-          try { const c = decodeRoundContract(new Uint8Array(round.get(rid).contract)), p = attestedOf(c), d = p ? marketDeadlineOf(p.manifest, c) : null; D = d === null ? null : Number(d); } catch { D = null; }
-          handOnDeadline.set(k, D); if (handOnDeadline.size > 8192) handOnDeadline.delete(handOnDeadline.keys().next().value);
-        }
+        const D = handOnDeadline.of(k, () => {
+          try { const c = decodeRoundContract(new Uint8Array(round.get(rid).contract)), p = attestedOf(c), d = p ? marketDeadlineOf(p.manifest, c) : null; return d === null ? null : Number(d); } catch { return null; }
+        });
         if (D !== null && Number(round.now()) < D + ATTEST_HANDON_GRACE_MS)
           for (const r of (round.outcomeAttestations ? round.outcomeAttestations(rid) : []).filter((x) => Number(x.received_ms) < D))
             handOutcomeOn(rid, new Uint8Array(r.bytes), D + ATTEST_HANDON_GRACE_MS, { fresh: false }).catch(() => null);
@@ -2718,7 +2721,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // A SIGNED ACCOUNT'S SEATS (kanban #1153): the round's settlement draw as THIS seat computes it from the contract, its own census and
   // the beacon (Roster.committeeFor, a contract it does not hold drawn as posted), and the signatures it takes - the seats' threshold.
   // A draw the chain view is still being read for is pending, not refused.
-  const signSeason = (digest) => schnorr.sign(digest, round.identity.secret);
+  // kanban #4890: every season re-read (each query every 5 min, every seat asks every other) signed every round's account again - 15.6 % of
+  // seat 2's allocations (heap sampling 2026-12-13) and its sign + verify; an account's digest is signed once (its own memo, room for a season)
+  const seasonSign = signMemo(65536);
+  const signSeason = (digest) => seasonSign(digest, round.identity.secret);
   const seasonSeatsOf = (ridHex, contract) => {
     // A ROUND THAT MAY COUNT AT ALL (ruling #1218, kanban #1242): a held series' derived slot, paid (its series publication is checked below its
     // beacon by committeeFor's chain check), with the standard 7/7 committees
