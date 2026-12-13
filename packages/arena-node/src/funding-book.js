@@ -607,12 +607,18 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
     const last = end - 1;
     let held = db.prepare('SELECT height, hash FROM fee_chain_blocks WHERE proposal = ? ORDER BY height').all(pid);
     // a held block whose hash moved is read again, and every one above it
-    for (const b of held) { const h = await chainHash(b.height); if (h && b.hash && h !== b.hash) { db.prepare('DELETE FROM fee_chain_blocks WHERE proposal = ? AND height >= ?').run(pid, b.height); break; } }
+    // and a row held with no hash (written before kanban #4636) is read again, with every one above it: no reorg check can test it
+    for (const b of held) { const h = await chainHash(b.height); if (!b.hash || (h && h !== b.hash)) { db.prepare('DELETE FROM fee_chain_blocks WHERE proposal = ? AND height >= ?').run(pid, b.height); break; } }
     held = db.prepare('SELECT height FROM fee_chain_blocks WHERE proposal = ? ORDER BY height').all(pid);
     let next = held.length ? held[held.length - 1].height + 1 : o.publishedHeight;
     for (let n = 0; next <= Math.min(last, height) && n < maxBlocksPerPass; next++, n++) {
       const hash = await chainHash(next);
-      let items; try { items = await voteChain.feeItemsAt(next, hash || undefined); } catch { break; }
+      // NO FEE BLOCK IS HELD WITHOUT ITS HASH (kanban #4636, as the vote path #1750): a hash that did not answer (above the tip, or an
+      // RPC error - main.js blockHashAt reads both as null) is read on the next pass, never stored as a row no reorg check can test
+      if (!hash) break;
+      let items; try { items = await voteChain.feeItemsAt(next, hash); } catch { break; }
+      // and a block that moved while it was read is not held: the next pass reads it again (kanban #4636)
+      if ((await chainHash(next)) !== hash) break;
       const mine = (items || []).filter((x) => toHex(x.payload).slice(8, 24) === pid.slice(0, 16)).map((x) => ({ kind: x.kind, payload: toHex(x.payload), txid: String(x.txid) }));
       db.prepare('INSERT OR REPLACE INTO fee_chain_blocks (proposal, height, hash, items) VALUES (?, ?, ?, ?)').run(pid, next, hash, JSON.stringify(mine));
     }
