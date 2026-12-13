@@ -220,8 +220,9 @@ export function paidRecordSeats(recSeats, seats) {
 
 export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federationId, player, seats, fetch, verify, nowMs = () => Date.now(), devsPct = null, reserveNeeded = 5, storage = null, bondedKeys = null, walletOf = null, wallets = null, drawnOf = null, curve = null, payAgain = false }) {
   const no = (step, why) => ({ ok: false, step, why });
+  // kanban #4811: the item is looked up only after a kept paid purchase - one paid under a version that no longer sells it is still finished
+  if (!manifest || manifest.gameDevPubkey == null) return no('item', `"${manifest && manifest.gameName}" sells no item "${itemId}"`);
   const item = itemOf(manifest, itemId);
-  if (!item) return no('item', `"${manifest && manifest.gameName}" sells no item "${itemId}"`);
   const terms = itemTermsOf(manifest);
   // THIS ITEM PAID BEFORE AND ITS RECORD NOT KEPT (kanban #2274): the kept purchase goes on - acceptance, record, seats - and nothing is paid again
   // ONE GAME'S DEVELOPER, ONE KEY (kanban #4234, audit #4138 q92-game-client-1): the key named the game and item by name only, so a same-name
@@ -249,6 +250,7 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
     if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('item')} (started ${new Date(Number(kept.boughtAtMs)).toISOString()}; ${look.why})`), unsure: true };
     paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
   }
+  if (!item) return no('item', `"${manifest.gameName}" sells no item "${itemId}"`);
   // THE FEES THE SEATS CHECK WITH (kanban #4711, audit #1489 a20 d1-reorg-donate-1): an item on the reserves' terms was split at today's fees
   // (purchaseOutputsReserves without `fees`), while every seat checks it at feesAtHeight(its tip) - once an accepted fee proposal changed
   // itemNodesPct / itemReservesPct / itemDevsPct, every seat refused the paid record and the item never came. The fees in force are now read
@@ -291,7 +293,10 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
   // answers it, so a record the seats do not keep is handed again on the next press, never paid again. One that cannot be written pays nothing.
   const rec = { gameDevPubkey: dev, seats: [...(seats || [])], federationId, devsPct: Number(devsPct), servedFromMs: String(got.served.fromMs), servedToMs: String(got.served.toMs),
     servedRoot: got.served.root, drawn: !!(got.speaks37 && terms.reserves), reserveKey: reserveKey ? toHex(reserveKey) : null, reserveMsat: built.reserve ? String(built.reserve.msat) : null,
-    outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(), paidMsat: terms.reserves && built.split && built.split.priceMsat != null ? String(built.split.priceMsat) : null };   // kanban #4711: at the fees in force
+    outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(), paidMsat: terms.reserves && built.split && built.split.priceMsat != null ? String(built.split.priceMsat) : null,   // kanban #4711: at the fees in force
+    // kanban #4811: what the record is built from is kept with the payment - the price, the terms and the version paid under - never read
+    // again from a later manifest (a game update between payment and record named the new price over outputs that paid the old one)
+    priceSat: String(item.priceSat), reserves: !!terms.reserves, gameId: terms.reserves ? toHex(gameIdOf(manifest)) : null };
   rec.submitTag = paidRecordTag(keptKey, rec);   // kanban #4110: the lock client keeps it with the transaction (paySubmittedFor)
   // kanban #3117: read again right before the write-ahead (the reads above awaited the seats) - another tab that wrote this purchase
   // meanwhile is never written over; nothing is paid, the next press goes on with that one
@@ -318,6 +323,12 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
 async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf = null, wallets = null, player, seats = null, fetch, again }) {
   const no = (step, why) => ({ ok: false, step, why });
   const txid = rec.submitted.txid;
+  // THE PURCHASE AS IT WAS PAID (kanban #4811, audit #1489 a20 d2-update-donate-1): a record finished after a game update was built from the
+  // newest manifest - its price, its terms, its game id - over outputs split at the old price: no seat kept it, under either version, and
+  // the item paid for never came. The write-ahead keeps them now; a record written before it falls back to the manifest given.
+  const priceSat = rec.priceSat != null ? BigInt(rec.priceSat) : item ? item.priceSat : null;
+  const reserves = rec.reserves != null ? !!rec.reserves : rec.reserveKey != null ? true : terms.reserves;
+  if (!rec.body && priceSat === null) return no('item', `paid (transaction ${txid}), but "${manifest.gameName}" no longer sells "${itemId}" and the payment kept no price: nothing is paid again`);
   if (!rec.body) {
     // kanban #3116: the record's own federation's wallet reads its acceptance (or the guardians' refusal), whatever wallet the page picked to pay
     const own = rec.federationId === federationId ? wallet : paidRecordWallet({ walletOf, wallets }, rec.federationId);
@@ -333,10 +344,10 @@ async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, t
       return no('record', `paid (transaction ${txid}), its acceptance not read yet (${String(e && e.message || e)}): pressed again, it is read again, never paid again`); }
     const outs = accepted.donations || [];
     if (outs.length !== rec.outputs || !outs.every((d) => d.ids_match)) return no('payment', 'the federation does not hold the outputs as they were built');
-    const record = { gameDevPubkey: manifest.gameDevPubkey, gameName: manifest.gameName, itemId, priceSat: item.priceSat, devsPct: rec.devsPct, playerPubkey: player.pubkey,
+    const record = { gameDevPubkey: manifest.gameDevPubkey, gameName: manifest.gameName, itemId, priceSat, devsPct: rec.devsPct, playerPubkey: player.pubkey,
       federationId: fromHex(rec.federationId), txid: fromHex(txid), servedFromMs: BigInt(rec.servedFromMs), servedToMs: BigInt(rec.servedToMs), servedRoot: fromHex(rec.servedRoot),
       outputs: outs.map((d) => ({ outIdx: Number(d.out_idx), pk: fromHex(d.recipient_pk), msat: BigInt(d.amount_msat) })), boughtAtMs: BigInt(rec.boughtAtMs),
-      ...(terms.reserves ? { gameId: gameIdOf(manifest), reserveKey: fromHex(rec.reserveKey) } : {}), ...(rec.drawn ? { drawn: true } : {}) };   // kanban #3867: layout 37
+      ...(reserves ? { gameId: rec.gameId ? fromHex(rec.gameId) : gameIdOf(manifest), reserveKey: fromHex(rec.reserveKey) } : {}), ...(rec.drawn ? { drawn: true } : {}) };   // kanban #3867: layout 37
     rec.body = JSON.stringify({ purchase: toHex(encodePurchase(record)), signature: toHex(player.sign(purchaseId(record))) });
     rec.purchaseId = toHex(purchaseId(record));
     try { keptKey = paidRecordPutIf(storage, keptKey, rec); } catch { /* kanban #3117: never over another payment; handed below; a failed hand-over is then kept in nothing but this answer's retry */ }
@@ -347,8 +358,9 @@ async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, t
   if (!keptBy) return { ok: false, step: 'record', paid: true, why: `${again ? 'an earlier purchase of this item was ' : ''}paid (transaction ${txid}), but no seat kept the record yet: ${last} - it is handed again, never paid again`,
     purchaseId: rec.purchaseId, txid, retry: rec.body };
   paidRecordDropIf(storage, keptKey, rec);   // kanban #3105: a newer payment kept under the key since stays
-  return { ok: true, purchaseId: rec.purchaseId, txid, priceSat: item.priceSat, paidSat: rec.paidMsat ? BigInt(rec.paidMsat) / 1000n : itemPriceOn(manifest, item.priceSat, rec.devsPct),
-    devsPct: rec.devsPct, outputs: rec.outputs, keptBy, ...(again ? { earlier: true } : {}), ...(terms.reserves ? { reserveKey: rec.reserveKey, reserveMsat: BigInt(rec.reserveMsat) } : {}) };
+  return { ok: true, purchaseId: rec.purchaseId, txid, priceSat, paidSat: rec.paidMsat ? BigInt(rec.paidMsat) / 1000n
+    : priceSat === null ? null : itemPriceOn({ requiredProtocolVersion: reserves ? RESERVES_VERSION : 0 }, priceSat, rec.devsPct),
+    devsPct: rec.devsPct, outputs: rec.outputs, keptBy, ...(again ? { earlier: true } : {}), ...(reserves ? { reserveKey: rec.reserveKey, reserveMsat: BigInt(rec.reserveMsat) } : {}) };
 }
 
 /** AT LOAD (kanban #2274): every kept paid record that has its signed body is handed again to the seats it names - and to `seats`, the

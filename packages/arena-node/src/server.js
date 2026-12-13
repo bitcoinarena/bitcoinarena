@@ -15265,7 +15265,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const onReserves = p.reserveKey instanceof Uint8Array;
         const game = onReserves ? [hosted.get(toHex(p.gameId))].find(sells)
           // kanban #4720: the newest version still selling on the old terms, not the first (replaced) one by name
-          : newestHostedOf([...hosted.entries()].filter(([, g]) => sells(g) && !(Number(g.manifest.requiredProtocolVersion) >= ITEM_RESERVES_FROM)));
+          // kanban #4811: the newest of them selling the item at the price the record paid - a purchase paid before an update changed the
+          // price stands against the version it was bought under (as a record on the reserves' terms does by its game id); none such, the newest
+          : ((old) => newestHostedOf(old.filter(([, g]) => itemOf(g.manifest, p.itemId).priceSat === BigInt(p.priceSat))) || newestHostedOf(old))(
+            [...hosted.entries()].filter(([, g]) => sells(g) && !(Number(g.manifest.requiredProtocolVersion) >= ITEM_RESERVES_FROM)));
         if (!game) return text(res, 404, `this seat hosts no ${onReserves ? `version ${toHex(p.gameId).slice(0, 16)} of ` : ''}game "${p.gameName}" by ${dev.slice(0, 16)} selling "${p.itemId}"${onReserves ? '' : ' on the old terms'}`);
         const itemReserveKey = onReserves ? await reserveKeyFor(toHex(p.federationId)) : null;
         if (!Array.isArray(game.donationSet)) return text(res, 404, 'this seat holds no donation set of that game');
