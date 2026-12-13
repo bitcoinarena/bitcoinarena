@@ -22,6 +22,7 @@
 // is reached only through the fetch handed in.
 import { seatsOf } from './seat-identity.js';   // kanban #4634
 import { sourceKey } from './join.js';
+import { readJsonUpTo } from './item-buy.js';   // kanban #4722
 
 /** How long one seat is waited for, for its definitions or a player's awards: the board is drawn already, so not long. */
 export const BADGES_ANSWER_MS = 8000;
@@ -29,6 +30,11 @@ export const BADGES_ANSWER_MS = 8000;
 export const BADGES_AT_ONCE = 4;
 /** Icons drawn after one name at most: the catalogue has four, and a phone row has room for few more. */
 export const BADGES_SHOWN = 5;
+// A BADGE ANSWER IS READ UP TO A BOUND (kanban #4722, audit a20 c1-page-nostr-3): GET /badge-definitions and GET /badges?player= were read with a
+// bare r.json(), so one seat streaming a padded (or gzip-bombed) answer had the tab pull and parse all of it, once per seat and once per player
+// row. The catalogue's four definitions and one player's awards are a few KB; an answer past 1 MiB is dropped once past it and is that seat's
+// failure (no badge seat, or no awards from it).
+export const BADGES_ANSWER_BYTES_MAX = 1024 * 1024;
 
 // A BADGE'S d, as the protocol catalogue writes it (badges.js D): lowercase letters, digits and dashes, so it is a safe
 // part of a path (/badge-image/<d>.svg) and of a class name. A d that is not one is no badge here.
@@ -230,7 +236,7 @@ export function badgeBook({ nodes = [], game, fetch, via = (u) => u, timeout, an
     const signal = timeout ? timeout(answerMs) : undefined;
     const r = await fetch(via(url), { cache: 'no-store', signal });
     if (!r || !r.ok) throw new Error(`answered ${r ? r.status : 'nothing'}`);
-    return r.json();
+    return readJsonUpTo(r, BADGES_ANSWER_BYTES_MAX);   // kanban #4722
   };
   // THE BADGE SEATS, found once: every seat of the board asked for its definitions at the same time, the ones `on: true`
   // kept in the board's order. A seat that fails is no badge seat for this board's life - it is asked again on the next.
