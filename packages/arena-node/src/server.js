@@ -8589,6 +8589,52 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const why = writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, series, inForceBefore: Number.isInteger(before) ? before : null, gameMost });
     return why ? { status: 409, why } : null;
   };
+  // AND THE VERSION IN FORCE NOW, FOR A NEW ROUND OF NO SERIES (kanban #4803, audit wf20-c2-update-entry-1, gap in #4189): the floor above is read at
+  // the census height the creator writes, so right after a roll (40 in force from H) a v39 round naming census H-1 passed it - anywhere in the
+  // ~2,000-block chain view - and every seat opened it with no entry proof (#3824), reveal proof (#4381) or two-step cancel (#4181). A new round
+  // is held to the version in force NEW_ROUND_TIP_GRACE_BLOCKS below this seat's own tip too, whatever census height it names. The census
+  // there is the chain's (ballot.censusEntriesAt, one read per height for all rounds); while the next height is read the last answer stands.
+  // A series keeps its run-out (ruling #4393 4); a held round its version; no chain tip or chain census: no floor, as above. -> null | { status, why }
+  const NEW_ROUND_TIP_GRACE_BLOCKS = 6;
+  let floorTip = { atMs: 0, p: null };
+  const floorTipNow = () => {
+    if (typeof chainTip !== 'function') return Promise.resolve(NaN);
+    if (!floorTip.p || Date.now() - floorTip.atMs >= 5000) floorTip = { atMs: Date.now(), p: Promise.resolve().then(() => chainTip()).then(Number, () => NaN) };
+    return floorTip.p;
+  };
+  const inForceNow = new Map();   // network hex -> { ref, v, p }: the version in force at ref, the last one known while ref's is read
+  const inForceAtTip = async (contract, ref) => {
+    if (givenInForceAt) return givenInForceAt(contract, ref);
+    const net = toHex(contract.networkId);
+    if (!ballot || typeof ballot.censusEntriesAt !== 'function' || net !== chainNetworkId()) return null;
+    let k = inForceNow.get(net);
+    if (!k || k.ref !== ref) {
+      const prev = k;
+      const p = Promise.resolve().then(() => ballot.censusEntriesAt(net, ref))
+        .then((entries) => (Array.isArray(entries) ? versionInForce(entries, { network: networkOf(contract.networkId), versions: SUPPORTED_PROTOCOL_VERSIONS }).version : null), () => null);
+      const next = { ref, v: prev ? prev.v : undefined, p };
+      inForceNow.set(net, next);
+      p.then((v) => { if (Number.isInteger(v)) next.v = v; else if (next.v === undefined) next.v = null; });
+      k = next;
+    }
+    if (k.v !== undefined) return k.v;
+    return Promise.race([k.p, new Promise((r) => setTimeout(() => r({ pending: true }), 5000).unref())]);
+  };
+  const tipVersionFloor = async (contract) => {
+    if (!contract || !(contract.networkId instanceof Uint8Array) || contract.seriesId instanceof Uint8Array || Number(contract.protocolVersion) >= NEWEST_SPOKEN) return null;
+    const tip = await floorTipNow();
+    if (!Number.isSafeInteger(tip)) return null;
+    const ref = tip - NEW_ROUND_TIP_GRACE_BLOCKS;
+    if (!(ref > Number(contract.censusHeight))) return null;
+    let w; try { w = await inForceAtTip(contract, ref); } catch { w = null; }
+    if (w && w.pending) return { status: 503, why: 'the version in force at this seat\'s chain tip is not known here yet - ask again shortly' };
+    if (!Number.isInteger(w) || Number(contract.protocolVersion) >= w) return null;
+    let gameMost = null;
+    { const f = pluginForRound(contract, hosted); gameMost = f.ok ? protocolMostOf(f.plugin.manifest) : null; }
+    if (!writtenVersionRefusal({ written: contract.protocolVersion, inForce: w, gameMost })) return null;
+    return { status: 409, why: `round written at version ${Number(contract.protocolVersion)}, the version in force at this seat's chain tip (height ${ref}) is ${w}: `
+      + `a new round is refused below it whatever census height it names (census height ${Number(contract.censusHeight)})` };
+  };
   const offerRefusal = (contract, { held = false } = {}) => seriesRefusal(contract) || droppedRefusal(contract) || donationInForceRefusal(contract) || reserveRefusal(contract)
     || namedClaimRefusalOf(contract)
     // A FEDERATION THIS SEAT HOLDS A RESERVE ALARM FOR (kanban #1108): no stake goes into it here, whatever the client picked
@@ -14364,6 +14410,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!round.get(roundIdOf(contract)) && !(contract.seriesId instanceof Uint8Array && writers.some((w) => toHex(w.id) === toHex(contract.seriesId)))) {
           const f = writtenVersionFloor(contract, { series: contract.seriesId instanceof Uint8Array });
           if (f) return text(res, f.status, f.why);
+          // kanban #4803: and below the version in force at this seat's tip, a census height written back before a roll notwithstanding
+          const t = await tipVersionFloor(contract);
+          if (t) return text(res, t.status, t.why);
         }
         // THE CONFIG IT NAMES, THE ONE THE BALLOT MADE LIVE FOR A ROUND CREATED AT ITS CENSUS HEIGHT (27A.7.5): a round
         // created after an activation names the new hash, one created before keeps its own - anything else is not selectable here
