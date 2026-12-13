@@ -50,7 +50,14 @@ export async function installLnd({ home, platform = process.platform, arch = pro
   const sub = f.file.replace(/\.(tar\.gz|zip)$/, '');
   const exe = platform === 'win32' ? '.exe' : '';
   const lnd = join(dir, sub, `lnd${exe}`), lncli = join(dir, sub, `lncli${exe}`);
-  if (existsSync(lnd)) return { ok: true, lnd, lncli, already: true };
+  // A HALF-UNPACKED LND IS NOT INSTALLED (kanban #4548): tar writes straight into <sub>, so an unpack cut short (disk full, reboot, a killed
+  // update) left a truncated lnd that the next install/update took as 'already' and put into the custody node's LND service. Now 'already'
+  // only when lncli is there too and the lnd binary runs and names the pinned version (also true of installs made before this check);
+  // anything else is fetched, checked and unpacked again over it.
+  if (existsSync(lnd) && existsSync(lncli)) {
+    const v = await sh(lnd, ['--version'], { timeout: 30000 });
+    if (v.ok && v.out.includes(LND_VERSION.replace(/^v/, ''))) return { ok: true, lnd, lncli, already: true };
+  }
   const r = await fetcher(`https://github.com/lightningnetwork/lnd/releases/download/${LND_VERSION}/${f.file}`);
   if (r.status !== 200) return { ok: false, why: `github.com answered ${r.status} for ${f.file}` };
   const bytes = Buffer.from(await r.arrayBuffer());
@@ -59,7 +66,7 @@ export async function installLnd({ home, platform = process.platform, arch = pro
   const archive = join(dir, f.file);
   writeFileSync(archive, bytes);
   const x = f.file.endsWith('.zip') ? await sh('tar', ['-xf', archive, '-C', dir]) : await sh('tar', ['-xzf', archive, '-C', dir]);
-  if (!x.ok || !existsSync(lnd)) return { ok: false, why: `unpacking ${f.file} failed: ${x.err.trim().slice(0, 200)}` };
+  if (!x.ok || !existsSync(lnd) || !existsSync(lncli)) return { ok: false, why: `unpacking ${f.file} failed: ${x.err.trim().slice(0, 200)}` };
   return { ok: true, lnd, lncli, sha256: sha };
 }
 
