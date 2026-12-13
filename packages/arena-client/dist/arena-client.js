@@ -43493,15 +43493,39 @@ class Client {
     // client's own head and the marks it already holds witnesses for
     const c = await readWithOneRetry(fetch,
       `${this.base}/checkpoints?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
-    const cb = new Uint8Array(await c.arrayBuffer());
+    // kanban #4800: read up to the mark list's cap, as every peer list is (#2720)
+    const cb = await bytesCapped(c, CHECKPOINTS_MAX_BYTES);
     if (cb.length % SIGNED_CHECKPOINT_BYTES !== 0)
       throw new Error(
         `${cb.length} bytes is not a whole number of ${SIGNED_CHECKPOINT_BYTES}-byte marks`);
     const wanted = new Set([...this.witnesses.keys(), ...(this.head ? [toHex(this.head)] : [])]);
-    for (let at = 0; at < cb.length; at += SIGNED_CHECKPOINT_BYTES) {
+    // ONLY THIS PLAYER'S OWN SIGNED MARKS OPEN RECEIPT VERIFICATION (kanban #4800, gap in #4264): the list is one seat's word, read with
+    // no signature check, so a hostile home seat listed N made-up UNSIGNED marks of this round and entry and answered /receipts with N
+    // receipts over exactly those ids, each validly signed by its own key - every one was verified (~120,000 checks, ~2 min per resume,
+    // nothing published meanwhile). A listed mark now counts only when its signature verifies under this entry's session key (the key
+    // kept per entry, as inputsReadInit keeps it); copies cost no check, and the loop yields. A seat cannot write such a mark.
+    let sessionKey = null;
+    try {
+      if (!this.sessionKeyOf) this.sessionKeyOf = new Map();
+      const k = toHex(entryId);
+      if (!this.sessionKeyOf.has(k)) this.sessionKeyOf.set(k, (await this.entryFor(entryId)).sessionPubkey);
+      sessionKey = this.sessionKeyOf.get(k);
+    } catch { sessionKey = null; }   // no entry to check against: no listed mark is taken, only this client's own
+    const seenRec = new Set();
+    for (let at = 0, n = 0; at < cb.length; at += SIGNED_CHECKPOINT_BYTES, n += 1) {
+      if (n > 0 && n % 64 === 0) await new Promise((ok) => setTimeout(ok, 0));
       try {
-        const m = decodeCheckpoint(splitSigned(cb.subarray(at, at + SIGNED_CHECKPOINT_BYTES)).body);
-        if (toHex(m.roundId) === toHex(roundId) && toHex(m.entryId) === toHex(entryId)) wanted.add(toHex(checkpointId(m)));
+        const rec = cb.subarray(at, at + SIGNED_CHECKPOINT_BYTES);
+        const key = toHex(rec);
+        if (seenRec.has(key)) continue;
+        seenRec.add(key);
+        const { body, signature } = splitSigned(rec);
+        const m = decodeCheckpoint(body);
+        if (toHex(m.roundId) !== toHex(roundId) || toHex(m.entryId) !== toHex(entryId)) continue;
+        const id = checkpointId(m);
+        if (wanted.has(toHex(id))) continue;
+        if (!sessionKey || !signature.some((x) => x !== 0) || !(await this.verifySession(signature, id, sessionKey))) continue;
+        wanted.add(toHex(id));
       } catch { /* read again below, where it throws as before */ }
     }
     const marks = await this.recoverReceipts({ roundId, entryId }, this.base, { marks: wanted });
