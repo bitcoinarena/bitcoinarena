@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // THE TEST FAULT IS OFF BY DEFAULT AND NAMES ONE ENTRY (ORDER-2116, RULED 2026-10-02, invalidation case 1). A seat
 // reads ARENA_TEST_DISSENT_ENTRY once, at start: unset, nothing dissents; set, that one entry and no other.
+// Regtest only (kanban #4856): the probes start as the harnesses' seats do, with ARENA_DONATION_NETWORK=regtest.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -10,7 +11,7 @@ import { readFileSync } from 'node:fs';
 const probe = (env) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', `
   const m = await import(${JSON.stringify(new URL('../src/test-dissent.js', import.meta.url).href)});
   const a = new Uint8Array(32).fill(0xaa), b = new Uint8Array(32).fill(0xbb);
-  console.log(JSON.stringify({ named: m.testDissentEntry, a: m.dissentsOn(a), b: m.dissentsOn(b) }));`], { env: { ...process.env, ...env } }).toString());
+  console.log(JSON.stringify({ named: m.testDissentEntry, a: m.dissentsOn(a), b: m.dissentsOn(b) }));`], { env: { ...process.env, ARENA_DONATION_NETWORK: 'regtest', ...env } }).toString());
 
 test('unset, no entry dissents; set, only the named entry does; a malformed name names none', () => {
   const off = probe({ ARENA_TEST_DISSENT_ENTRY: '' });
@@ -34,7 +35,7 @@ test('armed from a file, without a restart: an empty file names none; the entry 
     fs.writeFileSync(${JSON.stringify(f)}, '${'aa'.repeat(32)}\\n');
     await new Promise((r) => setTimeout(r, 2100));
     const after = m.dissentsOn(a), other = m.dissentsOn(new Uint8Array(32).fill(0xbb));
-    console.log(JSON.stringify({ before, after, other }));`], { env: { ...process.env, ARENA_TEST_DISSENT_ENTRY: '', ARENA_TEST_DISSENT_FILE: f } }).toString());
+    console.log(JSON.stringify({ before, after, other }));`], { env: { ...process.env, ARENA_DONATION_NETWORK: 'regtest', ARENA_TEST_DISSENT_ENTRY: '', ARENA_TEST_DISSENT_FILE: f } }).toString());
   console.log('  FACTS (file):', JSON.stringify(out));
   assert.deepEqual(out, { before: false, after: true, other: false });
 });

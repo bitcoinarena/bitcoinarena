@@ -12,8 +12,13 @@
 import { readFileSync } from 'node:fs';
 const valid = (s) => { const v = String(s || '').trim().toLowerCase(); return /^[0-9a-f]{64}$/.test(v) ? v : null; };
 const hex = (b) => Buffer.from(b).toString('hex');
-const fromEnv = valid(process.env.ARENA_TEST_DISSENT_ENTRY);
-const file = process.env.ARENA_TEST_DISSENT_FILE || null;
+// REGTEST ONLY (pre-release audit H-09, kanban #4856): a node on testnet4, or with no network named, reads none of these switches -
+// every hook below answers false there, whatever the environment or the files say. Every harness that arms them (tools/devnet.mjs,
+// tools/slash-release-regtest.mjs) starts its seats with ARENA_DONATION_NETWORK=regtest.
+const REGTEST = process.env.ARENA_DONATION_NETWORK === 'regtest';
+const env = (k) => (REGTEST ? process.env[k] : undefined);
+const fromEnv = valid(env('ARENA_TEST_DISSENT_ENTRY'));
+const file = env('ARENA_TEST_DISSENT_FILE') || null;
 let readAt = 0, fromFile = null;
 const named = () => {
   if (fromEnv) return fromEnv;
@@ -34,7 +39,7 @@ export const dissentsOn = (entryIdBytes) => { const n = named(); return n !== nu
 // with its peers honest the committee splits with every seat up. Without the word nothing changes: the re-run fault above.
 let firstAt = 0, firstFromFile = false;
 const firstNamed = () => {
-  if (fromEnv) return process.env.ARENA_TEST_DISSENT_FIRST === '1';
+  if (fromEnv) return env('ARENA_TEST_DISSENT_FIRST') === '1';
   if (!file) return false;
   if (Date.now() - firstAt > 2000) {
     firstAt = Date.now();
@@ -63,8 +68,8 @@ export const dissentsFailOn = (entryIdBytes) => dissentsOn(entryIdBytes) && fail
 // ARENA_TEST_LATE_POSTING_FILE names a file whose first line names it, read again at most every 2 s. On a seat started with
 // either, and for that entry only, this seat makes no posting of its transcript until its own clock reads the round's
 // final_after + 10 s - after the result window's deadline. Nothing else changes. Neither set - every seat's default - false.
-const lateEnv = valid(process.env.ARENA_TEST_LATE_POSTING_ENTRY);
-const lateFile = process.env.ARENA_TEST_LATE_POSTING_FILE || null;
+const lateEnv = valid(env('ARENA_TEST_LATE_POSTING_ENTRY'));
+const lateFile = env('ARENA_TEST_LATE_POSTING_FILE') || null;
 let lateAt = 0, lateFromFile = null;
 const lateNamed = () => {
   if (lateEnv) return lateEnv;
