@@ -3598,7 +3598,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // holds is also kept in the browser's storage (arena.seeds); a tab marks the one it holds with a heartbeat every 4 s. A tab
     // with no phrase of its own - a new tab, a browser opened again - takes a kept phrase no open tab holds (no
     // heartbeat for 12 s); only when every kept one is held does it get a new one. Two open tabs stay two players.
-    function arenaSeedKeeper({ L, T, now, every, on, random, locks = null, reload = () => {} }) {
+    function arenaSeedKeeper({ L, T, now, every, on, random, locks = null, reload = () => {}, returning = false, confirming = false, channel = null, giveUp = () => {} }) {
       const KEY = 'arena.player.seed', FROM = 'arena.player.seed.from', LIST = 'arena.seeds', HELD = 'arena.seed.held.';
       const read = () => { try { const l = JSON.parse(L.getItem(LIST) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
       let tab = T.getItem('arena.tab.id');
@@ -3659,6 +3659,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             watch(locks.request('arena.phrase.' + cur.slice(0, 16), () => held(cur)), cur);
             return undefined;
           }
+          // BACK FROM A ROUND WHILE ITS CONFIRMATION WINDOW STILL HOLDS THE PHRASE (kanban #4708, the RPS v16 live run 2026-12-13 02:2xZ: the
+          // tab came back to /site/?returned= and showed "Create a new wallet" - the confirmation window the hoster had opened held the phrase):
+          // the returning tab asks that window to give the phrase back and waits for it, instead of dropping it
+          if (returning && channel) {
+            step('waiting');
+            try { channel.postMessage({ t: 'arena-phrase-release', phrase: cur.slice(0, 16) }); } catch { /* no other window to ask */ }
+            watch(locks.request('arena.phrase.' + cur.slice(0, 16), () => held(cur)), cur);
+            return undefined;
+          }
           step('dropped');
           T.removeItem(KEY); T.removeItem(FROM);
           T.setItem('arena.tab.id', random());       // a duplicated tab copied its id too
@@ -3680,6 +3689,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         L.setItem(HELD + cur.slice(0, 16), JSON.stringify({ tab, at: now() }));
       };
       beat(); every(beat, 4000);
+      // A CONFIRMATION WINDOW GIVES THE PHRASE BACK to the tab its round returned to (kanban #4708): it closes (a window a page opened may), else
+      // it lets go of the phrase and reloads without it
+      if (confirming && channel) channel.onmessage = (ev) => {
+        const m = ev && ev.data; const cur = T.getItem(KEY);
+        if (!m || m.t !== 'arena-phrase-release' || !cur || String(m.phrase) !== cur.slice(0, 16)) return;
+        giveUp(cur);
+      };
       on('pagehide', () => { const cur = T.getItem(KEY); if (cur && (heldBy(cur) || {}).tab === tab) L.removeItem(HELD + cur.slice(0, 16)); });
       // `ready(hex)`: resolves once this tab holds the lock on `hex` when it is this tab's phrase (another phrase is the collect's and the
       // merge's, under their own lock); no Web Locks in this browser - at once, as before. `lockSeen(hex)`: a lock on that phrase is held now.
@@ -3697,6 +3713,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ARENA_SEED_KEEPER = arenaSeedKeeper({ L: window.localStorage, T: window.sessionStorage, now: () => Date.now(),
         every: (fn, ms) => setInterval(fn, ms), on: (n, fn) => window.addEventListener(n, fn),
         locks: (navigator.locks && typeof navigator.locks.request === 'function') ? navigator.locks : null, reload: () => location.reload(),
+        // kanban #4708: back from a round (?returned=) / this window is a round's confirmation window (?confirm=), and how it gives the phrase back
+        returning: /[?&]returned=[0-9a-f]{64}/.test(location.search), confirming: /[?&]confirm=[0-9a-f]{64}/.test(location.search),
+        channel: typeof BroadcastChannel === 'function' ? new BroadcastChannel('arena.phrase.release') : null,
+        giveUp: () => { try { window.close(); } catch (e) { /* not ours to close */ } setTimeout(() => { try { sessionStorage.removeItem('arena.player.seed'); sessionStorage.removeItem('arena.player.seed.from'); sessionStorage.setItem('arena.wallet.fresh', '1'); } catch (e) { /* none */ } location.replace(location.pathname); }, 300); },
         random: () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('') });
       // NO WALLET OF THIS TAB'S PHRASE OPENS BEFORE THE TAB HOLDS ITS LOCK (kanban #1164)
       if (typeof ARENACLIENT !== 'undefined' && ARENACLIENT.useWalletGate) ARENACLIENT.useWalletGate((hex) => window.ARENA_SEED_KEEPER.ready(hex));
