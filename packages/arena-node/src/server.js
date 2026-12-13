@@ -18706,7 +18706,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // WHERE NODES ARE NOW, OFF CHAIN (address-book.js, kanban #562): a node's signed address announcement in, every one this seat holds out
       if (req.method === 'POST' && url.pathname === '/address-announcement') {
         let a; try { a = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'an address announcement as JSON { node, endpoint, atMs, sig }'); }
-        const r = addressBook.take(a);
+        const r = addressBook.take(a, { source: requestBudgetKey(req) });   // kanban #4828: a flood from one place takes only its share of the pending bucket
         return r.ok ? json(res, 200, r) : text(res, r.status || 400, r.why);
       }
       // THE PAGE CHECKS (kanban #3997, spec §24C.2, §24C.5, page-checks.js): POST /page-check hands one in (a census checker's, signed; a

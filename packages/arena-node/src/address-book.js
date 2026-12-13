@@ -71,6 +71,20 @@ export const ADDRESS_PENDING_MAX = 256;
 // the node's 10 min re-announce intervals and some) is never pushed out: a new key takes the place of the least recently announced
 // one only when that one is older, else it is refused 503 (try again) and nothing held goes.
 export const ADDRESS_PENDING_KEEP_MS = 25 * 60 * 1000;
+// A FLOOD FROM ONE PLACE TAKES ONLY ITS SHARE (kanban #4828, audit wf20 f0-outsider-installer 1): #3059's rule alone let a stranger keep
+// the bucket full for good - ADDRESS_PENDING_MAX self-made keys re-announced every 20 min were all "held", and every seat refused a new
+// node 503 for ever. Now take() is told the caller's place (`source`: server.js passes requestBudgetKey(req), the caller behind our proxy,
+// IPv6 by /64; an IPv4 caller is counted by its /24 here). A key's place is the one it was first taken from. With the bucket full, a new
+// key from a place holding k keys takes the place of the least recently announced key of the place holding the most, when that one holds
+// more than k + 1: one place (or a few) can no longer hold the bucket against a key from elsewhere - a stranger would need
+// ADDRESS_PENDING_MAX places. Only when every place holds a fair share does #3059's rule (503 while all are held) decide. Without a
+// `source` (in-process callers) nothing changes.
+export function pendingSourceOf(source) {
+  if (source == null || source === '') return null;
+  const s = String(source).slice(0, 64);
+  const v4 = /^(?:::ffff:)?(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(s);
+  return v4 ? `${v4[1]}.0/24` : s;
+}
 
 export function createAddressBook({ db, verify, nowMs = () => Date.now(), isCensusNode = () => null, censusKeys = null, ownKey = null, localOk = false }) {
   const localNow = () => (typeof localOk === 'function' ? !!localOk() : !!localOk);   // kanban #2856
@@ -109,6 +123,8 @@ export function createAddressBook({ db, verify, nowMs = () => Date.now(), isCens
   let needRefill = false;
   const pending = new Map();   // kanban #2066: node -> announcement, oldest first; kanban #3059: pendingSeen node -> when last taken
   const pendingSeen = new Map();
+  const pendingFrom = new Map();   // kanban #4828: node -> the place (pendingSourceOf) it was first taken from
+  const forgetPending = (k) => { pending.delete(k); pendingSeen.delete(k); pendingFrom.delete(k); };
   // PRUNING IS NOT FOR GOOD (kanban #2085, wf1489 refute of #1533): one census read without an honest node (a bond renewal gap, or
   // censusForAddresses' fallback to fedRecords.censusNewestAt) pruned its row, and nothing read it back when the census named it again,
   // nor at the next start: the seat dialed its dead census endpoint until it announced again. The keys of pruned rows are kept here
@@ -138,7 +154,7 @@ export function createAddressBook({ db, verify, nowMs = () => Date.now(), isCens
   /** Held and written: take()'s write (the row's pruned mark cleared). */
   function store(clean) {
     map.set(clean.node, clean);
-    pending.delete(clean.node); pendingSeen.delete(clean.node); prunedKeys.delete(clean.node);
+    forgetPending(clean.node); prunedKeys.delete(clean.node);
     db.prepare('INSERT INTO address_announcements (node, body, pruned) VALUES (?, ?, 0) ON CONFLICT(node) DO UPDATE SET body = excluded.body, pruned = 0').run(clean.node, JSON.stringify(clean));
   }
   /** kanban #2085, #2066: census nodes back in the book - their pruned rows read again, and their pending announcements taken. */
@@ -160,7 +176,7 @@ export function createAddressBook({ db, verify, nowMs = () => Date.now(), isCens
     }
     for (const [k, a] of [...pending]) {
       if (isCensusNode(k) !== true) continue;
-      pending.delete(k); pendingSeen.delete(k);
+      forgetPending(k);
       if (!map.has(k) && map.size >= ADDRESS_BOOK_MAX) continue;
       const have = map.get(k);
       if (newerAnnouncement(have, a) !== have) store(a);
@@ -180,7 +196,7 @@ export function createAddressBook({ db, verify, nowMs = () => Date.now(), isCens
     return gone.length;
   }
   /** Take one in: checked, kept when it is the node's newest. Answers { ok, kept, why }. */
-  function take(a, { self = false } = {}) {
+  function take(a, { self = false, source = null } = {}) {
     const c = checkAddressAnnouncement(a, { verify, nowMs: nowMs() });
     if (!c.ok) return { ok: false, why: c.why };
     if (String(a.endpoint).length > ADDRESS_ENDPOINT_MAX) return { ok: false, status: 400, why: `an endpoint of at most ${ADDRESS_ENDPOINT_MAX} characters` };
@@ -189,14 +205,29 @@ export function createAddressBook({ db, verify, nowMs = () => Date.now(), isCens
       // kanban #2066: held for a lookup by its key only (bounded, the least recently announced goes first)
       const clean = { node: a.node, endpoint: a.endpoint, atMs: a.atMs, sig: a.sig };
       const have = pending.get(clean.node);
+      const from = have ? (pendingFrom.get(clean.node) ?? null) : pendingSourceOf(source);   // kanban #4828: the first place is kept
       if (!have && pending.size >= ADDRESS_PENDING_MAX) {
-        const oldest = pending.keys().next().value;
-        if (nowMs() - (pendingSeen.get(oldest) ?? -Infinity) < ADDRESS_PENDING_KEEP_MS) return { ok: false, status: 503, why: 'too many new nodes announced: try again in a few minutes' };
-        pending.delete(oldest); pendingSeen.delete(oldest);
+        // kanban #4828: the place holding the most gives up its least recently announced key when it holds more than this place + 1
+        let victim = null;
+        if (from !== null) {
+          const counts = new Map();
+          for (const s of pendingFrom.values()) counts.set(s, (counts.get(s) || 0) + 1);
+          const mine = counts.get(from) || 0;
+          let most = null, n = 0;
+          for (const [s, c] of counts) if (c > n) { most = s; n = c; }
+          if (most !== null && most !== from && n > mine + 1) for (const k of pending.keys()) if (pendingFrom.get(k) === most) { victim = k; break; }
+        }
+        if (victim === null) {
+          const oldest = pending.keys().next().value;
+          if (nowMs() - (pendingSeen.get(oldest) ?? -Infinity) < ADDRESS_PENDING_KEEP_MS) return { ok: false, status: 503, why: 'too many new nodes announced: try again in a few minutes' };
+          victim = oldest;
+        }
+        forgetPending(victim);
       }
-      pending.delete(clean.node); pendingSeen.delete(clean.node);
+      forgetPending(clean.node);
       pending.set(clean.node, newerAnnouncement(have, clean) || clean);
       pendingSeen.set(clean.node, nowMs());
+      if (from !== null) pendingFrom.set(clean.node, from);
       return { ok: false, status: 409, why: 'not a node of this seat\'s census' };
     }
     prune();   // junk held from before the census was read does not take a place (kanban #1712)
