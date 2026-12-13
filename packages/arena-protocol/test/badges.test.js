@@ -9,7 +9,8 @@ import { BADGES, BADGES_VERSION, badgesEarned, checkCatalogue, lastClosedWeek, W
 import { DELIVERED, FAILED, VOID } from '../src/payout.js';
 
 const h = (n) => n.toString(16).padStart(2, '0').repeat(32);
-const GAME = h(0x9a), OTHER = h(0x9b);
+// kanban #4555: the perfect run counts only Next Block's own known-good ids, so the game here is Next Block v1's id
+const GAME = '495516ae59539661062cd72fd8716afbb378bd386297ab09b20aba0a2cd44150', OTHER = h(0x9b);
 const NB = { name: 'nextblock', ids: [GAME] };
 // THE IDENTITIES, and the fresh round key each joins under in each round
 const A = h(0x0a), B = h(0x0b), C = h(0x0c), D = h(0x0d);

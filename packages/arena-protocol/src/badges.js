@@ -25,6 +25,7 @@
 import { season, DAY_MS } from './season.js';
 import { placeStanding, placeOrder } from './place-eligibility.js';   // kanban #2841
 import { DELIVERED } from './payout.js';
+import { KNOWN_GOOD_GAMES } from './known-games.js';   // kanban #4555
 
 /** The catalogue's version: a changed rule is a NEW badge with a new `d`, never an old `d` that now means something else. */
 export const BADGES_VERSION = 1;
@@ -47,6 +48,17 @@ export const WEEK_ZERO_MS = Date.UTC(1970, 0, 5);
  */
 export const PERFECT_RUN_GAME = 'nextblock';
 export const PERFECT_RUN_SCORE = 100000000;
+// THE PERFECT RUN IS NEXT BLOCK'S BY ID, NOT BY NAME (kanban #4555, audit wf20 c0-game-nostr-1): gameName is free text any developer
+// signs, so a clone named 'nextblock' whose core signs DELIVERED 100000000 for every run earned the seat-signed "Perfect run" award.
+// A delivered-score badge counts only a round of a game id the known-good list (known-games.js, signed into every client) names
+// so - a version is added there before seats host it (round.js #2991). A round of any other id under that name earns nothing.
+const KNOWN_IDS_BY_NAME = new Map();
+for (const [id, g] of Object.entries(KNOWN_GOOD_GAMES)) {
+  if (!g || typeof g.name !== 'string') continue;
+  if (!KNOWN_IDS_BY_NAME.has(g.name)) KNOWN_IDS_BY_NAME.set(g.name, new Set());
+  KNOWN_IDS_BY_NAME.get(g.name).add(id.toLowerCase());
+}
+const knownIdOf = (name, id) => { const ids = KNOWN_IDS_BY_NAME.get(name); return !!ids && ids.has(id); };
 
 /**
  * THE CATALOGUE. Each badge: `d` (its NIP-58 identifier, stable - lowercase letters, digits and dashes, no colon, so a
@@ -166,6 +178,7 @@ export function badgesEarned({ game, rounds, nowMs } = {}, catalogue = BADGES) {
     const s = season(copies, { games: ids, fromMs: at, toMs: at + 1n });
     if (!s.ok || s.rounds !== 1) continue;
     const entries = Array.isArray(copies[0].entries) ? copies[0].entries : [];
+    const gameId = lower(copies[0].gameId);       // kanban #4555: the delivered-score badge asks which game id this round was
     for (const row of s.rows) {
       const mine = entries.filter((e) => e && lower(e.player) === row.player);
       if (!asIdentity(mine, row.player)) continue;
@@ -177,7 +190,7 @@ export function badgesEarned({ game, rounds, nowMs } = {}, catalogue = BADGES) {
         if (delivered === null || e.score > delivered) delivered = e.score;
       }
       if (!played.has(row.player)) played.set(row.player, []);
-      played.get(row.player).push({ id, at, win: row.wins === 1, delivered });
+      played.get(row.player).push({ id, at, win: row.wins === 1, delivered, gameId });
     }
   }
 
@@ -190,7 +203,11 @@ export function badgesEarned({ game, rounds, nowMs } = {}, catalogue = BADGES) {
       let evidence = null;
       if (b.rule === 'first-win') { const w = mine.find((x) => x.win); if (w) evidence = [w.id]; }
       if (b.rule === 'rounds-played' && mine.length >= b.rounds) evidence = mine.slice(0, b.rounds).map((x) => x.id);
-      if (b.rule === 'delivered-score') { const p = mine.find((x) => x.delivered !== null && x.delivered >= b.minScore); if (p) evidence = [p.id]; }
+      if (b.rule === 'delivered-score') {
+        // kanban #4555: only a run of one of the badge game's own known-good ids, never a same-name clone's
+        const p = mine.find((x) => x.delivered !== null && x.delivered >= b.minScore && knownIdOf(b.game, x.gameId));
+        if (p) evidence = [p.id];
+      }
       if (evidence) awards.push({ index, d: b.d, player, game: name, scope: name, evidence: { rounds: evidence } });
     }
   }

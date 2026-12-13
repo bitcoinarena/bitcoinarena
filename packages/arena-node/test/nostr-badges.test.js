@@ -24,7 +24,7 @@ const PUB = Buffer.from(schnorr.getPublicKey(SECRET)).toString('hex');
 const h = (c) => c.repeat(64);
 const keyOf = (n) => Buffer.from(schnorr.getPublicKey(new Uint8Array(32).fill(n))).toString('hex');
 const ALICE = keyOf(0x21), BOB = keyOf(0x22), CAROL = keyOf(0x23);
-const GAME = h('a');
+const GAME = '495516ae59539661062cd72fd8716afbb378bd386297ab09b20aba0a2cd44150';   // kanban #4555: Next Block v1's known-good id (the perfect run is Next Block's by id)
 const idOf = (e) => createHash('sha256').update(JSON.stringify([0, e.pubkey, e.created_at, e.kind, e.tags, e.content])).digest('hex');
 const verifies = (e) => schnorr.verify(Buffer.from(e.sig, 'hex'), Buffer.from(e.id, 'hex'), Buffer.from(e.pubkey, 'hex'));
 
