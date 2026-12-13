@@ -54,6 +54,12 @@ export const SOURCE_PASS_MS = 8000;
 // kanban #4734: a source that answered a value naming no outcome (its result maybe not posted yet) is run again by the passes only
 // after NO_OUTCOME_RETRY_MS - not on every 10 s pass of its 30 min due time
 export const NO_OUTCOME_RETRY_MS = 5 * 60 * 1000;
+// kanban #4561 (gap in #4290): HOW LONG A SIGNED WORD OR A "RISES" START STAYS IN THE STORE after it was kept. A start is kept when its
+// window opens (at most MAX_MARKET_PERIOD_MS before the end) and a word once the window ended; the round is due DUE_AFTER_END_MS past
+// its end - so 2 x KEEP_MS (about 49 h) is far past any round still due or a late peer's pull, and the store is bounded by the rounds
+// of the last two days, not by uptime. In memory, `held` and `starts` keep at most MEMORY_ROUNDS rounds not due (the store keeps the rest).
+export const STORE_KEEP_MS = 2 * KEEP_MS;
+export const MEMORY_ROUNDS = 512;
 
 /**
  * WAS THE WINDOW READ (kanban #2461, state audit 2026-11-12): upDownPrices takes each reading as in force until the next, so a seat
@@ -81,13 +87,28 @@ export function windowRead(samples, { startMs, endMs }, gapMs = BigInt(READ_GAP_
  */
 export function drawnStoreOf(db) {
   db.exec('CREATE TABLE IF NOT EXISTS drawn_words (round TEXT PRIMARY KEY, word TEXT NOT NULL); CREATE TABLE IF NOT EXISTS drawn_starts (round TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  // kanban #4561 (gap in #4290): each row carries when it was kept (kept_ms), so prune() lets go of rounds long past their due time -
+  // the tables grew by a row per drawn round for the seat's whole life. A row from before this column is dated to the first start
+  // with it, so it goes STORE_KEEP_MS later.
+  for (const t of ['drawn_words', 'drawn_starts']) {
+    if (!db.prepare(`PRAGMA table_info(${t})`).all().some((c) => c.name === 'kept_ms')) db.exec(`ALTER TABLE ${t} ADD COLUMN kept_ms INTEGER`);
+    db.prepare(`UPDATE ${t} SET kept_ms = ? WHERE kept_ms IS NULL`).run(Date.now());
+  }
   const big = (k, v) => (typeof v === 'bigint' ? { $big: String(v) } : v), unbig = (k, v) => (v && typeof v === 'object' && typeof v.$big === 'string' ? BigInt(v.$big) : v);
   const wordOf = (id) => { const r = db.prepare('SELECT word FROM drawn_words WHERE round = ?').get(id); return r ? JSON.parse(r.word) : null; };
+  const atOf = (atMs) => (Number.isFinite(Number(atMs)) ? Math.floor(Number(atMs)) : Date.now());
   return {
     word: wordOf,
-    keepWord: (id, json) => { db.prepare('INSERT OR IGNORE INTO drawn_words (round, word) VALUES (?, ?)').run(id, JSON.stringify(json)); return wordOf(id); },
+    keepWord: (id, json, atMs) => { db.prepare('INSERT OR IGNORE INTO drawn_words (round, word, kept_ms) VALUES (?, ?, ?)').run(id, JSON.stringify(json), atOf(atMs)); return wordOf(id); },
     start: (id) => { const r = db.prepare('SELECT value FROM drawn_starts WHERE round = ?').get(id); return r ? JSON.parse(r.value, unbig) : undefined; },
-    keepStart: (id, v) => { db.prepare('INSERT OR IGNORE INTO drawn_starts (round, value) VALUES (?, ?)').run(id, JSON.stringify(v, big)); },
+    keepStart: (id, v, atMs) => { db.prepare('INSERT OR IGNORE INTO drawn_starts (round, value, kept_ms) VALUES (?, ?, ?)').run(id, JSON.stringify(v, big), atOf(atMs)); },
+    // kanban #4561: every word and start kept before `beforeMs` let go
+    prune: (beforeMs) => {
+      const b = Math.floor(Number(beforeMs));
+      if (!Number.isFinite(b)) return;
+      db.prepare('DELETE FROM drawn_words WHERE kept_ms < ?').run(b);
+      db.prepare('DELETE FROM drawn_starts WHERE kept_ms < ?').run(b);
+    },
   };
 }
 
@@ -140,7 +161,7 @@ export class DrawnAttestor {
   }
   /** A word signed now, kept before it is served: the store's first stands (INSERT OR IGNORE), so two signings of one round serve one word. */
   #keep(id, word) {
-    if (this.store) { try { const j = this.store.keepWord(id, wordToJson(word)); const w = j ? wordFromJson(j) : null; if (w) word = w; } catch { /* memory only */ } }
+    if (this.store) { try { const j = this.store.keepWord(id, wordToJson(word), this.now()); const w = j ? wordFromJson(j) : null; if (w) word = w; } catch { /* memory only */ } }
     this.words.set(id, word);
     return word;
   }
@@ -171,12 +192,14 @@ export class DrawnAttestor {
     while (cut + 1 < this.samples.length && this.samples[cut + 1].atMs <= keepFrom) cut++;
     if (cut > 0) this.samples.splice(0, cut);
     if (this.db) try { this.db.prepare('DELETE FROM drawn_samples WHERE at_ms < (SELECT MAX(at_ms) FROM drawn_samples WHERE at_ms <= ?)').run(Number(keepFrom)); } catch { /* pruned next read */ }
+    // kanban #4561: the words and starts of rounds long past their due time let go, next to the readings
+    if (this.store && typeof this.store.prune === 'function') try { this.store.prune(at - STORE_KEEP_MS); } catch { /* pruned next read */ }
     if (this.runSource) {
       for (const r of this.opening()) {
         const id = toHex(r.roundId);
         if (r.source.rule !== MARKET_RULE.RISES || this.#start(id) !== undefined) continue;
         const got = await this.runSource({ ...r.source, rule: MARKET_RULE.VALUE }, { outcomes: r.outcomes }, r.listed);
-        if (got.ok) { this.starts.set(id, got.out); if (this.store) try { this.store.keepStart(id, got.out); } catch { /* memory only */ } }
+        if (got.ok) { this.starts.set(id, got.out); if (this.store) try { this.store.keepStart(id, got.out, this.now()); } catch { /* memory only */ } }
       }
     }
   }
@@ -257,6 +280,10 @@ export class DrawnAttestor {
     for (const id of [...this.words.keys()].filter((k) => !due.has(k)).slice(0, Math.max(0, this.words.size - 512))) this.words.delete(id);
     for (const id of [...this.delivering.keys()].slice(0, Math.max(0, this.delivering.size - 512))) this.delivering.delete(id);
     for (const id of [...this.unanswered.keys()]) if (!due.has(id)) this.unanswered.delete(id);
+    // kanban #4561: `held` and `starts` grew by a round each for the seat's whole life - a round not due is kept for at most
+    // MEMORY_ROUNDS (a start still needed is read back from the store by #start)
+    for (const id of [...this.held].filter((k) => !due.has(k)).slice(0, Math.max(0, this.held.size - MEMORY_ROUNDS))) this.held.delete(id);
+    for (const id of [...this.starts.keys()].filter((k) => !due.has(k)).slice(0, Math.max(0, this.starts.size - MEMORY_ROUNDS))) this.starts.delete(id);
     return done;
   }
 
