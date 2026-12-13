@@ -41164,6 +41164,12 @@ async function bytesCapped(r, max) {
 }
 // ONE NODE'S GET /receipts ANSWER, AT MOST (kanban #2554): the seat's own cap on a peer body (#1550)
 const RECEIPTS_MAX_BYTES = 16 * 1024 * 1024;
+// THE HOME SEAT'S ANSWERS ARE BOUNDED AS A PEER'S ARE (kanban #4831, audit wf20-e0-page-play-1, gap in #2720): resume()'s and #homeForged's
+// GET /transcript, #ownFrames' GET /batch-signatures, recoverReceipts' GET /receipts (without a content-length) and entryFor's/roundFor's
+// contract were read whole with arrayBuffer() - one home seat (one seat of n) answering with an endless stream or a gzip bomb filled the
+// tab before anything was checked, on every reconnect, refusal and reload. Each is now read with bytesCapped up to the cap its kind has;
+// a contract is a few kilobytes, so CONTRACT_MAX_BYTES is far above any honest one.
+const CONTRACT_MAX_BYTES = 1024 * 1024;
 // THE PLAYER'S DONATION (M3.2 6e): the split, the failure rule, the LNURL checks.
 
 
@@ -41454,7 +41460,7 @@ async function entryHeldAnywhere(mine, seats, { until, fetcher = (...a) => fetch
       try {
         const r = await fetcher(`${String(seat).replace(/\/+$/, '')}/entry?id=${id}`, { signal: AbortSignal.timeout(ENTRY_ANSWER_MS) });
         if (r.status !== 200) return false;
-        return agrees(mine, entryId(decodeEntryContract(new Uint8Array(await r.arrayBuffer()))), 'entry');
+        return agrees(mine, entryId(decodeEntryContract(await bytesCapped(r, CONTRACT_MAX_BYTES))), 'entry');   // kanban #4831: bounded
       } catch { return false; }
     }));
     if (held.some(Boolean)) return true;
@@ -41821,7 +41827,7 @@ class Client {
       const asked = (async () => {
         const r = await fetch(`${this.base}/round`, { method: 'POST', body: encodeRoundContract(contract) });
         if (r.status !== 201) throw new Error(`the node refused the round: ${(await r.text()).trim()}`);
-        return agrees(mine, new Uint8Array(await r.arrayBuffer()), 'round');
+        return agrees(mine, await bytesCapped(r, CONTRACT_MAX_BYTES), 'round');   // kanban #4831: bounded
       })();
       OPENED_ROUNDS.set(key, asked);
       asked.catch(() => OPENED_ROUNDS.delete(key));
@@ -42707,10 +42713,10 @@ class Client {
     // answer is read up to RECEIPTS_MAX_BYTES, each (mark, signer) is verified once - a copy of a receipt already taken costs no
     // signature check - and the loop gives the page's thread back every 64 records, so one committee seat answering its own
     // valid receipt thousands of times cannot hold the page on a resume
-    const said = Number(r.headers && r.headers.get ? r.headers.get('content-length') : NaN);
-    if (Number.isFinite(said) && said > RECEIPTS_MAX_BYTES) throw new Error(`${said} bytes of receipts is more than one node's answer may be`);
-    const bytes = new Uint8Array(await r.arrayBuffer());
-    if (bytes.length > RECEIPTS_MAX_BYTES) throw new Error(`${bytes.length} bytes of receipts is more than one node's answer may be`);
+    // kanban #4831: streamed up to the cap, a missing content-length no longer means a whole read
+    let bytes;
+    try { bytes = await bytesCapped(r, RECEIPTS_MAX_BYTES); }
+    catch (e) { throw new Error(`${e.message} - receipts more than one node's answer may be`); }
     if (bytes.length % SIGNED_RECEIPT_BYTES !== 0)
       throw new Error(
         `${bytes.length} bytes is not a whole number of ${SIGNED_RECEIPT_BYTES}-byte receipts`);
@@ -42866,7 +42872,7 @@ class Client {
     try {
       const r = await this.readInputs(`${this.base}/transcript?round=${toHex(roundId)}&entry=${toHex(entryId)}`, roundId, entryId);
       if (!r.ok) return false;
-      const t = decodeTranscript(new Uint8Array(await r.arrayBuffer()));
+      const t = decodeTranscript(await bytesCapped(r, TRANSCRIPT_MAX_BYTES));   // kanban #4831: bounded
       if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId)) return false;
       if (t.batches.every((x) => this.signedFrames.has(toHex(batchId(x))))) return false;
       await this.#ownFrames(t, await this.entryFor(entryId), roundId, entryId, { end: false });
@@ -43155,7 +43161,7 @@ class Client {
     if (!r.ok) throw new Error(`the node has no entry ${toHex(id)}: ${(await r.text()).trim()}`);
 
     let entry;
-    try { entry = decodeEntryContract(new Uint8Array(await r.arrayBuffer())); }
+    try { entry = decodeEntryContract(await bytesCapped(r, CONTRACT_MAX_BYTES)); }   // kanban #4831: bounded
     catch (e) { throw new Error(`that entry will not decode: ${e.message}`); }
 
     if (toHex(entryId(entry)) !== toHex(id))
@@ -43175,7 +43181,7 @@ class Client {
     const r = await readWithOneRetry(fetch, `${this.base}/round?id=${toHex(id)}`);
     if (!r.ok) throw new Error(`the node has no round ${toHex(id)}: ${(await r.text()).trim()}`);
     let round;
-    try { round = decodeRoundContract(new Uint8Array(await r.arrayBuffer())); }
+    try { round = decodeRoundContract(await bytesCapped(r, CONTRACT_MAX_BYTES)); }   // kanban #4831: bounded
     catch (e) { throw new Error(`that round will not decode: ${e.message}`); }
     if (toHex(roundId(round)) !== toHex(id))
       throw new Error(`the node returned round ${toHex(roundId(round))} for ${toHex(id)}, so that is not the round this player entered`);
@@ -43205,7 +43211,7 @@ class Client {
     if (!r.ok) throw new Error(`the node refused the transcript: ${(await r.text()).trim()}`);
 
     let t;
-    try { t = decodeTranscript(new Uint8Array(await r.arrayBuffer())); }
+    try { t = decodeTranscript(await bytesCapped(r, TRANSCRIPT_MAX_BYTES)); }   // kanban #4831: bounded as a peer's (#2720)
     catch (e) { throw new Error(`the transcript will not decode: ${e.message}`); }
 
     if (toHex(t.roundId) !== toHex(roundId) || toHex(t.entryId) !== toHex(entryId))
@@ -43396,7 +43402,7 @@ class Client {
     let asked = null;
     try {
       const r = await readWithOneRetry(fetch, `${this.base}/batch-signatures?round=${toHex(roundId)}&entry=${toHex(entryId)}`);
-      if (r.ok) sigs = new Uint8Array(await r.arrayBuffer());
+      if (r.ok) sigs = await bytesCapped(r, BATCH_SIGS_MAX_BYTES);   // kanban #4831: bounded as a peer's (#2720)
       else asked = `it answered ${r.status} for the batches' signatures`;
     } catch (e) { asked = `it would not hand over the batches' signatures: ${e.message}`; }
     const W = SIGNED_BATCH_SIGNATURE_BYTES;
