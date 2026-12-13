@@ -33,6 +33,7 @@ import { dutyOrder } from '../../arena-protocol/src/duty.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { feldmanGroup } from './curve.js';
 import { censusKeyInWorker } from './census-key-work.js';
+import { capAnswer, PEER_ANSWER_BYTES } from './peer-read.js';   // kanban #4725
 
 /** From the record's completion, how many blocks each next rank waits (kanban #1041 answer 1). */
 export const CENSUS_KEY_POST_STEP = 6;
@@ -146,8 +147,20 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     return r;
   }
 
-  const peerJson = async (url) => { const r = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) }); if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); };
-  const pickPeers = (r) => [...r.peers].sort(() => Math.random() - 0.5).slice(0, peersPerPass);
+  // A PEER'S ANSWER, READ UP TO A CAP (kanban #4725). Before: GET /census-dkg and every GET /census-dkg/deal were read with a bare r.json() / r.arrayBuffer() over
+  // whatever fetch server.js handed in (the global one, which caps no body), so one census node that streamed 64 MiB was buffered whole by every holder gathering
+  // from it, on every pass. Now every answer this run reads is held to PEER_ANSWER_BYTES (8 MiB: a 1024-share run's lists are far below it), whatever the fetchFn,
+  // and a peer whose answer passed it is not asked again in this process: an honest holder never sends that much, so it costs one capped read, not one per pass.
+  const overfull = new Set();
+  const originOf = (u) => { try { return new URL(u).origin; } catch { return u; } };
+  const peerGet = async (url) => {
+    const got = capAnswer(await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) }), PEER_ANSWER_BYTES);
+    if (!got || typeof got.arrayBuffer !== 'function') return got;
+    const over = (read) => async () => { try { return await read(); } catch (e) { if (/more than|passed/.test(String(e && e.message))) overfull.add(originOf(url)); throw e; } };
+    return { ok: got.ok, status: got.status, json: over(() => got.json()), arrayBuffer: over(() => got.arrayBuffer()) };
+  };
+  const peerJson = async (url) => { const r = await peerGet(url); if (!r.ok) throw new Error(`${url}: ${r.status}`); return r.json(); };
+  const pickPeers = (r) => [...r.peers].filter((u) => !overfull.has(originOf(u))).sort(() => Math.random() - 0.5).slice(0, peersPerPass);
 
   /** To every other holder, a few at a time. One that does not take it pulls it later. */
   async function push(r, path, body) {
@@ -278,13 +291,20 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     const id = toHex(r.run.runId);
     await Promise.all(pickPeers(r).map(async (u) => {
       let held; try { held = await peerJson(`${u}/census-dkg?run=${id}`); } catch { return; }
-      // each statement and complaint is checked once: every peer lists all of them on every pass
-      for (const s of held.statements || []) {
+      // each statement and complaint is checked once: every peer lists all of them on every pass. AND A FEW NEW ONES PER ANSWER (kanban #4725): a statement only of a
+      // holder of this run and at most two new ones per holder, at most four new complaints per holder; the rest wait for the next pass (heard ones never count)
+      const holderKeys = new Set(r.run.holders.map((h) => h.key)), perNode = new Map();
+      for (const s of Array.isArray(held.statements) ? held.statements : []) {
+        if (!s || typeof s !== 'object' || typeof s.node !== 'string' || typeof s.recordId !== 'string' || !holderKeys.has(s.node)) continue;
         const name = `${s.node}:${s.recordId}`;
-        if (!r.heard.has(name)) { r.heard.add(name); takeStatement({ run: id, ...s }); }
+        if (r.heard.has(name) || (perNode.get(s.node) || 0) >= 2) continue;
+        perNode.set(s.node, (perNode.get(s.node) || 0) + 1);
+        r.heard.add(name); takeStatement({ run: id, ...s });
       }
-      for (const c of held.complaints || []) {
-        if (r.heard.has(c)) continue;
+      let complaintsLeft = 4 * holderKeys.size;
+      for (const c of Array.isArray(held.complaints) ? held.complaints : []) {
+        if (typeof c !== 'string' || r.heard.has(c)) continue;
+        if (complaintsLeft-- <= 0) break;
         r.heard.add(c);
         try { await takeComplaint(fromHex(c)); } catch { /* it proves nothing */ }
       }
@@ -294,7 +314,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   }
 
   const peerWire = async (url) => {
-    const got = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const got = await peerGet(url);   // capped (kanban #4725)
     return got.ok ? new Uint8Array(await got.arrayBuffer()) : null;
   };
 
@@ -322,12 +342,17 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     }
   }
 
+  /**
+   * THE DEALS A PEER NAMES, BOUNDED (kanban #4725). Before: every key the peer listed was asked for in turn, 20 s each, so a list of 100k made-up keys held the pass for
+   * hours. Now only dealers of this run that this node lacks are asked for, each once per list, and one peer's pull stops after three timeouts' time; the next pass goes on.
+   */
   async function pullDeals(r, url, dealers) {
-    const id = toHex(r.run.runId);
-    const have = new Set(store.dealers(r.run.runId));
-    for (const d of dealers) {
-      if (have.has(d)) continue;
-      try { const got = await fetchFn(`${url}/census-dkg/deal?run=${id}&dealer=${d}`, { signal: AbortSignal.timeout(timeoutMs) });
+    const id = toHex(r.run.runId), until = Date.now() + 3 * timeoutMs;
+    const have = new Set(store.dealers(r.run.runId)), dealerKeys = new Set(dealersOf(r).map((h) => h.key));
+    for (const d of new Set(Array.isArray(dealers) ? dealers : [])) {
+      if (!dealerKeys.has(d) || have.has(d)) continue;
+      if (Date.now() >= until) break;
+      try { const got = await peerGet(`${url}/census-dkg/deal?run=${id}&dealer=${d}`);
         if (got.ok) keepSignedDeal(r, new Uint8Array(await got.arrayBuffer())); } catch { /* the next peer has it */ }
     }
   }
