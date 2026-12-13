@@ -502,7 +502,11 @@ const post = async (path, body) => {
   return j;
 };
 // THE DOORS THE REACT SCREENS READ (kanban #564): the JSON as it comes; null for a door that refused; null too for one that did not answer
-const getJson = async (p) => (await fetch(at(p), { cache: 'no-store' })).json();
+// THE OWNER'S READS (prepub K-20, kanban #4876): these doors answer only the owner's signed read, one signature a request, for that path
+const OWNER_READS = ['/owner/dev', '/owner/dev/donations', '/owner/held-payouts', '/owner/theft-held'];
+const readHeaders = async (p) => { if (!OWNER_READS.includes(p.split('?')[0])) return {};
+  try { return { 'x-arena-owner-read': JSON.stringify(await signed('read', { path: p.split('?')[0] })) }; } catch { return {}; } };
+const getJson = async (p) => (await fetch(at(p), { cache: 'no-store', headers: await readHeaders(p) })).json();
 const getOk = async (p) => { const r = await fetch(at(p), { cache: 'no-store' }); return r.ok ? r.json() : null; };
 const getOrNull = async (p) => { try { return await getOk(p); } catch { return null; } };
 const fetchJson = async (u) => { const r = await fetch(u, { cache: 'no-store' }); if (!r.ok) throw new Error((await r.text()).trim()); return r.json(); };
@@ -1147,7 +1151,7 @@ async function ballotsPanel() {
   let b = null, d = null, v = null, fz = null, why = null;
   try {
     [b, d, v, fz] = await Promise.all([fetch(at('/donation-ballots'), { cache: 'no-store' }).then((r) => r.json()),
-      fetch(at('/owner/donations'), { cache: 'no-store' }).then((r) => r.json()), fetch(at('/owner/dev'), { cache: 'no-store' }).then((r) => r.json()),
+      fetch(at('/owner/donations'), { cache: 'no-store' }).then((r) => r.json()), getJson('/owner/dev'),
       fetch(at('/fees'), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : { proposals: [] })).catch(() => ({ proposals: [] }))]);
   } catch (e) { why = e.message; }
   // OPEN PROPOSALS ON TOP (2026-10-22: "Open Proposals should always be on top so it's instantly seen"): the same panel twice -
@@ -1183,7 +1187,7 @@ async function gameDevs() {
 // a withdrawal asked is followed every 3 s until it is no longer paying (40 looks at most)
 async function devClients() {
   let r = null, why = null;
-  try { r = await (await fetch(at('/owner/dev'), { cache: 'no-store' })).json(); } catch (e) { why = e.message; }
+  try { r = await getJson('/owner/dev'); } catch (e) { why = e.message; }
   // REFERRAL PROGRAMS (kanban #675) are the clients of kind 'referrer': drawn in Referrer, kept out of Donations
   const programs = r && Array.isArray(r.clients) ? r.clients.filter((c) => c.kind === 'referrer') : [];
   if (r && Array.isArray(r.clients)) r = { ...r, clients: r.clients.filter((c) => c.kind !== 'referrer') };
@@ -1197,11 +1201,11 @@ async function devClients() {
     setup: (args) => post('/owner/dev/setup', signed('dev/setup', args)),
     withdraw: (args) => post('/owner/dev/withdraw', signed('dev/withdraw', args)),
     remove: (slug) => post('/owner/dev/remove', signed('dev/remove', { slug })),
-    query: async (q) => (await fetch(at('/owner/dev/donations?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v !== '' && v !== undefined))), { cache: 'no-store' })).json(),
+    query: async (q) => getJson('/owner/dev/donations?' + new URLSearchParams(Object.entries(q).filter(([, v]) => v !== '' && v !== undefined))),
     follow: (slug, id) => {
       const poll = async (n) => {
         await devClients();
-        const v = ((await (await fetch(at('/owner/dev'), { cache: 'no-store' })).json()).clients || []).find((c) => c.slug === slug);
+        const v = ((await getJson('/owner/dev')).clients || []).find((c) => c.slug === slug);
         const q = v && (v.requests || []).find((x) => x.id === id);
         if ((!q || q.state === 'Paying') && n < 40) setTimeout(() => poll(n + 1), 3000);
       };

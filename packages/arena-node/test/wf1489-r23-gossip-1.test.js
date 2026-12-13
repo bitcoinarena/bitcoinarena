@@ -16,6 +16,8 @@ import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 import { HOSTED } from './plugins/hosted.js';
 import { encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+import { signOwnerRequest } from '../src/owner.js';
 
 const z = () => new Uint8Array(32);
 const b = (x) => new Uint8Array(32).fill(x);
@@ -38,13 +40,17 @@ test('wf1489-r23-gossip-1: a peer\'s GET /entry answer for another entry does no
   const badBase = `http://127.0.0.1:${bad.address().port}`;
   const dir = mkdtempSync(join(tmpdir(), 'r23g1-'));
   writeFileSync(join(dir, 'donations.jsonl'), JSON.stringify({ entryId: asked, roundId: 'cd'.repeat(32), msat: '1000', outpoint: 'ee'.repeat(32) + ':0', verifiedMs: 1 }) + '\n');
-  const m = { owner: null, code: null };
+  // prepub K-20 (kanban #4876): the read is the owner's - the node has one, and the request is signed by it
+  const ownerSecret = new Uint8Array(32).fill(9);
+  const m = { owner: { pubkey: toHex(schnorr.getPublicKey(ownerSecret)), claimedAtMs: 1 }, code: null };
   const store = { read: () => m.owner, write: (o) => { m.owner = o; }, writeCode: (c) => { m.code = c; } };
   const devClients = { keyOf: () => null, list: () => [], rowsAndSeats: () => ({ rows: [], seats: [badBase] }),
     clientOf: (s) => (s === 'x' ? { dir, pk: 'aa'.repeat(32) } : null), fiatFor: async () => null };
   const node = await serve(openStore(), { plugins: HOSTED, port: 0, owner: { store }, devClients });
   try {
-    const r = await fetch(`http://127.0.0.1:${node.port}/owner/dev/donations?slug=x`);
+    const nodeKey = (await (await fetch(`http://127.0.0.1:${node.port}/owner`)).json()).node;
+    const read = signOwnerRequest({ node: nodeKey, action: 'read', args: { path: '/owner/dev/donations' }, secret: ownerSecret, sign: (m2, s) => schnorr.sign(m2, s), pubkeyOf: (s) => schnorr.getPublicKey(s) });
+    const r = await fetch(`http://127.0.0.1:${node.port}/owner/dev/donations?slug=x`, { headers: { 'x-arena-owner-read': JSON.stringify(read) } });
     const j = await r.json();
     const rows = j.rows || j.donations || j.items || [];
     const shown = JSON.stringify(j);

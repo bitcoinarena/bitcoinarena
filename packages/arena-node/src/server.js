@@ -205,6 +205,7 @@ import { createAppDevKeys } from './app-dev-keys.js';
 import { splitAsSet, nextVersionWithSplit } from './app-version.js';
 import { checkUpdate, checkHeadUpdate, boundedAncestors, MAX_PACKAGE_ANCESTORS, checkPackage } from './plugin-check.js';   // checkPackage: kanban #4556
 import { idleVersions } from './version-idle.js';   // kanban #4019: which older versions GET /games still lists
+import { ownerReadAllowed, publicClaimFile, OWNER_READ_PATHS, OWNER_READ_HEADER } from './owner-read.js';
 import { machineOf } from './machine.js';
 import { createMarketEarnings } from './market-earnings.js';
 import { stepLog } from './step-log.js';
@@ -648,7 +649,8 @@ const RELAY_CAPPED_MOST = Number(process.env.ARENA_RELAY_CAPPED_MOST) > 0 ? Math
 const CORS = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',   // PUT: PUT /sync/record from the login page (kanban #3994)
-  'access-control-allow-headers': 'content-type, authorization, x-arena-stake-lock, x-arena-inputs-read',   // STAKE_LOCK_HEADER (kanban #1596), INPUTS_READ_HEADER (#4093)
+  'access-control-allow-headers': 'content-type, authorization, x-arena-stake-lock, x-arena-inputs-read, x-arena-owner-read',   // + OWNER_READ_HEADER (prepub K-20, #4876)
+  // STAKE_LOCK_HEADER (kanban #1596), INPUTS_READ_HEADER (#4093)
   // The headers a client actually reads answers out of. Without this a page
   // sees the body and none of the counts.
   'access-control-expose-headers':
@@ -12957,10 +12959,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (url.pathname === '/owner' || url.pathname.startsWith('/owner/')) {
         if (!owner) return text(res, 404, 'this node runs without an owner area');
         const answer = (code, body) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS }); return res.end(JSON.stringify(body)); };
+        // PREPUB K-20 (kanban #4876): the owner's reads - the dev balances, held payouts, theft escrows - only on the owner's signed read
+        // (X-Arena-Owner-Read, one use) or an operator read token; checked once a request (a signature is used once)
+        const readOk = req.method === 'GET' && (req.headers[OWNER_READ_HEADER] || req.headers.authorization) ? ownerReadAllowed({ headers: req.headers, path: url.pathname, owner, operatorTokens }) : false;
+        if (req.method === 'GET' && OWNER_READ_PATHS.includes(url.pathname) && !readOk) return answer(401, { ok: false, why: `${url.pathname} is the owner's: a signed read (X-Arena-Owner-Read) or an operator read token` });
         // signed by this node (kanban #1418): { ...state, statement: { atMs, sig } } over [node, owner, atMs]
         if (req.method === 'GET' && url.pathname === '/owner') { const st = owner.state(), atMs = Date.now();
           let statement = null; try { statement = { atMs, sig: toHex(schnorr.sign(ownerStatementMessage({ node: st.node, owner: st.claimed ? st.owner : '', atMs }), round.identity.secret)) }; } catch { statement = null; }
-          return answer(200, { ...st, statement }); }
+          return answer(200, { ...st, claimFile: st.claimFile && !readOk ? publicClaimFile(st.claimFile) : st.claimFile, statement }); }
         // THE DEV CLIENT (step 3, owner-donations.js): what this seat verified for the protocol developers' set (the newest
         // serial it holds per network) and for each hosted game's developer set - public, as GET /donations is
         // WHAT A LEAVING SEAT STILL OWES (step 2, owner-leave.js): the rounds it holds on a committee and is not free of yet,
@@ -13071,7 +13077,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           let latest; try { latest = await latestReleaseFor(version); } catch (e) { latest = { latest: null, newer: false, why: e.message }; }
           if (latest && latest.signed) { const { signed, ...rest } = latest; latest = rest; }   // kanban #3969: the bytes are GET /release/latest.json's
           return answer(200, { node: toHex(round.pubkey), version, commit, latest,
-            protocols: SUPPORTED_PROTOCOL_VERSIONS, machine: machineOf({ chain }), update: 'bitcoinarena-install --update <new release> on this machine (checked, backed up, rolled back if it fails)' });
+            protocols: SUPPORTED_PROTOCOL_VERSIONS, machine: readOk ? machineOf({ chain }) : undefined, update: 'bitcoinarena-install --update <new release> on this machine (checked, backed up, rolled back if it fails)' });
         }
         // THE RELEASE PUBLISHERS THIS NODE TRUSTS (kanban #3929, spec §27A.10): its list, the one it follows, whether it installs by itself; a
         // node from before the list is asked once (ask: true). ?parse=<arena-publisher:...> answers the id a string hashes to, before it is added.
