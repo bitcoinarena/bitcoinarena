@@ -126,8 +126,12 @@ if [ -n "$TF" ]; then
 fi
 
 # 3. the npm dependencies, pinned (pure JavaScript: the same files for every architecture)
-( cd "$STAGE/packages/arena-node" && npm install --omit=dev --no-audit --no-fund --no-package-lock --ignore-scripts \
-    @noble/curves@2.4.0 @noble/hashes@2.4.0 ws@8.23.2 bcryptjs@3.0.3 acorn@8.14.0 >/dev/null )   # bcryptjs: the gateway's admin password hash (gateway.js)
+# FROM THE LOCK FILE (kanban #4851, prepub D-06): `npm install --no-package-lock <pins>` let every transitive dependency float and checked no
+# integrity hash. npm ci installs exactly packages/arena-node/package-lock.json (in the archive above): each version, registry URL and sha512,
+# or it fails; --ignore-scripts runs no package's install script. The installer's node_modules is this one (the link above); its own
+# package-lock.json names the same versions (arena-installer/test/prepub-D-06.test.js).
+( cd "$STAGE/packages/arena-node" && npm ci --omit=dev --no-audit --no-fund --ignore-scripts >/dev/null )
+# its dependencies: @noble/curves, @noble/hashes, ws, acorn and bcryptjs (the gateway's admin password hash, gateway.js)
 # kanban #4846 (prepub D-01): ws 8.23.2, not 8.21.3 - GHSA-37g9-w4hg-h9qr, unbounded automatic pongs on the public WebSocketServer
 # acorn (kanban #3919): the market code check (market-test.js, market-reader.js, proposals.js: a socket's init code) imports it - without it
 # the owner's market test and every proposal with init code failed in a release with "Cannot find package 'acorn'"

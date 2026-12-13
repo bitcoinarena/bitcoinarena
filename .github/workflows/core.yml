@@ -47,7 +47,7 @@ jobs:
           node-version: 24
 
       - name: install acorn for the guard
-        run: npm install --no-save acorn
+        run: npm install --no-save --ignore-scripts acorn@8.14.0   # pinned, no install script (kanban #4851, prepub D-06); acorn has no dependencies
 
       - name: determinism guard
         run: node tools/check-determinism.js
@@ -101,7 +101,7 @@ jobs:
       - name: protocol - money guard and tests
         working-directory: packages/protocol
         run: |
-          npm install --no-save acorn
+          npm install --no-save --ignore-scripts acorn@8.14.0
           node tools/check-money.js
           node --test test/*.test.js
 

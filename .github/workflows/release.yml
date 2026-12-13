@@ -32,7 +32,9 @@ jobs:
       - name: dependencies
         run: |
           rm packages/arena-node/node_modules
-          (cd packages/arena-node && npm install --omit=dev --no-audit --no-fund --no-package-lock @noble/curves@2.4.0 @noble/hashes@2.4.0 ws@8.23.2 bcryptjs@3.0.3 acorn@8.14.0)
+          (cd packages/arena-node && npm ci --omit=dev --no-audit --no-fund --ignore-scripts)
+      # from the lock file, no install script (kanban #4851, prepub D-06): npm ci installs exactly packages/arena-node/package-lock.json, each
+      # version and sha512 integrity, or fails - no transitive dependency floats
       # ws 8.23.2, not 8.21.3 (kanban #4846, prepub D-01): GHSA-37g9-w4hg-h9qr, unbounded automatic pongs on the public WebSocketServer
       # THE APPS (kanban #575): this repository tracks none; the three a node hosts are placed from their public repositories at their pins
       - name: apps at their pins
@@ -48,7 +50,7 @@ jobs:
       - name: page bundles fresh
         working-directory: packages/arena-web
         run: |
-          npm install --no-audit --no-fund --no-package-lock esbuild@0.25.12 react@19.3.1 react-dom@19.3.1
+          npm ci --no-audit --no-fund --ignore-scripts   # packages/arena-web/package-lock.json: esbuild 0.25.12, react and react-dom 19.3.1 (kanban #4851)
           node --test --test-timeout=120000 test/dist-fresh.test.mjs
 
   # EVERY ASSET IS ASSEMBLED ON LINUX (GNU tar and zip, fixed order and times: the same bytes from the same commit), then installed

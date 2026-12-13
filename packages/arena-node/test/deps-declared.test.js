@@ -38,7 +38,10 @@ for (const pkg of ['arena-node', 'arena-installer']) {
 test('the node declares what the installer imports (the installer\'s node_modules is the node\'s), at the versions the release installs', () => {
   const node = declared('arena-node');
   for (const m of importsOf('arena-installer')) if (!OWN.test(m)) assert.ok(node.has(m), `arena-node does not declare ${m}, which the installer imports`);
+  // kanban #4851 (prepub D-06): release.yml installs with npm ci from arena-node's package-lock.json, so the lock file names the versions
   const release = readFileSync(new URL('../../../.github/workflows/release.yml', import.meta.url), 'utf8');
+  assert.match(release, /cd packages\/arena-node && npm ci --omit=dev\b/, 'release.yml installs arena-node from its lock file');
+  const lock = JSON.parse(readFileSync(join(PKG, 'arena-node', 'package-lock.json'), 'utf8')).packages;
   const deps = JSON.parse(readFileSync(join(PKG, 'arena-node', 'package.json'), 'utf8')).dependencies;
-  for (const [name, range] of Object.entries(deps)) assert.match(release, new RegExp(`${name.replace('/', '\\/')}@${range.replace(/^\^/, '').replace(/\./g, '\\.')}`), `release.yml installs ${name} at ${range}`);
+  for (const [name, range] of Object.entries(deps)) assert.equal((lock[`node_modules/${name}`] || {}).version, range.replace(/^\^/, ''), `the lock release.yml installs from has ${name} at ${range}`);
 });

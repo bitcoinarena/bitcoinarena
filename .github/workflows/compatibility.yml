@@ -36,7 +36,7 @@ jobs:
         working-directory: packages/arena-node
         run: |
           rm -f node_modules
-          npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --ignore-scripts   # no package's install script runs in CI (kanban #4851, prepub D-06)
       - name: Check the runner before contacting products
         working-directory: packages/arena-node
         run: node --test --test-timeout=60000 test/compat-check.test.js test/compat-run.test.js test/compat-publish.test.js test/compat-amber.test.js
