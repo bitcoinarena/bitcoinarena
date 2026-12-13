@@ -211,6 +211,16 @@ export function createHalts({ records, censusSeats, clocks, verify, sign, ownKey
     const gone = new Set((held.record.gone || []).map((g) => toHex(g.peerKey)));
     const g = (held.record.guardians || []).find((x) => toHex(x.peerKey) === toHex(o.guardian));
     if (!g || gone.has(toHex(o.guardian))) return { ok: false, status: 409, why: 'that guardian is not seated in the record this seat holds' };
+    // ITS PEERS FROM THE RECORD, ITS HEIGHTS NOT PAST THIS SEAT'S TIP (kanban #4793, audit wf20 d2 outsider/halt 1, gap in #1819 and #3046): one
+    // seated guardian's view naming 20,000 made-up peers at ever higher heights (up to 2^32-1) was kept, rewrote the whole halts file each time,
+    // was served at GET /halt-observations and at 2^32-1 shut out that guardian's later real views. A view's peers_seen are its federation's
+    // peer keys (createGuardianHaltSigner maps them from the federation config): no more than the record lists and each one listed there;
+    // its height and first_height are held to the bound take() holds a seat's observation to
+    const listed = new Set((held.record.guardians || []).map((x) => toHex(x.peerKey)));
+    if ((o.peersSeen || []).length > listed.size || !(o.peersSeen || []).every((k) => listed.has(toHex(k))))
+      return { ok: false, status: 409, why: 'that view names peers the record this seat holds does not list' };
+    if (lastTip !== null && (o.height > lastTip + HALT_TIP_SLACK || o.firstHeight > lastTip + HALT_TIP_SLACK))
+      return { ok: false, status: 409, why: `that view names height ${o.height}, past this seat's tip ${lastTip}` };
     if (!verify(o.signature, guardianHaltObservationId(o), g.nodePubkey)) return { ok: false, status: 409, why: 'that observation is not signed by the guardian\'s node key' };
     const fresh = keepG(o);
     if (fresh) persist();

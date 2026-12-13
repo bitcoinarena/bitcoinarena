@@ -19034,6 +19034,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (req.method === 'POST' && url.pathname === '/guardian-halt-observations') {
         if (!halts) return text(res, 503, 'this seat reads no chain, so it keeps no halt observations');
         let said; try { said = JSON.parse(Buffer.from(await read(req)).toString('utf8')); } catch (e) { refusedBody(e); return text(res, 400, 'a guardian halt observation is { observation, signature } as hex'); }
+        if (halts.refreshTip) await halts.refreshTip();   // kanban #4793: a guardian's view past this seat's tip is refused, as a seat's (#3046)
         const r = halts.takeGuardian(said);
         return r.ok ? json(res, r.status, r) : text(res, r.status, r.why);
       }
