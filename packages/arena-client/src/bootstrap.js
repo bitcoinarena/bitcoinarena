@@ -82,9 +82,11 @@ async function askOne(h, { fetcher, askMs }) {
  * THE NODES TO START FROM (§25A.3). `kept`: what this browser kept (strings or hints), `compiled`: the bundle's hints, `scan()`: the
  * bond-marker scan, answering hints. Answers { nodes, reached: [{ endpoint, node, operator, from }], operators, enough, asked }:
  * `nodes` the roots to name as the lobby's - those that answered first, in the order they were asked, then the rest learned.
+ * `compiledAlways` (kanban #4735, the login page): the compiled hints are asked even when the kept ones already named enough operators - a
+ * ?node= link's hosts can each name a self-declared operator of their own, and that count must not keep the bundle's own hints unasked.
  */
 export async function gatherHints({ kept = [], compiled = [], scan = null, fetcher = fetch, localOk = false, need = BOOTSTRAP_OPERATORS_NEEDED,
-  askMs = BOOTSTRAP_ASK_MS, budgetMs = 0 } = {}) {
+  askMs = BOOTSTRAP_ASK_MS, budgetMs = 0, compiledAlways = false } = {}) {
   const known = new Map();                                     // endpoint -> hint, in the order learned
   const reached = new Map();                                   // endpoint -> { ...hint, from }
   const asked = new Set();
@@ -102,11 +104,11 @@ export async function gatherHints({ kept = [], compiled = [], scan = null, fetch
   const operators = () => new Set([...reached.values()].map(operatorKeyOf)).size;
   const enough = () => operators() >= need;
   let learned = [];
-  const askAll = async (endpoints) => {
+  const askAll = async (endpoints, { always = false } = {}) => {
     const todo = endpoints.filter((e) => !asked.has(e));
     let i = 0;
     const worker = async () => {
-      while (i < todo.length && !enough() && asked.size < BOOTSTRAP_ASKED_MAX) {
+      while (i < todo.length && (always || !enough()) && asked.size < BOOTSTRAP_ASKED_MAX) {
         const e = todo[i++];
         if (asked.has(e)) continue;
         asked.add(e);
@@ -130,6 +132,7 @@ export async function gatherHints({ kept = [], compiled = [], scan = null, fetch
   // `budgetMs` (kanban #4531, the login page): once a kept node answered, the further hops (compiled hints, the scan - often dead addresses,
   // each waited for askMs) get that long in all; what answered by then is used. 0: no limit, as before
   const rest = (async () => {
+    if (compiledAlways) await askAll(learn(compiled, 'compiled'), { always: true });   // kanban #4735: before any hop the kept ones named
     if (!enough()) await hop();
     if (!enough()) { await askAll(learn(compiled, 'compiled')); if (!enough()) await hop(); }
     if (!enough() && typeof scan === 'function') {

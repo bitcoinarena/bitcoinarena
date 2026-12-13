@@ -428,7 +428,8 @@ export const unusableHere = (endpoint, { localOk = false, skipQuick = false } = 
 export async function buildNodeList({ extra = [], localOk = false, censusCheck = censusFromChain, onStep = () => {}, budgetMs = 0, skipQuick = false } = {}) {
   let kept = []; try { kept = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { kept = []; }
   onStep('asking nodes for other nodes', 5);
-  const g = await gatherHints({ kept: [...extra, ...kept], compiled: BOOTSTRAP_HINTS, localOk, need: 3, budgetMs, ...(budgetMs ? { askMs: 3000 } : {}) });
+  // kanban #4735: the bundle's own hints are always asked - three self-declared operators behind a ?node= link do not stop the search
+  const g = await gatherHints({ kept: [...extra, ...kept], compiled: BOOTSTRAP_HINTS, localOk, need: 3, budgetMs, compiledAlways: true, ...(budgetMs ? { askMs: 3000 } : {}) });
   const hints = new Map();
   for (const r of g.reached) hints.set(r.endpoint, r);
   for (const e of g.nodes) if (!hints.has(e)) hints.set(e, { endpoint: e });
@@ -455,7 +456,8 @@ export async function buildNodeList({ extra = [], localOk = false, censusCheck =
   // with a budget: 1.5 s; a node whose checks did not come in by then shows "no answer" (pageStateOf of none), as one with none does
   if (budgetMs > 0) await Promise.race([states, new Promise((r) => setTimeout(r, 1500))]); else await states;
   for (const n of nodes) if (!n.page) n.page = pageStateOf([], { nowMs: Date.now(), operatorOf: (k) => ops.get(k) || null, selfOf: n.node });
-  store.set(NODES_KEY, JSON.stringify(nodes.slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId }))));
+  // kanban #4735: only a list the chain checked is kept for the next visit; an unchecked one (a stranger's ?node= hosts) leaves the last one
+  if (chain && chain.ok) store.set(NODES_KEY, JSON.stringify(nodes.slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId }))));
   const order = shuffled(nodes);
   return { listed: order.filter((n) => n.page.state !== STATE.MISMATCH), apart: order.filter((n) => n.page.state === STATE.MISMATCH), asked: g.asked,
     chain: chain && chain.ok ? { ok: true, height: chain.height, round: chain.round, ...(chain.network ? { network: chain.network } : {}) } : { ok: false, why: (chain && chain.why) || null } };
@@ -868,11 +870,12 @@ function startLogin() {
     shown();
     for (const e of [...(chosen ? [chosen.endpoint] : []), ...extra, ...kept.map((k) => k.endpoint)]) ask(e);
     // more nodes from what the asked ones know (bootstrap answers), in the background
-    gatherHints({ kept: [...seen], compiled: BOOTSTRAP_HINTS, localOk, need: 3, budgetMs: 2000, askMs: 1500 }).then((g) => { for (const e of g.nodes) ask(e); });
+    gatherHints({ kept: [...seen], compiled: BOOTSTRAP_HINTS, localOk, need: 3, budgetMs: 2000, askMs: 1500, compiledAlways: true }).then((g) => { for (const e of g.nodes) ask(e); });
     setTimeout(() => { if (!chainDone && facts.size) checkChain(); }, 1500);
     // the census in the background when it came from this browser: a node no longer in it disappears
     if (census) setTimeout(() => { chainDone = false; chainP = null; if (facts.size) checkChain(); }, 2500);
-    setTimeout(() => { store.set(NODES_KEY, JSON.stringify([...facts.values()].filter((f) => !keys || keys.has(f.node)).slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId })))); }, 8000);
+    // kanban #4735: kept only once the census was checked (keys), and only its nodes - never the unchecked hosts of a ?node= link
+    setTimeout(() => { if (keys) store.set(NODES_KEY, JSON.stringify([...facts.values()].filter((f) => keys.has(f.node)).slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId })))); }, 8000);
   };
   const autoPick = async (listed) => {
     const t0 = Date.now();
