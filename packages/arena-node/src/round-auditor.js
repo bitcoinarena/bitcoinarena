@@ -49,52 +49,70 @@ export class RoundAuditor {
   }
 
   /** One pass over the rounds due: each audited once, or objected to, or left. */
+  // NO ROUND HOLDS THE OTHERS UP (kanban #4745): the pass used to replay the due rounds one after another, in database order, every entry
+  // of one round before the next round's first. One game's slow-but-legal core (a replay just under the sandbox's CALL_MS, times its
+  // entries) then held every later round of OTHER games until they were 'late' for good - no AUDIT. Now the rounds are taken soonest close
+  // first, and their entries are replayed in turns: one entry of each open round per turn, so a round waits at most one replay of each
+  // other round per entry of its own; and a round is left (late) as soon as its own clock passes close - AUDIT_LEAD_MS, before any further
+  // replay of it is started.
   async pass() {
-    const did = [];
-    for (const r of this.due()) {
+    const did = [], jobs = [];
+    const due = [...(this.due() || [])].sort((a, b) => Number(a.closeMs) - Number(b.closeMs));
+    for (const r of due) {
       const id = toHex(r.roundId);
-      if (this.done.has(id)) continue;
+      if (this.done.has(id) || jobs.some((j) => j.id === id)) continue;
       if (this.now() > r.closeMs - AUDIT_LEAD_MS) { this.done.set(id, 'late'); continue; }
       const draw = this.drawOf(r.roundId);
       if (!draw.drawn) { this.done.set(id, 'not drawn'); continue; }
       const entries = await this.entriesFor(r.roundId);
       if (!entries || !entries.length) continue;   // not all signed yet: the next pass
-      let differs = null, missing = false;
       // THE REPLAYED TICK (§13A.1 RULED 2026-11-09, kanban #1383): each replay also hands its state at t, from the auditor's own VRF output
       let t = null; try { t = this.tickOf(r.roundId, this.outputOf(draw.pi)); } catch { t = null; }
-      for (const e of entries) {
+      jobs.push({ r, id, draw, entries, t, next: 0, differs: null, missing: false });
+    }
+    let open = jobs;
+    while (open.length) {
+      for (const j of open) {
+        if (this.now() > j.r.closeMs - AUDIT_LEAD_MS) { this.done.set(j.id, 'late'); j.over = true; continue; }
+        const e = j.entries[j.next++];
         let got = null;
-        try { got = await this.replay(r.roundId, e.entryId, t === null ? [] : [t]); } catch { got = null; }
-        if (!got) { missing = true; break; }
-        if (toHex(got) !== toHex(e.runId) && !auditsBlindOn(e.entryId)) { differs = e; break; }   // the test fault (test-dissent.js `blind`, kanban #3901)
+        try { got = await this.replay(j.r.roundId, e.entryId, j.t === null ? [] : [j.t]); } catch { got = null; }
+        if (!got) j.missing = true;
+        else if (toHex(got) !== toHex(e.runId) && !auditsBlindOn(e.entryId)) j.differs = e;   // the test fault (test-dissent.js `blind`, kanban #3901)
+        if (j.missing || j.differs || j.next >= j.entries.length) { j.over = true; await this.finish(j, did); }
       }
-      if (differs) {
-        let took = false;
-        try { took = await this.object(r.roundId, differs.entryId); } catch { took = false; }
-        this.done.set(id, 'objected');
-        this.log(`[audit] ${id.slice(0, 16)}: entry ${toHex(differs.entryId).slice(0, 16)} replays to another run - objection ${took ? 'taken' : 'NOT taken'}`);
-        did.push({ round: id, objected: toHex(differs.entryId), taken: took });
-        continue;
-      }
-      if (missing) { if (this.now() > r.closeMs - 2 * AUDIT_LEAD_MS) this.done.set(id, 'could not replay'); continue; }
-      if (this.now() > r.closeMs - AUDIT_LEAD_MS) { this.done.set(id, 'late'); continue; }
-      let tickHash = null;
-      if (t !== null) {
-        const states = entries.map((e) => ({ entryId: e.entryId, stateHash: this.stateAt(r.roundId, e.entryId) }));
-        if (states.some((x) => !x.stateHash)) { if (this.now() > r.closeMs - 2 * AUDIT_LEAD_MS) this.done.set(id, 'could not replay'); continue; }
-        tickHash = auditTickHash({ t, entries: states });
-      }
-      const audit = { roundId: r.roundId, resultsHash: auditResultsHash(entries.map((e) => ({ entryId: e.entryId, resultDigest: e.runId }))),
-        nodePubkey: this.selfKey, atMs: BigInt(this.now()), vrfProof: draw.pi, ...(tickHash ? { tickHash } : {}) };
-      const bytes = encodeAudit(audit), signature = this.sign(auditId(audit));
-      let n = 0;
-      try { n = await this.post(bytes, signature, r.roundId); } catch { n = 0; }
-      this.done.set(id, 'audited');
-      this.log(`[audit] ${id.slice(0, 16)}: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} replayed, all as signed - AUDIT taken by ${n} seat(s)`);
-      did.push({ round: id, audited: entries.length, seats: n });
+      open = open.filter((j) => !j.over);
     }
     for (const m of [this.draws, this.done]) for (const k of [...m.keys()].slice(0, Math.max(0, m.size - 2048))) m.delete(k);
     return did;
+  }
+
+  /** A round whose replays are over (kanban #4745: split out of pass): the objection, the AUDIT, or nothing. */
+  async finish({ r, id, draw, entries, t, differs, missing }, did) {
+    if (differs) {
+      let took = false;
+      try { took = await this.object(r.roundId, differs.entryId); } catch { took = false; }
+      this.done.set(id, 'objected');
+      this.log(`[audit] ${id.slice(0, 16)}: entry ${toHex(differs.entryId).slice(0, 16)} replays to another run - objection ${took ? 'taken' : 'NOT taken'}`);
+      did.push({ round: id, objected: toHex(differs.entryId), taken: took });
+      return;
+    }
+    if (missing) { if (this.now() > r.closeMs - 2 * AUDIT_LEAD_MS) this.done.set(id, 'could not replay'); return; }
+    if (this.now() > r.closeMs - AUDIT_LEAD_MS) { this.done.set(id, 'late'); return; }
+    let tickHash = null;
+    if (t !== null) {
+      const states = entries.map((e) => ({ entryId: e.entryId, stateHash: this.stateAt(r.roundId, e.entryId) }));
+      if (states.some((x) => !x.stateHash)) { if (this.now() > r.closeMs - 2 * AUDIT_LEAD_MS) this.done.set(id, 'could not replay'); return; }
+      tickHash = auditTickHash({ t, entries: states });
+    }
+    const audit = { roundId: r.roundId, resultsHash: auditResultsHash(entries.map((e) => ({ entryId: e.entryId, resultDigest: e.runId }))),
+      nodePubkey: this.selfKey, atMs: BigInt(this.now()), vrfProof: draw.pi, ...(tickHash ? { tickHash } : {}) };
+    const bytes = encodeAudit(audit), signature = this.sign(auditId(audit));
+    let n = 0;
+    try { n = await this.post(bytes, signature, r.roundId); } catch { n = 0; }
+    this.done.set(id, 'audited');
+    this.log(`[audit] ${id.slice(0, 16)}: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} replayed, all as signed - AUDIT taken by ${n} seat(s)`);
+    did.push({ round: id, audited: entries.length, seats: n });
   }
 }
 
