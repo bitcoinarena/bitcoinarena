@@ -25,7 +25,8 @@ import { makeAudio, snapWorld, worldEvents } from "./audio.js";
 import { snapMovers, drawBetween } from "./frameloop.js";
 import { RULES, RULES_TITLE, hintText } from "./rules.js";
 import { receiptsNeeded } from "../../../arena-protocol/src/threshold.js";
-import { SIGNED_RECEIPT_BYTES } from "../../../arena-protocol/src/receipt.js";
+import { SIGNED_RECEIPT_BYTES, splitSignedReceipt, decodeCheckpointReceipt, receiptId } from "../../../arena-protocol/src/receipt.js";
+import { splitSigned, decodeCheckpoint, checkpointId } from "../../../arena-protocol/src/checkpoint.js";
 import { bytesUpTo } from "../../../arena-client/src/reread.js";
 // THE ENTRY AS THE TREE DECODES IT (measured on dn3991: the games' frozen client library, built before #3990, refuses a day round's entry -
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
@@ -184,26 +185,46 @@ else A.ready.then(async () => {
   const sent = O.sent = [];
   const queues = new Map(seats.map((s) => [s, Promise.resolve()]));
   let built = Promise.resolve(), chain = Promise.resolve();
-  const toSeat = async (s, msgs, row) => {
+  // A RECEIPT IS COUNTED ONLY WHEN IT IS ONE (kanban #4569): every /play answer of SIGNED_RECEIPT_BYTES was counted, unread, for every
+  // message to that seat - the batch's too. One seat answering the batch and the mark with junk of that length counted twice: 3 seats
+  // holding the run's last mark were shown as "held by 5" (5 needed), and the player was never warned. Now only the mark's answer counts,
+  // once it decodes to a receipt of THIS mark (checkpointId), signed (receiptId, BIP-340) by a node key the handoff's committee names for
+  // the seat that answered; and a node counts once per mark. Anything else is that seat's refusal. Without a verifier nothing counts.
+  const originOf = (e) => (A.httpOf ? A.httpOf(e) : ((m) => (m ? m[1].toLowerCase().replace(/^ws/, "http") + "://" + m[2].toLowerCase() : null))(/^(wss?|https?):\/\/([^/?#]+)/i.exec(String(e))));
+  const seatKeys = new Map();
+  for (const c of h.committee || []) { const o = originOf(c && c.endpoint); if (!o) continue; if (!seatKeys.has(o)) seatKeys.set(o, new Set()); seatKeys.get(o).add(String(c.node).toLowerCase()); }
+  const curve = A.verify || (W0.ARENA_CURVE && W0.ARENA_CURVE.verify ? (sig, msg, key) => { try { return !!W0.ARENA_CURVE.verify(sig, msg, key); } catch (e) { return false; } } : null);
+  const markIdOf = (msgs) => { try { return msgs.length === 2 ? C.toHex(checkpointId(decodeCheckpoint(splitSigned(msgs[1]).body))) : null; } catch (e) { return null; } };
+  /** The node key (hex) that signed `bytes` as seat `s`'s receipt of mark `markId` (hex), or null. */
+  const receiptBy = (s, bytes, markId) => {
+    try {
+      const { body, signature } = splitSignedReceipt(bytes), r = decodeCheckpointReceipt(body), key = C.toHex(r.nodePubkey);
+      if (!curve || !markId || C.toHex(r.checkpointId) !== markId || !(seatKeys.get(s) || new Set()).has(key)) return null;
+      return curve(signature, receiptId(r), r.nodePubkey) ? key : null;
+    } catch (e) { return null; }
+  };
+  const toSeat = async (s, msgs, row, mark) => {
     let whole = true;
     for (const [i, m] of msgs.entries()) {
       let got = null;
       for (let tries = 0; tries < 3; tries++) {
         try { got = await sayAt(s, m); break; } catch (e) { got = "error " + e.message; await wait(1500); }
       }
-      if (got instanceof Uint8Array && got.length === SIGNED_RECEIPT_BYTES) row.receipts++;
+      const by = i === 1 && got instanceof Uint8Array && got.length === SIGNED_RECEIPT_BYTES ? receiptBy(s, got, mark.id) : null;
+      if (by) { if (!mark.held.has(by)) { mark.held.add(by); row.receipts++; } }
       else if (i === 0 && typeof got === "string" && /^\d+$/.test(got)) row.batches++;
-      else { whole = false; if (row.refusals.length < 3) row.refusals.push(s.replace(/^https?:\/\//, "") + ": " + (got instanceof Uint8Array ? got.length + " bytes" : String(got).slice(0, 120))); }
+      else { whole = false; if (row.refusals.length < 3) row.refusals.push(s.replace(/^https?:\/\//, "") + ": " + (got instanceof Uint8Array ? got.length + " bytes" + (got.length === SIGNED_RECEIPT_BYTES ? ", not its receipt of this mark" : "") : String(got).slice(0, 120))); }
     }
     return whole;
   };
   /** Queues the cut's messages at every seat; resolves with its row once `needed` seats took every message or every seat is done. */
   const deliver = (msgs, cut) => new Promise((done) => {
     const row = { from: cut[0], to: cut[1], batches: 0, receipts: 0, refusals: [] };
+    const mark = { id: markIdOf(msgs), held: new Set() };   // kanban #4569: the mark's id, and the nodes whose receipt of it counted
     let whole = 0, settled = 0;
     const one = (ok) => { whole += ok ? 1 : 0; settled++; if (whole >= needed || settled === seats.length) done(row); };
     for (const s of seats) {
-      const q = queues.get(s).then(() => toSeat(s, msgs, row)).then(one, () => one(false));
+      const q = queues.get(s).then(() => toSeat(s, msgs, row, mark)).then(one, () => one(false));
       queues.set(s, q);
     }
   });
