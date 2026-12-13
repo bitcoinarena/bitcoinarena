@@ -43,7 +43,7 @@ import { liquidationEvent, slashEvent, stampEvent, signEvent, eventKey } from '.
 import { fedimintNoteValidator } from '../src/note-validate.js';
 import { decodeSpentSet, spentNonceSet } from '../../arena-protocol/src/spent-set.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
-import { decodeTheftProof, theftVerifyInput, sessionsShowMark, spendStands, THEFT_VERIFY_MODE } from '../../arena-protocol/src/theft-slash.js';
+import { decodeTheftProof, theftProofId, theftVerifyInput, sessionsShowMark, spendStands, THEFT_VERIFY_MODE } from '../../arena-protocol/src/theft-slash.js';
 import { theftCapMsat, inflationCapMsat } from '../src/theft-cap.js';
 import { CARRIER_PAYOUT_FEE_MSAT, CARRIER_PEGIN_FEE_MSAT } from '../../arena-protocol/src/genesis.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -538,6 +538,7 @@ function escrowsAvailableOf(listings, kept = null) {
   for (const e of first.values()) { let v; try { v = BigInt(String(e.sats)) * 1000n - margin; } catch { v = 0n; } if (v > 0n) sum += v; }
   return String(sum);
 }
+const THEFT_IDS_PER_SEAT = 64, THEFT_READ_MS = 180000;     // kanban #4763: bounds of one pass's TheftProof reads
 async function verifyTheft(fid, mark) {
   const key = mark.kind === 'unbacked-spend' ? `spend:${mark.txid}` : `session:${mark.session}`;
   state.theftChecked = state.theftChecked || {};
@@ -546,12 +547,37 @@ async function verifyTheft(fid, mark) {
     if (held.capMsat === undefined || held.capMsat === null) { const c = await capOf(fid, held.markHeight, held.lastSession, mark.kind); if (c !== null) { held.capMsat = c; keep(); } }
     return { ok: true, markHeight: held.markHeight, proof: held.proof, capMsat: held.capMsat ?? null, capWhy: held.capMsat == null ? capWhy.get(fid) || null : null };
   }
+  // kanban #4763: every seat that lists an id is kept (id -> [seats]), not only the first - one hostile seat listed ahead of the honest ones that
+  // lists the honest proof's id and serves junk (or stalls) at GET /slashes?proof=<id> no longer hides the copies the other seats hold. The bytes
+  // must hash to the listed id before they are read; a seat counts at most THEFT_IDS_PER_SEAT well-formed ids of that federation, ids listed by
+  // more seats are read first, and the reads of one pass stop after THEFT_READ_MS (the rest next pass), so made-up ids cannot stall the pass
   const ids = new Map();
-  for (const seat of seats) { try { const j = await get(`${seat}/slashes`); for (const r of [...(j.theftSlashes || []), ...(j.theftProofs || [])]) if (String(r.federation).toLowerCase() === fid && !ids.has(r.proof)) ids.set(r.proof, seat); } catch { /* next seat */ } }
+  for (const seat of seats) {
+    try {
+      const j = await get(`${seat}/slashes`); let n = 0;
+      for (const r of [...(j.theftSlashes || []), ...(j.theftProofs || [])]) {
+        if (n >= THEFT_IDS_PER_SEAT) break;
+        const id = String(r && r.proof).toLowerCase();
+        if (String(r && r.federation).toLowerCase() !== fid || !/^[0-9a-f]{64}$/.test(id)) continue;
+        const at = ids.get(id) || []; if (at.includes(seat)) continue;
+        at.push(seat); ids.set(id, at); n++;
+      }
+    } catch { /* next seat */ }
+  }
   if (!ids.size) return { ok: false, why: 'no seat lists a TheftProof of that federation yet' };
   let why = 'no TheftProof of that mark';
-  for (const [id, seat] of ids) {
-    let p; try { p = decodeTheftProof(await get(`${seat}/slashes?proof=${id}`, 'bytes')); } catch (e) { why = `proof ${id.slice(0, 16)} not read: ${e.message}`; continue; }
+  const until = Date.now() + THEFT_READ_MS;
+  for (const [id, at] of [...ids].sort((a, b) => b[1].length - a[1].length)) {
+    let p = null;
+    for (const seat of at) {
+      if (Date.now() > until) return { ok: false, why: `${why} (the TheftProof reads of this pass ran out of time)` };
+      try {
+        const bytes = await get(`${seat}/slashes?proof=${id}`, 'bytes');
+        if (toHex(theftProofId(bytes)) !== id) throw new Error('those bytes are not the proof that id names');
+        p = decodeTheftProof(bytes); break;
+      } catch (e) { why = `proof ${id.slice(0, 16)} not read: ${e.message}`; }
+    }
+    if (!p) continue;
     if (toHex(p.federationId) !== fid || p.mark.kind !== mark.kind) { why = 'a listed proof names another federation or mark'; continue; }
     if (mark.kind === 'unbacked-spend' && toHex(p.mark.spendTxid) !== mark.txid) { why = 'a listed proof names another spend'; continue; }
     let spendHeight = null, spend = null;
