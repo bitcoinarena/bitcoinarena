@@ -15,7 +15,8 @@
 //      run's end, over each seat's /play socket - the hoster carries nothing;
 //   4. shows the result (the core's own, and the run as the seats replayed it), the day's board as the seats rank it (provisional until the
 //      day's end), and the result as the committee signs it once the day is closed - then back to the login page.
-// A reload goes on: the presses of the ticks already sent and the chain's heads are kept in this tab's storage of this origin.
+// A reload goes on: the presses of the ticks already signed, the chain's heads and the signed bytes not yet delivered are kept in this tab's
+// storage of this origin - written before the first message of a cut leaves (kanban #4773), re-sent after a reload, never signed again.
 import { CORE } from "../../src/sim/core.js";
 import { MAX_STEPS, GAME_VERSION } from "../../src/sim/constants.js";
 import { resultOf } from "../../src/sim/replay.js";
@@ -155,20 +156,23 @@ else A.ready.then(async () => {
   }
   fit(); drawWorld(W, []);
 
-  // THE RUN SO FAR (a reload): the ticks already sent, played again as they were; nothing after them was ever sent
+  // THE RUN SO FAR (a reload): the ticks already signed, played again as they were; nothing after them was ever sent. The cuts signed but
+  // not reported delivered are sent again below as the same bytes (kanban #4773).
   const keptKey = "arena.hosted.opr." + h.entry;
   const tape = [];
-  let steps = 0, from = 0, prev = C.GENESIS, prevMark = FIRST_PREVIOUS_MARK, receipts = 0, sentTo = 0, over = false;
+  let steps = 0, from = 0, prev = C.GENESIS, prevMark = FIRST_PREVIOUS_MARK, receipts = 0, sentTo = 0, signedTo = 0, over = false;
+  const pending = [];
   const k = readKept((() => { try { return JSON.parse(store.getItem(keptKey) || "null"); } catch (e) { return null; } })());
   if (k) {
     for (let t = 0; t < k.sentTo; t++) { const j = heldAt(k.presses, t) ? 1 : 0; tape.push(j); CORE.step(st, [j, 0, 0, 0, 0]); }
-    steps = from = sentTo = k.sentTo; prev = k.prev; prevMark = k.prevMark; receipts = k.receipts;
+    steps = from = sentTo = signedTo = k.sentTo; prev = k.prev; prevMark = k.prevMark; receipts = k.receipts;
     over = st.W.done || st.ticks >= st.length || st.W.f >= MAX_STEPS;
     step("resumed", { sentTo, over });
   }
-  const presses = () => { const out = []; let down = -1; for (let t = 0; t < sentTo; t++) { if (tape[t] && down < 0) down = t; else if (!tape[t] && down >= 0) { out.push([down, t]); down = -1; } } if (down >= 0) out.push([down, sentTo]); return out; };
-  // the heads kept are those of the last cut reported (sentTo), not of a later cut already built (kanban #4629: building runs ahead of the seats)
-  const keep = (pv, pm) => { try { store.setItem(keptKey, JSON.stringify(keptRun(presses(), sentTo, pv, pm, receipts))); } catch (e) { /* no storage: a reload starts over */ } };
+  const presses = (n) => { const out = []; let down = -1; for (let t = 0; t < n; t++) { if (tape[t] && down < 0) down = t; else if (!tape[t] && down >= 0) { out.push([down, t]); down = -1; } } if (down >= 0) out.push([down, n]); return out; };
+  // WRITE AHEAD (kanban #4773): the heads kept are those of the last cut SIGNED (signedTo), with the signed bytes of every cut not yet reported
+  // (pending) - kept before its first message leaves. Kept only after the report, a tab that died in between signed those ticks again.
+  const keep = () => { try { store.setItem(keptKey, JSON.stringify(keptRun(presses(signedTo), signedTo, prev, prevMark, receipts, pending))); } catch (e) { /* no storage: a reload starts over */ } };
 
   // THE WIRE: batches and marks, signed by the session key, to every seat in order - ONE QUEUE PER SEAT (kanban #4629). One chain for all
   // seats behind Promise.all let one seat that takes the /play socket and never answers (3 tries x 20 s each message) hold every later batch
@@ -203,26 +207,37 @@ else A.ready.then(async () => {
       queues.set(s, q);
     }
   });
+  /** Reports a cut once delivered (in cut order): its row, the receipts of its mark, and the kept run without it. */
+  const report = (r, a, b, mark) => {
+    chain = chain.then(async () => {
+      const { p, row: rowOf } = await r;
+      const row = await rowOf;
+      sent.push(row);
+      if (mark) receipts = row.receipts;
+      const at = pending.indexOf(p); if (at >= 0) pending.splice(at, 1);
+      sentTo = b; keep();
+      step("sent", { from: a, to: b, batches: row.batches, receipts: mark ? row.receipts : null, refusals: row.refusals });
+      if (mark && row.receipts < needed) pill("bad", "Your run is held by " + row.receipts + " of the " + needed + " nodes it needs");
+      else if (mark) pill("ok", "Held by " + row.receipts + " nodes");
+    }).catch((e) => { step("not sent", { from: a, to: b, why: e.message }); pill("bad", "Not sent: " + e.message); });
+  };
   const cut = (a, b, mark) => {
     const ticks = tape.slice(a, b), stateHash = mark ? CORE.stateHash(st) : null;
     const r = built = built.then(async () => {
       const r = await batchMessages({ roundId, entryId: entryIdBytes, joinTick: join, from: a, to: b, ticks, prev, prevMark, stateHash, sessionPubkey, sign });
       prev = r.prev; prevMark = r.prevMark;
-      return { heads: r, row: deliver(r.msgs, [a, b]) };
+      // kanban #4773: kept (with its signed bytes) BEFORE the first message leaves
+      const p = { from: a, to: b, mark: !!stateHash, msgs: r.msgs };
+      pending.push(p); signedTo = b; keep();
+      return { p, row: deliver(r.msgs, [a, b]) };
     });
     built = r.catch(() => {});   // a cut that failed to build does not stop the cuts after it from being built (as the one chain did)
-    chain = chain.then(async () => {
-      const { heads, row: pending } = await r;
-      const row = await pending;
-      sent.push(row);
-      if (stateHash) receipts = row.receipts;
-      sentTo = b; keep(heads.prev, heads.prevMark);
-      step("sent", { from: a, to: b, batches: row.batches, receipts: stateHash ? row.receipts : null, refusals: row.refusals });
-      if (stateHash && row.receipts < needed) pill("bad", "Your run is held by " + row.receipts + " of the " + needed + " nodes it needs");
-      else if (stateHash) pill("ok", "Held by " + row.receipts + " nodes");
-    }).catch((e) => { step("not sent", { from: a, to: b, why: e.message }); pill("bad", "Not sent: " + e.message); });
+    report(r, a, b, !!stateHash);
   };
   const pill = (kind, text) => { const p = $("pill"); p.hidden = !text; p.className = kind || ""; p.textContent = text || ""; };
+  // AFTER A RELOAD (kanban #4773): the cuts signed before it but not reported delivered go to every seat again AS THEY WERE SIGNED - a seat
+  // that holds them takes the same batch again (round.js: a batch already seen), and no second batch or mark is ever signed for those ticks
+  if (k) for (const p of k.pending) { pending.push(p); report(Promise.resolve({ p, row: deliver(p.msgs, [p.from, p.to]) }), p.from, p.to, p.mark); }
 
   // THE LOOP: a tick is stepped once it is due on the round's clock (never ahead of it), every frame drawn between the last two ticks
   let snap = audio ? snapWorld(W) : null, prevMovers = null;

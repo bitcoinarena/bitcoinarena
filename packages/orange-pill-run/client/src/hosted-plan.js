@@ -116,11 +116,19 @@ export const runOf = (board, entryHex) => ((board && board.runs) || []).find((r)
 export function clock(ms) { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 
 /**
- * THE RUN AS THIS TAB KEEPS IT (a reload goes on): the presses of the ticks already sent ([down, up) run ticks) and the chain's heads.
- * Ticks played but not yet sent are not kept - after a reload they are played again as no input, and nothing of them was ever sent.
+ * THE RUN AS THIS TAB KEEPS IT (a reload goes on): the presses of the ticks already SIGNED ([down, up) run ticks), the chain's heads after
+ * them, and the signed messages of the cuts not yet reported as delivered (`pending`: [{ from, to, mark, msgs }], the exact bytes).
+ * WRITTEN AHEAD (kanban #4773): the run was kept only once a cut was reported delivered, so a tab that died between signing a cut and that
+ * report (a reload, the OS killing the tab; minutes when seats are silent) came back without it, played those ticks again as no input and
+ * signed a SECOND batch on the same previousHash and a second mark at the same tick - a §13B equivocation proof, the entry FORFEIT. Now the
+ * cut is kept with its signed bytes before its first message leaves; after a reload those bytes are sent again, never signed again.
+ * Ticks played but not yet signed are not kept - after a reload they are played again as no input, and nothing of them was ever sent.
+ * A record without `pending` (kept before #4773) reads as one with none.
  */
-export function keptRun(presses, sentTo, prev, prevMark, receipts) {
-  return { v: 1, presses: presses.map(([a, b]) => [a, b]), sentTo, prev: hexOf(prev), prevMark: hexOf(prevMark), receipts: receipts | 0 };
+const PENDING_MAX = 256, PENDING_MSG_HEX_MAX = 2 * 256 * 1024;
+export function keptRun(presses, sentTo, prev, prevMark, receipts, pending = []) {
+  return { v: 1, presses: presses.map(([a, b]) => [a, b]), sentTo, prev: hexOf(prev), prevMark: hexOf(prevMark), receipts: receipts | 0,
+    pending: pending.map((p) => ({ from: p.from, to: p.to, mark: !!p.mark, msgs: p.msgs.map(hexOf) })) };
 }
 /** The jump of run tick `t` from kept presses. */
 export const heldAt = (presses, t) => presses.some(([a, b]) => a <= t && t < b);
@@ -128,5 +136,10 @@ export const heldAt = (presses, t) => presses.some(([a, b]) => a <= t && t < b);
 export function readKept(k) {
   if (!k || k.v !== 1 || !Array.isArray(k.presses) || !Number.isInteger(k.sentTo) || !/^[0-9a-f]{64}$/.test(k.prev) || !/^[0-9a-f]{64}$/.test(k.prevMark)) return null;
   if (!k.presses.every((p) => Array.isArray(p) && p.length === 2 && Number.isInteger(p[0]) && Number.isInteger(p[1]) && p[0] < p[1] && p[1] <= k.sentTo)) return null;
-  return { presses: k.presses, sentTo: k.sentTo, prev: hexBytes(k.prev), prevMark: hexBytes(k.prevMark), receipts: Number(k.receipts) || 0 };
+  const pending = k.pending === undefined ? [] : k.pending;
+  if (!Array.isArray(pending) || pending.length > PENDING_MAX || !pending.every((p) => p && Number.isInteger(p.from) && Number.isInteger(p.to) && p.from >= 0 && p.from < p.to
+    && p.to <= k.sentTo && Array.isArray(p.msgs) && p.msgs.length >= 1 && p.msgs.length <= 2
+    && p.msgs.every((m) => typeof m === "string" && m.length <= PENDING_MSG_HEX_MAX && m.length % 2 === 0 && /^[0-9a-f]+$/.test(m)))) return null;
+  return { presses: k.presses, sentTo: k.sentTo, prev: hexBytes(k.prev), prevMark: hexBytes(k.prevMark), receipts: Number(k.receipts) || 0,
+    pending: pending.map((p) => ({ from: p.from, to: p.to, mark: !!p.mark, msgs: p.msgs.map(hexBytes) })) };
 }
