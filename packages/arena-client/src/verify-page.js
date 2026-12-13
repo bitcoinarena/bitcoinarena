@@ -751,6 +751,7 @@ function startLogin() {
   };
   const applyPick = (n, c, { holdForm = false } = {}) => {
     picked = n; checked = c;
+    { const h = $('home-offline'); if (h) h.className = 'hidden'; }   // kanban #4887: the offline card goes once another node is picked
     if (auto && onTestnet()) store.set(CHOSEN_KEY, JSON.stringify({ node: n.node, endpoint: n.endpoint }));   // kanban #4530: kept for the next visit
     show('signin-step'); say('check-step', ''); say('signin-state', '');
     crumb('signin');
@@ -856,14 +857,14 @@ function startLogin() {
     homeRun = !!(chosen && chosen.endpoint && !confirmRound && await rememberedP);
     if (homeRun) { show(null); crumb('check'); progress(15, `Opening your node ${hostName(chosen.endpoint)}…`); }
     else { show('nodes-step'); crumb('find'); progress(10, 'Finding nodes…'); }
-    // the kept node did not answer, or did not pass: its red card - "Log in again" opens the list (the remembered login stays, so the next
-    // node chosen opens without asking), "Log out" below it
+    // the kept node did not answer, or did not pass: its red card and, right below it, the node list (by ping, the suggested node marked);
+    // a node picked there goes on as a sign-in always does (the remembered login stays). Log out stays on the card (the owner's correction)
     const homeFailed = (why) => {
       if (!homeRun || picked) return;
       homeRun = false; progress(null);
       say('home-offline-title', why); $('home-offline').className = 'card errcard';
-      $('home-again').onclick = () => { $('home-offline').className = 'hidden'; show('nodes-step'); crumb('find'); shown(); };
       $('home-logout').onclick = logOut;
+      show('nodes-step'); crumb('find'); shown();
     };
     if (homeRun) setTimeout(() => { if (!facts.has(chosen.node)) homeFailed(`Node ${hostName(chosen.endpoint)} is offline`); }, HOME_WAIT_MS);
     let census = null; try { census = JSON.parse(store.get(CENSUS_KEY) || 'null'); } catch { census = null; }
