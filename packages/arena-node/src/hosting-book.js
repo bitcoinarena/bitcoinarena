@@ -34,6 +34,8 @@ export const BUNDLES_PER_DAY = 4;
  */
 export const UNREAD_PER_NODE = 64;
 export const UNREAD_PER_DAY = 8192;
+/** A day's anchor census read here is read again (in the background) at most this often: a reorg of the anchor block is followed (kanban #4691). */
+export const CENSUS_RECHECK_MS = 60000;
 
 // MISSES (kanban #4407): `missesOf(day)` -> [{ node, round, notes }] the misses of rounds whose entry window closed that day (the stall book's), put in
 // the day's bundle; `missRoundOf(roundHex)` -> { seats, day } this seat's reading of a round a bundle's miss names, for the check
@@ -65,12 +67,33 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   // THE DRAWN PROBERS OF A NODE ON A DAY, once the day's anchor census is read here (kanban #4523, #4524): an attest of any other key is not
   // kept. The census is read in the background (anchorCensus is async); until it is, an attest is kept under the per-prober cap and the
   // UNREAD_PER_NODE / UNREAD_PER_DAY caps only, and once it is read the rows of keys not drawn for their node that day are dropped (kanban #4575).
-  const censusOfDay = new Map();   // day -> { ac } | { atMs } (asked, not read)
+  // A REORG OF THE ANCHOR BLOCK (kanban #4691): the census read first was kept for the day, drawn sets too, with no block hash - after a reorg
+  // put another block (a bond in or out) at the anchor height, anchorCensus answered the new census and the probers drew from it, but take()
+  // still refused their attests ("not a drawn prober") for the rest of the day. A read census is read again in the background at most every
+  // CENSUS_RECHECK_MS (one read in flight per day); a reading that answers another anchor block or census replaces it, the day's drawn sets go.
+  const censusOfDay = new Map();   // day -> { ac, readMs, checking } | { atMs } (asked, not read)
   const drawnOf = new Map();       // `${day}:${node}` -> Set of prober hex
+  const censusMark = (ac) => {
+    try { return `${ac.anchor}:${ac.anchorHash ?? ''}:${ac.probers.map((e) => `${toHex(e.pubkey)}${toHex(e.txid)}:${e.vout}:${e.bondSats}`).join(',')}`; } catch { return null; }
+  };
+  const recheck = (day, c) => {
+    if (c.checking || nowMs() - c.readMs < CENSUS_RECHECK_MS) return;
+    c.checking = true;
+    Promise.resolve().then(() => anchorCensus(day)).then((ac) => {
+      if (censusOfDay.get(day) !== c) return;
+      if (!(ac && ac.ok && Array.isArray(ac.probers))) return;
+      const mark = censusMark(ac);
+      if (mark !== null && mark === c.mark) { c.readMs = nowMs(); return; }
+      censusOfDay.set(day, { ac, mark, readMs: nowMs() });
+      for (const k of [...drawnOf.keys()]) if (k.startsWith(`${day}:`)) drawnOf.delete(k);
+      say({ hosting: 'anchor census read again', day, anchor: ac.anchor });
+    }, () => {}).finally(() => { c.checking = false; if (censusOfDay.get(day) === c) c.readMs = Math.max(c.readMs, nowMs()); });
+  };
   const drawnFor = (day, node) => {
     const k = `${day}:${node}`;
-    if (drawnOf.has(k)) return drawnOf.get(k);
     const c = censusOfDay.get(day);
+    if (c && c.ac) recheck(day, c);
+    if (drawnOf.has(k)) return drawnOf.get(k);
     if (c && c.ac) {
       let set = null;
       try { set = new Set(drawHostingProbers({ networkId: fromHex(nid()), day, subject: node, entries: c.ac.probers })); } catch { set = null; }
@@ -79,7 +102,7 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     }
     if (!c || nowMs() - c.atMs > 60000) {
       censusOfDay.set(day, { atMs: nowMs() });
-      Promise.resolve().then(() => anchorCensus(day)).then((ac) => { if (ac && ac.ok && Array.isArray(ac.probers)) { censusOfDay.set(day, { ac }); dropUndrawn(day); } }, () => {});
+      Promise.resolve().then(() => anchorCensus(day)).then((ac) => { if (ac && ac.ok && Array.isArray(ac.probers)) { censusOfDay.set(day, { ac, mark: censusMark(ac), readMs: nowMs() }); dropUndrawn(day); } }, () => {});
       if (censusOfDay.size > 16) censusOfDay.delete(censusOfDay.keys().next().value);
     }
     return null;
