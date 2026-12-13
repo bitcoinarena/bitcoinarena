@@ -52544,9 +52544,15 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
       got.nodes.push(node);
       // EVERY SEAT'S INFO IS KEPT, NOT THE FIRST ONLY (kanban #2851, #1489 r26-hosting-2): one seat answering first with a made-up `info` held
       // the tile's info for good and the developer's signed one, served by the other seats, was never checked; checkedGameInfo now tries each
+      // EACH INFO'S SEATS ARE COUNTED (kanban #4743): `infoSeats[i]` holds the distinct node keys that served infos[i], so checkedGameInfo
+      // takes the signed info most seats serve - one seat replaying the developer's older signed info (it carries no date) no longer sets the tip
       if (g.info && typeof g.info === 'object') {
         if (!got.infos) Object.defineProperty(got, 'infos', { value: [], enumerable: false });
-        if (got.infos.length < 8 && !got.infos.some((x) => JSON.stringify(x) === JSON.stringify(g.info))) got.infos.push(g.info);
+        if (!got.infoSeats) Object.defineProperty(got, 'infoSeats', { value: [], enumerable: false });
+        const text = JSON.stringify(g.info);
+        let at = got.infos.findIndex((x) => JSON.stringify(x) === text);
+        if (at < 0 && got.infos.length < 8) { got.infos.push(g.info); got.infoSeats.push(new Set()); at = got.infos.length - 1; }
+        if (at >= 0) got.infoSeats[at].add(key);
         if (!got.info) got.info = g.info;
       }
       // kanban #4148 (audit #4138 q90-page-hosting-1): each seat's count is its own unsigned word - kept only as a bounded integer, and the
@@ -52664,11 +52670,21 @@ async function gameClientFile({ game, url, digest, fetcher = fetch }) {
  * them - `verifyEd25519(sig, msg, pub)` may be async (the browser's). Anything else answers null and is not shown.
  */
 async function checkedGameInfo(game, verifyEd25519) {
-  // kanban #2851: each info the seats handed, the first one the developer key signed
-  for (const other of (game && Array.isArray(game.infos) ? game.infos : [])) {
-    if (other === game.info) continue;
-    const got = await checkedGameInfo({ ...game, info: other, infos: undefined }, verifyEd25519);
-    if (got) return got;
+  // kanban #2851: each info the seats handed, the first one the developer key signed.
+  // kanban #4743: in order of the seats that serve it (most first; a tie keeps the first seat's, `info`) - before, every other seat's was
+  // tried before the first seat's, so any one seat but the first replaying an older signed info (a new Lightning address re-signed under the
+  // same game id leaves the old one valid) set where every page's tip went
+  if (game && Array.isArray(game.infos) && game.infos.length) {
+    const seats = Array.isArray(game.infoSeats) ? game.infoSeats : [];
+    const ranked = game.infos.map((x, i) => ({ x, i, n: seats[i] instanceof Set ? seats[i].size : 0, first: x === game.info ? 0 : 1 }))
+      .sort((a, b) => (b.n - a.n) || (a.first - b.first) || (a.i - b.i));
+    const tried = ranked.map((r) => r.x);
+    if (game.info && !tried.includes(game.info)) tried.push(game.info);
+    for (const other of tried) {
+      const got = await checkedGameInfo({ ...game, info: other, infos: undefined, infoSeats: undefined }, verifyEd25519);
+      if (got) return got;
+    }
+    return null;
   }
   const info = game && game.info;
   if (!info || typeof info.description !== 'string' || typeof verifyEd25519 !== 'function') return null;
