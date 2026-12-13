@@ -59,6 +59,7 @@ export class NoncePool {
     this.subs = new Map();    // signing key -> Set(its pools' keys, one per asker)
     this.asks = new Map();    // a signed ask's key -> [pool key, commitment key] (kanban #2386: a replay gets the same pair)
     this.count = 0;           // pairs kept over every signing
+    this.sweptAt = Date.now(); // when every pool was last swept of pairs past the hold (kanban #4660)
   }
 
   /** The pool of `key` for `asker`: the unsigned asks' pool is `key` itself (kanban #2386). */
@@ -86,6 +87,7 @@ export class NoncePool {
    * Room is made first (spent and old pairs, then one young unspent pair at random). { ok: true } or a refusal when the draw repeats.
    */
   add(key, pair, { own = false, asker = '', askKey = null } = {}) {
+    this.#expire();
     const pk = NoncePool.poolKey(key, asker);
     let held = this.pools.get(pk);
     if (!held) {
@@ -159,6 +161,21 @@ export class NoncePool {
     pair.share = share;
     pair.hiding = null;
     pair.binding = null;
+  }
+
+  // FINISHED SIGNINGS LET GO (kanban #4660): a pool was swept only once it was full (PAIRS_PER_KEY in one signing, PAIRS_ALL over all), so a
+  // seat that signs one scope per round kept every round's pair - its public nonces, a copy of its signing secret and, where the list never
+  // came back, its unspent SECRET nonces - for days of uptime. Now, at most once per hold, every pair past the hold (spent or not: no asker
+  // is owed it any longer) is dropped from every pool, and an emptied signing is forgotten. Within the hold nothing changes.
+  #expire() {
+    const hold = this.holdMs();
+    const now = Date.now();
+    if (!Number.isFinite(hold) || now - this.sweptAt < Math.max(hold, 1000)) return;
+    this.sweptAt = now;
+    for (const [pk, map] of [...this.pools]) {
+      for (const [k, p] of map) if (now - p.at > hold) { map.delete(k); this.count -= 1; }
+      if (!map.size) this.#forget(pk);
+    }
   }
 
   /** Every spent pair, and every unspent one past the hold, dropped from `map`. */
