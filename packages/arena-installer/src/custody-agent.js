@@ -18,7 +18,7 @@ import { onchainAction, resumeOpen } from './onchain-action.js';
 import { advertFor, buildAdvertUpdate, buildSend, EMERGENCY_IN_ADVERT, advertiseUpToOf } from './bond.js';
 import { emergencyOf } from './seed.js';
 import { joinFederation, testGateway, depositAddress } from './gateway.js';
-import { lndChannels, testLnd, lndFunds, lndPeers, lndConnect, lndOpenTo, lndClose } from './lnd.js';
+import { lndChannels, testLnd, lndFunds, lndPeers, lndConnect, lndOpenTo, lndClose, lndNodeChannels } from './lnd.js';
 import { pegInPastCap } from '../../arena-protocol/src/gateway-seats.js';
 import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
@@ -58,7 +58,7 @@ export function guardianOfEntry(dir) {
 }
 
 export function createCustodyAgent({ state, release, chainKit = { coinsOf, broadcast, seen: txSeen }, gw = { joinFederation, testGateway, depositAddress }, channels = lndChannels, lndInfo = testLnd, hubs = LIGHTNING_HUBS.testnet4,
-  lnd = { funds: lndFunds, peers: lndPeers, connect: lndConnect, openTo: lndOpenTo, close: lndClose }, ringMembers = null, log = () => {}, nowMs = () => Date.now(),
+  lnd = { funds: lndFunds, peers: lndPeers, connect: lndConnect, openTo: lndOpenTo, close: lndClose, nodeChannels: lndNodeChannels }, ringMembers = null, log = () => {}, nowMs = () => Date.now(),
   restartGateway = async () => (await import('./node-services.js')).control('restart', 'gateway', { home: state.home }),
   followTunnel = async () => (await import('./node-services.js')).followTunnelNow({ home: state.home }),
   reviveTunnel = async () => (await import('./node-services.js')).reviveDeadTunnel({ home: state.home }),
@@ -301,7 +301,15 @@ export function createCustodyAgent({ state, release, chainKit = { coinsOf, broad
       const old = c.ring && c.ring.lightningPubkey !== next.lightningPubkey ? (ch.ok ? ch.open : []).find((x) => x.peer === c.ring.lightningPubkey) : null;
       if (old && !has(next.lightningPubkey)) {
         const stillMember = members.some((m) => m.lightningPubkey === c.ring.lightningPubkey);
-        const settled = Number(next.outboundSats || 0) >= RING_SATS * 0.9;
+        // kanban #4674: "the newcomer opened its own channel" is read from this node's own view of the Lightning graph - an enabled
+        // public channel of at least 0.9 x RING_SATS between the newcomer and the old next - never from the outboundSats the newcomer
+        // states in its own gateway claim (a seated guardian could state 150,000 sat, open nothing, and make this node close B's inbound).
+        // No graph answer (or no such channel): the ring stays where it is.
+        let settled = false;
+        if (stillMember && typeof lnd.nodeChannels === 'function') {
+          const g = await lnd.nodeChannels(s.lightning, next.lightningPubkey).catch(() => null);
+          settled = Boolean(g && g.ok && Array.isArray(g.channels) && g.channels.some((x) => x.peer === c.ring.lightningPubkey && x.enabled && Number(x.capacitySats) >= RING_SATS * 0.9));
+        }
         if (stillMember && !settled) return { ok: true, idle: `the ring waits for the new member ${next.node.slice(0, 12)}… to open its own channel before this one moves to it` };
         const k = await lnd.close(s.lightning, { channelPoint: old.channelPoint });
         if (!k.ok) return { ok: false, why: `the old ring channel did not close: ${k.why}` };

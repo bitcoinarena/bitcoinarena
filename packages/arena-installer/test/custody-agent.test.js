@@ -43,7 +43,7 @@ test('the custody agent: waits for the founding, then guardian_of, the gateway\'
   // LND: one channel out so far (no inbound), announcing an address; the ring's other members from the seat; peers and channels faked
   let open = [{ peer: '03' + '77'.repeat(32), capacitySats: 250000, public: true, active: true, remoteSats: 40000 }];
   const hub = '02' + '44'.repeat(32);
-  let lndOnchain = 0; const lndCalls = []; const connected = new Set();
+  let lndOnchain = 0; const lndCalls = []; const graph = {}; const connected = new Set();
   const ring = [{ node: '00'.repeat(32), lightningPubkey: '02' + '11'.repeat(32), lightningAddr: '198.51.100.1:9735' },
     { node: 'ff'.repeat(32), lightningPubkey: '03' + '22'.repeat(32), lightningAddr: '' }];
   // the federation's load as the node's seat says it (kanban #1093 part 6): at its cap on mainnet first, then below
@@ -56,6 +56,7 @@ test('the custody agent: waits for the founding, then guardian_of, the gateway\'
       peers: async () => ({ ok: true, peers: [...connected] }),
       connect: async (_c, o) => { lndCalls.push(['connect', o.pubkey, o.host]); connected.add(o.pubkey); return { ok: true }; },
       close: async () => ({ ok: true }),
+      nodeChannels: async (_c, pk) => ({ ok: true, channels: graph[pk] || [] }),
       openTo: async (_c, o) => { lndCalls.push(['open', o.pubkey, o.sats]); open = [...open, { peer: o.pubkey, capacitySats: o.sats, public: true, active: false }]; return { ok: true, fundingTxid: 'ab'.repeat(32) }; } } });
 
   assert.match((await agent.tick()).idle, /waits to be drawn/);
@@ -126,7 +127,9 @@ test('the custody agent: waits for the founding, then guardian_of, the gateway\'
   const me = toHex(schnorr.getPublicKey(nodeSecret));
   assert.ok(me < joiner.node, 'the joiner sorts right after this node');
   assert.match((await agent.tick()).idle, /waits for the new member fefefefefefe… to open its own channel/);
-  joiner.outboundSats = 150000;
+  joiner.outboundSats = 150000;   // kanban #4674: its own word moves nothing
+  assert.match((await agent.tick()).idle, /waits for the new member fefefefefefe… to open its own channel/);
+  graph[joiner.lightningPubkey] = [{ peer: '03' + '22'.repeat(32), capacitySats: 150000, enabled: true }];   // this node's LND sees its channel to ff..
   const closing = await agent.tick();
   assert.equal(closing.did, 'ring-close');
   assert.equal(closing.channelPoint, 'ab'.repeat(32) + ':0', 'the old ring channel (to ff..) closes, cooperatively');

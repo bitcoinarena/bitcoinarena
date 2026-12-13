@@ -242,6 +242,20 @@ export async function lndConnect(cfg, { pubkey, host }, { rest = lndRest } = {})
   const r = await rest({ ...c, method: 'POST', path: '/v1/peers', body: { addr: { pubkey: String(pubkey).toLowerCase(), host }, perm: true, timeout: 20 } });
   return r.status === 200 || /already connected/i.test(errOf(r)) ? { ok: true } : { ok: false, why: errOf(r) };
 }
+/** kanban #4674: the public channels of `pubkey` as THIS node's LND sees them in the graph (getnodeinfo with channels) - not what that
+ *  node states about itself. Answers { ok, channels: [{ peer, capacitySats, enabled }], why }: `enabled` is the side of `pubkey`
+ *  announced and not disabled. */
+export async function lndNodeChannels(cfg, pubkey, { rest = lndRest } = {}) {
+  if (!/^0[23][0-9a-f]{64}$/.test(String(pubkey || ''))) return { ok: false, why: 'a node key is 33 bytes hex' };
+  let c; try { c = credsOf(cfg); } catch (e) { return { ok: false, why: e.message }; }
+  const r = await rest({ ...c, path: `/v1/graph/node/${pubkey}?include_channels=true` });
+  if (r.status !== 200) return { ok: false, why: errOf(r) };
+  const channels = (((r.json || {}).channels) || []).slice(0, 10000).map((e) => {
+    const mine = e.node1_pub === pubkey ? e.node1_policy : e.node2_pub === pubkey ? e.node2_policy : null;
+    return { peer: e.node1_pub === pubkey ? e.node2_pub : e.node1_pub, capacitySats: Number(e.capacity || 0), enabled: Boolean(mine && !mine.disabled) };
+  }).filter((x) => x.peer && x.peer !== pubkey);
+  return { ok: true, channels };
+}
 /** The wallet's confirmed coins (the proof of a provider's free balance). Answers { ok, coins: [{ txid, vout, address, sats }] }. */
 export async function lndCoins(cfg, { rest = lndRest } = {}) {
   let c; try { c = credsOf(cfg); } catch (e) { return { ok: false, why: e.message }; }
