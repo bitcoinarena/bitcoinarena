@@ -18582,8 +18582,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         return json(res, 200, { node: toHex(round.pubkey), ...stall.answer({ fromMs: BigInt(from), toMs: BigInt(to) }) });
       }
       if (req.method === 'POST' && url.pathname === '/stall-notes') {
-        const lines = Buffer.from(await read(req)).toString('utf8').split(/\s+/).filter(Boolean).slice(0, 4096);
-        let took = 0; for (const h of lines) { try { if (stall.take(fromHex(h)).ok) took++; } catch { /* not one */ } }
+        // A CAPPED BODY, AND JUNK SIGNATURES STOP EARLY (kanban #4706, as #4686 on POST /presence): an honest body is the few notes one seat's pass signed. At most
+        // 2 MiB is read, stall.take checks round, rule and draw before a signature, and after BAD_PROOFS_PER_BODY notes that do not verify the rest is not read
+        let body; try { body = await read(req, 2 * 1024 * 1024); } catch (e) { return text(res, e && e.tooLarge ? 413 : 400, e && e.message || 'no body'); }
+        const lines = Buffer.from(body).toString('utf8').split(/\s+/).filter(Boolean).slice(0, 4096);
+        let took = 0, bad = 0;
+        for (const h of lines) {
+          let r = null; try { r = stall.take(fromHex(h)); } catch { /* not one */ }
+          if (r && r.ok) took++;
+          else if (r && r.refusedVerify && ++bad >= BAD_PROOFS_PER_BODY) return json(res, 422, { took, of: lines.length, why: `${bad} StallNotes of that body do not verify: the rest of it is not read` });
+        }
         return json(res, 201, { took, of: lines.length });
       }
       // THE HEARTBEAT DOORS (§5A.3, kanban #727). POST /heartbeats: whole 132-byte HEARTBEATs, kept by a member until the slot closes.
