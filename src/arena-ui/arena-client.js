@@ -53351,6 +53351,16 @@ const BADGE_GLYPHS = Object.freeze({
   'arena-season-top-3': Object.freeze({ colour: '#b06cff', mark: '3' }),
 });
 const BADGE_GLYPH_OTHER = Object.freeze({ colour: '#8a96a8', mark: '•' });
+/**
+ * THE CATALOGUE'S OWN WORDS for each of its badges (arena-protocol badges.js BADGES, kept equal by test/audit-4764.test.js). A catalogue
+ * badge is always shown under these, never under a seat's: see mergeBadgeAwards (kanban #4764).
+ */
+const BADGE_WORDS = Object.freeze({
+  'arena-first-win': Object.freeze({ name: 'First win', description: 'Won a staked round of a game for the first time.' }),
+  'arena-five-rounds': Object.freeze({ name: 'Five rounds', description: 'Played five staked rounds of a game.' }),
+  'arena-perfect-run': Object.freeze({ name: 'Perfect run', description: 'Delivered a staked Tick Tock, Next Block run scoring 1000 points or more.' }),
+  'arena-season-top-3': Object.freeze({ name: 'Leaderboard top 3', description: 'Finished first, second or third on a game\'s weekly leaderboard (Monday to Monday, UTC).' }),
+});
 // THE ORDER ICONS STAND IN: the catalogue's, then any other badge by its d - the same order on every row and every draw
 const BADGE_ORDER = Object.keys(BADGE_GLYPHS);
 
@@ -53407,7 +53417,7 @@ function mergeBadgeAwards(answers, { player, game, voiceOf = null } = {}) {
   const kept = new Map();                        // `${d}\n${scope}` -> d
   const named = new Map();                       // `${d}\n${scope}` -> { d, seats: Set } (kanban #3849: awards that need agreement)
   const defsOf = [];                             // [{ seat, r }] every on-seat's definitions, in board order (kanban #4105)
-  const keptBy = new Map();                      // `${d}\n${scope}` -> the seat whose word kept a round badge
+  const keptBy = new Map();                      // `${d}\n${scope}` -> every seat that sent a kept round badge (kanban #4764: not only the first)
   const answered = new Set();                    // the badge seats that answered for this player
   for (const { seat, answer } of Array.isArray(answers) ? answers : []) {
     if (!answer || typeof answer !== 'object' || answer.on !== true) continue;
@@ -53427,7 +53437,7 @@ function mergeBadgeAwards(answers, { player, game, voiceOf = null } = {}) {
       // AN AWARD TO SOMEBODY ELSE is not this player's, whatever row it was asked for: a sent event names its player
       if (a.event && Array.isArray(a.event.tags) && !a.event.tags.some((t) => Array.isArray(t) && t[0] === 'p' && t[1] === who)) continue;
       const k = `${a.d}\n${a.scope}`;
-      if (BADGE_ROUND_DS.has(a.d) && a.scope === game) { if (!kept.has(k)) { kept.set(k, a.d); keptBy.set(k, from); } continue; }
+      if (BADGE_ROUND_DS.has(a.d) && a.scope === game) { if (!kept.has(k)) { kept.set(k, a.d); keptBy.set(k, new Set()); } keptBy.get(k).add(from); continue; }
       if (!named.has(k)) named.set(k, { d: a.d, seats: new Set() });
       named.get(k).seats.add(from);
     }
@@ -53468,19 +53478,31 @@ function mergeBadgeAwards(answers, { player, game, voiceOf = null } = {}) {
   const need = Math.max(1, Math.min(BADGES_AGREE, Math.floor(answeredBy.size / 2) + 1));
   const awarders = new Map();                    // d -> the seats whose award of it was kept
   const awardedBy = (d, seat) => { if (!awarders.has(d)) awarders.set(d, new Set()); awarders.get(d).add(seat); };
-  for (const [k, seat] of keptBy) awardedBy(kept.get(k), seat);
+  for (const [k, seats] of keptBy) for (const seat of seats) awardedBy(kept.get(k), seat);
   for (const [k, { d, seats }] of named) if (hostsNaming(seats).length >= need && !kept.has(k)) { kept.set(k, d); for (const seat of seats) awardedBy(d, seat); }
   // A BADGE'S WORDS AND IMAGE FROM A SEAT THAT AWARDED IT (kanban #4105, audit #1489 r60-nostr-2): the first on-seat in board order that
   // defined a d named it, awards or none - a seat with none renamed the honest seat's 'First win' on every row (a phishing name, its icon).
   // Now only a seat whose award of that d was kept defines it here; with none, the d itself
+  // A CATALOGUE BADGE IS SHOWN IN THE CATALOGUE'S WORDS (kanban #4764, audit wf20 c1-page-nostr-2, bypass of #4105): a round badge is kept
+  // on one seat's word and keptBy is the first seat in board order that sent it, so a seat #4105 shut out added one award of the same d and
+  // was the awarder again: the honest seat's real 'First win' was shown on every row under its pay-me name and tooltip, icon from its host.
+  // A catalogue d now always has the catalogue's own name and description (BADGE_WORDS; no definition: those too, the glyph), and its
+  // icon comes only from an awarding seat whose definition names it as the catalogue does - and, once any answering seat proves a census
+  // key, only from a proven one (#4634, #4661). Seat-supplied words remain only for badges outside the catalogue, which need BADGES_AGREE
   const defs = new Map();
-  for (const { seat, r } of defsOf) if (!defs.has(r.d) && awarders.has(r.d) && awarders.get(r.d).has(seat)) defs.set(r.d, { ...r, seat });
+  for (const { seat, r } of defsOf) {
+    if (defs.has(r.d) || !awarders.has(r.d) || !awarders.get(r.d).has(seat)) continue;
+    const cat = BADGE_WORDS[r.d];
+    if (cat && (r.name !== cat.name || !counts(seat))) continue;
+    defs.set(r.d, cat ? { ...r, name: cat.name, description: cat.description, seat } : { ...r, seat });
+  }
   const byD = new Map();
   for (const d of kept.values()) byD.set(d, (byD.get(d) || 0) + 1);
   const rank = (d) => { const i = BADGE_ORDER.indexOf(d); return i < 0 ? BADGE_ORDER.length : i; };
   const ds = [...byD.keys()].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0));
   const badges = ds.slice(0, BADGES_SHOWN).map((d) => {
-    const def = defs.get(d) || { d, name: d, description: '', image: false, seat: '' };
+    const cat = BADGE_WORDS[d];                  // kanban #4764
+    const def = defs.get(d) || { d, name: cat ? cat.name : d, description: cat ? cat.description : '', image: false, seat: '' };
     const count = byD.get(d);
     const image = def.image && /^https?:\/\//.test(def.seat) ? def.seat + badgeImagePath(d) : null;
     return { d, name: def.name, description: def.description, count, image, glyph: badgeGlyph(d), title: badgeTitle({ name: def.name, description: def.description, count }) };

@@ -29,9 +29,9 @@ test('merged by (d, scope): a badge two seats issued shows once; two weeks on th
   assert.equal(m.count, 3);
   assert.deepEqual(m.badges.map((x) => [x.d, x.count, x.name, x.image]), [
     ['arena-first-win', 1, 'First win', 'https://seat-1.example/badge-image/arena-first-win.svg'],
-    ['arena-season-top-3', 2, 'Season top 3', null],
-  ], 'the first seat\'s definition wins; a definition with no image is the glyph');
-  assert.equal(m.badges[1].title, 'Season top 3 ×2: Finished first, second or third on a game\'s weekly board (Monday to Monday, UTC).');
+    ['arena-season-top-3', 2, 'Leaderboard top 3', null],
+  ], 'the first seat\'s definition wins; a definition with no image is the glyph; a catalogue badge in the catalogue\'s words (kanban #4764)');
+  assert.equal(m.badges[1].title, 'Leaderboard top 3 ×2: Finished first, second or third on a game\'s weekly leaderboard (Monday to Monday, UTC).');
   assert.deepEqual(m.badges[1].glyph, BADGE_GLYPHS['arena-season-top-3']);
 });
 
@@ -42,8 +42,9 @@ test('only the shown game, only `on: true`, only this player; odd awards and def
   const m = mergeBadgeAwards([{ seat: 'https://a.example', answer }, { seat: 'https://b.example', answer: { ...answer, on: false, awards: [award('arena-five-rounds', 'nextblock', 'nextblock')] } },
     { seat: 'https://c.example', answer: { ...answer, player: Q, awards: [award('arena-five-rounds', 'nextblock', 'nextblock')] } }], { player: P, game: 'nextblock' });
   assert.equal(m.count, 1);
-  assert.deepEqual(m.badges.map((x) => [x.d, x.name, x.description, x.image]), [['arena-perfect-run', 'arena-perfect-run', '', null]], 'no definition: its d, the glyph');
-  assert.equal(m.badges[0].title, 'arena-perfect-run');
+  // kanban #4764: no definition - a catalogue badge in the catalogue's words, the glyph
+  assert.deepEqual(m.badges.map((x) => [x.d, x.name, x.description, x.image]), [['arena-perfect-run', 'Perfect run', 'Delivered a staked Tick Tock, Next Block run scoring 1000 points or more.', null]], 'no definition: the catalogue\'s words, the glyph');
+  assert.equal(m.badges[0].title, 'Perfect run: Delivered a staked Tick Tock, Next Block run scoring 1000 points or more.');
   assert.deepEqual(mergeBadgeAwards([], { player: P, game: 'nextblock' }), { player: P, count: 0, badges: [] });
   assert.deepEqual(mergeBadgeAwards(null, { player: P, game: 'nextblock' }).badges, []);
 });
