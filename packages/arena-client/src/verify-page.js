@@ -27,6 +27,8 @@ import { decodePageCheck, pageStateOf, pageStateLine, STATE } from './page-check
 import { BOOTSTRAP_HINTS } from './bootstrap-hints-compiled.js';
 import { gatherHints } from './bootstrap.js';
 import { phraseFromSeed, seedFromPhrase } from './bip39.js';
+import { rememberLogin, recallLogin, forgetLogin, idbKv } from './remember-login.js';   // kanban #4887
+import { parseConnection } from './nwc.js';   // kanban #4887
 import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
 import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } from './confirm-relay.js';   // kanban #4501, #4506
 // kanban #4405 (ruling 12713 Q4 (a)): the census checked in the page, by the page's own round check (headers of two chain sources agreeing)
@@ -649,6 +651,12 @@ function startLogin() {
   const choosing = new URLSearchParams(location.search).get('choose') === '1';
   const hostName = (e) => { try { return new URL(e).hostname; } catch { return String(e); } };
   let picked = null, checked = null, seed = null, frame = null, link = null, fstore = null, held = null, waiting = null;
+  // THE REMEMBERED LOGIN AND THE WALLET CONNECTION (kanban #4887): `nwc` the player's Nostr Wallet Connect link for this sign-in (typed, or
+  // restored from the wallet backup on the nodes); the remembered login opened at once, unless this visit is a log out (?logout=1)
+  let nwc = null;
+  const rememberKv = (() => { try { return idbKv(); } catch { return null; } })();
+  const loggingOut = new URLSearchParams(location.search).get('logout') === '1';
+  const rememberedP = !rememberKv ? Promise.resolve(null) : loggingOut ? forgetLogin(rememberKv).then(() => null) : recallLogin(rememberKv);
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
   const confirmRound = confirmOfSearch(location.search), askers = new Set();
@@ -755,8 +763,33 @@ function startLogin() {
     if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return true; }
     $('signin-state').className = '';
     if (!holdForm) $('signin-form').className = '';
+    if (!holdForm && !confirmRound) rememberedSignIn(n);
     return true;
   };
+  // SIGNED IN BEFORE ON THIS DEVICE (kanban #4887): the remembered login opens the wallet without asking - the node was checked as always
+  const rememberedSignIn = async (n) => {
+    const r = await rememberedP;
+    if (!r || seed || picked !== n) return;
+    nwc = r.nwc;
+    signed(r.seed, 'Signed in - remembered on this device. Log out to forget it.');
+  };
+  // LOG OUT (kanban #4887): the remembered login forgotten here; the node's own copy (its /site/ keeps the wallet and the connection) is
+  // cleared by its registrar, which comes back here with ?logout=1 - only a node whose registrar knows the log out is sent there
+  const logOut = async () => {
+    if (rememberKv) await forgetLogin(rememberKv);
+    seed = null; nwc = null;
+    const q = new URLSearchParams(location.search); q.set('logout', '1'); q.delete('returned'); q.delete('via');
+    const here = `${location.origin}${location.pathname}?${q.toString()}`;
+    let n = picked; if (!n) { try { n = JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { n = null; } }
+    const base = n && n.endpoint ? String(n.endpoint).replace(/\/+$/, '') : null;
+    if (base) {
+      try { const r = await fetch(`${base}/site/verify-sw.html`, { cache: 'no-store', signal: AbortSignal.timeout(5000) }); const text = r.ok ? await r.text() : '';
+        if (text.includes('#arena-logout=')) { location.assign(`${base}/site/verify-sw.html#arena-logout=${encodeURIComponent(here)}`); return; } } catch { /* not reachable: this page only */ }
+    }
+    location.assign(here);
+  };
+  for (const id of ['bar-logout', 'nodes-logout']) { const b = $(id); if (b) b.onclick = logOut; }
+  rememberedP.then((r) => { for (const id of ['bar-logout', 'nodes-logout']) { const b = $(id); if (b) b.className = r ? 'change' : 'hidden'; } });
   // "Change node" (kanban #4530), in the node bar on every step and below the sign-in: the page again, with the list - the frame and the
   // wallet this tab holds go with the old page
   const changeNode = () => { const q = new URLSearchParams(location.search); q.set('choose', '1'); q.delete('returned'); q.delete('via'); location.assign(`${location.pathname}?${q.toString()}`); };
@@ -1058,16 +1091,24 @@ function startLogin() {
     // guardians; their signed records are read from the verified nodes and the OPEN one of lowest load is handed over (an invite only - the
     // app reads the records again and checks the invite names that federation). At most FED_PICK_MS; none found, none handed
     const federation = await federationForHandover([...verifiedAt.values()]);
-    const handover = { alt, ...(federation ? { federation } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
+    const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
     say('signin-state', `Guard checked - going to ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
     location.assign(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   };
-  const signed = (s, how) => { seed = s; say('signin-state', how); if (redirectMode && checked && checked.listText) goNodeSite(); else runApp(); };
+  const signed = async (s, how) => {
+    seed = s; say('signin-state', how);
+    // kanban #4887: kept on this device (the box is ticked by default), sealed under a key this browser cannot hand out
+    if (rememberKv && (!$('remember') || $('remember').checked)) { try { await rememberLogin(rememberKv, { seed: s, nwc }); } catch (e) { console.log(`[arena] #4887 login not remembered: ${e.message}`); } }
+    if (redirectMode && checked && checked.listText) goNodeSite(); else runApp();
+  };
   // EVERY STEP OF A SIGN-IN OR A NEW ACCOUNT SHOWN, AN ERROR AS A RED CARD (kanban #4708, the owner 2026-12-12 on his phone: "Signing in..."
   // and then nothing for a while; errors must be clearly red): the steps go to the list under the form, done ones checked; a failure marks
   // its step and the state line becomes the error card. A sign-in that has not finished after SIGNIN_LIMIT_MS says so instead of waiting on.
+  // THE WALLET CONNECTION TYPED (kanban #4887, "Connect with Nostr Wallet Connect"): optional; checked by its shape here (a pubkey, a relay,
+  // a secret), refused by name when it is not one
+  const typedNwc = () => { const v = String(($('nwc-in') && $('nwc-in').value) || '').trim(); if (!v) return { uri: null }; const c = parseConnection(v); return c.ok ? { uri: v } : { why: `Nostr Wallet Connect: ${c.why}` }; };
   const stateOk = (t) => { say('signin-state', t); $('signin-state').className = ''; };
   const stateBad = (t) => { say('signin-state', t); $('signin-state').className = 'errcard'; };
   const stepsList = () => {
@@ -1079,6 +1120,7 @@ function startLogin() {
   };
   $('signin').onclick = async () => {
     if (refusal) return;
+    const tn = typedNwc(); if (tn.why) { stateBad(tn.why); return; }
     stateOk('Signing in…');
     const st = stepsList();
     try {
@@ -1101,11 +1143,15 @@ function startLogin() {
         // A SET FOUND SHORT IS RE-SHARED NOW (kanban #4465, spec §24C.1: "a wallet that finds fewer than all its servers re-shares with a new key
         // to a full set at the next sign-in"): a re-share that fails is said and tried again at the next sign-in; the app runs either way.
         let how = 'Signed in.';
-        if (r.needsReshare) {
-          st.step('re-sharing your wallet to a full set of sync servers');
-          try { await W.resharePortableWallet({ name, pin, signedIn: r, servers: set, onStep: (x) => st.step(x) }); how = 'Signed in; your wallet was re-shared to a full set of sync servers.'; }
-          catch (e) { how = `Signed in; re-sharing to a full set of sync servers failed (${String(e.message || e)}) - it is tried again at the next sign-in.`; }
+        // kanban #4887: a wallet connection typed now that the backup does not hold yet is sealed into it (one setup ever); one kept is restored
+        const newNwc = tn.uri && tn.uri !== r.nwc ? tn.uri : null;
+        if (r.needsReshare || newNwc) {
+          st.step(newNwc ? 'saving your wallet connection into your encrypted backup on the sync servers' : 're-sharing your wallet to a full set of sync servers');
+          try { await W.resharePortableWallet({ name, pin, signedIn: r, servers: set, onStep: (x) => st.step(x), ...(newNwc ? { nwc: newNwc } : {}) });
+            how = newNwc ? 'Signed in; your wallet connection is kept in your encrypted backup.' : 'Signed in; your wallet was re-shared to a full set of sync servers.'; }
+          catch (e) { how = `Signed in; ${newNwc ? 'saving your wallet connection' : 're-sharing to a full set of sync servers'} failed (${String(e.message || e)}) - it is tried again at the next sign-in.`; }
         }
+        nwc = newNwc || r.nwc || null;
         return { r, how };
       })();
       let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(`Sign-in did not finish within ${SIGNIN_LIMIT_MS / 1000} s: the sync servers of this account did not answer. Try again in a minute, or change node.`)), SIGNIN_LIMIT_MS); });
@@ -1118,8 +1164,10 @@ function startLogin() {
   $('create').onclick = async () => {
     if (refusal) return;
     const name = $('name').value.trim().toLowerCase(), pin = $('pin').value;
-    const why = W.signInNameRefusal(name) || W.portableSecretRefusal(pin);
+    const tn = typedNwc();
+    const why = W.signInNameRefusal(name) || W.portableSecretRefusal(pin) || tn.why;
     if (why) { stateBad(why); return; }
+    nwc = tn.uri;
     const s = crypto.getRandomValues(new Uint8Array(32));
     stateOk('Creating your wallet…');
     try {
@@ -1128,7 +1176,7 @@ function startLogin() {
       const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); };
       step('finding the sync servers');
       let made;
-      try { made = await W.createPortableWallet({ name, pin, seed: s, servers: await servers(), fewOk: onTestnet(), onStep: step }); }
+      try { made = await W.createPortableWallet({ name, pin, seed: s, servers: await servers(), fewOk: onTestnet(), onStep: step, nwc }); }
       catch (e) { for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${String(e.message || e)}`; } throw e; }
       for (const li of list.querySelectorAll('li.now')) li.className = 'done';
       list.append(el('li', { cls: 'done', text: 'account created' }));
@@ -1164,6 +1212,8 @@ function startLogin() {
     if (refusal) return;
     const r = seedFromPhrase($('words-in').value); $('words-in').value = '';
     if (!r || !r.ok) { say('signin-state', (r && r.why) || 'those are not 24 words of a wallet'); return; }
+    const tn = typedNwc(); if (tn.why) { stateBad(tn.why); return; }
+    nwc = tn.uri;
     signed(r.seed, 'Opened with your 24 words.');
   };
   // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses

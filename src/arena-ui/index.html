@@ -1870,7 +1870,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <button id="arena-shop-go" type="button" title="Shop: this game's items, bought once and kept" aria-label="Shop"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5h11l-1 8h-9z"/><path d="M5.5 5.5V4a2.5 2.5 0 0 1 5 0v1.5"/></svg><span class="word">Shop</span></button>
     <button id="arena-settings-go" type="button" title="Settings">&#9881;</button>
     <div id="arena-nav" class="arena-nav"><button id="arena-nav-go" class="arena-nav-go" type="button" aria-label="Menu" aria-expanded="false" aria-controls="arena-nav-menu">&#9776;</button>
-      <nav id="arena-nav-menu" class="arena-nav-menu" aria-label="Bitcoin Arena"><a href="/proposals/">Proposals</a><a href="https://explorer.bitcoinarena.io/">Explorer</a><a href="/health/">Health</a><a href="/referral/">Referral Program</a><a class="arena-nav-mine" href="?feedback=mine">My Feedback</a><a class="arena-nav-nostr" href="https://njump.me/npub1p8dl6aewvlszgsxlvpzznaruw3mx3wpt3699zgwnv7tk5pk790msqkqyh2" rel="me" title="Bitcoin Arena on Nostr - verified as bitcoinarena.io (NIP-05)">Nostr: bitcoinarena.io &#10003;</a></nav></div>
+      <nav id="arena-nav-menu" class="arena-nav-menu" aria-label="Bitcoin Arena"><a href="/proposals/">Proposals</a><a href="https://explorer.bitcoinarena.io/">Explorer</a><a href="/health/">Health</a><a href="/referral/">Referral Program</a><a class="arena-nav-mine" href="?feedback=mine">My Feedback</a><a class="arena-nav-nostr" href="https://njump.me/npub1p8dl6aewvlszgsxlvpzznaruw3mx3wpt3699zgwnv7tk5pk790msqkqyh2" rel="me" title="Bitcoin Arena on Nostr - verified as bitcoinarena.io (NIP-05)">Nostr: bitcoinarena.io &#10003;</a><a class="arena-nav-logout" href="#logout" hidden>Log out</a></nav></div>
     <div id="arena-hdr-why" role="status"></div>
   </div>
   <!-- SETTINGS, ITS OWN SCREEN (2026-09-25 21:16: "The wallet page belongs in the settings screen. Deposit,
@@ -1886,7 +1886,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <button id="arena-wb-season" type="button" title="Leaderboard" aria-label="Leaderboard"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2h7v3.5a3.5 3.5 0 0 1-7 0z"/><path d="M4.5 3.5H2.2a2.3 2.3 0 0 0 2.6 3M11.5 3.5h2.3a2.3 2.3 0 0 1-2.6 3M8 9v3M5.5 14h5"/></svg><span class="word">Leaderboard</span></button>
     <button id="arena-wb-gear" type="button" title="Settings">&#9881;</button>
     <div id="arena-wb-nav" class="arena-nav"><button id="arena-wb-nav-go" class="arena-nav-go" type="button" aria-label="Menu" aria-expanded="false" aria-controls="arena-wb-nav-menu">&#9776;</button>
-      <nav id="arena-wb-nav-menu" class="arena-nav-menu" aria-label="Bitcoin Arena"><a href="/proposals/">Proposals</a><a href="https://explorer.bitcoinarena.io/">Explorer</a><a href="/health/">Health</a><a href="/referral/">Referral Program</a><a class="arena-nav-mine" href="?feedback=mine">My Feedback</a><a class="arena-nav-nostr" href="https://njump.me/npub1p8dl6aewvlszgsxlvpzznaruw3mx3wpt3699zgwnv7tk5pk790msqkqyh2" rel="me" title="Bitcoin Arena on Nostr - verified as bitcoinarena.io (NIP-05)">Nostr: bitcoinarena.io &#10003;</a></nav></div>
+      <nav id="arena-wb-nav-menu" class="arena-nav-menu" aria-label="Bitcoin Arena"><a href="/proposals/">Proposals</a><a href="https://explorer.bitcoinarena.io/">Explorer</a><a href="/health/">Health</a><a href="/referral/">Referral Program</a><a class="arena-nav-mine" href="?feedback=mine">My Feedback</a><a class="arena-nav-nostr" href="https://njump.me/npub1p8dl6aewvlszgsxlvpzznaruw3mx3wpt3699zgwnv7tk5pk790msqkqyh2" rel="me" title="Bitcoin Arena on Nostr - verified as bitcoinarena.io (NIP-05)">Nostr: bitcoinarena.io &#10003;</a><a class="arena-nav-logout" href="#logout" hidden>Log out</a></nav></div>
     <div id="arena-wb-why" role="status"></div>
   </div>
   <div id="arena-withdraw" role="dialog" aria-modal="true" aria-labelledby="arena-withdraw-title"><div class="wd-head"><h3 id="arena-withdraw-title">Withdraw</h3><button type="button" class="wd-close" aria-label="Close">&times;</button></div><div class="wd-body"></div></div>
@@ -1982,6 +1982,28 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     if (window.ARENA_PAINT_SETTINGS) window.ARENA_PAINT_SETTINGS(); else window.ARENA_SETTINGS_EARLY = true;
   });
   // THE ☰ MENU (kanban #673), in the lobby's strip and in the wallet bar: opens and closes on its button, closes on a click anywhere
+  // LOG OUT (kanban #4887, the owner 2026-12-13: "beim Node-Auswahl eine Logout-Funktion, auch in der Testnet-Seite von der Node"): shown when
+  // the login page sent this browser here (it named its address, arena.login.back). The login this browser keeps for this node is
+  // forgotten - the tab's wallet, the wallets taken over from the login page, the wallet connection, the Nostr login; the wallets' data
+  // stays (the seed opens it again) - and the login page is opened with ?logout=1, which forgets its remembered login too
+  window.ARENA_LOG_OUT = () => {
+    let back = ''; try { back = localStorage.getItem('arena.login.back') || ''; } catch { back = ''; }
+    try {
+      const cur = (sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
+      let kept = []; try { kept = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { kept = []; }
+      if (!Array.isArray(kept)) kept = [];
+      const gone = kept.filter((x) => x && (x.from === 'imported' || String(x.hex || '').toLowerCase() === cur));
+      localStorage.setItem('arena.seeds', JSON.stringify(kept.filter((x) => !gone.includes(x))));
+      for (const x of gone) localStorage.removeItem('arena.seed.held.' + String(x.hex || '').toLowerCase().slice(0, 16));
+      for (const k of ['arena.nwc', 'arena.nostr', 'arena.login.back']) localStorage.removeItem(k);
+      for (const k of ['arena.player.seed', 'arena.player.seed.from', 'arena.nostr.showWords']) sessionStorage.removeItem(k);
+      sessionStorage.setItem('arena.wallet.fresh', '1');
+    } catch { /* storage blocked: nothing kept */ }
+    if (/^https:\/\/[^/]+\//.test(back)) { const u = new URL(back); u.searchParams.set('logout', '1'); u.searchParams.delete('returned'); location.assign(u.href); }
+    else location.reload();
+  };
+  { let back = ''; try { back = localStorage.getItem('arena.login.back') || ''; } catch { back = ''; }
+    for (const a of document.querySelectorAll('.arena-nav-logout')) { a.hidden = !back; a.addEventListener('click', (e) => { e.preventDefault(); window.ARENA_LOG_OUT(); }); } }
   // else or on Escape
   for (const nav of document.querySelectorAll('.arena-nav')) {
     const go = nav.querySelector('.arena-nav-go');

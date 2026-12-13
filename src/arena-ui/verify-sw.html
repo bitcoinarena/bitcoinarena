@@ -13,10 +13,36 @@
 <style>body{margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,sans-serif}div{max-width:560px;margin:40px auto;padding:24px}h1{margin:0 0 8px;color:#f7931a;font-size:22px}a{color:#f7931a}.bad{color:#ff6b5e}</style>
 <body><div><h1>Bitcoin Arena</h1><p id="state">Checking the files of this node…</p></div>
 <script>
+// THE LOG OUT OF THIS NODE'S ORIGIN (kanban #4887), one function for the registrar and the lobby's menu: the tab's wallet and the kept list's
+// wallets that came from the login page, the wallet connection and the Nostr login are forgotten here; the wallets' data stays
+window.ARENA_LOGOUT_HERE = () => {
+  try {
+    const cur = (sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
+    let kept = []; try { kept = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { kept = []; }
+    if (!Array.isArray(kept)) kept = [];
+    const gone = kept.filter((x) => x && (x.from === 'imported' || String(x.hex || '').toLowerCase() === cur));
+    localStorage.setItem('arena.seeds', JSON.stringify(kept.filter((x) => !gone.includes(x))));
+    for (const x of gone) localStorage.removeItem('arena.seed.held.' + String(x.hex || '').toLowerCase().slice(0, 16));
+    for (const k of ['arena.nwc', 'arena.nostr', 'arena.login.back']) localStorage.removeItem(k);
+    for (const k of ['arena.player.seed', 'arena.player.seed.from', 'arena.nostr.showWords']) sessionStorage.removeItem(k);
+    sessionStorage.setItem('arena.wallet.fresh', '1');
+  } catch { /* storage blocked: nothing kept to forget */ }
+};
 (() => {
   const up = (m) => { try { if (window.parent !== window) window.parent.postMessage(m, '*'); } catch { /* no parent */ } };
   const say = (t, bad) => { const el = document.getElementById('state'); if (el) { el.textContent = t; if (bad) el.className = 'bad'; } };
   const hex64 = (s) => /^[0-9a-f]{64}$/.test(String(s || ''));
+  // LOG OUT (kanban #4887): the login page sends the player here with #arena-logout=<its own address>; the login this browser keeps for
+  // this node is forgotten - the tab's wallet, the wallets taken over from the login page, the wallet connection - and the player goes back.
+  // The wallets' own data stays (its seed opens it again); only the login is gone.
+  if (location.hash.indexOf('#arena-logout=') === 0) {
+    let to = ''; try { to = decodeURIComponent(location.hash.slice('#arena-logout='.length)); } catch { to = ''; }
+    try { history.replaceState(null, '', location.pathname); } catch { /* kept until the move */ }
+    window.ARENA_LOGOUT_HERE();
+    say('Logged out on this node.');
+    if (/^https:\/\/[^/]+\//.test(to)) location.replace(to);
+    return;
+  }
   let handover = null;
   if (location.hash.indexOf('#arena-handover=') === 0) {
     try { handover = JSON.parse(decodeURIComponent(location.hash.slice('#arena-handover='.length))); } catch { handover = null; }
@@ -68,6 +94,10 @@
         localStorage.setItem('arena.routes.alt', JSON.stringify(alt));
         // kanban #4531: the federation the login page read from the verified records opens the wallet at once (an invite only; one the app kept stands)
         if (typeof handover.federation === 'string' && /^fed1[0-9a-z]{20,}$/.test(handover.federation) && !localStorage.getItem('arena.wallet.invite')) localStorage.setItem('arena.wallet.invite', handover.federation);
+        // kanban #4887: the player's wallet connection (restored from the backup on the nodes, or typed at sign-in) pays deposits and entries here,
+        // and the login page's address is where the lobby's Log out goes back to
+        if (typeof handover.nwc === 'string' && /^nostr\+walletconnect:\/\/[0-9a-f]{64}\?/i.test(handover.nwc) && handover.nwc.length <= 1024) localStorage.setItem('arena.nwc', handover.nwc);
+        if (back) localStorage.setItem('arena.login.back', back);
       } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
       say('Files verified: ' + w.files + ' files of release ' + (w.release || '?') + '. Opening the lobby…');
       const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';

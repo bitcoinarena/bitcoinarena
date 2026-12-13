@@ -210,9 +210,12 @@ async function gcmOpen(key, sealed, aad) {
 /** enc_share (60 = nonce 12, 32, tag 16): the share under share_key, AAD id || rev. */
 export const sealShare = (shareKey, share, id, rev, nonce) => gcmSeal(shareKey, need(share, 32, 'share'), cat(need(id, 32, 'lookup id'), u64(rev)), nonce);
 export const openShare = (shareKey, encShare, id, rev) => gcmOpen(shareKey, need(encShare, 60, 'enc_share'), cat(need(id, 32, 'lookup id'), u64(rev)));
-/** blob (nonce 12, ciphertext <= 1024, tag 16): { v: 1, seed (hex), set: [node keys hex], created } under K, AAD "ARENA/v1/SyncBlob" || rev. */
-export async function sealBlob(K, { seed, set, created }, rev, nonce) {
-  const plain = utf8(JSON.stringify({ v: 1, seed, set, created }));
+/**
+ * blob (nonce 12, ciphertext <= 1024, tag 16): { v: 1, seed (hex), set: [node keys hex], created[, nwc] } under K, AAD "ARENA/v1/SyncBlob" || rev.
+ * nwc (kanban #4887): the player's Nostr Wallet Connect URI - a secret, so only here, inside the sealed blob, never beside it.
+ */
+export async function sealBlob(K, { seed, set, created, nwc = null }, rev, nonce) {
+  const plain = utf8(JSON.stringify({ v: 1, seed, set, created, ...(typeof nwc === 'string' && nwc ? { nwc } : {}) }));
   if (plain.length > SYNC_BLOB_MAX) throw new Error(`the blob is ${plain.length} bytes, at most ${SYNC_BLOB_MAX}`);
   return gcmSeal(K, plain, cat(utf8(SYNC_TAGS.blob), u64(rev)), nonce);
 }

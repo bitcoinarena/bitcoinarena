@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// THE REMEMBERED LOGIN (kanban #4887, the owner 2026-12-13: "Generell muss der gespeicherte Login im Browser für verify gespeichert werden,
+// damit man es nicht immer eingeben muss. Dafür gibt es beim Node-Auswahl eine Logout-Funktion"). After a sign-in the login page keeps the
+// wallet's seed (and the player's Nostr Wallet Connect link, when there is one) on this device, sealed with AES-GCM under a key made here
+// as NON-EXTRACTABLE (WebCrypto): IndexedDB keeps the key object, the browser never hands its bytes to a script, so a copy of the store is
+// not the seed - only this browser profile opens it. A later visit opens it and signs in without asking; Log out forgets it.
+//   rememberLogin(kv, { seed, nwc })    the sealed copy and its key, replacing any before
+//   recallLogin(kv)                     -> { seed, nwc, atMs } or null (none, too old, or it does not open)
+//   forgetLogin(kv)                     gone
+//   idbKv()                             the kv on this origin's IndexedDB (database arena-verify, store login)
+export const REMEMBER_DB = 'arena-verify';
+export const REMEMBER_STORE = 'login';
+export const REMEMBER_ID = 'remembered';
+export const REMEMBER_MS = 30 * 24 * 3600 * 1000;   // a remembered login is asked again after 30 days
+
+const hexOf = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+const bytesOf = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => parseInt(x, 16));
+
+/** Seal { seed (32 bytes), nwc } on this device under a fresh non-extractable key; the key and the sealed bytes go to `kv`. */
+export async function rememberLogin(kv, { seed, nwc = null }, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), nowMs = () => Date.now() } = {}) {
+  if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('a wallet seed is 32 bytes');
+  const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  const iv = random(12), atMs = nowMs();
+  const plain = new TextEncoder().encode(JSON.stringify({ seed: hexOf(seed), nwc: typeof nwc === 'string' && nwc ? nwc : null, atMs }));
+  const sealed = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
+  await kv.put(REMEMBER_ID, { key, iv, sealed, atMs });
+  return true;
+}
+
+/** The remembered login, opened: { seed, nwc, atMs } - or null when none is kept, it is older than REMEMBER_MS, or it does not open. */
+export async function recallLogin(kv, { subtle = globalThis.crypto.subtle, nowMs = () => Date.now() } = {}) {
+  let r; try { r = await kv.get(REMEMBER_ID); } catch { return null; }
+  if (!r || !r.key || !r.iv || !r.sealed) return null;
+  if (!(nowMs() - Number(r.atMs) < REMEMBER_MS)) { try { await kv.del(REMEMBER_ID); } catch { /* gone anyway */ } return null; }
+  try {
+    const j = JSON.parse(new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv: r.iv }, r.key, r.sealed)));
+    if (!/^[0-9a-f]{64}$/.test(String(j.seed))) return null;
+    return { seed: bytesOf(j.seed), nwc: typeof j.nwc === 'string' && j.nwc ? j.nwc : null, atMs: Number(j.atMs) };
+  } catch { return null; }
+}
+
+export async function forgetLogin(kv) { try { await kv.del(REMEMBER_ID); } catch { /* nothing kept */ } return true; }
+
+/** A small kv on this origin's IndexedDB: get / put / del by id. Every call opens the database (a page asks a few times a visit). */
+export function idbKv({ indexedDB = globalThis.indexedDB, db = REMEMBER_DB, store = REMEMBER_STORE } = {}) {
+  const open = () => new Promise((ok, no) => {
+    if (!indexedDB) { no(new Error('this browser keeps no IndexedDB here')); return; }
+    const q = indexedDB.open(db, 1);
+    q.onupgradeneeded = () => { if (!q.result.objectStoreNames.contains(store)) q.result.createObjectStore(store); };
+    q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error || new Error('IndexedDB did not open'));
+  });
+  const run = async (mode, fn) => {
+    const d = await open();
+    try {
+      return await new Promise((ok, no) => {
+        const t = d.transaction(store, mode), s = t.objectStore(store), q = fn(s);
+        t.oncomplete = () => ok(q ? q.result : undefined); t.onerror = () => no(t.error); t.onabort = () => no(t.error);
+      });
+    } finally { d.close(); }
+  };
+  return {
+    get: (id) => run('readonly', (s) => s.get(id)),
+    put: (id, v) => run('readwrite', (s) => s.put(v, id)),
+    del: (id) => run('readwrite', (s) => s.delete(id)),
+  };
+}

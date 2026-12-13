@@ -86,6 +86,8 @@ li.node .page{margin:4px 0}
 .crumbs span.done{border-color:var(--ok);color:var(--ok)}
 .crumbs span.done::before{content:"\2713  "}
 .crumbs span.now{border-color:var(--accent);color:var(--accent);font-weight:600}
+.check{display:flex;gap:8px;align-items:center;font-size:13px;margin:8px 0}.check input{width:auto}
+#nodes-logout{float:right;background:none;border:1px solid var(--accent);color:var(--accent);border-radius:999px;padding:3px 12px;font-size:12px;font-weight:600}
 .bar .change{background:none;border:1px solid var(--accent);color:var(--accent);border-radius:999px;padding:3px 12px;font-size:12px;font-weight:600}
 li.node .sw{font-size:13px;margin:0 0 4px}
 li.node .sw.good{color:var(--ok)}
@@ -132,7 +134,7 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
 <div id="login">
 <div id="bar" class="hidden" aria-label="the node this app runs with, as verified">
   <span>Game node <code id="bar-node"></code></span><span>run by <span id="bar-operator"></span></span><span id="bar-release" class="okb"></span>
-  <span id="bar-files"></span><span id="bar-test" class="hidden testb">TESTNET TEST BUILD, NOT A RELEASE</span><button id="bar-change" type="button" class="change">Change node</button>
+  <span id="bar-files"></span><span id="bar-test" class="hidden testb">TESTNET TEST BUILD, NOT A RELEASE</span><button id="bar-change" type="button" class="change">Change node</button><button id="bar-logout" type="button" class="hidden">Log out</button>
   <details class="bar-more"><summary>details</summary><span id="bar-detail"></span> · <span id="bar-time"></span></details>
 </div>
 
@@ -151,7 +153,7 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
     <p><button id="publisher-add" type="button">Trust this publisher</button> <span id="publisher-why" class="bad"></span></p>
   </section>
   <section id="nodes-step" class="hidden card">
-    <h2>Choose a node</h2>
+    <h2>Choose a node <button id="nodes-logout" type="button" class="hidden">Log out</button></h2>
     <p id="nodes-state" class="mute"></p>
     <ul id="nodes" class="list"></ul>
     <h3 id="apart-head" class="hidden">Page does not match its release</h3>
@@ -178,6 +180,12 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
         <label for="pin">Password (6+ characters, or a PIN of 6+ digits)</label>
         <input id="pin" type="password" autocomplete="current-password">
         <p class="mute small hint" id="pin-hint">Your password never leaves this device: the nodes keep only encrypted pieces of your wallet backup and limit wrong guesses. This page cannot change the password. Keep it safe - with your username it opens your wallet.</p>
+        <details id="nwc-box"><summary>Connect with Nostr Wallet Connect (optional)</summary>
+          <label for="nwc-in">Your wallet's connection link (nostr+walletconnect://…)</label>
+          <input id="nwc-in" type="password" autocomplete="off" spellcheck="false" placeholder="nostr+walletconnect://…">
+          <p class="mute small hint">Paste it from your Lightning wallet's "connect an app" page (Alby Hub, Coinos, Primal, …). It pays your deposits and entries. Set it up once: it is kept encrypted inside your wallet backup on the nodes and comes back at every sign-in.</p>
+        </details>
+        <label class="check"><input id="remember" type="checkbox" checked> Keep me signed in on this device</label>
         <div class="row"><button id="signin" type="button">Sign in</button> <button id="create" type="button" class="primary">Create my wallet</button></div>
         <details id="restore"><summary>Restore with 24 words</summary>
           <label for="words-in">Your 24 words</label>
