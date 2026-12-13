@@ -263,11 +263,12 @@ export async function lndOpenTo(cfg, { pubkey, sats }, { rest = lndRest } = {}) 
   if (o.status !== 200) return { ok: false, why: `the channel was not opened: ${errOf(o)}` };
   return { ok: true, fundingTxid: o.json.funding_txid_bytes ? Buffer.from(o.json.funding_txid_bytes, 'base64').reverse().toString('hex') : o.json.funding_txid_str || null };
 }
-/** Close a channel cooperatively (`channelPoint` txid:index); its local balance returns to LND's wallet. Answers { ok, why }. */
-export async function lndClose(cfg, { channelPoint }, { rest = lndRest } = {}) {
+/** Close a channel cooperatively (`channelPoint` txid:index); its local balance returns to LND's wallet. `force` (kanban #4564: a
+ *  return channel whose peer left and does not answer) closes it alone, at LND's own fee. Answers { ok, why }. */
+export async function lndClose(cfg, { channelPoint, force = false }, { rest = lndRest } = {}) {
   let c; try { c = credsOf(cfg); } catch (e) { return { ok: false, why: e.message }; }
   const [txid, index] = String(channelPoint || '').split(':');
   if (!/^[0-9a-f]{64}$/.test(txid || '') || !/^\d+$/.test(index || '')) return { ok: false, why: 'a channel point is txid:index' };
-  const r = await rest({ ...c, method: 'DELETE', path: `/v1/channels/${txid}/${index}?sat_per_vbyte=2`, timeoutMs: 20000 });
+  const r = await rest({ ...c, method: 'DELETE', path: `/v1/channels/${txid}/${index}?${force ? 'force=true' : 'sat_per_vbyte=2'}`, timeoutMs: 20000 });
   return r.status === 200 ? { ok: true } : { ok: false, why: errOf(r) };
 }
