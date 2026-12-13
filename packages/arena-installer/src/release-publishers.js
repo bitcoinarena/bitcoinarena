@@ -22,7 +22,8 @@
 // A NODE FROM BEFORE THIS RULE has no file: it keeps updating as it did - the pinned Bitcoin Arena set (and the set it kept in
 // release-keyset.json), auto update as arena.conf says - and its owner page asks the question once (legacyTrust, `legacy: true`).
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, isAbsolute, basename } from 'node:path';
 import { PINNED_KEYSET, validKeyset, resolveKeyset, sumsVerdict, keptKeyset, keepKeyset } from './release-verify.js';
 
@@ -335,15 +336,26 @@ export function publisherFlag(args) {
  * An asset checked against a trusted publisher (verifyRelease) and the line SHA256SUMS names for it. Answers checkAsset's shape plus the
  * publisher: { ok, why, sha256, keys, keyset, publisher }. `trust` the node's list; `only` the followed id for an automatic update.
  */
-export function checkAssetTrusted({ file, sums, sig, sigs, keysets = [], trust, only = null }) {
+export function checkAssetTrusted({ file, bytes = null, sums, sig, sigs, keysets = [], trust, only = null }) {
   const v = verifyRelease({ sums, sig, sigs, keysets, trust, only });
   if (!v.ok) return { ok: false, why: v.why, keys: [], keyset: null, publisher: null };
   const name = basename(file);
   const line = String(sums).split('\n').map((l) => l.trim().split(/\s+\*?/)).find((p) => p.length === 2 && p[1] === name);
   if (!line) return { ok: false, why: `SHA256SUMS names no ${name}`, keys: v.keys, keyset: v.keyset, publisher: v.publisher };
-  const sha256 = createHash('sha256').update(readFileSync(file)).digest('hex');
+  // prepub K-22 (kanban #4877): the caller's bytes, read once, are what is hashed - and what it then unpacks (stageAsset)
+  const sha256 = createHash('sha256').update(bytes ?? readFileSync(file)).digest('hex');
   return sha256 === line[0] ? { ok: true, sha256, keys: v.keys, keyset: v.keyset, publisher: v.publisher }
     : { ok: false, why: `${name} is not the signed file (sha256 ${sha256.slice(0, 16)}, signed ${line[0].slice(0, 16)})`, sha256, keys: v.keys, keyset: v.keyset, publisher: v.publisher };
+}
+
+/**
+ * PREPUB K-22 (kanban #4877): `bytes` - the asset as it was checked - in a private copy under the asset's own name (a mkdtemp directory,
+ * the file 0600), for tar to unpack: the asset's path could hold other bytes by then. -> the copy's path
+ */
+export function stageAsset(file, bytes) {
+  const copy = join(mkdtempSync(join(tmpdir(), 'arena-update-')), basename(file));
+  writeFileSync(copy, bytes, { mode: 0o600 });
+  return copy;
 }
 
 /**

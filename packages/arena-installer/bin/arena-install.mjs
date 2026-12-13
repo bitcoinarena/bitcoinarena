@@ -147,7 +147,7 @@ if (args.includes('--update-self')) {
 // AN UPDATE: checked, unpacked beside the running release, the node moved to it (update.js)
 if (args.includes('--update')) {
   const { updateNode } = await import('../src/update.js');
-  const { readTrust, checkAssetTrusted, keepVerifiedKeyset, writePublisherMark, shortId } = await import('../src/release-publishers.js');
+  const { readTrust, checkAssetTrusted, keepVerifiedKeyset, writePublisherMark, shortId, stageAsset } = await import('../src/release-publishers.js');
   const { parseConf } = await import('../../arena-node/src/arena-conf.js');
   const { readFileSync, mkdirSync, existsSync, readdirSync } = await import('node:fs');
   const { execFileSync } = await import('node:child_process');
@@ -168,7 +168,10 @@ if (args.includes('--update')) {
   let confValues = {};
   try { confValues = parseConf(readFileSync(`${home}/arena.conf`, 'utf8')).values; } catch { confValues = {}; }
   const tr = readTrust(home, confValues);
-  const c = checkAssetTrusted({ file: asset, sums, sig, sigs, keysets, trust: tr.trust });
+  // prepub K-22 (kanban #4877): the asset is read once; those bytes are checked and those bytes unpacked (a private copy), never the path again
+  let assetBytes;
+  try { assetBytes = readFileSync(asset); } catch (e) { console.error(`Cannot read ${asset}: ${e.message}`); process.exit(2); }
+  const c = checkAssetTrusted({ file: asset, bytes: assetBytes, sums, sig, sigs, keysets, trust: tr.trust });
   log.tag('update').verbose(`${asset}: SHA256SUMS and its signatures beside it against the trusted publishers (${tr.exists ? tr.path : 'Bitcoin Arena\'s set: no list yet'}): ${c.ok ? `ok, ${c.publisher.name} (${shortId(c.publisher.id)}), ${c.keys.length} keys` : c.why}`);
   if (!c.ok) { bar.report({ failed: true, pct: 0, step: 'Checking the signature', why: c.why }); console.error(`Refused: ${c.why}`); process.exit(2); }
   keepVerifiedKeyset(home, tr, { publisherId: c.publisher.id, keyset: c.keyset });
@@ -177,7 +180,7 @@ if (args.includes('--update')) {
   mkdirSync(dir, { recursive: true });
   // the Windows asset is a .zip: Windows 10+ has tar (bsdtar), which reads zip too
   bar.report({ pct: 3, step: 'Unpacking', detail: name });
-  if (!existsSync(`${dir}/${name}`)) execFileSync('tar', [asset.endsWith('.zip') ? '-xf' : '-xzf', asset, '-C', dir]);
+  if (!existsSync(`${dir}/${name}`)) { const staged = stageAsset(asset, assetBytes); execFileSync('tar', [asset.endsWith('.zip') ? '-xf' : '-xzf', staged, '-C', dir]); }
   writePublisherMark(dir, name, { publisher: c.publisher.id, sums, sigs });   // GET /release/running (kanban #3929)
   const s = state.read();
   // the auto update service for a node that has none yet
