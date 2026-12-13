@@ -36,7 +36,7 @@ const RECEIPTS_PER_TURN = 64;
 // kanban #2980: how long a close is held back for a final mark a peer holds and this seat lacks (the player alone can feed it)
 export const HELD_FINAL_ASK_MS = Number(process.env.ARENA_HELD_FINAL_ASK_MS || 5000);
 import { resultFrom, signResult, verifiedFinal, runId } from './verdict.js';
-import { stoppedOutcome } from '../../arena-protocol/src/first-mark.js';
+import { stoppedOutcome, roundEndMs } from '../../arena-protocol/src/first-mark.js';   // roundEndMs: kanban #4637
 import { noQuorumOutcome as noQuorumRule, FAILED, VOID } from '../../arena-protocol/src/payout.js';
 import {
   provesEquivocation, SIGNED_CHECKPOINT_BYTES as SIGNED_MARK_BYTES, splitSigned as splitMark,
@@ -1521,8 +1521,22 @@ export class Verifier {
   async carryReveals(roundIdBytes, entries, moveCount) {
     const down = [];
     // kanban #4381: a round of version 40 or later carries only reveals its entry's session key signed
-    let signedOnly = false;
-    try { const row = this.round.get(roundIdBytes); signedOnly = !!row && requiresRevealProof(decodeRoundContract(new Uint8Array(row.contract))); } catch { signedOnly = false; }
+    let signedOnly = false, win = null;
+    try {
+      const row = this.round.get(roundIdBytes), c = row ? decodeRoundContract(new Uint8Array(row.contract)) : null;
+      signedOnly = !!c && requiresRevealProof(c);
+      try { if (c) win = { from: Number(c.entryCloseMs), to: Number(roundEndMs(c)) }; } catch { win = null; }
+    } catch { signedOnly = false; }
+    // A CARRIED REVEAL KEEPS THE TIME IT STOOD, NOT THE CARRY TIME (kanban #4637): putReveal stamped Date.now() - at this close, always after the
+    // reveal window - and GET /reveals served it as receivedMs, so a drawn H2H auditor reading this seat refused the honest reveal ('the reveal
+    // window closed'), found the committee to differ and signed no H2H_AUDIT. The reveal is checked against its commitment above and counted here
+    // whatever its time, so it is kept with the peer's time, held inside the round's reveal window [entry close, round end] where the contract is
+    // known (no time served: the entry close); never a time after now
+    const carriedAt = (t) => {
+      let at = Number.isFinite(Number(t)) && t !== null && t !== '' ? Math.floor(Number(t)) : (win ? win.from : Date.now());
+      if (win && Number.isFinite(win.from) && Number.isFinite(win.to)) at = Math.min(Math.max(at, win.from), win.to);
+      return Math.min(at, Date.now());
+    };
     const byId = new Map(entries.map((e) => [hex(e.entryId), e.entry]));
     // NO MORE PEERS ONCE EVERY ENTRY'S REVEAL IS HELD (kanban #576, measured 2026-10-23 02:39Z: /reveals was the largest fetch left on
     // test host seat 1, 216 a minute): a reveal is bound to its entry's commitment, so another peer can add nothing
@@ -1571,7 +1585,7 @@ export class Verifier {
           if (!revealProofHolds({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt, sessionPubkey: entry.sessionPubkey, proof,
             verify: (sg, m, k) => sessionCurve.verify(sg, m, k) })) continue;
         }
-        this.round.putReveal({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt, proof });
+        this.round.putReveal({ roundId: roundIdBytes, entryId: new Uint8Array(Buffer.from(r.entry, 'hex')), move: r.move, salt, proof, receivedMs: carriedAt(r.receivedMs) });   // kanban #4637
         // ITS IDENTITY TOO, kept only if its key signed it over this round and entry
         if (r.identity && /^[0-9a-f]{64}$/.test(String(r.identity.key)) && /^[0-9a-f]{128}$/.test(String(r.identity.sig)) && this.round.putIdentity) {
           const entryId = new Uint8Array(Buffer.from(r.entry, 'hex')), key = new Uint8Array(Buffer.from(r.identity.key, 'hex')), sig = new Uint8Array(Buffer.from(r.identity.sig, 'hex'));
