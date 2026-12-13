@@ -136,21 +136,27 @@ const handoffWithin = (p, ms, why) => { let t; return Promise.race([p, new Promi
 /**
  * IS THIS HOSTER READY (§25B.5): GET <origin>/hosting/ready?round=&nonce= within `ms` (2 s), the answer signed (arena-protocol checkHostingReady)
  * by the drawn key `node`, for this round and nonce, for one of `clients` (the manifest's client hashes; the first if none given). { ok, client }
- * or { ok: false, why }. Rate-limited per origin and round (HANDOFF_ASKS_PER_MIN, one at a time, a failure kept HANDOFF_FAIL_KEEP_MS).
+ * or { ok: false, why }. Rate-limited per origin and round (HANDOFF_ASKS_PER_MIN); per node key asked for, one at a time and a failure kept
+ * HANDOFF_FAIL_KEEP_MS (kanban #4602).
  */
 export async function handoffReadyAt(origin, { round, node, clients = [], verify, fetcher = fetch, ms = HANDOFF_PROBE_MS, nowMs = Date.now() } = {}) {
   const o = hostingOriginOf(origin);
   if (!o.origin) return { ok: false, why: `that address cannot host: ${o.why}` };
   const rid = handoffHex(round, 32), key = handoffHex(node, 32);
   if (!rid || !key) return { ok: false, why: 'a ready ask names the round and the drawn node key' };
+  // kanban #4602: the ask rate stays per origin and round (no storm), but the ask in flight and a kept failure are per origin, round AND the
+  // node key asked for - a hostile seat that names an honest seat's address gets a failure there (signed by another key) that must not stand
+  // against the honest seat's own ask ("a key whose claimed origin proves another key takes nothing from that key", #3977)
   const k = `${o.origin} ${rid}`;
-  let s = HANDOFF_ASKED.get(k);
-  if (!s) { if (HANDOFF_ASKED.size >= HANDOFF_ASKED_MAX) HANDOFF_ASKED.delete(HANDOFF_ASKED.keys().next().value); s = { times: [], failed: null, busy: null }; HANDOFF_ASKED.set(k, s); }
+  let r = HANDOFF_ASKED.get(k);
+  if (!r) { if (HANDOFF_ASKED.size >= HANDOFF_ASKED_MAX) HANDOFF_ASKED.delete(HANDOFF_ASKED.keys().next().value); r = { times: [], perNode: new Map() }; HANDOFF_ASKED.set(k, r); }
+  let s = r.perNode.get(key);
+  if (!s) { if (r.perNode.size >= HANDOFF_ASKED_MAX) r.perNode.delete(r.perNode.keys().next().value); s = { failed: null, busy: null }; r.perNode.set(key, s); }
   if (s.busy) return s.busy;
   if (s.failed && nowMs - s.failed.atMs < HANDOFF_FAIL_KEEP_MS) return { ok: false, why: `${s.failed.why} (asked ${Math.round((nowMs - s.failed.atMs) / 1000)} s ago, not asked again yet)` };
-  s.times = s.times.filter((t) => nowMs - t < 60000);
-  if (s.times.length >= HANDOFF_ASKS_PER_MIN) return { ok: false, why: `asked ${s.times.length} times this minute: not asked again yet` };
-  s.times.push(nowMs);
+  r.times = r.times.filter((t) => nowMs - t < 60000);
+  if (r.times.length >= HANDOFF_ASKS_PER_MIN) return { ok: false, why: `asked ${r.times.length} times this minute: not asked again yet` };
+  r.times.push(nowMs);
   const want = (clients || []).map((c) => handoffHex(c, 32)).filter(Boolean);
   s.busy = (async () => {
     const nonce = handoffNonce();
