@@ -1,6 +1,8 @@
 {
   "about": "The apps' own repositories at the commits the Arena takes them from (kanban #569, #575): bitcoin-arena tracks no app. tools/fetch-apps.mjs checks the listed paths out into .apps/<name> and places each app at `copy` (not tracked; Next Block without its Unity project, which only its own repository holds); arena-client's apps-pinned test checks every placed app against its checkout, and apps.files.json (tools/pin-apps.mjs) names the files a node downloads of each.",
   "protocolMostAbout": "kanban #4502 (ruling 13892): the highest protocol version a game version speaks, where its signed manifest does not name it - read off its pinned client library's SUPPORTED list (tools/hosted-games/client.mjs LIBS: lib/arena-client.js 74049eb0 to 40, LIBS_BOOK lib/arena-client-182b1d4e.js to 41). A seat writes and takes that game's rounds at min(the network's newest, this). <gameName>@<version> -> version.",
+  "protocolMostDeveloperAbout": "kanban #4742: game names are not unique across developers (#3306), so a pin applies only to a game version whose manifest names this developer - the release key set of #3920 (tools/manifest-v40.mjs RELEASE_DEV_SET: devKeySetId of PINNED_KEYSET, 2 of 3), which signs RPS v16, Orange Pill Run v1 and Up or Down v28. A look-alike another key signs gets no ceiling.",
+  "protocolMostDeveloper": "2688a7e16858e564f310c5ce4d00845bee70d9da0024e168b139541fb97801a7",
   "protocolMost": {
     "rock-paper-scissors@16": 40,
     "orange-pill-run@1": 40,

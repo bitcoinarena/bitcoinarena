@@ -6,18 +6,21 @@
 // (apps.lock.json protocolMost) - and takes such a round below the version in force: RPS v16 and Orange Pill Run v1 at 40, Up or Down v28 at 41.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { gridProtocolOf } from '../src/duty-poster.js';
 import { protocolMostOf } from '../src/game-protocol-most.js';
 import { writtenVersionRefusal } from '../../arena-protocol/src/version-in-force.js';
 import { TWO_ZERO_VERSION, HOSTING_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from '../../arena-protocol/src/constants.js';
 
+// kanban #4742: a pin applies only to the pinned developer's game version (apps.lock.json protocolMostDeveloper: the release key set)
+const DEV = JSON.parse(readFileSync(new URL('../../../apps.lock.json', import.meta.url), 'utf8')).protocolMostDeveloper;
 const fits = { drawableAt: async () => ({ ok: true }), capitalAt: async () => ({ ok: true }) };
 
 test('#4502 the pinned games\' highest versions: RPS v16 and OPR v1 speak to 40, Up or Down v28 to 41, an unnamed game has no ceiling', () => {
-  assert.equal(protocolMostOf({ gameName: 'rock-paper-scissors', version: 16 }), TWO_ZERO_VERSION);
-  assert.equal(protocolMostOf({ gameName: 'orange-pill-run', version: 1 }), TWO_ZERO_VERSION);
-  assert.equal(protocolMostOf({ gameName: 'btc-updown-15m', version: 28 }), HOSTING_VERSION);
-  assert.equal(protocolMostOf({ gameName: 'nextblock', version: 10 }), null);
+  assert.equal(protocolMostOf({ gameName: 'rock-paper-scissors', version: 16, gameDevPubkey: DEV }), TWO_ZERO_VERSION);
+  assert.equal(protocolMostOf({ gameName: 'orange-pill-run', version: 1, gameDevPubkey: DEV }), TWO_ZERO_VERSION);
+  assert.equal(protocolMostOf({ gameName: 'btc-updown-15m', version: 28, gameDevPubkey: DEV }), HOSTING_VERSION);
+  assert.equal(protocolMostOf({ gameName: 'nextblock', version: 10, gameDevPubkey: DEV }), null);
   assert.equal(protocolMostOf({ gameName: 'x', version: 1, maxProtocolVersion: 40 }), 40, 'a manifest that names it is read first');
 });
 

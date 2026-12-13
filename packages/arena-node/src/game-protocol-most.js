@@ -4,23 +4,31 @@
 // demand on every game - a seat writes and takes a game's rounds at min(the newest the network has activated, this). Read from the game's signed manifest
 // where it names it (maxProtocolVersion), else from the apps pin (apps.lock.json protocolMost: the pinned client library's SUPPORTED list), never guessed;
 // null - no ceiling - for a game neither names.
+// THE PIN IS THE PINNED DEVELOPER'S GAME ONLY (kanban #4742): game names are not unique across developers (#3306), so a look-alike
+// "rock-paper-scissors"@16 any fresh key signed took RPS v16's ceiling 40 and its rounds ran below 41 without the §25B hosting rule. A pin
+// applies only to a manifest whose developer (gameDevPubkey) is apps.lock.json protocolMostDeveloper; no developer pinned - no ceiling.
 import { readFileSync } from 'node:fs';
 
+const HEX32 = /^[0-9a-f]{64}$/;
 let pinned = null;
 const table = () => {
   if (pinned) return pinned;
-  pinned = new Map();
+  pinned = { developer: null, most: new Map() };
   try {
     const lock = JSON.parse(readFileSync(new URL('../../../apps.lock.json', import.meta.url), 'utf8'));
-    for (const [k, v] of Object.entries((lock && lock.protocolMost) || {})) if (Number.isInteger(v)) pinned.set(String(k), v);
+    if (lock && typeof lock.protocolMostDeveloper === 'string' && HEX32.test(lock.protocolMostDeveloper)) pinned.developer = lock.protocolMostDeveloper;
+    for (const [k, v] of Object.entries((lock && lock.protocolMost) || {})) if (Number.isInteger(v)) pinned.most.set(String(k), v);
   } catch { /* no pin here: no ceiling */ }
   return pinned;
 };
+const hexOf = (b) => (b instanceof Uint8Array && b.length === 32 ? Buffer.from(b).toString('hex') : typeof b === 'string' ? b.toLowerCase() : '');
 
-/** `manifest` { gameName, version, maxProtocolVersion? } -> the highest version it speaks, or null. */
+/** `manifest` { gameName, version, gameDevPubkey, maxProtocolVersion? } -> the highest version it speaks, or null. */
 export function protocolMostOf(manifest) {
   if (!manifest) return null;
   if (Number.isInteger(manifest.maxProtocolVersion)) return manifest.maxProtocolVersion;
-  const v = table().get(`${manifest.gameName}@${manifest.version}`);
+  const t = table();
+  if (!t.developer || hexOf(manifest.gameDevPubkey) !== t.developer) return null;   // kanban #4742: another developer's look-alike
+  const v = t.most.get(`${manifest.gameName}@${manifest.version}`);
   return Number.isInteger(v) ? v : null;
 }
