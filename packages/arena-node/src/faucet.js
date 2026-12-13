@@ -356,7 +356,10 @@ export function opponentWant(wants, round, nowMs = Date.now(), tap = null, who =
       const count = new Map();
       for (const k of tapKeys) count.set(tapNets.get(k), (count.get(tapNets.get(k)) || 0) + 1);
       const [top, most] = [...count.entries()].sort((a, b) => b[1] - a[1])[0];
-      if (most > held(net).length + 1) { const out = held(top)[0]; tapKeys.delete(out); tapNets.delete(out); }
+      // A NETWORK WITH NO KEY ALWAYS GETS ONE (kanban #4759, audit wf20-c1-outsider-faucet-1): one fresh key from each of OPPONENT_TAP_KEYS /24s
+      // left every network at one key, `most > held + 1` was 1 > 1, and the player's verified tap from a ninth network was dropped. A network
+      // holding no key of the row now pushes out the oldest key of the network holding the most even on a tie (no ping-pong between holders)
+      if (most > held(net).length + 1 || (held(net).length === 0 && most >= 1)) { const out = held(top)[0]; tapKeys.delete(out); tapNets.delete(out); }
     }
     if (tapKeys.size < OPPONENT_TAP_KEYS) { tapKeys.add(String(tap.key)); tapNets.set(String(tap.key), net); }
   }
