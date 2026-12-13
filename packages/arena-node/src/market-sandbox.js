@@ -10,10 +10,19 @@
 // kanban #4864 (prepub K-07): THE HEAP LIMIT BOUNDS ONLY THE HEAP. ArrayBuffer and the typed arrays allocate outside it (the audit's PoC held 1.5 GB
 // resident), so the context has none of them: no ArrayBuffer, DataView or typed array (a pure decide() over JSON needs none). And where the machine
 // shows it (/proc), the seat watches the child's resident size and ends it past MARKET_RSS_MAX_MB, whatever else would allocate off the heap.
+// kanban #4871 (prepub K-15): THE CHILD IS CONFINED, AND THE CONTEXT DOES NOT RELY ON THE CHECK'S NAMES. The child ran as a plain node process
+// of the seat's user - every file of the seat and the network one V8 escape away - and market-check.js refuses `constructor` by name only,
+// so `x[k]` with k built at run time reached Function. Now:
+//   - the child starts as a core process does (core-supervisor.js runnerCommand): in bubblewrap where the machine has it (no network,
+//     none of the seat's files), else under node's permission model; 'plain' only when the owner sets ARENA_CORE_PROCESS=plain. A bwrap
+//     that cannot start steps down to the permission model once (said in the log); nothing steps down to unconfined (fail closed);
+//   - the constructors of every kind of function are deleted by identity before the code runs, so a computed `constructor` key gives
+//     Object, never a Function constructor, and globalThis is no name in the context.
 import { spawn } from 'node:child_process';
-import { readFileSync, writeSync } from 'node:fs';
+import { readFileSync, realpathSync, writeSync } from 'node:fs';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { runnerCommand, stepDown, isolationOf } from './core-supervisor.js';
 
 export const MARKET_RUN_MS = 2000;
 /** kanban #4783: the most characters of a market code's JSON answer. */
@@ -41,32 +50,61 @@ const LOCK_LOCALE = `"use strict"; (() => {
 })();`;
 // kanban #4864: the child's resident size in MB, where /proc shows it (Linux); null elsewhere
 const rssMb = (pid) => { try { const m = /VmRSS:\s*(\d+)\s*kB/.exec(readFileSync(`/proc/${pid}/status`, 'utf8')); return m ? Number(m[1]) / 1024 : null; } catch { return null; } };
-const SELF = fileURLToPath(import.meta.url);
+// kanban #4871: and its descendants' - inside bubblewrap the child is bwrap, and node runs two processes below it (a few levels, a few children)
+const kidsOf = (pid) => { try { return readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).slice(0, 8); } catch { return []; } };
+const treeRssMb = (pid, depth = 0) => {
+  const own = rssMb(pid);
+  if (own === null || depth >= 3) return own;
+  return kidsOf(pid).reduce((sum, k) => sum + (rssMb(k) === null ? 0 : treeRssMb(k, depth + 1)), own);
+};
+const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
+const SELF = realOr(fileURLToPath(import.meta.url));   // (real: bound into bubblewrap's file system as it is named)
 const CHILD_FLAG = '--arena-market-run';
 // how long the child may take to start before its own limit runs (a loaded machine starts node slowly; that is not the code's time)
 const START_MS = 15000;
 // what the seat reads of the child: the one-line head and the answer, in UTF-8 (at most 3 bytes a character)
 const OUT_MAX = 3 * MARKET_ANSWER_MAX + 1024;
+// kanban #4871: what the owner set (ARENA_CORE_PROCESS), the step down once bwrap could not start here, and the mode a child last ran in
+const asked = () => String(process.env.ARENA_CORE_PROCESS || 'auto');
+let stepTo = null, marketMode = null;
+/** kanban #4871: the command a market child starts with, [command, args, mode]. */
+export function marketCommand(mode = stepTo || asked()) {
+  return runnerCommand(mode, { script: SELF, flags: ['--max-old-space-size=128', '--max-semi-space-size=8', '--no-warnings'] });
+}
+/** kanban #4871: the isolation market code last ran under ({ mode, network, files }; null before the first run). */
+export const marketIsolation = () => isolationOf(marketMode);
 
 /** Runs `decide(reads, market)`. Answers { ok: true, out } or { ok: false, why }. */
-export function runMarketCode({ code, reads, market }, { limitMs = MARKET_RUN_MS } = {}) {
+export async function runMarketCode(job, opts = {}) {
+  const r = await runOnce(job, opts);
+  if (!r.notStarted) return r.ok ? { ok: true, out: r.out } : { ok: false, why: r.why };
+  // bubblewrap that cannot start here (no user namespaces) is the machine's: once, node's permission model alone - never unconfined
+  const next = r.mode === 'bwrap' && !stepTo && /bwrap:/.test(r.said) ? stepDown(asked(), 'bwrap') : null;
+  if (!next) return { ok: false, why: r.why };
+  stepTo = next;
+  console.log(`[sandbox] bwrap could not start the market sandbox (${r.said.trim().slice(0, 120)}): it runs under node's permission model alone (kanban #4871)`);
+  const x = await runOnce(job, opts);
+  return x.ok ? { ok: true, out: x.out } : { ok: false, why: x.why };
+}
+
+function runOnce({ code, reads, market }, { limitMs = MARKET_RUN_MS } = {}) {
   return new Promise((done) => {
-    let p;
+    let p, mode;
     try {
-      p = spawn(process.execPath, ['--max-old-space-size=128', '--max-semi-space-size=8', SELF, CHILD_FLAG],
-        { env: {}, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      const cmd = marketCommand(); mode = cmd[2];
+      p = spawn(cmd[0], [...cmd[1], CHILD_FLAG], { env: {}, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) { done({ ok: false, why: `the sandbox did not start: ${String(e.message).slice(0, 200)}` }); return; }
     let over = false; let out = Buffer.alloc(0); let said = ''; let t = null; let w = null;
     const end = (r) => { if (over) return; over = true; clearTimeout(t); clearTimeout(s); clearInterval(w); try { p.kill('SIGKILL'); } catch { /* gone */ } done(r); };
     const s = setTimeout(() => end({ ok: false, why: 'The sandbox did not start in time' }), START_MS);
     // kanban #4864: the RSS watch (stops itself where /proc is not there)
-    w = setInterval(() => { const mb = rssMb(p.pid); if (mb === null) clearInterval(w); else if (mb > MARKET_RSS_MAX_MB) end({ ok: false, why: 'Out of memory' }); }, 25);
+    w = setInterval(() => { const mb = treeRssMb(p.pid); if (mb === null) clearInterval(w); else if (mb > MARKET_RSS_MAX_MB) end({ ok: false, why: 'Out of memory' }); }, 25);
     const go = () => { if (t || over) return; clearTimeout(s); t = setTimeout(() => end({ ok: false, why: `Stopped after ${limitMs / 1000} s` }), limitMs); };
     p.stdout.on('data', (c) => {
       if (over) return;
       out = Buffer.concat([out, c]);
       if (out.length > OUT_MAX) { end({ ok: false, why: 'The answer is too large' }); return; }
-      if (out[0] === 0x67 /* g: the child starts the code now */) go();
+      if (out[0] === 0x67 /* g: the child starts the code now */) { marketMode = mode; go(); }
     });
     p.stderr.setEncoding('utf8');
     p.stderr.on('data', (x) => { if (said.length < 2048) said += x; });
@@ -82,6 +120,8 @@ export function runMarketCode({ code, reads, market }, { limitMs = MARKET_RUN_MS
         return;
       }
       if (text.startsWith('g\n') && head === 'no' && status === 0) { end({ ok: false, why: body.slice(0, 300) }); return; }
+      // kanban #4871: a child that never reached the code did not start (a bwrap without user namespaces, say)
+      if (!text.startsWith('g')) { end({ ok: false, why: 'The sandbox did not start', notStarted: true, mode, said }); return; }
       end({ ok: false, why: /heap limit|out of memory/i.test(said) || signal === 'SIGABRT' || status === 134 ? 'Out of memory' : 'The code ended without an answer' });
     });
     p.stdin.end(JSON.stringify({ code: String(code), reads: JSON.stringify(reads ?? null), market: JSON.stringify(market ?? null) }));
@@ -97,7 +137,10 @@ async function child() {
   say('g\n');
   try {
     const ctx = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
-    vm.runInContext(`"use strict"; for (const k of ${JSON.stringify(REMOVED)}) delete globalThis[k]; delete Math.random;`, ctx);
+    // kanban #4871: the function constructors by identity first (a computed key reaches them whatever the check's names), then the globals by name
+    vm.runInContext(`"use strict";
+for (const f of [function () {}, async function () {}, function* () {}, async function* () {}]) delete Object.getPrototypeOf(f).constructor;
+for (const k of ${JSON.stringify(REMOVED)}) delete globalThis[k]; delete Math.random; delete globalThis.globalThis;`, ctx);
     vm.runInContext(LOCK_LOCALE, ctx);
     vm.runInContext(`"use strict";\n${code}`, ctx);
     // kanban #4783: the answer's text is measured in the context; a text over the bound never leaves it, and nothing parses it here

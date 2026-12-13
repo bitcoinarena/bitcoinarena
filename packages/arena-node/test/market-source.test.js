@@ -18,7 +18,8 @@ test('the sandbox holds', async () => {
   const absent = ['typeof process', 'typeof require', 'typeof fetch', 'typeof Date', 'typeof WebAssembly', 'typeof Function', 'typeof eval', 'typeof Math.random', 'typeof setTimeout', 'typeof console'];
   for (const x of absent) assert.equal((await out(`function decide() { return ${x}; }`)).out, 'undefined', x);
   const made = await out('function decide() { return (() => {}).constructor("return 1")(); }');
-  assert.equal(made.ok, false); assert.match(made.why, /Code generation/i);
+  // kanban #4871: the constructor is gone by identity now (`constructor` is Object's), so the call fails before any code is generated
+  assert.equal(made.ok, false); assert.match(made.why, /Code generation|not a function/i);
   const host = await out('function decide() { return [].constructor.constructor("return process")(); }');
   assert.equal(host.ok, false);
 });

@@ -40,13 +40,15 @@ export const IDLE_MS = 60000;
 
 /** THE CORE PROCESS'S NODE COMMAND LINE: node's permission model - it reads only this node's code (its src directory and the package.json
  *  that says those files are modules), writes nothing, starts no process, loads no addon, opens no inspector; it may start worker threads. */
-export function runnerArgs({ permission = true } = {}) {
+// kanban #4871 (prepub K-15): `script` and `flags` let the market sandbox (market-sandbox.js) and the compile child (core-compile-apart.js)
+// start under the same confinement as the core runner; each is a file of SRC_DIR, so the same reads suffice.
+export function runnerArgs({ permission = true, script = RUNNER, flags = [] } = {}) {
   // (node 20 and 22 name the model --experimental-permission; 23 on --permission)
   const flag = Number(process.versions.node.split('.')[0]) >= 23 ? '--permission' : '--experimental-permission';
   // (no --max-old-space-size: V8's flag is the process's, and it overrides each core thread's own resourceLimits - measured, a core
   // within HEAP_LIMITS' 128 MB died of a 64 MB one)
   return [...(permission ? [flag, '--allow-worker', `--allow-fs-read=${SRC_DIR}`,
-    `--allow-fs-read=${PACKAGE_JSON}`] : []), '--disable-warning=ExperimentalWarning', '--disable-warning=SecurityWarning', RUNNER];
+    `--allow-fs-read=${PACKAGE_JSON}`] : []), '--disable-warning=ExperimentalWarning', '--disable-warning=SecurityWarning', ...flags, script];
 }
 
 /**
@@ -55,22 +57,34 @@ export function runnerArgs({ permission = true } = {}) {
  * bwrap the process has its own user, pid, network, ipc and uts namespaces (no network at all), no capability, and a file system of
  * the node binary, the system's libraries and this node's src directory, all read-only: the seat's data, keys and home are not there
  * to open. It dies with the seat. `mode` (ARENA_CORE_PROCESS): 'bwrap' inside bubblewrap, 'node' under the permission model alone, 'plain'
- * a process of its own with neither (the last resort of a node whose permission flags do not start); 'auto' (the default) is 'bwrap'
+ * a process of its own with neither (only when the owner sets it - kanban #4871: 'auto' never falls back to it); 'auto' (the default) is 'bwrap'
  * where /usr/bin/bwrap is, else 'node'. Answers [command, args, mode].
  */
-export function runnerCommand(mode = 'auto') {
+export function runnerCommand(mode = 'auto', { script = RUNNER, flags = [] } = {}) {
   const node = realpathSync(process.execPath);
   const bwrap = process.platform === 'linux' ? ['/usr/bin/bwrap', '/bin/bwrap'].find((p) => existsSync(p)) || null : null;
   if (mode === 'auto') mode = bwrap ? 'bwrap' : 'node';
-  if (mode === 'plain') return [node, runnerArgs({ permission: false }), mode];
-  if (mode !== 'bwrap') return [node, runnerArgs(), 'node'];
+  if (mode === 'plain') return [node, runnerArgs({ permission: false, script, flags }), mode];
+  if (mode !== 'bwrap') return [node, runnerArgs({ script, flags }), 'node'];
   if (!bwrap) throw new Error('ARENA_CORE_PROCESS=bwrap, and this machine has no bwrap');
   const ro = (p) => ['--ro-bind', p, p];
   const libs = ['/lib', '/lib64', '/usr/lib', '/usr/lib64'].filter((p) => existsSync(p));
   // (the empty /tmp first: the binds after it may lie below /tmp)
   return [bwrap, ['--unshare-all', '--die-with-parent', '--new-session', '--cap-drop', 'ALL', '--tmpfs', '/tmp',
     ...libs.flatMap(ro), ...ro(node), ...ro(SRC_DIR), ...ro(PACKAGE_JSON), '--proc', '/proc', '--dev', '/dev',
-    '--chdir', '/', node, ...runnerArgs()], mode];
+    '--chdir', '/', node, ...runnerArgs({ script, flags })], mode];
+}
+
+/** kanban #4871 (prepub K-15): ISOLATION FAILS CLOSED. A confined process that did not start steps down, in 'auto' only, from bubblewrap to
+ *  node's permission model (said in the log) - never on to 'plain': an unconfined process runs only when the owner asks for it
+ *  (ARENA_CORE_PROCESS=plain). Answers the next mode to try, or null for none. */
+export function stepDown(asked, started) {
+  return asked === 'auto' && started === 'bwrap' ? 'node' : null;
+}
+/** kanban #4871: what a mode holds (node 24's permission model does not close the network; only bubblewrap does). */
+export function isolationOf(mode) {
+  if (!mode) return null;
+  return { mode, network: mode === 'bwrap' ? 'none' : 'open', files: mode === 'plain' ? "the seat user's" : "the node's code only" };
 }
 
 // only in the thread core-sandbox.js started as a supervisor - a replay worker imports this file too
@@ -150,19 +164,21 @@ if (parentPort && workerData && workerData.arenaCoreSupervisor) {
       // A BWRAP THAT NEVER STARTED THE RUNNER (no user namespaces on this machine, say) is the machine's, not a core's: in 'auto' the core
       // process is started again under the permission model alone, with what was waiting for it, and that is said once
       // ...and a node whose permission flags do not start one runs it as a plain process of its own, said as loudly
-      if (!k.ready && asked === 'auto' && k.started !== 'plain') {
+      // kanban #4871 (prepub K-15): and no further - a core process that does not start under node's permission model is not started
+      // unconfined in its place ('plain' only when the owner sets ARENA_CORE_PROCESS=plain): its cores are refused, said in the log
+      if (!k.ready && stepDown(asked, k.started)) {
         // kanban #4299 (audit q93-longrun-hosting-2): runnerCommand resolves 'auto' locally, so `mode` stayed 'auto', never equal to what was
         // started - no step down, and the same command was forked again at once without end (8,944 forks in 3 s for one core)
         if (mode === k.started || mode === 'auto') {
-          mode = k.started === 'bwrap' ? 'node' : 'plain';
-          console.log(k.started === 'bwrap' ? '[sandbox] bwrap could not start the core process: it runs under node\'s permission model alone (kanban #3557)'
-            : '[sandbox] the core process did not start under node\'s permission model: it runs as a plain process of its own (kanban #3557)');
+          mode = stepDown(asked, k.started);
+          console.log('[sandbox] bwrap could not start the core process: it runs under node\'s permission model alone, with the network open (kanban #3557, #4871)');
         }
         const q = k.queued || []; k.queued = null;
         for (const x of q) toChild(group, x);
         return;
       }
       k.queued = null;
+      if (!k.ready && asked === 'auto') console.log(`[sandbox] the core process did not start under ${k.started === 'node' ? 'node\'s permission model' : k.started}: its cores are refused, never run unconfined (ARENA_CORE_PROCESS=plain allows that; kanban #4871)`);
       // only this process's cores: every other core's process is its own (kanban #3732)
       for (const id of [...k.cores]) gone(id, { code: 1, error: `the core process ended (${why})` });
     };

@@ -14,9 +14,22 @@
 // cannot be started at all is not the core's fault: the load goes on as before (said once in the log).
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { runnerCommand, stepDown } from './core-supervisor.js';
 
-const CHILD = fileURLToPath(new URL('./core-compile-child.js', import.meta.url));
+// kanban #4871 (prepub K-15): THE COMPILE CHILD IS CONFINED AS THE CORE PROCESS IS (core-supervisor.js runnerCommand). It ran as a plain node
+// process of the seat's user, with the seat's files and the network open, while it parsed a stranger's core. Now it starts in bubblewrap where
+// the machine has it, else under node's permission model (it reads only this node's src directory, writes nothing, starts nothing); 'plain'
+// only when the owner sets ARENA_CORE_PROCESS=plain. A bwrap that cannot start steps down to the permission model once (said in the log).
+const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
+const CHILD = realOr(fileURLToPath(new URL('./core-compile-child.js', import.meta.url)));
+const asked = () => String(process.env.ARENA_CORE_PROCESS || 'auto');
+let compileMode = null;   // the mode the compile child starts in after a step down; null: as asked
+/** kanban #4871: the command the compile child starts with, [command, args, mode]. */
+export function compileCommand(mb, mode = compileMode || asked()) {
+  return runnerCommand(mode, { script: CHILD, flags: [`--max-old-space-size=${mb}`, '--experimental-vm-modules', '--no-warnings'] });
+}
 /** The child's old generation is this many MB below the core thread's (a quarter of it, at most 16): the thread also holds its
  *  lockdown and the driver, the child only the compile. */
 export const apartMb = (threadMb) => Math.max(4, Math.round(threadMb - Math.min(16, threadMb / 4)));
@@ -33,8 +46,20 @@ export function compileApart(files, heap, ms) {
   const key = h.digest('hex');
   if (verdicts.has(key)) return verdicts.get(key);
   const input = JSON.stringify([...files]);
-  const r = spawnSync(process.execPath, [`--max-old-space-size=${mb}`, '--experimental-vm-modules', '--no-warnings', CHILD],
-    { input, env: {}, encoding: 'utf8', timeout: Math.max(1, ms), maxBuffer: 1 << 16, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const run = () => {
+    let cmd;
+    try { cmd = compileCommand(mb); } catch (e) { return { error: { code: e.message }, status: null, signal: null, stdout: '', stderr: '' }; }
+    const got = spawnSync(cmd[0], cmd[1], { input, env: {}, encoding: 'utf8', timeout: Math.max(1, ms), maxBuffer: 1 << 16, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    got.mode = cmd[2];
+    return got;
+  };
+  let r = run();
+  // kanban #4871: bubblewrap's own refusal (no user namespaces here) is the machine's, not the core's - once, the permission model alone
+  if (r.mode === 'bwrap' && !compileMode && !/^COMPILED$/m.test(String(r.stdout || '')) && /^bwrap:/m.test(String(r.stderr || '')) && stepDown(asked(), 'bwrap')) {
+    compileMode = stepDown(asked(), 'bwrap');
+    console.log(`[sandbox] bwrap could not start the compile child (${String(r.stderr).trim().slice(0, 120)}): it runs under node's permission model alone (kanban #4871)`);
+    r = run();
+  }
   let verdict;
   const out = String(r.stdout || '');
   // NOT STARTED AT ALL (no status, no signal): not the core's fault. A child that died while it was still reading the core gives
