@@ -1181,6 +1181,8 @@ export function openStore(path = ':memory:') {
       why          TEXT NOT NULL,
       made_ms      INTEGER NOT NULL
     );
+    -- kanban #4835: the Nostr books' walk (nostr-results.js acceptedNotInWalk) reads ACCEPTED rows from a made_ms on, not the whole table
+    CREATE INDEX IF NOT EXISTS lock_settlements_state_made ON lock_settlements (state, made_ms);
 
     -- A SERIES' PUBLICATION FEE, PROVEN (§5A.5publisher-payout.js): the first confirmed publication's txid and the
     -- fee its parents prove - paid back to the series' creator in the first of its rounds with entries.
@@ -1284,6 +1286,7 @@ export function openStore(path = ':memory:') {
       made_ms       INTEGER NOT NULL,
       PRIMARY KEY (round_id, federation_id)
     );
+    CREATE INDEX IF NOT EXISTS fed_lock_settlements_state_made ON fed_lock_settlements (state, made_ms);   -- kanban #4835
 
     -- THE FEDERATIONS A ROUND'S SPLIT NAMES, KEPT BEFORE ANYTHING IS SIGNED (kanban #1576): a federation gets its fed_lock_settlements row only at its
     -- first SUBMITTING, so one whose part failed before that (its port down, fewer than the threshold committed, a share withheld) had no row,

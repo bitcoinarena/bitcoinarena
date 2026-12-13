@@ -125,14 +125,56 @@ export function acceptedNotInPage(db, table, sinceMs, limit = 50, after = null) 
  * one; a short page means the end was reached, and the next call starts from the oldest again (a skipped round is asked
  * again then). Every round in the window is reached within a bounded number of ticks, whatever waits before it.
  */
-export function acceptedNotInWalk(db, table, limit = 50) {
-  let after = null;
+export function acceptedNotInWalk(db, table, limit = 50, { slackMs = WALK_SLACK_MS, owedMax = WALK_OWED_MAX } = {}) {
+  if (!/^[a-z_]+$/.test(table)) throw new Error('a table name is lowercase letters');
+  // A PASS NO LONGER READS THE WHOLE WINDOW AGAIN (kanban #4835, audit e0-longrun-nostr-1): every pass read every ACCEPTED settlement since
+  // (start - lookback) - lower(hex()) and NOT IN per row, a GROUP BY over all of them - each 20 s (results) and 60 s (badges) even with
+  // nothing new, so the seat's event loop was held for a time growing with its history (143 ms at 200,000 rounds). A row is written with
+  // made_ms = now whenever its state changes (round.js putLockSettlement / putFedLockSettlement), so once a pass has read the window, a
+  // round that turns ACCEPTED later carries a made_ms at or above the newest ACCEPTED made_ms seen when that pass began: the next pass
+  // reads only from there (less `slackMs` for a clock stepped back). A round a pass handed out that the book did not keep (skipped: not
+  // settled here yet, no result yet) is owed, and asked again once per pass by its id, as the full read asked it before. More than
+  // `owedMax` owed: they are let go and the next pass reads the whole window again (as before: slower, never a round lost).
+  const newest = db.prepare(`SELECT MAX(at) AS at FROM (SELECT MAX(made_ms) AS at FROM lock_settlements WHERE state = 'ACCEPTED'
+      UNION ALL SELECT MAX(made_ms) AS at FROM fed_lock_settlements WHERE state = 'ACCEPTED')`);
+  const kept = db.prepare(`SELECT 1 AS k FROM ${table} WHERE round_id = ?`);
+  const owed = new Map();                   // hex rid -> at: handed out, not kept by the book
+  let after = null, base = null, top = null, floor = null, owedAfter = null, handed = [];
   return (sinceMs) => {
-    const page = acceptedNotInPage(db, table, sinceMs, limit, after);
-    after = page.length < limit ? null : page[page.length - 1];
+    for (const r of handed) if (!kept.get(r.rid)) owed.set(r.rid, r.at);
+    handed = [];
+    if (owed.size > owedMax) { owed.clear(); floor = null; owedAfter = null; }
+    if (owedAfter) {                        // the owed rounds below the floor, oldest first, a page a call
+      const page = [];
+      for (const [rid, at] of [...owed].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+        if (at < Number(sinceMs) || (floor !== null && at >= floor) || kept.get(rid)) { owed.delete(rid); continue; }
+        if (at < owedAfter.at || (at === owedAfter.at && rid <= owedAfter.rid)) continue;
+        if (page.length === limit) break;
+        page.push({ rid, at });
+      }
+      owedAfter = page.length < limit ? null : page[page.length - 1];
+      for (const r of page) owed.delete(r.rid);
+      handed = page;                        // kept by the book now, or owed again
+      return page.map((r) => r.rid);
+    }
+    if (!after) {                           // a pass begins
+      const n = newest.get();
+      top = n && n.at !== null ? Number(n.at) : null;
+      base = floor === null ? Number(sinceMs) : Math.max(Number(sinceMs), floor);
+    }
+    const page = acceptedNotInPage(db, table, base, limit, after);
+    handed = page;
+    if (page.length < limit) {              // the pass is through: the next reads from its top, then the owed are asked
+      after = null;
+      if (top !== null) floor = Math.max(floor ?? -Infinity, top - slackMs);
+      if (owed.size) owedAfter = { at: -Infinity, rid: '' };
+    } else after = page[page.length - 1];
     return page.map((r) => r.rid);
   };
 }
+/** How far back of the last pass's newest ACCEPTED made_ms the next pass reads (a clock stepped back), and the most owed rounds kept. */
+export const WALK_SLACK_MS = 10 * 60 * 1000;
+export const WALK_OWED_MAX = 10000;
 
 /**
  * THE MOST ONE RELAY FRAME MAY BE (kanban #2693, #1489 r3-nostr-1): an answer to EVENT is ["OK", id, bool, short text]. Without a bound the ws
