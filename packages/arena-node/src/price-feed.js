@@ -231,6 +231,9 @@ export class PriceFeed {
     this.ends = null;
     try {
       round.db.exec('CREATE TABLE IF NOT EXISTS price_ends (round TEXT NOT NULL, k INTEGER NOT NULL, tick INTEGER NOT NULL, cents INTEGER NOT NULL, sigs TEXT NOT NULL, PRIMARY KEY (round, k))');
+      // WHAT THIS SEAT SIGNED, per (round, k) or (round, 'tape') - written before the signature leaves it (kanban #1181); made before the
+      // ends' statements, whose sweep reads it too (kanban #4833)
+      round.db.exec('CREATE TABLE IF NOT EXISTS price_signed (round TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (round, slot))');
       this.ends = {
         put: round.db.prepare('INSERT OR REPLACE INTO price_ends (round, k, tick, cents, sigs) VALUES (?, ?, ?, ?, ?)'),
         get: round.db.prepare('SELECT k, tick, cents, sigs FROM price_ends WHERE round = ? AND k = ?'),
@@ -239,10 +242,9 @@ export class PriceFeed {
         drop: round.db.prepare('DELETE FROM price_ends WHERE round = ?'),   // kanban #4290
         // kanban #4816 (gap in #4290): the sweep pages through the rounds in key order from a cursor - a cap with no cursor read the same
         // first 4096 (held) rounds every hour and never reached the ends of a pruned round sorting after them
-        rounds: round.db.prepare('SELECT DISTINCT round FROM price_ends WHERE round > ? ORDER BY round LIMIT 4096'),
+        // kanban #4833: price_signed's rounds too - a kept result (slot 'result5') of a pruned round is swept with its ends
+        rounds: round.db.prepare('SELECT round FROM (SELECT round FROM price_ends UNION SELECT round FROM price_signed) WHERE round > ? ORDER BY round LIMIT 4096'),
       };
-      // WHAT THIS SEAT SIGNED, per (round, k) or (round, 'tape') - written before the signature leaves it (kanban #1181)
-      round.db.exec('CREATE TABLE IF NOT EXISTS price_signed (round TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (round, slot))');
       this.signedDb = {
         get: round.db.prepare('SELECT value FROM price_signed WHERE round = ? AND slot = ?'),
         // what this seat signed is on the disk before the signature leaves it (kanban #1243)
@@ -250,6 +252,10 @@ export class PriceFeed {
         // kanban #4363 (audit #4138 attest a10-1-1, gap in #1375): the round's one RoundResult (slot 'result5') stays - dropped with the rest, a
         // committee seat's second end reading after the tidy made every honest seat sign a second, different result of the finished round
         drop: round.db.prepare("DELETE FROM price_signed WHERE round = ? AND slot <> 'result5'"),
+        // kanban #4833 (audit wf20 e0-longrun-attest-1, gap in #4290 / #4363): a round the store no longer holds loses its kept result too - a
+        // stranger's GET /round-result of every finished price round kept one row per round for the seat's whole life. A round not held is
+        // answered nothing, so it can never be asked for a second result (#4363 still holds)
+        dropAll: round.db.prepare('DELETE FROM price_signed WHERE round = ?'),
       };
     } catch { this.ends = null; this.signedDb = null; }   // a stand-in store without SQL: the ends live in memory only
   }
@@ -724,7 +730,8 @@ export class PriceFeed {
       // price round for the seat's whole life, after the unused-round prune had dropped the round itself. A round the store no longer answers
       // loses its ends; once an hour the rows of every round no longer held are swept (a round let go of from memory while still held, pruned later)
       const notHeld = (rh) => { try { return !this.round.get(fromHex(rh)); } catch { return false; } };
-      for (const rh of gone) if (notHeld(rh)) { try { this.ends.drop.run(rh); } catch { /* kept */ } }
+      const dropRound = (rh) => { this.ends.drop.run(rh); if (this.signedDb) this.signedDb.dropAll.run(rh); };   // kanban #4833
+      for (const rh of gone) if (notHeld(rh)) { try { dropRound(rh); } catch { /* kept */ } }
       if (this.endsSweptAt === undefined || now - this.endsSweptAt >= 3600000) {
         this.endsSweptAt = now;
         // kanban #4816: every page of rounds, up to 64 pages (262144 rounds) an hour; a longer table goes on from the cursor next hour
@@ -732,7 +739,7 @@ export class PriceFeed {
           let after = this.endsSweepCursor || '';
           for (let page = 0; page < 64; page++) {
             const rows = this.ends.rounds.all(after);
-            for (const { round: rh } of rows) if (/^[0-9a-f]{64}$/.test(rh) && notHeld(rh)) this.ends.drop.run(rh);
+            for (const { round: rh } of rows) if (/^[0-9a-f]{64}$/.test(rh) && notHeld(rh)) dropRound(rh);
             if (rows.length < 4096) { after = ''; break; }
             after = String(rows[rows.length - 1].round);
           }
