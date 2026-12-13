@@ -35,9 +35,9 @@
  },
  {
   "name": "Sidecar",
-  "version": "1.20.2",
+  "version": "1.20.3",
   "kind": "Browser extension",
-  "date": "2026-12-12",
+  "date": "2026-12-13",
   "testedBy": null,
   "how": "automatic",
   "url": "https://sidecar.top/",
