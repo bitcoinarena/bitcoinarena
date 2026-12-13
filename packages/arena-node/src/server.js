@@ -15231,6 +15231,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const got = await keepItemPurchase({ p, manifest: game.manifest, networkSet: vestedShares(forced.recipients, height), networkSets: networkSetsNear({ setAt: setAtP, height, censusHeights: recentCensusHeights() }), gameSet: game.donationSet,
           served: { fromMs: merged.fromMs, toMs: merged.toMs, nodes: merged.nodes, root: merged.root }, port: await portOfFederation(p.federationId), db: round.db,
           verify: (sg, m, k) => schnorr.verify(sg, m, k), reserveKey: itemReserveKey, keepReserve: (row) => round.putDonationOutputs([row]), keepDonations: (rows) => round.putDonationOutputs(rows), fees: feesAtHeight(height),
+          // kanban #4711: the fee sets in force a block above and up to six below this seat's tip (a seat either side of a fee change's activation)
+          feeSets: (() => { const seen = new Set([JSON.stringify(feesAtHeight(height))]), out = []; for (const h of [height + 1, height - 1, height - 2, height - 3, height - 4, height - 5, height - 6]) {
+            if (!Number.isInteger(h) || h < 0) continue; const f = feesAtHeight(h), k = JSON.stringify(f); if (!seen.has(k)) { seen.add(k); out.push(f); } } return out; })(),
           // kanban #1180: the payment names the item (purchaseImage); a payment with the buyer's key alone as its image only where the
           // operator still takes them (ARENA_ITEM_LEGACY_IMAGE=1, while pages from before it may still pay)
           legacyImage: process.env.ARENA_ITEM_LEGACY_IMAGE === '1' });

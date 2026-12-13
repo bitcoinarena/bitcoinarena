@@ -26386,6 +26386,114 @@ function roundSplitBps(fees) {
 /** A market's rates from a fee set, as bookLockSettlement takes them: the reserve inside the donation's part. */
 const marketBps = (fees) => ({ nodeBps: fees.marketNodeBps, donationBps: fees.marketDonationBps + fees.marketReserveBps, reserveBps: fees.marketReserveBps });
 
+// ---- arena-client/src/fee-proposal-page.js
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// FEE PROPOSALS ON THE PAGE (2026-10-17: "Proposal type change fees. Any of the fees, all combinations can
+// be changed with a proposal"): the fees in force as the testnet's nodes answer them (GET /fees - at a height when asked: a round's
+// census height, the set its entry pays and its settlement splits), a proposal built from what the form typed - any subset, refused
+// by the very limits and sums the seats enforce (fee-proposal.js feeProposalStands) before anything is signed - and signed by the
+// forum's key, handed to every node as a funding proposal is (funding-page.js postFunding, kind 'fee').
+
+
+
+
+
+// kanban #3833: one node's /fees answer is read up to a bound, not whole (a ~100 MB inflated body held the paid join); over it = no vote
+
+const FEES_ANSWER_BYTES_MAX = 8 * 1024 * 1024;
+
+const feesBaseOf = (n) => String(n).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
+const feesCurveOf = (curve) => { const c = curve || globalThis.ARENA_CURVE; if (!c || typeof c.pointX !== 'function') throw new Error('no curve loaded (arena-curve.js)'); return c; };
+
+/**
+ * THE FEES AS THE NODES ANSWER THEM: every node asked GET /fees (with ?height=H when `height` is given); the set most of them name, kept
+ * only when `needed` agree. With `height` the set is the one in force there (`atHeight`), else at each node's tip (`inForce`). Answers
+ * { ok, fees, agreeing, asked, tip, limits, sums, schedule, proposals } - `proposals` of an agreeing node - or { ok: false, why }.
+ */
+// ONE SEAT, ONE VOTE (kanban #3576, audit client-a7-1-3): the URLs of the list were the votes, so a link naming the round's five seats plus six
+// paths of one box (http://liar.test/a .. /f) set the round's fees by itself, and every honest seat refused the paid entry built on them. The
+// URLs are grouped into seats (seat-identity.js seatsOf: one host one seat unless each of its URLs proves a distinct key of the checked census -
+// `keys`, default newestCheckedCensus; `verify`, default the page's curve), a seat's answers are one vote (none when they disagree), and
+// `needed` is capped by the seats, not the URLs
+const feesVerify = () => { const c = globalThis.ARENA_CURVE; return c && typeof c.verify === 'function' ? (sg, m, k) => { try { return !!c.verify(sg, m, k); } catch { return false; } } : null; };
+const feesCensusKeys = () => { const c = newestCheckedCensus(); return c ? c.entries.map((e) => toHex(e.pubkey)) : []; };
+async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000, keys = null, verify = null } = {}) {
+  const seats = await seatsOf([...new Set((nodes || []).map(feesBaseOf))], { keys: keys || feesCensusKeys(), verify: verify || feesVerify(), fetcher, ms: timeoutMs });
+  const asked = seats.flatMap((s) => s.urls);
+  const seatAt = seats.flatMap((s) => s.urls.map(() => s));
+  const q = Number.isInteger(height) && height >= 0 ? `?height=${height}` : '';
+  // NOT HELD FOR THE SLOWEST NODE (kanban #625, measured 2026-10-24 20:07Z: an order's fetchFees took 10 s - 13 of 14 nodes agreed at
+  // once, the 14th was restarting): once more than half the nodes answered, the rest get COMPARE_GRACE_MS more
+  const got = new Array(asked.length).fill(null);
+  await majorityThenGrace(asked.map(async (b, i) => {
+    try { const r = await fetcher(`${b}/fees${q}`, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) }); got[i] = r.ok ? await readJsonUpTo(r, FEES_ANSWER_BYTES_MAX) : null; } catch { got[i] = null; }
+  }), COMPARE_GRACE_MS);
+  const setKey = (a) => (a && (q ? a.atHeight : a.inForce) ? JSON.stringify(Object.keys(FEES).map((f) => (q ? a.atHeight : a.inForce)[f])) : null);
+  // (kanban #3576) one answer per seat: the one its URLs agree on
+  const answers = seats.map((s) => seatVoice(got.filter((_, i) => seatAt[i] === s), setKey)).filter(Boolean);
+  const by = new Map();
+  for (const a of answers) { const k = setKey(a); by.set(k, [...(by.get(k) || []), a]); }
+  const best = [...by.values()].sort((x, y) => y.length - x.length)[0] || [];
+  const need = Math.min(needed, seats.length);
+  if (best.length < need || !best.length) return { ok: false, why: `only ${best.length} of ${seats.length} nodes agree on the fees${q ? ` at height ${height}` : ''}, and ${need} must`, asked: seats.length };
+  const a = best[0];
+  // NOT THE FIRST AGREEING SEAT'S OWN FIELDS (kanban #4244, audit #4138 q92-page-client-2): only the fee set was agreed, and the tip, schedule,
+  // limits, sums and proposals the form checks and signs with were the first agreeing seat's as it sent them. Now the tip is the middle of the
+  // agreeing seats' tips (two: the lower), each other field what `need` of them send alike (else left out), and a proposal is listed when
+  // `need` of them hold it alike
+  const alike = (pick) => { const n = new Map(); for (const x of best) { let k; try { k = JSON.stringify(pick(x)); } catch { k = undefined; } if (k !== undefined) n.set(k, (n.get(k) || 0) + 1); }
+    const top = [...n].sort((x, y) => y[1] - x[1])[0]; return top && top[1] >= need ? JSON.parse(top[0]) : undefined; };
+  const tips = best.map((x) => x.tip).filter((t) => Number.isInteger(t) && t >= 0).sort((x, y) => x - y);
+  const tip = tips.length >= need ? tips[Math.floor((tips.length - 1) / 2)] : undefined;
+  const held = new Map();
+  for (const x of best) for (const k of new Set((Array.isArray(x.proposals) ? x.proposals : []).map((p) => { try { return JSON.stringify(p); } catch { return null; } }).filter(Boolean))) held.set(k, (held.get(k) || 0) + 1);
+  const proposals = [...held].filter(([, c]) => c >= need).map(([k]) => JSON.parse(k));
+  return { ok: true, fees: Object.freeze({ ...(q ? a.atHeight : a.inForce) }), agreeing: best.length, asked: seats.length, tip, limits: alike((x) => x.limits),
+    sums: alike((x) => x.sums), schedule: alike((x) => x.schedule), proposals };
+}
+
+/** The changes a form typed against the fees in force: every fee whose typed whole number differs, in the fees' order. */
+function feeChangesFrom(current, typed) {
+  const out = [];
+  for (const k of Object.keys(FEES)) {
+    if (typed[k] === undefined || typed[k] === null || String(typed[k]).trim() === '') continue;
+    const v = Number(typed[k]);
+    if (!Number.isInteger(v)) throw new Error(`${k} is a whole number`);
+    if (v !== current[k]) out.push({ fee: k, value: v });
+  }
+  return out;
+}
+
+/**
+ * A FEE PROPOSAL CHECKED, THEN SIGNED: the same check a seat makes at submission (every limit and every sum of the whole set it makes
+ * from `current`, an activation height after its signal and its vote) - a proposal that would be refused is never signed. Answers
+ * { ok, id, hex, donations } or { ok: false, why }.
+ */
+function signedFeeProposal({ secretKey, networkId, publishedHeight, activationHeight, changes, purpose = '', current = FEES_TODAY, schedule, curve }) {
+  const c = feesCurveOf(curve);
+  if (!changes || !changes.length) return { ok: false, why: 'change at least one fee' };
+  const p = { networkId: fromHex(networkId), author: c.pointX(secretKey), publishedHeight, activationHeight, changes, purpose: String(purpose) };
+  // the network's own schedule unless one is given: testnet4 signals and votes a day each (kanban #785)
+  const st = feeProposalStands(p, { current, schedule: schedule || fundingScheduleFor(p.networkId) });
+  if (!st.ok) return { ok: false, why: st.why };
+  const id = feeProposalId(p);
+  return { ok: true, id: toHex(id), hex: toHex(Uint8Array.from([...encodeFeeProposal(p), ...c.signSchnorr(id, secretKey)])), donations: st.donations };
+}
+
+/** The earliest height a proposal published at `tip` may apply from: after its signal, its vote and the vote's depth. */
+const earliestActivation = (tip, schedule) => tip + schedule.signal + schedule.vote + schedule.decideDepth;
+
+const pctOf = (v, unit) => `${(Number(v) / (unit === 'bps' ? 100 : 1)).toLocaleString('en-US', { maximumFractionDigits: 2 })} %`;
+/** A round's fees as a line: "nodes 4 % · developers 4 % · reserves 2 %". */
+const roundFeesLine = (fees) => { const s = roundSplitBps(fees); return `nodes ${pctOf(s.nodes, 'bps')} · developers ${pctOf(s.protocolDevs + s.gameDevs, 'bps')} · reserves ${pctOf(s.reserves, 'bps')}`; };
+/** A market's fees as a line: "nodes 0.4 % · developers 0.4 % · reserves 0.2 %". */
+const marketFeesLine = (fees) => `nodes ${pctOf(fees.marketNodeBps, 'bps')} · developers ${pctOf(fees.marketDonationBps, 'bps')} · reserves ${pctOf(fees.marketReserveBps, 'bps')}`;
+/** A market's whole rate under a fee set (its fee lock): node + donation + reserve, in bps. */
+const marketFeeBpsOf = (fees) => { const r = marketBps(fees); return r.nodeBps + r.donationBps; };
+/** Each fee's unit as the form shows it: bps for rounds and markets, percent for items and the website share. */
+const FEE_UNITS = Object.freeze(Object.fromEntries(Object.keys(FEES).map((k) => [k, /Bps$/.test(k) ? 'bps' : 'pct'])));
+
 // ---- arena-client/src/reserves-page.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -34560,6 +34668,7 @@ function paidRecordKeys(storage) {
 
 
 
+
 // the checked census's node keys (hex), the seat keys a host's URLs prove themselves against (kanban #3575, #3577)
 const censusKeyList = () => { const c = newestCheckedCensus(); return c ? c.entries.map((e) => toHex(e.pubkey)) : []; };
 
@@ -34781,8 +34890,20 @@ async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federati
     if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('item')} (started ${new Date(Number(kept.boughtAtMs)).toISOString()}; ${look.why})`), unsure: true };
     paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
   }
-  if (devsPct === null || devsPct === undefined) devsPct = terms.defaultShare;
-  if (!terms.shares.includes(Number(devsPct))) return no('share', `a developers' share is one of ${terms.shares.join(', ')} %`);
+  // THE FEES THE SEATS CHECK WITH (kanban #4711, audit #1489 a20 d1-reorg-donate-1): an item on the reserves' terms was split at today's fees
+  // (purchaseOutputsReserves without `fees`), while every seat checks it at feesAtHeight(its tip) - once an accepted fee proposal changed
+  // itemNodesPct / itemReservesPct / itemDevsPct, every seat refused the paid record and the item never came. The fees in force are now read
+  // from the game's seats first (GET /fees, one vote per seat, `reserveNeeded` alike - fetchFees, as the join and fee pages read them); the
+  // split, the share choices and the price take them. Nothing is paid while the seats do not agree on them.
+  let fees = null;
+  if (terms.reserves) {
+    const f = await fetchFees({ nodes: seats, needed: reserveNeeded, fetcher: fetch });
+    if (!f.ok) return no('fees', `nothing paid: the fees in force are not known yet (${f.why})`);
+    fees = f.fees;
+  }
+  const shares = terms.reserves ? itemDevChoices(fees) : terms.shares;
+  if (devsPct === null || devsPct === undefined) devsPct = terms.reserves ? Math.max(...shares) : terms.defaultShare;
+  if (!shares.includes(Number(devsPct))) return no('share', `a developers' share is one of ${shares.join(', ')} %`);
   // THE RESERVES' KEY FIRST: on the reserves' terms nothing is paid before five of the game's nodes name the
   // same reserve key for the federation the wallet pays from
   let reserveKey = null;
@@ -34800,7 +34921,7 @@ async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federati
   let built;
   try {
     built = terms.reserves
-      ? purchaseOutputsReserves({ priceSat: item.priceSat, servedKeys: got.served.nodes.map((n) => n.key), networkSet, gameSet, devsPct: Number(devsPct), reserveKey })
+      ? purchaseOutputsReserves({ priceSat: item.priceSat, servedKeys: got.served.nodes.map((n) => n.key), networkSet, gameSet, devsPct: Number(devsPct), reserveKey, fees })
       : purchaseOutputs({ priceSat: item.priceSat, servedKeys: got.served.nodes.map((n) => n.key), networkSet, gameSet, devsPct: Number(devsPct) });
   } catch (e) { return no('split', e.message); }
   // THE PAYMENT NAMES THE ITEM (kanban #1180): every contract's image commits to the buyer, the game, the item, its price and the served
@@ -34811,7 +34932,7 @@ async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federati
   // answers it, so a record the seats do not keep is handed again on the next press, never paid again. One that cannot be written pays nothing.
   const rec = { gameDevPubkey: dev, seats: [...(seats || [])], federationId, devsPct: Number(devsPct), servedFromMs: String(got.served.fromMs), servedToMs: String(got.served.toMs),
     servedRoot: got.served.root, drawn: !!(got.speaks37 && terms.reserves), reserveKey: reserveKey ? toHex(reserveKey) : null, reserveMsat: built.reserve ? String(built.reserve.msat) : null,
-    outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark() };
+    outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(), paidMsat: terms.reserves && built.split && built.split.priceMsat != null ? String(built.split.priceMsat) : null };   // kanban #4711: at the fees in force
   rec.submitTag = paidRecordTag(keptKey, rec);   // kanban #4110: the lock client keeps it with the transaction (paySubmittedFor)
   // kanban #3117: read again right before the write-ahead (the reads above awaited the seats) - another tab that wrote this purchase
   // meanwhile is never written over; nothing is paid, the next press goes on with that one
@@ -34867,7 +34988,7 @@ async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, t
   if (!keptBy) return { ok: false, step: 'record', paid: true, why: `${again ? 'an earlier purchase of this item was ' : ''}paid (transaction ${txid}), but no seat kept the record yet: ${last} - it is handed again, never paid again`,
     purchaseId: rec.purchaseId, txid, retry: rec.body };
   paidRecordDropIf(storage, keptKey, rec);   // kanban #3105: a newer payment kept under the key since stays
-  return { ok: true, purchaseId: rec.purchaseId, txid, priceSat: item.priceSat, paidSat: itemPriceOn(manifest, item.priceSat, rec.devsPct),
+  return { ok: true, purchaseId: rec.purchaseId, txid, priceSat: item.priceSat, paidSat: rec.paidMsat ? BigInt(rec.paidMsat) / 1000n : itemPriceOn(manifest, item.priceSat, rec.devsPct),
     devsPct: rec.devsPct, outputs: rec.outputs, keptBy, ...(again ? { earlier: true } : {}), ...(terms.reserves ? { reserveKey: rec.reserveKey, reserveMsat: BigInt(rec.reserveMsat) } : {}) };
 }
 
@@ -44901,114 +45022,6 @@ function nextRoundLine({ grids, game, nowMs = Date.now(), blockMs = 600000 }) {
     : depth >= needed ? `its committee block has all ${needed} confirmations` : `its committee block has ${depth} of ${needed} confirmations`;
   return { text: `${when} · ${draw}.`, grid: g, opensMs };
 }
-
-// ---- arena-client/src/fee-proposal-page.js
-// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
-// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// FEE PROPOSALS ON THE PAGE (2026-10-17: "Proposal type change fees. Any of the fees, all combinations can
-// be changed with a proposal"): the fees in force as the testnet's nodes answer them (GET /fees - at a height when asked: a round's
-// census height, the set its entry pays and its settlement splits), a proposal built from what the form typed - any subset, refused
-// by the very limits and sums the seats enforce (fee-proposal.js feeProposalStands) before anything is signed - and signed by the
-// forum's key, handed to every node as a funding proposal is (funding-page.js postFunding, kind 'fee').
-
-
-
-
-
-// kanban #3833: one node's /fees answer is read up to a bound, not whole (a ~100 MB inflated body held the paid join); over it = no vote
-
-const FEES_ANSWER_BYTES_MAX = 8 * 1024 * 1024;
-
-const feesBaseOf = (n) => String(n).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '');
-const feesCurveOf = (curve) => { const c = curve || globalThis.ARENA_CURVE; if (!c || typeof c.pointX !== 'function') throw new Error('no curve loaded (arena-curve.js)'); return c; };
-
-/**
- * THE FEES AS THE NODES ANSWER THEM: every node asked GET /fees (with ?height=H when `height` is given); the set most of them name, kept
- * only when `needed` agree. With `height` the set is the one in force there (`atHeight`), else at each node's tip (`inForce`). Answers
- * { ok, fees, agreeing, asked, tip, limits, sums, schedule, proposals } - `proposals` of an agreeing node - or { ok: false, why }.
- */
-// ONE SEAT, ONE VOTE (kanban #3576, audit client-a7-1-3): the URLs of the list were the votes, so a link naming the round's five seats plus six
-// paths of one box (http://liar.test/a .. /f) set the round's fees by itself, and every honest seat refused the paid entry built on them. The
-// URLs are grouped into seats (seat-identity.js seatsOf: one host one seat unless each of its URLs proves a distinct key of the checked census -
-// `keys`, default newestCheckedCensus; `verify`, default the page's curve), a seat's answers are one vote (none when they disagree), and
-// `needed` is capped by the seats, not the URLs
-const feesVerify = () => { const c = globalThis.ARENA_CURVE; return c && typeof c.verify === 'function' ? (sg, m, k) => { try { return !!c.verify(sg, m, k); } catch { return false; } } : null; };
-const feesCensusKeys = () => { const c = newestCheckedCensus(); return c ? c.entries.map((e) => toHex(e.pubkey)) : []; };
-async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000, keys = null, verify = null } = {}) {
-  const seats = await seatsOf([...new Set((nodes || []).map(feesBaseOf))], { keys: keys || feesCensusKeys(), verify: verify || feesVerify(), fetcher, ms: timeoutMs });
-  const asked = seats.flatMap((s) => s.urls);
-  const seatAt = seats.flatMap((s) => s.urls.map(() => s));
-  const q = Number.isInteger(height) && height >= 0 ? `?height=${height}` : '';
-  // NOT HELD FOR THE SLOWEST NODE (kanban #625, measured 2026-10-24 20:07Z: an order's fetchFees took 10 s - 13 of 14 nodes agreed at
-  // once, the 14th was restarting): once more than half the nodes answered, the rest get COMPARE_GRACE_MS more
-  const got = new Array(asked.length).fill(null);
-  await majorityThenGrace(asked.map(async (b, i) => {
-    try { const r = await fetcher(`${b}/fees${q}`, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) }); got[i] = r.ok ? await readJsonUpTo(r, FEES_ANSWER_BYTES_MAX) : null; } catch { got[i] = null; }
-  }), COMPARE_GRACE_MS);
-  const setKey = (a) => (a && (q ? a.atHeight : a.inForce) ? JSON.stringify(Object.keys(FEES).map((f) => (q ? a.atHeight : a.inForce)[f])) : null);
-  // (kanban #3576) one answer per seat: the one its URLs agree on
-  const answers = seats.map((s) => seatVoice(got.filter((_, i) => seatAt[i] === s), setKey)).filter(Boolean);
-  const by = new Map();
-  for (const a of answers) { const k = setKey(a); by.set(k, [...(by.get(k) || []), a]); }
-  const best = [...by.values()].sort((x, y) => y.length - x.length)[0] || [];
-  const need = Math.min(needed, seats.length);
-  if (best.length < need || !best.length) return { ok: false, why: `only ${best.length} of ${seats.length} nodes agree on the fees${q ? ` at height ${height}` : ''}, and ${need} must`, asked: seats.length };
-  const a = best[0];
-  // NOT THE FIRST AGREEING SEAT'S OWN FIELDS (kanban #4244, audit #4138 q92-page-client-2): only the fee set was agreed, and the tip, schedule,
-  // limits, sums and proposals the form checks and signs with were the first agreeing seat's as it sent them. Now the tip is the middle of the
-  // agreeing seats' tips (two: the lower), each other field what `need` of them send alike (else left out), and a proposal is listed when
-  // `need` of them hold it alike
-  const alike = (pick) => { const n = new Map(); for (const x of best) { let k; try { k = JSON.stringify(pick(x)); } catch { k = undefined; } if (k !== undefined) n.set(k, (n.get(k) || 0) + 1); }
-    const top = [...n].sort((x, y) => y[1] - x[1])[0]; return top && top[1] >= need ? JSON.parse(top[0]) : undefined; };
-  const tips = best.map((x) => x.tip).filter((t) => Number.isInteger(t) && t >= 0).sort((x, y) => x - y);
-  const tip = tips.length >= need ? tips[Math.floor((tips.length - 1) / 2)] : undefined;
-  const held = new Map();
-  for (const x of best) for (const k of new Set((Array.isArray(x.proposals) ? x.proposals : []).map((p) => { try { return JSON.stringify(p); } catch { return null; } }).filter(Boolean))) held.set(k, (held.get(k) || 0) + 1);
-  const proposals = [...held].filter(([, c]) => c >= need).map(([k]) => JSON.parse(k));
-  return { ok: true, fees: Object.freeze({ ...(q ? a.atHeight : a.inForce) }), agreeing: best.length, asked: seats.length, tip, limits: alike((x) => x.limits),
-    sums: alike((x) => x.sums), schedule: alike((x) => x.schedule), proposals };
-}
-
-/** The changes a form typed against the fees in force: every fee whose typed whole number differs, in the fees' order. */
-function feeChangesFrom(current, typed) {
-  const out = [];
-  for (const k of Object.keys(FEES)) {
-    if (typed[k] === undefined || typed[k] === null || String(typed[k]).trim() === '') continue;
-    const v = Number(typed[k]);
-    if (!Number.isInteger(v)) throw new Error(`${k} is a whole number`);
-    if (v !== current[k]) out.push({ fee: k, value: v });
-  }
-  return out;
-}
-
-/**
- * A FEE PROPOSAL CHECKED, THEN SIGNED: the same check a seat makes at submission (every limit and every sum of the whole set it makes
- * from `current`, an activation height after its signal and its vote) - a proposal that would be refused is never signed. Answers
- * { ok, id, hex, donations } or { ok: false, why }.
- */
-function signedFeeProposal({ secretKey, networkId, publishedHeight, activationHeight, changes, purpose = '', current = FEES_TODAY, schedule, curve }) {
-  const c = feesCurveOf(curve);
-  if (!changes || !changes.length) return { ok: false, why: 'change at least one fee' };
-  const p = { networkId: fromHex(networkId), author: c.pointX(secretKey), publishedHeight, activationHeight, changes, purpose: String(purpose) };
-  // the network's own schedule unless one is given: testnet4 signals and votes a day each (kanban #785)
-  const st = feeProposalStands(p, { current, schedule: schedule || fundingScheduleFor(p.networkId) });
-  if (!st.ok) return { ok: false, why: st.why };
-  const id = feeProposalId(p);
-  return { ok: true, id: toHex(id), hex: toHex(Uint8Array.from([...encodeFeeProposal(p), ...c.signSchnorr(id, secretKey)])), donations: st.donations };
-}
-
-/** The earliest height a proposal published at `tip` may apply from: after its signal, its vote and the vote's depth. */
-const earliestActivation = (tip, schedule) => tip + schedule.signal + schedule.vote + schedule.decideDepth;
-
-const pctOf = (v, unit) => `${(Number(v) / (unit === 'bps' ? 100 : 1)).toLocaleString('en-US', { maximumFractionDigits: 2 })} %`;
-/** A round's fees as a line: "nodes 4 % · developers 4 % · reserves 2 %". */
-const roundFeesLine = (fees) => { const s = roundSplitBps(fees); return `nodes ${pctOf(s.nodes, 'bps')} · developers ${pctOf(s.protocolDevs + s.gameDevs, 'bps')} · reserves ${pctOf(s.reserves, 'bps')}`; };
-/** A market's fees as a line: "nodes 0.4 % · developers 0.4 % · reserves 0.2 %". */
-const marketFeesLine = (fees) => `nodes ${pctOf(fees.marketNodeBps, 'bps')} · developers ${pctOf(fees.marketDonationBps, 'bps')} · reserves ${pctOf(fees.marketReserveBps, 'bps')}`;
-/** A market's whole rate under a fee set (its fee lock): node + donation + reserve, in bps. */
-const marketFeeBpsOf = (fees) => { const r = marketBps(fees); return r.nodeBps + r.donationBps; };
-/** Each fee's unit as the form shows it: bps for rounds and markets, percent for items and the website share. */
-const FEE_UNITS = Object.freeze(Object.fromEntries(Object.keys(FEES).map((k) => [k, /Bps$/.test(k) ? 'bps' : 'pct'])));
 
 // ---- arena-protocol/src/emergency.js
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0

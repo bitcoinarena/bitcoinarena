@@ -63,12 +63,19 @@ export function ensurePurchaseState(db) {
  */
 // `fees`: the fee set in force: an item's parts on the reserves' terms; unset, today's
 export async function keepItemPurchase({ p, manifest, networkSet, gameSet, served, port, db, verify, nowMs = Date.now(), reserveKey = null, keepReserve = null, keepDonations = null, fees = null,
-  legacyImage = true, networkSets = null }) {
+  legacyImage = true, networkSets = null, feeSets = null }) {
   const no = (status, why) => ({ ok: false, status, why });
   let st = purchaseStands(p, { manifest, networkSet, gameSet, served, verify, reserveKey, fees });
   // kanban #3293: the page split at its round's census height, a vesting step or two below this seat's tip (vestedSetsNear)
   if (!st.ok && Array.isArray(networkSets)) for (const alt of networkSets.slice(1)) {
     const t = purchaseStands(p, { manifest, networkSet: alt, gameSet, served, verify, reserveKey, fees });
+    if (t.ok) { st = t; break; }
+  }
+  // kanban #4711: the page split at the fees in force at the seats' tip as most of them named it; a seat a few blocks either side of an
+  // accepted fee change's activation also takes the sets in force near its own tip (`feeSets`, server.js: tip+1 .. tip-6, at most 8)
+  if (!st.ok && Array.isArray(feeSets)) for (const f of feeSets.slice(0, 8)) {
+    if (!f || f === fees) continue;
+    const t = purchaseStands(p, { manifest, networkSet, gameSet, served, verify, reserveKey, fees: f });
     if (t.ok) { st = t; break; }
   }
   if (!st.ok) return no(422, st.why);

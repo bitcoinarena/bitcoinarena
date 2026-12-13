@@ -14,7 +14,8 @@
 import { servedNodes, mergeServedRounds, SERVED_WINDOW_MS, SERVED_HELD_MAX, SERVED_ANSWER_BYTES_MAX } from '../../arena-protocol/src/served-nodes.js';
 import { purchaseOutputs, purchaseOutputsReserves, purchaseId, encodePurchase, decodePurchase, purchaseImage } from '../../arena-protocol/src/purchase.js';
 import { itemOf, itemPriceFor, ITEM_DEV_SHARES, ITEM_DEV_SHARE_DEFAULT } from '../../arena-protocol/src/items.js';
-import { itemSplitReserves, ITEM_DEV_SHARES_RESERVES, ITEM_DEV_SHARE_RESERVES_DEFAULT } from '../../arena-protocol/src/reserves.js';
+import { itemSplitReserves, itemDevChoices, ITEM_DEV_SHARES_RESERVES, ITEM_DEV_SHARE_RESERVES_DEFAULT } from '../../arena-protocol/src/reserves.js';
+import { fetchFees } from './fee-proposal-page.js';
 import { gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { fetchReserveKey } from './reserves-page.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -248,8 +249,20 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
     if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('item')} (started ${new Date(Number(kept.boughtAtMs)).toISOString()}; ${look.why})`), unsure: true };
     paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
   }
-  if (devsPct === null || devsPct === undefined) devsPct = terms.defaultShare;
-  if (!terms.shares.includes(Number(devsPct))) return no('share', `a developers' share is one of ${terms.shares.join(', ')} %`);
+  // THE FEES THE SEATS CHECK WITH (kanban #4711, audit #1489 a20 d1-reorg-donate-1): an item on the reserves' terms was split at today's fees
+  // (purchaseOutputsReserves without `fees`), while every seat checks it at feesAtHeight(its tip) - once an accepted fee proposal changed
+  // itemNodesPct / itemReservesPct / itemDevsPct, every seat refused the paid record and the item never came. The fees in force are now read
+  // from the game's seats first (GET /fees, one vote per seat, `reserveNeeded` alike - fetchFees, as the join and fee pages read them); the
+  // split, the share choices and the price take them. Nothing is paid while the seats do not agree on them.
+  let fees = null;
+  if (terms.reserves) {
+    const f = await fetchFees({ nodes: seats, needed: reserveNeeded, fetcher: fetch });
+    if (!f.ok) return no('fees', `nothing paid: the fees in force are not known yet (${f.why})`);
+    fees = f.fees;
+  }
+  const shares = terms.reserves ? itemDevChoices(fees) : terms.shares;
+  if (devsPct === null || devsPct === undefined) devsPct = terms.reserves ? Math.max(...shares) : terms.defaultShare;
+  if (!shares.includes(Number(devsPct))) return no('share', `a developers' share is one of ${shares.join(', ')} %`);
   // THE RESERVES' KEY FIRST: on the reserves' terms nothing is paid before five of the game's nodes name the
   // same reserve key for the federation the wallet pays from
   let reserveKey = null;
@@ -267,7 +280,7 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
   let built;
   try {
     built = terms.reserves
-      ? purchaseOutputsReserves({ priceSat: item.priceSat, servedKeys: got.served.nodes.map((n) => n.key), networkSet, gameSet, devsPct: Number(devsPct), reserveKey })
+      ? purchaseOutputsReserves({ priceSat: item.priceSat, servedKeys: got.served.nodes.map((n) => n.key), networkSet, gameSet, devsPct: Number(devsPct), reserveKey, fees })
       : purchaseOutputs({ priceSat: item.priceSat, servedKeys: got.served.nodes.map((n) => n.key), networkSet, gameSet, devsPct: Number(devsPct) });
   } catch (e) { return no('split', e.message); }
   // THE PAYMENT NAMES THE ITEM (kanban #1180): every contract's image commits to the buyer, the game, the item, its price and the served
@@ -278,7 +291,7 @@ export async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, f
   // answers it, so a record the seats do not keep is handed again on the next press, never paid again. One that cannot be written pays nothing.
   const rec = { gameDevPubkey: dev, seats: [...(seats || [])], federationId, devsPct: Number(devsPct), servedFromMs: String(got.served.fromMs), servedToMs: String(got.served.toMs),
     servedRoot: got.served.root, drawn: !!(got.speaks37 && terms.reserves), reserveKey: reserveKey ? toHex(reserveKey) : null, reserveMsat: built.reserve ? String(built.reserve.msat) : null,
-    outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark() };
+    outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(), paidMsat: terms.reserves && built.split && built.split.priceMsat != null ? String(built.split.priceMsat) : null };   // kanban #4711: at the fees in force
   rec.submitTag = paidRecordTag(keptKey, rec);   // kanban #4110: the lock client keeps it with the transaction (paySubmittedFor)
   // kanban #3117: read again right before the write-ahead (the reads above awaited the seats) - another tab that wrote this purchase
   // meanwhile is never written over; nothing is paid, the next press goes on with that one
@@ -334,7 +347,7 @@ async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, t
   if (!keptBy) return { ok: false, step: 'record', paid: true, why: `${again ? 'an earlier purchase of this item was ' : ''}paid (transaction ${txid}), but no seat kept the record yet: ${last} - it is handed again, never paid again`,
     purchaseId: rec.purchaseId, txid, retry: rec.body };
   paidRecordDropIf(storage, keptKey, rec);   // kanban #3105: a newer payment kept under the key since stays
-  return { ok: true, purchaseId: rec.purchaseId, txid, priceSat: item.priceSat, paidSat: itemPriceOn(manifest, item.priceSat, rec.devsPct),
+  return { ok: true, purchaseId: rec.purchaseId, txid, priceSat: item.priceSat, paidSat: rec.paidMsat ? BigInt(rec.paidMsat) / 1000n : itemPriceOn(manifest, item.priceSat, rec.devsPct),
     devsPct: rec.devsPct, outputs: rec.outputs, keptBy, ...(again ? { earlier: true } : {}), ...(terms.reserves ? { reserveKey: rec.reserveKey, reserveMsat: BigInt(rec.reserveMsat) } : {}) };
 }
 
