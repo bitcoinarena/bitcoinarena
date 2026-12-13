@@ -164,12 +164,27 @@ function merge(id, answers, readMs = null) {
 const LIVE_READS_PER_MIN = 5, MISS_KEEP_MS = 60000, LIVE_KEYS_MOST = 10000;
 const liveReads = new Map(), missed = new Map();
 const trim = (m) => { if (m.size > LIVE_KEYS_MOST) for (const k of [...m.keys()].slice(0, m.size - LIVE_KEYS_MOST)) m.delete(k); };
+// A NETWORK AND ALL CALLERS ARE BOUNDED TOO (kanban #4789, audit wf20 c2-pat-faucet-3): the bound above was per ipKey only - one IPv6 /64 - so
+// one ordinary /48 (65,536 /64s) was 65,536 callers with 5 live fan-outs each, and the 14x multiplication was back. Now a caller's enclosing
+// networks (IPv6 /48 and /32, IPv4 /24, as the faucet counts them since #2539/#3366) share NET_LIVE_READS_PER_MIN and NET32_LIVE_READS_PER_MIN, and
+// all callers of this isolate together share ALL_LIVE_READS_PER_MIN. A read is counted only when every bound still has room (one refused bound
+// spends nothing elsewhere); past any of them the answer is what D1 holds (404: not found yet).
+const NET_LIVE_READS_PER_MIN = 20, NET32_LIVE_READS_PER_MIN = 60, ALL_LIVE_READS_PER_MIN = 200;
+function liveNetsOf(caller) {
+  const k = String(caller || 'unknown');
+  const v6 = /^([0-9a-f]{4}):([0-9a-f]{4}):([0-9a-f]{4}):[0-9a-f]{4}::\/64$/.exec(k);
+  if (v6) return [[k, LIVE_READS_PER_MIN], [`${v6[1]}:${v6[2]}:${v6[3]}::/48`, NET_LIVE_READS_PER_MIN], [`${v6[1]}:${v6[2]}::/32`, NET32_LIVE_READS_PER_MIN]];
+  const v4 = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(k);
+  if (v4) return [[k, LIVE_READS_PER_MIN], [`${v4[1]}.0/24`, NET_LIVE_READS_PER_MIN]];
+  return [[k, LIVE_READS_PER_MIN]];
+}
 function mayReadLive(caller, id, now = Date.now()) {
   const miss = missed.get(id); if (miss && now - miss < MISS_KEEP_MS) return false;
-  const k = caller || 'unknown', r = liveReads.get(k);
-  const fresh = !r || now - r.at >= 60000 ? { at: now, n: 0 } : r;
-  if (fresh.n >= LIVE_READS_PER_MIN) return false;
-  fresh.n += 1; liveReads.delete(k); liveReads.set(k, fresh); trim(liveReads);
+  const keys = [...liveNetsOf(caller), ['*all*', ALL_LIVE_READS_PER_MIN]];
+  const counts = keys.map(([k, most]) => { const r = liveReads.get(k); return [k, most, !r || now - r.at >= 60000 ? { at: now, n: 0 } : r]; });
+  if (counts.some(([, most, c]) => c.n >= most)) return false;
+  for (const [k, , c] of counts) { c.n += 1; liveReads.delete(k); liveReads.set(k, c); }
+  trim(liveReads);
   return true;
 }
 const notedMiss = (tx, now = Date.now()) => { if (tx && !tx.found) { missed.delete(tx.id); missed.set(tx.id, now); trim(missed); } return tx; };
