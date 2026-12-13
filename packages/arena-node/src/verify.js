@@ -418,7 +418,9 @@ export class Verifier {
      */
     this.peers = peers;
     /** The committee seed each closed round derived, by round id. */
-    this.seeds = new Map();
+    // kanban #4794: every close and every retry set one for the life of the daemon and nothing let one go; the
+    // newest CARRIED_MAX are kept, as `carried` is since #4288 (nothing in src reads it - it is for inspection)
+    this.seeds = new CarriedMap(CARRIED_MAX);
     this.pool = pool;
     /** What the last close produced, so a caller can wait for it or read it. */
     this.done = [];
