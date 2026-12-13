@@ -58,3 +58,15 @@ test('#4531 compact: one slim node line, a plain check badge, NWC right under Si
   assert.match(html, /<h2>Choose your node &mdash; fastest first/);
 });
 
+test('#4531 the intro is six short icon rows with a Learn more fold; the list state is behind an info sign; a node in a roll is "updating"', () => {
+  const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  const rows = html.slice(html.indexOf('<ul class="how-rows">'), html.indexOf('</ul>', html.indexOf('<ul class="how-rows">')));
+  assert.equal((rows.match(/<li><svg class="ic"/g) || []).length, 6);
+  for (const w of ['Home base', 'Your wallet', 'Your sats', 'Backup', 'Each round', 'Checked software']) assert.ok(rows.includes(`<b>${w}</b>`), w);
+  assert.ok(!/What happens here/.test(html));
+  assert.match(html, /<summary>Learn more<\/summary>[\s\S]*?<p id="limit" class="mute small"><\/p>/, 'the limit sentence is in the fold');
+  assert.match(html, /<p id="nodes-state" class="mute hidden"><\/p>/);
+  assert.match(js, /if \(id === 'nodes-state' && \$\('nodes-info'\)\) \$\('nodes-info'\)\.title = t;/);
+  assert.match(js, /if \(!l\.ok && \/not reachable\|another release\/\.test\(l\.line\)\) \{ r\.sw\.textContent = '\\u21bb'; r\.sw\.title = 'updating';/);
+});
+

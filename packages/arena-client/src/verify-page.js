@@ -639,7 +639,8 @@ function startLogin() {
   $('limit').textContent = PEERS_LIMIT;
   $('where').textContent = `This page: ${location.protocol === 'file:' ? 'a local file' : location.origin}`;
   const refusal = secretRefusal(location, { top: window.top === window });
-  const say = (id, t) => { $(id).textContent = t; };
+  // kanban #4531 (the owner 2026-12-13): the node list's state line is behind an info sign
+  const say = (id, t) => { $(id).textContent = t; if (id === 'nodes-state' && $('nodes-info')) $('nodes-info').title = t; };
   const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step card' : 'hidden'; if (id === 'app-step') $('app-step').className = 'step'; };
   // THE PROGRESS BAR (kanban #4531, owner: "mach eine progress bar und er soll sagen was er gerade macht")
   // THE BREADCRUMB (kanban #4531, owner: "ein Breadcrumb was gerade passiert"): Find node > Check software > Sign in > Lobby, the current one
@@ -913,6 +914,8 @@ function startLogin() {
       const l = lights.get(n.node);
       // kanban #4531 (the owner 2026-12-13: "Mach es kompakter"): one sign per row - the words are its title and in its details
       if (!l) { r.sw.textContent = '\u2026'; r.sw.title = 'checking its software'; r.sw.className = 'sw mute'; return; }
+      // a node restarting or running another release (a roll) is "updating", grey - not a failed check (the owner 2026-12-13)
+      if (!l.ok && /not reachable|another release/.test(l.line)) { r.sw.textContent = '\u21bb'; r.sw.title = 'updating'; r.sw.className = 'sw upd'; if (r.why) r.why.textContent = `updating (${l.line})`; return; }
       if (!l.ok) { r.sw.textContent = '\u2715'; r.sw.title = l.line; r.sw.className = 'sw bad'; if (r.why) r.why.textContent = l.line; return; }
       r.sw.textContent = '\u2713'; r.sw.title = l.line; r.sw.className = 'sw good'; if (r.why) r.why.textContent = l.line;
     };

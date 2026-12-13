@@ -161,6 +161,11 @@ li.node .ping{order:3;margin-left:auto;float:none}
 li.node .tag{order:2;font-size:11px;color:var(--accent);border:1px solid var(--accent);border-radius:999px;padding:0 6px}
 li.node details.more{order:9;flex-basis:100%;margin:0;border:0;padding:0;font-size:11px}li.node details.more summary{font-size:11px}
 li.node .home{display:none}
+.how-rows{list-style:none;padding:0;margin:0}
+.how-rows li{display:flex;gap:10px;align-items:flex-start;margin:6px 0;font-size:14px;color:var(--fg)}
+.how-rows .ic{flex:none;width:18px;height:18px;margin-top:2px;fill:var(--accent)}
+.how details{margin-top:8px}
+li.node .sw.upd{color:var(--mute)}
 </style>
 </head>
 <body>
@@ -208,15 +213,14 @@ li.node .home{display:none}
     <p><button id="publisher-add" type="button">Trust this publisher</button> <span id="publisher-why" class="bad"></span></p>
   </section>
   <section id="nodes-step" class="hidden card">
-    <h2>Choose your node &mdash; fastest first <button id="nodes-logout" type="button" class="hidden">Log out</button></h2>
-    <p id="nodes-state" class="mute"></p>
+    <h2>Choose your node &mdash; fastest first <span id="nodes-info" class="info" title="">&#9432;</span> <button id="nodes-logout" type="button" class="hidden">Log out</button></h2>
+    <p id="nodes-state" class="mute hidden"></p>
     <ul id="nodes" class="list"></ul>
     <h3 id="apart-head" class="hidden">Page does not match its release</h3>
     <ul id="nodes-apart" class="list"></ul>
     <label for="address">Or enter a node's address</label>
     <input id="address" placeholder="https://" autocomplete="off" spellcheck="false">
     <p><button id="address-go" type="button">Check this node</button></p>
-    <p id="limit" class="mute small"></p>
   </section>
   <section id="signin-step" class="hidden card">
     <p id="check-step" class="mute"></p>
@@ -277,17 +281,21 @@ li.node .home{display:none}
     <div id="app"></div>
   </section>
   <div class="card how">
-    <h2>What happens here</h2>
-    <ol class="how-steps">
-      <li><b>Choose your game node.</b> We suggest one; every node in the list passed the Bitcoin Arena release check &mdash; its software is signed and unchanged.</li>
-      <li><b>Your username and password open your wallet in this browser.</b> The nodes keep only an encrypted backup they cannot read, so you can sign in again on any device.</li>
-      <li><b>Your node is your home base</b> &mdash; lobby, wallet, balance. Each round is run by a group of nodes and hosted by one of them; when a round starts you are taken to its host automatically, and back afterwards.</li>
-    </ol>
-    <details><summary>Why? The technical detail</summary>
+    <ul class="how-rows">
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z"/></svg><span><b>Home base</b> &mdash; the node you start from: lobby, wallet, balance. Switch anytime with Change.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14a5 5 0 1 1 4.9-6H22v4h-2v3h-3v-3h-5.1A5 5 0 0 1 7 14zm0-3a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/></svg><span><b>Your wallet</b> opens in this browser with your username and password.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l10 5v2H2V7zm-8 9h3v8H4zm6 0h4v8h-4zm7 0h3v8h-3zM2 21h20v2H2z"/></svg><span><b>Your sats</b> are held by a federation of guardians, not by one node &mdash; no single guardian can take them. <span class="mute">(Testnet: all guardians are run by Bitcoin Arena.)</span></span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l4 4v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm2 2v5h9V5zm5 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg><span><b>Backup</b> &mdash; locked in this browser, the locked pieces kept by several nodes. They cannot open them; your password can. That is how you sign in on a new phone.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm3 3.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm8 8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm-4-4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg><span><b>Each round</b> is hosted by a node picked for that round &mdash; usually a different one. You are taken there and back.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16.2l-3.5-3.5L4 14.2l5 5 11-11-1.5-1.5z"/></svg><span><b>Checked software</b> &mdash; every file comes from a signed Bitcoin Arena release.</span></li>
+    </ul>
+    <details><summary>Learn more</summary>
+      <p class="mute small">Your username and password unlock a key in this browser; the wallet backup is encrypted with it and split so that two of the nodes that keep its pieces are needed, and they limit wrong password guesses. Your sats are Fedimint e-cash of a federation: a threshold of its guardians must sign to move them. Each round is run by a group of nodes drawn for it; one of them, ranked for that round, hosts the game.</p>
       <p id="trust" class="mute small"></p>
       <p id="where" class="mute small"></p>
+      <p id="limit" class="mute small"></p>
     </details>
-  </div>
+</div>
 </main>
 </div>
 <script>/*@VERIFY_PAGE_SCRIPT@*/</script>
