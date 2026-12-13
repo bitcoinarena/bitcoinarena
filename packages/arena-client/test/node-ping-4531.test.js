@@ -123,3 +123,15 @@ test('#4531 the breadcrumb: Trust › Find node › Check › Sign in › Lobby,
   assert.match(js, /const order = \['trust', 'find', 'check', 'signin', 'lobby'\]/);
 });
 
+test('#4531 the password: "Password (at least 6 characters)", no PIN wording; info signs are buttons', async () => {
+  const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  assert.match(html, /<label for="pin">Password <span class="mute">\(at least 6 characters\)<\/span><\/label>/);
+  assert.ok(!/PIN of 6/.test(html));
+  const { portableSecretRefusal } = await import('../src/sync-wallet.js');
+  assert.equal(portableSecretRefusal('12345'), 'a password is at least 6 characters');
+  assert.equal(portableSecretRefusal('123456'), null, 'a 6-digit PIN still works');
+  assert.ok(!/<span[^>]*class="info"/.test(html), 'every info sign is a button');
+  assert.match(html, /<button id="nodes-info" type="button" class="info"/);
+  assert.match(js, /document\.addEventListener\('click', \(e\) => \{\n\s+const b = e\.target && e\.target\.closest \? e\.target\.closest\('button\.info'\) : null;/);
+});
+

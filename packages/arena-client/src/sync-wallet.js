@@ -45,9 +45,9 @@ const randomBytes = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n));
 /** Why `pin` is not taken as a PIN or password, or null: at least 6 characters (a PIN of 6 digits, or a longer password), at most 128. */
 export function portableSecretRefusal(pin) {
   const s = String(pin ?? '');
-  if ([...s].length < PORTABLE_SECRET_MIN) return `a PIN is at least ${PORTABLE_SECRET_MIN} digits (a longer password is better)`;
+  if ([...s].length < PORTABLE_SECRET_MIN) return `a password is at least ${PORTABLE_SECRET_MIN} characters`;
   if (s.length > 128) return 'a password is at most 128 characters';
-  if (/^\s|\s$/.test(s)) return 'a PIN or password does not start or end with a space';
+  if (/^\s|\s$/.test(s)) return 'a password does not start or end with a space';
   return null;
 }
 /** Why `name` is not a sign-in name, or null (3..32 of a-z 0-9 . _ - after NFKC and lower case). */

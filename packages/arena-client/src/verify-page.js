@@ -354,6 +354,8 @@ const RESULT_LINE = {
   mismatch: (a) => `Mismatch: ${a.files.length} file(s) differ from the signed list${a.release ? ` of release ${a.release.version || ''} of ${a.release.name}` : ''}.`,
 };
 const $ = (id) => document.getElementById(id);
+/** An info sign: a button whose text opens on tap (see tipOpen). */
+const infoButton = (tip) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'info'; b.setAttribute('aria-label', 'More information'); b.setAttribute('aria-expanded', 'false'); b.dataset.tip = tip; b.textContent = '\u24d8'; return b; };
 const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (k === 'text') e.textContent = v; else if (k === 'cls') e.className = v; else e.setAttribute(k, v); } e.append(...kids); return e; };
 function showCheck(a) {
   const st = $('check-state');
@@ -643,7 +645,28 @@ function startLogin() {
   $('where').textContent = `This page: ${location.protocol === 'file:' ? 'a local file' : location.origin}`;
   const refusal = secretRefusal(location, { top: window.top === window });
   // kanban #4531 (the owner 2026-12-13): the node list's state line is behind an info sign
-  const say = (id, t) => { $(id).textContent = t; if (id === 'nodes-state' && $('nodes-info')) $('nodes-info').title = t; };
+  const say = (id, t) => { $(id).textContent = t; if (id === 'nodes-state' && $('nodes-info')) $('nodes-info').dataset.tip = t; };
+  // AN INFO SIGN IS A BUTTON (kanban #4531, the owner on an iPhone): a tap (or Enter / Space) opens its text in one small box under it; a tap
+  // elsewhere or Escape closes it. A sign inside a tappable row does not pick the row.
+  const tipBox = $('tip');
+  let tipFor = null;
+  const tipClose = () => { if (!tipBox) return; tipBox.className = 'hidden'; if (tipFor) tipFor.setAttribute('aria-expanded', 'false'); tipFor = null; };
+  const tipOpen = (b) => {
+    if (!tipBox) return;
+    if (tipFor === b) { tipClose(); return; }
+    tipClose(); tipFor = b; b.setAttribute('aria-expanded', 'true');
+    tipBox.textContent = b.dataset.tip || ''; tipBox.className = '';
+    const r = b.getBoundingClientRect(), w = Math.min(300, document.documentElement.clientWidth - 24);
+    tipBox.style.width = `${w}px`;
+    tipBox.style.left = `${Math.max(12, Math.min(r.left + window.scrollX - w / 2, document.documentElement.clientWidth - w - 12))}px`;
+    tipBox.style.top = `${r.bottom + window.scrollY + 8}px`;
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target && e.target.closest ? e.target.closest('button.info') : null;
+    if (b) { e.preventDefault(); e.stopPropagation(); tipOpen(b); return; }
+    if (tipFor && !(tipBox && tipBox.contains(e.target))) tipClose();
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tipClose(); });
   const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step card' : 'hidden'; if (id === 'app-step') $('app-step').className = 'step'; };
   // THE PROGRESS BAR (kanban #4531, owner: "mach eine progress bar und er soll sagen was er gerade macht")
   // THE BREADCRUMB (kanban #4531, owner: "ein Breadcrumb was gerade passiert"): Find node > Check software > Sign in > Lobby, the current one
@@ -948,8 +971,8 @@ function startLogin() {
     // THE HOME BASE (kanban #4531, the owner 2026-12-13): on the suggested card only
     // the owner 2026-12-13: "selected home base" - the suggested row says it is picked for you; the node chosen before says so on a later visit
     const homeTag = () => el('span', { cls: 'tag', title: `The fastest node for your connection - selected as your home base. ${HOME_BASE_TEXT}` },
-      chosen ? 'Fastest ' : 'Fastest \u00b7 selected home base ', el('span', { cls: 'info', text: '\u24d8' }));
-    const chosenTag = () => el('span', { cls: 'tag', title: `The node you chose before. ${HOME_BASE_TEXT}` }, 'Selected home base ', el('span', { cls: 'info', text: '\u24d8' }));
+      chosen ? 'Fastest ' : 'Fastest \u00b7 selected home base ', infoButton(`The fastest node for your connection - selected as your home base. ${HOME_BASE_TEXT}`));
+    const chosenTag = () => el('span', { cls: 'tag', title: `The node you chose before. ${HOME_BASE_TEXT}` }, 'Selected home base ', infoButton(`The node you chose before. ${HOME_BASE_TEXT}`));
     const suggest = () => {
       if (frozen && suggested) return;
       const best = [...rows.values()].filter((r) => passed(r.n)).sort((a, b) => pingOf(a.n) - pingOf(b.n))[0];

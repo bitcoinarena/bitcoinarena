@@ -175,6 +175,11 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
 #trust-step details{margin-top:6px;padding-top:6px}#trust-step ol{padding-left:18px;margin:4px 0}
 .foot{font-size:11px;text-align:center;margin:12px 0 20px;word-break:break-word}.foot a{color:var(--mute)}
 #trust-step a{color:var(--accent)}
+/* kanban #4531 (the owner on an iPhone: no info sign could be tapped - they were hover titles): every info sign is a button that opens a small
+   text on tap (and with the keyboard), closed by a tap elsewhere or Escape; its hit area is 44 px */
+button.info{position:relative;background:none;border:0;padding:0 2px;margin:0;color:var(--accent);font:inherit;font-weight:600;line-height:1;cursor:pointer;min-width:0}
+button.info::before{content:"";position:absolute;inset:-14px -12px}
+#tip{position:absolute;z-index:60;max-width:300px;background:var(--card2);color:var(--fg);border:1px solid var(--accent);border-radius:10px;padding:8px 10px;font-size:13px;line-height:1.4;box-shadow:0 8px 24px rgba(0,0,0,.4)}
 </style>
 </head>
 <body>
@@ -232,7 +237,7 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
     <p><button id="publisher-add" type="button">Trust this publisher</button> <span id="publisher-why" class="bad"></span></p>
   </section>
   <section id="nodes-step" class="hidden card">
-    <h2>Choose your node &mdash; fastest first <span id="nodes-info" class="info" title="">&#9432;</span> <button id="nodes-logout" type="button" class="hidden">Log out</button></h2>
+    <h2>Choose your node &mdash; fastest first <button id="nodes-info" type="button" class="info" aria-label="About this list" aria-expanded="false" data-tip="">&#9432;</button> <button id="nodes-logout" type="button" class="hidden">Log out</button></h2>
     <p id="nodes-state" class="mute hidden"></p>
     <ul id="nodes" class="list"></ul>
     <button id="nodes-more" type="button" class="link">More&hellip;</button>
@@ -256,9 +261,9 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
         <h2 id="signin-title">Existing users</h2>
         <label for="name">Username <span class="mute">(not shown to other players)</span></label>
         <input id="name" autocomplete="username" spellcheck="false">
-        <label for="pin">Password (6+ characters, or a PIN of 6+ digits)</label>
+        <label for="pin">Password <span class="mute">(at least 6 characters)</span></label>
         <input id="pin" type="password" autocomplete="current-password">
-        <p class="mute small hint" id="pin-hint">Never leaves this device. <span class="info" title="The nodes keep only encrypted pieces of your wallet backup and limit wrong guesses. This page cannot change the password. Keep it safe - with your username it opens your wallet.">&#9432;</span></p>
+        <p class="mute small hint" id="pin-hint">Never leaves this device. <button type="button" class="info" aria-label="About your password" aria-expanded="false" data-tip="The nodes keep only encrypted pieces of your wallet backup and limit wrong guesses. This page cannot change the password. Keep it safe - with your username it opens your wallet.">&#9432;</button></p>
         <div class="row"><button id="signin" type="button">Sign in</button> <button id="create" type="button" class="primary">Create my wallet</button></div>
         <details id="nwc-box"><summary class="nwc-go">Connect with Nostr Wallet Connect</summary>
           <label for="nwc-in">Your wallet's connection link (nostr+walletconnect://…)</label>
@@ -325,6 +330,7 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
   <p class="foot mute">Source: <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">github.com/arena-verify/arena-verify.github.io</a> &middot; Fingerprint (SHA-256): <span id="foot-fp">&hellip;</span> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">How to check</a> (compare with GitHub, not with this line)</p>
 </main>
 </div>
+<div id="tip" class="hidden" role="tooltip"></div>
 <script>/*@VERIFY_PAGE_SCRIPT@*/</script>
 </body>
 </html>
