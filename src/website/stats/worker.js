@@ -16,6 +16,9 @@ export default {
   { const went = moved(url); if (went) return went; }
     const headers = new Headers(request.headers);
     headers.delete('host');
+    // NO COOKIES UPSTREAM (kanban #4867, prepub K-10): Umami signs in with a bearer token, not a cookie; the visitor's cookies for the
+    // project's domain never leave this Worker
+    headers.delete('cookie');
     headers.set('x-forwarded-host', url.host);
     headers.set('x-forwarded-proto', 'https');
     const token = headers.get(PLAYED_HEADER);
@@ -33,7 +36,12 @@ export default {
       if (named && !sameText(token, env.PLAYED_TOKEN)) return new Response(null, { status: 204 });
       body = text;
     }
-    const to = new URL(url.pathname + url.search, env.ORIGIN);
+    // ONLY ORIGIN'S HOST (kanban #4867, prepub K-10): new URL(path, ORIGIN) read a path starting with '//' (stats...//attacker.example/x) as
+    // a host of its own and fetched any site onto the stats subdomain. The path and query are now set on a copy of ORIGIN, whose host stays
+    const to = new URL(env.ORIGIN);
+    to.pathname = url.pathname;
+    to.search = url.search;
+    if (to.origin !== new URL(env.ORIGIN).origin) return new Response(null, { status: 400 });
     return fetch(to, { method: request.method, headers, body, redirect: 'manual' });
   },
 };
