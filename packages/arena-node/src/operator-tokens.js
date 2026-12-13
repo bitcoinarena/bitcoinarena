@@ -30,7 +30,7 @@ export function readOperatorUri(uri) {
  * `store`: { read() -> { tokens: [{ id, hash, scopes, createdAtMs }], paired } (or an older bare list), write(that) }; `random(n)` bytes. Answers mint / check / revoke /
  * list / first.
  */
-export function createOperatorTokens({ store, nowMs = () => Date.now(), random = (n) => randomBytes(n), log = () => {} }) {
+export function createOperatorTokens({ store, nowMs = () => Date.now(), random = (n) => randomBytes(n), log = () => {}, pairingPath = null }) {
   // A REVOKE OF EVERY TOKEN SURVIVES A RESTART (kanban #2548): an empty list cannot tell "never paired" from "the owner
   // revoked them all", so once a token was minted the file is { tokens, paired: true } and first() mints nothing after a
   // revoke-all - a new token is the owner's signed mint. An older file (a bare list) is read as before; a list with a token in
@@ -79,12 +79,15 @@ export function createOperatorTokens({ store, nowMs = () => Date.now(), random =
       return { ok: true };
     },
     list: () => kept.map(({ id, scopes, createdAtMs }) => ({ id, scopes, createdAtMs })),
-    /** FIRST START: on a node that never had a token, the pairing token - every scope, none of which moves money - minted and its URI logged. */
+    /** FIRST START: on a node that never had a token, the pairing token - every scope, none of which moves money - minted; its URI is
+     *  returned (the caller writes it to <db>.operator-pairing, 0600) and the log names that file. */
     first(endpoint) {
       if (kept.length || paired) return null;
       const t = api.mint(OPERATOR_SCOPES);
       const uri = operatorUri({ endpoint, token: t.token });
-      log(`[operator] pair the operator UI with ${uri} (scopes ${t.scopes.join(', ')}; none can move money - spec 27A.7.7)`);
+      // NO SECRET IN THE LOG (kanban #4855, prepub H-08): the URI carries the token (read, vote and config scopes); logged, it sat in the
+      // journal or node.log, which has no rotation and is read by more than the operator, long after the pairing. The log names the file.
+      log(`[operator] pair the operator UI with the arena-operator: link in ${pairingPath || 'the pairing file beside the database'} (scopes ${t.scopes.join(', ')}; none can move money - spec 27A.7.7)`);
       return { ...t, uri };
     },
   };

@@ -203,6 +203,8 @@ const operatorFiles = {
     write: (l) => writeDurableJson(`${path}.operator-tokens.json`, l),
   },
   writePairing: (uri) => writeFileSync(`${path}.operator-pairing`, uri + '\n', { mode: 0o600 }),
+  // the pairing file's full path: the log names it, never the URI in it (kanban #4855, prepub H-08)
+  pairingPath: resolvePath(`${path}.operator-pairing`),
   endpoint: (process.env[`ARENA_WSS_${port}`] || `http://${host}:${port}`).replace(/^ws(s?):/, 'http$1:'),
 };
 // THE SYNC SERVICE'S OPRF KEY (kanban #3994, spec §24C.1): a seed of its own in <store>.sync-key (0600), never in the store - a stolen

@@ -11,8 +11,8 @@
 // tagged hash of [node key, action, arguments, time] (`ownerMessage`). The node key in it means a request signed for one
 // node does nothing at another; the time and the kept signatures mean a request cannot be sent twice.
 //
-// WHO MAY BECOME THE OWNER: whoever holds the node's claim code. A node with no owner makes one at start, prints it in
-// its log and writes it beside its database (readable by its operator only); the first signed claim with that code binds
+// WHO MAY BECOME THE OWNER: whoever holds the node's claim code. A node with no owner makes one at start and writes it
+// beside its database (readable by its operator only; never in its log, kanban #4855); the first signed claim with that code binds
 // the owner and the code is gone. Nobody reaching the public address can claim a node without access to its machine.
 //
 // This file is shared: the node checks with it, and the owner page signs with it (bundled into pages/owner-client.js).
@@ -98,7 +98,9 @@ export function createOwner({ store, verify, node, nowMs = () => Date.now(), log
   if (!owner) {
     code = newCode();
     store.writeCode(code);
-    log(`[owner] this node has no owner yet. Claim it at /Dashboard/owner with the code ${code}${store.codePath ? ` (also in ${store.codePath})` : ''}`);
+    // NO SECRET IN THE LOG (kanban #4855, prepub H-08): the code was logged too, so whoever reads the journal or node.log (no rotation)
+    // could claim the node before its owner; it is in its 0600 file only, and the log names that file.
+    log(`[owner] this node has no owner yet. Claim it at /Dashboard/owner with the code in ${store.codePath || 'the .owner-claim file beside the database'}`);
   }
   // A REQUEST AS A NOSTR EVENT (above): its id, its signature, this node, this action, these arguments, and its time
   const checkEvent = (req, action, admit) => {
@@ -139,11 +141,11 @@ export function createOwner({ store, verify, node, nowMs = () => Date.now(), log
     // the claim file's full path while there is no owner (kanban #550): the page names the file, not "<database>.owner-claim"
     state: () => ({ node, claimed: !!owner, owner: owner ? owner.pubkey : null, claimedAtMs: owner ? owner.claimedAtMs : null, nostrSeed: !!(owner && owner.nostrSeed), leavingAtMs: owner && owner.leaving ? owner.leaving.atMs : null,
       claimFile: !owner && store.codePath ? String(store.codePath) : null }),
-    /** The first owner, with the claim code from the node's log. */
+    /** The first owner, with the claim code from the node's claim file. */
     claim(req) {
       if (owner) return { ok: false, status: 409, why: 'this node already has an owner' };
       const given = String((req && req.args && req.args.code) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-      const c = check(req, 'claim', () => (!code || given !== code.replace(/-/g, '') ? { ok: false, status: 403, why: 'that is not this node\'s claim code (it is in the node\'s log)' } : null));
+      const c = check(req, 'claim', () => (!code || given !== code.replace(/-/g, '') ? { ok: false, status: 403, why: 'that is not this node\'s claim code (it is in the .owner-claim file beside the node\'s database)' } : null));
       if (!c.ok) return { status: 401, ...c };
       owner = { pubkey: c.pubkey, claimedAtMs: nowMs(), ...(req.nostr ? { via: 'nostr' } : {}) };
       store.write(owner);

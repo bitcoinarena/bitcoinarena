@@ -1782,7 +1782,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     relayMarks(relays, [stored, offered])
       .then((r) => console.log(`[equivocation] ${toHex(entryId).slice(0, 16)} tick ${tick}: both marks relayed to ${r.sent} of ${relays.length} publication relay(s)${r.failed.length ? `; ${r.failed[0]}` : ''}`), () => {});
   };
-  const operatorTokens = operatorFiles ? createOperatorTokens({ store: operatorFiles.store, log: (l) => console.log(l) }) : null;
+  const operatorTokens = operatorFiles ? createOperatorTokens({ store: operatorFiles.store, log: (l) => console.log(l), pairingPath: operatorFiles.pairingPath || null }) : null;
   if (operatorTokens) { const t = operatorTokens.first(operatorFiles.endpoint); if (t && operatorFiles.writePairing) operatorFiles.writePairing(t.uri); }
   // THE GAME OF A ROUND THIS SEAT DOES NOT HOLD (measured on testnet4 seat 7: 91 % of dev b's donations were for rounds
   // other seats hold, so the page could only call them "rounds this node no longer holds"): asked once of the seats that may hold
