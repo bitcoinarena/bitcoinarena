@@ -36393,11 +36393,16 @@ async function attestedClaimKey({ round, signerNodes, nodes, curve, fetcher = fe
       const k = `${toHex(a.claimPk)}@${keyEpoch}`;
       if (!byKey.has(k)) byKey.set(k, { claimPk: a.claimPk, keyEpoch, signatures: [] });
       byKey.get(k).signatures.push({ signerNodePubkey: a.signerNodePubkey, signature: bytes.subarray(ATTESTATION_BYTES) });
-      if (keyEpoch > topEpoch) topEpoch = keyEpoch;
       return k;
     } catch (e) { refused.push(`${node}: ${e.message}`); return null; }
   };
+  // AN EPOCH HOLDS BACK THE EARLY LOCK ONLY ONCE IT IS BACKED (kanban #4830): x-claim-key-epoch is an unsigned header, so one seat - or any
+  // node in the page's list, replaying an honest seat's public attestation under epoch 65535 - could name a made-up epoch and make every
+  // join wait for the slowest seat (timeoutMs). topEpoch is raised only by a (key, epoch) whose verified, distinct signer-node signatures
+  // reach f + 1 (signer nodes - threshold + 1), so at least one honest seat stands behind it; the final count below is unchanged.
   let topEpoch = 0;
+  let backedAt = 1;
+  try { backedAt = Math.max(1, (signerNodes || []).length - receiptsNeeded(round.settlementSlots) + 1); } catch { backedAt = 1; }
   const judge = (k) => {
     const { claimPk, signatures, keyEpoch } = byKey.get(k);
     return { claimPk, keyEpoch, said: claimKeyIsAttested({ roundId: round.id, claimPk, signatures, signerNodes,
@@ -36416,7 +36421,7 @@ async function attestedClaimKey({ round, signerNodes, nodes, curve, fetcher = fe
       })().then((answer) => {
         const k = take(answer);
         // early only for a key of the highest epoch any seat has named so far; otherwise every answer is waited for (kanban #4450)
-        if (k) { const j = judge(k); if (j.said.ok && j.keyEpoch >= topEpoch) resolve({ ok: true, claimPk: j.claimPk, keyEpoch: j.keyEpoch, ref: j.said.ref, attested: j.said.attested, needed: j.said.needed, refused }); }
+        if (k) { const j = judge(k); if (j.keyEpoch > topEpoch && (j.said.attested || 0) >= backedAt) topEpoch = j.keyEpoch; if (j.said.ok && j.keyEpoch >= topEpoch) resolve({ ok: true, claimPk: j.claimPk, keyEpoch: j.keyEpoch, ref: j.said.ref, attested: j.said.attested, needed: j.said.needed, refused }); }
         if (--left === 0) resolve(null);
       });
     }
