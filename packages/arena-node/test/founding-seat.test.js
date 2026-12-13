@@ -459,7 +459,8 @@ test('a refusal fedimint-cli prints on stdout is in the error the founding reads
   // and the refusal, which the seat logs, never carries the guardian's password (measured 2026-10-26 on n495-1)
   const said = await setup.localParams({ leader: true, name: 'arena', size: 10 }).catch((e) => e);
   assert.doesNotMatch(`${said.message} ${JSON.stringify(said.cmd)}`, /pw-6463e63e/);
-  assert.match(said.message, /--password <hidden>/);
+  // prepub K-23 (kanban #4877): the password is no longer on the command line at all (FM_PASSWORD_API)
+  assert.doesNotMatch(said.message, /--password/);
   const ok = join(dir, 'ok-cli');
   writeFileSync(ok, "#!/bin/sh\necho '\"code123\"'\n");
   chmodSync(ok, 0o755);
