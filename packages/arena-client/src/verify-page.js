@@ -912,7 +912,10 @@ function startLogin() {
       limitRows();
     };
     // THE HOME BASE (kanban #4531, the owner 2026-12-13): on the suggested card only
-    const homeTag = () => el('span', { cls: 'tag', title: `The fastest node for your connection - it could be your home base. ${HOME_BASE_TEXT}` }, 'Fastest \u00b7 home base ', el('span', { cls: 'info', text: '\u24d8' }));
+    // the owner 2026-12-13: "selected home base" - the suggested row says it is picked for you; the node chosen before says so on a later visit
+    const homeTag = () => el('span', { cls: 'tag', title: `The fastest node for your connection - selected as your home base. ${HOME_BASE_TEXT}` },
+      chosen ? 'Fastest ' : 'Fastest \u00b7 selected home base ', el('span', { cls: 'info', text: '\u24d8' }));
+    const chosenTag = () => el('span', { cls: 'tag', title: `The node you chose before. ${HOME_BASE_TEXT}` }, 'Selected home base ', el('span', { cls: 'info', text: '\u24d8' }));
     const suggest = () => {
       if (frozen && suggested) return;
       const best = [...rows.values()].filter((r) => passed(r.n)).sort((a, b) => pingOf(a.n) - pingOf(b.n))[0];
@@ -965,7 +968,8 @@ function startLogin() {
       };
       li.addEventListener('click', choose);
       li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
-      rows.set(n.node, { li, sw, n, why, chip }); $('nodes').append(li);
+      rows.set(n.node, { li, sw, n, why, chip });
+      if (chosen && chosen.node === n.node) li.insertBefore(chosenTag(), li.querySelector('.ping')); $('nodes').append(li);
       if (rows.size === 1) setTimeout(freeze, 2000);
       arrange();
       if (!lights.has(n.node)) { const k = keptLight(n); if (k) lights.set(n.node, k); }

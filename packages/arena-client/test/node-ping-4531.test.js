@@ -88,3 +88,11 @@ test('#4531 the five fastest first; More… opens the rest and the address field
   assert.match(html, /ul\.list li\.node\.extra\{display:none\}ul\.list\.all li\.node\.extra\{display:flex\}/);
 });
 
+test('#4531 the tags: "Fastest · selected home base", the node chosen before "Selected home base"; the wallet line says what NWC does', () => {
+  const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  assert.match(js, /chosen \? 'Fastest ' : 'Fastest \\u00b7 selected home base '/);
+  assert.match(js, /'Selected home base '/);
+  assert.match(js, /if \(chosen && chosen\.node === n\.node\) li\.insertBefore\(chosenTag\(\), li\.querySelector\('\.ping'\)\);/);
+  assert.match(html, /<b>Your wallet<\/b> opens in this browser with your username and password\. Nostr Wallet Connect can pay into it\./);
+});
+
