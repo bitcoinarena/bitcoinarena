@@ -1093,7 +1093,11 @@ export class Roster {
     const view = this.chainFor({ contract, roundIdBytes });
     if (!view || view.pending || !Array.isArray(view.blocks) || !view.blocks.length) return { ok: false, why: 'this node holds no chain view for that round' };
     const series = contract.seriesId instanceof Uint8Array;
-    const key = `${series ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${contract.committeeTimeMs}:${contract.censusConfirmations}:${view.firstHeight}:${view.blocks.length}`;
+    // kanban #4817: the key names the view's last block hash, not only its extent - a same-length reorg (#4147 reads the view again to the
+    // same first height and length) that took the publication back, or mined it below the beacon, is answered for the branch now held
+    const last = view.blocks[view.blocks.length - 1];
+    if (!last || !(last.header instanceof Uint8Array)) return { ok: false, why: 'this node\'s chain view for that round holds no headers' };
+    const key = `${series ? `series:${toHex(contract.seriesId)}` : toHex(roundIdBytes)}:${contract.committeeTimeMs}:${contract.censusConfirmations}:${view.firstHeight}:${view.blocks.length}:${hashOfBlock(last)}`;
     if (this.publishedChecks.has(key)) return this.publishedChecks.get(key);
     let answer;
     const named = beaconFromChain(contract, { headers: view.blocks.map((b) => b.header), firstHeight: view.firstHeight });
