@@ -10,8 +10,8 @@
 // Custody is not switched here: it needs Lightning, a gateway and a guardian set up (or handed over), not an advertisement alone - the
 // installer's custody step adds it, and a guardian leaves with LEAVE. Answers { ok, plan } / { ok, plan, update } or { ok: false, why }.
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, existsSync } from 'node:fs';
+import { join, basename } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { walletOf, payoutKeyOf, coinsOf, broadcast, txSeen } from './wallet.js';
 import { onchainAction, resumeOpen } from './onchain-action.js';
@@ -175,7 +175,20 @@ export async function refreshHostedGames({ home, release, post = false, chainKit
   const had = [...new Set(s.hostedGames && s.hostedGames.length ? s.hostedGames : [toHex(NEXTBLOCK_GAME_ID)])].sort();
   // AN INSTALLED PACKAGE REFUSED THIS ONCE IS NOT A GAME THE NODE STOPPED HOSTING: a check that failed (a trial with no verdict yet, a file
   // being written) must not cost a transaction that drops the game and another that names it again - its advertised games stay named
-  if (refused.length) now = [...new Set([...now, ...had])].sort();
+  // kanban #4718: ONLY THE REFUSED PACKAGES' OWN GAMES - merging back all of `had` let one package refused at every pass (a hostile author's
+  // version left on disk) freeze the advertisement: a game removed, switched off or dropped by a release was never advertised away (#4460).
+  // A refused package keeps the game its directory names (node.db.plugins/<game id>) if the advertisement named it; when the whole directory
+  // could not be read (no game id), the advertised games whose package directory is still there stay
+  if (refused.length) {
+    const pd = pluginsDirOf(st);
+    const keep = new Set();
+    for (const r of refused) {
+      const id = basename(String((r && r.dir) || ''));
+      if (/^[0-9a-f]{64}$/.test(id)) { if (had.includes(id)) keep.add(id); }
+      else if (pd) for (const g of had) if (/^[0-9a-f]{64}$/.test(g) && existsSync(join(pd, g))) keep.add(g);
+    }
+    now = [...new Set([...now, ...keep])].sort();
+  }
   // AND THE NEWEST PROTOCOLS: an advertisement declares the protocol versions its release spoke when it was posted (state advertProtocols;
   // unknown for a node bonded before it was kept); a release that speaks more is declared with the same update
   const protocols = advertisedVersions(advertiseUpToOf(st.home), SUPPORTED_PROTOCOL_VERSIONS);   // kanban #3929: arena.conf advertise_up_to holds the newest back
