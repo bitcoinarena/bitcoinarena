@@ -64,7 +64,10 @@ export const MORE_ASKED = 2;
 const pickRandom = (xs, n, random) => { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a.slice(0, n); };
 // A SMALL FILE, READ BOUNDED (kanban #4844): latest.json, SHA256SUMS, their signatures and key-set changes stop at SMALL_BYTES, the reader cancelled
 const SMALL_BYTES = 2 ** 20;
-const getSmall = async (fetcher, x) => {
+// A LATEST.JSON AND ITS SIGNATURE ARE SMALLER STILL (kanban #4631, audit wf20 d0-update-installer-1): one census seat answering
+// GET /release/latest.json and .sig with endless bodies had ~3 MiB of each read per check; a latest.json stops at 256 KiB, its .sig at 64 KiB
+const LATEST_BYTES = 256 * 1024, LATEST_SIG_BYTES = 64 * 1024;
+const getSmall = async (fetcher, x, most = SMALL_BYTES) => {
   const r = await fetcher(x, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
   if (r.status !== 200) throw new Error(`${x} answered ${r.status}`);
   if (r.body && typeof r.body.getReader === 'function') {
@@ -74,13 +77,13 @@ const getSmall = async (fetcher, x) => {
       const { done, value } = await rd.read();
       if (done) break;
       n += value.length;
-      if (n > SMALL_BYTES) { try { await rd.cancel(); } catch { /* gone already */ } throw new Error(`${x} is larger than ${SMALL_BYTES} bytes`); }
+      if (n > most) { try { await rd.cancel(); } catch { /* gone already */ } throw new Error(`${x} is larger than ${most} bytes`); }
       parts.push(Buffer.from(value));
     }
     return Buffer.concat(parts);
   }
   const b = Buffer.from(await r.arrayBuffer());
-  if (b.length > SMALL_BYTES) throw new Error(`${x} is larger than ${SMALL_BYTES} bytes`);
+  if (b.length > most) throw new Error(`${x} is larger than ${most} bytes`);
   return b;
 };
 
@@ -130,8 +133,7 @@ export function latestReleaseReader({ url = latestUrlFrom().url, urls = [], more
   };
   const readOne = async (u) => {
     try {
-      const get = (x) => getSmall(fetcher, x);
-      const [body, sig] = await Promise.all([get(u), get(`${u}.sig`)]);
+      const [body, sig] = await Promise.all([getSmall(fetcher, u, LATEST_BYTES), getSmall(fetcher, `${u}.sig`, LATEST_SIG_BYTES)]);
       if (!verify(body, sig.toString('utf8'))) return { latest: null, why: 'the published newest release is not signed by the Arena release key' };
       const j = JSON.parse(body.toString('utf8'));
       // the assets' SHA-256 and where a node downloads them (auto update): both under the release key's signature
