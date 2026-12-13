@@ -70,7 +70,7 @@ test('#4531 the intro is six short icon rows with a Learn more fold; the list st
   assert.match(fold, /<p id="where" class="hidden"><\/p>/, 'no separate "This page:" line');
   assert.match(fold, /With your password, any 2 of them give it back/);
   assert.match(html, /<p id="nodes-state" class="mute hidden"><\/p>/);
-  assert.match(js, /if \(id === 'nodes-state' && \$\('nodes-info'\)\) \$\('nodes-info'\)\.title = t;/);
+  assert.match(js, /if \(id === 'nodes-state' && \$\('nodes-info'\)\) \$\('nodes-info'\)\.dataset\.tip = t;/);
   assert.match(js, /if \(!l\.ok && \/not reachable\|another release\/\.test\(l\.line\)\) \{ r\.sw\.textContent = '\\u21bb'; r\.sw\.title = 'Updating';/);
 });
 
