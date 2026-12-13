@@ -12274,6 +12274,48 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     doorCounts.clear(); doorCacheHits = 0;
   }, 60000);
   if (doorCountTimer.unref) doorCountTimer.unref();
+  // WHAT A LEAVING SEAT STILL OWES, BOUNDED (kanban #4822): GET /owner/leave is public, and it read and decoded every round the
+  // seat ever held on each request (no LIMIT, no window, no cache) - over weeks of rounds a stranger repeating it held the event
+  // loop for seconds. Now only rounds this seat signs (signer_nodes) are asked about; a round once free for good (past its end,
+  // its objection window and FINAL tolerance, and - paying with entries - its settlement accepted) is remembered and never read
+  // again; at most LEAVE_DECODE_MOST new rounds are decoded per pass (the rest in unref'd passes after it), and while some are
+  // not counted yet the answer is not free (fail closed); the round list is kept LEAVE_CACHE_MS.
+  const LEAVE_DECODE_MOST = 500, LEAVE_CACHE_MS = 3000;
+  const leaveDone = new Set(), leaveHeld = new Map();   // hex -> { rid, endMs, objectionWindowMs, paying }
+  let leaveCached = null, leaveCatchUp = null;
+  const leaveRounds = () => {
+    const nowMs = Number(round.now());
+    if (leaveCached && leaveCached.uncounted === 0 && Date.now() - leaveCached.atMs < LEAVE_CACHE_MS) return leaveCached;
+    const rounds = [];
+    let decoded = 0, uncounted = 0;
+    const contractOf = round.db.prepare('SELECT contract FROM rounds WHERE round_id = ?');
+    for (const { round_id: idBytes } of round.db.prepare('SELECT DISTINCT round_id FROM signer_nodes').all()) {
+      const rid = new Uint8Array(idBytes), id = toHex(rid);
+      if (leaveDone.has(id)) continue;
+      let h = leaveHeld.get(id);
+      if (!h) {
+        if (decoded >= LEAVE_DECODE_MOST) { uncounted++; continue; }
+        decoded++;
+        const row = contractOf.get(rid);
+        if (!row) continue;                 // no round kept for it (yet): nothing it holds
+        let c; try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { leaveDone.add(id); continue; }
+        let endMs; try { endMs = Number(roundEndMs(c)); } catch { endMs = Number(c.entryCloseMs); }
+        h = { rid, endMs, objectionWindowMs: Number(c.objectionWindowMs), paying: c.stakeMsat > 0n };
+        leaveHeld.set(id, h);
+      }
+      const r = { id, endMs: h.endMs, objectionWindowMs: h.objectionWindowMs, assigned: true, paying: h.paying,
+        entries: round.entriesOf(h.rid).length, settlementAccepted: stateOf(round, h.rid) === 'ACCEPTED' };
+      const freeAtMs = r.endMs + r.objectionWindowMs + Number(FINAL_TOLERANCE_MS);
+      if (nowMs >= freeAtMs && (!r.paying || r.entries === 0 || r.settlementAccepted)) { leaveDone.add(id); leaveHeld.delete(id); continue; }
+      rounds.push(r);
+    }
+    leaveCached = { rounds, uncounted, atMs: Date.now() };
+    if (uncounted && !leaveCatchUp) {
+      leaveCatchUp = setTimeout(() => { leaveCatchUp = null; try { leaveCached = null; leaveRounds(); } catch { /* the store is closed */ } }, 250);
+      if (leaveCatchUp.unref) leaveCatchUp.unref();
+    }
+    return leaveCached;
+  };
   const served = async (req, res, url) => {
     {
 
@@ -12854,22 +12896,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // and the custody check - its federation's guardians and threshold, through its stake-lock port
         if (req.method === 'GET' && url.pathname === '/owner/leave') {
           const nowMs = round.now();
-          const rows = round.db.prepare('SELECT round_id, contract FROM rounds').all();
-          const rounds = [];
-          for (const r of rows) {
-            let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
-            const rid = new Uint8Array(r.round_id);
-            let endMs; try { endMs = Number(roundEndMs(c)); } catch { endMs = Number(c.entryCloseMs); }
-            rounds.push({ id: toHex(rid), endMs, objectionWindowMs: Number(c.objectionWindowMs), assigned: round.signerNodes(rid).length > 0,
-              paying: c.stakeMsat > 0n, entries: round.entriesOf(rid).length, settlementAccepted: stateOf(round, rid) === 'ACCEPTED' });
-          }
+          // bounded (kanban #4822): the rounds this seat signs that are not free for good, at most LEAVE_DECODE_MOST new ones a pass
+          const { rounds, uncounted } = leaveRounds();
           let custody = null;
           if (guardian && stakeLocks && typeof stakeLocks.guardians === 'function') {
             try { const g = await stakeLocks.guardians(); custody = { guardian: true, keys: g.keys || [], threshold: g.threshold }; }
             catch (e) { custody = { guardian: true, keys: [], threshold: Infinity, why: e.message }; }
           }
           // and each own departure notice's anchor (kanban #2610): sent, confirmed, published
-          return answer(200, { ...leaveStatus({ rounds, nowMs, leavingAtMs: owner.leavingAtMs(), custody }), departureAnchors: departureAnchors ? departureAnchors.list() : [] });
+          const status = leaveStatus({ rounds, nowMs, leavingAtMs: owner.leavingAtMs(), custody });
+          // rounds not counted yet (kanban #4822): not free, and no time it is free at, until they are (fail closed)
+          if (uncounted) Object.assign(status, { freeNow: false, freeAtMs: null, uncounted, why: `${uncounted} round(s) this seat signs are still being counted: ask again in a moment` });
+          return answer(200, { ...status, departureAnchors: departureAnchors ? departureAnchors.list() : [] });
         }
         // THE SEATINGS THIS NODE MISSED (§5A.3): over the newest rounds held whose seating stands, drawn and not seated,
         // in a row - and from three on, the warning with the serving = false update offered
