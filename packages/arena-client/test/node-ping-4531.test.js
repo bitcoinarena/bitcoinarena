@@ -21,13 +21,13 @@ test('#4531 the cards: ping shown, sorted fastest first, the fastest passed node
   assert.match(js, /filter\(\(r\) => passed\(r\.n\)\)\.sort\(\(a, b\) => pingOf\(a\.n\) - pingOf\(b\.n\)\)\[0\]/);
   assert.match(js, /if \(rows\.size === 1\) setTimeout\(freeze, 2000\);/);
   assert.match(js, /for \(const ev of \['pointerdown', 'touchstart', 'focusin'\]\) \$\('nodes'\)\.addEventListener\(ev, freeze/);
-  assert.match(js, /const arrange = \(\) => \{\n\s+if \(frozen\) return;/);
+  assert.match(js, /const arrange = \(\) => \{\n\s+if \(frozen\) \{ limitRows\(\); return; \}/);
   assert.ok(!/\$\('nodes'\)\.prepend\(r\.li\); statusOf\(n\); \}/.test(js), 'the first that passed is no longer put on top whatever its ping');
 });
 
 test('#4531 the suggested card says it could be the home base, with a fold that says what a home base is - as the design does it', () => {
   // compact since the owner's "Mach es kompakter": a small tag, the explainer as its title (an info sign)
-  assert.match(js, /el\('span', \{ cls: 'tag', title: `The fastest node for your connection - it could be your home base\. \$\{HOME_BASE_TEXT\}` \}, 'Fastest \\u00b7 home base '/);
+  assert.match(js, /const homeTag = \(\) => el\('span', \{ cls: 'tag', title: `The fastest node for your connection - selected as your home base\. \$\{HOME_BASE_TEXT\}` \}/);
   assert.match(js, /best\.li\.insertBefore\(homeTag\(\), best\.li\.querySelector\('\.ping'\)\)/, 'only on the suggested row');
   assert.match(js, /const h = r\.li\.querySelector\('\.tag'\); if \(h\) h\.remove\(\);/, 'gone from a row no longer suggested');
   assert.match(js, /HOME_BASE_TEXT = 'Your home base is where you open the arena/);
