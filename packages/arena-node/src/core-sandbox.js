@@ -570,7 +570,11 @@ export function sandboxFor(core, options) {
       // kanban #4215 (#1489 q91-game-hosting-2, ruling #4445 item 1): nor A HEAP DEATH AT LOAD - near the thread's heap limit V8's GC timing, not the
       // core, decides whether it dies, so one refusal kept here left that game version unhostable on this seat by a coin flip until a restart.
       // The next ask loads it again; a core that dies at every load costs its loading each ask, as a load that ran out of time does
-      if (/did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own|compile was stopped by the machine \(\w+\) in a process of its own|the core's thread died in (loading|meta) \(out of its heap\)|the core grew this node by \d+ MB in (loading|meta)/.test(e.message)) throw e;
+      // kanban #4729 (audit wf20 d1-longrun-hosting-1, gap in #4301): nor A CORE PROCESS (#3732) THE MACHINE ENDED while the core loaded in
+      // it - the OOM killer's SIGKILL (or a TERM/INT/HUP sent from outside), or a process that could not be reached (spawn EAGAIN). One such
+      // kill left that game version unhostable on the seat until a restart. A process that crashed on its own (SIGSEGV, SIGABRT, an exit
+      // code) may be the core's doing and stays refused
+      if (/did not stop within \d+ ms \((loading|meta)\)|did not compile within \d+ ms in a process of its own|compile was stopped by the machine \(\w+\) in a process of its own|the core's thread died in (loading|meta) \(out of its heap\)|the core's thread died in (loading|meta) \(the core process (ended \(SIG(KILL|TERM|INT|HUP)\)|could not be reached \()|the core grew this node by \d+ MB in (loading|meta)/.test(e.message)) throw e;
       // kanban #2549 (refute of #1695): a refusal kept for the thread's life is bounded - whatever path built its text
       s = { refused: String(e && e.message).slice(0, WHY_MAX) };
     }
