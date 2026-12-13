@@ -125,7 +125,9 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     records.set(body.anchor, list);
     scopes.set(sortedHex(body.seated.settlement).join(), { anchor: body.anchor, H: body.H });
   }
-  const noop = new Map();       // `${anchor}:${scope}:${keyEpoch}` -> why no reseat came of a trigger (kept in memory: asked again after a restart)
+  // `${anchor}:${scope}:${keyEpoch}` -> why no reseat came of a trigger (kept in memory: asked again after a restart); a verdict of a draw
+  // is { why, D, hash }, held to the block it was drawn on (kanban #4713)
+  const noop = new Map();
 
   /**
    * A KEPT RESEAT WHOSE DRAW BLOCK WAS REORGED AWAY (kanban #4464): drawn at 0 confirmations, a one-block reorg of D left two seats on two
@@ -357,7 +359,18 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       if (!t.ok) continue;
       if (reseatsOf(ctx.anchorHex).some((r) => r.scope === g.scope && r.base === t.base && r.keyEpoch === t.keyEpoch)) continue;
       const nk = `${ctx.anchorHex}:${g.scope}:${t.base}:${t.keyEpoch}`;
-      if (noop.has(nk)) continue;
+      // kanban #4713: a "no reseat" of a DRAW (a failed draw, or one seating the members it would replace) was made at 0 confirmations on
+      // block D - a reorg of D left this seat on the stalled seating for good (only kept records were read again, #4464) while every seat
+      // on the canonical chain reseated. Block D is read again each pass; when the chain holds another block there, the verdict is dropped
+      // and the trigger drawn again, as a kept reseat is.
+      if (noop.has(nk)) {
+        const held = noop.get(nk);
+        if (!held || typeof held !== 'object' || !Number.isInteger(held.D) || typeof blockHashAt !== 'function') continue;
+        let h = null; try { h = await blockHashAt(held.D); } catch { h = null; }
+        if (!h || !/^[0-9a-f]{64}$/.test(String(h)) || String(h) === held.hash) continue;
+        noop.delete(nk);
+        log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: the "no early reseat" at ${t.H} was drawn on block ${held.hash.slice(0, 16)}, and this chain holds ${String(h).slice(0, 16)} at ${held.D} now - drawn again (kanban #4713)`);
+      }
       // kanban #4470 (ruling 13636 (1)): the key reached threshold attestations here after the words were signed and before block H - no
       // reseat at this seat
       // kanban #4821: read from the runs kept on disk (any attested tip in [lowest word tip, H), not only the last one seen); and words of a
@@ -396,9 +409,9 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
       let entries = null; try { entries = await censusEntriesAt(toHex(contract.networkId), D); } catch { entries = null; }
       if (!Array.isArray(entries) || !entries.length) return { why: `no census read at ${D}` };
       const drawn = drawReseat({ entries, contract, excluded: t.excluded, seed: reseatSeed(ctx.anchorHex, D, hash) });
-      if (!drawn.ok) { noop.set(nk, drawn.why); log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: no early reseat at ${t.H} - ${drawn.why} (kanban #4455)`); continue; }
+      if (!drawn.ok) { noop.set(nk, { why: drawn.why, D, hash: String(hash) }); log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: no early reseat at ${t.H} - ${drawn.why} (kanban #4455)`); continue; }
       if (sortedHex(drawn.seated.settlement).join() === g.nodes.join() || recordOfNodes(ctx.anchorHex, drawn.seated.settlement)) {
-        noop.set(nk, 'the draw seats the same members'); log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: the draw at ${t.H} seats the members it would replace - no early reseat (kanban #4455)`); continue;
+        noop.set(nk, { why: 'the draw seats the same members', D, hash: String(hash) }); log(`[reseat] table ${ctx.anchorHex.slice(0, 16)}: the draw at ${t.H} seats the members it would replace - no early reseat (kanban #4455)`); continue;
       }
       const record = { anchor: ctx.anchorHex, scope: g.scope, base: t.base, keyEpoch: t.keyEpoch, H: t.H, drawAt: D, blockHash: String(hash),
         words: t.canonical, excluded: t.excluded, seated: drawn.seated, replaced: g.nodes };
