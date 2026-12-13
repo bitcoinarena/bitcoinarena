@@ -367,15 +367,28 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
         if (!before || before !== after) continue;   // kanban #2169: never stored without a known hash
         db.prepare('INSERT OR IGNORE INTO funding_vote_census (proposal, height, census, hash) VALUES (?, ?, ?, ?)').run(row.id, period.from, censusText(c), after);
       }
-      // the bonds still held at min(tip, last + lockAfterVote): one spent before is no longer in the census there (kanban #1334)
+      // the bonds still held at a block up to last + lockAfterVote: one spent before is no longer in the census there (kanban #1334)
       // (its own door, `lateCensusAt`, read at most once every 144 blocks: the vote's census itself is read once, at the vote's start)
-      if (height >= period.last && typeof voteChain.lateCensusAt === 'function') {
-        const at = Math.min(height, period.last + schedule.lockAfterVote);
-        const had = lateCensus.get(row.id);
-        if (!had || (had.height !== at && (at - had.height >= 144 || at === period.last + schedule.lockAfterVote))) {
-          let lc = null; try { lc = await voteChain.lateCensusAt(toHex(p.obj.networkId), at); } catch { lc = null; }
+      // NEVER AT THE BARE TIP, ALWAYS HELD TO ITS HASH (kanban #4762, audit wf20 c1-reorg-custody-1): it was read at min(tip, last +
+      // lockAfterVote) - at decidableAt the tip itself, 0 confirmations - and kept under its height alone, so a tip block that showed a
+      // YES bond spent and was then taken back left this seat's outcome FAILED (or a tranche cancelled) for good, while every seat
+      // deciding on the chain said PASSED; a restarted seat read it again at whatever tip it had. Now the height is one every seat
+      // names alike and `decideDepth` deep: the vote is decided with the late census at `last` (the block its outcome is anchored to,
+      // `decideDepth` deep at decidableAt), and once passed rule 5's re-counts use the one at last + a whole number of 144 blocks (or
+      // last + lockAfterVote) that is `decideDepth` deep. It is read between two equal hash reads and checked every pass: a moved
+      // block drops it and it is read again (an outcome counted with it was anchored to that same block `last`, reopened above).
+      if (typeof voteChain.lateCensusAt === 'function') {
+        const final = period.last + schedule.lockAfterVote;
+        const deep = height - Math.max(1, Number(schedule.decideDepth) || 1) + 1;
+        let had = lateCensus.get(row.id);
+        if (had) { const h = await hashAt(had.height); if (h && h !== had.hash) { lateCensus.delete(row.id); had = null; } }
+        const at = deep < period.last ? null : !decided ? period.last : deep >= final ? final : period.last + Math.floor((deep - period.last) / 144) * 144;
+        if (at !== null && (!had || had.height !== at)) {
+          const before = await hashAt(at);
+          let lc = null; try { lc = before ? await voteChain.lateCensusAt(toHex(p.obj.networkId), at) : null; } catch { lc = null; }
           newest();   // kanban #2405: a pass no longer the newest writes nothing more
-          if (lc) lateCensus.set(row.id, { height: at, outpoints: new Set(lc.map((b) => b.outpoint)) });
+          const after = lc ? await hashAt(at) : null;
+          if (lc && before && before === after) lateCensus.set(row.id, { height: at, hash: after, outpoints: new Set(lc.map((b) => b.outpoint)) });
         }
       }
       // blocks a reorg replaced are read again. THE WALK-BACK READS EVERY HELD ROW (kanban #2139, refute of #1633 audit44 item 14):
@@ -466,6 +479,8 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
       }
       const readTo = held.length ? held[held.length - 1].height : null;
       if (decided || readTo === null || readTo < period.last || held.length !== readTo - period.from + 1 || height < period.decidableAt) continue;
+      // kanban #4762: never decided without the late census at `last` (when this seat reads one) - it waits for the next pass
+      if (typeof voteChain.lateCensusAt === 'function' && !(lateCensus.get(row.id) && lateCensus.get(row.id).height === period.last)) continue;
       // NEVER DECIDED WITHOUT ITS ANCHOR (kanban #1750): the outcome is held to the hash of its last voting block as held, and that
       // block must still be this chain's - with no hash (an RPC error) or a moved one, the decision waits for the next pass
       const lastHash = await hashAt(period.last);
@@ -545,6 +560,8 @@ export function createFundingBook({ db, verify, isBonded, tip, activeAt, schedul
         // a cancelled proposal keeps listing the payments due before the cancelling one: they may have gone, and their records stand
         if (fixed.cancelled_k !== null && t.k >= fixed.cancelled_k) break;
         if (!(Number.isInteger(tip) && tip >= t.payableAt) || readTo < t.dueAt) break;
+        // kanban #4762: no re-count (and so no payment, no cancel) without a late census read this process - after a restart it waits for voteRound
+        if (voteChain && typeof voteChain.lateCensusAt === 'function' && !lateCensus.has(row.id)) break;
         const again = countOf(row.id, period, p.obj, t.dueAt + 1, row.kind);
         // A STOP NEEDS THE FLOOR A PASS NEEDS (kanban #1311/#1334): NO at least 20 % of rule 1's weight - one late NO does not stop a tranche
         if (!again || (!again.passed && again.stops)) {
