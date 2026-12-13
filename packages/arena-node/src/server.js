@@ -1239,12 +1239,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   const attestedOf = (c) => { const f = pluginForRound(c, hosted); return f.ok && f.attested ? f.plugin : null; };
   // AN ATTESTATION IN (POST /outcome, and a drawn seat's own combined one - kanban #630): held only if it stands for its round, timely,
   // and kept; { held, fresh, why, now } or { held: false, status, why }
-  // THE BACKUP SET IS CONSULTED (§0A.7a, kanban #1328): from resolve + deadline/2 on this seat's clock, while it holds no attestation
+  // THE BACKUP SET IS CONSULTED (§0A.7a, kanban #1328): from resolve + deadline/2 on this seat's clock, while the first set is silent
+  // SILENT MEANS SILENT WHEN THE BACKUP OPENED (kanban #4801): the gate stays shut only for an attestation this seat took BEFORE
+  // resolve + deadline/2. It used to shut for any held one, so a first-set attestation completed late (after the backup opened) shut it
+  // at the seat it reached first: the backup attestation of the other outcome was refused there (FINAL), while the seat that took the
+  // backup first held the late first-set one as the contradiction (VOID, dispute) - delivery order split the market. Now both orders
+  // hold both, and every seat reads the same dispute.
   const backupOpenFor = (manifest, c) => {
     if (!manifest.backupAttestors || !manifest.marketTerms) return false;
     try {
       const opens = backupOpensAtMs({ entryCloseMs: c.entryCloseMs, terms: roundTermsOf(manifest, c) });
-      return BigInt(Math.floor(round.now())) >= opens && heldOutcomes(round, new Uint8Array(roundIdOf(c))).length === 0;
+      return BigInt(Math.floor(round.now())) >= opens
+        && !heldOutcomes(round, new Uint8Array(roundIdOf(c))).some((h) => BigInt(Math.floor(Number(h.receivedMs))) < opens);
     } catch { return false; }
   };
   // `receivedAtMs` (kanban #2423): the time a settlement peer proved it took this outcome, for one handed on across the deadline
