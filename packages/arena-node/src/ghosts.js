@@ -565,7 +565,23 @@ export class Ghosts {
    * The viewer is never in it - `interestSet` drops them by entry id, and a
    * player does not need a picture of the truck they are driving.
    */
-  setFor(roundIdBytes, viewerEntryId) {
+  setFor(roundIdBytes, viewerEntryId, seen = this.seenOf(roundIdBytes)) {
+    const me = seen.find((o) => hex(o.entryId) === hex(viewerEntryId));
+    // A VIEWER WITH NO RUN OF THEIR OWN still has neighbours, and they are
+    // measured from where the viewer is - which is nowhere yet. 5A says
+    // nothing about it; the honest answer is the leaders' half only, so the
+    // origin is not used as a position somebody could be near.
+    const viewer = me || { entryId: new Uint8Array(viewerEntryId), x: 0, z: 0 };
+    return interestSet(viewer, seen, { limit: this.limit })
+      .map((o) => ({ entryId: o.entryId, tick: o.tick, bytes: o.bytes }));
+  }
+
+  /**
+   * THE LATEST PICTURE OF EVERY ENTRY OF A ROUND, made once (kanban #4730). A push to many viewers of one round passes
+   * this to `setFor` for each of them instead of walking `latest` over every entry once per viewer: a stranger watching
+   * as each of 200 entries made one landed batch cost 200 x 200 `latest` calls and held the seat's thread 550-700 ms.
+   */
+  seenOf(roundIdBytes) {
     const seen = [];
     for (const { entryId } of this.round.entriesOf(roundIdBytes)) {
       const made = this.latest(roundIdBytes, entryId);
@@ -577,14 +593,6 @@ export class Ghosts {
         bytes: made.bytes, tick: made.ghost.tick,
       });
     }
-
-    const me = seen.find((o) => hex(o.entryId) === hex(viewerEntryId));
-    // A VIEWER WITH NO RUN OF THEIR OWN still has neighbours, and they are
-    // measured from where the viewer is - which is nowhere yet. 5A says
-    // nothing about it; the honest answer is the leaders' half only, so the
-    // origin is not used as a position somebody could be near.
-    const viewer = me || { entryId: new Uint8Array(viewerEntryId), x: 0, z: 0 };
-    return interestSet(viewer, seen, { limit: this.limit })
-      .map((o) => ({ entryId: o.entryId, tick: o.tick, bytes: o.bytes }));
+    return seen;
   }
 }

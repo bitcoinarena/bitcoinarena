@@ -20062,9 +20062,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // ONE PICTURE SET PER VIEWER ENTRY PER PUSH (kanban #2796): sockets watching as the same entry are shown the same set,
     // so it is made once and shared rather than once per socket.
     const sets = new Map();
+    // AND EVERY ENTRY'S LATEST PICTURE MADE ONCE PER PUSH, not once per viewer entry (kanban #4730): a stranger watching as
+    // each of a round's 200 entries made every landed batch walk `ghosts.latest` 200 x 200 times, 550-700 ms on this thread.
+    let seen = null;
     const setOf = (who) => {
       const k = hexOf(who.entryId);
-      if (!sets.has(k)) sets.set(k, ghosts.setFor(who.roundId, who.entryId));
+      if (!sets.has(k)) sets.set(k, ghosts.setFor(who.roundId, who.entryId, seen || (seen = ghosts.seenOf(roundIdBytes))));
       return sets.get(k);
     };
     for (const [sock, who] of watching) {
