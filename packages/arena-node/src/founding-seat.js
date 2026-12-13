@@ -176,7 +176,16 @@ export function openGuardingOf({ entries = [], held = [], except = null }) {
  * refusal, never started - two seated nodes posted no code): resolves the output; rejects with stdout and stderr appended to the message.
  */
 export function execCli(execFileCb, bin, args, { timeout = 120000 } = {}) {
-  return new Promise((res, rej) => execFileCb(bin, args, { timeout }, (e, out, err) => {
+  // PREPUB K-23 (kanban #4877): a global --password (before the subcommand) goes to FM_PASSWORD_API, the same option's environment form -
+  // on the command line every user of the machine read it in `ps`. A subcommand's own --password (dev api) has no such form and stays.
+  const first = args.findIndex((x, i) => !String(x).startsWith('-') && !String(args[i - 1] || '').startsWith('-'));
+  const at = args.indexOf('--password');
+  const opts = { timeout };
+  if (at >= 0 && (first < 0 || at < first)) {
+    opts.env = { ...process.env, FM_PASSWORD_API: String(args[at + 1]) };
+    args = [...args.slice(0, at), ...args.slice(at + 2)];
+  }
+  return new Promise((res, rej) => execFileCb(bin, args, opts, (e, out, err) => {
     if (!e) return res(String(out));
     // THE PASSWORD NEVER IN A LOG LINE (measured 2026-10-26 on n495-1: "Command failed: fedimint-cli --password <the guardian's> ..." in
     // every refused tick, 1,034 times): the command line in the error says only that a password was given
