@@ -5714,6 +5714,25 @@ function dayEntryPlayerHolds({ entryId, playerPubkey, proof, verify }) {
 const REVEAL_PROOF_TAG = 'ARENA/v1/RevealProof';
 /** Does this round's reveal need the session key's signature? The entry proof's version, by the round's own version. */
 const requiresRevealProof = requiresEntryProof;
+/**
+ * A FROZEN CLIENT THAT CANNOT SIGN ITS REVEAL (kanban #4885, 2026-12-13): Rock Paper Scissors version 16 (game 8842175c...) was signed with a hosted
+ * client whose frozen library sends a bare { move, salt } (#4736), and its days were posted before version 17 could be: every 2-player reveal of it
+ * was answered 403 and both entries FORFEITed. A round of such a game takes an UNSIGNED reveal as a round below 40 does - a reveal that carries a
+ * proof is still held to it. What the reveal proof added stays closed for these rounds by the entry proof (#3824, also from 40): only the owner of a
+ * session key makes an entry naming it, and the commitment is H(round || session key || move || salt) - so a move and salt open the commitment of
+ * their own player's entries only; a copy under another key (#3825) cannot reveal with them (audit-h2h-a10-3-1). By game id, never by a field a
+ * creator writes; the list is only ever the signed versions whose client predates #4736.
+ */
+const UNSIGNED_REVEAL_GAMES = Object.freeze(['8842175c7ff0a02d32f20686f50fc847f5d1dba2dd55729eca45c0d78f138ccf']);
+const hexOf32 = (b) => (b instanceof Uint8Array && b.length === 32 ? Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('') : '');
+/** Does a reveal of this round need the session key's proof, `proof` given or not (null/undefined: none)? `games`: the game ids whose client
+ *  cannot sign (UNSIGNED_REVEAL_GAMES). A round below 40: never; a round of such a game without a proof: no; otherwise as requiresRevealProof. */
+function revealProofNeeded(contract, proof, games = UNSIGNED_REVEAL_GAMES) {
+  if (!requiresRevealProof(contract)) return false;
+  if (proof != null) return true;
+  const id = hexOf32(contract.gameId);
+  return !(id && [...games].some((g) => String(g).toLowerCase() === id));
+}
 /** What the session key signs for a reveal: tagged_hash("ARENA/v1/RevealProof", round_id || entry_id || move || salt). */
 function revealProofDigest({ roundId, entryId, move, salt }) {
   if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('a round id is 32 bytes');
