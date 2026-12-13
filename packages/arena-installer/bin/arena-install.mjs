@@ -12,9 +12,9 @@
 //     arena-install --add-custody [--home ~/.bitcoinarena]
 //     arena-install [--trust-publisher <arena-publisher:... | id> | --no-publisher]   (the first install's update question, headless)
 //
-// --tunnel     open a Cloudflare quick tunnel (no account) and print its https link instead - by itself in a remote session (ssh, or
-//              Linux without a display: session.js)
-// --local      the 127.0.0.1 link even in a remote session (an ssh port forward)
+// --tunnel     open a Cloudflare quick tunnel (no account) and print its https link instead - only when asked: a remote session (ssh, or
+//              Linux without a display) keeps the 127.0.0.1 link and prints the `ssh -L` forward (kanban #4875, session.js)
+// --local      the 127.0.0.1 link (the default; an ssh port forward in a remote session)
 // --port       the wizard's local port (127.0.0.1 only)
 // --seat-port  the node's port for connections from outside (8470, ruling 7)
 // --home       where the node lives (ARENA_HOME; ~/.bitcoinarena by default, ~/.arena-node for a node installed before 2026.1.9.8)
@@ -49,7 +49,7 @@ import { createWizard } from '../src/wizard.js';
 import { nodeServiceWords } from '../src/service.js';
 import { nodeState, defaultHome } from '../src/state.js';
 import { openQuickTunnel } from '../src/tunnel.js';
-import { setupLinkMode } from '../src/session.js';
+import { setupLinkMode, sshForwardHint } from '../src/session.js';
 import { levelFlags, levelOf, createLog, traceRuntime } from '../../arena-node/src/log-level.js';
 import { syncNotice } from '../../arena-node/src/sync-service.js';
 
@@ -384,18 +384,21 @@ server.listen(port, '127.0.0.1', async () => {
   const local = `http://127.0.0.1:${port}/?t=${wizard.token}`;
   log.tag('install').verbose(`the setup page listens on 127.0.0.1:${port} (--port, else 7800${port !== 7800 ? ' + this node\'s port offset' : ''}); the node's seat will be on port ${seatPort}, its home ${home}`);
   console.log(`Bitcoin Arena setup (testnet4). Node home: ${home}`);
-  // A REMOTE SESSION: an ssh login or a Linux machine without a display gets no window and no browser here - the setup
-  // page through a temporary Cloudflare link, to open on a phone or laptop (session.js); --local keeps the 127.0.0.1 link
+  // A REMOTE SESSION: an ssh login or a Linux machine without a display gets no window and no browser here. Prepub K-19 (kanban #4875):
+  // the setup page shows the seed words, so it stays on 127.0.0.1 and the installer prints the `ssh -L` forward that reaches it; the
+  // temporary Cloudflare link (TLS ended at Cloudflare) only with --tunnel (session.js)
   const mode = setupLinkMode(args);
-  log.tag('install').verbose(`the setup link: ${mode.tunnel ? `through a Cloudflare quick tunnel (${mode.why})` : 'on this machine (127.0.0.1)'}`);
+  log.tag('install').verbose(`the setup link: ${mode.tunnel ? `through a Cloudflare quick tunnel (${mode.why})` : `on this machine (127.0.0.1)${mode.remote ? ` - ${mode.why}, an ssh port forward` : ''}`}`);
   if (mode.tunnel) {
-    if (mode.why !== '--tunnel') console.log(`\n${mode.why[0].toUpperCase()}${mode.why.slice(1)}, so the setup page opens on another device: through a temporary Cloudflare link (no account, nothing to set up). Open it on your phone or laptop; this terminal shows each step's progress. Keep this session open until the page says Done (or run the installer in tmux or screen). (--local keeps a link for this machine only.)\n`);
+    console.log('The setup page, with your seed words, will pass through Cloudflare (a quick tunnel ends its encryption there). Without --tunnel it stays on this machine, reached through an ssh port forward.');
     console.log('Opening a Cloudflare quick tunnel (no account)...');
     tunnel = await openQuickTunnel({ port, bin: cloudflared });
     if (!tunnel.ok) { console.error(`No tunnel: ${tunnel.why}`); process.exit(1); }
     wizard.allowHost(new URL(tunnel.url).host);
     tunnel.onEdgeTrouble?.((hint) => console.error(`\nThe tunnel link may not answer: ${hint}\n`));   // kanban #2570
     console.log(`\nOpen this link in your browser (it works once and for 30 minutes):\n\n  ${tunnel.url}/?t=${wizard.token}\n`);
+  } else if (mode.remote) {
+    console.log(`\n${mode.why[0].toUpperCase()}${mode.why.slice(1)}, so the setup page opens on your own computer through an ssh port forward - it shows your seed words, so it does not go through anyone else's server. On your computer run:\n\n  ${sshForwardHint({ port })}\n\nthen open this link there (it works once and for 30 minutes):\n\n  ${local}\n\nThis terminal shows each step's progress. Keep this session open until the page says Done (or run the installer in tmux or screen). (--tunnel opens a temporary Cloudflare link instead, for a phone: the page then passes through Cloudflare.)\n`);
   } else {
     console.log(`\nOpen this link in your browser (it works once and for 30 minutes):\n\n  ${local}\n`);
     // a desktop: open it there; a server without one: the link above. A launcher that opens the link itself (the test host app, the Windows

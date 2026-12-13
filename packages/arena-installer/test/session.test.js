@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-//: a remote session (ssh, or Linux without a display) gets the tunnelled setup link by itself; --local and --tunnel decide first.
+//: a remote session (ssh, or Linux without a display) keeps the 127.0.0.1 link (an ssh -L forward, kanban #4875); --local and --tunnel decide first.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { remoteSession, setupLinkMode } from '../src/session.js';
@@ -16,8 +16,8 @@ test('remote: an ssh session on Linux or macOS, or Linux without a display; a de
 
 test('the link: --local and --tunnel first, then the session', () => {
   const ssh = { env: { SSH_CLIENT: '10.0.0.2 51000 22' }, platform: 'linux' };
-  assert.deepEqual(setupLinkMode([], ssh), { tunnel: true, why: 'this is a remote (ssh) session' });
-  assert.deepEqual(setupLinkMode(['--local'], ssh), { tunnel: false, why: '--local' });
-  assert.deepEqual(setupLinkMode(['--tunnel'], { env: { DISPLAY: ':0' }, platform: 'linux' }), { tunnel: true, why: '--tunnel' });
+  assert.deepEqual(setupLinkMode([], ssh), { tunnel: false, remote: true, why: 'this is a remote (ssh) session' });   // kanban #4875: no quick tunnel unasked
+  assert.deepEqual(setupLinkMode(['--local'], ssh), { tunnel: false, remote: false, why: '--local' });
+  assert.deepEqual(setupLinkMode(['--tunnel'], { env: { DISPLAY: ':0' }, platform: 'linux' }), { tunnel: true, remote: false, why: '--tunnel' });
   assert.equal(setupLinkMode([], { env: { DISPLAY: ':0' }, platform: 'linux' }).tunnel, false);
 });
