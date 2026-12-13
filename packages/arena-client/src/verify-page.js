@@ -449,11 +449,16 @@ async function pageStateFrom(node, others, census, operatorOf) {
 // A REGTEST CENSUS IS NO CHAIN'S WORD (kanban #4527): anyone mines regtest blocks on its public genesis - a ?node= link to two stranger hosts made
 // the page take their self-mined census as "checked" and hide every honest node. A regtest round counts only on a local page (`localOk`).
 export async function censusFromChain(nodes, { fetcher = fetch, check = clientCommittee, entriesOf = checkedCensusFor, least = 2, localOk = false } = {}) {
-  const tried = [];
+  // THE NEWEST CHECKED CENSUS WINS (kanban #4774): the first round that checked used to decide - one lagging or lying node asked first named an
+  // old real round and its stale census (nodes long unbonded listed, every node bonded since gone) beat the newer one an honest node names.
+  // Every listed round (still at most 4) is checked; of those whose census checks, the highest census height is taken.
+  const tried = []; let best = null, lastWhy = null;
   for (const n of nodes.slice(0, 4)) {
+    if (tried.length >= 4) break;
     const listed = await getJson(`${n}/rounds?next=1&ahead=7200000`, { ms: 8000 });
     const rows = ((listed && listed.rounds) || []).filter((r) => r && /^[0-9a-f]{64}$/.test(String(r.id))).slice(0, 3);
     for (const r of rows) {
+      if (tried.length >= 4) break;
       if (tried.includes(r.id)) continue;
       tried.push(r.id);
       const b = await get(`${n}/round?id=${r.id}`, { ms: 8000 });
@@ -462,10 +467,13 @@ export async function censusFromChain(nodes, { fetcher = fetch, check = clientCo
       if (!localOk && hex(c.networkId) === hex(NETWORK_ID_REGTEST)) continue;   // kanban #4527
       let got; try { got = await check(r.id, c, nodes, { curve: pageCurve, fetcher, least }); } catch (e) { got = { ok: false, why: e.message }; }
       const entries = got && got.ok ? entriesOf(c) : null;
-      if (entries && entries.length) return { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), entries, round: r.id, network: hex(c.networkId) };   // kanban #4531: the entries, for the federation records
-      if (tried.length >= 4) return { ok: false, why: (got && got.why) || 'no census checked' };
+      if (entries && entries.length) {
+        if (!best || Number(c.censusHeight) > best.height) best = { ok: true, height: Number(c.censusHeight), keys: new Set(entries.map((e) => hex(e.pubkey))), entries, round: r.id, network: hex(c.networkId) };   // kanban #4531: the entries, for the federation records
+      } else lastWhy = (got && got.why) || 'no census checked';
     }
   }
+  if (best) return best;   // kanban #4774
+  if (tried.length >= 4) return { ok: false, why: lastWhy || 'no census checked' };
   return { ok: false, why: tried.length ? 'no round\'s census checked against the chain' : 'no node listed a round to check the census of' };
 }
 
@@ -1097,6 +1105,8 @@ function startLogin() {
     const checkChain = () => {
       if (chainP) return chainP;
       chainP = censusFromChain([...facts.values()].map((f) => f.endpoint), { localOk }).then((ch) => {
+        // kanban #4774: a census older than the one this browser kept never replaces it (the kept one was checked against the chain too)
+        if (ch && ch.ok && census && census.network === ch.network && Number(census.height) > ch.height) { T(`census at height ${ch.height} is older than the kept one (${census.height}): kept`); chainDone = true; return; }
         if (ch && ch.ok && ch.entries) checkedCensus = ch;   // kanban #4531
         T(`census checked against the chain: ${ch.ok ? 'height ' + ch.height : ch.why}`);
         if (!ch.ok || ch.network !== TESTNET_DEV.network) { if (!keys) { auto = false; progress(null); listNodes(); } return; }
