@@ -840,31 +840,62 @@ export async function liquidationFromSeats(fidHex, listings, { seatCount, clocks
 
 /**
  * A RECORDED SPEND RESUMED (kanban #1232): `intent` { txid, hex } was kept before its broadcast, spending `input` { txid, vout }, an
- * output only this set signs. Found on the chain or in the mempool: posted. Its input spent: posted too (nobody else can spend it).
+ * output only this set signs. Found on the chain or in the mempool: posted. Its input spent: posted only when the recorded txid is its
+ * spender (spentBy, kanban #4820) - else { ok: false, lost: true }.
  * Its input still unspent: the same bytes are sent again. Refused with the input unspent: { ok: false, drop: true } - built anew.
  */
-export async function resumeIntent(rpc, intent, input) {
+export async function resumeIntent(rpc, intent, input, { fromHeight = null } = {}) {
   if (await intentLanded(rpc, intent.txid, 0)) return { ok: true, landed: true };
   // AN ERROR IS NOT "SPENT" (audit 5 #1403): a bitcoind still warming up (-28) or a timeout read as a spent input marked a slash posted that never
   // went out, and its intent was dropped for good - the bond never slashed. Only gettxout's own null (no such unspent output) is spent.
   let still;
   try { still = await rpc('gettxout', [input.txid, input.vout, true]); } catch (e) { return { ok: false, why: `the chain could not be read: ${String((e && e.message) || e).slice(0, 120)}` }; }
-  if (!still) return { ok: true, inferred: true };
+  if (!still) return spentBy(rpc, intent, input, { fromHeight });
   const sent = await post(rpc, intent.hex);
   return sent.ok ? { ok: true, again: true } : { ok: false, drop: true, why: sent.why };
 }
 
 /**
+ * A SPENT INPUT IS THE RECORDED TRANSACTION ONLY WHEN IT IS SEEN AS ITS SPENDER (kanban #4820, audit 20 f0-reorg-halt-1): "only this set signs a
+ * spend of it" stops holding once a bond is past maturity (path A, the node's own key), and an input whose own transaction a reorg took back
+ * (a path B escrow) reads as spent too - both were booked as sent, the slash listed as posted with a txid on no chain. Now the spender is
+ * looked up: the mempool's (gettxspendingprevout), else the recorded txid in the blocks from the tip down to `fromHeight` (at most
+ * INTENT_SCAN_BLOCKS). Found: { ok: true, landed: true }. Spent by another, or not found: { ok: false, lost: true } - not sent again, not
+ * counted as posted. A chain that cannot be read: { ok: false } as before.
+ */
+export const INTENT_SCAN_BLOCKS = 1008;
+async function spentBy(rpc, intent, input, { fromHeight = null } = {}) {
+  try {
+    const [m] = await rpc('gettxspendingprevout', [[{ txid: input.txid, vout: input.vout }]]);
+    if (m && m.spendingtxid) return m.spendingtxid === intent.txid ? { ok: true, landed: true }
+      : { ok: false, lost: true, why: `its input is spent by ${String(m.spendingtxid).slice(0, 16)}, not by the recorded transaction` };
+  } catch { /* an older bitcoind: the blocks below tell */ }
+  try {
+    const tip = Number(await rpc('getblockcount'));
+    const low = Math.max(0, tip - INTENT_SCAN_BLOCKS + 1, Number.isInteger(fromHeight) ? fromHeight : 0);
+    for (let h = tip; h >= low; h--) {
+      const b = await rpc('getblock', [await rpc('getblockhash', [h]), 1]);
+      if (b && Array.isArray(b.tx) && b.tx.includes(intent.txid)) return { ok: true, landed: true };
+    }
+    return { ok: false, lost: true, why: `its input is spent, but the recorded transaction is in none of blocks ${low}-${tip} (spent by another, or reorged out)` };
+  } catch (e) { return { ok: false, why: `the chain could not be read: ${String((e && e.message) || e).slice(0, 120)}` }; }
+}
+
+/**
  * A KEPT SLASH INTENT, RESUMED (kanban #1357, audit 4 fixesA-3): `intent` { txid, hex, bond: { txid, vout }, slashHeight }. Answers
- *   { step: 'posted', why }   on the chain or in the mempool, its bond spent (only this set signs it), or its bytes sent again
+ *   { step: 'posted', why }   on the chain or in the mempool (its bond's spender), or its bytes sent again
+ *   { step: 'lost', why }     its bond spent by another transaction, or the slash reorged out (kanban #4820): not posted, nothing rebuilt
  *   { step: 'wait', why }     refused, and younger than `rebuildBlocks` past its slash height: a node that lost it while its peers hold it
  *   { step: 'rebuild', why }  refused with its bond unspent, `rebuildBlocks` past its slash height: built anew
  * Never a new build while the first one may still confirm - a later tip gives another locktime and txid, and the escrow of the one that
  * confirmed was never paid out.
  */
 export async function resumeSlashIntent(rpc, intent, { rebuildBlocks = 6 } = {}) {
-  const r = await resumeIntent(rpc, intent, intent.bond).catch((e) => ({ ok: false, why: e.message }));
-  if (r.ok) return { step: 'posted', why: r.landed ? 'its recorded slash is on the chain' : r.again ? 'its recorded slash sent again' : 'its bond is spent: the recorded slash' };
+  // the slash cannot confirm below its own height (its locktime): the blocks from there up are searched (kanban #4820)
+  const fromHeight = Number.isInteger(Number(intent.slashHeight)) ? Math.max(0, Number(intent.slashHeight) - 1) : null;
+  const r = await resumeIntent(rpc, intent, intent.bond, { fromHeight }).catch((e) => ({ ok: false, why: e.message }));
+  if (r.ok) return { step: 'posted', why: r.landed ? 'its recorded slash is on the chain' : 'its recorded slash sent again' };
+  if (r.lost) return { step: 'lost', why: r.why };
   const tip = await rpc('getblockcount').then(Number).catch(() => null);
   if (r.drop && tip !== null && tip >= Number(intent.slashHeight) + rebuildBlocks) return { step: 'rebuild', why: r.why };
   return { step: 'wait', why: r.why || 'no answer' };

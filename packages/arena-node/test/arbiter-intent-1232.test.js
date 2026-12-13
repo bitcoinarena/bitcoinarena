@@ -57,6 +57,7 @@ const escrowChain = ({ landed = false, inputSpent = false, refuse = null } = {})
   const rpc = async (m, p) => {
     if (m === 'getrawtransaction') { if (landed && p[0] === ESC) return '0200'; throw new Error('No such mempool or blockchain transaction'); }
     if (m === 'gettxout') return p[0] === PATHB && !inputSpent ? { value: 0.001 } : null;
+    if (m === 'gettxspendingprevout') return [{ ...p[0][0], ...(inputSpent ? { spendingtxid: ESC } : {}) }];   // kanban #4820: the spender is the recorded spend
     if (m === 'testmempoolaccept') return [refuse ? { txid: ESC, allowed: false, 'reject-reason': refuse } : { txid: ESC, allowed: true }];
     if (m === 'sendrawtransaction') { sent.push(p[0]); return ESC; }
     throw new Error(`no ${m}`);
@@ -64,10 +65,10 @@ const escrowChain = ({ landed = false, inputSpent = false, refuse = null } = {})
   return { rpc, sent };
 };
 
-test('#1232 resumeIntent: found, its input spent (only the set signs it), sent again, or refused and dropped', async () => {
+test('#1232 resumeIntent: found, its input spent by it (kanban #4820), sent again, or refused and dropped', async () => {
   const intent = { txid: ESC, hex: '02abcd' }, input = { txid: PATHB, vout: 1 };
   assert.deepEqual(await resumeIntent(escrowChain({ landed: true }).rpc, intent, input), { ok: true, landed: true });
-  assert.deepEqual(await resumeIntent(escrowChain({ inputSpent: true }).rpc, intent, input), { ok: true, inferred: true });
+  assert.deepEqual(await resumeIntent(escrowChain({ inputSpent: true }).rpc, intent, input), { ok: true, landed: true });
   const again = escrowChain();
   assert.deepEqual(await resumeIntent(again.rpc, intent, input), { ok: true, again: true });
   assert.deepEqual(again.sent, ['02abcd'], 'the same bytes, not a new transaction');
@@ -102,6 +103,10 @@ test('#1257 a lost intent is resent, not rebuilt', async () => {
     if (m === 'testmempoolaccept') return [{ txid: A, allowed: accept, 'reject-reason': accept ? undefined : 'bad-txns-inputs-missingorspent' }];
     if (m === 'sendrawtransaction') { sent.push(p[0]); return A; }
     if (m === 'getblockcount') return tip;
+    // kanban #4820: a spent bond is the recorded slash only when A is found as its spender - here in the block at the tip
+    if (m === 'gettxspendingprevout') return [{ ...p[0][0] }];
+    if (m === 'getblockhash') return `h${p[0]}`;
+    if (m === 'getblock') return { tx: p[0] === `h${tip}` && !bondUnspent ? [A] : [] };
     throw new Error(m);
   } }; };
   const lost = node({ tip: 101, accept: true });
@@ -111,7 +116,7 @@ test('#1257 a lost intent is resent, not rebuilt', async () => {
   const refusedLate = await resumeSlashIntent(node({ tip: 106, accept: false }).rpc, intent);
   console.log('  MEASURED #1357 resume:', JSON.stringify({ lostIntent: r1.step, resentBytes: lost.sent, bondSpent: spent.step, refusedAt103: refusedEarly.step, refusedAt106: refusedLate.step }));
   assert.equal(r1.step, 'posted'); assert.deepEqual(lost.sent, ['02aa'], 'A\'s own bytes are sent again, nothing is built');
-  assert.equal(spent.step, 'posted', 'the bond spent: only this set signs a spend of it - the recorded slash');
+  assert.equal(spent.step, 'posted', 'the bond spent by A, found in a block - the recorded slash (kanban #4820: not just "spent")');
   assert.equal(refusedEarly.step, 'wait', 'refused 3 blocks on: no new build while A may still confirm');
   assert.equal(refusedLate.step, 'rebuild');
 });

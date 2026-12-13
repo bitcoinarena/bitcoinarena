@@ -675,6 +675,8 @@ async function resumeKept(seat, s, kind) {
   if (!(intent.hex && intent.bond)) return (await intentLanded(rpc, intent.txid, 1)) ? posted('its recorded slash is on the chain') : false;
   const r = await resumeSlashIntent(rpc, intent, { rebuildBlocks: INTENT_REBUILD_BLOCKS });
   if (r.step === 'posted') return posted(r.why);
+  // ITS BOND SPENT BY ANOTHER, OR THE SLASH REORGED OUT (kanban #4820): never booked as posted; kept, and the operator told every pass
+  if (r.step === 'lost') { say({ seat, proof: s.proof.slice(0, 16), alert: `its recorded slash ${intent.txid.slice(0, 16)} is not on the chain: ${r.why}` }); return true; }
   if (r.step === 'wait') { say({ seat, proof: s.proof.slice(0, 16), waiting: `its recorded slash ${intent.txid.slice(0, 16)} is not taken (${r.why}): sent again next pass` }); return true; }
   delete state.intents[s.proof]; keep();
   return false;
