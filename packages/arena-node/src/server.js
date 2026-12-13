@@ -19957,7 +19957,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // kanban #4172 (ruling #4443): this node proves its census key to the relays it asks, and the door carries proven census keys first
   try { peerDialer().setRelayProof((host, port) => relayProofFor({ host, port, keyHex: ownHex, sign: (d) => schnorr.sign(d, round.identity.secret) })); } catch { /* unproven, as before */ }
   const egressRelay = createEgressRelay({ heldTarget: async (host, port) => (await freshRelayView()).entries.some((e) => e.host === host && e.port === port && e.key !== ownHex),
-    dial: ({ host, port }) => peerDialer().dial({ host, port, tls: false, noRelay: true }), askerOf: presenceSource, log: (l) => console.log(l),
+    dial: ({ host, port }) => peerDialer().dial({ host, port, tls: false, noRelay: true, noFallback: true }), askerOf: presenceSource,   // kanban #4752: direct only log: (l) => console.log(l),
     provenKey: async (keyHex) => { const v = await freshRelayView(); return (Array.isArray(v.bonded) && v.bonded.includes(keyHex)) || v.entries.some((e) => e.key === keyHex); },
     verify: (sig, m, k) => { try { return schnorr.verify(sig, m, k); } catch { return false; } } });
   http.on('upgrade', (req, socket, head) => {

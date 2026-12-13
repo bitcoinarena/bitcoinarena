@@ -530,8 +530,10 @@ export function createPeerDialer({ proxies = process.env.ARENA_FALLBACK_PROXIES,
     t = { ...t, host, port };
     const key = `${host}:${port}`;
     const publicHost = fallbackEligible(host, { operator: operator() });   // kanban #4064: the gate below is for public hosts only
-    const eligible = !conf.off && publicHost;
-    if (t.noRelay) { const v0 = via.get(key); if (v0 && v0.proxy.kind === 'relay') via.delete(key); }
+    // kanban #4752: a dial with noFallback (the egress door's carry for an asker, server.js) goes direct only - no local WARP/Tor lent to a
+    // stranger, no remembered path used or forgotten, and none of the fallback budget the seat's own dials to its peers need is spent
+    const eligible = !conf.off && publicHost && !t.noFallback;
+    if (t.noRelay && !t.noFallback) { const v0 = via.get(key); if (v0 && v0.proxy.kind === 'relay') via.delete(key); }
     const now = nowMs();
     const v = eligible ? via.get(key) : null;
     if (v && now < v.untilMs) {
