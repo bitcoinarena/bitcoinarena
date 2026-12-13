@@ -146,8 +146,12 @@ test('a paid protocol-22 round on seven seats with an auditor: the reserve key k
     const five = w.nodes.slice(0, 5), honestSeat = w.nodes[6];
     const off = b32(0xfa);
     const falseAcks = five.map((d) => signSettlementAck({ roundId: w.rid, payoutTableId: fromHex(published.payoutTableId), settlementTxid: off }, d.round.pubkey, (m) => schnorr.sign(m, d.round.identity.secret)));
+    // THE BARE ACK DOOR MARKS NOTHING (kanban #4581): a made-up txid there is no evidence; the false seats' commit ask carrying their acks is
     const askedOff = await honestSeat.settlements.ack(w.rid, { txid: toHex(off) });
     assert.match(askedOff.why, /it commits to no other bytes/);
+    assert.deepEqual(honestSeat.round.settlementSuspects(0).map(toHex), [], 'an unsigned ack ask marks nothing');
+    const commitOff = await honestSeat.settlements.commit(w.rid, { txid: toHex(off), acks: joinAcks(falseAcks), door: true });
+    assert.match(commitOff.why, /it commits to no other bytes/);
     assert.deepEqual(honestSeat.round.settlementSuspects(0).map(toHex), [toHex(w.rid)], 'the ask marked the round');
     const realFetch = honestSeat.settlements.fetcher;
     honestSeat.settlements.fetcher = async (url, o) => (String(url).includes('/settlement-acks') ? { ok: true, json: async () => ({ settlements: [{ scope: '', txid: toHex(off), payoutTableId: published.payoutTableId, table: published.table, acks: toHex(joinAcks(falseAcks)) }] }) } : realFetch(url, o));

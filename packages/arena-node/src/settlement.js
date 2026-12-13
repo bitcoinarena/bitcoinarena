@@ -1823,11 +1823,36 @@ export class LockSettlement {
     // A COMMITMENT ONLY TO THE BYTES THE ASKER BUILT (measured on a 5-of-7): a signer node that rebuilt another
     // settlement - it saw a run end differently - would otherwise commit, and its share over its own bytes spoils the
     // combined signature for everyone. It refuses by name, and the threshold of the others decides.
-    if (txid && String(txid).toLowerCase() !== String(m.txid).toLowerCase()) {
-      this.#suspect(roundIdBytes);
-      return refuse(`this signer node rebuilt settlement ${String(m.txid).slice(0, 16)}, not ${String(txid).slice(0, 16)}: it commits to no other bytes`, 409);
-    }
+    // NO SUSPECT MARK HERE (kanban #4581): the ack door reads no signed ask, so a stranger's made-up txid marked any round for the 6 h false-table
+    // sweep (fileTableProofs every 5 min, every peer read). The refusal carries this seat's build (`rebuilt`); commit() marks the round only on
+    // evidence from a seat of the round (#otherPairShown)
+    if (txid && String(txid).toLowerCase() !== String(m.txid).toLowerCase())
+      return refuse(`this signer node rebuilt settlement ${String(m.txid).slice(0, 16)}, not ${String(txid).slice(0, 16)}: it commits to no other bytes`, 409, null, { rebuilt: m });
     return m;
+  }
+
+  /**
+   * DID A SEAT OF THE ROUND SHOW ANOTHER PAIR? (kanban #4581) The round is marked suspect only on that: an ack in `acks` verified as signed by a
+   * seat of the round over a (table, txid) other than this seat's build `m`, or - where commits are asked by seat - a commit ask for `txid` that
+   * verifies as a seat's. A stranger's made-up txid, unsigned or with junk acks, is no evidence. At most two acks per seat are checked.
+   */
+  #otherPairShown(roundIdBytes, m, { txid = null, acks = null, door = false, ask = null, entry = null, federation = null } = {}) {
+    if (!m || !m.contract || !Array.isArray(m.contract.nodes)) return false;
+    const seats = m.contract.nodes;
+    const ours = m.ackTable ? toHex(settlementTableId(m.ackTable)) : null;
+    const list = (acks instanceof Uint8Array ? splitAcks(acks) : Array.isArray(acks) ? acks : []).slice(0, 2 * seats.length);
+    for (const bytes of list) {
+      let a; try { a = splitSignedAck(bytes); } catch { continue; }
+      const slot = a.ack.settlementTxid;
+      if (ours && toHex(a.ack.payoutTableId) === ours && toHex(slot) === String(m.txid).toLowerCase()) continue;
+      const c = checkAck(bytes, { seats, roundId: roundIdBytes, payoutTableId: a.ack.payoutTableId, ...(m.named ? { settlementBodyId: slot } : { settlementTxid: slot }), verify: verifyAck });
+      if (c.ok) return true;
+    }
+    if (!door || !ask || !txid || !/^[0-9a-fA-F]{64}$/.test(String(txid)) || !asksBySeat(m.contract, this.askPointOf)) return false;
+    const payload = acks instanceof Uint8Array && acks.length ? acks : null;
+    try {
+      return checkSettlementAsk(ask, { seats, ask: { step: ASK_COMMIT, roundId: roundIdBytes, entry, federation, settlementTxid: fromHex(String(txid).toLowerCase()), payload }, verify: verifyAck }).ok === true;
+    } catch { return false; }
   }
 
   /**
@@ -2448,7 +2473,7 @@ export class LockSettlement {
   /** THE ACK DOOR: this seat's word, only on the bytes it rebuilt itself. Signed before it joins the FROST signing. */
   async ack(roundIdBytes, { txid = null, entry = null, federation = null, fallback = false, carried = null } = {}) {
     const m = await this.#askedMessage(roundIdBytes, { txid, entry, federation, fallback, carried });
-    if (!m.ok) return m;
+    if (!m.ok) { const { rebuilt, ...refusal } = m; return refusal; }   // the ack door marks nothing suspect (kanban #4581)
     if (!acksSettlement(m.contract)) return refuse('that round settles with no acks: its version is older than the ack');
     { const c = this.#claiming(roundIdBytes, m, 'acked at the door'); if (!c.ok) return c; }
     return { ok: true, bytes: this.#ownAck(roundIdBytes, m) };
@@ -2770,13 +2795,19 @@ export class LockSettlement {
   /** ROUND ONE: this signer node's nonce commitment for the settlement it would sign; from version 22, only with a threshold of acks. */
   async commit(roundIdBytes, { txid = null, entry = null, federation = null, acks = null, door = false, ask = null, fallback = false, own = false, carried = null } = {}) {
     const m = await this.#askedMessage(roundIdBytes, { txid, entry, federation, fallback, carried: own ? null : carried });
-    if (!m.ok) return m;
+    if (!m.ok) {
+      // ANOTHER PAIR ASKED ABOUT MARKS THE ROUND ONLY ON A SEAT'S EVIDENCE (kanban #4581): its signed ask or its ack over the other pair
+      const { rebuilt, ...refusal } = m;
+      if (rebuilt && this.#otherPairShown(roundIdBytes, rebuilt, { txid, acks, door, ask, entry, federation })) this.#suspect(roundIdBytes);
+      return refusal;
+    }
     // ONLY A SEAT OF THE ROUND ASKS (kanban #1075), before anything is kept or drawn
     const stranger = this.#askRefusal(roundIdBytes, m, { door, ask, entry, federation, step: ASK_COMMIT, payload: acks && acks.length ? acks : null });
     if (stranger) return stranger;
     if (acksSettlement(m.contract)) {
       const counted = this.#countAcks(roundIdBytes, m, splitAcks(acks));
-      if (counted.refused.length) this.#suspect(roundIdBytes);
+      // REFUSED ACKS MARK THE ROUND ONLY WHEN A SEAT OF IT SIGNED ANOTHER PAIR (kanban #4581): junk acks at the unsigned door are no evidence
+      if (counted.refused.length && this.#otherPairShown(roundIdBytes, m, { acks: splitAcks(acks) })) this.#suspect(roundIdBytes);
       if (!counted.final) return refuse(`this signer node joins the signing only with acks from ${counted.needed} of the round's seats, and holds ${counted.agreed}${counted.refused.length ? `: ${counted.refused.join('; ')}` : ''}`);
       if (this.round.putSettlementAcks)
         this.round.putSettlementAcks({ roundId: roundIdBytes, scope: fallback ? 'fallback' : federation ? String(federation).toLowerCase() : entry ? toHex(entry) : '', txid: m.txid,
