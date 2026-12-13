@@ -134,7 +134,8 @@ export const eventId = (e) => createHash('sha256').update(JSON.stringify([0, e.p
 /** kanban #3044: the relay-wide signature budget (about 1.2 ms a check: a burst holds the loop ~0.25 s at most), and refused pairs kept */
 export const VERIFY_BURST = 200, VERIFY_PER_S = 200, REFUSED_SIGS_KEPT = 4096;
 /** kanban #4135: an ephemeral event (NWC 23194/23195, NIP-46 24133) is passed on only within this many seconds of its created_at, so the
- *  ids passed on are remembered for that window alone - a restart forgets nothing a copy could still use, and no flood evicts one */
+ *  ids passed on are remembered for that window alone - kept on disk too (kanban #4652), so a restart forgets nothing a copy could still
+ *  use, and no flood evicts one */
 export const EPHEMERAL_WINDOW_S = 300;
 /** ...and at most this many: more than the relay's whole verify budget (VERIFY_PER_S + both reserves, 300 a second) can pass in the window,
  *  so the cap is never what stops an honest request (~100 bytes an id, ~13 MB at most) */
@@ -490,6 +491,9 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
     INSERT OR IGNORE INTO seen_authors (pubkey) SELECT DISTINCT pubkey FROM events;`);
   // kanban #3592: the seats' (keep keys') signatures verified good, so a re-sent copy of one the relay no longer keeps is not checked again
   db.exec('CREATE TABLE IF NOT EXISTS keep_sigs (id TEXT NOT NULL, sig TEXT NOT NULL, UNIQUE (id, sig))');
+  // kanban #4652 (wf20 c0-outsider-nostr-2, gap in #4135): the ids of the ephemeral events passed on are kept on disk too, so a copy of an
+  // NWC / NIP-46 request taken before a restart (a deploy, a crash) is still 'duplicate:' after it - the in-memory set alone was empty then
+  db.exec('CREATE TABLE IF NOT EXISTS passed_ephemeral (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)');
   const unsized = db.prepare('SELECT id, json FROM events WHERE size IS NULL').all();
   if (unsized.length) {
     const setSize = db.prepare('UPDATE events SET size = ? WHERE id = ?');
@@ -557,6 +561,11 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
   const refusedSigs = new Set(), checkedSigs = new Set();   // kanban #3359: checkedSigs the (id, sig) pairs lately verified good
   const passedEphemeral = new Map();   // kanban #3837, #4135: id -> created_at of the ephemeral events passed on within EPHEMERAL_WINDOW_S (at most EPHEMERAL_KEPT)
   let ephemeralSweptAt = 0;
+  // kanban #4652: what the store remembers of the window is loaded at start (the newest EPHEMERAL_KEPT); rows out of the window are dropped
+  const putPassedEphemeral = db.prepare('INSERT OR IGNORE INTO passed_ephemeral (id, created_at) VALUES (?, ?)');
+  const trimPassedEphemeral = db.prepare('DELETE FROM passed_ephemeral WHERE created_at < ?');
+  trimPassedEphemeral.run(Math.floor(now() / 1000) - EPHEMERAL_WINDOW_S);
+  for (const r of db.prepare('SELECT id, created_at FROM passed_ephemeral ORDER BY created_at DESC LIMIT ?').all(EPHEMERAL_KEPT)) passedEphemeral.set(r.id, r.created_at);
   const lim = { authorEvents: AUTHOR_EVENTS, authorBytes: AUTHOR_BYTES, totalEvents: TOTAL_EVENTS, totalBytes: TOTAL_BYTES, logShare: LOG_SHARE, totalSlowBytes: TOTAL_SLOW_BYTES,
     seedEvents: SEED_EVENTS, seedBytes: SEED_BYTES, verifyBurst: VERIFY_BURST, verifyPerS: VERIFY_PER_S,
     verifyStandingBurst: VERIFY_STANDING_BURST, verifyStandingPerS: VERIFY_STANDING_PER_S, verifyCleanBurst: VERIFY_CLEAN_BURST, verifyCleanPerS: VERIFY_CLEAN_PER_S,
@@ -1056,8 +1065,11 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
           if (passedEphemeral.size >= EPHEMERAL_KEPT && nowS !== ephemeralSweptAt) {
             ephemeralSweptAt = nowS;
             for (const [id, at] of passedEphemeral) if (at < nowS - EPHEMERAL_WINDOW_S) passedEphemeral.delete(id);
+            try { trimPassedEphemeral.run(nowS - EPHEMERAL_WINDOW_S); } catch { /* the rows left are out of the window: never a refusal */ }
           }
           if (passedEphemeral.size >= EPHEMERAL_KEPT) return send(['OK', e.id, false, 'rate-limited: too many ephemeral events lately, try again shortly']);
+          // kanban #4652: on disk before it is passed on; a store that cannot keep it refuses it (fail closed: no copy could pass after a restart)
+          try { putPassedEphemeral.run(e.id, e.created_at); } catch { return send(['OK', e.id, false, 'error: could not record the ephemeral event, try again shortly']); }
           passedEphemeral.set(e.id, e.created_at);
         }
         if (!isEphemeral(e.kind)) {
