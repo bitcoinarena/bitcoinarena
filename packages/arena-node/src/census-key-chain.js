@@ -233,9 +233,21 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
   }
 
   /** The anchors of the keys, each with what puts it in a block: what a page checks for itself (GET /census-key/records). */
-  async function recordProofs() {
+  // KEPT, NOT REBUILT PER REQUEST (kanban #4843): every block of every standing K anchor is read and parsed, and that set changes once an epoch (or on a reorg, which moves a
+  // block hash). The last answer is kept by the anchors it was built from; a stranger's GET loop parses no block until that set changes. A failed build is not kept.
+  let proofsMemo = null;
+  function recordProofs() {
+    const standingK = store.anchors({ refused: 0 }).filter((x) => x.stands && x.kind === 'K');
+    const memo = standingK.map((a) => `${a.height}:${typeof a.blockHash === 'string' ? a.blockHash : toHex(a.blockHash)}:${a.index}`).join(',');
+    if (proofsMemo && proofsMemo.memo === memo) return proofsMemo.built;
+    const built = buildRecordProofs(standingK);
+    proofsMemo = { memo, built };
+    built.catch(() => { if (proofsMemo && proofsMemo.built === built) proofsMemo = null; });
+    return built;
+  }
+  async function buildRecordProofs(standingK) {
     const out = [];
-    for (const a of store.anchors({ refused: 0 }).filter((x) => x.stands && x.kind === 'K')) {
+    for (const a of standingK) {
       const { transactions } = splitBlock(await blockAt(a.blockHash));
       const txids = transactions.map((t) => parseTransaction(t).txid);
       out.push({ height: a.height, censusHeight: decodeCensusKeyBody(a.body).record.censusHeight, transaction: toHex(transactions[a.index]), position: a.index, branch: merkleBranchOf(txids, a.index).map(toHex) });

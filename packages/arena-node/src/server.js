@@ -19848,7 +19848,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       if (req.method === 'GET' && url.pathname === '/census-key/census') {
         if (!censusKey) return text(res, 404, 'this seat runs no census key: its network names no first height');
-        const height = Number(url.searchParams.get('height'));
+        // A HEIGHT THAT IS NO HEIGHT IS REFUSED AT THE DOOR (kanban #4843): before the record proofs are asked, so a stranger's junk height reads no block
+        const heightText = String(url.searchParams.get('height') || '');
+        if (!/^[0-9]{1,10}$/.test(heightText)) return text(res, 404, 'no key on this chain reads the census at that height');
+        const height = Number(heightText);
         if (!(await censusKey.scan.recordProofs()).some((r) => r.censusHeight === height)) return text(res, 404, 'no key on this chain reads the census at that height');
         const got = await censusKey.censusEvidenceAt(height);
         if (!got.ok) return text(res, 503, got.why);
