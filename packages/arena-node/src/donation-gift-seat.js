@@ -20,15 +20,28 @@ import { vestedShares, vestedSetsNear, VESTING_DAY_BLOCKS, VESTING_STEPS_BACK } 
  * and at each vesting step below the tip - only heights at most the tip and at most VESTING_STEPS_BACK days below it, at most 8
  * census heights, distinct splits once.
  */
-export function networkSetsNear({ setAt, height, censusHeights = [] }) {
-  const tip = Number(height) || 0, floor = tip - VESTING_STEPS_BACK * VESTING_DAY_BLOCKS;
+// A PAID RECORD HANDED AGAIN DAYS LATER (kanban #4659, audit wf20 d0-longrun-donate-2): the page keeps a paid record and hands it again after
+// a closed tab, a sleeping laptop or an outage ("handed again, never paid again") - its split was made days below the tip, past
+// VESTING_STEPS_BACK, and every seat refused it for good while the federation held the outputs. `atMs` (the record's own signed date) and
+// `nowMs`: one more vesting day is read below the tip per day the record is old, at most RESUMED_RECORD_DAYS_MAX more. A donor who
+// backdates his record only picks an earlier split of the same developers' set (each one a split the protocol paid at its height),
+// never a set from above the tip, and never less in total.
+export const RESUMED_RECORD_DAYS_MAX = 30;
+export function resumedDaysOf(atMs, nowMs) {
+  const at = Number(atMs), now = Number(nowMs);
+  if (!Number.isFinite(at) || !Number.isFinite(now) || at >= now) return 0;
+  return Math.min(RESUMED_RECORD_DAYS_MAX, Math.ceil((now - at) / 86400000));
+}
+export function networkSetsNear({ setAt, height, censusHeights = [], atMs = null, nowMs = Date.now() }) {
+  const back = VESTING_STEPS_BACK + (atMs === null || atMs === undefined ? 0 : resumedDaysOf(atMs, nowMs));   // kanban #4659
+  const tip = Number(height) || 0, floor = tip - back * VESTING_DAY_BLOCKS;
   const tipSet = setAt(tip);
   const out = tipSet ? [...vestedSetsNear(tipSet, tip)] : [];
   const keyOf = (set) => (Array.isArray(set) ? set.map((r) => `${r && r.recipientPk ? toHex(r.recipientPk) : ''}:${r && r.shareBps}`).join(',') : '');
   const seen = new Set(out.map(keyOf));
   const heights = [];
   for (const h of (Array.isArray(censusHeights) ? censusHeights : []).slice(0, 8)) if (Number.isSafeInteger(Number(h))) heights.push(Number(h));
-  for (let k = 1; k <= VESTING_STEPS_BACK; k++) heights.push(tip - k * VESTING_DAY_BLOCKS);
+  for (let k = 1; k <= back; k++) heights.push(tip - k * VESTING_DAY_BLOCKS);
   for (const h of heights) {
     if (h > tip || h < floor || h < 0) continue;
     let r = null; try { r = setAt(h); } catch { r = null; }

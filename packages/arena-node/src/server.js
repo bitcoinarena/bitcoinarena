@@ -15465,7 +15465,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // kanban #4600: also the set in force at a recent round's census height (an approved change may lie between it and the tip)
         const setAtP = (h) => { const f = h === height ? forced : donationSetInForce({ networkId: net.networkId, authority: keys.authority, recovery: keys.recovery, sets: donationSets,
           rotations: donationRotations, height: h, verify: verifyDonation, approved: approvedSets() }); return f && f.ok ? f.recipients : null; };
-        const got = await keepItemPurchase({ p, manifest: game.manifest, networkSet: vestedShares(forced.recipients, height), networkSets: networkSetsNear({ setAt: setAtP, height, censusHeights: recentCensusHeights() }), gameSet: game.donationSet,
+        // kanban #4659: a paid record handed again days later - one more vesting day below the tip per day of its boughtAtMs, bounded
+        const got = await keepItemPurchase({ p, manifest: game.manifest, networkSet: vestedShares(forced.recipients, height), networkSets: networkSetsNear({ setAt: setAtP, height, censusHeights: recentCensusHeights(), atMs: p.boughtAtMs, nowMs: Date.now() }), gameSet: game.donationSet,
           served: { fromMs: merged.fromMs, toMs: merged.toMs, nodes: merged.nodes, root: merged.root }, port: await portOfFederation(p.federationId), db: round.db,
           verify: (sg, m, k) => schnorr.verify(sg, m, k), reserveKey: itemReserveKey, keepReserve: (row) => round.putDonationOutputs([row]), keepDonations: (rows) => round.putDonationOutputs(rows), fees: feesAtHeight(height),
           // kanban #4711: the fee sets in force a block above and up to six below this seat's tip (a seat either side of a fee change's activation)
@@ -15512,7 +15513,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const forced = inForceAt(height);
           // kanban #4600: the page split at its round's census height - the set in force THERE too, not only the tip's vesting steps
           const setAt = (h) => { const f = h === height ? forced : inForceAt(h); return f && f.ok ? f.recipients : null; };
-          return forced.ok ? { set: vestedShares(forced.recipients, height), near: networkSetsNear({ setAt, height, censusHeights: recentCensusHeights() }) } : { status: 503, why: `no network donation set in force here: ${forced.why}` };
+          // kanban #4659: a paid record handed again days later - one more vesting day below the tip per day of its atMs, bounded
+          return forced.ok ? { set: vestedShares(forced.recipients, height), near: networkSetsNear({ setAt, height, censusHeights: recentCensusHeights(), atMs: g.atMs, nowMs: Date.now() }) } : { status: 503, why: `no network donation set in force here: ${forced.why}` };
         };
         let networkSets = null;   // kanban #3293: the page split at its round's census height, a vesting step or two below the tip
         // A ZAP TO A PLAYER: its one output to the player's identity key, refundKeyOf - no set to hold
