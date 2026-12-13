@@ -284,8 +284,15 @@ export function createCustodyAgent({ state, release, chainKit = { coinsOf, broad
     // channel out (payouts) and one in (deposits), made by the federation's own nodes. The opener dials the next one's announced address;
     // a node nobody can dial (behind a tunnel) dials its previous neighbour instead, and that one opens over the connection it made.
     if (s.gateway && s.lightning && s.lightning.pubkey && c.pegIn) {
-      const members = ((await membersOf(s)) || []).filter((m) => /^0[23][0-9a-f]{64}$/.test(m.lightningPubkey || '')).sort((a, b) => (a.node < b.node ? -1 : 1));
-      const me = members.findIndex((m) => m.lightningPubkey === s.lightning.pubkey);
+      // kanban #4739: a gateway claim's lightningPubkey is self-stated - a seated guardian could name THIS node's Lightning key, and the
+      // ring then found "itself" at the claimer's place and opened its ring channel to its own key (LND refuses, the ring never opens).
+      // This node is found by its own node key; any other member naming this node's Lightning key is dropped; the ring never opens to itself.
+      const { schnorr } = await import('@noble/curves/secp256k1.js');
+      let myNode;
+      try { myNode = Buffer.from(schnorr.getPublicKey(nodeSecretOf())).toString('hex'); } catch { return { ok: true, idle: 'the channel ring waits for this node\'s key (node.db)' }; }
+      const members = ((await membersOf(s)) || []).filter((m) => /^0[23][0-9a-f]{64}$/.test(m.lightningPubkey || ''))
+        .filter((m) => (m.node === myNode) === (m.lightningPubkey === s.lightning.pubkey)).sort((a, b) => (a.node < b.node ? -1 : 1));
+      const me = members.findIndex((m) => m.node === myNode);
       if (me < 0 || members.length < 2) return { ok: true, idle: `the channel ring waits for the federation's other gateways (${members.length} known)` };
       const next = members[(me + 1) % members.length], prev = members[(me - 1 + members.length) % members.length];
       const ch = await channels(s.lightning);
