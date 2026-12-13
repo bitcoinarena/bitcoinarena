@@ -179,8 +179,12 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
       await followReorg();
       const top = store.scanTop();
       let height = top ? top.height + 1 : firstHeight;
+      let below = top ? top.hash : null;
       while (height <= tip && read < maxBlocksPerPass) {
         const hash = String(await blockHashAt(height));
+        // ONE CHAIN A PASS (kanban #4857): the block below must still be the one kept for it once this height's hash is read, or a reorg landed between two reads
+        // of this pass and this height is of another branch. The pass stops unwritten; the next one's followReorg sees the kept top moved and walks down from it
+        if (below !== null && String(await blockHashAt(height - 1)) !== below) { log(`[census-key] the chain moved under the pass at ${height}: stopped`); break; }
         const raw = await blockAt(hash);
         const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.length);
         const found = bytes.includes(MARK_K) || bytes.includes(MARK_R) ? censusKeyAnchorsInBlock(raw, height) : [];
@@ -197,7 +201,7 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
         if (refused > 8) log(`[census-key] ${refused - 8} more anchors refused at ${height}`);
         store.scanned(height, hash, out, keepHashes);
         if (out.some((a) => a.stands)) refresh();
-        read += 1; height += 1;
+        below = hash; read += 1; height += 1;
       }
       try { await readFailing(); } catch (e) { log(`[census-key] the failed epochs were not read: ${e.message}`); }
     } finally { running = false; }
