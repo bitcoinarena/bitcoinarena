@@ -23169,8 +23169,18 @@ function finalSigFault({ bytes, seenMs }, { roundId, entryId, runId, committee, 
   if (!good) return { x, why: 'the signature does not verify' };
   if (x.signedAtMs < BigInt(finalAfterMs))
     return { x, evidence: true, why: `signed at ${x.signedAtMs}, before the window's final_after ${finalAfterMs}: a seat signed FINAL early` };
-  if (seenMs === null || seenMs === undefined || !withinTolerance(x.signedAtMs, seenMs))
-    return { x, evidence: true, why: `signed at ${x.signedAtMs} and received at ${seenMs}: outside the 5 s tolerance of the receiving seat's clock` };
+  // A LATE DELIVERY IS NOT ITS SIGNER'S FAULT (kanban #4834, audit wf20 f0-outsider-settle-1): GET /final-sig signs FINAL fresh for any
+  // asker, and a stranger who posted that answer to another seat a minute later had it stored and served as evidence against the honest
+  // signer. Evidence is only what the signer alone could have caused: signed before final_after (above) or dated ahead of the receiving
+  // seat's clock by more than the tolerance. One too old - or with no arrival time - still does not count, but is refused without
+  // evidence, since anyone can replay a valid signature late.
+  if (seenMs === null || seenMs === undefined)
+    return { x, why: `signed at ${x.signedAtMs}, with no arrival time: outside the 5 s tolerance of the receiving seat's clock` };
+  if (!withinTolerance(x.signedAtMs, seenMs)) {
+    if (x.signedAtMs > BigInt(seenMs))
+      return { x, evidence: true, why: `signed at ${x.signedAtMs} and received at ${seenMs}: outside the 5 s tolerance of the receiving seat's clock` };
+    return { x, why: `signed at ${x.signedAtMs} and received at ${seenMs}: outside the 5 s tolerance of the receiving seat's clock (too old: no evidence, anyone can deliver a signature late)` };
+  }
   return null;
 }
 
