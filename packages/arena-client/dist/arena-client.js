@@ -6116,7 +6116,9 @@ const hostWord = (vals) => {
 // an opponent's move changed flipped the provisional verdict the page shows before any seat signs. Each seat now gives one
 // vote per entry; an entry's move is the one at least two seats (or every seat, on a one-seat list) name, and more seats than
 // name any other move. A tie, or a move only one seat of several names, leaves the entry undecided here.
-async function revealsOfRound({ roundIdHex, nodes, fetcher = fetch, timeoutMs = H2H_SEAT_MS }) {
+// `committee` (kanban #4842): the round's seats (hex keys, as the page keeps them in its hidden record); with it a move needs so many listed addresses
+// that two of the committee's seats are among them (addressesForShare, #3593). Without one: as before
+async function revealsOfRound({ roundIdHex, nodes, fetcher = fetch, timeoutMs = H2H_SEAT_MS, committee = null }) {
   const { listed, hostOf, hosts } = seatsByHost(nodes);   // kanban #2709: each address once, each host one vote
   const said = new Map();   // host -> Map(entry -> [move per address])
   await Promise.all(listed.map(async (node, ni) => {
@@ -6148,7 +6150,10 @@ async function revealsOfRound({ roundIdHex, nodes, fetcher = fetch, timeoutMs = 
   // TWO ADDRESSES, NOT ONE, ON A ONE-HOST LIST (kanban #3829, audit r40-h2h-1): the live seats sit on one tunnel host, so need was 1 and the host's
   // word was the plurality of the addresses that answered a move - in a protocol-28 round the honest seats serve none before the certified lock set,
   // so one seat of seven serving a made-up opponent move was the agreed move. A move now also needs two listed addresses naming it (one on a one-seat list)
-  const needAddresses = Math.min(2, listed.length);
+  // PATHS OF A BOX THAT IS NO SEAT ARE NOT SEATS (kanban #4842, audit wf20-f0-pat-h2h-1, the way around #4277): addresses are counted per path, so a link
+  // naming the five seats behind one host plus two boxes of three paths each won 2 hosts to 1 and 6 addresses to 5 with no seat at all. With the round's
+  // committee of n seats, at most n listed addresses are seats: a move needs the addresses beyond n plus two (addressesForShare, as #3593 counts them)
+  const needAddresses = Math.max(Math.min(2, listed.length), addressesForShare(listed.length, Array.isArray(committee) ? committee : null, Math.min(2, listed.length)));
   const out = {};
   for (const [entry, m] of votes) {
     const ranked = [...m].sort((a, b) => b[1] - a[1]);

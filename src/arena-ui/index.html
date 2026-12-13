@@ -9700,7 +9700,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           for (const x of said) for (const p of (x || [])) if (p.key !== proof.key) others.set(p.key, { key: p.key, name: String(p.key).toLowerCase() === 'a8863eb8ea789678fc2348f5e402eff0870864f8646a10dcc6160f5f7fb293db' ? 'Test bot' : p.name });
           return { others: [...others.values()] };
         },
-        reveals: async (id) => { const h = readHidden().find((x) => x.roundIdHex === id); if (!h) return {}; { const kept = revealsSeen.get(id); if (kept && Object.keys(kept).length >= 2) return kept; } const got = await ARENACLIENT.revealsOfRound({ roundIdHex: id, nodes: h.nodes }); revealsSeen.set(id, got); if (revealsSeen.size > 32) revealsSeen.delete(revealsSeen.keys().next().value); return got; },
+        reveals: async (id) => { const h = readHidden().find((x) => x.roundIdHex === id); if (!h) return {}; { const kept = revealsSeen.get(id); if (kept && Object.keys(kept).length >= 2) return kept; } const got = await ARENACLIENT.revealsOfRound({ roundIdHex: id, nodes: h.nodes, committee: Array.isArray(h.committee) ? h.committee : null }); /* kanban #4842: junk paths beyond the committee do not set a move */ revealsSeen.set(id, got); if (revealsSeen.size > 32) revealsSeen.delete(revealsSeen.keys().next().value); return got; },
         // THE ROUND AS ITS SEATS HOLD IT: its entries and each one's signed outcome, score and how many seats
         // signed it - the first seat that answers; null if none does. What a client shows as the result is this, not its own.
         result: async (id) => {

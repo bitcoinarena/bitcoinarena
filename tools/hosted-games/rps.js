@@ -151,7 +151,7 @@
         say('Revealed to ' + (rv.seats || []).filter(function (x) { return x.status === 200 || x.status === 201; }).length + ' nodes. Waiting for your opponent\'s move …');
         var t0 = Date.now();
         return (function poll() {
-          return C.revealsOfRound({ roundIdHex: h.round, nodes: A.seats }).then(function (rs) {
+          return C.revealsOfRound({ roundIdHex: h.round, nodes: A.seats, committee: committeeKeysOf(h) /* kanban #4842: paths beyond the committee are no seats */ }).then(function (rs) {
             var t = theirMove(rs, entryHex);
             if (t) return t;
             if (Date.now() - t0 > 120000) return null;
