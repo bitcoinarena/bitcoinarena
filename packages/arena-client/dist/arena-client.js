@@ -17550,6 +17550,7 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
     const forked = [];
     const splits = [];
     const lags = [];
+    const denied = [];   // kanban #4628: how many of the most-work chain's blocks each forking source still holds
     let firstFork = null;
     for (const a of good) {
       // ANSWERS ABOUT DIFFERENT PARTS OF THE CHAIN used to be told apart from a
@@ -17581,6 +17582,7 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
           + `${stray} is not in the one with the most work`;
         if (!firstFork) firstFork = why;
         forked.push({ at: a.at, why });
+        denied.push(shared === undefined ? 0 : shared + 1);
         continue;
       }
       splits.push(shared + 1);
@@ -17597,11 +17599,20 @@ async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask, ancho
     // it. Two sources split at the tip still stop at the last block both hold; one splitting source among three that agree on
     // the whole chain cuts nothing.
     // (a split source holds the most-work chain's first `s` blocks; at a length L it disagrees when s < L)
+    // A BLOCK AN ANSWERING SOURCE DOES NOT HOLD NEEDS A MAJORITY OF THE SOURCES ASKED (kanban #4628, audit #4535 wf20-d0-collusion-client-1):
+    // #4312's majority counted only the sources that answered, so with one honest seat of the four silent (a restart the attacker times, an
+    // update, load) two colluders were 2 of 3: they held every block, the one honest answer counted as lag, and their free-mined headers were
+    // the agreed tip again. A block every answering source holds still needs only `need` (two must agree, two may be slow); a block some
+    // answering source stops below, splits off or forks from now needs more than half of all sources asked - silence is never a vote for it.
+    const needAsked = Math.max(need, Math.floor(providers.length / 2) + 1);
     const held = [...splits, ...lags];
-    for (const at of [best.hashes.length, ...held.sort((x, y) => y - x)]) {
+    const short = [...held, ...denied];
+    for (const at of [best.hashes.length, ...[...held, ...denied].sort((x, y) => y - x)]) {
       cut = at;
-      if (agree - held.filter((s) => s < at).length >= need) break;
+      const holders = good.length - short.filter((s) => s < at).length;
+      if (agree - held.filter((s) => s < at).length >= need && (holders === good.length || holders >= needAsked)) break;
     }
+    if (cut === 0) return { ok: false, why: firstFork || 'no block of the chain with the most work is held by enough of the sources asked' };
     // ONE BLOCK OF LAG STILL PASSES (kanban #1908): a source one block behind is every day, and with two sources the chain would
     // otherwise always stop a block short. Only past blocks no agreeing source contradicts (no tip split at or below the cut), at
     // most TIP_LAG_BLOCKS, and each no easier to mine than the easiest block the sources agree on - free headers do not pass.
