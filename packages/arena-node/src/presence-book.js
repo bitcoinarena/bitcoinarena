@@ -126,6 +126,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
 
   // EACH STORED ROUND'S SEATING CLOSE, read once: null for a round that seats nothing of its own (a table's later rounds)
   const closes = new Map();
+  let pinned = new Set();   // kanban #4890: the hex ids the last roundsIn walked - kept when the remembered answers are trimmed
   const roots = new Map();
   const contracts = new Map();
   const closeOf = (rid) => {
@@ -133,7 +134,9 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     if (closes.has(h)) return closes.get(h);
     // BOUNDED (kanban #4686): takeProof now asks this before any signature check, so a stranger's invented round ids reach it; the
     // remembered answers are dropped and read again rather than grow without end
-    if (closes.size >= CLOSES_KEPT) { closes.clear(); roots.clear(); }
+    // kanban #4890: the rounds of the last window walk stay (the return tick walks ~18,000 of them every 30 s; dropping them all at
+    // 16,384 read and decoded every one again on each walk) - only the answers of other lookups are dropped, theirs with them
+    if (closes.size >= CLOSES_KEPT + pinned.size) for (const k of closes.keys()) if (!pinned.has(k)) { closes.delete(k); roots.delete(k); contracts.delete(k); }
     if (closeOfRound) { const c = closeOfRound(rid); closes.set(h, c); roots.set(h, rootOfRound ? rootOfRound(rid) : null); return c; }
     let got = null, root = null;
     const row = round.get(rid);
@@ -157,8 +160,11 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return c ? slotsForRole(c, role) : null;
   };
   // a round whose seating closes in the window - or up to 10 min after it, for its heartbeat slots that close inside
-  const roundsIn = (w) => db.prepare('SELECT round_id FROM rounds WHERE opened_ms > ?').all(Number(w.fromMs) - STORED_LEAD_MS)
-    .map((r) => new Uint8Array(r.round_id)).filter((rid) => { const c = closeOf(rid); return c !== null && c > w.fromMs && c <= w.toMs + SLOTS_LEAD_MS; });
+  const roundsIn = (w) => {
+    const rids = db.prepare('SELECT round_id FROM rounds WHERE opened_ms > ?').all(Number(w.fromMs) - STORED_LEAD_MS).map((r) => new Uint8Array(r.round_id));
+    pinned = new Set(rids.map((rid) => toHex(rid)));
+    return rids.filter((rid) => { const c = closeOf(rid); return c !== null && c > w.fromMs && c <= w.toMs + SLOTS_LEAD_MS; });
+  };
 
   /**
    * THIS SEAT'S OWN DRAW OF A SEATING, with its seats and its close - or null (no such round here, or no draw yet). Drawn on the
@@ -191,6 +197,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     let c = null;
     const row = round.get(rid);
     if (row) { try { c = decodeRoundContract(new Uint8Array(row.contract)); } catch { c = null; } }
+    if (contracts.size >= CLOSES_KEPT + pinned.size) for (const k of contracts.keys()) if (!pinned.has(k)) contracts.delete(k);   // kanban #4890: bounded too
     contracts.set(h, c);
     return c;
   };
