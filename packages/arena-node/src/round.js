@@ -4670,6 +4670,14 @@ export class Round {
       + 'VALUES (?, ?, ?, ?, ?, ?, ?)').run(roundId, entryId, state, attempts, sinceMs, lastWhy, signedMs);
   }
 
+  /**
+   * FORGET CLOSE STATES THAT ENDED LONG AGO (kanban #4804): a run that was SIGNED, or decided VOID/FORFEIT, before `beforeMs`
+   * (its signedMs, else its sinceMs) is deleted - a HOLDING run is never. Answers how many rows went.
+   */
+  pruneCloseHolds(beforeMs) {
+    return this.db.prepare("DELETE FROM close_holds WHERE state != 'HOLDING' AND COALESCE(signed_ms, since_ms) < ?").run(Number(beforeMs)).changes;
+  }
+
   /** Every kept close state. */
   closeHolds() {
     return this.db.prepare('SELECT * FROM close_holds').all().map((r) => ({ roundId: new Uint8Array(r.round_id),

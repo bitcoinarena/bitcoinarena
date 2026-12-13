@@ -6102,6 +6102,17 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // page can show it - nobody outside the committee works it out again.
   // AND EACH SIGNER NODE'S ROW OF THAT TABLE (M3.2 6e): computePayoutTable's own rows,
   // by player key, so a winner's page can show what the round owes it.
+  // AN ENDED HOLD IS NOT KEPT FOR EVER (kanban #4804, audit 20 c2-longrun-play-1: 40,000 holds ended ~120 days ago were read back at
+  // every start and one stranger GET /closing serialised all of them - 17.7 MB, ~100 ms on this thread): a run SIGNED or decided more
+  // than CLOSE_HOLD_KEEP_MS ago is deleted from the store and the map, at start and hourly. A HOLDING run is always kept.
+  const CLOSE_HOLD_KEEP_MS = 30 * 86400000;
+  const pruneClosing = () => {
+    const before = Date.now() - CLOSE_HOLD_KEEP_MS;
+    try { round.pruneCloseHolds(before); } catch { /* next time */ }
+    for (const [k, s] of closing) if (s.state !== 'HOLDING' && Number(s.signedMs || s.sinceMs) < before) closing.delete(k);
+  };
+  pruneClosing();
+  { const t = setInterval(pruneClosing, 3600000); if (t.unref) t.unref(); }
   for (const h of round.closeHolds())
     closing.set(`${toHex(h.roundId)}:${toHex(h.entryId)}`, { round: toHex(h.roundId), entry: toHex(h.entryId),
       // a run this signer node has signed is SIGNED, whatever an older build kept
@@ -16507,10 +16518,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // WHERE THIS SIGNER NODE'S CLOSE OF EACH RUN STANDS (M3.3-34): only runs it could
       // not sign at its close - HOLDING while a peer is down or unreachable and
       // the close is tried again, SIGNED once it is. Never a refund or a VOID.
+      // BOUNDED (kanban #4804): with no round named, at most CLOSING_SERVED_MAX states - every HOLDING one first, then the latest.
       if (req.method === 'GET' && url.pathname === '/closing') {
         const rid = (url.searchParams.get('round') || '').toLowerCase();
+        const CLOSING_SERVED_MAX = 1000;
+        let list = [];
+        for (const s of closing.values()) if (!rid || s.round === rid) list.push(s);
+        if (list.length > CLOSING_SERVED_MAX) {
+          const when = (s) => Number(s.signedMs || s.sinceMs) || 0;
+          list = list.sort((a, b) => ((b.state === 'HOLDING') - (a.state === 'HOLDING')) || (when(b) - when(a))).slice(0, CLOSING_SERVED_MAX);
+        }
         res.writeHead(200, { 'content-type': 'application/json', ...CORS });
-        return res.end(JSON.stringify([...closing.values()].filter((s) => !rid || s.round === rid)));
+        return res.end(JSON.stringify(list));
       }
 
       if (req.method === 'GET' && url.pathname === '/results') {
