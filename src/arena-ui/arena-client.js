@@ -22225,6 +22225,20 @@ const BIP39_ENGLISH = Object.freeze([
 
 
 const PHRASE_WORDS = 24;          // 256 bits of entropy + 8 of checksum, 11 bits a word
+// TWELVE WORDS FOR A NEW WALLET (kanban #4889, the owner 2026-12-13): 128 bits of entropy + 4 of checksum; the wallet's 32-byte seed is
+// taggedHash(SHORT_SEED_TAG, those 16 bytes), so the 12 words always open the same wallet. A wallet made before keeps its 24 words.
+const SHORT_PHRASE_WORDS = 12;
+const SHORT_SEED_TAG = 'arena/wallet-seed/12-words/v1';
+const SHORT_ENTROPY_BYTES = 16;
+const seedOfShort = (entropy) => taggedHash(SHORT_SEED_TAG, entropy);
+const wordsOfEntropy = (bytes) => { const bits = bitsOf(bytes) + checksumBits(bytes); const words = []; for (let at = 0; at < bits.length; at += 11) words.push(BIP39_ENGLISH[parseInt(bits.slice(at, at + 11), 2)]); return words; };
+/** A NEW WALLET (kanban #4889): 16 random bytes as 12 words, and the seed they open. `random(n)` -> n bytes. */
+function newShortWallet(random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n))) {
+  const entropy = random(SHORT_ENTROPY_BYTES);
+  if (!(entropy instanceof Uint8Array) || entropy.length !== SHORT_ENTROPY_BYTES) throw new Error('a 12-word wallet starts from 16 random bytes');
+  const words = wordsOfEntropy(entropy);
+  return { entropy, words, phrase: words.join(' '), seed: seedOfShort(entropy) };
+}
 const ENTROPY_BYTES = 32;
 const INDEX_OF = new Map(BIP39_ENGLISH.map((w, i) => [w, i]));
 
@@ -22258,19 +22272,21 @@ function phraseFromSeed(seed) {
 function seedFromPhrase(phrase) {
   const words = (Array.isArray(phrase) ? phrase : String(phrase || '').trim().toLowerCase().split(/\s+/))
     .map((w) => String(w).trim().toLowerCase()).filter(Boolean);
-  if (words.length !== PHRASE_WORDS)
-    return { ok: false, why: `a phrase is ${PHRASE_WORDS} words and that is ${words.length}` };
+  if (words.length !== PHRASE_WORDS && words.length !== SHORT_PHRASE_WORDS)
+    return { ok: false, why: `a phrase is 12 or 24 words and that is ${words.length}` };
+  const size = words.length === SHORT_PHRASE_WORDS ? SHORT_ENTROPY_BYTES : ENTROPY_BYTES;
   let bits = '';
   for (const [i, w] of words.entries()) {
     const at = INDEX_OF.get(w);
     if (at === undefined) return { ok: false, why: `word ${i + 1}, "${w}", is not in the wordlist`, wrongAt: i };
     bits += at.toString(2).padStart(11, '0');
   }
-  const seed = new Uint8Array(ENTROPY_BYTES);
-  for (let i = 0; i < ENTROPY_BYTES; i++) seed[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
-  if (bits.slice(ENTROPY_BYTES * 8) !== checksumBits(seed))
+  const entropy = new Uint8Array(size);
+  for (let i = 0; i < size; i++) entropy[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
+  if (bits.slice(size * 8) !== checksumBits(entropy))
     return { ok: false, why: 'that phrase does not check out - one of the words is wrong' };
-  return { ok: true, seed };
+  // kanban #4889: 12 words are the wallet's 16 bytes, its seed their tagged hash; 24 words are the seed itself
+  return { ok: true, seed: size === SHORT_ENTROPY_BYTES ? seedOfShort(entropy) : entropy, words: words.length };
 }
 
 /**
@@ -22284,12 +22300,12 @@ function seedHexFromInput(text) {
   if (/^[0-9a-fA-F]{64}$/.test(t)) return { ok: true, hex: t.toLowerCase(), from: 'hex' };
   // A PLAIN SENTENCE FOR WHAT WAS TYPED (kanban #2884, feedback #106): "hello world" read "a phrase is 24 words and that is 2 (24 words, or the
   // 64 hex digits)" - the bracket repeated the message - and 64 characters that are not hex were counted as "1 word"
-  if (!t) return { ok: false, why: 'Enter your 24 words, or your 64-digit hex seed' };
+  if (!t) return { ok: false, why: 'Enter your 12 or 24 words, or your 64-digit hex seed' };
   if (!/\s/.test(t) && t.length >= 32) return { ok: false, why: `A hex seed is 64 digits 0-9 and a-f${/^[0-9a-fA-F]+$/.test(t) ? ` (you entered ${t.length})` : ' only'}` };
   const got = seedFromPhrase(t);
   if (!got.ok) {
     const n = t.split(/\s+/).filter(Boolean).length;
-    return { ok: false, why: n !== PHRASE_WORDS ? `Enter your 24 words (you entered ${n})` : got.why.replace(/^./, (c) => c.toUpperCase()) };
+    return { ok: false, why: n !== PHRASE_WORDS && n !== SHORT_PHRASE_WORDS ? `Enter your 12 or 24 words (you entered ${n})` : got.why.replace(/^./, (c) => c.toUpperCase()) };
   }
   let hex = '';
   for (const b of got.seed) hex += b.toString(16).padStart(2, '0');
