@@ -184,6 +184,16 @@ const CONTRACT_RETRY_MS = Number(arg('contract-retry-ms', '30000'));
 const closes = new Map();              // round hex -> { closeMs } believed from its contract (never changes: the bytes are the round)
 const closeTried = new Map();          // round hex -> ms its contract was last asked for, while none verified
 const noClose = new Set();             // round hex: logged once as having no close to sign
+// ONE LINE PER SEAT'S UNBELIEVED CONTRACT OF A ROUND (kanban #4696, audit a20 c1-longrun-attest-1): a seat listing 64 rounds of the
+// market and answering GET /round with junk put a 'contract not believed' line in --log every CONTRACT_RETRY_MS for each of them (~50 MB
+// a day from one seat). As refusedSaid (#4154): logged again only when that seat's answer about the round changes. The contract is still
+// asked for (an honest seat may serve it later). round hex -> Map seat -> the answer last logged
+const contractSaid = new Map();
+const sayContract = (round, seat, answer, line) => {
+  const said = contractSaid.get(round) || new Map();
+  if (said.get(seat) === answer) return;
+  said.set(seat, answer); contractSaid.set(round, said); log(line);
+};
 const getJson = async (u, cap = ROUNDS_ANSWER_BYTES) => { const r = await fetch(u, { signal: AbortSignal.timeout(8000) }); if (!r.ok) return null; return cappedJson(r, cap); };   // kanban #2457: every answer read up to a cap
 const roundsOfGame = async () => {
   await readMarkets();
@@ -250,9 +260,9 @@ const contractFrom = async (seat, r) => {
     });
     if (t) got = t;
   }
-  if (!got.ok) { log({ step: 'contract not believed', round: r.id, seat, why: got.why }); return null; }
+  if (!got.ok) { sayContract(r.id, seat, `not believed ${String(got.why).slice(0, 200)}`, { step: 'contract not believed', round: r.id, seat, why: got.why }); return null; }   // kanban #4696
   const p = periods.get(got.gameId) || 0n;
-  if (p > 0n && got.closeMs % p !== 0n) { log({ step: 'contract off the grid', round: r.id, seat, closeMs: got.closeMs, periodMs: p }); return null; }
+  if (p > 0n && got.closeMs % p !== 0n) { sayContract(r.id, seat, `off the grid ${got.closeMs}/${p}`, { step: 'contract off the grid', round: r.id, seat, closeMs: got.closeMs, periodMs: p }); return null; }
   return { ...got, bytes };
 };
 // the round's close: its contract's, else the one close every seat listing it agrees on, else none (signs nothing yet)
@@ -330,7 +340,7 @@ const KEEP_ROUND_MS = 2n * HOUR;
 const prune = (now) => {
   for (const [id, m] of roundMeta) {
     if (now < m.closeMs + KEEP_ROUND_MS) continue;
-    roundMeta.delete(id); words.delete(id); posted.delete(id); noRound.delete(id); closes.delete(id); closeTried.delete(id); refusedSaid.delete(id);
+    roundMeta.delete(id); words.delete(id); posted.delete(id); noRound.delete(id); closes.delete(id); closeTried.delete(id); refusedSaid.delete(id); contractSaid.delete(id);
   }
 };
 const busy = new Set();                // round hex: being handled (one handleRound per round at a time)
@@ -348,6 +358,7 @@ const tick = async () => {
   }
   if (closes.size > 5000) closes.clear();
   if (closeTried.size > 5000) closeTried.clear();
+  if (contractSaid.size > 5000) contractSaid.clear();   // kanban #4696: bounded like closeTried (rounds never verified have no roundMeta)
   if (noClose.size > 5000) noClose.clear();
 };
 const handleRound = async (r) => {
