@@ -429,19 +429,23 @@ export async function signInPortableWallet({ name, pin, servers, fetcher = fetch
   // kanban #4588: no server refuses a wrong PIN any more (it cannot tell) - the page stops after threshold + 1 evaluations that opened nothing
   const most = Math.min(S.SYNC_MAX_COUNT, Math.max(2, ...holders.map((p) => (Number.isInteger(p.threshold) ? p.threshold : 2)))) + 1;
   const evaluated = new Map();   // node -> { id, out, rev }: every proven evaluation of this sign-in
-  let joinFailed = false, oldFormat = 0;
+  // kanban #4768: only evaluations that answered a valid record of the rev asked (proven holders) count toward the wrong-PIN stop - two
+  // seats outside the set that claim a newer rev and answer no record could otherwise spend the budget before an honest holder is asked
+  // and tell the player "wrong PIN"; each server is still asked at most once, so the evaluations stay bounded by the servers
+  let joinFailed = false, oldFormat = 0, proven = 0;
   const waits = [];
   for (const rev of revs) {
     const group = holders.filter((p) => p.rev === rev && !p.locked);
     const shares = new Map();   // threshold/count key -> [{ x, y, rec, h, nonce }]
     for (const h of group) {
-      if (evaluated.size >= most) break;
+      if (proven >= most) break;
       onStep(`opening the share at ${h.server.host}`);
       const e = await evaluateAt(fetcher, h.server, h.id, pin);
       if (!e.out) { if (e.status === 429) waits.push(e.retryAfter); continue; }
       evaluated.set(h.server.node, { id: h.id, out: e.out, rev });
       const got = evalRecordOf(e, h.id, rev);
       if (!got) { try { if (e.record && S.decodeSyncRecord(e.record).version === 1) oldFormat++; } catch { /* not a record */ } continue; }
+      proven++;
       const k = `${got.rec.threshold}/${got.rec.count}`;
       const list = shares.get(k) || []; list.push({ ...got, h, nonce: e.nonce }); shares.set(k, list);
       if (new Set(list.map((s) => s.x)).size < got.rec.threshold) continue;
@@ -463,7 +467,7 @@ export async function signInPortableWallet({ name, pin, servers, fetcher = fetch
     }
   }
   if (oldFormat && !joinFailed) throw new Error('this wallet was saved by an older page whose format is no longer opened with a PIN (kanban #4588) - sign in with the 24 words');
-  if (joinFailed || evaluated.size >= most) throw new Error('wrong sign-in name or PIN');
+  if (joinFailed || proven >= most) throw new Error('wrong sign-in name or PIN');
   if (waits.length) throw new Error(`the sync servers ask to wait before the next try (${Math.min(...waits.filter(Number.isFinite))} s)`);
   if (locked.length) throw new Error('the record is locked after too many wrong tries: the 24 words (or a signed-in device) unlock it');
   throw new Error('fewer sync servers than the threshold opened a share - try again later, or sign in with the 24 words');
