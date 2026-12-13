@@ -132,7 +132,19 @@ fn need<'a>(a: &'a Args, k: &str) -> anyhow::Result<&'a str> {
 
 fn hex_bytes(s: &str) -> anyhow::Result<Vec<u8>> {
     if s.len() % 2 != 0 { bail!("odd-length hex") }
+    // prepub K-26 (kanban #4877): a non-ASCII character made &s[i..i + 2] cut inside it - a panic on a caller's input
+    if !s.is_ascii() { bail!("not hex") }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(Into::into)).collect()
+}
+
+/// prepub K-26 (kanban #4877): msat sums and differences that refuse instead of wrapping - in a release build u64 overflow wraps
+/// silently, so a payout list summing past 2^64 passed the "more than the locks pay for" check, and fees above an input made its
+/// spendable amount enormous.
+pub(crate) fn msat_add(a: u64, b: u64) -> anyhow::Result<u64> {
+    a.checked_add(b).ok_or_else(|| anyhow!("the amounts overflow 64 bits ({a} + {b} msat)"))
+}
+pub(crate) fn msat_sub(a: u64, b: u64, what: &str) -> anyhow::Result<u64> {
+    a.checked_sub(b).ok_or_else(|| anyhow!("{what}: {b} msat is more than {a} msat"))
 }
 
 fn hex(b: &[u8]) -> String {
@@ -909,8 +921,8 @@ async fn settle(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId, api: &D
         let op = OutPoint { txid: TransactionId::from_str(txid)?, out_idx: idx.parse()? };
         let preimage: [u8; 32] = hex_bytes(preimage)?.try_into().map_err(|_| anyhow!("a preimage is 32 bytes"))?;
         let amount = Amount::from_msats(msat.parse()?);
-        input_msats += amount.msats;
-        input_fee_msats += fee.fee(amount).msats;
+        input_msats = msat_add(input_msats, amount.msats)?;
+        input_fee_msats = msat_add(input_fee_msats, fee.fee(amount).msats)?;
         inputs.push(LightningInput::V0(LightningInputV0::Outgoing(op, OutgoingWitness::Claim(preimage))).into_dyn(lnv2));
         locks.push(op);
     }
@@ -923,8 +935,8 @@ async fn settle(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId, api: &D
         let [txid, idx, msat] = parts[..] else { bail!("a refund is TXID:IDX:MSAT") };
         let op = OutPoint { txid: TransactionId::from_str(txid)?, out_idx: idx.parse()? };
         let amount = Amount::from_msats(msat.parse()?);
-        input_msats += amount.msats;
-        input_fee_msats += fee.fee(amount).msats;
+        input_msats = msat_add(input_msats, amount.msats)?;
+        input_fee_msats = msat_add(input_fee_msats, fee.fee(amount).msats)?;
         inputs.push(LightningInput::V0(LightningInputV0::Outgoing(op, OutgoingWitness::Refund)).into_dyn(lnv2));
         locks.push(op);
     }
@@ -938,7 +950,7 @@ async fn settle(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId, api: &D
     // for. Without it, the rehearsal's shape: ONE payout to --qualifier-pk, the
     // largest the inputs pay for (out + fee(out) <= inputs - their fees),
     // stepped down from the top so the figure is the rule's.
-    let spendable = input_msats - input_fee_msats;
+    let spendable = msat_sub(input_msats, input_fee_msats, "the inputs' fees are more than the inputs")?;
     // A PAYOUT IS ONE OF TWO SHAPES. `PK:MSAT` is the pre-expired contract only PK can move (the Collect shape).
     // `invoice:HASH:GATEWAY_PK:REFUND_PK:EXPIRATION:MSAT` is WINNINGS ALWAYS SENT (2026-09-21, ruled for
     // FEDERATION 2026-09-23): an outgoing contract the named gateway may claim only with the preimage of HASH -
@@ -982,7 +994,7 @@ async fn settle(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId, api: &D
     } else {
         let qualifier = PublicKey::from_str(need(a, "qualifier-pk")?)?;
         let mut out = spendable;
-        while out > 0 && out + fee.fee(Amount::from_msats(out)).msats > spendable {
+        while out > 0 && out.saturating_add(fee.fee(Amount::from_msats(out)).msats) > spendable {
             out -= 1;
         }
         payouts.push((qualifier, out));
@@ -1000,12 +1012,12 @@ async fn settle(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId, api: &D
     let mut out = 0u64;
     let mut output_fee_msats = 0u64;
     for c in &ordered {
-        out += c.amount.msats;
-        output_fee_msats += fee.fee(c.amount).msats;
+        out = msat_add(out, c.amount.msats)?;
+        output_fee_msats = msat_add(output_fee_msats, fee.fee(c.amount).msats)?;
         outputs.push(LightningOutput::V0(LightningOutputV0::Outgoing(c.clone())).into_dyn(lnv2));
         contracts.push(c.clone());
     }
-    if out + output_fee_msats > spendable {
+    if msat_add(out, output_fee_msats)? > spendable {
         bail!("the payouts ({out} msat, {output_fee_msats} msat in fees) are more than the locks pay for ({spendable} msat after their own fees)");
     }
     let payout = contracts.first().cloned().context("a settlement pays at least one payout")?;
@@ -1024,7 +1036,7 @@ async fn settle(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId, api: &D
         "input_fees_msat": input_fee_msats,
         "payout_msat": out,
         "output_fee_msat": output_fee_msats,
-        "unspent_msat": input_msats - input_fee_msats - out - output_fee_msats,
+        "unspent_msat": spendable - (out + output_fee_msats),
         "payout_contract_id": payout.contract_id().0.to_string(),
         "qualifier_pk": qualifier.to_string(),
         "payouts": contracts.iter().enumerate().map(|(i, c)| serde_json::json!({
@@ -1352,7 +1364,7 @@ async fn receive_to_key(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId)
     println!("{}", serde_json::json!({
         "mode": "receive-to-key", "federation_id": client.federation_id().to_string(), "gateway": gateway.to_string(),
         "invoice": invoice.to_string(), "payment_hash": payment_hash.to_string(), "amount_msat": amount.msats,
-        "contract_amount_msat": contract_amount.msats, "receive_fee_msat": amount.msats - contract_amount.msats,
+        "contract_amount_msat": contract_amount.msats, "receive_fee_msat": amount.msats.saturating_sub(contract_amount.msats),
         "expiration": expiration, "claim_pk": claim_pk.to_string(), "contract_id": contract.contract_id().0.to_string(),
         "contract_hex": hex(&contract.consensus_encode_to_vec()),
     }));
@@ -1395,9 +1407,9 @@ async fn claim_incoming(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId,
         Ok(got) => got?.context("the contract expired unfunded")?,
     };
     let amount = contract.commitment.amount;
-    let spendable = amount.msats - fee.fee(amount).msats;
+    let spendable = msat_sub(amount.msats, fee.fee(amount).msats, "the guardians' fee is more than the contract")?;
     let mut out = spendable;
-    while out > 0 && out + fee.fee(Amount::from_msats(out)).msats > spendable { out -= 1; }
+    while out > 0 && out.saturating_add(fee.fee(Amount::from_msats(out)).msats) > spendable { out -= 1; }
     if out == 0 { bail!("the contract pays for no output after the guardians' fees"); }
     let payout = OutgoingContract {
         payment_image: PaymentImage::Hash(sha256::Hash::from_byte_array([0u8; 32])),
@@ -1455,4 +1467,21 @@ async fn pegout(a: &Args, client: &ClientHandle) -> anyhow::Result<()> {
         }
     }
     bail!("the peg-out's updates ended without an outcome")
+}
+
+#[cfg(test)]
+mod tests_4877 {
+    // prepub K-26 (kanban #4877): no panic and no wrap on a caller's numbers or hex
+    #[test]
+    fn hex_with_a_non_ascii_character_is_refused_not_a_panic() {
+        assert!(super::hex_bytes("a\u{e9}1").is_err());
+        assert_eq!(super::hex_bytes("00ff").unwrap(), vec![0u8, 255]);
+    }
+    #[test]
+    fn msat_sums_and_differences_refuse_instead_of_wrapping() {
+        assert!(super::msat_add(u64::MAX, 1).is_err());
+        assert_eq!(super::msat_add(2, 3).unwrap(), 5);
+        assert!(super::msat_sub(1, 2, "fees").is_err());
+        assert_eq!(super::msat_sub(5, 2, "fees").unwrap(), 3);
+    }
 }

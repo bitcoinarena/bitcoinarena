@@ -126,7 +126,7 @@ impl State {
                             else if let Some(fedimint_mint_client::MintInput::V0(v)) = any.downcast_ref::<fedimint_mint_client::MintInput>() { Some(v.amount.msats) }
                             else { None };
                         if let Some(m) = note {
-                            self.redeemed_msat += m;
+                            self.redeemed_msat = self.redeemed_msat.saturating_add(m);
                             *self.denominations.entry(m.trailing_zeros() as u8).or_default() -= 1;
                             continue;
                         }
@@ -138,7 +138,7 @@ impl State {
                             };
                             if let Some((op, out, block)) = got {
                                 self.peg_ins += 1;
-                                self.peg_ins_sats += out.value.to_sat();
+                                self.peg_ins_sats = self.peg_ins_sats.saturating_add(out.value.to_sat());
                                 self.reserves.insert(op.to_string(), Reserve { sats: out.value.to_sat(), session: idx, block,
                                     script: hex(out.script_pubkey.as_bytes()), state: "unspent".into(), creating_tx: None });
                             }
@@ -153,21 +153,21 @@ impl State {
                             else if let Some(fedimint_mint_client::MintOutput::V0(v)) = any.downcast_ref::<fedimint_mint_client::MintOutput>() { Some(v.amount.msats) }
                             else { None };
                         if let Some(m) = note {
-                            self.issued_msat += m;
+                            self.issued_msat = self.issued_msat.saturating_add(m);
                             *self.denominations.entry(m.trailing_zeros() as u8).or_default() += 1;
                         } else if let Some(fedimint_wallet_client::WalletOutput::V0(w)) = any.downcast_ref::<fedimint_wallet_client::WalletOutput>() {
                             match w {
                                 fedimint_wallet_client::WalletOutputV0::PegOut(p) => {
                                     let (sats, fee) = (p.amount.to_sat(), p.fees.amount().to_sat());
-                                    self.peg_outs_sats += sats;
-                                    self.peg_out_fees_sats += fee;
+                                    self.peg_outs_sats = self.peg_outs_sats.saturating_add(sats);
+                                    self.peg_out_fees_sats = self.peg_out_fees_sats.saturating_add(fee);
                                     self.peg_outs.push((idx, txid.clone(), hex(p.recipient.assume_checked_ref().script_pubkey().as_bytes()), sats));
                                 }
                                 fedimint_wallet_client::WalletOutputV0::Rbf(r) => self.peg_out_fees_sats += r.fees.amount().to_sat(),
                             }
                         } else if let Some(fedimint_walletv2_client::common::WalletOutput::V0(v)) = any.downcast_ref::<fedimint_walletv2_client::common::WalletOutput>() {
-                            self.peg_outs_sats += v.value.to_sat();
-                            self.peg_out_fees_sats += v.fee.to_sat();
+                            self.peg_outs_sats = self.peg_outs_sats.saturating_add(v.value.to_sat());
+                            self.peg_out_fees_sats = self.peg_out_fees_sats.saturating_add(v.fee.to_sat());
                             // the recipient as its script (hex), as a stock peg-out's: chain_check tells change from payment by it
                             let script = v.destination.script_pubkey().map_or_else(|| format!("{:?}", v.destination), |s| hex(s.as_bytes()));
                             self.peg_outs.push((idx, txid.clone(), script, v.value.to_sat()));

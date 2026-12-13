@@ -46,7 +46,7 @@ use fedimint_lnv2_common::contracts::{OutgoingContract, PaymentImage};
 use fedimint_lnv2_common::endpoint_constants::{ARENA_LOCK_CONTRACT_ENDPOINT, MODULE_CONSENSUS_VERSION_ENDPOINT};
 use fedimint_lnv2_common::{ARENA_LOCK_CONSENSUS_VERSION, LightningInput, LightningOutput, LightningOutputV0};
 
-use crate::{Args, block_count, hex, hex_bytes, need, outpoint};
+use crate::{Args, block_count, hex, hex_bytes, msat_add, msat_sub, need, outpoint};
 
 fn bytes32(s: &str, what: &str) -> anyhow::Result<[u8; 32]> {
     hex_bytes(s)?.try_into().map_err(|_| anyhow!("{what} is 32 bytes"))
@@ -466,18 +466,19 @@ pub fn settlement_body_as(given: Vec<(OutPoint, [u8; 32], ArenaLockContract)>, p
         if let Some((_, first)) = locks.first() {
             if first.claim_keys != c.claim_keys || first.threshold != c.threshold { bail!("the locks name different claim keys or thresholds: one transaction is one signer set") }
         }
-        input_msats += c.amount.msats;
-        input_fee_msats += fee.fee(c.amount).msats;
+        input_msats = msat_add(input_msats, c.amount.msats)?;
+        input_fee_msats = msat_add(input_fee_msats, fee.fee(c.amount).msats)?;
         claims.push((op, preimage));
         locks.push((op, c));
     }
     if locks.is_empty() { bail!("a settlement claims at least one lock") }
     let z = z_key();
     let contracts = payouts(&payout_list.replace(":Z:", &format!(":{z}:")).split(',').map(|p| if p.starts_with("Z:") { p.replacen('Z', &z.to_string(), 1) } else { p.to_owned() }).collect::<Vec<_>>().join(","))?;
-    let spendable = input_msats - input_fee_msats;
-    let out: u64 = contracts.iter().map(|c| c.amount.msats).sum();
-    let out_fee: u64 = contracts.iter().map(|c| fee.fee(c.amount).msats).sum();
-    if out + out_fee > spendable {
+    // prepub K-26 (kanban #4877): checked, never wrapping
+    let spendable = msat_sub(input_msats, input_fee_msats, "the locks' fees are more than the locks")?;
+    let out = contracts.iter().try_fold(0u64, |s, c| msat_add(s, c.amount.msats))?;
+    let out_fee = contracts.iter().try_fold(0u64, |s, c| msat_add(s, fee.fee(c.amount).msats))?;
+    if msat_add(out, out_fee)? > spendable {
         bail!("the payouts ({out} msat, {out_fee} msat in fees) are more than the locks pay for ({spendable} msat after their own fees)");
     }
     let fallback = matches!(path, Path::Fallback { .. });
@@ -578,7 +579,7 @@ pub async fn send_refund(a: &Args, client: &ClientHandle, lnv2: ModuleInstanceId
     let fee = fee_rule(&client.config().await, lnv2)?;
     let spendable = amount.msats.saturating_sub(fee.fee(amount).msats);
     let mut out = spendable;
-    while out > 0 && out + fee.fee(Amount::from_msats(out)).msats > spendable { out -= 1; }
+    while out > 0 && out.saturating_add(fee.fee(Amount::from_msats(out)).msats) > spendable { out -= 1; }
     let payout = OutgoingContract { payment_image: PaymentImage::Hash(sha256::Hash::from_byte_array([0u8; 32])), amount: Amount::from_msats(out),
         expiration: 0, claim_pk: qualifier, refund_pk: qualifier, ephemeral_pk: qualifier };
     let nonce = send_refund_nonce(&op.txid, op.out_idx)?;
