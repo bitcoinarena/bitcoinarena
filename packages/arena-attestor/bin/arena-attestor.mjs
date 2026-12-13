@@ -19,7 +19,7 @@
 import http from 'node:http';
 import { readFileSync, appendFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { readSources } from '../src/sources.js';
-import { seatDiscovery, pageCommitteeOf } from '../src/seat-discovery.js';
+import { seatDiscovery, pageCommitteeOf, statusNodes } from '../src/seat-discovery.js';
 import { attestorKey, attestWindow, attestValue, combine, wordToJson, wordFromJson, marketsToAttest, marketVersions, roundCloseOf } from '../src/attestor.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { decodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
@@ -469,7 +469,8 @@ http.createServer((req, res) => {
     const last = samples[samples.length - 1];
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ attestor: NAME, key: toHex(attestor.pubkey), sources: SOURCES, samples: samples.length, last: last ? { at: new Date(Number(last.atMs)).toISOString(), cents: String(last.price) } : null, words: words.size,
-      start: START, nodes: nodesNow(), censusSeats: CENSUS_SEATS,
+      // prepub K-27 (kanban #4877): a stranger sees the public nodes and a count of the rest, never the operator's internal addresses
+      start: statusNodes(START, req.socket.remoteAddress).nodes, ...statusNodes(nodesNow(), req.socket.remoteAddress), censusSeats: CENSUS_SEATS,
       markets: { ids: [...marketIds], latest: versions.at(-1) || null, versions, readAt: marketsReadMs ? new Date(marketsReadMs).toISOString() : null } }));
   }
   res.writeHead(404); res.end();

@@ -29,6 +29,19 @@ export function allLocal(urls) {
   return list.every((u) => { try { return localHostName(new URL(u).hostname); } catch { return false; } });
 }
 
+/**
+ * PREPUB K-27 (kanban #4877): the node list GET /status may show `asker` (the request's remote address). The daemon listens on 0.0.0.0, and
+ * its list holds the operator's own seats (127.0.0.1, LAN addresses); a stranger sees the public ones and a count of the rest, a caller on
+ * this machine the whole list. -> { nodes, otherNodes }
+ */
+export function statusNodes(list, asker) {
+  const all = (list || []).filter(Boolean);
+  const a = String(asker || '').replace(/^::ffff:/i, '');
+  if (a === '127.0.0.1' || a === '::1' || /^127\./.test(a)) return { nodes: all, otherNodes: 0 };
+  const shown = all.filter((u) => { try { return !localHostName(new URL(u).hostname); } catch { return false; } });
+  return { nodes: shown, otherNodes: all.length - shown.length };
+}
+
 /** The https/http root of each census entry's advertised endpoint, by node key (hex): { key -> root }, refused endpoints left out. */
 export function endpointsOfCensus(entries, { localOk = false } = {}) {
   const out = new Map();
