@@ -52,6 +52,7 @@ li.node{background:var(--card2);border:1px solid var(--line);border-radius:12px;
 li.node .page{margin:4px 0}
 .page.matches{color:var(--ok)}
 .page.mismatch,.bad{color:var(--bad)}
+#home-offline.errcard{border:2px solid var(--bad);background:rgba(255,90,90,.08)}#home-offline h2{color:var(--bad)}
 #signin-state.errcard{color:var(--bad);border:2px solid var(--bad);border-radius:10px;padding:10px 12px;background:rgba(255,90,90,.08);font-weight:600}
 .bar{position:sticky;top:0;z-index:2;background:rgba(11,16,32,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--line);padding:8px 16px;font-size:12px;display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
 .bar>span{background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:3px 10px}
@@ -144,6 +145,12 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
   <p id="returned"></p>
   <div id="progress" class="hidden" aria-live="polite"><div class="track"><div id="progress-fill"></div></div><p id="progress-text"></p></div>
   <p id="auto-state" aria-live="polite"></p>
+  <section id="home-offline" class="hidden" role="alert">
+    <h2 id="home-offline-title"></h2>
+    <p>Your login is still remembered on this device: choose another node and it opens without asking again.</p>
+    <p><button id="home-again" type="button" class="primary">Log in again</button></p>
+    <p><button id="home-logout" type="button" class="link">Log out</button></p>
+  </section>
   <section id="publisher-step" class="hidden card">
     <h2>Which release publisher do you trust?</h2>
     <p class="mute">The page checks every node's page against the releases this publisher signed.</p>

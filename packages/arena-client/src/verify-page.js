@@ -657,6 +657,10 @@ function startLogin() {
   const rememberKv = (() => { try { return idbKv(); } catch { return null; } })();
   const loggingOut = new URLSearchParams(location.search).get('logout') === '1';
   const rememberedP = !rememberKv ? Promise.resolve(null) : loggingOut ? forgetLogin(rememberKv).then(() => null) : recallLogin(rememberKv);
+  // THE WAY HOME (kanban #4887, the owner 2026-12-13): a return visit with a kept node and a remembered login checks that node (its ping and
+  // release check) and goes straight to its /site/ - no list, no form; a node that does not answer within HOME_WAIT_MS gets a red card
+  let homeRun = false;
+  const HOME_WAIT_MS = 3000;
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
   const confirmRound = confirmOfSearch(location.search), askers = new Set();
@@ -762,8 +766,8 @@ function startLogin() {
     $('bar').className = 'bar';
     if (refusal) { say('signin-state', refusal); $('signin-state').className = 'bad'; return true; }
     $('signin-state').className = '';
-    if (!holdForm) $('signin-form').className = '';
-    if (!holdForm && !confirmRound) rememberedSignIn(n);
+    if (!holdForm && !homeRun) $('signin-form').className = '';
+    if (!confirmRound) rememberedSignIn(n);
     return true;
   };
   // SIGNED IN BEFORE ON THIS DEVICE (kanban #4887): the remembered login opens the wallet without asking - the node was checked as always
@@ -848,8 +852,20 @@ function startLogin() {
       .then((f) => { T(`files of ${hostName(n.endpoint)} ${f.ok ? 'verified' : 'refused: ' + f.why}`); say('bar-files', f.ok ? `${f.verified} files verified` : `files refused: ${f.why}`); return f; });
   };
   const fastStart = async () => {
-    show('nodes-step'); crumb('find'); progress(10, 'Finding nodes…');
     let chosen = null; try { chosen = choosing ? null : JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { chosen = null; }
+    homeRun = !!(chosen && chosen.endpoint && !confirmRound && await rememberedP);
+    if (homeRun) { show(null); crumb('check'); progress(15, `Opening your node ${hostName(chosen.endpoint)}…`); }
+    else { show('nodes-step'); crumb('find'); progress(10, 'Finding nodes…'); }
+    // the kept node did not answer, or did not pass: its red card - "Log in again" opens the list (the remembered login stays, so the next
+    // node chosen opens without asking), "Log out" below it
+    const homeFailed = (why) => {
+      if (!homeRun || picked) return;
+      homeRun = false; progress(null);
+      say('home-offline-title', why); $('home-offline').className = 'card errcard';
+      $('home-again').onclick = () => { $('home-offline').className = 'hidden'; show('nodes-step'); crumb('find'); shown(); };
+      $('home-logout').onclick = logOut;
+    };
+    if (homeRun) setTimeout(() => { if (!facts.has(chosen.node)) homeFailed(`Node ${hostName(chosen.endpoint)} is offline`); }, HOME_WAIT_MS);
     let census = null; try { census = JSON.parse(store.get(CENSUS_KEY) || 'null'); } catch { census = null; }
     if (census && !(Date.now() - census.atMs < CENSUS_KEPT_MS && census.network === TESTNET_DEV.network)) census = null;
     let keys = census ? new Set(census.keys) : null;
@@ -931,6 +947,7 @@ function startLogin() {
         l = own.ok ? { ok: true, c, line: `\u2713 ${c.testBuild ? 'Bitcoin Arena test build' : 'official Bitcoin Arena software'} - signature verified` } : { ok: false, line: 'runs another release than this page' };
       }
       lights.set(n.node, l); T(`software of ${hostName(n.endpoint)}: ${l.line}`); statusOf(n); decide(n);
+      if (!l.ok && chosen && chosen.node === n.node) homeFailed(/not reachable/.test(l.line) ? `Node ${hostName(n.endpoint)} is offline` : `Node ${hostName(n.endpoint)} did not pass the release check (${l.line})`);
       if (n.release && n.release.bundle && (l.ok || !/not reachable/.test(l.line))) {
         lightKept[n.node] = { bundle: n.release.bundle, ok: l.ok, line: l.line, at: Date.now() };
         try { store.set(LIGHT_KEY, JSON.stringify(lightKept)); } catch { /* not kept */ }

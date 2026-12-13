@@ -88,3 +88,15 @@ test('#4887 the lobby\'s menu: Log out clears this origin and opens the login pa
   assert.equal(localStorage.getItem('arena.nwc'), null);
   assert.equal(JSON.parse(localStorage.getItem('arena.seeds')).length, 0);
 });
+
+test('#4887 a return visit with a kept node and a remembered login goes straight to it; offline: a red card, Log in again, Log out', () => {
+  const js = read('../src/verify-page.js'), html = read('../src/verify-page.html');
+  assert.match(js, /homeRun = !!\(chosen && chosen\.endpoint && !confirmRound && await rememberedP\);/);
+  assert.match(js, /if \(homeRun\) \{ show\(null\);/, 'no list');
+  assert.match(js, /if \(!holdForm && !homeRun\) \$\('signin-form'\)\.className = '';/, 'no form');
+  assert.match(js, /setTimeout\(\(\) => \{ if \(!facts\.has\(chosen\.node\)\) homeFailed\(`Node \$\{hostName\(chosen\.endpoint\)\} is offline`\); \}, HOME_WAIT_MS\)/);
+  assert.match(js, /const HOME_WAIT_MS = 3000;/);
+  for (const id of ['home-offline', 'home-offline-title', 'home-again', 'home-logout']) assert.match(html, new RegExp(`id="${id}"`), id);
+  assert.match(html, /<button id="home-again" type="button" class="primary">Log in again<\/button>/);
+});
+
