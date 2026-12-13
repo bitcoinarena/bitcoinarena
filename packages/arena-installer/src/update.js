@@ -242,6 +242,26 @@ export function backupNode(home, stamp = new Date().toISOString().replace(/[:.]/
   for (const f of NODE_FILES) if (existsSync(join(home, f))) { copyFileSync(join(home, f), join(dir, f)); files.push(f); }
   return { dir, files, print };
 }
+// THE UPDATE BACKUPS PRUNED (kanban #4778, attack audit 20: every update, kept or rolled back and retried once a day (#1369), left a full
+// copy of node.db - about 1 GB on a seat - and seed.hex in backups/<stamp>/, and nothing removed one: the disk filled over weeks, then
+// roomForUpdate refused every update and the seat's own writes failed). Once an update has ended (its journal KEPT or ROLLED_BACK), only the
+// newest `keep` backups stay. Never removed: the backup an open journal names, `also` (the one this update took), and any folder whose name is
+// not a backup stamp (put there by the owner). A folder that will not go (Windows: a file still open) is kept; the next update tries again.
+export const BACKUPS_KEPT = 3;
+const BACKUP_STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
+export function pruneBackups(home, { keep = BACKUPS_KEPT, also = null } = {}) {
+  const root = join(home, 'backups');
+  let names;
+  try { names = readdirSync(root).filter((d) => BACKUP_STAMP.test(d)).sort().reverse(); } catch { return []; }
+  const j = readJournal(home);
+  const held = new Set([also, openJournal(j) && j.backup ? j.backup.dir : null].filter(Boolean).map((d) => String(d).split(/[\\/]/).filter(Boolean).pop()));
+  const removed = [];
+  for (const d of names.slice(Math.max(0, keep))) {
+    if (held.has(d)) continue;
+    try { rmSync(join(root, d), { recursive: true, force: true }); removed.push(d); } catch { /* kept: the next update tries again */ }
+  }
+  return removed;
+}
 // ROOM FOR THE BACKUP BEFORE ANYTHING STOPS (kanban #1440, audit 8 O8-1): a full disk while node.db was copied threw after the node was stopped.
 // The update is refused, the node running, unless the disk holds a copy of the node's files (node.db, about 1 GB on a seat, and its WAL) plus
 // a margin - and `extra` (the auto updater: the new release's archive and its unpacked tree). A system that cannot say its free space is not refused.
@@ -863,6 +883,7 @@ async function moveNode({ home, newRelease, port, node = process.execPath, asset
     try { if (j.phase !== U.ROLLING_BACK) journalStep(home, j.id, U.ROLLING_BACK, { served: keepDb, why: e.message }); } catch { /* the resume finishes it */ }
     const { put, back, dbKept } = await rollBack({ svc, home, moving, oldTexts: Object.fromEntries(oldTexts), migrating, confFile, backup: bk, keepDb, decided: j.phase === U.ROLLING_BACK, from, to: newRelease, port, fetcher, waitMs, sleep, oldStopped, note: (x) => journalNote(home, j.id, x) });
     try { journalStep(home, j.id, U.ROLLED_BACK, { restored: back.ok, dbKept }); } catch { /* the resume finishes it */ }
+    try { pruneBackups(home, { also: bk ? bk.dir : null }); } catch { /* kanban #4778: never fatal */ }
     step(`rolled back after the failure: the old release ${back.ok ? 'answers' : `does not answer (${back.why})`}${put.ok ? '' : `; not put back: ${put.failed.join(', ')}`}`);
     return { ok: false, rolledBack: true, from, to: newRelease, backup: bk ? bk.dir : null, failedAt: failedStep, dbKept,
       why: `the update failed after your node was stopped: ${e.message}`, restored: back.ok, ...(put.ok ? {} : { notRestored: put.failed }) };
@@ -1054,6 +1075,8 @@ async function moveNode({ home, newRelease, port, node = process.execPath, asset
         if (keepDl.has(d)) continue;
         try { rmSync(join(downloads, d), { recursive: true, force: true }); prunedDownloads.push(d); } catch { /* the next update tries again */ }
       }
+      // and the older update backups (kanban #4778): the newest three stay, this update's among them
+      const prunedBackups = pruneBackups(home, { also: backup.dir });
       // THE NEWEST GAMES IN THE ADVERTISEMENT (2026-10-25: "Make sure the installer and the nodes use the newest versions"): the new
       // release's app versions named in an advertisement update when the bond's advertisement does not name them yet - never fatal: the node
       // runs, and is drawn for the new versions once the update counts
@@ -1066,7 +1089,7 @@ async function moveNode({ home, newRelease, port, node = process.execPath, asset
         step(hosting.line || `hosting: not tested (${hosting.why})`);
       }
       step(`done: ${from} -> ${newRelease}${pruned.length ? `; removed the older release(s) ${pruned.join(', ')}` : ''}${prunedDownloads.length ? `; removed the downloads of ${prunedDownloads.join(', ')}` : ''}${updater ? `; auto update ${updater.already ? 'was there' : updater.ok ? 'installed' : `not installed (${updater.why})`}` : ''}`);
-      return { ok: true, from, to: newRelease, backup: backup.dir, identity: after.identity, hosting, moved: moving.map((f) => f.split('/').pop()), lnd: lnd ? lnd.to : null, command, migrated: migrating, peerPortsLocal: local, updater, pruned, prunedDownloads, games,
+      return { ok: true, from, to: newRelease, backup: backup.dir, identity: after.identity, hosting, moved: moving.map((f) => f.split('/').pop()), lnd: lnd ? lnd.to : null, command, migrated: migrating, peerPortsLocal: local, updater, pruned, prunedDownloads, prunedBackups, games,
         ...(want.version ? { answered: { version: answered.version, commit: answered.commit } } : {}), ...(updaterBack ? { updaterBack } : {}),
         ...(leftAfterStop.length ? { endedAfterStop: leftAfterStop } : {}), ...(leftAfterStart.length ? { endedAfterStart: leftAfterStart } : {}),
         ...(reachUrl ? { reach: reachUrl } : {}), ...(started.ok ? {} : { notStarted: started.why }) };
@@ -1087,6 +1110,7 @@ async function moveNode({ home, newRelease, port, node = process.execPath, asset
     journal = journalStep(home, journal.id, U.ROLLING_BACK, { served: sameKey || written });
     const { put, back, dbKept } = await rollBack({ svc, home, moving, oldTexts: Object.fromEntries(oldTexts), migrating, confFile, backup, keepDb: sameKey || written, from, to: newRelease, port, fetcher, waitMs, sleep, oldStopped, note: (x) => journalNote(home, journal.id, x) });
     journalStep(home, journal.id, U.ROLLED_BACK, { restored: back.ok, dbKept });
+    pruneBackups(home, { also: backup ? backup.dir : null });   // kanban #4778: a rolled-back retry each day keeps at most three
     step(`rolled back: the backup ${put.ok ? 'put back' : `not all put back (${put.failed.join(', ')})`}${dbKept ? (sameKey ? ' (its database kept: the new release had answered as this node)' : ' (its database kept: the new release wrote it since the backup)') : ''}; the old release ${back.ok ? 'answers' : `does not answer (${back.why})`}`);
     return { ok: false, rolledBack: true, from, to: newRelease, backup: backup.dir, failedAt: failedStep, dbKept,
       why: !after.ok ? `the new release did not come up: ${after.why}${seatLog.length ? `. Its last log lines: ${seatLog.join(' | ')}` : ''}`
