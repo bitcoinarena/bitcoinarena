@@ -203,7 +203,8 @@ test('#3982 the hosting book: the duty node\'s bundle stands at another seat; on
   assert.ok(hidden.ok && hidden.bundle.noStanding.includes(hide));
   const v = await A.judge(hidden.bundle.root, hidden.bundle);
   assert.equal(v.ok, false); assert.match(v.why, /holds 5 passing tests/);
-  assert.equal(A.verdict(hidden.bundle.root).refused, true);
+  // the miss that would justify it is not under the root: the answer's fault, not cached - the next seat is asked (kanban #4819)
+  assert.equal(v.peer, true); assert.notEqual(A.verdict(hidden.bundle.root).refused, true);
 });
 
 test('#3982 the roster: a round of 41 is drawn from the census less the nodes without standing; 40 as before; an unjudged root is not yet', async () => {

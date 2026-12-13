@@ -345,8 +345,11 @@ export function checkHostingBundle(b, { networkId, root, entries, proberEntries 
     if (out.has(s)) {
       if (seen && Number(seen(s)) >= HOSTING_PASSES) {
         // ITS PASSES DO NOT KEEP A NODE THAT MISSED IN A ROUND OF THE DAY (kanban #4407): the bundle's miss must stand here, of a round of that day
+        // A MISSING OR BAD MISS IS THE ANSWER'S FAULT (kanban #4819): `misses` is not under the root, so a seat that serves the honest root with
+        // its miss stripped must not make this seat refuse that root for good - `peer`, the next seat is asked; a root no seat serves with a
+        // standing miss is refused as missing after BUNDLE_MISSING_MS (kanban #4510)
         const m = b.misses && b.misses[s] ? hostingMissStands(s, b.misses[s], { roundOf: missRoundOf, verify }) : null;
-        if (!(m && m.ok && m.day === b.day)) return { ok: false, node: s, why: `the root names ${s.slice(0, 16)} without standing, and this seat holds ${HOSTING_PASSES} passing tests of it for that day`
+        if (!(m && m.ok && m.day === b.day)) return { ok: false, peer: true, node: s, why: `the root names ${s.slice(0, 16)} without standing, and this seat holds ${HOSTING_PASSES} passing tests of it for that day`
           + (m && !m.ok ? ` (its miss: ${m.why})` : m && m.ok ? ` (its miss is of day ${m.day}, not ${b.day})` : '') };
       }
       continue;
