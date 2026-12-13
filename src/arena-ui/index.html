@@ -616,6 +616,24 @@
     #arena-games.refused .list .game { width: auto; min-width: 0; padding: 9px 18px; border-radius: 10px; font: 600 14px system-ui, sans-serif; cursor: pointer;
       background: #11161d; color: #e6edf3; border: 1px solid #2a3442; box-shadow: none; } #arena-games.refused .list .game:hover { border-color: #f7931a; color: #f7931a; }
     #arena-games .box { width: min(980px, 100%); }
+    /* THE ROUNDS OF A GAME PLAYED AT ITS NODES, AS ARENA CARDS (kanban #4531): name and price on the left, an orange Join on the right */
+    #arena-hosted-rows { display: grid; gap: 12px; grid-template-columns: 1fr; margin-top: 6px; }
+    @media (min-width: 560px) { #arena-hosted-rows { grid-template-columns: repeat(2, 1fr); } }
+    #arena-hosted-rows .arena-hosted-card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 14px 16px; cursor: pointer; text-align: left;
+      background: linear-gradient(180deg, #171d26, #12171e); color: #e6edf3; border: 1px solid #2a313c; border-radius: 16px;
+      box-shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 8px 24px rgba(0,0,0,.25); transition: border-color .15s ease, box-shadow .15s ease; }
+    #arena-hosted-rows .arena-hosted-card:hover, #arena-hosted-rows .arena-hosted-card:focus-visible { border-color: #f7931a; outline: none; box-shadow: 0 0 0 1px rgba(247,147,26,.35), 0 12px 32px rgba(0,0,0,.35); }
+    #arena-hosted-rows .arena-hosted-card.busy { border-color: #f7931a; }
+    #arena-hosted-rows .arena-hosted-text { flex: 1; min-width: 0; }
+    #arena-hosted-rows .arena-hosted-name { font: 700 16px/1.25 system-ui, sans-serif; overflow-wrap: anywhere; }
+    #arena-hosted-rows .arena-hosted-meta { margin-top: 3px; color: #8b949e; font: 400 13px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+    #arena-hosted-rows .arena-hosted-join-btn { flex: none; min-width: 92px; min-height: 44px; padding: 10px 20px; border-radius: 12px; border: 1px solid #f7931a; cursor: pointer;
+      background: #f7931a; color: #111; font: 700 15px/1 system-ui, sans-serif; }
+    #arena-hosted-rows .arena-hosted-join-btn:hover { background: #ffa53a; }
+    #arena-hosted-rows .arena-hosted-card.busy .arena-hosted-join-btn { background: transparent; color: #f7931a; }
+    #arena-hosted-rows .arena-hosted-said { flex-basis: 100%; color: #8b949e; font: 400 13px/1.4 system-ui, sans-serif; }
+    #arena-hosted-rows .arena-hosted-said:empty { display: none; }
+    #arena-hosted-rows .arena-hosted-said.bad { color: #ff7b72; }
     #arena-games .brand { color: #f7931a; font: 700 12px/1 system-ui, sans-serif; letter-spacing: .18em; text-transform: uppercase; margin: 0 0 8px; }
     #arena-games h2 { margin: 0 0 6px; font-size: 26px; font-weight: 750; }
     #arena-games .lead { margin: 0 0 22px; color: #8b949e; font-size: 14px; }
@@ -9440,7 +9458,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // no Play shown, "noch geht's nicht"): a row of any version of the tile's family (same name and developer, ARENA_GAME_FAMILY) that is played
       // at its nodes stands - PLAY hands the player to that round's hoster, which serves that round's own version
       const ids = new Set([id, ...(window.ARENA_GAME_FAMILY || []).map((x) => String(x).toLowerCase())]);
-      let shown = '';
+      let shown = '', tapped = null;
       const paint = () => {
         const open = (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000)
           .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs)).slice(0, 12);
@@ -9448,15 +9466,37 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (key !== shown) {
           shown = key; rows.textContent = '';
           if (!open.length) { const p = document.createElement('p'); p.textContent = 'No round of this game is open on its nodes right now.'; rows.append(p); }
+          // EACH ROUND AN ARENA CARD WITH A JOIN BUTTON (kanban #4531, the owner 2026-12-13 21:24Z: one grey chip "Round 0de34812 · free · Play"):
+          // its name, free or its stake, when its entry closes; the card and its orange Join both join; the join's words go under the card tapped
           for (const r of open) {
-            const b = document.createElement('button'); b.type = 'button'; b.className = 'arena-hosted-row'; b.dataset.round = r.id;
-            b.textContent = (r.line || ('Round ' + r.id.slice(0, 8))) + ' · ' + (r.free ? 'free' : ARENACLIENT.lobbyStakeSats(r).toLocaleString('en-US') + ' sat') + ' · Play';
-            b.onclick = () => { window.ARENA_LOBBY_ACT.join(r.id); };
-            rows.append(b);
+            const card = document.createElement('div'); card.className = 'arena-hosted-card'; card.dataset.round = r.id; card.setAttribute('role', 'button'); card.tabIndex = 0;
+            const name = document.createElement('div'); name.className = 'arena-hosted-name'; name.textContent = r.line || ('Round ' + r.id.slice(0, 8));
+            const meta = document.createElement('div'); meta.className = 'arena-hosted-meta'; meta.dataset.close = String(Number(r.entryCloseMs));
+            const price = r.free ? 'Free' : ARENACLIENT.lobbyStakeSats(r).toLocaleString('en-US') + ' sat';
+            const left = () => { const s = Math.max(0, Math.round((Number(r.entryCloseMs) - Date.now()) / 1000)); return s >= 3600 ? Math.floor(s / 3600) + ' h ' + Math.floor((s % 3600) / 60) + ' min' : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+            meta.textContent = price + ' · closes in ' + left();
+            meta.arenaTick = () => { meta.textContent = price + ' · closes in ' + left(); };
+            const join = document.createElement('button'); join.type = 'button'; join.className = 'arena-hosted-join-btn'; join.textContent = 'Join';
+            const said = document.createElement('div'); said.className = 'arena-hosted-said';
+            const text = document.createElement('div'); text.className = 'arena-hosted-text'; text.append(name, meta);
+            card.append(text, join, said);
+            const go = () => { tapped = r.id; window.ARENA_LOBBY_ACT.join(r.id); };
+            card.onclick = go; join.onclick = (e) => { e.stopPropagation(); go(); };
+            card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } };
+            rows.append(card);
           }
         }
         const j = window.ARENA_JOIN;
-        line.textContent = j && j.round && shown.includes(j.round) ? (j.state === 'refused' ? 'Not entered: ' + j.why : j.stage || '') : '';
+        const words = j && j.round && shown.includes(j.round) ? (j.state === 'refused' ? 'Not entered: ' + j.why : j.stage || '') : '';
+        line.textContent = '';
+        for (const m of rows.querySelectorAll('.arena-hosted-meta')) if (m.arenaTick) m.arenaTick();
+        for (const c of rows.querySelectorAll('.arena-hosted-card')) {
+          const here = j && c.dataset.round === j.round;
+          const s = c.querySelector('.arena-hosted-said'); if (s) { s.textContent = here ? words : ''; s.classList.toggle('bad', !!(here && j.state === 'refused')); }
+          c.classList.toggle('busy', !!(here && j.state !== 'refused' && words));
+          const b = c.querySelector('.arena-hosted-join-btn'); if (b) b.textContent = here && j.state !== 'refused' && words ? 'Joining…' : (here && j.state === 'refused' ? 'Try again' : 'Join');
+        }
+        if (j && j.round && !rows.querySelector('[data-round="' + j.round + '"]') && tapped === j.round) line.textContent = words;
       };
       paint(); setInterval(paint, 1000);
       console.log('[arena] #3981 ' + (game.name || id.slice(0, 8)) + ' is played at its nodes: its rounds listed here, no client in this page');
