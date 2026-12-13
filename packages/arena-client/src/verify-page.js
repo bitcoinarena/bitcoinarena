@@ -767,7 +767,7 @@ function startLogin() {
     // under "details". The operator id is what the node's app-config names (our seats: "2of2", a label, not a name) - never shown as a name
     say('bar-node', hostName(n.endpoint).split('.')[0]);
     say('bar-operator', operatorLabel(n.operatorId));
-    // kanban #4531 (the owner 2026-12-13: "test build (version not signed) (verified)" reads as a contradiction): what was checked, plainly
+    // kanban #4531 (the owner 2026-12-13: the old badge text read as a contradiction): what was checked, plainly
     say('bar-release', c.release.testBuild ? '\u2713 Test build, files verified' : `\u2713 Release ${c.release.version || ''}, files verified`.replace('  ', ' '));   // kanban #4795
     say('bar-files', `${c.verified} files verified`); $('bar-test').className = c.release.testBuild ? 'testb' : 'hidden';
     say('bar-detail', `operator id ${n.operatorId || '(none named)'} · signed by ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)}) · page bundle ${String(c.bundle || '').slice(0, 16)} · ${n.endpoint}`);
