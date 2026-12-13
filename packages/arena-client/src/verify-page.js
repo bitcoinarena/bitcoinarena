@@ -677,7 +677,12 @@ function startLogin() {
   // kanban #4530; #4813: the same page hosted elsewhere (arena-verify.github.io) is told it is the testnet page by ?net=testnet - still only a
   // census checked against the chain as testnet4's lets a testnet test build pass
   let auto = (/(^|[.-])testnet[.-]/.test(location.hostname) || new URLSearchParams(location.search).get('net') === 'testnet') && !confirmRound;
-  if (auto) for (const f of ['index.html', 'arena-client.js']) ownFile(new URL(f, location.href).href);   // kanban #4531: read while the nodes are found
+  // THE ROOT IS THE LOGIN PAGE (kanban #4531, the owner 2026-12-13: arena-verify.github.io/ showed a white "Open your login page"): with no
+  // frame (the redirect to the node's guarded /site/, the default here) the app never runs from this page's directory, so only arena-client.js
+  // there - which this page itself loads - is held to the node's release; the directory's index.html may then forward to this page. Framed
+  // (?redirect=0) both are checked, as before.
+  const ownFiles = () => (auto && new URLSearchParams(location.search).get('redirect') !== '0' && typeof navigator !== 'undefined' && 'serviceWorker' in navigator ? ['arena-client.js'] : ['index.html', 'arena-client.js']);
+  if (auto) for (const f of ownFiles()) ownFile(new URL(f, location.href).href);   // kanban #4531: read while the nodes are found
   const back = confirmRound ? null : returnedOfSearch(location.search);   // kanban #4506 (4): the way back, handed to the frame in the boot
   if (confirmRound && !window.opener) say('returned', 'The game page that asked for this confirmation is closed. Nothing is signed here: go back to the game and ask again.');
   else if (confirmRound) say('returned', 'Enter your PIN to confirm this stake.');
@@ -754,7 +759,7 @@ function startLogin() {
     // ON THE TESTNET PAGE a node must also run THIS page's release before its sign-in (kanban #4531: a node marked "runs another release"
     // was still clickable, signed in, and failed only at the lobby)
     if (auto) {
-      const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+      const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
       if (!own.ok) { show('app-step'); launchError(n, own); return false; }
     }
     return applyPick(n, c, { holdForm });
@@ -821,7 +826,7 @@ function startLogin() {
     crumb('check'); progress(78, `Checking your node ${hostName(n.endpoint)}…`);
     const c = await checkPick(n, { localOk, network: listNetwork, onStep: (t, k, of) => { if (of) progress(78 + Math.round(20 * k / of), `Your node ${hostName(n.endpoint)}: ${t}`); } });
     if (!c.ok) { say('signin-state', `Stopped: ${c.why}`); return false; }
-    const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+    const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
     if (!own.ok) { say('signin-state', 'Stopped: it runs another release than this page'); return false; }
     progress(100, `Node ${hostName(n.endpoint)} verified - connecting…`); applyPick(n, c); setTimeout(() => progress(null), 600);
     return true;
@@ -836,7 +841,7 @@ function startLogin() {
       let line, ok = false;
       if (!c.ok) line = /serves no signed release/.test(c.why) ? 'not reachable or no signed release' : c.why;
       else {
-        const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+        const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
         ok = own.ok; line = own.ok ? `\u2713 ${c.testBuild ? 'Bitcoin Arena test build' : 'official Bitcoin Arena software'} - signature verified` : 'runs another release than this page';
       }
       if (!sw) return;
@@ -990,7 +995,7 @@ function startLogin() {
       let l;
       if (!c.ok) l = { ok: false, line: /serves no signed release/.test(c.why) ? 'not reachable just now' : c.why };
       else {
-        const own = await ownOnce(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])));
+        const own = await ownOnce(new Map(ownFiles().filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])));
         l = own.ok ? { ok: true, c, line: `\u2713 ${c.testBuild ? 'Bitcoin Arena test build' : 'official Bitcoin Arena software'} - signature verified` } : { ok: false, line: 'runs another release than this page' };
       }
       lights.set(n.node, l); T(`software of ${hostName(n.endpoint)}: ${l.line}`); statusOf(n); decide(n);
@@ -1064,7 +1069,7 @@ function startLogin() {
         let l;
         if (!c.ok) l = { n, why: c.why };
         else {
-          const own = await checkOwnDirectory(new Map(['index.html', 'arena-client.js'].filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
+          const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => c.files.has(f)).map((f) => [f, c.files.get(f)])), location.href);
           l = own.ok ? { n, ok: true } : { n, why: 'runs another release than this page' };
         }
         left--;
