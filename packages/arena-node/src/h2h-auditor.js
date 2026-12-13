@@ -33,16 +33,15 @@ export class DecideFailed extends Error {}
 export async function h2hCheckAsync(check) {
   const ASK = Symbol('ask');
   let asked = null;
+  if (new Set((check.entries || []).map((e) => toHex(e.entryId))).size !== (check.entries || []).length) throw new DecideFailed('two entries share an id');
   try { return h2hCheck({ ...check, decide: (moves, config) => { asked = { moves, config }; throw ASK; } }); }
   catch (e) { if (e !== ASK) throw e; }
-  const idOf = new Map(), keyOf = new Map();
-  for (const e of check.entries) { const k = toHex(e.entryKey), id = toHex(e.entryId); idOf.set(k, id); keyOf.set(id, k); }
-  if (idOf.size !== check.entries.length || keyOf.size !== check.entries.length) throw new DecideFailed('two entries share a key or an id');
+  // kanban #4594: h2hCheck now asks decide with the entry ids as keys, in entry id order, as a seat does - its list goes to the core as it is
   let verdict;
-  try { verdict = await check.decide(asked.moves.map((m) => ({ key: idOf.get(m.key), move: m.move })), asked.config); }
+  try { verdict = await check.decide(asked.moves.map((m) => ({ key: m.key, move: m.move })), asked.config); }
   catch (e) { throw new DecideFailed(`the game's decide gave no answer: ${e && e.message}`); }
   const back = {};
-  if (verdict && typeof verdict === 'object') for (const m of asked.moves) back[m.key] = verdict[idOf.get(m.key)];
+  if (verdict && typeof verdict === 'object') for (const m of asked.moves) back[m.key] = verdict[m.key];
   try { return h2hCheck({ ...check, decide: () => back }); }
   catch (e) { throw new DecideFailed(e.message); }
 }

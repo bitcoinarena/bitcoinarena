@@ -96,7 +96,8 @@ test('kanban #4701: a decide that spins on a ground session key neither holds a 
   const r = await heldWhile(() => aud.pass());
   console.log(`  MEASURED #4701 (ground key): thread held ${Math.round(r.worst)} ms; keys asked ${JSON.stringify(asked)}; round ${aud.done.get(toHex(RID))}`);
   assert.ok(r.worst < 300, `a drawn auditor's pass held the node's thread ${Math.round(r.worst)} ms`);
-  assert.deepEqual(asked, [ENTRIES.map((e) => toHex(e.entryId))], 'the auditor hands decide the entry ids, as the seats do');
+  // kanban #4594: in entry id order, as a seat lists them (round.js entriesOf ORDER BY entry_id)
+  assert.deepEqual(asked, [ENTRIES.map((e) => toHex(e.entryId)).sort()], 'the auditor hands decide the entry ids, as the seats do');
   assert.equal(aud.done.get(toHex(RID)), 'audited', 'the auditor agrees with the seats and posts its H2H_AUDIT');
 });
 

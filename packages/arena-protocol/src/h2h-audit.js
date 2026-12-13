@@ -67,15 +67,24 @@ export function h2hCheck({ roundId, entries, decide, config, moveCount, players 
   const refused = [];
   const seats = seated == null ? null : new Set([...seated].map((x) => String(x).toLowerCase()));
   const inSeat = (e) => !seats || seats.has(toHex(e.entryId));
+  // DECIDE IS ASKED WHAT A SEAT ASKS IT (kanban #4594, audit wf20-d0-game-h2h-2): the seat (verify.js #headToHeadClose) hands the game's decide
+  // { key: hex(entry id), move } in entry id order; this check handed it the entries' session keys, in the order the answering seat listed them - an
+  // adapter whose verdict looks at the key or the order (a "lower key takes a tie") answered otherwise here than at the seats, no drawn auditor's
+  // results hash was the committee's, no H2H_AUDIT was signed and every round of that game waited the 600 s window. Now the keys are the entry ids
+  // and decide's list is in entry id order, as at a seat (the results stay in the order given); two entries of one id are no round. The results hash is unchanged (every entry, entry id order).
+  const ids = new Set(entries.map((e) => (is32(e.entryId) ? toHex(e.entryId) : '')));
+  if (ids.has('') || ids.size !== entries.length) throw new Error('every audited entry is named by its own 32-byte id');
   const judged = entries.map((e) => {
-    if (!inSeat(e)) return { key: toHex(e.entryKey), entryId: e.entryId, move: null, unseated: true };
-    if (!e.reveal) return { key: toHex(e.entryKey), entryId: e.entryId, move: null };
+    const key = toHex(e.entryId);
+    if (!inSeat(e)) return { key, entryId: e.entryId, move: null, unseated: true };
+    if (!e.reveal) return { key, entryId: e.entryId, move: null };
     const st = revealStands({ roundId, entryKey: e.entryKey, commit: e.commit, move: e.reveal.move, salt: e.reveal.salt, moveCount,
       atMs: e.reveal.atMs, entryCloseMs, revealWindowMs });
-    if (!st.ok) { refused.push({ entryId: toHex(e.entryId), why: st.why }); return { key: toHex(e.entryKey), entryId: e.entryId, move: null }; }
-    return { key: toHex(e.entryKey), entryId: e.entryId, move: e.reveal.move };
+    if (!st.ok) { refused.push({ entryId: key, why: st.why }); return { key, entryId: e.entryId, move: null }; }
+    return { key, entryId: e.entryId, move: e.reveal.move };
   });
-  const byKey = headToHeadResults(judged.filter((j) => !j.unseated).map((j) => ({ key: j.key, move: j.move })), decide, config, { players });
+  const asked = judged.filter((j) => !j.unseated).sort((a, b) => (a.key < b.key ? -1 : 1));
+  const byKey = headToHeadResults(asked.map((j) => ({ key: j.key, move: j.move })), decide, config, { players });
   const results = judged.map((j) => (j.unseated ? { entryId: j.entryId, outcome: VOID, score: 0 }
     : { entryId: j.entryId, outcome: byKey[j.key].outcome, score: byKey[j.key].score }));
   return { results, resultsHash: h2hResultsHash(results), refused };
