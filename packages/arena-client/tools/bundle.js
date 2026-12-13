@@ -57,6 +57,8 @@ walk(SRC + 'exchange-view.js');
 // they are walked in here the same way `ghost-field.js` is.
 walk(SRC + 'backup-gate.js');
 walk(SRC + 'bip39.js');
+// AND THE LOG SCRUB (prepub K-24, kanban #4877): the page's kept console lines lose phrases and keys by their shape
+walk(SRC + 'log-scrub.js');
 // AND THE WAY IN. `join.js` is what a page does with its own URL before the
 // client exists at all: nothing imports it, because a client that publishes a
 // run must not depend on how the page was told which round to publish to.
@@ -216,6 +218,7 @@ out += '         joinQuery: joinQuery, joinFromQuery: joinFromQuery,\n';
 out += '         verifyPhrase: verifyPhrase, verifyAndRecord: verifyAndRecord,\n';
 out += '         isVerified: isVerified, backupLine: backupLine, NO_BACKUP_LINE: NO_BACKUP_LINE,\n';
 out += '         phraseFromSeed: phraseFromSeed, seedFromPhrase: seedFromPhrase, seedHexFromInput: seedHexFromInput, PHRASE_WORDS: PHRASE_WORDS,\n';
+out += '         scrubLogLine: scrubLogLine,\n';
 out += '         fetchRound: fetchRound, bondProvider: bondProvider, advertInTransaction: advertInTransaction,\n';   // kanban #3980: the hosted client reads the census's bonds
 // THE SEED THE COMMITTEE WILL REPLAY THIS PLAYER WITH. Without it the page
 // cannot put its own core in the world its transcript is judged in, which is

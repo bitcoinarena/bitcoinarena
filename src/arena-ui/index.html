@@ -2501,12 +2501,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     try { lines = JSON.parse(browserStore().getItem(KEY) || '[]'); if (!Array.isArray(lines)) lines = []; } catch { lines = []; }
     let dirty = false;
     const at = () => new Date().toISOString().slice(11, 23);
+    // PREPUB K-24 (kanban #4877): every kept line loses phrase-like word runs and keys by their shape (the client's scrubLogLine) before
+    // it is cut to LONGEST and written to this browser's store; a line kept before the client loaded is scrubbed when the store is written
+    const scrub = (t) => { try { return window.ARENACLIENT && ARENACLIENT.scrubLogLine ? ARENACLIENT.scrubLogLine(String(t)) : String(t); } catch { return String(t); } };
     const keep = (kind, text) => {
-      lines.push(at() + ' ' + kind + ' ' + String(text).slice(0, LONGEST));
+      lines.push(at() + ' ' + kind + ' ' + scrub(text).slice(0, LONGEST));
       if (lines.length > MOST) lines.splice(0, lines.length - MOST);
       dirty = true;
     };
-    setInterval(() => { if (!dirty) return; dirty = false; try { browserStore().setItem(KEY, JSON.stringify(lines)); } catch { /* full or blocked */ } }, 2000);
+    setInterval(() => { if (!dirty) return; dirty = false; lines = lines.map(scrub); try { browserStore().setItem(KEY, JSON.stringify(lines)); } catch { /* full or blocked */ } }, 2000);
     window.addEventListener('pagehide', () => { try { browserStore().setItem(KEY, JSON.stringify(lines)); } catch { /* none */ } });
     let version = '';
     document.addEventListener('DOMContentLoaded', () => { const el = document.getElementById('sub'); version = el ? el.textContent : ''; keep('page', version); });
@@ -2575,7 +2578,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         balance: window.ARENA_WALLET_BALANCE ? pick(window.ARENA_WALLET_BALANCE, ['sats', 'pending']) : null,
         lines,
       };
-      return clean(JSON.stringify(report, null, 1), secrets());
+      return scrub(clean(JSON.stringify(report, null, 1), secrets()));
     };
     window.ARENA_COPY_LOGS = async () => {
       const t = window.ARENA_CLIENT_LOGS();
