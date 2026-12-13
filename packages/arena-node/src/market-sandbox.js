@@ -24,6 +24,21 @@ const REMOVED = ['Date', 'Intl', 'WebAssembly', 'SharedArrayBuffer', 'Atomics', 
   // kanban #4864: everything that allocates memory outside the heap limit
   'ArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array',
   'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array'];
+// kanban #4799: THE SEAT'S LOCALE, as core-host.js does for cores since #1623. Intl is gone, but toLocaleString, localeCompare and the
+// toLocale*Case methods still answer by the process's ICU default locale - the seat's LANG/LC_ALL, or on some systems the machine's own
+// setting, which the child's empty env does not take away - so one decide() on one reading attested YES on one seat and NO on another.
+// Each is replaced by its locale-free twin (toLocaleString is toString; Array's calls the elements' own, so it follows; localeCompare
+// compares code units), fixed and not configurable, before the code runs. The same answer on every seat, whatever its locale.
+const LOCK_LOCALE = `"use strict"; (() => {
+  const apply = Reflect.apply, lock = (o, m, f) => Object.defineProperty(o, m, { value: f, writable: false, configurable: false, enumerable: false });
+  const nToS = Number.prototype.toString, bToS = BigInt.prototype.toString, up = String.prototype.toUpperCase, low = String.prototype.toLowerCase;
+  const strOf = (s) => { if (s === null || s === undefined) throw new TypeError('String.prototype method called on null or undefined'); return String(s); };
+  lock(Number.prototype, 'toLocaleString', { toLocaleString() { return apply(nToS, this, []); } }.toLocaleString);
+  lock(BigInt.prototype, 'toLocaleString', { toLocaleString() { return apply(bToS, this, []); } }.toLocaleString);
+  lock(String.prototype, 'toLocaleUpperCase', { toLocaleUpperCase() { return apply(up, strOf(this), []); } }.toLocaleUpperCase);
+  lock(String.prototype, 'toLocaleLowerCase', { toLocaleLowerCase() { return apply(low, strOf(this), []); } }.toLocaleLowerCase);
+  lock(String.prototype, 'localeCompare', { localeCompare(that) { const a = strOf(this), b = String(that); return a < b ? -1 : a > b ? 1 : 0; } }.localeCompare);
+})();`;
 // kanban #4864: the child's resident size in MB, where /proc shows it (Linux); null elsewhere
 const rssMb = (pid) => { try { const m = /VmRSS:\s*(\d+)\s*kB/.exec(readFileSync(`/proc/${pid}/status`, 'utf8')); return m ? Number(m[1]) / 1024 : null; } catch { return null; } };
 const SELF = fileURLToPath(import.meta.url);
@@ -83,6 +98,7 @@ async function child() {
   try {
     const ctx = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
     vm.runInContext(`"use strict"; for (const k of ${JSON.stringify(REMOVED)}) delete globalThis[k]; delete Math.random;`, ctx);
+    vm.runInContext(LOCK_LOCALE, ctx);
     vm.runInContext(`"use strict";\n${code}`, ctx);
     // kanban #4783: the answer's text is measured in the context; a text over the bound never leaves it, and nothing parses it here
     const text = vm.runInContext(`(function (t) { return typeof t === 'string' && t.length > ${MARKET_ANSWER_MAX} ? null : t; })(JSON.stringify(decide(JSON.parse(${JSON.stringify(reads)}), JSON.parse(${JSON.stringify(market)}))))`, ctx);
