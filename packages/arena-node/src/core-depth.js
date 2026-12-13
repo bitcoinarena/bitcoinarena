@@ -81,7 +81,7 @@ export const CORE_START_STRING_BYTES = 64 * 1024 * 1024;
 export const CORE_STATE_BYTES = 8 * 1024 * 1024;
 export const STATE_SAID = `the core keeps more than ${CORE_STATE_BYTES} bytes of state`;
 export const ENGINE_ERROR_SAID = 'an error of the engine (its text is not shown to a core)';
-const V40_NAMES = ['A', 'W', 'K', 'N', 'S', 'P', 'Q', 'U', 'T', 'R', 'M'];
+const V40_NAMES = ['A', 'W', 'K', 'N', 'S', 'P', 'Q', 'U', 'T', 'R', 'M', 'F'];
 const IMPORT_V40 = `import{e as ${RESERVED}e,x as ${RESERVED}x,c as ${RESERVED}c,${V40_NAMES.map((k) => `${k} as ${RESERVED}${k}`).join(',')}}from'${DEPTH_MODULE}';`;
 /** What the sandbox's own module exports (core-host.js): the depth count's, and the version-40 count's. */
 export const DEPTH_EXPORTS = ['e', 'x', 'c', ...V40_NAMES];
@@ -159,12 +159,106 @@ export function instrumentCore(text, rel = 'core', budget = coreBudget(), { v40 
     if (parent.type === 'ExportDefaultDeclaration' && parent.declaration === node) return 'default';
     return null;
   };
+  // WHAT A CLOSURE HOLDS IS WALKED TOO (kanban #4592, gap in RULED #4483 Q2): the state walk counted a function as 16 bytes, so a core kept its
+  // growing state where no walk looked - in a closure's scope (`const keep = (() => { const a = []; return (x) => a.push(x); })()`), and the
+  // 8 MiB bound never fired. Each function, class and object literal a version-40 core makes is now handed, as it is made, to the sandbox's F
+  // with a getter of the names it closes over (those of an enclosing scope that is not the module's top level - M walks those); the walk reads
+  // them through it wherever it meets the function. free(node): those names (and `this`, `arguments` an arrow takes from its place)
+  const free = new Map();
+  const namesOf = (p, set) => {
+    if (!p) return;
+    if (p.type === 'Identifier') set.add(p.name);
+    else if (p.type === 'ObjectPattern') for (const q of p.properties) namesOf(q.type === 'RestElement' ? q.argument : q.value, set);
+    else if (p.type === 'ArrayPattern') for (const q of p.elements) namesOf(q, set);
+    else if (p.type === 'RestElement') namesOf(p.argument, set);
+    else if (p.type === 'AssignmentPattern') namesOf(p.left, set);
+  };
+  const isFn = (n) => n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression';
+  const kids = (n, f) => {
+    for (const k of Object.keys(n)) {
+      if (k === 'type' || k === 'start' || k === 'end') continue;
+      const v = n[k];
+      if (Array.isArray(v)) { for (const c of v) if (c && typeof c.type === 'string') f(c); } else if (v && typeof v === 'object' && typeof v.type === 'string') f(v);
+    }
+  };
+  // the `var`s of a function's own scope (not of a function, or static block, inside it)
+  const varsIn = (n, set) => {
+    if (n.type === 'VariableDeclaration' && n.kind === 'var') for (const d of n.declarations) namesOf(d.id, set);
+    kids(n, (c) => { if (!isFn(c) && c.type !== 'StaticBlock' && c.type !== 'ClassBody') varsIn(c, set); else if (c.type === 'ClassBody') kids(c, (m) => { if (m.computed) varsIn(m.key, set); }); });
+  };
+  const tops = new Set(ast.body.map((st) => ((st.type === 'ExportNamedDeclaration' || st.type === 'ExportDefaultDeclaration') && st.declaration ? st.declaration : st)));
+  const inner = new Set();   // every name declared anywhere but as a binding of the module's top level
+  if (v40) {
+    const decl = (n) => {
+      switch (n.type) {
+        case 'VariableDeclaration': if (!tops.has(n)) for (const d of n.declarations) namesOf(d.id, inner); break;
+        case 'FunctionDeclaration': case 'ClassDeclaration': if (!tops.has(n) && n.id) inner.add(n.id.name); break;
+        case 'FunctionExpression': case 'ClassExpression': if (n.id) inner.add(n.id.name); break;
+        case 'CatchClause': if (n.param) namesOf(n.param, inner); break;
+        default: break;
+      }
+      if (isFn(n)) for (const p of n.params) namesOf(p, inner);
+      kids(n, decl);
+    };
+    decl(ast);
+    const scan = (n, out) => {
+      switch (n.type) {
+        case 'Identifier': out.add(n.name); return;
+        case 'ThisExpression': out.add('this'); return;
+        case 'MemberExpression': scan(n.object, out); if (n.computed) scan(n.property, out); return;
+        case 'Property': case 'MethodDefinition': case 'PropertyDefinition': if (n.computed) scan(n.key, out); if (n.value) scan(n.value, out); return;
+        case 'LabeledStatement': scan(n.body, out); return;
+        case 'BreakStatement': case 'ContinueStatement': case 'MetaProperty': case 'ImportDeclaration': case 'ExportAllDeclaration': return;
+        case 'ExportNamedDeclaration': if (n.declaration) scan(n.declaration, out); return;
+        case 'ClassDeclaration': case 'ClassExpression': {
+          const mine = new Set();
+          if (n.superClass) scan(n.superClass, mine);
+          scan(n.body, mine);
+          // a class's getter runs in a static block of its own: `this` there is the class, and `arguments` may not be named
+          const list = [...mine].filter((k) => k !== 'this' && k !== 'arguments' && !(n.id && k === n.id.name) && inner.has(k));
+          free.set(n, list);
+          for (const k of mine) if (!(n.id && k === n.id.name)) out.add(k);
+          return;
+        }
+        case 'FunctionDeclaration': case 'FunctionExpression': case 'ArrowFunctionExpression': {
+          const mine = new Set(), own = new Set();
+          for (const p of n.params) { scan(p, mine); namesOf(p, own); }
+          scan(n.body, mine);
+          if (n.type !== 'ArrowFunctionExpression') { own.add('this'); own.add('arguments'); }
+          if (n.type === 'FunctionExpression' && n.id) own.add(n.id.name);
+          if (n.body.type === 'BlockStatement') {
+            for (const st of n.body.body) {
+              if (st.type === 'VariableDeclaration') for (const d of st.declarations) namesOf(d.id, own);
+              else if ((st.type === 'FunctionDeclaration' || st.type === 'ClassDeclaration') && st.id) own.add(st.id.name);
+            }
+            varsIn(n.body, own);
+          }
+          const list = [...mine].filter((k) => !own.has(k) && (k === 'this' || k === 'arguments' || inner.has(k)));
+          free.set(n, list);
+          for (const k of list) out.add(k);
+          for (const k of mine) if (!own.has(k)) out.add(k);
+          return;
+        }
+        default: kids(n, (c) => scan(c, out));
+      }
+    };
+    scan(ast, new Set());
+  }
+  // F's getter of `list`: one function more for V8 to compile, charged as one (kanban #3386)
+  const getterOf = (list) => {
+    if (--budget.functions < 0) throw tooBig();
+    return `${list.length},(${$}i)=>{switch(${$}i){${list.map((k, i) => `case ${i}:return ${k};`).join('')}}}`;
+  };
   const counted = (node, depth, parent) => {
     switch (node.type) {
       case 'ObjectExpression': {
         // the literal and each function-valued property made with it (a method, getter or setter too), so none of them is wrapped
         const n = 1 + node.properties.filter((p) => p.type === 'Property' && isMade(p.value)).length;
         wrap(node, depth, parent, `${$}W(${n},`, ')');
+        // kanban #4592: its methods and the functions made with it close over the union of what each does
+        const u = new Set();
+        for (const p of node.properties) if (p.type === 'Property' && isMade(p.value)) for (const k of free.get(p.value) || []) u.add(k);
+        if (u.size) wrap(node, depth, parent, `${$}F(`, `,${getterOf([...u])},1)`, 0.75);
         break;
       }
       case 'ArrayExpression': wrap(node, depth, parent, `${$}W(1,`, ')'); break;
@@ -174,6 +268,9 @@ export function instrumentCore(text, rel = 'core', budget = coreBudget(), { v40 
         const n = node.type === 'ClassExpression' ? classCount(node) : 1, name = nameOf(node, parent);
         if (name !== null) wrap(node, depth, parent, `${$}N(${n},`, `,${JSON.stringify(name)})`);
         else wrap(node, depth, parent, `${$}W(${n},`, ')');
+        // kanban #4592: a function or arrow is handed to F as it is made (a class hands itself, from its first static block)
+        const list = node.type === 'ClassExpression' ? [] : free.get(node) || [];
+        if (list.length) wrap(node, depth, parent, `${$}F(`, `,${getterOf(list)},0)`, 0.75);
         break;
       }
       case 'ClassDeclaration': {
@@ -184,11 +281,16 @@ export function instrumentCore(text, rel = 'core', budget = coreBudget(), { v40 
       case 'BlockStatement': case 'StaticBlock': {
         // a block's function declarations are made as it is entered (a module's own top level is made once, at its load, and bounded by its size)
         const n = declsIn(node.body);
-        if (n) add(node.start + 1, OPEN(depth) + 0.5, `${$}A(${n});`);
+        // kanban #4592: and each is handed to F there, before any code of the block runs
+        const held = node.body.filter((st) => st && st.type === 'FunctionDeclaration' && (free.get(st) || []).length)
+          .map((st) => `${$}F(${st.id.name},${getterOf(free.get(st))},0);`).join('');
+        if (n) add(node.start + 1, OPEN(depth) + 0.5, `${$}A(${n});${held}`);
         break;
       }
       case 'SwitchStatement': {
         const n = node.cases.reduce((k, c) => k + declsIn(c.consequent), 0);
+        // kanban #4592: a function declared in a case is made where no edit can hand it to F first
+        if (n) throw new Error(`the core's file ${rel} declares a function directly in a switch case, and a version-40 core declares its functions in a block`);
         if (n) { add(node.discriminant.start, OPEN(depth) + 0.25, `${$}W(${n},`); add(node.discriminant.end, CLOSE(depth) - 0.25, ')'); }
         break;
       }
@@ -228,7 +330,15 @@ export function instrumentCore(text, rel = 'core', budget = coreBudget(), { v40 
     switch (node.type) {
       case 'Identifier': case 'PrivateIdentifier':
         if (node.name.startsWith(RESERVED)) throw new Error(`the core's file ${rel} names ${node.name}, and ${RESERVED} names are the sandbox's`);
+        // kanban #4592: what a private name (#x) holds no walk can read (Reflect.ownKeys does not list it): a version-40 core has none
+        if (v40 && node.type === 'PrivateIdentifier') throw new Error(`the core's file ${rel} names the private #${node.name}, and a version-40 core keeps no private names (the state walk cannot read them)`);
         break;
+      case 'ClassBody': {
+        // kanban #4592: a class hands itself, its statics and its prototype's methods to F before any static code of the core's runs
+        const list = v40 ? free.get(parent) || [] : [];
+        if (list.length) { if (--budget.functions < 0) throw tooBig(); add(node.start + 1, OPEN(depth) + 0.9, `static{${$}F(this,${getterOf(list)},2);}`); }
+        break;
+      }
       case 'ImportDeclaration': case 'ExportNamedDeclaration': case 'ExportAllDeclaration':
         // the sandbox's own module is never the core's to import (every other specifier is the gate's in core-host.js)
         if (node.source && String(node.source.value) === DEPTH_MODULE) throw new Error(`the core imports "${node.source.value}", and a core may import only its own files`);
@@ -304,6 +414,8 @@ export function instrumentCore(text, rel = 'core', budget = coreBudget(), { v40 
       if (st.type === 'VariableDeclaration') for (const d of st.declarations) bind(d.id);
       else if ((st.type === 'FunctionDeclaration' || st.type === 'ClassDeclaration') && st.id) names.add(st.id.name);
       else if (st.type === 'ImportDeclaration') for (const sp of st.specifiers) names.add(sp.local.name);
+      // kanban #4592: and a `var` of the top level inside a block, a loop or an if - the module's binding too
+      if (st.type !== 'VariableDeclaration' && !isFn(st) && st.type !== 'ClassDeclaration') varsIn(st, names);
     }
     const list = [...names];
     const get = `${$}M(${list.length},(${$}i)=>{switch(${$}i){${list.map((n, i) => `case ${i}:return ${n};`).join('')}}});`;
@@ -435,17 +547,48 @@ export const depthLockdown = (v40) => `(() => {
     // RULED #4483 Q2: THE STATE WALK. Roots: the state object, the core's module namespace (the driver's) and every top-level binding of each
     // module (M, written in by instrumentCore). Sizes by fixed rules: typed arrays, ArrayBuffers and DataViews by byteLength; strings 2 bytes a
     // code unit; numbers 8; booleans, null, undefined 1; BigInt 8 per started 64 bits; symbols 8; arrays 16 + their elements; Map and Set 16 +
-    // their entries; functions 16; any other object 16 + per own key (2 x its length) + its value (an accessor: its getter and setter, never
-    // called) + its prototype when that is the core's. Each object once (identity); the built-ins and the sandbox's own objects are not walked.
+    // their entries; any other object (a function too, kanban #4592) 16 + per own key (2 x its length) + its value (an accessor: its getter and
+    // setter, never called) + its prototype when that is the core's, and what F or bind kept for it (what it closes over, binds). Each object once (identity); the built-ins and the sandbox's own objects are not walked.
     // Only what was taken before any core code ran is used; the walk stops as soon as the total passes the bound.
     const STATE = ${CORE_STATE_BYTES}, stateSaid = ${JSON.stringify(STATE_SAID)};
+    const ownKeys = Reflect.ownKeys, gProto = Reflect.getPrototypeOf;
     const modules = [];
     const M = (k, get) => { if (modules.length < 4096) modules[modules.length] = { k, get }; };
-    const ownKeys = Reflect.ownKeys, gProto = Reflect.getPrototypeOf, mathCeil = Math.ceil, bigToStr = BigInt.prototype.toString;
+    const mathCeil = Math.ceil, bigToStr = BigInt.prototype.toString;
     const TAp = Object.getPrototypeOf(Int8Array.prototype);
     const uc = (o, k) => { const g = ownDesc(o, k).get; return (v) => apply(g, v, []); };
     const taLen = uc(TAp, 'byteLength'), abLen = uc(ArrayBuffer.prototype, 'byteLength'), dvLen = typeof DataView === 'function' ? uc(DataView.prototype, 'byteLength') : () => { throw 0; };
     const mapSize = uc(Map.prototype, 'size'), setSize = uc(Set.prototype, 'size'), mapEach = Map.prototype.forEach, setEach = Set.prototype.forEach;
+    // kanban #4592: what each function, class and object literal the core makes closes over (F, written in by instrumentCore), and what a bound
+    // function holds (its target and arguments) - a getter of the sandbox's per object, the first one kept: every function is handed over as it
+    // is made, before the core can reach it. Read by the walk wherever it meets the object.
+    const WMap = WeakMap, wmGet = WeakMap.prototype.get, wmSet = WeakMap.prototype.set, wmHas = WeakMap.prototype.has;
+    const held = new WMap();
+    const isRef = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+    const hold = (v, h) => { if (isRef(v) && !apply(wmHas, held, [v])) apply(wmSet, held, [v, h]); };
+    const F = (v, k, get, mode) => {
+      if (!v40 || !isRef(v)) return v;
+      const h = { __proto__: null, k, get };
+      // 1: an object literal - each function its properties hold (its methods, getters, setters); 2: a class - itself, its statics and the
+      // methods of its prototype; 0: the function itself. Only own data and accessors of what was just made are read: no code of the core's runs
+      const each = (o) => { const ks = ownKeys(o); for (let i = 0; i < ks.length; i++) { const d = ownDesc(o, ks[i]); if (!d) continue; if ('value' in d) { if (typeof d.value === 'function') hold(d.value, h); } else { hold(d.get, h); hold(d.set, h); } } };
+      if (mode === 1) each(v);
+      else { hold(v, h); if (mode === 2) { each(v); const pd = ownDesc(v, 'prototype'); if (pd && isRef(pd.value)) { hold(pd.value, h); each(pd.value); } } }
+      return v;
+    };
+    if (v40) {
+      const fnProto = gProto(() => 0), bind0 = fnProto.bind;
+      // (a rest array and no spread: no iterator or setter of the core's runs here; its length is native bind's 1)
+      const bind = { bind(...a) {
+        const b = apply(bind0, this, a);
+        const list = { __proto__: null, 0: this }, L = a.length;
+        for (let i = 0; i < L; i++) list[i + 1] = a[i];
+        hold(b, { __proto__: null, k: L + 1, get: (j) => list[j] });
+        return b;
+      } }.bind;
+      defProp(bind, 'length', { value: 1, writable: false, enumerable: false, configurable: true });
+      defProp(fnProto, 'bind', { value: bind, writable: true, enumerable: false, configurable: true });
+    }
     const builtins = new WS();
     try { const keep = (v) => { if (v !== null && (typeof v === 'object' || typeof v === 'function')) { apply(wsAdd, builtins, [v]); const p = gProto(v); if (p !== null) apply(wsAdd, builtins, [p]); } };
       keep(globalThis);
@@ -475,8 +618,12 @@ export const depthLockdown = (v40) => `(() => {
       for (let i = 0; i < modules.length; i++) { const m = modules[i]; for (let j = 0; j < m.k; j++) { let v; try { v = m.get(j); } catch { continue; } val(v); } }
       while (top2 > 0) {
         const o = todo[--top2];
-        if (typeof o === 'function') { add(16); continue; }
-        let n;
+        // kanban #4592: what o closes over or binds, through the getter F or bind kept for it (a name still in its TDZ is skipped)
+        const h = apply(wmGet, held, [o]);
+        if (h !== undefined) for (let j = 0; j < h.k; j++) { let v; try { v = h.get(j); } catch { continue; } val(v); }
+        // and a function is walked as an object: its own properties (a class's statics, its prototype) and its prototype - no longer 16 bytes flat
+        let n = -1;
+        if (typeof o !== 'function') {
         try { n = taLen(o); } catch { n = -1; } if (n >= 0) { add(n); continue; }
         try { n = abLen(o); } catch { n = -1; } if (n >= 0) { add(n); continue; }
         try { n = dvLen(o); } catch { n = -1; } if (n >= 0) { add(n); continue; }
@@ -490,6 +637,7 @@ export const depthLockdown = (v40) => `(() => {
           for (let i = 0; i < L; i++) prop(o, String(i));
           continue;
         }
+        }
         add(16);
         let keys; try { keys = ownKeys(o); } catch { keys = []; }
         for (let i = 0; i < keys.length; i++) { const k = keys[i]; add(2 * (typeof k === 'string' ? k.length : String(k.description || '').length)); prop(o, k); }
@@ -500,7 +648,7 @@ export const depthLockdown = (v40) => `(() => {
     };
     // at a mark and at the end of a replay or warm-run call (core-driver.js): below 40 nothing is walked
     const mark = (st, ns) => { if (!v40) return; if (sticky !== null) throw new RE(sticky); stateSizeOf([st, ns]); };
-    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, W, K, N, S, P, Q, U, T, R, M, tick, startBegins, mark,
+    return Object.freeze({ e, x, c, n, fits, deny, lift, drop, A, W, K, N, S, P, Q, U, T, R, M, F, tick, startBegins, mark,
       begin() { d = 0; tick(); }, over: () => sticky });
   })()`;
 /** The depth count's lockdown for a core below version 40 (as before kanban #4453). */

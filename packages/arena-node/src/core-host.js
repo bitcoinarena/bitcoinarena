@@ -405,6 +405,9 @@ const LOCKDOWN = `'use strict';
     const guard = (f) => (typeof f === 'function' ? function (r) { depth.c(r); return applyP(f, this, [depth.R(r)]); } : f);
     Object.defineProperty(Promise.prototype, 'then', { value: { then(a, b) { return applyP(then0, this, [a, guard(b)]); } }.then,
       writable: false, configurable: false, enumerable: false }); }
+  // kanban #4592: what a WeakMap holds no walk can enumerate, so a version-40 core kept its growing state as the value of a key it held
+  // (the state object) past the 8 MiB bound; such a core has no WeakMap (the lockdown's own functions took theirs above)
+  ${V40 ? "if (!R.deleteProperty(globalThis, 'WeakMap')) throw new TypeError('WeakMap cannot be taken out of a version-40 core\\'s realm');" : ''}
   return Object.freeze({ begin() { used = 0; depth.begin(); }, over: () => (over !== null ? over : depth.over()), used: () => used,
     bound: () => (count > ${TRACK_MAX} ? Infinity : base + since), exact, depth });
 })();`;
