@@ -1121,7 +1121,16 @@ async function recent(env, q = new URLSearchParams()) {
   const limit = Math.min(PAGE_MAX, Math.max(1, Number(q.get('limit')) || PAGE));
   // (kanban #2758) a part of an id is searched anywhere only inside the minute's budget of kept totals
   const part = String(q.get('q') || '').toLowerCase();
-  const substring = /^[0-9a-f]{1,63}$/.test(part) ? await totalRoom(env, q) : true;
+  // A SUBSTRING WALK TAKES A COUNT SLOT FIRST (kanban #4776, audit wf20 c2-pat-faucet-1, gap in #2758 left by #4377): totalRoom() read only the
+  // 'recent-totals' row, which one parallel burst leaves nearly empty (all read the same old row, the last write wins) while it takes every slot;
+  // a fresh ?q= then saw room, walked the whole table with instr(), found no slot for its count and was never kept - so every following fresh q
+  // walked again, unbounded. Now a q not already kept walks only after it took one of the RECENT_TOTAL_KEYS slot rows (the same slot its count
+  // then uses); with no slot free it is matched by prefix through the indexes (substring: false)
+  let substring = true, slot = false;
+  if (/^[0-9a-f]{1,63}$/.test(part)) {
+    const room = await totalRoom(env, q);
+    if (room !== 'kept') substring = slot = room ? await recentTotalSlot(env, Date.now()).catch(() => false) : false;
+  }
   const { where, binds } = filterSql(q, Date.now(), { substring });
   const before = cursorIn(q.get('before')), after = before ? null : cursorIn(q.get('after'));
   const at = before || after;
@@ -1134,7 +1143,7 @@ async function recent(env, q = new URLSearchParams()) {
   // NEWER THAN A ROW, UP TO THE NEWEST: read upwards and turned round; at the top, the first page itself (a full page, no cursor)
   if (after && !more) return recent(env, new URLSearchParams([...q].filter(([k]) => k !== 'after')));
   if (after) rows = rows.reverse();
-  const total = await recentTotal(env, q, where, binds);
+  const total = await recentTotal(env, q, where, binds, Date.now(), { slot });
   return { txs: rows.map(rowOut), older: rows.length && (after || more) ? cursorOf(rows[rows.length - 1]) : null,
     newer: rows.length && (after || before) ? cursorOf(rows[0]) : null, total, limit, facets: await facets(env) };
 }
@@ -1158,7 +1167,8 @@ async function totalRoom(env, q, now = Date.now()) {
   const read = await stateGet(env, 'recent-totals').then((v) => (v ? JSON.parse(v) : null)).catch(() => null);
   const live = (e) => e && Number.isFinite(e.at) && now - e.at >= 0 && now - e.at < RECENT_TOTAL_KEEP_MS;
   const kept = read && typeof read === 'object' && !Array.isArray(read) ? Object.entries(read).filter(([, e]) => live(e)) : [];
-  return kept.some(([k]) => k === key) || kept.length < RECENT_TOTAL_KEYS;
+  // 'kept' when its total is kept (kanban #4776: no slot needed then), true when there is room, false when there is none
+  return kept.some(([k]) => k === key) ? 'kept' : kept.length < RECENT_TOTAL_KEYS;
 }
 async function recentTotalSlot(env, now) {
   await env.DB.prepare(`WITH RECURSIVE i(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM i WHERE n + 1 < ?)
@@ -1168,7 +1178,7 @@ async function recentTotalSlot(env, now) {
   const changes = r && r.meta && r.meta.changes !== undefined ? r.meta.changes : r && r.changes !== undefined ? r.changes : 1;
   return Number(changes) > 0;
 }
-async function recentTotal(env, q, where, binds, now = Date.now()) {
+async function recentTotal(env, q, where, binds, now = Date.now(), { slot = false } = {}) {
   const key = totalKey(q);
   const read = await stateGet(env, 'recent-totals').then((v) => (v ? JSON.parse(v) : null)).catch(() => null);
   const live = (e) => e && Number.isFinite(e.at) && now - e.at >= 0 && now - e.at < RECENT_TOTAL_KEEP_MS;
@@ -1179,7 +1189,8 @@ async function recentTotal(env, q, where, binds, now = Date.now()) {
   // room and each ran its own whole-table count, and the last write won, so the 32-a-minute bound never filled. Now each count takes one of
   // RECENT_TOTAL_KEYS slot rows ('recent-totals-slot-<i>', v = the time it was taken) by one UPDATE of a slot taken
   // RECENT_TOTAL_KEEP_MS or more ago; a request that finds no slot free answers total: null like one past the kept row's room
-  if (!(await recentTotalSlot(env, now).catch(() => false))) return null;
+  // (kanban #4776) a substring search's slot was taken in recent() before it walked; that slot is this count's
+  if (!slot && !(await recentTotalSlot(env, now).catch(() => false))) return null;
   const count = await env.DB.prepare(`SELECT COUNT(*) AS n FROM txs${where.length ? ' WHERE ' + where.join(' AND ') : ''}`).bind(...binds).first();
   const n = count ? Number(count.n) : null;
   kept[key] = { at: now, n };
