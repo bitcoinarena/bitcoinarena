@@ -8958,7 +8958,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const bookOf = () => {
         if (s.book || !ARENACLIENT.badgeBook || !s.game) return s.book;
         const g = s.game;
+        // kanban #4634: seats behind one host are separate voices in the badge agreement only when each proves a key of the checked census
         const book = ARENACLIENT.badgeBook({ nodes: Array.isArray(g.nodes) ? g.nodes : [], game: g.name, fetch: (u, o) => fetch(u, o), via,
+          keys: window.ARENA_CENSUS_KEYS, verify: window.ARENA_CURVE && window.ARENA_CURVE.verify ? (sg, m, k) => window.ARENA_CURVE.verify(sg, m, k) : null,
           timeout: (ms) => (AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined),
           onBadges: (player, merged) => {
             if (book !== s.book) return;           // a closed board's late answer

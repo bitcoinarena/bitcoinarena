@@ -20,6 +20,8 @@
 //
 // DETERMINISTIC AND WITHOUT A DOM: the same answers give the same icons and words, so a test and the page agree. The network
 // is reached only through the fetch handed in.
+import { seatsOf } from './seat-identity.js';   // kanban #4634
+import { sourceKey } from './join.js';
 
 /** How long one seat is waited for, for its definitions or a player's awards: the board is drawn already, so not long. */
 export const BADGES_ANSWER_MS = 8000;
@@ -104,9 +106,10 @@ export function readBadgeDefinition(def) {
  * its `p` tag. Each (d, scope) once, the first seat's - a catalogue round badge scoped to the game on one seat's word, any
  * other award only when BADGES_AGREE of the answering badge seats (or more than half, when fewer answered) name it (kanban #3849, #4167). Answers `{ player, count, badges }`: `count` the awards kept, and
  * `badges` one entry per d - `{ d, name, description, count, image, glyph, title }`, `image` the defining seat's
- * /badge-image URL (unrouted) or null - in the catalogue's order, at most BADGES_SHOWN.
+ * /badge-image URL (unrouted) or null - in the catalogue's order, at most BADGES_SHOWN. `voiceOf(url)`: the seat a URL proved itself to be
+ * (badgeBook's census proofs, kanban #4634), or null - an unproven URL is its host's voice.
  */
-export function mergeBadgeAwards(answers, { player, game } = {}) {
+export function mergeBadgeAwards(answers, { player, game, voiceOf = null } = {}) {
   const who = String(player || '').toLowerCase();
   const kept = new Map();                        // `${d}\n${scope}` -> d
   const named = new Map();                       // `${d}\n${scope}` -> { d, seats: Set } (kanban #3849: awards that need agreement)
@@ -143,7 +146,16 @@ export function mergeBadgeAwards(answers, { player, game } = {}) {
   // listed under two paths of its host was two voices and two colluders carried 40 'Season top 3' awards past the agreement. The addresses
   // of one host settle among themselves (a host names an award when more than half of its answering addresses do - the live seats share one
   // tunnel host and differ by path), and each host is one voice
-  const hostOf = (u) => { try { const x = new URL(u); return x.host.toLowerCase(); } catch { return u; } };
+  // A PROVEN SEAT IS ITS OWN VOICE (kanban #4634, audit wf20 c0-pat-nostr-2, the gap #4319 reopened in #4167): the live badge seats 1 and 7
+  // share one tunnel host, so both honest seats were ONE voice, and one outside seat answering on:true with no awards at one address of its own
+  // made need 2 - the honest week hidden on every row. A URL that proves a key of the checked census (badgeBook's `keys` and `verify`, the
+  // season board's #3589 proofs) is that key's voice, whatever host it sits behind; an unproven URL is still its host's one voice (#4319)
+  const hostOf = (u) => {
+    let v = null;
+    try { v = typeof voiceOf === 'function' ? voiceOf(u) : null; } catch { v = null; }
+    if (typeof v === 'string' && v) return `seat ${v}`;
+    try { const x = new URL(u); return x.host.toLowerCase(); } catch { return u; }
+  };
   const answeredBy = new Map();                  // host -> its answering addresses
   for (const u of answered) { const h = hostOf(u); answeredBy.set(h, (answeredBy.get(h) || 0) + 1); }
   const hostsNaming = (seats) => {
@@ -194,7 +206,10 @@ export function yourBadgesLine(merged) {
  * Answers `{ want(player), get(player), close(), seats(), asked }`: want() queues a player once (a second want is nothing),
  * get() is its merge or null while it is not in, seats() the badge seats once known, `asked` the requests made so far.
  */
-export function badgeBook({ nodes = [], game, fetch, via = (u) => u, timeout, answerMs = BADGES_ANSWER_MS, atOnce = BADGES_AT_ONCE, onBadges = () => {} } = {}) {
+// `keys`: the network's seat keys (hex; or a function answering them, the page's ARENA_CENSUS_KEYS) and `verify` (BIP-340): seats behind one
+// host count as separate voices in the agreement only when each proves one of them (kanban #4634); without them each host is one voice
+export function badgeBook({ nodes = [], game, fetch, via = (u) => u, timeout, answerMs = BADGES_ANSWER_MS, atOnce = BADGES_AT_ONCE, onBadges = () => {},
+  keys = null, verify = null } = {}) {
   const list = [...new Set((Array.isArray(nodes) ? nodes : []).map((n) => String(n || '').replace(/\/+$/, '')).filter((n) => /^https?:\/\//.test(n)))];
   const got = new Map();                         // player -> merge, or null while asked
   const queue = [];
@@ -217,14 +232,29 @@ export function badgeBook({ nodes = [], game, fetch, via = (u) => u, timeout, an
     })).then((xs) => (known = xs.filter(Boolean)));
     return onSeats;
   };
+  // WHICH SEAT EACH URL IS (kanban #4634), found once beside the badge seats: a URL that proves a census key is that key's voice; every
+  // other URL (no proof, a key outside the census, no keys or verify given, a failed check) null - its host's voice, as before
+  const proving = typeof verify === 'function' && keys !== null && keys !== undefined;
+  let voices = null;
+  const voicesOf = () => {
+    if (!voices) voices = (async () => {
+      if (!proving || closed) return null;
+      const ks = typeof keys === 'function' ? await keys() : keys;
+      const groups = await seatsOf(list, { keys: Array.isArray(ks) ? ks : [], verify, fetcher: (u, o) => fetch(via(u), o), ms: answerMs });
+      const bySource = new Map();
+      for (const g of groups) for (const u of g.urls) if (g.key) bySource.set(sourceKey(u) || u, `key:${g.key}`);
+      return (u) => bySource.get(sourceKey(String(u)) || String(u)) || null;
+    })().catch(() => null);
+    return voices;
+  };
   const run = async (player) => {
-    const seats = await badgeSeats();
+    const [seats, voiceOf] = await Promise.all([badgeSeats(), voicesOf()]);
     const answers = await Promise.all(seats.map(async (seat) => {
       if (closed) return { seat, answer: null };
       asked.badges++;
       try { return { seat, answer: await ask(seat + badgesPath(player)) }; } catch { return { seat, answer: null }; }
     }));
-    const merged = mergeBadgeAwards(answers, { player, game });
+    const merged = mergeBadgeAwards(answers, { player, game, voiceOf });
     got.set(player, merged);
     if (!closed) onBadges(player, merged);
   };
