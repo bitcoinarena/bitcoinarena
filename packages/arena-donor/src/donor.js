@@ -42,10 +42,16 @@ export function newKey() {
 // (not only the first `want`), a seat that does not answer counts against, and fewer than a threshold agreeing leaves no state (nothing
 // moves, the move waits). With at most faultsOf(n) colluders, a threshold always includes faultsOf(n) + 1 honest seats, and an honest seat
 // lists only a record it verified (arena-node federation-records). Invites are still taken from the first `want` seats that answer.
+// NOR ONE SEAT'S INVITE (kanban #4815, audit wf20 f0-seat-donate-1, low): an invite was the FIRST answering seat's (out[fid] = out[fid] || invite)
+// from an unsigned record - one seat listed first, serving the real federation R with an invite that names R but points at its operator's own
+// endpoints, decided where the donor joins R (every pass), against any number of honest seats serving the real invite. An invite is now taken
+// only when at least two of the seats asked (the one seat of a one-seat list) serve the same invite for it and more serve that than any
+// other invite; a federation without such agreement gets no invite from the seats (donor.json / daily.json invites still come first).
 const STATUS_NAMES = Object.freeze({ 1: 'OPEN', 2: 'DRAINING', 3: 'CRITICAL', 4: 'CLOSED', 5: 'HALTED' });
 export async function invitesFromSeats({ seats, fetcher = fetch, decode, want = 3, timeoutMs = 15000, states = null, federationIdOf = null }) {
   const out = {};
   const votes = new Map();       // fid -> Map(status|successor -> { n, state })
+  const inviteVotes = new Map(); // kanban #4815: fid -> Map(invite -> seats serving it)
   let answered = 0;
   // kanban #4771: distinct seats; with `states` every one is asked
   const list = [...new Set((seats || []).map((x) => String(x).replace(/(?<!\/)\/+$/, '')))];
@@ -57,6 +63,7 @@ export async function invitesFromSeats({ seats, fetcher = fetch, decode, want = 
     if (!d || !Array.isArray(d.federations)) continue;
     answered++;
     const mine = new Set();      // one vote per federation per seat
+    const mineInv = new Set();   // kanban #4815: one invite vote per federation per seat
     for (const f of d.federations) {
       if (!f || f.status === 'CLOSED' || typeof f.record !== 'string') continue;
       try {
@@ -65,7 +72,11 @@ export async function invitesFromSeats({ seats, fetcher = fetch, decode, want = 
         // the record's own federation (and its invite's), never only the seat's field - for its invite and its state alike
         if (r && r.federationId && Buffer.from(r.federationId).toString('hex') !== fid) continue;
         if (typeof federationIdOf === 'function') { let named = null; try { named = String(federationIdOf(r.invite)).toLowerCase(); } catch { named = null; } if (named !== fid) continue; }
-        if (r && r.invite && forInvites) out[fid] = out[fid] || r.invite;
+        if (r && typeof r.invite === 'string' && r.invite && forInvites && !mineInv.has(fid)) {
+          mineInv.add(fid);
+          if (!inviteVotes.has(fid)) inviteVotes.set(fid, new Map());
+          const iv = inviteVotes.get(fid); iv.set(r.invite, (iv.get(r.invite) || 0) + 1);
+        }
         if (!states || mine.has(fid)) continue;
         const status = r && Number.isInteger(r.status) ? STATUS_NAMES[r.status] : null;
         if (!status) continue;
@@ -77,6 +88,12 @@ export async function invitesFromSeats({ seats, fetcher = fetch, decode, want = 
         m.set(k, { n: (m.has(k) ? m.get(k).n : 0) + 1, state });
       } catch { /* a record that does not read */ }
     }
+  }
+  // kanban #4815: two agreeing seats (one of a one-seat list), and strictly more than any other invite
+  const needInvite = list.length === 1 ? 1 : 2;
+  for (const [fid, iv] of inviteVotes) {
+    const ranked = [...iv.entries()].sort((a, b) => b[1] - a[1]);
+    if (ranked[0][1] >= needInvite && (ranked.length === 1 || ranked[0][1] > ranked[1][1])) out[fid] = ranked[0][0];
   }
   if (states) {
     // kanban #4771: a threshold of the configured seats, never of those that answered

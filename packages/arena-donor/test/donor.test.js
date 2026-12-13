@@ -162,8 +162,9 @@ test('every federation the seats hold a record of gives its invite; a closed one
   const asked = [];
   const answers = {
     'http://a': null,
-    'http://b': { federations: [{ federation: 'AA'.repeat(32), status: 'OPEN', record: 'r1' }, { federation: 'bb'.repeat(32), status: 'CLOSED', record: 'r2' }] },
-    'http://c': { federations: [{ federation: 'cc'.repeat(32), status: 'DRAINING', record: 'r3' }, { federation: 'dd'.repeat(32), status: 'OPEN', record: 'bad' }] },
+    // kanban #4815: an invite needs two seats serving it, so b and c both list aa and cc
+    'http://b': { federations: [{ federation: 'AA'.repeat(32), status: 'OPEN', record: 'r1' }, { federation: 'bb'.repeat(32), status: 'CLOSED', record: 'r2' }, { federation: 'cc'.repeat(32), status: 'DRAINING', record: 'r3' }] },
+    'http://c': { federations: [{ federation: 'aa'.repeat(32), status: 'OPEN', record: 'r1' }, { federation: 'cc'.repeat(32), status: 'DRAINING', record: 'r3' }, { federation: 'dd'.repeat(32), status: 'OPEN', record: 'bad' }] },
     'http://d': { federations: [{ federation: 'ee'.repeat(32), status: 'OPEN', record: 'r5' }] },
   };
   const fetcher = async (url) => { const s = url.replace('/federations', ''); asked.push(s); if (!answers[s]) throw new Error('down'); return { json: async () => answers[s] }; };
