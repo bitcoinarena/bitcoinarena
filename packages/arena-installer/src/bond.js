@@ -53,6 +53,26 @@ export function boundedCoins(coins, feeRate = 2) {
     .slice(0, MAX_WALLET_INPUTS).map((x) => x.c));
   return worth.filter((c) => kept.has(c));   // the wallet's own order kept among the ones spent
 }
+// CONFIRMED COINS FIRST (kanban #4738): the wallet's address is public, and coinsOf counts every mempool output to it as a coin (a
+// deposit counts once it is in the mempool, kanban #635). A stranger sent it a 330-sat output in a replaceable transaction; every builder
+// spent every coin, so the first bond's funding spent the stranger's coin beside the owner's confirmed deposit - and once the bond was
+// recorded the stranger replaced its parent, evicting funding and bond from every mempool for good. Now a builder is tried with the
+// confirmed coins alone (and coins of no known height); unconfirmed ones are added, the largest first, only when those do not cover it
+// (1, 2, 4, ... then all: a bounded number of builds), so an owner's deposit still in the mempool still funds a bond as before. The answer
+// says how many unconfirmed coins it spends (`unconfirmedCoins`).
+const unconfirmedCoin = (c) => c && c.height !== undefined && c.height !== null && !(Number(c.height) > 0);
+function confirmedFirst(coins, feeRate, build) {
+  const all = boundedCoins(coins, feeRate);
+  const late = all.filter(unconfirmedCoin);
+  if (!late.length) return build(all);
+  const sure = all.filter((c) => !unconfirmedCoin(c));
+  const extra = late.map((c, i) => ({ c, i })).sort((x, y) => (BigInt(y.c.sats) > BigInt(x.c.sats) ? 1 : BigInt(y.c.sats) < BigInt(x.c.sats) ? -1 : x.i - y.i)).map((x) => x.c);
+  for (let n = 0; n < extra.length; n = n ? n * 2 : 1) {
+    const pick = new Set([...sure, ...extra.slice(0, n)]);
+    try { return { ...build(all.filter((c) => pick.has(c))), unconfirmedCoins: n }; } catch { /* not covered yet: more coins */ }
+  }
+  return { ...build(all), unconfirmedCoins: late.length };   // every coin: its error, if any, is the one said before
+}
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;   // the secp256k1 group order
 const CHUNK = 80;
 const piecesOf = (body) => { const out = []; for (let at = 0; at < body.length; at += CHUNK) out.push(body.subarray(at, Math.min(at + CHUNK, body.length))); return out; };
@@ -200,7 +220,8 @@ const txidOf = (hex) => toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txi
  * sent after the bond. Such a bond counts only with that slash_presig (5A.3B, kanban #1053), and the signature names the bond's txid, so the update comes after it. The funding pays
  * both carriers: only the body's length fixes a carrier, so its key is chosen before the bond exists. `oldBond.censusKey` (hex) says an old bond is template 3.
  */
-export function buildBond({ hostGroup = null, wallet, nodeSecret, coins, tip, bondSats = BOND_MIN_SATS, operatorId, roles, endpoint, payoutPubkey,
+export function buildBond(args) { return confirmedFirst(args.coins, args.feeRate ?? 2, (coins) => buildBondFrom({ ...args, coins })); }   // kanban #4738
+function buildBondFrom({ hostGroup = null, wallet, nodeSecret, coins, tip, bondSats = BOND_MIN_SATS, operatorId, roles, endpoint, payoutPubkey,
   softwareHash = new Uint8Array(32), feeRate = 2, nowMs = Date.now(), oldBond = null, guardianEndpoint = null, emergencyPubkey = null, guardianOf = [], hostedGames = null, censusKey = null, network = NETWORK,
   ownerPubkey = null, ownerSecret = null, reserveSats = ADVERT_RESERVE_SATS , advertiseUpTo = process.env.ARENA_ADVERTISE_UP_TO, serving = true }) {
   // A NETWORK THAT READS TEMPLATE 3 ONLY NEVER FALLS BACK (5A.3B, kanban #1065): every bond a node posts is built here, so nothing below can lock money in a bond that does not count
@@ -312,7 +333,8 @@ export function buildBond({ hostGroup = null, wallet, nodeSecret, coins, tip, bo
  * the carrier's witness. It spends no bond and starts no maturity clock. `bond` { txid (hex as Bitcoin Core shows it), vout }.
  * Answers { funding: { hex, txid }, update: { hex, txid }, advertId, changeSats, fees }.
  */
-export function buildAdvertUpdate({ wallet, nodeSecret, coins, bond, advert, feeRate = 2 }) {
+export function buildAdvertUpdate(args) { return confirmedFirst(args.coins, args.feeRate ?? 2, (coins) => buildAdvertUpdateFrom({ ...args, coins })); }   // kanban #4738
+function buildAdvertUpdateFrom({ wallet, nodeSecret, coins, bond, advert, feeRate = 2 }) {
   coins = boundedCoins(coins, feeRate);   // kanban #4675
   if (!coins.length) throw new Error('the wallet holds no coins for the advertisement update');
   const nodeKey = schnorr.getPublicKey(nodeSecret);
@@ -355,7 +377,8 @@ export function buildAdvertUpdate({ wallet, nodeSecret, coins, bond, advert, fee
 }
 
 /** A payment from the wallet (the custody peg-in): `sats` to `script`, the rest back to the wallet. Answers { hex, txid, fee, changeSats }. */
-export function buildSend({ wallet, coins, script, sats, feeRate = 2 }) {
+export function buildSend(args) { return confirmedFirst(args.coins, args.feeRate ?? 2, (coins) => buildSendFrom({ ...args, coins })); }   // kanban #4738
+function buildSendFrom({ wallet, coins, script, sats, feeRate = 2 }) {
   coins = boundedCoins(coins, feeRate);   // kanban #4675
   const want = BigInt(sats);
   const kp = keyPathSecret(wallet.secret, wallet.xonly);
