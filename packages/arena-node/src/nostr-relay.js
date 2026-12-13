@@ -139,6 +139,11 @@ export const EPHEMERAL_WINDOW_S = 300;
 /** ...and at most this many: more than the relay's whole verify budget (VERIFY_PER_S + both reserves, 300 a second) can pass in the window,
  *  so the cap is never what stops an honest request (~100 bytes an id, ~13 MB at most) */
 export const EPHEMERAL_KEPT = 131072;
+/** kanban #4617 (wf20 c0-outsider-nostr-1, gap in #4135): an id is held until its created_at leaves the window, so an ephemeral event dated
+ *  FUTURE_S (900 s) ahead was held ~1190 s and a stranger filled EPHEMERAL_KEPT at the shared verify rate. An ephemeral event dated more
+ *  than this many seconds ahead is refused: an id is held at most EPHEMERAL_WINDOW_S + EPHEMERAL_FUTURE_S (360 s), and the whole verify
+ *  budget (300 a second) passes 108,000 ids in that span - still under EPHEMERAL_KEPT */
+export const EPHEMERAL_FUTURE_S = 60;
 /** kanban #3592: the (id, sig) pairs of `keep` keys' events verified good, kept on disk across restarts (the newest this many) */
 export const KEEP_SIGS_KEPT = 65536;
 /** kanban #3145 (#1489 r1120b-refute-10): the two reserves only a socket with no bad signature reaches once the shared budget is empty -
@@ -1046,6 +1051,8 @@ export async function startRelay({ port = 0, host = '127.0.0.1', dbPath = ':memo
           if (passedEphemeral.has(e.id)) return send(['OK', e.id, true, 'duplicate: already passed on']);
           const nowS = Math.floor(now() / 1000);
           if (e.created_at < nowS - EPHEMERAL_WINDOW_S) return send(['OK', e.id, false, `invalid: an ephemeral event is passed on only within ${EPHEMERAL_WINDOW_S} s of its created_at`]);
+          // kanban #4617: nor one dated beyond a small clock skew ahead - its id would be held far longer than the window the cap is sized for
+          if (e.created_at > nowS + EPHEMERAL_FUTURE_S) return send(['OK', e.id, false, `invalid: an ephemeral event is passed on only up to ${EPHEMERAL_FUTURE_S} s before its created_at`]);
           if (passedEphemeral.size >= EPHEMERAL_KEPT && nowS !== ephemeralSweptAt) {
             ephemeralSweptAt = nowS;
             for (const [id, at] of passedEphemeral) if (at < nowS - EPHEMERAL_WINDOW_S) passedEphemeral.delete(id);
