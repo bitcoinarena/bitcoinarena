@@ -8,7 +8,8 @@
 // NOT AN OPEN PROXY, NOT A PORT SCANNER: the seat connects only to the address the request came from, only to a public address
 // (never loopback, private, link-local or CGNAT), only to the one path, and it answers only whether the nonce came back - never
 // what it read, and never whether the port refused or stayed silent (that would tell an open port from a closed one on any host
-// whose address an asker can name in a header behind this seat's proxies). At most REACH_PER_MINUTE asks per address and
+// whose address an asker can name in a header behind this seat's proxies). At most REACH_PER_MINUTE asks per address (IPv6: per /64, and
+// REACH_PER_48_PER_MINUTE per /48 - kanban #4786) and
 // REACH_ALL_PER_MINUTE in all. The asker knows its own network: the installer says what blocks it.
 import net from 'node:net';
 import http from 'node:http';
@@ -16,6 +17,8 @@ import http from 'node:http';
 export const REACH_TIMEOUT_MS = 5000;
 export const REACH_PER_MINUTE = 6;
 export const REACH_ALL_PER_MINUTE = 60;
+// kanban #4786 (audit wf20 d2-outsider-installer-2): one IPv6 /48 (a site; its /64s are its LANs) asks at most this many a minute
+export const REACH_PER_48_PER_MINUTE = 2 * REACH_PER_MINUTE;
 const NONCE = /^[A-Za-z0-9_-]{16,64}$/;
 
 /** The 8 groups of a v6 address (a dotted v4 tail allowed), or null. A zone (fe80::1%eth0) is link-scoped: null. */
@@ -125,11 +128,24 @@ export function askerAddress(req, { env = process.env } = {}) {
 }
 
 /**
+ * kanban #4786 (audit wf20 d2-outsider-installer-2): the rate units of an address. Counted per EXACT address, one stranger on one IPv6
+ * /64 (2^64 addresses of its own) asked from 10 of them, took the seat's whole REACH_ALL_PER_MINUTE, and every honest installer that
+ * minute got 429 (direct reach dropped, LND written without externalip). Now an IPv4 address is one asker; an IPv6 address counts as
+ * its /64 (REACH_PER_MINUTE) and its /48 (REACH_PER_48_PER_MINUTE), so one site takes at most 12 of the 60.
+ */
+export function reachRateKeys(ip) {
+  const g = net.isIPv4(ip) ? null : v6Groups(ip);
+  if (!g) return { asker: ip, site: null };
+  const hex = (n) => g.slice(0, n).map((x) => x.toString(16)).join(':');
+  return { asker: `${hex(4)}::/64`, site: `${hex(3)}::/48` };
+}
+
+/**
  * The door's logic. `connectBack(ip, port, nonce)` answers { reached, ms, why } (default: an http GET). `allowPrivate` is for tests.
  * Answers { status, body }.
  */
 export function createReachCheck({ connectBack = httpConnectBack, nowMs = () => Date.now(), allowPrivate = false } = {}) {
-  const asks = new Map();   // ip -> [ms...]
+  const asks = new Map();   // asker (IPv4 address, IPv6 /64) or IPv6 /48 -> [ms...] (kanban #4786)
   let all = [];
   return async function reachCheck(req, body) {
     const ip = canonicalAddress(askerAddress(req));   // kanban #3700: checked, dialed and counted in one spelling
@@ -139,11 +155,15 @@ export function createReachCheck({ connectBack = httpConnectBack, nowMs = () => 
     if (!NONCE.test(nonce)) return { status: 400, body: { ok: false, why: 'nonce is 16 to 64 characters of [A-Za-z0-9_-]' } };
     if (!allowPrivate && !isPublicAddress(ip)) return { status: 400, body: { ok: false, why: `${ip} is not a public address: nothing outside can reach it`, address: ip } };
     const now = nowMs();
-    const recent = (asks.get(ip) || []).filter((t) => now - t < 60000);
+    const { asker, site } = reachRateKeys(ip);   // kanban #4786: IPv6 counted by /64 and /48, not per address
+    const recent = (asks.get(asker) || []).filter((t) => now - t < 60000);
     if (recent.length >= REACH_PER_MINUTE) return { status: 429, body: { ok: false, why: `at most ${REACH_PER_MINUTE} checks a minute`, address: ip } };
+    const siteRecent = site ? (asks.get(site) || []).filter((t) => now - t < 60000) : null;
+    if (siteRecent && siteRecent.length >= REACH_PER_48_PER_MINUTE) return { status: 429, body: { ok: false, why: `at most ${REACH_PER_48_PER_MINUTE} checks a minute from one network`, address: ip } };
     all = all.filter((t) => now - t < 60000);
     if (all.length >= REACH_ALL_PER_MINUTE) return { status: 429, body: { ok: false, why: 'this seat is busy with reach checks: ask another one', address: ip } };
-    recent.push(now); asks.set(ip, recent); all.push(now);
+    recent.push(now); asks.set(asker, recent); all.push(now);
+    if (siteRecent) { siteRecent.push(now); asks.set(site, siteRecent); }
     if (asks.size > 10000) for (const [k, v] of asks) if (!v.some((t) => now - t < 60000)) asks.delete(k);
     const r = await connectBack(ip, port, nonce);
     return { status: 200, body: { ok: true, reached: Boolean(r.reached), address: ip, port, ms: r.reached ? r.ms : undefined } };
