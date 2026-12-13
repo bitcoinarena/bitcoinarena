@@ -231,16 +231,28 @@ export async function agreedChain(providers, { least = 2, timeoutMs = 10000, ask
   // heaviest one's reason, as before - two sources that fork are still two of whom one is lying.
   const order = good.map((a, k) => [a, k]).sort((x, y) => (y[0].work > x[0].work ? 1 : y[0].work < x[0].work ? -1 : x[1] - y[1]))
     .map(([a]) => a);
+  // A HEAVIER TIP SPLIT IS NOT THE FRAME WHEN ENOUGH SOURCES HOLD MORE (kanban #4551, audit #4535 wf20-d0-reorg-client-1): one seat
+  // re-mining the honest chain's last k <= TIP_SPLIT_BLOCKS blocks with a little more work was weighed first, every honest answer read
+  // as a tip split of it, and the agreed chain stopped at the fork point - 40 headers three honest seats hold became 30. A frame that
+  // has to be cut back to a split no longer wins outright: the lighter answers are weighed too, and the longest chain that `need`
+  // sources hold is taken (on a tie the heavier frame stays). Every block either keeps is held by more than half of the sources, so
+  // the two can only differ in how far that agreement reaches.
   let firstWhy = null;
-  const outweighed = [];
+  let cutBest = null;
+  const tried = [];
   for (const best of order) {
-    if (outweighed.some((o) => o.hashes.length === best.hashes.length && o.hashes.every((h, k) => h === best.hashes[k]))) continue;
+    if (tried.some((o) => o.hashes.length === best.hashes.length && o.hashes.every((h, k) => h === best.hashes[k]))) continue;
+    tried.push(best);
     const seen = weigh(best);
     // a heavier answer that forks off this chain is already in `refused` by name, with the block it does not share
-    if (seen.ok) return seen.result;
+    if (seen.ok) {
+      if (!seen.result.split) return cutBest && cutBest.headers.length >= seen.result.headers.length ? cutBest : seen.result;
+      if (!cutBest || seen.result.headers.length > cutBest.headers.length) cutBest = seen.result;
+      continue;
+    }
     if (!firstWhy) firstWhy = seen.why;
-    outweighed.push(best);
   }
+  if (cutBest) return cutBest;
   return { ok: false, why: firstWhy };
 
   function weigh(best) {
