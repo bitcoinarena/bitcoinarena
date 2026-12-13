@@ -9,7 +9,7 @@
 //   ARENA_BOND_CLI="/path/bitcoin-cli -datadir=/path -rpcwallet=bonds"   (or the same with commas)
 //
 // Without `post` it builds both transactions and checks them with testmempoolaccept; with it, broadcasts them.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execFile } from 'node:child_process';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
@@ -214,6 +214,33 @@ export function walletOf(cli) {
   const b = JSON.parse(cli('getbalances')).mine || {};
   const sat = (x) => BigInt(Math.round(Number(x || 0) * 1e8));
   return { spendableSats: sat(b.trusted), confirmingSats: sat(b.untrusted_pending) + sat(b.immature) };
+}
+/**
+ * THE BOND WALLET'S COINS FOR THE PUBLIC GET /owner/bond (kanban #4881): that route needs no owner signature, so a stranger could ask
+ * it in a loop and each ask ran `getbalances` with execFileSync - a child process per request and the seat's whole thread held while
+ * bitcoind answered (as /faucet was, #2664/#2755). Read here with async execFile, bounded in time (10 s) and output, at most one read
+ * in flight, its answer (or its error) kept for WALLET_VIEW_MS: however often it is asked, the CLI runs at most once per interval.
+ */
+export const WALLET_VIEW_MS = 60_000;
+let walletView = null;   // { key, atMs, value?, error?, pending? }
+export function walletOfCached(env = process.env, nowMs = Date.now()) {
+  const words = String(env.ARENA_BOND_CLI || '').trim().split(/[\s,]+/).filter(Boolean);
+  if (!words.length) return Promise.reject(new Error('no bond wallet (ARENA_BOND_CLI)'));
+  const key = words.join(' ');
+  if (walletView && walletView.key === key) {
+    if (walletView.pending) return walletView.pending;
+    if (nowMs - walletView.atMs < WALLET_VIEW_MS) return walletView.error ? Promise.reject(walletView.error) : Promise.resolve(walletView.value);
+  }
+  const [bin, ...base] = words;
+  const view = { key, atMs: nowMs };
+  view.pending = new Promise((resolve, reject) => {
+    execFile(bin, [...base, 'getbalances'], { encoding: 'utf8', timeout: 10_000, maxBuffer: 1 << 20 }, (err, out) => {
+      try { if (err) throw err; view.value = walletOf(() => String(out).trim()); resolve(view.value); } catch (e) { view.error = e; reject(e); }
+      view.atMs = Date.now(); view.pending = null;
+    });
+  });
+  walletView = view;
+  return view.pending;
 }
 /** A NEW ADDRESS of the bond wallet, to top it up (bech32m). */
 export const walletAddress = (cli) => cli('getnewaddress', 'add-bond', 'bech32m');

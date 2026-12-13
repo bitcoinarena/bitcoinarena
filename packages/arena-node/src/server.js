@@ -13101,7 +13101,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               return { guardianLock: { drainBlocks: clocks.drainBlocks, bondMinGuardianSats: String(guardianFloor()), ...bondLapseOf({ outputs: outs, drainBlocks: clocks.drainBlocks, bondMinGuardian: guardianFloor(), tip, warnBlocks: fundingSchedule.season }) } };
             } catch { return {}; } })()),
             ...(await (async () => { if (process.env.ARENA_HOME || !process.env.ARENA_BOND_CLI) return {};
-              try { const { bondCliFrom, walletOf, ADD_OVERHEAD_SATS } = await import('./add-bond-wallet.js'); const w = walletOf(bondCliFrom().cli);
+              // kanban #4881: a stranger may ask this unsigned GET in a loop - the balance is read async, cached, one read in flight (walletOfCached)
+              try { const { walletOfCached, ADD_OVERHEAD_SATS } = await import('./add-bond-wallet.js'); const w = await walletOfCached();
                 return { wallet: { spendableSats: String(w.spendableSats), confirmingSats: String(w.confirmingSats), addOverheadSats: String(ADD_OVERHEAD_SATS) } }; } catch (e) { return { wallet: { why: e.message.split('\n')[0] } }; } })()),
             says: 'a withdrawn bond takes this node out of the census from the next census height on' });
         }
