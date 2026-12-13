@@ -356,6 +356,62 @@ export async function createPortableWallet({ name, pin, seed, servers, threshold
 }
 
 /**
+ * The one check of the PIN (kanban #4588): some `threshold` of the masked shares in `list` [{ x, y, rec, h, nonce }] gives a K that opens the
+ * blob at `rev`; then the opens forgive the tries, signed with each record's K-derived auth key (a server whose record names another auth key
+ * gets no signature). -> { K, blob, used } or null. kanban #4748: the blob's seed must be the one whose owner key signed the records used.
+ */
+async function joinOpen(fetcher, list, threshold, rev) {
+  let K = null, blob = null, used = null;
+  for (const sub of subsetsOf(list, threshold)) {
+    const cand = S.shamirJoin(sub.map(({ x, y }) => ({ x, y })));
+    for (const s of sub) { try { blob = await S.openBlob(cand, s.rec.blob, rev); break; } catch { blob = null; } }
+    if (blob && /^[0-9a-f]{64}$/.test(String(blob.seed)) && Array.isArray(blob.set)) {
+      const owner = toHex(S.ownerKeyOf(fromHex(blob.seed)).pub);
+      if (sub.every((s) => toHex(s.rec.ownerPub) === owner)) { K = cand; used = sub; break; }
+    }
+    blob = null;
+  }
+  if (!K) return null;
+  for (const s of list) {
+    const auth = S.recordAuthKeyOf(K, s.h.id);
+    if (toHex(s.rec.authPub) === toHex(auth.pub)) await openAt(fetcher, s.h.server, s.h.id, auth, s.nonce);
+  }
+  return { K, blob, used };
+}
+
+/**
+ * kanban #4748 (audit wf20 d1-collusion-client 2): NO NEWER REV FROM OUTSIDE THE WALLET. The holders not named in the opened wallet's set
+ * (and not yet asked) are asked too; their records grouped by rev and shape, and a group whose threshold opens a blob under this PIN must
+ * open the SAME seed - else two wallets answer this name and PIN, one of them made by servers that know the PIN, and the sign-in throws
+ * (the 24 words still sign in). A holder whose record opens nothing (no PIN: a squatter, a leftover share) is no evidence and changes nothing,
+ * so one server, or servers that do not know the PIN, cannot block a sign-in this way. Bounded: each holder asked at most once.
+ */
+async function outsideAgrees(fetcher, { holders, evaluated, set, seed, pin }) {
+  const inSet = new Set(set);
+  const ask = holders.filter((p) => !p.locked && !inSet.has(p.server.node) && !evaluated.has(p.server.node));
+  if (!ask.length) return;
+  const answers = await Promise.all(ask.map(async (h) => ({ h, e: await evaluateAt(fetcher, h.server, h.id, pin) })));
+  const groups = new Map();   // rev/threshold/count -> [{ x, y, rec, h, nonce }]
+  for (const { h, e } of answers) {
+    if (!e.out) continue;
+    evaluated.set(h.server.node, { id: h.id, out: e.out, rev: h.rev });
+    const got = evalRecordOf(e, h.id, h.rev);
+    if (!got) continue;
+    const k = `${h.rev}/${got.rec.threshold}/${got.rec.count}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push({ ...got, h, nonce: e.nonce });
+  }
+  for (const list of groups.values()) {
+    const t = list[0].rec.threshold;
+    if (new Set(list.map((s) => s.x)).size < t) continue;
+    const j = await joinOpen(fetcher, list, t, list[0].h.rev);
+    if (j && String(j.blob.seed).toLowerCase() !== String(seed).toLowerCase()) {
+      throw new Error('two different wallets open under this sign-in name and PIN - some sync servers are lying; sign in with the 24 words');
+    }
+  }
+}
+
+/**
  * SIGN IN: every sync server asked for its lookup id; the newest rev whose holders open a threshold of shares under this PIN gives K,
  * the blob gives the seed and the set. Stops after threshold + 1 evaluations with nothing opened (wrong name or PIN: at most three tries
  * spent for 2 of 3 - one more than the threshold, so one holder answering a bad share does not stop a right PIN).
@@ -390,21 +446,14 @@ export async function signInPortableWallet({ name, pin, servers, fetcher = fetch
       const list = shares.get(k) || []; list.push({ ...got, h, nonce: e.nonce }); shares.set(k, list);
       if (new Set(list.map((s) => s.x)).size < got.rec.threshold) continue;
       // the one check of the PIN: some threshold of the masked shares gives a K that opens the blob
-      let K = null, blob = null, used = null;
-      for (const sub of subsetsOf(list, got.rec.threshold)) {
-        const cand = S.shamirJoin(sub.map(({ x, y }) => ({ x, y })));
-        for (const s of sub) { try { blob = await S.openBlob(cand, s.rec.blob, rev); break; } catch { blob = null; } }
-        if (blob && /^[0-9a-f]{64}$/.test(String(blob.seed)) && Array.isArray(blob.set)) { K = cand; used = sub; break; }
-        blob = null;
-      }
-      if (!K) { joinFailed = true; continue; }
-      // the PIN is right: the opens forgive the tries, signed with each record's K-derived auth key (a server whose record names another
-      // auth key gets no signature)
-      for (const s of list) {
-        const auth = S.recordAuthKeyOf(K, s.h.id);
-        if (toHex(s.rec.authPub) === toHex(auth.pub)) await openAt(fetcher, s.h.server, s.h.id, auth, s.nonce);
-      }
+      const j = await joinOpen(fetcher, list, got.rec.threshold, rev);
+      if (!j) { joinFailed = true; continue; }
+      const { blob, used } = j;
       const set = blob.set.map((n) => String(n).toLowerCase());
+      // kanban #4748: the wallet just opened is checked against the holders OUTSIDE its set - two seats that know the PIN could otherwise
+      // serve a rev of their own (a seed they chose, its blob naming only them) and be taken first: a threshold of other holders opening
+      // another wallet under this name and PIN fails the sign-in closed
+      await outsideAgrees(fetcher, { holders, evaluated, set, seed: blob.seed, pin });
       const byNode = new Map((servers || []).map((s) => [s.node, s]));
       const holdsRev = new Set(holders.filter((p) => p.rev === rev && !p.locked).map((p) => p.server.node));
       const missing = set.filter((n) => !byNode.has(n) || !holdsRev.has(n));
