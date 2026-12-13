@@ -9321,7 +9321,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // BITCOIN UP OR DOWN THE SAME (kanban #3674, feedback #461, 2026-11-24 ~20:30Z-00:10Z: the day's tables were posted at v24 while the seats
       // already hosted v26 - the tile opened v26 and showed "No window is open" beside an open v24 window). v25/v26 are v24 in every term but
       // their client, so the newest client trades an older version's round; sameVersionPerSlot keeps the newest version a window has.
-      const everyVersion = game.name === 'nextblock' || game.name === 'rock-paper-scissors' || game.name === 'btc-updown-15m';
+      // ORANGE PILL RUN THE SAME (kanban #4885, 2026-12-13: v3 on the seats while the day's rounds were v2 - its lobby read v3's rounds alone); a 2.0
+      // version's round is played at its hoster, which serves that round's own version
+      const everyVersion = game.name === 'nextblock' || game.name === 'rock-paper-scissors' || game.name === 'btc-updown-15m' || game.name === 'orange-pill-run';
       window.ARENA_GAME_IDS = everyVersion && Array.isArray(game.versions) && game.versions.length ? game.versions : [game.id];
       // EVERY VERSION OF THE SHOWN GAME IS ITS OWN (kanban #3668, feedback #456: round ed43c013 ran on Up/Down v24 while the page already showed
       // v26, and the client was handed only the shown version's orders - the player's order vanished during the version change): the tile's
@@ -9410,9 +9412,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       document.body.classList.add('arena-picking');
       const bootEl = document.getElementById('boot'); if (bootEl && bootEl.parentNode) bootEl.remove();
       const id = String(game.id).toLowerCase();
+      // EVERY HOSTED VERSION OF THE TILE (kanban #4885, measured 2026-12-13 15:3xZ: RPS v17, Up or Down v29 and Orange Pill Run v3 went on the seats
+      // while the day's rounds were v16/v28/v2 - the tile showed the newest version and this list kept its rounds alone: 54 open v16 rows held,
+      // no Play shown, "noch geht's nicht"): a row of any version of the tile's family (same name and developer, ARENA_GAME_FAMILY) that is played
+      // at its nodes stands - PLAY hands the player to that round's hoster, which serves that round's own version
+      const ids = new Set([id, ...(window.ARENA_GAME_FAMILY || []).map((x) => String(x).toLowerCase())]);
       let shown = '';
       const paint = () => {
-        const open = (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ARENACLIENT.toHex(r.contract.gameId) === id && Number(r.entryCloseMs) > Date.now() + 3000)
+        const open = (window.ARENA_LOBBY_ROWS || []).filter((r) => r && r.joinable && r.contract && ids.has(ARENACLIENT.toHex(r.contract.gameId)) && (ARENACLIENT.toHex(r.contract.gameId) === id || rowHosted(r)) && Number(r.entryCloseMs) > Date.now() + 3000)
           .sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs)).slice(0, 12);
         const key = open.map((r) => r.id).join(',');
         if (key !== shown) {
