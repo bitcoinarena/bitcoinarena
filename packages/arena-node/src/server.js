@@ -10332,7 +10332,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // a record its guardians' own nodes do not hold, asked of the census seats this seat reads (kanban #326)
     peerSeats: () => networkSeats(),
     // an abandonment's proof kept by its hash where proofs are, for as long as a slash can be audited (§23A.5, kanban #1062)
-    keepProof: (id, bytes) => round.relayPut(Buffer.from(id, 'hex'), bytes), proofOf: (id) => round.relayGet(Buffer.from(id, 'hex')),
+    // kanban #4832: kept with its audit horizon (kept_until), so the hourly relay prune no longer takes it a week after it was built
+    keepProof: (id, bytes) => round.keepFederationProof(Buffer.from(id, 'hex'), bytes), proofOf: (id) => round.relayGet(Buffer.from(id, 'hex')),
     absences, abandonBlocks: (FEDERATION_CLOCKS[String(chain || '').replace(/^bitcoin-/, '')] || FEDERATION_CLOCKS.mainnet).abandonBlocks,
     departureNotice: (FEDERATION_CLOCKS[String(chain || '').replace(/^bitcoin-/, '')] || FEDERATION_CLOCKS.mainnet).departureNotice,
     leavingAtMs: () => (owner ? owner.leavingAtMs() : null),

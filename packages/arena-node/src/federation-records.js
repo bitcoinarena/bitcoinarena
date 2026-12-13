@@ -1037,7 +1037,8 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
   }
   const proofListed = new Map();             // the output and the row -> the hash this seat lists it under
   const proofsHeld = new Map();              // id hex -> bytes, what no store keeps; with a store only so each is written once
-  const keptProof = (id, bytes) => { if (proofsHeld.has(id)) return; proofsHeld.set(id, keepProof ? true : bytes); if (keepProof) { try { keepProof(id, bytes); } catch { proofsHeld.delete(id); } } };
+  // kanban #4832: a proof memoized as written whose row the store no longer has (pruned past its horizon) is written again, not taken for held
+  const keptProof = (id, bytes) => { if (proofsHeld.has(id) && (proofsHeld.get(id) !== true || !proofOf || proofOf(id))) return; proofsHeld.set(id, keepProof ? true : bytes); if (keepProof) { try { keepProof(id, bytes); } catch { proofsHeld.delete(id); } } };
   /** The bytes of an AbandonedProof by its hash, or null. The relay store keeps other things under other ids, and those are no proof of an abandonment. */
   const abandonedProof = (id) => {
     const held = proofsHeld.get(id), bytes = held instanceof Uint8Array ? held : proofOf ? proofOf(id) : null;

@@ -24,6 +24,12 @@ export const OPEN = 0, CLOSED = 1;
 // relay cap counts relayRowCost(bytes) per row, so RELAY_MOST bounds what the table takes on disk, not only its payload.
 export const RELAY_ROW_COST = 320;
 export const relayRowCost = (length) => Number(length) + RELAY_ROW_COST;
+// A FEDERATION SLASH PROOF THIS SEAT KEEPS IS KEPT WHILE ITS SLASH CAN BE AUDITED (kanban #4832): an AbandonedProof, TheftProof,
+// BoundProof or HaltAbandonedProof (0x42, 0x46, 0x4c, 0x4f) names no round, so the relay prune (kanban #1917) took it 7 days after it was
+// built - while the mainnet drain (4032 blocks, ~28 days) and liquidation claim window (12960 blocks, ~90 days) that pay from its escrow ran
+// on. Such a row carries `kept_until` (ms) and stays till then: 180 days covers drain + claim window with room. Only proofs the federation
+// records checked (keepProof) are marked; no relay door sets it.
+export const FEDERATION_PROOF_KEEP_MS = 180 * 86400000;
 
 /**
  * A STORE MADE WHILE A SIGNING MACHINE WAS CALLED A SEAT keeps its rows under the new names
@@ -1793,6 +1799,12 @@ export function openStore(path = ':memory:') {
   // THE RELAY'S CAPPED POOL (kanban #2388): a store from before gets the column; what it already keeps counts as uncapped.
   if (!db.prepare('PRAGMA table_info(relayed)').all().some((c) => c.name === 'capped'))
     db.exec('ALTER TABLE relayed ADD COLUMN capped INTEGER NOT NULL DEFAULT 0');
+  // kanban #4832: a kept federation slash proof's horizon; one kept before this column (no round, no entry, no accused, its type byte) gets it from seen_ms
+  if (!db.prepare('PRAGMA table_info(relayed)').all().some((c) => c.name === 'kept_until')) {
+    db.exec('ALTER TABLE relayed ADD COLUMN kept_until INTEGER');
+    db.exec(`UPDATE relayed SET kept_until = seen_ms + ${FEDERATION_PROOF_KEEP_MS} WHERE round_id IS NULL AND entry_id IS NULL AND accused IS NULL
+      AND SUBSTR(bytes, 1, 1) IN (x'42', x'46', x'4c', x'4f')`);
+  }
   if (!db.prepare('PRAGMA table_info(lobby_names)').all().some((c) => c.name === 'identity_sig'))
     db.exec('ALTER TABLE lobby_names ADD COLUMN identity_sig BLOB');
   // HOW MANY SEATS HOLD A NAME RECORD (kanban #3054): `held` 1 = the record's bytes are held by f + 1 of the round's seats, 2 = with the identity's

@@ -10,7 +10,7 @@
 // It does not step the core. There is no `step` in this package and no import
 // of one; a round is a list of inputs until something verifies it, and that
 // something is the checkpoints in step 3.
-import { durably, RELAY_ROW_COST } from './store.js';
+import { durably, RELAY_ROW_COST, FEDERATION_PROOF_KEEP_MS } from './store.js';
 import { createInterner } from './intern.js';
 import {
   encodeRoundContract, roundId, encodeEntryContract, entryId, decodeEntryContract,
@@ -5950,6 +5950,18 @@ export class Round {
     const ch = this.db.prepare('INSERT OR IGNORE INTO relayed (hash, bytes, seen_ms, entry_id, round_id, named, accused, capped) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
       .run(hashBytes, bytes, this.now(), of.entryId || null, of.roundId || null, of.named ? 1 : 0, of.accused || null, of.capped ? 1 : 0).changes;
     if (!ch && of.named) this.db.prepare('UPDATE relayed SET named = 1 WHERE hash = ?').run(hashBytes);
+    return ch;
+  }
+
+  /**
+   * A federation slash proof the federation records checked (server.js keepProof, kanban #1062), kept by its hash for as long as its
+   * slash can be audited (kanban #4832): the relay prune leaves it until `kept_until`, FEDERATION_PROOF_KEEP_MS after it was kept here
+   * last. Answers whether a new row was written.
+   */
+  keepFederationProof(hashBytes, bytes) {
+    const until = Number(this.now()) + FEDERATION_PROOF_KEEP_MS;
+    const ch = this.relayPut(hashBytes, bytes);
+    this.db.prepare('UPDATE relayed SET kept_until = MAX(COALESCE(kept_until, 0), ?) WHERE hash = ?').run(until, hashBytes);
     return ch;
   }
 

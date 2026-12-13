@@ -70,12 +70,13 @@ export function pruneRelayed({ db, nowMs = Date.now(), keptUntil = (row) => rela
     WHEN LENGTH(bytes) IN (33, 65) THEN (SELECT round_id FROM entries WHERE entry_id = SUBSTR(relayed.bytes, 1, 32))
     WHEN LENGTH(bytes) > 199 AND SUBSTR(bytes, 1, 1) = x'0c' THEN SUBSTR(bytes, 4, 32)
     WHEN LENGTH(bytes) > 206 AND SUBSTR(bytes, 1, 1) = x'43' AND SUBSTR(bytes, 8, 1) = x'0c' THEN SUBSTR(bytes, 11, 32)
-    ELSE round_id END AS rid FROM relayed`).all();   // 2.0 (port of #1917): a fraud proof's evidence names its round; else the door's round_id
+    ELSE round_id END AS rid, kept_until FROM relayed`).all();   // 2.0 (port of #1917): a fraud proof's evidence names its round; else the door's round_id
   const roundOf = db.prepare('SELECT contract, closed_ms FROM rounds WHERE round_id = ?');
   const del = db.prepare('DELETE FROM relayed WHERE hash = ?');
   const untilOf = new Map(); let deleted = 0;
   const lastly = (seenMs) => Number(seenMs || 0) + RELAY_NO_WINDOW_DAYS * DAY_MS;
-  for (const { hash, rid, seen_ms: seenMs } of rows) {
+  for (const { hash, rid, seen_ms: seenMs, kept_until: keptTill } of rows) {
+    if (keptTill !== null && keptTill !== undefined && nowMs < Number(keptTill)) continue;   // kanban #4832: a kept federation slash proof stays its audit horizon
     if (!rid) { if (nowMs >= lastly(seenMs)) deleted += Number(del.run(hash).changes); continue; }   // kanban #1917: never kept for good
     const k = Buffer.from(rid).toString('hex');
     if (!untilOf.has(k)) {
