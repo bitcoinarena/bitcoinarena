@@ -124,7 +124,9 @@ export function entryRefusal(entry, h, sessionPubHex, C) {
  * best row below them when it is not among them. `me` this player's key (hex). -> { rows: [{ rank, player, score, outcome, me }], own }
  */
 export function boardRows(board, me, { top = 10, automated = false } = {}) {
-  const list = (board && board.boards && (automated ? board.boards.automated : board.boards.players)) || [];
+  // kanban #4700: a seat's unsigned answer may name its lists as anything; a non-array list, or a row that is no object, counts as none
+  const raw = board && board.boards && (automated ? board.boards.automated : board.boards.players);
+  const list = Array.isArray(raw) ? raw.filter((r) => r && typeof r === "object") : [];
   const mine = String(me || "").toLowerCase();
   const row = (r) => ({ rank: r.rank, player: String(r.player || ""), score: Number(r.score) || 0, outcome: r.outcome || null, me: String(r.player || "").toLowerCase() === mine });
   const rows = list.slice(0, top).map(row);
@@ -132,7 +134,9 @@ export function boardRows(board, me, { top = 10, automated = false } = {}) {
   return { rows, own: ownAt >= top ? row(list[ownAt]) : null };
 }
 /** This entry's run as a seat's board lists it (`runs`), or null. */
-export const runOf = (board, entryHex) => ((board && board.runs) || []).find((r) => r.entryId === entryHex) || null;
+// kanban #4700: one seat answering `runs` as a non-array (or with null rows) threw here and stopped finish() for every player; such a
+// seat now counts as one that does not list the run
+export const runOf = (board, entryHex) => (board && Array.isArray(board.runs) ? board.runs : []).find((r) => r && typeof r === "object" && r.entryId === entryHex) || null;
 
 /** m:ss of a duration in ms, never below 0. */
 export function clock(ms) { const s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
