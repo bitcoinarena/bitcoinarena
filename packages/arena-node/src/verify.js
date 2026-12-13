@@ -605,9 +605,13 @@ export class Verifier {
         await new Promise((r) => setImmediate(r));
       }
       // NAMED ONCE PER PEER, NOT ONCE PER RECORD: what was skipped unverified, so a close still says what it was offered
-      if (skipped.offCommittee) report.refused.push(`${peer}: ${skipped.offCommittee} receipts from signers off this round's committee, skipped unverified`);
-      if (skipped.otherEntry) report.refused.push(`${peer}: ${skipped.otherEntry} receipts for marks of another entry, skipped unverified`);
-      if (skipped.foreignOver) report.refused.push(`${peer}: ${skipped.foreignOver} more receipts for marks this node has not got than one committee's worth (${foreignPerAnswer}), skipped unverified`);
+      // IGNORED, NOT REFUSED (kanban #4806, regression of #2661): a record skipped unverified shows no start - one seat appending
+      // one receipt under a made-up key (or a real receipt of another entry's mark) put a line into `refused`, and #neverStarted
+      // read it as doubt: no honest seat signed a walk-away FORFEIT, the entry went no-quorum VOID and the stake was refunded.
+      // The over-the-cap foreign records follow the first committee's worth, which stay in `refused` for #placeForeign to place.
+      if (skipped.offCommittee) report.ignored.push(`${peer}: ${skipped.offCommittee} receipts from signers off this round's committee, skipped unverified`);
+      if (skipped.otherEntry) report.ignored.push(`${peer}: ${skipped.otherEntry} receipts for marks of another entry, skipped unverified`);
+      if (skipped.foreignOver) report.ignored.push(`${peer}: ${skipped.foreignOver} more receipts for marks this node has not got than one committee's worth (${foreignPerAnswer}), skipped unverified`);
     }
     // AND ANY SIGNER NODE'S REFUSED FIRST MARK (M3.3-34): the player's own on-time first
     // mark that a signer node, up, refused - checked here (round.onTimeFirstMark). It
