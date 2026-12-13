@@ -60,7 +60,7 @@ import { BOND_TEMPLATE_V2, BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bon
 import { createReachSelf } from './reach-self.js';   // kanban #3932
 import { stepDecision } from './auto-step-out.js';   // kanban #3932
 import { addressRefusal, guardianEndpointRefusal } from './address-rules.js';   // kanban #3887
-import { latestReleaseReader, latestUrlFrom } from './release-latest.js';
+import { latestReleaseReader, latestUrlFrom, thresholdConfirm } from './release-latest.js';
 import { bootstrapHints, BOOTSTRAP_FORMAT } from './bootstrap-hints.js';
 import { parsePageHashes as parsePageHashesHere } from './app-bundle.js';   // kanban #4396
 import { appBundle, isHtml, PAGE_HASHES_FILE, PAGE_POINTER_FILE, parsePagePointer, sumsLine, appConfigFrontendPk, MAIN_CHECKER } from './app-bundle.js';
@@ -7528,7 +7528,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // census nodes' GET /release/latest.json (a test channel is never replaced by the production copies the nodes hold)
     const more = (url === undefined && latestUrlFrom().why !== null) ? null : async () => networkSeats().map((u) => `${baseOf(u)}/release/latest.json`);
     if (!latestReaders.has(key)) latestReaders.set(key, latestReleaseReader({ ...(url === undefined ? {} : { url }), urls: url === undefined ? [] : f.sources.slice(1), more,
-      verify: (b, sg) => verify(b, sg, null, pubs.offerKeyset(f)) }));
+      verify: (b, sg) => verify(b, sg, null, pubs.offerKeyset(f)),
+      // kanban #4844: an offer counts (held, over another, from a census node) only when its SHA256SUMS passes the install's threshold check
+      confirm: thresholdConfirm({ release: (sums, o) => pubs.verifyRelease({ sums, ...o, trust: tr.trust, only: f.id }) }) }));
     const r = await latestReaders.get(key).read(own);
     return { ...r, publisher: { id: f.id, name: f.name } };
   };

@@ -19,7 +19,7 @@ const rest = args.filter((_, i) => !(at >= 0 && (i === at || i === at + 1)) && !
 // the home's arena.conf names this node's instance: instance.js reads it from --home before the service names are made
 const { main } = await import('../src/bitcoinarena.js');
 const { defaultHome } = await import('../src/state.js');
-const { latestReleaseReader, latestUrlFrom, SERVICE_TTL_MS } = await import('../../arena-node/src/release-latest.js');
+const { latestReleaseReader, latestUrlFrom, thresholdConfirm, SERVICE_TTL_MS } = await import('../../arena-node/src/release-latest.js');
 const { sumsSigned } = await import('../src/release-verify.js');
 // the update source: production, or a test channel on the Arena testnet site named by ARENA_LATEST_URL or arena.conf latest_url (#546)
 let conf = {};
@@ -51,18 +51,21 @@ if (home) {
 // THE FOLLOWED PUBLISHER'S OFFER (kanban #3929, spec §27A.10): read again at every check, so a change on the owner page counts at once -
 // Bitcoin Arena's channel above (a node without the list too), another publisher's first source; its latest.json checked with that
 // publisher's current keys (one is enough for an offer; the install needs its threshold, auto-update.js)
-const { readTrust, followed, offerKeyset, BITCOIN_ARENA_ID, NO_PUBLISHER_SENTENCE } = await import('../src/release-publishers.js');
+const { readTrust, followed, offerKeyset, verifyRelease, BITCOIN_ARENA_ID, NO_PUBLISHER_SENTENCE } = await import('../src/release-publishers.js');
 const readers = new Map();
 const latestFor = async (own) => {
   let c = conf;
   try { const { readFileSync } = await import('node:fs'); const { join } = await import('node:path'); const { parseConf } = await import('../../arena-node/src/arena-conf.js');
     c = parseConf(readFileSync(join(home || defaultHome(), 'arena.conf'), 'utf8')).values || {}; } catch { c = conf; }
-  const f = followed(readTrust(home || defaultHome(), c).trust);
+  const trust = readTrust(home || defaultHome(), c).trust;
+  const f = followed(trust);
   if (!f) return { latest: null, newer: false, why: `this node follows no release publisher. ${NO_PUBLISHER_SENTENCE}` };
   const url = f.id === BITCOIN_ARENA_ID ? source.url : (f.sources[0] || '');
   const key = `${f.id}:${f.keyset.seq}:${url}`;
   // kanban #3971 (spec §25A.6): every source the publisher names, read at once, the newest signed one taken
-  if (!readers.has(key)) readers.set(key, latestReleaseReader({ url, urls: f.id === BITCOIN_ARENA_ID ? [] : f.sources.slice(1), verify: (b, sg) => sumsSigned(b, sg, null, offerKeyset(f)), ttlMs: SERVICE_TTL_MS }));   // kanban #765: the service's checks each read
+  if (!readers.has(key)) readers.set(key, latestReleaseReader({ url, urls: f.id === BITCOIN_ARENA_ID ? [] : f.sources.slice(1), verify: (b, sg) => sumsSigned(b, sg, null, offerKeyset(f)),
+    // kanban #4844: an offer counts (held, over another source's) only when its SHA256SUMS passes the install's threshold check
+    confirm: thresholdConfirm({ release: (sums, o) => verifyRelease({ sums, ...o, trust, only: f.id }) }), ttlMs: SERVICE_TTL_MS }));   // kanban #765: the service's checks each read
   return readers.get(key).read(own);
 };
 const code = await main(rest, { home: home || defaultHome(), name, log, deps: { latest: latestFor } });

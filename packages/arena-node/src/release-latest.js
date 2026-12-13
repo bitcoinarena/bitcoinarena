@@ -3,6 +3,7 @@
 // A NEW RELEASE IS AVAILABLE: the newest release as the Arena site names it (release/latest.json, written by
 // tools/release/latest.mjs and signed with the release key), read when the owner page asks (/owner/version) and kept for six hours.
 // Offered only when the signature verifies with the release key and its version is newer than this node's; anything else says why.
+import { createHash } from 'node:crypto';
 const LATEST_URL = 'https://testnet.bitcoinarena.io/release/latest.json';
 const TTL_MS = 6 * 3600_000;
 // THE UPDATER SERVICE KEEPS A READ ONE MINUTE (kanban #765, measured 2026-10-29: 2026.1.9.12 live on the channel from ~12:14Z, and the
@@ -61,12 +62,75 @@ export const MORE_MOST = 4;
 // A test channel passes no `more` and keeps asking its own source only, as built.
 export const MORE_ASKED = 2;
 const pickRandom = (xs, n, random) => { const a = [...xs]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a.slice(0, n); };
-export function latestReleaseReader({ url = latestUrlFrom().url, urls = [], more = null, fetcher = fetch, verify, now = Date.now, ttlMs = TTL_MS, random = Math.random } = {}) {
+// A SMALL FILE, READ BOUNDED (kanban #4844): latest.json, SHA256SUMS, their signatures and key-set changes stop at SMALL_BYTES, the reader cancelled
+const SMALL_BYTES = 2 ** 20;
+const getSmall = async (fetcher, x) => {
+  const r = await fetcher(x, { signal: AbortSignal.timeout(8000), cache: 'no-store' });
+  if (r.status !== 200) throw new Error(`${x} answered ${r.status}`);
+  if (r.body && typeof r.body.getReader === 'function') {
+    const rd = r.body.getReader(), parts = [];
+    let n = 0;
+    for (;;) {
+      const { done, value } = await rd.read();
+      if (done) break;
+      n += value.length;
+      if (n > SMALL_BYTES) { try { await rd.cancel(); } catch { /* gone already */ } throw new Error(`${x} is larger than ${SMALL_BYTES} bytes`); }
+      parts.push(Buffer.from(value));
+    }
+    return Buffer.concat(parts);
+  }
+  const b = Buffer.from(await r.arrayBuffer());
+  if (b.length > SMALL_BYTES) throw new Error(`${x} is larger than ${SMALL_BYTES} bytes`);
+  return b;
+};
+
+/**
+ * AN OFFER BACKED BY THE THRESHOLD (kanban #4844, audit wf20 f0-collusion-installer-1): latest.json is believed under ONE key of the publisher's
+ * set ("an offer only"), so one key holder below the 2-of-3 threshold plus one census node (or one of several sources) offered a made-up
+ * version 2099.0.0, the newest-wins and never-lower rules held it for good, and every 30-min auto update ended "refused" - real releases,
+ * security fixes too, never taken, network-wide through GET /release/latest.json. The confirmer reads the offer's own SHA256SUMS and
+ * signatures (download.base, as auto-update.js does) and answers ok only when `release(sums, { sig, sigs, keysets })` - the same threshold
+ * check the install makes - passes, every asset the offer names is the line SHA256SUMS names for it, and SHA256SUMS names an asset of the
+ * offer's version (an older real SHA256SUMS does not back a new number). -> async (latest) => { ok, why }.
+ */
+export function thresholdConfirm({ release, fetcher = fetch } = {}) {
+  return async (latest) => {
+    try {
+      const d = latest && latest.download;
+      if (!d || typeof d.base !== 'string' || !/^https?:\/\//.test(d.base)) return { ok: false, why: `release ${latest && latest.version} names no download to check its SHA256SUMS at` };
+      const at = (x) => { const u = new URL(String(x), d.base); if (!/^https?:$/.test(u.protocol)) throw new Error(`${u.href} is not http(s)`); return u.href; };
+      const sums = await getSmall(fetcher, at(d.sums || 'SHA256SUMS'));
+      const sig = await getSmall(fetcher, at(d.sig || 'SHA256SUMS.sig')).then((b) => b.toString('utf8'), () => '');
+      const sigs = await getSmall(fetcher, at(d.sigs || 'SHA256SUMS.sigs')).then((b) => b.toString('utf8'), () => '');
+      const keysets = [];
+      for (const k of Array.isArray(d.keysets) ? d.keysets.slice(0, 8) : []) { try { keysets.push(JSON.parse((await getSmall(fetcher, at(k))).toString('utf8'))); } catch { /* the chain stops there */ } }
+      const v = release(sums, { sig, sigs, keysets });
+      if (!v || !v.ok) return { ok: false, why: `release ${latest.version}'s SHA256SUMS is not signed by the publisher's threshold: ${(v && v.why) || 'refused'}` };
+      const lines = new Map(sums.toString('utf8').split('\n').map((l) => l.trim().split(/\s+\*?/)).filter((p) => p.length === 2).map(([h, n]) => [n, h.toLowerCase()]));
+      const named = Object.entries(latest.assets || {});
+      if (!named.length || named.some(([n, h]) => lines.get(n) !== String(h).toLowerCase())) return { ok: false, why: `release ${latest.version} names assets its signed SHA256SUMS does not` };
+      if (![...lines.keys()].some((n) => n.includes(`-${latest.version}-`))) return { ok: false, why: `the signed SHA256SUMS holds no asset of release ${latest.version}` };
+      return { ok: true };
+    } catch (e) { return { ok: false, why: `release ${latest && latest.version}'s SHA256SUMS could not be read: ${e.message}` }; }
+  };
+}
+
+export function latestReleaseReader({ url = latestUrlFrom().url, urls = [], more = null, fetcher = fetch, verify, confirm = null, now = Date.now, ttlMs = TTL_MS, random = Math.random } = {}) {
   let kept = null, pending = null;
   let held = null;   // the newest verified answer taken so far: a later check never goes below it
+  // kanban #4844: with `confirm` (thresholdConfirm), only an offer its threshold-signed SHA256SUMS backs is held, outranks another or is taken
+  // from a census node; the offers found backed, by their bytes' SHA-256 (at most 64 kept)
+  const backed = new Set();
+  const backedBy = async (a) => {
+    const id = createHash('sha256').update(a.signed.body).digest('hex');
+    if (backed.has(id)) return { ok: true };
+    const c = await confirm(a.latest);
+    if (c && c.ok) { if (backed.size >= 64) backed.clear(); backed.add(id); }
+    return c || { ok: false, why: 'not checked' };
+  };
   const readOne = async (u) => {
     try {
-      const get = async (x) => { const r = await fetcher(x, { signal: AbortSignal.timeout(8000), cache: 'no-store' }); if (r.status !== 200) throw new Error(`${x} answered ${r.status}`); return Buffer.from(await r.arrayBuffer()); };
+      const get = (x) => getSmall(fetcher, x);
       const [body, sig] = await Promise.all([get(u), get(`${u}.sig`)]);
       if (!verify(body, sig.toString('utf8'))) return { latest: null, why: 'the published newest release is not signed by the Arena release key' };
       const j = JSON.parse(body.toString('utf8'));
@@ -94,6 +158,16 @@ export function latestReleaseReader({ url = latestUrlFrom().url, urls = [], more
     }
     // the sources and the drawn nodes at once; the newest that verifies wins - a source's failure is said only when nothing verified
     const answers = await Promise.all([...first, ...extra].map(readOne));
+    if (typeof confirm === 'function') {
+      // kanban #4844: the newest BACKED offer wins and alone is held; nothing backed: the sources' newest is shown (marked), never held, and
+      // a census node's copy is never taken on one key
+      await Promise.all(answers.map(async (a) => { if (a.latest) { const c = await backedBy(a); a.backed = !!c.ok; if (!c.ok) a.unbacked = c.why; } }));
+      const ok = answers.filter((a) => a.latest && a.backed);
+      let got = ok.length ? best(ok) : best(answers.slice(0, first.length));
+      if (held && (!got.latest || !got.backed || newerVersion(held.latest.version, got.latest.version))) got = { ...held, ...(got.latest && !got.backed ? { stale: got.unbacked } : got.latest ? {} : { stale: got.why }) };
+      if (got.latest && got.backed) held = got;
+      return got;
+    }
     const fromSources = best(answers.slice(0, first.length)), fromNodes = extra.length ? best(answers.slice(first.length)) : null;
     let got = fromNodes && fromNodes.latest && (!fromSources.latest || newerVersion(fromNodes.latest.version, fromSources.latest.version)) ? fromNodes : fromSources;
     // NEVER LOWER THAN THE ONE HELD: a source or node answering an older signed release later does not take this node back
