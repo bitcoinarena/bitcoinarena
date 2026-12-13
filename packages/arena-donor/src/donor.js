@@ -132,7 +132,13 @@ export const walletSecretFor = (secretHex, federationIdHex) =>
 // only to its first DONOR_ROWS_PER_SEAT well-formed rows (outpoint txid:vout, 64-hex federation id, positive whole msat amount);
 // a pass asks at most DONOR_RATES_PER_PASS rates and sends at most DONOR_REFUNDS_PER_PASS Refund calls, spent fairly (donorOrder);
 // the rest wait for the next pass (the seats delete what a receipt names, so an honest seat's next rows come up).
+// kanban #4702 (audit wf20 d0-longrun-donate-3): the 500 rows were a seat's first 500 of ANY federation - its list is oldest first and the
+// bin asks since=0, and rows the donor can never receipt (a CLOSED federation's leftovers: no invite, never redeemed) are never deleted, so
+// once 500 of them sat at the head of every seat's list no later donation was ever gathered again. The bound is now per federation: a
+// seat's list is read to its first DONOR_ROWS_PER_SEAT rows of each of its first DONOR_FEDERATIONS_PER_SEAT federations, so stuck rows
+// of one federation never hide the donations of another (a seat still yields at most 500 x 8 rows; rates and Refund calls stay per pass).
 export const DONOR_ROWS_PER_SEAT = 500;
+export const DONOR_FEDERATIONS_PER_SEAT = 8;
 export const DONOR_RATES_PER_PASS = 200;
 export const DONOR_REFUNDS_PER_PASS = 200;
 const FIRST_SEAT = Symbol('first seat');
@@ -223,9 +229,12 @@ export async function gatherDonations({ recipientPkHex, seats, fetcher = fetch, 
       const j = got.j;
       const list = j && Array.isArray(j.donations) ? j.donations : [];
       const mine = new Set(); // kanban #2133: a seat that lists an outpoint twice is one seat (its first version counts)
+      const perFed = new Map(); // kanban #4702: rows taken per federation id - the cap is per federation, never across them
       for (const d of list) {
-        if (mine.size >= DONOR_ROWS_PER_SEAT) break;
         if (!wellFormedRow(d) || mine.has(d.outpoint)) continue;
+        const fk = String(d.federationId).toLowerCase(), taken = perFed.get(fk);
+        if (taken === undefined ? perFed.size >= DONOR_FEDERATIONS_PER_SEAT : taken >= DONOR_ROWS_PER_SEAT) continue;
+        perFed.set(fk, (taken || 0) + 1);
         mine.add(d.outpoint);
         const v = versionOf(d);
         const was = byVersion.get(v);
