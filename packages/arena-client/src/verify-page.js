@@ -1039,8 +1039,11 @@ function startLogin() {
       let busy = false;
       const choose = async () => {
         if (busy) return; busy = true;
+        // a tap before the census was checked against the chain waits for it, and for this node's verdict (kanban #4531: tapped early, the
+        // full check ran with no network named and refused a testnet test build - "no publisher in your list signed the release")
+        if (!keys && facts.size) { sw.textContent = '\u2026'; try { await checkChain(); } catch { /* the list says it */ } }
         let l = lights.get(n.node);
-        if (l && l.kept) { sw.textContent = '\u2026'; l = await lightOf(n); }
+        if (!l || l.kept) { sw.textContent = '\u2026'; l = await lightOf(n); }
         busy = false;
         if (l && l.ok && l.c && keys && keys.has(n.node)) goFast(n, l.c); else pick(n);
       };

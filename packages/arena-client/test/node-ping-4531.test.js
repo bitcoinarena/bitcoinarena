@@ -138,3 +138,13 @@ test('#4531 the password: "Password (at least 6 characters)", no PIN wording; in
   assert.match(js, /document\.addEventListener\('click', \(e\) => \{\n\s+const b = e\.target && e\.target\.closest \? e\.target\.closest\('button\.info'\) : null;/);
 });
 
+
+// kanban #4531 (measured 2026-12-13 ~21:40Z in Chrome on the live login page): a node tapped before the census was checked against the chain
+// went to the full check with no network named and stopped at "no publisher in your list signed the release this node runs" (a testnet test
+// build is taken only on a checked testnet4 census, #4507). A tap now waits for that check and for the node's own verdict, then goes on.
+test('#4531 a tap before the census check waits for it and for the node\'s verdict, then goes on as a later tap does', () => {
+  const ch = js.slice(js.indexOf('      const choose = async () => {'), js.indexOf("      li.addEventListener('click', choose);"));
+  assert.match(ch, /if \(!keys && facts\.size\) \{ sw\.textContent = '\\u2026'; try \{ await checkChain\(\); \} catch \{ \/\* the list says it \*\/ \} \}/);
+  assert.match(ch, /if \(!l \|\| l\.kept\) \{ sw\.textContent = '\\u2026'; l = await lightOf\(n\); \}/);
+  assert.ok(ch.indexOf('await checkChain()') < ch.indexOf('goFast(n, l.c)'));
+});
