@@ -5815,6 +5815,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     return out;
   };
   const h2hNet = h2hAuditorNet({ seatsFor: auditSeats, committeeFor: committeeOfRound, contractOf: contractOfRound, decodeEntry: decodeEntryContract,
+    entryIdOf: (e) => entryIdOfContract(e),   // kanban #4540: a seat's entry id is the id of the entry bytes it serves
     revealWindowOf: (c) => BigInt(roundEndMs(c)) - c.entryCloseMs, verify: verifyAudit,   // kanban #4563: a seat's lock-set certificate is checked before its seats count
     decideFor: (rid) => { const c = contractOfRound(rid); const f = c ? pluginForRound(c, hosted) : null; if (!f || !f.ok || f.headToHead !== true || !f.core) return null;
       let box; try { box = h2hSandboxFor(f.core); } catch { return null; }

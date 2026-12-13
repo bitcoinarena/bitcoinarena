@@ -20,6 +20,7 @@ import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { VOID } from '../../arena-protocol/src/payout.js';
 import { peerJsonUpTo } from './peer-body.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
+import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 
 // THE GAME'S DECIDE ASKED WITHOUT BLOCKING, WITH THE SEATS' KEYS (kanban #4701, a way around #3556): the auditor asked decide through the blocking
 // box.call with the entries' session keys, the seats through callAsync with their entry ids - a game that spins only on a ground session key
@@ -136,7 +137,24 @@ async function seatJsonUpTo(r, cap) {
   if (r.body && typeof r.body[Symbol.asyncIterator] === 'function' && r.headers) return peerJsonUpTo(r, cap);
   return typeof r.json === 'function' ? r.json() : null;
 }
-export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry, decideFor, revealWindowOf, fetcher = (u, o) => fetch(u, o), timeoutMs = 6000, verify = null }) {
+export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry, decideFor, revealWindowOf, fetcher = (u, o) => fetch(u, o), timeoutMs = 6000, verify = null, entryIdOf = null }) {
+  // A SEAT'S ROWS BOUND TO THE ENTRY THEY NAME (kanban #4540): a seat swapped two entries under each other's ids - entry bytes, reveal and the
+  // committee's signed results together - so its agreed hash and the auditor's own check gave the same swapped hash, the #4512 next-seat loop never
+  // ran, and every drawn auditor signed a hash the honest seats refuse. Now an entry's id is the id of its bytes (`entryIdOf(decoded, bytes)`, the
+  // server's contracts.js entryId), an entry of another round is refused, and a signed result counts only when it is of this round and names this
+  // entry's player (or session) key. A seat whose rows are not bound gave no answer: the next seat is asked.
+  function boundEntry(roundId, x) {
+    const bytes = fromHex(x.entry), entryId = fromHex(x.id);
+    const entry = decodeEntry(bytes);
+    if (!entry || entryId.length !== 32) throw new Error('no entry');
+    if (typeof entryIdOf === 'function' && toHex(entryIdOf(entry, bytes)) !== toHex(entryId)) throw new Error('an entry\'s id is not the id of its bytes');
+    if (entry.roundId instanceof Uint8Array && toHex(entry.roundId) !== toHex(roundId)) throw new Error('an entry of another round');
+    const keys = new Set([entry.playerPubkey, entry.sessionPubkey].filter((k) => k instanceof Uint8Array).map(toHex));
+    const results = (x.results || []).map(fromHex).filter((b) => {
+      try { const r = decodePlayerResult(splitSignedResult(b).body); return toHex(r.roundId) === toHex(roundId) && keys.has(toHex(r.playerPubkey)); } catch { return false; }
+    });
+    return { entryId, entry, results };
+  }
   // THE SEATED ENTRIES (kanban #4563): a seat plays only the seated entries of a paying round and signs every other one VOID 0 (verify.js
   // #headToHeadClose), so a lockless or unseated entry - a stranger's free one, a failed lock, a certified third entry above the `players` lowest
   // ids - was judged FORFEIT here, never matched the committee's hash and kept every drawn auditor from posting (the round on the 600 s window).
@@ -171,7 +189,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
         const [run, rev] = await Promise.all([[`${base}/audit-run?round=${toHex(roundId)}`, H2H_AUDIT_RUN_MAX_BYTES], [`${base}/reveals?round=${toHex(roundId)}`, H2H_AUDIT_REVEALS_MAX_BYTES]]
           .map(([u, cap]) => fetcher(u, { signal: AbortSignal.timeout(timeoutMs) }).then((r) => seatJsonUpTo(r, cap))));   // capped (kanban #4621)
         if (!run || !rev || !Array.isArray(run.entries) || !Array.isArray(rev.reveals)) continue;
-        const entries = run.entries.map((x) => ({ entryId: fromHex(x.id), entry: decodeEntry(fromHex(x.entry)), results: (x.results || []).map(fromHex) }));
+        const entries = run.entries.map((x) => boundEntry(roundId, x));   // kanban #4540: every row bound to this round and the entry it names
         const agreed = h2hAgreedResultsOf({ contract: c, committee, entries });
         if (!agreed.ok) continue;   // kanban #4513: one seat's short /audit-run does not stop the next seat being asked
         const revealOf = new Map(rev.reveals.map((x) => [x.entry, x]));
