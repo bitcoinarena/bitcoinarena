@@ -66,7 +66,7 @@ async function addressCheckFor(ip, address) {
   try { return await lnAddressWorks(address); } finally { c.busy = false; }
 }
 import { mkdirSync, existsSync, readdirSync, statSync, unlinkSync, statfsSync, utimesSync } from 'node:fs';
-import { PLAYER_GRANTS, foldPlayerBook } from '../src/faucet.js';
+import { PLAYER_GRANTS, foldPlayerBook, foldedHashSet, playerInvoiceFresh } from '../src/faucet.js';
 const PLAYER_WELCOME_SATS = PLAYER_GRANTS.welcome.invoiceSats;
 import { join as pathJoin, dirname, basename } from 'node:path';
 import { ipKey, ipNetsOf } from '../src/faucet.js';
@@ -603,7 +603,7 @@ async function sweepPayments(nowMs = Date.now()) {
   book.players = book.players || []; book.unsure = book.unsure || [];
   for (const r of book.players) if (r.pending && keep.has(r.hash)) { delete r.pending; delete r.payers; delete r.payerIds; console.log(`${new Date().toISOString()} player ${r.kind} ${r.hash.slice(0, 16)}: SUCCEEDED, kept`); }
   book.players = book.players.filter((r) => { const gone = r.pending && drop.has(r.hash); if (gone) console.log(`${new Date().toISOString()} player ${r.kind} ${r.hash.slice(0, 16)}: not paid by any payer, the row removed (the welcome can be asked again)`); return !gone; });
-  for (const [h, u] of rebook) { const { payers, payerIds, removedMs, ...row } = u; if (!book.players.some((x) => x.hash === h) && !(book.foldedHashes || []).includes(h)) { book.players.push(row); console.log(`${new Date().toISOString()} player ${row.kind} ${h.slice(0, 16)}: paid after all - booked again`); } }
+  for (const [h, u] of rebook) { const { payers, payerIds, removedMs, ...row } = u; if (!book.players.some((x) => x.hash === h) && !foldedHashSet(book).has(h)) { book.players.push(row); console.log(`${new Date().toISOString()} player ${row.kind} ${h.slice(0, 16)}: paid after all - booked again`); } }
   book.unsure = book.unsure.filter((u) => !rebook.has(u.hash) && !forget.has(u.hash));
   book.refills = book.refills || [];
   for (const r of book.refills) if (r.pending && keepRefill.has(r.hash)) { delete r.pending; delete r.payers; delete r.payerIds; console.log(`${new Date().toISOString()} refill ${r.hash.slice(0, 16)}: SUCCEEDED, kept`); }
@@ -640,6 +640,8 @@ async function grant(ask) {
   const read = await decodeAny(ask.invoice);
   if (!read.ok) return { ok: false, why: 'that invoice cannot be read' };
   const inv = JSON.parse(read.out);
+  // AN OLD INVOICE IS NOT TAKEN (kanban #4545): the fold keeps only the last folded days' hashes, so a hash older than that is refused by its date
+  { const fresh = playerInvoiceFresh(inv); if (!fresh.ok) return fresh; }
   // THE PAYERS' KEYS ARE READ BEFORE THE BOOK (kanban #4457): payersFor may wait for lncli (up to its timeout per payer), and a book read before it
   // was saved whole after - a refill paid meanwhile at POST /refill lost its row (the refill day cap no longer counted it). No await below this read.
   await payersFor(String(inv.destination || '')).catch(() => null);
@@ -670,7 +672,7 @@ async function grant(ask) {
   // account was handed a second welcome). A hash on any row - players, unsure, refills - or one being paid now is refused before anything is booked
   const hash = String(inv.payment_hash || '');
   if (!/^[0-9a-f]{64}$/.test(hash) || GRANTING.has(hash) || [...book.players, ...(book.unsure || []), ...(book.refills || [])].some((x) => x && x.hash === hash)
-    || (book.foldedHashes || []).includes(hash)) {   // kanban #4494: a folded row's hash too
+    || foldedHashSet(book).has(hash)) {   // kanban #4494: a folded row's hash too (#4545: the last folded days')
     return { ok: false, why: 'that invoice was already used: make a new one' };
   }
   const row = { account: ask.account, kind: ask.kind, ip: ask.ip, sats: d.grant.invoiceSats, atMs: Date.now(), hash,

@@ -181,6 +181,27 @@ export function welcomedSet(book) {
   if (!s || s.size !== list.length) { s = new Set(list); welcomedCache.set(list, s); }
   return s;
 }
+// kanban #4545: the folded days whose hashes are kept, and how old an invoice grant() takes. A row is folded at the earliest a day after it was
+// booked (its UTC day two days back), so an invoice at most PLAYER_INVOICE_MOST_AGE_MS old (and not dated ahead) cannot name a folded row's hash
+export const FOLDED_HASH_KEEP_DAYS = 3;
+export const PLAYER_INVOICE_MOST_AGE_MS = 12 * 3600000, PLAYER_INVOICE_AHEAD_MS = 600000;
+/** kanban #4545: whether a decoded invoice (lncli decodepayreq: timestamp, expiry in seconds) is fresh enough for a players' grant. */
+export function playerInvoiceFresh(inv, nowMs = Date.now()) {
+  if (!inv || inv.timestamp === undefined) return { ok: true };   // a decoder that gives no time (lnd always does): the kept hashes still guard
+  const ts = Number(inv.timestamp) * 1000, exp = inv.expiry === undefined ? 3600 : Number(inv.expiry);
+  if (!Number.isFinite(ts) || ts <= 0 || ts > nowMs + PLAYER_INVOICE_AHEAD_MS) return { ok: false, why: 'that invoice has a wrong date: make a new one' };
+  if (nowMs - ts > PLAYER_INVOICE_MOST_AGE_MS || !Number.isFinite(exp) || ts + exp * 1000 < nowMs) return { ok: false, why: 'that invoice is too old: make a new one' };
+  return { ok: true };
+}
+/** kanban #4545: the folded hashes kept ({ day, hashes } entries, or bare hashes from before), as one Set. */
+const foldedCache = new WeakMap();
+export function foldedHashSet(book) {
+  const list = book && Array.isArray(book.foldedHashes) ? book.foldedHashes : null;
+  if (!list) return new Set();
+  let s = foldedCache.get(list);
+  if (!s) { s = new Set(); for (const e of list) { if (typeof e === 'string') s.add(e); else if (e && Array.isArray(e.hashes)) for (const h of e.hashes) s.add(h); } foldedCache.set(list, s); }
+  return s;
+}
 export function foldPlayerBook(book, nowMs = Date.now()) {
   const today = Math.floor(nowMs / DAY_MS);
   const players = (book && Array.isArray(book.players)) ? book.players : [];
@@ -198,14 +219,27 @@ export function foldPlayerBook(book, nowMs = Date.now()) {
   // THE PAID HASHES STAY KNOWN (kanban #4494, state audit sm1-faucet-1208-1): a folded row's payment hash left every list grant() reads, so an old
   // paid invoice posted again under any account was booked pending, found SUCCEEDED by the sweep and "booked again" - a welcome nobody paid, and
   // that account refused its real one. `foldedHashes` keeps them; grant() and the sweep read it beside players, unsure and refills
-  const folded = new Set(Array.isArray(book.foldedHashes) ? book.foldedHashes : []);
+  // ONLY THE LAST FOLDED DAYS' HASHES (kanban #4545, audit wf20-c0-pat-faucet-1, bypass of #4163): every folded hash was kept forever - ~33,333 a
+  // day at the caps, 2.3 MB a day (852 MB a year) in the JSON book and one SQLite row each that every grant parsed. grant() now refuses an invoice
+  // made more than PLAYER_INVOICE_MOST_AGE_MS ago (playerInvoiceFresh), and a row stays in `players` at least a day after it is booked, so an old
+  // hash can no longer be posted again; the hashes of the folded days at least FOLDED_HASH_KEEP_DAYS back are kept on, one entry per day
+  // ({ day, hashes }), in case a clock is off. A list of bare hashes from before is kept as the oldest kept day's, so it leaves in two days
+  const keepFrom = new Date((today - FOLDED_HASH_KEEP_DAYS) * DAY_MS).toISOString().slice(0, 10);
+  const byDay = new Map();
+  for (const e of Array.isArray(book.foldedHashes) ? book.foldedHashes : []) {
+    const day = typeof e === 'string' ? new Date((today - 2) * DAY_MS).toISOString().slice(0, 10) : e && typeof e.day === 'string' ? e.day : null;
+    const hs = typeof e === 'string' ? [e] : e && Array.isArray(e.hashes) ? e.hashes : [];
+    if (!day || day < keepFrom) continue;
+    if (!byDay.has(day)) byDay.set(day, new Set());
+    for (const h of hs) if (typeof h === 'string' && h) byDay.get(day).add(h);
+  }
   for (const [day, rows] of out) for (const p of rows) {
-    if (typeof p.hash === 'string' && p.hash) folded.add(p.hash);
+    if (typeof p.hash === 'string' && p.hash && day >= keepFrom) { if (!byDay.has(day)) byDay.set(day, new Set()); byDay.get(day).add(p.hash); }
     const k = `${day}|${p.kind}`, a = days.get(k) || { day, kind: p.kind, grants: 0, sats: 0 };
     a.grants += 1; a.sats += Number(p.sats) || 0; days.set(k, a);
     if (p.kind === 'welcome' && typeof p.account === 'string') welcomed.add(p.account);
   }
-  return { book: { ...book, players: keep, playerDays: [...days.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)), welcomed: [...welcomed], foldedHashes: [...folded] }, archive: out };
+  return { book: { ...book, players: keep, playerDays: [...days.values()].sort((x, y) => (x.day < y.day ? -1 : x.day > y.day ? 1 : 0)), welcomed: [...welcomed], foldedHashes: [...byDay].sort((x, y) => (x[0] < y[0] ? -1 : 1)).map(([day, hs]) => ({ day, hashes: [...hs] })) }, archive: out };
 }
 
 // THE TEST OPPONENT'S TOP-UP (kanban #947, the owner 2026-11-01: "der bot muss aufgefüllt werden wenn die balance leer ist"): a stake waits in a lock until its round settles, so its wallets run dry
