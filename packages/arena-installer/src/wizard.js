@@ -64,6 +64,12 @@ import { INSTANCE, PORT_OFFSET } from './instance.js';
 import { QUIET } from '../../arena-node/src/log-level.js';
 import { writeDurableJson } from '../../arena-node/src/durable-json.js';   // kanban #2099: bindOwner's write
 
+/**
+ * PREPUB K-21 (kanban #4877): a door's refusal as the log may keep it. A refusal can quote what was typed - a restore with one mistyped word
+ * answers `word 5, "<the word>", is not in the wordlist` while the other 23 are right - so quoted text, nsec keys and link tokens are
+ * dropped; the page still gets the full refusal.
+ */
+export const logSafe = (why) => String(why ?? '').replace(/"[^"]*"/g, '"…"').replace(/nsec1[0-9a-z]+/gi, 'nsec1…').replace(/([?&#]t=)[A-Za-z0-9_-]+/g, '$1…');
 export const TOKEN_MS = 30 * 60000;        // the setup token's life
 // A SESSION LASTS A WEEK IDLE AND OUTLIVES AN INSTALLER RESTART (ruling 8: "Tells user to bookmark this page as it can take days on
 // main net"): kept on disk as the hash of its cookie, never the cookie itself
@@ -1333,7 +1339,7 @@ const serviceRun = async (b) => {
       // the fields it was handed, by name only: a step takes seed words, keys and tokens, and none of their values is printed
       if (req.method === 'POST') trace.debug(() => `${req.method} ${url.pathname} with field(s) ${Object.keys(body || {}).join(', ') || 'none'}`);
       const r = await door(body);
-      log(`[wizard] ${req.method} ${url.pathname} -> ${r.ok ? 'ok' : r.why}`);
+      log(`[wizard] ${req.method} ${url.pathname} -> ${r.ok ? 'ok' : logSafe(r.why)}`);
       trace.verbose(`${req.method} ${url.pathname} took ${trace.since(t0)}`);
       return json(res, 200, r);
     } catch (e) { trace.fail(`${req.method} ${url.pathname} failed after ${trace.since(t0)}`, e); return json(res, 400, { ok: false, why: e.message }); }

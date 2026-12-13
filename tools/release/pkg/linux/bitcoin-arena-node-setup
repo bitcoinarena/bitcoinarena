@@ -35,7 +35,8 @@ fi
 # no node yet: the installer, from the newest release (an installed node needs none here)
 [ -n "$REL" ] || { echo "no Bitcoin Arena release under /opt/bitcoin-arena-node"; exit 1; }
 LOG="$HOME/.cache/bitcoin-arena-node-setup.log"
-mkdir -p "$(dirname "$LOG")"; : > "$LOG"
+# prepub K-21 (kanban #4877): the installer writes its one-time link (?t=<token>) here - the owner's alone
+mkdir -p "$(dirname "$LOG")"; : > "$LOG"; chmod 600 "$LOG"
 ARENA_NO_BROWSER=1 ARENA_CLOUDFLARED="$REL/runtime/cloudflared" "$REL/runtime/node" "$REL/packages/arena-installer/bin/arena-install.mjs" "$@" >> "$LOG" 2>&1 &
 PID=$!
 trap 'kill $PID 2>/dev/null' INT TERM

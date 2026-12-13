@@ -52,6 +52,7 @@ import { openQuickTunnel } from '../src/tunnel.js';
 import { setupLinkMode, sshForwardHint } from '../src/session.js';
 import { levelFlags, levelOf, createLog, traceRuntime } from '../../arena-node/src/log-level.js';
 import { syncNotice } from '../../arena-node/src/sync-service.js';
+import { keepOutputPrivate } from '../src/private-output.js';
 
 // HOW MUCH IT SAYS (kanban #693, 2026-10-26: "add a --debug and --verbose flag that shows more info on what its doing, what is going wrong
 // etc"): the flags taken out first, the level's lines on stderr; without them the installer prints what it always printed
@@ -381,6 +382,8 @@ server.on('error', (e) => {
   throw e;
 });
 server.listen(port, '127.0.0.1', async () => {
+  // prepub K-21 (kanban #4877): the one-time link below goes to stdout; a launcher's log file of it is the owner's alone
+  keepOutputPrivate(1); keepOutputPrivate(2);
   const local = `http://127.0.0.1:${port}/?t=${wizard.token}`;
   log.tag('install').verbose(`the setup page listens on 127.0.0.1:${port} (--port, else 7800${port !== 7800 ? ' + this node\'s port offset' : ''}); the node's seat will be on port ${seatPort}, its home ${home}`);
   console.log(`Bitcoin Arena setup (testnet4). Node home: ${home}`);

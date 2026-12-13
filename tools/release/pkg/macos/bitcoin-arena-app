@@ -57,7 +57,7 @@ release() {
 }
 
 launch() {
-  : > "$LOG"
+  : > "$LOG"; chmod 600 "$LOG"   # prepub K-21 (kanban #4877): its one-time link (?t=<token>) is written here
   ARENA_NO_BROWSER=1 ARENA_CLOUDFLARED="$DEST/runtime/cloudflared" nohup "$DEST/runtime/node" "$DEST/packages/arena-installer/bin/arena-install.mjs" >> "$LOG" 2>&1 < /dev/null &
   echo $! > "$PIDF"; rm -f "$LINKF"
 }
@@ -118,7 +118,7 @@ case "${1:-}" in
   addnodes)
     release
     case "${3:-}" in ram) R=--ram ;; noram) R=--no-ram ;; *) R= ;; esac
-    : > "$ADDLOG"
+    : > "$ADDLOG"; chmod 600 "$ADDLOG"
     ARENA_CLOUDFLARED="$DEST/runtime/cloudflared" nohup "$DEST/runtime/node" "$DEST/packages/arena-installer/bin/arena-install.mjs" --home "$H" --add-nodes "${2:-1}" $R >> "$ADDLOG" 2>&1 < /dev/null &
     echo $! > "$ADDF"; echo started ;;
   adding)
