@@ -18,7 +18,7 @@ import net from 'node:net';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
-import { existsSync, writeFileSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, writeFileSync, readdirSync, rmSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
 import { quickTunnelName } from './tunnel.js';
 
@@ -256,10 +256,29 @@ export const tunnelNameSince = (text, sinceMs = null) => {
   const fresh = sinceMs === null ? lines : lines.filter((l) => { const m = /(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/.exec(l); return m && Date.parse(m[1]) >= Math.floor(sinceMs / 1000) * 1000; });
   return quickTunnelName(fresh.join('\n'));
 };
+// THE LOG'S TAIL, NOT THE WHOLE LOG (kanban #4694): <home>/tunnel.log is never rotated, and a stranger grows it at will (one ERR line per
+// request he aborts); read whole, it cost memory and CPU every 20-60 s and past V8's string limit (~512 MiB) the read threw, the catch
+// gave '', and the node never followed its new tunnel name again. Read backwards from the end in growing tails (1, 8, 64 MiB) until a
+// trycloudflare line is in it - bounded, and the newest name is the one wanted; a cut first line is dropped (a half name is no name).
+export const tunnelLogTail = (file, tails = [1 << 20, 8 << 20, 64 << 20]) => {
+  const fd = openSync(file, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    let text = '';
+    for (const bytes of tails) {
+      const n = Math.min(size, bytes), buf = Buffer.alloc(n);
+      readSync(fd, buf, 0, n, size - n);
+      text = buf.toString('utf8');
+      if (n < size) text = text.slice(text.indexOf('\n') + 1);
+      if (n >= size || /\.trycloudflare\.com/.test(text)) break;
+    }
+    return text;
+  } finally { closeSync(fd); }
+};
 // THIS NODE'S TUNNEL UNIT BY DEFAULT (measured on the test host 2026-10-19, 2026.1.0 installed as a second node, instance t471: the wizard's
 // service step said "the quick tunnel gave no name" while arena-tunnel--t471.service had logged its trycloudflare name - the default read
 // arena-tunnel.service, the first node's unit, which the test host does not have)
-export async function quickTunnelUrl({ unit = `${named('arena-tunnel')}.service`, sh = run, waitMs = 45000, home = null, platform = process.platform, readLog = (f) => readFileSync(f, 'utf8'), sinceMs = null }) {
+export async function quickTunnelUrl({ unit = `${named('arena-tunnel')}.service`, sh = run, waitMs = 45000, home = null, platform = process.platform, readLog = tunnelLogTail, sinceMs = null }) {
   const until = Date.now() + waitMs;
   while (Date.now() < until) {
     let text = '';
