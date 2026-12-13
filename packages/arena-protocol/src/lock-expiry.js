@@ -23,6 +23,8 @@ const lxHex = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0'))
  */
 export const FASTEST_BLOCK_MS = Object.freeze({ [lxHex(NETWORK_ID_REGTEST)]: 10000n, [lxHex(NETWORK_ID_TESTNET4)]: 60000n });
 export const LOCK_EXPIRY_MARGIN_MS = 30n * 60n * 1000n;
+/** A grid series is posted for a day of rounds at most: the last round's entry close is within this of the committee time. */
+export const SERIES_DAY_MS = 24n * 3600n * 1000n;
 
 export const fastestBlockMsOf = (networkId) => FASTEST_BLOCK_MS[lxHex(networkId)] ?? null;
 
@@ -62,7 +64,15 @@ export function stakeExpiryFits(contract, { manifest = null } = {}) {
   // no seat settles or forfeits comes back only at expiry, so a round naming 0xffffffff blocks froze its players' sats for
   // good. Creators name exactly `marketExpiryBlocks` (duty-day.js); the slack only absorbs a differing objection-window or
   // clock reading. Page and seats both refuse more, before any lock.
-  const most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
+  // A ROUND OF A DAY'S GRID SERIES (kanban #4888, the owner's Up/Down entry refused 2026-12-13: round 17 of the day named 1241 blocks, its own
+  // life needs 446, at most 892 were taken): every round of a grid names the span of the grid's LAST round (grid-build.js - one template, one
+  // number), so an early round names far more than its own life. For a round of a series the bound is a whole day of rounds past its committee
+  // time - still a bound (a day and its deadlines), never the 0xffffffff of #4668.
+  let most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
+  if (contract.seriesId) {
+    const day = marketExpiryBlocks({ ...contract, entryCloseMs: contract.committeeTimeMs + SERIES_DAY_MS }, terms);
+    if (day.ok) most = Math.max(most, day.blocks);
+  }
   if (contract.stakeExpiryBlocks > most)
     return { ok: false, why: `that market round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks need only ${need.blocks} blocks `
       + `(at most ${most} are taken: a longer lock freezes a player's stake past the round's whole life)` };

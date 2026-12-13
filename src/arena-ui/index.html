@@ -868,6 +868,8 @@
     #arena-shop-go svg { width: 15px; height: 15px; color: #f7931a; }
     @media (max-width: 560px) { #arena-shop-go .word { display: none; } }
     body.arena-clean #arena-shop-go, body.arena-clean #arena-shop { display: none !important; }
+    /* kanban #4888 (the owner 2026-12-13): the Leaderboard and Settings screens are no game's screen - no Shop button there */
+    body:has(#arena-season.show) #arena-shop-go, body:has(#arena-settings[style*="display: block"]) #arena-shop-go, body:has(#arena-settings:not([style*="display:none"]):not([style*="display: none"])) #arena-shop-go { display: none !important; }
     #arena-shop { position: fixed; inset: 0; z-index: 50; display: none; justify-content: center; overflow-y: auto;
       background: radial-gradient(1200px 600px at 50% -10%, #1b2230 0%, #0d1014 60%); color: #e6edf3; font: 15px/1.4 system-ui, -apple-system, Segoe UI, sans-serif;
       padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(32px + env(safe-area-inset-bottom, 0px)); box-sizing: border-box; }
@@ -6802,7 +6804,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // EVERY SEAT'S BOARD, NOT THE FIRST (kanban #4678): one seat's unsigned answer moved the run to the day's end; dayEntryOf counts the day and
         // this player's rows only where a majority of the seats asked agree.
         const boards = (await Promise.all(nodes.map(async (n) => { try { const r = await fetch(String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex, { cache: 'no-store', signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; } catch (e) { return null; } }))).filter(Boolean);
-        const plan = ARENACLIENT.dayEntryOf({ boards, seats: nodes.length, playerHex: ARENACLIENT.toHex(entry0.playerPubkey), startMs: Number(round.startTimeMs), nowMs: Date.now() });
+        // kanban #4888 (measured 2026-12-13: "too few of the round's nodes said its day" on every Orange Pill Run entry): the addresses asked are
+        // every node this lobby knows - 63, one node often twice (its public host and its tailnet path) - and the majority was counted over all
+        // of them; 14 answered. A board counts once per node (its `node`), and the majority is over the round's own seats (its game committee)
+        const seen = new Set(), oneEach = boards.filter((b) => { const k = String(b && b.node || ''); if (!/^[0-9a-f]{64}$/.test(k) || seen.has(k)) return false; seen.add(k); return true; });
+        const roundSeats = Number(round.gameVerifySlots) > 0 ? Number(round.gameVerifySlots) : nodes.length;
+        const plan = ARENACLIENT.dayEntryOf({ boards: oneEach, seats: roundSeats, playerHex: ARENACLIENT.toHex(entry0.playerPubkey), startMs: Number(round.startTimeMs), nowMs: Date.now() });
         if (!plan.ok) throw new Error(plan.why);
         entry0 = Object.assign({}, entry0, { attempt: plan.attempt, joinTick: plan.joinTick });
         entryIndex = plan.attempt;

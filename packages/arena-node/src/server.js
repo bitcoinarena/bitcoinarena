@@ -4997,6 +4997,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   }
   // One rule for every lookup: the committee's census endpoints, else the kept ones, else `orElse` (the DKG peers where a caller had
   // them). `picked`: a committeeFor answer the caller already holds. Answers { peers, kept, why } - `kept` says the roster did not answer.
+  // THE PLAY PAGE MAY REACH EVERY ADDRESS OF ITS COMMITTEE (kanban #4888, measured 2026-12-13: a paid Rock Paper Scissors round hosted at
+  // mseat4 said "no seat of the round serves the game" - its connect-src named only the committee's census adverts, one tailnet Funnel host,
+  // while the page reaches the seats at their announced public addresses, which a newer advert update shadows in endpointOf): both the
+  // advert's endpoint and the node's own signed announcement of every member, beside the lookup the seats use
+  function playPeersOf(rid) {
+    const out = new Set([...committeePeers(rid, 'game').peers, ...committeePeers(rid, 'settlement').peers]);
+    let announced = null; try { announced = addressBook.map(); } catch { announced = null; }
+    for (const role of ['game', 'settlement']) {
+      let got; try { got = roster.committeeFor(rid, role); } catch { got = null; }
+      if (!got || !got.ok) continue;
+      for (const e of got.committee) {
+        if (e.advert && e.advert.endpoint) out.add(String(e.advert.endpoint));
+        const a = announced && announced.get(toHex(e.pubkey));
+        if (a && a.endpoint) out.add(String(a.endpoint));
+      }
+    }
+    return [...out];
+  }
   function committeePeers(rid, role, { orElse = [], picked = null } = {}) {
     const got = picked || roster.committeeFor(rid, role);
     // the announced address first (kanban #757, peerEndpointsOf)
@@ -12558,7 +12576,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const row = round.get(rid);
         let contract = null; try { contract = row ? decodeRoundContract(new Uint8Array(row.contract)) : null; } catch { contract = null; }
         const a = playAnswer({ rid, contract, hosted, committeeOf: (role) => roster.committeeFor(rid, role),
-          peersOf: () => [...new Set([...committeePeers(rid, 'game').peers, ...committeePeers(rid, 'settlement').peers])],
+          peersOf: () => playPeersOf(rid),
           nodePubkey: round.pubkey, sign: (d) => schnorr.sign(d, round.identity.secret), nowSec: Math.floor(Date.now() / 1000),
           // kanban #3975 ruling (12053): the policy names this node's own origin - its public address, else the Host it was asked by (a local seat)
           origin: publicEndpoint ? publicEndpoint : `http://${String(req.headers.host || '')}` });
