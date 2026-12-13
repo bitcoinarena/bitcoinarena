@@ -170,6 +170,22 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     .get(w.anchor, w.scope, w.base, w.signer).n;
   function keepWord(w) {
     // kanban #4572: a cap per signer and seating; this seat's own word is kept even when the table's cap is full
+    // kanban #4777: AN EQUIVOCATING SIGNER. A member that signs two valid words for one (table, scope, base, key epoch) differing only in its
+    // self-declared tip (100 to some seats, 160 to the rest) split honest seats over two reseats of one table (H 102 and 162, two digests,
+    // neither at threshold - the table VOID): each seat kept the first word it saw. Every seat now keeps, of one signer's words for one key
+    // epoch, the LEAST by (tip, then signature hex) - an order alone, the same at every seat whatever the order of arrival - and serves that
+    // one (GET /claim-key-stalled), so the word that wins spreads with the pulls. The lower tip is the one to keep: a seat holding the
+    // higher one waits for a later block, while the lower word reaches it. An honest member signs once (signWord), so never meets this.
+    const had = db.prepare('SELECT word FROM claim_key_stalled WHERE anchor = ? AND scope = ? AND base = ? AND key_epoch = ? AND signer = ?')
+      .get(w.anchor, w.scope, w.base, w.keyEpoch, w.signer);
+    if (had) {
+      let old = null; try { old = JSON.parse(had.word); } catch { old = null; }
+      const lower = !old || !Number.isInteger(old.tip) || w.tip < old.tip || (w.tip === old.tip && String(w.sig) < String(old.sig));
+      if (!lower) return false;
+      log(`[reseat] table ${String(w.anchor).slice(0, 16)}: member ${w.signer.slice(0, 8)} signed two STALLED words for key epoch ${w.keyEpoch} (tips ${old?.tip} and ${w.tip}) - the lower kept (kanban #4777)`);
+      return db.prepare('UPDATE claim_key_stalled SET word = ? WHERE anchor = ? AND scope = ? AND base = ? AND key_epoch = ? AND signer = ?')
+        .run(JSON.stringify(w), w.anchor, w.scope, w.base, w.keyEpoch, w.signer).changes > 0;
+    }
     if (w.signer !== meHex && (countOf(w.anchor) >= WORDS_PER_TABLE || countBySigner(w) >= WORDS_PER_SIGNER)) return false;
     return db.prepare('INSERT OR IGNORE INTO claim_key_stalled (anchor, scope, base, key_epoch, signer, word) VALUES (?, ?, ?, ?, ?, ?)')
       .run(w.anchor, w.scope, w.base, w.keyEpoch, w.signer, JSON.stringify(w)).changes > 0;
