@@ -57,7 +57,8 @@ release() {
 }
 
 launch() {
-  : > "$LOG"; chmod 600 "$LOG"   # prepub K-21 (kanban #4877): its one-time link (?t=<token>) is written here
+  # prepub K-21 (kanban #4877): its one-time link (?t=<token>) is written here - the owner's alone
+  : > "$LOG"; chmod 600 "$LOG"
   ARENA_NO_BROWSER=1 ARENA_CLOUDFLARED="$DEST/runtime/cloudflared" nohup "$DEST/runtime/node" "$DEST/packages/arena-installer/bin/arena-install.mjs" >> "$LOG" 2>&1 < /dev/null &
   echo $! > "$PIDF"; rm -f "$LINKF"
 }
