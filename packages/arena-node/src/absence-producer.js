@@ -14,11 +14,12 @@ import { signAbsence, signDeparture } from '../../arena-protocol/src/absence.js'
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { departureHex } from './absences.js';
 
-export function createAbsenceProducer({ federationId, peerKeyOf, ownPeerId, status, height, attester, sign, every = 144, load = () => null, save = () => {} }) {
+export function createAbsenceProducer({ federationId, peerKeyOf, ownPeerId, status, height, attester, sign, every = 144, maxGap = every - 1, load = () => null, save = () => {} }) {
   const lastSeen = new Map();                // peer id -> chain height at which it was last seen contributing
   const lastSigned = new Map();              // peer id -> the height of this node's last attestation for it
-  // KEPT ACROSS RESTARTS (a restart must not move a peer's last_seen_height forward): { seen: {id: h}, signed: {id: h} }
-  try { const was = load() || {}; for (const [k, v] of Object.entries(was.seen || {})) lastSeen.set(Number(k), Number(v)); for (const [k, v] of Object.entries(was.signed || {})) lastSigned.set(Number(k), Number(v)); } catch { /* a stored view that no longer reads */ }
+  let lastPass = null;                       // chain height of this node's last pass that read its guardian (kanban #4766)
+  // KEPT ACROSS RESTARTS (a restart must not move a peer's last_seen_height forward): { seen: {id: h}, signed: {id: h}, at: h }
+  try { const was = load() || {}; for (const [k, v] of Object.entries(was.seen || {})) lastSeen.set(Number(k), Number(v)); for (const [k, v] of Object.entries(was.signed || {})) lastSigned.set(Number(k), Number(v)); if (Number.isInteger(was.at)) lastPass = was.at; } catch { /* a stored view that no longer reads */ }
   /** One look at the guardian; answers { session, seen: [id], absent: [{ id, lastSeenHeight }], signed: [attestation] }. */
   async function pass() {
     const st = await status();
@@ -27,6 +28,14 @@ export function createAbsenceProducer({ federationId, peerKeyOf, ownPeerId, stat
     const tip = await height();
     const session = fed.session_count;
     const seen = []; const absent = []; const signed = [];
+    // A PAUSE IS NOT WATCHED ABSENCE (kanban #4766, audit wf20 longrun: a node down 300 blocks saw peer P at its last pass, P was
+    // briefly out of the newest sessions at its first pass back, and it signed "P not seen since 100, at 400" at once - three seats on
+    // one host back together made a valid abandonment proof against an honest guardian): after more than `maxGap` blocks without a
+    // pass (a restart, a long outage, a guardian that did not answer), or a stored view that names no pass height, a peer not yet
+    // attested counts its absence from now. One already attested before the pause keeps its height (a restart must not move it).
+    // `maxGap` is under `every` (min(144, abandon_blocks) on a seat), so an unwatched gap alone never spans abandon_blocks.
+    if (lastPass === null || !(tip - lastPass <= maxGap)) for (const pid of lastSeen.keys()) if (!lastSigned.has(pid)) lastSeen.set(pid, tip);
+    lastPass = tip;
     for (const [id, p] of Object.entries(fed.status_by_peer || {})) {
       const pid = Number(id);
       if (pid === ownPeerId) continue;
@@ -43,7 +52,7 @@ export function createAbsenceProducer({ federationId, peerKeyOf, ownPeerId, stat
       signed.push(signAbsence({ federationId: fromHex(federationId), peerKey, lastSeenHeight: since, height: tip, attester }, sign));
       lastSigned.set(pid, tip);
     }
-    if (absent.length || signed.length || seen.length) save({ seen: Object.fromEntries(lastSeen), signed: Object.fromEntries(lastSigned) });
+    if (absent.length || signed.length || seen.length) save({ seen: Object.fromEntries(lastSeen), signed: Object.fromEntries(lastSigned), at: lastPass });
     return { ok: true, session, height: tip, seen, absent, signed };
   }
   return { pass };
