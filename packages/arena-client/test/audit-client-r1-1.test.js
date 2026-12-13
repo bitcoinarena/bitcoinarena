@@ -36,7 +36,8 @@ const SEATS = { 'https://s1': liar, 'https://s2': honest, 'https://s3': honest, 
 
 test('one seat\'s table without the losers\' rows does not turn a verified winner into a refund-only order', async () => {
   const market = { name: 'btc-updown-15m', outcomes: ['Up', 'Down'], attestors: ['11'.repeat(32), '22'.repeat(32), '33'.repeat(32)], threshold: 2,
-    terms: { resolveAfterCloseMs: 0n, deadlineAfterResolveMs: 600000n } };
+    // a fee-free market: its rows' fee 0 is its rule (kanban #4552: a row's fee is the market's, never the seat's word)
+    fee: { nodeBps: 0, donationBps: 0 }, terms: { resolveAfterCloseMs: 0n, deadlineAfterResolveMs: 600000n } };
   const now = Date.now();
   const pick = { roundIdHex: R, entryIdHex: ME, pick: 0, stakeMsat: '100000', entryCloseMs: String(now - 120000), nodes: Object.keys(SEATS), order: { index: 0 } };
   const fetch = async (url) => { const a = SEATS[url.split('/outcome')[0]]; return { ok: !!a, json: async () => JSON.parse(JSON.stringify(a)) }; };

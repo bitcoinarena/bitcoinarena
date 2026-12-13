@@ -295,8 +295,8 @@ test('the outcome: verified when the pinned attestors signed it, UNVERIFIED for 
   assert.equal(blind.verified, false);
   assert.equal(blind.unverifiable, true);
   // THE LINES: a winner, a loser, an unverified outcome (nothing concluded), a dispute
-  const entries = [{ entryId: 'aa'.repeat(32), stakeMsat: 1_000_000n, feeMsat: 50_000n, donationMsat: 50_000n, pick: 0 },
-    { entryId: 'bb'.repeat(32), stakeMsat: 1_000_000n, feeMsat: 50_000n, donationMsat: 50_000n, pick: 1 }];
+  const entries = [{ entryId: 'aa'.repeat(32), stakeMsat: 1_000_000n, feeMsat: 10_000n, donationMsat: 0n, pick: 0 },
+    { entryId: 'bb'.repeat(32), stakeMsat: 1_000_000n, feeMsat: 10_000n, donationMsat: 0n, pick: 1 }];
   const table = JSON.parse(JSON.stringify(pariMutuelTable({ entries, outcome: 0 }), (k, v) => (typeof v === 'bigint' ? String(v) : v)));
   const pick = (entryIdHex, p, roundIdHex = rid) => ({ roundIdHex, entryIdHex, market, pick: p, stakeMsat: 1_000_000n, entryCloseMs: 0 });
   const outcomes = new Map([[rid, { state: 'ATTESTED', label: 'above 100k', final: true, table, check: verified }],
@@ -305,8 +305,8 @@ test('the outcome: verified when the pinned attestors signed it, UNVERIFIED for 
   const lines = marketLines({ picks: [pick('aa'.repeat(32), 0), pick('bb'.repeat(32), 1), pick('aa'.repeat(32), 0, 'cc'.repeat(32)), pick('aa'.repeat(32), 0, 'dd'.repeat(32)),
     { ...pick('ee'.repeat(32), 2, 'ee'.repeat(32)), entryCloseMs: Date.now() + 3600000 }], outcomes }).map((l) => l.text);
   console.log('  LINES:\n   ' + lines.join('\n   '));
-  assert.match(lines[0], /^btc-close 77777777: 'above 100k' \(2 of 3 attestors, verified\) · you won 900 sats$/);
-  assert.match(lines[1], /you lost 900 sats$/);
+  assert.match(lines[0], /^btc-close 77777777: 'above 100k' \(2 of 3 attestors, verified\) · you won 990 sats$/);
+  assert.match(lines[1], /you lost 990 sats$/);
   assert.match(lines[2], /UNVERIFIED/);
   assert.doesNotMatch(lines[2], /won|lost/);
   assert.match(lines[3], /contradicted themselves, nothing is paid/);

@@ -16,7 +16,7 @@ import { pariMutuelTable } from '../../arena-protocol/src/attested.js';
 // THE SEATS' TABLES AS GET /outcome SENDS THEM, built by the protocol's own rule: the page rebuilds each and refuses one that differs
 // (kanban #1615; #2153, #2221, #2299, #2354), so a hand-made table no seat would send reads as unverified
 const asJson = (t) => JSON.parse(JSON.stringify(t, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
-const ent = (id, pick, stakeMsat = 100000n, feeMsat = 1000n, donationMsat = 500n) => ({ entryId: id.repeat(32), stakeMsat, feeMsat, donationMsat, pick });
+const ent = (id, pick, stakeMsat = 100000n, feeMsat = 1500n, donationMsat = 0n) => ({ entryId: id.repeat(32), stakeMsat, feeMsat, donationMsat, pick });
 const scalarTable = (entries, value, low = 8000000n, high = 9000000n) => asJson(scalarPayoutTable({ entries, value, bounds: { low, high } }));
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { roundResultId } from '../../arena-protocol/src/round-result.js';

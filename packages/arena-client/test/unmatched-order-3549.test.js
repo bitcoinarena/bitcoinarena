@@ -28,7 +28,7 @@ async function setup() {
   const check = await checkAttestation({ attestationHex: toHex(encodeAttestation(signed)), market, roundIdHex: rid });
   assert.equal(check.verified, true);
   // the report's order (Up, 100 sat: 99 stake + 1 fee) and another order on Down that it never crossed - both rows in the table
-  const entries = [{ entryId: ME, stakeMsat: 99000n, feeMsat: 1000n, donationMsat: 0n, pick: 0 }, { entryId: OTHER, stakeMsat: 99000n, feeMsat: 1000n, donationMsat: 0n, pick: 1 }];
+  const entries = [{ entryId: ME, stakeMsat: 99000n, feeMsat: 990n, donationMsat: 0n, pick: 0 }, { entryId: OTHER, stakeMsat: 99000n, feeMsat: 990n, donationMsat: 0n, pick: 1 }];
   const table = JSON.parse(JSON.stringify(pariMutuelTable({ entries, outcome: 1 }), (k, v) => (typeof v === 'bigint' ? String(v) : v)));
   const outcomes = new Map([[rid, { state: 'ATTESTED', outcome: 1, label: 'Down', final: true, table, check }]]);
   const pick = { roundIdHex: rid, entryIdHex: ME, market, pick: 0, stakeMsat: 100000n, entryCloseMs: 0, order: { index: 0, limitPrice: 50000 } };

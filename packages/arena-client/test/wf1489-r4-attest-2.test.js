@@ -47,8 +47,8 @@ test('the reverse (kanban #1615): a verified outcome 0 with a table built for ou
   const [A0, , A2] = MARKET.attestors;
   const good = toHex(encodeAttestation(signBody({ roundId: ROUND_ID, outcome: 0, observedAtMs: 1n }, [A0, A2])));
   const check = await checkAttestation({ attestationHex: good, market, roundIdHex: rid });
-  const entries = [{ entryId: 'aa'.repeat(32), stakeMsat: 1_000_000n, feeMsat: 50_000n, donationMsat: 50_000n, pick: 0 },
-    { entryId: 'bb'.repeat(32), stakeMsat: 1_000_000n, feeMsat: 50_000n, donationMsat: 50_000n, pick: 1 }];
+  const entries = [{ entryId: 'aa'.repeat(32), stakeMsat: 1_000_000n, feeMsat: 10_000n, donationMsat: 0n, pick: 0 },
+    { entryId: 'bb'.repeat(32), stakeMsat: 1_000_000n, feeMsat: 10_000n, donationMsat: 0n, pick: 1 }];
   const pick0 = { roundIdHex: rid, entryIdHex: 'aa'.repeat(32), market, pick: 0, stakeMsat: 1_000_000n, entryCloseMs: 0 };
   const forged = asJson(pariMutuelTable({ entries, outcome: 1 }));
   const [bad] = marketLines({ picks: [pick0], outcomes: new Map([[rid, { state: 'ATTESTED', label: 'x', final: true, table: forged, check }]]) });

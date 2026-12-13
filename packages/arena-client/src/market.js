@@ -520,6 +520,14 @@ function rebuildTable({ table, check, market, entryIdHex, pick, stakeMsat = null
     const mineStake = BigInt(stakeMsat);
     if (order ? row.stakeMsat > mineStake : row.stakeMsat !== mineStake) return { ok: false, why: 'the table stakes this pick other than its round contract' };
   }
+  // AND THIS PICK'S FEE IS THE MARKET'S RULE, NOT THE SEAT'S ROW (kanban #4552, gap in #2542): a market entry's fee is entryFeeMsat of its
+  // stake at the market's node fee + donation (pickSheet's rule, the seats' door's) and its donation 0 - it rides in the fee lock. One
+  // seat's row with fee 0 (or stake - 1 msat), the rest rebuilt to match, showed a larger (or a vanished) win as verified
+  const rates = market.fee || { nodeBps: 50, donationBps: 50 };
+  let owed = null;
+  try { owed = entryFeeMsat(row.stakeMsat, rates.nodeBps + rates.donationBps); } catch { /* a rate no entry can pay: refused below */ }
+  if (owed === null || row.feeMsat !== owed || row.donationMsat !== 0n)
+    return { ok: false, why: `the table charges this pick ${row.feeMsat} msat fee and ${row.donationMsat} msat donation, its market ${owed} and 0` };
   if (theirs.won !== row.won || msat(theirs.netMsat) !== row.netMsat || msat(theirs.payoutMsat) !== row.payoutMsat) return { ok: false, why: 'this pick\'s row is not the one the verified outcome pays' };
   if (table.refunded !== t.refunded) return { ok: false, why: 'its refund is not the one the verified outcome makes' };
   if (!market.scalar && msat(table.losingPoolMsat) !== t.losingPoolMsat) return { ok: false, why: 'its losing pool is not its rows\' own' };
