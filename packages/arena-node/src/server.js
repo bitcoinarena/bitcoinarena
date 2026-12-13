@@ -5852,18 +5852,35 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // THIS NODE AS AN AUDITOR OF HEAD-TO-HEAD ROUNDS (§13A.1 RULED 2026-11-10, kanban #1412): every 3 s, the head-to-head rounds on the short window it holds
   // and is not seated in, from their PROVISIONALLY_FINAL (the window's start) to the window's close; drawn (five expected), it checks the moves itself
   // and posts an H2H_AUDIT to every seat's POST /h2h-audit - two of those in time make the round FINAL at 60 s (finality.js, the gate)
+  // kanban #4825: rounds are picked by their own window, not by when this node stored them - a series round is stored up to
+  // SERIES_WRITE_AHEAD_MS (72 h) ahead and a table round hours ahead, so `opened_ms > now - 1 h` left every such round unaudited (600 s
+  // window, never 60 s). Only rows new since the last pass are read (by rowid, as the drawn-attestation pass does, kanban #791); the
+  // short-window head-to-head rounds among them are kept with their window until it has closed (bounded, the nearest close kept)
+  const h2hWindows = new Map();   // round hex -> { rid, c, startMs, closeMs }
+  let h2hAfterRowid = 0;
+  const H2H_KEEP_MAX = 20000;
   const h2hDue = () => {
     const now = round.now(), out = [];
-    for (const r of round.db.prepare('SELECT round_id, contract FROM rounds WHERE opened_ms > ?').all(now - 3600000)) {
+    for (const r of round.db.prepare('SELECT rowid AS n, round_id, contract FROM rounds WHERE rowid > ? AND opened_ms > ? ORDER BY rowid')
+      .all(h2hAfterRowid, now - Number(SERIES_WRITE_AHEAD_MS) - 6 * 3600000)) {
+      if (r.n > h2hAfterRowid) h2hAfterRowid = r.n;
       let c; try { c = decodeRoundContract(new Uint8Array(r.contract)); } catch { continue; }
       if (!h2hShortRound(c)) continue;
-      const rid = new Uint8Array(r.round_id);
       let w; try { w = windowsOf(c); } catch { continue; }
-      const startMs = Number(w.closeMs) - Number(c.objectionWindowMs);
-      if (now < startMs || now > Number(w.closeMs) || seatOf(rid)) continue;
+      const closeMs = Number(w.closeMs), startMs = closeMs - Number(c.objectionWindowMs);
+      if (!Number.isFinite(startMs) || closeMs < now) continue;
+      h2hWindows.set(toHex(r.round_id), { rid: new Uint8Array(r.round_id), c, startMs, closeMs });
+    }
+    if (h2hWindows.size > H2H_KEEP_MAX) {   // fail toward the rounds that fall due first
+      const keep = [...h2hWindows].sort((a, b) => a[1].closeMs - b[1].closeMs).slice(0, H2H_KEEP_MAX);
+      h2hWindows.clear(); for (const [k, v] of keep) h2hWindows.set(k, v);
+    }
+    for (const [k, { rid, c, startMs, closeMs }] of h2hWindows) {
+      if (now > closeMs) { h2hWindows.delete(k); continue; }
+      if (now < startMs || seatOf(rid)) continue;
       if (!auditSetFor(rid)) continue;
       // the lead the seats keep before the close (kanban #4559): 10 s of the 60 s window, scaled to regtest's 5 s
-      out.push({ roundId: rid, closeMs: Number(w.closeMs), leadMs: h2hAuditLeadMs(c.objectionWindowMs) });
+      out.push({ roundId: rid, closeMs, leadMs: h2hAuditLeadMs(c.objectionWindowMs) });
     }
     return out;
   };
