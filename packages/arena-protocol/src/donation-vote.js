@@ -20,6 +20,7 @@ import { Writer, Reader } from './encode.js';
 import { taggedHash, toHex } from './hash.js';
 import { PROTOCOL_VERSION, speaksVersion, TYPE_DONATION_PROPOSAL, TYPE_DONATION_APPROVAL, TAG } from './constants.js';
 import { encodeDonationSet, decodeDonationSet, donationSetStands, donationSetId, donationSetPaysKeys, RECIPIENT_KEY_BYTES, DONATION_BPS_TOTAL } from './donation.js';
+import { agreementStands } from './contribution.js';
 
 const isBallot32 = (b) => b instanceof Uint8Array && b.length === 32;
 const sameBallotBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((x, i) => x === b[i]);
@@ -89,6 +90,39 @@ export function decodeDonationApproval(bytes) {
 export const donationApprovalDigest = (a) => taggedHash(TAG.donationApproval, encodeDonationApproval(a));
 
 /**
+ * THE LOWEST SHARE A SET EVER PAYS EACH KEY, AND WHAT IT PAYS AT FULL VESTING (kanban #4836), by key hex, in basis points. A set without
+ * vesting or agreements pays its shares as published. Otherwise a vesting entry reaches min(share, target) and ends at its target; an
+ * agreement entry may be paid 0 and ends at its agreed target; a plain entry is its share scaled into the rest the vesting entries leave -
+ * at its lowest when every one of them is at the larger of its share and target, at its end when every one is at its target - floored.
+ * The bounds are conservative (a lower bound of what vestedShares / setSharesAt pay): a doubt counts as a cut, which waits for a signature.
+ */
+function shareBounds(recipients) {
+  const min = new Map(), end = new Map();
+  const list = Array.isArray(recipients) ? recipients : [];
+  const keyOf = (r) => (r && r.recipientPk instanceof Uint8Array ? toHex(r.recipientPk) : '');
+  const targetOf = (r) => {
+    if (r.vesting) return Math.max(0, Number(r.vesting.targetBps) || 0);
+    let t = DONATION_BPS_TOTAL; try { const a = agreementStands(r.contribution.agreement); if (a && a.ok) t = a.targetBps; } catch { /* unknown: the whole */ }
+    return t;
+  };
+  const moving = list.filter((r) => r && (r.vesting || r.contribution));
+  const add = (m, k, v) => m.set(k, Math.min(m.has(k) ? m.get(k) : Infinity, v));
+  if (!moving.length) { for (const r of list) { const v = Number(r && r.shareBps) || 0; add(min, keyOf(r), v); add(end, keyOf(r), v); } return { min, end }; }
+  const othersBase = list.reduce((t, r) => t + (r && !r.vesting && !r.contribution ? Number(r.shareBps) || 0 : 0), 0);
+  const restLow = Math.max(0, DONATION_BPS_TOTAL - moving.reduce((t, r) => t + Math.max(r.contribution ? 0 : Number(r.shareBps) || 0, targetOf(r)), 0));
+  const restEnd = Math.max(0, DONATION_BPS_TOTAL - moving.reduce((t, r) => t + targetOf(r), 0));
+  for (const r of list) {
+    if (!r) continue;
+    const k = keyOf(r), s = Number(r.shareBps) || 0;
+    if (r.vesting) { add(min, k, Math.min(s, targetOf(r))); add(end, k, targetOf(r)); continue; }
+    if (r.contribution) { add(min, k, 0); add(end, k, targetOf(r)); continue; }
+    add(min, k, othersBase > 0 ? Math.floor((s * restLow) / othersBase) : 0);
+    add(end, k, othersBase > 0 ? Math.floor((s * restEnd) / othersBase) : 0);
+  }
+  return { min, end };
+}
+
+/**
  * THE TALLY OF ONE PROPOSAL against its parent set (the recipients the parent pays, by key). `proposal` carries its
  * `signature` by the proposer; `approvals` each carry theirs. Answers { state: 'approved' | 'refused' | 'open', validFrom,
  * acceptBps, denyBps, counted[], refused[] (why each object was not counted) }. A recipient counts once: its first valid
@@ -111,10 +145,17 @@ export async function tallyDonationProposal({ proposal, approvals = [], parent, 
   // A SHARE IS CUT ONLY WITH ITS OWN SIGNATURE OR THE COLD ADMIN KEY (§27A.4.1 RULED 2026-11-07, kanban #1337): every recipient of the parent whose
   // share the proposal lowers (or drops) must be among the accepting approvals, unless `coldCut(proposal, pid)` - the recovery key's signature over
   // the proposal - says the cold key cut it. Until then the proposal stays open, however much share accepted it.
-  const newShare = new Map((p.recipients || []).map((r) => [r.recipientPk instanceof Uint8Array ? toHex(r.recipientPk) : '', Number(r.shareBps)]));
+  // A SHARE IS WHAT IT IS PAID OVER TIME, NOT ONLY AS PUBLISHED (kanban #4836): a vesting entry moves its own share to its target and scales
+  // every plain share into what the vesting entries leave (vestedShares), so dev b kept at 3333 bps with vesting { targetBps: 0 }, or left
+  // untouched beside a newcomer vesting to 9000, was paid 0 or 333 a day later - a cut the published shareBps never showed. A parent key is
+  // now cut when the lowest share the proposal ever pays it is below the lowest the parent pays it, or when what the proposal pays it at
+  // full vesting is below what the parent pays it then (dropping or shrinking a growing entry). Every agreement counts at its target.
+  const { min: newMin, end: newEnd } = shareBounds(p.recipients);
+  const { min: parentMin, end: parentEnd } = shareBounds(parent);
   let cold = false; try { cold = typeof coldCut === 'function' && !!(await coldCut(p, donationProposalId(p))); } catch { cold = false; }
   // (the proposer signed the proposal itself: a cut of its own share is its own signature)
-  const cut = cold ? new Set() : new Set([...shareOf].filter(([k, bps]) => k !== toHex(p.proposer) && (newShare.get(k) || 0) < bps).map(([k]) => k));
+  const cut = cold ? new Set() : new Set([...shareOf].filter(([k, bps]) => k !== toHex(p.proposer)
+    && ((newMin.get(k) || 0) < Math.min(bps, parentMin.get(k) ?? bps) || (newEnd.get(k) || 0) < (parentEnd.get(k) ?? bps))).map(([k]) => k));
   const valid = [];
   for (const [i, a] of approvals.entries()) {
     if (!a || !sameBallotBytes(a.proposalId, pid)) { refused.push(`approval ${i} is for another proposal`); continue; }

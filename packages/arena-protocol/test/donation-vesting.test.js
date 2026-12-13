@@ -55,7 +55,10 @@ test('a vesting split approved by the developers is the set in force, and pays i
   const p = { ...p0, signature: secp256k1.sign(donationProposalId(p0), sk(1)) };
   const a0 = { proposalId: donationProposalId(p0), atHeight: START - 10, accept: true, signer: pk(1) };
   const a = { ...a0, signature: secp256k1.sign(donationApprovalDigest(a0), sk(1)) };
-  const { sets } = await approvedDonationSets({ networkId: NET, known: [{ networkId: NET, serial: 3n, validFrom: 1, recipients: parent }], ballots: [{ proposal: p, approvals: [a] }],
+  // dev c's vesting scales dev b's 40 % into the rest: a cut, so dev b accepts too (kanban #4836)
+  const b0 = { proposalId: donationProposalId(p0), atHeight: START - 10, accept: true, signer: pk(2) };
+  const b = { ...b0, signature: secp256k1.sign(donationApprovalDigest(b0), sk(2)) };
+  const { sets } = await approvedDonationSets({ networkId: NET, known: [{ networkId: NET, serial: 3n, validFrom: 1, recipients: parent }], ballots: [{ proposal: p, approvals: [a, b] }],
     verifySecp256k1: (s, d, k) => secp256k1.verify(s, d, k) });
   // a change needs the authority key too (kanban #1337): its signature over the parent and over the same serial and recipients
   const signed = (x) => ({ ...x, signature: new Uint8Array(64).fill(1) });
