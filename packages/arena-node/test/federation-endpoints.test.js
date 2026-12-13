@@ -15,6 +15,7 @@ import { decodeFederationRecord, splitSignedRecord } from '../../arena-protocol/
 import { federationRecords } from '../src/federation-records.js';
 import { configEndpoints, createEndpointsOf, federationOfDir } from '../src/federation-endpoints.js';
 import { inviteForGuardians, readInvite } from '../src/invite.js';
+import { federationIdOfConfig } from '../../arena-protocol/src/trusted-guardian-keys.js';
 import { createHalts } from '../src/halts.js';
 
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
@@ -65,11 +66,16 @@ test('endpointsOf: a node\'s own guardian dirs first (each federation its own), 
     assert.equal((await local(toHex(B))).get(toHex(peerKey(B, 0))), 'wss://g0.example/guardian');
     assert.equal((await local(toHex(S))).get(toHex(peerKey(S, 0))), 'wss://g0.example/guardian-next');
     assert.match(local.from(toHex(S)), /^local .*s0\.db\.guardian-next$/);
-    const remote = createEndpointsOf({ dirs: () => [], inviteOf: (f) => (f === toHex(S) ? inviteOf(S) : null), ask: async (u) => { asked.push(u); return configOf(S); } });
-    assert.equal((await remote(toHex(S))).get(toHex(peerKey(S, 1))), 'wss://g1.example/guardian-next');
-    assert.deepEqual(asked, ['wss://g0.example/guardian-next'], 'asked at the URL its invite names');
+    // kanban #4737: asked, the answer counts only when its api_endpoints hash to the federation id and thresholdOf(n) of them agree
+    const R = federationIdOfConfig(configOf(S));
+    const remote = createEndpointsOf({ dirs: () => [], inviteOf: (f) => (f === R ? inviteForGuardians(fromHex(R), [{ url: guardianUrl(0, true), peer: 0 }]) : null), ask: async (u) => { asked.push(u); return configOf(S); } });
+    assert.equal((await remote(R)).get(toHex(peerKey(S, 1))), 'wss://g1.example/guardian-next');
+    assert.deepEqual(asked, ['wss://g0.example/guardian-next', 'wss://g1.example/guardian-next', 'wss://g2.example/guardian-next', 'wss://g4.example/guardian'],
+      'asked at the URL its invite names, then each endpoint the id commits to (once each)');
     assert.equal(await remote(toHex(B)), null, 'no dir and no invite: null (the advert\'s endpoint stays)');
-    await remote(toHex(S)); assert.equal(asked.length, 1, 'kept');
+    await remote(R); assert.equal(asked.length, 4, 'kept');
+    const forged = createEndpointsOf({ dirs: () => [], inviteOf: () => inviteOf(S), ask: async () => configOf(S) });
+    assert.equal(await forged(toHex(S)), null, 'a config whose endpoints do not hash to the federation id is not its own');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -8,7 +8,10 @@
 //
 //   LOCAL    a node guarding the federation reads its own guardian's client.json (<store>.guardian or <store>.guardian-next,
 //            whichever one's invite-code names the federation)
-//   ASKED    any other seat asks the federation itself, the stock JSON-RPC `client_config`, at the API URLs its invite names
+//   ASKED    any other seat asks the federation itself, the stock JSON-RPC `client_config`, at the API URLs its invite names - and
+//            (kanban #4737) takes an answer only the way trusted-guardian-keys.js takes keys (#2609): the endpoints from an answer whose
+//            api_endpoints hash to the federation id, then the map agreed alike by thresholdOf(n) of those endpoints. One guardian's
+//            made-up config (every peer at its own host) hashes to another id, so it no longer picks where the seat reads the reserve
 //
 // Every guardian of a federation holds the same client configuration, so every seat builds the same endpoints. A seat that reads
 // neither keeps the advert's endpoint (federation-records.js) - which is what every record carried before.
@@ -16,6 +19,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GuardianSocket, cut } from './ws-dial.js';   // kanban #3724
 import { readInvite, inviteForGuardians } from './invite.js';
+import { federationIdOfConfig, configApiEndpoints } from '../../arena-protocol/src/trusted-guardian-keys.js';   // kanban #4737
+import { thresholdOf } from '../../arena-protocol/src/federation-record.js';
 
 /** peer key hex -> API URL, from a client configuration (client.json, or the `client_config` answer; flat or under `global`). */
 export function configEndpoints(config) {
@@ -67,6 +72,7 @@ export function federationOfDir(dir, readFile = (f) => readFileSync(f, 'utf8')) 
  * endpointsOf(fidHex) -> Map(peer key hex -> url) | null. `dirs()` this node's guardian data dirs; `inviteOf(fidHex)` the invite this seat
  * holds; kept `keepMs` once read (`missMs` when nothing answered).
  */
+const MAX_ASKED_ENDPOINTS = 64;           // kanban #4737: a federation's guardians, asked at most this many per read
 export function createEndpointsOf({ dirs = () => [], inviteOf = () => null, ask = wsClientConfig, readFile = (f) => readFileSync(f, 'utf8'),
   keepMs = 600000, missMs = 60000, now = () => Date.now() }) {
   const kept = new Map();                    // fid -> { at, map, from }
@@ -77,9 +83,25 @@ export function createEndpointsOf({ dirs = () => [], inviteOf = () => null, ask 
     }
     let urls = [];
     try { const inv = inviteOf(fid); urls = inv ? readInvite(inv).guardians.map((g) => g.url) : []; } catch { urls = []; }
-    for (const u of urls) {
-      try { const m = configEndpoints(await ask(u)); if (m.size) return { map: m, from: `asked ${u}` }; } catch { /* the next */ }
+    // kanban #4737: never the first answer that names endpoints - one guardian could answer any. Each URL asked once per read
+    const answers = new Map();
+    const askOnce = (u) => { if (!answers.has(u)) answers.set(u, Promise.resolve().then(() => ask(u)).then((c) => c, () => null)); return answers.get(u); };
+    let committed = null, via = null;
+    for (const u of [...new Set(urls)]) {
+      const c = await askOnce(u);
+      if (c && federationIdOfConfig(c) === fid) { committed = configApiEndpoints(c); via = u; break; }
     }
+    if (!committed || committed.length > MAX_ASKED_ENDPOINTS) return { map: null, from: null };
+    const groups = new Map();
+    for (const c of await Promise.all(committed.map((e) => askOnce(e.url)))) {
+      if (!c || federationIdOfConfig(c) !== fid) continue;
+      const m = configEndpoints(c);
+      if (!m.size) continue;
+      const k = JSON.stringify([...m].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+      groups.set(k, (groups.get(k) || 0) + 1);
+    }
+    const [best, count] = [...groups].sort((a, b) => b[1] - a[1])[0] || [null, 0];
+    if (best && count >= thresholdOf(committed.length)) return { map: new Map(JSON.parse(best)), from: `asked ${via} (${count} of ${committed.length} agreed)` };
     return { map: null, from: null };
   }
   const endpointsOf = async (fidHex) => {
