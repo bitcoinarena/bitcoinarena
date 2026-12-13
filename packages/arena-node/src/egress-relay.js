@@ -37,6 +37,12 @@ export const RELAY_PROOF_HEADER = 'x-arena-relay-proof';
 // relayKey) and a door takes no v1 proof; it carries only to port 443 (RELAY_PORTS) and only for a proven census key (requireProof). The
 // header and its format are unchanged: a v1 door reads a v2 proof as no proof and still carries it from its unproven share.
 export const RELAY_PORTS = Object.freeze([443]);
+// A PROOF CHECK IS COUNTED BEFORE IT RUNS (kanban #4712, gap in #4172): every ask ran a BIP-340 verify of the proof before any limit was looked at,
+// and a refused ask was never counted, so one stranger address naming a public census key with a junk signature made the seat run a Schnorr
+// verify per ask without end. Now every ask that reaches the proof (refused ones too) counts against its asking address, at most
+// RELAY_CHECKS_PER_MINUTE a minute (the opens-per-minute limit: a proven seat never needs more); past that it is answered 429 with no verify,
+// and the bonded-key lookup runs before the signature.
+export const RELAY_CHECKS_PER_MINUTE = RELAY_OPENS_PER_MINUTE;
 export const relayProofDigest = (host, port, timeMs, nonceHex, relayKeyHex) => new Uint8Array(createHash('sha256')
   .update(relayKeyHex === undefined
     ? `arena/egress-relay-proof/v1|${String(host).toLowerCase()}|${Number(port)}|${Number(timeMs)}|${String(nonceHex).toLowerCase()}`
@@ -68,10 +74,11 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
   // kanban #4868: the door's own census key (proofs name it); ports null and requireProof false only for tests of the older open door
   const ownKey = /^[0-9a-f]{64}$/i.test(String(relayKey || '')) ? String(relayKey).toLowerCase() : null;
   const L = { perAsker: RELAY_PER_ASKER, opensPerMinute: RELAY_OPENS_PER_MINUTE, all: RELAY_ALL, bytesMost: RELAY_BYTES_MOST, idleMs: RELAY_IDLE_MS, lifeMs: RELAY_LIFE_MS, dialMs: RELAY_DIAL_MS,
-    unproven: RELAY_UNPROVEN, ...limits };
+    unproven: RELAY_UNPROVEN, checksPerMinute: RELAY_CHECKS_PER_MINUTE, ...limits };
   const open = new Map(); const opens = new Map(); let all = 0, unprovenOpen = 0;
   const carries = new Set();   // { proven, end } of every carry running (kanban #4172)
   const nonces = new Map();    // key.nonce -> time seen (kanban #4172: a proof is used once)
+  const checks = new Map();    // asking address -> times of its proof checks this minute (kanban #4712)
   async function proofOf(req, host, port) {
     const h = req.headers && req.headers[RELAY_PROOF_HEADER];
     if (typeof h !== 'string' || typeof verify !== 'function' || typeof provenKey !== 'function' || !ownKey) return null;   // kanban #4868: no own key, no proof
@@ -81,10 +88,12 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
     if (!(Math.abs(now - t) <= RELAY_PROOF_SKEW_MS)) return null;
     const used = `${m[1]}.${m[3]}`;
     if (nonces.has(used)) return null;
-    let ok = false; try { ok = !!verify(Buffer.from(m[4], 'hex'), relayProofDigest(host, port, t, m[3], ownKey), Buffer.from(m[1], 'hex')); } catch { ok = false; }
-    if (!ok) return null;
+    // kanban #4712: the bonded-key lookup first, the signature only for a bonded key
     let bonded = false; try { bonded = !!(await provenKey(m[1])); } catch { bonded = false; }
     if (!bonded) return null;
+    let ok = false; try { ok = !!verify(Buffer.from(m[4], 'hex'), relayProofDigest(host, port, t, m[3], ownKey), Buffer.from(m[1], 'hex')); } catch { ok = false; }
+    if (!ok) return null;
+    if (nonces.has(used)) return null;   // kanban #4712: the same proof checked twice at once during the lookup counts once
     nonces.set(used, now);
     if (nonces.size > 4096) for (const [k, v] of nonces) if (now - v > 2 * RELAY_PROOF_SKEW_MS) nonces.delete(k);
     return m[1];
@@ -101,10 +110,16 @@ export function createEgressRelay({ heldTarget, dial, askerOf, nowMs = () => Dat
     if (!held) { counts.refused++; refuse(socket, 404, 'Not Found'); return; }
     // kanban #4370: a handshake ws would refuse (it answers 400 itself and never calls back) takes no slot and dials nothing
     if (!handshakeOk(req)) { counts.refused++; refuse(socket, 400, 'Bad Request'); return; }
+    // kanban #4712: every ask is counted against its address before its proof is checked; an address past its budget gets no verify
+    const from = String(askerOf(req) || '?'), at = nowMs();
+    const checked = (checks.get(from) || []).filter((t) => at - t < 60000);
+    if (checked.length >= L.checksPerMinute) { checks.set(from, checked); counts.refused++; refuse(socket, 429, 'Too Many Requests'); return; }
+    checked.push(at); checks.set(from, checked);
+    if (checks.size > 10000) for (const [k, v] of checks) if (!v.some((t) => at - t < 60000)) checks.delete(k);
     const key = await proofOf(req, host, port);
     const proven = key !== null;
     if (requireProof && !proven) { counts.refused++; refuse(socket, 403, 'Forbidden'); return; }   // kanban #4868: no carry for an unproven asker
-    const who = proven ? `key:${key}` : String(askerOf(req) || '?'); const now = nowMs();
+    const who = proven ? `key:${key}` : from; const now = nowMs();
     const recent = (opens.get(who) || []).filter((t) => now - t < 60000);
     if ((open.get(who) || 0) >= L.perAsker || recent.length >= L.opensPerMinute) { counts.refused++; refuse(socket, 429, 'Too Many Requests'); return; }
     if (!proven && unprovenOpen >= L.unproven) { counts.refused++; refuse(socket, 503, 'Service Unavailable'); return; }
