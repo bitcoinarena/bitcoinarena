@@ -199,11 +199,19 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     // AN ANSWER'S FAULT IS NOT THE ROOT'S VERDICT (kanban #4522): a bundle whose proofs or shape fail (or that does not hash to the root) is that
     // seat's answer - nothing is cached, the next seat (or a later ask) may serve the bundle that stands
     if (!c.ok && c.peer) { say({ hosting: 'bundle answer refused', root: root.slice(0, 16), day: b.day, why: c.why }); return { ok: false, notYet: true, peer: true, why: c.why }; }
+    // A REFUSAL RESTS ON THIS SEAT'S ANCHOR READING (kanban #4577): the day's anchor and its census are read on the chain this seat follows -
+    // read on a branch a reorg then took back, they refused the honest root for good. The refusal keeps the reading it was judged against
+    // (anchor, block hash) and is judged again once the anchor census answers differently (ensure)
+    const reading = { day: b.day, anchor: ac.anchor, anchorHash: ac.anchorHash ?? null, atMs: nowMs() };
     // the root hashes the anchor: past the hash check a bundle naming another anchor than the day's is the root's own fault
-    if (ac.anchor !== b.anchor) { const v = { ok: false, refused: true, why: `the bundle names anchor ${b.anchor}, the day's anchor is ${ac.anchor}` }; verdicts.set(root, v); return v; }
+    if (ac.anchor !== b.anchor) {
+      const v = { ok: false, refused: true, ...reading, why: `the bundle names anchor ${b.anchor}, the day's anchor is ${ac.anchor}` };
+      verdicts.set(root, v); if (verdicts.size > 512) verdicts.delete(verdicts.keys().next().value);
+      return v;
+    }
     // the proofs it carries are attests this seat holds from now on
     if (c.ok) for (const list of Object.values(b.proofs)) for (const h of list) { try { take(fromHex(h)); } catch { /* checked above */ } }
-    const v = c.ok ? { ok: true, day: b.day, standing: c.standing, noStanding: c.noStanding } : { ok: false, refused: true, why: c.why };
+    const v = c.ok ? { ok: true, day: b.day, standing: c.standing, noStanding: c.noStanding } : { ok: false, refused: true, ...reading, why: c.why };
     verdicts.set(root, v);
     // room for the verdicts of every root a census asks for at once (kanban #4557, roster.js HOSTING_ROOTS_ASKED_AT_ONCE): a forged root's refusal
     // let go while the next ones are judged would be asked for again, the census pending meanwhile
@@ -217,8 +225,18 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   function ensure(root) {
     const r = String(root).toLowerCase();
     const had = asking.get(r);
-    if (had && (had.p || nowMs() - had.atMs < BUNDLE_ASK_AGAIN_MS)) return had.p || Promise.resolve(null);
+    // a refusal that rests on this seat's anchor reading is checked against the reading now (kanban #4577; verdict() asks at most every
+    // BUNDLE_ASK_AGAIN_MS): one anchorCensus read, the bundle fetched and judged again only when the reading changed
+    const was = verdicts.get(r), rests = !!(was && was.refused && was.anchor !== undefined);
+    if (had && (had.p || (!rests && nowMs() - had.atMs < BUNDLE_ASK_AGAIN_MS))) return had.p || Promise.resolve(null);
     const p = (async () => {
+      if (rests) {
+        was.atMs = nowMs();
+        const ac = await anchorCensus(was.day);
+        if (!ac || !ac.ok || (ac.anchor === was.anchor && (ac.anchorHash ?? null) === was.anchorHash)) return was;
+        if (verdicts.get(r) === was) verdicts.delete(r);
+        say({ hosting: 'root judged again', root: r.slice(0, 16), day: was.day, anchor: ac.anchor, was: was.anchor });
+      }
       const b = bundleBody(r);
       if (b) return judge(r, b);
       if (typeof fetchBundle !== 'function') return null;
@@ -251,7 +269,11 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   function verdict(root) {
     const r = String(root).toLowerCase();
     const v = verdicts.get(r);
-    if (v) { if (v.missing) ensure(r); return v; }   // a missing bundle is asked for again: once one stands, it governs
+    if (v) {
+      if (v.missing) ensure(r);   // a missing bundle is asked for again: once one stands, it governs
+      else if (v.refused && v.anchor !== undefined && nowMs() - v.atMs >= BUNDLE_ASK_AGAIN_MS) ensure(r);   // its anchor reading, checked again (kanban #4577)
+      return v;
+    }
     ensure(r);
     return { ok: false, notYet: true, why: `the bundle of hosting root ${r.slice(0, 16)} is not judged here yet` };
   }

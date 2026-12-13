@@ -812,24 +812,34 @@ if (url) {
     const nid = net === 'testnet4' ? NETWORK_ID_TESTNET4 : net === 'regtest' ? NETWORK_ID_REGTEST : null;
     const anchors = new Map();
     const backMs = hostingDayMs === HOSTING_DAY_MS ? DUTY_ANCHOR_BACK_MS : hostingDayMs / 8;
+    // confirmations the anchor block needs before it is taken (kanban #4577): 6, as a round's census; a regtest devnet's tip (no natural reorgs)
+    const anchorDepth = net === 'regtest' ? 1 : 6;
     options.hosting = { holder: hostingHolder, dayMs: hostingDayMs, networkIdHex: nid ? toHexMain(nid) : null,
       anchorCensus: async (day) => {
         if (!nid) return { ok: false, why: 'this node names no network' };
-        let h = anchors.get(day);
-        if (h === undefined) {
+        // A REORG MOVES THE ANCHOR (kanban #4577): the anchor was taken from the tip at 0 confirmations and kept for good, with no block hash -
+        // a 1-block reorg on testnet4 left this seat on a stale anchor (an attest of tomorrow, handed at the right minute, made it read it), and
+        // the honest hosting root was refused here for good. The anchor is taken only HOSTING_ANCHOR_DEPTH blocks deep now, and kept with its
+        // block hash: read again when the chain no longer has that block at that height.
+        let kept = anchors.get(day), h;
+        if (kept && String(await call('getblockhash', [kept.h])) !== kept.hash) { anchors.delete(day); kept = undefined; }
+        if (kept === undefined) {
           const tip = Number(await call('getblockcount'));
           const mtpAt = async (x) => Number((await call('getblockheader', [await call('getblockhash', [x])])).mediantime);
           h = await anchorHeight(day, { mtpAt, tip, low: Math.max(0, tip - 4 * 2016), slotMs: hostingDayMs, backMs });
           if (h === null) return { ok: false, why: `the anchor block of day ${day} is not mined yet` };
-          anchors.set(day, h);
+          if (tip - h + 1 < anchorDepth) return { ok: false, notYet: true, why: `the anchor block of day ${day} (${h}) is not ${anchorDepth} blocks deep yet` };
+          kept = { h, hash: String(await call('getblockhash', [h])) };
+          anchors.set(day, kept);
           if (anchors.size > 16) anchors.delete(anchors.keys().next().value);
         }
+        h = kept.h;
         const contract = { ...chainCensusContract({ networkId: nid, height: h, bondMinSats: BigInt(process.env.ARENA_LOWEST_BOND_MIN_SATS || 50000) }), protocolVersion: HOSTING_VERSION };
         const subjects = await chainCensusKept('hosting-subjects', toHexMain(nid), h, contract, { hold: false, hosting: false });
         if (!subjects.ok) return { ok: false, why: subjects.why };
         const probers = await chainCensusKept('hosting-probers', toHexMain(nid), h, contract, { hold: false, hosting: true });
         if (!probers.ok) return { ok: false, notYet: !!probers.notYet, why: probers.why };
-        return { ok: true, anchor: h, subjects: subjects.entries, probers: probers.entries };
+        return { ok: true, anchor: h, anchorHash: kept.hash, subjects: subjects.entries, probers: probers.entries };
       } };
   }
   // THE NODE POSTS THE ROUNDS ITSELF (kanban #702, 2026-10-26: "The round runners must be an integrated part of the node. Who decides what
