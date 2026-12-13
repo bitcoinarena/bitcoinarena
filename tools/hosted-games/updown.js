@@ -8,7 +8,8 @@
 //      index; a pick is not hidden, so the page shows the side by its label from the game's signed terms and the player confirms that);
 //      the page makes the entry, its locks and its hand-over to the seats. This client never sees money;
 //   3. at the window's end the round's drawn attestors sign its outcome; it is read here from the round's seats (GET /outcome) and shown
-//      once the seats that answered agree on it - the login page reads the result and the payout from the committee itself.
+//      once more than half of the round's seats agree on it (kanban #4780) - the login page reads the result and the payout from the
+//      committee itself.
 //
 // Nothing outside the round is asked: the price the market is decided by is the attestors' (the committee's own readings), never an
 // exchange's from this page (ruling 12099 (1)). The pure parts are on window.ARENA_UPDOWN.
@@ -21,14 +22,19 @@
     if (!(p > 0) || !(close > 0) || close % p !== 0) return null;
     return { startMs: close - p, endMs: close };
   }
-  /** The outcome the answering seats agree on: { outcome, label, seats } once more than half of those that answered name one, else null. */
-  function agreedOutcome(answers) {
-    var named = (answers || []).filter(function (a) { return a && Number.isInteger(a.outcome); });
+  // MORE THAN HALF OF THE ROUND'S SEATS, NOT OF THOSE THAT NAMED ONE (kanban #4780): until the drawn attestors have signed, the honest
+  // seats answer { state: 'OPEN' } with no outcome, so counting only the answers that named one let one hostile seat's early "outcome"
+  // be "agreed" (1 of 1) - the player was shown a verdict and sent back before the real one. The count is against the whole committee
+  // (`seats`, the round's seats asked; at least every answer slot, silent and OPEN seats included); short of that, the poll goes on.
+  /** The outcome the round's seats agree on: { outcome, label, seats } once more than half of its seats name one, else null. */
+  function agreedOutcome(answers, seats) {
+    var all = answers || [], committee = Math.max(all.length, Math.floor(Number(seats)) || 0);
+    var named = all.filter(function (a) { return a && Number.isInteger(a.outcome); });
     if (!named.length) return null;
     var by = {};
     named.forEach(function (a) { by[a.outcome] = (by[a.outcome] || 0) + 1; });
     var best = Object.keys(by).sort(function (x, y) { return by[y] - by[x]; })[0];
-    if (by[best] * 2 <= named.length) return null;
+    if (by[best] * 2 <= committee) return null;
     var one = named.find(function (a) { return String(a.outcome) === best; });
     return { outcome: Number(best), label: one.label || null, seats: by[best] };
   }
@@ -118,7 +124,7 @@
         return Promise.all(A.seats.map(function (s) {
           return fetch(s + '/outcome?round=' + h.round, { signal: AbortSignal.timeout(6000), cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; });
         })).then(function (answers) {
-          var o = Date.now() >= w.endMs ? agreedOutcome(answers) : null;
+          var o = Date.now() >= w.endMs ? agreedOutcome(answers, A.seats.length) : null;
           if (o) return o;
           if (Date.now() - Math.max(t0, w.endMs) > 900000) return null;
           return new Promise(function (r) { setTimeout(r, 5000); }).then(poll);

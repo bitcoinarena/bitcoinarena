@@ -196,7 +196,9 @@ test('#3981 Up or Down hosted: the window from the round\'s close on its grid; t
   assert.deepEqual(U.windowOf(1_800_000n, 900_000n), { startMs: 900_000, endMs: 1_800_000 });
   assert.equal(U.windowOf(1_800_001n, 900_000n), null, 'off the grid');
   assert.equal(U.windowOf(1_800_000n, 0n), null);
-  assert.deepEqual(U.agreedOutcome([{ outcome: 0, label: 'Up' }, { outcome: 0, label: 'Up' }, { outcome: 1, label: 'Down' }, null]), { outcome: 0, label: 'Up', seats: 2 });
+  assert.deepEqual(U.agreedOutcome([{ outcome: 0, label: 'Up' }, { outcome: 0, label: 'Up' }, { outcome: 0, label: 'Up' }, { outcome: 1, label: 'Down' }, null]), { outcome: 0, label: 'Up', seats: 3 });
+  // more than half of the round's seats, a silent one included (kanban #4780): 2 of 4 decides nothing
+  assert.equal(U.agreedOutcome([{ outcome: 0, label: 'Up' }, { outcome: 0, label: 'Up' }, { outcome: 1, label: 'Down' }, null]), null);
   assert.equal(U.agreedOutcome([{ outcome: 0 }, { outcome: 1 }]), null, 'a tie decides nothing');
   assert.equal(U.agreedOutcome([{ status: 'OPEN' }, null]), null, 'nothing attested yet');
 });
