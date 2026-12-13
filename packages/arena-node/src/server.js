@@ -2267,18 +2267,26 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       // A LISTING IS A SEAT'S CLAIM, CHECKED HERE BEFORE ANY /plugin IS ASKED (kanban #1552, #1553): the listed manifest must be its
       // developer's (one key, or a key set's threshold), the game asked for is the manifest's own id - never the id the listing names beside it.
       // kanban #4019: the offers of every source are gathered first; what is taken is decided per family below
+      // ONE COPY PER (ID, ENCODING), AT MOST ONE COPY OF AN ID PER SOURCE (kanban #4612): a key-set manifest's id is its body alone, so
+      // one source listed the genuine v2 under its genuine id with its parent's HANDOVER cut off (still the set's threshold) and, read
+      // first, its copy was the id's only offer - refused as another developer's every sweep, the honest source never asked. Each
+      // distinct copy is now judged on its own; the copies of an id are bounded by the number of sources.
+      const fromIds = new Set();
       for (const g of listedGames(got)) {
         if (typeof g?.id !== 'string' || hosted.has(g.id)) continue;
         const gid = g.id.toLowerCase();
         if (seen.has(gid) || refusedByTrial(gid) || notAnUpdate(gid)) continue;   // kanban #1880, #1913, #4019
+        if (fromIds.has(gid)) continue;   // kanban #4612
         let m; try { m = decodeManifest(fromHex(String(g?.manifest || ''))); } catch { continue; }
         let id; try { id = toHex(gameIdOf(m)); } catch { continue; }
         if (id !== g.id || hosted.has(id)) continue;   // kanban #1553
-        const o = offers.get(id);
+        fromIds.add(id);
+        const copy = `${id}:${toHex(encodeManifest(m))}`;   // kanban #4612
+        const o = offers.get(copy);
         if (o) { if (!o.froms.includes(from)) o.froms.push(from); continue; }
         if (!familyHeads.some((h) => h.manifest.gameName === m.gameName && m.version > h.manifest.version)) continue;   // nobody's newer version here
         if (!developerSigned(m, verifyEd25519).ok) continue;
-        offers.set(id, { id, m, dev: toHex(m.gameDevPubkey), parent: toHex(m.parentManifestId), froms: [from] });
+        offers.set(copy, { id, m, dev: toHex(m.gameDevPubkey), parent: toHex(m.parentManifestId), froms: [from] });
       }
       // AND EACH INSTALLED NETWORK: a newer package of it at a source seat - another package id, the same
       // federation - is taken as an update would be (checked, tried, never a lower donation serial). A package naming ANOTHER
@@ -2304,10 +2312,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       if (lastTake !== undefined && Date.now() - lastTake < AUTO_FAMILY_MS) continue;
       const dev = toHex(h.manifest.gameDevPubkey);
       const cands = [...offers.values()].filter((o) => o.m.gameName === h.manifest.gameName && o.m.version > h.manifest.version && !seen.has(o.id))
-        .sort((x, y) => (y.dev === dev) - (x.dev === dev) || y.m.version - x.m.version || (x.id < y.id ? -1 : 1));
+        .sort((x, y) => (y.dev === dev) - (x.dev === dev) || y.m.version - x.m.version || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0)
+          || (y.m.handover?.length > 0) - (x.m.handover?.length > 0));   // kanban #4612: of one id's copies, one carrying a handover first
       let tries = 0, done = false;
       for (const o of cands) {
         if (done || tries >= AUTO_FAMILY_TRIES) break;
+        if (seen.has(o.id)) continue;   // kanban #4612: another copy of this id already reached the checks this sweep
         // a direct child of the head is held to its parent here, as before (kanban #1552, #1553, #3989), without a fetch
         if (o.parent === h.id) {
           const st = manifestStands(o.m, { verify: verifyEd25519, parentOf: hostedParent });
@@ -2414,10 +2424,14 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (id !== String(g.id).toLowerCase()) continue;              // a listing whose manifest is another game is not read
         // ONLY A MANIFEST ITS DEVELOPER SIGNED (kanban #2810, #1489 r22-hosting-1; #1902 read devKey/parent/version from the unsigned bytes): a seat
         // listed a copy of a hosted manifest with a zero signature and it was shown as that game's update under its title. Checked once per id.
+        // kanban #4612: checked per COPY (id and its encoding), not per id - a key-set manifest's id is its body alone, so a copy with a junk
+        // extra signature marked the genuine id unsigned and hid it; and a later copy carrying the parent's handover is not lost to an
+        // earlier one stripped of it
+        const copy = `${id}:${toHex(encodeManifest(m))}`;
         if (!byId.has(id)) {
-          if (unsignedIds.has(id)) continue;
+          if (unsignedIds.has(copy)) continue;
           const signed = developerSigned(m, verifyEd25519).ok;   // one key's signature, or a key set's threshold (kanban #3989)
-          if (!signed) { unsignedIds.add(id); continue; }
+          if (!signed) { if (unsignedIds.size < 65536) unsignedIds.add(copy); continue; }
         }
         const info = g.info ? gameInfoStands(g.info, { gameId: gameIdOf(m), manifest: m, verify: verifyEd25519 }) : null;
         // THE TITLE IS NOT THE LISTING SEAT'S (kanban #1716, #1780, as #1541 for hosted games): `title` is signed by nobody, so a
@@ -2426,6 +2440,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           devKey: toHex(m.gameDevPubkey), parent: toHex(m.parentManifestId), sourced: !!m.source, description: null, website: null, lightning: null, infoSigned: false, seats: [],
           // kanban #3989: another developer than the hosted parent's, handed over by it (checked here, against the parent this seat hosts)
           handover: hosted.has(toHex(m.parentManifestId)) && continuesFamily(m, hosted.get(toHex(m.parentManifestId)).manifest, verifyEd25519).handover === true };
+        if (!row.handover && byId.has(id) && m.handover?.length > 0 && hosted.has(row.parent) && developerSigned(m, verifyEd25519).ok
+          && continuesFamily(m, hosted.get(row.parent).manifest, verifyEd25519).handover === true) row.handover = true;   // kanban #4612
         if (info && info.ok && !row.infoSigned) Object.assign(row, { description: info.description, website: info.website, lightning: info.lightning || null, infoSigned: true });
         row.seats.push(from);
         byId.set(id, row);
