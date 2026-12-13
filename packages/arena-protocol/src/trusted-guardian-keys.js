@@ -195,9 +195,23 @@ export async function trustedGuardianKeys(federationId, invite, fetcher = wsAskC
   // a federation's keys do not change: once agreed, a later miss keeps them
   if (r.ok || !(e.r && e.r.ok)) e.r = r;
   e.at = now();
+  tgkBound(cache, fid);
   return e.r;
 }
 const TGK_DEFAULT_CACHE = new Map();
+// BOUNDED (kanban #4787): a stranger's proof (PUT /slash) names any made-up federation id, and each one left an entry here (with its book
+// and failed Maps) for the life of the process - a slow drip grew a seat's heap to OOM. At most TGK_CACHE entries: the oldest misses go
+// first (a miss is only a throttle - asked again later), agreed keys only when nothing else is left; an entry being fetched stays.
+export const TGK_CACHE = 1024;
+function tgkBound(cache, keep) {
+  if (cache.size <= TGK_CACHE) return;
+  for (const pass of [(x) => !(x.r && x.r.ok), () => true]) {
+    for (const [fid, x] of cache) {
+      if (cache.size <= TGK_CACHE) return;
+      if (fid !== keep && !x.pending && pass(x)) cache.delete(fid);
+    }
+  }
+}
 
 async function tgkFetchKeys(fid, e, fetcher, timeoutMs, now) {
   if (!/^[0-9a-f]{64}$/.test(fid)) return { ok: false, why: 'not a federation id' };

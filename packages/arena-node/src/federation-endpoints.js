@@ -142,6 +142,15 @@ export function createGuardianKeysOf({ dirs = () => [], joinedPort = async () =>
   trusted = null, inviteOf = () => null,
   keepMs = 600000, missMs = 60000, now = () => Date.now(), fromHex = (h) => Uint8Array.from(String(h).match(/../g).map((x) => parseInt(x, 16))) }) {
   const kept = new Map();                    // fid -> { at, keys, from }
+  // BOUNDED (kanban #4787): a stranger's proof (PUT /slash) names any made-up federation id, and each kept its miss here for good - a slow
+  // drip grew a seat's heap to OOM. At most keepMax entries: the oldest misses go first, read keys only when no miss is left
+  const keepMax = 1024;
+  const keep = (fid, v) => {
+    kept.delete(fid); kept.set(fid, v);
+    for (const pass of [(x) => !x.keys, () => true]) {
+      for (const [f, x] of kept) { if (kept.size <= keepMax) return; if (f !== fid && pass(x)) kept.delete(f); }
+    }
+  };
   async function read(fid) {
     for (const dir of (dirs() || []).filter(Boolean)) {
       if (federationOfDir(dir, readFile) !== fid) continue;
@@ -167,15 +176,16 @@ export function createGuardianKeysOf({ dirs = () => [], joinedPort = async () =>
     if (!(had && now() - had.at < (had.keys ? keepMs : missMs))) {
       const r = await read(fid);
       // a federation's keys do not change: once read, a later miss keeps them
-      kept.set(fid, r.keys || !had || !had.keys ? { at: now(), ...r } : { ...had, at: now() });
+      keep(fid, r.keys || !had || !had.keys ? { at: now(), ...r } : { ...had, at: now() });
       had = kept.get(fid);
     }
     if (had.keys) return had.keys;
     // no local or joined config: the trusted fetch (it keeps its own hits and misses)
     const k = await viaTrusted(fid, invites);
-    if (k) { kept.set(fid, { at: now(), keys: k, from: 'trusted fetch' }); return k; }
+    if (k) { keep(fid, { at: now(), keys: k, from: 'trusted fetch' }); return k; }
     return null;
   };
   guardianKeysOf.from = (fidHex) => (kept.get(String(fidHex).toLowerCase()) || {}).from || null;
+  guardianKeysOf.size = () => kept.size;
   return guardianKeysOf;
 }
