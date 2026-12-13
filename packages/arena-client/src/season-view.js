@@ -17,6 +17,12 @@
 // DETERMINISTIC AND WITHOUT A DOM: the same answer, title and viewer give the same rows, so a test and the page agree.
 // The one function that talks to the network, fetchSeason, fetchSeasonSnapshot, is handed its fetch.
 import { seatsOf, hostOf } from './seat-identity.js';
+import { readJsonUpTo } from './item-buy.js';   // kanban #4761
+
+// A SEASON ANSWER IS READ UP TO A BOUND (kanban #4761): a seat's (or the site's kept) GET /season answer was read with a bare r.json(), so a
+// padded or gzip-bombed answer was pulled and parsed whole. Past the faucet's own bound for it (NETWORK_SEASON_MAX_BYTES, kanban #2517, 16 MiB)
+// it is dropped and the next seat is asked.
+export const SEASON_ANSWER_BYTES_MAX = 16 * 1024 * 1024;
 
 /** The windows the page offers (protocol season.js takes 1 to 90 whole days; the seat keeps each one 30 s). */
 export const SEASON_DAYS_CHOICES = [7, 30, 90];
@@ -154,7 +160,7 @@ export async function fetchSeasonSnapshot({ url, game, days, title = null, viewe
   try {
     const r = await fetch(`${url}?game=${encodeURIComponent(String(game || ''))}&days=${Number(days)}`, { signal: timeout ? timeout(answerMs) : undefined });
     if (!r || !r.ok) return { ok: false, why: `answered ${r ? r.status : 'nothing'}` };
-    const j = await r.json();
+    const j = await readJsonUpTo(r, SEASON_ANSWER_BYTES_MAX);   // kanban #4761
     return { ...seasonView(j.season, { title, viewer }), keptAt: Number(j.at) || null };
   } catch (e) { return { ok: false, why: e && e.message ? e.message : String(e) }; }
 }
@@ -211,7 +217,7 @@ export async function fetchSeason({ nodes, game, days, title = null, viewer = []
     const signal = timeout ? timeout(answerMs) : undefined;
     const r = await fetch(via(seat + seasonPath(game, days)), { cache: 'no-store', signal });
     if (!r || !r.ok) throw new Error(`answered ${r ? r.status : 'nothing'}`);
-    const view = seasonView(await r.json(), { title, viewer });
+    const view = seasonView(await readJsonUpTo(r, SEASON_ANSWER_BYTES_MAX), { title, viewer });   // kanban #4761
     if (!view.ok) throw new Error(view.why);
     return { ...view, seat };
   };

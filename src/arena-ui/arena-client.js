@@ -26508,6 +26508,15 @@ const FEE_UNITS = Object.freeze(Object.fromEntries(Object.keys(FEES).map((k) => 
 
 
 
+
+// ONE SEAT'S ANSWER, READ UP TO A BOUND (kanban #4761, audit a20 d2-page-settle-1): GET /reserves was read with a bare r.json(), so one seat
+// answering 24 MiB of whitespace before a valid list (or a small gzip body the browser inflates to GBs) was pulled and parsed whole on every
+// paid-round warm and every 60 s keyless check - and still counted as a vote. Every answer is now read as fetchFees reads its own
+// (readJsonUpTo): a /reserves answer past 1 MiB (50 payments in per federation are a few KB), a /reserve-payouts or /funding answer past
+// 8 MiB, is dropped once past it and is no answer from that seat.
+const RESERVES_ANSWER_BYTES_MAX = 1024 * 1024;
+const FUNDING_ANSWER_BYTES_MAX = 8 * 1024 * 1024;
+
 // ONE SEAT, ONE VOTE (kanban #3856, audit r20 client-2, the bypass of #2652): the URLs were the votes, deduped only by spelling, so a lobby
 // link naming two real seats plus five paths of one stranger box (evil.example/s1../s5) gave the stranger's key 5 votes and the real one 2,
 // and the page paid the reserves' share to the stranger. The URLs are grouped into seats as fetchFees (#3576) and handToSeats (#3577) group
@@ -26540,7 +26549,7 @@ async function fetchReserveKey({ federationId, nodes, needed = 5, fetcher = (u, 
           // A SIGNER NODE OUTSIDE THE FEDERATION NAMES IT TOO (kanban #1391, measured 2026-11-09 12:3xZ: an RPS table's committee of 6 held 4 of federation
           // A's guardian seats, so "only 4 name reserve key 02533d74…, and 5 must" refused every round of it): `key` is a member's own, `reserveKey` the
           // key that seat's guardian seats agreed on at their threshold - every seat that knows the federation names it. Five must still agree.
-          const f = ((await r.json()).federations || []).find((x) => x.federationId === fed && /^0[23][0-9a-f]{64}$/.test(String(x.key || x.reserveKey || '')));
+          const f = ((await readJsonUpTo(r, RESERVES_ANSWER_BYTES_MAX)).federations || []).find((x) => x.federationId === fed && /^0[23][0-9a-f]{64}$/.test(String(x.key || x.reserveKey || '')));
           return f ? String(f.key || f.reserveKey) : null;
         } catch { return null; }   // a node that does not answer names nothing
       };
@@ -26620,7 +26629,7 @@ const keylessShape = (a) => (a && Array.isArray(a.federations) ? JSON.stringify(
 async function fetchKeylessFederations({ nodes, limit = 6, fetcher = (u, o) => fetch(u, o), timeoutMs = 5000, minAnswers = 3, keys = null, verify = null } = {}) {
   const seats = (await reservesSeats(nodes, { keys, verify, fetcher, ms: timeoutMs })).slice(0, limit);
   const answers = await Promise.all(seats.map(async (seat) => seatVoice(await Promise.all(seat.urls.map(async (base) => {
-    try { const r = await fetcher(`${base}/reserves`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await r.json() : null; } catch { return null; }
+    try { const r = await fetcher(`${base}/reserves`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await readJsonUpTo(r, RESERVES_ANSWER_BYTES_MAX) : null; } catch { return null; }   // kanban #4761
   })), keylessShape)));
   return keylessFederations(answers, { minAnswers });
 }
@@ -26647,7 +26656,7 @@ async function fetchReservesTotal({ nodes, needed = 5, fetcher = (u, o) => fetch
     try {
       const r = await fetcher(`${base}/reserves`, { signal: AbortSignal.timeout(timeoutMs) });
       if (!r.ok) return;
-      const j = await r.json();
+      const j = await readJsonUpTo(r, RESERVES_ANSWER_BYTES_MAX);   // kanban #4761
       if (!/^\d+$/.test(String(j.totalMsat ?? ''))) return;
       const k = String(j.totalMsat);
       const had = by.get(k) || { n: 0, answer: j };
@@ -26724,7 +26733,7 @@ async function fetchReservesPaymentsOut({ nodes, needed = 5, fetcher = (u, o) =>
     try {
       const [a, b] = await Promise.all(['/reserve-payouts', '/funding'].map((p) => fetcher(`${base}${p}`, { signal: AbortSignal.timeout(timeoutMs) })));
       if (!a.ok || !b.ok) return null;
-      const [x, y] = [await a.json(), await b.json()];
+      const [x, y] = [await readJsonUpTo(a, FUNDING_ANSWER_BYTES_MAX), await readJsonUpTo(b, FUNDING_ANSWER_BYTES_MAX)];   // kanban #4761
       return Array.isArray(x.payouts) && Array.isArray(y.proposals) ? { payouts: x.payouts, proposals: y.proposals } : null;
     } catch { return null; }
   }));
@@ -45160,6 +45169,8 @@ function emergencyDepartureEffect(request, { guardian, lastSeenHeight = null, ab
 
 
 
+
+
 const lbCurveOf = (curve) => { const c = curve || globalThis.ARENA_CURVE; if (!c || typeof c.pointX !== 'function') throw new Error('no curve loaded (arena-curve.js)'); return c; };
 /** A block about every 10 minutes: the height a date falls at, from the tip now. */
 const LB_BLOCK_MS = 600000;
@@ -45202,7 +45213,7 @@ function splitFromPercents(text, top) {
 async function fetchLeaderboards({ nodes, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000 } = {}) {
   const asked = [...new Set((nodes || []).map((n) => String(n).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')))];
   const answers = (await Promise.all(asked.map(async (b) => {
-    try { const r = await fetcher(`${b}/funding`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await r.json() : null; } catch { return null; }
+    try { const r = await fetcher(`${b}/funding`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await readJsonUpTo(r, FUNDING_ANSWER_BYTES_MAX) : null; } catch { return null; }   // kanban #4761: bounded, over it no answer
   }))).filter((a) => a && Array.isArray(a.leaderboards));
   if (!answers.length) return { ok: false, why: 'no node answered with leaderboard payouts', asked: asked.length };
   const tips = answers.map((a) => Number(a.tip)).filter((t) => Number.isSafeInteger(t) && t >= 0).sort((x, y) => x - y);
@@ -52875,6 +52886,12 @@ const BOOTSTRAP_HINTS = Object.freeze([
 // The one function that talks to the network, fetchSeason, fetchSeasonSnapshot, is handed its fetch.
 
 
+
+// A SEASON ANSWER IS READ UP TO A BOUND (kanban #4761): a seat's (or the site's kept) GET /season answer was read with a bare r.json(), so a
+// padded or gzip-bombed answer was pulled and parsed whole. Past the faucet's own bound for it (NETWORK_SEASON_MAX_BYTES, kanban #2517, 16 MiB)
+// it is dropped and the next seat is asked.
+const SEASON_ANSWER_BYTES_MAX = 16 * 1024 * 1024;
+
 /** The windows the page offers (protocol season.js takes 1 to 90 whole days; the seat keeps each one 30 s). */
 const SEASON_DAYS_CHOICES = [7, 30, 90];
 /** How often an open season view asks again: the seat keeps a season 30 s (SEASON_KEEP_MS), so sooner reads the same. */
@@ -53011,7 +53028,7 @@ async function fetchSeasonSnapshot({ url, game, days, title = null, viewer = [],
   try {
     const r = await fetch(`${url}?game=${encodeURIComponent(String(game || ''))}&days=${Number(days)}`, { signal: timeout ? timeout(answerMs) : undefined });
     if (!r || !r.ok) return { ok: false, why: `answered ${r ? r.status : 'nothing'}` };
-    const j = await r.json();
+    const j = await readJsonUpTo(r, SEASON_ANSWER_BYTES_MAX);   // kanban #4761
     return { ...seasonView(j.season, { title, viewer }), keptAt: Number(j.at) || null };
   } catch (e) { return { ok: false, why: e && e.message ? e.message : String(e) }; }
 }
@@ -53068,7 +53085,7 @@ async function fetchSeason({ nodes, game, days, title = null, viewer = [], fetch
     const signal = timeout ? timeout(answerMs) : undefined;
     const r = await fetch(via(seat + seasonPath(game, days)), { cache: 'no-store', signal });
     if (!r || !r.ok) throw new Error(`answered ${r ? r.status : 'nothing'}`);
-    const view = seasonView(await r.json(), { title, viewer });
+    const view = seasonView(await readJsonUpTo(r, SEASON_ANSWER_BYTES_MAX), { title, viewer });   // kanban #4761
     if (!view.ok) throw new Error(view.why);
     return { ...view, seat };
   };

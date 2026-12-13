@@ -8,6 +8,8 @@
 import { encodeLeaderboardPayout, leaderboardPayoutId, leaderboardVotePeriod, LB_SCOPE, LB_PERIOD_DAYS, LB_TOP_MAX } from '../../arena-protocol/src/leaderboard-payout.js';
 import { fundingScheduleFor } from '../../arena-protocol/src/funding.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { readJsonUpTo } from './item-buy.js';   // kanban #4761
+import { FUNDING_ANSWER_BYTES_MAX } from './reserves-page.js';   // kanban #4761
 
 const lbCurveOf = (curve) => { const c = curve || globalThis.ARENA_CURVE; if (!c || typeof c.pointX !== 'function') throw new Error('no curve loaded (arena-curve.js)'); return c; };
 /** A block about every 10 minutes: the height a date falls at, from the tip now. */
@@ -51,7 +53,7 @@ export function splitFromPercents(text, top) {
 export async function fetchLeaderboards({ nodes, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000 } = {}) {
   const asked = [...new Set((nodes || []).map((n) => String(n).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')))];
   const answers = (await Promise.all(asked.map(async (b) => {
-    try { const r = await fetcher(`${b}/funding`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await r.json() : null; } catch { return null; }
+    try { const r = await fetcher(`${b}/funding`, { signal: AbortSignal.timeout(timeoutMs) }); return r.ok ? await readJsonUpTo(r, FUNDING_ANSWER_BYTES_MAX) : null; } catch { return null; }   // kanban #4761: bounded, over it no answer
   }))).filter((a) => a && Array.isArray(a.leaderboards));
   if (!answers.length) return { ok: false, why: 'no node answered with leaderboard payouts', asked: asked.length };
   const tips = answers.map((a) => Number(a.tip)).filter((t) => Number.isSafeInteger(t) && t >= 0).sort((x, y) => x - y);
