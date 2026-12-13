@@ -323,10 +323,16 @@ export async function testWithNewTunnels({ url, identity, fetcher = fetch, newTu
 export async function outsideReachTest({ url, identity, mode = null, seats = null, fetcher = fetch, tries = 6, waitMs = 30000, log = () => {} }) {
   const { outsideCheck, fixSteps } = await import('../../arena-node/src/address-check.js');
   const list = (seats || await reachSeats({ fetcher })).map((u) => [Math.random(), u]).sort((a, b) => a[0] - b[0]).map((x) => x[1]).slice(0, 3);
+  // kanban #4536: one seat answering "not reached" must not fail an honest install the other seats reached (a single hostile or badly
+  // routed seat of the three drawn failed about 3 of 7 installs, with the wrong "fix your tunnel" advice). Reached by `need` seats and by
+  // more seats than said no: ok, the dissent logged and kept in check.why. A majority that cannot reach it still fails the install.
+  const need = Math.min(2, list.length);
+  const passes = (x) => x && x.reached >= need && x.reached > 0 && x.reached > x.failed;
   let c = null;
   for (let i = 0; i < tries; i++) {
-    c = await outsideCheck({ url, node: identity, seats: list, fetchFn: fetcher, need: Math.min(2, list.length) });
+    c = await outsideCheck({ url, node: identity, seats: list, fetchFn: fetcher, need });
     if (c.ok) return { ok: true, check: c };
+    if (passes(c)) { log(`[service] outside check: reached by ${c.reached} of ${c.asked} seats; ${c.why}`); return { ok: true, check: c, dissent: c.why }; }
     if (c.why && !c.asked) break;   // an address no node may have: no seat is asked, no use trying again
     log(`[service] outside check ${i + 1} of ${tries}: ${c.why}`);
     if (i < tries - 1) await new Promise((ok) => setTimeout(ok, waitMs));
