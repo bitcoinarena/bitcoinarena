@@ -175,6 +175,7 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
 #trust-step details{margin-top:6px;padding-top:6px}#trust-step ol{padding-left:18px;margin:4px 0}
 .foot{font-size:11px;text-align:center;margin:12px 0 20px;word-break:break-word}.foot a{color:var(--mute)}
 #trust-step a{color:var(--accent)}
+#trust-explain{padding:2px 4px;margin:4px 0 14px}#trust-explain a{color:var(--accent);font-weight:600}#trust-explain .how-rows li{font-size:13.5px}
 /* kanban #4531 (the owner on an iPhone: no info sign could be tapped - they were hover titles): every info sign is a button that opens a small
    text on tap (and with the keyboard), closed by a tap elsewhere or Escape; its hit area is 44 px */
 button.info{position:relative;background:none;border:0;padding:0 2px;margin:0;color:var(--accent);font:inherit;font-weight:600;line-height:1;cursor:pointer;min-width:0}
@@ -208,12 +209,20 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
     <h2>Trust this Bitcoin Arena login page?</h2>
     <p class="small">Checksum (SHA-256) of this page <button id="trust-copy" type="button" class="link">Copy</button> <span id="trust-copied" class="mute small"></span></p>
     <code id="trust-sum" class="sum"></code>
-    <p class="small">Signed by: <span id="trust-signer" class="mute">checking&hellip;</span></p>
+    <p class="small"><span id="trust-signer" class="mute">Signature: checking&hellip;</span></p>
     <p class="small">Compare this checksum with the one on GitHub. If they differ, don't continue.</p>
     <p class="small"><a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">FINGERPRINTS.md on GitHub</a> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">the repository</a></p>
     <div class="row"><button id="trust-yes" type="button" class="primary">I trust this page</button></div>
-    <details id="trust-how"><summary>How to check</summary><ol class="small mute"><li>Download the page: <code>curl -O https://arena-verify.github.io/login.html</code></li><li>Its checksum: <code>shasum -a 256 login.html</code></li><li>Compare with FINGERPRINTS.md on GitHub (and its signature) - not with this card.</li></ol></details>
+    <details id="trust-how"><summary>How to check</summary><ol class="small mute"><li>Open FINGERPRINTS.md on GitHub and check the checksum there is the same as above. (A fake page could show any number &mdash; so the number on GitHub is the one that counts.)</li><li>Want to check the page yourself? Download it: <code>curl -O https://arena-verify.github.io/login.html</code></li><li>Work out its checksum: <code>shasum -a 256 login.html</code> &mdash; it must be the same as the one on GitHub.</li><li>To also check Bitcoin Arena&rsquo;s signature on that list, follow <a href="https://arena-verify.github.io/self-host.html" target="_blank" rel="noopener noreferrer">Host it yourself</a>, steps 2 and 3.</li></ol></details>
   </section>
+  <div id="trust-explain" class="hidden" aria-label="why this step">
+    <ul class="how-rows">
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2a8 8 0 0 1 6.3 12.9l5.4 5.4-1.4 1.4-5.4-5.4A8 8 0 1 1 10 2zm0 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12z"/></svg><span><b>Why this step?</b> This page is the guard that checks every game node for you &mdash; so first make sure the guard itself is the real one.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h14v20l-2.3-1.5L14.3 22 12 20.5 9.7 22l-2.4-1.5L5 22zm3 5v2h8V7zm0 4v2h8v-2zm0 4v2h5v-2z"/></svg><span><b>The checksum</b> is this page's fingerprint. Change one letter of the page and the fingerprint changes.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.1 3.5l6.4 6.4L9.4 21H3v-6.4zm0 2.8L5 15.4V19h3.6l9.1-9.1zM3 22h18v1.5H3z"/></svg><span><b>Bitcoin Arena signed</b> this fingerprint. Compare it with the one on GitHub &mdash; same? Then it's the real page.</span></li>
+      <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z"/></svg><span><b>Don't want to trust GitHub?</b> Run your own copy &rarr; <a href="https://arena-verify.github.io/self-host.html" target="_blank" rel="noopener noreferrer">Host it yourself</a></span></li>
+    </ul>
+  </div>
   <section id="home-offline" class="hidden" role="alert">
     <h2 id="home-offline-title"></h2>
     <p>Choose another node below. Your login is still remembered on this device.</p>
@@ -307,7 +316,7 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
     <div id="notice" class="hidden"></div>
     <div id="app"></div>
   </section>
-  <div class="card how">
+  <div id="how-general" class="card how hidden">
     <ul class="how-rows">
       <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z"/></svg><span><b>Home base</b> &mdash; the node you start from: lobby, wallet, balance. Switch anytime with Change.</span></li>
       <li><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14a5 5 0 1 1 4.9-6H22v4h-2v3h-3v-3h-5.1A5 5 0 0 1 7 14zm0-3a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/></svg><span><b>Your wallet</b> opens in this browser with your username and password. Nostr Wallet Connect can pay into it.</span></li>
@@ -327,7 +336,7 @@ button.info::before{content:"";position:absolute;inset:-14px -12px}
       <p id="trust" class="hidden"></p><p id="where" class="hidden"></p><p id="limit" class="hidden"></p>
     </details>
 </div>
-  <p class="foot mute">Source: <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">github.com/arena-verify/arena-verify.github.io</a> &middot; Fingerprint (SHA-256): <span id="foot-fp">&hellip;</span> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">How to check</a> (compare with GitHub, not with this line)</p>
+  <p class="foot mute">Source: <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">github.com/arena-verify/arena-verify.github.io</a> &middot; Fingerprint (SHA-256): <span id="foot-fp">&hellip;</span> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">How to check</a> (the number on GitHub is the one that counts)</p>
 </main>
 </div>
 <div id="tip" class="hidden" role="tooltip"></div>
