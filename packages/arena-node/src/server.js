@@ -4194,7 +4194,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   function lateByPeersOnce(c, bytes) {
     let owed = '';
     try { owed = String(round.nextTick(c.roundId, c.entryId)); } catch { owed = '?'; }
-    const key = `${toHex(c.entryId)}|${toHex(checkpointId(c))}|${toHex(bytes)}|${owed}`;
+    // keyed by the mark's id, not its signature bytes (kanban #4775): a re-signed copy of the same mark asks nobody again
+    // (lateByPeers' answer does not depend on the signature: a peer's same-id mark is never a second first mark, #2445)
+    const key = `${toHex(c.entryId)}|${toHex(checkpointId(c))}|${owed}`;
     const now = Date.now();
     const kept = lateByPeersAsked.get(key);
     if (kept && now - kept.at < LATE_BY_PEERS_MS) return kept.answer;
@@ -20466,10 +20468,15 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (firstMark) {
           const late = round.startForfeit(firstMark.c.entryId);
           const said = firstMarkForwards.get(toHex(firstMark.c.entryId));
-          replayOfDecided = !!late && toHex(late.mark) === toHex(firstMark.bytes) && Array.isArray(said);
+          // A REPLAY IS THE SAME MARK, NOT THE SAME BYTES (kanban #4775): Ed25519 lets the player sign one mark again with a fresh
+          // nonce (every copy valid under STRICT, #4321), so a byte test made each re-signed copy of the held (or decided late) first
+          // mark "no replay" - forwarded with no per-peer clock, the whole input chain POSTed /first-mark to every unreceipted peer per
+          // frame (20 frames: 20 POSTs, 487 KB). A copy with the stored mark's checkpoint id now takes the same reofferDue clock;
+          // forwardFirstMark hands on the stored bytes either way.
+          replayOfDecided = !!late && (toHex(late.mark) === toHex(firstMark.bytes) || sameMarkId(late.mark, firstMark.c)) && Array.isArray(said);
           let stored = null;
           try { stored = round.holdsMark(checkpointId(firstMark.c)) ? round.firstMarkHeld(firstMark.c.roundId, firstMark.c.entryId) : null; } catch { stored = null; }
-          replayOfHeld = !!stored && toHex(stored) === toHex(firstMark.bytes);
+          replayOfHeld = !!stored && (toHex(stored) === toHex(firstMark.bytes) || sameMarkId(stored, firstMark.c));
         }
         if (firstMark && markVerifies && !round.holdsMark(checkpointId(firstMark.c))) {
           const own = lateEvidenceHere(firstMark.c, null);
