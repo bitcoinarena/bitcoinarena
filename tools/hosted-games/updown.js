@@ -36,10 +36,25 @@
   // with a 60 s expiry", the chosen stake as its amount. The price now is the round's own: the clearing price of its newest certified batch
   // as its seats hand the book (GET /book), the side's (outcome 1 is the scale less outcome 0's); no batch yet, half the scale.
   var SCALE = 100000, OVER = 10000, EXPIRY_MS = 60000;
-  /** The price now of `side` from the books the seats handed ([{ batches: [{ price }] }]): the book with the most batches, its newest. */
-  function priceNow(books, side) {
-    var best = null;
-    (books || []).forEach(function (b) { if (b && Array.isArray(b.batches) && (!best || b.batches.length > best.batches.length)) best = b; });
+  // THE BOOK MOST SEATS HAND, NOT THE FULLEST (kanban #4769, gap in #3023): the books are unsigned, and one seat that padded its book with
+  // one made-up batch was always the fullest and set the limit of every market order a tap places (a fake 89,999: the player pays up to
+  // 99.99c; a fake 1: no order ever fills). The seats' batches are grouped byte for byte; the largest group wins (a tie: the fuller book),
+  // and it counts only when at least two seats hand it - or the one seat of a one-seat committee (`seats`, the round's seats asked);
+  // otherwise half the scale, as with no batch yet.
+  /** The price now of `side` from the books the seats handed ([{ batches: [{ price }] }]): the book most seats hand, its newest batch. */
+  function priceNow(books, side, seats) {
+    var groups = {}, best = null;
+    (books || []).forEach(function (b) {
+      if (!b || !Array.isArray(b.batches)) return;
+      var k; try { k = JSON.stringify(b.batches); } catch (e) { return; }
+      var g = groups[k] || (groups[k] = { batches: b.batches, n: 0 });
+      g.n++;
+    });
+    Object.keys(groups).forEach(function (k) {
+      var g = groups[k];
+      if (!best || g.n > best.n || (g.n === best.n && g.batches.length > best.batches.length)) best = g;
+    });
+    if (best && best.n < (Number(seats) === 1 ? 1 : 2)) best = null;
     var last = best && best.batches.length ? Number(best.batches[best.batches.length - 1].price) : NaN;
     if (!(last >= 1 && last < SCALE)) return SCALE / 2;
     return side === 1 ? SCALE - last : last;
@@ -141,7 +156,7 @@
       b.onclick = function () {
         var asked;
         if (book) {
-          var o = marketOrderOf({ side: side, priceNow: priceNow(books, side), stakeSats: stake, nowMs: Date.now(), most: function (x) { return C.confirmOrderMost(x); } });
+          var o = marketOrderOf({ side: side, priceNow: priceNow(books, side, A.seats.length), stakeSats: stake, nowMs: Date.now(), most: function (x) { return C.confirmOrderMost(x); } });
           if (!o) { say('Your stake buys no share at the price now.', true); return; }
           A.step('order', o);
           asked = A.askOrder(o);

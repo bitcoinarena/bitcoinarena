@@ -38,11 +38,12 @@ test('#4414 Up or Down loads the newer frozen library, pinned; Rock Paper Scisso
   assert.equal(typeof C.confirmOrderMost, 'function'); assert.equal(C.CONFIRM_PRICE_SCALE, CONFIRM_PRICE_SCALE);
 });
 
-test('#4414 the price now: the newest certified batch\'s clearing price of the longest book the seats hand, the side\'s; none: half', () => {
+test('#4414 the price now: the newest certified batch\'s clearing price of the book most seats hand, the side\'s; none: half', () => {
   const U = sandbox().ARENA_UPDOWN;
   assert.equal(U.priceNow([], 0), 50000);
   assert.equal(U.priceNow([null, { batches: [] }], 1), 50000);
-  const books = [{ batches: [{ price: '61000' }] }, { batches: [{ price: '61000' }, { price: '64000' }] }];
+  // (kanban #4769: the book at least two seats hand, the fuller on a tie - one seat alone sets no price)
+  const books = [{ batches: [{ price: '61000' }] }, { batches: [{ price: '61000' }, { price: '64000' }] }, { batches: [{ price: '61000' }, { price: '64000' }] }];
   assert.equal(U.priceNow(books, 0), 64000);
   assert.equal(U.priceNow(books, 1), 36000);
 });
