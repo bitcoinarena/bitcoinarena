@@ -87,7 +87,10 @@ async function askSeats({ port, nonce, seats, fetcher, ifaces, want, sh }) {
     try {
       const r = await fetcher(`${seat}/reach-check`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ port, nonce }), signal: AbortSignal.timeout(15000) });
       const j = await r.json().catch(() => ({}));
-      answers.push({ seat, ok: r.status === 200 && j.ok === true, reached: Boolean(j.reached), address: j.address || null, status: r.status, why: j.why || null });
+      // only an IP address is kept from a seat (kanban #4874, prepub K-18): it becomes the node's URL and so a line of arena.conf, and
+      // "1.2.3.4\nbitcoind_url=..." wrote a setting of the seat's choosing
+      const address = typeof j.address === 'string' && net.isIP(j.address) ? j.address : null;
+      answers.push({ seat, ok: r.status === 200 && j.ok === true, reached: Boolean(j.reached), address, status: r.status, why: typeof j.why === 'string' ? j.why.slice(0, 300) : null });
     } catch (e) { answers.push({ seat, ok: false, reached: false, why: e.message }); }
   }
   const asked = answers.filter((a) => a.ok);

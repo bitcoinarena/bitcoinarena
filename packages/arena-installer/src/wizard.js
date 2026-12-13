@@ -17,6 +17,7 @@
 // owner login against the running node) -> done. The state is on disk after every step (state.js), so the wizard can be closed and resumed.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
+import { isIP } from 'node:net';
 import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { parseConf } from '../../arena-node/src/arena-conf.js';
 import { BITCOIN_ARENA, trustAnswer, trustPath, writeTrust, trustQuestion, publisherId, shortId, NO_PUBLISHER_SENTENCE } from './release-publishers.js';
@@ -838,6 +839,8 @@ const serviceRun = async (b) => {
         const s = state.read();
         const port = mode === 'direct' ? ((s.direct || {}).port || seatPort) : (Number(b.port) || seatPort);
         if (mode === 'direct') {
+          // a state.json saved before kanban #4874 may hold a seat's unchecked text: only an IP address becomes the node's URL
+          if (s.direct && s.direct.reached && !isIP(String(s.direct.address || ''))) return { ok: false, why: 'test the direct connection again' };
           if (!s.direct || !s.direct.reached) return { ok: false, why: s.direct ? `this machine is ${reach.notReachedText({ ...s.direct, port: s.direct.port || port })}` : 'test the direct connection first, or choose a tunnel' };
           return { ok: true, reach: mark('reach', { reach: { mode, port, url: `http://${s.direct.address.includes(':') ? `[${s.direct.address}]` : s.direct.address}:${port}` } }).reach };
         }

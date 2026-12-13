@@ -126,6 +126,8 @@ export function envToConfValues(envText, { port, database }) {
 
 /** The file's text: the known settings in order, each under its meaning, then any other. `eol` '\r\n' on Windows. */
 export function formatConf(values, { eol = '\n', header = 'written by the installer' } = {}) {
+  // one line per value, as setInConf (kanban #4874, prepub K-18): a CR or LF in a value would write settings of its own
+  for (const [k, v] of Object.entries(values || {})) if (v !== undefined && v !== null && /[\r\n]/.test(String(v))) throw new Error(`${k}: a setting is one line`);
   const lines = [`# The Arena node's settings (${header}). Change one with: bitcoinarena config set <key> <value>, then: bitcoinarena restart`,
     '# One key=value per line. A key left out takes the node\'s default.', ''];
   for (const [k, what] of CONF_KEYS) if (values[k] !== undefined && values[k] !== null && values[k] !== '') lines.push(`# ${what}`, `${k}=${values[k]}`);
