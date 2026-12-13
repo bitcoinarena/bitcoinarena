@@ -442,7 +442,12 @@ const handleRound = async (r) => {
         // a seat that says the word is of another window: its contract is asked for again at once (never a reason to stop)
         if (/another window/.test(text) && !closes.has(r.id)) closeTried.delete(r.id);
       }
-    } catch (e) { log({ step: 'post failed', round: r.id, seat, why: e.message }); }
+    } catch (e) {
+      // kanban #4541: a seat that cuts (or times out) every POST /outcome logged 'post failed' each 5 s tick per round (~95 MiB/day of
+      // --log from one seat); like a refusal (#4154), a failure is logged again only when its text changes (same map, cleared by prune)
+      const said = refusedSaid.get(r.id) || new Map(), answer = `failed ${String(e?.message).slice(0, 200)}`;
+      if (said.get(seat) !== answer) { said.set(seat, answer); refusedSaid.set(r.id, said); log({ step: 'post failed', round: r.id, seat, why: e?.message }); }
+    }
   }));
   // a word signed again meanwhile keeps its own (fresh) set
   if (words.get(r.id) === mine) posted.set(r.id, held);
