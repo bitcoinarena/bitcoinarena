@@ -612,6 +612,12 @@ export async function settleRead({ path, donations, client, key, seats, fetcher 
   // kanban #4537: a row whose outpoint the seats list in more than one version is rated now but recorded only after the redeem,
   // under the version the federation accepted - a forged version is never written to the permanent record
   const contested = new Map();
+  // kanban #4751: one seat answering every pass with fresh made-up outpoints (a real federation id, any amount) had each written to
+  // the dev's permanent record before any federation check, then filed spent (no contract there: stored_before null), put in `done`
+  // and receipted - ~200 forged donations a pass, for ever. A row listed by fewer than a threshold of the configured seats is now
+  // treated like a contested one: recorded only once the federation accepts its redeem, and filed spent only if an earlier pass
+  // recorded it (redeemed then, the process stopped before `done`); otherwise "no contract" is a failure, never recorded or receipted.
+  const need = thresholdOf(Math.max(1, new Set((seats || []).map((x) => String(x).replace(/\/+$/, ''))).size));
   let rated = 0, waiting = 0;
   for (const d of donorOrder(donations)) {
     if (recorded.has(d.outpoint)) continue;
@@ -620,7 +626,7 @@ export async function settleRead({ path, donations, client, key, seats, fetcher 
     rated++;
     const rate = await rateAt({ atMs: d.verifiedMs, fetcher });
     if (!rate.ok) { unrecorded.push({ outpoint: d.outpoint, why: rate.why }); continue; }
-    if ((d[VERSIONS] || 1) > 1) { contested.set(d, rate); continue; }
+    if ((d[VERSIONS] || 1) > 1 || !((Number(d.seats) || 0) >= need)) { contested.set(d, rate); continue; }   // kanban #4751
     fresh.push(donationRecord(d, rate, { recordedAt: now() }));
   }
   recordDonations(path, fresh);
@@ -634,10 +640,14 @@ export async function settleRead({ path, donations, client, key, seats, fetcher 
   }
   recordDonations(path, won);
   fresh.push(...won);
+  // kanban #4751: "no contract there" stands for spent only for a donation already in the record
+  const spent = r.spent.filter((d) => recorded.has(d.outpoint));
+  const failed = r.failed.concat(r.spent.filter((d) => !recorded.has(d.outpoint))
+    .map((d) => ({ ...d, why: 'no contract there, and fewer than a threshold of the seats list it: not recorded, not filed spent' })));
   // A DONATION REDEEMED IN AN EARLIER PASS THAT A SEAT STILL LISTS (a seat that indexed it again, or whose
   // earlier receipt it refused) is named again - recorded first like any other - so the seats' copy goes in the end
   const again = donations.filter((d) => done.has(d.outpoint)).map((d) => d.outpoint);
-  const read = [...r.redeemed, ...r.spent].map((d) => d.outpoint).concat(again).filter((o) => recorded.has(o));
+  const read = [...r.redeemed, ...spent].map((d) => d.outpoint).concat(again).filter((o) => recorded.has(o));
   const answers = [];
   if (read.length) {
     const atMs = now();
@@ -653,5 +663,5 @@ export async function settleRead({ path, donations, client, key, seats, fetcher 
       catch (e) { answers.push({ seat, why: e.message }); }
     }
   }
-  return { recorded: fresh.length, redeemed: r.redeemed, spent: r.spent, failed: r.failed, unrecorded, waiting, receipted: read.length, answers };
+  return { recorded: fresh.length, redeemed: r.redeemed, spent, failed, unrecorded, waiting, receipted: read.length, answers };
 }
