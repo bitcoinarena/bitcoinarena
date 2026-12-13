@@ -32,12 +32,20 @@ export async function readStanding(seats = standingSeats, games = standingGames,
     const all = new Uint8Array(n); let o = 0; for (const x of parts) { all.set(x, o); o += x.byteLength; }
     return { j: JSON.parse(new TextDecoder().decode(all)), n };
   };
-  for (const game of games) {
-    for (const base of seats) {
+  // ONE SEAT'S TIME BOUNDED, SEATS IN PARALLEL (kanban #4721, audit wf20 c1-seat-nostr-1): seats were read one after another, per game, up to
+  // 200 pages a seat with only a 30 s timeout a page - one modified listed seat answering valid empty pages with a `next` cursor in 29 s held
+  // the read ~97 min a game (~5 h for 3 games) before any seat listed after it was asked. Each listed seat is now read in parallel under ONE
+  // deadline for all its games and pages (SEAT_MS); past it the seat's read stops (what it served before counts, as for a too-big seat)
+  const SEAT_MS = 240000;
+  await Promise.all(seats.map(async (base) => {
+    const until = Date.now() + SEAT_MS;
+    for (const game of games) {
       try {
         let after = '', seatLeft = SEAT_MOST;
         for (let page = 0; page < 200; page++) {
-          const r = await fetcher(`${base}/season-rounds?game=${encodeURIComponent(game)}&days=90&page=1${after ? `&after=${after}` : ''}`, { signal: AbortSignal.timeout(30000) });
+          const left = until - Date.now();
+          if (left <= 0) return;
+          const r = await fetcher(`${base}/season-rounds?game=${encodeURIComponent(game)}&days=90&page=1${after ? `&after=${after}` : ''}`, { signal: AbortSignal.timeout(Math.min(30000, left)) });
           const { j, n } = await jsonUpTo(r, Math.min(PAGE_MOST, seatLeft));
           seatLeft -= n;
           // A PAID, SETTLED ENTRY ONLY (kanban #3034, audit nostr r3-2): a free round's entry reads payoutMsat '0' and an ENTRY_VOID or no-quorum
@@ -59,17 +67,18 @@ export async function readStanding(seats = standingSeats, games = standingGames,
         // EVERY LISTED SEAT (kanban #3866, audit r41-nostr-1): one seat's /season-rounds holds only the rounds of the committees it sat on,
         // so stopping at the first seat that answered left every identity staked only in another seat's rounds without standing (evictable
         // by a fresh-key flood). Standing is the union of the staked, settled identities all listed seats serve - no seat drops one alone
-      } catch { /* the next seat */ }
+      } catch { /* the next game */ }
     }
-  }
+  }));
   for (const list of alone.values()) {
     let n = 0;
     for (const p of new Set(list)) { if (got.has(p)) continue; if (n >= STANDING_ALONE_MOST) break; got.add(p); n++; }
   }
   return got;
 }
-const refresh = async () => { if (!standingSeats.length) return; try { const s = await readStanding(); if (s.size || !standing.size) standing = s;
-  console.log(JSON.stringify({ at: new Date().toISOString(), step: 'standing', identities: standing.size })); } catch (e) { console.log(JSON.stringify({ step: 'standing not read', why: String(e.message).slice(0, 120) })); } };
+const refresh = async () => { if (!standingSeats.length || refresh.reading) return; refresh.reading = true; try { const s = await readStanding(); if (s.size || !standing.size) standing = s;
+  console.log(JSON.stringify({ at: new Date().toISOString(), step: 'standing', identities: standing.size })); } catch (e) { console.log(JSON.stringify({ step: 'standing not read', why: String(e.message).slice(0, 120) })); } finally { refresh.reading = false; } };
+// kanban #4721: one standing read at a time (refresh.reading) - setInterval started a new read every 10 min while the last still ran
 refresh().catch(() => {});   // not awaited: the relay serves at once, standing fills in
 setInterval(() => { refresh().catch(() => {}); }, 600000).unref();
 // kanban #4028: near misses are charged to the client's address. Behind a proxy (the Cloudflare tunnel) every client is the proxy's address
