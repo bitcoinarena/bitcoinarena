@@ -53061,7 +53061,9 @@ function confirmRows(views, seatOf = (v) => v.seat) {
       const sameNumbers = (x) => x.rounds === r.rounds && x.wins === r.wins && String(x.netMsat) === String(r.netMsat);
       const alike = same.length > 1 ? same.filter(sameNumbers) : same;
       const o = alike.length === 1 ? alike[0] : alike.find((x) => x.player === r.player) || null;
-      if (o && typeof o.player === 'string') { const k = seatOf(v); if (!bySeat.has(k)) bySeat.set(k, new Set()); bySeat.get(k).add(o.player); }
+      // (kanban #4785) a view whose seat is null (its URL proved no census key while keys are checked) confirms nothing
+      const k = o && typeof o.player === 'string' ? seatOf(v) : null;
+      if (k !== null && k !== undefined) { if (!bySeat.has(k)) bySeat.set(k, new Set()); bySeat.get(k).add(o.player); }
     }
     const count = new Map();
     for (const said of bySeat.values()) if (said.size === 1) { const p = [...said][0]; count.set(p, (count.get(p) || 0) + 1); }
@@ -53094,18 +53096,22 @@ async function fetchSeason({ nodes, game, days, title = null, viewer = [], fetch
   // answer for the others it asked; a row's key is the one most of the answering seats give under its name (two at least), and a row whose key
   // no second seat confirms is marked keyUnconfirmed (the page takes no zap to it)
   // (kanban #3589) which seat each URL is, found beside the race: the URLs of one host are one seat unless each proves a seat key
+  // ONLY A PROVEN SEAT CONFIRMS (kanban #4785, audit wf20 c2-page-nostr-1): the proofs were asked only where a host had several URLs, and a URL
+  // that proved no census key was still a seat by its hostname - so ONE box listed under two DNS names (its kept old address beside a newer one,
+  // or two tunnel names), refusing GET /identity at both, was two seats and confirmed its own key under the leader's name, and the zap paid it.
+  // With the census keys and `verify` given, every URL is asked for its proof, and a view counts only by the census key its URL proved (each key
+  // once); an unproven URL - or a failed census check - confirms nothing. Without keys or verify, each host is one seat as before
+  const proving = typeof verify === 'function' && keys !== null && keys !== undefined;
   let grouping = null;
   const seatOfUrl = async () => {
     if (!grouping) grouping = (async () => {
-      // the keys are asked for only where a host has several URLs (a census check can take a while; one URL per host needs none)
-      const several = new Set(seats.map(hostOf)).size < seats.length;
-      const ks = !several ? [] : typeof keys === 'function' ? await keys() : keys;
-      const groups = await seatsOf(seats, { keys: Array.isArray(ks) ? ks : [], verify, fetcher: (u, o) => fetch(via(u), o) });
-      const m = new Map(); for (const g of groups) for (const u of g.urls) m.set(u, g.id);
+      const ks = !proving ? [] : typeof keys === 'function' ? await keys() : keys;
+      const groups = await seatsOf(seats, { keys: Array.isArray(ks) ? ks : [], verify, fetcher: (u, o) => fetch(via(u), o), ask: proving });
+      const m = new Map(); for (const g of groups) if (!proving || g.key) for (const u of g.urls) m.set(u, g.id);
       return m;
     })().catch(() => new Map());
     const m = await grouping;
-    return (v) => m.get(v.seat) || `host:${hostOf(v.seat)}`;
+    return (v) => m.get(v.seat) || (proving ? null : `host:${hostOf(v.seat)}`);
   };
   const confirmed = async (views) => confirmRows(views, await seatOfUrl());
   seatOfUrl().catch(() => {});   // started with the race, so it is ready when the first answers are
