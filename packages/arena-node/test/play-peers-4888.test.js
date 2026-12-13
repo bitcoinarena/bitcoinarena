@@ -19,8 +19,8 @@ test('#4888 GET /play/ takes its peers from playPeersOf: the census adverts and 
 
 test('#4888 the play policy names every peer origin, advert and announced', () => {
   const csp = playCsp({ origin: 'https://mseat4.testnet.bitcoinarena.io', client: Buffer.from('<html></html>'),
-    peers: ['wss://beelink.tail1723e2.ts.net/guardian-1', 'wss://seat1.testnet.bitcoinarena.io', 'wss://mseat2.testnet.bitcoinarena.io'] });
+    peers: ['wss://beelink.tail0000aa.ts.net/guardian-1', 'wss://seat1.testnet.bitcoinarena.io', 'wss://mseat2.testnet.bitcoinarena.io'] });
   const connect = csp.split('; ').find((d) => d.startsWith('connect-src'));
-  for (const o of ['https://seat1.testnet.bitcoinarena.io', 'wss://seat1.testnet.bitcoinarena.io', 'https://mseat2.testnet.bitcoinarena.io', 'https://beelink.tail1723e2.ts.net', 'https://mseat4.testnet.bitcoinarena.io'])
+  for (const o of ['https://seat1.testnet.bitcoinarena.io', 'wss://seat1.testnet.bitcoinarena.io', 'https://mseat2.testnet.bitcoinarena.io', 'https://beelink.tail0000aa.ts.net', 'https://mseat4.testnet.bitcoinarena.io'])
     assert.ok(connect.includes(o), `${o} in ${connect}`);
 });

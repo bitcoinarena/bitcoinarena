@@ -34,7 +34,7 @@ function registrar({ hash, guardSays }) {
 }
 const SELF = 'ab'.repeat(32), SEED = 'cd'.repeat(32);
 const handover = (o = {}) => '#arena-handover=' + encodeURIComponent(JSON.stringify({ list: 'arena-page-hashes/1\n', release: 'r', bundle: 'b', selfHash: SELF, seed: SEED,
-  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: 'https://login.example/login.html?net=testnet', alt: { 'beelink.tail1723e2.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, federation: 'fed11' + 'q'.repeat(40), ...o }));
+  nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: 'https://login.example/login.html?net=testnet', alt: { 'beelink.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, federation: 'fed11' + 'q'.repeat(40), ...o }));
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 test('#4708 the registrar keeps the seed and the nodes only after the guard says it serves the signed files, then opens the lobby', async () => {
@@ -47,7 +47,7 @@ test('#4708 the registrar keeps the seed and the nodes only after the guard says
   assert.equal(JSON.parse(r.local.get('arena.seeds'))[0].hex, SEED);
   assert.deepEqual(r.replaced, ['./']);
   assert.equal(r.local.get('arena.wallet.invite'), 'fed11' + 'q'.repeat(40), 'kanban #4531: the wallet opens on the handed-over federation at once');
-  assert.deepEqual(JSON.parse(r.local.get('arena.routes.alt')), { 'beelink.tail1723e2.ts.net/guardian-6': 'testnet.bitcoinarena.io' }, 'the login page\'s routes, host names only');
+  assert.deepEqual(JSON.parse(r.local.get('arena.routes.alt')), { 'beelink.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io' }, 'the login page\'s routes, host names only');
 });
 
 test('#4708 another guard, or a refused one: nothing is kept, no move to the lobby', async () => {
