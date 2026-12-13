@@ -119,6 +119,32 @@ function roundCommittee(c) {
   return { ...c, why: textOr(c.why), game: texts(c.game), drawnAt: Array.isArray(c.drawnAt) ? c.drawnAt.filter(Number.isInteger) : undefined,
     drawn: d ? { ...d, game: texts(d.game) } : !!c.drawn, drawnCount: n ? { ...n, game: numOr(n.game) } : numOr(c.drawnCount) };
 }
+// THE SEATS' OWN DOORS IN THE SHAPE THE CARDS READ (kanban #4808, gap in #3752/#4218/#4366): the doors the read asks of the listed seats
+// (daily.json's node list) went through best() on the seat's raw body - { tip: { toString: 1, valueOf: 1 } } from GET /fees threw in its score's
+// Number(), { federations: "x" } from GET /federations in its .map, and a /census-key `failing.since` object in censusKeyFact - and one seat
+// stopped the whole read and the explorer's /api/health copy. Each answer is reshaped once, when it is read, the way NODE_DOORS reshapes a
+// node's: a list that is not a list is an empty one, a count or amount that is not a number is null; a score that still throws drops that answer.
+const list = (x) => (Array.isArray(x) ? x : []);
+const SEAT_DOORS = {
+  '/roles': (b) => ({ ...b, censusHeight: numOr(b.censusHeight), nodes: objs(b.nodes).map((n) => ({ ...n, custody: objs(n.custody), guardianOf: list(n.guardianOf) })) }),
+  '/fees': (b) => ({ ...b, tip: numOr(b.tip) }),
+  '/federations': (b) => ({ ...b, federations: objs(b.federations) }),
+  '/network-games': (b) => ({ ...b, games: objs(b.games), seats: list(b.seats) }),
+  '/reserves': (b) => ({ ...b, entries: numOr(b.entries), totalMsat: numOr(b.totalMsat) }),
+  '/funding': (b) => ({ ...b, proposals: list(b.proposals), leaderboards: list(b.leaderboards) }),
+  '/capacity': (b) => ({ ...b, federations: objs(b.federations) }),
+  '/census-key': (b) => { const f = objOr(b.failing); return { ...b, failing: f ? { ...f, epochs: numOr(f.epochs), since: textOr(f.since) } : null }; },
+  '/expected': (b) => ({ ...b, expected: list(b.expected) }),
+  '/duty': (b) => ({ ...b, days: objs(b.days).map((d) => ({ ...d, apps: objs(d.apps).map((a) => ({ ...a, postings: list(a.postings) })) })) }),
+  '/referral-fees': (b) => ({ ...b, totalMsat: numOr(b.totalMsat), programs: objs(b.programs) }),
+};
+/** One listed seat's answer at `path`, its fields in the shape the cards read (kanban #4808); a body that is not an object is a bad answer. */
+export function seatAnswer(path, a) {
+  if (!a || !a.ok) return a;
+  if (!isObj(a.body)) return { ok: false, status: a.status, why: 'the answer is not a JSON object', ms: a.ms };
+  const shape = SEAT_DOORS[path];
+  return shape ? { ...a, body: shape(a.body) } : a;
+}
 /** One census node's answer at `path`, its fields in the shape the cards read (kanban #3752); a body that is not an object is a bad answer. */
 export function nodeAnswer(path, a) {
   if (!a || !a.ok) return a;
@@ -145,7 +171,9 @@ export const replay = (snap) => async (base, path) => {
 // A KEPT COPY'S ANSWERS, SMALL (kanban #686): only what the cards use - a node's dashboard without its rounds, days and dev clients (40 to
 // 75 kB each, measured 2026-10-26), its newest settlement only; an answer a read did not use (`spare`) kept as not used, with its time
 /** The census key's card: [label, text, tone], from GET /census-key `failing`. */
-export const censusKeyFact = (f) => ['Census key', f.epochs ? `${f.epochs} failed epoch${f.epochs === 1 ? '' : 's'} in a row, since ${f.since}` : 'no failed epoch', f.warn ? 'bad' : f.epochs ? 'warn' : 'ok'];
+// kanban #4808: its count and height read as a number and a text only - `${since}` of { toString: 1, valueOf: 1 } threw
+export const censusKeyFact = (f) => { const epochs = numOr(f.epochs), since = textOr(f.since);
+  return ['Census key', epochs ? `${epochs} failed epoch${epochs === 1 ? '' : 's'} in a row, since ${since == null ? '-' : since}` : 'no failed epoch', f.warn ? 'bad' : epochs ? 'warn' : 'ok']; };
 
 export function keepable(answers, spare = new Set()) {
   const out = {};
@@ -704,7 +732,9 @@ export function makeHealth({ H, $, window = {} }) {
   // a kept copy leaves them out (kanban #686: they made most of its 2.9 MB), and a replay of it keeps the same one
   let spare = new Set();
   const best = async (seats, path, score) => {
-    const got = (await Promise.all(seats.map(async (s) => { const a = await ask(s, path); return a.ok && a.body ? { seat: s, ...a, sc: score(a.body) } : null; }))).filter(Boolean);
+    // each answer in the shape the cards read (kanban #4808), and one whose score still throws is that seat's bad answer, not the read's
+    const scored = (b) => { try { return score(b).map((x) => (Number.isFinite(x) ? x : 0)); } catch { return null; } };
+    const got = (await Promise.all(seats.map(async (s) => { const a = seatAnswer(path, await ask(s, path)); const sc = a && a.ok && a.body ? scored(a.body) : null; return sc ? { seat: s, ...a, sc } : null; }))).filter(Boolean);
     got.sort((x, y) => { for (let i = 0; i < Math.max(x.sc.length, y.sc.length); i++) { const d = (y.sc[i] || 0) - (x.sc[i] || 0); if (d) return d; } return 0; });
     for (const g of got.slice(1)) spare.add(keyOf(g.seat, path));
     return got[0] || null;
