@@ -110,6 +110,12 @@ button.big{font-size:17px;padding:14px 22px;width:100%}
 .steps{display:flex;gap:6px;font-size:12px;color:var(--mute);margin:6px 0 2px;flex-wrap:wrap}
 .steps span{border:1px solid var(--line);border-radius:999px;padding:2px 10px}
 .steps span.on{border-color:var(--accent);color:var(--accent)}
+#steps-modal.modal{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(5,8,15,.72)}
+#steps-modal .modal-card{width:100%;max-width:420px;max-height:calc(100vh - 32px);overflow:auto;box-sizing:border-box;margin:0}
+#steps-modal h2{margin:0 0 10px;font-size:18px}
+#steps-modal .track{height:6px;border-radius:3px;background:rgba(255,255,255,.1);overflow:hidden;margin:0 0 10px}
+#steps-fill{height:100%;width:4%;background:var(--accent);transition:width .3s}#steps-fill.bad{background:var(--bad)}
+#steps-state.bad{color:var(--bad);font-weight:600}
 ol#create-steps{list-style:none;padding:0;margin:8px 0;font-size:13px}
 ol#create-steps li{padding:3px 0;color:var(--mute)}
 ol#create-steps li.done{color:var(--ok)}
@@ -151,6 +157,15 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
     <p>Choose another node below. Your login is still remembered on this device.</p>
     <p><button id="home-logout" type="button" class="link">Log out</button></p>
   </section>
+  <div id="steps-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="steps-title">
+    <div class="modal-card card">
+      <h2 id="steps-title"></h2>
+      <div class="track"><div id="steps-fill"></div></div>
+      <ol id="create-steps" class="hidden"></ol>
+      <p id="steps-state" class="mute" aria-live="polite"></p>
+      <div id="steps-actions" class="hidden"><button id="steps-again" type="button" class="primary">Try again</button> <button id="steps-close" type="button">Close</button></div>
+    </div>
+  </div>
   <section id="publisher-step" class="hidden card">
     <h2>Which release publisher do you trust?</h2>
     <p class="mute">The page checks every node's page against the releases this publisher signed.</p>
@@ -173,7 +188,6 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
   <section id="signin-step" class="hidden card">
     <p id="check-step" class="mute"></p>
     <p id="signin-state" aria-live="polite"></p>
-    <ol id="create-steps" class="hidden"></ol>
     <div id="signin-form" class="hidden">
       <div id="signin-choice">
         <button id="choose-create" type="button" class="choice"><b>New here?</b><span>Create your new wallet</span></button>

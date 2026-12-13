@@ -57,10 +57,10 @@ const ownMemo = new Map();   // kanban #4531: this page's own-directory check, o
 const NODES_KEY = 'arena.verify.nodes';
 const LOGO_DATA = 'data:image/webp;base64,UklGRq4cAABXRUJQVlA4WAoAAAAQAAAAlAAATwAAQUxQSFcFAAAB8IVtkyFp2/6dEZG3bdt4bNt+btu273vpsW3jNtds27ZtY6YjMs6F5nR31XJETAAmWkTUrPScp7v0NFMRQdOKqJViKphbUSvFVKQBREtR9NdFll33A1/eYodddj/gqO/96Kc/+t5RB+y+yw5bfPkD6y67iKK/lqIytcRKEfRcfJ1PbvO94y68/r5nXq0cbX31mfuuv/C4723zyXWWEHSLFZNpI1oM3Quvv/lfLr7r+eCAGeHDRiQHjBfuueQvW6y/MLqtqEwNNQWAJb955P+ufKqyZw33iJqZHG1m1gj3qOxZn7r66KO+uSQAiOkU0CIAFn3vTkc/y57hUTM5vpk1PNjz2WN2fv9iAKToRKkBwLu/d+nTJBnukcnJzAz3IMlnLv/euwHAdELEBMBqu11eSTI8OfnpTpL1it1XByAm4ycFwMY/ueFNkhHJ6ZkRJN+68acbAygyXmqAffsCJxmRnLYZQdIv/G4BTMdHCrDKfjeTrDU5nbNWkrfstwpQZDykAKv97mWyRnKaZ1Ty5d+vDhQZAwNW/uUrpFdO/+rkq79eBbC5EsPCP32R9GQzppMv/WxhmMyJAd+5k/Rkc6aTd34XsDkoWOkk0pPNmk6etBLKqMSwxdOMyuatwWe2hMlIRPED0tnMTv4QKiMQ1aMZlU1dg0eryFBieio7bPIOT1OTYQr+yQ6bvcN/ogxRsBs7bPoOd0cZSLHem5GNl/HWetABROe7gcHmD944n0o/w5/pbIPOv8D6qKzLyFaQwXVFexn+Smc7dP4V1sPw0ahsizU+CutSnMtoDcFzoQAES77CbA3JV5aEAIavsLI9Vn4ZBhT8mt4inL9GAURvZW0RlbeqQLG2s1362lDDl1hbReWXYAVb01uFc2uUgh1bx45de7eOvbv2Y20VlfuhKD40y2wRydkPQQVLvdYyXlsKIljyxZbx4hJdCzzC2iIqH1kAAsWljBYRvBQKFPyO3iKcv0Pp2oTRIoKbdClWnWG2huTMqlAAiosyWkPkRVAAKNiELYKboHRByj1ZW0LNe+YR9DTsxGgJwZ1gvaB6S0YriLxFFX0N32VL4CawflC7mdECgjebYkDDV1vCV2GDQHFFRuNFXgHFwIbP0hvP+VnYYDAcR28453EwDCm62N30Rgves5jKMFCs9xy9wZzPrQfF8IZ3PUVvLOdT74JhlIa1b6NnI6Xz9nVgGK1h8ZPJaKAgT1kchlErsPtLrLVhauVLewCK0YtijVPIqA1SgzxlTahgTg346tVkjTGonY7XHFnW6HRiDKKS13wNKJhrVciW15P0nKus3unMzHRmvdZkZo2aycxaO52Z2U7Ha85VOskbthKoYgwNkG+fTzIi56R/dg/ETI5jRpC84NsKGMbUAHzoz0+TjMi5m8iMIPnMXz4EwDDGJsCS253+BsnwmlMlqwfJN87YbklADGOuBmD13U9/kSTda06FrO4k+dIZu68OwBQTKKYAlv3u3+9KkgyPmhOUNTxIMu/6+ybLAVATTKoWBWDv2PXoO2bZXd09ao5V1nD3yu7ZO4/Z7R0GQItissUMAGTNb/3ozAc77J3h7hE1M0eUmbWGu0eyd+fBs370rTUFAMwE01C0GLrnXXPrnx1x/FWPv81Bs0b44BE1OejM49eccNTPtl5zXnRbUcEUFbVi6L3AKh/6zv4/P/rc6x98/s3kaPPN5x+68dxjf7n/Jh9adQH01mIqmMaiVooJ+pfFVlzvvZ/6yibb7rr3AYccdvhhhxyw967bbvKVT713vRUXmwf9xUoxFUx7UbNSigrmVrSUYqaCphVRNbMyrJmpimCiAQBWUDggMBcAAPBKAJ0BKpUAUAA+JQ6FQiGGjuGqBgCRLYAYoWx3zfbfx7/JL5Nqn/X/vj+TfMPmP7TP3n3T/AT/Jf1r3H/nj/Ue4B+kn+Z/svrM+r/zBfzb+yftV7u3oU/uHqEfzz/E/+n2s/+P7B/93/7XsAftL6W//o/yfwR/tV+23wGf0D+9f+X2AP/F6gHoAdhf/AOzD+weBfiO9We2frX4k+rLUs+V/fL9R/bv3R9ef99/WPEv4Of4/yzfYF+RfzP/TegF8F/qPsg8Y7Uf77/wvUC9dPoH+L/wn7r/4n0tf8z0I+vPsAfzj+of6n+1fuP603gU+Y+wB/Ov7R/uP8t+Tf0vf1n/c/yP+g/bv2y/nv+J/7H+V+Ab+X/0//Zf3j/Nf/L/Of//61PZv+33s0/r66A1uFqc9PjGZSyAWrME/sgRKQizy19yQvt3MaarD7VmC0tXmQO85mRGjxb+tinmwaAIs6e3XCHtXOpj0b/p50u7VGG8cy4fKH2nG6hbWIswLlq3bCW1F6FxHey503520wKHxdJ37daHmqESsfLfdcHJM//gtojRxhOG0h0/Bvj67KphIL9AYm4+YLAjtOIVs6PZlbKAhWQykCcVh/QSZ/xeG0Uk7/1rGfrKylEqpboZnYgjRc/fx0F3mbjBmEYXhF4inDEOqvzqtkQlZECdP5px2ECTW4cQoYz+cCm1rgv2nmDVi6vbAVYJZfdR/scciKdgTMCYH/XY/8/dbwfai/ZLxULNOBFf95U5bsHIbmzWuctNxSgkMIYIdARt3vF7C3cJBXrMo8s1wfZ6W0gRdft9tPcAAP7/xbBF//lyDy4YYVkbFBj/60xpYH8DKZ9/IWxI+FvdP0Q6Tt5iyieQDG9lIRvpvpcVbXRr/KhnX2bd/Yi4UEM9pM1s/wGaqjxSwximaHGe0CRMTk0eHBmuqLMQkEEv/aU33vaUGOsFKr+aslwP2A38/oHjgfC5FBgT7N+fPfqmWivLLtajVl8vOU3fVTaN0EnFj4hPvkcnfgRc4MUapUPPckhwsrTDUqeEJVGxifa8SKZbtIeZXw8AHNzhdyNYpBC4EqK7F2x0XRrfQU3IMFZZGsMTodoUcGV+KEeuuf+iBFrafac25PFtpO4SAwuGA4J27/2fJ36tH8RC84oRVNAYG9sdKfg5vTWczreWWWhrgP+Ty3bctRBGavtPSgnVv7vFVLP3DSEoCTucSNUT1E3Gab6Hy6FWeXZDbyiMgZffZVEJ31m1xH7hyTS8/qIDXVAs9ese3MLfVb9XaDeI27XU5fWA0xBci0Zjfrf19zOoVe+lPlfDp96EOSgHWD/YSJKtuetI1tWwuDltZVDKdEzA1PrwADs5xhBwxb+ntI/8TAyWvYJvrGrL72mQJVrq3GPv9/vttohqnvuTKpiU0nLINZtdKtFFTw2wikbS/k5zVkoQ17oQ9C0ywMYcP8Fvgs1kj2L8Ix6NMRE6s4IUibVcDLdoziOm/hX1+1fMO2fGGInI2uN35knguE3aZkWXGEDvG5GY+IYL3z6g4YrXV3raguIQd/hos05dczjLffVqKXVvapMX9tbXGUrLfU8bcOUrDHZWW4PPh+XS4klDxdGR5bFBFTfwVfdFVojKAsXDkhPhJ91VARuGP//uNbhYpOH3wt2zJ2psUgZ3HXlsPT2UyeAa5HnWmJ+Rg2PNEAOD0DqAgqc1626mHGTtlB2z1S9lQBSdmbrSlEtEcUofUXYB0MliOiDXWWM+n5twZbGNT514ZC/WnvUPilptzIR2jzoYATaW+a9IXJ9GlLoHHh6hH4RT/fBMFNGn2DTfA5eDjwy58nEmLl2OKCOtMegPFe1dxivTgNsIi4kb0T4vERqD9PDgVgpwuhhs1W9+CbdGErmasaEewlE9JcSV5YzrkGORGPnQ0NY4MhB2ENPGcb7t2CHphiUDOJRcy9jJCN2t4xgAwvOtX6f8cnCZSn/8tSygJAgjE9N56+0k8xf1ggWsxr5BCaRfhLeujgDfzZMl09AxNGLU6GkD0kSnANBEeuS7F9G0qQBGVUvWssKIWMopkV+fs/udJiPmAu4NzkHK/DHJXJNT122JYNFztVXnD/mPv6ea6mdiYyIURunyrWOlN1Z//CMGHnTh+mrbqImH+BX/r6u9h5ADCV9zJ4wvMf4hVQaDDyqlmviCNOmYePIviwf5G5s16iiCAACHXZwyWl3bx/ljrRX0R1WNWix6zGgWFexXzOAKV+Z1zixynkZpvL74f57MHT6gtMYfg1a2uO96k09cXMJ38Z4gp+QnmOBXstTBj4Zqqznf4wv+9QqQGw4xbDDMrFRYI+fihkePD1dZS21zCQRnE0ZA1i7h+pxTWFIEa/+VMF6rHNfUMwXfguc15uzbmN2m2i3+asK9FDJqukUgU0zSjdZq64MTRSJJBI92+S2uBb/Sa1Jd6buAe2VDBZ+W5zqIiwZoPgAWAjFVT/TUv2sQD6eSw99QldEiUevgvuLRoxnSiAuuPOxOwVmgX1Efre+pkOuoqnXZFmMJjUmraa2rJGvd3iBMjQo4KpiY56BKt6TwALh6kc93t+AUjkMapbfrlP4eO4F+QA7sueSzEqVc/O+f6oEnSixcSF9gP/0rcyMYmZceh2QAmTtt1lpHmgq7WZHowzyfPxjld7kO2gA7wMaF5ch1kNWDvv2a/4O46QONOX02g/ITr9cgoMopqXH6cATgIDUZtpsIycbGLa7XJSRq5D/kWQSkuiWlf6EWQemSc3/EgW/PTKr/+Z2Y+eXKcCs+FgdT3M8ub3GRjGT6/SEZtuh2GjVPo6UckeGYsa9WjMgxOCPwQyB5E/dZlC+V1zt9+Dp1TNjngkAlcSgXpHrmQgiri+CtjDaKINUyCiZ13F2RjI7d76XnCrzYArEEw/GdpB/nvFhIi3HM6upmlsIrb07cflp8APGyTol/EGlgCcvOhuQUBalsIgCqqARdfDBOauS3MQ1yChi62DZRfpyDN8IW+d4exM+vOS4WEm11/YHfQ3FULxmPjSaLBsnufwIETQuqSDen142iKIEuy8Or0rXFE/KFL0tGIGpt6/gNMghyXXNFQ2xeZ7NVq6jdFkIl3R4LHsaPRvOfvb56ssJtJm8MXR96mPc1NI1XjhFc7rIZfnxddmyY5amU0BAgNQEajGxiuJTN1km6HqPmBhWv91cYgtGfYm/G4Mt55/djmPUDPZ9LKpbwoVuGusORxUMmWC6MzQsIMN1RcPqLutfdY7Spw8f8LRShxK3C1KlYDjQnwj5S5OsoGb308MZyU2fJ+1MAUG/nKFM19eHkw/d6Uy7r5ObDCdVtRGIRtEzcdw7Ozwtiv+ScKhhF5ZeVrHvICnnpVqyRz7vXehjuAc88pqU9TYnO3wCTUq+5WMu7cu9Hk3yMwNDMGa3197cs1bTLq83IZItZ2fQ/eNuyxpOcHEqBR95pwiPW5/EsH70WWoiEq9oJYrfQwi1Scqf8vsiQz//gVEyHl8A2kMa9H7tk6G7U0e4R+fqBSNpPl9QkwJEqSRIeoMGI9bxWRQuMvKbL+isZZIC9irmmmO4swuUMr+MVMJnvygwCButZ3c6GkPpS7Qn8Oy09PBZDAA0vce/j8labfmirOWBbcvvOXao9gF2PWj4gQYZYynUOeIXdIEddF/n3V5/scD08vIwson811lKK8elmdwyygrFrCFKFpSQiQ9GUhTz5H+pItqD4Lsk8nUFK1ps9WqoKVbN33x4e031mjnxfMd+JkdvKvTJQAtTLLeeWoj0pOaQXxyUvRVr3mVXaL7+XAOvlfCC5sX++sQv/kTY9Ks2OZc/+Eb2+++7bcbCO+Avi3sLF8QZJ/Wf39WQthJObyoCBoipDsP+/LT2EFSOMjo5bqbahAuVUPwWYjKq2fwxz2gNAznot8MYKunMjchDMrUGtndOC1t7h+mD//xELm4kICVD6gKHs77fPNk8dKFtJpc8qMMKMCBZqDthRdhrRZTlRDiKE3oFDJdw/z5yAuhtzPJlZ1p1rp1O3my4sIytR0GNR7KCCDdlqQVALCWfbUBHE1+kV7c1/Tb1MQsImisgcS5zavM4ClwvfzQIdusgfPfKY3brHK3KE1DfcTDKmBxAv0bc/ce2829b190oEBZr+/DZyxyhiB7oVotyKoImfLxoKbEkAaG9Rt3MOuRTvUcH40QPbk64T7CKtBPsH50Ls/fH9axMvP+ZKvXAmw9R4rHdXrH7z7eFOHS4glZYVYjPRVAW/LfNdX88I7ePBMQH4bCVO8HNTiad8AjWYg0XqzYmceEx9nbUgmXGXlfxuVB128iA9Yyiuk6vI0PlZT/to/4XrsNOWcKmP1XLvwsn8zaKDetizfEnQ0cRROAVs+f/sJ0YLVjwvW7lN16Ulxav0bR1kpo7KqX2oSKUg6AG0wgJIhUET3QNi9sVv74irldQVODd2btVjIuTtxjATUWJCiyTa2UI1lP3aXNJgzIHoSr2fvBninvFxL64UhaJSlABYEFBrwcV9q0G8yiNPh1mFw7a1N/h0l1u3aRU1hhniQ3sCa5v8H/G7S0aVQ7XVNrzdgESECdHvvplsahMJXXGvGHcVbJ/oQ5RP8YwMZslrffvhxSlPKk4fOjD1Hz8c+emNa8pwb/tpNVV+IrKXEJAX+2t/uESddO8bPlP8e/Gay7NvZN/6lhhhh2yUmd+7lYdXJz+kmnl1Lj7dxMrPU5G9UlE+/rNjuSUrFrwT3Q9PieHJRD4HetZB+BOHupgLb55nTDXuS7EPBVavFYVGMz5hwDFhhEzexMlRMzWQra+HxrnAuXtvbZjPEGSH5/0NgLIiFbfIWtHm/l1s1zz1Um6LyEnoUzkuIzrjGN07XV9jHpE7j6XbLG0R3Rs40AoRGbmjzKcPcDqWs+/XGzp3+JRFDeYT4Xb/Cnom4hJI7ZNx/DzpoHGIlp1yNp7X2nBf5/yzfFsDGunUCygNNzBIxRn0BmgLn4sdhkGNvRjXr3FGl4GKTeTZ85x1tXdILMYVbk394hLYvFtJZJ3t9EFDMe2IZ66UzAvzf+GLOjxoP9ut93Y0yOhph1nVxjgSdCUL14IPnvyUJLhTIjJaGyl9ufQKSLM8wBx+ZJD+W9fMIL2pfr2sP2+zpWBcfPvXx9OlICQJjiJfHsNxPMXErPWndaTmJuuN13Zuiit5gLqlsdkBTBmJkslwgtoTkXisK01YbysgX3j7cLGrheIWUBtp1M7StBpRm7u8FOLqnNCKY/6zdmXlTfGne8HEzKlJaGPChT5JsDieKAkAHSGs5Btwb65mpvryGuBpTBPwLbTF8A8w1F+sG4eBs3NhsMh/fxWwueMK41OFr4Sd6BnaEPPcGnc+XC8iJefZTfkASI84zzucg3S2GytrJundau3SzLDYL+2IaSJMGjIw4hfOTQ4nWNNyZWdiIE971Gdlmf/hQoIh2PXF+GvSs0wdxHFDn9e/rARVR2b0dAXWShLe5NYLRVOhhXohVXaznXe8/hyDdl7a5sDswFXWwPeKBoyvugQ0FIRSklfxIhBj1fRluP/HDSAVVs1iqODrMImUMcv4vHwzHym+ntvzihPkHuzHxogKoDXjgksuW+zKa2pHGcUN1X2okqQGxIuXalUvB4huel92uBgHTMj9d0ZalUGSAmS/wAU4Fi2IEExYorrWCgfGsLKmJcIvtmzBYIxbj4iLaOjKSK/GMCLC13BcDyastblfnHwHR5CNX29gvwrJWWp/43qKQaxWqVdek3rxSeIcH5TueJfzxOxVfRi31hPsLwuoVZCR0NBiGx/yW5RnEjygOozVkVYM8nyDLnoPte9MS0xsYwvEs5tlJPrmPwoBICgUS8ye3AedjRjA8/ROlXUsHbMEjpqqX3P26FOQMeDYnTNWqW/yjIRsfq1KsOgCBOvB2qgoOdZm4JCC3L9DLt2gB9S1/sfC5cLdNnu1Bbx/aMy0s3o50yAuWlmGuHYWp/wHSunO6gnrElDbSbvjuf6JfsOTiN9G74sBMgVa25rJr+nG0dPO2HjrnpRI0dVcHhhkXdTyKqfhiXwiTBpir0t8pDGlIiM82nKoNm8i6UTnapVoB2GLm4vgGUg+sLQEWfetjtmrW9mfDklWFrkUfSyA3sCW+LZ0c9ihfXW6i9HUg6GXwrZTIadFDR3M7L1y0NV5HC3tvXV+TTUElTcE5dt1QlF0ILjPjz0JiywLlB1pJDawykDc+p+JQCOMW5t0N3DVzjjiDWEwObj3EZIl4VyKaCS/qV4KGTLeJEbOOIqpeiD4B2KbFlEmznmczJK6FcjKllboa5944n7tJ3Tc9FXJpmwnLBH2PCCfmI+m9eeXoxriEofznTIMabt19o/Es463+1IdnNrliWy3Vi2CZxXPr3sspKwJv0dWqBZXW7Z9XMr2+6DcxnhdAmHYed6y6+P2m2YpuLHixL9GIbG2mnI9KepAlRL7SZ0Ba75h9lBFidUz6atyen/U3rwsKfI9gzHoWsV5T2UTaYQ+gq2i7aPRxQ2RD36NPPFbhqj/xiZoIYvk7UcVAV6RVuqbA7qRDiBAqHVDbhNkMQzoOHs1i+WEtdnf86d3r1UtFP8J+xx0LoSCM48ZdPntqMMPGF0ii7KeCSE+5RhT7Zz3C4oBs9ZJREmabreaSFadcBQhPDSwcseVFpw3dO04RF+fE5u+iFqGJOY+zoKxRjt4wBvx3YlYRW9n0Iz0V8LVIC//f2YHkU6rE1Eys24gl/8BBTu54cYl+mRuBjG1RMgd92dABwnHZgeyDfQW4Ka35rPwHkqvipemBSgv/7Aw7+zZHcGTzXMyYhUowf/Wu/+YdKJEA1UC7Yix11wNdWDDUorLno29qXLLNNehDkK7a13yObEf079K4BalVWPaYG71EUvhJV758QkpFyaOQZnZyHa8+SGoOulCgpj//RSMqvIfhJmMnwfgJaG69YW2/Cj6qdnCee6hMG2uyrbP5JPuNpXw/ykn/sE4Ys7FVgbjtv04QygoU8xkcdNnc1mL+q1Oq4CyfpxjI+a0Cx7AzV2Reu7juPAWXW3kQt1hRn/w9Wlin6y3/oAn9UEONVh7j96TLLnrHIIv1rb+G5zU7BVJy6ZnFSj/N9t5/S+xxY5rh8bmhPX+o2k2EILwiOmQ9LmT2GZYNXW5Ci1bRMIAEliUq3x5MeTnRtfkogelMqss4g9kNoRShk6pkmwnbjPMCAkfagP6ORxyEKyxd+z68Y5nWKoPHrcmXMimXIh/78fDi2lT5pZ8mQm7ivcaE9loSIe1mUF+c+qPXaG6ZhQ3OWBBvN7P3Jp5GnPT5++brnFpEuF44WkUaYxmMPqaixKQfF0S7teBOTrg94y0OiShf25hsRLFMXAEWoLnmCDUKjDr97eUEI/d+P15tOL/hABN8SOaR3K0PsyGv3f71BwCPqByEovwRIWcrWp5DhbHXMf870k+QOF920uM/sFia+mu16KUruVfxmw//4PppGrbzmgC+IloBEKeUkrf7kH8bCR5z+3MSkCMl9FjuNrmvwDJU47iGZXhgGZnPZWVn7/NMu3e74w0llo2MfkzPQnB3ezQ6lvb1fgZbIgRQtz7MwRzVf+GBQatrcI62KZUt/CJYieQOuB2qSTk4J7zQ6iO7OhErfk4ENL/rF31kLW2bcdmRvYXAKCBlIemhZppN69ZDRGgaikdyDoLk6dvPPeNJ4kGFPmwAu29btfn9TajZGstvZIVl77o7pgbE6LTgZ2htIFroClS4G0K/vUtuoKQu1N/dBHaD+oj0e2nd6cvGABe6WaP5m1AH63EcXqjtl4nPUecXmFl+qGJqvKEh/VGmAX+InKh12n2tOzSzYNRCzGmRMh2wb4ve38ZQ6v97feuxMloDN8u/0u2qF37+ykgC6HtVGfHswoRMLEP2J0mvzL9oeicrK/Vjcdb3LMbG8Q4/AAAAAAA';
 const CHOSEN_KEY = 'arena.verify.chosen';
-// kanban #4531 (the owner 2026-12-13): what a home base is, said as the code does it - the wallet's encrypted backup is held by several sync
+// kanban #4531 (the owner 2026-12-13; no other service is named on the page): what a home base is, said as the code does it - the wallet's encrypted backup is held by several sync
 // servers (two of them open it with the password), the money is the federation's ecash recovered from the seed on any node, and each
 // round is run by its drawn nodes and hosted by one of them
-export const HOME_BASE_TEXT = 'Like a Mastodon server, your home base is where you open the arena: your lobby, your wallet and your balance. Unlike Mastodon, your account is not tied to it: your username and password open your wallet on any node, because its encrypted backup is held by several nodes and your money is held by the federation, not by the node. Switch your home base anytime with Change node - on the new node your wallet is recovered from its backup. Each round is run by a group of nodes and hosted by one of them, whatever your home base.';
+export const HOME_BASE_TEXT = 'Your home base is where you open the arena: your lobby, your wallet and your balance. Your account is not tied to it: your wallet\'s encrypted backup is held by several nodes and your money by the federation, not by the node - switch your home base anytime with Change node, and your wallet is recovered there from its backup. Each round is run by a group of nodes and hosted by one of them, whatever your home base.';
 const CENSUS_KEY = 'arena.verify.census';   // kanban #4531: the census this page last checked against the chain, { height, network, keys, atMs }
 const CENSUS_KEPT_MS = 6 * 3600 * 1000;   // kanban #4530: the node the player chose on the testnet page, { node, endpoint }
 const VERIFIED_KEY = 'arena.verify.files';
@@ -893,7 +893,7 @@ function startLogin() {
       const list = [...rows.values()].sort((a, b) => (Number(b.li.classList.contains('suggested')) - Number(a.li.classList.contains('suggested'))) || (pingOf(a.n) - pingOf(b.n)));
       for (const r of list) $('nodes').append(r.li);
     };
-    // THE HOME BASE (kanban #4531, the owner 2026-12-13, Mastodon-style but as this design is): on the suggested card only
+    // THE HOME BASE (kanban #4531, the owner 2026-12-13): on the suggested card only
     const homeNote = () => el('div', { cls: 'home' }, el('p', { text: 'This is the fastest node for your connection and could be your home base.' }),
       el('details', {}, el('summary', { text: 'What is a home base?' }), el('p', { cls: 'mute small', text: HOME_BASE_TEXT })));
     const suggest = () => {
@@ -1102,11 +1102,11 @@ function startLogin() {
   };
   const goNodeSite = async () => {
     const c = checked, n = picked, base = c.base;
-    crumb('lobby'); say('signin-state', 'Checking the guard of your node…');
+    crumb('lobby'); stateOk('Checking the guard of your node…');
     const fileOk = async (url, path) => { const want = c.files.get(path); const b = want ? await get(url, { ms: 15000, most: want.size }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
     for (const path of ['verify-sw.js', 'verify-sw.html']) {
       if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path)) || !(await fileOk(`${base}/site/${path}`, path))) {
-        say('signin-state', `Stopped: the node does not serve the signed guard (${path}). Change node.`); $('signin-state').className = 'bad'; return;
+        stateBad(`Stopped: the node does not serve the signed guard (${path}). Change node.`); return;
       }
     }
     // kanban #4708: this page's own public routes (daily.json testnet.alt: a seat the census names by a tailnet path -> its public host), for the lobby there
@@ -1118,7 +1118,7 @@ function startLogin() {
     const federation = await federationForHandover([...verifiedAt.values()]);
     const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
-    say('signin-state', `Guard checked - going to ${hostName(n.endpoint)}…`);
+    stateOk(`Guard checked - going to ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
     location.assign(`${base}/site/verify-sw.html#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   };
@@ -1134,11 +1134,30 @@ function startLogin() {
   // THE WALLET CONNECTION TYPED (kanban #4887, "Connect with Nostr Wallet Connect"): optional; checked by its shape here (a pubkey, a relay,
   // a secret), refused by name when it is not one
   const typedNwc = () => { const v = String(($('nwc-in') && $('nwc-in').value) || '').trim(); if (!v) return { uri: null }; const c = parseConnection(v); return c.ok ? { uri: v } : { why: `Nostr Wallet Connect: ${c.why}` }; };
-  const stateOk = (t) => { say('signin-state', t); $('signin-state').className = ''; };
-  const stateBad = (t) => { say('signin-state', t); $('signin-state').className = 'errcard'; };
+  // THE STEPS IN A MODAL (kanban #4531, the owner 2026-12-13 on his phone: the "Signing in…" steps inline above the New-here card were easy
+  // to miss): Sign in and Create open a small centered card on a dimmed backdrop with the step list and a progress bar - done steps green
+  // with a check, the current one with a dot, a failure red with its reason and Close / Try again; the form stays underneath
+  let stepsAgain = null;
+  const stepsOpen = () => $('steps-modal').className === 'modal';
+  const openSteps = (title, again) => {
+    stepsAgain = again; say('steps-title', title); say('steps-state', ''); $('steps-state').className = 'mute';
+    $('steps-fill').style.width = '4%'; $('steps-fill').className = ''; $('steps-actions').className = 'hidden';
+    $('steps-modal').className = 'modal';
+  };
+  const closeSteps = () => { $('steps-modal').className = 'hidden'; };
+  const stepsProgress = () => { const n = $('create-steps').querySelectorAll('li').length; $('steps-fill').style.width = `${Math.min(92, 8 + n * 12)}%`; };
+  const stepsFail = (why) => {
+    say('steps-state', why); $('steps-state').className = 'bad'; $('steps-fill').className = 'bad';
+    $('steps-actions').className = 'row';
+    $('steps-close').onclick = closeSteps;
+    $('steps-again').onclick = () => { closeSteps(); if (stepsAgain) stepsAgain(); };
+  };
+  const stateOk = (t) => { say('signin-state', t); $('signin-state').className = ''; if (stepsOpen()) { say('steps-state', t); $('steps-state').className = 'mute'; } };
+  const stateBad = (t) => { say('signin-state', t); $('signin-state').className = 'errcard'; if (stepsOpen()) stepsFail(t); };
   const stepsList = () => {
     const list = $('create-steps'); list.replaceChildren(); list.className = '';
-    const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); };
+    openSteps('Signing in', () => $('signin').click());
+    const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
     const fail = (why) => { for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${why}`; } };
     const done = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; if (x) list.append(el('li', { cls: 'done', text: x })); };
     return { step, fail, done };
@@ -1198,14 +1217,15 @@ function startLogin() {
     try {
       // THE ACCOUNT STATUS (kanban #4532): every step a line, done ones checked, a failing one red with its reason
       const list = $('create-steps'); list.replaceChildren(); list.className = '';
-      const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); };
+      openSteps('Creating your wallet', () => $('create').click());
+      const step = (x) => { for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
       step('finding the sync servers');
       let made;
       try { made = await W.createPortableWallet({ name, pin, seed: s, servers: await servers(), fewOk: onTestnet(), onStep: step, nwc }); }
       catch (e) { for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${String(e.message || e)}`; } throw e; }
       for (const li of list.querySelectorAll('li.now')) li.className = 'done';
       list.append(el('li', { cls: 'done', text: 'account created' }));
-      say('signin-state', 'Account created.');
+      say('signin-state', 'Account created.'); closeSteps();
       say('words-note', made.count < 3 ? `Backup on ${made.count} sync servers, ${made.threshold} of ${made.count} needed to open it${made.sameOperator ? ', both of one operator' : ''} (testnet; mainnet needs 3 independent ones).` : '');
       $('words-note').className = made.count < 3 ? 'note warn' : 'hidden';
       showWords(s);

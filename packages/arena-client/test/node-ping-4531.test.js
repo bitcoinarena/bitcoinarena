@@ -29,6 +29,17 @@ test('#4531 the suggested card says it could be the home base, with a fold that 
   assert.match(js, /el\('summary', \{ text: 'What is a home base\?' \}\)/);
   assert.match(js, /best\.li\.insertBefore\(homeNote\(\), best\.li\.lastChild\)/, 'only on the suggested card');
   assert.match(js, /const h = r\.li\.querySelector\('\.home'\); if \(h\) h\.remove\(\);/, 'gone from a card no longer suggested');
-  assert.match(js, /HOME_BASE_TEXT = 'Like a Mastodon server, your home base is where you open the arena/);
+  assert.match(js, /HOME_BASE_TEXT = 'Your home base is where you open the arena/);
+  assert.ok(!/mastodon/i.test(js.replace(/^\s*\/\/.*$/gm, '')), 'no other service named on the page');
+});
+
+test('#4531 Sign in and Create show their steps in a centered modal: progress bar, failure in red with Close and Try again', () => {
+  const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  assert.match(html, /<div id="steps-modal" class="hidden" role="dialog" aria-modal="true"[\s\S]*?<ol id="create-steps" class="hidden"><\/ol>[\s\S]*?id="steps-again"[\s\S]*?id="steps-close"/);
+  assert.match(html, /#steps-modal\.modal\{position:fixed;inset:0;[^}]*align-items:center;justify-content:center;padding:16px;background:rgba\(5,8,15,\.72\)\}/);
+  assert.match(html, /#steps-modal \.modal-card\{width:100%;max-width:420px;/, 'fits a phone');
+  assert.match(js, /openSteps\('Signing in', \(\) => \$\('signin'\)\.click\(\)\);/);
+  assert.match(js, /openSteps\('Creating your wallet', \(\) => \$\('create'\)\.click\(\)\);/);
+  assert.match(js, /const stateBad = \(t\) => \{ say\('signin-state', t\); \$\('signin-state'\)\.className = 'errcard'; if \(stepsOpen\(\)\) stepsFail\(t\); \};/);
 });
 
