@@ -895,10 +895,21 @@ function startLogin() {
     for (const ev of ['pointerdown', 'touchstart', 'focusin']) $('nodes').addEventListener(ev, freeze, { once: true, passive: true });
     const pingOf = (n) => (Number.isFinite(n.pingMs) ? n.pingMs : Infinity);
     const passed = (n) => { const l = lights.get(n.node); return !!(l && l.ok && l.c && keys && keys.has(n.node)); };
+    // THE FIVE FASTEST, THEN "MORE…" (the owner 2026-12-13): the rows past the fifth and the address field open with More…
+    const SHOWN_FIRST = 5;
+    const limitRows = () => {
+      const lis = [...$('nodes').children];
+      lis.forEach((li, i) => li.classList.toggle('extra', i >= SHOWN_FIRST));
+      const all = $('nodes').classList.contains('all');
+      $('nodes-more').className = all ? 'hidden' : 'link';
+      $('nodes-more').textContent = lis.length > SHOWN_FIRST ? `More\u2026 (${lis.length - SHOWN_FIRST})` : 'More\u2026';
+    };
+    $('nodes-more').onclick = () => { $('nodes').classList.add('all'); $('more-box').className = ''; limitRows(); };
     const arrange = () => {
-      if (frozen) return;
+      if (frozen) { limitRows(); return; }
       const list = [...rows.values()].sort((a, b) => (Number(b.li.classList.contains('suggested')) - Number(a.li.classList.contains('suggested'))) || (pingOf(a.n) - pingOf(b.n)));
       for (const r of list) $('nodes').append(r.li);
+      limitRows();
     };
     // THE HOME BASE (kanban #4531, the owner 2026-12-13): on the suggested card only
     const homeTag = () => el('span', { cls: 'tag', title: `The fastest node for your connection - it could be your home base. ${HOME_BASE_TEXT}` }, 'Fastest \u00b7 home base ', el('span', { cls: 'info', text: '\u24d8' }));

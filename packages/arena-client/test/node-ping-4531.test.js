@@ -80,3 +80,11 @@ test('#4531 plain chips on the rows: Updating…, Slow, Offline; the technical w
   assert.match(js, /if \(!f\) \{ offlineRow\(endpoint\); return; \}/);
 });
 
+test('#4531 the five fastest first; More… opens the rest and the address field', () => {
+  const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  assert.match(js, /const SHOWN_FIRST = 5;/);
+  assert.match(js, /li\.classList\.toggle\('extra', i >= SHOWN_FIRST\)/);
+  assert.match(html, /<button id="nodes-more" type="button" class="link">More&hellip;<\/button>\s*<div id="more-box" class="hidden">[\s\S]*?id="address"[\s\S]*?<\/div>/);
+  assert.match(html, /ul\.list li\.node\.extra\{display:none\}ul\.list\.all li\.node\.extra\{display:flex\}/);
+});
+

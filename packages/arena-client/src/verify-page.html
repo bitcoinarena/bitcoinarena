@@ -168,6 +168,7 @@ li.node .home{display:none}
 li.node .sw.upd{color:var(--mute)}
 li.node .chip{order:1;font-size:11px;color:var(--mute);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:0 7px}
 li.node .chip.hidden{display:none}
+ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
 </style>
 </head>
 <body>
@@ -218,11 +219,14 @@ li.node .chip.hidden{display:none}
     <h2>Choose your node &mdash; fastest first <span id="nodes-info" class="info" title="">&#9432;</span> <button id="nodes-logout" type="button" class="hidden">Log out</button></h2>
     <p id="nodes-state" class="mute hidden"></p>
     <ul id="nodes" class="list"></ul>
+    <button id="nodes-more" type="button" class="link">More&hellip;</button>
+    <div id="more-box" class="hidden">
     <h3 id="apart-head" class="hidden">Page does not match its release</h3>
     <ul id="nodes-apart" class="list"></ul>
     <label for="address">Or enter a node's address</label>
     <input id="address" placeholder="https://" autocomplete="off" spellcheck="false">
     <p><button id="address-go" type="button">Check this node</button></p>
+    </div>
   </section>
   <section id="signin-step" class="hidden card">
     <p id="check-step" class="mute"></p>
