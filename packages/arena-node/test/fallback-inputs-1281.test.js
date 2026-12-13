@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// THE FALLBACK CLAIM'S INPUTS FROM THE SEAT'S STORE (spec §23.2, kanban #1281): FINALs, the seats' signed results by content, the node row by time.
+// THE FALLBACK CLAIM'S INPUTS FROM THE SEAT'S STORE (spec §23.2, kanban #1281): FINALs, the seats' signed results by content, the node row by the signed data held (kanban #4838).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -28,7 +28,7 @@ const result = (seat, entry, outcome, score, seenMs, db) => {
     Buffer.from(joinSignedResult(body, schnorr.sign(taggedHash('TEST', body), seats[seat].secret))), seenMs);
 };
 
-test('FINAL, four seats on one result content, as written; the node row by final_after + 60 s', () => {
+test('FINAL, four seats on one result content, as written; the node row by the signed data held', () => {
   const db = store();
   const FA = 1_000_000;
   // entry 0: FINAL (kept), whatever the results say
@@ -45,7 +45,9 @@ test('FINAL, four seats on one result content, as written; the node row by final
   const got = fallbackInputs({ db, roundIdBytes: rid, contract: { nodes: seats.map((s) => s.pub) }, entries, finalAfterMs: FA });
   assert.deepEqual(got.entries.map((e) => [e.outcome, e.by]), [['DELIVERED', 'final'], ['FAILED', 'four signatures'], ['ENTRY_VOID', 'as written']]);
   const seatHex = seats.map((s) => toHex(s.pub));
-  assert.deepEqual([...got.eligible].sort(), [0, 1, 2, 3, 4].map((i) => seatHex[i]).sort(), 'seat 5 one ms late and seat 6 silent: no node row');
+  // kanban #4838: the node row is every seat whose signed result or FINAL the store holds, not its local arrival time - seat 5 (one ms late here)
+  // counts, as it would at a seat that received it earlier; seat 6, silent, has no node row
+  assert.deepEqual([...got.eligible].sort(), [0, 1, 2, 3, 4, 5].map((i) => seatHex[i]).sort(), 'seat 6 silent: no node row');
 });
 
 test('kanban #1347: the fallback takes an entry with no FINAL as written and pays it by four signatures - the claim still waits for it', async () => {
