@@ -30,7 +30,7 @@ import { decodeRoundContract, decodeEntryContract, entryFederation, entryId as e
 import { takesAnyFederation, acksSettlement, runsDisjointRules, latePaysNoPublisher } from '../../arena-protocol/src/constants.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { stallsOut, silentSeats } from '../../arena-protocol/src/stall.js';
-import { signSettlementCommit, checkSettlementCommit, signSettlementAsk, checkSettlementAsk, asksBySeat, ASK_COMMIT, ASK_SHARE, signSettlementAck, settlementAckId, countAcks, joinAcks, splitAcks, splitSignedAck, encodeSettlementTable, decodeSettlementTable, settlementTableId, planTableRows, planTableBuild } from '../../arena-protocol/src/settlement-ack.js';
+import { signSettlementCommit, checkSettlementCommit, signSettlementAsk, checkSettlementAsk, asksBySeat, ASK_COMMIT, ASK_SHARE, signSettlementAck, settlementAckId, countAcks, checkAck, joinAcks, splitAcks, splitSignedAck, encodeSettlementTable, decodeSettlementTable, settlementTableId, planTableRows, planTableBuild } from '../../arena-protocol/src/settlement-ack.js';
 import { tableBuild } from '../../arena-protocol/src/settlement-rebuild.js';
 import { slashHoldsOnTable, encodeSlashProof, joinTableSlashEvidence } from '../../arena-protocol/src/slash.js';
 import { joinNamedClaimEvidence, splitNamedClaimEvidence, namedClaimProofBody, claimReadInput, namedOutpointText, NAMED_ROW_OFF_TABLE, NAMED_ROW_FORFEIT, NAMED_ROW_PAYEE } from '../../arena-protocol/src/named-claim-proof.js';
@@ -2532,6 +2532,14 @@ export class LockSettlement {
     for (const [key, pair] of pairs) {
       // A PAIR IS READ ONCE (NODE-OPT-1648's lesson: a rebuild is a stock-client run on the seat's own client directory), unless a seat's advertisement was missing
       if (mine.has(key) || this.#pairsRead.has(key)) continue;
+      // NO REBUILD OF A PAIR NO SEAT ACKED (kanban #4805): a peer served thousands of made-up tables with no ack, and each cost a stock-client run on the seat's
+      // own client directory every pass. A pair is filed only against a seat whose ack over that table and txid verifies, so one without such an ack is skipped
+      // here, before its table is shown or rebuilt (not marked read: the same pair served later with acks is still judged)
+      let payoutTxid;
+      try { payoutTxid = fromHex(pair.txid); } catch { continue; }
+      if (payoutTxid.length !== 32) continue;
+      const over = namedRound ? { settlementBodyId: payoutTxid } : { settlementTxid: payoutTxid };
+      if (!splitAcks(pair.acks).some((b) => checkAck(b, { seats: committee || [], roundId: roundIdBytes, payoutTableId: pair.tableId, ...over, verify: verifyAck }).ok)) continue;
       let table;
       try {
         table = decodeSettlementTable(pair.table);

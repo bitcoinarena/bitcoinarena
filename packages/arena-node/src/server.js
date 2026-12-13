@@ -5675,17 +5675,24 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   if (doubleFilesTimer.unref) doubleFilesTimer.unref();
   // A FALSE TABLE (§5A.3 table row, kanban #1040): a round a seat was asked about another pair than it rebuilt is read for 6 h, each new pair once; a seat that acked a false
   // table is filed against as soon as its advertisement is held
+  // ONE PASS AT A TIME (kanban #4805): a slow pass (stock-client rebuilds) is not overlapped by the next
+  let tablePassRunning = false;
   const tableFilesTimer = setInterval(() => {
+    if (tablePassRunning) return;
     let waiting = [];
     try { waiting = round.settlementSuspects(Date.now() - 6 * 3600000); } catch { return; }
+    const passes = [];
     for (const rid of waiting) {
       let adverts = null;
       try { adverts = verifier.advertsFor ? verifier.advertsFor(rid) : null; } catch { adverts = null; }
       let relays = [];
       try { relays = relayTargets(decodeRoundContract(new Uint8Array(round.get(rid).contract)).publicationRelays, verifier.peersOf(rid)); } catch { relays = []; }
-      settlements.fileTableProofs(rid, { advertOf: (k) => (adverts instanceof Map ? adverts.get(k) : null), relays })
-        .then((f) => { for (const why of f.refused) console.log(`[slash] ${toHex(rid).slice(0, 16)} table: ${why}`); }, (e) => console.log(`[slash] ${e.message}`));
+      passes.push(settlements.fileTableProofs(rid, { advertOf: (k) => (adverts instanceof Map ? adverts.get(k) : null), relays })
+        .then((f) => { for (const why of f.refused) console.log(`[slash] ${toHex(rid).slice(0, 16)} table: ${why}`); }, (e) => console.log(`[slash] ${e.message}`)));
     }
+    if (!passes.length) return;
+    tablePassRunning = true;
+    Promise.allSettled(passes).then(() => { tablePassRunning = false; });
   }, Number(finality.tableFileMs ?? 300000));
   if (tableFilesTimer.unref) tableFilesTimer.unref();
   // A NAMED CLAIM'S OFFENCE (§5A.3 rows (a), (b), protocol 27, kanban #1044 B1): each protocol-27 round this seat acked a settlement of, or took an entry of, in the
