@@ -5176,7 +5176,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     attestorsFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? got.attestors.map((e) => toHex(e.pubkey)) : null; },
     peersFor: (rid) => { const got = roster.attestorsFor(rid); return got.ok ? peerEndpointsOf(got.attestors, round.pubkey) : []; },
     runSource: sourceHosted ? (source, market, listed) => runSourceOnce(source, market, listed) : null,
-    opening: () => { const now = round.now(), out = []; for (const [k, d] of drawnContracts) if (d.source && Number(d.window.startMs) <= now && Number(d.window.endMs) > now) out.push({ roundId: fromHex(k), source: d.source, outcomes: d.outcomes, listed: sourcesOfRound(d.c) }); return out; },
+    opening: () => { const now = round.now(), out = []; for (const [k, d] of drawnContracts) if (d.source && Number(d.window.startMs) <= now && Number(d.window.endMs) > now) out.push({ roundId: fromHex(k), window: d.window, source: d.source, outcomes: d.outcomes, listed: sourcesOfRound(d.c) }); return out; },   // window: kanban #4595, a start kept only at the opening
     due: () => {
       // THE IDS ONLY, EVERY 10 S (kanban #742: every contract of the last 4 h was read out of the store and its id hexed on each
       // pass): a round seen for the first time has its contract read once (the store's decoded copy while it is open), and what is

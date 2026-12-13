@@ -85,9 +85,12 @@ test('a source market is signed from its source, once, and a failed read waits f
 test('a rising market reads when its window opens and is compared to that', async () => {
   const roundId = new Uint8Array(32).fill(8), self = 'ab'.repeat(32); const asked = [];
   const r = { roundId, window: { startMs: 0n, endMs: 1000n }, source: { kind: 1, rule: 3 }, outcomes: ['Up', 'Down'] };
-  const a = new DrawnAttestor({ verify: () => true, readPrice: async () => null, selfKey: self, sign: () => new Uint8Array(64), attestorsFor: () => [self], now: () => 10000000, opening: () => [r],
+  // kanban #4595: the start is read at the window's opening (within READ_GAP_MS), the word after its end
+  let clock = 5;
+  const a = new DrawnAttestor({ verify: () => true, readPrice: async () => null, selfKey: self, sign: () => new Uint8Array(64), attestorsFor: () => [self], now: () => clock, opening: () => [r],
     runSource: async (s, m) => { asked.push([s.rule, m.start]); return s.rule === 0 ? { ok: true, out: 100 } : { ok: true, out: 'Up' }; } });
   await a.read(); await a.read();
+  clock = 10000000;
   assert.equal(asked.length, 1);
   assert.equal((await a.wordForSource(r)).body.outcome, 0);
   assert.deepEqual(asked[1], [3, 100]);
@@ -113,7 +116,7 @@ test('#1376 after a restart the source market\'s word is the one signed before, 
   assert.equal(restarted.served(r.roundId).body.outcome, 0);
   // A RISING MARKET: its opening value survives the restart
   const rise = { roundId: new Uint8Array(32).fill(10), window: { startMs: 0n, endMs: 1000n }, source: { kind: 1, rule: 3 }, outcomes: ['Up', 'Down'] };
-  const opener = new DrawnAttestor({ verify: () => true, readPrice: async () => null, selfKey: self, sign: () => new Uint8Array(64), attestorsFor: () => [self], now: () => 10000000, opening: () => [rise], store,
+  const opener = new DrawnAttestor({ verify: () => true, readPrice: async () => null, selfKey: self, sign: () => new Uint8Array(64), attestorsFor: () => [self], now: () => 5, opening: () => [rise], store,
     runSource: async (s) => (s.rule === 0 ? { ok: true, out: 100 } : { ok: true, out: 'Up' }) });
   await opener.read();
   const asked = [];

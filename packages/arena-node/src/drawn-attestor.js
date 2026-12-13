@@ -15,7 +15,8 @@
 //            (the /outcome intake, which checks it against the draw) and handed to every seat of the round.
 //
 // A MARKET WITH ITS OWN SOURCE (kanban #920) is the same but for READ and the rule: at the window's end the seat makes the market's reads and runs its code or field rule
-// in the market sandbox (`runSource`, off the node's thread, so this pass waits and the seat does not). A "rises" rule reads once more when its window opens (`opening`).
+// in the market sandbox (`runSource`, off the node's thread, so this pass waits and the seat does not). A "rises" rule reads once more when its window opens (`opening`),
+// within READ_GAP_MS of its opening (kanban #4595): a seat that missed the opening signs nothing for it.
 //
 // Honest seats whose readings agree sign the same bytes. Seats that read a near tie differently sign different bodies; only 5 over
 // ONE body make an attestation, and a round with none by its deadline is refunded as any unattested market is.
@@ -198,6 +199,12 @@ export class DrawnAttestor {
       for (const r of this.opening()) {
         const id = toHex(r.roundId);
         if (r.source.rule !== MARKET_RULE.RISES || this.#start(id) !== undefined) continue;
+        // kanban #4595 (gap in #2461 for a market's own source): opening() lists a round for its whole window, and the first value read
+        // was kept as its start - a seat restarted over the opening (or whose read failed then, or that learned of the round late) took
+        // a value read minutes in and signed the other side, so honest seats split and two colluding seats picked the outcome or VOID.
+        // The start is kept only when read within READ_GAP_MS of the window's opening; a seat that missed it keeps none and signs nothing
+        const opens = r.window && r.window.startMs !== undefined && r.window.startMs !== null ? BigInt(r.window.startMs) : null;
+        if (opens === null || BigInt(at) < opens || BigInt(at) - opens > BigInt(READ_GAP_MS)) continue;
         const got = await this.runSource({ ...r.source, rule: MARKET_RULE.VALUE }, { outcomes: r.outcomes }, r.listed);
         if (got.ok) { this.starts.set(id, got.out); if (this.store) try { this.store.keepStart(id, got.out, this.now()); } catch { /* memory only */ } }
       }
