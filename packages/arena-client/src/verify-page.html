@@ -240,8 +240,8 @@ li.node .home{display:none}
           <p class="mute small hint">From your Lightning wallet's "connect an app" page (Alby Hub, Coinos, Primal, …). It pays deposits and entries; kept encrypted in your backup, set up once.</p>
         </details>
         <label class="check"><input id="remember" type="checkbox" checked> Keep me signed in on this device</label>
-        <details id="restore"><summary>Restore with 24 words</summary>
-          <label for="words-in">Your 24 words</label>
+        <details id="restore"><summary>Restore with your 12 or 24 words</summary>
+          <label for="words-in">Your 12 or 24 words</label>
           <textarea id="words-in" rows="3" autocomplete="off" spellcheck="false"></textarea>
           <p><button id="words-go" type="button">Open with my words</button></p>
         </details>
@@ -250,7 +250,7 @@ li.node .home{display:none}
       <div id="words-box" class="hidden">
         <p id="words-note" class="hidden"></p>
         <div id="words-shown">
-          <h2>Your 24 words</h2>
+          <h2>Your 12 words</h2>
           <p class="mute small">Write them down, in order. They are shown once, and they open your wallet even without any server.</p>
           <ol id="words"></ol>
           <div class="row"><button id="words-done" type="button">I wrote them down</button> <button id="words-copy" type="button">Copy</button> <span id="words-copied" class="mute small"></span> <button id="words-later" type="button" class="link">Verify later</button></div>

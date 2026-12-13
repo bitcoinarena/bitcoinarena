@@ -26,7 +26,7 @@ import * as W from './sync-wallet.js';
 import { decodePageCheck, pageStateOf, pageStateLine, STATE } from './page-check.js';
 import { BOOTSTRAP_HINTS } from './bootstrap-hints-compiled.js';
 import { gatherHints } from './bootstrap.js';
-import { phraseFromSeed, seedFromPhrase } from './bip39.js';
+import { phraseFromSeed, seedFromPhrase, newShortWallet } from './bip39.js';
 import { rememberLogin, recallLogin, forgetLogin, idbKv } from './remember-login.js';   // kanban #4887
 import { parseConnection } from './nwc.js';   // kanban #4887
 import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
@@ -1228,7 +1228,9 @@ function startLogin() {
     const why = W.signInNameRefusal(name) || W.portableSecretRefusal(pin) || tn.why;
     if (why) { stateBad(why); return; }
     nwc = tn.uri;
-    const s = crypto.getRandomValues(new Uint8Array(32));
+    // kanban #4889: a new wallet is 12 words; its seed is what those words open
+    const w = newShortWallet();
+    const s = w.seed;
     stateOk('Creating your wallet…');
     try {
       // THE ACCOUNT STATUS (kanban #4532): every step a line, done ones checked, a failing one red with its reason
@@ -1244,20 +1246,20 @@ function startLogin() {
       say('signin-state', 'Account created.'); closeSteps();
       say('words-note', made.count < 3 ? `Backup on ${made.count} sync servers, ${made.threshold} of ${made.count} needed to open it${made.sameOperator ? ', both of one operator' : ''} (testnet; mainnet needs 3 independent ones).` : '');
       $('words-note').className = made.count < 3 ? 'note warn' : 'hidden';
-      showWords(s);
+      showWords(w.seed, w.words);
     } catch (e) { stateBad(String(e.message || e)); }
   };
   // THE 24 WORDS, SHOWN ONCE, THEN ASKED BACK (kanban #4532): a numbered grid with a copy button; "I wrote them down" asks three of them at
   // random; "Verify later" goes on without
-  const showWords = (s) => {
-    const words = phraseFromSeed(s).phrase.split(' ');
+  const showWords = (s, shown = null) => {
+    const words = shown || phraseFromSeed(s).phrase.split(' ');
     $('words').replaceChildren(...words.map((w, i) => el('li', {}, el('span', { cls: 'n', text: String(i + 1) }), el('span', { text: w }))));
     $('words-box').className = 'words'; $('words-shown').className = ''; $('words-verify').className = 'hidden'; $('signin-main').className = 'hidden';
     $('words-copy').onclick = async () => { try { await navigator.clipboard.writeText(words.join(' ')); say('words-copied', 'Copied.'); } catch { say('words-copied', 'Copy is not allowed here - write them down.'); } };
     const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); setMode('signin'); justCreated = true; signed(s, 'Account created.'); };
     $('words-later').onclick = done;
     $('words-done').onclick = () => {
-      const ask = [...crypto.getRandomValues(new Uint32Array(24))].map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, i]) => i).sort((a, b) => a - b);
+      const ask = [...crypto.getRandomValues(new Uint32Array(words.length))].map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, i]) => i).sort((a, b) => a - b);
       $('words').replaceChildren(); $('words-shown').className = 'hidden'; $('words-verify').className = '';
       $('words-ask').replaceChildren(...ask.map((i) => el('label', {}, el('span', { text: `Word ${i + 1}` }), el('input', { 'data-i': String(i), autocomplete: 'off', spellcheck: 'false' }))));
       $('words-check').onclick = () => {
@@ -1272,10 +1274,10 @@ function startLogin() {
   $('words-go').onclick = () => {
     if (refusal) return;
     const r = seedFromPhrase($('words-in').value); $('words-in').value = '';
-    if (!r || !r.ok) { say('signin-state', (r && r.why) || 'those are not 24 words of a wallet'); return; }
+    if (!r || !r.ok) { say('signin-state', (r && r.why) || 'those are not the 12 or 24 words of a wallet'); return; }
     const tn = typedNwc(); if (tn.why) { stateBad(tn.why); return; }
     nwc = tn.uri;
-    signed(r.seed, 'Opened with your 24 words.');
+    signed(r.seed, 'Opened with your words.');
   };
   // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses
   // A LOBBY THAT CANNOT START HERE (kanban #4531, owner 2026-12-12 07:53 local on seat2: "Not started: this page's own directory holds another
