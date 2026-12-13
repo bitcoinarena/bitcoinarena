@@ -378,7 +378,7 @@ import { genesisFor, committeesStand } from '../../arena-protocol/src/genesis.js
 import { nonceGen as musigNonceGen, bondSigningContext as musigBondContext, bondPartialSign as musigBondPartial } from './musig2.js';
 import { marketWindowOf, decodeAttestation, attestationStands, attestationBodyId, outcomeStanding, marketTerminal, attestationTimely, roundTermsOf, backupOpensAtMs, marketCutOf, MARKET_CUT_GRACE_MS } from '../../arena-protocol/src/attested.js';
 import { verifyEd25519 } from './ed25519.js';
-import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync, createReadStream } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, writeFileSync, statSync, readdirSync, renameSync, appendFileSync, createReadStream, rmSync } from 'node:fs';
 import { join as joinPath, dirname as dirnamePath, basename as basenamePath } from 'node:path';
 import { parseConf } from './arena-conf.js';   // kanban #3929: the installer home's arena.conf (release_publishers)
 // kanban #4332 (audit #4138 n90-fixbypass-hosting-1, bypass of #3830): the static doors (GET /replay/client.js, /replay/core.js, /replay, /owner/*)
@@ -7542,17 +7542,32 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // the game: it fetches the core by the proof's sim_wasm_hash and replays in its sandbox". Its package is asked of the seats that list the game
   // (GET /plugin), checked as an install is (verifyPackage: the developer's signature, every core by its hash) and kept apart from the hosted
   // games, under `<plugins dir>-judge`: it is never hosted, offered or served from here.
-  const judgeGames = new Map();          // game id hex -> hosted-shaped entry
+  // BOUNDED (kanban #4823, audit f0-game-gossip-1): the game id comes from the proof's own contract, so an author who signs N games of their
+  // own and lists them made every holder fetch, install, load and keep all N for good (heap and disk without end), and asked every seat
+  // again for each id nobody lists. Now at most JUDGE_GAMES_MAX are kept, least recently judged out first - its entry dropped and its
+  // directory under `<plugins dir>-judge` removed, with any other game directory there this seat neither keeps nor is fetching (one left by an earlier
+  // run) - and a game no seat served is not asked for again for JUDGE_MISS_MS. A caller gets a map of its one game, so an eviction while
+  // it judges takes nothing from under it.
+  const JUDGE_GAMES_MAX = 8, JUDGE_MISS_MS = 60000, JUDGE_MISSES_MAX = 1024;
+  const judgeGames = new Map();          // game id hex -> hosted-shaped entry, oldest judged first
+  const judgeMisses = new Map();         // game id hex -> ms until which no seat is asked for it again
   const judgeFetching = new Map();
+  const judgeDir = () => (pluginsDir ? `${pluginsDir}-judge` : joinPath(os.tmpdir(), `arena-judge-${toHex(round.pubkey).slice(0, 16)}`));
+  const judgeKeep = (game, entry) => {
+    judgeGames.delete(game); judgeGames.set(game, entry);
+    while (judgeGames.size > JUDGE_GAMES_MAX) judgeGames.delete(judgeGames.keys().next().value);
+    try { for (const d of readdirSync(judgeDir())) if (/^[0-9a-f]{64}$/.test(d) && !judgeGames.has(d) && !judgeFetching.has(d)) rmSync(joinPath(judgeDir(), d), { recursive: true, force: true }); } catch { /* nothing there */ }
+  };
   const judgeGameOf = async (contract) => {
     const game = toHex(contract.gameId);
     if (hosted.has(game)) return hosted;
-    if (judgeGames.has(game)) return judgeGames;
+    if (judgeGames.has(game)) { const entry = judgeGames.get(game); judgeGames.delete(game); judgeGames.set(game, entry); return new Map([[game, entry]]); }
+    if ((judgeMisses.get(game) || 0) > Date.now()) return null;
     if (!judgeFetching.has(game)) judgeFetching.set(game, (async () => {
       let froms = [];
       try { const ng = await networkAppsNow(); const row = ng.games.find((g) => g.id === game); froms = row ? row.seats : networkSeats(); } catch { froms = networkSeats(); }
       // a node from main.js always has a plugins directory; one without (a test's) keeps the judged game in a temp directory of its own
-      const dir = pluginsDir ? `${pluginsDir}-judge` : joinPath(os.tmpdir(), `arena-judge-${toHex(round.pubkey).slice(0, 16)}`);
+      const dir = judgeDir();
       for (const from of froms) {
         try {
           const r = await fetch(`${String(from).replace(/\/+$/, '')}/plugin?game=${game}`, { signal: AbortSignal.timeout(15000) });
@@ -7563,14 +7578,18 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
           const reg = await registrationFromPackage(installPackage(dir, pkg, game), pkg);
           const entry = hostedPlugins([reg]).get(game);
           if (!entry) continue;
-          judgeGames.set(game, entry);
+          judgeKeep(game, entry);
           console.log(`[judge] ${game.slice(0, 16)} fetched from ${from} to judge its proofs (not hosted here)`);
-          return true;
+          return entry;
         } catch (e) { console.log(`[judge] ${game.slice(0, 16)} from ${from}: ${String(e.message || e).slice(0, 160)}`); }
       }
-      return false;
+      // kanban #4823: no seat served it - not asked of every seat again for a while (the misses kept are bounded too)
+      judgeMisses.delete(game); judgeMisses.set(game, Date.now() + JUDGE_MISS_MS);
+      while (judgeMisses.size > JUDGE_MISSES_MAX) judgeMisses.delete(judgeMisses.keys().next().value);
+      return null;
     })().finally(() => judgeFetching.delete(game)));
-    return (await judgeFetching.get(game)) ? judgeGames : null;
+    const entry = await judgeFetching.get(game);
+    return entry ? new Map([[game, entry]]) : null;
   };
   const judgeProofBytes = createProofJudge({ censusOf: (contract, rid) => roster.censusFor(rid, null, roundOf(contract, rid)),
     coreFetch: async (contract, rid) => { const games = await judgeGameOf(contract); return games ? coreForRound(contract, rid, games) : null; },
