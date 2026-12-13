@@ -84,6 +84,28 @@ export function agreedLevel(boards, needed) {
   if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same level, ${needed} are needed` };
   return { ok: true, level: best.level, seats: best.seats };
 }
+/**
+ * THE DAY'S BOARD THE SEATS AGREE ON (kanban #4597): the client painted the board, its `final` flag and the player's rank from the FIRST seat
+ * whose unsigned GET /day-board carried `boards` (at the day's end the first that said `final`) - one seat of 7 answering the agreed level and
+ * run with 98 invented rows ahead of the player and final: true showed every player a forged final board and rank 99. Now a board is shown
+ * only when at least `needed` seats name it identically (its final flag and every row of both lists), as agreedLevel does for the level;
+ * else nothing is shown and the reason is given. -> { ok, board, seats } | { ok: false, why }
+ */
+export function agreedBoard(boards, needed) {
+  const rowKey = (r) => (r && typeof r === "object" ? [r.rank, String(r.player || ""), Number(r.score) || 0, r.outcome || null, String(r.entryId || "")] : null);
+  const groups = new Map();
+  for (const b of boards || []) {
+    const bb = b && b.boards;
+    if (!bb || typeof bb !== "object" || !Array.isArray(bb.players || [])) continue;
+    const auto = Array.isArray(bb.automated) ? bb.automated : [];
+    const k = JSON.stringify([b.final === true, (bb.players || []).map(rowKey), auto.map(rowKey)]);
+    const g = groups.get(k) || { board: b, seats: 0 }; g.seats++; groups.set(k, g);
+  }
+  const best = [...groups.values()].sort((a, b) => b.seats - a.seats)[0];
+  if (!best) return { ok: false, why: "no node of the round holds today's board yet" };
+  if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same board, ${needed} are needed` };
+  return { ok: true, board: best.board, seats: best.seats };
+}
 /** The core's candles (dollars) from the board's (cents), as arena-protocol day-level.js coreCandles. */
 export const coreCandles = (cents) => cents.map(([t, ...p]) => [t, ...p.map((c) => c / 100)]);
 

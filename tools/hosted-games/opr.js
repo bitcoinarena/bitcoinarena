@@ -27,15 +27,15 @@
 //   8f3b7f294b4ad509 packages/arena-protocol/src/receipt.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   dac9c1583fa02ce3 packages/arena-client/src/reread.js
-//   dc157311240c5908 packages/arena-protocol/src/lock-expiry.js
+//   3e272e94bf88f2e1 packages/arena-protocol/src/lock-expiry.js
 //   e04022a6149a7989 packages/arena-protocol/src/point.js
 //   2676296dd49c5c8d packages/arena-protocol/src/contracts.js
 //   97b414948db141ca packages/arena-protocol/src/payout.js
 //   569208b5a74074fc packages/arena-protocol/src/tick.js
 //   d8359b5128f28b1f packages/arena-protocol/src/first-mark.js
 //   246f70f04cc61368 packages/arena-protocol/src/batch.js
-//   3d51c82d49374d47 packages/orange-pill-run/client/src/hosted-plan.js
-//   ab8d9ea4c0eb0247 packages/orange-pill-run/client/src/hosted-run.js
+//   6ab39453bc841073 packages/orange-pill-run/client/src/hosted-plan.js
+//   c1ca99ba87c02e8f packages/orange-pill-run/client/src/hosted-run.js
 (() => {
 "use strict";
 const __m = Object.create(null);
@@ -4224,6 +4224,8 @@ const lxHex = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0'))
  */
 const FASTEST_BLOCK_MS = Object.freeze({ [lxHex(NETWORK_ID_REGTEST)]: 10000n, [lxHex(NETWORK_ID_TESTNET4)]: 60000n });
 const LOCK_EXPIRY_MARGIN_MS = 30n * 60n * 1000n;
+/** A grid series is posted for a day of rounds at most: the last round's entry close is within this of the committee time. */
+const SERIES_DAY_MS = 24n * 3600n * 1000n;
 
 const fastestBlockMsOf = (networkId) => FASTEST_BLOCK_MS[lxHex(networkId)] ?? null;
 
@@ -4263,14 +4265,22 @@ function stakeExpiryFits(contract, { manifest = null } = {}) {
   // no seat settles or forfeits comes back only at expiry, so a round naming 0xffffffff blocks froze its players' sats for
   // good. Creators name exactly `marketExpiryBlocks` (duty-day.js); the slack only absorbs a differing objection-window or
   // clock reading. Page and seats both refuse more, before any lock.
-  const most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
+  // A ROUND OF A DAY'S GRID SERIES (kanban #4888, the owner's Up/Down entry refused 2026-12-13: round 17 of the day named 1241 blocks, its own
+  // life needs 446, at most 892 were taken): every round of a grid names the span of the grid's LAST round (grid-build.js - one template, one
+  // number), so an early round names far more than its own life. For a round of a series the bound is a whole day of rounds past its committee
+  // time - still a bound (a day and its deadlines), never the 0xffffffff of #4668.
+  let most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
+  if (contract.seriesId) {
+    const day = marketExpiryBlocks({ ...contract, entryCloseMs: contract.committeeTimeMs + SERIES_DAY_MS }, terms);
+    if (day.ok) most = Math.max(most, day.blocks);
+  }
   if (contract.stakeExpiryBlocks > most)
     return { ok: false, why: `that market round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks need only ${need.blocks} blocks `
       + `(at most ${most} are taken: a longer lock freezes a player's stake past the round's whole life)` };
   return { ok: true, blocks: contract.stakeExpiryBlocks, need: need.blocks };
 }
 
-return { FASTEST_BLOCK_MS, LOCK_EXPIRY_MARGIN_MS, fastestBlockMsOf, marketExpiryBlocks, marketSettledByMs, stakeExpiryFits };
+return { FASTEST_BLOCK_MS, LOCK_EXPIRY_MARGIN_MS, SERIES_DAY_MS, fastestBlockMsOf, marketExpiryBlocks, marketSettledByMs, stakeExpiryFits };
 })();
 __m["packages/arena-protocol/src/point.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -6737,6 +6747,28 @@ function agreedLevel(boards, needed) {
   if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same level, ${needed} are needed` };
   return { ok: true, level: best.level, seats: best.seats };
 }
+/**
+ * THE DAY'S BOARD THE SEATS AGREE ON (kanban #4597): the client painted the board, its `final` flag and the player's rank from the FIRST seat
+ * whose unsigned GET /day-board carried `boards` (at the day's end the first that said `final`) - one seat of 7 answering the agreed level and
+ * run with 98 invented rows ahead of the player and final: true showed every player a forged final board and rank 99. Now a board is shown
+ * only when at least `needed` seats name it identically (its final flag and every row of both lists), as agreedLevel does for the level;
+ * else nothing is shown and the reason is given. -> { ok, board, seats } | { ok: false, why }
+ */
+function agreedBoard(boards, needed) {
+  const rowKey = (r) => (r && typeof r === "object" ? [r.rank, String(r.player || ""), Number(r.score) || 0, r.outcome || null, String(r.entryId || "")] : null);
+  const groups = new Map();
+  for (const b of boards || []) {
+    const bb = b && b.boards;
+    if (!bb || typeof bb !== "object" || !Array.isArray(bb.players || [])) continue;
+    const auto = Array.isArray(bb.automated) ? bb.automated : [];
+    const k = JSON.stringify([b.final === true, (bb.players || []).map(rowKey), auto.map(rowKey)]);
+    const g = groups.get(k) || { board: b, seats: 0 }; g.seats++; groups.set(k, g);
+  }
+  const best = [...groups.values()].sort((a, b) => b.seats - a.seats)[0];
+  if (!best) return { ok: false, why: "no node of the round holds today's board yet" };
+  if (best.seats < needed) return { ok: false, why: `only ${best.seats} of the round's nodes name the same board, ${needed} are needed` };
+  return { ok: true, board: best.board, seats: best.seats };
+}
 /** The core's candles (dollars) from the board's (cents), as arena-protocol day-level.js coreCandles. */
 const coreCandles = (cents) => cents.map(([t, ...p]) => [t, ...p.map((c) => c / 100)]);
 
@@ -6797,7 +6829,7 @@ function readKept(k) {
     pending: pending.map((p) => ({ from: p.from, to: p.to, mark: !!p.mark, msgs: p.msgs.map(hexBytes) })) };
 }
 
-return { BATCH_TICKS, FIRST_MARK, FIRST_PREVIOUS_MARK, LAG_MS, agreedLevel, batchEnd, batchMessages, boardRows, clock, coreCandles, cutsOf, dueMs, entryRefusal, heldAt, keptRun, marksAt, readKept, runOf, ticksDue };
+return { BATCH_TICKS, FIRST_MARK, FIRST_PREVIOUS_MARK, LAG_MS, agreedBoard, agreedLevel, batchEnd, batchMessages, boardRows, clock, coreCandles, cutsOf, dueMs, entryRefusal, heldAt, keptRun, marksAt, readKept, runOf, ticksDue };
 })();
 __m["packages/orange-pill-run/client/src/hosted-run.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
@@ -6834,10 +6866,10 @@ const { bytesUpTo } = __m["packages/arena-client/src/reread.js"];
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 const { decodeEntryContract, entryId, runTicksForEntry } = __m["packages/arena-protocol/src/contracts.js"];
 const { roundEndMs } = __m["packages/arena-protocol/src/first-mark.js"];
-const { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } = __m["packages/orange-pill-run/client/src/hosted-plan.js"];
+const { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } = __m["packages/orange-pill-run/client/src/hosted-plan.js"];
 
 const W0 = window;
-W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
+W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
 const C = W0.ARENACLIENT, A = W0.ARENA_HOSTED;
 const O = W0.ARENA_OPR_HOSTED;
 const $ = (id) => document.getElementById(id);
@@ -7128,7 +7160,14 @@ else A.ready.then(async () => {
       for (const x of rows) add(x);
       if (own) add(own, true);
       if (!rows.length) { const tr = tb.insertRow(); const td = tr.insertCell(); td.textContent = "No ranked run yet"; }
-      $("bLine").textContent = (b.final ? "Today's board, final" : "Today's board, provisional until " + new Date(endMs).toISOString().slice(11, 16) + " UTC") + " · " + (b.boards && b.boards.players ? b.boards.players.length : 0) + " players";
+      $("bLine").textContent = (b.final === true ? "Today's board, final" : "Today's board, provisional until " + new Date(endMs).toISOString().slice(11, 16) + " UTC") + " · " + (b.boards && b.boards.players ? b.boards.players.length : 0) + " players";
+    };
+    // kanban #4597: only a board `needed` seats name identically is painted (final only when they all say final), never one seat's answer
+    const showBoard = (got) => {
+      const ab = agreedBoard(got, needed);
+      if (!ab.ok) { if (!O.board) $("bLine").textContent = "Today's board: " + ab.why; return; }
+      const b = ab.board; paintBoard(b);
+      O.board = { final: b.final === true, players: (b.boards.players || []).length, rank: ((b.boards.players || []).find((r) => r.entryId === h.entry) || {}).rank || null };
     };
     let mine = null, agreeing = 0;
     for (let n = 0; n < 40 && !(mine && agreeing >= needed); n++) {
@@ -7137,8 +7176,7 @@ else A.ready.then(async () => {
       const by = new Map(); for (const r of runs) { const key = r.outcome + "/" + r.score; by.set(key, (by.get(key) || 0) + 1); }
       const top = [...by.entries()].sort((a, b) => b[1] - a[1])[0];
       if (top) { agreeing = top[1]; mine = runs.find((r) => r.outcome + "/" + r.score === top[0]); }
-      const b = got.find((x) => x && x.boards);
-      if (b) { paintBoard(b); O.board = { final: !!b.final, players: (b.boards.players || []).length, rank: ((b.boards.players || []).find((r) => r.entryId === h.entry) || {}).rank || null }; }
+      showBoard(got);
       rSay.textContent = mine ? "The round's nodes replayed your run: " + String(mine.outcome).toLowerCase() + ", " + Number(mine.score).toLocaleString("en-US") + " (" + agreeing + " agree)." : "Waiting for the round's nodes to replay your run …";
       if (!(mine && agreeing >= needed)) await wait(3000);
     }
@@ -7155,8 +7193,7 @@ else A.ready.then(async () => {
       if (sr.ok && sr.final) break;
       await wait(5000);
     }
-    const fb = await boards(seats, rid); const b = fb.find((x) => x && x.boards && x.final) || fb.find((x) => x && x.boards);
-    if (b) { paintBoard(b); O.board = { final: !!b.final, players: (b.boards.players || []).length, rank: ((b.boards.players || []).find((r) => r.entryId === h.entry) || {}).rank || null }; }
+    showBoard(await boards(seats, rid));
     step("signed", O.result.signed || null);
   }
   if (over) { finish(); return; }

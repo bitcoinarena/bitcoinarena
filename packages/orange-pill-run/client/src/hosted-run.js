@@ -32,11 +32,11 @@ import { bytesUpTo } from "../../../arena-client/src/reread.js";
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 import { decodeEntryContract, entryId, runTicksForEntry } from "../../../arena-protocol/src/contracts.js";
 import { roundEndMs } from "../../../arena-protocol/src/first-mark.js";
-import { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, coreCandles, entryRefusal,
+import { FIRST_MARK, LAG_MS, batchEnd, marksAt, dueMs, ticksDue, batchMessages, FIRST_PREVIOUS_MARK, agreedLevel, agreedBoard, coreCandles, entryRefusal,
   boardRows, runOf, clock, keptRun, readKept, heldAt, cutsOf } from "./hosted-plan.js";
 
 const W0 = window;
-W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
+W0.ARENA_OPR_HOSTED = { cutsOf, batchEnd, marksAt, dueMs, ticksDue, agreedLevel, agreedBoard, coreCandles, entryRefusal, boardRows, runOf, clock, keptRun, readKept, heldAt, FIRST_MARK, LAG_MS };
 const C = W0.ARENACLIENT, A = W0.ARENA_HOSTED;
 const O = W0.ARENA_OPR_HOSTED;
 const $ = (id) => document.getElementById(id);
@@ -327,7 +327,14 @@ else A.ready.then(async () => {
       for (const x of rows) add(x);
       if (own) add(own, true);
       if (!rows.length) { const tr = tb.insertRow(); const td = tr.insertCell(); td.textContent = "No ranked run yet"; }
-      $("bLine").textContent = (b.final ? "Today's board, final" : "Today's board, provisional until " + new Date(endMs).toISOString().slice(11, 16) + " UTC") + " · " + (b.boards && b.boards.players ? b.boards.players.length : 0) + " players";
+      $("bLine").textContent = (b.final === true ? "Today's board, final" : "Today's board, provisional until " + new Date(endMs).toISOString().slice(11, 16) + " UTC") + " · " + (b.boards && b.boards.players ? b.boards.players.length : 0) + " players";
+    };
+    // kanban #4597: only a board `needed` seats name identically is painted (final only when they all say final), never one seat's answer
+    const showBoard = (got) => {
+      const ab = agreedBoard(got, needed);
+      if (!ab.ok) { if (!O.board) $("bLine").textContent = "Today's board: " + ab.why; return; }
+      const b = ab.board; paintBoard(b);
+      O.board = { final: b.final === true, players: (b.boards.players || []).length, rank: ((b.boards.players || []).find((r) => r.entryId === h.entry) || {}).rank || null };
     };
     let mine = null, agreeing = 0;
     for (let n = 0; n < 40 && !(mine && agreeing >= needed); n++) {
@@ -336,8 +343,7 @@ else A.ready.then(async () => {
       const by = new Map(); for (const r of runs) { const key = r.outcome + "/" + r.score; by.set(key, (by.get(key) || 0) + 1); }
       const top = [...by.entries()].sort((a, b) => b[1] - a[1])[0];
       if (top) { agreeing = top[1]; mine = runs.find((r) => r.outcome + "/" + r.score === top[0]); }
-      const b = got.find((x) => x && x.boards);
-      if (b) { paintBoard(b); O.board = { final: !!b.final, players: (b.boards.players || []).length, rank: ((b.boards.players || []).find((r) => r.entryId === h.entry) || {}).rank || null }; }
+      showBoard(got);
       rSay.textContent = mine ? "The round's nodes replayed your run: " + String(mine.outcome).toLowerCase() + ", " + Number(mine.score).toLocaleString("en-US") + " (" + agreeing + " agree)." : "Waiting for the round's nodes to replay your run …";
       if (!(mine && agreeing >= needed)) await wait(3000);
     }
@@ -354,8 +360,7 @@ else A.ready.then(async () => {
       if (sr.ok && sr.final) break;
       await wait(5000);
     }
-    const fb = await boards(seats, rid); const b = fb.find((x) => x && x.boards && x.final) || fb.find((x) => x && x.boards);
-    if (b) { paintBoard(b); O.board = { final: !!b.final, players: (b.boards.players || []).length, rank: ((b.boards.players || []).find((r) => r.entryId === h.entry) || {}).rank || null }; }
+    showBoard(await boards(seats, rid));
     step("signed", O.result.signed || null);
   }
   if (over) { finish(); return; }
