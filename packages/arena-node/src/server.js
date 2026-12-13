@@ -9295,6 +9295,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     let why = null;
     if (!round.stakeLock(eid) || (round.feeLock && !round.feeLock(eid))) {
       let answers = await ofPeers(`/order-locks?entry=${entryHex}`, (r) => peerJsonUpTo(r, LOCKS_MAX_BYTES), reached);   // capped (#1870, #1901)
+      // `reached.holders` / `reached.needed` (kanban #4839): how many answering peers named a lock of it, and how many peers' word this pass
+      // would take a lock on (1 unless the lock-close threshold below applies) - POST /refused-lock waits only while the unanswered peers could
+      // still make that count
+      if (reached) { reached.holders = answers.filter((l) => l && (l.stake || l.fee)).length; reached.needed = 1; }
       // OR ONE COMMITTEE SEAT'S SIGNED WORD THAT IT TOOK THAT VERY LOCK BEFORE THE CLOSE (kanban #2483, refutes #2225 on the honest path): the
       // peers exclude this seat, so with a threshold above n - 1 (2-of-2) no lock missing here at the close could ever be taken - an honest
       // lock that reached one seat before the close left that seat playing the entry and this one signing VOID, the round never settled.
@@ -9339,6 +9343,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       let vouchedMs = null;
       if (closedAt !== null && BigInt(Math.floor(Number(round.now()))) > closedAt) {
         const needed = roundThreshold(slotsForRole(decodeRoundContract(new Uint8Array(round.get(rid).contract)), 'settlement'));   // 2.0: the settlement role's slots
+        if (reached) reached.needed = !pick && oneWordEnough && closeMs !== null ? 1 : needed;   // kanban #4839: #2483's one signed word, else the threshold
         // each kind this seat lacks, held by that peer and verified there by the close (older builds name no time: not counted)
         const inTime = (l, k) => l && l[k] && Number.isSafeInteger(l[`${k}VerifiedMs`]) && BigInt(l[`${k}VerifiedMs`]) <= closedAt;
         const lacks = ['stake', ...(round.feeLock ? ['fee'] : [])].filter((k) => !(k === 'stake' ? round.stakeLock(eid) : round.feeLock(eid)));
@@ -17210,7 +17215,12 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             // (#1639) then refused the close's repair once seat 0 was back, and the 2-of-2 never settled: #4079's split again. A lock is kept here only
             // when every peer of the round answered GET /order-locks (its locks, or 404: none) and none of them got it taken; otherwise ask again later.
             // (an entry with no stake asks no one - takeEntryParts reads nothing for it - and is kept as before)
-            if (threw || reached.answered < reached.asked)
+            // UNLESS THE UNANSWERED PEERS COULD NEVER GET IT TAKEN (kanban #4839, audit e0-seat-entry-1): one seat of three answering 500 (or never)
+            // to GET /order-locks made every honest seat answer 503 for good, and the unentered lock was kept as refused nowhere - no return until
+            // its expiry. A lock is taken here only on `needed` peers' word (the round's threshold past the lock close; one under #2483's 2-of-2
+            // rule), so the wait holds only while the unanswered peers plus the answering ones that named a lock could reach that count.
+            const unanswered = reached.asked - reached.answered;
+            if (threw || (unanswered > 0 && unanswered + (reached.holders || 0) >= (reached.needed || 1)))
               return text(res, 503, `that lock is the ${kind} lock of an entry this signer node holds, and ${reached.asked - reached.answered} of the round's ${reached.asked} other seats could not be asked whether they took it in time: try again (kanban #4116)`);
           }
         }
