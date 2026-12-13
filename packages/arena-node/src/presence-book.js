@@ -28,7 +28,7 @@ import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { absentFrom, weightsOf, checkAbsenceProof, provenProof, presentAt, missedAt, inWindow, ABSENCE_PROOF_SEATINGS } from '../../arena-protocol/src/presence.js';
 import { heartbeatSlotOf, decodeHeartbeatCertificate, HEARTBEAT_ROLES, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS } from '../../arena-protocol/src/heartbeat.js';
 import { TYPE_HEARTBEAT_HEARD, networkOf } from '../../arena-protocol/src/constants.js';
-import { dutyMarkerOf, dutyMarkerAmong, dayMarkersOf, dutyRoundStands, dutyPostingKey, isPrimaryOf, familyDutyItemsOf, DUTY_PROOF_ITEMS, DUTY_EMERGENCY_CAP } from '../../arena-protocol/src/duty.js';
+import { dutyMarkerOf, dutyMarkerAmong, dayMarkersOf, dutyRoundStands, dutyPostingKey, isPrimaryOf, familyDutyItemsOf, legacyAppOf, DUTY_PROOF_ITEMS, DUTY_EMERGENCY_CAP } from '../../arena-protocol/src/duty.js';
 import { decodeManifest, encodeManifest, gameIdOf } from '../../arena-protocol/src/manifest.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { TAG_SWITCH } from '../../arena-protocol/src/tag-switch.js';
@@ -237,6 +237,18 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     families.set(gid, f);
     return f;
   };
+  // THE LEGACY APP A 40 ROUND'S GAME IS (kanban #4704): `updown` | `rps` | `nextblock` by its held manifest's name and developer key (duty.js
+  // legacyAppOf), null for any other family; undefined while its manifest is held nowhere here. Only that app's rounds carry its `<app>-day` items.
+  const legacies = new Map();
+  const legacyOf = (c) => {
+    const gid = toHex(c.gameId);
+    if (legacies.has(gid)) return legacies.get(gid);
+    const m = heldManifest(gid);
+    if (!m) return undefined;
+    let app = null; try { app = legacyAppOf(m.gameName, toHex(m.gameDevPubkey)) || null; } catch { app = null; }
+    legacies.set(gid, app);
+    return app;
+  };
   /** The signed manifest of a game, hex, for a claim to hand over (GET /absent `manifests`) - or null. */
   const manifestHexOf = (gidHex) => {
     const m = heldManifest(String(gidHex).toLowerCase());
@@ -262,10 +274,19 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const marks = onlyKey ? m.marks.filter((k) => dutyPostingKey(k) === onlyKey) : m.marks;
     const f = familyOf(c);
     if (f === undefined) return marks.some((k) => !DUTY_PROOF_ITEMS[k.tag]) ? undefined : dutyMarkerAmong(marks);
+    // kanban #4704: a family item whose 4-byte tag a game author ground onto a legacy app's `<app>-day` tag (familyDutyItemsOf skips it, the
+    // poster still writes it) is no legacy marker on that family's round - a legacy item marks only that app's own rounds
+    if (f instanceof Map && marks.some((k) => DUTY_PROOF_ITEMS[k.tag])) {
+      const app = legacyOf(c);
+      return dutyMarkerAmong(marks.filter((k) => !DUTY_PROOF_ITEMS[k.tag] || DUTY_PROOF_ITEMS[k.tag].app === app), f);
+    }
     return dutyMarkerAmong(marks, f);
   };
-  // does a marked transaction stand as a duty posting: true / false, null while its round's census cannot be read here
-  const standsAsPosting = (view, m, key) => {
+  // does a marked transaction stand as `want`'s day posting: true / false, null while its round's census cannot be read here. KANBAN #4704: the
+  // key (day, 4-byte tag, kind) is shared by any item a game author grinds onto the same tag, so the earlier marker must read as the SAME item
+  // (each round against its own family), and a legacy item on a 40 round only on that app's own round - another family's posting never takes
+  // the place of this family's day posting.
+  const standsAsPosting = (view, m, key, want) => {
     for (const hex of m.payloads) {
       if (hex.length !== 72 || !hex.startsWith('41524e')) continue;
       const kind = hex.slice(6, 8), id = hex.slice(8);
@@ -276,6 +297,12 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       const marker = markerFor(m, c, key);
       if (marker === undefined) return null;
       if (!marker) continue;
+      if (marker.item !== want.item) continue;
+      if (!marker.family && Number(c.protocolVersion) >= TWO_ZERO_VERSION && c.gameId instanceof Uint8Array) {
+        const app = legacyOf(c);
+        if (app === undefined) return null;
+        if (app !== marker.app) continue;
+      }
       const census = roster.censusFor(rid, null, { asCommitted: true });
       if (!census || !census.ok) return null;
       const st = dutyRoundStands({ contract: c, marker, orderEntries: census.entries, sw: TAG_SWITCH[networkOf(c.networkId)] || null,
@@ -291,7 +318,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     for (const block of view.blocks) for (const m of blockIndexOf(block).marked) {
       if (m.txid === pub.txid) return n;
       if (!m.marks.some((k) => dutyPostingKey(k) === key)) continue;
-      const st = standsAsPosting(view, m, key);
+      const st = standsAsPosting(view, m, key, marker);
       if (st === null) return null;
       if (st) n++;
     }
