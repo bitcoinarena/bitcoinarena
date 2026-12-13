@@ -77,8 +77,15 @@ export class CensusKeyStore {
     return this.db.prepare('SELECT dealer, bytes FROM census_key_complaints WHERE run_id = ? ORDER BY dealer, node').all(buf(runId)).map((r) => ({ dealer: toHex(u8(r.dealer)), bytes: u8(r.bytes) }));
   }
 
-  /** Every signed statement is kept, a second record by one node too: that is what names an equivocator. */
+  /**
+   * Every signed statement is kept, a second record by one node too: that is what names an equivocator.
+   * AT MOST TWO RECORDS PER NODE AND RUN (kanban #4728). Before: any number of (node, recordId) rows were kept, so one bonded holder that signed 2000 records made every
+   * honest seat store, list on GET /census-dkg and re-read all of them for the whole run. Now the first two distinct records of a node stand (the second is the proof it
+   * equivocated) and a third is refused; the same record again is a no-op as before.
+   */
   keepStatement(runId, { node, recordId, signature }) {
+    const kept = this.db.prepare('SELECT record_id FROM census_key_statements WHERE run_id = ? AND node = ? LIMIT 3').all(buf(runId), buf(node));
+    if (kept.length >= 2 && !kept.some((r) => Buffer.from(r.record_id).equals(buf(recordId)))) return false;
     return this.db.prepare('INSERT OR IGNORE INTO census_key_statements (run_id, node, record_id, signature) VALUES (?, ?, ?, ?)').run(buf(runId), buf(node), buf(recordId), buf(signature)).changes > 0;
   }
 

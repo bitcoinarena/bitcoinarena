@@ -284,7 +284,10 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     if (s.node.length !== 32 || s.recordId.length !== 32 || s.signature.length !== 64) return { ok: false, status: 400, why: 'that is not a statement' };
     if (!r.run.holders.some((h) => h.key === toHex(s.node))) return { ok: false, status: 409, why: 'that node holds no share of this run' };
     if (!safeVerify(s.signature, s.recordId, s.node)) return { ok: false, status: 409, why: 'that statement is not signed by its node' };
-    store.keepStatement(r.run.runId, s);
+    // a third record of one node is refused at the door (kanban #4728): two already name it an equivocator
+    if (!store.keepStatement(r.run.runId, s) && !store.statements(r.run.runId).some((k) => toHex(k.node) === toHex(s.node) && toHex(k.recordId) === toHex(s.recordId))) {
+      return { ok: false, status: 409, why: 'that node has signed two records of this run already' };
+    }
     return { ok: true };
   }
 
