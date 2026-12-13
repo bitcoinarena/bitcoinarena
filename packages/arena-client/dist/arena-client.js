@@ -2385,6 +2385,8 @@ const lxHex = (b) => Array.from(b || [], (x) => x.toString(16).padStart(2, '0'))
  */
 const FASTEST_BLOCK_MS = Object.freeze({ [lxHex(NETWORK_ID_REGTEST)]: 10000n, [lxHex(NETWORK_ID_TESTNET4)]: 60000n });
 const LOCK_EXPIRY_MARGIN_MS = 30n * 60n * 1000n;
+/** A grid series is posted for a day of rounds at most: the last round's entry close is within this of the committee time. */
+const SERIES_DAY_MS = 24n * 3600n * 1000n;
 
 const fastestBlockMsOf = (networkId) => FASTEST_BLOCK_MS[lxHex(networkId)] ?? null;
 
@@ -2424,7 +2426,15 @@ function stakeExpiryFits(contract, { manifest = null } = {}) {
   // no seat settles or forfeits comes back only at expiry, so a round naming 0xffffffff blocks froze its players' sats for
   // good. Creators name exactly `marketExpiryBlocks` (duty-day.js); the slack only absorbs a differing objection-window or
   // clock reading. Page and seats both refuse more, before any lock.
-  const most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
+  // A ROUND OF A DAY'S GRID SERIES (kanban #4888, the owner's Up/Down entry refused 2026-12-13: round 17 of the day named 1241 blocks, its own
+  // life needs 446, at most 892 were taken): every round of a grid names the span of the grid's LAST round (grid-build.js - one template, one
+  // number), so an early round names far more than its own life. For a round of a series the bound is a whole day of rounds past its committee
+  // time - still a bound (a day and its deadlines), never the 0xffffffff of #4668.
+  let most = Math.max(need.blocks * 2, need.blocks + STAKE_EXPIRY_BLOCKS);
+  if (contract.seriesId) {
+    const day = marketExpiryBlocks({ ...contract, entryCloseMs: contract.committeeTimeMs + SERIES_DAY_MS }, terms);
+    if (day.ok) most = Math.max(most, day.blocks);
+  }
   if (contract.stakeExpiryBlocks > most)
     return { ok: false, why: `that market round names stake_expiry_blocks ${contract.stakeExpiryBlocks}, and its locks need only ${need.blocks} blocks `
       + `(at most ${most} are taken: a longer lock freezes a player's stake past the round's whole life)` };
@@ -22215,6 +22225,20 @@ const BIP39_ENGLISH = Object.freeze([
 
 
 const PHRASE_WORDS = 24;          // 256 bits of entropy + 8 of checksum, 11 bits a word
+// TWELVE WORDS FOR A NEW WALLET (kanban #4889, the owner 2026-12-13): 128 bits of entropy + 4 of checksum; the wallet's 32-byte seed is
+// taggedHash(SHORT_SEED_TAG, those 16 bytes), so the 12 words always open the same wallet. A wallet made before keeps its 24 words.
+const SHORT_PHRASE_WORDS = 12;
+const SHORT_SEED_TAG = 'arena/wallet-seed/12-words/v1';
+const SHORT_ENTROPY_BYTES = 16;
+const seedOfShort = (entropy) => taggedHash(SHORT_SEED_TAG, entropy);
+const wordsOfEntropy = (bytes) => { const bits = bitsOf(bytes) + checksumBits(bytes); const words = []; for (let at = 0; at < bits.length; at += 11) words.push(BIP39_ENGLISH[parseInt(bits.slice(at, at + 11), 2)]); return words; };
+/** A NEW WALLET (kanban #4889): 16 random bytes as 12 words, and the seed they open. `random(n)` -> n bytes. */
+function newShortWallet(random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n))) {
+  const entropy = random(SHORT_ENTROPY_BYTES);
+  if (!(entropy instanceof Uint8Array) || entropy.length !== SHORT_ENTROPY_BYTES) throw new Error('a 12-word wallet starts from 16 random bytes');
+  const words = wordsOfEntropy(entropy);
+  return { entropy, words, phrase: words.join(' '), seed: seedOfShort(entropy) };
+}
 const ENTROPY_BYTES = 32;
 const INDEX_OF = new Map(BIP39_ENGLISH.map((w, i) => [w, i]));
 
@@ -22248,19 +22272,21 @@ function phraseFromSeed(seed) {
 function seedFromPhrase(phrase) {
   const words = (Array.isArray(phrase) ? phrase : String(phrase || '').trim().toLowerCase().split(/\s+/))
     .map((w) => String(w).trim().toLowerCase()).filter(Boolean);
-  if (words.length !== PHRASE_WORDS)
-    return { ok: false, why: `a phrase is ${PHRASE_WORDS} words and that is ${words.length}` };
+  if (words.length !== PHRASE_WORDS && words.length !== SHORT_PHRASE_WORDS)
+    return { ok: false, why: `a phrase is 12 or 24 words and that is ${words.length}` };
+  const size = words.length === SHORT_PHRASE_WORDS ? SHORT_ENTROPY_BYTES : ENTROPY_BYTES;
   let bits = '';
   for (const [i, w] of words.entries()) {
     const at = INDEX_OF.get(w);
     if (at === undefined) return { ok: false, why: `word ${i + 1}, "${w}", is not in the wordlist`, wrongAt: i };
     bits += at.toString(2).padStart(11, '0');
   }
-  const seed = new Uint8Array(ENTROPY_BYTES);
-  for (let i = 0; i < ENTROPY_BYTES; i++) seed[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
-  if (bits.slice(ENTROPY_BYTES * 8) !== checksumBits(seed))
+  const entropy = new Uint8Array(size);
+  for (let i = 0; i < size; i++) entropy[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
+  if (bits.slice(size * 8) !== checksumBits(entropy))
     return { ok: false, why: 'that phrase does not check out - one of the words is wrong' };
-  return { ok: true, seed };
+  // kanban #4889: 12 words are the wallet's 16 bytes, its seed their tagged hash; 24 words are the seed itself
+  return { ok: true, seed: size === SHORT_ENTROPY_BYTES ? seedOfShort(entropy) : entropy, words: words.length };
 }
 
 /**
@@ -22274,12 +22300,12 @@ function seedHexFromInput(text) {
   if (/^[0-9a-fA-F]{64}$/.test(t)) return { ok: true, hex: t.toLowerCase(), from: 'hex' };
   // A PLAIN SENTENCE FOR WHAT WAS TYPED (kanban #2884, feedback #106): "hello world" read "a phrase is 24 words and that is 2 (24 words, or the
   // 64 hex digits)" - the bracket repeated the message - and 64 characters that are not hex were counted as "1 word"
-  if (!t) return { ok: false, why: 'Enter your 24 words, or your 64-digit hex seed' };
+  if (!t) return { ok: false, why: 'Enter your 12 or 24 words, or your 64-digit hex seed' };
   if (!/\s/.test(t) && t.length >= 32) return { ok: false, why: `A hex seed is 64 digits 0-9 and a-f${/^[0-9a-fA-F]+$/.test(t) ? ` (you entered ${t.length})` : ' only'}` };
   const got = seedFromPhrase(t);
   if (!got.ok) {
     const n = t.split(/\s+/).filter(Boolean).length;
-    return { ok: false, why: n !== PHRASE_WORDS ? `Enter your 24 words (you entered ${n})` : got.why.replace(/^./, (c) => c.toUpperCase()) };
+    return { ok: false, why: n !== PHRASE_WORDS && n !== SHORT_PHRASE_WORDS ? `Enter your 12 or 24 words (you entered ${n})` : got.why.replace(/^./, (c) => c.toUpperCase()) };
   }
   let hex = '';
   for (const b of got.seed) hex += b.toString(16).padStart(2, '0');
@@ -54530,21 +54556,27 @@ const handoffWithin = (p, ms, why) => { let t; return Promise.race([p, new Promi
 /**
  * IS THIS HOSTER READY (§25B.5): GET <origin>/hosting/ready?round=&nonce= within `ms` (2 s), the answer signed (arena-protocol checkHostingReady)
  * by the drawn key `node`, for this round and nonce, for one of `clients` (the manifest's client hashes; the first if none given). { ok, client }
- * or { ok: false, why }. Rate-limited per origin and round (HANDOFF_ASKS_PER_MIN, one at a time, a failure kept HANDOFF_FAIL_KEEP_MS).
+ * or { ok: false, why }. Rate-limited per origin and round (HANDOFF_ASKS_PER_MIN); per node key asked for, one at a time and a failure kept
+ * HANDOFF_FAIL_KEEP_MS (kanban #4602).
  */
 async function handoffReadyAt(origin, { round, node, clients = [], verify, fetcher = fetch, ms = HANDOFF_PROBE_MS, nowMs = Date.now() } = {}) {
   const o = hostingOriginOf(origin);
   if (!o.origin) return { ok: false, why: `that address cannot host: ${o.why}` };
   const rid = handoffHex(round, 32), key = handoffHex(node, 32);
   if (!rid || !key) return { ok: false, why: 'a ready ask names the round and the drawn node key' };
+  // kanban #4602: the ask rate stays per origin and round (no storm), but the ask in flight and a kept failure are per origin, round AND the
+  // node key asked for - a hostile seat that names an honest seat's address gets a failure there (signed by another key) that must not stand
+  // against the honest seat's own ask ("a key whose claimed origin proves another key takes nothing from that key", #3977)
   const k = `${o.origin} ${rid}`;
-  let s = HANDOFF_ASKED.get(k);
-  if (!s) { if (HANDOFF_ASKED.size >= HANDOFF_ASKED_MAX) HANDOFF_ASKED.delete(HANDOFF_ASKED.keys().next().value); s = { times: [], failed: null, busy: null }; HANDOFF_ASKED.set(k, s); }
+  let r = HANDOFF_ASKED.get(k);
+  if (!r) { if (HANDOFF_ASKED.size >= HANDOFF_ASKED_MAX) HANDOFF_ASKED.delete(HANDOFF_ASKED.keys().next().value); r = { times: [], perNode: new Map() }; HANDOFF_ASKED.set(k, r); }
+  let s = r.perNode.get(key);
+  if (!s) { if (r.perNode.size >= HANDOFF_ASKED_MAX) r.perNode.delete(r.perNode.keys().next().value); s = { failed: null, busy: null }; r.perNode.set(key, s); }
   if (s.busy) return s.busy;
   if (s.failed && nowMs - s.failed.atMs < HANDOFF_FAIL_KEEP_MS) return { ok: false, why: `${s.failed.why} (asked ${Math.round((nowMs - s.failed.atMs) / 1000)} s ago, not asked again yet)` };
-  s.times = s.times.filter((t) => nowMs - t < 60000);
-  if (s.times.length >= HANDOFF_ASKS_PER_MIN) return { ok: false, why: `asked ${s.times.length} times this minute: not asked again yet` };
-  s.times.push(nowMs);
+  r.times = r.times.filter((t) => nowMs - t < 60000);
+  if (r.times.length >= HANDOFF_ASKS_PER_MIN) return { ok: false, why: `asked ${r.times.length} times this minute: not asked again yet` };
+  r.times.push(nowMs);
   const want = (clients || []).map((c) => handoffHex(c, 32)).filter(Boolean);
   s.busy = (async () => {
     const nonce = handoffNonce();
