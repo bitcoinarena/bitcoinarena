@@ -16,6 +16,7 @@ import { runHostingTest } from '../src/hosting-test.js';
 import { signHostingProbeAsk, checkHostingProbeAsk } from '../../arena-protocol/src/hosting-standing.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
+import { signAddressAnnouncement } from '../../arena-protocol/src/address-announcement.js';
 import { TALLY_CORE } from './plugins/tally/index.js';
 import { TALLY_RUN_TICKS } from './plugins/tally/core.js';
 import { testGame } from './plugins/sign.js';
@@ -46,6 +47,10 @@ test('a stranger\'s GET /hosting/test runs do not use up the drawn prober\'s dai
   try {
     // the game id the victim hosts (public: its advert names it)
     const gid = toHex(reg.gameId);
+    // kanban #4866: P tests a node only at the address that node announced - V announces its address at P, as every node does
+    const ann = signAddressAnnouncement({ node: vKey, endpoint: `http://127.0.0.1:${port}`, atMs: Date.now() }, (d) => schnorr.sign(d, V.round.identity.secret));
+    const took = await fetch(`http://127.0.0.1:${P.port}/address-announcement`, { method: 'POST', body: JSON.stringify(ann) });
+    assert.ok(took.status === 200 || took.status === 409, `the announcement: ${took.status} ${await took.text()}`);
     // THE STRANGER: two GET /hosting/test at P naming the victim (no key, no bond - just public ids)
     for (let i = 0; i < 2; i++) {
       const r = await (await fetch(`http://127.0.0.1:${P.port}/hosting/test?node=${vKey}&address=${encodeURIComponent(`http://127.0.0.1:${port}`)}&games=${gid}`)).json();

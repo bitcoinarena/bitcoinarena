@@ -18,6 +18,7 @@ import { lookup as dnsLookup } from 'node:dns';
 import { isIP, BlockList } from 'node:net';
 import { request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
+import { Readable } from 'node:stream';
 import { lightningAddressEndpoint } from '../../arena-protocol/src/lnurl-pay.js';
 // kanban #3124: one rule for the seat, the page and this file
 import { localHostName } from '../../arena-client/src/node-discovery.js';
@@ -142,6 +143,34 @@ export function lnurlPublicFetch(url, o = {}) {
 export const seatUrlRefusal = (url) => urlRefusal(url, { http: true, ipLiteral: true });
 export function seatPublicFetch(url, o = {}) {
   return checkedFetch(url, { fetchFn: (u, x) => publicFetch(u, { ...x, http: true, ipLiteral: true }), signal: o.signal, headers: o.headers, redirects: 0, refusal: seatUrlRefusal });
+}
+
+
+/**
+ * kanban #4866 (prepub K-09): A SEAT ENDPOINT ASKED FOR MORE THAN A SMALL ANSWER - the hosting test (hosting-test.js) reads a 16 MiB probe as a
+ * stream and a client and its assets whole, so seatPublicFetch's 256 KiB buffered answer does not do. The same guard: http or https, a public
+ * name or a public IP literal (seatUrlRefusal), every address the name resolves to public, checked in the connection's own lookup
+ * (guardedLookup, so DNS rebinding cannot swap it), and NO redirect - a 3xx throws, as fetch's redirect: 'error'. Answers a real Response
+ * (status, headers, body stream). A refused URL throws with code EINTERNALHOST.
+ */
+export function publicStreamFetch(url, { signal, headers } = {}) {
+  return new Promise((resolve, reject) => {
+    const refused = seatUrlRefusal(url);
+    if (refused) return reject(refusedError(refused));
+    const request = new URL(String(url)).protocol === 'http:' ? httpRequest : httpsRequest;
+    const req = request(String(url), { method: 'GET', headers: headers || {}, lookup: guardedLookup, signal, agent: false }, (res) => {
+      const status = res.statusCode || 0;
+      if (status >= 300 && status < 400) { res.destroy(); return reject(refusedError(`${url} redirected (${status}): a seat's doors are asked without redirects`)); }
+      if (status < 200 || status > 599) { res.destroy(); return reject(new Error(`${url} answered status ${status}`)); }
+      const h = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) { if (v === undefined) continue; for (const x of Array.isArray(v) ? v : [v]) h.append(k, String(x)); }
+      const empty = status === 204 || status === 205;
+      if (empty) res.resume();
+      resolve(new Response(empty ? null : Readable.toWeb(res), { status, headers: h }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 

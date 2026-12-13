@@ -22,6 +22,7 @@ import { checkHostingReady, HOSTING_PROBE_BYTES, HOSTING_MIN_MBPS, HOSTING_TTFB_
 import { signHostingProbeAsk } from '../../arena-protocol/src/hosting-standing.js';
 import { SERVED_HEADER, SERVED_KIND, servedStands } from '../../arena-protocol/src/served-sig.js';
 import { probeChunk, PROBE_CHUNK } from './hosting-doors.js';
+import { publicStreamFetch } from './public-fetch.js';   // kanban #4866
 import { jsonUpTo, binaryUpTo, textHead } from './peer-read.js';   // kanban #4663
 import { MAX_ASSET_BYTES } from './plugin-check.js';   // kanban #4663
 
@@ -43,8 +44,13 @@ export const HOSTING_SMALL_ANSWER_BYTES = 16 * 1024;
  * hosts and the prober holds the manifest of; `allowHttp` a devnet's plain http; `n` the probe's length (HOSTING_PROBE_BYTES; a test may ask less,
  * and its floor scales with it).
  */
-export async function runHostingTest({ base, subject, prober, sign, verify, game, fetchFn = fetch, nowMs = () => Date.now(), allowHttp = false,
+export async function runHostingTest({ base, subject, prober, sign, verify, game, fetchFn = null, nowMs = () => Date.now(), allowHttp = false,
   seed = randomBytes(32), n = HOSTING_PROBE_BYTES, timeoutMs = 30000, kind = null }) {
+  // kanban #4866 (prepub K-09): the address tested is somebody else's word (a GET /hosting/test caller's, a census member's announcement), and
+  // the plain fetch asked 127.0.0.1, the LAN, link-local, any IPv6 or encoded spelling, and told the asker how it answered (an SSRF and a port
+  // scan oracle). Off a devnet (allowHttp: regtest, where the seats are on this machine) every ask goes through publicStreamFetch: a public
+  // name or IP only, the resolved address checked in the connection's lookup, no redirect.
+  if (!fetchFn) fetchFn = allowHttp ? fetch : publicStreamFetch;
   const fail = (step, why, more = {}) => ({ passed: false, step, why, ...more });
   const sub = String(subject).toLowerCase();
   // 1 IDENTITY: an origin of its own, https a browser takes, the node key proven there

@@ -193,6 +193,7 @@ import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { createHostingBook } from './hosting-book.js';   // kanban #3982
 import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
 import { runHostingTest } from './hosting-test.js';   // kanban #3984
+import { hostingOriginOf } from '../../arena-protocol/src/hosting-origin.js';   // kanban #4866
 import { hostingStatusOf } from './hosting-status.js';   // kanban #3984
 import { drawHostingProbers, hostingStandingOf, hostingDayOf, HOSTING_ASK_NOW } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3984
 import { hostingMarkerOutput, hosterOrder, HOSTING_MISS_RANKS } from '../../arena-protocol/src/hosting-standing.js';   // kanban #3982, #4407
@@ -8206,20 +8207,42 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // serves (the in-page legacy ones), and the tester took the first game both named: every test failed at step 2
   const hostedClientGames = () => [...hosted.entries()].filter(([, g]) => g && g.manifest && Array.isArray(g.manifest.clients) && g.manifest.clients.length && clientOf(g).ok)
     .map(([id, g]) => ({ id: String(id).toLowerCase(), clients: g.manifest.clients.map(toHex) }));
-  const testForPeer = async ({ node, address, games }) => {
+  // kanban #4866 (prepub K-09): THE NODE IS TESTED AT THE ADDRESS IT ANNOUNCED, NEVER AT ONE THE CALLER NAMES, and every check runs before a
+  // place of the budget is taken. `address` was fetched as given - 127.0.0.1, the LAN, link-local, any port - so anybody could make this node
+  // ask an internal service and read how it answered (an SSRF and a port scan oracle), and a junk ask took one of the TEST_ASKS_PER_HOUR places
+  // before anything was checked. Now the address is the one this node's address book holds for that key (its census endpoint or newest signed
+  // announcement, or for a node not bonded yet its own pending announcement, kanban #2066); `address`, if sent (the self-test still sends it),
+  // must be that same origin; runHostingTest asks it through the guarded fetch off a devnet; and one caller (requestBudgetKey: its address,
+  // IPv6 by /64) takes at most TEST_ASKS_PER_CALLER places an hour.
+  const TEST_ASKS_PER_CALLER = 2;
+  const testAsksOf = new Map();
+  const announcedAtOf = (n) => {
+    let at = null; try { at = addressBook.endpointOf({ pubkey: fromHex(n) }); } catch { at = null; }
+    if (!at) { try { const a = addressBook.list({ node: n }).find((x) => x && x.node === n); at = a && a.endpoint && !peerEndpointRefusal(a.endpoint, { localOk: seatsLocalOk() }) ? a.endpoint : null; } catch { at = null; } }
+    return at ? String(at) : null;
+  };
+  const testForPeer = async ({ node, address, games, caller = '' }) => {
     const n = String(node || '').toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(n) || !address) return { status: 400, body: { ok: false, why: 'GET /hosting/test?node=<64 hex>&address=<its public address>&games=<game ids, comma-separated>' } };
+    if (!/^[0-9a-f]{64}$/.test(n)) return { status: 400, body: { ok: false, why: 'GET /hosting/test?node=<64 hex>&address=<its public address>&games=<game ids, comma-separated>' } };
     if (!hostingBook) return { status: 404, body: { ok: false, why: 'this node runs no hosting test (no chain of its own)' } };
-    const now = Date.now();
-    testAsks = testAsks.filter((t) => now - t < 3600000);
-    const mine = (testAsksBy.get(n) || []).filter((t) => now - t < 3600000);
-    if (testAsks.length >= TEST_ASKS_PER_HOUR || mine.length >= 3) return { status: 429, body: { ok: false, why: 'this node ran its share of tests for others this hour: ask again later' } };
+    const at = announcedAtOf(n);
+    if (!at) return { status: 409, body: { ok: false, why: 'a node is tested only at the address it announced, and this node holds no announced address for that key' } };
+    const originOf = (u) => hostingOriginOf(u).origin || baseOf(u);
+    if (address && originOf(String(address)) !== originOf(at)) return { status: 409, body: { ok: false, why: `that is not the address this node announced (${at})` } };
     const want = new Set(String(games || '').toLowerCase().split(',').filter((x) => /^[0-9a-f]{64}$/.test(x)));
     const game = hostedClientGames().find((g) => want.has(g.id)) || null;
     if (!game) return { status: 409, body: { ok: false, why: 'this node holds none of the games named, so it cannot run step 4' } };
-    testAsks.push(now); mine.push(now); testAsksBy.set(n, mine);
+    const now = Date.now();
+    testAsks = testAsks.filter((t) => now - t < 3600000);
+    const mine = (testAsksBy.get(n) || []).filter((t) => now - t < 3600000);
+    const who = String(caller || '');
+    const theirs = (testAsksOf.get(who) || []).filter((t) => now - t < 3600000);
+    if (theirs.length >= TEST_ASKS_PER_CALLER) return { status: 429, body: { ok: false, why: `at most ${TEST_ASKS_PER_CALLER} tests an hour are run for one asker: ask again later` } };
+    if (testAsks.length >= TEST_ASKS_PER_HOUR || mine.length >= 3) return { status: 429, body: { ok: false, why: 'this node ran its share of tests for others this hour: ask again later' } };
+    testAsks.push(now); mine.push(now); testAsksBy.set(n, mine); theirs.push(now); testAsksOf.set(who, theirs);
     if (testAsksBy.size > 2000) testAsksBy.clear();
-    const r = await runHostingTest({ base: String(address), subject: n, prober: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
+    if (testAsksOf.size > 2000) for (const [k, v] of testAsksOf) if (!v.some((t) => now - t < 3600000)) testAsksOf.delete(k);
+    const r = await runHostingTest({ base: at, subject: n, prober: toHex(round.pubkey), sign: (d) => schnorr.sign(d, round.identity.secret), verify: verifyBip340,
       // kanban #4640: a run for whoever asks signs its probe ask as "Test now", so it never spends a drawn prober's daily asks at the node
       game, allowHttp: String(chain || '').endsWith('regtest'), kind: HOSTING_ASK_NOW,
       ...(Number(process.env.ARENA_HOSTING_PROBE_BYTES) > 0 && String(chain || '').endsWith('regtest') ? { n: Number(process.env.ARENA_HOSTING_PROBE_BYTES) } : {}) });
@@ -8235,9 +8258,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const peers = [...new Set(networkSeats().map(baseOf))].filter((u) => u && u !== own).map((u) => ({ u, r: Math.random() })).sort((a, b) => a.r - b.r);
     const games = hostedClientGames().map((g) => g.id).join(',');
     const results = [];
+    // kanban #4866: a peer tests this node only at the address this node announced - hand it this node's own signed announcement first (a node
+    // not bonded yet is pushed to no seat by announceOwn; the peer holds it by key only, kanban #2066)
+    let ownAnn = null; try { ownAnn = addressBook.own({ node: me, endpoint: publicEndpoint, sign: (d) => schnorr.sign(d, round.identity.secret) }); } catch { ownAnn = null; }
     for (const p of peers) {
       if (results.length >= 3) break;
       try {
+        if (ownAnn) await fetch(`${p.u}/address-announcement`, { method: 'POST', body: JSON.stringify(ownAnn), signal: AbortSignal.timeout(8000) }).then((x) => x.arrayBuffer()).catch(() => null);
         const r = await fetch(`${p.u}/hosting/test?node=${me}&address=${encodeURIComponent(publicEndpoint)}&games=${games}`, { signal: AbortSignal.timeout(90000) });
         const j = await r.json().catch(() => null);
         if (r.status !== 200 || !j || j.busy) continue;
@@ -12559,7 +12586,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
       }
       // THE TEST FOR ANOTHER NODE'S "Test now" (kanban #3984), and the installer's own ask on this machine (loopback, no proxy in between)
       if (req.method === 'GET' && url.pathname === '/hosting/test') {
-        const r = await testForPeer({ node: url.searchParams.get('node'), address: url.searchParams.get('address'), games: url.searchParams.get('games') });
+        const r = await testForPeer({ node: url.searchParams.get('node'), address: url.searchParams.get('address'), games: url.searchParams.get('games'), caller: requestBudgetKey(req) });   // kanban #4866
         res.writeHead(r.status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...CORS });
         return res.end(JSON.stringify(r.body));
       }
