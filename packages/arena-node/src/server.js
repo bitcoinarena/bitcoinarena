@@ -2156,6 +2156,13 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     listedKept = { at: now, size: hosted.size, ids: new Set(hosted.keys()), listed };
     return listed;
   };
+  // kanban #4720: of [id, entry] pairs of one app, the version in force - not superseded, highest manifest version
+  const newestHostedOf = (pairs) => pairs.reduce((best, [id, x]) => {
+    const rank = (p) => [superseded.has(p[0]) ? 0 : 1, Number(p[1].manifest.version) || 0];
+    if (!best) return [id, x];
+    const [a1, a2] = rank([id, x]), [b1, b2] = rank(best);
+    return a1 > b1 || (a1 === b1 && a2 > b2) ? [id, x] : best;
+  }, null)?.[1] || null;
   const newerHosted = (g) => [...hosted.values()].some((x) => x.name === g.name && toHex(x.manifest.gameDevPubkey) === toHex(g.manifest.gameDevPubkey) && x.manifest.version > g.manifest.version);
   const appDevKeys = createAppDevKeys(appDevKeysDir);
   // A NEW SPLIT SIGNED HERE, with a developer key the owner installed (kanban #582: "wenn ein private key eines game devs auf dem Node
@@ -15181,7 +15188,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         const sells = (g) => g && g.manifest && toHex(g.manifest.gameDevPubkey) === dev && g.manifest.gameName === p.gameName && itemOf(g.manifest, p.itemId);
         const onReserves = p.reserveKey instanceof Uint8Array;
         const game = onReserves ? [hosted.get(toHex(p.gameId))].find(sells)
-          : [...hosted.values()].find((g) => sells(g) && !(Number(g.manifest.requiredProtocolVersion) >= ITEM_RESERVES_FROM));
+          // kanban #4720: the newest version still selling on the old terms, not the first (replaced) one by name
+          : newestHostedOf([...hosted.entries()].filter(([, g]) => sells(g) && !(Number(g.manifest.requiredProtocolVersion) >= ITEM_RESERVES_FROM)));
         if (!game) return text(res, 404, `this seat hosts no ${onReserves ? `version ${toHex(p.gameId).slice(0, 16)} of ` : ''}game "${p.gameName}" by ${dev.slice(0, 16)} selling "${p.itemId}"${onReserves ? '' : ' on the old terms'}`);
         const itemReserveKey = onReserves ? await reserveKeyFor(toHex(p.federationId)) : null;
         if (!Array.isArray(game.donationSet)) return text(res, 404, 'this seat holds no donation set of that game');
@@ -15259,8 +15267,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         // the game's set this seat hosts, and the network's set in force - each answers { set } or { status, why }
         const gameSetOf = () => {
           const dev = toHex(g.gameDevPubkey);
-          const game = [...hosted.values()].find((x) => x && x.manifest && toHex(x.manifest.gameDevPubkey) === dev && x.manifest.gameName === g.gameName && Array.isArray(x.donationSet));
-          return game ? { set: game.donationSet } : { status: 404, why: `this seat hosts no game "${g.gameName}" by ${dev.slice(0, 16)} with a donation set` };
+          // kanban #4720: the NEWEST hosted version's set - an update keeps the replaced version in `hosted` (inserted first), so the
+          // first match by name was the old split: gifts over the new split were refused, ones over the replaced split taken
+          const game = newestHostedOf([...hosted.entries()].filter(([, x]) => x && x.manifest && toHex(x.manifest.gameDevPubkey) === dev && x.manifest.gameName === g.gameName));
+          return game && Array.isArray(game.donationSet) ? { set: game.donationSet } : { status: 404, why: `this seat hosts no game "${g.gameName}" by ${dev.slice(0, 16)} with a donation set` };
         };
         const networkSetOf = async () => {
           let latest = null; try { latest = round.db.prepare('SELECT contract FROM rounds ORDER BY rowid DESC LIMIT 1').get(); } catch { latest = null; }
