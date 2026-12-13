@@ -219,6 +219,14 @@ export function parseList(bytes) {
   for (const l of lines.slice(first)) { const m = /^([0-9a-f]{64}) {2}(\d+) {2}(.+)$/.exec(l); if (!m) throw new Error('not a PAGE-SHA256SUMS line'); files.set(m[3], { sha256: m[1], size: Number(m[2]) }); }
   return files;
 }
+// kanban #4795: the version a pointer names is shown in the trusted bar - a short release word only, anything else is no version
+const RELEASE_VERSION = /^[0-9A-Za-z.+-]{1,32}$/;
+/** The version a node's PAGE-POINTER names, only when the pointer is a line of the signed sums and names this bundle; else null. */
+async function signedVersion(ptr, sums, bundle) {
+  if (!ptr || sumsLine(sums, 'PAGE-POINTER') !== await sha256(ptr)) return null;
+  const q = parsePointer(ptr);
+  return q && q.bundle === bundle && RELEASE_VERSION.test(q.version || '') ? q.version : null;
+}
 function parsePointer(bytes) {
   const lines = dec.decode(bytes).split('\n');
   if (lines[0] !== 'arena-page-pointer/1') return null;
@@ -293,9 +301,9 @@ export async function check(msg) {
   for (const f of files) { const l = listed.get(f.path); f.expected = l ? l.sha256 : null; }
   if (!p) return answer('foreign-publisher', { files, why: 'no publisher in your list signed this release' });
   if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return answer('unknown-release', { files, why: 'the page hashes are not a line of the signed sums' });
-  let version = msg.running && typeof msg.running.version === 'string' ? msg.running.version : null;
-  const ptr = await get(`${base}/release/pointer?publisher=${p.id}`);
-  if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
+  // kanban #4795: the version is the signed pointer's or none - the framing node's own msg.running.version is never taken (a rolled-back
+  // node would name the newest version and its "outdated" would vanish)
+  const version = await signedVersion(await get(`${base}/release/pointer?publisher=${p.id}`), sums, bundle);
   const release = { version, publisher: p.id, name: p.name };
   if (msg.running && msg.running.bundle && msg.running.bundle !== bundle) return answer('mismatch', { release, files, why: 'the page names another bundle than the node serves' });
   if (!files.length || files.some((f) => f.expected !== f.got)) return answer('mismatch', { release, files: files.filter((f) => f.expected !== f.got), why: files.length ? 'a file differs from its line in the signed list' : 'no file was sent' });
@@ -487,12 +495,13 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   const bundle = await sha256(hashes);
   if (sumsLine(sums, 'PAGE-SHA256SUMS') !== bundle) return { ok: false, why: 'the node\'s page hashes are not a line of the signed sums', path: 'PAGE-SHA256SUMS', expected: sumsLine(sums, 'PAGE-SHA256SUMS'), got: bundle };
   let files; try { files = parseList(hashes); } catch (e) { return { ok: false, why: e.message }; }
-  let version = node.release && node.release.version;
-  const ptr = testBuild ? null : await get(`${base}/release/pointer?publisher=${p.id}`);
-  if (ptr && sumsLine(sums, 'PAGE-POINTER') === await sha256(ptr)) { const q = parsePointer(ptr); if (q && q.bundle === bundle && q.version) version = q.version; }
+  // kanban #4795: the version the bar shows as verified is the signed pointer's (a line of the signed sums naming this bundle) or none -
+  // never the node's unsigned /release/running word (a rolled-back node naming the newest version, or free text in the trusted bar); the
+  // light path reads the pointer too
+  const version = testBuild ? null : await signedVersion(await get(`${base}/release/pointer?publisher=${p.id}`, { ms }), sums, bundle);
   // `light` (kanban #4531, the testnet page's own pick): the signed release and its list only - the files are fetched for the one node chosen
   if (light) return { ok: true, light: true, base, bundle, files, testBuild, verified: 0, listText: dec.decode(hashes),
-    release: { version: (node.release && node.release.version) || null, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) } };
+    release: { version, publisherId: p.id, publisherName: p.name, ...(testBuild ? { testBuild: true } : {}) } };
   let done = new Set(); try { done = new Set(JSON.parse(store.get(VERIFIED_KEY) || '[]')); } catch { done = new Set(); }
   // THE FILES, 8 AT A TIME (kanban #4531: one by one took ~10 s for 50 files): each fetched from the node and hashed; a wrong one ends it
   const todo = [...files].filter(([path]) => !path.startsWith('legacy/'));
@@ -714,7 +723,7 @@ function startLogin() {
     // under "details". The operator id is what the node's app-config names (our seats: "2of2", a label, not a name) - never shown as a name
     say('bar-node', hostName(n.endpoint));
     say('bar-operator', operatorLabel(n.operatorId));
-    say('bar-release', `\u2713 ${c.release.testBuild ? 'Bitcoin Arena test build' : 'Official Bitcoin Arena software'} ${c.release.version || ''} (verified)`);
+    say('bar-release', `\u2713 ${c.release.testBuild ? 'Bitcoin Arena test build' : 'Official Bitcoin Arena software'} ${c.release.version || '(version not signed)'} (verified)`);   // kanban #4795
     say('bar-files', `${c.verified} files verified`); $('bar-test').className = c.release.testBuild ? 'testb' : 'hidden';
     say('bar-detail', `operator id ${n.operatorId || '(none named)'} · signed by ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)}) · page bundle ${String(c.bundle || '').slice(0, 16)} · ${n.endpoint}`);
     say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
