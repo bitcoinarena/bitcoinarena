@@ -46184,7 +46184,13 @@ async function federationStatuses({ nodes, census, verify, fetcher = fetch, only
           if (!m.has(mark)) m.set(mark, { alarm: { ...f.alarm, from: u }, seats: new Set() });
           m.get(mark).seats.add(String(u));
         }
-        if (Number.isInteger(f.firstHeight)) add(firsts, fid, f.firstHeight);
+        // ONE AGE VOTE PER SEAT (kanban #4732): a seat's first row with a firstHeight is its only vote - one seat listing the genuine record
+        // twice at firstHeight 0 cast two and the lower median read a 10-block-old federation as ancient. It counts only if a record of this
+        // federation from that seat verifies (below)
+        if (Number.isInteger(f.firstHeight) && f.firstHeight >= 0) {
+          if (!firsts.has(fid)) firsts.set(fid, new Map());
+          if (!firsts.get(fid).has(String(u))) firsts.get(fid).set(String(u), f.firstHeight);
+        }
         const hex = String(f.record).toLowerCase();
         // THE RECORD IS FILED UNDER THE FEDERATION IT NAMES, NEVER UNDER THE SEAT'S LABEL (kanban #2154, #2222, a44 refute of #1684): one seat
         // listed federation A's genuine OPEN record under B's id and B, HALTED by its own guardians, showed OPEN. The body is decoded first
@@ -46266,8 +46272,11 @@ async function federationStatuses({ nodes, census, verify, fetcher = fetch, only
         ...(says ? { refusedSays: says } : {}),
         why: `${why ? `no record stands: ${why}` : 'no node holds a record of this federation'}${says ? ` - a refused record says ${says}, so no deposit or join` : ''}` };
     // ITS AGE (§23A.2, kanban #1323): the median of the first heights the seats hold of it - one seat cannot make a young federation look old
-    const fh = (firsts.get(fid) || []).slice().sort((a, b) => a - b);
-    const aged = fh.length ? { ...st, firstHeight: fh[Math.floor((fh.length - 1) / 2)] } : st;
+    // (kanban #4732): one vote per seat whose record of it verified in this read, and the UPPER median - at an even count the younger age, so a
+    // split read holds first deposits back rather than letting them in
+    const stood = new Set((verified.get(fid) || []).map((v) => String(v.from)));
+    const fh = [...(firsts.get(fid) || new Map())].filter(([u]) => stood.has(u)).map(([, h]) => h).sort((a, b) => a - b);
+    const aged = fh.length ? { ...st, firstHeight: fh[Math.floor(fh.length / 2)] } : st;
     out.set(fid, alarms.has(fid) ? { ...aged, alarm: alarms.get(fid), allows: { ...aged.allows, deposit: false } } : aged);
   }
   if (!out.size && failed.length) out.why = `no record stands: ${failed[0]}`;
