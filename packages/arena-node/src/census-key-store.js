@@ -7,6 +7,8 @@ import { durably } from './store.js';
 
 const buf = (b) => Buffer.from(b);
 const u8 = (b) => new Uint8Array(b);
+/** The refused chain anchors kept, newest first (kanban #4641). */
+export const REFUSED_KEPT = 256;
 
 export class CensusKeyStore {
   constructor(db, { now = Date.now } = {}) {
@@ -147,13 +149,24 @@ export class CensusKeyStore {
       this.db.prepare('INSERT OR REPLACE INTO census_key_anchors (height, idx, block_hash, txid, record_id, kind, body, stands, why) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(height, a.index, hash, a.txid, buf(a.id), a.kind, a.stands ? buf(a.bodyBytes) : null, a.stands ? 1 : 0, a.why || null);
     }
+    // REFUSED ANCHORS ARE BOUNDED (kanban #4641): any funded tx carrying "ARN" 'K' is one, a stranger's naming another network too, and none is read again. Only the newest
+    // REFUSED_KEPT stay, for the status page to say why; the ones that stand are never pruned here
+    if (anchors.some((a) => !a.stands)) {
+      this.db.prepare('DELETE FROM census_key_anchors WHERE stands = 0 AND (height, idx) < (SELECT height, idx FROM census_key_anchors WHERE stands = 0 ORDER BY height DESC, idx DESC LIMIT 1 OFFSET ?)')
+        .run(REFUSED_KEPT - 1);
+    }
     this.db.prepare('INSERT OR REPLACE INTO census_key_scan (height, hash) VALUES (?, ?)').run(height, hash);
     this.db.prepare('DELETE FROM census_key_scan WHERE height <= ?').run(height - keep);
   }
 
-  /** Every anchor, chain order. `kind`: 'K' a new key, 'G' a reshare's record, 'R' a reshare's list. A refused one has no body and says why. */
-  anchors() {
-    return this.db.prepare('SELECT * FROM census_key_anchors ORDER BY height, idx').all()
+  /**
+   * Every anchor that stands and the newest `refused` refused ones, chain order. `kind`: 'K' a new key, 'G' a reshare's record, 'R' a reshare's list. A refused one has no body and says why.
+   * `refused: 0` reads only the standing ones, what every count and key is read from (kanban #4641).
+   */
+  anchors({ refused = REFUSED_KEPT } = {}) {
+    const rows = this.db.prepare('SELECT * FROM census_key_anchors WHERE stands = 1').all();
+    if (refused > 0) rows.push(...this.db.prepare('SELECT * FROM census_key_anchors WHERE stands = 0 ORDER BY height DESC, idx DESC LIMIT ?').all(Math.min(refused, REFUSED_KEPT)));
+    return rows.sort((a, b) => a.height - b.height || a.idx - b.idx)
       .map((r) => ({ height: r.height, index: r.idx, kind: r.kind, blockHash: r.block_hash, txid: r.txid, id: u8(r.record_id), body: r.body ? u8(r.body) : null, stands: !!r.stands, why: r.why }));
   }
 

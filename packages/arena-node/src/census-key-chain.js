@@ -58,7 +58,7 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
 
   /** The anchors that stand are the whole of it: everything below is read from them, so a restart and a reorg need nothing else. */
   const refresh = () => {
-    const rows = store.anchors().filter((a) => a.stands);
+    const rows = store.anchors({ refused: 0 }).filter((a) => a.stands);
     const fresh = rows.filter((a) => a.kind === 'K');
     keys = standingCensusKeys({ genesisKey: censusKey0 ? censusKey0.publicKey : null, anchors: fresh, judge: (id) => {
       const row = fresh.find((a) => toHex(a.id) === toHex(id));
@@ -186,12 +186,15 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
         const found = bytes.includes(MARK_K) || bytes.includes(MARK_R) ? censusKeyAnchorsInBlock(raw, height) : [];
         const taken = new Set(keys.map((k) => k.epoch));
         const out = [];
+        let refused = 0;
         for (const a of found) {
           const said = a.kind === 'R' ? await judgeList(a, taken) : await judgeRecord(a, taken);
           if (said.stands) taken.add(a.kind === 'K' && said.kind === 'K' ? a.body.record.epoch : a.kind === 'R' ? `${toHex(a.body.key)}:${a.body.run}` : `${toHex(a.body.record.publicKey)}:${a.body.record.epoch}`);
           out.push({ ...a, ...said, bodyBytes: !said.stands ? null : a.kind === 'R' ? encodeReshareList(a.body) : encodeCensusKeyBody(a.body) });
-          log(`[census-key] anchor ${a.txid.slice(0, 16)} '${said.kind}' at ${height}: ${said.stands ? 'stands' : `refused: ${said.why}`}`);
+          // ONE LINE PER ANCHOR THAT STANDS, AT MOST 8 REFUSED A BLOCK (kanban #4641): a block of a stranger's junk anchors is one more line, not a thousand
+          if (said.stands || (refused += 1) <= 8) log(`[census-key] anchor ${a.txid.slice(0, 16)} '${said.kind}' at ${height}: ${said.stands ? 'stands' : `refused: ${said.why}`}`);
         }
+        if (refused > 8) log(`[census-key] ${refused - 8} more anchors refused at ${height}`);
         store.scanned(height, hash, out, keepHashes);
         if (out.some((a) => a.stands)) refresh();
         read += 1; height += 1;
@@ -232,7 +235,7 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
   /** The anchors of the keys, each with what puts it in a block: what a page checks for itself (GET /census-key/records). */
   async function recordProofs() {
     const out = [];
-    for (const a of store.anchors().filter((x) => x.stands && x.kind === 'K')) {
+    for (const a of store.anchors({ refused: 0 }).filter((x) => x.stands && x.kind === 'K')) {
       const { transactions } = splitBlock(await blockAt(a.blockHash));
       const txids = transactions.map((t) => parseTransaction(t).txid);
       out.push({ height: a.height, censusHeight: decodeCensusKeyBody(a.body).record.censusHeight, transaction: toHex(transactions[a.index]), position: a.index, branch: merkleBranchOf(txids, a.index).map(toHex) });
@@ -263,13 +266,13 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
     },
     /** The shares a key's signature takes, as its newest record or genesis says. Null for a key this node does not read. */
     thresholdOf: (keyHex) => {
-      const rows = store.anchors().filter((a) => a.stands && a.kind === 'K').map((a) => decodeCensusKeyBody(a.body).record).filter((r) => toHex(r.publicKey) === keyHex);
+      const rows = store.anchors({ refused: 0 }).filter((a) => a.stands && a.kind === 'K').map((a) => decodeCensusKeyBody(a.body).record).filter((r) => toHex(r.publicKey) === keyHex);
       if (rows.length) return rows[rows.length - 1].threshold;
       return censusKey0 && toHex(censusKey0.publicKey) === keyHex ? censusKey0.threshold : null;
     },
     /** The shares a key has, as its newest record or genesis says: what a holder reads a signing set's x against when it keeps no record (key 0, kanban #1155). Null for a key this node does not read. */
     totalOf: (keyHex) => {
-      const rows = store.anchors().filter((a) => a.stands && a.kind === 'K').map((a) => decodeCensusKeyBody(a.body).record).filter((r) => toHex(r.publicKey) === keyHex);
+      const rows = store.anchors({ refused: 0 }).filter((a) => a.stands && a.kind === 'K').map((a) => decodeCensusKeyBody(a.body).record).filter((r) => toHex(r.publicKey) === keyHex);
       if (rows.length) return rows[rows.length - 1].totalShares;
       return censusKey0 && toHex(censusKey0.publicKey) === keyHex ? censusKey0Shares(censusKey0).total : null;
     },
@@ -277,6 +280,7 @@ export function createCensusKeyScan({ store, network, networkId, firstHeight, fo
     reshareList: (keyHex, run) => lists.get(`${keyHex}:${run}`) || null,
     status: () => ({ firstHeight, scannedTo: (store.scanTop() || { height: null }).height, failing, dead: deadKeys,
       keys: keys.map((k) => ({ epoch: k.epoch, publicKey: toHex(k.publicKey), height: k.height, holdersFrom: (generations.get(toHex(k.publicKey)) || []).slice(-1).map((g) => g.epoch)[0] ?? null })),
-      anchors: store.anchors().map((a) => ({ height: a.height, index: a.index, kind: a.kind, txid: a.txid, recordId: toHex(a.id), stands: a.stands, why: a.why })) }),
+      // THE ANSWER IS BOUNDED (kanban #4641): the unauthenticated GET /census-key lists what stands and the newest 64 refused, not every stranger's junk anchor
+      anchors: store.anchors({ refused: 64 }).map((a) => ({ height: a.height, index: a.index, kind: a.kind, txid: a.txid, recordId: toHex(a.id), stands: a.stands, why: a.why })) }),
   };
 }
