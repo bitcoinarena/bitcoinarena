@@ -25,6 +25,7 @@ import { snapMovers, drawBetween } from "./frameloop.js";
 import { RULES, RULES_TITLE, hintText } from "./rules.js";
 import { receiptsNeeded } from "../../../arena-protocol/src/threshold.js";
 import { SIGNED_RECEIPT_BYTES } from "../../../arena-protocol/src/receipt.js";
+import { bytesUpTo } from "../../../arena-client/src/reread.js";
 // THE ENTRY AS THE TREE DECODES IT (measured on dn3991: the games' frozen client library, built before #3990, refuses a day round's entry -
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 import { decodeEntryContract, entryId, runTicksForEntry } from "../../../arena-protocol/src/contracts.js";
@@ -75,11 +76,23 @@ function sayAt(seat, bytes) {
     ws.binaryType = "arraybuffer";
     const t = setTimeout(() => { try { ws.close(); } catch (_) { /* closed */ } no(new Error("no answer in 20 s")); }, 20000);
     ws.onopen = () => ws.send(bytes);
-    ws.onmessage = (m) => { clearTimeout(t); ok(typeof m.data === "string" ? m.data : new Uint8Array(m.data)); try { ws.close(); } catch (_) { /* closed */ } };
+    ws.onmessage = (m) => {
+      clearTimeout(t); try { ws.close(); } catch (_) { /* closed */ }
+      const n = typeof m.data === "string" ? m.data.length : m.data.byteLength;
+      if (n > PLAY_ANSWER_MAX) no(new Error("its answer is more than " + PLAY_ANSWER_MAX + " bytes"));   // kanban #4760: not kept nor counted
+      else ok(typeof m.data === "string" ? m.data : new Uint8Array(m.data));
+    };
     ws.onerror = () => { clearTimeout(t); no(new Error("the node did not take the socket")); };
   });
 }
-const getJson = (u, ms = 6000) => fetch(u, { signal: AbortSignal.timeout(ms), cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+// ONE SEAT'S ANSWER IS READ UP TO A BOUND (kanban #4760, as #2740/#3835/#4125 on the login page): getJson took r.json() whole, so ONE seat
+// answering GET /day-board with a valid board behind hundreds of MB of whitespace (a gzip bomb: ~0.1 MB on the wire, inside the 6 s limit)
+// made every player's page inflate and parse it on its main thread - at the level read before the run (a phone tab killed, the attempt lost)
+// and on every replay poll - and still counted it as that seat's board. Now each answer is counted as it arrives and dropped past its bound:
+// a seat over it is a seat that did not answer. A day board (the day's candles and a row per entry) stays far under DAY_BOARD_ANSWER_MAX.
+const DAY_BOARD_ANSWER_MAX = 4 * 1024 * 1024, ENTRY_ANSWER_MAX = 64 * 1024, PLAY_ANSWER_MAX = 64 * 1024;
+const getJson = (u, ms = 6000, max = DAY_BOARD_ANSWER_MAX) => fetch(u, { signal: AbortSignal.timeout(ms), cache: "no-store" })
+  .then((r) => (r.ok ? bytesUpTo(r, max).then((b) => new Response(b).json()) : null)).catch(() => null);
 const boards = (seats, rid) => Promise.all(seats.map((s) => getJson(s + "/day-board?round=" + rid)));
 // ONLY THE HANDED-OVER ENTRY COUNTS AS AN ANSWER (kanban #4670): any decodable body was taken, so one seat of rank 0 answering GET /entry
 // with another entry of the round (another player's, or one of its own making) stopped every player's run at entryRefusal - though the other
@@ -87,7 +100,7 @@ const boards = (seats, rid) => Promise.all(seats.map((s) => getJson(s + "/day-bo
 function entryAt(seats, eid, i = 0) {
   if (i >= seats.length) return Promise.resolve(null);
   return fetch(seats[i] + "/entry?id=" + eid, { signal: AbortSignal.timeout(6000) })
-    .then((r) => (r.ok ? r.arrayBuffer().then((b) => decodeEntryContract(new Uint8Array(b))) : null))
+    .then((r) => (r.ok ? bytesUpTo(r, ENTRY_ANSWER_MAX).then((b) => decodeEntryContract(b)) : null))
     .then((e) => (e && C.toHex(entryId(e)) === String(eid).toLowerCase() ? e : null)).catch(() => null)
     .then((e) => e || entryAt(seats, eid, i + 1));
 }

@@ -25,6 +25,7 @@
 //   6f4c793364d64821 packages/arena-protocol/src/genesis-ids.js
 //   76d888d28effc567 packages/arena-protocol/src/constants.js
 //   8f3b7f294b4ad509 packages/arena-protocol/src/receipt.js
+//   dac9c1583fa02ce3 packages/arena-client/src/reread.js
 //   dc157311240c5908 packages/arena-protocol/src/lock-expiry.js
 //   e04022a6149a7989 packages/arena-protocol/src/point.js
 //   2676296dd49c5c8d packages/arena-protocol/src/contracts.js
@@ -34,7 +35,7 @@
 //   246f70f04cc61368 packages/arena-protocol/src/batch.js
 //   55c06392e9026ce8 packages/arena-protocol/src/checkpoint.js
 //   236255bfb38c1de3 packages/orange-pill-run/client/src/hosted-plan.js
-//   6a794636341c4547 packages/orange-pill-run/client/src/hosted-run.js
+//   02bf881cc5855b45 packages/orange-pill-run/client/src/hosted-run.js
 (() => {
 "use strict";
 const __m = Object.create(null);
@@ -3900,6 +3901,77 @@ function joinSignedReceipt(bytes, signature) {
 
 return { RECEIPT_BYTES, RECEIPT_SIGNATURE_BYTES, SIGNED_RECEIPT_BYTES, decodeCheckpointReceipt, encodeCheckpointReceipt, joinSignedReceipt, receiptId, splitSignedReceipt };
 })();
+__m["packages/arena-client/src/reread.js"] = (() => {
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
+// A READ THAT SURVIVES A DEAD KEPT-ALIVE SOCKET (M3.3-27).
+//
+// Measured on the regtest rehearsal: after the event loop was held past the
+// server's keep-alive (5 s by Node's default) - a replay does that - the next
+// read went out on a pooled socket the server had already closed, and failed
+// `fetch failed: ECONNRESET` in a few ms. The provider was counted as having
+// given no chain, and `Client.at` refused. Asked again, the same read succeeds:
+// measured 5 of 5 on the second attempt.
+//
+// So a READ is asked once more, and only when the failure is the connection's
+// own - a reset, a broken pipe, the other side closed - never an HTTP answer
+// and never a refused connection (a server that is down is down; asking twice
+// is waiting twice). A write is never asked twice: posting a round, an entry or
+// a handout again is a second act, whatever the door would make of it. A
+// browser's fetch does this retry by itself, which is why the page never met
+// the flake; Node's does not.
+const CONNECTION_LOST = new Set(['ECONNRESET', 'EPIPE', 'UND_ERR_SOCKET']);
+
+/** Did this fetch fail because the connection it rode was already gone? */
+const connectionLost = (e) => !!(e && e.cause && CONNECTION_LOST.has(e.cause.code));
+
+// AND A READ THAT NEVER ENDS ENDS (measured 2026-10-27: two market bots stood still for 7 min, each on one census read of a
+// loaded seat that took the connection and never answered): a read with no signal of its own gives up after READ_MS
+const READ_MS = 30000;
+
+/** `fetcher(url, opts)`, asked once more if a read lost its connection. */
+async function readWithOneRetry(fetcher, url, opts) {
+  if (!(opts && opts.signal)) opts = { ...(opts || {}), signal: AbortSignal.timeout(READ_MS) };
+  try {
+    return await fetcher(url, opts);
+  } catch (e) {
+    const method = String((opts && opts.method) || 'GET').toUpperCase();
+    if (method !== 'GET' || !connectionLost(e) || (opts && opts.signal && opts.signal.aborted)) throw e;
+    return fetcher(url, opts);
+  }
+}
+
+// A SEAT'S ANSWER READ UP TO A BOUND (kanban #2740; moved here from committee.js for kanban #3848 so join.js can use it without a
+// circular import): chunk by chunk, the stream cancelled past `max` (a Content-Length over it refused unread); over = that seat refused.
+async function bytesUpTo(r, max) {
+  const said = Number(r.headers && typeof r.headers.get === 'function' ? r.headers.get('content-length') : NaN);
+  if (Number.isFinite(said) && said > max) { try { await r.body?.cancel(); } catch { /* gone */ } throw new Error(`its answer is ${said} bytes, more than ${max}`); }
+  const reader = r.body && typeof r.body.getReader === 'function' ? r.body.getReader() : null;
+  if (!reader) { const b = new Uint8Array(await r.arrayBuffer()); if (b.length > max) throw new Error(`its answer is more than ${max} bytes`); return b; }
+  const parts = []; let n = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      n += value.byteLength;
+      if (n > max) throw new Error(`its answer is more than ${max} bytes`);
+      parts.push(value);
+    }
+  } catch (e) { try { await reader.cancel(); } catch { /* gone */ } throw e; }
+  const all = new Uint8Array(n); let at = 0;
+  for (const p of parts) { all.set(p, at); at += p.byteLength; }
+  return all;
+}
+
+/** A seat's JSON answer read up to `max` bytes (bytesUpTo, kanban #4125); a stand-in answer with no body stream nor bytes (tests) is read by its json(). */
+async function answerJsonUpTo(r, max) {
+  const streams = r.body && typeof r.body.getReader === 'function';
+  if (!streams && typeof r.arrayBuffer !== 'function' && typeof r.json === 'function') return r.json();
+  return JSON.parse(new TextDecoder().decode(await bytesUpTo(r, max)));
+}
+
+return { READ_MS, answerJsonUpTo, bytesUpTo, connectionLost, readWithOneRetry };
+})();
 __m["packages/arena-protocol/src/lock-expiry.js"] = (() => {
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
@@ -6742,6 +6814,7 @@ const { snapMovers, drawBetween } = __m["packages/orange-pill-run/client/src/fra
 const { RULES, RULES_TITLE, hintText } = __m["packages/orange-pill-run/client/src/rules.js"];
 const { receiptsNeeded } = __m["packages/arena-protocol/src/threshold.js"];
 const { SIGNED_RECEIPT_BYTES } = __m["packages/arena-protocol/src/receipt.js"];
+const { bytesUpTo } = __m["packages/arena-client/src/reread.js"];
 // THE ENTRY AS THE TREE DECODES IT (measured on dn3991: the games' frozen client library, built before #3990, refuses a day round's entry -
 // its attempt marker is "something after the entry" there): this script carries the protocol's own decoder and id
 const { decodeEntryContract, entryId, runTicksForEntry } = __m["packages/arena-protocol/src/contracts.js"];
@@ -6791,11 +6864,23 @@ function sayAt(seat, bytes) {
     ws.binaryType = "arraybuffer";
     const t = setTimeout(() => { try { ws.close(); } catch (_) { /* closed */ } no(new Error("no answer in 20 s")); }, 20000);
     ws.onopen = () => ws.send(bytes);
-    ws.onmessage = (m) => { clearTimeout(t); ok(typeof m.data === "string" ? m.data : new Uint8Array(m.data)); try { ws.close(); } catch (_) { /* closed */ } };
+    ws.onmessage = (m) => {
+      clearTimeout(t); try { ws.close(); } catch (_) { /* closed */ }
+      const n = typeof m.data === "string" ? m.data.length : m.data.byteLength;
+      if (n > PLAY_ANSWER_MAX) no(new Error("its answer is more than " + PLAY_ANSWER_MAX + " bytes"));   // kanban #4760: not kept nor counted
+      else ok(typeof m.data === "string" ? m.data : new Uint8Array(m.data));
+    };
     ws.onerror = () => { clearTimeout(t); no(new Error("the node did not take the socket")); };
   });
 }
-const getJson = (u, ms = 6000) => fetch(u, { signal: AbortSignal.timeout(ms), cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+// ONE SEAT'S ANSWER IS READ UP TO A BOUND (kanban #4760, as #2740/#3835/#4125 on the login page): getJson took r.json() whole, so ONE seat
+// answering GET /day-board with a valid board behind hundreds of MB of whitespace (a gzip bomb: ~0.1 MB on the wire, inside the 6 s limit)
+// made every player's page inflate and parse it on its main thread - at the level read before the run (a phone tab killed, the attempt lost)
+// and on every replay poll - and still counted it as that seat's board. Now each answer is counted as it arrives and dropped past its bound:
+// a seat over it is a seat that did not answer. A day board (the day's candles and a row per entry) stays far under DAY_BOARD_ANSWER_MAX.
+const DAY_BOARD_ANSWER_MAX = 4 * 1024 * 1024, ENTRY_ANSWER_MAX = 64 * 1024, PLAY_ANSWER_MAX = 64 * 1024;
+const getJson = (u, ms = 6000, max = DAY_BOARD_ANSWER_MAX) => fetch(u, { signal: AbortSignal.timeout(ms), cache: "no-store" })
+  .then((r) => (r.ok ? bytesUpTo(r, max).then((b) => new Response(b).json()) : null)).catch(() => null);
 const boards = (seats, rid) => Promise.all(seats.map((s) => getJson(s + "/day-board?round=" + rid)));
 // ONLY THE HANDED-OVER ENTRY COUNTS AS AN ANSWER (kanban #4670): any decodable body was taken, so one seat of rank 0 answering GET /entry
 // with another entry of the round (another player's, or one of its own making) stopped every player's run at entryRefusal - though the other
@@ -6803,7 +6888,7 @@ const boards = (seats, rid) => Promise.all(seats.map((s) => getJson(s + "/day-bo
 function entryAt(seats, eid, i = 0) {
   if (i >= seats.length) return Promise.resolve(null);
   return fetch(seats[i] + "/entry?id=" + eid, { signal: AbortSignal.timeout(6000) })
-    .then((r) => (r.ok ? r.arrayBuffer().then((b) => decodeEntryContract(new Uint8Array(b))) : null))
+    .then((r) => (r.ok ? bytesUpTo(r, ENTRY_ANSWER_MAX).then((b) => decodeEntryContract(b)) : null))
     .then((e) => (e && C.toHex(entryId(e)) === String(eid).toLowerCase() ? e : null)).catch(() => null)
     .then((e) => e || entryAt(seats, eid, i + 1));
 }
