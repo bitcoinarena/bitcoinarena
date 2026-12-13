@@ -20796,13 +20796,16 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         let replayOfHeld = false;
         if (firstMark) {
           const late = round.startForfeit(firstMark.c.entryId);
-          const said = firstMarkForwards.get(toHex(firstMark.c.entryId));
           // A REPLAY IS THE SAME MARK, NOT THE SAME BYTES (kanban #4775): Ed25519 lets the player sign one mark again with a fresh
           // nonce (every copy valid under STRICT, #4321), so a byte test made each re-signed copy of the held (or decided late) first
           // mark "no replay" - forwarded with no per-peer clock, the whole input chain POSTed /first-mark to every unreceipted peer per
           // frame (20 frames: 20 POSTs, 487 KB). A copy with the stored mark's checkpoint id now takes the same reofferDue clock;
           // forwardFirstMark hands on the stored bytes either way.
-          replayOfDecided = !!late && (toHex(late.mark) === toHex(firstMark.bytes) || sameMarkId(late.mark, firstMark.c)) && Array.isArray(said);
+          // A RESTART FORGETS NO DECIDED LATE START (kanban #4882, gap in #2750/#2387): the forward record and the re-offer clock are
+          // in memory only, the start forfeit is stored - after a restart `said` was gone, every stranger frame of the public late
+          // mark ran a full forwardFirstMark (20 frames: 20 POSTs /first-mark to one peer). The stored late start is a replay
+          // whether or not a record is kept; with none, every peer is unanswered and takes the per-peer reofferDue clock.
+          replayOfDecided = !!late && (toHex(late.mark) === toHex(firstMark.bytes) || sameMarkId(late.mark, firstMark.c));
           let stored = null;
           try { stored = round.holdsMark(checkpointId(firstMark.c)) ? round.firstMarkHeld(firstMark.c.roundId, firstMark.c.entryId) : null; } catch { stored = null; }
           replayOfHeld = !!stored && (toHex(stored) === toHex(firstMark.bytes) || sameMarkId(stored, firstMark.c));
@@ -20847,6 +20850,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
             const wanted = verifier.peersOf(firstMark.c.roundId).map((p) => String(p).replace(/(?<!\/)\/+$/, '')).filter(due);
             if (wanted.length > 0) {
               const pick = new Set(wanted);
+              // kanban #4882: each wanted peer's clock is set NOW, before the forward's first await - forwardFirstMark sets it per
+              // peer only as it reaches that peer, so concurrent frames each started their own fan-out to the later peers
+              for (const at of wanted) reofferSent(eh, at, Number(firstMark.c.tick), now);
               forwardFirstMark(firstMark, { only: (at) => pick.has(at) }).catch((e) => console.error(`[first-mark] ${e.message}`));
             }
           }
