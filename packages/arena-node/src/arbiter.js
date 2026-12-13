@@ -463,7 +463,11 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
       if (!dir) return { why: `no client of federation ${p.federation.slice(0, 16)} here` };
       const addr = await run(dir, ['--mode', 'pegin-address']);
       if (!addr.address) return { why: `no peg-in address: ${addr.error || JSON.stringify(addr)}` };
-      pegIns.push({ federation: p.federation, reserveKey: p.reserveKey, sats: String(p.sats), playersMsat: String(p.playersMsat), address: addr.address, script: fromHex((await rpc('validateaddress', [addr.address])).scriptPubKey) });
+      // WHAT THE CLIENT HELD BEFORE THIS PEG-IN CAME (kanban #4781, as payOutLiquidation since #326): a legacy-wallet claim that went through
+      // outside a recorded pass (a stop mid-claim, the tool ending at its timeout) is read as the rise over this mark, never more than the peg-in
+      const bal = await run(dir, ['--mode', 'balance']);
+      const mark = bal && bal.msat !== undefined && /^\d+$/.test(String(bal.msat)) ? { balanceBeforeMsat: String(bal.msat) } : {};
+      pegIns.push({ federation: p.federation, reserveKey: p.reserveKey, sats: String(p.sats), playersMsat: String(p.playersMsat), address: addr.address, ...mark, script: fromHex((await rpc('validateaddress', [addr.address])).scriptPubKey) });
     }
     const payees = pegIns.map((p) => ({ script: p.script, sats: BigInt(p.sats), pays: `the peg-in of ${p.federation.slice(0, 16)}` }));
     if (plan.keptSats > 0n) payees.push({ script: escrow.script, sats: plan.keptSats, pays: 'what does not fit: the same escrow' });
@@ -487,9 +491,34 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
     const dir = dirOf(p.federation);
     if (!dir) return { why: `no client of federation ${p.federation.slice(0, 16)} here` };
     if (!p.claimedMsat) {
-      const c = await run(dir, ['--mode', 'pegin-claim', '--address', p.address, '--timeout-s', '840'], 900000);
-      if (!(c.balance_after_msat > c.balance_before_msat)) return { why: `the peg-in is not claimed yet: ${c.error || JSON.stringify(c)}` };
-      p.claimedMsat = String(c.balance_after_msat - c.balance_before_msat); keep();
+      // THE CLAIM OF THIS STAGE'S OWN DEPOSIT (kanban #4781, the gap in #326 and #1093): it was read as the balance's rise during one pegin-claim.
+      // A walletv2 client has one peg-in address, so one slash booked another's deposit (and paid it to the reserves) while the other waited
+      // for good; a claim credited while the arbiter was stopped mid-claim was never seen. Now the deposit is named by its outpoint and sats and
+      // a walletv2 answer must say what THAT outpoint was credited; the legacy wallet (one address per deposit) reads the rise, or the rise over
+      // the mark kept before the escrow spend. Never more than the peg-in carried.
+      const outpoint = `${stage.txid}:${p.vout}`;
+      const cap = BigInt(p.sats) * 1000n;
+      const c = await run(dir, ['--mode', 'pegin-claim', '--address', p.address, '--outpoint', outpoint, '--sats', String(p.sats), '--timeout-s', '840'], 900000);
+      const int = (x) => (typeof x === 'number' && Number.isSafeInteger(x) && x >= 0) || (typeof x === 'string' && /^\d+$/.test(x)) ? BigInt(x) : null;
+      let got = 0n;
+      if (c.claimed_msat !== undefined && c.claimed_msat !== null) {
+        if (c.outpoint && String(c.outpoint).toLowerCase() !== outpoint.toLowerCase()) return { why: `the tool claimed ${c.outpoint}, not ${outpoint}` };
+        got = int(c.claimed_msat) ?? 0n;
+      } else if (c.kind === 'walletv2') {
+        return { why: 'this stake-lock tool claims a walletv2 peg-in by the balance, not by its outpoint: rebuild it (kanban #1093, #4781)' };
+      } else {
+        const before = int(c.balance_before_msat), after = int(c.balance_after_msat);
+        got = before !== null && after !== null && after > before ? after - before : 0n;
+        if (got <= 0n && p.balanceBeforeMsat !== undefined) {
+          const b = await run(dir, ['--mode', 'balance']);
+          const now = b ? int(b.msat) : null;
+          const rose = now !== null ? now - BigInt(p.balanceBeforeMsat) : 0n;
+          if (rose > 0n && rose <= cap) { got = rose; say({ proof: proof.slice(0, 16), federation: p.federation.slice(0, 16), claimedOutsideAPass: String(rose) }); }
+        }
+      }
+      if (got <= 0n) return { why: `the peg-in is not claimed yet: ${c.error || JSON.stringify(c)}` };
+      if (got > cap) return { why: `the tool answers ${got} msat claimed for a peg-in of ${p.sats} sats: not this deposit alone` };
+      p.claimedMsat = String(got); keep();
     }
     if (p.paidTxid) continue;
     // THE LOSSES FIRST, WHOLE WHILE THE CLAIM CARRIES THEM, THE REST TO THE RESERVE KEY; a bond too short pays them pro rata and the next proof pays the rest
