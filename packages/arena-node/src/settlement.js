@@ -1417,6 +1417,9 @@ export class LockSettlement {
     const key = toHex(roundIdBytes);
     const kept = this.fallbackBuilt.get(key);
     if (kept) return kept;
+    // A REFUSED TOOL BUILD IS KEPT 30 S (kanban #4792): before a lock's fallback_after an open-door ask with fallback=1 would otherwise run
+    // the stake-lock tool on the write directory once per request
+    { const no = this.#fallbackRefused.get(key); if (no && Date.now() - no.at < 30000) return no.got; }
     const got = await this.planOf(roundIdBytes, { withSends: true, fallback: true });
     if (!got.ok) return got;
     const { plan, contract, claimPk, held, lockEntry, ackRows } = got;
@@ -1424,7 +1427,13 @@ export class LockSettlement {
     const claims = plan.claims.map((c) => ({ ...c }));
     let tx;
     try { tx = await this.#build(await this.portFor(roundIdBytes), contract, { claimPk, claims, payouts: plan.payouts, nonce: plan.nonce, fallback: true }); }
-    catch (e) { return refuse(`the fallback claim was not built: ${String(e.message || e).slice(0, 200)}`); }
+    catch (e) {
+      const no = refuse(`the fallback claim was not built: ${String(e.message || e).slice(0, 200)}`);
+      this.#fallbackRefused.set(key, { at: Date.now(), got: no });
+      if (this.#fallbackRefused.size > 4096) this.#fallbackRefused.delete(this.#fallbackRefused.keys().next().value);
+      return no;
+    }
+    this.#fallbackRefused.delete(key);
     const built = { ok: true, ...tx, fallback: true, plan, claims, claimPk, signerNode: held.signerNode, needed: receiptsNeeded(contract.settlementSlots) - 1, contract,
       ackTable: ackTableOf({ roundId: roundIdBytes }, plan, claimPk, ackRows || planTableRows(plan), byLockKey(lockEntry)) };
     this.fallbackBuilt.set(key, built);
@@ -1432,6 +1441,7 @@ export class LockSettlement {
     return built;
   }
   fallbackBuilt = new Map();
+  #fallbackRefused = new Map();   // round id hex -> { at, got }: a fallback build the tool refused, kept 30 s (kanban #4792)
 
   /**
    * THE ROUND'S PLAN FROM THIS SIGNER NODE'S OWN STORE - no preimage opened, nothing cached. `withSends` pays each
@@ -1780,6 +1790,7 @@ export class LockSettlement {
     return true;
   }
   #resyncedAt = new Map();   // round id hex -> when its book was last read again on a mismatch (bookResync)
+  #fallbackRebuiltAt = new Map();   // round id hex -> when its kept fallback was last dropped on an asker's mismatch (kanban #4792)
 
   /** The settlement a peer is asked about, rebuilt here: only the bytes the asker built, or a refusal by name. */
   async #askedMessage(roundIdBytes, { txid = null, entry = null, federation = null, fallback = false, carried = null } = {}) {
@@ -1794,7 +1805,11 @@ export class LockSettlement {
     // A FALLBACK BUILT ONCE IS NOT KEPT AGAINST THE ASKER'S (kanban #1044, measured 2026-11-10 on the test laptop devnet s44, 3 of 7 seats silent: seats 3-5 built
     // fallback 14161803, seat 6 had kept 9f99a7bd from its own first build - every pass split 3 against 1 with 4 needed, and the locks ran out to their
     // expiration): on a mismatch the kept fallback is dropped and built again from the store once, and what each side holds is said
-    if (fallback && txid && m.ok && String(txid).toLowerCase() !== String(m.txid).toLowerCase()) {
+    // AT MOST ONE SUCH REBUILD A ROUND EVERY 30 S (kanban #4792): the ack door reads no signed ask, so a stranger naming made-up txids would
+    // otherwise drop the kept build and run the stake-lock tool on the write directory once per request; the kept build stands meanwhile
+    if (fallback && txid && m.ok && String(txid).toLowerCase() !== String(m.txid).toLowerCase() && Date.now() - (this.#fallbackRebuiltAt.get(toHex(roundIdBytes)) || 0) >= 30000) {
+      this.#fallbackRebuiltAt.set(toHex(roundIdBytes), Date.now());
+      if (this.#fallbackRebuiltAt.size > 4096) this.#fallbackRebuiltAt.delete(this.#fallbackRebuiltAt.keys().next().value);
       const was = m; this.fallbackBuilt.delete(toHex(roundIdBytes)); m = await build();
       console.log(`[fallback] ${toHex(roundIdBytes).slice(0, 16)}: asked about ${String(txid).slice(0, 16)}, kept ${String(was.txid).slice(0, 16)} (payouts ${was.plan ? was.plan.payouts.length : '?'}, paid ${was.plan ? was.plan.paidMsat : '?'} msat), built again: ${m.ok ? `${String(m.txid).slice(0, 16)} (payouts ${m.plan.payouts.length}, paid ${m.plan.paidMsat} msat)` : m.why}`);
     }
