@@ -101,7 +101,11 @@ export function pageStateOf(checks, { nowMs, operatorOf = () => null, proven = (
   const misQ = quorum(dayMis);
   // a proven or a quorum mismatch: listed apart until 24 h of matches from 3 checkers (2 operators) followed the last mismatch
   if (provenOne || misQ.ok) {
-    const since = lastMismatch ? lastMismatch.atMs : provenOne.atMs;
+    // kanban #4802: the heal clock starts at the newest mismatch that put the subject apart - the newest proven one, or the newest one
+    // that closes a quorum (3 checkers of 2 operators within 24 h) - never at a lone unproven mismatch of one checker, which would keep
+    // a repaired node apart for the whole history (it still blocks "matches" below, #3997)
+    const quorumMis = mismatches.find((m, i) => { let j = i; while (j < mismatches.length && m.atMs - mismatches[j].atMs <= DAY_MS) j++; return quorum(mismatches.slice(i, j)).ok; }) || null;
+    const since = Math.max(provenOne ? provenOne.atMs : -Infinity, quorumMis ? quorumMis.atMs : -Infinity);
     const after = live.filter((c) => c.result === RESULT.MATCH && c.atMs > since);
     const healed = nowMs - since >= DAY_MS && quorum(after).ok;
     if (!healed) return out(STATE.MISMATCH, { since, proven: !!provenOne, checkers: misQ.checkers, operators: misQ.operators });
