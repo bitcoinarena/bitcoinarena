@@ -121,6 +121,9 @@ export function withdrawSpend({ bond, bonds, nodeSecret, network, script, feeRat
     spent: [{ txid: bond.txid, vout: bond.vout, sats: String(bond.sats), maturity: bond.maturity }] };
 }
 
+/** The largest withdrawal the node builds: 100,000 vB, the most a Bitcoin node relays as standard (kanban #4810). */
+export const MAX_WITHDRAW_VB = 100000;
+
 /** Several template-2 outputs of this node in one spend (kanban #1439): an input each on its own recovery leaf, signed by the node's key. */
 function withdrawSpendAll({ bonds, nodeSecret, network, script, feeRate }) {
   const list = bonds;
@@ -133,33 +136,58 @@ function withdrawSpendAll({ bonds, nodeSecret, network, script, feeRate }) {
   }
   if (new Set(list.map((b) => `${b.txid}:${b.vout}`)).size !== list.length) throw new Error('an output named twice');
   const nodeKey = schnorr.getPublicKey(nodeSecret);
-  const locktime = Math.max(...list.map((b) => b.maturity));
-  const ins = list.map((b) => {
+  const rate = Math.max(1, Math.ceil(feeRate));
+  const all = list.map((b) => {
     const built = bondKeyOf(nodeKey, b.maturity, network);
     const leaf = recoveryLeaf(nodeKey, b.maturity);
     return { b, built, leaf, spk: fromHex('5120' + toHex(built.outputKey)), sats: BigInt(b.sats) };
   });
-  const sats = ins.reduce((a, i) => a + i.sats, 0n);
-  const make = (fee) => {
+  // a build of `ins` at `fee`; `sign(digest)` gives each input's signature (64 zero bytes for a first build that only measures)
+  const build = (ins, fee, sign) => {
+    const locktime = Math.max(...ins.map((i) => i.b.maturity));
+    const sats = ins.reduce((a, i) => a + i.sats, 0n);
     const tx = { version: 2, locktime, inputs: ins.map((i) => ({ txid: fromHex(i.b.txid).reverse(), vout: i.b.vout, sequence: 0xfffffffe })),
       outputs: [{ value: sats - fee, script }] };
     const prevouts = ins.map((i) => ({ value: i.sats, script: i.spk }));
-    const witnesses = ins.map((i, n) => {
-      const sig = schnorr.sign(tapSighash({ ...tx, prevouts, inputIndex: n, leafHash: tapLeafHash(i.leaf) }), nodeSecret);
-      return scriptPathWitness({ stack: [sig], script: i.leaf, controlBlock: controlBlockFor('recovery', i.built).controlBlock });
-    });
-    return toHex(serializeSpend({ ...tx, witnesses }));
+    const witnesses = ins.map((i, n) => scriptPathWitness({ stack: [sign(() => tapSighash({ ...tx, prevouts, inputIndex: n, leafHash: tapLeafHash(i.leaf) }))],
+      script: i.leaf, controlBlock: controlBlockFor('recovery', i.built).controlBlock }));
+    return fromHex(toHex(serializeSpend({ ...tx, witnesses })));
   };
+  const blank = () => new Uint8Array(64);
+  const weightOf = (raw) => {
+    const p = parseTransaction(raw);
+    const witBytes = p.witnesses.map((w) => 1 + w.reduce((b, item) => b + (item.length < 0xfd ? 1 : 3) + item.length, 0));
+    const wit = 2 + witBytes.reduce((a, x) => a + x, 0);
+    return { weight: 3 * (raw.length - wit) + raw.length, witBytes };
+  };
+  // ONLY INPUTS WORTH THEIR FEE, AND A STANDARD SIZE (kanban #4810, audit wf20-d2-pat-installer-1): anyone can pay to this node's template-2
+  // bond script (built from public keys), so a stranger's dust there was swept in too - each 330-sat input costing more fee than it brings,
+  // and ~1,250 of them made the spend larger than 100,000 vB, never relayed. An input whose amount is not above its own fee at this rate is
+  // left out; of the rest, the largest first, as many as keep the spend within MAX_WITHDRAW_VB. The ones left out stay on the chain
+  // (`left`); a later withdrawal, or one by its txid, can still take them.
+  const measured = weightOf(build(all, 1000n, blank));
+  const inWeight = measured.witBytes.map((w) => 4 * 41 + w);                     // outpoint, empty scriptSig, sequence; its witness
+  const overhead = (measured.weight - inWeight.reduce((a, x) => a + x, 0)) + 4 * 8;   // version, locktime, output, counts (+ room for wider counts)
+  const worth = all.map((i, n) => ({ i, n, w: inWeight[n] })).filter((x) => x.i.sats > BigInt(Math.ceil(x.w / 4) * rate));
+  if (!worth.length) throw new Error(`no bond output here is worth more than the fee to spend it at ${rate} sat/vB`);
+  const chosen = new Set();
+  let weight = overhead;
+  for (const x of [...worth].sort((a, b) => (b.i.sats > a.i.sats ? 1 : b.i.sats < a.i.sats ? -1 : a.n - b.n))) {
+    if (weight + x.w > 4 * MAX_WITHDRAW_VB) continue;
+    chosen.add(x.n); weight += x.w;
+  }
+  const ins = all.filter((_, n) => chosen.has(n));                              // in the order named, as before
+  const sats = ins.reduce((a, i) => a + i.sats, 0n);
   // the size from a first build: one input on a script path each, one output
-  const first = fromHex(make(1000n));
-  const p = parseTransaction(first);
-  const wit = 2 + p.witnesses.reduce((a, w) => a + 1 + w.reduce((b, item) => b + (item.length < 0xfd ? 1 : 3) + item.length, 0), 0);
-  const vsize = Math.ceil((3 * (first.length - wit) + first.length) / 4);
-  const fee = BigInt(vsize * Math.max(1, Math.ceil(feeRate)) + 10);
+  const first = build(ins, 1000n, blank);
+  const vsize = Math.ceil(weightOf(first).weight / 4);
+  if (vsize > MAX_WITHDRAW_VB) throw new Error(`the withdrawal would be ${vsize} vB, over the ${MAX_WITHDRAW_VB} vB a node relays`);
+  const fee = BigInt(vsize * rate + 10);
   if (sats - fee < 330n) throw new Error(`a bond of ${sats} sat leaves nothing after a fee of ${fee} sat`);
-  const hex = make(fee);
+  const hex = toHex(build(ins, fee, (digest) => schnorr.sign(digest(), nodeSecret)));
+  const left = all.filter((_, n) => !chosen.has(n)).map((i) => ({ txid: i.b.txid, vout: i.b.vout, sats: String(i.sats), maturity: i.b.maturity }));
   return { hex, txid: toHex(Uint8Array.from(parseTransaction(fromHex(hex)).txid).reverse()), fee: String(fee), value: String(sats - fee),
-    spent: ins.map((i) => ({ txid: i.b.txid, vout: i.b.vout, sats: String(i.sats), maturity: i.b.maturity })) };
+    spent: ins.map((i) => ({ txid: i.b.txid, vout: i.b.vout, sats: String(i.sats), maturity: i.b.maturity })), ...(left.length ? { left } : {}) };
 }
 
 /** The path-A spend of a bond, with the signature `sign(digest)` gives, and its fee from a first build at `feeRate`. */

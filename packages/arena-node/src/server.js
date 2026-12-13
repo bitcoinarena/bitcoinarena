@@ -14305,8 +14305,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
               // THE WITHDRAWAL RECORDED (kanban #2098, state audit 2026-11-12): an installed node's state.json kept naming the spent outputs, so its
               // first-bond door answered "posted already" with them for good and add-bond counted them; now they leave bond / bonds (kept in
               // `withdrawn` with this txid). A record missed here (a crash right after the send) is caught by first-bond / add-bond asking the chain
-              await recordWithdrawn(open.map((o) => ({ txid: o.txid, vout: Number(o.vout || 0) })), txid);
-              return answer(200, { ok: true, txid, value: spend.value, fee: spend.fee, spent: spend.spent, stillLocked, ...(others.length ? { others } : {}) }); }
+              // kanban #4810: only the outputs the spend took (spend.spent) - an output not worth its fee, or beyond the size bound, stays on the chain (`left`)
+              await recordWithdrawn(spend.spent.map((o) => ({ txid: o.txid, vout: Number(o.vout || 0) })), txid);
+              return answer(200, { ok: true, txid, value: spend.value, fee: spend.fee, spent: spend.spent, stillLocked, ...(spend.left ? { left: spend.left } : {}), ...(others.length ? { others } : {}) }); }
             catch (e) { return answer(400, { ok: false, why: e.message }); }
           }
           if (!found) return answer(409, { ok: false, why: 'no census this seat holds names a bond of this node' });
