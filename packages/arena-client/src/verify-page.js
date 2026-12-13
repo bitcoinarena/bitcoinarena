@@ -650,7 +650,7 @@ function startLogin() {
   // highlighted, the ones before it checked
   // the Bitcoin Arena mark (arena-mark-80.webp), inside this file: the page loads nothing from anywhere (#3998)
   $('logo').src = LOGO_DATA;
-  const crumb = (at) => { const order = ['find', 'check', 'signin', 'lobby'], k = order.indexOf(at); order.forEach((x, i) => { $(`bc-${x}`).className = i < k ? 'done' : i === k ? 'now' : ''; }); };
+  const crumb = (at) => { const order = ['trust', 'find', 'check', 'signin', 'lobby'], k = order.indexOf(at); order.forEach((x, i) => { $(`bc-${x}`).className = i < k ? 'done' : i === k ? 'now' : ''; }); };
   const progress = (pct, text) => { if (pct === null) { $('progress').className = 'hidden'; return; } $('progress').className = 'progress card'; $('progress-fill').style.width = `${Math.max(3, Math.min(100, pct))}%`; say('progress-text', text); };
   let listNetwork = null;
   const verifiedAt = new Map();   // kanban #4532: node hex -> the https address its key was verified at, from the node list
@@ -697,7 +697,7 @@ function startLogin() {
     if (own) { say('foot-fp', `${own.slice(0, 16)}\u2026`); }
     let kept = ''; try { kept = store.get(TRUSTED_KEY) || ''; } catch { kept = ''; }
     if (!own || kept === own) return;
-    say('trust-sum', own);
+    say('trust-sum', own); crumb('trust');
     let signed = null;
     try {
       const [fp, sigs] = await Promise.all([fetch(new URL('FINGERPRINTS.md', location.href), { cache: 'no-store' }), fetch(new URL('FINGERPRINTS.md.sigs', location.href), { cache: 'no-store' })]);

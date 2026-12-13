@@ -116,3 +116,10 @@ test('#4531 the trust step: the page\'s own SHA-256, FINGERPRINTS.md signed by k
   assert.match(js, /if \(auto\) trustThisPage\(\)\.then\(/);
 });
 
+test('#4531 the breadcrumb: Trust › Find node › Check › Sign in › Lobby, arrows shown', () => {
+  const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  assert.match(html, /<span id="bc-trust">Trust<\/span><i>&rsaquo;<\/i><span id="bc-find">/);
+  assert.match(html, /\.crumbs i\{font-style:normal;color:var\(--mute\);opacity:\.8\}/);
+  assert.match(js, /const order = \['trust', 'find', 'check', 'signin', 'lobby'\]/);
+});
+

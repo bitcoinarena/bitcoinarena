@@ -81,8 +81,8 @@ li.node .page{margin:4px 0}
 .top{display:flex;align-items:center;gap:10px;margin:4px 0 6px}
 .top .logo{width:24px;height:24px;border-radius:6px}.top h1{font-size:15px;white-space:nowrap}
 .top h1{margin:0}
-.crumbs{display:flex;flex-wrap:nowrap;align-items:center;gap:3px;font-size:10.5px;color:var(--mute);margin:0 0 0 auto;white-space:nowrap}
-.crumbs i{display:none}
+.crumbs{display:flex;flex-wrap:nowrap;align-items:center;gap:3px;font-size:11px;color:var(--mute);margin:2px 0 0;white-space:nowrap;flex-basis:100%}
+.crumbs i{font-style:normal;color:var(--mute);opacity:.8}
 .crumbs span{border:1px solid var(--line);border-radius:999px;padding:1px 5px}
 .crumbs span.done{border-color:var(--ok);color:var(--ok)}
 .crumbs span.done::before{content:"\2713  "}
@@ -139,7 +139,7 @@ ol#words .n{color:var(--mute);display:inline-block;min-width:24px}
 .bar .change{margin-left:auto;padding:2px 10px}
 .bar details.bar-more{margin:0;border:0;padding:0}
 .bar details.bar-more[open]{white-space:normal}
-.top{margin:2px 0 4px;gap:6px;min-width:0}
+.top{margin:2px 0 4px;gap:6px;min-width:0;flex-wrap:wrap}
 main{padding:10px 14px}
 .card{padding:12px 14px;margin:8px 0}
 label{margin:6px 0 3px}
@@ -174,6 +174,7 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
 #trust-step p{margin:6px 0}#trust-step .good{color:var(--ok)}#trust-step .bad{color:var(--bad);font-weight:600}
 #trust-step details{margin-top:6px;padding-top:6px}#trust-step ol{padding-left:18px;margin:4px 0}
 .foot{font-size:11px;text-align:center;margin:12px 0 20px;word-break:break-word}.foot a{color:var(--mute)}
+#trust-step a{color:var(--accent)}
 </style>
 </head>
 <body>
@@ -194,7 +195,7 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
 
 <main>
   <header class="top"><img class="logo" id="logo" alt="Bitcoin Arena" width="28" height="28"><h1><span class="brand">Bitcoin Arena</span></h1>
-  <nav class="crumbs" aria-label="where you are"><span id="bc-find">Find node</span><i>›</i><span id="bc-check">Check</span><i>›</i><span id="bc-signin">Sign in</span><i>›</i><span id="bc-lobby">Lobby</span></nav></header>
+  <nav class="crumbs" aria-label="where you are"><span id="bc-trust">Trust</span><i>&rsaquo;</i><span id="bc-find">Find node</span><i>›</i><span id="bc-check">Check</span><i>›</i><span id="bc-signin">Sign in</span><i>›</i><span id="bc-lobby">Lobby</span></nav></header>
   <p id="returned"></p>
   <div id="progress" class="hidden" aria-live="polite"><div class="track"><div id="progress-fill"></div></div><p id="progress-text"></p></div>
   <p id="auto-state" aria-live="polite"></p>
