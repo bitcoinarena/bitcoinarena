@@ -13,7 +13,9 @@
 //   SIGN.   A seat countersigns only an ask of the round's leader of now, signed by it (kanban #4565), and only if (1) every
 //           reading verifies under a committee key, once per key, (2) the set holds every reading this seat holds itself, and (3)
 //           it has signed no other certificate for the round - what it signed is on its disk before the signature leaves it, so a
-//           restart signs no second one.
+//           restart signs no second one. Only exception (kanban #4837): a seat that holds no certificate yet may sign a later one when
+//           the one it signed counts the reading of a key it now holds two signed readings of (that certificate counts a key that
+//           counts for none; the two readings are the proof).
 //   HOLD.   With the threshold the leader hands the certificate to every seat (POST /day-level-attested); each checks that it stands
 //           (dayLevelStands: the readings, the median, the hash, the signatures) and keeps the FIRST that stands. A different level
 //           for a round already held is refused by name. GET /day-level?round= serves the readings and the certificate held; a seat
@@ -87,7 +89,9 @@ export class DayLevel {
     try {
       round.db.exec('CREATE TABLE IF NOT EXISTS day_level (round TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (round, slot))');
       const put = round.db.prepare('INSERT OR IGNORE INTO day_level (round, slot, value) VALUES (?, ?, ?)');
-      this.db = { get: round.db.prepare('SELECT value FROM day_level WHERE round = ? AND slot = ?'), put: { run: (...a) => durably(round.db, () => put.run(...a)) } };
+      const swap = round.db.prepare('INSERT OR REPLACE INTO day_level (round, slot, value) VALUES (?, ?, ?)');   // kanban #4837
+      this.db = { get: round.db.prepare('SELECT value FROM day_level WHERE round = ? AND slot = ?'), put: { run: (...a) => durably(round.db, () => put.run(...a)) },
+        swap: { run: (...a) => durably(round.db, () => swap.run(...a)) } };
     } catch { this.db = null; }   // a stand-in store without SQL: kept in memory only
   }
 
@@ -100,8 +104,8 @@ export class DayLevel {
     map.set(rh, v);
     return v;
   }
-  #keep(rh, slot, map, v) {
-    if (this.db) this.db.put.run(rh, slot, JSON.stringify(v));   // on the disk before it leaves this seat
+  #keep(rh, slot, map, v, replace = false) {
+    if (this.db) this.db[replace ? 'swap' : 'put'].run(rh, slot, JSON.stringify(v));   // on the disk before it leaves this seat
     map.set(rh, v);
   }
 
@@ -183,13 +187,22 @@ export class DayLevel {
     return { ok: true, levelHash: toHex(s.levelHash), readings, id: dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds }) };
   }
 
-  /** The one certificate id this seat signs for a round: recorded on disk before the signature leaves. Refuses a second. */
-  #signOnce(rh, idHex) {
+  /** The one certificate id this seat signs for a round: recorded on disk before the signature leaves. Refuses a second -
+   *  unless (kanban #4837) the first counts a key this seat now holds two signed readings of and no certificate stands here yet. */
+  #signOnce(rh, idHex, keys) {
     const had = this.#slot(rh, 'signed', this.signed);
-    if (had && had.id !== idHex) return refuse(`this seat signed another day level for that round (certificate ${had.id.slice(0, 16)})`);
-    if (had) return { ok: true, key: had.key, signature: had.signature };   // the same answer again
+    if (had && had.id === idHex) return { ok: true, key: had.key, signature: had.signature };   // the same answer again
+    if (had) {
+      // kanban #4837: a key that signed two readings posted one to some seats and the other to the rest; the seats that saw only the
+      // first countersigned a certificate counting it, which the others refused - and the lock below then kept them from the later
+      // certificate without that key: the round VOID with six honest seats online. A seat is held to its first certificate unless
+      // that certificate counts a key proven (two verified signed readings, held here) to count for none, and it holds no level yet.
+      const heard = this.#heardOf(rh);
+      const countsNone = Array.isArray(had.keys) && had.keys.some((k) => (heard.get(k) || []).length > 1);
+      if (!countsNone || this.#slot(rh, 'held', this.held)) return refuse(`this seat signed another day level for that round (certificate ${had.id.slice(0, 16)})`);
+    }
     const sig = this.#sign(fromHex(idHex));
-    this.#keep(rh, 'signed', this.signed, { id: idHex, ...sig });
+    this.#keep(rh, 'signed', this.signed, { id: idHex, ...sig, keys: keys.map((k) => String(k).toLowerCase()) }, !!had);
     return { ok: true, ...sig };
   }
 
@@ -227,7 +240,7 @@ export class DayLevel {
     // (3) it has signed no other certificate for the round
     const id = dayLevelCertificateId({ roundId: rid, dayStartS: c.dayStartS, levelHash: s.levelHash, readingIds: s.readingIds });
     if (!verify(fromHex(leadSig), id, fromHex(leadKey))) return refuse('the leader\'s signature of that certificate does not verify');   // kanban #4565
-    return this.#signOnce(rh, toHex(id));
+    return this.#signOnce(rh, toHex(id), cert.readings.map((x) => x.key));
   }
 
   /** POST /day-level-attested: { round, certificate: { levelHash, readings, sigs } } - kept when it stands; the first one only. */
@@ -299,7 +312,7 @@ export class DayLevel {
     // every reading the committee holds first (GET /day-level of every seat): a set that leaves out one some seat holds is refused by it
     if (this.#counted(rh).length < c.keys.length && (await this.catchUp(rid, { all: true })).held) return { ok: true, held: true };
     const b = this.#build(rid, c); if (!b.ok) return b;
-    const own = this.#signOnce(rh, toHex(b.id)); if (!own.ok) return own;
+    const own = this.#signOnce(rh, toHex(b.id), b.readings.map((x) => x.key)); if (!own.ok) return own;
     const cert = { levelHash: b.levelHash, readings: b.readings };
     const doubles = [];
     for (const [key, list] of this.#heardOf(rh)) if (list.length > 1) for (const x of list.slice(0, 2)) doubles.push({ key, candles: x.candles, signature: x.signature });
