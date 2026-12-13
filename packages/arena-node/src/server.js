@@ -8185,6 +8185,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // root), read once; a node run from a checkout has neither
   let releaseHereKept = null;
   const stageAsked = new Map();   // release -> { atMs, body }: the last decision, answered again for 60 s (kanban #1377)
+  const stageFresh = [];   // { atMs, version } of the fresh decisions of the last 60 s (kanban #4758)
   let stageBook = null;   // this seat's clock per fellow guardian for a staged update (update-stage.js, kanban #1169)
   const SEAT_STARTED_AT_MS = Date.now();   // since when this seat runs the release it runs (GET /release, kanban #1093 part 3)
   // THE FRONTEND BUNDLE THIS NODE HOLDS (kanban #3969, app-bundle.js): arena.conf app_dir (ARENA_APP_DIR), else the release's own app/
@@ -12714,6 +12715,20 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!fed || !fed.members || !fed.members.length) return answer({ go: false, why: 'this guardian\'s federation names no guardians in the census yet: wait' });
         // A SILENT OR UNSIGNED FELLOW HOLDS ITS PLACE ON TRIAL, AND THE HEALTHY HOUR IS THIS SEAT'S OWN (kanban #1169): each fellow answers signed over
         // this ask's nonce; this seat keeps "seen healthy on V since t" per fellow (update_stage_seen), written before it answers go
+        // A FRESH DECISION IS RATIONED (kanban #4758): the 60 s memory above is per release name, so a stranger naming a fresh made-up release
+        // (2026.9.1, 2026.9.2, ...) at each ask cost a signed GET /release - a guardian probe and a signature - at every fellow per ask. Now
+        // at most STAGE_FRESH_MAX fresh decisions a minute go out for any release; past that only a release this node knows is on offer (its
+        // own running version or its verified newest release) is decided, and that one at most once at a time a minute; anything else waits
+        const STAGE_FRESH_MAX = 2;
+        { const nowMs = Date.now(); while (stageFresh.length && nowMs - stageFresh[0].atMs >= 60000) stageFresh.shift(); }
+        if (stageFresh.length >= STAGE_FRESH_MAX) {
+          const here = releaseHere().version;
+          let known = version === here;
+          if (!known) { try { const l = await latestReleaseFor(here); known = !!(l && l.latest && l.latest.version === version); } catch { known = false; } }
+          if (!known) return answer({ go: false, why: 'this seat decides at most a few releases a minute and does not know this one is on offer: ask again in a minute' });
+        }
+        if (stageFresh.some((x) => x.version === version)) return answer({ go: false, why: 'this release is being decided: ask again in a minute' });
+        stageFresh.push({ atMs: Date.now(), version });
         const nonce = randomBytes(16).toString('hex');
         // ONE GARBLED FELLOW IS ONE SILENT FELLOW (kanban #4571): the body read and parse sit inside the catch too, read up to 8 KiB under the same
         // 8 s timeout - a fellow answering 200 with junk, a stalled or an oversized body rejected Promise.all and the door answered no decision at all
