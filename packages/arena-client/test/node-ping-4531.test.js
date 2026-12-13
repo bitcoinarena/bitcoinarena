@@ -105,3 +105,14 @@ test('#4531 without a frame the login page holds only its directory\'s arena-cli
   assert.ok(!/\['index\.html', 'arena-client\.js'\]\.filter\(/.test(js), 'every own-directory check goes through ownFiles()');
 });
 
+test('#4531 the trust step: the page\'s own SHA-256, FINGERPRINTS.md signed by key 2, asked again when the page changes; the footer', () => {
+  const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  assert.match(html, /<h2>Trust this Bitcoin Arena login page\?<\/h2>/);
+  assert.match(html, /Compare this checksum with the one on GitHub\. If they differ, don't continue\./);
+  assert.match(html, /<button id="trust-yes" type="button" class="primary">I trust this page<\/button>/);
+  assert.match(html, /<p class="foot mute">Source: <a href="https:\/\/github\.com\/arena-verify\/arena-verify\.github\.io"/);
+  assert.match(js, /if \(!own \|\| kept === own\) return;/, 'asked again only when the bytes change');
+  assert.match(js, /const ok = !!line && await ed25519Ok\(key, line\[1\], bytes\);/);
+  assert.match(js, /if \(auto\) trustThisPage\(\)\.then\(/);
+});
+

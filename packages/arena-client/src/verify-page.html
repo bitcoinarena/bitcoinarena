@@ -170,6 +170,10 @@ li.node .chip{order:1;font-size:11px;color:var(--mute);background:var(--card);bo
 li.node .chip.hidden{display:none}
 ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
 .small-rows li{font-size:13px;color:var(--mute)}
+#trust-step .sum{display:block;word-break:break-all;font-size:11px;background:#0e1527;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+#trust-step p{margin:6px 0}#trust-step .good{color:var(--ok)}#trust-step .bad{color:var(--bad);font-weight:600}
+#trust-step details{margin-top:6px;padding-top:6px}#trust-step ol{padding-left:18px;margin:4px 0}
+.foot{font-size:11px;text-align:center;margin:12px 0 20px;word-break:break-word}.foot a{color:var(--mute)}
 </style>
 </head>
 <body>
@@ -194,6 +198,16 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
   <p id="returned"></p>
   <div id="progress" class="hidden" aria-live="polite"><div class="track"><div id="progress-fill"></div></div><p id="progress-text"></p></div>
   <p id="auto-state" aria-live="polite"></p>
+  <section id="trust-step" class="hidden">
+    <h2>Trust this Bitcoin Arena login page?</h2>
+    <p class="small">Checksum (SHA-256) of this page <button id="trust-copy" type="button" class="link">Copy</button> <span id="trust-copied" class="mute small"></span></p>
+    <code id="trust-sum" class="sum"></code>
+    <p class="small">Signed by: <span id="trust-signer" class="mute">checking&hellip;</span></p>
+    <p class="small">Compare this checksum with the one on GitHub. If they differ, don't continue.</p>
+    <p class="small"><a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">FINGERPRINTS.md on GitHub</a> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">the repository</a></p>
+    <div class="row"><button id="trust-yes" type="button" class="primary">I trust this page</button></div>
+    <details id="trust-how"><summary>How to check</summary><ol class="small mute"><li>Download the page: <code>curl -O https://arena-verify.github.io/login.html</code></li><li>Its checksum: <code>shasum -a 256 login.html</code></li><li>Compare with FINGERPRINTS.md on GitHub (and its signature) - not with this card.</li></ol></details>
+  </section>
   <section id="home-offline" class="hidden" role="alert">
     <h2 id="home-offline-title"></h2>
     <p>Choose another node below. Your login is still remembered on this device.</p>
@@ -307,6 +321,7 @@ ul.list li.node.extra{display:none}ul.list.all li.node.extra{display:flex}
       <p id="trust" class="hidden"></p><p id="where" class="hidden"></p><p id="limit" class="hidden"></p>
     </details>
 </div>
+  <p class="foot mute">Source: <a href="https://github.com/arena-verify/arena-verify.github.io" target="_blank" rel="noopener noreferrer">github.com/arena-verify/arena-verify.github.io</a> &middot; Fingerprint (SHA-256): <span id="foot-fp">&hellip;</span> &middot; <a href="https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md" target="_blank" rel="noopener noreferrer">How to check</a> (compare with GitHub, not with this line)</p>
 </main>
 </div>
 <script>/*@VERIFY_PAGE_SCRIPT@*/</script>
