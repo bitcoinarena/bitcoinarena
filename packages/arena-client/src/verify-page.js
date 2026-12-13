@@ -233,10 +233,31 @@ function parsePointer(bytes) {
   const get1 = (k) => { const l = lines.find((x) => x.startsWith(`${k} `)); return l ? l.slice(k.length + 1) : null; };
   return { publisher: get1('publisher'), version: get1('version'), bundle: get1('bundle') };
 }
-async function getWithHeader(url, name, { ms = 15000 } = {}) {
+// A NODE'S ANSWER IS READ ONLY UP TO A BOUND (kanban #4568, audit wf20-d0-update-client-1): get() and getWithHeader() read every answer
+// whole with arrayBuffer() - one node (a census seat, or any host a ?node= link or a hint names, checked before the census is) answering
+// /release/sums or an app file with an endless body filled the tab, an app file even past the exact size its signed line names. Now a
+// body is read up to `most` bytes (an app file: its signed size; the release's small files and JSON answers: READ_MOST); past it the
+// stream is cancelled and the answer refused (null), as a missing one is.
+const READ_MOST = 1048576;
+async function bodyCapped(r, most) {
+  const said = Number(r.headers && r.headers.get ? r.headers.get('content-length') : NaN);
+  if (Number.isFinite(said) && said > most) { try { await r.body?.cancel(); } catch { /* gone */ } return null; }
+  if (!r.body || typeof r.body.getReader !== 'function') { const b = new Uint8Array(await r.arrayBuffer()); return b.length > most ? null : b; }
+  const reader = r.body.getReader(); const parts = []; let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > most) { reader.cancel().catch(() => { /* gone */ }); return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n); let at = 0; for (const p of parts) { out.set(p, at); at += p.byteLength; }
+  return out;
+}
+async function getWithHeader(url, name, { ms = 15000, most = READ_MOST } = {}) {
   try {
     const r = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(ms) });
-    return r.ok ? { bytes: new Uint8Array(await r.arrayBuffer()), header: r.headers.get(name) } : { bytes: null, header: null };
+    return r.ok ? { bytes: await bodyCapped(r, most), header: r.headers.get(name) } : { bytes: null, header: null };
   } catch { return { bytes: null, header: null }; }
 }
 /** The proof posted to the census seats (POST /served-proof); -> how many took it. */
@@ -253,7 +274,7 @@ export async function postProof(proof, seats) {
 // THIS PAGE'S OWN FILES, READ ONCE PER PAGE LOAD (kanban #4531: a second candidate node of the same release does not read them again): url ->
 // Promise<{ sha256, size } | null>, hashed when read; the app is later loaded from the same directory
 const ownRead = new Map();
-const ownFile = (url) => { if (!ownRead.has(url)) ownRead.set(url, get(url, { ms: 60000 }).then(async (b) => (b ? { sha256: await sha256(b), size: b.length } : null))); return ownRead.get(url); };
+const ownFile = (url) => { if (!ownRead.has(url)) ownRead.set(url, get(url, { ms: 60000, most: MESSAGE_MOST }).then(async (b) => (b ? { sha256: await sha256(b), size: b.length } : null))); return ownRead.get(url); };
 /** `fn` over `items`, `n` at a time; resolves to the results in item order. */
 export async function inPool(items, n, fn) {
   const out = new Array(items.length); let i = 0;
@@ -269,10 +290,10 @@ export async function checkOwnDirectory(files, base) {
   }
   return { ok: true, checked: list.length };
 }
-async function get(url, { ms = 15000 } = {}) {
+async function get(url, { ms = 15000, most = READ_MOST } = {}) {   // kanban #4568: bounded, see bodyCapped
   try {
     const r = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(ms) });
-    return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+    return r.ok ? await bodyCapped(r, most) : null;
   } catch { return null; }
 }
 const getJson = async (url, o) => { const b = await get(url, o); try { return b ? JSON.parse(dec.decode(b)) : null; } catch { return null; } };
@@ -510,7 +531,7 @@ export async function checkPick(node, { localOk = false, onStep = () => {}, netw
   await inPool(todo, 8, async ([path, want]) => {
     if (bad) return;
     if (done.has(`${want.sha256}:${want.size}`)) { verified++; onStep(`verifying release files ${verified}/${todo.length} - ${path}`, verified, todo.length); return; }   // verified under the same hash before: not fetched again
-    const a = await getWithHeader(`${base}/app/${bundle}/${path.split('/').map(encodeURIComponent).join('/')}`, 'x-arena-served', { ms: 60000 });
+    const a = await getWithHeader(`${base}/app/${bundle}/${path.split('/').map(encodeURIComponent).join('/')}`, 'x-arena-served', { ms: 60000, most: want.size });   // kanban #4568: never past its signed size
     const b = a.bytes;
     const got = b ? await sha256(b) : null;
     if (!b || b.length !== want.size || got !== want.sha256) {
@@ -997,7 +1018,7 @@ function startLogin() {
   const goNodeSite = async () => {
     const c = checked, n = picked, base = c.base;
     crumb('lobby'); say('signin-state', 'Checking the guard of your node…');
-    const fileOk = async (url, path) => { const want = c.files.get(path); const b = want ? await get(url, { ms: 15000 }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
+    const fileOk = async (url, path) => { const want = c.files.get(path); const b = want ? await get(url, { ms: 15000, most: want.size }) : null; return !!(b && b.length === want.size && await sha256(b) === want.sha256); };
     for (const path of ['verify-sw.js', 'verify-sw.html']) {
       if (!(await fileOk(`${base}/app/${c.bundle}/${path}`, path)) || !(await fileOk(`${base}/site/${path}`, path))) {
         say('signin-state', `Stopped: the node does not serve the signed guard (${path}). Change node.`); $('signin-state').className = 'bad'; return;
