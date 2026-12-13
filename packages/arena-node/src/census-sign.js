@@ -21,6 +21,7 @@ import { fromHex, toHex, taggedHash } from '../../arena-protocol/src/hash.js';
 import { decodeCensusKeyRecord } from '../../arena-protocol/src/census-key.js';
 import { feldmanGroup } from './curve.js';
 import { censusKeyInWorker } from './census-key-work.js';
+import { capAnswer } from './peer-read.js';
 
 const random = (n) => new Uint8Array(randomBytes(n));
 const SESSION_MS = 600000;
@@ -247,13 +248,16 @@ function publicPartOf(points, all, xs) {
   }
   return feldmanGroup.msm(points, scalars);
 }
+const CENSUS_SIGN_ANSWER_BYTES = 1048576;   // kanban #4756
 const CURVE_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
 /** ONE TRY: commits, a signing set, shares. A failure on a share answers `named` (the holders that broke it) or `unnamed` (the set, when nobody can be named). */
 async function gatherOnce({ request, digest, publicKey, threshold, urls, own, fetchFn, timeoutMs, atOnce, asker, known, failed }) {
   const post = async (url, path, body) => {
     const r = await fetchFn(`${url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
-    return r.json();
+    // A HOLDER'S ANSWER IS READ UP TO A CAP (kanban #4756): a commit or share answer is a few hundred bytes per x; a bare r.json() let one
+    // holder stream a huge body that every filer buffered whole, on every pass. Past CENSUS_SIGN_ANSWER_BYTES the read stops and throws.
+    return capAnswer(r, CENSUS_SIGN_ANSWER_BYTES).json();
   };
   const said = [], refused = [], taken = new Set();
   let have = 0;

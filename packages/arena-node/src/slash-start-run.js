@@ -15,6 +15,7 @@ import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { tweakPoint } from './curve.js';
 import { bondKeyOf } from './bond-withdraw.js';
 import { createCensusSigner, gatherCensusSignature, rosterOfRecord } from './census-sign.js';
+import { answersUpTo } from './peer-read.js';
 
 const verifySig = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const HINT = new TextEncoder().encode('arena');
@@ -44,6 +45,9 @@ export const filerRank = (proofId, keys, me) => [...keys].sort((a, b) => (toHex(
  */
 export function createSlashStarter({ asker = null, key, network, db, store, thresholdOf, totalOf = () => null, tipHeight, entriesAtTip, heldProofs, bytesOf, judge, holdsFor, feeCoin, send, urlsOf, checkOther = null, feeSecret = () => schnorr.utils.randomSecretKey(), stepMs = 600000, judgeAgainMs = 600000, feeSats = 700n, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = null, returnScript = async () => null, ownServed = null, sweepEveryMs = 60000, feeFind = null }) {
+  // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
+  // fetch the caller handed in (server.js hands none: the default fetch caps no body)
+  fetchFn = answersUpTo(fetchFn);
   const me = toHex(key);
   db.exec(`CREATE TABLE IF NOT EXISTS slash_starts (proof_id BLOB PRIMARY KEY, bond TEXT NOT NULL, txid TEXT NOT NULL, kept_ms INTEGER NOT NULL)`);
   db.exec(`CREATE TABLE IF NOT EXISTS slash_handed (proof_id BLOB PRIMARY KEY, seen_ms INTEGER NOT NULL)`);
