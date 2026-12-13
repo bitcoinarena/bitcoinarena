@@ -19,6 +19,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { epochId } from '../../arena-protocol/src/dkg.js';
 import { claimKeyAttestationId, decodeClaimKeyAttestation, claimKeyIsAttested, SIGNED_ATTESTATION_BYTES } from '../../arena-protocol/src/claim-key.js';
+import { binaryUpTo, textUpTo } from './peer-read.js';   // kanban #4829
 import { makeStalled, stalledValid, reseatTrigger, reseatSeed, drawReseat, reseatDigest, reseatScopeBase, wordsSeatingProved, RESEATS_KEPT, RESEAT_GRID }
   from '../../arena-protocol/src/early-reseat.js';
 
@@ -59,7 +60,10 @@ export async function gatherAttests({ fetcher = fetch, pairs, ridHex, claimPkHex
   const got = await Promise.allSettled((pairs || []).map(async ({ url, key }) => {
     const r = await fetcher(`${String(url).replace(/\/+$/, '')}/claim-key?round=${ridHex}`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!r.ok) { try { await r.body?.cancel(); } catch { /* dropped */ } return null; }
-    const bytes = new Uint8Array(await r.arrayBuffer());
+    // kanban #4829: one seated member answered an endless (or gzip-bombed) body and this seat held all of it, every pass, for every paid
+    // table, before the length check - an attestation is SIGNED_ATTESTATION_BYTES, so a longer answer is dropped as soon as it passes them
+    let bytes;
+    try { bytes = new Uint8Array(await binaryUpTo(r, SIGNED_ATTESTATION_BYTES)); } catch { return null; }
     if (bytes.length !== SIGNED_ATTESTATION_BYTES) return null;
     const e = Number(r.headers.get('x-claim-key-epoch'));
     if ((Number.isInteger(e) && e >= 0 ? e : 0) !== keyEpoch) return null;
@@ -319,8 +323,9 @@ export function createEarlyReseat({ db, me, sign, verify, fetcher = fetch, seats
     const got = await Promise.allSettled(seats().map(async (u) => {
       const r = await fetcher(`${String(u).replace(/\/+$/, '')}/claim-key-stalled?table=${anchorHex}`, { signal: AbortSignal.timeout(5000) });
       if (!r.ok) { try { await r.body?.cancel(); } catch { /* dropped */ } return []; }
-      const text = await r.text();
-      if (text.length > WORDS_ANSWER_MAX) return [];
+      // kanban #4829: read at most WORDS_ANSWER_MAX bytes - r.text() held a member's endless answer whole before its length was checked
+      let text;
+      try { text = await textUpTo(r, WORDS_ANSWER_MAX); } catch { return []; }
       const j = JSON.parse(text);
       return Array.isArray(j.words) ? j.words : [];
     }));
