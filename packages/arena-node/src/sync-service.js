@@ -16,9 +16,12 @@
 //
 // THE RULINGS OF 12028 (kanban #3994): a create is PUT rev 1 signed by the owner key with auth_pub all zero ("no PIN yet": such a record is
 // never opened), one evaluation, PUT rev 2 with the real auth_pub, then the open. A record still at "no PIN yet" 24 h after its rev 1 is
-// dropped, so an abandoned create does not hold the id (Q4 a). A PUT, unlock or forget whose signature does not verify counts as one try
-// on that id, exactly like an evaluation without a proof (Q4 b): no door is a free way to test a guess - a PUT or forget waits behind the
+// dropped, so an abandoned create does not hold the id (Q4 a). No door is a free way to test a guess (Q4 b): a PUT or forget waits behind the
 // tries' spacing and lock as an evaluation does; an unlock (the owner's way out of a lock) is taken whenever it verifies.
+// A FORGED SIGNATURE IS NOT A TRY (kanban #4869, prepub K-12): counting a PUT, unlock or forget that did not verify as a try (Q4 b as first
+// built) let anyone who knew a sign-in name lock the player's record with ten forged requests, and lock it again after every unlock. A
+// signature tests no PIN - the auth key comes from K, which takes counted evaluations - so it is refused (400) without touching the
+// tries, and the forged signatures are limited per address instead (429 with retry-after).
 //
 // THE TRIES (C2, C4): every evaluation is a try; a try is forgiven only when the client then proves the PIN (POST /sync/open, signed by
 // the record's auth key, derived from the POPRF output). Tries 1..5 come at once; tries 6..10 wait 1 min, 5 min, 30 min, 2 h, 12 h after
@@ -47,6 +50,8 @@ export const SYNC_ANNOUNCE_RESIGN_MS = 24 * 3600e3;
 // numbers are this node's, not the spec's (asked on kanban #3994): an honest sign-in evaluates once per server; a create writes once.
 export const SYNC_EVALS_PER_ADDRESS_HOUR = 30;
 export const SYNC_CREATES_PER_ADDRESS_DAY = 20;
+/** kanban #4869: PUTs, unlocks and forgets whose signature does not verify, per address and hour (an honest page sends none). */
+export const SYNC_BAD_SIGNATURES_PER_ADDRESS_HOUR = 20;
 export const SYNC_RECORDS_MOST = 200000;   // 200k x 1280 bytes = 256 MB at most on this node's disk
 /** A record still at "no PIN yet" (auth_pub all zero) this long after its rev 1 is dropped (ruling 12028 Q4 a). */
 export const SYNC_NO_PIN_DROP_MS = 24 * 3600e3;
@@ -95,7 +100,8 @@ function perAddress(most, windowMs) {
  * announcement; `nowMs`, `random(n)` for tests. Every door method answers { status, body, headers? }.
  */
 export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)),
-  evalsPerAddressHour = SYNC_EVALS_PER_ADDRESS_HOUR, createsPerAddressDay = SYNC_CREATES_PER_ADDRESS_DAY, recordsMost = SYNC_RECORDS_MOST }) {
+  evalsPerAddressHour = SYNC_EVALS_PER_ADDRESS_HOUR, createsPerAddressDay = SYNC_CREATES_PER_ADDRESS_DAY,
+  badSignaturesPerAddressHour = SYNC_BAD_SIGNATURES_PER_ADDRESS_HOUR, recordsMost = SYNC_RECORDS_MOST }) {
   db.exec(`CREATE TABLE IF NOT EXISTS sync_records (id TEXT PRIMARY KEY, body BLOB NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
     last_try_ms INTEGER NOT NULL DEFAULT 0, last_unlock_ms INTEGER NOT NULL DEFAULT 0, touched_ms INTEGER NOT NULL,
     created_ms INTEGER NOT NULL DEFAULT 0, no_pin INTEGER NOT NULL DEFAULT 0)`);
@@ -125,6 +131,7 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
   } };
   const evals = perAddress(evalsPerAddressHour, 3600e3);
   const creates = perAddress(createsPerAddressDay, 24 * 3600e3);
+  const forgeries = perAddress(badSignaturesPerAddressHour, 3600e3);   // kanban #4869
   const pending = new Map();   // id hex -> Map(nonce hex -> until ms): the opens a POST /sync/eval made possible (memory only)
   const nodeKey = node.pubkey;
   let announce = null;
@@ -147,8 +154,13 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     }
     return null;
   };
-  /** A signature that does not verify at a PUT, unlock or forget: one try on that id, as an evaluation without a proof (ruling 12028 Q4 b). */
-  const badSignature = (row, now, why) => { setTries.run(Math.min(row.tries + 1, SYNC_TRIES_LOCK), now, row.id); return no(400, why); };
+  /** A signature that does not verify at a PUT, unlock or forget: refused, counted against the caller's address and never as a try on the
+   *  id (kanban #4869: a stranger's forgeries locked the player out). */
+  const badSignature = (from, now, why) => {
+    const w = forgeries.take(addressBucket(from), now);
+    if (w !== null) return no(429, 'too many bad signatures from this address', { 'retry-after': String(Math.ceil(w / 1000)) });
+    return no(400, why);
+  };
   const idOf = (v) => { const b = hexOf(v, 32); return b ? toHex(b) : null; };
 
   function info() {
@@ -232,7 +244,7 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     const have = recordOf(row);
     { const g = tryGate(row, now); if (g) return g; }
     if (r.rev <= have.rev) return no(409, `rev ${r.rev} is not higher than the held ${have.rev}`);
-    if (!r.signedBy(have.authPub, have.ownerPub)) return badSignature(row, now, 'bad signature: not by the held record\'s auth key or owner key');
+    if (!r.signedBy(have.authPub, have.ownerPub)) return badSignature(from, now, 'bad signature: not by the held record\'s auth key or owner key');
     replaceBody.run(Buffer.from(bytes), now, noPin(r) ? 1 : 0, id);
     return { status: 200, body: { ok: true, replaced: true, rev: String(r.rev) } };
   }
@@ -240,14 +252,14 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
   const freshAt = (atMs, now) => Math.abs(Number(atMs) - now) <= SYNC_SIGNED_SKEW_MS;
 
   /** POST /sync/unlock: the owner key opens a locked record again (tries 0). */
-  function unlock(body) {
+  function unlock(body, from) {
     const bytes = hexUpTo(body && body.unlock, 256);
     if (!bytes) return no(400, 'unlock: a SYNC_UNLOCK in hex');
     let u; try { u = decodeSyncUnlock(bytes); } catch (e) { return no(400, `not a SYNC_UNLOCK: ${e.message}`); }
     const id = toHex(u.id), now = nowMs();
     const row = getRow.get(id);
     if (!row) return no(404, 'no record under this id');
-    if (!u.signedBy(recordOf(row).ownerPub)) { const g = tryGate(row, now, { lock: false }); return g || badSignature(row, now, 'bad signature: not the record\'s owner key'); }
+    if (!u.signedBy(recordOf(row).ownerPub)) { const g = tryGate(row, now, { lock: false }); return g || badSignature(from, now, 'bad signature: not the record\'s owner key'); }
     if (!freshAt(u.atMs, now)) return no(400, 'at_ms is more than 10 minutes from this server\'s clock');
     if (Number(u.atMs) <= row.last_unlock_ms) return no(409, 'an unlock no newer than the last one taken');
     unlocked.run(Number(u.atMs), now, id);
@@ -256,7 +268,7 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
   }
 
   /** POST /sync/forget: the record dropped, by the auth key or the owner key. */
-  function forget(body) {
+  function forget(body, from) {
     const bytes = hexUpTo(body && body.forget, 256);
     if (!bytes) return no(400, 'forget: a SYNC_FORGET in hex');
     let f; try { f = decodeSyncForget(bytes); } catch (e) { return no(400, `not a SYNC_FORGET: ${e.message}`); }
@@ -265,12 +277,12 @@ export function createSyncService({ db, oprf, node, nowMs = () => Date.now(), ra
     if (!row) return no(404, 'no record under this id');
     const have = recordOf(row);
     { const g = tryGate(row, now); if (g) return g; }
-    if (!f.signedBy(have.authPub, have.ownerPub)) return badSignature(row, now, 'bad signature: not the record\'s auth key or owner key');
+    if (!f.signedBy(have.authPub, have.ownerPub)) return badSignature(from, now, 'bad signature: not the record\'s auth key or owner key');
     if (!freshAt(f.atMs, now)) return no(400, 'at_ms is more than 10 minutes from this server\'s clock');
     dropRow.run(id);
     pending.delete(id);
     return { status: 200, body: { ok: true, forgotten: true } };
   }
 
-  return { info, record, evaluate, open, put, unlock, forget, addressesHeld: () => evals.size() + creates.size() };
+  return { info, record, evaluate, open, put, unlock, forget, addressesHeld: () => evals.size() + creates.size() + forgeries.size() };
 }

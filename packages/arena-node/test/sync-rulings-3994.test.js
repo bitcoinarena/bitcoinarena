@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #3994, the spec's rulings Q1-Q5 (card comment 12028) on the sync service as built: a "no PIN yet" record is never opened and is
-// dropped 24 h after its rev 1; a PUT, unlock or forget whose signature fails counts as one try; 429 always with retry-after, 507 full;
+// dropped 24 h after its rev 1; a PUT, unlock or forget whose signature fails waits like a try (no longer counts as one: kanban #4869); 429 always with retry-after, 507 full;
 // a spent bond gives no age and no weight; the service on by default, said in one sentence by the installer and the owner page.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -81,7 +81,7 @@ test('#3994 Q4: the create as ruled - rev 1, one evaluation, rev 2, open with th
   assert.equal(evalOnce(s, fill(32, 3)).e.status, 404, 'an unknown id is never evaluated, counted or not');
 });
 
-test('#3994 Q4 b: a PUT, unlock or forget whose signature fails counts one try; past 5 they wait like an evaluation, with retry-after', async () => {
+test('#3994 Q4 b, as changed by kanban #4869: a PUT, unlock or forget whose signature fails is no try; past 5 tries they wait like an evaluation', async () => {
   const s = server();
   const c = await create(s);
   s.svc.put({ record: toHex(c.rev1) }, '203.0.113.5');
@@ -91,26 +91,25 @@ test('#3994 Q4 b: a PUT, unlock or forget whose signature fails counts one try; 
   const tries = () => s.db.prepare('SELECT tries FROM sync_records WHERE id = ?').get(toHex(c.id)).tries;
   const stranger = S.ownerKeyOf(fill(32, 77)), strangerAuth = S.authKeyOf(fill(64, 3), c.id);
   const forged = S.encodeSyncRecord({ ...S.decodeSyncRecord(c.rev2), rev: 3 }, { signer: S.SIGNER_AUTH, secret: strangerAuth.secret });
-  assert.equal(s.svc.put({ record: toHex(forged) }, '203.0.113.9').status, 400); assert.equal(tries(), 1, 'a forged PUT is a try');
-  assert.equal(s.svc.unlock({ unlock: toHex(S.encodeSyncUnlock({ id: c.id, atMs: s.nowRef.t }, stranger.secret)) }).status, 400); assert.equal(tries(), 2, 'a forged unlock');
+  assert.equal(s.svc.put({ record: toHex(forged) }, '203.0.113.9').status, 400); assert.equal(tries(), 0, 'a forged PUT is no try (kanban #4869)');
+  assert.equal(s.svc.unlock({ unlock: toHex(S.encodeSyncUnlock({ id: c.id, atMs: s.nowRef.t }, stranger.secret)) }, '203.0.113.9').status, 400); assert.equal(tries(), 0, 'nor a forged unlock');
   const badForget = S.encodeSyncForget({ id: c.id, atMs: s.nowRef.t }, { signer: S.SIGNER_OWNER, secret: stranger.secret });
-  assert.equal(s.svc.forget({ forget: toHex(badForget) }).status, 400); assert.equal(tries(), 3, 'a forged forget');
-  assert.equal(s.svc.put({ record: toHex(forged) }, '203.0.113.9').status, 400);
-  assert.equal(s.svc.forget({ forget: toHex(badForget) }).status, 400);
+  assert.equal(s.svc.forget({ forget: toHex(badForget) }, '203.0.113.9').status, 400); assert.equal(tries(), 0, 'nor a forged forget');
+  for (let i = 0; i < 5; i++) assert.equal(evalOnce(s, c.id, '000000').e.status, 200);
   assert.equal(tries(), 5);
-  assert.equal(evalOnce(s, c.id).e.status, 429, 'the evaluation now waits for try 6: the forged doors used the free tries');
-  for (const r of [s.svc.put({ record: toHex(forged) }, '203.0.113.9'), s.svc.forget({ forget: toHex(badForget) }),
-    s.svc.unlock({ unlock: toHex(S.encodeSyncUnlock({ id: c.id, atMs: s.nowRef.t }, stranger.secret)) })]) {
+  assert.equal(evalOnce(s, c.id).e.status, 429, 'the evaluation now waits for try 6');
+  for (const r of [s.svc.put({ record: toHex(forged) }, '203.0.113.9'), s.svc.forget({ forget: toHex(badForget) }, '203.0.113.9'),
+    s.svc.unlock({ unlock: toHex(S.encodeSyncUnlock({ id: c.id, atMs: s.nowRef.t }, stranger.secret)) }, '203.0.113.9')]) {
     assert.equal(r.status, 429, 'a forged door waits too, nothing verified'); assert.ok(Number(r.headers['retry-after']) > 0);
   }
   assert.equal(tries(), 5, 'a refused wait is not a try');
   // the owner's real unlock is taken whenever it verifies - also while the tries wait
-  assert.equal(s.svc.unlock({ unlock: toHex(S.encodeSyncUnlock({ id: c.id, atMs: s.nowRef.t }, c.owner.secret)) }).status, 200);
+  assert.equal(s.svc.unlock({ unlock: toHex(S.encodeSyncUnlock({ id: c.id, atMs: s.nowRef.t }, c.owner.secret)) }, '203.0.113.5').status, 200);
   assert.equal(tries(), 0);
   // a forged PUT or forget on a locked record: 423, as an evaluation
   s.db.prepare('UPDATE sync_records SET tries = 10 WHERE id = ?').run(toHex(c.id));
   assert.equal(s.svc.put({ record: toHex(forged) }, '203.0.113.9').status, 423);
-  assert.equal(s.svc.forget({ forget: toHex(badForget) }).status, 423);
+  assert.equal(s.svc.forget({ forget: toHex(badForget) }, '203.0.113.9').status, 423);
 });
 
 test('#3994 Q3: every 429 carries retry-after; a full server answers 507', async () => {

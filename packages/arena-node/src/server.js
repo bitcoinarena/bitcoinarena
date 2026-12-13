@@ -18614,8 +18614,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (req.method === 'POST' && url.pathname === '/sync/eval') return send(syncService.evaluate(await body(), from));
         if (req.method === 'POST' && url.pathname === '/sync/open') return send(syncService.open(await body()));
         if (req.method === 'PUT' && url.pathname === '/sync/record') return send(syncService.put(await body(), from));
-        if (req.method === 'POST' && url.pathname === '/sync/unlock') return send(syncService.unlock(await body()));
-        if (req.method === 'POST' && url.pathname === '/sync/forget') return send(syncService.forget(await body()));
+        if (req.method === 'POST' && url.pathname === '/sync/unlock') return send(syncService.unlock(await body(), from));   // kanban #4869: forgeries limited per address
+        if (req.method === 'POST' && url.pathname === '/sync/forget') return send(syncService.forget(await body(), from));
         return text(res, 404, 'no such sync door');
       }
       // kanban #2066: ?node=<key> also answers that one node's announcement held outside the census (a new node before its first bond)
