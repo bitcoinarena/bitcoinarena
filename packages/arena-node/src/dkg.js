@@ -29,6 +29,7 @@ import {
 } from '../../arena-protocol/src/census-dkg.js';
 import { censusKeyRecordId } from '../../arena-protocol/src/census-key.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { signOnce } from './sign-memo.js';
 import { createHash } from 'node:crypto';
 import { scalarFrom32, scalarTo32, FIELD, shareOpensTo } from '../../arena-protocol/src/shares.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
@@ -807,7 +808,7 @@ export class Dkg {
     if (dealerHex === toHex(this.round.pubkey)) {
       const held = this.round.epoch(epochIdBytes);
       if (!held || !held.mine) return null;
-      return toHex(schnorr.sign(dealDigest(epochIdBytes, new Uint8Array(held.mine)), this.round.identity.secret));
+      return toHex(signOnce(dealDigest(epochIdBytes, new Uint8Array(held.mine)), this.round.identity.secret));   // kanban #4890: once, not per ask
     }
     const row = this.round.dkgAttempt(epochIdBytes, `dealsig-${dealerHex}`, 0);
     try { return row === null ? null : JSON.parse(row).sig; } catch { return null; }

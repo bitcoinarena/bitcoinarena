@@ -27,6 +27,7 @@
 //   Only certified batches are in the book (book-ledger.js): a fill moves nothing in the federation, it closes the order's
 //   locks to the return door; a cancel of an unfilled order opens it; at resolution every filled lock is claimed whole.
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { signOnce } from './sign-memo.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { decodeRoundContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { bookBatchId, batchDeclineId, batchVoidAskId, cancelId, sellId, BATCH_MS, PRICE_SCALE, TICK } from '../../arena-protocol/src/order-book.js';
@@ -562,7 +563,7 @@ export class OrderBook {
       this.db.exec('CREATE TABLE IF NOT EXISTS market_reported_events (round_id BLOB NOT NULL, k INTEGER NOT NULL, PRIMARY KEY (round_id, k))');
       this.db.prepare('INSERT OR IGNORE INTO market_reported_events (round_id, k) VALUES (?, ?)').run(rid, Number(k));
     }
-    const signature = toHex(schnorr.sign(proposalDigest(roundIdBytes, k, orders, eventIds), this.round.identity.secret));
+    const signature = toHex(signOnce(proposalDigest(roundIdBytes, k, orders, eventIds), this.round.identity.secret));   // kanban #4890: once per answer
     const ridHex = toHex(roundIdBytes);
     const leading = [...this.leadingNow].filter((x) => x.startsWith(`${ridHex}:`)).map((x) => x.slice(ridHex.length + 1));   // kanban #4087
     return { seat: toHex(this.round.pubkey), k: String(k), orders, ...(eventIds ? { events: eventIds } : {}), cancels, sells, pending, signature, leading };
@@ -1170,11 +1171,11 @@ export class OrderBook {
     // k here by proof; every answer carries this seat's record of k (and the pair once held), so the asker assembles it too
     const v40 = proposesEvents(m.contract);
     if (v40 && ask && ask.record) this.#proofAgainstHeld(roundIdBytes, k, ask.record);
-    if (v40 && this.leaderEquivocated(roundIdBytes, k)) return { ok: true, seat, declined: toHex(schnorr.sign(batchDeclineId({ roundId: roundIdBytes, k: BigInt(k) }), this.round.identity.secret)), proof: this.leaderEquivocationOf(roundIdBytes, k) };
+    if (v40 && this.leaderEquivocated(roundIdBytes, k)) return { ok: true, seat, declined: toHex(signOnce(batchDeclineId({ roundId: roundIdBytes, k: BigInt(k) }), this.round.identity.secret)), proof: this.leaderEquivocationOf(roundIdBytes, k) };
     // NO BARE VOID ASK (kanban #4123, ruling #4356 part 1): a colluding seat's ask without the record moved the seats that missed a three-signed
     // set ABSENT -> DECLINED before the next leader's ask with the record arrived - 3 signed / 4 declined, neither certified nor void
     if (!ask.record || typeof ask.record !== 'object') return refuse('a void ask carries batch k\'s record and the signatures over it the asker holds: no bare void ask (kanban #4123)', 400);
-    const declined = () => ({ ok: true, seat, declined: toHex(schnorr.sign(batchDeclineId({ roundId: roundIdBytes, k: BigInt(k) }), this.round.identity.secret)) });
+    const declined = () => ({ ok: true, seat, declined: toHex(signOnce(batchDeclineId({ roundId: roundIdBytes, k: BigInt(k) }), this.round.identity.secret)) });
     let state = this.#state(rid, k);
     // A SEAT THAT NEVER GOT THE SET SIGNS IT NOW, INSTEAD OF DECLINING (kanban #2103): with one seat of a 5-of-7 round down and the
     // leader's POST /batch to two live seats lost, k held 4 signatures and 2 declines for good - certify needs 5, void 3, and the two

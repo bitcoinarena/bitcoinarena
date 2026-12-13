@@ -405,6 +405,7 @@ import { lockSetEntryCheck } from './lock-set-entry-check.js';
 import { refundKeyOf, lockFieldsToJson, lockMatchesEntry } from '../../arena-protocol/src/stake-lock.js';
 import { encodeClaimKeyAttestation, claimKeyAttestationId, decodeClaimKeyAttestation, claimKeyIsAttested } from '../../arena-protocol/src/claim-key.js';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
+import { signOnce } from './sign-memo.js';
 import { createDonationBallots } from './donation-ballots.js';
 import { createContributionBook, contributionLagOf } from './contribution-book.js';
 import { FEE_SIGNAL_CHAIN_HEIGHT, encodeFeeSignal, feeSignalMessage } from '../../arena-protocol/src/fee-signal-chain.js';
@@ -8996,7 +8997,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const at = new Uint8Array(8); new DataView(at.buffer).setBigUint64(0, BigInt(Math.max(0, Math.floor(Number(atMs)))));
     return sha256(new Uint8Array([...LOCK_TAKEN_TAG, ...new Uint8Array(eid), k.length, ...k, ...f, ...at]));
   };
-  lockTakenStatement = (eid, kind, fields, atMs) => ({ atMs: Math.floor(Number(atMs)), by: toHex(round.pubkey), sig: toHex(schnorr.sign(lockTakenDigest(eid, kind, fields, atMs), round.identity.secret)) });
+  lockTakenStatement = (eid, kind, fields, atMs) => ({ atMs: Math.floor(Number(atMs)), by: toHex(round.pubkey), sig: toHex(signOnce(lockTakenDigest(eid, kind, fields, atMs), round.identity.secret)) });   // kanban #4890: once per statement
   // a peer's statement that it took this very lock before `closeMs`, signed by a committee seat of the round other than this one
   const takenBeforeClose = (rid, eid, kind, fields, said, closeMs) => {
     try {
