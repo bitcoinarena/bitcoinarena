@@ -667,18 +667,34 @@ export function haltProofFromSeats({ said, record, censusSeats, abandonBlocks, v
   // SIGNED BEFORE CHOSEN (kanban #4624): each observation's signature is checked as it is decoded, before it may take a key or the widest span. One seat's
   // answer carried, for every other observer, an unsigned copy with a wider span (first_height 0): it displaced the honest signed observation, then failed
   // its check and was dropped, so the arbiter saw one seat and refused the halt every honest seat lists. Unsigned copies are now never kept; the first
-  // signed copy of a key stays; a seat answer counts at most MAX_HALT_ROWS rows of each kind
+  // signed copy of a key stays; a seat answer counts at most MAX_HALT_ROWS rows of each kind (the per-observer choice: kanban #4809 below)
   const MAX_HALT_ROWS = 4096;
   const guardianKey = (o) => (record.guardians || []).find((g) => toHex(g.peerKey) === toHex(o.guardian))?.nodePubkey;
-  const obs = new Map(), gobs = new Map();
+  const obs = new Map(), listedBy = new Map(), gobs = new Map();
   for (const a of said || []) {
-    for (const x of ((a && a.observations) || []).slice(0, MAX_HALT_ROWS)) { try { const o = { ...decodeHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) }; const k = `${toHex(o.observer)}:${o.session}:${o.height}`; if (!obs.has(k) && verify(o.signature, haltObservationId(o), o.observer)) obs.set(k, o); } catch { /* not one */ } }
+    const listed = new Set();
+    for (const x of ((a && a.observations) || []).slice(0, MAX_HALT_ROWS)) {
+      try {
+        const o = { ...decodeHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) };
+        const id = haltObservationId(o), k = toHex(id);
+        if (!obs.has(k)) { if (!verify(o.signature, id, o.observer)) continue; obs.set(k, o); }
+        if (!listed.has(k)) { listed.add(k); listedBy.set(k, (listedBy.get(k) || 0) + 1); }   // each seat's answer counts once per observation
+      } catch { /* not one */ }
+    }
     for (const x of ((a && a.guardianObservations) || []).slice(0, MAX_HALT_ROWS)) { try { const o = { ...decodeGuardianHaltObservation(fromHex(String(x.observation))), signature: fromHex(String(x.signature)) }; const k = `${toHex(o.guardian)}:${o.session}:${o.height}`; const pk = guardianKey(o); if (!gobs.has(k) && pk && verify(o.signature, guardianHaltObservationId(o), pk)) gobs.set(k, o); } catch { /* not one */ } }
   }
-  // one per seat and session, the widest signed span (haltProof keeps one per seat and session)
-  const widest = new Map();
-  for (const o of obs.values()) { const k = `${toHex(o.observer)}:${o.session}`, had = widest.get(k); if (!had || o.height - o.firstHeight > had.height - had.firstHeight) widest.set(k, o); }
-  const observations = [...widest.values()];
+  // ONE PER SEAT AND SESSION, THE COPY THE MOST SEATS LIST (kanban #4809, audit wf20 d2-seat-halt-3): the arbiter kept the WIDEST signed span per observer
+  // and session, the seats the NEWEST height (halts.js keep). One census seat signed two observations of the halted session: A (late first_height, newest
+  // height) it POSTed to every seat, B (early first_height, wider span) it listed only in its own answer. Every honest seat proved with A, the arbiter with
+  // B; the halt height moved by one honest value, the proof id differed and liquidationFromSeats refused the seats' halt proof on every pass. Neither
+  // "widest" nor "newest" is safe here (a copy listed to the arbiter alone can be either); now the arbiter takes, per observer and session, the signed
+  // copy the most seat answers list - what the seats hold - and only between equally listed copies the newest height (the seats' own rule), then the first
+  const chosen = new Map();
+  for (const [k, o] of obs) {
+    const key = `${toHex(o.observer)}:${o.session}`, had = chosen.get(key), n = listedBy.get(k) || 0;
+    if (!had || n > had.n || (n === had.n && o.height > had.o.height)) chosen.set(key, { o, n });
+  }
+  const observations = [...chosen.values()].map((c) => c.o);
   if (!observations.length) return { ok: false, why: 'no seat hands over a signed halt observation of that federation' };
   // A LATER SESSION VOIDS ONLY ON MORE THAN ONE SIGNER'S WORD (kanban #4689, the #1223 rule at the arbiter): the highest session ANY signed observation
   // named voided the halt, so one census seat's own observation at session 2^32-1, taken and listed by every seat, refused every seat halt proof for
