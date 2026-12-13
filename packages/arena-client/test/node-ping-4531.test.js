@@ -16,6 +16,7 @@ test('#4531 each node\'s ping is its first request\'s round trip, kept with its 
 
 test('#4531 the cards: ping shown, sorted fastest first, the fastest passed node suggested, frozen after 2 s or a touch', () => {
   assert.match(js, /el\('span', \{ cls: 'ping', text: Number\.isFinite\(n\.pingMs\) \? `\$\{n\.pingMs\} ms` : '' \}\)/);
+  assert.match(js, /li\.addEventListener\('click', choose\);/, 'the whole row is the button');
   assert.match(js, /\.sort\(\(a, b\) => \(Number\(b\.li\.classList\.contains\('suggested'\)\) - Number\(a\.li\.classList\.contains\('suggested'\)\)\) \|\| \(pingOf\(a\.n\) - pingOf\(b\.n\)\)\)/);
   assert.match(js, /filter\(\(r\) => passed\(r\.n\)\)\.sort\(\(a, b\) => pingOf\(a\.n\) - pingOf\(b\.n\)\)\[0\]/);
   assert.match(js, /if \(rows\.size === 1\) setTimeout\(freeze, 2000\);/);
@@ -25,10 +26,10 @@ test('#4531 the cards: ping shown, sorted fastest first, the fastest passed node
 });
 
 test('#4531 the suggested card says it could be the home base, with a fold that says what a home base is - as the design does it', () => {
-  assert.match(js, /el\('p', \{ text: 'This is the fastest node for your connection and could be your home base\.' \}\)/);
-  assert.match(js, /el\('summary', \{ text: 'What is a home base\?' \}\)/);
-  assert.match(js, /best\.li\.insertBefore\(homeNote\(\), best\.li\.lastChild\)/, 'only on the suggested card');
-  assert.match(js, /const h = r\.li\.querySelector\('\.home'\); if \(h\) h\.remove\(\);/, 'gone from a card no longer suggested');
+  // compact since the owner's "Mach es kompakter": a small tag, the explainer as its title (an info sign)
+  assert.match(js, /el\('span', \{ cls: 'tag', title: `The fastest node for your connection - it could be your home base\. \$\{HOME_BASE_TEXT\}` \}, 'Fastest \\u00b7 home base '/);
+  assert.match(js, /best\.li\.insertBefore\(homeTag\(\), best\.li\.querySelector\('\.ping'\)\)/, 'only on the suggested row');
+  assert.match(js, /const h = r\.li\.querySelector\('\.tag'\); if \(h\) h\.remove\(\);/, 'gone from a row no longer suggested');
   assert.match(js, /HOME_BASE_TEXT = 'Your home base is where you open the arena/);
   assert.ok(!/mastodon/i.test(js.replace(/^\s*\/\/.*$/gm, '')), 'no other service named on the page');
 });
@@ -45,5 +46,15 @@ test('#4531 Sign in and Create show their steps in a centered modal: progress ba
 
 test('#4888 a first visit asks the verified nodes for the sync servers too, not only the picked one (two must name a server)', () => {
   assert.match(js, /const others = \[\.\.\.new Set\(\[picked\.endpoint, \.\.\.\(JSON\.parse\(store\.get\(NODES_KEY\) \|\| '\[\]'\) \|\| \[\]\)\.map\(\(x\) => x\.endpoint\), \.\.\.verifiedAt\.values\(\)\]\)\]\.slice\(0, 5\);/);
+});
+
+test('#4531 compact: one slim node line, a plain check badge, NWC right under Sign in', () => {
+  const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
+  assert.match(js, /c\.release\.testBuild \? '\\u2713 Test build, files verified'/);
+  assert.ok(!/version not signed\) \(verified\)/.test(js));
+  const form = html.slice(html.indexOf('<div id="signin-main">'), html.indexOf('<div id="words-box"'));
+  assert.ok(form.indexOf('id="signin"') < form.indexOf('id="nwc-box"') && form.indexOf('id="nwc-box"') < form.indexOf('id="remember"'), 'Sign in, then Nostr Wallet Connect, then the remember box');
+  assert.match(html, /<span id="bar-test" class="hidden testb">TESTNET<\/span>/);
+  assert.match(html, /<h2>Choose your node &mdash; fastest first/);
 });
 

@@ -658,6 +658,9 @@ function startLogin() {
   // THE REMEMBERED LOGIN AND THE WALLET CONNECTION (kanban #4887): `nwc` the player's Nostr Wallet Connect link for this sign-in (typed, or
   // restored from the wallet backup on the nodes); the remembered login opened at once, unless this visit is a log out (?logout=1)
   let nwc = null;
+  // THE START GRANT (kanban #4888, the owner 2026-12-13: "Prüfe auch den Faucet mit 3000 sats nach jedem neuen Wallet"): a wallet made here is new - the
+  // lobby asks the faucet's welcome for it (arena.welcome.pending), which it did only for wallets made in the lobby itself
+  let justCreated = false;
   const rememberKv = (() => { try { return idbKv(); } catch { return null; } })();
   const loggingOut = new URLSearchParams(location.search).get('logout') === '1';
   const rememberedP = !rememberKv ? Promise.resolve(null) : loggingOut ? forgetLogin(rememberKv).then(() => null) : recallLogin(rememberKv);
@@ -762,9 +765,10 @@ function startLogin() {
     // 4. the bar, outside the app, for as long as it runs
     // IN PLAIN WORDS (kanban #4531, owner: "operator 2of2 versteht auch keiner"): the node's host, who runs it, what software it runs; the ids
     // under "details". The operator id is what the node's app-config names (our seats: "2of2", a label, not a name) - never shown as a name
-    say('bar-node', hostName(n.endpoint));
+    say('bar-node', hostName(n.endpoint).split('.')[0]);
     say('bar-operator', operatorLabel(n.operatorId));
-    say('bar-release', `\u2713 ${c.release.testBuild ? 'Bitcoin Arena test build' : 'Official Bitcoin Arena software'} ${c.release.version || '(version not signed)'} (verified)`);   // kanban #4795
+    // kanban #4531 (the owner 2026-12-13: "test build (version not signed) (verified)" reads as a contradiction): what was checked, plainly
+    say('bar-release', c.release.testBuild ? '\u2713 Test build, files verified' : `\u2713 Release ${c.release.version || ''}, files verified`.replace('  ', ' '));   // kanban #4795
     say('bar-files', `${c.verified} files verified`); $('bar-test').className = c.release.testBuild ? 'testb' : 'hidden';
     say('bar-detail', `operator id ${n.operatorId || '(none named)'} · signed by ${c.release.publisherName} (${c.release.publisherId.slice(0, 16)}) · page bundle ${String(c.bundle || '').slice(0, 16)} · ${n.endpoint}`);
     say('bar-time', new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z');
@@ -894,23 +898,23 @@ function startLogin() {
       for (const r of list) $('nodes').append(r.li);
     };
     // THE HOME BASE (kanban #4531, the owner 2026-12-13): on the suggested card only
-    const homeNote = () => el('div', { cls: 'home' }, el('p', { text: 'This is the fastest node for your connection and could be your home base.' }),
-      el('details', {}, el('summary', { text: 'What is a home base?' }), el('p', { cls: 'mute small', text: HOME_BASE_TEXT })));
+    const homeTag = () => el('span', { cls: 'tag', title: `The fastest node for your connection - it could be your home base. ${HOME_BASE_TEXT}` }, 'Fastest \u00b7 home base ', el('span', { cls: 'info', text: '\u24d8' }));
     const suggest = () => {
       if (frozen && suggested) return;
       const best = [...rows.values()].filter((r) => passed(r.n)).sort((a, b) => pingOf(a.n) - pingOf(b.n))[0];
       if (!best) return;
-      for (const r of rows.values()) if (r !== best && r.li.classList.contains('suggested')) { r.li.classList.remove('suggested'); statusOf(r.n); const h = r.li.querySelector('.home'); if (h) h.remove(); }
-      if (!best.li.classList.contains('suggested')) { best.li.classList.add('suggested'); statusOf(best.n); best.li.insertBefore(homeNote(), best.li.lastChild); }
+      for (const r of rows.values()) if (r !== best && r.li.classList.contains('suggested')) { r.li.classList.remove('suggested'); statusOf(r.n); const h = r.li.querySelector('.tag'); if (h) h.remove(); }
+      if (!best.li.classList.contains('suggested')) { best.li.classList.add('suggested'); statusOf(best.n); best.li.insertBefore(homeTag(), best.li.querySelector('.ping')); }
       suggested = true; arrange();
     };
     const shown = () => say('nodes-state', `${rows.size} node(s)${keys ? ' of the census checked against the chain' : ', checking the census against the chain…'}. Your choice is kept in this browser; "Change node" is always at the top.`);
     const statusOf = (n) => {
       const r = rows.get(n.node); if (!r) return;
       const l = lights.get(n.node);
-      if (!l) { r.sw.textContent = 'checking its software…'; r.sw.className = 'sw mute'; return; }
-      if (!l.ok) { r.sw.textContent = l.line; r.sw.className = 'sw bad'; return; }
-      r.sw.textContent = (r.li.classList.contains('suggested') ? 'Suggested - ' : '') + l.line; r.sw.className = 'sw good';
+      // kanban #4531 (the owner 2026-12-13: "Mach es kompakter"): one sign per row - the words are its title and in its details
+      if (!l) { r.sw.textContent = '\u2026'; r.sw.title = 'checking its software'; r.sw.className = 'sw mute'; return; }
+      if (!l.ok) { r.sw.textContent = '\u2715'; r.sw.title = l.line; r.sw.className = 'sw bad'; if (r.why) r.why.textContent = l.line; return; }
+      r.sw.textContent = '\u2713'; r.sw.title = l.line; r.sw.className = 'sw good'; if (r.why) r.why.textContent = l.line;
     };
     const decide = (n) => {
       const l = lights.get(n.node);
@@ -920,17 +924,26 @@ function startLogin() {
     };
     const render = (n) => {
       if (rows.has(n.node) || (keys && !keys.has(n.node))) return;
-      const b = el('button', { type: 'button', cls: 'pick', text: 'Choose' });
-      const sw = el('div', { cls: 'sw mute', text: '' });
-      const li = el('li', { cls: 'node', 'data-node': n.node }, sw, el('div', {}, el('strong', { text: hostName(n.endpoint) }), el('span', { cls: 'mute', text: ` · node ${n.node.slice(0, 8)}` }),
-        el('span', { cls: 'ping', text: Number.isFinite(n.pingMs) ? `${n.pingMs} ms` : '' })),
-        el('div', { cls: 'mute', text: `run by ${operatorLabel(n.operatorId)} · release ${n.release && n.release.version ? n.release.version : '?'}` }), b);
-      b.onclick = async () => {
+      // ONE ROW PER NODE, THE WHOLE ROW TAPPABLE (kanban #4531, the owner 2026-12-13 "Mach es kompakter"): its sign, its short name, its ping;
+      // who runs it, its release and its key under "details"
+      const sw = el('span', { cls: 'sw mute', text: '' });
+      const why = el('span', { cls: 'mute', text: '' });
+      const more = el('details', { cls: 'more' }, el('summary', { text: 'details' }),
+        el('div', { cls: 'mute', text: `${hostName(n.endpoint)} · node ${n.node.slice(0, 8)} · run by ${operatorLabel(n.operatorId)} · release ${n.release && n.release.version ? n.release.version : '?'}` }), why);
+      more.addEventListener('click', (e) => e.stopPropagation());
+      const li = el('li', { cls: 'node', 'data-node': n.node, role: 'button', tabindex: '0' }, sw, el('span', { cls: 'host', text: hostName(n.endpoint).split('.')[0] }),
+        el('span', { cls: 'ping', text: Number.isFinite(n.pingMs) ? `${n.pingMs} ms` : '' }), more);
+      let busy = false;
+      const choose = async () => {
+        if (busy) return; busy = true;
         let l = lights.get(n.node);
-        if (l && l.kept) { b.textContent = 'Checking…'; l = await lightOf(n); b.textContent = 'Choose'; }
+        if (l && l.kept) { sw.textContent = '\u2026'; l = await lightOf(n); }
+        busy = false;
         if (l && l.ok && l.c && keys && keys.has(n.node)) goFast(n, l.c); else pick(n);
       };
-      rows.set(n.node, { li, sw, n }); $('nodes').append(li);
+      li.addEventListener('click', choose);
+      li.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(); } });
+      rows.set(n.node, { li, sw, n, why }); $('nodes').append(li);
       if (rows.size === 1) setTimeout(freeze, 2000);
       arrange();
       if (!lights.has(n.node)) { const k = keptLight(n); if (k) lights.set(n.node, k); }
@@ -1119,7 +1132,7 @@ function startLogin() {
     // guardians; their signed records are read from the verified nodes and the OPEN one of lowest load is handed over (an invite only - the
     // app reads the records again and checks the invite names that federation). At most FED_PICK_MS; none found, none handed
     const federation = await federationForHandover([...verifiedAt.values()]);
-    const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
+    const handover = { alt, ...(federation ? { federation } : {}), ...(nwc ? { nwc } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256, seed: hex(seed),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}` };
     stateOk(`Guard checked - going to ${hostName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
@@ -1241,7 +1254,7 @@ function startLogin() {
     $('words').replaceChildren(...words.map((w, i) => el('li', {}, el('span', { cls: 'n', text: String(i + 1) }), el('span', { text: w }))));
     $('words-box').className = 'words'; $('words-shown').className = ''; $('words-verify').className = 'hidden'; $('signin-main').className = 'hidden';
     $('words-copy').onclick = async () => { try { await navigator.clipboard.writeText(words.join(' ')); say('words-copied', 'Copied.'); } catch { say('words-copied', 'Copy is not allowed here - write them down.'); } };
-    const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); setMode('signin'); signed(s, 'Account created.'); };
+    const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); setMode('signin'); justCreated = true; signed(s, 'Account created.'); };
     $('words-later').onclick = done;
     $('words-done').onclick = () => {
       const ask = [...crypto.getRandomValues(new Uint32Array(24))].map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, i]) => i).sort((a, b) => a - b);

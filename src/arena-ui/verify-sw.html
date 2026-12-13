@@ -98,6 +98,8 @@ window.ARENA_LOGOUT_HERE = () => {
         // and the login page's address is where the lobby's Log out goes back to
         if (typeof handover.nwc === 'string' && /^nostr\+walletconnect:\/\/[0-9a-f]{64}\?/i.test(handover.nwc) && handover.nwc.length <= 1024) localStorage.setItem('arena.nwc', handover.nwc);
         if (back) localStorage.setItem('arena.login.back', back);
+        // kanban #4888: a wallet the login page just made gets the faucet's start grant in the lobby (asked once; the faucet pays one per account)
+        if (handover.welcome === true && !localStorage.getItem('arena.welcome.pending')) localStorage.setItem('arena.welcome.pending', '1');
       } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
       say('Files verified: ' + w.files + ' files of release ' + (w.release || '?') + '. Opening the lobby…');
       const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';

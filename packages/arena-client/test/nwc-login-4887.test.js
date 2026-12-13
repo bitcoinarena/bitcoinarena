@@ -101,3 +101,10 @@ test('#4887 a return visit with a kept node and a remembered login goes straight
   assert.match(js, /\$\('home-offline'\)\.className = 'card errcard';\n\s+\$\('home-logout'\)\.onclick = logOut;\n\s+show\('nodes-step'\);/);
 });
 
+test('#4888 a wallet made on the login page gets the faucet\'s start grant in the lobby', () => {
+  const js = read('../src/verify-page.js'), sw = read('../../../src/arena-ui/verify-sw.html');
+  assert.match(js, /justCreated = true; signed\(s, 'Account created\.'\);/);
+  assert.match(js, /\.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText,/);
+  assert.match(sw, /if \(handover\.welcome === true && !localStorage\.getItem\('arena\.welcome\.pending'\)\) localStorage\.setItem\('arena\.welcome\.pending', '1'\);/);
+});
+
