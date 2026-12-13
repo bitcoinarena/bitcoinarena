@@ -116,6 +116,7 @@ async function writeSnap(dataDir, ram, name, { rsync = 'rsync', clean = false } 
   mkdirSync(snaps, { recursive: true, mode: 0o700 });
   const part = join(snaps, `${name}.partial`);
   const prev = existsSync(join(snaps, 'current')) ? [`--link-dest=${realpathSync(join(snaps, 'current'))}`] : [];
+  let before = null; try { before = readlinkSync(join(snaps, 'current')); } catch { /* the first snapshot */ }
   try { await run(rsync, ['-a', '--delete', ...prev, `${stage}/`, `${part}/`]); } catch (e) { rmSync(stage, { recursive: true, force: true }); return { ok: false, why: `snapshot write: ${e.message}` }; }
   rmSync(join(snaps, name), { recursive: true, force: true });
   renameSync(part, join(snaps, name)); setCurrent(snaps, name);
@@ -123,8 +124,13 @@ async function writeSnap(dataDir, ram, name, { rsync = 'rsync', clean = false } 
   if (clean) writeFileSync(join(snaps, 'clean'), `${name}\n`);
   const old = readdirSync(snaps).filter((x) => /^snap-/.test(x)).sort();
   for (const x of old.filter((x) => x.endsWith('.partial'))) rmSync(join(snaps, x), { recursive: true, force: true });
+  // PRUNED BY WRITE ORDER, NOT BY NAME (kanban #4770): names carry the wall clock, and a clock stepped back (booted ahead, then NTP) made
+  // every new snapshot sort before the future-dated ones - removed right after it was written, `current` dangling, the next start refused.
+  // Kept: the one just written (now `current`) and the one `current` named before it; only if fewer than SNAPS_KEPT, the newest by name.
   const done = old.filter((x) => !x.endsWith('.partial'));
-  for (const x of done.slice(0, Math.max(0, done.length - SNAPS_KEPT))) rmSync(join(snaps, x), { recursive: true, force: true });
+  const keep = new Set([name, before].filter((x) => x && done.includes(x)));
+  for (const x of done.slice().reverse()) if (keep.size < SNAPS_KEPT) keep.add(x);
+  for (const x of done) if (!keep.has(x)) rmSync(join(snaps, x), { recursive: true, force: true });
   return { ok: true, name };
 }
 const inRam = (dataDir, ram) => isLink(join(dataDir, 'database')) && existsSync(join(ram, 'database'));
@@ -218,6 +224,9 @@ export function ramTakeLock(base, { nowMs = Date.now(), staleMs = 120000, alive 
 }
 export function ramDropLock(base) { rmSync(join(lockDir(base), 'owner'), { force: true }); try { rmdirSync(lockDir(base)); } catch { /* gone */ } }
 const lastSetAt = (base) => { try { return Number(readFileSync(join(base, 'last-set'), 'utf8')) || 0; } catch { return 0; } };
+// A set taken this minute. A `last-set` more than a minute in the FUTURE is from a clock since stepped back (kanban #4770): stale, not
+// "already taken" - else no set at all until the clock caught up, silently.
+const recentSet = (base, nowMs, everyMs) => { const d = nowMs - lastSetAt(base); return d < everyMs * 0.8 && d > -everyMs; };
 
 /**
  * ONE MINUTE'S TICK FOR THIS NODE: its guardian announced; then, if no set was taken this minute and the lock is free, this node takes
@@ -225,10 +234,10 @@ const lastSetAt = (base) => { try { return Number(readFileSync(join(base, 'last-
  */
 export async function ramTick(base, key, { dataDir, ram, pid, nowMs = Date.now(), everyMs = 60000, group = ramGroupSnapshot, log = () => {} } = {}) {
   ramAnnounce(base, key, { dataDir, ram, pid, nowMs });
-  if (nowMs - lastSetAt(base) < everyMs * 0.8) return { ok: true, taken: false };
+  if (recentSet(base, nowMs, everyMs)) return { ok: true, taken: false };
   if (!ramTakeLock(base, { nowMs })) return { ok: true, taken: false };
   try {
-    if (nowMs - lastSetAt(base) < everyMs * 0.8) return { ok: true, taken: false };
+    if (recentSet(base, nowMs, everyMs)) return { ok: true, taken: false };
     const members = ramMembers(base, { nowMs, freshMs: everyMs * 3 }).filter((m) => m.pid && pidAlive(m.pid));
     const r = await group(members, { nowMs });
     writeFileSync(join(base, 'last-set'), String(nowMs));
