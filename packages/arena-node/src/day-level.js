@@ -85,6 +85,7 @@ export class DayLevel {
     this.mine = new Map();     // round hex -> this seat's own reading
     this.signed = new Map();   // round hex -> the certificate id this seat signed (one a round)
     this.asked = new Map();    // round hex -> when this seat last asked the committee / read the sources
+    this.stood = new Map();    // kanban #4715: round hex -> the held level once checked here ({ levelHash, dayStartS, candles } or null)
     this.db = null;
     try {
       round.db.exec('CREATE TABLE IF NOT EXISTS day_level (round TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (round, slot))');
@@ -249,27 +250,40 @@ export class DayLevel {
     if (!rid) return refuse('a certificate names its round (64 hex)', 400);
     const c = this.#contract(rid); if (!c.ok) return c;
     const rh = toHex(rid);
+    // kanban #4715: the first certificate that stood is kept and never changes - a round already held is answered from what it holds,
+    // before any signature check: a replay of the held certificate (or another level) cost the seat ~14 BIP-340 verifies a post.
+    const had = this.#slot(rh, 'held', this.held);
+    if (had) {
+      const lh = body.certificate && typeof body.certificate === 'object' ? body.certificate.levelHash : null;
+      const named = lh instanceof Uint8Array && lh.length === 32 ? toHex(lh) : typeof lh === 'string' ? lh.toLowerCase() : '';
+      return named === had.levelHash ? { ok: true, kept: false, levelHash: had.levelHash }
+        : refuse(`this seat holds day level ${had.levelHash.slice(0, 16)} for that round: a different level (${HEX64.test(named) ? named.slice(0, 16) : 'none named'}) is refused`);
+    }
     const s = dayLevelStands({ roundId: rid, dayStartS: c.dayStartS, certificate: body.certificate, committee: c.committee, threshold: c.needed, verify });
     if (!s.ok) return refuse(s.why);
-    const had = this.#slot(rh, 'held', this.held);
-    if (had) return had.levelHash === s.levelHash ? { ok: true, kept: false, levelHash: had.levelHash }
-      : refuse(`this seat holds day level ${had.levelHash.slice(0, 16)} for that round: a different level (${s.levelHash.slice(0, 16)}) is refused`);
     const cert = body.certificate;
     const kept = { levelHash: s.levelHash, dayStartS: c.dayStartS, readings: cert.readings.map((x) => ({ key: String(x.key).toLowerCase(), candles: x.candles, signature: String(x.signature).toLowerCase() })),
       sigs: cert.sigs.filter((x) => x && s.signed.includes(String(x.key).toLowerCase())).map((x) => ({ key: String(x.key).toLowerCase(), signature: String(x.signature).toLowerCase() })) };
     this.#keep(rh, 'held', this.held, kept);
+    this.stood.set(rh, { levelHash: s.levelHash, dayStartS: c.dayStartS, candles: s.candles });   // kanban #4715: checked just now
     for (const x of kept.readings) this.reading({ round: rh, ...x });   // the readings travel with it
     return { ok: true, kept: true, levelHash: s.levelHash };
   }
 
   /** The attested day level of a round: { levelHash, dayStartS, candles (cents) } once a certificate stood here, else null. */
   levelHeld(rid) {
-    const k = this.#slot(toHex(rid), 'held', this.held);
+    const rh = toHex(rid);
+    // kanban #4715: the held certificate is checked once - when it is kept, or once after a restart as read back from disk - not
+    // again for every entry at the day round's door (each check was ~14 BIP-340 verifies on the seat's one thread, for free entries).
+    if (this.stood.has(rh)) { const v = this.stood.get(rh); return v ? { ...v, candles: v.candles.map((x) => x.slice()) } : null; }
+    const k = this.#slot(rh, 'held', this.held);
     if (!k) return null;
     const c = this.#contract(rid);
     if (!c.ok) return null;
     const s = dayLevelStands({ roundId: rid, dayStartS: k.dayStartS, certificate: k, committee: c.committee, threshold: c.needed, verify });
-    return s.ok ? { levelHash: s.levelHash, dayStartS: k.dayStartS, candles: s.candles } : null;
+    const v = s.ok ? { levelHash: s.levelHash, dayStartS: k.dayStartS, candles: s.candles } : null;
+    this.stood.set(rh, v);   // a certificate on disk that does not stand stays refused (fail closed), without re-checking it
+    return v ? { ...v, candles: v.candles.map((x) => x.slice()) } : null;
   }
   /** VOID (ruling 12010 item 2): no attested value by start_time + 3,600 s. */
   voided(rid, now = this.now()) {
