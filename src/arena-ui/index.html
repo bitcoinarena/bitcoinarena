@@ -8532,6 +8532,23 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // ONLY A LOBBY OR A ROUND LINK NAMES A LOBBY (kanban #1467): a lobby link always carries node= and a round link round=; any other
       // parameter - a cache-buster ?v=1, a tag a share adds - is the bare root's lobby, from the hints
       if (named.has('node') || named.has('round') || !ARENACLIENT.gatherHints) return null;
+      // THE NODE THE PLAYER CHOSE, NO SEARCH (kanban #4531, the owner 2026-12-13 on his phone at a seat's /site/: "Finding the nodes …" sat
+      // long - "er hat doch schon eine Node ausgewaehlt"; measured: /bootstrap of the handed-over nodes named 55, 25 of them dead tunnels, and
+      // the games step waited for three quarters of all 55): on a node's own /site/ with the list the login page handed over (the nodes whose
+      // key it verified at these addresses), the lobby is this node and those - nothing asked first; the census adds the rest later
+      if (/^\/site\//.test(location.pathname) && location.protocol === 'https:' && ARENACLIENT.hintLobbySearch) {
+        let handed = [];
+        try { const l = JSON.parse(window.ARENA_BROWSER_STORE().getItem('arena.nodes.testnet') || '[]'); if (Array.isArray(l)) handed = l; } catch { handed = []; }
+        const roots = handed.filter((x) => x && typeof x === 'object' && /^[0-9a-f]{64}$/i.test(String(x.node || '')) && /^https:\/\/[^/]+\/?$/.test(String(x.endpoint || '')))
+          .map((x) => String(x.endpoint).replace(/\/+$/, ''));
+        const list = [...new Set([location.origin, ...roots])].slice(0, 64);
+        const search = roots.length ? ARENACLIENT.hintLobbySearch(list) : null;
+        if (search) {
+          window.ARENA_BOOTSTRAP = { reached: 0, operators: 0, enough: true, asked: 0, nodes: list.length, from: ['handover'], ms: 0 };
+          console.log('[arena] bootstrap: this node and the ' + roots.length + ' node(s) the login page handed over - nothing asked');
+          return search;
+        }
+      }
       try {
         const localOk = !!(ARENACLIENT.localHostName && ARENACLIENT.localHostName(location.hostname));
         const t0 = Date.now();
