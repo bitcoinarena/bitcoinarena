@@ -5,8 +5,12 @@
   "protocolMostDeveloper": "2688a7e16858e564f310c5ce4d00845bee70d9da0024e168b139541fb97801a7",
   "protocolMost": {
     "rock-paper-scissors@16": 40,
+    "rock-paper-scissors@17": 40,
     "orange-pill-run@1": 40,
-    "btc-updown-15m@28": 41
+    "orange-pill-run@2": 40,
+    "orange-pill-run@3": 40,
+    "btc-updown-15m@28": 41,
+    "btc-updown-15m@29": 41
   },
   "apps": {
     "arena-app-next-block": {
