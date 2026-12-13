@@ -1055,7 +1055,10 @@ function startLogin() {
         .filter((e) => e && !known.has(e) && !unusableHere(e, { localOk, skipQuick: true })).slice(0, 16);
       await Promise.all(ask.map(async (e) => { const f = await nodeFacts({ endpoint: e }, { localOk, ms: 8000 }); if (f && !verifiedAt.has(f.node)) verifiedAt.set(f.node, f.endpoint); }));
     }
-    const others = [picked.endpoint, ...new Set((JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint))].slice(0, 5);
+    // kanban #4888 (playtest 2026-12-13: "the census has 0 sync servers ... 3 are needed" on a first visit): a sync server counts only when two seats
+    // name it (#4861), and the seats asked were the picked one and those kept in this browser - kept only once the census check finished, which a
+    // fast first visit had not: one seat asked, every server named once, none taken. Now the nodes this visit verified are asked too.
+    const others = [...new Set([picked.endpoint, ...(JSON.parse(store.get(NODES_KEY) || '[]') || []).map((x) => x.endpoint), ...verifiedAt.values()])].slice(0, 5);
     const all = W.atVerifiedAddress(await W.syncServersFrom({ seats: others, localOk, census: censusKeys }), verifiedAt, { localOk });
     // kanban #4532: on testnet only the servers at an address this page verified - the others announce an address a public page cannot
     // reach (a tailnet name) and each held creation and sign-in for the whole 10 s door wait

@@ -43,3 +43,7 @@ test('#4531 Sign in and Create show their steps in a centered modal: progress ba
   assert.match(js, /const stateBad = \(t\) => \{ say\('signin-state', t\); \$\('signin-state'\)\.className = 'errcard'; if \(stepsOpen\(\)\) stepsFail\(t\); \};/);
 });
 
+test('#4888 a first visit asks the verified nodes for the sync servers too, not only the picked one (two must name a server)', () => {
+  assert.match(js, /const others = \[\.\.\.new Set\(\[picked\.endpoint, \.\.\.\(JSON\.parse\(store\.get\(NODES_KEY\) \|\| '\[\]'\) \|\| \[\]\)\.map\(\(x\) => x\.endpoint\), \.\.\.verifiedAt\.values\(\)\]\)\]\.slice\(0, 5\);/);
+});
+
