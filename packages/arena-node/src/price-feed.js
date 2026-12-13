@@ -237,7 +237,9 @@ export class PriceFeed {
         // a legacy end is kept first-wins (kanban #1181); protocol 5's `put` replaces as more readings come
         putFirst: round.db.prepare('INSERT OR IGNORE INTO price_ends (round, k, tick, cents, sigs) VALUES (?, ?, ?, ?, ?)'),
         drop: round.db.prepare('DELETE FROM price_ends WHERE round = ?'),   // kanban #4290
-        rounds: round.db.prepare('SELECT DISTINCT round FROM price_ends LIMIT 4096'),
+        // kanban #4816 (gap in #4290): the sweep pages through the rounds in key order from a cursor - a cap with no cursor read the same
+        // first 4096 (held) rounds every hour and never reached the ends of a pruned round sorting after them
+        rounds: round.db.prepare('SELECT DISTINCT round FROM price_ends WHERE round > ? ORDER BY round LIMIT 4096'),
       };
       // WHAT THIS SEAT SIGNED, per (round, k) or (round, 'tape') - written before the signature leaves it (kanban #1181)
       round.db.exec('CREATE TABLE IF NOT EXISTS price_signed (round TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (round, slot))');
@@ -725,7 +727,17 @@ export class PriceFeed {
       for (const rh of gone) if (notHeld(rh)) { try { this.ends.drop.run(rh); } catch { /* kept */ } }
       if (this.endsSweptAt === undefined || now - this.endsSweptAt >= 3600000) {
         this.endsSweptAt = now;
-        try { for (const { round: rh } of this.ends.rounds.all()) if (/^[0-9a-f]{64}$/.test(rh) && notHeld(rh)) this.ends.drop.run(rh); } catch { /* kept */ }
+        // kanban #4816: every page of rounds, up to 64 pages (262144 rounds) an hour; a longer table goes on from the cursor next hour
+        try {
+          let after = this.endsSweepCursor || '';
+          for (let page = 0; page < 64; page++) {
+            const rows = this.ends.rounds.all(after);
+            for (const { round: rh } of rows) if (/^[0-9a-f]{64}$/.test(rh) && notHeld(rh)) this.ends.drop.run(rh);
+            if (rows.length < 4096) { after = ''; break; }
+            after = String(rows[rows.length - 1].round);
+          }
+          this.endsSweepCursor = after;
+        } catch { this.endsSweepCursor = ''; /* kept */ }
       }
       this.evicted += gone.size;
     }
