@@ -2103,7 +2103,17 @@ export class Round {
     // close, re-run and settlement ask it per entry - each ask built the canonical transcript (§13C) of this entry and of every earlier one.
     // An earlier entry's run is kept with a cheap identity of what the transcript is chosen from (as handOver, #2743): its batch chain's length
     // and head id, its marks' count and last id, the receipts on its marks and the round's quorum; any change builds it again.
+    // ONE CACHE PER ROUND (kanban #4710, gap in #4117): one global map of 256 keys that dropped its oldest key on a miss was FIFO - copiedRun
+    // walks entriesOf in the same order on every ask, so in a round of more than 256 entries (free shared-world entries cost only keys) every
+    // lookup missed and each 1-byte POST /objection rebuilt every run again. The runs are now held per round with no cap on entries (a round's
+    // entries are bounded by its own rows); the rounds are kept most-recently-asked last and only the 64 least recently asked are dropped.
     if (!this.copiedRunOf) this.copiedRunOf = new Map();
+    const roundKey = toHex(roundIdBytes);
+    let runsOfRound = this.copiedRunOf.get(roundKey);
+    if (runsOfRound) this.copiedRunOf.delete(roundKey);
+    else runsOfRound = new Map();
+    this.copiedRunOf.set(roundKey, runsOfRound);
+    if (this.copiedRunOf.size > 64) this.copiedRunOf.delete(this.copiedRunOf.keys().next().value);
     const identity = (eid) => {
       const b = this.db.prepare('SELECT COUNT(*) AS n, (SELECT batch_id FROM batches WHERE round_id = ? AND entry_id = ? ORDER BY seq DESC LIMIT 1) AS last FROM batches WHERE round_id = ? AND entry_id = ?')
         .get(roundIdBytes, eid, roundIdBytes, eid);
@@ -2115,15 +2125,14 @@ export class Round {
     };
     const runOfEntry = (e, given) => {
       if (given) return runOfTranscript(e, given);
-      const key = `${toHex(roundIdBytes)}:${toHex(e.entryId)}`;
+      const key = toHex(e.entryId);
       const id = identity(e.entryId);
-      const kept = this.copiedRunOf.get(key);
+      const kept = runsOfRound.get(key);
       if (kept && kept.id === id) return kept.run;
       let t = null;
       try { t = this.canonicalTranscript(roundIdBytes, e.entryId); } catch { t = null; }
       const run = t ? runOfTranscript(e, t) : null;
-      this.copiedRunOf.delete(key); this.copiedRunOf.set(key, { id, run });
-      if (this.copiedRunOf.size > 256) this.copiedRunOf.delete(this.copiedRunOf.keys().next().value);
+      runsOfRound.set(key, { id, run });
       return run;
     };
     const runOfTranscript = (e, t) => {
