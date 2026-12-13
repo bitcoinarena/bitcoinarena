@@ -30,10 +30,14 @@ export function transcriptKeptUntil(contract, closedMs = 0) {
  * above). Answers { pruned: [round ids hex], kept, rows } - rows deleted over the three tables.
  */
 export function pruneTranscripts({ db, nowMs = Date.now(), keptUntil = (row) => transcriptKeptUntil(decodeRoundContract(new Uint8Array(row.contract)), row.closed_ms) }) {
-  const ids = db.prepare('SELECT round_id FROM ticks GROUP BY round_id UNION SELECT round_id FROM batches GROUP BY round_id UNION SELECT round_id FROM checkpoints GROUP BY round_id').all();
+  // kanban #4744: the per-tick events a /play batch carries (tapes, samples, liquidations, loads - TRANSCRIPT_EVENT_TABLES) are part of
+  // the transcript and go with it; a round is found by them too, so the events a prune before this fix left behind go as well
+  const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
+  const tables = [...TRANSCRIPT_TABLES].filter((t) => present.has(t));
+  const ids = db.prepare(tables.map((t) => `SELECT round_id FROM ${t} GROUP BY round_id`).join(' UNION ')).all();
   const roundOf = db.prepare('SELECT contract, closed_ms FROM rounds WHERE round_id = ?');
   // kanban #4606: the lag notes of a round (lag_refused_marks) go with its transcript - the marks they guard are gone with it
-  const del = ['ticks', 'batches', 'checkpoints', 'lag_refused_marks'].map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`));
+  const del = [...tables, 'lag_refused_marks'].filter((t) => present.has(t)).map((t) => db.prepare(`DELETE FROM ${t} WHERE round_id = ?`));
   const pruned = []; let kept = 0, rows = 0;
   for (const { round_id: rid } of ids) {
     const row = roundOf.get(rid);
@@ -111,7 +115,11 @@ export const COMMITTEE_TABLES = Object.freeze(['rounds', 'signer_nodes', 'round_
   // a loose handout (kanban #4199, audit #4138 q91-longrun-entry-1): POST /handout is free and open, so one stranger's handout kept any round
   // from the prune forever; a handout an entry used or a lock shows marks the round by that entry or lock table, never by itself
   'handouts']);
-const TRANSCRIPT_TABLES = ['ticks', 'batches', 'checkpoints'];
+// kanban #4744 (audit #4535 c1-longrun-play-1): a run's per-tick events (Round.batch writes them; Round.transcript serves them) are
+// transcript rows too - before, nothing deleted them, so every run (and any stranger's free entries) grew the seat's disk for good and
+// a pruned run still served its orphan events. Never a mark of use: an entry row marks its round.
+const TRANSCRIPT_EVENT_TABLES = ['tapes', 'samples', 'liquidations', 'loads'];
+const TRANSCRIPT_TABLES = ['ticks', 'batches', 'checkpoints', ...TRANSCRIPT_EVENT_TABLES];
 // A MARKER TABLE WHOSE ROW MARKS ITS ROUND ONLY UNDER A CONDITION (kanban #4671, audit #4535 c1-longrun-attest-2): a deadline VOID in
 // market_states is what any read of an unused market round past its deadline persists (marketStateOf) - one unauthenticated GET /outcome, or
 // the page's own GET /api/rounds - and it holds no evidence: nobody entered, nobody attested. Counted as a mark, it kept every unused market
