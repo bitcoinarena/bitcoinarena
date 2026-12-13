@@ -948,7 +948,13 @@ export class Verifier {
       // signed DELIVERED - measured: FAILED at one seat, DELIVERED at the other, never 2 of 2, the winner's run to §13C. The peers' results
       // are pulled first (the gather); a stopped result another seat already signed is met: this seat signs that same stopped transcript.
       try { await this.#gather(roundIdBytes, entryId); } catch { /* a peer that is down signed nothing we can read */ }
-      const stoppedElsewhere = this.round.results(roundIdBytes, entryId).some((r) => {
+      // ONLY ONCE AN HONEST HOLD COULD HAVE RUN OUT (kanban #4880, audit wf20-e0-seat-play-1): one seat that held the mark, served it, and
+      // signed the stopped transcript at once (no hold) had every seat the mark missed drop the player's own signed final mark and sign
+      // FAILED with it - an honest winner's DELIVERED run agreed FAILED. An honest holder closes at the round's end at the earliest and gives
+      // its hold up twice #heldLimit later; a peer's stopped result counts here only once this seat's round clock is past that instant.
+      let holdOverMs = Infinity;
+      try { holdOverMs = Number(windowsOf(decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract))).openMs) + 2 * this.#heldLimit(roundIdBytes); } catch { /* no contract: no peer's stop counts */ }
+      const stoppedElsewhere = this.round.now() > holdOverMs && this.round.results(roundIdBytes, entryId).some((r) => {
         if (hex(r.nodePubkey) === hex(this.round.pubkey)) return false;
         try { return decodePlayerResult(splitSignedResult(r.bytes).body).outcome !== 'DELIVERED'; } catch { return false; }
       });
