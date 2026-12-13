@@ -367,9 +367,14 @@ export async function revealWhenCertified({ roundIdHex, entryIdHex, move, salt, 
     const voidAddressesNeeded = addressesForShare(listed.length, committee, n - lockSetThreshold(n) + 1);
     const at = now();
     const windowOver = at > Number(entryCloseMs) + LOCK_SET_WINDOW_MS + LOCK_SET_FINAL_AFTER_MS + H2H_VOID_SLACK_MS;
-    const seatsCertifying = got.required === true && !got.void;
+    // NOT ON ONE SEAT'S VOID PAST giveUpAt EITHER (kanban #4591, audit wf20 d0-pat-h2h-1, gap in #4249): got.void is any one host's unsigned word,
+    // and seatsCertifying was required && !got.void - so past giveUpAt (a device clock ~30 s fast, or seats certifying slowly) one hostile seat's
+    // { void: true } ended the wait at once, skipping the voidsNeeded rule of #2798 / #2984, while the six honest seats still certified: never
+    // revealed, FORFEIT. The seats count as certifying until the voids reach the committee's share (per host and per address)
+    const voidsCounted = got.void === true && got.voids >= voidsNeeded && (got.voidAddresses || 0) >= voidAddressesNeeded;
+    const seatsCertifying = got.required === true && !voidsCounted;
     if (at > giveUpAt && seatsCertifying) revealUntil = giveUpAt + H2H_CLOCK_SKEW_MS;
-    if ((got.void && got.voids >= voidsNeeded && (got.voidAddresses || 0) >= voidAddressesNeeded && windowOver) || (at > giveUpAt && !seatsCertifying)
+    if ((voidsCounted && windowOver) || (at > giveUpAt && !seatsCertifying)
       || at > giveUpAt + H2H_CLOCK_SKEW_MS) return { seats: [], void: true, why: 'the round\'s lock set was not certified by its close + 3 s: the round is VOID, every stake comes back' };
     if (onWait) { try { onWait('certifying'); } catch { /* the page's own */ } }
     await sleep(H2H_LOCK_SET_POLL_MS);
