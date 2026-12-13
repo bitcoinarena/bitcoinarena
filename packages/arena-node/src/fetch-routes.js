@@ -49,6 +49,8 @@ export const noRedirect = (init) => (init && init.redirect ? init : { ...(init |
 export const LANE_REPORT_MS = 60000;
 export const LANE_REPORT_FROM = 300;
 
+export const UNRESOLVED_KEPT_MOST = 4096;   // kanban #4603: hosts kept as unresolved at most (as peer-dial.js HOSTS_KEPT_MOST)
+
 export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 30000, dispatcher = null, reportMs = LANE_REPORT_MS, reportFrom = LANE_REPORT_FROM, log = (l) => console.log(l) } = {}) {
   const report = windowCounts();
   let reportTimer = null;
@@ -85,7 +87,9 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
       });
     }
     l.busy++;
-    return () => { l.busy--; const next = l.waiting.shift(); if (next) next.go(); };
+    // kanban #4603: an idle lane is let go (no request in flight, none waiting) - a stranger's /reach-probe names a fresh host and path
+    // each time, and one lane row per address ever asked was kept for good; the next call to that lane makes a fresh row
+    return () => { l.busy--; const next = l.waiting.shift(); if (next) next.go(); else if (l.busy <= 0 && !l.waiting.length && lanes.get(lane) === l) lanes.delete(lane); };
   };
   // A HOST THAT DOES NOT RESOLVE IS NOT DIALED AGAIN UNTIL A TIMEOUT HAS PASSED (kanban #742, measured 2026-10-28 on test host seat 3:
   // 112,473 TLSSocket objects alive an hour after its start, 111,216 of them destroyed, all to eight *.trycloudflare.com quick tunnels
@@ -93,6 +97,17 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
   // behind; the heap reached the 1,024 MB limit about hourly and the 137 DNS lookups a second were nearly all misses). After ENOTFOUND
   // the host is answered at once with that failure, without a socket, for the same `timeoutMs` a request is allowed; then dialed again.
   const unresolved = new Map();   // hostname -> { untilMs, code } of its last ENOTFOUND; one entry per host that failed, none kept once it resolves
+  // kanban #4603: kept for at most UNRESOLVED_KEPT_MOST hosts - a stranger's /reach-probe names a fresh unresolvable host each time and
+  // its row was only dropped if that same host was asked again; expired rows go first, then the oldest (it is just dialed again)
+  const remember = (host, code) => {
+    unresolved.delete(host);
+    if (unresolved.size >= UNRESOLVED_KEPT_MOST) {
+      const now = Date.now();
+      for (const [h, x] of unresolved) if (now >= x.untilMs) unresolved.delete(h);
+      for (const h of unresolved.keys()) { if (unresolved.size < UNRESOLVED_KEPT_MOST) break; unresolved.delete(h); }
+    }
+    unresolved.set(host, { untilMs: Date.now() + timeoutMs, code });
+  };
   const notFound = (e) => { for (let c = e, i = 0; c && i < 4; c = c.cause, i++) if (c.code === 'ENOTFOUND') return c.code; return null; };
   const f = async (input, init = {}) => {
     const called = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
@@ -114,7 +129,7 @@ export function cappedFetch(inner, { routes = [], maxPerOrigin = 8, timeoutMs = 
     } catch (e) {
       report.add(lane, opts.signal && opts.signal.aborted ? 'aborted' : 'failed');   // kanban #4064
       const code = host && notFound(e);
-      if (code) unresolved.set(host, { untilMs: Date.now() + timeoutMs, code });
+      if (code) remember(host, code);
       throw e;
     } finally { done(); }
   };
