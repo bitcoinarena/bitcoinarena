@@ -26,11 +26,17 @@ export function stepDecision({ reach, serving = true, by = null, log = [], nowMs
     const peers = reach.failedPeers || [];
     const ops = new Set(peers.map((p) => p.operator));
     if (peers.length < OUT_PEERS || ops.size < OUT_OPERATORS) return no(`failed from ${peers.length} peers of ${ops.size} operators: ${OUT_PEERS} of ${OUT_OPERATORS} needed`);
-    if (nowMs - reach.failingSinceMs < OUT_AFTER_MS) return no(`failing for ${Math.round((nowMs - reach.failingSinceMs) / 60000)} min: ${OUT_AFTER_MS / 3600000} h needed`);
+    // kanban #4782: failing time is the time between the streak's first and newest FAILED check (reach-self.js breaks the streak at a longer
+    // silence), never wall-clock time since the first failure: one failed check and 6 h without answers (own outbound down, asleep, VM paused)
+    // is no 6 h failure. The newest failure must be recent too (within the streak gap): a view without it (older reach-self) steps nothing out
+    const lastFailed = Number(reach.lastFailedMs), gap = Number(reach.gapMs) > 0 ? Number(reach.gapMs) : 30 * 60000;
+    if (!Number.isFinite(lastFailed) || reach.lastFailedMs === null) return no('no failed check on record');
+    if (nowMs - lastFailed > gap) return no(`no seat answered for ${Math.round((nowMs - lastFailed) / 60000)} min: the failing streak is not current`);
+    if (lastFailed - reach.failingSinceMs < OUT_AFTER_MS) return no(`failing for ${Math.round((lastFailed - reach.failingSinceMs) / 60000)} min: ${OUT_AFTER_MS / 3600000} h needed`);
     if (!chainOk) return no('its own chain access does not work: not stepped out on that');
     if (within(false) >= 1) return no('stepped out once in the last 24 hours already');
     if (feeSats === null || BigInt(haveSats) < 2n * BigInt(feeSats)) return no(`the node wallet holds ${haveSats} sat: not enough for the step out and the return (${feeSats === null ? '?' : 2n * BigInt(feeSats)} sat)`);
-    return { act: 'out', why: `${peers.length} peers of ${ops.size} operators could not reach this node for ${Math.round((nowMs - reach.failingSinceMs) / 3600000 * 10) / 10} h` };
+    return { act: 'out', why: `${peers.length} peers of ${ops.size} operators could not reach this node for ${Math.round((lastFailed - reach.failingSinceMs) / 3600000 * 10) / 10} h` };
   }
   if (by !== 'auto') return no('stepped out by its owner: back only by the owner');
   if (reach.passingSinceMs === null || reach.passingSinceMs === undefined) return no('not reached from outside yet');

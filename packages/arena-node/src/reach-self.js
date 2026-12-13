@@ -18,6 +18,10 @@ export const SELF_JITTER_MS = 3 * 60000;
 export const SELF_FIRST_MS = 4 * 60000;
 export const SELF_SEATS = 3;
 export const FAILS_TO_WARN = 2;
+// kanban #4782: the longest time between two failing checks that still counts as one unbroken failing streak (checks run every
+// SELF_EVERY_MS +- SELF_JITTER_MS). Checks no seat answered (own outbound down, the machine asleep, the VM paused) are no failure: a failing
+// check after a longer silence starts a new streak, and auto_step_out counts only the time between the streak's first and newest failure
+export const STREAK_GAP_MS = 3 * SELF_EVERY_MS;
 const SAY_AGAIN_EVERY = 6;   // while unreachable, the log line again every 6th check (about an hour)
 
 /**
@@ -25,15 +29,16 @@ const SAY_AGAIN_EVERY = 6;   // while unreachable, the log line again every 6th 
  * `mode()` the installer's reach mode when known. Answers { start, stop, runOnce, view }.
  */
 export function createReachSelf({ ownKey, endpointOf, entriesOf, mode = () => null, check = outsideCheck, fetchFn = fetch, log = (m) => console.log(m), onCheck = null,
-  nowMs = () => Date.now(), random = Math.random, everyMs = SELF_EVERY_MS, jitterMs = SELF_JITTER_MS, firstMs = SELF_FIRST_MS, seats = SELF_SEATS, failsToWarn = FAILS_TO_WARN } = {}) {
+  nowMs = () => Date.now(), random = Math.random, everyMs = SELF_EVERY_MS, jitterMs = SELF_JITTER_MS, firstMs = SELF_FIRST_MS, seats = SELF_SEATS, failsToWarn = FAILS_TO_WARN, gapMs = Math.max(STREAK_GAP_MS, 3 * everyMs) } = {}) {
   let failsInARow = 0, unreachable = false, last = null, timer = null, busy = null, checks = 0;
   // THE STREAKS auto_step_out reads (auto-step-out.js): failing since (no seat reached it at any check since), the seats - with their
   // operators - that failed in that streak; passing since (every check since reached it, none failed)
   let failingSinceMs = null, passingSinceMs = null, failedPeers = new Map();
+  let lastFailedMs = null;   // kanban #4782: the newest failing check of the streak
   const view = () => {
     const url = last ? last.url : endpointOf();
     const fix = url ? fixSteps({ url, mode: mode() }) : null;
-    return { failingSinceMs, passingSinceMs, failedPeers: [...failedPeers].map(([seat, operator]) => ({ seat, operator })),
+    return { failingSinceMs, lastFailedMs, gapMs, passingSinceMs, failedPeers: [...failedPeers].map(([seat, operator]) => ({ seat, operator })),
       state: unreachable ? 'unreachable' : last ? (last.ok ? 'reachable' : 'unknown') : 'unknown', failsInARow, checkedAtMs: last ? last.atMs : null, url: url || null,
       last: last ? { ok: last.ok, asked: last.asked, reached: last.reached, failed: last.failed, unknown: last.unknown, why: last.why,
         results: (last.results || []).map((r) => ({ seat: r.seat, reached: r.reached, kind: r.kind || null, status: r.status || null, region: r.region || null })) } : null,
@@ -54,10 +59,12 @@ export function createReachSelf({ ownKey, endpointOf, entriesOf, mode = () => nu
     const opOf = new Map();
     for (const e of entries) { const u = e && e.advert && String(e.advert.endpoint || '').replace(/(?<!\/)\/+$/, ''); if (u) opOf.set(u.toLowerCase(), String(e.advert.operatorId || (typeof e.pubkey === 'string' ? e.pubkey : Buffer.from(e.pubkey || []).toString('hex')))); }
     if (failedOutright) {
-      if (failingSinceMs === null) { failingSinceMs = now; failedPeers = new Map(); }
+      // kanban #4782: a silence longer than gapMs since the streak's newest failure breaks the streak - start again from this check
+      if (failingSinceMs === null || lastFailedMs === null || now - lastFailedMs > gapMs) { failingSinceMs = now; failedPeers = new Map(); }
+      lastFailedMs = now;
       passingSinceMs = null;
       for (const r of c.results || []) if (r.reached === false) failedPeers.set(r.seat, opOf.get(String(r.seat).toLowerCase()) || r.seat);
-    } else if (c.reached > 0) { failingSinceMs = null; failedPeers = new Map(); if (c.failed === 0) { if (passingSinceMs === null) passingSinceMs = now; } else passingSinceMs = null; }
+    } else if (c.reached > 0) { failingSinceMs = null; lastFailedMs = null; failedPeers = new Map(); if (c.failed === 0) { if (passingSinceMs === null) passingSinceMs = now; } else passingSinceMs = null; }
     const done = (v) => { if (onCheck) { try { onCheck(v); } catch { /* the next check */ } } return v; };
     if (c.reached > 0 && c.failed === 0) {
       if (unreachable) log(`[address] reachable from outside again at ${url}: reached by ${c.reached} of ${c.asked} seats (kanban #3932)`);

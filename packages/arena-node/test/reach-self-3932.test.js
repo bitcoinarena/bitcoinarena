@@ -71,7 +71,7 @@ test('the streaks: failing peers and their operators gathered while no seat reac
 });
 
 const H = 3600000;
-const failing = (since, peers = 3, ops = 2) => ({ failingSinceMs: since, passingSinceMs: null, failedPeers: Array.from({ length: peers }, (_, i) => ({ seat: `s${i}`, operator: `op-${i % ops}` })) });
+const failing = (since, peers = 3, ops = 2) => ({ failingSinceMs: since, lastFailedMs: 100 * H, passingSinceMs: null, failedPeers: Array.from({ length: peers }, (_, i) => ({ seat: `s${i}`, operator: `op-${i % ops}` })) });
 test('auto_step_out (ruling 3): serving = false only after 6 h of failures from 3 peers of 2 operators, chain up, coins for both fees', () => {
   const base = { serving: true, chainOk: true, haveSats: 10000n, feeSats: 1000n, nowMs: 100 * H };
   assert.equal(stepDecision({ ...base, reach: failing(100 * H - OUT_AFTER_MS) }).act, 'out');
