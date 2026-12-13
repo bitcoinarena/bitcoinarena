@@ -159,7 +159,11 @@ export const DECIDE_ANSWER_MAX = 16 * 1024;
  *  runTicks answering a ~4 MB array passed the plugin trial, and its kept JSON was revived again on the seat's thread at every POST /round
  *  naming the game (~0.9 s each, twice with round.open). A longer answer is refused before it is parsed, at the trial and at the seat. */
 export const RUN_LENGTH_ANSWER_MAX = 64;
-const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX };
+/** THE LONGEST LEVEL SEED ANSWER, in characters (kanban #4797, audit c2-game-play #2): levelSeed answers { seed, k, none } - under 64
+ *  characters. A day game's levelSeed padded with ~2 M values inside ANSWER_MAX was revived on the seat's thread at every pluginForRound of a
+ *  day round and every stranger's GET /day-board, ~1.1 s each, again every 5 s. A longer answer is refused before it is parsed. */
+export const LEVEL_SEED_ANSWER_MAX = 256;
+const ANSWER_MAX_OF = { decide: DECIDE_ANSWER_MAX, runTicks: RUN_LENGTH_ANSWER_MAX, runTicksFits: RUN_LENGTH_ANSWER_MAX, levelSeed: LEVEL_SEED_ANSWER_MAX };
 const reviveFor = (op, s) => {
   const max = ANSWER_MAX_OF[op];
   if (max !== undefined && typeof s === 'string' && s.length > max) throw new Error(`the core answered ${op} with ${s.length} characters, and a ${op} answer has at most ${max}`);

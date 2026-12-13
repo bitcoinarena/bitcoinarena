@@ -4496,6 +4496,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
   // every replay of a day round's run gets the level - the held candles in dollars and the seed its core derives from them (ruling 12050 Q2),
   // worked out once per round (the first certificate that stood is kept for good) - and its hash H(candles hash || seed) is served with it
   round.dayGate = (rid) => dayLevels.entryOpen(rid);
+  const DAY_LEVEL_REFUSED_MS = 60000;   // kanban #4797: how long a core's refused level seed is kept before it is asked again
   const dayLevelKept = new Map();   // round hex -> { candles, seed, levelHash, gameLevelHash } | { none: until ms }
   const dayLevelFor = (contract, core, config) => {
     const rid = roundIdOf(contract), k = toHex(rid), kept = dayLevelKept.get(k);
@@ -4506,7 +4507,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const candles = coreCandles(held.candles);
     let got = null;
     try { got = h2hSandboxFor(core).call('levelSeed', { candles, roundId: k, config: config || core.config || {} }); } catch (e) { console.log(`[day-round] ${k.slice(0, 16)}: no level seed from its core: ${e.message}`); }
-    if (!got || !Number.isSafeInteger(got.seed)) { dayLevelKept.set(k, { none: Date.now() + 5000 }); return null; }
+    // kanban #4797: a core that refused, threw, timed out or answered no safe-integer seed is not asked again for a minute (it was 5 s, so a
+    // hostile levelSeed - a 2 s spin, or an answer refused at its cap - cost the seat's thread again at every stranger's GET 5 s apart)
+    if (!got || !Number.isSafeInteger(got.seed)) { dayLevelKept.set(k, { none: Date.now() + DAY_LEVEL_REFUSED_MS }); return null; }
     const seedBytes = new Uint8Array(4); new DataView(seedBytes.buffer).setInt32(0, got.seed);
     const both = new Uint8Array(36); both.set(fromHex(held.levelHash.length === 64 ? held.levelHash : toHex(held.levelHash)), 0); both.set(seedBytes, 32);
     const out = Object.freeze({ candles, cents: held.candles, dayStartS: held.dayStartS, seed: got.seed, k: got.k, levelHash: toHex(sha256(both)), candlesHash: typeof held.levelHash === 'string' ? held.levelHash : toHex(held.levelHash) });
