@@ -700,6 +700,8 @@ export class Roster {
     for (const held of helds) {
       const got = this.#lessClaim(contract, census, view, held, { asCommitted });
       if (got.ok) { if (typeof this.absence.stand === 'function') try { this.absence.stand(rootHex, held); } catch { /* kept next time */ } return got; }
+      // kanban #4791: an offer whose list does not give the root is never the census's - dropped, so junk does not hold an offer's place
+      if (got.mismatch && typeof this.absence.drop === 'function') try { this.absence.drop(rootHex, held); } catch { /* dropped next time */ }
       if (got.notYet && !notYet) notYet = got;
       if (!first) first = got;
     }
@@ -716,7 +718,7 @@ export class Roster {
     if (!cap.ok) return { ok: false, why: cap.why, refuted: { node: null, proof: 'cap' } };
     const kept = censusRootOf(withoutAbsent(census.entries, [...claims, ...stalled]), { censusHeight: contract.censusHeight, censusConfirmations: contract.censusConfirmations });
     if (!kept.root.every((b, i) => b === contract.censusRoot[i]))
-      return { ok: false, why: `less the ${claims.length} absent node(s) of its claim the chain gives ${toHex(kept.root).slice(0, 16)}` };
+      return { ok: false, mismatch: true, why: `less the ${claims.length} absent node(s) of its claim the chain gives ${toHex(kept.root).slice(0, 16)}` };
     if (!asCommitted) {
       const t = censusTimeMs(view, contract.censusHeight);
       if (t === null) return { ok: false, notYet: true, why: 'this seat\'s view does not reach the census block\'s median time, so its 24 h cannot be read' };

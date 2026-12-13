@@ -614,6 +614,16 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     db.prepare('INSERT OR REPLACE INTO absent_claims (root, claim, kept_ms) VALUES (?, ?, ?)').run(root, JSON.stringify(claim), Date.now());
     return true;
   };
+  /**
+   * DROP AN OFFER THE CENSUS REFUTED (kanban #4791): one whose list, taken from the chain census, does not give the root it was offered for -
+   * never the census's, whoever posted it. Its place is free for another offer. Returns whether one was held.
+   */
+  const dropOffer = (rootHex, claim) => {
+    const root = String(rootHex).toLowerCase();
+    let text; try { text = JSON.stringify(claim); } catch { return false; }
+    const digest = createHash('sha256').update(text).digest('hex');
+    return db.prepare('DELETE FROM absent_offers WHERE root = ? AND digest = ?').run(root, digest).changes > 0;
+  };
   const OFFERS_PER_ROOT = 16;
   // kanban #4576: one offer at most CLAIM_BYTES_MOST of JSON; all offers together at most OFFERS_MOST rows and OFFERS_BYTES_MOST bytes,
   // the newest kept. An offer pushed out is asked of the seats again (server.js askClaims, once a minute while no claim stood for its root)
@@ -658,8 +668,8 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
         return { ok: false, why: 'a stalled proof names a round, its seating and the notes, hex' };
       stalled.push({ node, proofs });
     }
-    // AN OFFER, NEVER A REPLACEMENT (kanban #1367): kept by its bytes' digest beside every other offer for the root; past OFFERS_PER_ROOT the
-    // oldest goes. Which one is the census's the census decides (roster.js absentCensus), and the first that stands is kept for good.
+    // AN OFFER, NEVER A REPLACEMENT (kanban #1367): kept by its bytes' digest beside every other offer for the root; past OFFERS_PER_ROOT a
+    // new one is refused (kanban #4791). Which one is the census's the census decides (roster.js absentCensus), and the first that stands is kept for good.
     // THE MANIFESTS OF THE PROOF ROUNDS' GAMES (kanban #3970): kept by their own id, beside the claim - not part of it
     const m = claim && claim.manifests;
     if (m && typeof m === 'object') for (const [gid, hex] of Object.entries(m).slice(0, 64)) takeManifest(gid, hex);
@@ -667,8 +677,14 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     const text = JSON.stringify(kept);
     if (text.length > CLAIM_BYTES_MOST) return { ok: false, why: `a claim is at most ${CLAIM_BYTES_MOST} bytes` };
     const digest = createHash('sha256').update(text).digest('hex');
+    // THE FIRST OFFERS FOR A ROOT ARE KEPT, A LATER ONE NEVER PUSHES ONE OUT (kanban #4791, audit wf20 c2-outsider-census 1): the oldest went
+    // past OFFERS_PER_ROOT, so a stranger reading a round's census root posted 16 junk offers (no bond, a few hundred bytes each) and the
+    // posting node's real claim was gone before a seat's check let it stand - the census refused the round. Past OFFERS_PER_ROOT a new offer
+    // is refused; an offer the census refutes (its list does not hash to the root) is dropped (dropOffer, roster.js absentCensus), freeing its place
+    const held = db.prepare('SELECT 1 FROM absent_offers WHERE root = ? AND digest = ?').get(root, digest);
+    if (!held && db.prepare('SELECT COUNT(*) AS n FROM absent_offers WHERE root = ?').get(root).n >= OFFERS_PER_ROOT)
+      return { ok: false, full: true, root, kept, why: `${OFFERS_PER_ROOT} offers are held for that root; a later one does not replace them` };
     db.prepare('INSERT OR IGNORE INTO absent_offers (root, digest, claim, kept_ms, size) VALUES (?, ?, ?, ?, ?)').run(root, digest, text, Date.now(), text.length);
-    db.prepare(`DELETE FROM absent_offers WHERE root = ? AND digest NOT IN (SELECT digest FROM absent_offers WHERE root = ? ORDER BY kept_ms DESC, digest LIMIT ${OFFERS_PER_ROOT})`).run(root, root);
     // kanban #4576: the bound across roots - past OFFERS_MOST rows or OFFERS_BYTES_MOST bytes the oldest go
     db.prepare(`DELETE FROM absent_offers WHERE rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER w AS n, SUM(COALESCE(size, 0)) OVER w AS total
       FROM absent_offers WINDOW w AS (ORDER BY kept_ms DESC, rowid DESC)) WHERE n > ${OFFERS_MOST} OR total > ${OFFERS_BYTES_MOST})`).run();
@@ -696,6 +712,6 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return out;
   }
 
-  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, check, drawOf, dutyOf, heldCert,
+  return { seatingsIn, seenIn, presentsIn, proofsOf, certsOf, takeProof, takeCert, absentForPosting, claimFor, stoodClaimFor, claimsFor, stoodFor, standClaim, keepClaim, dropOffer, check, drawOf, dutyOf, heldCert,
     publicationProofOf, primaryProofOf, creatorSignatureOf, roundsToReturn, claimsHeld, manifestHexOf, takeManifest };
 }

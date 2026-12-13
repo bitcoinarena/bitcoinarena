@@ -5034,6 +5034,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     claimFor: (rootHex) => { askClaims(rootHex); return presence.claimFor(rootHex); },
     claimsFor: (rootHex) => { askClaims(rootHex); return presence.claimsFor(rootHex); },
     stand: (rootHex, claim) => presence.standClaim(rootHex, claim),
+    // kanban #4791: an offer whose list does not give its root is dropped, freeing its place among the root's offers
+    drop: (rootHex, claim) => presence.dropOffer(rootHex, claim),
     // THE ABSENT, THEN THE STALLED (§5A.3 "Stalled in its rounds", protocol 26, kanban #1052)
     check: (claim, ctx) => { const a = presence.check(claim, ctx); return a.ok ? stall.check(claim, ctx) : a; },
   };
@@ -5115,7 +5117,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // this seat's own posting's claim: the root is made from it, so it stands here (kanban #1367)
     { const own = { ...claim, certs, ...(out.stalled.length ? { stalled: out.stalled } : {}) };
       const k = presence.keepClaim(toHex(kept.root), own);
-      if (k.ok) presence.standClaim(k.root, k.kept); }
+      // kanban #4791: it stands even when the root's offers are full (a refused offer still hands back what it kept)
+      if (k.ok || k.full) presence.standClaim(k.root, k.kept); }
     return { ...census, root: kept.root, entries: kept.entries, claims: claim.claims, certs, ...(out.stalled.length ? { stalled: out.stalled } : {}) };
   };
   // THIS SEAT AS A DRAWN ATTESTOR (kanban #630, protocol 21): only where it hosts a game whose attestors are drawn. Every 10 s it reads
