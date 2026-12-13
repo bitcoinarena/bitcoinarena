@@ -164,6 +164,13 @@ export function haltProof(observations, { record, censusSeats, abandonBlocks, ve
   const counted = countedGuardianObservations(guardianObservations, { record, session: best.session, haltHeight, verify });
   const views = new Map([...counted].map(([g, o]) => [g, new Set([g, ...o.peersSeen.map(toHex)])]));
   const largest = largestMutualSubsets(views);
+  // A MUTUAL EDGE TO A SPARED SIGNER SPARES (kanban #4747, audit wf20 c1 collusion/custody 2): the largest clique alone let two colluders that
+  // are live in P2P leave one live honest guardian V2 out of their signed views - {C1, C2, V1} outgrew every clique holding V2 - and choose
+  // which honest guardian lost its bond. Now a signer that names a spared signer and is named back by it is spared too (one hop: no chain of
+  // claims grows from it). One-sided claims still join nothing and a guardian that signs nothing or names no one back is ABANDONED (#1289).
+  // Residual: a live honest guardian that NO member of the largest clique names back is still indistinguishable from a liar (§23A.5).
+  const spared = new Set(largest.members);
+  for (const [g, seen] of views) if (!spared.has(g) && [...largest.members].some((m) => seen.has(m) && views.get(m).has(g))) spared.add(g);
   // (a guardian the record already lists as gone signs nothing that counts, and reads ABANDONED here as it did before)
   // A DEPARTURE BEFORE THE HALT'S WINDOW IS NOT ITS CAUSE (§23A.5a RULED 2026-11-07, kanban #1294/#1320): "any DEPARTED row whose since_height lies
   // inside abandon_blocks before a halt height reads as ABANDONED" - so one departed earlier than haltHeight - abandon_blocks is left out of the
@@ -173,7 +180,7 @@ export function haltProof(observations, { record, censusSeats, abandonBlocks, ve
   for (const g of record.guardians || []) {
     const k = toHex(g.peerKey), since = departedAt.get(k);
     if (since !== undefined && since < haltHeight - abandonBlocks) { departedBefore.push(g.peerKey); continue; }
-    (largest.members.has(k) ? answered : abandoned).push(g.peerKey);
+    (spared.has(k) ? answered : abandoned).push(g.peerKey);
   }
   // THE ID NAMES THE HALT, NOT THE COPIES IT WAS READ FROM (kanban #3339, feedback #390): it hashed each observer's newest observation,
   // whose height is that seat's last tip - seats re-sign every pass and hold their peers' copies from different passes, so one halt showed

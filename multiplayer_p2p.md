@@ -8292,7 +8292,7 @@ Bitcoin cannot check liveness either.
 
 ## 23A.5 A guardian leaves, and what his bond then does
 
-**RULED 2026-11-07 (spec review, kanban #1289).** "Answering" in a halt proof means signing, not reachability. In the halt window every live guardian signs its own observation `{ federation, session S, first_height, height, peers_seen[] }`, naming the guardians it sees in P2P consensus; the slashed set is every guardian outside the largest mutually attesting subset, and a guardian that signs nothing is gone. A stub that answers `session_count` and signs nothing is ABANDONED. One signature per guardian, nothing on chain. The honest-but-partitioned residual stays as §5A.3B names it.
+**RULED 2026-11-07 (spec review, kanban #1289).** "Answering" in a halt proof means signing, not reachability. In the halt window every live guardian signs its own observation `{ federation, session S, first_height, height, peers_seen[] }`, naming the guardians it sees in P2P consensus; the slashed set is every guardian outside the largest mutually attesting subset, and a guardian that signs nothing is gone. A stub that answers `session_count` and signs nothing is ABANDONED. One signature per guardian, nothing on chain. The honest-but-partitioned residual stays as §5A.3B names it. **Amended (kanban #4747):** a signer that names a member of that subset and is named back by it is spared too (one hop, no chain), so two colluders who leave a live honest guardian out of their views cannot outgrow its clique and get it slashed; a guardian that no member of the subset names back still reads ABANDONED.
 
 | Case | What it is | What happens |
 |---|---|---|
